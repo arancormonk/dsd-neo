@@ -226,7 +226,9 @@ Window {
     function receiverFailedAtRun(attempt) {
         if (mainRoot.startError.length > 0)
             return false;
-        if (mainRoot.usbAccessText.length > 0)
+        // Gate r3 H6: the receiver unplugged or stopped mid-session, which a
+        // run can end on with no input failure: the notice Home shows.
+        if (mainRoot.usbAccessText.length > 0 || mainRoot.receiverNoticeShown)
             return true;
         var kind = decoderHost ? decoderHost.inputFailureKind || 0 : 0;
         if (kind >= 1 && kind <= 4)
@@ -2258,6 +2260,21 @@ Window {
         }
         return null;
     }
+    /**
+     * Gate r3 H7: start map @p sys on the USB receiver its request names
+     * (@p kind, @p serial: sessionArgs.startReceiver()), what the failure
+     * card says was tried; @p sys itself for a request that names none.
+     */
+    function requestedSystem(sys, kind, serial) {
+        if (kind !== "usb" && kind !== "airspy")
+            return sys;
+        var requested = mainRoot.onReceiver(sys, kind);
+        if (kind === "usb")
+            requested.rtlSerial = serial;
+        else
+            requested.airspy = Object.assign({}, sys.sourceType === "airspy" ? sys.airspy || {} : {}, {serial: serial});
+        return requested;
+    }
     // Issue #924: the start errors whose own sentence says what to change.
     readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "receiver-damaged", "receiver-option",
                                            "receiver-args", "airspy-frequency"]
@@ -2353,6 +2370,11 @@ Window {
         var wanted = sessionArgs.startReceiver(sys, !!scan);
         var wantedKind = String(wanted.kind || "");
         var wantedSerial = String(wanted.serial || "");
+        // Gate r3 H7: the failure card names that receiver too; the attempt's
+        // input stays the map as given, for Retry and Edit.
+        attemptedSource = Object.assign({}, attemptedSource, {
+            system: mainRoot.requestedSystem(sys, wantedKind, wantedSerial)
+        });
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
         // refuses it with the reason, rather than wait on a dongle that the
@@ -2413,9 +2435,11 @@ Window {
         if (!built.ok) {
             // Match the rejected field without exposing a prohibited argument or a key.
             mainRoot.startError = scan ? built.error : mainRoot.startErrorText(built, sys.name);
-            // Issue #924: who mends it (failureRepair()).
+            // Issue #924: who mends it (failureRepair()), and for a scan the
+            // list its result names (gate r3 H5: a companion refused at start).
             attemptedSource = Object.assign({}, attemptedSource, {
-                category: built.category || "item"
+                category: built.category || "item",
+                repairUid: scan && built.uid ? String(built.uid) : attemptedSource.repairUid
             });
             return;
         }
