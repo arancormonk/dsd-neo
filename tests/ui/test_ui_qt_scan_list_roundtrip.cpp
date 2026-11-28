@@ -13,6 +13,7 @@
 #include <QList>
 #include <QMap>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -353,6 +354,91 @@ checkAnalogRateDiagnostic(const QTemporaryDir& dir) {
     }
     savedList["bandwidthKhz"] = 24;
     check(savedStarter.validate(savedList).value("warnings").toStringList().isEmpty());
+}
+
+/* Issue #924: every scan operation runs its lists on the app receiver while one is set, resolved once: lists saved on
+   different tuners join, a gain or other session setting that differs still refuses, the rate checks and warnings judge
+   the receiver the session runs on, the argv carries the receiver last and the RTL gain stays the list's (an Airspy's
+   comes from the receiver), an Airspy refuses a target it cannot tune, and a damaged receiver or the app's extra
+   options name who fixes them. */
+static void
+checkAppReceiver() {
+    AppPrefs prefs;
+    const QVariantMap before = prefs.appReceiver();
+    const auto freqEntry = [](const QString& uid, const QString& protocol, const QString& mhz) {
+        return QVariantMap{{"uid", uid}, {"kind", "freq"}, {"protocol", protocol}, {"freqMhz", mhz}, {"enabled", true}};
+    };
+    QVariantMap usb{{"uid", "recv-usb"},
+                    {"name", "USB list"},
+                    {"sourceType", "usb"},
+                    {"rtlSerial", "A1"},
+                    {"entries", QVariantList{freqEntry("u1", "p25", "851.5")}}};
+    QVariantMap tcp{{"uid", "recv-tcp"},      {"name", "TCP list"},
+                    {"sourceType", "rtltcp"}, {"host", "10.0.2.2"},
+                    {"port", 1234},           {"entries", QVariantList{freqEntry("t1", "p25", "852.5")}}};
+    ScanListStarter starter(&prefs, nullptr);
+    check(starter.joinConflict(usb, tcp) == "Different radio source");
+    check(prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
+    check(starter.joinConflict(usb, tcp).isEmpty());
+    check(starter.validate(usb).value("ok").toBool());
+    const QStringList built = starter.build(usb).value("args").toStringList();
+    check(built.size() >= 2 && built.at(built.size() - 2) == "-i"
+          && built.constLast() == "rtl:serial=00000102:851.5M:30:0:48:0:2");
+    if (built.isEmpty() || !built.constLast().startsWith("rtl:serial=00000102")) {
+        std::fprintf(stderr, "receiver scan argv: '%s'\n", qPrintable(built.join(' ')));
+    }
+    const QVariantMap started = starter.start(tcp, nullptr);
+    check(started.value("ok").toBool() && started.value("receiver").toMap().value("kind") == "usb"
+          && started.value("receiver").toMap().value("rtlSerial") == "00000102");
+    const QVariantMap together = starter.startLists({usb, tcp}, nullptr);
+    check(together.value("ok").toBool() && together.value("receiver").toMap().value("rtlSerial") == "00000102");
+    QVariantMap louder = tcp;
+    louder.insert("gainDb", 20);
+    check(starter.joinConflict(usb, louder) == "Different gain");
+    check(starter.startLists({usb, louder}, nullptr).value("error").toString().contains("different gain"));
+
+    // The rate checks follow the receiver: a legacy 70 kHz runs at 48 on an RTL-SDR, at 72 on an Airspy.
+    QVariantMap dmo{{"uid", "recv-dmo"},
+                    {"name", "DMO"},
+                    {"sourceType", "usb"},
+                    {"bandwidthKhz", 70},
+                    {"entries", QVariantList{freqEntry("d1", "tetra_dmo", "430.5")}}};
+    check(!starter.rateError(dmo).isEmpty() && starter.bandwidthKhz(dmo) == 48);
+    QVariantMap air{{"uid", "recv-air"}, {"name", "Air"}, {"sourceType", "usb"},
+                    {"bandwidthKhz", 5}, {"gainDb", 33},  {"entries", QVariantList{freqEntry("a1", "am", "121.5")}}};
+    check(starter.validate(air).value("warnings").toStringList().isEmpty());
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap{{"lna_gain", "7"}}}}));
+    check(starter.rateError(dmo).isEmpty() && starter.bandwidthKhz(dmo) == 72);
+    check(
+        starter.validate(air).value("warnings").toStringList().join("\n").contains("does not fit the 4 kHz DSP rate"));
+    const QStringList airspyArgs = starter.build(air).value("args").toStringList();
+    const qsizetype airspyI = airspyArgs.lastIndexOf("-i");
+    check(airspyI >= 0 && airspyArgs.at(airspyI + 1) == "airspy:121.5M:4:0:2"
+          && airspyArgs.mid(airspyI).contains("--airspy-lna-gain") && airspyArgs.constLast() == "0");
+    if (airspyI < 0 || airspyArgs.at(airspyI + 1) != "airspy:121.5M:4:0:2") {
+        std::fprintf(stderr, "Airspy receiver scan argv: '%s'\n", qPrintable(airspyArgs.join(' ')));
+    }
+    QVariantMap low = air;
+    low.insert("entries", QVariantList{freqEntry("l1", "p25", "10")});
+    const QVariantMap refused = starter.validate(low);
+    check(!refused.value("ok").toBool() && refused.value("error").toString().contains("10.000000 MHz")
+          && refused.value("category") == "item");
+    check(prefs.setAppReceiver({{"kind", "usb"}}));
+    check(starter.validate(low).value("ok").toBool());
+    const QStringList rtlArgs = starter.build(air).value("args").toStringList();
+    check(!rtlArgs.isEmpty() && rtlArgs.constLast().startsWith("rtl:0:121.5M:33:"));
+
+    prefs.setExtraArgs(QStringLiteral("stray"));
+    const QVariantMap appExtras = starter.validate(usb);
+    check(!appExtras.value("ok").toBool() && appExtras.value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+              AppPrefs::settingsApplication())
+        .setValue("receiver/kind", "soapy");
+    const QVariantMap damaged = starter.validate(usb);
+    check(!damaged.value("ok").toBool() && damaged.value("category") == "receiver");
+    check(starter.startLists({usb, tcp}, nullptr).value("category") == "receiver");
+    prefs.setAppReceiver(before);
 }
 
 /* Issue #708: a scan list's start asks the call recording store for the list's folder before the host starts, names
@@ -1200,6 +1286,7 @@ main(int argc, char** argv) {
     checkMixedAnalogRoundTrip(dir);
     checkAnalogEntriesIgnoreHiddenDecryption();
     checkAnalogRateDiagnostic(dir);
+    checkAppReceiver();
     checkFallbackPathsClear();
     checkSessionSwitchesRoundTrip();
     checkTetraListRate(dir);

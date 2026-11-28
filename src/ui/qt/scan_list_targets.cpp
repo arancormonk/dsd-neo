@@ -645,6 +645,7 @@ appendTarget(const QVariantMap& entry, const QVariantList& systems, const QVaria
     if (!out.targetCount) {
         out.firstFreqMhz = target.freq;
     }
+    out.targetHz << target.hzText.toUInt();
     ++out.targetCount;
     return {};
 }
