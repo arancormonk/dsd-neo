@@ -64,6 +64,8 @@ Item {
             testContext.setLifecycleAcceptStart(true);
             testContext.setLifecycleFailure("");
             testContext.setUsbBrokered(false);
+            prefs.setAppReceiver({kind: ""});
+            testContext.clearAppReceiver();
             testContext.useLifecycleHost(false);
             testContext.setLifecycleLocationSupported(false);
             testContext.setMetrics({trunkingEnabled: false, radioInput: true, replayInput: false, scanKind: 0,
@@ -672,6 +674,40 @@ Item {
                 app.dropPendingStarts("start");
                 siteRoaming.clearRecoveryNotice();
             }
+        }
+
+        // Issue #924 (design 5): a new app receiver during the roam's USB wait
+        // ends the roam, and a grant that lands later starts nothing.
+        function test_14b_receiver_change_during_the_usb_wait_ends_the_roam() {
+            while (savedSystems.count)
+                savedSystems.remove(0);
+            addSites("usb", "-fp");
+            testContext.setDongleStatus(true, 0, "");
+            qualifyB();
+            testContext.setDongleStatus(false, 0, "No RTL-SDR attached");
+            testContext.setLifecyclePhase(0);
+            tryVerify(function () { return app.awaitingUsbAccess; });
+            verify(siteRoaming.transactionActive);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            verify(!siteRoaming.transactionActive, "the roam ends");
+            verify(!app.awaitingUsbAccess, "its wait is dropped");
+            compare(app.pendingStartRoam, null);
+            testContext.setDongleStatus(true, 0, "");
+            compare(decoderHost.sessionState, 0, "a later grant starts nothing");
+            siteRoaming.clearRecoveryNotice();
+        }
+
+        // Issue #924 (D6): roaming keys on the stored sites, so with an app
+        // receiver set a roam goes to a real sibling of the site, which then
+        // starts on the app receiver with its own files.
+        function test_14c_roam_to_a_sibling_on_the_app_receiver() {
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            toLakeStarting();
+            compare(app.sessionSystem.uid, uids[1], "Lake, the stored sibling");
+            var receiver = sessionArgs.receiverOfArgs(args());
+            compare(receiver.kind, "rtltcp");
+            compare(receiver.host, "10.0.0.9", "on the app receiver");
+            compare(receiver.port, 4321);
         }
 
         function test_15_argv_error_host_refusal_and_failed_pause_roaming() {

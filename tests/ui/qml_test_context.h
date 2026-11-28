@@ -7778,6 +7778,12 @@ class Setup : public QObject {
         prefs[QStringLiteral("bandwidthKhz")] = 48;
         prefs[QStringLiteral("biasTee")] = false;
         prefs[QStringLiteral("extraArgs")] = QString();
+        /* Issue #924: the app receiver As saved, as AppPrefs reads it on a fresh install. A case that sets one uses
+           the real AppPrefs (useLifecycleHost(), useAppPrefs()). */
+        prefs[QStringLiteral("appReceiver")] =
+            QVariantMap{{QStringLiteral("kind"), QString()},       {QStringLiteral("rtlSerial"), QString()},
+                        {QStringLiteral("host"), QString()},       {QStringLiteral("port"), 1234},
+                        {QStringLiteral("airspy"), QVariantMap()}, {QStringLiteral("damaged"), false}};
         /* Empty on purpose: it is what makes the explore setup's first tap ask
          * for a source rather than start something that cannot tune. */
         prefs[QStringLiteral("exploreSourceType")] = QString();
@@ -7813,6 +7819,8 @@ class Setup : public QObject {
         prefs[QStringLiteral("acceptedStartUid")] = QString();
         /* Issue #644: the accepted scan session's targets, none before a start. */
         prefs[QStringLiteral("acceptedStartTargets")] = QVariantList();
+        /* Issue #924: the receiver the accepted session runs on, none before a start. */
+        prefs[QStringLiteral("acceptedStartReceiver")] = QVariantMap();
         prefs[QStringLiteral("lastLat")] = 0.0;
         prefs[QStringLiteral("lastLon")] = 0.0;
         prefs[QStringLiteral("lastFixAt")] = 0;

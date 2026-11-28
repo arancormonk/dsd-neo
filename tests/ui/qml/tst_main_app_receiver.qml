@@ -181,6 +181,458 @@ Item {
             compare(receiverOf(nextStartArgs(found)).airspy.serial, airspyA);
         }
 
+        // ---- A-B2b: Save as system right after an Activity recreation ----
+
+        function test_spectrum_save_after_recreation_data() {
+            return [
+                {tag: "saved system on an RTL-SDR serial", kind: "saved",
+                    receiver: {kind: "usb", rtlSerial: "B", host: "", port: 0, airspy: {}}},
+                {tag: "saved system on an Airspy serial", kind: "saved",
+                    receiver: {kind: "airspy", rtlSerial: "", host: "", port: 0, airspy: {serial: "00000000000000AB"}}},
+                {tag: "adopted Explore on an RTL-SDR serial", kind: "explore",
+                    receiver: {kind: "usb", rtlSerial: "B", host: "", port: 0, airspy: {}}},
+                {tag: "adopted Explore on an Airspy serial", kind: "explore",
+                    receiver: {kind: "airspy", rtlSerial: "", host: "", port: 0, airspy: {serial: "00000000000000AB"}}}
+            ];
+        }
+        function test_spectrum_save_after_recreation(data) {
+            // A system saved for any dongle that ran on the one the session's
+            // start was accepted with (an app receiver, or Advanced arguments).
+            var row = addSaved({});
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            prefs.acceptedStartKind = data.kind;
+            prefs.acceptedStartUid = data.kind === "saved" ? savedSystems.get(row).uid : "";
+            prefs.acceptedStartReceiver = data.receiver;
+            recreate();
+            var wizard = spectrumSave(851500000);
+            compare(wizard.sourceType, data.receiver.kind);
+            var found = commitFound(wizard, "Found");
+            var receiver = receiverOf(nextStartArgs(found));
+            compare(receiver.kind, data.receiver.kind);
+            if (data.receiver.kind === "usb")
+                compare(receiver.rtlSerial, "B");
+            else
+                compare(receiver.airspy.serial, "00000000000000AB");
+        }
+
+        // ---- The start: the gate, the preflight, the session's receiver ----
+
+        // The USB gate asks for the receiver the start runs on, its kind and
+        // serial, not the one the system was saved with; the grant starts it
+        // there. Requested kind is what the pill names.
+        function test_gate_asks_for_the_receiver_the_start_runs_on_data() {
+            return [
+                {tag: "app Airspy over a saved dongle", receiver: {kind: "airspy", airspy: {serial: airspyA}},
+                    saved: {}, kind: "airspy", serial: airspyA},
+                {tag: "app dongle by serial over a saved Airspy", receiver: {kind: "usb", rtlSerial: "C"},
+                    saved: {sourceType: "airspy", airspy: {serial: airspyB}}, kind: "usb", serial: "C"},
+                {tag: "As saved", receiver: {kind: ""}, saved: {sourceType: "airspy", airspy: {serial: airspyB}},
+                    kind: "airspy", serial: airspyB}
+            ];
+        }
+        function test_gate_asks_for_the_receiver_the_start_runs_on(data) {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            verify(prefs.setAppReceiver(data.receiver));
+            var row = addSaved(data.saved);
+            app.startSystem(row);
+            verify(app.awaitingUsbAccess, "the start waits on access");
+            compare(testContext.lastDeviceAccess().source, data.kind);
+            compare(testContext.lastDeviceAccess().serial, data.serial);
+            compare(findChild(app, "homeScreen").requestedSource, data.kind);
+            compare(app.attemptedSource.system.sourceType, data.kind, "the card names the receiver tried");
+            compare(app.pendingStart.sourceType, data.saved.sourceType || "usb", "the wait keeps the map as given");
+            testContext.setLocalDeviceRecord(data.kind, false, data.kind);
+            testContext.setLocalDeviceSerial(data.serial);
+            testContext.setDongleStatus(true, 0, "Ready");
+            compare(decoderHost.sessionState, 1, "the grant starts it");
+            var receiver = receiverOf(testContext.lastStartArgs());
+            compare(receiver.kind, data.kind);
+            compare(data.kind === "usb" ? receiver.rtlSerial : receiver.airspy.serial, data.serial);
+        }
+
+        // A start the app receiver cannot run is refused before any USB
+        // request, on Home's card, with who mends it.
+        function test_refusal_asks_for_no_usb_access_data() {
+            return [
+                {tag: "damaged receiver", raw: "soapy", saved: {}, category: "receiver"},
+                {tag: "Airspy below its range", receiver: {kind: "airspy", airspy: {}}, saved: {freqMhz: "10.0"},
+                    category: "item"},
+                {tag: "Advanced arguments that hide the receiver", receiver: {kind: "usb", rtlSerial: ""},
+                    saved: {extraArgs: "--"}, category: "item"},
+                {tag: "the app's arguments refuse the replaced start", receiver: {kind: "usb", rtlSerial: ""},
+                    saved: {}, extras: "-r capture.bin", category: "appExtras"}
+            ];
+        }
+        function test_refusal_asks_for_no_usb_access(data) {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            if (data.raw)
+                testContext.storeRawPref("receiver/kind", data.raw);
+            else
+                verify(prefs.setAppReceiver(data.receiver));
+            prefs.extraArgs = data.extras || "";
+            try {
+                app.startSystem(addSaved(data.saved));
+                compare(testContext.lastDeviceAccess().count, 0, "no USB request");
+                verify(!app.awaitingUsbAccess);
+                compare(decoderHost.sessionState, 0);
+                verify(app.startError.length > 0, "the reason is shown");
+                verify(app.showFailure);
+                compare(app.attemptedSource.category, data.category);
+                verify(app.attemptedSource.overridden);
+            } finally {
+                prefs.extraArgs = "";
+            }
+        }
+
+        // A scan list's start waits on the app receiver's device too, and one
+        // with a target the receiver cannot tune is refused before any USB
+        // request, naming that target.
+        function test_scan_list_gate_and_refusal_on_the_app_receiver() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: airspyA}}));
+            verify(scanLists.add({name: "Night scan", sourceType: "usb", entries: [
+                {kind: "freq", name: "Low", protocol: "p25", freqMhz: "10.5", enabled: true}]}));
+            app.startScanList(scanLists.count - 1);
+            compare(testContext.lastDeviceAccess().count, 0, "no USB request");
+            verify(app.startError.indexOf("10.500000 MHz") >= 0, app.startError);
+            compare(app.attemptedSource.kind, "scan");
+            verify(scanLists.update(scanLists.count - 1, Object.assign({}, scanLists.get(scanLists.count - 1), {
+                entries: [{kind: "freq", name: "Simplex", protocol: "p25", freqMhz: "851.5", enabled: true}]})));
+            app.startScanList(scanLists.count - 1);
+            verify(app.awaitingUsbAccess);
+            compare(testContext.lastDeviceAccess().source, "airspy");
+            compare(testContext.lastDeviceAccess().serial, airspyA);
+        }
+
+        // A-B3: a source the app does not know is refused with its reason, not
+        // ignored or started as a file.
+        function test_unknown_source_is_refused_data() {
+            return [{tag: "empty", source: ""}, {tag: "soapy", source: "soapy"}];
+        }
+        function test_unknown_source_is_refused(data) {
+            app.startSystem(addSaved({sourceType: data.source}));
+            compare(decoderHost.sessionState, 0);
+            compare(app.startError, "This system's source is not one the app knows. Edit it.");
+        }
+
+        // The session keeps the receiver its start was accepted on: an app
+        // receiver changed since is the next start's; a squelch or profile
+        // save, a wizard edit of its row and a recreation keep it.
+        function test_session_keeps_its_receiver() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: airspyA}}));
+            var row = addSaved({name: "County", rtlSerial: "B"});
+            var uid = savedSystems.get(row).uid;
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            var expectAirspy = function (why) {
+                compare(app.sessionSystem.sourceType, "airspy", why);
+                compare(app.sessionSystem.airspy.serial, airspyA, why);
+                verify(app.sessionSystem.rtlSerial === undefined, why + ": no dongle serial");
+            };
+            expectAirspy("the start");
+            compare(prefs.acceptedStartReceiver.kind, "airspy", "kept with the accepted start");
+            compare(app.sessionSystem.uid, uid);
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            expectAirspy("a receiver set since");
+            findChild(app, "radioPersistence").saved();
+            expectAirspy("a squelch save");
+            findChild(app, "monitorScreen").systemProfileSaved(uid);
+            expectAirspy("a profile save");
+            var wizard = findChild(app, "wizardScreen");
+            wizard.openForEdit(row);
+            wizard.nameText = "County edited";
+            wizard.commit();
+            compare(app.sessionSystem.name, "County edited", "the edit is the session's");
+            expectAirspy("a wizard edit");
+            recreate();
+            compare(app.sessionSystem.uid, uid);
+            expectAirspy("a recreation");
+        }
+
+        // R4#2: once the engine's options are known, the session's receiver is
+        // the one it configured: an Airspy's settings from it, "any" kept any
+        // although an Airspy was found.
+        function test_session_receiver_reconciled_with_the_engine() {
+            app.startSystem(addSaved({sourceType: "airspy", airspy: {}}));
+            testContext.setLifecyclePhase(2);
+            compare(app.sessionReceiver.kind, "airspy");
+            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"},
+                airspy: {serial: "", actual_serial: airspyB, lna_gain: 11, gain_mode: "manual"}});
+            testContext.emitSessionInitialized();
+            compare(app.sessionReceiver.airspy.lna_gain, "11", "the configured gain");
+            compare(app.sessionReceiver.airspy.serial, "", "any Airspy, as configured");
+            compare(prefs.acceptedStartReceiver.airspy.lna_gain, "11", "kept with the accepted start");
+            // Once only: a later options snapshot changes nothing.
+            testContext.setMetrics({airspy: {serial: airspyB, lna_gain: 3}});
+            compare(app.sessionReceiver.airspy.lna_gain, "11");
+        }
+        // Options that name another kind than the argv did (a snapshot that is
+        // not this session's) leave the argv's receiver as it is.
+        function test_session_receiver_kept_when_the_engine_names_another_kind() {
+            app.startSystem(addSaved({rtlSerial: "B"}));
+            testContext.setLifecyclePhase(2);
+            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"}, airspy: {serial: airspyB}});
+            testContext.emitSessionInitialized();
+            compare(app.sessionReceiver.kind, "usb");
+            compare(app.sessionReceiver.rtlSerial, "B");
+            compare(app.sessionSystem.rtlSerial, "B");
+        }
+
+        // A session a recreated Activity took up runs on the receiver the
+        // engine configured, over a record that names another kind.
+        function test_adopted_session_takes_the_engine_kind() {
+            var row = addSaved({});
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            prefs.acceptedStartKind = "saved";
+            prefs.acceptedStartUid = savedSystems.get(row).uid;
+            prefs.acceptedStartReceiver = {kind: "usb", rtlSerial: "B", host: "", port: 0, airspy: {}};
+            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"}, airspy: {serial: airspyB}});
+            recreate();
+            compare(app.sessionReceiver.kind, "airspy");
+            compare(app.sessionReceiver.airspy.serial, airspyB);
+            compare(app.sessionSystem.sourceType, "airspy");
+            verify(app.sessionSystem.rtlSerial === undefined, "no dongle serial on an Airspy");
+        }
+
+        // After a recreation nothing names the attempt; Reconnect asks for the
+        // receiver the running session's start was accepted with, by serial.
+        function test_adopted_reconnect_asks_for_its_serial() {
+            app.sessionReceiver = {kind: "usb", rtlSerial: "B", host: "", port: 0, airspy: {}};
+            testContext.setReceiverHealth("lost", "usb");
+            try {
+                app.retrySource();
+                compare(testContext.lastDeviceAccess().source, "usb");
+                compare(testContext.lastDeviceAccess().serial, "B");
+            } finally {
+                testContext.setReceiverHealth("ok", "");
+                app.sessionReceiver = ({});
+            }
+        }
+
+        // Issue #903: a talkgroup list saved from an overridden session
+        // attaches to its system, by the tuning stored with it.
+        function test_talkgroup_save_attaches_on_an_app_receiver() {
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            var row = addSaved({});
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            compare(app.sessionSystem.sourceType, "rtltcp");
+            verify(savedSystems.groupListAttachable(savedSystems.get(row).uid, app.sessionTuning),
+                   "the list attaches to the system the session runs");
+        }
+
+        // ---- A receiver change while a start waits on USB access ----
+
+        function test_receiver_change_drops_a_usb_wait_data() {
+            return [
+                {tag: "overridden, another receiver", from: {kind: "usb", rtlSerial: "C"},
+                    to: {kind: "airspy", airspy: {}}},
+                {tag: "As saved to one set", from: {kind: ""}, to: {kind: "usb", rtlSerial: "C"}}
+            ];
+        }
+        function test_receiver_change_drops_a_usb_wait(data) {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            verify(prefs.setAppReceiver(data.from));
+            app.startSystem(addSaved({}));
+            verify(app.awaitingUsbAccess, "the start waits");
+            verify(prefs.setAppReceiver(data.to));
+            verify(!app.awaitingUsbAccess, "the wait is dropped");
+            compare(app.pendingStart, null);
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setLocalDeviceSerial("C");
+            testContext.setDongleStatus(true, 0, "Ready");
+            compare(decoderHost.sessionState, 0, "a late grant starts nothing");
+        }
+
+        // A change that leaves the waiting start on the receiver it asked for keeps the wait.
+        function test_receiver_change_keeps_a_wait_on_the_same_receiver() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            verify(prefs.setAppReceiver({kind: ""}));
+            app.startSystem(addSaved({rtlSerial: "C"}));
+            verify(app.awaitingUsbAccess);
+            // Only the RTL-TCP fields an As saved start never reads.
+            testContext.clearAppReceiver();
+            verify(prefs.setAppReceiver({kind: ""}));
+            verify(app.awaitingUsbAccess, "still waiting");
+        }
+
+        // ---- Edit source: where the failure card mends the attempt ----
+
+        // Start @p saved on a desktop host, then fail it as @p kind would.
+        function failRun(saved, kind, text) {
+            app.startSystem(addSaved(saved));
+            compare(decoderHost.sessionState, 1);
+            testContext.setLifecycleFailureKind(kind);
+            testContext.setLifecycleFailure(text);
+            testContext.setLifecyclePhase(4);
+            tryCompare(app, "showFailure", true);
+        }
+        function test_edit_source_route_data() {
+            var rtltcp = {kind: "rtltcp", host: "nowhere.invalid", port: 1234};
+            var usb = {kind: "usb", rtlSerial: "C"};
+            return [
+                {tag: "host not found on an app RTL-TCP", receiver: rtltcp, run: 3, repair: "receiver"},
+                {tag: "network not opened on an app RTL-TCP", receiver: rtltcp, run: 4, repair: "receiver"},
+                {tag: "network not opened on TCP audio", saved: {sourceType: "tcp", host: "10.0.0.2", port: 7355},
+                    receiver: rtltcp, run: 4, repair: "item"},
+                {tag: "receiver not opened on an app dongle", receiver: usb, run: 7, repair: "receiver"},
+                {tag: "receiver not opened As saved", run: 7, repair: "item"},
+                {tag: "serial not found on an app dongle", receiver: usb, run: 13, repair: "receiver"},
+                {tag: "serial not found As saved", saved: {rtlSerial: "C"}, run: 13, repair: "item"},
+                {tag: "the app's arguments", receiver: usb, extras: "-r capture.bin", repair: "appExtras"},
+                {tag: "the app's arguments As saved", extras: "--", repair: "item"},
+                {tag: "the system's bandwidth", receiver: {kind: "airspy", airspy: {}},
+                    saved: {decodeFlag: "-fT", bandwidthKhz: 48}, repair: "item"}
+            ];
+        }
+        function test_edit_source_route(data) {
+            if (data.receiver)
+                verify(prefs.setAppReceiver(data.receiver));
+            prefs.extraArgs = data.extras || "";
+            try {
+                if (data.run)
+                    failRun(data.saved || {}, data.run, "The receiver failed");
+                else
+                    app.startSystem(addSaved(data.saved || {}));
+                verify(app.showFailure, "the card is up");
+                compare(app.failureRepair(), data.repair);
+                app.editFailedSource();
+                if (data.repair === "item") {
+                    verify(app.wizardOpen, "the system's own editor");
+                } else {
+                    verify(!app.wizardOpen);
+                    compare(app.currentTab, 2, "Settings");
+                }
+            } finally {
+                prefs.extraArgs = "";
+            }
+        }
+
+        // ---- Explore and the app receiver (R4#8) ----
+
+        function test_explore_card_starts_on_the_app_receiver_without_its_setup() {
+            prefs.exploreSourceType = "rtltcp";
+            prefs.exploreHost = "10.1.1.1";
+            prefs.explorePort = 1234;
+            prefs.exploreFreqMhz = "";
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: "C"}));
+            var home = findChild(app, "homeScreen");
+            home.showSection("explore");
+            var card = findChild(home, "exploreCard");
+            tryCompare(findChild(home, "exploreStart"), "visible", true);
+            verify(!card.configured, "no frequency: the tap asks");
+            compare(findChild(home, "exploreStart").Accessible.name, "Explore the band, set up a radio to tune around and find what is on the air");
+            home.explore();
+            verify(app.exploreSetupOpen, "the setup asks where to start");
+            findChild(app, "exploreSetupScreen").start("usb", "", 1234, "851.0125");
+            compare(decoderHost.sessionState, 1);
+            compare(receiverOf(testContext.lastStartArgs()).rtlSerial, "C", "on the app receiver");
+            compare(prefs.exploreFreqMhz, "851.0125", "the frequency is remembered");
+            compare(prefs.exploreSourceType, "rtltcp", "Explore's own radio is not");
+            compare(prefs.exploreHost, "10.1.1.1");
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            // The second start: no setup.
+            verify(card.configured);
+            compare(card.sourceLabel, "USB dongle", "the card names the receiver it starts on");
+            compare(findChild(home, "exploreStart").Accessible.name, "Explore the band, start on USB dongle from 851.0125 MHz");
+            listenPins.pin("explore", "");
+            try {
+                compare(listenPins.entries.filter(function (entry) { return entry.kind === "explore"; })[0].accessibleName,
+                        "Start Explore", "its pin says the same");
+                app.startPin("explore", "");
+                verify(!app.exploreSetupOpen, "the pin starts without the setup");
+                compare(decoderHost.sessionState, 1);
+                compare(receiverOf(testContext.lastStartArgs()).rtlSerial, "C");
+                decoderHost.stop();
+                tryCompare(decoderHost, "sessionState", 0);
+            } finally {
+                listenPins.unpin("explore", "");
+            }
+            // As saved again: Explore's own radio, kept all along.
+            verify(prefs.setAppReceiver({kind: ""}));
+            compare(card.sourceLabel, "RTL-TCP");
+            home.explore();
+            compare(decoderHost.sessionState, 1);
+            var receiver = receiverOf(testContext.lastStartArgs());
+            compare(receiver.kind, "rtltcp");
+            compare(receiver.host, "10.1.1.1");
+            prefs.exploreHost = "";
+        }
+
+        // D4: while an app receiver is set, Explore and Signal search do not
+        // follow the attached kind: an Explore here keeps its detection's RTL
+        // gain for an RTL-family app receiver, and the search opens on the
+        // radio it remembers, though only an Airspy is plugged in.
+        function test_attached_kind_is_not_followed_while_a_receiver_is_set() {
+            testContext.setAttachedDeviceSource("airspy");
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            app.pendingRestart = {kind: "explore", remember: false,
+                system: {name: "Exploring", sourceType: "usb", freqMhz: "463.5521", decodeFlag: "-fA", gainDb: 21, trunking: false}};
+            app.finishPendingRestart();
+            compare(decoderHost.sessionState, 1);
+            compare(app.sessionSystem.sourceType, "rtltcp");
+            compare(app.sessionSystem.gainDb, 21, "the detection's gain, not an Airspy's");
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            prefs.searchSourceType = "usb";
+            try {
+                app.openSignalSearch();
+                compare(findChild(app, "signalSearchScreen").sourceType, "usb", "the radio the search remembers");
+            } finally {
+                app.signalSearchOpen = false;
+                prefs.searchSourceType = "";
+            }
+        }
+
+        // Design 9: while an app receiver is set, a card's source line names
+        // no receiver of its own; the receiver line, on a shared title, says
+        // what it was saved on (UI_QT_SAVED_SYSTEM_CARDS).
+        function test_card_source_line_while_a_receiver_is_set() {
+            var row = {sourceType: "rtltcp", freqMhz: "851.5", decodeFlag: "-fp", trunking: false};
+            verify(Util.systemMeta(row, false).indexOf("RTL-TCP") >= 0, "As saved, the server it starts on");
+            verify(Util.systemMeta(row, true).indexOf("RTL-TCP") < 0, "not the receiver it starts on");
+            var home = findChild(app, "homeScreen");
+            verify(!home.appReceiverSet);
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: ""}));
+            verify(home.appReceiverSet, "Home follows the receiver");
+            verify(prefs.setAppReceiver({kind: ""}));
+            verify(!home.appReceiverSet);
+        }
+
+        // ---- Identity stays on the stored rows (D6) ----
+
+        // One system saved on two receivers stays two cards while an app
+        // receiver runs both; a pinned site starts that site, on the receiver.
+        function test_identity_stays_on_the_stored_rows() {
+            addSaved({name: "Metro", rrSid: 9, rrSiteId: 90});
+            var tcp = addSaved({name: "Metro", sourceType: "rtltcp", host: "10.0.0.5", port: 1234, rrSid: 9, rrSiteId: 90});
+            var other = addSaved({name: "Metro", sourceType: "rtltcp", host: "10.0.0.5", port: 1234, rrSid: 9, rrSiteId: 91});
+            tryCompare(savedSystemCards, "totalCount", 2);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            wait(0);
+            compare(savedSystemCards.totalCount, 2, "still two cards: the receivers they were saved on");
+            compare(savedSystems.siblingRows(tcp).length, 2, "the RTL-TCP sites stay one group");
+            var uid = savedSystems.get(other).uid;
+            listenPins.pin("site", uid);
+            try {
+                app.startPin("site", uid);
+                compare(decoderHost.sessionState, 1);
+                compare(app.sessionSystem.uid, uid, "the pinned site");
+                compare(receiverOf(testContext.lastStartArgs()).kind, "airspy", "on the app receiver");
+            } finally {
+                listenPins.unpin("site", uid);
+            }
+        }
+
         // ---- A-B5: an avoided site is edited in its site list ----
 
         function test_avoided_site_edit_opens_its_site_list() {

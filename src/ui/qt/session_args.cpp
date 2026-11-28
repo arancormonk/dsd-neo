@@ -2245,9 +2245,14 @@ SessionArgsBuilder::preflightError(const QVariantMap& map) const {
     if (error == SessionArgsError::None) {
         return {};
     }
-    return {{QStringLiteral("code"), session_args_error_code(error)},
-            {QStringLiteral("category"), session_args_error_owner(error, input, prefs)},
-            {QStringLiteral("message"), message.isEmpty() ? session_args_error_text(error) : message}};
+    QVariantMap refusal{{QStringLiteral("code"), session_args_error_code(error)},
+                        {QStringLiteral("category"), session_args_error_owner(error, input, prefs)},
+                        {QStringLiteral("message"), message.isEmpty() ? session_args_error_text(error) : message}};
+    // As a build refusal carries them: the widths the start's own sentence offers.
+    if (error == SessionArgsError::AmBandwidth) {
+        refusal.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());
+    }
+    return refusal;
 }
 
 QVariantMap

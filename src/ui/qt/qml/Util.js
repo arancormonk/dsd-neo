@@ -546,7 +546,7 @@ function suggestsTrunking(flag, hz) {
 
 // The one-line mono meta under a saved system's name: "851.375 MHz · P25 trunked"
 // on the dongle, "851.375 MHz · RTL-TCP · P25 trunked" on a networked tuner.
-function systemMeta(sys) {
+function systemMeta(sys, appReceiverSet) {
     var parts = []
     if (sys.sourceType === "usb" || sys.sourceType === "airspy" || sys.sourceType === "rtltcp") {
         if (sys.freqMhz && sys.freqMhz.length > 0)
@@ -560,7 +560,9 @@ function systemMeta(sys) {
         // A saved-system card whose title another card shares names its
         // receiver on a line of its own (receiverLabel: "USB", "USB serial",
         // "RTL-TCP host:port", "Airspy serial"), which says RTL-TCP itself.
-        if (sys.sourceType === "rtltcp" && !sys.receiverLabel)
+        // Issue #924: none while an app receiver (@p appReceiverSet) is set,
+        // which the card starts on instead of the one it was saved with.
+        if (sys.sourceType === "rtltcp" && !sys.receiverLabel && !appReceiverSet)
             parts.push("RTL-TCP")
         var decode = decodeLabel(sys.decodeFlag)
         parts.push(sys.trunking ? decode + " trunked" : decode)

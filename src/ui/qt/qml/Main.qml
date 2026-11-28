@@ -177,19 +177,22 @@ Window {
             // acceptedStart pref pair) but holds no start to repeat, so
             // Reconnect only asks for that receiver again; the notice says to
             // start it after.
+            // Issue #924: by the serial that session's start was accepted with.
             if (receiverEnded)
-                decoderHost.requestLocalDeviceAccessForSource(receiverHealth.source);
+                decoderHost.requestLocalDeviceAccessForSource(receiverHealth.source, adoptedDeviceSerial());
             return;
         }
         // The attempt itself, not just its kind: a failed Signal search start
         // is retried as a search, and an Explore-here start as that frequency.
-        // It replaces any restart waiting, a roam's included (#786).
+        // It replaces any restart waiting, a roam's included (#786). Issue
+        // #924: the map as it was given (input), never the one the app
+        // receiver made of it, so the retry runs on the receiver set now.
         cancelPendingRestart("retry");
         pendingRestart = {
             kind: attemptedSource.kind,
             uid: attemptedSource.uid,
             companions: attemptedSource.companions || [],
-            system: attemptedSource.system,
+            system: attemptedSource.input || attemptedSource.system,
             remember: attemptedSource.remember !== false
         };
         if (decoderHost.sessionState === 4)
@@ -212,29 +215,84 @@ Window {
         if (showFailure && attemptedSource && attemptedSource.kind === kind && uid.length > 0 && attemptedSource.uid === uid)
             dismissFailureCard();
     }
+    /**
+     * Issue #924 (design 7): whether the failure on the card is the
+     * receiver's own, at run time rather than a refusal: the access request a
+     * start waits on (no such device, access denied), an RTL-TCP server the
+     * session could not reach (kinds 1-4), a receiver that could not be
+     * opened (kind 7), or a USB receiver the start could not take (kinds
+     * 10-14, android/run_status.h).
+     */
+    function receiverFailedAtRun(attempt) {
+        if (mainRoot.startError.length > 0)
+            return false;
+        if (mainRoot.usbAccessText.length > 0)
+            return true;
+        var kind = decoderHost ? decoderHost.inputFailureKind || 0 : 0;
+        if (kind >= 1 && kind <= 4)
+            return attempt.system.sourceType === "rtltcp";
+        return kind === 7 || (kind >= 10 && kind <= 14);
+    }
+    /**
+     * Where the failure card's Edit source mends the failed attempt (design
+     * 7): "sites" for an avoided site, whose avoid only its site list clears
+     * (A-B5); on a start the app receiver ran, "receiver" (Settings'
+     * Receiver sheet) for its refusals and its failures at run time and
+     * "appExtras" (Settings' Extra decoder arguments) for what the app's own
+     * options refused; "item" (what was started, in its own editor) for
+     * anything else, and for every start As saved.
+     */
+    function failureRepair() {
+        var attempt = attemptedSource;
+        if (attempt.category === "sites")
+            return "sites";
+        if (attempt.overridden !== true)
+            return "item";
+        if (attempt.category === "receiver" || mainRoot.receiverFailedAtRun(attempt))
+            return "receiver";
+        return attempt.category === "appExtras" ? "appExtras" : "item";
+    }
+    /**
+     * Settings, idle, where @p repair ("receiver" or "appExtras") is mended:
+     * the Receiver sheet open over its row, or the Extra decoder arguments,
+     * each brought into view by the screen that owns it once it shows.
+     */
+    function openSettingsFor(repair) {
+        currentTab = 2;
+        var reveal = repair === "receiver" ? "revealReceiver" : "revealExtraArgs";
+        if (typeof settingsRoot[reveal] === "function")
+            Qt.callLater(function () {
+                settingsRoot[reveal](true);
+            });
+    }
     function editFailedSource() {
         cancelPendingRestart("edit");
         if (!attemptedSource)
             return;
-        if (attemptedSource.category === "sites") {
-            // A-B5: an avoided site's avoid is cleared in its site list; the
-            // wizard has no control for it.
+        var repair = mainRoot.failureRepair();
+        // What was started, as it was given: never the map the app receiver made of it.
+        var input = attemptedSource.input || attemptedSource.system;
+        if (repair === "receiver" || repair === "appExtras") {
+            mainRoot.openSettingsFor(repair);
+        } else if (repair === "sites") {
             var site = savedSystems.rowForUid(attemptedSource.uid);
             if (site < 0)
                 startError = qsTr("This source was removed. Choose another saved source.");
             else
                 mainRoot.openSiteChooser(site);
-        } else if (attemptedSource.system && attemptedSource.system.signalSearch) {
+        } else if (input && input.signalSearch) {
             // A failed search is edited where it was set up.
-            mainRoot.openSignalSearchOn(attemptedSource.system);
-        } else if (attemptedSource.kind === "explore" && attemptedSource.system && attemptedSource.remember === false) {
+            mainRoot.openSignalSearchOn(input);
+        } else if (attemptedSource.kind === "explore" && input && attemptedSource.remember === false) {
             // A failed Explore here is edited as that attempt: its receiver
             // and frequency, still not where Explore resumes.
-            openExploreSetupOn(attemptedSource.system);
+            openExploreSetupOn(input);
         } else if (attemptedSource.kind === "explore") {
             openExploreSetup();
         } else {
-            var row = attemptedSource.kind === "scan" ? scanLists.rowForUid(attemptedSource.uid) : savedSystems.rowForUid(attemptedSource.uid);
+            // A companion list a start refused is edited itself.
+            var uid = attemptedSource.repairUid || attemptedSource.uid;
+            var row = attemptedSource.kind === "scan" ? scanLists.rowForUid(uid) : savedSystems.rowForUid(uid);
             if (row < 0) {
                 startError = qsTr("This source was removed. Choose another saved source.");
                 return;
@@ -269,16 +327,17 @@ Window {
     }
     // #786: why a restart waiting is given up. A user decision -- another
     // start ("start"), Retry ("retry"), a restore ("restore"), a close for a
-    // restart ("close"), the failure card's X ("dismiss") or a failed session
-    // ("failed") -- replaces any restart, a GPS roam's too, which it cancels
-    // through siteRoaming. Incidental navigation -- Back ("back"), any input
-    // the site chooser's guard sees ("interaction"), opening the sites
-    // ("sites"), moving between screens ("navigate"), Edit source ("edit") or
-    // the window closing ("window") -- gives up a site restart the user asked
-    // for but leaves a roam's, which ends only through siteRoaming. "roamStart"
-    // is the roam's own start, which clears what is left of it. No reason is
-    // a user decision.
-    readonly property var roamCancellingReasons: ["start", "retry", "restore", "close", "dismiss", "failed"]
+    // restart ("close"), the failure card's X ("dismiss"), a failed session
+    // ("failed") or (issue #924) an app receiver that moves the start waiting
+    // on USB access to another receiver ("receiver") -- replaces any restart,
+    // a GPS roam's too, which it cancels through siteRoaming. Incidental
+    // navigation -- Back ("back"), any input the site chooser's guard sees
+    // ("interaction"), opening the sites ("sites"), moving between screens
+    // ("navigate"), Edit source ("edit") or the window closing ("window") --
+    // gives up a site restart the user asked for but leaves a roam's, which
+    // ends only through siteRoaming. "roamStart" is the roam's own start,
+    // which clears what is left of it. No reason is a user decision.
+    readonly property var roamCancellingReasons: ["start", "retry", "restore", "close", "dismiss", "failed", "receiver"]
     function cancelPendingRestart(reason) {
         var why = reason || "start";
         if (roamCancellingReasons.indexOf(why) >= 0)
@@ -590,13 +649,21 @@ Window {
         if (request.kind === "explore") {
             if (request.system && request.system.signalSearch) {
                 // A search starts from its screen: its ranges are armed there.
-                mainRoot.openSignalSearchOn(request.system);
+                // Issue #924: As saved, on the receiver it remembers, which a
+                // search started on an app receiver did not change.
+                if (mainRoot.appReceiverSet)
+                    mainRoot.openSignalSearchOn(request.system);
+                else
+                    mainRoot.openSignalSearch();
                 signalSearchScreen.startSearch();
             } else if (request.system && request.remember === false) {
                 // Explore here: that detection's frequency, without becoming
-                // where Explore resumes, on the receiver attached now.
+                // where Explore resumes, on the receiver attached now. Issue
+                // #924: the detection as it was found is the attempt Retry
+                // repeats, whatever receiver this start resolves it to.
                 mainRoot.startWithMap(mainRoot.onAttachedReceiver(request.system), -1, false, {
-                    remember: false
+                    remember: false,
+                    input: request.system
                 });
             } else {
                 startExploring();
@@ -619,21 +686,39 @@ Window {
         return "";
     }
     /**
+     * Issue #924: start attempt @p fields ({kind, uid, input, ...}) as the
+     * failure card reads it. input is the map as it was given, which Retry
+     * starts again; system the map the start runs, on the app receiver while
+     * one is set, which the card names; overridden whether the app receiver
+     * replaced its receiver; category who mends its refusal, "" until one is
+     * known (failureRepair()).
+     */
+    function attemptOf(fields) {
+        var input = fields.input || fields.system || null;
+        return Object.assign({
+            companions: [],
+            remember: true,
+            category: "",
+            system: input ? sessionArgs.withAppReceiver(input) : null,
+            overridden: !!input && sessionArgs.appReceiverApplies(input)
+        }, fields, {
+            input: input
+        });
+    }
+    /**
      * Refuse a start the way a failed start is shown: on Home's failure card,
      * scrolled into view even over a failure already there (a pin can be
      * tapped with the body scrolled). @p attempt ({kind: "saved"|"scan", uid,
-     * system}, or null when nothing is left to name) is what the card's Retry
-     * asks again and its Edit source opens. The refused start is the newest
-     * one, so a start still waiting (on USB access, or on the decoder to idle)
-     * is dropped and cannot run after it. Callers check the transition guard
+     * input}, or null when nothing is left to name) is what the card's Retry
+     * asks again and its Edit source opens: its category, when it has one,
+     * says where (failureRepair()). The refused start is the newest one, so a
+     * start still waiting (on USB access, or on the decoder to idle) is
+     * dropped and cannot run after it. Callers check the transition guard
      * first.
      */
     function refuseStart(message, attempt) {
         dropPendingStarts("start");
-        attemptedSource = attempt ? Object.assign({
-            companions: [],
-            remember: true
-        }, attempt) : null;
+        attemptedSource = attempt ? mainRoot.attemptOf(attempt) : null;
         // As startWithMap() does for a new attempt: a finished replay's card
         // goes with the attempt it names, or its Play again would retry this
         // refused target. The session bookkeeping it also resets stays, since
@@ -686,7 +771,11 @@ Window {
         if (state === 1 || state === 2 || state === 4)
             decoderHost.stop();
     }
-    /** Explore here: the detection's own receiver settings, mode and gain. */
+    /**
+     * Explore here: the detection's own receiver settings, mode and gain, as
+     * systemForHit() recorded them (R3#9): its start resolves them against
+     * the receiver attached now, and Retry against the one attached then.
+     */
     function exploreHereSystem(hit, screenSource) {
         var source = mainRoot.sessionSystem && mainRoot.sessionSystem.signalSearch ? mainRoot.sessionSystem : screenSource;
         var system = Object.assign({}, signalSearchScreen.searchModel.systemForHit(hit, source));
@@ -695,7 +784,7 @@ Window {
         delete system.signalSearch;
         delete system.searchUnresolved;
         delete system.uid;
-        return mainRoot.onAttachedReceiver(system);
+        return system;
     }
     /**
      * A copy of @p system on receiver kind @p kind, keeping the settings that
@@ -740,13 +829,162 @@ Window {
     function onAttachedReceiver(system) {
         return mainRoot.onReceiver(system, mainRoot.effectiveSource(system.sourceType));
     }
+
+    // ---- Issue #924: the app receiver ----
+    // The receiver Settings sets for every radio start ({kind, rtlSerial,
+    // host, port, airspy, damaged}), read once per change; none where prefs
+    // has no such reading.
+    readonly property var appReceiver: prefs.appReceiver || ({})
+    // Whether one is set, a damaged one included: a radio start then runs on
+    // it, or is refused for it.
+    readonly property bool appReceiverSet: appReceiver.damaged === true || String(appReceiver.kind || "").length > 0
+    onAppReceiverChanged: mainRoot.dropStartOnOtherReceiver()
+    /** Whether @p kind is a radio, the sources an app receiver stands in for. */
+    function radioKind(kind) {
+        return kind === "usb" || kind === "airspy" || kind === "rtltcp";
+    }
+    // The receiver the session runs on ({kind, rtlSerial, host, port,
+    // airspy}): as the argv its start was accepted with names it (the start
+    // result's receiver), kept with the accepted start
+    // (prefs.acceptedStartReceiver) for a recreated Activity, and checked once
+    // against the engine's own options (reconcileSessionReceiver()). Never the
+    // app receiver as it is now, which is the next start's. {} before any.
+    property var sessionReceiver: ({})
+    // Until the engine's options have been read once against it: "start"
+    // from a start's acceptance here, "adopted" from a recreated Activity's
+    // taking the session up, else "".
+    property string sessionReceiverCheck: ""
+    /**
+     * The fields a system map names radio @p receiver ({kind, ...}) by: its
+     * kind and the dongle's serial, the Airspy's settings or the server; {}
+     * for no radio.
+     */
+    function receiverFields(receiver) {
+        var kind = receiver ? String(receiver.kind || "") : "";
+        if (kind === "usb")
+            return {sourceType: kind, rtlSerial: String(receiver.rtlSerial || "")};
+        if (kind === "airspy")
+            return {sourceType: kind, airspy: Object.assign({}, receiver.airspy || {})};
+        if (kind === "rtltcp")
+            return {sourceType: kind, host: String(receiver.host || ""), port: Number(receiver.port) || 0};
+        return {};
+    }
+    /**
+     * @p row, a map of the session's taken from a stored row (its start, a
+     * squelch or profile save, a wizard edit, a recreation), on the receiver
+     * the session runs on (onReceiver(), then its fields): the monitor, the
+     * operator's hold and Save as system name that one (A-B2). A row off a
+     * radio, or a session with no radio receiver, is left as it is.
+     */
+    function withSessionReceiver(row) {
+        var fields = mainRoot.receiverFields(mainRoot.sessionReceiver);
+        if (!row || !mainRoot.radioKind(row.sourceType) || !fields.sourceType)
+            return row;
+        return Object.assign(mainRoot.onReceiver(row, fields.sourceType), fields);
+    }
+    /** What tells start map @p sys's receiver apart: whether the app receiver applies, the kind, device and settings. */
+    function receiverIdentity(sys) {
+        return JSON.stringify([sessionArgs.appReceiverApplies(sys), sys.sourceType || "", mainRoot.wantedDeviceSerial(sys),
+                               sys.host || "", Number(sys.port) || 0, sys.airspy || {}]);
+    }
+    /**
+     * Design 5: a new app receiver drops a start waiting on USB access that
+     * it would move to another receiver (As saved to one set included), with
+     * what that start carries (a roam's transaction, a search's arm, its
+     * companions, its one-time hold), so a grant that lands later starts
+     * nothing. A wait it leaves on the same receiver keeps waiting.
+     */
+    function dropStartOnOtherReceiver() {
+        if (!mainRoot.awaitingUsbAccess || !mainRoot.pendingStart)
+            return;
+        if (mainRoot.receiverIdentity(sessionArgs.withAppReceiver(mainRoot.pendingStart)) !== mainRoot.pendingStartReceiver)
+            mainRoot.dropPendingStarts("receiver");
+    }
+    /**
+     * Note the receiver a start was accepted on, @p receiver (the start
+     * result's): the session's from now, kept with the accepted start, and
+     * not yet checked against the engine's options.
+     */
+    function noteSessionReceiver(receiver) {
+        mainRoot.sessionReceiver = receiver || ({});
+        prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
+        mainRoot.sessionReceiverCheck = "start";
+    }
+    /**
+     * R4#2: once the session runs and the engine's options are known, the
+     * receiver its accepted start named is checked against what the engine
+     * configured: the kind, an RTL-TCP server, an Airspy's settings (its
+     * configured serial, so "any" stays any). A field the options do not
+     * give (an RTL-SDR's serial) keeps the start's. Options that name
+     * another kind than a start made here (no argv the app builds gives a
+     * running session that) leave its receiver as it is; a session a
+     * recreated Activity took up takes their kind over a record that may be
+     * older. The session's maps follow.
+     */
+    function reconcileSessionReceiver() {
+        if (mainRoot.sessionReceiverCheck.length === 0 || decoderHost.sessionState !== 2 || !metrics.optionsKnown)
+            return;
+        var adopted = mainRoot.sessionReceiverCheck === "adopted";
+        mainRoot.sessionReceiverCheck = "";
+        var running = metrics.radioSource || {};
+        var was = mainRoot.sessionReceiver || {};
+        if (!mainRoot.radioKind(running.sourceType) || (!adopted && running.sourceType !== was.kind))
+            return;
+        var receiver = {
+            kind: running.sourceType,
+            rtlSerial: running.sourceType === was.kind ? String(was.rtlSerial || "") : "",
+            host: running.sourceType === "rtltcp" ? String(running.host || "") : "",
+            port: running.sourceType === "rtltcp" ? Number(running.port) || 0 : 0,
+            airspy: running.sourceType === "airspy" ? mainRoot.configuredAirspy(metrics.airspy || {}) : {}
+        };
+        mainRoot.sessionReceiver = receiver;
+        prefs.acceptedStartReceiver = receiver;
+        mainRoot.sessionSystem = mainRoot.withSessionReceiver(mainRoot.sessionSystem);
+        mainRoot.pausedScanSystem = mainRoot.withSessionReceiver(mainRoot.pausedScanSystem);
+    }
+    /** The Airspy settings the engine configured (metrics.airspy), as the receiver's text values. */
+    function configuredAirspy(configured) {
+        var airspy = {};
+        for (var key of ["serial", "sample_rate", "gain_mode", "sensitivity_gain", "linearity_gain", "lna_gain",
+                         "mixer_gain", "vga_gain", "lna_agc", "mixer_agc", "bias_tee"]) {
+            if (configured[key] !== undefined)
+                airspy[key] = String(configured[key]);
+        }
+        return airspy;
+    }
+    /** The USB serial the session's start was accepted with, for a Reconnect after a recreation; empty for any device. */
+    function adoptedDeviceSerial() {
+        var receiver = mainRoot.sessionReceiver || {};
+        if (receiver.kind !== receiverHealth.source)
+            return "";
+        return receiver.kind === "airspy" ? String((receiver.airspy || {}).serial || "") : receiver.kind === "usb" ? String(receiver.rtlSerial || "") : "";
+    }
+    /**
+     * What Save as system opens the wizard on from the Spectrum: the
+     * session's map, or for one that has none (an Explore session a recreated
+     * Activity took up, A-B2b) an Explore map on the session's receiver.
+     */
+    function foundSessionSystem() {
+        if (mainRoot.sessionSystem)
+            return mainRoot.sessionSystem;
+        return Object.assign(mainRoot.exploreSystem("", "", 0, ""), mainRoot.receiverFields(mainRoot.sessionReceiver));
+    }
     /** Open Signal search on the receiver @p system ran on, resolved against the one attached now. */
     function openSignalSearchOn(system) {
         signalSearchScreen.seed(mainRoot.effectiveSource(system.sourceType || "usb") || "usb", system.host || prefs.searchHost || "192.168.1.10", system.port || prefs.searchPort || 1234);
         mainRoot.signalSearchOpen = true;
     }
     // The system map waiting for USB access and its row (-1 for exploration).
+    // Issue #924: the map as it was given, never the one the app receiver
+    // made of it, so the grant resolves it again, with the attempt it came
+    // from (pendingStartInput, the detection of an Explore here), the
+    // receiver kind it asked access for and what tells that receiver apart
+    // (receiverIdentity()). Each is set with every wait, and read only while
+    // pendingStart is.
     property var pendingStart: null
+    property var pendingStartInput: null
+    property string pendingStartSource: ""
+    property string pendingStartReceiver: ""
     property int pendingStartRow: -1
     // Issue #697: the other scan lists the waiting start scans with its own,
     // by uid: the grant starts the lists as they are saved then.
@@ -1312,6 +1550,7 @@ Window {
             scanLists.touch(scanLists.rowForUid(prefs.lastStartedUid));
         else if (mainRoot.sessionStartKind === "saved")
             savedSystems.touch(savedSystems.rowForUid(prefs.lastStartedUid));
+        mainRoot.reconcileSessionReceiver();
     }
     Connections {
         target: decoderHost
@@ -1366,6 +1605,9 @@ Window {
                 mainRoot.lastExploreFreqMhz = Util.mhzValueText(metrics.centerFreqHz);
         }
         function onControlChanged() {
+            // Issue #924: a session's receiver is checked once, on the first
+            // options the engine publishes after its initialization.
+            mainRoot.reconcileSessionReceiver();
             mainRoot.syncOperatorHold();
         }
     }
@@ -1413,11 +1655,16 @@ Window {
         mainRoot.sessionStartUid = prefs.acceptedStartUid || "";
         mainRoot.sessionStartCompanions = mainRoot.sessionStartKind === "scan" ? prefs.acceptedStartCompanions : [];
         mainRoot.sessionCompanions = mainRoot.scanListsAt(mainRoot.sessionStartCompanions);
+        // Issue #924: the receiver it was accepted on, never the app
+        // receiver as it is now; its maps run on it. A record that names no
+        // start names no receiver either.
+        mainRoot.sessionReceiver = mainRoot.sessionStartKind.length > 0 ? prefs.acceptedStartReceiver || ({}) : ({});
+        mainRoot.sessionReceiverCheck = "adopted";
         if (mainRoot.sessionStartKind === "scan") {
             mainRoot.sessionScanList = true;
             var list = scanLists.getByUid(mainRoot.sessionStartUid);
             if (list && list.uid)
-                mainRoot.sessionSystem = list;
+                mainRoot.sessionSystem = mainRoot.withSessionReceiver(list);
             // As its start was accepted: its lists may have been deleted since, their target files with them.
             mainRoot.sessionTargets = prefs.acceptedStartTargets;
         } else if (mainRoot.sessionStartKind === "explore") {
@@ -1427,10 +1674,11 @@ Window {
         } else if (mainRoot.sessionStartKind === "saved" && mainRoot.sessionStartUid.length > 0) {
             var sys = savedSystems.getByUid(mainRoot.sessionStartUid);
             if (sys && sys.uid) {
-                mainRoot.sessionSystem = sys;
+                mainRoot.sessionSystem = mainRoot.withSessionReceiver(sys);
                 mainRoot.sessionRow = savedSystems.rowForUid(sys.uid);
             }
         }
+        mainRoot.reconcileSessionReceiver();
         mainRoot.syncOperatorHold();
         // #786: a session this window did not start never arms GPS roaming,
         // and says so.
@@ -1438,10 +1686,14 @@ Window {
     }
 
     // The receiver an Explore map stands on when the operator takes the tuner:
-    // the session map's, or with none (a session the UI could not name) the
-    // running input's own, so the pill and Save as system match the receiver
-    // rather than assume a USB one. Off a radio there is none to name.
+    // the session's (issue #924), else the session map's, or with none (a
+    // session the UI could not name) the running input's own, so the pill and
+    // Save as system match the receiver rather than assume a USB one. Off a
+    // radio there is none to name.
     function heldReceiver(map) {
+        var running = mainRoot.receiverFields(mainRoot.sessionReceiver);
+        if (running.sourceType)
+            return running;
         if (map && map.sourceType)
             return map;
         return metrics.radioSource || {};
@@ -1584,7 +1836,8 @@ Window {
             var row = mainRoot.pendingStartRow;
             var scan = mainRoot.pendingScanList;
             var options = {
-                remember: mainRoot.pendingStartRemember
+                remember: mainRoot.pendingStartRemember,
+                input: mainRoot.pendingStartInput
             };
             var companionUids = mainRoot.pendingStartCompanions;
             mainRoot.pendingStartCompanions = [];
@@ -1722,7 +1975,7 @@ Window {
             mainRoot.refuseStart(refusal, refused ? {
                 kind: "saved",
                 uid: uid,
-                system: refused,
+                input: refused,
                 category: refused.avoidSite && savedSystems.siblingRows(row).length > 0 ? "sites" : "item"
             } : null);
             return;
@@ -1756,7 +2009,7 @@ Window {
             mainRoot.startScanByUid(uid, [], "");
         else if (kind === "search")
             mainRoot.openSignalSearch();
-        else if (kind === "explore" && prefs.exploreSourceType.length > 0)
+        else if (kind === "explore" && mainRoot.exploreReady)
             mainRoot.startExploring();
         else if (kind === "explore")
             mainRoot.openExploreSetup();
@@ -1868,7 +2121,7 @@ Window {
                 kind: "scan",
                 uid: uid,
                 companions: companionUids,
-                system: list
+                input: list
             });
             return;
         }
@@ -1920,6 +2173,13 @@ Window {
      * the expectations to the host, through a USB-access wait too, and tells
      * siteRoaming what came of it. A start a user stop or leaving the
      * foreground superseded shows nothing: siteRoaming says what follows.
+     *
+     * Issue #924: the start runs on the app receiver while one is set
+     * (sessionArgs.withAppReceiver()), and is refused before any USB request
+     * when that receiver cannot run it (startRefusal()). @a options.input is
+     * the attempt @a sys was made from (an Explore here's detection, before
+     * the attached receiver was chosen for it), what Retry and Edit source
+     * take up; @a sys itself when not given.
      */
     function startWithMap(sys, row, scan, options) {
         var was = mainRoot.sessionStarting;
@@ -1930,13 +2190,73 @@ Window {
             mainRoot.sessionStarting = was;
         }
     }
+    /**
+     * Issue #924 (design 6): why the start of @p map is refused before any
+     * USB request, as {error, errorText, bandwidthChoices, category, uid}
+     * (for a scan, error is the sentence itself), or null. A saved system,
+     * Explore or a search: the app receiver's refusals (a damaged choice, an
+     * option its replaced start cannot carry) and what the receiver it runs
+     * on cannot do (a serial or server it cannot name, the frequency, AM,
+     * TETRA). A scan: each of its lists' own checks, on the receiver it runs
+     * on (an Airspy's tuning range over every target among them); uid names
+     * the list refused, which Edit source opens.
+     */
+    function startRefusal(map, scan, companions) {
+        if (!scan) {
+            var refused = sessionArgs.preflightError(map);
+            return refused.code ? {error: refused.code, errorText: refused.message, bandwidthChoices: refused.bandwidthChoices,
+                                   category: refused.category || "item", uid: map.uid || ""} : null;
+        }
+        for (var list of [map].concat(companions)) {
+            var verdict = scanListStarter.validate(list);
+            if (!verdict.ok)
+                return {error: verdict.error, category: verdict.category || "item", uid: list.uid || ""};
+        }
+        return null;
+    }
+    // Issue #924: the start errors whose own sentence says what to change.
+    readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "receiver-damaged", "receiver-option",
+                                           "receiver-args", "airspy-frequency"]
+    /**
+     * The sentence for a refused start of system @p name, from the verdict
+     * @p built ({error, errorText, bandwidthChoices}) the build or the
+     * preflight gave: the rejected field, never a prohibited argument or a
+     * key.
+     */
+    function startErrorText(built, name) {
+        if (built.error === "frequency")
+            return qsTr("“%1” has no valid frequency. Edit the source to correct it.").arg(name);
+        if (built.error === "ppm")
+            return qsTr("“%1” has an invalid PPM correction. Edit the source to correct it.").arg(name);
+        if (built.error === "hangtime")
+            return qsTr("Enter hang time in seconds from 0 to 30.");
+        if (built.error === "encryption")
+            return qsTr("“%1” has an invalid decryption configuration. Edit the source to correct it.").arg(name);
+        if (built.error === "unsafe-option")
+            return qsTr("The session contains a prohibited extra option or grouped short options. Remove prohibited options and write each short option separately.");
+        if (built.error === "am-needs-radio")
+            return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
+        if (["call-recording-option", "call-recording-static-wav", "iq-stream-extra", "extra-incomplete", "rtl-serial",
+             "stop-generation"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
+            return built.errorText;
+        if (built.error === "recording-missing")
+            return qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(name);
+        if (built.error === "tetra-needs-iq")
+            return qsTr("“%1” decodes TETRA, which needs a radio source or a symbol capture (.bin): network audio and audio files arrive already demodulated. Edit the source to correct it.").arg(name);
+        // Every radio decodes TETRA only at 72 kHz, which App default runs at.
+        if (built.error === "tetra-rate")
+            return qsTr("“%1” decodes TETRA, which needs a bandwidth of 72 kHz. Set the source's bandwidth to 72 kHz, or choose App default.").arg(name);
+        if (built.error === "am-bandwidth")
+            return Util.fill(qsTr("“%1” decodes AM, whose 6 kHz channel needs a DSP bandwidth of 8 kHz or more. Set the source's bandwidth, or the default bandwidth in Settings, to %2 kHz."), [name, built.bandwidthChoices]);
+        return qsTr("The session options are invalid. Review them before starting.");
+    }
     // startWithMap()'s body.
-    function startSession(sys, row, scan, options) {
+    function startSession(map, row, scan, options) {
         var roam = !scan && options && options.roam ? options.roam : null;
         cancelPendingRestart(roam ? "roamStart" : "start");
         mainRoot.awaitingSessionInitialized = false;
         mainRoot.sessionReachedRunning = false;
-        if (!sys || !sys.sourceType) {
+        if (!map) {
             if (roam)
                 siteRoaming.noteStartResult(roam.roamId, {
                     ok: false,
@@ -1952,15 +2272,36 @@ Window {
             return list.uid;
         });
         var holdTarget = scan && options && options.holdTarget ? String(options.holdTarget) : "";
+        // Issue #924: the map on the receiver it runs on, which the failure
+        // card, the USB gate and the host's start all read; the map as given
+        // is what the attempt keeps for Retry, a wait for its grant, and the
+        // session for what it saves.
+        var sys = sessionArgs.withAppReceiver(map);
         var previousSource = attemptedSource;
-        attemptedSource = {
+        attemptedSource = mainRoot.attemptOf({
             kind: scan ? "scan" : row < 0 ? "explore" : "saved",
-            uid: sys.uid || "",
+            uid: map.uid || "",
             companions: companionUids,
+            input: Object.assign({}, options && options.input ? options.input : map),
             system: Object.assign({}, sys),
             remember: remember
-        };
+        });
         completionMessage = "";
+        var refusal = mainRoot.startRefusal(map, scan, companions);
+        if (refusal) {
+            if (roam)
+                siteRoaming.noteStartResult(roam.roamId, {
+                    ok: false,
+                    started: false
+                });
+            if (sys.signalSearch)
+                mainRoot.abandonSignalSearchStart();
+            mainRoot.refuseStart(scan ? refusal.error : mainRoot.startErrorText(refusal, map.name), Object.assign({}, attemptedSource, {
+                category: refusal.category,
+                repairUid: refusal.uid
+            }));
+            return;
+        }
         var wantedSerial = mainRoot.wantedDeviceSerial(sys);
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
@@ -1975,7 +2316,10 @@ Window {
             mainRoot.dismissedFailure = "";
             mainRoot.startError = "";
             mainRoot.awaitingUsbAccess = true;
-            mainRoot.pendingStart = sys;
+            mainRoot.pendingStart = map;
+            mainRoot.pendingStartInput = options && options.input ? options.input : null;
+            mainRoot.pendingStartSource = sys.sourceType;
+            mainRoot.pendingStartReceiver = mainRoot.receiverIdentity(sys);
             mainRoot.pendingStartRow = row;
             mainRoot.pendingScanList = !!scan;
             mainRoot.pendingStartCompanions = companionUids;
@@ -2018,38 +2362,11 @@ Window {
         }
         if (!built.ok) {
             // Match the rejected field without exposing a prohibited argument or a key.
-            if (scan) {
-                mainRoot.startError = built.error;
-            } else if (built.error === "frequency") {
-                mainRoot.startError = qsTr("“%1” has no valid frequency. Edit the source to correct it.").arg(sys.name);
-            } else if (built.error === "ppm") {
-                mainRoot.startError = qsTr("“%1” has an invalid PPM correction. Edit the source to correct it.").arg(sys.name);
-            } else if (built.error === "hangtime") {
-                mainRoot.startError = qsTr("Enter hang time in seconds from 0 to 30.");
-            } else if (built.error === "encryption") {
-                mainRoot.startError = qsTr("“%1” has an invalid decryption configuration. Edit the source to correct it.").arg(sys.name);
-            } else if (built.error === "unsafe-option") {
-                mainRoot.startError = qsTr("The session contains a prohibited extra option or grouped short options. Remove prohibited options and write each short option separately.");
-            } else if (built.error === "am-needs-radio") {
-                mainRoot.startError = qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(sys.name);
-            } else if (built.error === "call-recording-option" || built.error === "call-recording-static-wav"
-                       || built.error === "iq-stream-extra" || built.error === "extra-incomplete"
-                       || built.error === "rtl-serial") {
-                mainRoot.startError = built.errorText;
-            } else if (built.error === "recording-missing") {
-                mainRoot.startError = qsTr("The recording for “%1” is missing. Edit the system and choose its recording again.").arg(sys.name);
-            } else if (built.error === "tetra-needs-iq") {
-                mainRoot.startError = qsTr("“%1” decodes TETRA, which needs a radio source or a symbol capture (.bin): network audio and audio files arrive already demodulated. Edit the source to correct it.").arg(sys.name);
-            } else if (built.error === "tetra-rate") {
-                // Every radio decodes TETRA only at 72 kHz, which App default runs at.
-                mainRoot.startError = qsTr("“%1” decodes TETRA, which needs a bandwidth of 72 kHz. Set the source's bandwidth to 72 kHz, or choose App default.").arg(sys.name);
-            } else if (built.error === "stop-generation") {
-                mainRoot.startError = built.errorText;
-            } else if (built.error === "am-bandwidth") {
-                mainRoot.startError = Util.fill(qsTr("“%1” decodes AM, whose 6 kHz channel needs a DSP bandwidth of 8 kHz or more. Set the source's bandwidth, or the default bandwidth in Settings, to %2 kHz."), [sys.name, built.bandwidthChoices]);
-            } else {
-                mainRoot.startError = qsTr("The session options are invalid. Review them before starting.");
-            }
+            mainRoot.startError = scan ? built.error : mainRoot.startErrorText(built, sys.name);
+            // Issue #924: who mends it (failureRepair()).
+            attemptedSource = Object.assign({}, attemptedSource, {
+                category: built.category || "item"
+            });
             return;
         }
         // Side effects only after the host accepts: a refused start must not
@@ -2074,8 +2391,12 @@ Window {
             return;
         }
         mainRoot.exploring = (row < 0) && !sys.signalSearch;
-        mainRoot.sessionSystem = sys;
-        mainRoot.sessionTuning = talkgroupSave.tuningOf(sys);
+        // Issue #924: the session's map is the one given, on the receiver
+        // its argv named; a talkgroup list it saves is attached by the
+        // tuning stored with it, whatever receiver it ran on.
+        mainRoot.noteSessionReceiver(built.receiver);
+        mainRoot.sessionSystem = mainRoot.withSessionReceiver(map);
+        mainRoot.sessionTuning = talkgroupSave.tuningOf(map);
         mainRoot.sessionScanList = !!scan;
         var startExploring = !scan && (row < 0) && !sys.signalSearch;
         mainRoot.sessionStartKind = scan ? "scan" : startExploring ? "explore" : "saved";
@@ -2144,10 +2465,30 @@ Window {
      * over what the host sees plugged in. Every Explore and Signal search entry
      * goes through here, so a remembered RTL dongle with only an Airspy attached
      * (or the reverse) starts on the Airspy everywhere, and rtl_tcp stays put.
+     * Issue #924 (D4): not while an app receiver is set, which every one of
+     * those starts runs on instead: the remembered one stays as it is.
      */
     function effectiveSource(remembered) {
+        if (mainRoot.appReceiverSet)
+            return remembered;
         return Util.effectiveSource(remembered, String(decoderHost.attachedDeviceSource || ""));
     }
+    // Issue #924 (R4#8): the one decision Home's Explore card, its pin, their
+    // spoken names and the start share: the receiver kind Explore starts on
+    // and whether a tap starts it rather than asking. As saved, the radio
+    // Explore remembers (on the receiver attached now), and a tap starts once
+    // one is remembered. While an app receiver is set, the receiver's kind
+    // (any radio for a damaged one, whose start is refused for it), and a tap
+    // starts once a frequency is remembered: the receiver is already chosen.
+    readonly property string exploreKind: {
+        var remembered = prefs.exploreSourceType || "";
+        if (!mainRoot.appReceiverSet)
+            return mainRoot.radioKind(remembered) ? mainRoot.effectiveSource(remembered) : "";
+        var kind = String(mainRoot.appReceiver.kind || "");
+        return mainRoot.radioKind(kind) ? kind : mainRoot.radioKind(remembered) ? remembered : "usb";
+    }
+    readonly property bool exploreReady: mainRoot.exploreKind.length > 0
+        && (!mainRoot.appReceiverSet || String(prefs.exploreFreqMhz || "").length > 0)
 
     // The Explore-here map an open Explore setup edits (Edit on its failure),
     // or null when the setup edits the remembered answer.
@@ -2172,16 +2513,15 @@ Window {
         mainRoot.exploreSetupOpen = true;
     }
 
-    /** Start an explore session from the remembered source and frequency. */
+    /** Start an explore session from the remembered source and frequency (exploreKind). */
     function startExploring() {
         cancelPendingRestart("start");
-        var source = prefs.exploreSourceType;
-        if (source !== "usb" && source !== "airspy" && source !== "rtltcp") {
+        if (!mainRoot.exploreReady) {
             // Nothing remembered to start from; ask instead of guessing.
             mainRoot.openExploreSetup();
             return;
         }
-        mainRoot.startWithMap(mainRoot.exploreSystem(mainRoot.effectiveSource(source), prefs.exploreHost, prefs.explorePort, prefs.exploreFreqMhz), -1, false);
+        mainRoot.startWithMap(mainRoot.exploreSystem(mainRoot.exploreKind, prefs.exploreHost, prefs.explorePort, prefs.exploreFreqMhz), -1, false);
     }
 
     /**
@@ -2262,7 +2602,9 @@ Window {
         HomeScreen {
             id: homeScreen
             objectName: "homeScreen"
-            exploreSource: mainRoot.effectiveSource(prefs.exploreSourceType)
+            exploreSource: mainRoot.exploreKind
+            exploreReady: mainRoot.exploreReady
+            appReceiverSet: mainRoot.appReceiverSet
             failure: ({
                     message: mainRoot.showFailure ? mainRoot.failureMessage() : "",
                     source: mainRoot.sourceLabel(),
@@ -2271,7 +2613,7 @@ Window {
                 })
             // B1: an Airspy is as much a brokered receiver as an RTL-SDR.
             localDeviceRelevant: !mainRoot.showFailure || !mainRoot.attemptedSource || mainRoot.attemptedSource.system.sourceType === "usb" || mainRoot.attemptedSource.system.sourceType === "airspy"
-            requestedSource: mainRoot.awaitingUsbAccess && mainRoot.pendingStart ? mainRoot.pendingStart.sourceType : decoderHost && decoderHost.localDeviceRequestedSource ? decoderHost.localDeviceRequestedSource : ""
+            requestedSource: mainRoot.awaitingUsbAccess && mainRoot.pendingStart ? mainRoot.pendingStartSource : decoderHost && decoderHost.localDeviceRequestedSource ? decoderHost.localDeviceRequestedSource : ""
             completionMessage: mainRoot.completionMessage
             // #786: a GPS roam that left listening stopped, and the site it left.
             roamNotice: siteRoaming.recoveryNotice
@@ -2420,9 +2762,14 @@ Window {
             // behind, so switching rtltcp -> usb keeps the old host and the
             // setup sheet shows it again as the current setting. An out-of-range
             // port is corrected by AppPrefs' own sanitiser, not by not writing it.
-            prefs.exploreSourceType = sourceType;
-            prefs.exploreHost = host;
-            prefs.explorePort = port;
+            // Issue #924 (design 10): only the frequency while an app receiver
+            // is set, which the start runs on: Explore's own radio is kept for
+            // As saved.
+            if (!mainRoot.appReceiverSet) {
+                prefs.exploreSourceType = sourceType;
+                prefs.exploreHost = host;
+                prefs.explorePort = port;
+            }
             prefs.exploreFreqMhz = freqMhz;
             mainRoot.exploreSetupOpen = false;
             mainRoot.startWithMap(mainRoot.exploreSystem(sourceType, host, port, freqMhz), -1, false);
@@ -2488,7 +2835,7 @@ Window {
         callsPending: mainRoot.sessionStarting
         onSystemProfileSaved: function (uid) {
             if (mainRoot.sessionSavedSystemUid === uid)
-                mainRoot.sessionSystem = savedSystems.getByUid(uid);
+                mainRoot.sessionSystem = mainRoot.withSessionReceiver(savedSystems.getByUid(uid));
         }
         scanTargetName: mainRoot.scanTargetLabel()
         // Issue #697: the list on air, by the name this session knows it by.
@@ -2603,7 +2950,7 @@ Window {
                 mainRoot.syncOperatorHold();
             }
             onSaveAsSystem: function (freqHz) {
-                wizard.openForFound(mainRoot.sessionSystem, Util.mhzValueText(freqHz));
+                wizard.openForFound(mainRoot.foundSessionSystem(), Util.mhzValueText(freqHz));
                 mainRoot.wizardOpen = true;
             }
         }
@@ -2677,10 +3024,13 @@ Window {
         onStart: function (sourceType, host, port, frequency) {
             // Remembered before the start, as Explore's answer is: a start that
             // fails is still the radio the user chose. Its own keys, so a search
-            // never moves where Explore resumes.
-            prefs.searchSourceType = sourceType;
-            prefs.searchHost = host;
-            prefs.searchPort = port;
+            // never moves where Explore resumes. Issue #924 (design 10): not
+            // while an app receiver is set, which the search runs on instead.
+            if (!mainRoot.appReceiverSet) {
+                prefs.searchSourceType = sourceType;
+                prefs.searchHost = host;
+                prefs.searchPort = port;
+            }
             var sys = mainRoot.exploreSystem(sourceType, host, port, frequency);
             sys.signalSearch = true;
             sys.name = qsTr("Signal search");
@@ -2800,7 +3150,8 @@ Window {
                 }
                 // The monitor header reads sessionSystem; without this it keeps
                 // naming and metering the system as it was before the edit.
-                mainRoot.sessionSystem = sys;
+                // Issue #924: still on the receiver the session runs on.
+                mainRoot.sessionSystem = mainRoot.withSessionReceiver(sys);
             }
             if (row >= 0)
                 mainRoot.dismissFailureFor("saved", savedSystems.get(row).uid || "");
@@ -3007,9 +3358,10 @@ Window {
     // Shared by Monitor and Spectrum; opening Radio never allocates the waterfall.
     RadioSettingsPersistence {
         id: radioPersistence
+        objectName: "radioPersistence"
         systemUid: mainRoot.sessionSavedSystemUid
         active: decoderHost.running
-        onSaved: mainRoot.sessionSystem = savedSystems.getByUid(systemUid)
+        onSaved: mainRoot.sessionSystem = mainRoot.withSessionReceiver(savedSystems.getByUid(systemUid))
     }
 
     RadioSheet {

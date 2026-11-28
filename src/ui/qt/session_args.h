@@ -516,7 +516,8 @@ class SessionArgsBuilder : public QObject {
     /**
      * @brief Why @p map cannot start, before any USB request (session_args_preflight_error() with the live prefs): {}
      * when it can, else {code, category, message}: the start result's error code, who fixes it
-     * (session_args_error_owner(): "receiver", "appExtras" or "item") and the sentence to show.
+     * (session_args_error_owner(): "receiver", "appExtras" or "item") and the sentence to show; for "am-bandwidth" also
+     * bandwidthChoices, as the start result carries them.
      */
     Q_INVOKABLE QVariantMap preflightError(const QVariantMap& map) const;
     /** @brief The receiver @p argv runs on; see session_args_receiver_of_args(). */

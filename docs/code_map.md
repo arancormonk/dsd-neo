@@ -26293,6 +26293,24 @@ Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the store
 (`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`, `UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
 and the backup suites cover it.
 
+`Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
+USB request when the preflight does (`startRefusal()`: `preflightError()` for a system, Explore or a search,
+`scanListStarter.validate()` for each list of a scan), through `refuseStart()` with the refusal's category. The USB
+gate, the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
+USB wait (`pendingStart`) and a restart keep the map as given, so Retry and a grant resolve again and a marked map is
+never held. A receiver change drops a USB wait whose receiver it changes (`dropStartOnOtherReceiver()`, reason
+"receiver", which ends a roam). An accepted start's receiver is the start result's `receiver` (`sessionReceiver`, kept
+as `listen/acceptedStartReceiver` for a recreated Activity and checked once against `metrics.radioSource` /
+`metrics.airspy`); every session map taken from a stored row goes through `withSessionReceiver()`, and Save as system
+from the Spectrum and an operator's hold keep its serial (`heldExploreSystem()`, `foundSessionSystem()`).
+`sessionTuning` is the stored tuning, so a talkgroup list attaches. Edit source routes by `failureRepair()`: Settings'
+Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's receiver refusals and run-time receiver
+failures, the app's Extra decoder arguments for its own, an avoided site's site list, else the item's editor. While a
+receiver is set Explore and Signal search do not follow the attached kind and do not overwrite their remembered
+source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`) and the start share one readiness
+rule (`exploreKind`/`exploreReady`); a shared-title card's receiver line reads "Saved on …" (`SavedSystemCards`).
+`UI_QT_QML_MAIN_APP_RECEIVER` covers it.
+
 #### Qt scan-list start path
 
 `scan_lists_model.{h,cpp}` persists list/entry UIDs and saved-system references

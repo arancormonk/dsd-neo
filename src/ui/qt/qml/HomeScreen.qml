@@ -67,6 +67,12 @@ Item {
     // remembered radio resolved against what is plugged in, so the card states
     // what the tap will do.
     property string exploreSource: prefs.exploreSourceType
+    // Whether that tap starts Explore rather than asking where to start
+    // (issue #924, R4#8: Main binds it to the decision its start makes).
+    property bool exploreReady: prefs.exploreSourceType.length > 0
+    // Issue #924: whether an app receiver is set, which every radio card
+    // starts on: a card's source line names no receiver of its own then.
+    property bool appReceiverSet: false
 
     // Re-derives "Heard n minutes ago" once a minute so rows do not go stale.
     property int heardTick: 0
@@ -1378,7 +1384,7 @@ Item {
                             // supporting line leads with the distance (r4 F4).
                             readonly property string placeLineText: compact ? entry.placeLabel : placeText
                             readonly property string siteCountText: entry.siteCount === 1 ? qsTr("1 site") : qsTr("%1 sites").arg(entry.siteCount)
-                            readonly property string sourceText: Util.systemMeta(entry)
+                            readonly property string sourceText: Util.systemMeta(entry, screen.appReceiverSet)
                             // The line under the title: the site count while the site button
                             // is not drawn (either view), then the source. Compact leads with
                             // the distance in Nearest order, a shared title too (r4 F4: the
@@ -1755,7 +1761,7 @@ Item {
                     height: Math.max(96, exploreLabels.implicitHeight + 2 * Theme.cardPadding)
 
                     readonly property string sourceLabel: screen.exploreSource === "rtltcp" ? qsTr("RTL-TCP") : screen.exploreSource === "airspy" ? qsTr("Airspy") : qsTr("USB dongle")
-                    readonly property bool configured: prefs.exploreSourceType.length > 0
+                    readonly property bool configured: screen.exploreReady
 
                     // The whole card is the tap target, More's spot aside (More takes
                     // its own press). Long-press manages the card, as a system card's does.

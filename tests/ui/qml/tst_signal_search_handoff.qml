@@ -180,6 +180,68 @@ Item {
             compare(app.sessionSystem.host, "10.0.0.7");
             verify(!app.exploring);
         }
+        // Issue #924 (design 10, 5): a search on an app receiver runs on it and
+        // leaves the receiver the search remembers alone; a Retry once
+        // Receiver is As saved again starts the search on that remembered one.
+        function test_retry_after_the_app_receiver_is_cleared_reseeds_the_search() {
+            testContext.setUsbBrokered(false);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000AB"}}));
+            try {
+                startSearch();
+                compare(app.sessionSystem.sourceType, "airspy", "the search runs on the app receiver");
+                compare(app.sessionSystem.airspy.serial, "00000000000000AB");
+                compare(prefs.searchSourceType, "rtltcp", "what the search remembers is kept");
+                compare(prefs.searchHost, "10.0.0.7");
+                testContext.setLifecycleFailure("Airspy: device not found");
+                testContext.setLifecyclePhase(4);
+                screen().requestClose();
+                verify(prefs.setAppReceiver({kind: ""}));
+                app.retrySource();
+                tryCompare(decoderHost, "sessionState", 1);
+                verify(app.sessionSystem.signalSearch, "the retry is a search");
+                compare(app.sessionSystem.sourceType, "rtltcp", "on the receiver it remembers");
+                compare(app.sessionSystem.host, "10.0.0.7");
+            } finally {
+                prefs.setAppReceiver({kind: ""});
+                testContext.clearAppReceiver();
+            }
+        }
+        // Issue #924 (R3#9): Explore here is retried on the detection as it was
+        // found: on the app receiver while one is set, and once it is As saved
+        // again on the detection's own receiver, which became no other on the way.
+        function test_retry_of_explore_here_after_a_receiver_change() {
+            testContext.setUsbBrokered(false);
+            enterState(0);
+            screen().exploreDetection(Object.assign({}, detection, {inputSpec: "rtl:0"}));
+            compare(decoderHost.sessionState, 1);
+            compare(app.sessionSystem.sourceType, "usb");
+            var found = Object.assign({}, app.attemptedSource.input);
+            testContext.setLifecyclePhase(4);
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
+            try {
+                app.retrySource();
+                tryCompare(decoderHost, "sessionState", 1);
+                var receiver = sessionArgs.receiverOfArgs(testContext.lastStartArgs());
+                compare(receiver.kind, "rtltcp", "the retry runs on the app receiver");
+                compare(receiver.host, "10.0.0.9");
+                compare(app.sessionSystem.freqMhz, "463.552100", "at the detection's frequency");
+                compare(JSON.stringify(app.attemptedSource.input), JSON.stringify(found), "the attempt is still the hit");
+                verify(app.attemptedSource.remember === false);
+                testContext.setLifecyclePhase(4);
+                verify(prefs.setAppReceiver({kind: ""}));
+                app.retrySource();
+                tryCompare(decoderHost, "sessionState", 1);
+                compare(sessionArgs.receiverOfArgs(testContext.lastStartArgs()).kind, "usb", "As saved, the hit's own");
+                compare(app.sessionSystem.gainDb, 21, "with the hit's own gain");
+                testContext.setLifecyclePhase(2);
+                app.lastExploreFreqMhz = "463.600000";
+                decoderHost.stop();
+                compare(prefs.exploreFreqMhz, "851.0125", "never where Explore resumes");
+            } finally {
+                prefs.setAppReceiver({kind: ""});
+                testContext.clearAppReceiver();
+            }
+        }
         // Issue #924: on an Airspy app receiver a search whose enabled
         // ranges reach below 24 MHz is refused before it starts, though the
         // search's own frequency is in range: the builder takes the ranges
@@ -407,9 +469,24 @@ Item {
             verify(app.sessionSystem.airspy === undefined, "an Airspy serial does not follow a dongle");
             compare(app.sessionSystem.freqMhz, "463.552100");
             verify(app.attemptedSource.remember === false);
-            // And the reverse: a USB attempt with only an Airspy attached.
+            // Issue #924 (R3#9): the attempt is still the detection as it was
+            // found, so with the Airspy back its own settings come back too.
+            compare(app.attemptedSource.input.sourceType, "airspy");
             testContext.setLifecyclePhase(4);
             testContext.setAttachedDeviceSource("airspy");
+            app.retrySource();
+            tryCompare(decoderHost, "sessionState", 1);
+            compare(app.sessionSystem.sourceType, "airspy");
+            compare(app.sessionSystem.airspy.serial, "00000000A1B2C3D4");
+            // And the reverse: a USB attempt with only an Airspy attached.
+            testContext.setLifecyclePhase(4);
+            var usbHere = app.exploreHereSystem(detection, app.exploreSystem("usb", "", 0, detection.freqMHz));
+            compare(usbHere.sourceType, "usb");
+            app.leaveSearchFor({kind: "explore", system: usbHere, remember: false});
+            tryCompare(decoderHost, "sessionState", 1);
+            compare(app.sessionSystem.sourceType, "airspy");
+            compare(app.sessionSystem.gainDb, -1);
+            testContext.setLifecyclePhase(4);
             app.retrySource();
             tryCompare(decoderHost, "sessionState", 1);
             compare(app.sessionSystem.sourceType, "airspy");
