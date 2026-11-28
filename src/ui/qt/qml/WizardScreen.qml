@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtQuick.Window
+import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
 
 // The add-system wizard: source → tune → name. Three screens instead of one form,
@@ -177,6 +178,19 @@ Item {
     readonly property bool radioSource: sourceType === "usb" || sourceType === "airspy" || sourceType === "rtltcp"
     // An RTL tuner, local or rtl_tcp: the sources that show the gain and PPM.
     readonly property bool rtlTuner: sourceType === "usb" || sourceType === "rtltcp"
+    // Issue #924: the receiver a radio system starts on now, the app
+    // receiver's while one is set (sessionArgs.withAppReceiver(), the start's
+    // own rule); bound to prefs.appReceiver, so a change shows at once.
+    readonly property var appReceiver: prefs.appReceiver || ({})
+    readonly property bool appReceiverSet: radioSource && ReceiverText.isSet(appReceiver)
+    readonly property string effectiveSourceType: {
+        var receiver = appReceiver; // dependency: follow a change of receiver
+        return radioSource ? (sessionArgs.withAppReceiver({sourceType: sourceType}).sourceType || sourceType) : sourceType;
+    }
+    // One predicate for the gain's display, its validation and Save: the gain
+    // applies on an RTL tuner, whether the system's own (As saved) or the
+    // app receiver it starts on.
+    readonly property bool gainShown: rtlTuner || effectiveSourceType === "usb" || effectiveSourceType === "rtltcp"
     // A file source replaying a symbol capture, which carries TETRA's symbols as a radio's I/Q does.
     readonly property bool symbolSource: sourceType === "file" && Util.isSymbolCapture(fileText)
 
@@ -393,9 +407,30 @@ Item {
         srcCsvPath = "";
         csvNotice = "";
         csvNoticeIsProblem = false;
+        // Onboarding's network path asked for a network source on purpose.
+        if (!preferNetwork)
+            prefillFromAppReceiver();
         wizardAirspy.resetText();
         bwChoice.reload();
         initialDraft = draftFingerprint();
+    }
+
+    // Issue #924: a new system starts out on the app receiver while one is
+    // set, so saving it as it opens stores what it runs on today. Only a
+    // fresh draft: an edit keeps its own receiver, and a detection save the
+    // one it was found on.
+    function prefillFromAppReceiver() {
+        var receiver = prefs.appReceiver || ({});
+        if (!ReceiverText.isSet(receiver) || receiver.damaged === true)
+            return;
+        sourceType = receiver.kind;
+        if (receiver.kind === "usb")
+            rtlSerialField.text = receiver.rtlSerial || "";
+        else if (receiver.kind === "rtltcp") {
+            hostField.text = receiver.host || "";
+            portField.text = String(receiver.port > 0 ? receiver.port : 1234);
+        } else if (receiver.kind === "airspy")
+            airspySettings = Object.assign({}, receiver.airspy || {});
     }
 
     /**
@@ -586,10 +621,10 @@ Item {
      * cannot filter, so the wizard says so before saving the system. App
      * default runs at the app-wide default.
      */
-    function amBandwidthError() {
+    function amBandwidthError(kind) {
         if (!radioSource || !Util.decodeFlagNeedsRadio(decodeFlag))
             return "";
-        return sessionArgs.amBandwidthError(sourceType, bandwidthRequestKhz());
+        return sessionArgs.amBandwidthError(kind || sourceType, bandwidthRequestKhz());
     }
 
     /**
@@ -598,10 +633,17 @@ Item {
      * refuses the session at start, so the wizard says so before saving the
      * system.
      */
-    function tetraRateError() {
+    function tetraRateError(kind) {
         if (!radioSource)
             return "";
-        return sessionArgs.tetraRateError(decodeFlag, sourceType, bandwidthRequestKhz());
+        return sessionArgs.tetraRateError(decodeFlag, kind || sourceType, bandwidthRequestKhz());
+    }
+
+    // Issue #924: the notes say what the next start does, on the receiver it
+    // runs on, and what holds Continue, which is the system as saved.
+    function rateNote(check) {
+        var receiver = appReceiver; // dependency: follow a change of receiver
+        return check(effectiveSourceType) || check(sourceType);
     }
 
     /**
@@ -640,6 +682,18 @@ Item {
         return /^[0-9]+$/.test(portText) && p >= 1 && p <= 65535;
     }
 
+    // A-B1: an rtl_tcp server or TCP audio source by the one endpoint rule
+    // the start applies (sessionArgs.endpointError()): a host the field marks
+    // invalid, saved, connected to the wrong port and tuned nothing.
+    function endpointValid() {
+        return (sourceType !== "rtltcp" && sourceType !== "tcp") || sessionArgs.endpointError(hostText, portText).length === 0;
+    }
+
+    // A-B4, A-B6: an Airspy's serial and the gain text its fields show.
+    function airspyValid() {
+        return sourceType !== "airspy" || wizardAirspy.valid;
+    }
+
     // Shows a stored gain (below 0 App default, 0 Automatic, else the set dB).
     // A stored gain above 49 shows under Set with its error until changed.
     function loadGain(db) {
@@ -650,7 +704,7 @@ Item {
     // The gain and PPM are an RTL tuner's: hidden on any other source, they
     // hold nothing there (and a refused value is not saved, see commit()).
     function gainValid() {
-        return !rtlTuner || gainEditor.valid;
+        return !gainShown || gainEditor.valid;
     }
 
     // Empty, or a whole number from -200 to 200. A leading plus is the number
@@ -675,7 +729,7 @@ Item {
     // error at load and on reaching the tune step, rather than holding
     // Continue with nothing shown.
     function revealRefusedTuning() {
-        if (!gainValid() || !ppmValid() || !rtlSerialValid())
+        if (!gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid())
             advancedOpen = true;
     }
 
@@ -686,7 +740,7 @@ Item {
     function stepValid() {
         if (step === 0) {
             if (sourceType === "rtltcp" || sourceType === "tcp")
-                return hostText.length > 0 && portValid();
+                return endpointValid();
             if (sourceType === "udp")
                 return portValid();
             if (sourceType === "file")
@@ -698,9 +752,9 @@ Item {
         // capture can: not until another chip is picked. Nor on a radio whose
         // bandwidth cannot filter the AM channel, or that cannot decode TETRA.
         if (step === 1)
-            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
+            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && endpointValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
                 && decodeFlagRunsHere(decodeFlag) && amBandwidthError().length === 0 && tetraRateError().length === 0;
-        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && encryptionValid && nameText.trim().length > 0;
+        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && endpointValid() && encryptionValid && nameText.trim().length > 0;
     }
 
     // Whether @a sys still tunes what the import answered (@a imported): only
@@ -748,7 +802,7 @@ Item {
     }
 
     function commit() {
-        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !encryptionValid || replayPending)
+        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
         var sys = {
             name: nameText.trim(),
@@ -902,7 +956,8 @@ Item {
             freqField.text = result.freqMhz;
         wizard.decodeFlag = result.decodeFlag;
         // A bandwidth kept from an edited system that cannot decode TETRA:
-        // App default runs it at the 72 kHz it needs.
+        // App default runs it at the 72 kHz it needs. Judged on the system's
+        // own receiver, as saved (issue #924): the app receiver can change.
         if (bwText.length > 0 && tetraRateError().length > 0)
             bwText = "";
         // The database's answer, and an answer: a chip tap after the import
@@ -1127,6 +1182,19 @@ Item {
                     }
                 }
 
+                // Issue #924: a radio system starts on the app receiver while one
+                // is set; the fields below are what it runs As saved.
+                ReadableText {
+                    objectName: "wizardReceiverNotice"
+                    width: parent.width
+                    visible: wizard.appReceiverSet
+                    text: ReceiverText.editorNotice(wizard.appReceiver)
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                }
+
                 ReadableText {
                     width: parent.width
                     visible: wizard.sourceType === "usb"
@@ -1146,7 +1214,8 @@ Item {
                         id: hostField
                         label: qsTr("Host")
                         nextField: portField
-                        error: text.trim().length && /^[A-Za-z0-9_.-]+$/.test(text.trim()) ? "" : qsTr("Enter a host name or IPv4 address.")
+                        // The host's half of the endpoint rule (A-B1).
+                        error: sessionArgs.endpointError(text, "1")
                         width: parent.width
                         mono: true
                         text: "192.168.1.10"
@@ -1170,7 +1239,8 @@ Item {
                         id: portField
                         objectName: "wizardPortField"
                         label: qsTr("Port")
-                        error: /^[0-9]+$/.test(text) && Number(text) >= 1 && Number(text) <= 65535 ? "" : qsTr("Enter a port from 1 to 65535.")
+                        // The port's half of the endpoint rule (A-B1).
+                        error: sessionArgs.endpointError("localhost", text)
                         width: parent.width
                         mono: true
                         text: "1234"
@@ -1487,7 +1557,7 @@ Item {
                     objectName: "wizardDecodeAmBandwidthNote"
                     visible: text.length > 0
                     width: parent.width
-                    text: wizard.amBandwidthError()
+                    text: wizard.rateNote(wizard.amBandwidthError)
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.magenta
@@ -1500,7 +1570,7 @@ Item {
                     objectName: "wizardDecodeTetraRateNote"
                     visible: text.length > 0
                     width: parent.width
-                    text: wizard.tetraRateError()
+                    text: wizard.rateNote(wizard.tetraRateError)
                     font.family: Theme.sans
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.magenta
@@ -1838,7 +1908,7 @@ Item {
                         PlexTextField {
                             id: rtlSerialField
                             objectName: "systemRtlSerialField"
-                            label: qsTr("Serial (empty selects first device)")
+                            label: qsTr("Serial (empty selects any available dongle)")
                             width: parent.width
                             visible: wizard.sourceType === "usb"
                             mono: true
@@ -1851,7 +1921,7 @@ Item {
                         GainEditor {
                             id: gainEditor
                             width: parent.width
-                            visible: wizard.rtlTuner
+                            visible: wizard.gainShown
                             title: qsTr("Gain")
                             inheritable: true
                             inheritNote: Util.gainDefaultNote(prefs.gainDb)
@@ -1905,7 +1975,7 @@ Item {
                             value: wizard.bandwidthRequestKhz()
                             inheritNote: {
                                 var appDefault = prefs.bandwidthKhz; // dependency: follow a change to the default
-                                var khz = sessionArgs.effectiveBandwidthKhz(wizard.decodeFlag, wizard.sourceType, -1);
+                                var khz = sessionArgs.effectiveBandwidthKhz(wizard.decodeFlag, wizard.effectiveSourceType, -1);
                                 return qsTr("App default · %1 kHz").arg(khz > 0 ? khz : appDefault);
                             }
                             onChosen: function (khz) {
@@ -1946,7 +2016,7 @@ Item {
 
                             ReadableText {
                                 width: parent.width
-                                text: qsTr("Powers an external LNA. Off wins over the app-wide setting.")
+                                text: qsTr("Powers an external LNA. Off wins over the app-wide setting while Receiver is As saved.")
                                 wrapMode: Text.Wrap
                                 font.family: Theme.sans
                                 font.pixelSize: Theme.fontSize(12)

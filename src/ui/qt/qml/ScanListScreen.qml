@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
+import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
 
 Rectangle {
@@ -52,6 +53,20 @@ Rectangle {
     property int entriesRevision: 0
     // Issue #890 (D3): whether a target this list scans is TETRA DMO, which runs the whole session
     // at 72 kHz: App default is 72 kHz, and another bandwidth is refused at start.
+    // Issue #924: the receiver the list starts on now, the app receiver's
+    // while one is set (sessionArgs.withAppReceiver(), the start's own rule),
+    // bound to prefs.appReceiver so a change shows at once.
+    readonly property var appReceiver: prefs.appReceiver || ({})
+    readonly property bool appReceiverSet: ReceiverText.isSet(appReceiver)
+    readonly property string effectiveSourceType: {
+        var receiver = appReceiver; // dependency: follow a change of receiver
+        var kind = draft.sourceType || "usb";
+        return sessionArgs.withAppReceiver({sourceType: kind}).sourceType || kind;
+    }
+    // One predicate for the RTL gain's display, validation and Save (the
+    // list's and each entry's): the list's own tuner or the app receiver it
+    // starts on is an RTL tuner.
+    readonly property bool gainShown: draft.sourceType !== "airspy" || effectiveSourceType !== "airspy"
     readonly property bool tetraTargets: (entriesRevision, entries, draft, scanListStarter.hasTetraTargets(selectedDraft()))
 
     // Match the wizard's ASCII checks and explicit fallback values. Locale-aware
@@ -292,7 +307,7 @@ Rectangle {
         // A pick or copy from the list this editor showed before is not this one's.
         stopImport();
         editRow = row;
-        draft = row >= 0 ? scanLists.get(row) : scanLists.newDraft();
+        draft = row >= 0 ? scanLists.get(row) : prefillFromAppReceiver(scanLists.newDraft());
         editUid = row >= 0 ? draft.uid || "" : "";
         entries = draft.entries || [];
         clearImportProblem();
@@ -326,6 +341,24 @@ Rectangle {
         }
         scanAirspy.resetText();
         initialDraft = fingerprint();
+    }
+
+    // Issue #924: a new list starts out on the app receiver while one is set,
+    // so saving it as it opens stores what it runs on today. An edit keeps
+    // its own tuner.
+    function prefillFromAppReceiver(fresh) {
+        var receiver = prefs.appReceiver || ({});
+        if (!ReceiverText.isSet(receiver) || receiver.damaged === true)
+            return fresh;
+        var next = Object.assign({}, fresh, {sourceType: receiver.kind});
+        if (receiver.kind === "usb")
+            next.rtlSerial = receiver.rtlSerial || "";
+        else if (receiver.kind === "rtltcp") {
+            next.host = receiver.host || "";
+            next.port = receiver.port > 0 ? receiver.port : 1234;
+        } else if (receiver.kind === "airspy")
+            next.airspy = Object.assign({}, receiver.airspy || {});
+        return next;
     }
 
     function setEntry(row, field, value) {
@@ -459,12 +492,10 @@ Rectangle {
 
     function validateTunerSettings() {
         var field = null;
-        if (draft.sourceType !== "airspy") {
-            if (gainMode === 2 && gainEditor.field.error.length)
-                field = gainEditor.field;
-            else if (ppmSet && ppmField.error.length)
-                field = ppmField;
-        }
+        if (gainShown && gainMode === 2 && gainEditor.field.error.length)
+            field = gainEditor.field;
+        else if (draft.sourceType !== "airspy" && ppmSet && ppmField.error.length)
+            field = ppmField;
         for (var i = 0; !field && i < timingFields.count; ++i) {
             if (timingFields.itemAt(i).field.error.length)
                 field = timingFields.itemAt(i).field;
@@ -477,6 +508,11 @@ Rectangle {
             field = rtlSerialField;
         if (field) {
             showValidation(field.error, field);
+            return false;
+        }
+        // A-B4, A-B6: the Airspy's serial and the gain text its fields show.
+        if (draft.sourceType === "airspy" && !scanAirspy.valid) {
+            showValidation(scanAirspy.invalidText(), scanAirspy.invalidInput());
             return false;
         }
         return true;
@@ -707,7 +743,7 @@ Rectangle {
                         label: screen.entryLabel(entryData)
                         canMoveUp: index > 0
                         canMoveDown: index < screen.entries.length - 1
-                        gainOffered: screen.draft.sourceType !== "airspy"
+                        gainOffered: screen.gainShown
                         onChanged: function (field, value) {
                             screen.setEntry(index, field, value);
                         }
@@ -922,6 +958,18 @@ Rectangle {
                     }
                 }
             }
+            // Issue #924: the list starts on the app receiver while one is set;
+            // the tuner fields below are what it runs As saved.
+            ReadableText {
+                objectName: "scanReceiverNotice"
+                width: parent.width
+                visible: screen.appReceiverSet
+                wrapMode: Text.Wrap
+                text: ReceiverText.editorNotice(screen.appReceiver)
+                color: Theme.textSecondary
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(13)
+            }
             Column {
                 width: parent.width
                 spacing: 6
@@ -934,7 +982,8 @@ Rectangle {
                     nextField: portField
                     mono: true
                     text: screen.draft.host || ""
-                    error: text.trim().length && /^[A-Za-z0-9_.-]+$/.test(text.trim()) ? "" : qsTr("Enter a host name or IPv4 address.")
+                    // The host's half of the endpoint rule (A-B1).
+                    error: sessionArgs.endpointError(text, "1")
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                     input.onTextEdited: screen.draft.host = text
                 }
@@ -974,7 +1023,7 @@ Rectangle {
                     id: rtlSerialField
                     objectName: "scanRtlSerial"
                     width: parent.width
-                    label: qsTr("Serial (empty selects first device)")
+                    label: qsTr("Serial (empty selects any available dongle)")
                     mono: true
                     text: screen.draft.rtlSerial || ""
                     error: Util.rtlSerialError(text)
@@ -1123,7 +1172,7 @@ Rectangle {
                     GainEditor {
                         id: gainEditor
                         width: parent.width
-                        visible: screen.draft.sourceType !== "airspy"
+                        visible: screen.gainShown
                         title: qsTr("Gain")
                         inheritable: true
                         inheritNote: Util.gainDefaultNote(prefs.gainDb)
@@ -1207,9 +1256,10 @@ Rectangle {
                         noteObjectName: "scanBandwidthNote"
                         value: screen.bandwidthSet ? Number(screen.bandwidthText) : -1
                         // With a TETRA DMO target, App default runs the list at the 72 kHz TETRA decodes at.
+                        // On the receiver the list starts on (issue #924).
                         inheritNote: screen.tetraTargets
-                            ? qsTr("App default · %1 kHz, which the TETRA DMO targets need").arg(scanListStarter.bandwidthKhz(Object.assign({}, screen.selectedDraft(), {bandwidthKhz: -1})))
-                            : qsTr("App default · %1 kHz").arg(sessionArgs.effectiveBandwidthKhz("", screen.draft.sourceType || "usb", prefs.bandwidthKhz))
+                            ? qsTr("App default · %1 kHz, which the TETRA DMO targets need").arg((screen.appReceiver, scanListStarter.bandwidthKhz(Object.assign({}, screen.selectedDraft(), {bandwidthKhz: -1}))))
+                            : qsTr("App default · %1 kHz").arg(sessionArgs.effectiveBandwidthKhz("", screen.effectiveSourceType, prefs.bandwidthKhz))
                         onChosen: function (khz) {
                             screen.bandwidthSet = khz > 0;
                             screen.bandwidthText = khz > 0 ? String(khz) : "";
@@ -1223,7 +1273,7 @@ Rectangle {
                         objectName: "scanTetraRateNote"
                         width: parent.width
                         visible: text.length > 0
-                        text: screen.tetraTargets ? scanListStarter.rateError(screen.selectedDraft()) : ""
+                        text: screen.tetraTargets ? (screen.appReceiver, scanListStarter.rateError(screen.selectedDraft())) : ""
                         wrapMode: Text.Wrap
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(13)

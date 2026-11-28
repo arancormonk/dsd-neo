@@ -31,6 +31,73 @@ Item {
             // The display changes only when the owner publishes an applied setting.
             compare(loader.item.settings.lna_gain, 12);
         }
+        // A-B6: a switch restored as the engine reads it (on/yes/true/1 in any case) shows On, as it powers the
+        // tee; anything else shows Off.
+        function test_restored_switch_values_data() {
+            return [{tag: "on", value: "on", on: true}, {tag: "ON", value: "ON", on: true},
+                    {tag: "Yes", value: "Yes", on: true}, {tag: "TRUE", value: "TRUE", on: true},
+                    {tag: "true bool", value: true, on: true}, {tag: "1 number", value: 1, on: true},
+                    {tag: "1 text", value: "1", on: true}, {tag: "padded on", value: " on ", on: true},
+                    {tag: "off", value: "off", on: false}, {tag: "No", value: "No", on: false},
+                    {tag: "false", value: "false", on: false}, {tag: "0 text", value: "0", on: false},
+                    {tag: "0 number", value: 0, on: false}, {tag: "false bool", value: false, on: false}];
+        }
+        function test_restored_switch_values(data) {
+            loader.item.settings = {gain_mode: "manual", bias_tee: data.value, lna_agc: data.value, mixer_agc: data.value};
+            for (var key of ["bias_tee", "lna_agc", "mixer_agc"])
+                compare(findChild(loader.item, "airspy_" + key).checked, data.on, key);
+        }
+        // The engine reads the gain mode in any case, so the selector and the fields shown do too.
+        function test_gain_mode_any_case() {
+            loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
+            compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);
+            verify(findChild(loader.item, "airspy_lna_gain").visible, "the manual fields show");
+        }
+        // A-B6: the gain text shown is what a Save takes. A focused field emptied or out of range is no gain, so the
+        // editor holds Save rather than keep the old gain without a word.
+        function test_visible_gain_text_must_be_valid() {
+            loader.item.settings = {gain_mode: "manual", lna_gain: 12};
+            verify(loader.item.valid);
+            var gain = findChild(loader.item, "airspy_lna_gain");
+            gain.forceActiveFocus();
+            gain.text = "";
+            verify(!loader.item.valid, "an emptied gain is no gain");
+            var error = findChild(loader.item, "airspy_lna_gainError");
+            verify(error !== null && error.visible, "it says why");
+            compare(error.text, "Enter an index from 0 to 15.");
+            gain.text = "16";
+            verify(!loader.item.valid, "above the stage's range");
+            gain.text = "7";
+            verify(loader.item.valid);
+            verify(!error.visible);
+            compare(loader.item.pendingSettings().lna_gain, "7");
+            // Another mode's field is not shown, so it holds nothing.
+            gain.text = "";
+            loader.item.settings = {gain_mode: "sensitivity", lna_gain: 12};
+            verify(loader.item.valid, "a hidden mode's field holds nothing");
+        }
+        // A-B4: the serial is empty (any Airspy) or exactly 16 hex digits, as the native grammar takes it.
+        function test_serial_shape_data() {
+            return [{tag: "empty", text: "", ok: true}, {tag: "16 hex", text: "0123456789abcDEF", ok: true},
+                    {tag: "0x prefix", text: "0x1234", ok: false}, {tag: "5 digits", text: "12345", ok: false},
+                    {tag: "17 digits", text: "0123456789ABCDEF0", ok: false},
+                    {tag: "non-hex", text: "0123456789ABCDEG", ok: false}];
+        }
+        function test_serial_shape(data) {
+            var serial = findChild(loader.item, "airspy_serial");
+            serial.text = data.text;
+            compare(loader.item.valid, data.ok);
+            var error = findChild(loader.item, "airspy_serialError");
+            verify(error !== null);
+            compare(error.visible, !data.ok);
+            if (!data.ok)
+                compare(error.text, "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.");
+            compare(findChild(loader.item, "airspy_serialLabel").text, "Serial (empty selects any available Airspy)");
+            serial.text = "";
+        }
+        function test_gain_mode_is_named() {
+            compare(findChild(loader.item, "airspy_gain_mode").accessibleName, "Airspy gain mode");
+        }
         function test_rate_and_serial_persistence() {
             var native = {serial: "0123456789ABCDEF", sample_rate: "3000000", gain_mode: "linearity", linearity_gain: 17};
             var row = savedSystems.count;

@@ -7232,6 +7232,22 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief Issue #924: store the app receiver's field @p key ("kind", "rtlSerial", "host", "port", "airspy") as
+     *         @p value behind AppPrefs, as a restored backup or a hand-edited file leaves it (an Airspy JSON text that
+     *         is no object, a kind Settings never offers); an invalid @p value removes it, as on a first launch. No
+     *         signal: a screen loaded after it reads it. */
+    Q_INVOKABLE void
+    storeAppReceiverField(const QString& key, const QVariant& value) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                         dsd_qt::AppPrefs::settingsApplication());
+        const QString name = QStringLiteral("receiver/") + key;
+        if (value.isValid() && !value.isNull()) {
+            stored.setValue(name, value);
+        } else {
+            stored.remove(name);
+        }
+    }
+
     /** @brief The saved-system cards as a fresh Home finds them: no search, no screen reader, nothing held. Location
      *         support is left as setLocationSupported() last set it on the host and the cards together. */
     Q_INVOKABLE void

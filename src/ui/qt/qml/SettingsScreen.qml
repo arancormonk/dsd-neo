@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
 
 // Settings: appearance, units, listening, decoding, and the advanced tuner defaults
@@ -310,6 +311,39 @@ Item {
         }
     }
 
+    // Issue #924: bring the Receiver row into view with the keyboard focus on
+    // it, for a start whose receiver failed (Main routes it here); @p openSheet
+    // also opens the Receiver sheet over it.
+    function revealReceiver(openSheet) {
+        content.forceLayout();
+        Theme.revealFocus(settingsScroll, content, receiverPanel);
+        if (Navigation.allows(receiverRow))
+            receiverRow.forceActiveFocus();
+        if (openSheet === true)
+            receiverSheet.openEditor(receiverRow);
+    }
+
+    // Ruling R12 (issue #924): bring Extra decoder arguments into view with
+    // the keyboard focus in it, for a start its arguments refused (Main routes
+    // it here). Radio defaults opens first when folded; while it grows, the
+    // field is revealed again with each step, so it ends in view.
+    property bool extraArgsRevealPending: false
+    function revealExtraArgs() {
+        advancedOpen = true;
+        content.forceLayout();
+        if (Navigation.allows(settingsExtraArgs))
+            settingsExtraArgs.input.forceActiveFocus();
+        extraArgsRevealPending = true;
+        revealPendingExtraArgs();
+    }
+    function revealPendingExtraArgs() {
+        if (!extraArgsRevealPending)
+            return;
+        Theme.revealFocus(settingsScroll, content, settingsExtraArgs);
+        if (!advancedHeightAnimation.running)
+            extraArgsRevealPending = false;
+    }
+
     signal openDiagnostics
     signal openImports
     signal openCallRecordings
@@ -337,6 +371,7 @@ Item {
     component ValueRow: Item {
         id: valueRow
         property string title: ""
+        property string hint: ""
         property string unit: ""
         property alias text: valueInput.text
         property alias fieldObjectName: valueInput.objectName
@@ -353,6 +388,7 @@ Item {
             y: 8
             width: parent.width - 2 * Theme.cardPadding
             label: valueRow.title
+            hint: valueRow.hint
             unit: valueRow.unit
             mono: true
             inputMethodHints: Qt.ImhFormattedNumbersOnly
@@ -432,6 +468,7 @@ Item {
     }
 
     PlexFlickable {
+        id: settingsScroll
         objectName: "settingsScroll"
         anchors.fill: parent
         contentHeight: content.height + 2 * Theme.screenPadding
@@ -762,6 +799,58 @@ Item {
                 }
             }
 
+            // RECEIVER (issue #924): one receiver for every radio start while
+            // it is set, chosen in its sheet.
+            UiPanel {
+                id: receiverPanel
+                objectName: "settingsReceiverPanel"
+                width: parent.width
+                height: receiverColumn.height + Theme.cardPadding + 4
+
+                Column {
+                    id: receiverColumn
+
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: Theme.cardPadding
+                    spacing: 0
+
+                    MicroLabel {
+                        objectName: "settingsReceiverHeader"
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("Receiver · next start")
+                        leftPadding: Theme.cardPadding
+                        bottomPadding: 6
+                    }
+
+                    DisclosureRow {
+                        id: receiverRow
+                        objectName: "settingsReceiverRow"
+                        readonly property var receiver: prefs.appReceiver || ({})
+                        title: qsTr("Receiver")
+                        subtitle: ReceiverText.summary(receiver)
+                        // An answer once one is chosen, and a problem while damaged.
+                        subtitleColor: receiver.damaged === true ? Theme.alert : ReceiverText.isSet(receiver) ? Theme.textSecondary : Theme.textSubdued
+                        onTapped: receiverSheet.openEditor(receiverRow)
+                    }
+
+                    ReadableText {
+                        objectName: "settingsReceiverRule"
+                        width: parent.width - 2 * Theme.cardPadding
+                        x: Theme.cardPadding
+                        topPadding: 4
+                        bottomPadding: 8
+                        text: qsTr("Replaces each system's and scan list's receiver: source, serial, host, port, PPM, bias tee and Airspy settings. RTL gain and bandwidth stay with each system; Airspy gain comes from these settings. UDP, TCP audio and file systems keep their own.")
+                        wrapMode: Text.Wrap
+                        font.family: Theme.sans
+                        font.pixelSize: Theme.fontSize(12)
+                        color: Theme.textSubdued
+                    }
+                }
+            }
+
             // DECODING
             UiPanel {
                 width: parent.width
@@ -992,10 +1081,17 @@ Item {
                 width: parent.width
                 height: advHeader.height + (screen.advancedOpen ? advColumn.height + 8 : 0) + Theme.cardPadding
                 clip: true
+                onHeightChanged: Qt.callLater(screen.revealPendingExtraArgs)
 
                 Behavior on height {
                     NumberAnimation {
+                        id: advancedHeightAnimation
                         duration: 150
+                        // Its last step settles a reveal still waiting.
+                        onRunningChanged: {
+                            if (!running)
+                                Qt.callLater(screen.revealPendingExtraArgs);
+                        }
                         easing.type: Easing.OutCubic
                     }
                 }
@@ -1100,6 +1196,7 @@ Item {
                     // What the engine runs: it holds the correction to +-200.
                     ValueRow {
                         title: qsTr("PPM correction")
+                        hint: qsTr("For RTL-SDR and RTL-TCP")
                         fieldObjectName: "settingsPpm"
                         minimum: -200
                         maximum: 200
@@ -1131,8 +1228,9 @@ Item {
                     }
 
                     ToggleRow {
+                        objectName: "settingsBiasTee"
                         title: qsTr("Bias tee")
-                        subtitle: qsTr("Powers an external LNA")
+                        subtitle: qsTr("For RTL-SDR and RTL-TCP. Powers an external LNA.")
                         checked: prefs.biasTee
                         showDivider: true
                         onToggled: function (state) {
@@ -1412,6 +1510,11 @@ Item {
                 }
             }
         }
+    }
+
+    // The Receiver row's sheet (issue #924).
+    ReceiverSheet {
+        id: receiverSheet
     }
 
     // The GPS roaming distance rows' choices.

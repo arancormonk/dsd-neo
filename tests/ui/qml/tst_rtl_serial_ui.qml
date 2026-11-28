@@ -24,7 +24,7 @@ Item {
         name: "RtlSerialUi"
         when: windowShown
 
-        readonly property string label: "Serial (empty selects first device)"
+        readonly property string label: "Serial (empty selects any available dongle)"
         readonly property string invalidText: "Enter up to 127 printable ASCII characters, with no : or \" and no space at either end."
 
         function cleanup() {
