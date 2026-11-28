@@ -299,6 +299,11 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
     DSD_MEMSET(&opts, 0, sizeof opts);
     DSD_MEMSET(&state, 0, sizeof state);
     seed_fdma_iden(&state, 1, 851000000L, 100);
+    /* A TSBK already found this site in failsoft. */
+    state.p2_rfssid = 9;
+    state.p2_siteid = 10;
+    state.p25_site_network_active = 0;
+    state.p25_site_network_active_valid = 1;
 
     build_lcw(bits, 0x63);
     put_bits(bits, 8, 8, 0x22);
@@ -312,8 +317,10 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
 
     rc |= expect_eq_int("rfss implicit lra valid", state.p25_site_lra_valid, 1);
     rc |= expect_eq_int("rfss implicit lra", state.p25_site_lra, 0x22);
-    /* Octet 2 bits 7-4 of the LC form are Reserved (TIA-102.AABF-D 7.3.16); only the TSBK form has the A bit. */
-    rc |= expect_eq_int("rfss implicit reserved bit is no network active flag", state.p25_site_network_active_valid, 0);
+    /* Octet 2 bits 7-4 of the LC form are Reserved (TIA-102.AABF-D 7.3.16); only the TSBK form has the A bit. The LC
+       carries no flag, so it drops the one held rather than vouch for it. */
+    rc |= expect_eq_int("rfss implicit drops the flag it does not carry", state.p25_site_network_active_valid, 0);
+    rc |= expect_eq_int("rfss implicit reserved bit is no network active flag", state.p25_site_network_active, 0);
     rc |= expect_eq_int("rfss implicit rfss", (int)state.p2_rfssid, 9);
     rc |= expect_eq_int("rfss implicit site", (int)state.p2_siteid, 10);
 
@@ -329,6 +336,9 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
     rc |= expect_eq_int("rfss explicit lra", state.p25_site_lra, 0x33);
     rc |= expect_eq_int("rfss explicit rfss", (int)state.p2_rfssid, 11);
     rc |= expect_eq_int("rfss explicit site", (int)state.p2_siteid, 12);
+    state.p25_site_network_active_valid = 1;
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("rfss explicit drops the flag it does not carry", state.p25_site_network_active_valid, 0);
     return rc;
 }
 

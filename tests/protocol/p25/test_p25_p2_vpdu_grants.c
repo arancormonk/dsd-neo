@@ -1093,11 +1093,12 @@ main(void) {
         rc |= expect_eq_long("0x25 vc", vc, 851125000);
     }
 
-    // Case D: SNDCP Data Channel Announcement resolves both T and R channels (opcode 0xD6)
+    // Case D: SNDCP Data Channel Announcement resolves both T and R channels (opcode 0xD6); they are valid with AA set
     {
         unsigned char mac[24];
         DSD_MEMSET(mac, 0, sizeof mac);
         mac[1] = 0xD6;
+        mac[3] = 0x80; // AA
         mac[4] = 0x10;
         mac[5] = 0x0A; // CHAN-T 0x100A
         mac[6] = 0x10;

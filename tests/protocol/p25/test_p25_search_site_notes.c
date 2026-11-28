@@ -380,8 +380,13 @@ test_mbt(void) {
     // An RFSS status before any network status, then the network status: the record binds them by SYSID.
     reset();
     mbt_rfss(mbt, 0x1A3, 2, 3);
+    mbt[4] |= 0x10; // A: active network connection (TIA-102.AABC-D Fig. 6.2.15-2)
     (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
     rc |= expect_int("mbt rfss notes", g_notes, 1);
+    rc |= expect_int("mbt rfss network active valid", g_state.p25_site_network_active_valid, 1);
+    rc |= expect_int("mbt rfss network active", g_state.p25_site_network_active, 1);
+    rc |= expect_int("mbt rfss lra valid", g_state.p25_site_lra_valid, 1);
+    rc |= expect_int("mbt rfss lra", g_state.p25_site_lra, 0x01);
     rc |= expect_site("mbt rfss site", "SYS 1A3 \xC2\xB7 RFSS 2 \xC2\xB7 Site 3");
     mbt_network(mbt, 0xBEE00, 0x1A3);
     (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
@@ -397,11 +402,18 @@ test_mbt(void) {
     // An RFSS status advertising a SYSID the decoder does not hold: the decoder ignores it, and the note still carries
     // the broadcast's own SYSID, which the record does not join to a different system.
     mbt_rfss(mbt, 0x1A3, 4, 5);
+    mbt[3] = 0x77;  // LRA
+    mbt[4] |= 0x10; // A
     const int before = g_notes;
+    const int active_valid_before = g_state.p25_site_network_active_valid;
+    const int lra_before = g_state.p25_site_lra;
     (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
     rc |= expect_int("foreign-sysid rfss notes", g_notes, before + 1);
     rc |= expect_int("foreign-sysid rfss note sysid", g_note.sysid, 0x1A3);
     rc |= expect_int("decoder ignores the foreign site", (long)g_state.p2_rfssid, 2);
+    rc |= expect_int("decoder takes no network active flag from the foreign site",
+                     g_state.p25_site_network_active_valid, active_valid_before);
+    rc |= expect_int("decoder takes no lra from the foreign site", g_state.p25_site_lra, lra_before);
     rc |= expect_site("record ignores the foreign site", "WACN BEE00 \xC2\xB7 SYS 2B4");
 
     // An adjacent status names another site.

@@ -2197,10 +2197,10 @@ p25p2_vpdu_sndcp_channel_announcement(const p25p2_vpdu_ctx* ctx) {
     DSD_FPRINTF(stderr, "\n SNDCP Data Channel Announcement ");
     DSD_FPRINTF(stderr, "\n  AA: %d; RA: %d; DSO: %02X; DAC: %04X; CHAN-T: %04X; CHAN-R: %04X;", aa, ra, dso, dac,
                 channelt, channelr);
-    if (channelt != 0) {
+    /* The channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7); 0x0000 is then IDEN 0 channel 0, and the
+       resolver refuses the 0xFFFF sentinel itself. A failed CRC caches nothing. */
+    if (aa && p25p2_vpdu_system_tables_writable(ctx)) {
         (void)process_channel_to_freq(ctx->opts, ctx->state, channelt);
-    }
-    if (channelr != 0) {
         (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
     }
 }
@@ -4443,7 +4443,8 @@ p25p2_vpdu_iter_block_53(p25p2_vpdu_ctx* ctx) {
         p25_ua_extended_function(&origin, &function);
     }
 
-    if (MAC[1 + len_a] == 0x69) {
+    /* The TSBK form alone: Phase 2 sends this message as 0xE9 and defines no 0x69. */
+    if (MAC[1 + len_a] == 0x69 && p25p2_vpdu_is_bridged_p1(ctx)) {
         int rfssid = MAC[2 + len_a];
         int siteid = MAC[3 + len_a];
         int channelt = (MAC[4 + len_a] << 8) | MAC[5 + len_a];

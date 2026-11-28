@@ -619,11 +619,12 @@ cc_candidates_contains(const dsd_trunk_cc_candidates* cc, long freq) {
    service class octet 9. The Phase 2 form (0xE9) has no reserved octet, so the bridge must not read it that way. */
 static int
 run_bridged_sccb_explicit_layout_case(void) {
-    static dsd_opts opts;
     int rc = 0;
-    DSD_MEMSET(&opts, 0, sizeof opts);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
-    if (!state) {
+    if (!opts || !state) {
+        free(opts);
+        free(state);
         return 1;
     }
     state->p25_iden_fdma[1].chan_type = 1;
@@ -644,15 +645,92 @@ run_bridged_sccb_explicit_layout_case(void) {
     MAC[7] = 0x10; // CHAN-R 0x1005
     MAC[8] = 0x05;
     MAC[9] = 0x5A; // service class
-    process_MAC_VPDU_bridged_p1(&opts, state, MAC);
+    process_MAC_VPDU_bridged_p1(opts, state, MAC);
 
     const p25_secondary_cc_entry_t* entry = &state->p25_secondary_cc_entries[0];
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_freq", entry->freq, 851000000 + 10 * 100 * 125);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_channel", entry->channel, 0x100A);
     rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_ssc", entry->ssc, 0x5A);
 
+    /* Phase 2 sends SCCB_EXP as 0xE9 only: a 0x69 trailing a nine-octet message in a FACCH PDU is no secondary
+       control channel. */
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->p25_iden_fdma[1].chan_type = 1;
+    state->p25_iden_fdma[1].chan_spac = 100;
+    state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+    state->p25_iden_fdma[1].populated = 1;
+    state->p2_rfssid = 2;
+    state->p2_siteid = 3;
+    DSD_MEMSET(MAC, 0, sizeof MAC);
+    MAC[1] = 0xD6; // SNDCP announcement (nine octets), AA clear
+    MAC[10] = 0x69;
+    MAC[11] = 0x02; // RFSS
+    MAC[12] = 0x03; // SITE
+    MAC[13] = 0x10; // CHAN-T 0x100A
+    MAC[14] = 0x0A;
+    process_MAC_VPDU(opts, state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
+    rc |= expect_eq_long("p2_mac_0x69_is_no_sccb", state->p25_secondary_cc_entries[0].freq, 0);
+
     dsd_state_ext_free_all(state);
     free(state);
+    free(opts);
+    return rc;
+}
+
+/* SNDCP channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7): with AA clear nothing is resolved. */
+static int
+run_sndcp_announcement_autonomous_access_case(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (int aa = 0; aa <= 1; aa++) {
+        DSD_MEMSET(state, 0, sizeof(*state));
+        state->p25_iden_fdma[1].chan_type = 1;
+        state->p25_iden_fdma[1].chan_spac = 100;
+        state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+        state->p25_iden_fdma[1].populated = 1;
+        unsigned long long int MAC[24] = {0};
+        MAC[0] = 0x07;
+        MAC[1] = 0x56;
+        MAC[2] = 0x01;
+        MAC[3] = aa ? 0xC0 : 0x40; // RA set either way
+        MAC[4] = 0x10;             // CHAN-T 0x100A
+        MAC[5] = 0x0A;
+        MAC[6] = 0x10; // CHAN-R 0x1005
+        MAC[7] = 0x05;
+        process_MAC_VPDU_bridged_p1(opts, state, MAC);
+        const long want_t = aa ? 851000000 + 10 * 100 * 125 : 0;
+        const long want_r = aa ? 851000000 + 5 * 100 * 125 : 0;
+        rc |= expect_eq_long(aa ? "sndcp aa chan-t resolved" : "sndcp no aa chan-t not resolved",
+                             state->trunk_chan_map[0x100A], want_t);
+        rc |= expect_eq_long(aa ? "sndcp aa chan-r resolved" : "sndcp no aa chan-r not resolved",
+                             state->trunk_chan_map[0x1005], want_r);
+        dsd_state_ext_free_all(state);
+    }
+    /* With AA set, channel 0x0000 is IDEN 0 channel 0; a Phase 2 announcement that failed its CRC (-F) caches it not. */
+    for (int crc_ok = 0; crc_ok <= 1; crc_ok++) {
+        DSD_MEMSET(state, 0, sizeof(*state));
+        state->p25_iden_fdma[0].chan_type = 1;
+        state->p25_iden_fdma[0].chan_spac = 100;
+        state->p25_iden_fdma[0].base_freq = 851000000 / 5;
+        state->p25_iden_fdma[0].populated = 1;
+        unsigned long long int MAC[24] = {0};
+        MAC[1] = 0xD6;
+        MAC[3] = 0x80; // AA; CHAN-T and CHAN-R 0x0000
+        process_MAC_VPDU_crc(opts, state, 1 /* SACCH */, P25_MAC_PDU_SIGNAL, MAC, crc_ok);
+        rc |=
+            expect_eq_long(crc_ok ? "sndcp checked channel zero resolved" : "sndcp failed crc channel zero not cached",
+                           state->trunk_chan_map[0x0000], crc_ok ? 851000000 : 0);
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -2805,6 +2883,7 @@ run_cases(void) {
     }
 
     rc |= run_bridged_sccb_explicit_layout_case();
+    rc |= run_sndcp_announcement_autonomous_access_case();
     rc |= run_bridged_sccb_zero_channel_b_case();
     /* A long imported map survives an SCCB-Explicit broadcast intact; a learned list is only
      * ever extended, never truncated to the two slots this writer knows about. */

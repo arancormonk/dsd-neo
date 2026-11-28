@@ -460,18 +460,15 @@ p25_lcw_offer_preemption(p25_lcw_ctx* ctx, const uint16_t* channels, const uint1
     }
 }
 
+/* The RFSS Status LCs (0x63, 0x68) name the site and its LRA but carry no network-active flag (TIA-102.AABF-D 7.3.16,
+   7.3.27), so they drop the one held: the decoder shows none until a TSBK, MBT or MAC broadcast supplies it. */
 static void
-p25_lcw_store_current_site_status(p25_lcw_ctx* ctx, uint8_t lra, int lra_valid, int network_active,
-                                  int network_active_valid, uint8_t rfssid, uint8_t siteid) {
+p25_lcw_store_current_site_status(p25_lcw_ctx* ctx, uint8_t lra, uint8_t rfssid, uint8_t siteid) {
     if (!ctx || !ctx->state) {
         return;
     }
-    if (lra_valid) {
-        p25_store_site_lra(ctx->state, lra);
-    }
-    if (network_active_valid) {
-        p25_store_site_network_active(ctx->state, (uint8_t)(network_active ? 1U : 0U));
-    }
+    p25_store_site_lra(ctx->state, lra);
+    ctx->state->p25_site_network_active_valid = 0;
     ctx->state->p2_rfssid = rfssid;
     ctx->state->p2_siteid = siteid;
     p25_confirm_idens_for_current_site(ctx->state);
@@ -833,7 +830,7 @@ p25_lcw_handle_format_63(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X", lra, sysid, rfssid, siteid, channel,
                 ssc);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channel);
-    p25_lcw_store_current_site_status(ctx, lra, 1, 0, 0, rfssid, siteid);
+    p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
 }
 
 static void
@@ -917,7 +914,7 @@ p25_lcw_handle_format_68(p25_lcw_ctx* ctx) {
                 channelr, ssc);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelt);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
-    p25_lcw_store_current_site_status(ctx, lra, 1, 0, 0, rfssid, siteid);
+    p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
 }
 
 static void

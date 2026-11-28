@@ -405,6 +405,9 @@ p25_handle_mbt_rfss_status_broadcast(const dsd_opts* opts, dsd_state* state, con
     p25_cc_record_neighbor_frequencies(opts, state, neigh2, 1);
 
     if (state->p2_sysid == 0 || (uint16_t)lsysid == state->p2_sysid) {
+        /* Header octet 4 bit 4 is the A (active network connection) bit (TIA-102.AABC-D Fig. 6.2.15-2). */
+        p25_store_site_lra(state, (uint8_t)lra);
+        p25_store_site_network_active(state, (uint8_t)((mpdu_byte[4] & 0x10U) != 0U));
         state->p2_siteid = siteid;
         state->p2_rfssid = rfssid;
         p25_confirm_idens_for_current_site(state);
