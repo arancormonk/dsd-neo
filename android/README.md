@@ -127,6 +127,14 @@ target or enabled Signal search range outside that is refused, naming it. These
 checks run before the prompt for As saved starts too. A refused start asks for
 no permission.
 
+They judge the receiver the app sets up: the saved one, or the app receiver.
+When an As saved system's Advanced arguments choose the input themselves (an
+`-i` or `--iq-replay`), the decoder judges that input when it starts, as it did
+before the app receiver: an Advanced `-i airspy:145M` on a system saved at
+10 MHz starts. The USB prompt still asks for the receiver that `-i` opens. For a
+scan, only quick checks run before the prompt; a target ID shared by two lists
+is still found after USB access, when the lists are prepared.
+
 **Fixing a failed start.** On a start the app receiver ran, **Edit** on the
 failure card goes to the fix: the Receiver sheet for the receiver's own problems
 (a serial, host or port, a receiver not found, opened or reached), Settings'

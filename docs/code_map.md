@@ -26348,21 +26348,28 @@ exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText
 editor and sheet hold Save on. `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
-Gate r1 rules. A stored Airspy serial that is no text (`{"serial":{}}`) names no Airspy
-(`app_receiver_airspy_map_serial_valid()`): the receiver is damaged, a saved row refused. The Airspy range is judged on
-the input the start opens (`effective_input()` in `session_args.cpp`): a replaced start's receiver, else the last `-i`
-among the decode flag and both extra options fields and that spec's frequency, so an As saved `-i airspy:145M` on a
-10 MHz Airspy row starts and a USB row's `-i airspy:10M` is refused before USB. An `--iq-replay` (either form, by the
-long-option pass) opens no receiver: `session_args_receiver_of_args()` gives kind "replay", so `startReceiver()`, the
-gate and auto-start ask for no USB device, as the decoder and `UsbReceiverKind.inputOfArgs()` do. A Resume of a paused
-Signal search checks its ranges against the accepted session's receiver (`SignalSearchModel::setResumeCheck()`,
+Gate rules (r1, r2). A stored receiver field that is no text (`{"serial":{}}`, a map in `receiver/rtlSerial`) is
+malformed, never "any": the receiver is damaged (`AppPrefs::storedReceiverText()`, `app_receiver_airspy_map_serial_valid()`),
+a saved row with such an Airspy serial refused, and `setAppReceiver()` refuses such a choice. A port is decimal digits
+of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
+saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
+themselves (an `-i` there, or `--iq-replay`; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
+and AM/TETRA widths are left to the decoder at start, as before the app receiver (its source and frequency are still
+checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate still asks for the receiver the
+final argv opens (`startReceiver()`). `session_args_receiver_of_args()` gives kind "replay" for an `--iq-replay`
+(either form, by the long-option pass), the scheme for another known input (`pulse`, `soapy`, `iqtcp`, ...), and kind
+"file" with `filePath` for any other `-i` value; `startReceiver()` carries `filePath` too. A Resume of a paused Signal
+search checks its ranges against the accepted session's receiver (`SignalSearchModel::setResumeCheck()`,
 `session_args_search_resume_error()`, wired by `make_signal_search()` in `qt_ui.cpp`). The scan-list editor's Save
-holds a list to its own tuner (`ScanListStarter::validateSaved()`), while `validate()` judges its next start on the
-app receiver; `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through `setListLookup()`)
-runs every list's start checks on the receiver it runs on, the app receiver's refusals, and the join and shared
-bandwidth across the bundle without writing a CSV, giving `{message, category, uid}`; a scan refused for the app's own
-extra options (`session_args_scan_extras_error()`) carries category "appExtras" on the manual, imported-CSV and joined
-paths. An imported CSV's target frequencies are read only for an Airspy tuner.
+holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
+when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through
+`setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
+settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
+endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
+for an Airspy), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
+only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
+before (documented limit). A scan refused for the app's own extra options (`session_args_scan_extras_error()`) carries
+category "appExtras" on the manual, imported-CSV, joined and preflight paths.
 
 Decided limits: identity stays on the stored rows (D6), so rows saved on different receivers stay separate cards, site
 groups and roaming groups under one app receiver, and setting it regroups nothing; PPM, bias tee and default gain for
