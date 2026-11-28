@@ -133,7 +133,8 @@ They judge the receiver the app sets up: the saved one, or the app receiver.
 When an As saved system's Advanced arguments choose the input themselves (an
 `-i` or `--iq-replay`), the decoder judges that input when it starts, as it did
 before the app receiver: an Advanced `-i airspy:145M` on a system saved at
-10 MHz starts. The USB prompt still asks for the receiver that `-i` opens. For a
+10 MHz starts. The USB prompt still asks for the saved receiver; only the
+decoder sees the Advanced input, when it starts. For a
 scan, only quick checks run before the prompt; a target ID shared by two lists
 is still found after USB access, when the lists are prepared.
 
@@ -2025,10 +2026,12 @@ USB-receiver system or scan list"). When enabled, an attachment resumes the last
 successfully initialized saved system or scan list if it still exists, uses an
 RTL-SDR or an Airspy, and is on the kind of receiver that just attached: an
 Airspy plugged in resumes an Airspy target and never an RTL-SDR one, whatever
-else is on the bus. The kind and serial are those of the receiver the start
-opens: its final arguments' last `-i` (the app receiver while Settings →
-**Receiver** names one, see [App receiver](#app-receiver); an Advanced
-`-i rtl:serial=B` As saved), which the start's USB request names too. When the
+else is on the bus. The kind and serial are those of the receiver the app sets
+up for the start: the app receiver while Settings → **Receiver** names one (see
+[App receiver](#app-receiver)), else the saved one, which the start's USB
+request names too. An As saved system whose Advanced arguments name another
+dongle (`-i rtl:serial=B` on a system saved on A) is matched as A; only the
+decoder sees B, when it starts. When the
 attached receiver's serial is readable (permission granted at the attach) and
 differs, the target is skipped; an unreadable serial keeps the kind decision.
 Explore and network/file sources are never selected. The
