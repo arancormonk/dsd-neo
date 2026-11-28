@@ -26298,7 +26298,9 @@ test context the published `signalSearch` model's; a search start's map carries 
 in its `onStart`, so a check after a USB wait judges those, not ranges edited meanwhile, r5m) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
 scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
 fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
-`session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
+Main's `receiverIdentity()` compares an Airspy by `sessionArgs.effectiveAirspy()` (`session_args_effective_airspy()`:
+every setting with the engine's defaults filled, as `append_airspy_args()` writes them, the serial upper-cased), so a
+default left out and the same default saved keep a USB wait (r5z). `session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
 rtlSerial, host, port, airspy}, a file's `filePath`; gate r4 R22: nothing is read back from an argv); start results
 carry it as "receiver".
 `ScanListStarter` and `SessionArgsBuilder` take one `SessionArgPrefs` snapshot per public operation and pass it down;
@@ -26358,7 +26360,8 @@ editor and sheet hold Save on. `pendingSettings()` hands every gain on in the AS
 untouched stored gain in another locale's digits too (r4 K6, r5 L8), and a serial stored as no text as the text the
 field shows when it is an exact whole number below 2^53 (`app_receiver_airspy_serial_text()`, through
 `sessionArgs.airspySerialText()`, so JavaScript never rounds it); any other non-text serial (larger, fractional, a list,
-an object) holds Save until one is typed, never "any" (r5f, r5m); the scan-list editor saves an Airspy list's
+an object) holds Save until one is typed, never "any", and leaving its field without typing commits nothing (r5f,
+r5m, r5z); the scan-list editor saves an Airspy list's
 settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
