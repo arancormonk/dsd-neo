@@ -233,6 +233,8 @@ class AppPrefs : public QObject {
     void setAcceptedStartReceiver(const QVariantMap& value);
     /** @brief The app receiver as stored (see the appReceiver property). */
     QVariantMap appReceiver() const;
+    /** @brief Whether an app receiver is set, a damaged one included (AppReceiver::isSet()): radio starts run on it. */
+    bool appReceiverSet() const;
     /**
      * @brief Store the whole choice @p choice ({kind, rtlSerial, host, port, airspy}) in one write: the kind and that
      * kind's own fields (the host trimmed, the Airspy settings canonical, app_receiver_airspy_canonical()); the other

@@ -842,6 +842,36 @@ test_receiver_label_names_rtl_serial() {
           labels == QStringList({QStringLiteral("USB"), QStringLiteral("USB 00000001"), QStringLiteral("USB abc")}));
 }
 
+/* Issue #924 (D6): while an app receiver is set, every radio card starts on it, but the cards stay the receivers they
+   were saved on (one system saved for two dongles is still two cards). A shared title's receiver line then says which
+   one it was saved on; a source with no receiver line (TCP audio) still names none. As saved, it names the receiver
+   again. */
+void
+test_receiver_label_saved_on_while_an_app_receiver_is_set() {
+    Fixture f;
+    QVariantMap first =
+        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    first.insert(QStringLiteral("rtlSerial"), QStringLiteral("00000102"));
+    QVariantMap tcp = plain(QStringLiteral("Metro — North"), QStringLiteral(""));
+    tcp.insert(QStringLiteral("sourceType"), QStringLiteral("tcp"));
+    tcp.insert(QStringLiteral("host"), QStringLiteral("10.0.0.9"));
+    tcp.insert(QStringLiteral("port"), 7355);
+    f.add({first, on_receiver(first, QStringLiteral("192.168.1.5")), tcp});
+    check("saved on: the cards stay apart", f.cards->shownCount() == 3);
+    check("saved on: an app receiver", f.prefs.setAppReceiver({{QStringLiteral("kind"), QStringLiteral("airspy")}}));
+    settle();
+    check("saved on: still three cards", f.cards->shownCount() == 3);
+    check("saved on: each names the receiver it was saved on",
+          f.column(SavedSystemCards::ReceiverLabelRole)
+              == QStringList({QStringLiteral("Saved on USB 00000102"),
+                              QStringLiteral("Saved on RTL-TCP 192.168.1.5:1234"), QString()}));
+    check("saved on: As saved", f.prefs.setAppReceiver({{QStringLiteral("kind"), QString()}}));
+    settle();
+    check("saved on: As saved names the receiver it starts on",
+          f.column(SavedSystemCards::ReceiverLabelRole)
+              == QStringList({QStringLiteral("USB 00000102"), QStringLiteral("RTL-TCP 192.168.1.5:1234"), QString()}));
+}
+
 /* Issue #901 r3 S1: titles are compared as Home draws them, a run of line breaks (a newline, U+2028, U+2029, CR LF)
    read as one space. An imported "Fire\nDispatch" and a typed "Fire Dispatch" are drawn alike, so both are shared
    titles; "Fire  Dispatch" (two spaces) and "FireDispatch" are not the same title. */
@@ -1556,6 +1586,7 @@ main(int argc, char** argv) {
     test_positional_rows();
     test_receiver_label_for_shared_titles();
     test_receiver_label_names_rtl_serial();
+    test_receiver_label_saved_on_while_an_app_receiver_is_set();
     test_shared_title_compares_the_drawn_title();
     test_shared_titles_rebuild_linearly();
     test_metadata_edit_and_hold();

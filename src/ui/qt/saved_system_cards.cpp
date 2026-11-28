@@ -359,10 +359,11 @@ title_key(const QString& text) {
 
 /* A card whose title, as drawn, another shown card draws too (one system saved on two receivers, two files of one
    name, one name on two frequencies) is a shared title: Home draws every line of the full card for it, wrapping
-   (issue #901 r3 S1), and its receiver line names its receiver. Any other card names nothing. One count per title,
-   so a rebuild stays linear however many cards share one. */
+   (issue #901 r3 S1), and its receiver line names its receiver: while an app receiver is set (@p appReceiverSet,
+   issue #924), as the one it was saved on ("Saved on USB 00000102"), since it starts on the app's. Any other card
+   names nothing. One count per title, so a rebuild stays linear however many cards share one. */
 void
-mark_shared_titles(QList<Card>& cards) {
+mark_shared_titles(QList<Card>& cards, bool appReceiverSet) {
     QHash<QString, int> titles;
     QStringList keys;
     keys.reserve(cards.size());
@@ -373,7 +374,10 @@ mark_shared_titles(QList<Card>& cards) {
     for (qsizetype i = 0; i < cards.size(); ++i) {
         Card& card = cards[i];
         card.sharedTitle = titles.value(keys.at(i)) > 1;
-        card.receiverLabel = card.sharedTitle ? card.receiver : QString();
+        const bool saved = appReceiverSet && !card.receiver.isEmpty();
+        card.receiverLabel = !card.sharedTitle ? QString()
+                             : saved           ? QStringLiteral("Saved on %1").arg(card.receiver)
+                                               : card.receiver;
     }
 }
 
@@ -429,6 +433,12 @@ SavedSystemCards::SavedSystemCards(SavedSystemsModel* systems, AppPrefs* prefs, 
                     m_userAsked = true;
                 }
             }
+            scheduleRebuild();
+        });
+        // Issue #924: whether a card's receiver line is the receiver it starts on or the one it was saved on.
+        m_appReceiverSet = m_prefs->appReceiverSet();
+        connect(m_prefs, &AppPrefs::appReceiverChanged, this, [this]() {
+            m_appReceiverSet = m_prefs->appReceiverSet();
             scheduleRebuild();
         });
     }
@@ -936,7 +946,7 @@ SavedSystemCards::publish(QList<Card>&& next, bool userAsked) {
     }
     m_reorderHeld = hold;
     mark_section_starts(next);
-    mark_shared_titles(next);
+    mark_shared_titles(next, m_appReceiverSet);
     if (m_screenReaderActive) {
         applyPositional(std::move(next));
         return;

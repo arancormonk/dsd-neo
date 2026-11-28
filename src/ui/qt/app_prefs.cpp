@@ -1626,6 +1626,11 @@ AppPrefs::appReceiver() const {
     return choice;
 }
 
+bool
+AppPrefs::appReceiverSet() const {
+    return app_receiver_from_map(appReceiver()).isSet();
+}
+
 QString
 AppPrefs::appReceiverError(const QVariantMap& choice) {
     return app_receiver_error(choice);

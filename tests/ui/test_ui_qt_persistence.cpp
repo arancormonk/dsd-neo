@@ -4804,6 +4804,16 @@ test_explore_label_follows_configuration() {
     expect("explore: chosen starts", name() == ListenPins::text(ListenPins::Text::StartExploreName));
     w.prefs.setExploreSourceType(QString());
     expect("explore: cleared asks again", name() == ListenPins::text(ListenPins::Text::SetUpExploreName));
+    // Issue #924 (R4#8): while an app receiver is set, Explore starts on it, so a remembered frequency is the answer
+    // its tap needs, as Home's card and Main's start decide; the radio Explore remembers is As saved's.
+    expect("explore: an app receiver", w.prefs.setAppReceiver({{"kind", QStringLiteral("airspy")}}));
+    expect("explore: no frequency asks", name() == ListenPins::text(ListenPins::Text::SetUpExploreName));
+    w.prefs.setExploreFreqMhz(QStringLiteral("851.0125"));
+    expect("explore: a frequency starts", name() == ListenPins::text(ListenPins::Text::StartExploreName));
+    expect("explore: As saved", w.prefs.setAppReceiver({{"kind", QString()}}));
+    expect("explore: As saved asks for its radio", name() == ListenPins::text(ListenPins::Text::SetUpExploreName));
+    w.prefs.setExploreSourceType(QStringLiteral("usb"));
+    expect("explore: its radio starts", name() == ListenPins::text(ListenPins::Text::StartExploreName));
 }
 } // namespace
 
