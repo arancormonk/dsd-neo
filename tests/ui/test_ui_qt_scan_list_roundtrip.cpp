@@ -35,6 +35,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/engine/trunk_scan.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -63,6 +64,18 @@ check_at(bool ok, int line) {
 }
 
 #define check(...) check_at((__VA_ARGS__), __LINE__)
+
+/* A fixture at the fixed path @p path holding @p bytes, created private (dsd_fopen_private()). */
+static bool
+writePrivate(const QString& path, const QByteArray& bytes) {
+    FILE* out = dsd_fopen_private(QFile::encodeName(path).constData(), "wb");
+    if (out == nullptr) {
+        return false;
+    }
+    const bool written =
+        std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), out) == static_cast<size_t>(bytes.size());
+    return std::fclose(out) == 0 && written;
+}
 
 namespace {
 
@@ -493,9 +506,7 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
         const QString aside = cache + QStringLiteral(".aside");
         const bool hadCache = QFileInfo(cache).isDir();
         check(!hadCache || QDir().rename(cache, aside));
-        QFile blocker(cache);
-        check(blocker.open(QIODevice::WriteOnly) && blocker.write("not a folder") == 12);
-        blocker.close();
+        check(writePrivate(cache, "not a folder"));
         check(!starter.validate(first).value("ok").toBool());
         check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
         check(QFileInfo(cache).isFile() && QFileInfo(cache).size() == 12);
@@ -517,9 +528,7 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
         const QString folder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 2)).absolutePath();
         QDir(folder).removeRecursively();
         check(QDir().mkpath(QFileInfo(folder).absolutePath()));
-        QFile blocker(folder);
-        check(blocker.open(QIODevice::WriteOnly) && blocker.write("x") == 1);
-        blocker.close();
+        check(writePrivate(folder, "x"));
         const QVariantMap unwritten = starter.startLists({first, joinable}, nullptr);
         check(!unwritten.value("ok").toBool() && unwritten.value("uid") == "bundle-b");
         check(QFile::remove(folder));
@@ -583,11 +592,8 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     lists.insert("bundle-a", first);
     lists.insert("bundle-b", second);
     const QString lowCsv = dir.filePath("bundle-low-targets.csv");
-    QFile lowTargets(lowCsv);
-    check(lowTargets.open(QIODevice::WriteOnly));
-    lowTargets.write("id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
-                     "low,p25-conventional,10000000,,,,,\n");
-    lowTargets.close();
+    check(writePrivate(lowCsv, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                               "low,p25-conventional,10000000,,,,,\n"));
     starter.setTargetFileLookup([&lowCsv](const QString& candidate) { return candidate == lowCsv; });
     lists.insert("bundle-c", QVariantMap{{"uid", "bundle-c"},
                                          {"name", "C"},
@@ -639,11 +645,8 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(prefs.setAppReceiver({{"kind", "usb"}}));
     check(starter.startLists({first, second}, nullptr).value("category") == "appExtras");
     const QString targetPath = dir.filePath("extras-targets.csv");
-    QFile targets(targetPath);
-    check(targets.open(QIODevice::WriteOnly));
-    targets.write("id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
-                  "site,p25-conventional,851500000,,,,,\n");
-    targets.close();
+    check(writePrivate(targetPath, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                                   "site,p25-conventional,851500000,,,,,\n"));
     starter.setTargetFileLookup([&targetPath](const QString& candidate) { return candidate == targetPath; });
     const QVariantMap csvList{{"uid", "extras-csv"},
                               {"name", "CSV"},
@@ -662,6 +665,10 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
     check(starter.preflightBundle("extras-csv", {}).isEmpty());
     check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads + 1);
+    // Gate r5f: preparing an Airspy CSV list reads its targets once, for the range and the DSP-rate warning both.
+    const int inspections = dsd_qt::scan_list_target_csv_inspections_for_test();
+    check(starter.validate(csvList).value("ok").toBool());
+    check(dsd_qt::scan_list_target_csv_inspections_for_test() == inspections + 1);
     clearAppReceiver();
 }
 

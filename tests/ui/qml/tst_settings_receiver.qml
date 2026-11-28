@@ -273,7 +273,16 @@ Item {
             tee.activate();
             verify(tee.checked);
             compare(prefs.biasTee, false, "not stored while editing");
+            // Gate r5f: the receiver and its bias tee are stored in one write, so the tee is already the new one
+            // when the receiver's change is told.
+            var teeSeen = [];
+            var probe = function () {
+                teeSeen.push(prefs.biasTee);
+            };
+            prefs.appReceiverChanged.connect(probe);
             control("appReceiverSave", editor).activate();
+            prefs.appReceiverChanged.disconnect(probe);
+            compare(teeSeen, [true], "the tee is stored with the receiver");
             verify(!editor.visible);
             compare(prefs.biasTee, true);
             compare(prefs.appReceiver.kind, "rtltcp");

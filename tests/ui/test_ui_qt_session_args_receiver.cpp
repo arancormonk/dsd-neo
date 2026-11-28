@@ -587,6 +587,22 @@ test_typed_input_is_the_decoders(void) {
     noFreq.insert("extraArgs", "-i airspy:145M");
     expect("the saved frequency is still judged",
            dsd_qt::session_args_preflight_error(noFreq, SessionArgPrefs()) == SessionArgsError::Frequency);
+    // Gate r5f: -r plays MBE files and opens no receiver: a restored RTL-TCP row with no host plays them As saved; a
+    // start the app receiver replaced still refuses -r by name.
+    QVariantMap playback = stored_system("rtltcp");
+    playback.insert("host", "");
+    playback.insert("port", 1234);
+    expect("an RTL-TCP row without a host is refused",
+           dsd_qt::session_args_preflight_error(playback, SessionArgPrefs()) == SessionArgsError::Endpoint);
+    for (const char* extra : {"-r capture.mbe", "-r a.mbe b.mbe"}) {
+        playback.insert("extraArgs", QLatin1String(extra));
+        expect(QStringLiteral("an Advanced '%1' plays the files As saved").arg(extra),
+               dsd_qt::session_args_preflight_error(playback, SessionArgPrefs()) == SessionArgsError::None
+                   && !session_args_build(playback, SessionArgPrefs(), &error).isEmpty());
+        expect(QStringLiteral("and '%1' is refused on a replaced start").arg(extra),
+               dsd_qt::session_args_preflight_error(playback, prefs_with(receiver("usb")))
+                   == SessionArgsError::ReceiverOptionExtras);
+    }
     QVariantMap replaced = stored_system("usb");
     replaced.insert("freqMhz", "10");
     replaced.insert("extraArgs", "-i airspy:145M");

@@ -1702,7 +1702,8 @@ session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& 
 namespace {
 
 /* Whether an As saved start's decode flag or extra options (the system's, then the app's) choose the input themselves
-   (issue #924, R19): an -i the decoder reads there, which comes after the one the app builds, or an --iq-replay. The
+   (issue #924, R19): an -i the decoder reads there, which comes after the one the app builds, an --iq-replay, or an -r
+   (MBE files, gate r5f). The
    app then judges nothing of the input it does not open: the decoder does, at start, as before the app receiver. A start
    the app receiver replaced runs on the receiver's options, written last. */
 bool
@@ -1713,9 +1714,13 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
                           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+    const QStringList tokens = typed.split(whitespace, Qt::SkipEmptyParts);
     bool replay = false;
-    const QString spec = last_input_spec(typed.split(whitespace, Qt::SkipEmptyParts), &replay);
-    return replay || !spec.isEmpty();
+    const QString spec = last_input_spec(tokens, &replay);
+    // Gate r5f: -r plays MBE files, and the decoder opens no receiver for them.
+    QStringList options;
+    short_option_tokens(long_option_tokens(tokens, &options), &options);
+    return replay || !spec.isEmpty() || options.contains(QStringLiteral("-r"));
 }
 
 /* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves

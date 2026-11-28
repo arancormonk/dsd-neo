@@ -211,12 +211,13 @@ Window {
     // "saved" or "scan") whose @p uid the failure card names takes the card
     // down as its X does: it reported settings that were just replaced, and it
     // shows on every Listen tab. A card naming anything else stays.
-    // The source saved is the one attempted, or the companion list the
-    // refusal named, which Edit source opened (repairUid; Retry keeps the
-    // primary).
+    // The source saved is the one the failure is about: the companion list a
+    // refusal named, which Edit source opens (repairUid), else the one
+    // attempted. Saving the unaffected primary leaves a companion's failure
+    // up; Retry keeps the primary.
     function dismissFailureFor(kind, uid) {
         if (showFailure && attemptedSource && attemptedSource.kind === kind && uid.length > 0
-                && (attemptedSource.uid === uid || attemptedSource.repairUid === uid))
+                && (attemptedSource.repairUid || attemptedSource.uid) === uid)
             dismissFailureCard();
     }
     /**

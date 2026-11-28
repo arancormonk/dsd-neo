@@ -85,6 +85,19 @@ Item {
             verify(!gain.activeFocus, "never focused");
             compare(controls.pendingSettings().lna_gain, "12");
         }
+        // Gate r5f: a serial stored as a JSON number shows as its digits, and Save takes them as text.
+        function test_numeric_serial_saves_as_text() {
+            loader.item.settings = {serial: 1234567890123456};
+            loader.item.resetText();
+            var serial = findChild(loader.item, "airspy_serial");
+            compare(serial.text, "1234567890123456");
+            verify(loader.item.valid);
+            var saved = loader.item.pendingSettings().serial;
+            compare(typeof saved, "string");
+            compare(saved, "1234567890123456");
+            loader.item.settings = {serial: "0123456789ABCDEF"};
+            compare(typeof loader.item.pendingSettings().serial, "string", "a text serial stays as it is");
+        }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);

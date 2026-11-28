@@ -186,26 +186,6 @@ manualAnalogTargets(const QVariantMap& list, const SavedSystemsModel* systems) {
     return analog;
 }
 
-/* The DSP-rate warning for a CSV-backed list (analogRateWarning()), each analog target held at its own width. The file
-   was validated already; one the inspection cannot read says nothing more. */
-QStringList
-csvAnalogRateWarnings(const QVariantMap& list, const QString& path, const SessionArgPrefs& prefs, bool tetraTargets) {
-    QList<AnalogTarget> analog;
-    const dsd_app_scan_csv_callbacks callbacks{collectCsvAnalogTarget, nullptr, &analog, nullptr};
-    char detail[512] = {};
-    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, detail, sizeof detail) != 0) {
-        return {};
-    }
-    const QString warning = analogRateWarning(list, prefs, analog, tetraTargets);
-    return warning.isEmpty() ? QStringList() : QStringList{warning};
-}
-
-/* Issue #924: each target's frequency in an imported target CSV, appended to @p context (a QList<quint32>). */
-void
-collectCsvTargetHz(const dsd_app_scan_csv_target* target, void* context) {
-    static_cast<QList<quint32>*>(context)->append(target->frequency_hz);
-}
-
 /* Why the Airspy @p list runs on cannot tune one of its targets (@p targetHz), or empty: an Airspy tunes 24 to 1700
    MHz (issue #924, R4#5). Any other tuner: empty. */
 QString
@@ -223,37 +203,68 @@ airspyTargetError(const QVariantMap& list, const QList<quint32>& targetHz) {
 
 #ifdef DSD_NEO_TEST_HOOKS
 int g_airspy_csv_reads = 0;
+int g_target_csv_inspections = 0;
 #endif
 
-/* The frequency of each target the imported target CSV at @p path holds. A file the inspection cannot read holds
-   none, and @p error gets why (gate r5 L7: a missing or unreadable file is no list with nothing to tune). */
-QList<quint32>
-csvTargetHz(const QString& path, QString* error) {
-#ifdef DSD_NEO_TEST_HOOKS
-    ++g_airspy_csv_reads;
-#endif
+/* What the start reads of an imported target CSV's targets, in one pass (gate r5f): each one's frequency, which an
+   Airspy's range is judged on, and the analog ones, which the DSP-rate warning is (analogRateWarning()). */
+struct CsvTargets {
     QList<quint32> hz;
-    const dsd_app_scan_csv_callbacks callbacks{collectCsvTargetHz, nullptr, &hz, nullptr};
-    char detail[512] = {};
-    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, detail, sizeof detail) != 0) {
-        *error = detail[0] != '\0' ? QString::fromUtf8(detail)
-                                   : QStringLiteral("The selected target CSV is unavailable. Import it again or "
-                                                    "select another imported target CSV.");
-        return {};
-    }
-    return hz;
+    QList<AnalogTarget> analog;
+};
+
+void
+collectCsvTargets(const dsd_app_scan_csv_target* target, void* context) {
+    auto* targets = static_cast<CsvTargets*>(context);
+    targets->hz.append(target->frequency_hz);
+    collectCsvAnalogTarget(target, &targets->analog);
 }
 
-/* Why the Airspy @p list runs on cannot run the targets of the imported target CSV at @p path: one out of its range
-   (airspyTargetError()), or the file the read-only pass cannot read (csvTargetHz()). Any other tuner reads nothing. */
+/* One read-only pass over the imported target CSV at @p path, into @p targets: empty, or why the inspection cannot
+   read the file (gate r5 L7: a missing or unreadable file is no list with nothing to tune). */
 QString
-csvAirspyError(const QVariantMap& list, const QString& path) {
+inspectCsvTargets(const QString& path, CsvTargets* targets) {
+#ifdef DSD_NEO_TEST_HOOKS
+    ++g_target_csv_inspections;
+#endif
+    const dsd_app_scan_csv_callbacks callbacks{collectCsvTargets, nullptr, targets, nullptr};
+    char detail[512] = {};
+    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, detail, sizeof detail) != 0) {
+        return detail[0] != '\0' ? QString::fromUtf8(detail)
+                                 : QStringLiteral("The selected target CSV is unavailable. Import it again or select "
+                                                  "another imported target CSV.");
+    }
+    return {};
+}
+
+/* Why the Airspy @p list runs on cannot run the CSV @p targets: the reason the pass could not read the file
+   (@p unread), else one out of its range (airspyTargetError()). Any other tuner: empty. */
+QString
+csvAirspyError(const QVariantMap& list, const CsvTargets& targets, const QString& unread) {
     if (list.value("sourceType").toString() != QStringLiteral("airspy")) {
         return {};
     }
-    QString error;
-    const QList<quint32> targetHz = csvTargetHz(path, &error);
-    return error.isEmpty() ? airspyTargetError(list, targetHz) : error;
+#ifdef DSD_NEO_TEST_HOOKS
+    ++g_airspy_csv_reads;
+#endif
+    return unread.isEmpty() ? airspyTargetError(list, targets.hz) : unread;
+}
+
+/* csvAirspyError() over the imported target CSV at @p path, read for it alone (a preflight, which builds nothing). */
+QString
+csvFileAirspyError(const QVariantMap& list, const QString& path) {
+    CsvTargets targets;
+    const QString unread = inspectCsvTargets(path, &targets);
+    return csvAirspyError(list, targets, unread);
+}
+
+/* The DSP-rate warning for a CSV-backed list (analogRateWarning()), each analog target held at its own width; none
+   when the pass could not read the file (@p read false). */
+QStringList
+csvAnalogRateWarnings(const QVariantMap& list, const CsvTargets& targets, bool read, const SessionArgPrefs& prefs,
+                      bool tetraTargets) {
+    const QString warning = read ? analogRateWarning(list, prefs, targets.analog, tetraTargets) : QString();
+    return warning.isEmpty() ? QStringList() : QStringList{warning};
 }
 
 /* Why the manual list @p prepared cannot run its @p generated targets, or empty: an Airspy target out of its range
@@ -518,6 +529,11 @@ scan_list_tetra_csv_reads_for_test() {
 int
 scan_list_airspy_csv_reads_for_test() {
     return g_airspy_csv_reads;
+}
+
+int
+scan_list_target_csv_inspections_for_test() {
+    return g_target_csv_inspections;
 }
 #endif
 
@@ -934,7 +950,7 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
         return {};
     }
     const bool csv = list.value("targetSource", "entries").toString() == QStringLiteral("csv");
-    const QString airspyError = csv ? csvAirspyError(list, list.value("targetsCsvPath").toString())
+    const QString airspyError = csv ? csvFileAirspyError(list, list.value("targetsCsvPath").toString())
                                     : airspyTargetError(list, manualTargetHz(list));
     return airspyError.isEmpty()
                ? QVariantMap()
@@ -1249,8 +1265,10 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     if (dsd_app_trunk_scan_validate_bundle(path.toUtf8().constData(), &count, &first, detail, sizeof detail)) {
         return fail(QString::fromUtf8(detail));
     }
-    // Only an Airspy reads the targets' frequencies: no second pass over the file for any other tuner.
-    const QString airspyError = csvAirspyError(prepared, path);
+    // One pass over the targets (gate r5f): an Airspy's range, then the DSP-rate warning.
+    CsvTargets targets;
+    const QString unread = inspectCsvTargets(path, &targets);
+    const QString airspyError = csvAirspyError(prepared, targets, unread);
     if (!airspyError.isEmpty()) {
         return fail(airspyError);
     }
@@ -1263,8 +1281,11 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
         refused.insert("category", buildFailureCategory(error, prefs));
         return refused;
     }
-    return {{"ok", true},           {"args", materialize ? args : QStringList()},
-            {"error", QString()},   {"warnings", csvAnalogRateWarnings(prepared, path, prefs, tetraTargets)},
-            {"targetCount", count}, {"csvPath", runPath}};
+    return {{"ok", true},
+            {"args", materialize ? args : QStringList()},
+            {"error", QString()},
+            {"warnings", csvAnalogRateWarnings(prepared, targets, unread.isEmpty(), prefs, tetraTargets)},
+            {"targetCount", count},
+            {"csvPath", runPath}};
 }
 } // namespace dsd_qt

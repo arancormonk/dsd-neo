@@ -423,12 +423,17 @@ Item {
                 compare(decoderHost.sessionState, 0);
                 compare(app.startError, "“Low band”: the selected target CSV is unavailable.");
                 compare(app.attemptedSource.uid, primaryUid, "Retry starts the bundle");
+                var editor = findChild(app, "scanListScreen");
+                // Gate r5f: saving the primary, which the refusal is not about, leaves the card up.
+                verify(app.showFailure);
+                editor.openFor(primary);
+                compare(editor.editUid, primaryUid);
+                editor.saved();
+                verify(app.showFailure, "the companion's failure stays");
                 app.editFailedSource();
                 verify(app.scanListOpen);
-                var editor = findChild(app, "scanListScreen");
                 compare(editor.editUid, companion, "Edit opens the list refused");
                 // Gate r5t: saving that companion mends the attempt; Retry still starts the bundle.
-                verify(app.showFailure);
                 editor.saved();
                 verify(!app.showFailure, "saving the list refused dismisses the card");
             } finally {

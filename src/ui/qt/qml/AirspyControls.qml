@@ -125,7 +125,11 @@ Column {
         var next = Object.assign({}, settings);
         for (var i = 0; i < textFields.count; ++i) {
             var row = textFields.itemAt(i);
-            if (row && row.input.text.trim() !== row.input.committedText)
+            // Gate r5f: a serial stored as no text (a JSON number) is saved
+            // as the text the field shows and accepts, which a start reads.
+            var untyped = row && row.key === "serial" && settings && settings.serial !== undefined
+                && typeof settings.serial !== "string";
+            if (row && (untyped || row.input.text.trim() !== row.input.committedText))
                 next[row.key] = row.input.text.trim();
         }
         for (var j = 0; j < gainFields.count; ++j) {
