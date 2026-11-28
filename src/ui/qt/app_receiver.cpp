@@ -7,10 +7,15 @@
 
 #include <QByteArray>
 #include <QChar>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QLatin1String>
 #include <QMetaType>
 #include <QRegularExpression>
 #include <QtGlobal>
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include <dsd-neo/core/airspy_config.h>
@@ -32,7 +37,7 @@ port_valid(const QVariant& port) {
     const int type = port.typeId();
     if (type == QMetaType::QString || type == QMetaType::QByteArray) {
         // Decimal digits, any number of them ("001234" is 1234), converted with a check: one past range is no port.
-        static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
+        static const QRegularExpression digits(QRegularExpression::anchoredPattern(QStringLiteral("[0-9]+")));
         const QString text = port.toString().trimmed();
         bool ok = false;
         const qulonglong value = digits.match(text).hasMatch() ? text.toULongLong(&ok) : 0U;
@@ -87,13 +92,16 @@ app_receiver_rtl_serial_valid(const QString& serial) {
 
 bool
 app_receiver_airspy_serial_valid(const QString& serial) {
-    static const QRegularExpression hex(QStringLiteral("^[0-9A-Fa-f]{16}$"));
-    return serial.isEmpty() || hex.match(serial).hasMatch();
+    // Exactly 16 hexadecimal digits (gate r3 H9: "$" also matched before a trailing newline).
+    return serial.isEmpty()
+           || (serial.size() == 16 && std::all_of(serial.cbegin(), serial.cend(), [](QChar c) {
+                   return c.unicode() < 0x80 && std::isxdigit(static_cast<unsigned char>(c.unicode())) != 0;
+               }));
 }
 
 QString
 app_receiver_endpoint_error(const QString& host, const QVariant& port) {
-    static const QRegularExpression shape(QStringLiteral("^[A-Za-z0-9_.-]+$"));
+    static const QRegularExpression shape(QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9_.-]+")));
     if (!shape.match(host.trimmed()).hasMatch()) {
         return QString::fromLatin1(kAppReceiverHostText);
     }
@@ -223,6 +231,116 @@ app_receiver_error(const QVariantMap& choice) {
         return app_receiver_airspy_error(airspy.toMap());
     }
     return {};
+}
+
+namespace {
+
+/* Whether stored Airspy settings @p value are an object of texts the engine takes. */
+bool
+stored_airspy_valid(const QJsonValue& value) {
+    if (!value.isObject()) {
+        return false;
+    }
+    const QJsonObject airspy = value.toObject();
+    const bool texts = std::all_of(airspy.constBegin(), airspy.constEnd(),
+                                   [](const QJsonValue& setting) { return setting.isString(); });
+    return texts && app_receiver_airspy_error(airspy.toVariantMap()).isEmpty();
+}
+
+/* Whether stored field @p key's JSON value @p value has its type and passes its rule (gate r3 R21). */
+bool
+stored_field_valid(const QString& key, const QJsonValue& value) {
+    if (key == QLatin1String("kind")) {
+        return value.isString() && kind_known(value.toString());
+    }
+    if (key == QLatin1String("rtlSerial")) {
+        return value.isString() && (value.toString().isEmpty() || app_receiver_rtl_serial_valid(value.toString()));
+    }
+    if (key == QLatin1String("host")) {
+        return value.isString() && app_receiver_endpoint_error(value.toString(), 1).isEmpty();
+    }
+    if (key == QLatin1String("port")) {
+        const double port = value.toDouble(-1.0);
+        return value.isDouble() && std::fabs(port - std::round(port)) < 1e-9 && port >= 1.0
+               && port <= static_cast<double>(kPortMax);
+    }
+    return key != QLatin1String("airspy") || stored_airspy_valid(value);
+}
+
+/* The fields a stored choice holds. */
+const QStringList&
+stored_fields() {
+    static const QStringList fields{QStringLiteral("kind"), QStringLiteral("rtlSerial"), QStringLiteral("host"),
+                                    QStringLiteral("port"), QStringLiteral("airspy")};
+    return fields;
+}
+
+/* @p text as a JSON object in @p object; false when it is none. */
+bool
+stored_object(const QString& text, QJsonObject* object) {
+    QJsonParseError error{};
+    const QJsonDocument parsed = QJsonDocument::fromJson(text.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !parsed.isObject()) {
+        return false;
+    }
+    *object = parsed.object();
+    return true;
+}
+
+} // namespace
+
+QVariantMap
+app_receiver_from_stored(const QString& text, bool present) {
+    QVariantMap choice{{QStringLiteral("kind"), QString()},       {QStringLiteral("rtlSerial"), QString()},
+                       {QStringLiteral("host"), QString()},       {QStringLiteral("port"), 1234},
+                       {QStringLiteral("airspy"), QVariantMap()}, {QStringLiteral("damaged"), false}};
+    if (!present) {
+        return choice;
+    }
+    QJsonObject object;
+    bool damaged = !stored_object(text, &object);
+    for (const QString& key : stored_fields()) {
+        if (!object.contains(key)) {
+            continue;
+        }
+        const QJsonValue value = object.value(key);
+        if (!stored_field_valid(key, value)) {
+            damaged = true;
+            continue;
+        }
+        choice.insert(key, key == QLatin1String("port") ? QVariant(static_cast<int>(std::lround(value.toDouble())))
+                                                        : value.toVariant());
+    }
+    damaged = damaged || !app_receiver_error(choice).isEmpty();
+    choice.insert(QStringLiteral("airspy"),
+                  app_receiver_airspy_canonical(choice.value(QStringLiteral("airspy")).toMap()));
+    choice.insert(QStringLiteral("damaged"), damaged);
+    return choice;
+}
+
+QString
+app_receiver_to_stored(const QVariantMap& choice, const QString& storedText) {
+    QJsonObject previous;
+    QJsonObject next;
+    if (stored_object(storedText, &previous)) {
+        for (const QString& key : stored_fields()) {
+            if (previous.contains(key) && stored_field_valid(key, previous.value(key))) {
+                next.insert(key, previous.value(key));
+            }
+        }
+    }
+    const QString kind = choice.value(QStringLiteral("kind")).toString();
+    next.insert(QStringLiteral("kind"), kind);
+    if (kind == QLatin1String("usb")) {
+        next.insert(QStringLiteral("rtlSerial"), choice.value(QStringLiteral("rtlSerial")).toString());
+    } else if (kind == QLatin1String("rtltcp")) {
+        next.insert(QStringLiteral("host"), choice.value(QStringLiteral("host")).toString().trimmed());
+        next.insert(QStringLiteral("port"), choice.value(QStringLiteral("port")).toString().trimmed().toInt());
+    } else if (kind == QLatin1String("airspy")) {
+        next.insert(QStringLiteral("airspy"), QJsonObject::fromVariantMap(app_receiver_airspy_canonical(
+                                                  choice.value(QStringLiteral("airspy")).toMap())));
+    }
+    return QString::fromUtf8(QJsonDocument(next).toJson(QJsonDocument::Compact));
 }
 
 AppReceiver

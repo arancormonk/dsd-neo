@@ -301,7 +301,7 @@ Item {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No receiver attached");
             if (data.raw)
-                testContext.storeRawPref("receiver/kind", data.raw);
+                testContext.storeAppReceiverField("kind", data.raw);
             else
                 verify(prefs.setAppReceiver(data.receiver));
             prefs.extraArgs = data.extras || "";
@@ -696,13 +696,13 @@ Item {
             app.startSystem(addSaved({}));
             verify(app.awaitingUsbAccess);
             compare(testContext.lastDeviceAccess().serial, "C");
-            testContext.storeRawPref("receiver/host", "10.0.0.77");
+            testContext.storeAppReceiverField("host", "10.0.0.77");
             compare(prefs.appReceiver.host, "10.0.0.77", "the stored receiver changed");
             app.dropStartOnOtherReceiver();
             verify(app.awaitingUsbAccess, "still waiting");
             verify(app.pendingStart !== null);
             // And one that moves it, through the same check: dropped.
-            testContext.storeRawPref("receiver/rtlSerial", "D");
+            testContext.storeAppReceiverField("rtlSerial", "D");
             app.dropStartOnOtherReceiver();
             verify(!app.awaitingUsbAccess, "another dongle: dropped");
         }

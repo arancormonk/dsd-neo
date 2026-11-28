@@ -671,12 +671,11 @@ make_old(TestHost& host, const Backup& b, const QString& external) {
     dsd_app_signal_search_store_close();
     // Issue #801: shortcuts pinned before the restore, which the backup (taken without any) does not carry.
     // Issue #924: an app receiver chosen before the restore, which the backup (taken without one) does not carry.
-    expect("old settings", dsd_qt::AppPrefs::replacePortable({{"rr/username", "someone"},
-                                                              {"tuner/gainDb", "12"},
-                                                              {"listen/pinned", kOldPins},
-                                                              {"receiver/kind", "rtltcp"},
-                                                              {"receiver/host", "10.0.2.2"},
-                                                              {"receiver/port", 1235}}));
+    expect("old settings", dsd_qt::AppPrefs::replacePortable(
+                               {{"rr/username", "someone"},
+                                {"tuner/gainDb", "12"},
+                                {"listen/pinned", kOldPins},
+                                {"receiver/choice", R"({"host":"10.0.2.2","kind":"rtltcp","port":1235})"}}));
 
     old.groupsDest = free_name(b.groups);
     old.srcDest = free_name(b.src);

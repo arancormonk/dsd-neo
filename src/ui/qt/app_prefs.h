@@ -550,8 +550,6 @@ class AppPrefs : public QObject {
     /** A read's expireLocation(): a fix it drops queues one locationChanged (after the read, never inside it). */
     void expireLocationOnRead() const;
     void armLocationExpiry();
-    /** Receiver key @p key (the Key enum's) as stored: text, else the stored value itself (gate r2 G1). */
-    QVariant storedReceiverText(int key) const;
     /** Store roaming distance @p km under key @p key (the Key enum's) if it is one of the key's choices. */
     void setRoamingKm(int key, double km);
     /** Store map text @p text under key @p key (the Key enum's), or remove the key for empty text. */

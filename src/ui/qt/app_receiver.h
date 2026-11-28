@@ -107,6 +107,22 @@ QString app_receiver_error(const QVariantMap& choice);
  *         its kind's fields fail app_receiver_error(). */
 AppReceiver app_receiver_from_map(const QVariantMap& map);
 
+/**
+ * @brief The choice stored as one JSON object text @p text (gate r3 R21, the `receiver/choice` preference), as the map
+ * AppPrefs::appReceiver() gives: {kind, rtlSerial, host, port, airspy, damaged}. @p present: whether the preference is
+ * stored at all; absent is As saved. Present, it must be a JSON object whose every present field has its JSON type
+ * (kind, rtlSerial and host strings, port a whole number, airspy an object of strings) and passes its rule, and whose
+ * kind's own fields pass app_receiver_error(); anything else (an empty or truncated text, a number for a serial) is
+ * damaged, never any receiver. Unknown keys are ignored.
+ */
+QVariantMap app_receiver_from_stored(const QString& text, bool present);
+
+/** @brief The text to store for choice @p choice (one compact JSON object) over the stored text @p storedText: its kind
+ *         and its kind's own fields, the other kinds' fields of @p storedText that pass their rules kept for a switch
+ *         back (a malformed one dropped, so a new choice is never damaged by an old field). @p choice must pass
+ *         app_receiver_error(). */
+QString app_receiver_to_stored(const QVariantMap& choice, const QString& storedText);
+
 /** @brief @p receiver as the map AppPrefs::appReceiver() gives QML. */
 QVariantMap app_receiver_to_map(const AppReceiver& receiver);
 

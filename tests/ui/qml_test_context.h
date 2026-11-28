@@ -54,6 +54,9 @@
 #include <QInputMethodEvent>
 #include <QJSEngine>
 #include <QJSValue>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QKeyEvent>
 #include <QList>
 #include <QMetaEnum>
@@ -7216,15 +7219,12 @@ class Setup : public QObject {
                                                     stand != nullptr ? stand : m_scan_list_starter);
     }
 
-    /** @brief Issue #924: remove every app receiver key, as a fresh install has none (As saved). */
+    /** @brief Issue #924: remove the app receiver's preference, as a fresh install has none (As saved). */
     Q_INVOKABLE void
     clearAppReceiver() {
-        QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
-                         dsd_qt::AppPrefs::settingsApplication());
-        for (const char* key :
-             {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
-            stored.remove(QLatin1String(key));
-        }
+        QSettings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                  dsd_qt::AppPrefs::settingsApplication())
+            .remove(QStringLiteral("receiver/choice"));
     }
 
     /** @brief Age the stored location fix past its 24 h behind AppPrefs, with no signal: as a phone that slept through
@@ -7252,18 +7252,27 @@ class Setup : public QObject {
     }
 
     /** @brief Issue #924: store the app receiver's field @p key ("kind", "rtlSerial", "host", "port", "airspy") as
-     *         @p value behind AppPrefs, as a restored backup or a hand-edited file leaves it (an Airspy JSON text that
-     *         is no object, a kind Settings never offers); an invalid @p value removes it, as on a first launch. No
-     *         signal: a screen loaded after it reads it. */
+     *         @p value inside its one stored JSON object (`receiver/choice`, gate r3 R21) behind AppPrefs, as a
+     *         restored backup or a hand-edited file leaves it (a field of the wrong type, a kind Settings never
+     *         offers); an invalid @p value removes the field, and the preference with the last one, as on a first
+     *         launch. No signal: a screen loaded after it reads it. */
     Q_INVOKABLE void
     storeAppReceiverField(const QString& key, const QVariant& value) {
         QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
                          dsd_qt::AppPrefs::settingsApplication());
-        const QString name = QStringLiteral("receiver/") + key;
-        if (value.isValid() && !value.isNull()) {
-            stored.setValue(name, value);
+        const QString name = QStringLiteral("receiver/choice");
+        QJsonObject choice = QJsonDocument::fromJson(stored.value(name).toString().toUtf8()).object();
+        const QVariant plain =
+            value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant() : value;
+        if (plain.isValid() && !plain.isNull()) {
+            choice.insert(key, QJsonValue::fromVariant(plain));
         } else {
+            choice.remove(key);
+        }
+        if (choice.isEmpty()) {
             stored.remove(name);
+        } else {
+            stored.setValue(name, QString::fromUtf8(QJsonDocument(choice).toJson(QJsonDocument::Compact)));
         }
     }
 

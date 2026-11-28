@@ -147,14 +147,11 @@ enum Key {
     kRadioSquelch,
     // Issue #901: compact view. Device-local: how this device's screen is arranged, like kMonitorDetailsExpanded.
     kCompactView,
-    // Issue #924: the app receiver, the one receiver every radio start runs on while one is chosen ("" kind: As
-    // saved). Each kind's fields are kept apart, so a switch back finds them; the Airspy settings are one compact JSON
-    // object. Portable, as the Explore and Signal search sources and the RTL defaults are.
-    kReceiverKind,
-    kReceiverRtlSerial,
-    kReceiverHost,
-    kReceiverPort,
-    kReceiverAirspy,
+    // Issue #924: the app receiver, the one receiver every radio start runs on while one is chosen, stored whole as one
+    // compact JSON object (gate r3 R21), so its types survive the settings file and a backup: the kind ("" As saved)
+    // and each kind's fields, kept apart so a switch back finds them. Absent is As saved. Portable, as the Explore and
+    // Signal search sources and the RTL defaults are.
+    kReceiverChoice,
     // Issue #924: the receiver the accepted session runs on (JSON), written with the rest of the accepted start, so a
     // recreated Activity keeps what is running, not the next start's choice. Device-local with it.
     kAcceptedStartReceiver,
@@ -221,11 +218,7 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"map/ageFilter", false},
     {"radio/squelch", true},
     {"ui/compactView", false},
-    {"receiver/kind", true},
-    {"receiver/rtlSerial", true},
-    {"receiver/host", true},
-    {"receiver/port", true},
-    {"receiver/airspy", true},
+    {"receiver/choice", true},
     {"listen/acceptedStartReceiver", false},
 };
 static_assert(sizeof(kKeyTable) / sizeof(kKeyTable[0]) == kKeyCount, "key table and Key enum must stay in step");
@@ -702,7 +695,10 @@ AppPrefs::readPortable() {
     for (const KeySpec& spec : kKeyTable) {
         const QString name = QLatin1String(spec.name);
         if (spec.portable && settings.contains(name)) {
-            values.insert(name, as_scalar(settings.value(name)));
+            // R21: the app receiver travels as the one text it is stored as; one that is no text travels as "", which
+            // reads as damaged again, never as As saved.
+            values.insert(name, name == key_name(kReceiverChoice) ? QVariant(stored_text(settings.value(name)))
+                                                                  : as_scalar(settings.value(name)));
         }
     }
     return values;
@@ -1586,60 +1582,10 @@ AppPrefs::setAcceptedStartReceiver(const QVariantMap& value) {
     Q_EMIT acceptedStartChanged();
 }
 
-namespace {
-
-/* The Airspy settings stored as @p text, in @p airspy; false when the text is no JSON object. No text is no settings:
-   any Airspy at the engine's defaults. */
-bool
-stored_airspy(const QString& text, QVariantMap* airspy) {
-    airspy->clear();
-    if (text.isEmpty()) {
-        return true;
-    }
-    const QJsonDocument parsed = QJsonDocument::fromJson(text.toUtf8());
-    if (!parsed.isObject()) {
-        return false;
-    }
-    *airspy = parsed.object().toVariantMap();
-    return true;
-}
-
-} // namespace
-
-QVariant
-AppPrefs::storedReceiverText(int key) const {
-    // Gate r2 G1: text as stored (a list the ini backend split at commas joined again); anything else as it is, so the
-    // check sees a malformed field rather than the empty text it would convert to.
-    const QVariant stored = m_settings.value(key_name(static_cast<Key>(key)));
-    const int type = stored.typeId();
-    return type == QMetaType::QString || type == QMetaType::QStringList ? QVariant(as_scalar(stored).toString())
-                                                                        : stored;
-}
-
 QVariantMap
 AppPrefs::appReceiver() const {
-    const QVariant port = m_settings.value(key_name(kReceiverPort), 1234);
-    const QVariant airspyText = storedReceiverText(kReceiverAirspy);
-    QVariantMap airspy;
-    const bool airspyRead = (!airspyText.isValid() || airspyText.typeId() == QMetaType::QString)
-                            && stored_airspy(airspyText.toString(), &airspy);
-    QVariantMap choice{{QStringLiteral("kind"), storedReceiverText(kReceiverKind)},
-                       {QStringLiteral("rtlSerial"), storedReceiverText(kReceiverRtlSerial)},
-                       {QStringLiteral("host"), storedReceiverText(kReceiverHost)},
-                       {QStringLiteral("port"), as_scalar(port)},
-                       {QStringLiteral("airspy"), airspy}};
-    /* Damaged: a stored kind Settings never offers, or the chosen kind's own fields its start could not run, a field
-       that is no text and an Airspy object that is none included. Never read as any receiver. */
-    const bool airspyKind = choice.value(QStringLiteral("kind")).toString() == QLatin1String("airspy");
-    const bool damaged = !app_receiver_error(choice).isEmpty() || (airspyKind && !airspyRead);
-    for (const char* field : {"kind", "rtlSerial", "host"}) {
-        const QVariant value = choice.value(QLatin1String(field));
-        choice.insert(QLatin1String(field), value.typeId() == QMetaType::QString ? value.toString() : QString());
-    }
-    choice.insert(QStringLiteral("port"), stored_int_or(port, 1234));
-    choice.insert(QStringLiteral("airspy"), app_receiver_airspy_canonical(airspy));
-    choice.insert(QStringLiteral("damaged"), damaged);
-    return choice;
+    const QString name = key_name(kReceiverChoice);
+    return app_receiver_from_stored(stored_text(m_settings.value(name)), m_settings.contains(name));
 }
 
 bool
@@ -1658,24 +1604,9 @@ AppPrefs::setAppReceiver(const QVariantMap& choice) {
         return false;
     }
     const QVariantMap before = appReceiver();
-    const QString kind = choice.value(QStringLiteral("kind")).toString();
-    if (kind.isEmpty()) {
-        m_settings.remove(key_name(kReceiverKind));
-    } else {
-        m_settings.setValue(key_name(kReceiverKind), kind);
-    }
-    /* Only the chosen kind's fields: the others' stay as they were for a switch back. */
-    if (kind == QLatin1String("usb")) {
-        m_settings.setValue(key_name(kReceiverRtlSerial), choice.value(QStringLiteral("rtlSerial")).toString());
-    } else if (kind == QLatin1String("rtltcp")) {
-        m_settings.setValue(key_name(kReceiverHost), choice.value(QStringLiteral("host")).toString().trimmed());
-        m_settings.setValue(key_name(kReceiverPort), stored_int_or(choice.value(QStringLiteral("port")), 1234));
-    } else if (kind == QLatin1String("airspy")) {
-        const QVariantMap airspy = app_receiver_airspy_canonical(choice.value(QStringLiteral("airspy")).toMap());
-        m_settings.setValue(
-            key_name(kReceiverAirspy),
-            QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(airspy)).toJson(QJsonDocument::Compact)));
-    }
+    const QString name = key_name(kReceiverChoice);
+    /* One write of the whole choice: the kind and its fields, the other kinds' kept for a switch back. */
+    m_settings.setValue(name, app_receiver_to_stored(choice, stored_text(m_settings.value(name))));
     if (appReceiver() != before) {
         Q_EMIT appReceiverChanged();
     }

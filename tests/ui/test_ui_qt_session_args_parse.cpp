@@ -304,10 +304,7 @@ test_app_receiver(dsd_qt::AppPrefs& prefs) {
 
     QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
                      dsd_qt::AppPrefs::settingsApplication());
-    for (const char* key :
-         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
-        stored.remove(QLatin1String(key));
-    }
+    stored.remove(QStringLiteral("receiver/choice"));
     prefs.setBiasTee(biasBefore);
 }
 
