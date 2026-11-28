@@ -172,9 +172,11 @@ system saved for two receivers stays two cards, and their receiver line reads
 pinned site starts that site on the app receiver.
 
 **Backup.** Receiver is a setting, so a backup carries it (see [Backup and
-restore](#backup-and-restore)). A backup restored from another phone can name
-that phone's dongle serial or rtl_tcp server: check Settings → Receiver after
-restoring one.
+restore](#backup-and-restore)), as one setting holding the whole choice. A
+choice that cannot be read stays "Damaged settings" after a restore, and a
+backup from a version without Receiver restores As saved. A backup restored
+from another phone can name that phone's dongle serial or rtl_tcp server: check
+Settings → Receiver after restoring one.
 
 Limits:
 

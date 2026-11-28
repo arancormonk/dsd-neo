@@ -26267,10 +26267,13 @@ and the field rules every editor and start share: the endpoint rule (`app_receiv
 `session_args_endpoint_error()` and `SessionArgsBuilder::endpointError()`: host `^[A-Za-z0-9_.-]+$` after trim,
 decimal port 1..65535, "1e3" none; the scan list's `validateScanEndpoint()` delegates), the RTL-SDR serial rule, the
 Airspy serial grammar (empty or 16 hex digits, `airspy_config.c`) and the canonical Airspy values the scan join compares
-(`app_receiver_airspy_value()`). `AppPrefs` stores the choice under `receiver/kind`, `receiver/rtlSerial`,
-`receiver/host`, `receiver/port` and `receiver/airspy` (one compact JSON object of the AirspyControls keys), all
-portable, so an old backup restores As saved; `appReceiver` reads it whole, damaged when the kind is unknown or the
-chosen kind's fields fail their rules (never "any"); `setAppReceiver()` validates and writes the whole choice in one go,
+(`app_receiver_airspy_value()`). `AppPrefs` stores the whole choice as one portable preference, `receiver/choice`
+(gate r3 R21): a compact JSON object text {kind, rtlSerial, host, port, airspy}, each kind's fields kept in it
+(`app_receiver_to_stored()`), so its types survive the settings file and a backup; absent is As saved, so an old backup
+restores As saved. `appReceiver` reads it whole (`app_receiver_from_stored()`): damaged when the text is no JSON object,
+or a present field has the wrong JSON type or fails its rule, or the chosen kind's fields fail (never "any"); the
+backup carries it as that one text (`readPortable()` exports a value that is no text as "", which reads as damaged
+again); `setAppReceiver()` validates and writes the whole choice in one go,
 keeping the other kinds' fields; `appReceiverError()` names the field. `listen/acceptedStartReceiver` (device-local
 JSON) is the accepted session's receiver.
 
@@ -26348,9 +26351,13 @@ exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText
 editor and sheet hold Save on. `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
-Gate rules (r1, r2). A stored receiver field that is no text (`{"serial":{}}`, a map in `receiver/rtlSerial`) is
-malformed, never "any": the receiver is damaged (`AppPrefs::storedReceiverText()`, `app_receiver_airspy_map_serial_valid()`),
-a saved row with such an Airspy serial refused, and `setAppReceiver()` refuses such a choice. A port is decimal digits
+Gate rules (r1-r3). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
+never "any": the stored choice is damaged, a saved row with such an Airspy serial refused
+(`app_receiver_airspy_map_serial_valid()`), and `setAppReceiver()` refuses such a choice. An Airspy serial is exactly
+16 hex digits (no trailing newline); a saved row's port that is no whole number (a JSON true, 1234.6) loads as no port
+(`map_take_port()`), which the endpoint rule refuses. An `-i` starting with '-' is stdin (kind "stdin"). A late scan
+refusal names the list refused (`startLists()` result "uid"), and an entry whose saved system is gone gives no Airspy
+target. A port is decimal digits
 of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
 themselves (an `-i` there, or `--iq-replay`; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
