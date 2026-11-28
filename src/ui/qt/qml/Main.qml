@@ -216,7 +216,15 @@ Window {
         cancelPendingRestart("edit");
         if (!attemptedSource)
             return;
-        if (attemptedSource.system && attemptedSource.system.signalSearch) {
+        if (attemptedSource.category === "sites") {
+            // A-B5: an avoided site's avoid is cleared in its site list; the
+            // wizard has no control for it.
+            var site = savedSystems.rowForUid(attemptedSource.uid);
+            if (site < 0)
+                startError = qsTr("This source was removed. Choose another saved source.");
+            else
+                mainRoot.openSiteChooser(site);
+        } else if (attemptedSource.system && attemptedSource.system.signalSearch) {
             // A failed search is edited where it was set up.
             mainRoot.openSignalSearchOn(attemptedSource.system);
         } else if (attemptedSource.kind === "explore" && attemptedSource.system && attemptedSource.remember === false) {
@@ -1708,12 +1716,15 @@ Window {
                     started: false
                 });
             // The refused system is the attempt Home's failure card names:
-            // Retry asks again, and Edit opens that system.
-            mainRoot.refuseStart(refusal, row < 0 ? null : {
+            // Retry asks again, and Edit opens that system, or (A-B5) for a
+            // site the site list, where its avoid is cleared.
+            var refused = row < 0 ? null : savedSystems.get(row);
+            mainRoot.refuseStart(refusal, refused ? {
                 kind: "saved",
                 uid: uid,
-                system: savedSystems.get(row)
-            });
+                system: refused,
+                category: refused.avoidSite && savedSystems.siblingRows(row).length > 0 ? "sites" : "item"
+            } : null);
             return;
         }
         cancelPendingRestart(roam ? "roamStart" : "start");

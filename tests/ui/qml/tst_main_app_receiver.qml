@@ -180,5 +180,21 @@ Item {
             var found = commitFound(spectrumSave(852000000), "Found");
             compare(receiverOf(nextStartArgs(found)).airspy.serial, airspyA);
         }
+
+        // ---- A-B5: an avoided site is edited in its site list ----
+
+        function test_avoided_site_edit_opens_its_site_list() {
+            addSaved({name: "Site A", rrSid: 12, rrSiteId: 100});
+            var avoided = addSaved({name: "Site B", rrSid: 12, rrSiteId: 101});
+            verify(savedSystems.setAvoidSite(avoided, true));
+            app.startSystem(avoided);
+            compare(decoderHost.sessionState, 0, "an avoided site does not start");
+            verify(app.startError.length > 0);
+            app.editFailedSource();
+            verify(!app.wizardOpen, "the wizard cannot clear an avoid");
+            var chooser = findChild(app, "siteChooserSheet");
+            verify(chooser.visible, "the site list, where the avoid is cleared");
+            compare(chooser.groupUid, savedSystems.get(avoided).uid);
+        }
     }
 }
