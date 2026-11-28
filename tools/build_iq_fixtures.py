@@ -736,7 +736,10 @@ P25_NO_HDU_SYNTH_SEED = 3801
 
 #
 # ysf_acquire_synth (issue #938) is five clean V/D mode 2 frames of the same generator, payload seed 901, with 50 ms
-# of unmodulated carrier either side (the first and last I/Q sample repeated, so 0 Hz deviation). The first frame's sync acquires; the second's
+# of unmodulated carrier either side (the first and last I/Q sample repeated, so 0 Hz deviation) under seeded receiver
+# noise 30 dB below the carrier. Without that noise the discriminator reads the carrier as float rounding around 0, the
+# hunt's crossing loop walks on the rounding's sign, and the grid the frames meet differs between compilers' math (a
+# clang fast-math build acquired a frame later). The first frame's sync acquires; the second's
 # word is the first the symbol anchor measures, read while the hunt's crossing loop walked the grid, and measured on
 # the centres it was read on it moved the grid two samples where one was due: the third frame's word, held on that
 # grid, read the +1 between a +3 and a -3 at its 18th symbol as negative, and the frame (FN 3/8) was lost. It carries
@@ -752,6 +755,8 @@ SLICER_SYNTH = [
 ]
 YSF_ACQUIRE_SEED = 901
 YSF_ACQUIRE_HOLD_S = 0.05
+YSF_ACQUIRE_HOLD_CNR_DB = 30.0
+YSF_ACQUIRE_HOLD_NOISE_SEED = 7901
 M17_SYNTH_DST = "N0CALL"
 M17_SYNTH_SRC = "LSF-FIRST"
 M17_SYNTH_TYPE = 0x0005  # stream, voice, no encryption, CAN 0
@@ -2255,6 +2260,16 @@ def build_p25_no_hdu_synth(out_dir):
     return written
 
 
+def ysf_acquire_hold(samples):
+    """ysf_acquire_synth's carrier either side of the frames, under its seeded receiver noise (see SLICER_SYNTH)."""
+    hold = int(YSF_ACQUIRE_HOLD_S * SAMPLE_RATE_HZ)
+    sigma = abs(samples[0]) * 10 ** (-YSF_ACQUIRE_HOLD_CNR_DB / 20.0) / math.sqrt(2.0)
+    rng = np.random.default_rng(YSF_ACQUIRE_HOLD_NOISE_SEED)
+    head = np.full(hold, samples[0]) + sigma * (rng.standard_normal(hold) + 1j * rng.standard_normal(hold))
+    tail = np.full(hold, samples[-1]) + sigma * (rng.standard_normal(hold) + 1j * rng.standard_normal(hold))
+    return np.concatenate([head, samples, tail])
+
+
 def build_slicer_synth(out_dir):
     """Write the clean NXDN and YSF generator fixtures (issue #834; see SLICER_SYNTH)."""
     level_to_dibit = {level: dibit for dibit, level in DPMR_DIBIT_TO_LEVEL.items()}
@@ -2271,8 +2286,7 @@ def build_slicer_synth(out_dir):
             response = rrc_response(0.2, symbol_rate)
         samples = SLICER_SYNTH_AMPLITUDE * fm_from_levels(levels, symbol_rate, response, outer_hz)
         if generator == "ysf_acquire":
-            hold = int(YSF_ACQUIRE_HOLD_S * SAMPLE_RATE_HZ)
-            samples = np.concatenate([np.full(hold, samples[0]), samples, np.full(hold, samples[-1])])
+            samples = ysf_acquire_hold(samples)
         written = write_fixture(out_dir, name, samples, normalize=False)
         if generator in ("nxdn", "ysf_acquire"):
             dibits = "".join(str(level_to_dibit[float(level)]) for level in levels)
