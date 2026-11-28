@@ -824,16 +824,16 @@ static void
 p25_lcw_handle_format_63(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " RFSS Status Broadcast");
     uint8_t lra = (uint8_t)convert_bits_into_output(&ctx->bits[8], 8);
-    int network_active = ctx->bits[19] ? 1 : 0;
+    /* Octet 2 bits 7-4 are Reserved (TIA-102.AABF-D 7.3.16): unlike the TSBK form, the LC carries no A flag. */
     uint16_t sysid = (uint16_t)convert_bits_into_output(&ctx->bits[20], 12);
     uint8_t rfssid = (uint8_t)convert_bits_into_output(&ctx->bits[32], 8);
     uint8_t siteid = (uint8_t)convert_bits_into_output(&ctx->bits[40], 8);
     uint16_t channel = (uint16_t)convert_bits_into_output(&ctx->bits[48], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
-    DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X A %d", lra, sysid, rfssid, siteid,
-                channel, ssc, network_active);
+    DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X", lra, sysid, rfssid, siteid, channel,
+                ssc);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channel);
-    p25_lcw_store_current_site_status(ctx, lra, 1, network_active, 1, rfssid, siteid);
+    p25_lcw_store_current_site_status(ctx, lra, 1, 0, 0, rfssid, siteid);
 }
 
 static void

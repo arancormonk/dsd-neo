@@ -312,8 +312,8 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
 
     rc |= expect_eq_int("rfss implicit lra valid", state.p25_site_lra_valid, 1);
     rc |= expect_eq_int("rfss implicit lra", state.p25_site_lra, 0x22);
-    rc |= expect_eq_int("rfss implicit network active valid", state.p25_site_network_active_valid, 1);
-    rc |= expect_eq_int("rfss implicit network active", state.p25_site_network_active, 1);
+    /* Octet 2 bits 7-4 of the LC form are Reserved (TIA-102.AABF-D 7.3.16); only the TSBK form has the A bit. */
+    rc |= expect_eq_int("rfss implicit reserved bit is no network active flag", state.p25_site_network_active_valid, 0);
     rc |= expect_eq_int("rfss implicit rfss", (int)state.p2_rfssid, 9);
     rc |= expect_eq_int("rfss implicit site", (int)state.p2_siteid, 10);
 
