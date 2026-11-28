@@ -26293,8 +26293,9 @@ a stray operand or an option missing its value (`ReceiverArgs{Decode,Extras,AppE
 `-fU`/`-f U`, `-fB`, `-fP` (`ReceiverOption*`) in the decode flag, the item's or the app's extras; an unknown source
 (`Source`), endpoint (`Endpoint`), RTL or Airspy serial; the frequency, AM and TETRA on the effective radio; and an
 Airspy frequency or enabled Signal search range (`searchRanges`, which `SessionArgsBuilder` fills through
-`setSearchRanges()`: `ui_load` in `qt_ui.cpp` installs `SignalSearchModel::ranges()`, the QML test context the published
-`signalSearch` model's) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
+`setSearchRanges()` when the map carries none: `make_signal_search()` installs `SignalSearchModel::ranges()`, the QML
+test context the published `signalSearch` model's; a search start's map carries the ranges it armed, which Main sets
+in its `onStart`, so a check after a USB wait judges those, not ranges edited meanwhile, r5m) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
 scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
 fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
 `session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
@@ -26355,7 +26356,9 @@ the running one). `AirspyControls.qml` reads switch values as the engine does, t
 exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
 editor and sheet hold Save on. `pendingSettings()` hands every gain on in the ASCII digits the decoder reads, an
 untouched stored gain in another locale's digits too (r4 K6, r5 L8), and a serial stored as no text as the text the
-field shows (r5f); the scan-list editor saves an Airspy list's
+field shows when it is an exact whole number below 2^53 (`app_receiver_airspy_serial_text()`, through
+`sessionArgs.airspySerialText()`, so JavaScript never rounds it); any other non-text serial (larger, fractional, a list,
+an object) holds Save until one is typed, never "any" (r5f, r5m); the scan-list editor saves an Airspy list's
 settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
@@ -26379,9 +26382,13 @@ mode again (r5 L6). On a start the app receiver replaced, an option that chooses
 `-fU`/`-fB`/`-fP`) is reported before a stray operand, so `-r capture.mbe` names the input conflict (r5 L3). A port is decimal digits
 of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
-themselves (an `-i` there, `--iq-replay`, or `-r`'s MBE playback, r5f; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
-and AM/TETRA widths are left to the decoder at start, as before the app receiver (its source and frequency are still
-checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
+themselves (an `-i` there, or an input that opens no receiver: `--iq-replay`, `-r`'s MBE playback, `-fU`, `-fB`,
+`-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
+and AM/TETRA needs are left to the decoder at start, as before the app receiver, on an audio source too (r5m; a radio
+source's frequency is still checked). The tokens are read by the app's getopt walk, which reads options past an
+operand as glibc does: where the decoder's getopt stops at the first operand (MSVC, or `POSIXLY_CORRECT`), an `-r` or
+`-i` after one (`capture.mbe -r`) skips these checks though the decoder never reads it, so it opens the saved receiver
+unchecked, as main always did (documented limit, R26); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
 receiver the app builds (R22), the saved one in that case; no argv is read for them. A Resume of a paused Signal
 search checks its ranges against the receiver the running session opened, as the engine snapshot names it
@@ -26394,7 +26401,8 @@ when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, com
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
 for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; a start's preparation reads
-its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
+its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f, a non-Airspy list's only
+once its arguments build, `CsvTargetsOnce`, r5m), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
 only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
 before (documented limit). A scan refused for the app's own extra options (`session_args_scan_extras_error()`) carries
 category "appExtras" on the manual, imported-CSV, joined and preflight paths.
