@@ -112,8 +112,13 @@ ModalSheet {
         if (!Navigation.allows(saveButton))
             return;
         if (validation.length) {
-            var field = kind === "usb" ? rtlSerialField : kind === "rtltcp" ? (hostField.error.length ? hostField : portField) : null;
-            reveal(field || validationLine);
+            // The field in error, else the line the store's own reason shows on.
+            var field = !fieldError.length ? null : kind === "usb" ? rtlSerialField
+                : kind === "rtltcp" ? (hostField.error.length ? hostField : portField) : airspyControls.invalidInput();
+            if (field)
+                reveal(field);
+            else if (storeError.length)
+                reveal(validationLine);
             return;
         }
         // The receiver first: a refused write leaves the shared bias tee as it was too.

@@ -62,6 +62,17 @@ Item {
             verify(findChild(screen, "exploreSource_usb").visible);
         }
 
+        // Issue #924: a damaged choice runs no start, and the line says so rather than "Starts on".
+        function test_damaged_receiver_line_says_starts_are_refused() {
+            useReceiver(null);
+            testContext.storeAppReceiverField("kind", "soapy");
+            testContext.useAppPrefs(true);
+            compare(prefs.appReceiver.damaged, true);
+            var line = findChild(loader.item, "exploreReceiverLine");
+            verify(line.visible);
+            compare(line.text, "Radio starts are refused until the receiver is chosen again in Settings.");
+        }
+
         // A-B1: a host the field marks invalid, or a port outside 1-65535, holds Start.
         function test_endpoint_rule_holds_start_data() {
             return [{tag: "host:port", host: "192.168.1.10:1234", port: "1234", ok: false},

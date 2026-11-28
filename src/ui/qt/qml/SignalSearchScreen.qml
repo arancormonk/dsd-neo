@@ -192,7 +192,10 @@ Item {
         }
         var ranges = searchModel.ranges.filter(function (r) { return r.enabled; });
         localFailure = "";
-        start(sourceType, host, parseInt(portField.text.trim(), 10), ranges[0].startMHz);
+        // The port typed, checked above for rtl_tcp; while an app receiver is
+        // set the field is hidden, so the remembered port goes, never NaN.
+        var typedPort = parseInt(portField.text.trim(), 10);
+        start(sourceType, host, appReceiverSet || isNaN(typedPort) ? port : typedPort, ranges[0].startMHz);
     }
     function act(action) {
         if (searchModel)

@@ -480,11 +480,14 @@ Item {
                 verify(line.visible);
                 compare(line.text, "Starts on the app receiver: RTL-TCP · 10.0.0.9:1240");
                 verify(!findChild(screen, "searchPort").visible, "no port asked");
+                // Typing left in the hidden field is no port either.
+                findChild(screen, "searchPort").text = "not a port";
                 model.arms = 0;
                 started.clear();
                 screen.startSearch();
                 compare(model.arms, 1, "the hidden host holds nothing");
                 compare(started.count, 1);
+                compare(started.signalArguments[0][2], 1234, "the remembered port, never NaN");
                 compare(screen.localFailure, "");
             } finally {
                 useReceiver(null);

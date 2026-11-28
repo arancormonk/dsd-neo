@@ -32,12 +32,22 @@ function summary(receiver) {
     return qsTr("RTL-TCP · %1:%2").arg(String(receiver.host || "")).arg(receiver.port)
 }
 
+// A damaged choice runs no radio start: the start refuses rather than run on
+// "any" (AppPrefs::appReceiver()).
+function refusedLine() {
+    return qsTr("Radio starts are refused until the receiver is chosen again in Settings.")
+}
+
 // Under a system's or scan list's radio chips while a receiver is set.
 function editorNotice(receiver) {
+    if (receiver && receiver.damaged === true)
+        return refusedLine()
     return qsTr("Starts on the app receiver (%1) while it is set in Settings.").arg(summary(receiver))
 }
 
 // In place of the Explore and Signal search source choice while a receiver is set.
 function startsLine(receiver) {
+    if (receiver && receiver.damaged === true)
+        return refusedLine()
     return qsTr("Starts on the app receiver: %1").arg(summary(receiver))
 }

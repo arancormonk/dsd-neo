@@ -1000,6 +1000,12 @@ Item {
                 screen.save();
                 compare(closedSpy.count, 0, "a refused gain holds Save");
                 edit("scanTuner_gainDb", "33");
+                screen.save();
+                compare(closedSpy.count, 1, "the gain shown saves: " + screen.validationText);
+                compare(scanLists.get(0).sourceType, "airspy", "its own tuner stays");
+                compare(scanLists.get(0).gainDb, 33, "the gain shown is the gain saved");
+                screen.openFor(0);
+                screen.advancedOpen = true;
                 prefs.bandwidthKhz = 32;
                 screen.draft = Object.assign({}, screen.draft, {sourceType: "usb"});
                 verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
