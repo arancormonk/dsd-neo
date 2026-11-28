@@ -1718,7 +1718,9 @@ detached: <device>", so a re-plug can prompt at once. While a prompt is
 outstanding, auto-start waits.
 
 A plain Connect asks for the last requested receiver (kind and serial), then the
-connected kind, then the first known receiver on the bus. An attachment replaces
+connected kind, then the first known receiver on the bus. A request that names no
+serial opens a receiver of its kind the app already has permission for before it
+prompts for another, whatever the bus order. An attachment replaces
 the card's text only when nothing is connected and either nothing was requested or
 it is the requested receiver (an RTL-SDR plugged in never clears "Requested Airspy
 serial not found"); a request

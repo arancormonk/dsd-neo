@@ -186,6 +186,23 @@ private fun anAttachmentNamesItsKind() {
     check(UsbAttachmentTracker.take(setOf(airspy, rtl)) == "usb:$RTL_A") { "an RTL-SDR attaches as usb" }
 }
 
+// #924: an edge carries the serial read at it, appended; a repeat of the pending edge adds one, and stays no new edge.
+private fun anAttachmentCarriesItsSerial() {
+    val name = "/dev/bus/usb/001/007"
+    val rtl = UsbAttachmentTracker.Identity(name, 0x0bda, 0x2838)
+    val current = setOf(rtl)
+    check(UsbAttachmentTracker.report(rtl, current, ""))
+    check(!UsbAttachmentTracker.report(rtl, current, "00000002")) { "the serial is not part of the edge's identity" }
+    check(UsbAttachmentTracker.take(current) == "usb:$name:00000002") { "the repeat's serial goes with the edge" }
+    check(!UsbAttachmentTracker.report(rtl, current, "00000002") && UsbAttachmentTracker.take(current) == "") {
+        "nor does a repeat after the take make a new edge"
+    }
+    UsbAttachmentTracker.detach(rtl)
+    check(UsbAttachmentTracker.report(rtl, current, "00000002"))
+    check(!UsbAttachmentTracker.report(rtl, current, "")) { "a repeat that cannot read it keeps the serial" }
+    check(UsbAttachmentTracker.take(current) == "usb:$name:00000002")
+}
+
 // An RTL-SDR's serial is matched exactly, whole, as the engine opens it: a ready "abc" does not satisfy "ABC", a request
 // switches away from it, and a new serial in another case is a new target whose old prompt is retired. An Airspy's is
 // still matched without case.
@@ -235,5 +252,6 @@ fun main() {
     switchingWhileRunningIsRefused()
     theDefaultTargetFollowsTheRequest()
     anAttachmentNamesItsKind()
+    anAttachmentCarriesItsSerial()
     println("UsbRequestStateTest: OK")
 }

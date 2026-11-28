@@ -19429,7 +19429,11 @@ Qt Quick frontend (`src/ui/qt`):
     `auto_start_attachment.h`; `DecoderHost::localDeviceAttached` carries `"<kind>:<device name>"`, read by
     `attachedReceiverKind()` in `qt_ui.cpp`'s `wire_attachment()` and matched by `UiController::requestAutoStart()`),
     never because of what else is on
-    the bus; a suppressed attachment is still consumed. An unanswered permission request
+    the bus; a suppressed attachment is still consumed. `DecoderHost::attachedDeviceSerial()` is the attached
+    receiver's serial while that signal is handled (#924): set by the Android host before it emits, from the edge
+    `UsbSourceManager.takeAttachment()` took (`"<kind>:<device name>:<serial>"` when the serial was readable at the
+    attach, which needs permission for the device; an Airspy's last 16 characters, as `UsbReceiverKind.serialOf()`
+    gives it); empty when unknown and on desktop. An unanswered permission request
     (`localDeviceRequestPending`) joins `autoStartBlocked`; its expiry lifts the block without retrying the old
     attachment.
   - Saved-system start gate (Main.qml, issue #801): every saved start (card play, the site chooser, auto-start,
@@ -24632,6 +24636,8 @@ thread. The broadcast receivers, `reportAttachment()` and the service's take alr
 `requestAccess()`/`requestAccessForSource()` post their work there (`onMain`). Two reads of the Qt thread's poll also
 change state, each in one step under `lock`: `deviceStatus()` retires a permission request whose answer never came
 (`UsbRequestState.expireIfStale()`), and `takeAttachment()` takes the attach edge (`UsbAttachmentTracker.take()`).
+The edge carries the serial `reportAttachment()` read, when it could (#924); the serial is not part of the tracker's
+dedupe identity, so a repeat of the pending edge only adds a serial the first could not read.
 Otherwise `lock` only makes the record readable from other threads, and it is never held across a binder call: device
 listings and serial reads come first, and the poll applies its listing only if `events` (attach and detach events
 applied) did not move meanwhile. `deviceStatus()` names the ready connection (`device`; `epoch`, the attach edge it came

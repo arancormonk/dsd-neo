@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 #include <QByteArray>
+#include <QChar>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -768,6 +769,18 @@ DecoderHostAndroid::requestLocalDeviceAccessForSource(const QString& source, con
     noteAttempt(source, dsd_qt::DiagnosticsLog::AttemptStage::UsbAccess);
     acknowledgeReceiverEnding();
     platformRequestAccessForSource(source, serial);
+}
+
+void
+DecoderHostAndroid::deliverAttachment(const QString& taken) {
+    if (taken.isEmpty()) {
+        return;
+    }
+    // A device name holds no ':', so a third field is the serial, whatever it holds itself.
+    const qsizetype kind_end = taken.indexOf(QLatin1Char(':'));
+    const qsizetype name_end = kind_end < 0 ? -1 : taken.indexOf(QLatin1Char(':'), kind_end + 1);
+    m_attached_serial = name_end < 0 ? QString() : taken.mid(name_end + 1);
+    Q_EMIT localDeviceAttached(name_end < 0 ? taken : taken.left(name_end));
 }
 
 bool

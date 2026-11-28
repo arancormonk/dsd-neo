@@ -1087,6 +1087,18 @@ class DecoderHost : public QObject {
     }
 
     /**
+     * @brief The USB serial of the receiver the last localDeviceAttached() named, or empty when it is unknown (#924).
+     *
+     * Set before that signal is emitted, so its handlers read the edge they handle. Known only when the platform
+     * could read it at the attach (on Android, with permission for the device); an Airspy's is its last 16
+     * characters, the part `--airspy-serial` names. Hosts that do not broker USB devices answer empty.
+     */
+    virtual QString
+    attachedDeviceSerial() const {
+        return {};
+    }
+
+    /**
      * @brief Ask the platform for access to a directly attached SDR of kind
      * @p source ("usb" or "airspy"), the one with USB serial @p serial when it
      * is not empty.

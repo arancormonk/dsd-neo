@@ -199,6 +199,65 @@ private fun anAttachReportsOnlyWhatTheRequestWaitsFor() {
     check(UsbSourceManager.takeAttachment() == "airspy:$AIRSPY_A") { "the newest attachment, with its kind" }
 }
 
+private fun attachIntent(device: UsbDevice) =
+    Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, device)
+
+// #924: the attach edge carries the receiver's serial when the app may read it at the attach (the system's "open
+// dsd-neo for this device" dialog grants permission), an Airspy's as the broker matches it; without permission, none.
+private fun theAttachEdgeCarriesAReadableSerial() {
+    val rig = Rig()
+    rig.plug(rtl(RTL_A))
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_A") { "no permission, no serial" }
+    val allowed = rtlB()
+    rig.usb.plug(allowed)
+    rig.usb.granted += RTL_B
+    rig.context.broadcast(attachIntent(allowed))
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_B:$RTL_SERIAL_B") { "permitted at the attach, its serial" }
+    val airspy = airspy(AIRSPY_A, "AIRSPY SN:00000000$SERIAL")
+    rig.usb.plug(airspy)
+    rig.usb.granted += AIRSPY_A
+    rig.context.broadcast(attachIntent(airspy))
+    check(UsbSourceManager.takeAttachment() == "airspy:$AIRSPY_A:00000000$SERIAL") { "an Airspy's last 16 characters" }
+    check(UsbSourceManager.takeAttachment() == "") { "taken once" }
+}
+
+// #924: the serial is not part of the edge's identity. A repeat of the pending edge (the broadcast, then the launch
+// intent once the dialog granted permission) adds the serial it can read and is still no new edge; the newest edge
+// wins with its own serial or none; a detach drops the edge's serial with it, and a replug starts without one.
+private fun theAttachSerialIsNotTheEdgesIdentity() {
+    val rig = Rig()
+    val device = rtl(RTL_A)
+    rig.plug(device)
+    rig.usb.granted += RTL_A
+    UsbSourceManager.reportAttachment(rig.context, attachIntent(device))
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_A:00000001") { "the repeat adds the serial it reads" }
+    UsbSourceManager.reportAttachment(rig.context, attachIntent(device))
+    check(UsbSourceManager.takeAttachment() == "") { "a repeat after the take is no new edge" }
+
+    val superseded = rtlB()
+    rig.usb.plug(superseded)
+    rig.usb.granted += RTL_B
+    rig.context.broadcast(attachIntent(superseded))
+    val other = rtlWith(RTL_C, "00000003")
+    rig.plug(other)
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_C") { "the newest edge wins, with no serial of another's" }
+
+    rig.unplug(device)
+    rig.usb.granted -= RTL_A
+    rig.plug(rtl(RTL_A))
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_A") { "a replug is a new edge, its serial unread" }
+    val readable = rtlWith(RTL_C, "00000003")
+    rig.unplug(other)
+    rig.usb.plug(readable)
+    rig.usb.granted += RTL_C
+    rig.context.broadcast(attachIntent(readable))
+    rig.unplug(readable)
+    check(UsbSourceManager.takeAttachment() == "") { "a detached edge goes, its serial with it" }
+    rig.usb.granted -= RTL_C
+    rig.plug(rtlWith(RTL_C, "00000003"))
+    check(UsbSourceManager.takeAttachment() == "usb:$RTL_C") { "and never comes back with a replug" }
+}
+
 private fun anAttachClearsTheFailureItAnswers() {
     val rig = Rig()
     UsbSourceManager.requestAccessForSource(rig.context, "usb", "")
@@ -232,6 +291,39 @@ private fun aPlainConnectKeepsTheRequestedSerial() {
     UsbSourceManager.requestAccess(rig.context)
     check(!rig.record().optBoolean("ready") && rig.usb.prompts.isEmpty()) { "Connect never opens the RTL-SDR instead" }
     check(rig.text() == "Requested Airspy serial not found" && rig.record().optString("requestedSerial") == SERIAL)
+}
+
+// A request that names no serial opens a receiver the app may already use before it prompts for another, whatever the
+// bus order: B is listed first and not permitted, A is permitted. Both receiver kinds.
+private fun aPlainRequestOpensAPermittedReceiverFirst(source: String) {
+    val rig = Rig()
+    val (first, second) =
+        if (source == "airspy") airspy(AIRSPY_B, "0000000000000002") to airspy(AIRSPY_A) else rtlB() to rtl(RTL_A)
+    rig.plug(first)
+    rig.plug(second)
+    rig.usb.granted += second.deviceName
+    UsbSourceManager.requestAccessForSource(rig.context, source, "")
+    check(rig.usb.prompts.isEmpty()) { "$source: no prompt while a permitted receiver is attached" }
+    val record = rig.record()
+    check(record.optBoolean("ready") && record.optString("device") == second.deviceName) {
+        "$source: the permitted one opens: $record"
+    }
+    // A plain Connect asks the same way.
+    UsbSourceManager.release()
+    UsbSourceManager.requestAccess(rig.context)
+    check(rig.usb.prompts.isEmpty() && rig.record().optString("device") == second.deviceName) {
+        "$source: Connect opens it too: ${rig.record()}"
+    }
+}
+
+// With none permitted, the first on the bus is asked for, as before.
+private fun aPlainRequestPromptsForTheFirstWhenNonePermitted() {
+    val rig = Rig()
+    rig.plug(rtlB())
+    rig.plug(rtl(RTL_A))
+    UsbSourceManager.requestAccessForSource(rig.context, "usb", "")
+    check(rig.usb.prompts.size == 1 && rig.prompt(0).first.deviceName == RTL_B) { "the first on the bus is asked for" }
+    check(!rig.record().optBoolean("ready") && rig.record().optBoolean("pending"))
 }
 
 private fun nothingIsRequestedBeforeTheFirstRequest() {
@@ -1147,8 +1239,13 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "attach_scope" to ::anAttachReportsOnlyWhatTheRequestWaitsFor,
     "attach_clears" to ::anAttachClearsTheFailureItAnswers,
     "attach_connected" to ::anAttachNeverOverwritesALiveConnection,
+    "attach_serial" to ::theAttachEdgeCarriesAReadableSerial,
+    "attach_serial_identity" to ::theAttachSerialIsNotTheEdgesIdentity,
     "connect_order" to ::aPlainConnectFollowsTheRequest,
     "connect_serial" to ::aPlainConnectKeepsTheRequestedSerial,
+    "plain_permitted_rtl" to { aPlainRequestOpensAPermittedReceiverFirst("usb") },
+    "plain_permitted_airspy" to { aPlainRequestOpensAPermittedReceiverFirst("airspy") },
+    "plain_none_permitted" to ::aPlainRequestPromptsForTheFirstWhenNonePermitted,
     "no_request" to ::nothingIsRequestedBeforeTheFirstRequest,
     "refusal" to ::aRefusedSwitchIsFeedbackAndReadyIsRewritten,
     "detach_unused" to { aDetachStopsOnlyTheSessionThatUsesTheReceiver("none") },

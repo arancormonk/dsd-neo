@@ -264,9 +264,10 @@ object UsbSourceManager {
         val serial = serialOf(device)
         synchronized(lock) {
             events += 1
-            // Every validated edge is recorded for auto-start; the shown diagnostic is replaced only by the receiver
-            // the request is waiting for, or by any receiver when nothing is asked and nothing connected (#647 B2).
-            if (UsbAttachmentTracker.report(identity(device), current)) {
+            // Every validated edge is recorded for auto-start, with the serial when it was readable (#924); the shown
+            // diagnostic is replaced only by the receiver the request is waiting for, or by any receiver when nothing
+            // is asked and nothing connected (#647 B2).
+            if (UsbAttachmentTracker.report(identity(device), current, serial)) {
                 attaches += 1
                 attachEpochs[device.deviceName] = attaches
                 if (requests.attachReplacesDiagnostic(sourceOf(device), serial, connection != null)) {
@@ -324,7 +325,9 @@ object UsbSourceManager {
 
     /**
      * Retained attach edge for the UI's existing poll, independent of permission: "<kind>:<device name>" with kind
-     * "usb" or "airspy", so auto-start can match the receiver that was plugged in (#647 D3), or empty.
+     * "usb" or "airspy", so auto-start can match the receiver that was plugged in (#647 D3), or empty. When the app
+     * could read the receiver's serial at the edge (permission at the attach), ":<serial>" follows, an Airspy's as
+     * [UsbReceiverKind.serialOf] gives it (#924).
      */
     @JvmStatic
     fun takeAttachment(): String {
@@ -411,9 +414,14 @@ object UsbSourceManager {
         }
 
         val candidates = manager.deviceList.values.filter { isKnown(it) && sourceOf(it) == source }
-        val device = if (serial.isEmpty()) candidates.firstOrNull() else
+        // Without a serial, a receiver the app may already use opens before another is prompted for: the bus order is
+        // arbitrary on a phone, and the user has already allowed that one.
+        val device = if (serial.isEmpty()) {
+            candidates.firstOrNull { manager.hasPermission(it) } ?: candidates.firstOrNull()
+        } else {
             candidates.firstOrNull { manager.hasPermission(it) && matchesSerial(it, serial) } ?:
-            candidates.firstOrNull { !manager.hasPermission(it) }
+                candidates.firstOrNull { !manager.hasPermission(it) }
+        }
         if (device == null) {
             setStatus(notFoundText(source, serial), "detached")
             return
