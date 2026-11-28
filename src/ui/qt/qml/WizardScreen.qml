@@ -176,6 +176,10 @@ Item {
     property alias nameText: nameField.text
 
     readonly property bool radioSource: sourceType === "usb" || sourceType === "airspy" || sourceType === "rtltcp"
+    // Gate r2 G8 (A-B3): whether a source chip is picked. A system stored with
+    // a source the app does not know opens with none, and nothing goes on or
+    // is saved until one is.
+    readonly property bool sourceKnown: ["usb", "airspy", "rtltcp", "udp", "tcp", "file"].indexOf(sourceType) >= 0
     // An RTL tuner, local or rtl_tcp: the sources that show the gain and PPM.
     readonly property bool rtlTuner: sourceType === "usb" || sourceType === "rtltcp"
     // Issue #924: the receiver a radio system starts on now, the app
@@ -738,6 +742,8 @@ Item {
     }
 
     function stepValid() {
+        if (!sourceKnown)
+            return false;
         if (step === 0) {
             if (sourceType === "rtltcp" || sourceType === "tcp")
                 return endpointValid();
@@ -802,7 +808,7 @@ Item {
     }
 
     function commit() {
-        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
+        if (!sourceKnown || !hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
         var sys = {
             name: nameText.trim(),

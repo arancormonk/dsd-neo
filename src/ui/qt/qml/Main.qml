@@ -929,9 +929,12 @@ Window {
      * and not yet checked against the engine's options.
      */
     function noteSessionReceiver(receiver, map) {
-        // A file's path is the map's: the argv names it as no file.
-        mainRoot.sessionReceiver = receiver && receiver.kind === "file" && map.sourceType === "file"
-            ? Object.assign({}, receiver, {filePath: String(map.filePath || "")}) : receiver || ({});
+        // Gate r2 G6: a file's path is the one the final input opens (the
+        // result's filePath: an Advanced -i replay on any row included); a
+        // result that names none keeps a file row's own.
+        var path = receiver && receiver.kind === "file"
+            ? String(receiver.filePath || (map.sourceType === "file" ? map.filePath || "" : "")) : "";
+        mainRoot.sessionReceiver = path.length > 0 ? Object.assign({}, receiver, {filePath: path}) : receiver || ({});
         prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
         mainRoot.sessionReceiverCheck = "start";
     }
