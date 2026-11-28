@@ -26243,6 +26243,46 @@ hidden Talkgroups screen across two targets' tables (`tst_a11y_talkgroups.qml`).
 node reads, against one allowlist with a reason per entry, and `tst_a11y_paced_names.qml` holds moving readings to their
 pace. How the harness works and how to add a case: `docs/testing.md` "Accessibility event counts".
 
+#### Qt app receiver (issue #924)
+
+One app-wide receiver replaces the receiver of every radio start while it is set. `app_receiver.{h,cpp}` (pure,
+QtCore) holds the `AppReceiver` value (kind "" As saved, "usb", "airspy" or "rtltcp"; each kind's own fields; `damaged`)
+and the field rules every editor and start share: the endpoint rule (`app_receiver_endpoint_error()`, exposed as
+`session_args_endpoint_error()` and `SessionArgsBuilder::endpointError()`: host `^[A-Za-z0-9_.-]+$` after trim,
+decimal port 1..65535, "1e3" none; the scan list's `validateScanEndpoint()` delegates), the RTL-SDR serial rule, the
+Airspy serial grammar (empty or 16 hex digits, `airspy_config.c`) and the canonical Airspy values the scan join compares
+(`app_receiver_airspy_value()`). `AppPrefs` stores the choice under `receiver/kind`, `receiver/rtlSerial`,
+`receiver/host`, `receiver/port` and `receiver/airspy` (one compact JSON object of the AirspyControls keys), all
+portable, so an old backup restores As saved; `appReceiver` reads it whole, damaged when the kind is unknown or the
+chosen kind's fields fail their rules (never "any"); `setAppReceiver()` validates and writes the whole choice in one go,
+keeping the other kinds' fields; `appReceiverError()` names the field. `listen/acceptedStartReceiver` (device-local
+JSON) is the accepted session's receiver.
+
+`session_args_prefs()` fills `SessionArgPrefs::appReceiver`. `session_args_apply_app_receiver()` gives a usb, airspy or
+rtltcp map the receiver's kind, serial, host, port and Airspy settings, `ppm` "" and `biasTee` -1 (the receiver owns its
+correction and antenna power; an Airspy's tee is its own `bias_tee`), keeps gain, bandwidth and everything else, and
+marks the map `appReceiver: true`; a marked map, a damaged or unset receiver and udp/tcp/file maps come back as they
+are. `session_args_build()` applies it first; on a marked start the receiver's options (`-i` and, for an Airspy, every
+`--airspy-*` key, the engine default for one left out, the serial only when it names one) come after the decode flag
+and both extra options fields (`build_session_args()`' receiver tail; the scan builder appends it after the app extras
+it adds), so the decoder's last `-i`/last value of each option is the receiver's. An unmarked start's argv is as
+before. `session_args_preflight_error()` (also inside both builders; `SessionArgsBuilder::preflightError()` returns
+`{code, category, message}`) refuses a damaged receiver on a radio start (`ReceiverDamaged`); on a marked start a "--",
+a stray operand or an option missing its value (`ReceiverArgs{Decode,Extras,AppExtras}`) and `-r`, `--iq-replay`,
+`-fU`/`-f U`, `-fB`, `-fP` (`ReceiverOption*`) in the decode flag, the item's or the app's extras; an unknown source
+(`Source`), endpoint (`Endpoint`), RTL or Airspy serial; the frequency, AM and TETRA on the effective radio; and an
+Airspy frequency or enabled Signal search range (`searchRanges`, filled by the builder from the search model) outside
+24..1700 MHz (`AirspyFrequency`, its sentence naming the frequency and item). `session_args_error_owner()` names who
+fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
+`session_args_receiver_of_args()` / `receiverOfArgs()` read the receiver an argv runs on (last `-i`, each
+`--airspy-*`'s last value, an `airspy:serial=` spec over `--airspy-serial`); start results carry it as "receiver".
+`ScanListStarter` resolves its lists once per public operation (validate, build, start, startLists, joinConflict,
+bandwidthKhz, rateError), so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
+its refusals carry a "category" too, and an Airspy target outside its range is refused (`ScanListTargets::targetHz`).
+Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the stored rows. `UI_QT_SESSION_ARGS`
+(`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`, `UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
+and the backup suites cover it.
+
 #### Qt scan-list start path
 
 `scan_lists_model.{h,cpp}` persists list/entry UIDs and saved-system references
