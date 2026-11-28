@@ -75,6 +75,7 @@
 #include <utility>
 #include <vector>
 #include "../test_support/qt_test_paths.h"
+#include "app_prefs.h"
 #include "csv_text.h"
 #include "decoder_host.h"
 #include "document_export_writer.h"
@@ -381,24 +382,29 @@ testResumeChecksTheRunningReceiver(dsd_qt::KnownFrequencyIndex* index) {
     dsd_app_frontend_runtime_stop();
 }
 
-/* Gate r5 L1: the wired resume check reads the receiver the running session opened, as the engine snapshot names it
-   (MetricsModel::radioSource()), not the one the app built: an As saved Airspy start whose Advanced arguments opened
-   an rtl_tcp server resumes a range below the 24 MHz an Airspy reaches, and a session on an Airspy does not. */
+/* Gate r5 L1: the model as the app builds it (make_signal_search()) checks a Resume against the receiver the running
+   session opened, as the engine snapshot names it (MetricsModel::radioSource()), not the one the app built: an As saved
+   Airspy start whose Advanced arguments opened an rtl_tcp server resumes a range below the 24 MHz an Airspy reaches,
+   and a session on an Airspy does not. */
 void
 testResumeChecksTheOpenedReceiver(dsd_qt::KnownFrequencyIndex* index) {
     SessionHost desktop;
-    dsd_qt::SignalSearchModel search(&desktop, index);
-    QVariantMap low = search.defaultRange();
-    low[QStringLiteral("name")] = QStringLiteral("Low");
-    low[QStringLiteral("startMHz")] = QStringLiteral("10");
-    low[QStringLiteral("endMHz")] = QStringLiteral("20");
-    assert(search.saveRange(-1, low).isEmpty());
+    QObject owner;
+    dsd_qt::AppPrefs prefs;
+    // The receiver the app built for the start: a saved Airspy, As saved.
+    prefs.setAcceptedStartReceiver({{QStringLiteral("kind"), QStringLiteral("airspy")}});
+    dsd_qt::SessionArgsBuilder sessionArgs(&prefs);
     auto opts = std::make_unique<dsd_opts>();
     auto state = std::make_unique<dsd_state>();
     initOpts(opts.get());
     initState(state.get());
     dsd_qt::MetricsModel metrics;
-    search.setResumeCheck(dsd_qt::SignalSearchModel::runningReceiverCheck(&metrics));
+    dsd_qt::SignalSearchModel& search = *dsd_qt::make_signal_search(&owner, &desktop, index, &sessionArgs, &metrics);
+    QVariantMap low = search.defaultRange();
+    low[QStringLiteral("name")] = QStringLiteral("Low");
+    low[QStringLiteral("startMHz")] = QStringLiteral("10");
+    low[QStringLiteral("endMHz")] = QStringLiteral("20");
+    assert(search.saveRange(-1, low).isEmpty());
     dsd_app_frontend_runtime_start(nullptr, nullptr);
     desktop.enter(dsd_qt::DecoderHost::Running);
     opts->audio_in_type = AUDIO_IN_RTL;
@@ -415,6 +421,7 @@ testResumeChecksTheOpenedReceiver(dsd_qt::KnownFrequencyIndex* index) {
     desktop.enter(dsd_qt::DecoderHost::Idle);
     dsd_app_frontend_runtime_stop();
     search.removeRange(static_cast<int>(search.ranges().size()) - 1);
+    prefs.setAcceptedStartReceiver({});
     freeState(state.get());
 }
 

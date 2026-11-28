@@ -25,6 +25,7 @@ class DecoderHost;
 class KnownFrequencyIndex;
 class MetricsModel;
 class PendingExport;
+class SessionArgsBuilder;
 
 class SignalSearchModel : public QObject {
     Q_OBJECT
@@ -102,11 +103,6 @@ class SignalSearchModel : public QObject {
     setResumeCheck(std::function<QString(const QVariantList&)> check) {
         m_resumeCheck = std::move(check);
     }
-
-    /** @brief Gate r5 L1: the resume check of the receiver the running session opened, as @p metrics' engine snapshot
-     *  names it (MetricsModel::radioSource()), not the receiver the app built for the start: an As saved start's
-     *  Advanced arguments may open another. */
-    static std::function<QString(const QVariantList&)> runningReceiverCheck(const MetricsModel* metrics);
 
     /** The DSP bandwidth a search of the stored ranges starts at, in kHz (issue #748): 72 while any enabled range
      * identifies TETRA (it runs only at a multiple of 18 kHz), else 48. Settings' default bandwidth never applies. */
@@ -204,5 +200,15 @@ class SignalSearchModel : public QObject {
        engine. */
     std::unique_ptr<PendingExport> m_export;
 };
+
+/**
+ * @brief Issue #924: the app's Signal search model, child of @p parent, as the app wires it: a Start's ranges are
+ * checked by the session builder (@p sessionArgs, SessionArgsBuilder::setSearchRanges()), a Resume's against the
+ * receiver the running session opened, as @p metrics' engine snapshot names it (MetricsModel::radioSource(); gate r5
+ * L1), not the receiver the app built for the start: an As saved start's Advanced arguments may open another.
+ */
+SignalSearchModel* make_signal_search(QObject* parent, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
+                                      SessionArgsBuilder* sessionArgs, const MetricsModel* metrics);
+
 } // namespace dsd_qt
 #endif

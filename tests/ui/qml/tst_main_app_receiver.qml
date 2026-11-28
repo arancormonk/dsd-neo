@@ -425,7 +425,12 @@ Item {
                 compare(app.attemptedSource.uid, primaryUid, "Retry starts the bundle");
                 app.editFailedSource();
                 verify(app.scanListOpen);
-                compare(findChild(app, "scanListScreen").editUid, companion, "Edit opens the list refused");
+                var editor = findChild(app, "scanListScreen");
+                compare(editor.editUid, companion, "Edit opens the list refused");
+                // Gate r5t: saving that companion mends the attempt; Retry still starts the bundle.
+                verify(app.showFailure);
+                editor.saved();
+                verify(!app.showFailure, "saving the list refused dismisses the card");
             } finally {
                 app.scanListOpen = false;
                 testContext.useScanListStarter(null);

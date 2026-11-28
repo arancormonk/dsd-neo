@@ -70,20 +70,20 @@ Item {
             gain.validator.locale = locale;
             loader.item.resetText();
         }
-        // Gate r5 L8: a stored gain in those digits, left untouched, is saved in ASCII too.
+        // Gate r5 L8: a stored gain in those digits, left untouched, is saved in ASCII too. A control of its own, so
+        // no other test's focus decides it.
         function test_untouched_locale_gain_saves_as_ascii() {
-            var gain = findChild(loader.item, "airspy_lna_gain");
-            var locale = gain.validator.locale;
+            var component = Qt.createComponent(uiDir + "/AirspyControls.qml");
+            compare(component.status, Component.Ready, component.errorString());
+            var controls = createTemporaryObject(component, loader.parent, {width: 440});
+            verify(controls !== null);
+            var gain = findChild(controls, "airspy_lna_gain");
             gain.validator.locale = "ar_EG";
-            loader.item.settings = {gain_mode: "manual", lna_gain: "\u0661\u0662"};
-            loader.item.resetText();
+            controls.settings = {gain_mode: "manual", lna_gain: "\u0661\u0662"};
             compare(gain.text, "\u0661\u0662", "shown as stored");
             verify(gain.acceptableInput);
             verify(!gain.activeFocus, "never focused");
-            compare(loader.item.pendingSettings().lna_gain, "12");
-            gain.validator.locale = locale;
-            loader.item.settings = {gain_mode: "manual", lna_gain: 3};
-            loader.item.resetText();
+            compare(controls.pendingSettings().lna_gain, "12");
         }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};

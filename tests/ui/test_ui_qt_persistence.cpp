@@ -2051,8 +2051,10 @@ test_app_receiver_pref() {
 }
 
 #ifndef _WIN32
-/* Gate r5 L2: a receiver choice the settings file cannot take is not reported stored: the old choice stays, in this
-   process and on the file, nothing notifies, and a write once the file takes it again works. */
+/* Gate r5 L2 (r5t): a receiver choice and the RTL bias tee it powers go to the file in one checked write. Stored, both
+   are on the file when the call returns; one the file cannot take is not reported stored: neither changes, in this
+   process or on the file (its bytes, which a sync once the file takes writes again are the same), nothing notifies,
+   and a write once the file takes it again works. */
 void
 test_app_receiver_write_failure() {
     if (geteuid() == 0) {
@@ -2061,27 +2063,37 @@ test_app_receiver_write_failure() {
     }
     QSettings stored = prefs_file();
     stored.remove(QStringLiteral("receiver/choice"));
+    stored.remove(QStringLiteral("tuner/biasTee"));
     stored.sync();
+    const QString path = stored.fileName();
     AppPrefs prefs;
-    expect("a usb choice is stored", prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
-    const QByteArray file = QFile::encodeName(stored.fileName());
-    const QByteArray folder = QFile::encodeName(QFileInfo(stored.fileName()).absolutePath());
+    expect("a usb choice is stored with its bias tee",
+           prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}, true) && prefs.biasTee());
+    const QByteArray before = raw(path);
+    expect("both are on the file when it returns",
+           before.contains("biasTee=true") && before.contains("00000102") && before.contains("usb"));
+    const QByteArray file = QFile::encodeName(path);
+    const QByteArray folder = QFile::encodeName(QFileInfo(path).absolutePath());
     int changes = 0;
     QObject::connect(&prefs, &AppPrefs::appReceiverChanged, &prefs, [&changes]() { ++changes; });
+    QObject::connect(&prefs, &AppPrefs::biasTeeChanged, &prefs, [&changes]() { ++changes; });
     expect("lock: the file and its folder", chmod(file.constData(), 0400) == 0 && chmod(folder.constData(), 0500) == 0);
-    const bool saved = prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}});
+    const bool saved = prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}, false);
     const QString kindAfter = prefs.appReceiver().value("kind").toString();
+    const bool teeAfter = prefs.biasTee();
+    const QByteArray locked = raw(path);
     expect("unlock", chmod(folder.constData(), 0700) == 0 && chmod(file.constData(), 0600) == 0);
     expect("a write the file cannot take is refused", !saved && changes == 0);
-    expect("the old choice stays in this process", kindAfter == QStringLiteral("usb"));
-    {
-        AppPrefs reloaded;
-        expect("and on the file", reloaded.appReceiver().value("kind") == QStringLiteral("usb"));
-    }
+    expect("neither changes in this process", kindAfter == QStringLiteral("usb") && teeAfter);
+    stored.sync();
+    expect("nor on the file, before or after a sync that can write", locked == before && raw(path) == before);
     expect("a write the file takes works",
-           prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}) && changes == 1
-               && prefs.appReceiver().value("kind") == QStringLiteral("rtltcp"));
+           prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}, false) && changes == 2
+               && prefs.appReceiver().value("kind") == QStringLiteral("rtltcp") && !prefs.biasTee()
+               && raw(path).contains("biasTee=false"));
+    expect("no tee given leaves it", prefs.setAppReceiver({{"kind", "airspy"}}) && !prefs.biasTee() && changes == 3);
     stored.remove(QStringLiteral("receiver/choice"));
+    stored.remove(QStringLiteral("tuner/biasTee"));
 }
 #endif
 

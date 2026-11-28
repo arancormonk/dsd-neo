@@ -769,11 +769,16 @@ test_typed_presets(void) {
     am.insert("extraArgs", "-fs");
     expect("unless the extras choose the preset",
            dsd_qt::session_args_preflight_error(am, SessionArgPrefs()) == SessionArgsError::None);
+    // A live preset takes the three-character form only (radio_settings_valid()), and the decode flag matches it.
     QVariantMap live = tetra;
+    live.insert("decodeFlag", "-fT");
     live.insert("extraArgs", "-fs");
-    live.insert("radioSettings", QVariantMap{{"decodeFlag", "-f T"}});
-    expect("a live preset is written last, so it is judged",
-           dsd_qt::session_args_preflight_error(live, SessionArgPrefs()) == SessionArgsError::TetraRate);
+    live.insert("radioSettings", QVariantMap{{"decodeFlag", "-fT"}});
+    SessionArgsError liveError = SessionArgsError::None;
+    const bool liveBuilt = !session_args_build(live, SessionArgPrefs(), &liveError).isEmpty();
+    expect("a live preset is written last, so it is judged, by the preflight and the build",
+           dsd_qt::session_args_preflight_error(live, SessionArgPrefs()) == SessionArgsError::TetraRate && !liveBuilt
+               && liveError == SessionArgsError::TetraRate);
 }
 
 /* Gate r4 K4, K5: an AM width the decode flag or extra options set is the decoder's to judge; -f's argument is read

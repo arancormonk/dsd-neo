@@ -932,6 +932,24 @@ Item {
             compare(screen.fingerprint(), screen.initialDraft);
         }
 
+        // Gate r5t: an Airspy list saves its gains in the ASCII digits the decoder reads, an untouched stored gain in
+        // another locale's digits (the field's validator takes them) included.
+        function test_airspy_list_saves_ascii_gains() {
+            edit("scanListName", "Airspy digits");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            var gain = findChild(findChild(screen, "scanAirspyControls"), "airspy_sensitivity_gain");
+            var locale = gain.validator.locale;
+            gain.validator.locale = "ar_EG";
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy",
+                airspy: {gain_mode: "sensitivity", sensitivity_gain: "\u0661\u0662"}});
+            compare(gain.text, "\u0661\u0662", "shown as stored");
+            verify(gain.acceptableInput);
+            screen.save();
+            gain.validator.locale = locale;
+            compare(closedSpy.count, 1, screen.validationText);
+            compare(scanLists.get(0).airspy.sensitivity_gain, "12");
+        }
+
         // A-B4, A-B6: an Airspy list saves only the serial and gain text its fields show as valid: an emptied
         // index or a serial of another shape holds Save, with the field's own reason, rather than keep the old
         // value or wait on a device that never matches.

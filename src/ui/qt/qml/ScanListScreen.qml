@@ -456,7 +456,11 @@ Rectangle {
             entries: csvMode ? [] : entries,
             targetsCsvPath: csvMode ? draft.targetsCsvPath || "" : "",
             // A USB dongle's serial only, as the wizard saves it.
-            rtlSerial: draft.sourceType === "usb" ? draft.rtlSerial || "" : ""
+            rtlSerial: draft.sourceType === "usb" ? draft.rtlSerial || "" : "",
+            // An Airspy's settings as its fields would commit them, each gain
+            // in the ASCII digits the decoder reads (gate r5t: an untouched
+            // stored gain in another locale's digits too).
+            airspy: draft.sourceType === "airspy" ? scanAirspy.pendingSettings() : draft.airspy
         });
     }
 

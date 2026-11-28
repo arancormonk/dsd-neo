@@ -394,13 +394,6 @@ SignalSearchModel::resumesPaused(const dsd_signal_search_status& live) const {
            && m_host->sessionState() == DecoderHost::Running;
 }
 
-std::function<QString(const QVariantList&)>
-SignalSearchModel::runningReceiverCheck(const MetricsModel* metrics) {
-    return [metrics](const QVariantList& ranges) {
-        return metrics == nullptr ? QString() : session_args_search_resume_error(ranges, metrics->radioSource());
-    };
-}
-
 QString
 SignalSearchModel::resumeRefusal() const {
     return m_resumeCheck ? m_resumeCheck(m_ranges) : QString();
@@ -1032,4 +1025,16 @@ void
 SignalSearchModel::discardExport(int token) {
     m_export->discard(token);
 }
+
+SignalSearchModel*
+make_signal_search(QObject* parent, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
+                   SessionArgsBuilder* sessionArgs, const MetricsModel* metrics) {
+    auto* signalSearch = new SignalSearchModel(host, knownFrequencies, parent);
+    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); });
+    signalSearch->setResumeCheck([metrics](const QVariantList& ranges) {
+        return metrics == nullptr ? QString() : session_args_search_resume_error(ranges, metrics->radioSource());
+    });
+    return signalSearch;
+}
+
 } // namespace dsd_qt

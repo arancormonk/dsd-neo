@@ -1605,32 +1605,61 @@ AppPrefs::appReceiverError(const QVariantMap& choice) {
     return app_receiver_error(choice);
 }
 
+namespace {
+
+/* A key as it was before a write: its value, or that it was absent. */
+struct StoredKey {
+    QString name;
+    QVariant value;
+    bool present = false;
+};
+
+StoredKey
+stored_key(const QSettings& settings, const QString& name) {
+    return {name, settings.value(name), settings.contains(name)};
+}
+
+void
+restore_key(QSettings& settings, const StoredKey& key) {
+    if (key.present) {
+        settings.setValue(key.name, key.value);
+    } else {
+        settings.remove(key.name);
+    }
+}
+
+} // namespace
+
 bool
-AppPrefs::setAppReceiver(const QVariantMap& choice) {
+AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
     if (!app_receiver_error(choice).isEmpty()) {
         return false;
     }
     const QVariantMap before = appReceiver();
-    const QString name = key_name(kReceiverChoice);
+    const bool teeBefore = biasTee();
     // Gate r5 L2: on the file now, or not stored at all. The write goes through its own settings object, whose status
-    // is this write's alone (as replacePortable()'s); one that fails puts the old choice back and says so, so the
-    // sheet keeps its draft.
+    // is this write's alone (as replacePortable()'s); one that fails puts the old values back and says so, so the
+    // sheet keeps its draft. Gate r5t: the RTL bias tee the sheet shows goes in the same write, so a choice is never
+    // on the file with another dongle's antenna power.
     Settings settings;
-    const QVariant previous = settings.value(name);
-    const bool hadPrevious = settings.contains(name);
+    const StoredKey receiverKey = stored_key(settings, key_name(kReceiverChoice));
+    const StoredKey teeKey = stored_key(settings, key_name(kBiasTee));
     /* One write of the whole choice: the kind and its fields, the other kinds' kept for a switch back. */
-    settings.setValue(name, app_receiver_to_stored(choice, receiver_choice_text(previous)));
+    settings.setValue(receiverKey.name, app_receiver_to_stored(choice, receiver_choice_text(receiverKey.value)));
+    if (teeDraft.isValid()) {
+        settings.setValue(teeKey.name, teeDraft.toBool());
+    }
     settings.sync();
     if (settings.status() != QSettings::NoError) {
-        if (hadPrevious) {
-            settings.setValue(name, previous);
-        } else {
-            settings.remove(name);
-        }
+        restore_key(settings, receiverKey);
+        restore_key(settings, teeKey);
         return false;
     }
     if (appReceiver() != before) {
         Q_EMIT appReceiverChanged();
+    }
+    if (biasTee() != teeBefore) {
+        Q_EMIT biasTeeChanged();
     }
     return true;
 }
