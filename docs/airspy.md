@@ -94,7 +94,9 @@ the native tuning range is 24–1700 MHz.
 Terminal users can also select Airspy under **Input → Switch source** and adjust
 it under **Input → Airspy receiver controls**. Qt and Android expose an Airspy
 source in saved systems, exploration, and scan lists, with native receiver
-controls in setup and the live radio panel.
+controls in setup and the live radio panel. Settings → **Receiver** there can
+also make an Airspy the receiver every radio start runs on (see
+[App receiver in Qt and Android](#app-receiver-in-qt-and-android)).
 
 ## DSP bandwidth and rates
 
@@ -184,7 +186,9 @@ continues to report invalid values.
   dB values. LNA and mixer AGC apply only in manual mode; their corresponding
   manual gain values take effect when AGC is disabled.
 - **Bias tee:** off by default, controlled by the Airspy setting. The shared
-  RTL bias preference does not enable antenna power on an Airspy.
+  RTL bias preference does not enable antenna power on an Airspy. In the Qt and
+  Android app, while Settings → **Receiver** is an Airspy, the tee is that
+  Receiver's own setting, whatever a system saved.
 - **Shared controls:** frequency, DSP bandwidth, squelch, and monitor volume
   retain the existing radio configuration fields. Hardware sample rate is
   separate from DSP bandwidth: the decoder halves and resamples whatever rate the
@@ -212,6 +216,36 @@ continues to report invalid values.
 Device and rate changes reopen the receiver. Gain, AGC, and bias changes are
 serialized through the decoder's command path. Frequency changes flush the
 driver's queued samples before receiving on the new frequency.
+
+## App receiver in Qt and Android
+
+Settings → **Receiver** → **Airspy** makes an Airspy the receiver of every radio
+start: saved systems, scan lists, Explore and Signal search (see
+[App receiver](../android/README.md#app-receiver)). The Receiver sheet holds the
+same Airspy controls a saved system has: serial, sample rate, gain mode and
+gains, LNA and mixer AGC, and bias tee. **Save** takes them only when they are
+valid: the serial is empty or exactly 16 hexadecimal digits ("Serial (empty
+selects any available Airspy)"), each gain index shown is in its range, and
+the whole set passes the decoder's own Airspy checks (a sample rate, say). The
+row then reads "Airspy · any available" or "Airspy · " and the serial.
+
+On such a start the app writes every Airspy setting explicitly, after the decode
+mode and every extra-argument field. A setting the Receiver leaves out gets the
+engine default (the bias tee off), and the serial is always written:
+`--airspy-serial=` (empty, so the first device) for any available Airspy. The
+decoder keeps the last value of each option, and an option on the command line
+overrides a `--config` file, so no Extra decoder argument or config file can
+pick another Airspy or turn its bias tee on. The gain is the Receiver's; a
+system's RTL gain, PPM and RTL bias tee do not apply. The bandwidth stays the
+system's, and AM and TETRA widths are checked on the Airspy, as in
+[DSP bandwidth and rates](#dsp-bandwidth-and-rates).
+
+The native tuning range is checked before the app asks for USB permission, on
+every Airspy start, As saved ones too: a system's frequency, each scan-list
+target and each enabled Signal search range must lie within 24–1700 MHz, or the
+start is refused with a message that names it ("A target at 10.500000 MHz is
+outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver, or a
+frequency in that range."). A refused start asks for no permission.
 
 ## Capture and replay
 

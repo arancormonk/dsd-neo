@@ -177,7 +177,10 @@ decode TETRA is emptied too, so a TETRA import runs at 72 kHz.
 
 Home groups sibling sites under one card with an **n sites ›** chooser. Sites group by RadioReference
 system and by receiver: a system saved for two receivers (two dongles, or a dongle and an rtl_tcp host) is
-two cards, each with its own sites. A card for several sites takes its name from the system, without the
+two cards, each with its own sites. That holds while Settings → **Receiver** names an app receiver too: the
+grouping, and the sites GPS roaming switches between, follow the receiver each site is saved with, while every site
+starts on the app receiver ([App receiver](../android/README.md#app-receiver)). A card for several sites takes its
+name from the system, without the
 " — Site" a per-site import added. **Use my location** requests a
 foreground fix, names the nearest eligible saved site in this system, and orders the available sites by
 distance. Avoided sites appear last; sites without coordinates are explained and cannot be ranked.
