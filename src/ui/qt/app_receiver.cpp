@@ -31,10 +31,12 @@ bool
 port_valid(const QVariant& port) {
     const int type = port.typeId();
     if (type == QMetaType::QString || type == QMetaType::QByteArray) {
-        static const QRegularExpression digits(QStringLiteral("^[0-9]{1,5}$"));
+        // Decimal digits, any number of them ("001234" is 1234), converted with a check: one past range is no port.
+        static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
         const QString text = port.toString().trimmed();
-        const int value = digits.match(text).hasMatch() ? text.toInt() : 0;
-        return value >= 1 && value <= kPortMax;
+        bool ok = false;
+        const qulonglong value = digits.match(text).hasMatch() ? text.toULongLong(&ok) : 0U;
+        return ok && value >= 1U && value <= static_cast<qulonglong>(kPortMax);
     }
     if (type == QMetaType::Double || type == QMetaType::Float) {
         const double value = port.toDouble();
@@ -46,6 +48,13 @@ port_valid(const QVariant& port) {
     }
     int value = 0;
     return stored_int(port, &value) && value >= 1 && value <= kPortMax;
+}
+
+/* Whether @p value is absent or text: a field that is anything else (a map, a list) names no receiver, where read as
+   text it would be empty, any device (gate r2 G1). */
+bool
+text_or_absent(const QVariant& value) {
+    return !value.isValid() || value.typeId() == QMetaType::QString;
 }
 
 /* Whether @p kind is one Settings offers. */
@@ -195,14 +204,16 @@ app_receiver_error(const QVariantMap& choice) {
         return QString::fromLatin1(kAppReceiverKindText);
     }
     if (kind == QLatin1String("usb")) {
-        const QString serial = choice.value(QStringLiteral("rtlSerial")).toString();
-        return serial.isEmpty() || app_receiver_rtl_serial_valid(serial)
+        const QVariant serialValue = choice.value(QStringLiteral("rtlSerial"));
+        const QString serial = serialValue.toString();
+        return text_or_absent(serialValue) && (serial.isEmpty() || app_receiver_rtl_serial_valid(serial))
                    ? QString()
                    : QString::fromLatin1(kAppReceiverRtlSerialText);
     }
     if (kind == QLatin1String("rtltcp")) {
-        return app_receiver_endpoint_error(choice.value(QStringLiteral("host")).toString(),
-                                           choice.value(QStringLiteral("port")));
+        const QVariant host = choice.value(QStringLiteral("host"));
+        return text_or_absent(host) ? app_receiver_endpoint_error(host.toString(), choice.value(QStringLiteral("port")))
+                                    : QString::fromLatin1(kAppReceiverHostText);
     }
     if (kind == QLatin1String("airspy")) {
         const QVariant airspy = choice.value(QStringLiteral("airspy"));

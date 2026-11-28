@@ -1606,20 +1606,36 @@ stored_airspy(const QString& text, QVariantMap* airspy) {
 
 } // namespace
 
+QVariant
+AppPrefs::storedReceiverText(int key) const {
+    // Gate r2 G1: text as stored (a list the ini backend split at commas joined again); anything else as it is, so the
+    // check sees a malformed field rather than the empty text it would convert to.
+    const QVariant stored = m_settings.value(key_name(static_cast<Key>(key)));
+    const int type = stored.typeId();
+    return type == QMetaType::QString || type == QMetaType::QStringList ? QVariant(as_scalar(stored).toString())
+                                                                        : stored;
+}
+
 QVariantMap
 AppPrefs::appReceiver() const {
     const QVariant port = m_settings.value(key_name(kReceiverPort), 1234);
+    const QVariant airspyText = storedReceiverText(kReceiverAirspy);
     QVariantMap airspy;
-    const bool airspyRead = stored_airspy(stored_text(m_settings.value(key_name(kReceiverAirspy))), &airspy);
-    QVariantMap choice{{QStringLiteral("kind"), stored_text(m_settings.value(key_name(kReceiverKind)))},
-                       {QStringLiteral("rtlSerial"), stored_text(m_settings.value(key_name(kReceiverRtlSerial)))},
-                       {QStringLiteral("host"), stored_text(m_settings.value(key_name(kReceiverHost)))},
+    const bool airspyRead = (!airspyText.isValid() || airspyText.typeId() == QMetaType::QString)
+                            && stored_airspy(airspyText.toString(), &airspy);
+    QVariantMap choice{{QStringLiteral("kind"), storedReceiverText(kReceiverKind)},
+                       {QStringLiteral("rtlSerial"), storedReceiverText(kReceiverRtlSerial)},
+                       {QStringLiteral("host"), storedReceiverText(kReceiverHost)},
                        {QStringLiteral("port"), as_scalar(port)},
                        {QStringLiteral("airspy"), airspy}};
-    /* Damaged: a stored kind Settings never offers, or the chosen kind's own fields its start could not run, an
-       Airspy object that is none included. Never read as any receiver. */
+    /* Damaged: a stored kind Settings never offers, or the chosen kind's own fields its start could not run, a field
+       that is no text and an Airspy object that is none included. Never read as any receiver. */
     const bool airspyKind = choice.value(QStringLiteral("kind")).toString() == QLatin1String("airspy");
     const bool damaged = !app_receiver_error(choice).isEmpty() || (airspyKind && !airspyRead);
+    for (const char* field : {"kind", "rtlSerial", "host"}) {
+        const QVariant value = choice.value(QLatin1String(field));
+        choice.insert(QLatin1String(field), value.typeId() == QMetaType::QString ? value.toString() : QString());
+    }
     choice.insert(QStringLiteral("port"), stored_int_or(port, 1234));
     choice.insert(QStringLiteral("airspy"), app_receiver_airspy_canonical(airspy));
     choice.insert(QStringLiteral("damaged"), damaged);

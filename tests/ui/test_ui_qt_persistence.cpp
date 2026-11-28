@@ -445,10 +445,12 @@ test_json_store_keep_aside_posix(void) {
     const QString left = QStringLiteral("source-left.json");
     expect("source left: fixture", write_raw(left, "[5"));
     expect("source left: loads empty", json_store_load_array(left).isEmpty());
-    dsd_qt::json_store_test_after_aside([](const QString& path, const QString& keptPath) {
-        (void)::link(QFile::encodeName(keptPath).constData(), QFile::encodeName(path).constData());
+    bool relinked = false;
+    dsd_qt::json_store_test_after_aside([&relinked](const QString& path, const QString& keptPath) {
+        relinked = ::link(QFile::encodeName(keptPath).constData(), QFile::encodeName(path).constData()) == 0;
     });
     expect("source left: saved", json_store_save_array(left, rows));
+    expect("source left: the old name was linked back", relinked);
     dsd_qt::json_store_test_after_aside({});
     expect("source left: kept, and the path holds the new list",
            raw(kept(left, 1)) == "[5" && json_store_load_array(left) == rows && !QFile::exists(kept(left, 2)));
@@ -1988,6 +1990,19 @@ test_app_receiver_pref() {
         stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"serial\":\"0x12\"}"));
         expect("a stored Airspy serial no Airspy matches reads as damaged",
                reloaded.appReceiver().value("damaged").toBool());
+        // Gate r2 G1: a receiver field stored as no text (a map, here) is malformed, never "any".
+        stored.setValue(QStringLiteral("receiver/airspy"), QVariantMap{{QStringLiteral("serial"), QString()}});
+        expect("an Airspy setting stored as a map reads as damaged", reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/kind"), QStringLiteral("usb"));
+        stored.setValue(QStringLiteral("receiver/rtlSerial"), QVariantMap{{QStringLiteral("x"), 1}});
+        expect("an RTL serial stored as a map reads as damaged",
+               reloaded.appReceiver().value("damaged").toBool()
+                   && reloaded.appReceiver().value("rtlSerial").toString().isEmpty());
+        expect("and a choice carrying one is not stored",
+               !reloaded.setAppReceiver({{"kind", "usb"}, {"rtlSerial", QVariantMap()}}));
+        stored.remove(QStringLiteral("receiver/rtlSerial"));
+        expect("an absent RTL serial is any dongle", !reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/kind"), QStringLiteral("airspy"));
         // Gate r1 F1: a serial that is no text names no Airspy, never any.
         for (const char* json : {"{\"serial\":{}}", "{\"serial\":1234}", "{\"serial\":[]}"}) {
             stored.setValue(QStringLiteral("receiver/airspy"), QLatin1String(json));

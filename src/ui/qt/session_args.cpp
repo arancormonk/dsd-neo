@@ -895,6 +895,15 @@ last_input_spec(const QStringList& argv, bool* replay) {
     return QString::fromUtf8(spec);
 }
 
+/* The input schemes -i knows (dsd_input_spec_normalize_scheme()) that receiver_of_args reads no fields of: each is its
+   own kind; any other -i value is a file path. */
+const QStringList&
+other_input_schemes() {
+    static const QStringList schemes{QStringLiteral("pulse"), QStringLiteral("soapy"), QStringLiteral("iqreplay"),
+                                     QStringLiteral("iqtcp"), QStringLiteral("iqudp"), QStringLiteral("m17udp")};
+    return schemes;
+}
+
 /* The Airspy settings @p argv's --airspy-* options leave the session with, each its last value; the serial of an
    `airspy:serial=` @p fields spec wins over --airspy-serial, as dsd_normalize_airspy_input_spec() takes it. */
 QVariantMap
@@ -946,8 +955,10 @@ session_args_receiver_of_args(const QStringList& argv) {
         receiver.insert(QStringLiteral("port"), fields.value(2).toInt());
     } else if (scheme == QLatin1String("airspy")) {
         receiver.insert(QStringLiteral("airspy"), airspy_of_args(argv, fields));
-    } else if (!replay) {
+    } else if (!replay && !other_input_schemes().contains(scheme)) {
+        // Gate r2 G6: any other -i is a file the decoder reads, named by its path.
         receiver.insert(QStringLiteral("kind"), QStringLiteral("file"));
+        receiver.insert(QStringLiteral("filePath"), spec);
     }
     return receiver;
 }
@@ -956,11 +967,15 @@ namespace {
 
 /* {kind, serial} of receiver @p kind: @p rtlSerial for an RTL-SDR, @p airspy's serial for an Airspy, else none. */
 QVariantMap
-start_receiver_of(const QString& kind, const QVariant& rtlSerial, const QVariant& airspy) {
+start_receiver_of(const QString& kind, const QVariant& rtlSerial, const QVariant& airspy, const QVariant& filePath) {
     const QString serial = kind == QLatin1String("usb")      ? rtlSerial.toString()
                            : kind == QLatin1String("airspy") ? airspy.toMap().value(QStringLiteral("serial")).toString()
                                                              : QString();
-    return {{QStringLiteral("kind"), kind}, {QStringLiteral("serial"), serial}};
+    QVariantMap receiver{{QStringLiteral("kind"), kind}, {QStringLiteral("serial"), serial}};
+    if (kind == QLatin1String("file")) {
+        receiver.insert(QStringLiteral("filePath"), filePath.toString());
+    }
+    return receiver;
 }
 
 } // namespace
@@ -989,10 +1004,11 @@ session_args_start_receiver(const QVariantMap& target, bool scanList, const Sess
     if (built.isEmpty()) {
         // A refused build: the start fails with the reason, and this names what the map itself does.
         return start_receiver_of(resolved.value(QStringLiteral("sourceType")).toString(),
-                                 resolved.value(QStringLiteral("rtlSerial")), resolved.value(QStringLiteral("airspy")));
+                                 resolved.value(QStringLiteral("rtlSerial")), resolved.value(QStringLiteral("airspy")),
+                                 resolved.value(QStringLiteral("filePath")));
     }
     return start_receiver_of(built.value(QStringLiteral("kind")).toString(), built.value(QStringLiteral("rtlSerial")),
-                             built.value(QStringLiteral("airspy")));
+                             built.value(QStringLiteral("airspy")), built.value(QStringLiteral("filePath")));
 }
 
 quint32
@@ -1501,11 +1517,15 @@ is_known_source(const QString& source) {
 /* Why @p system's receiver fields cannot open @p sourceType, or None (issue #924): a source the app does not know
    (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()); a USB dongle's
    serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
-   (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. */
+   (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. @p typedInput: the extra
+   options choose the input (typed_input_chosen()); then only the source is judged (R19). */
 static SessionArgsError
-receiver_field_error(const QVariantMap& system, const QString& sourceType) {
+receiver_field_error(const QVariantMap& system, const QString& sourceType, bool typedInput) {
     if (!is_known_source(sourceType)) {
         return SessionArgsError::Source;
+    }
+    if (typedInput) {
+        return SessionArgsError::None;
     }
     if ((sourceType == QLatin1String("rtltcp") || sourceType == QLatin1String("tcp"))
         && !session_args_endpoint_error(system.value(QStringLiteral("host")).toString(),
@@ -1531,10 +1551,11 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType) {
    decodes only on a radio whose DSP rate TETRA runs at (issue #803: a 72 kHz DSP bandwidth, an Airspy's included
    since issue #806). @p bandwidthKhz is the DSP bandwidth the radio runs at (session_args_effective_bandwidth_khz()). A
    file source needs its recording first (issue #580: a restored backup leaves every replay system without one), so the
-   reason it cannot start names that, not what the decode mode would need of the file. */
+   reason it cannot start names that, not what the decode mode would need of the file. @p typedInput: the extra options
+   choose the input (typed_input_chosen()), so the AM and TETRA widths are the decoder's to judge on it (R19). */
 static SessionArgsError
 session_args_source_error(const QVariantMap& system, const QString& sourceType, int bandwidthKhz,
-                          const QString& freqMhz) {
+                          const QString& freqMhz, bool typedInput) {
     const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
     const bool am = decode_flag_names(decodeFlag, QStringLiteral("-fM"));
     if (!is_radio_source(sourceType)) {
@@ -1553,6 +1574,9 @@ session_args_source_error(const QVariantMap& system, const QString& sourceType, 
     }
     if (!session_args_freq_valid(freqMhz)) {
         return SessionArgsError::Frequency;
+    }
+    if (typedInput) {
+        return SessionArgsError::None;
     }
     if (am && !session_args_am_fits_bandwidth(sourceType, bandwidthKhz)) {
         return SessionArgsError::AmBandwidth;
@@ -1775,43 +1799,29 @@ session_args_search_resume_error(const QVariantList& ranges, const QString& runn
 
 namespace {
 
-/* The receiver kind and the frequency in Hz a start of @p system opens and tunes (issue #924, F2), as the decoder
-   takes them: on a start the app receiver replaced, or one whose decode flag and extra options (the system's, then the
-   app's) name no -i, its own source and frequency; else the last -i among them, "replay" for an --iq-replay there, and
-   the frequency of an Airspy spec (0 when the spec names none, which leaves the tuning to the decoder). */
-QPair<QString, quint32>
-effective_input(const QVariantMap& system, const SessionArgPrefs& prefs) {
-    const QString sourceType = system.value(QStringLiteral("sourceType")).toString();
-    const quint32 saved = session_args_freq_hz(system.value(QStringLiteral("freqMhz")).toString());
+/* Whether an As saved start's decode flag or extra options (the system's, then the app's) choose the input themselves
+   (issue #924, R19): an -i the decoder reads there, which comes after the one the app builds, or an --iq-replay. The
+   app then judges nothing of the input it does not open: the decoder does, at start, as before the app receiver. A start
+   the app receiver replaced runs on the receiver's options, written last. */
+bool
+typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     if (session_args_app_receiver_overridden(system)) {
-        return {sourceType, saved};
+        return false;
     }
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
                           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
     bool replay = false;
     const QString spec = last_input_spec(typed.split(whitespace, Qt::SkipEmptyParts), &replay);
-    if (replay) {
-        return {QStringLiteral("replay"), 0U};
-    }
-    if (spec.isEmpty()) {
-        return {sourceType, saved};
-    }
-    const QStringList fields = spec.split(QLatin1Char(':'));
-    if (fields.value(0) != QLatin1String("airspy")) {
-        return {fields.value(0), 0U};
-    }
-    const QByteArray freq = fields.value(fields.value(1).startsWith(QLatin1String("serial=")) ? 2 : 1).toUtf8();
-    return {QStringLiteral("airspy"), freq.isEmpty() ? 0U : dsd_parse_freq_hz(freq.constData())};
+    return replay || !spec.isEmpty();
 }
 
-/* Why an Airspy cannot tune what @p system asks of it (issue #924, R4#5), or None: on the input the start opens
-   (effective_input()), every enabled range of a Signal search ("searchRanges"), then the frequency the session starts
-   on. @p message (optional) gets the sentence naming the frequency and the item. Any other input: None. */
+/* Why an Airspy cannot tune what @p system asks of it (issue #924, R4#5), or None: on an Airspy source (the app-built
+   receiver), every enabled range of a Signal search ("searchRanges"), then the frequency the session starts on.
+   @p message (optional) gets the sentence naming the frequency and the item. Any other source: None. */
 SessionArgsError
-airspy_frequency_error(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
-    const QPair<QString, quint32> input = effective_input(system, prefs);
-    if (input.first != QLatin1String("airspy")) {
+airspy_frequency_error(const QVariantMap& system, const QString& sourceType, QString* message) {
+    if (sourceType != QLatin1String("airspy")) {
         return SessionArgsError::None;
     }
     if (system.value(QStringLiteral("signalSearch")).toBool()) {
@@ -1821,18 +1831,15 @@ airspy_frequency_error(const QVariantMap& system, const SessionArgPrefs& prefs, 
             return rangeError;
         }
     }
-    // An Airspy spec with no frequency of its own tunes what the decoder holds: its to judge.
-    if (input.second == 0U || app_receiver_airspy_tunes(input.second)) {
+    const QString freqMhz = system.value(QStringLiteral("freqMhz")).toString().trimmed();
+    if (app_receiver_airspy_tunes(session_args_freq_hz(freqMhz))) {
         return SessionArgsError::None;
     }
     if (message != nullptr) {
         const QString name = system.value(QStringLiteral("name")).toString();
-        const QString saved = system.value(QStringLiteral("freqMhz")).toString().trimmed();
-        const bool own = input.second == session_args_freq_hz(saved);
         *message = app_receiver_airspy_range_text(
             QStringLiteral("%1 at %2 MHz")
-                .arg(name.isEmpty() ? QStringLiteral("This system") : QStringLiteral("“%1”").arg(name),
-                     own ? saved : QString::number(input.second / 1e6, 'f', 6)));
+                .arg(name.isEmpty() ? QStringLiteral("This system") : QStringLiteral("“%1”").arg(name), freqMhz));
     }
     return SessionArgsError::AirspyFrequency;
 }
@@ -1843,7 +1850,9 @@ airspy_frequency_error(const QVariantMap& system, const SessionArgPrefs& prefs, 
 SessionArgsError
 source_preflight(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
     const QString sourceType = system.value(QStringLiteral("sourceType")).toString();
-    const SessionArgsError fieldError = receiver_field_error(system, sourceType);
+    // R19: the app judges only the receiver it builds; an input the extra options choose is the decoder's to judge.
+    const bool typedInput = typed_input_chosen(system, prefs);
+    const SessionArgsError fieldError = receiver_field_error(system, sourceType, typedInput);
     if (fieldError != SessionArgsError::None) {
         return fieldError;
     }
@@ -1851,8 +1860,11 @@ source_preflight(const QVariantMap& system, const SessionArgPrefs& prefs, QStrin
     const int systemKhz = stored_int_or(system.value(QStringLiteral("bandwidthKhz")), -1);
     const SessionArgsError sourceError = session_args_source_error(
         system, sourceType, session_args_effective_bandwidth_khz(decodeFlag, sourceType, systemKhz, prefs.bandwidthKhz),
-        system.value(QStringLiteral("freqMhz")).toString().trimmed());
-    return sourceError != SessionArgsError::None ? sourceError : airspy_frequency_error(system, prefs, message);
+        system.value(QStringLiteral("freqMhz")).toString().trimmed(), typedInput);
+    if (sourceError != SessionArgsError::None || typedInput) {
+        return sourceError;
+    }
+    return airspy_frequency_error(system, sourceType, message);
 }
 
 /* Every refusal before the argv is assembled: the app receiver's (app_receiver_refusal()), the extra options, the

@@ -462,7 +462,9 @@ QString session_args_error_code(SessionArgsError error);
  * @brief The receiver argv @p argv runs on (issue #924): {kind, rtlSerial, host, port, airspy} of the last -i the
  * decoder reads. kind is "usb" (rtl:, rtlSerial its serial, empty for an index), "rtltcp" (host, port), "airspy"
  * (airspy: every --airspy-* setting's last value, the serial of an `airspy:serial=` spec over --airspy-serial, as the
- * decoder takes them), else the spec's scheme ("udp", "tcp" with host and port) or "file"; {} without an -i.
+ * decoder takes them), "replay" for an --iq-replay (which the decoder opens whatever -i says), another known scheme
+ * ("udp", "tcp" with host and port, "pulse", "soapy", ...), else "file" with "filePath" the -i value; {} without an
+ * -i.
  */
 QVariantMap session_args_receiver_of_args(const QStringList& argv);
 
@@ -474,7 +476,8 @@ QVariantMap session_args_receiver_of_args(const QStringList& argv);
  * `rtl:serial=` or an Airspy's serial, empty for an index (`rtl:0`), "any" Airspy and every other kind. Built from the
  * map's receiver, tuning, decode flag and extra options only (no key, profile or CSV is read); a scan list's at a
  * stand-in first frequency, which no -i depends on. When the builder refuses, the map's own (resolved) sourceType and
- * serial. The one answer the USB start gate and auto-start read; on a start or an attachment edge, never a tick.
+ * serial. A file also gives "filePath". The one answer the USB start gate and auto-start read; on a start or an
+ * attachment edge, never a tick.
  */
 QVariantMap session_args_start_receiver(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs);
 
