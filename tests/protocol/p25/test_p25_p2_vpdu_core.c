@@ -520,6 +520,8 @@ expect_metadata_only_state(const char* tag, const dsd_opts* opts, const dsd_stat
 /* 1 while run_sccb_tsbk_candidate_case() runs: the case's octets are a Phase 1 TSBK in MAC form, decoded as the TSBK
    decoder hands it over (process_MAC_VPDU_bridged_p1()), not a FACCH MAC PDU. */
 static int g_sccb_case_is_tsbk;
+/* 1 while a case needs IDEN 0 too (851.000 MHz, as IDEN 1). */
+static int g_sccb_seed_iden0;
 
 static int
 run_sccb_candidate_case(const unsigned char* mac_bytes, int current_rfss, int current_site, long* out_freqs,
@@ -539,6 +541,10 @@ run_sccb_candidate_case(const unsigned char* mac_bytes, int current_rfss, int cu
     state->p25_iden_fdma[iden].base_freq = 851000000 / 5;
     state->p25_iden_fdma[iden].populated = 1;
     state->p25_chan_tdma_explicit[iden] = 1;
+    if (g_sccb_seed_iden0) {
+        state->p25_iden_fdma[0] = state->p25_iden_fdma[iden];
+        state->p25_chan_tdma_explicit[0] = 1;
+    }
     state->p2_rfssid = current_rfss;
     state->p2_siteid = current_site;
 
@@ -613,6 +619,125 @@ cc_candidates_contains(const dsd_trunk_cc_candidates* cc, long freq) {
         }
     }
     return 0;
+}
+
+/* SCCB_EXP as a TSBK (TIA-102.AABC-D Fig. 6.2.28-1): CHAN-T octets 4-5, a reserved octet 6, CHAN-R octets 7-8 and the
+   service class octet 9. The Phase 2 form (0xE9) has no reserved octet, so the bridge must not read it that way. */
+static int
+run_bridged_sccb_explicit_layout_case(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    state->p25_iden_fdma[1].chan_type = 1;
+    state->p25_iden_fdma[1].chan_spac = 100;
+    state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+    state->p25_iden_fdma[1].populated = 1;
+    state->p2_rfssid = 2;
+    state->p2_siteid = 3;
+
+    unsigned long long int MAC[24] = {0};
+    MAC[0] = 0x07;
+    MAC[1] = 0x69;
+    MAC[2] = 0x02; // RFSS
+    MAC[3] = 0x03; // SITE
+    MAC[4] = 0x10; // CHAN-T 0x100A
+    MAC[5] = 0x0A;
+    MAC[6] = 0xFF; // reserved
+    MAC[7] = 0x10; // CHAN-R 0x1005
+    MAC[8] = 0x05;
+    MAC[9] = 0x5A; // service class
+    process_MAC_VPDU_bridged_p1(opts, state, MAC);
+
+    const p25_secondary_cc_entry_t* entry = &state->p25_secondary_cc_entries[0];
+    rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_freq", entry->freq, 851000000 + 10 * 100 * 125);
+    rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_channel", entry->channel, 0x100A);
+    rc |= expect_eq_long("p1_bridge_sccb_explicit_layout_ssc", entry->ssc, 0x5A);
+
+    /* Phase 2 sends SCCB_EXP as 0xE9 only: a 0x69 trailing a nine-octet message in a FACCH PDU is no secondary
+       control channel. */
+    dsd_state_ext_free_all(state);
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->p25_iden_fdma[1].chan_type = 1;
+    state->p25_iden_fdma[1].chan_spac = 100;
+    state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+    state->p25_iden_fdma[1].populated = 1;
+    state->p2_rfssid = 2;
+    state->p2_siteid = 3;
+    DSD_MEMSET(MAC, 0, sizeof MAC);
+    MAC[1] = 0xD6; // SNDCP announcement (nine octets), AA clear
+    MAC[10] = 0x69;
+    MAC[11] = 0x02; // RFSS
+    MAC[12] = 0x03; // SITE
+    MAC[13] = 0x10; // CHAN-T 0x100A
+    MAC[14] = 0x0A;
+    process_MAC_VPDU(opts, state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
+    rc |= expect_eq_long("p2_mac_0x69_is_no_sccb", state->p25_secondary_cc_entries[0].freq, 0);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* SNDCP channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7): with AA clear nothing is resolved. */
+static int
+run_sndcp_announcement_autonomous_access_case(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    for (int aa = 0; aa <= 1; aa++) {
+        DSD_MEMSET(state, 0, sizeof(*state));
+        state->p25_iden_fdma[1].chan_type = 1;
+        state->p25_iden_fdma[1].chan_spac = 100;
+        state->p25_iden_fdma[1].base_freq = 851000000 / 5;
+        state->p25_iden_fdma[1].populated = 1;
+        unsigned long long int MAC[24] = {0};
+        MAC[0] = 0x07;
+        MAC[1] = 0x56;
+        MAC[2] = 0x01;
+        MAC[3] = aa ? 0xC0 : 0x40; // RA set either way
+        MAC[4] = 0x10;             // CHAN-T 0x100A
+        MAC[5] = 0x0A;
+        MAC[6] = 0x10; // CHAN-R 0x1005
+        MAC[7] = 0x05;
+        process_MAC_VPDU_bridged_p1(opts, state, MAC);
+        const long want_t = aa ? 851000000 + 10 * 100 * 125 : 0;
+        const long want_r = aa ? 851000000 + 5 * 100 * 125 : 0;
+        rc |= expect_eq_long(aa ? "sndcp aa chan-t resolved" : "sndcp no aa chan-t not resolved",
+                             state->trunk_chan_map[0x100A], want_t);
+        rc |= expect_eq_long(aa ? "sndcp aa chan-r resolved" : "sndcp no aa chan-r not resolved",
+                             state->trunk_chan_map[0x1005], want_r);
+        dsd_state_ext_free_all(state);
+    }
+    /* With AA set, channel 0x0000 is IDEN 0 channel 0; a Phase 2 announcement that failed its CRC (-F) caches it not. */
+    for (int crc_ok = 0; crc_ok <= 1; crc_ok++) {
+        DSD_MEMSET(state, 0, sizeof(*state));
+        state->p25_iden_fdma[0].chan_type = 1;
+        state->p25_iden_fdma[0].chan_spac = 100;
+        state->p25_iden_fdma[0].base_freq = 851000000 / 5;
+        state->p25_iden_fdma[0].populated = 1;
+        unsigned long long int MAC[24] = {0};
+        MAC[1] = 0xD6;
+        MAC[3] = 0x80; // AA; CHAN-T and CHAN-R 0x0000
+        process_MAC_VPDU_crc(opts, state, 1 /* SACCH */, P25_MAC_PDU_SIGNAL, MAC, crc_ok);
+        rc |=
+            expect_eq_long(crc_ok ? "sndcp checked channel zero resolved" : "sndcp failed crc channel zero not cached",
+                           state->trunk_chan_map[0x0000], crc_ok ? 851000000 : 0);
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
+    return rc;
 }
 
 static int
@@ -755,9 +880,10 @@ run_sccb_explicit_scan_list_case(int imported, int seeded_count, const char* tag
     MAC[3] = 0x03; /* SITE matches the current site */
     MAC[4] = 0x10; /* CHAN-T iden 1, channel 0x00A */
     MAC[5] = 0x0A;
-    MAC[6] = 0x10; /* CHAN-R 0x1005 (uplink) */
-    MAC[7] = 0x05;
-    MAC[8] = 0x01; /* service class */
+    MAC[6] = 0x00; /* reserved */
+    MAC[7] = 0x10; /* CHAN-R 0x1005 (uplink) */
+    MAC[8] = 0x05;
+    MAC[9] = 0x01; /* service class */
 
     process_MAC_VPDU_bridged_p1(&opts, state, MAC);
 
@@ -1405,9 +1531,11 @@ run_failed_crc_sccb_case(void) {
             mac[3] = 0x03; // SITE
             mac[4] = channel_hi[c];
             mac[5] = 0x0A;
-            mac[6] = channel_hi[c];
-            mac[7] = 0x05;
-            mac[8] = 0x01;
+            /* CHAN-R and the service class: the TSBK form has a reserved octet 6 that the MAC form lacks. */
+            const int r = explicit_opcodes[i] == 0x69 ? 7 : 6;
+            mac[r] = channel_hi[c];
+            mac[r + 1] = 0x05;
+            mac[r + 2] = 0x01;
             failed_crc_process(&opts, state, mac, 0);
         }
     }
@@ -1586,6 +1714,59 @@ run_tdma_paging_and_sndcp_metadata_cases(void) {
     MAC[2] = 0x90;
     process_MAC_VPDU(&opts, &state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
     rc |= expect_metadata_only_state("mfid90 0x85 no regroup alias", &opts, &state);
+    dsd_state_ext_free_all(&state);
+
+    /* SNDCP Data Channel Announcement - Explicit (TIA-102.BBAD-A Fig. 52): octet 2 DSO, octet 3 AA (bit 7) and RA
+       (bit 6), CHAN-T octets 4-5, CHAN-R 6-7, DAC 8-9. The DSO's own top bits are the opposite of AA/RA here. */
+    seed_metadata_only_state(&opts, &state);
+    DSD_MEMSET(MAC, 0, sizeof MAC);
+    MAC[1] = 0xD6;
+    MAC[2] = 0x95;
+    MAC[3] = 0x40;
+    MAC[4] = 0x10;
+    MAC[5] = 0x0A;
+    MAC[6] = 0x10;
+    MAC[7] = 0x05;
+    MAC[8] = 0x0B;
+    MAC[9] = 0xCD;
+    process_MAC_VPDU(&opts, &state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
+    rc |= expect_metadata_only_state("mac 0xD6 sndcp announcement", &opts, &state);
+    dsd_state_ext_free_all(&state);
+
+    /* The TSBK form (TIA-102.AABC-D 5.2.7) reaches the bridge as 0x56 with TSBK octet n at MAC[n]: the same layout. */
+    seed_metadata_only_state(&opts, &state);
+    DSD_MEMSET(MAC, 0, sizeof MAC);
+    MAC[0] = 0x07;
+    MAC[1] = 0x56;
+    MAC[2] = 0x6A;
+    MAC[3] = 0x80;
+    MAC[4] = 0x20;
+    MAC[5] = 0x0B;
+    MAC[6] = 0x20;
+    MAC[7] = 0x06;
+    MAC[8] = 0x12;
+    MAC[9] = 0x34;
+    process_MAC_VPDU_bridged_p1(&opts, &state, MAC);
+    rc |= expect_metadata_only_state("tsbk 0x56 sndcp announcement", &opts, &state);
+    dsd_state_ext_free_all(&state);
+
+    /* Network Status Broadcast - Explicit (TIA-102.BBAD-A Fig. 68): the service class is octet 11, after CHAN-R. */
+    seed_metadata_only_state(&opts, &state);
+    DSD_MEMSET(MAC, 0, sizeof MAC);
+    MAC[1] = 0xFB;
+    MAC[2] = 0x21;
+    MAC[3] = 0xBE;
+    MAC[4] = 0xE0;
+    MAC[5] = 0x01;
+    MAC[6] = 0xA3;
+    MAC[7] = 0x10;
+    MAC[8] = 0x0A;
+    MAC[9] = 0x10;
+    MAC[10] = 0x05;
+    MAC[11] = 0x7C;
+    MAC[12] = 0x02;
+    MAC[13] = 0x93;
+    process_MAC_VPDU(&opts, &state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
     dsd_state_ext_free_all(&state);
 
     return rc;
@@ -2675,17 +2856,18 @@ run_cases(void) {
         mac[3] = 0x03; // SITE
         mac[4] = 0x10; // CHAN-T 0x100A
         mac[5] = 0x0A;
-        mac[6] = 0x10; // CHAN-R 0x1005 (uplink)
-        mac[7] = 0x05;
-        mac[8] = 0x01; // service class
+        mac[6] = 0x00; // reserved
+        mac[7] = 0x10; // CHAN-R 0x1005 (uplink)
+        mac[8] = 0x05;
+        mac[9] = 0x01; // service class
 
         int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, NULL, NULL, NULL, NULL, 0);
         rc |= expect_eq_long("p1_bridge_sccb_explicit_count", count, 1);
         rc |= expect_eq_long("p1_bridge_sccb_explicit_downlink", freqs[0], 851000000 + 10 * 100 * 125);
     }
 
-    // Case 8: P1-bridged SCCB implicit keeps channel B even when SSC B is zero.
-    {
+    // Case 8: P1-bridged SCCB implicit: a service class of $00 marks channel B not valid (TIA-102.AABC-D 6.2.16).
+    for (int ssc_b = 0; ssc_b <= 1; ssc_b++) {
         unsigned char mac[24];
         long freqs[4] = {0};
         DSD_MEMSET(mac, 0, sizeof mac);
@@ -2698,14 +2880,66 @@ run_cases(void) {
         mac[6] = 0x01; // SSC A
         mac[7] = 0x10; // CHAN2 0x1005
         mac[8] = 0x05;
-        mac[9] = 0x00; // SSC B zero is still a valid bridged P1 channel B
+        mac[9] = (unsigned char)ssc_b; // SSC B
 
         int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, NULL, NULL, NULL, NULL, 0);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_count", count, 2);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_ch1", freqs[0], 851000000 + 10 * 100 * 125);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_ch2", freqs[1], 851000000 + 5 * 100 * 125);
+        rc |= expect_eq_long(ssc_b ? "p1_bridge_sccb_implicit_ssc_count" : "p1_bridge_sccb_implicit_zero_ssc_count",
+                             count, ssc_b ? 2 : 1);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_ch1", freqs[0], 851000000 + 10 * 100 * 125);
+        rc |= expect_eq_long(ssc_b ? "p1_bridge_sccb_implicit_ch2" : "p1_bridge_sccb_implicit_zero_ssc_no_ch2",
+                             freqs[1], ssc_b ? 851000000 + 5 * 100 * 125 : 0);
     }
 
+    // Case 8b: the same rule for channel A; channel B 0x0000 with a service class is IDEN 0 channel 0.
+    {
+        unsigned char mac[24];
+        long freqs[4] = {0};
+        int lcn_count = 0;
+        long lcn_freqs[3] = {0};
+        DSD_MEMSET(mac, 0, sizeof mac);
+        mac[0] = 0x07;
+        mac[1] = 0x79;
+        mac[2] = 0x02; // RFSS
+        mac[3] = 0x03; // SITE
+        mac[4] = 0x10; // CHAN1 0x100A
+        mac[5] = 0x0A;
+        mac[6] = 0x00; // SSC A $00: not valid
+        mac[7] = 0x00; // CHAN2 0x0000
+        mac[8] = 0x00;
+        mac[9] = 0x01; // SSC B
+
+        g_sccb_seed_iden0 = 1;
+        int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, NULL, NULL, &lcn_count, lcn_freqs, 3);
+        g_sccb_seed_iden0 = 0;
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_a_count", count, 1);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_channel_zero_b", freqs[0], 851000000);
+        rc |= expect_true("p1_bridge_sccb_implicit_zero_ssc_a_not_seeded",
+                          lcn_freqs[1] != 851000000 + 10 * 100 * 125 && lcn_freqs[2] != 851000000 + 10 * 100 * 125);
+    }
+
+    // Case 8c: neither set valid; the RFSS and site octets still fill in the site.
+    {
+        unsigned char mac[24];
+        long freqs[4] = {0};
+        int rfss = -1;
+        int site = -1;
+        DSD_MEMSET(mac, 0, sizeof mac);
+        mac[0] = 0x07;
+        mac[1] = 0x79;
+        mac[2] = 0x02; // RFSS
+        mac[3] = 0x03; // SITE
+        mac[4] = 0x10; // CHAN1 0x100A, SSC A $00
+        mac[5] = 0x0A;
+        mac[7] = 0x10; // CHAN2 0x1005, SSC B $00
+        mac[8] = 0x05;
+        int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, &rfss, &site, NULL, NULL, 0);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_count", count, 0);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_rfss", rfss, 2);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_site", site, 3);
+    }
+
+    rc |= run_bridged_sccb_explicit_layout_case();
+    rc |= run_sndcp_announcement_autonomous_access_case();
     rc |= run_bridged_sccb_zero_channel_b_case();
     /* A long imported map survives an SCCB-Explicit broadcast intact; a learned list is only
      * ever extended, never truncated to the two slots this writer knows about. */
@@ -2747,9 +2981,10 @@ run_cases(void) {
         mac[3] = 0x03;
         mac[4] = 0x10;
         mac[5] = 0x0A;
-        mac[6] = 0x10;
-        mac[7] = 0x05;
-        mac[8] = 0x01;
+        mac[6] = 0x00;
+        mac[7] = 0x10;
+        mac[8] = 0x05;
+        mac[9] = 0x01;
 
         int count = run_sccb_tsbk_candidate_case(mac, 0x63, 0x63, freqs, 4, NULL, NULL, &lcn_count, NULL, 0);
         rc |= expect_eq_long("p1_bridge_sccb_foreign_site_count", count, 0);
@@ -3187,6 +3422,12 @@ main(void) {
     rc |= expect_file_contains("sndcp request fields", cap.path, "DSO [AA] DAC [1234] Source [74565]");
     rc |= expect_file_contains("sndcp response label", cap.path, "SNDCP Data Page Response");
     rc |= expect_file_contains("sndcp response fields", cap.path, "DSO [BB] Response [55] DAC [4567] Source [6636321]");
+    rc |= expect_file_contains("sndcp announcement fields", cap.path,
+                               "AA: 0; RA: 1; DSO: 95; DAC: 0BCD; CHAN-T: 100A; CHAN-R: 1005;");
+    rc |= expect_file_contains("sndcp tsbk announcement fields", cap.path,
+                               "AA: 1; RA: 0; DSO: 6A; DAC: 1234; CHAN-T: 200B; CHAN-R: 2006;");
+    rc |= expect_file_contains("network status explicit ssc", cap.path, "CHAN-T [100A] CHAN-R [1005] SSC [7C]");
+    rc |= expect_file_contains("sccb explicit tsbk fields", cap.path, "CHAN-T [100A] CHAN-R [1005] SSC [5A]");
     rc |= expect_file_contains("motorola bsi label", cap.path, "MFID90 (Moto) System Broadcast (BSI)");
     rc |= expect_file_contains("motorola bsi text", cap.path, "BSI [SITE1234]");
     rc |= expect_file_contains("motorola bsi callsign", cap.path, "[WPIH50]");

@@ -395,6 +395,11 @@ p25_store_system_service_broadcast(dsd_state* state, uint32_t available, uint32_
     state->p25_sys_services_request_priority = request_priority;
 }
 
+int
+p25_sccb_channel_set_valid(uint16_t channel, uint8_t ssc) {
+    return channel != 0xFFFFU && ssc != 0U;
+}
+
 void
 p25_store_site_lra(dsd_state* state, uint8_t lra) {
     if (!state) {
@@ -562,7 +567,7 @@ p25_sccb_matches_current_site(const dsd_state* state, uint8_t rfss, uint8_t site
     return 1;
 }
 
-static void
+void
 p25_note_sccb_site(dsd_state* state, uint8_t rfss, uint8_t site) {
     if (!p25_sccb_matches_current_site(state, rfss, site)) {
         return;

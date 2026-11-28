@@ -304,7 +304,7 @@ ui_format_neighbor_line(const dsd_state* state, int idx, time_t now, char* out, 
         DSD_SNPRINTF(lra, sizeof lra, " LRA:%02X", entry->lra);
     }
     if (entry->cfva_valid) {
-        char tags[48] = {0};
+        char tags[64] = {0};
         (void)p25_format_adjacent_cfva(entry->cfva, tags, sizeof(tags));
         DSD_SNPRINTF(cfva, sizeof cfva, " CFVA:%s", tags[0] ? tags : "-");
     } else {

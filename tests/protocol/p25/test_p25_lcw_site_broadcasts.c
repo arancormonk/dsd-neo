@@ -16,11 +16,14 @@
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
+#include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -207,6 +210,36 @@ test_lcw_secondary_cc_implicit_resolves_and_filters(void) {
     p25_lcw(&opts, &state, bits, 0);
 
     rc |= expect_eq_int("sccb implicit foreign filtered", state.p25_secondary_cc_count, 2);
+
+    /* A set with service class $00 is not valid (TIA-102.AABF-D 7.3.14); channel B repeating that A is B's own. */
+    dsd_state_ext_free_all(&state);
+    DSD_MEMSET(&state, 0, sizeof state);
+    seed_fdma_iden(&state, 1, 851000000L, 100);
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1010);
+    put_bits(bits, 40, 8, 0x00);
+    put_bits(bits, 48, 16, 0x1010);
+    put_bits(bits, 64, 8, 0x32);
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("sccb implicit zero ssc a count", state.p25_secondary_cc_count, 1);
+    rc |= expect_eq_int("sccb implicit b repeating an invalid a ssc", state.p25_secondary_cc_entries[0].ssc, 0x32);
+
+    /* Neither set valid: the RFSS and site octets still name the site. */
+    dsd_state_ext_free_all(&state);
+    DSD_MEMSET(&state, 0, sizeof state);
+    seed_fdma_iden(&state, 1, 851000000L, 100);
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1010);
+    put_bits(bits, 48, 16, 0x1011);
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("sccb implicit no valid set count", state.p25_secondary_cc_count, 0);
+    rc |= expect_eq_int("sccb implicit no valid set fills the rfss", (int)state.p2_rfssid, 2);
+    rc |= expect_eq_int("sccb implicit no valid set fills the site", (int)state.p2_siteid, 3);
+    dsd_state_ext_free_all(&state);
     return rc;
 }
 
@@ -233,6 +266,52 @@ test_lcw_secondary_cc_explicit_resolves(void) {
     rc |= expect_eq_int("sccb explicit rfss", state.p25_secondary_cc_entries[0].rfss, 4);
     rc |= expect_eq_int("sccb explicit site", state.p25_secondary_cc_entries[0].site, 5);
     rc |= expect_eq_int("sccb explicit ssc", state.p25_secondary_cc_entries[0].ssc, 0x81);
+    return rc;
+}
+
+/* A secondary control channel broadcast recovered only by a soft-erasure RS retry is no checked content: it prints, but
+   names no secondary control channel and no hunt candidate (the CRC/FEC publication rule). */
+static int
+test_lcw_secondary_cc_soft_decode_not_stored(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    uint8_t bits[96];
+    seed_fdma_iden(state, 1, 851000000L, 100);
+    state->p2_rfssid = 2;
+    state->p2_siteid = 3;
+    state->p25_p1_lcw_soft = 1U;
+
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x100A);
+    put_bits(bits, 40, 8, 0x31);
+    put_bits(bits, 48, 16, 0x1005);
+    put_bits(bits, 64, 8, 0x32);
+    p25_lcw(opts, state, bits, 0);
+
+    build_lcw(bits, 0x66);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1002);
+    put_bits(bits, 40, 16, 0x1003);
+    put_bits(bits, 56, 8, 0x81);
+    p25_lcw(opts, state, bits, 0);
+
+    rc |= expect_eq_int("sccb soft decode stores nothing", state->p25_secondary_cc_count, 0);
+    rc |= expect_eq_long("sccbx soft decode learns no ch-r row", state->trunk_chan_map[0x1003], 0L);
+    rc |= expect_eq_int("sccb soft decode leaves nothing pending", state->p25_pending_announcement_count, 0);
+    const dsd_trunk_cc_candidates* cc = dsd_trunk_cc_candidates_peek(state);
+    rc |= expect_eq_int("sccb soft decode adds no candidate", cc ? cc->count : 0, 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -275,7 +354,7 @@ test_lcw_adjacent_site_implicit_and_explicit(void) {
     put_bits(bits, 32, 8, 6);
     put_bits(bits, 40, 8, 8);
     put_bits(bits, 48, 16, 0x1001);
-    put_bits(bits, 64, 8, 0x99);
+    put_bits(bits, 64, 8, 0x90); // C/F/V/A = %1001 (TIA-102.AABF-D 7.3.25), reserved bits clear
     p25_lcw(&opts, &state, bits, 0);
 
     const p25_nb_entry_t* explicit_entry = find_neighbor(&state, 6, 8);
@@ -285,7 +364,20 @@ test_lcw_adjacent_site_implicit_and_explicit(void) {
         rc |= expect_eq_long("adj explicit freq", explicit_entry->freq, 851062500L);
         rc |= expect_eq_int("adj explicit lra", explicit_entry->lra, 0x45);
         rc |= expect_eq_int("adj explicit lra valid", explicit_entry->lra_valid, 1);
-        rc |= expect_eq_int("adj explicit cfva not valid", explicit_entry->cfva_valid, 0);
+        rc |= expect_eq_int("adj explicit cfva", explicit_entry->cfva, 0x09);
+        rc |= expect_eq_int("adj explicit cfva valid", explicit_entry->cfva_valid, 1);
+    }
+
+    /* A soft-erasure retry's flags print but never replace checked ones. */
+    state.p25_p1_lcw_soft = 1U;
+    put_bits(bits, 64, 8, 0x60);
+    p25_lcw(&opts, &state, bits, 0);
+    state.p25_p1_lcw_soft = 0U;
+    explicit_entry = find_neighbor(&state, 6, 8);
+    rc |= expect_eq_int("adj explicit soft decode present", explicit_entry != NULL, 1);
+    if (explicit_entry) {
+        rc |= expect_eq_int("adj explicit soft decode keeps checked cfva", explicit_entry->cfva, 0x09);
+        rc |= expect_eq_int("adj explicit soft decode keeps cfva valid", explicit_entry->cfva_valid, 1);
     }
     return rc;
 }
@@ -299,6 +391,11 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
     DSD_MEMSET(&opts, 0, sizeof opts);
     DSD_MEMSET(&state, 0, sizeof state);
     seed_fdma_iden(&state, 1, 851000000L, 100);
+    /* A TSBK already found this site in failsoft. */
+    state.p2_rfssid = 9;
+    state.p2_siteid = 10;
+    state.p25_site_network_active = 0;
+    state.p25_site_network_active_valid = 1;
 
     build_lcw(bits, 0x63);
     put_bits(bits, 8, 8, 0x22);
@@ -312,8 +409,10 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
 
     rc |= expect_eq_int("rfss implicit lra valid", state.p25_site_lra_valid, 1);
     rc |= expect_eq_int("rfss implicit lra", state.p25_site_lra, 0x22);
-    rc |= expect_eq_int("rfss implicit network active valid", state.p25_site_network_active_valid, 1);
-    rc |= expect_eq_int("rfss implicit network active", state.p25_site_network_active, 1);
+    /* Octet 2 bits 7-4 of the LC form are Reserved (TIA-102.AABF-D 7.3.16); only the TSBK form has the A bit. The LC
+       carries no flag, so it drops the one held rather than vouch for it. */
+    rc |= expect_eq_int("rfss implicit drops the flag it does not carry", state.p25_site_network_active_valid, 0);
+    rc |= expect_eq_int("rfss implicit reserved bit is no network active flag", state.p25_site_network_active, 0);
     rc |= expect_eq_int("rfss implicit rfss", (int)state.p2_rfssid, 9);
     rc |= expect_eq_int("rfss implicit site", (int)state.p2_siteid, 10);
 
@@ -329,6 +428,9 @@ test_lcw_rfss_status_implicit_and_explicit(void) {
     rc |= expect_eq_int("rfss explicit lra", state.p25_site_lra, 0x33);
     rc |= expect_eq_int("rfss explicit rfss", (int)state.p2_rfssid, 11);
     rc |= expect_eq_int("rfss explicit site", (int)state.p2_siteid, 12);
+    state.p25_site_network_active_valid = 1;
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("rfss explicit drops the flag it does not carry", state.p25_site_network_active_valid, 0);
     return rc;
 }
 
@@ -513,6 +615,7 @@ main(void) {
     rc |= test_lcw_system_service_broadcast();
     rc |= test_lcw_secondary_cc_implicit_resolves_and_filters();
     rc |= test_lcw_secondary_cc_explicit_resolves();
+    rc |= test_lcw_secondary_cc_soft_decode_not_stored();
     rc |= test_lcw_adjacent_site_implicit_and_explicit();
     rc |= test_lcw_rfss_status_implicit_and_explicit();
     rc |= test_lcw_network_status_primary_cc_and_voice_guard();
