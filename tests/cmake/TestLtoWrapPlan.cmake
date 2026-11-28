@@ -11,7 +11,8 @@
 # tests that run a target linked with the --wrap option outside a generator
 # expression, directly or through $<TARGET_FILE:...>: none without the module.
 # A library path that merely holds the text --wrap disables nothing. Imported
-# executables need no compiler, so this configures on every host.
+# executables need no compiler, so this configures on every host, and the
+# probe ignores a CMAKE_TOOLCHAIN_FILE the environment names for the build.
 #
 # Usage:
 #   cmake -DDSD_TEST_WORK_DIR=<dir> -DDSD_TEST_GENERATOR=<generator>
@@ -38,8 +39,11 @@ get_filename_component(_TLWP_SCRIPT_DIR "${CMAKE_SCRIPT_MODE_FILE}" DIRECTORY)
 get_filename_component(_TLWP_TESTS_DIR "${_TLWP_SCRIPT_DIR}" DIRECTORY)
 get_filename_component(_TLWP_ROOT_DIR "${_TLWP_TESTS_DIR}" DIRECTORY)
 
-set(_TLWP_PROBE "${DSD_TEST_WORK_DIR}/probe")
-file(REMOVE_RECURSE "${DSD_TEST_WORK_DIR}")
+# Everything the check writes, and all it removes, sits in a folder of its own
+# under DSD_TEST_WORK_DIR.
+set(_TLWP_DIR "${DSD_TEST_WORK_DIR}/test_lto_wrap_plan")
+set(_TLWP_PROBE "${_TLWP_DIR}/probe")
+file(REMOVE_RECURSE "${_TLWP_DIR}")
 file(
     WRITE "${_TLWP_PROBE}/CMakeLists.txt"
     [=====[
@@ -100,9 +104,10 @@ if(NOT _TLWP_CTEST)
 endif()
 
 foreach(_tlwp_lto IN ITEMS OFF ON)
-    set(_tlwp_build "${DSD_TEST_WORK_DIR}/build-lto-${_tlwp_lto}")
+    set(_tlwp_build "${_TLWP_DIR}/build-lto-${_tlwp_lto}")
     execute_process(
         COMMAND
+            "${CMAKE_COMMAND}" -E env --unset=CMAKE_TOOLCHAIN_FILE
             "${CMAKE_COMMAND}" -S "${_TLWP_PROBE}" -B "${_tlwp_build}"
             ${_TLWP_GENERATOR_ARGS} "-DPROBE_LTO=${_tlwp_lto}"
             "-DDSD_NEO_ROOT=${_TLWP_ROOT_DIR}" -DCMAKE_CONFIGURATION_TYPES=Debug
