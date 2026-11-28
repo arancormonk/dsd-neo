@@ -226,16 +226,6 @@ make_history(QQmlApplicationEngine& engine) {
     return history;
 }
 
-// Issue #924: a Signal search start checks every enabled range against an Airspy app receiver's tuning range, so the
-// session builder takes the ranges from the search model.
-static SignalSearchModel*
-make_signal_search(QQmlApplicationEngine& engine, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
-                   SessionArgsBuilder* sessionArgs) {
-    auto* signalSearch = make_signal_search(engine, host, knownFrequencies, sessionArgs);
-    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); });
-    return signalSearch;
-}
-
 // Issue #708: the call recording store indexes the recordings, History asks it which rows have one, and the session
 // starters ask it for each session's folder. It follows the host's session reports, holding every journal until the
 // host knows its state (a decoder that kept running while the UI was recreated is only learnt at the first poll), and
@@ -564,6 +554,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* spectrum = new SpectrumModel(&engine);
     auto* knownFrequencies = new KnownFrequencyIndex(systems, scanLists, &engine);
     auto* signalSearch = new SignalSearchModel(host, knownFrequencies, &engine);
+    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); }); // #924: Airspy range check
     auto* radioReference = new RadioReferenceModel(prefs, importedFiles, host, &engine);
     auto* controller = new UiController(host, metrics, history, talkgroups, &engine);
     controller->setCommandBridge(commands);

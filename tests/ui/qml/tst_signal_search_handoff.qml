@@ -180,6 +180,33 @@ Item {
             compare(app.sessionSystem.host, "10.0.0.7");
             verify(!app.exploring);
         }
+        // Issue #924: on an Airspy app receiver a search whose enabled
+        // ranges reach below 24 MHz is refused before it starts, though the
+        // search's own frequency is in range: the builder takes the ranges
+        // from the published search model. A switched-off range is not
+        // checked.
+        function test_airspy_receiver_refuses_a_range_it_cannot_tune() {
+            var ranges = searchStub.ranges;
+            testContext.setSignalSearchModel(searchStub);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            try {
+                var low = Object.assign({}, ranges[0], {name: "Low", startMHz: "10.000000", endMHz: "30.000000"});
+                searchStub.ranges = [ranges[0], low];
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                wait(0);
+                findChild(screen(), "searchStartPause").activate();
+                compare(decoderHost.sessionState, 0, "the search is refused");
+                verify(app.startError.length > 0, "with a reason");
+                searchStub.ranges = [ranges[0], Object.assign({}, low, {enabled: false})];
+                findChild(screen(), "searchStartPause").activate();
+                compare(decoderHost.sessionState, 1, "a switched-off range is not checked");
+            } finally {
+                searchStub.ranges = ranges;
+                testContext.setSignalSearchModel(null);
+                testContext.clearAppReceiver();
+            }
+        }
         // Issue #748: a search starts at 72 kHz while an enabled range
         // identifies TETRA and at 48 kHz otherwise, never at the app's
         // default bandwidth; a retry follows the ranges as they are then.

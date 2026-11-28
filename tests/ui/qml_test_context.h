@@ -53,6 +53,7 @@
 #include <QIODevice>
 #include <QInputMethodEvent>
 #include <QJSEngine>
+#include <QJSValue>
 #include <QKeyEvent>
 #include <QList>
 #include <QMetaEnum>
@@ -7196,6 +7197,17 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief Issue #924: remove every app receiver key, as a fresh install has none (As saved). */
+    Q_INVOKABLE void
+    clearAppReceiver() {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                         dsd_qt::AppPrefs::settingsApplication());
+        for (const char* key :
+             {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
+            stored.remove(QLatin1String(key));
+        }
+    }
+
     /** @brief Age the stored location fix past its 24 h behind AppPrefs, with no signal: as a phone that slept through
      *         the expiry timer finds it, dropped only at the next read. */
     Q_INVOKABLE void
@@ -8332,6 +8344,14 @@ class Setup : public QObject {
         m_app_prefs = app_prefs;
         auto* session_args = new dsd_qt::SessionArgsBuilder(app_prefs, engine);
         session_args->setSavedSystems(saved_systems);
+        // Issue #924: as qt_ui.cpp does, a Signal search start checks the ranges of the published `signalSearch`
+        // model (setSignalSearchModel()) against an Airspy app receiver.
+        session_args->setSearchRanges([ctx]() {
+            auto* model = ctx->contextProperty(QStringLiteral("signalSearch")).value<QObject*>();
+            const QVariant ranges = model != nullptr ? model->property("ranges") : QVariant();
+            return ranges.metaType() == QMetaType::fromType<QJSValue>() ? ranges.value<QJSValue>().toVariant().toList()
+                                                                        : ranges.toList();
+        });
         ctx->setContextProperty(QStringLiteral("importedFiles"), imported_files);
         m_imported_files = imported_files;
         m_replay_files = new ReplayFilesFake(engine);
