@@ -145,6 +145,16 @@ void p25_nb_tick(dsd_state* state);
 /** Store System Service Broadcast masks and request priority. */
 void p25_store_system_service_broadcast(dsd_state* state, uint32_t available, uint32_t supported,
                                         uint8_t request_priority);
+/**
+ * Whether one set of an implicit Secondary Control Channel Broadcast names a secondary control channel: a service
+ * class of $00 marks the set not valid (TIA-102.AABC-D 6.2.16, TIA-102.AABF-D 7.3.14), and 0xFFFF is no channel.
+ */
+int p25_sccb_channel_set_valid(uint16_t channel, uint8_t ssc);
+/**
+ * Fill in the current RFSS and site an SCCB names, where either is not known yet and the other matches: the RFSS and
+ * site octets stand whether or not either channel set is valid.
+ */
+void p25_note_sccb_site(dsd_state* state, uint8_t rfss, uint8_t site);
 /** Store current-site Location Registration Area. */
 void p25_store_site_lra(dsd_state* state, uint8_t lra);
 /** Store current-site network-active/failsoft status. */

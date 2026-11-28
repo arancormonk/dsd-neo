@@ -460,18 +460,15 @@ p25_lcw_offer_preemption(p25_lcw_ctx* ctx, const uint16_t* channels, const uint1
     }
 }
 
+/* The RFSS Status LCs (0x63, 0x68) name the site and its LRA but carry no network-active flag (TIA-102.AABF-D 7.3.16,
+   7.3.27), so they drop the one held: the decoder shows none until a TSBK or MAC broadcast supplies it. */
 static void
-p25_lcw_store_current_site_status(p25_lcw_ctx* ctx, uint8_t lra, int lra_valid, int network_active,
-                                  int network_active_valid, uint8_t rfssid, uint8_t siteid) {
+p25_lcw_store_current_site_status(p25_lcw_ctx* ctx, uint8_t lra, uint8_t rfssid, uint8_t siteid) {
     if (!ctx || !ctx->state) {
         return;
     }
-    if (lra_valid) {
-        p25_store_site_lra(ctx->state, lra);
-    }
-    if (network_active_valid) {
-        p25_store_site_network_active(ctx->state, (uint8_t)(network_active ? 1U : 0U));
-    }
+    p25_store_site_lra(ctx->state, lra);
+    ctx->state->p25_site_network_active_valid = 0;
     ctx->state->p2_rfssid = rfssid;
     ctx->state->p2_siteid = siteid;
     p25_confirm_idens_for_current_site(ctx->state);
@@ -789,8 +786,17 @@ p25_lcw_handle_format_61(p25_lcw_ctx* ctx) {
     uint8_t ssc_b = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH A %04X SSC %02X CH B %04X SSC %02X", rfssid, siteid, channel_a, ssc_a,
                 channel_b, ssc_b);
-    (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_a, rfssid, siteid, ssc_a);
-    if (channel_b != channel_a && channel_b != 0xFFFFU && ssc_b != 0U) {
+    /* A secondary control channel is a hunt candidate: only a hard RS decode names one (the CRC/FEC rule). */
+    if (!ctx->lc_hard) {
+        return;
+    }
+    p25_note_sccb_site(ctx->state, rfssid, siteid);
+    const int valid_a = p25_sccb_channel_set_valid(channel_a, ssc_a);
+    if (valid_a) {
+        (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_a, rfssid, siteid, ssc_a);
+    }
+    /* A filler set repeating channel A adds nothing. */
+    if (p25_sccb_channel_set_valid(channel_b, ssc_b) && !(valid_a && channel_b == channel_a)) {
         (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_b, rfssid, siteid, ssc_b);
     }
 }
@@ -824,16 +830,16 @@ static void
 p25_lcw_handle_format_63(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " RFSS Status Broadcast");
     uint8_t lra = (uint8_t)convert_bits_into_output(&ctx->bits[8], 8);
-    int network_active = ctx->bits[19] ? 1 : 0;
+    /* Octet 2 bits 7-4 are Reserved (TIA-102.AABF-D 7.3.16): unlike the TSBK form, the LC carries no A flag. */
     uint16_t sysid = (uint16_t)convert_bits_into_output(&ctx->bits[20], 12);
     uint8_t rfssid = (uint8_t)convert_bits_into_output(&ctx->bits[32], 8);
     uint8_t siteid = (uint8_t)convert_bits_into_output(&ctx->bits[40], 8);
     uint16_t channel = (uint16_t)convert_bits_into_output(&ctx->bits[48], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
-    DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X A %d", lra, sysid, rfssid, siteid,
-                channel, ssc, network_active);
+    DSD_FPRINTF(stderr, " - LRA %02X SYS %03X RFSS %d Site %d CH %04X SSC %02X", lra, sysid, rfssid, siteid, channel,
+                ssc);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channel);
-    p25_lcw_store_current_site_status(ctx, lra, 1, network_active, 1, rfssid, siteid);
+    p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
 }
 
 static void
@@ -876,8 +882,10 @@ p25_lcw_handle_format_66(p25_lcw_ctx* ctx) {
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[40], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[56], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", rfssid, siteid, channelt, channelr, ssc);
-    (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
-    (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channelt, rfssid, siteid, ssc);
+    if (ctx->lc_hard) { // as LCSCB's (format 0x61): nothing of a soft decode is learned, CH-R's channel map row included
+        (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
+        (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channelt, rfssid, siteid, ssc);
+    }
 }
 
 static void
@@ -888,9 +896,13 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
     uint8_t rfssid = (uint8_t)convert_bits_into_output(&ctx->bits[32], 8);
     uint8_t siteid = (uint8_t)convert_bits_into_output(&ctx->bits[40], 8);
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[48], 16);
-    uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
-    DSD_FPRINTF(stderr, " - LRA %02X RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", lra, rfssid, siteid, channelt,
-                channelr, ssc);
+    /* Octet 8 is the C/F/V/A flags and reserved bits, not a service class (TIA-102.AABF-D 7.3.25). */
+    uint8_t cfva = (uint8_t)convert_bits_into_output(&ctx->bits[64], 4);
+    DSD_FPRINTF(stderr, " - LRA %02X RFSS %d Site %d CH-T %04X CH-R %04X", lra, rfssid, siteid, channelt, channelr);
+    char cfva_text[96];
+    if (p25_format_adjacent_cfva(cfva, cfva_text, sizeof cfva_text) > 0U) {
+        DSD_FPRINTF(stderr, " %s", cfva_text);
+    }
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
     uint16_t sysid = ctx->state ? (uint16_t)ctx->state->p2_sysid : 0U;
     const p25_neighbor_channel_announcement_t announcement = {
@@ -899,7 +911,9 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
         .rfss = rfssid,
         .site = siteid,
         .lra = lra,
+        .cfva = cfva,
         .lra_valid = 1U,
+        .cfva_valid = ctx->lc_hard ? 1U : 0U, /* a soft decode's flags are printed, never stored over checked ones */
     };
     (void)p25_announce_neighbor_channel(ctx->opts, ctx->state, &announcement);
 }
@@ -917,7 +931,7 @@ p25_lcw_handle_format_68(p25_lcw_ctx* ctx) {
                 channelr, ssc);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelt);
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
-    p25_lcw_store_current_site_status(ctx, lra, 1, 0, 0, rfssid, siteid);
+    p25_lcw_store_current_site_status(ctx, lra, rfssid, siteid);
 }
 
 static void

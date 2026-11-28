@@ -33,19 +33,41 @@ The CTest suite includes focused tests for:
 - core audio, CSV import, key handling gates, frame logs, and state init
 - terminal UI menus, hotkeys, prompts, history, and meters
 
-Cost counters count calls through the linker's `--wrap` (calls, lookups and reads a healthy path must not make), and
-link-time optimization can inline such a call before the wrap applies, so the counter reads 0 whatever the code does.
-They run as count-only CTest entries of their own, the same executables with `--cost`: `ENGINE_SCAN_TIMING_COST` (the
+Cost counters count calls through the linker's `--wrap` (calls, lookups and reads a healthy path must not make). They
+run as count-only CTest entries of their own, the same executables with `--cost`: `ENGINE_SCAN_TIMING_COST` (the
 healthy `-Y` pass and its timing tick) and `APP_COMMAND_QUEUE_COST` (the idle drain's resolves, default-policy runs and
-session lookups). `ENGINE_SCAN_TIMING` and `APP_COMMAND_QUEUE` run the same cases for their behaviour alone. In a test
-build that may use LTO, `tests/CMakeLists.txt` defines `DSD_TEST_LTO_BUILD` and the `_COST` entries return 77
-(`SKIP_RETURN_CODE`), so CTest reports them Skipped. The check is fail-safe: `DSD_ENABLE_LTO`,
-`CMAKE_INTERPROCEDURAL_OPTIMIZATION` or any `CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG>` on, or `-flto`/`-flto=...`
-as an argument (split with `separate_arguments`, so tabs count) in `CMAKE_C_FLAGS`, `CMAKE_CXX_FLAGS`,
-`CMAKE_EXE_LINKER_FLAGS` or any configuration's variant of them, sets it for every configuration. Over-skipping is
-accepted: no preset or CI job builds the tests with LTO, so it only loses coverage there. The gate-word load count in
-`IO_RTL_RETUNE_PREPARE` is taken by the test build's own counting type, not through a wrap, so it counts in every
-build.
+session lookups). `ENGINE_SCAN_TIMING` and `APP_COMMAND_QUEUE` run the same cases for their behaviour alone. The
+gate-word load count in `IO_RTL_RETUNE_PREPARE` is taken by the test build's own counting type, not through a wrap, so
+it is checked whenever that test runs; on GNU/Clang Linux builds the test also wraps `dsd_sleep_ms`, so a build that
+may use LTO (below) disables it with the rest.
+
+### `--wrap` tests in a build that may use LTO
+
+`--wrap` redirects only the calls the linker resolves itself. With link-time optimization the library objects reach the
+link as compiler IR, and a call inlined or resolved inside the optimized program never meets the wrap: the test runs the
+real function where it meant its double, and a cost counter reads 0 whatever the code does. In a Release test build
+with `DSD_ENABLE_LTO` on, 41 of the 85 `--wrap` tests failed (`YSF_DCH_DECODE` crashed reading through a dibit buffer
+its double never needed), and the rest passed only where nothing was inlined across a wrapped call. So in a test build
+that may use LTO every test that runs a target linked with `--wrap` is disabled: CTest lists it as not run (Disabled)
+and does not fail, and configure prints how many. `tests/CMakeLists.txt` decides that build fail-safe:
+`DSD_ENABLE_LTO`, `CMAKE_INTERPROCEDURAL_OPTIMIZATION` or any `CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG>` on, or
+`-flto`/`-flto=...` as an argument (split with `separate_arguments`, so tabs count) in `CMAKE_C_FLAGS`,
+`CMAKE_CXX_FLAGS`, `CMAKE_EXE_LINKER_FLAGS` or any configuration's variant of them, sets it for every configuration.
+There, and only there, `tests/CMakeLists.txt` includes `cmake/TestLtoWrap.cmake`, which replaces `add_test()` with one
+that passes each argument to the built-in as it was given and records the targets the test runs: its first `COMMAND`
+word when that is a plain target name (an interpreter or tool path is not), and every `$<TARGET_FILE:...>` in its
+arguments, which is how a driver script names its executable. `dsd_neo_test_lto_wrap_apply()`, last in the file,
+disables each test that runs a target whose own `LINK_OPTIONS` or `LINK_LIBRARIES` carry the `--wrap` option
+outside a generator expression: an item that starts as a linker option (`--wrap...`, `-Wl,...` or `LINKER:...`) with
+`--wrap` among its comma-separated arguments. A library path starts as no option, so one that merely holds the text
+(`.../lib--wrapper/`, `.../rtl:--wrap=x/`) does not count. `TEST_LTO_WRAP_PLAN` runs in every build: it configures a probe
+project with and without the module and checks that the registered commands match (an empty argument, `;`, a quote, an
+unpaired `[`, the words `CACHE` and `PARENT_SCOPE`, and a tool path holding `=`, `[` and `]==]` included) and that
+ctest's own listing (`--show-only=json-v1`) holds exactly the tests running a wrapped target, directly or through a
+driver, disabled. A target whose `--wrap` options are a generator expression (`dsd_neo_test_wrap_condition()`,
+`RUNTIME_RDIO_EXPORT` and `RUNTIME_CONFIG_USER`) drops them in an LTO configuration itself and keeps running its other
+cases. Over-disabling is accepted: no preset or CI job builds the tests with LTO; a distribution package built with
+`-flto` in its flags and a test step is the build this covers.
 
 Run the default test suite with:
 
@@ -190,18 +212,154 @@ cancel before the start, in a held lookup or open and between chunks (`CANCELLED
 refusing its later copies until it is forgotten while another request runs on, progress, a full disk (`ENOSPC` as an
 errno or a message) reported apart, and the abort answering `FAILED`.
 Call recordings (issue #708) have three suites. `ANDROID_RECORDING_PLAYER_JVM` (`recording_player`) runs
-`RecordingPlayer.kt`, the player's state machine, with no stubs against a fake player: a pause or the background while
-preparing, focus denied or lost, completion, seeks before the player is ready, a replaced player's late callbacks;
-`ANDROID_RECORDING_EXPORT_JVM` (`recording_export`) runs `RecordingExport.kt` with `DocumentCopies.kt` against the
-provider stubs: a ZIP into a regular file and into a pipe, a short write, a failed close, a cancel and the export after
-it, recordings gone, a single save, more than 65,535 entries (ZIP64), the teardown abort;
+`RecordingPlayer.kt`, the player's state machine, with no stubs against a fake player, opener, focus, clock and
+scheduler: an invalid request refused leaving the play running untouched (R63; R70: every rule the host checks, an
+empty path, two SINGLE items, PARTS of two calls, a hole in the calls, calls going back, the path-only play;
+`run_jvm_tests.py` checks that both of RecordingPlayback's play() entries call validRequest() before begin(), and that
+its pauseFor, resumeFor and stopGeneration go through PlayPauseTaps.scoped(), R73), a pause or the background while
+preparing, focus denied or lost, completion, seeks before the player is ready, a replaced player's late callbacks, and
+for the History playlist (issue #909) the order across calls and parts, the gap and its frozen reading, Next and
+Previous (3,000/3,001 ms, a later part, the first call, the gap, while paused with the deadline unchanged, and a Resume
+while the next call opens whose focus is refused ending 10 minutes from the
+pause, and one pressed 0.2 s before the deadline whose part prepares after it: granted, it plays; refused, it ends
+then), skips of gone, changed and damaged recordings first, middle and last, per recording and in both directions (A
+good, B all failed, C good), all failed, a player-wide error, the queue let go at the end (finished, stopped, timed
+out, unplayable, the host's own stop) with the terminal record unchanged after a later publish, a start played only from
+its acknowledgement (held: not playing, the position still; a held start reading starting (5), with Pause and seek, for
+a first start and for a part opened paused; a resume just before the deadline then a focus loss keeping the old
+stretch; Stop, Next or a sheet play before it leaving the start unmade and its late acknowledgement ignored; a failed
+start a player failure; the 3,000 ms rule from the acknowledgement; during a held start the reading starting (5) with
+Pause and seek, the session buffering, a Pause taking it back unmade, and a headset tap in the phases suite pausing it;
+a held start failing as the player's at 10 s with the focus given back, one acknowledged at 9.9 s playing, a late
+acknowledgement ignored, a Pause before the expiry taking it back; a held seek leaving the confirmed position and its
+clock until its completion, publishing nothing until then, a superseded seek's completion landing nothing, and
+Previous reading the confirmed position; a seek taking a pending start back and asking again,
+the old acknowledgement stale and the new one playing from the target; the next part's start posted only once the
+outgoing player's held silence comes, the watchdog ending a play whose silence never comes, five Next with the silence
+late starting only the last candidate once, a player never started asked for none, a sheet play replacing a sounding
+playlist starting on its silence or failing at 10 s without it, a silence outliving a finished end and a Stop so the
+next play waits for it, Stop, the host's stop, a lasting focus loss and a player failure each pausing a sounding
+player and asking for its silence, an ended owner thread taken as silent, and a wait failed at its watchdog not
+waited for again), each move
+making only the candidates it tries (N calls or N parts played make N, Previous from the last call one;
+`candidatesMade`), a candidate that prepared and failed
+before it played continuing its move (Previous from C with B failing: A plays; Next from A: C opens with no gap), a part
+opened after one that failed while it played reading 0 and unknown (Previous then going to the call before, and the gap
+naming the part that played), the skip notice on the call a part played on after the skips (A skipped, B plays, C opens:
+none; a call's own parts adding up; never the gap after the call the skip happened on), queued items with a negative
+size refused and only SINGLE opening unchecked, by its mode, the refusal count moving on each refused focus request, the
+recheck list across Stop and replacement, the state/action table row by row (a command a state forbids is dropped),
+interruption with a system Play and with the app's Pause, noisy in each state, the 10-minute deadline with a clock jump,
+a late task and deep sleep (the screen turning on ends it, `onAwake()`), play tokens (Pause and Resume for the item in a
+gap with no player after its last part failed, no seek there), task ids and focus epochs against late callbacks after
+Next, Previous, Stop and replace, promotion before and after the play, refused, timed out and late, PARTS's failure rule
+and duration 0, a throwing player factory, a prepare that never answers (skipped at 10 s in a playlist and in PARTS,
+where part 2 then plays, Failed alone, none at 9.9 s or after a move, its late prepare ignored, and a Resume pressed in
+time waiting on across a hung part or a fast error to a part prepared after the deadline, which plays, ending finished
+when every remaining part fails, "timeout" when refused), each player's own thread (a fake setup held, run late, failed
+or refused: a setup stuck in a read failing its part at 10 s with Stop working meanwhile and the late results released,
+every part stuck ending "unplayable", a result after a move released, a prepare answering before the result, an error
+before it, SINGLE and PARTS on the same path, and a player that cannot be made on its thread, a thread that cannot start
+and a refused hand-off ending the play), a stuck setup holding only its own thread, at its timeout or when Stop or Next
+leaves it (the next item and a later sheet play set up at once, never failing; a hung prepare is not counted as stuck),
+at most two threads let go still running at once, counted until they end (a third open waits with no player made: it
+goes on when one ends, and times out and is skipped one at a time when both are stuck; a stalled prepare dropped by its
+timeout whose release is held stays counted, two of them make the next open wait until one release returns, and a thread
+dropped during its setup then released counts once; a completed part counted before the next part opens, so a Stop with
+releases out leaves two, never three; a setup done but not delivered counts until it lands; Stop drops the wait; five
+Next then five Previous fail nothing, with every setup in flight, with releases ending at once, or with every release
+held until after the burst and returning one by one, the waiting open going on at the first), a prepare timeout past a
+paused deadline ending "timeout" at once, a setup's gone file rechecked when its result comes after Stop or Next,
+Previous while a part opens opening it again (deleted meanwhile: skipped), no player ever reused (a completion around a
+Previous, in either order, never reaching the new pass; Previous in the gap opening the call again, and staying paused
+in a paused gap; an error from a part completed or left reaching nothing; the next part handed off before the completed
+one is released; Previous on a recording deleted while it played skipping it for the call before, also from the last
+call; the last played part named at the end after a gap and the skips that followed it, R81), a resume from the paused
+gap or the focus back while the next part opens keeping the paused stretch until a part plays (paused again 600.05 s
+from the first pause: "timeout"), and `FocusRequests` (only a granted focus request kept; a refused one given back at
+once, every time). A second build of the same suite runs `PlaybackServicePhases.kt`, the playlist service's order, with
+`PlaybackServicePhasesTest.kt`: a PROMOTE for a current, a settled and a foreign-token request, at most one start
+outstanding (join, hand-over), a stale PROMOTE while another playlist owns, stale transport before and after the end,
+the retire check after every delivery, `onDestroy` fenced to its generation (a late destroy leaving the next
+instance's key handoff and notification), the notification paced (a burst ending on its latest status, a trailing
+post shown only for the owner and dropped by a start's notification that covers it), `release()` with a promoted
+service and with a start issued but not delivered, a media session command acting only on the playlist it was queued
+for (`SessionTarget`, one per playlist: another playlist's commands dropped, a seek on the item current when it runs,
+and Next, Next, Stop queued on one callback all acting), and the headset's taps
+(`PlayPauseTaps`: a tap kept across a part change and toggling at its timeout, a double tap as Next, a long press or
+another key settling it, another playlist, the end and the teardown dropping it with its timeout), and the transport
+keys (`SessionKeys`: paused, a tap, then a dedicated Pause within the wait: the tap plays, then the Pause pauses; ups
+and repeats ignored; each key its command on the player's state). A third build runs
+`MediaKeys.kt` with `MediaKeysTest.kt`: the media keys the Activity hands past Qt to the playlist's own media session
+while it is open, the same keys left with Qt while none is, every other key (Back, volume, typing, the
+microphone mute) left with Qt either way, and `ActiveSession` (not before the owner's session is rendered active, nor
+for another playlist, nor after its end, an inactive render or the release). A fourth build runs
+`PlayerOwnerState.kt` with `PlayerOwnerStateTest.kt` against a fake platform player: one platform seek in flight, two
+seeks before the first completes each landing under its own serial, five quick seeks reaching the platform as the
+first and the newest, and a seek that throws holding nothing (R59); a seek given up at its 2 s bound not landing then,
+the held seek matched to the next completion, and a lone slow seek landing on its late completion (M1, m1); a start
+behind a held seek reaching the platform after it, and a pause dropping it (M2); a completed player never started again
+by a queued or held start, a seek after it dropped, its silence at once, one waiting for the release answered at
+completion (R66); a completion while paused held, the part current at its end until Resume moves on to the next part
+or the gap, Previous reading the end (a 5 s part restarts, a 2 s part moves back, a part of unknown length how far it
+played), a late seek landing moving nothing, the held player let go and counted until its thread ends with its later
+failure and completion reaching nothing, the held token current to the sheet's Resume and Pause (a SINGLE finished, a
+PARTS play's next part opened, a seek still dropped), an interrupted part held until the focus returns at a part and a
+call joint, a sheet's SINGLE and PARTS held too, the deadline counting on; silence at once with nothing started or
+after a pause that returned, after a pause that threw only once the release has returned, never for a release that threw
+(its ended thread counts as silent instead, M3), and none unasked (R62).
+`ANDROID_RECORDING_EXPORT_JVM` (`recording_export`) runs
+`RecordingExport.kt` with `RecordingDescriptor.kt` (the checked open the playlist shares) and `DocumentCopies.kt`
+against the provider stubs: a ZIP into a regular file and into a pipe, a short write, a failed close, a cancel and the
+export after it, recordings gone, a single save, more than 65,535 entries (ZIP64), the teardown abort;
 `ANDROID_RECORDING_SHARE_JVM` (`recording_share`) runs
 `RecordingShare.kt` against stubs of the context and `FileProvider`: the roots, the path checks, the share copy that
 outlives its original, the copies' clean and the share intent.
 Each first checks what crosses JNI or the manifest (the playback states and transfer results against `DecoderHost`'s
-enums, the provider serving only the two "Call recordings" folders and the share copies' cache folder, with a read
-grant). They skip the FIFO and
+enums, the status record's reason codes and field count against `playback_status_record.h`'s, the provider serving only
+the two "Call recordings" folders and the share copies' cache folder, with a read grant). They skip the FIFO and
 symbolic-link cases where the host cannot make them.
+The History playlist's C++ and QML (issue #909) run in `UI_QT_CALL_HISTORY_PLAYLIST`, the builder over the real
+`historyView` filter (two proxies with different filters, order, the start uid, a uid gone after a search flush, parts
+and withdrawn fragments, notices, interleaved timestamps, 1,000 rows with multi-part rows in one store read, and every
+result code); `UI_QT_RECORDING_STORE` (`recordingsForFragmentLists()` per-row order in one reader lock, the map's
+identity tuple taken from the indexed identity and not `bytes` after a limit pass, a checked delete refused when the
+identity under its id changed, and one for an id no longer indexed answering gone); `UI_QT_CALL_HISTORY_MODEL`
+(`playlistRows()`); `UI_QT_ANDROID_HOST` (the JNI arrays, the 23-field status record and malformed ones ignored (a
+reason not among its own field's codes included), the terminal record after a platform stop (its items let go, the
+reading unchanged), the recheck paths on a serial change, on a foreground return (Inactive included, an end between
+polls read at once on Active) and with the next play, a PARTS or PLAYLIST item without its identity (no size, a negative
+one, no mtime or one that is no number, nanoseconds outside 0 to 999,999,999, an integer past 32 bits as a number or
+text, a fraction, or text with junk, R80) or a part outside its count refused with the play open left playing while a
+single item needs none and is sent as part 1 of 1 of call 0 (R63), keys holding no value read as absent by the check and
+the request alike (M4), a legacy single play reading part 1 of 1 (M5), token commands (a stale token's dropped, and no
+position shown for any seek: only the player's record moves it), the replacement point, the legacy `playRecording()`
+missing-file reading, a sheet's own play whose file goes right after its one check (`decoder_host_test_hooks.h`)
+stopping nothing, and no status reads while idle or on position-only ticks); and `UI_QT_QML_CALL_LISTS`
+(`tst_history_playlist.qml`, `tst_main_history_playlist.qml`, `tst_playlist_row_marker.qml` and the playlist cases in
+`tst_call_recording_player.qml`, a call opening paused read as paused with Resume on all three, a press acting only on
+the target it began on (the bar's ✕, Previous and Next held across a new playlist, Show in list held while the playlist
+moves on, an ended result's ✕, the sheet's Play across a reread of the same path with another size, a part chip held
+across a reread that put another recording at its place or across storage turning its select into a play, and a keyboard
+activation during a held press, each followed by a fresh press that acts), a sheet's Play all parts waiting for its
+first token, a pending delete ended with its sheet (and with History hidden), History's header keeping a 48 px control
+row with its top row's controls whole at 360×240 and 2x text and the list its 40% share with no bar (260×145 at 2x text:
+58 px), a row placed by Show in list or Back from the map staying in view when the press flushed a search whose filter
+change queued the list's return to its top, a refused resume the sheet that follows the play read out heard by the bar
+(one a sheet on another call did not read waiting for the bar) and one the bar read out shown by a sheet opened after it
+without being read again, one shown under the sheet's Delete confirmation read on the sheet once the confirmation is
+cancelled (once, the bar then silent; still pending while the app is inactive and read once it is active, and still
+pending if the line is covered again before the sheet's turn, and read once it is reachable again) or by the bar once
+both close, the keyboard decided by the host first (Android's -1 hidden whatever Qt's input method says, Qt's fallback
+only with a keyboard of some height), the bar hidden for a keyboard whose top is at or below the screen's bottom (a
+window resized above it), the row marker paused while a call opens interrupted, a sheet's own play kept its own after it
+refused a gone part, and Play all parts playing on when its row's last listed part is deleted, against the fake host's
+queue model in `qml_test_context.h` (which, as the real host does, publishes no change for a reading published again as
+it stands), with `playbackSupported` set by each case) and `UI_QT_QML_A11Y_CHURN` (`tst_a11y_now_playing.qml`, the bar's
+reach, names and gating). What only Android decides (the service's promotion, the media session and notification, the
+media keys and the session's own handling of a headset's taps (`onMediaButtonEvent`), the noisy and screen-on receivers,
+the lock screen, the 10-minute pause with the real clock and the release APK's R8 keeps) is checked on emulators;
+`ANDROID_R8` checks the keep rules against the native upcalls, and `tools/check_android_r8.py` the release APK.
 `ANDROID_DOCUMENT_PICKER_JVM` (the `document_picker` suite, issue #829) runs `DocumentPicker.kt` against stubs of the
 activity, intents, package manager and resolver. Its request core runs against a fake activity: OPEN_DOCUMENT first,
 then the GET_CONTENT fallback straight to the one app that takes documents or through a chooser without the media-only
@@ -926,6 +1084,23 @@ frames after acquisition (the first three) and before the last (whose end the cl
 outside the FSW, which the hunt records by sign only. Before the fix 7 (NXDN96) and 33 (NXDN48) of those 46 frames read
 clean, after it all 46. `DECODE_IQ_YSF_SYNTH` needs 19 of the 20 FICHs; 9 passed before the fix, 20 after it. The
 checker needs only the Python standard library and registers when CTest finds Python 3.
+
+`ysf_acquire_synth` (58 kB, `SLICER_SYNTH`, issue #938) is five frames of the same YSF generator (payload seed 901)
+with 50 ms of unmodulated carrier either side (the first and last I/Q sample repeated, 0 Hz deviation) under seeded
+receiver noise 30 dB below the carrier, and carries its `.dibits` too. The lead is part of the case: without it the
+hunt acquires on a later frame and the failure does not occur. So is its noise: on a noiseless carrier the
+discriminator reads float rounding around 0, the hunt's crossing loop walks the grid on that rounding's sign, and a
+clang `-ffast-math` build met the frames on another grid, acquired a frame later and never reached the failure. With
+the noise, GCC and clang builds at `-O0` and at `-O2 -ffast-math` read the fixture symbol for symbol alike. The second
+frame's word is the first the symbol anchor measures after the acquisition, read while the hunt's crossing loop walked
+the grid: measured on the centres it was read on, it moved the grid two samples where one was due, and the third
+frame's word, held on that grid, read the +1 between a +3 and a -3 at its 18th symbol as negative, so the frame was
+lost. YSF's word is now measured both on those centres and on the grid without the walk, and moves the grid only as
+far as both agree (`dsd_symbol_note_walked_sync_anchor()`). `DECODE_IQ_YSF_ACQUIRE_SYMBOLS` needs all three frames
+checked (`--expect-frames 3`: after the first, before the last) clean outside the sync word, and `DECODE_IQ_YSF_ACQUIRE`
+the third frame's FICH (`FN: 3/8`). Before the fix 1 of the 3 read clean and FN 3/8 was missing. `--expect-frames`
+fails a capture that let the checker score fewer frames than the fixture sends, which would otherwise pass on the
+frames it held.
 
 `DECODE_IQ_DSTAR_AUTO_HUNT` and `DECODE_IQ_P25P2_CC_AUTO_HUNT` assert on an `SPS hunt:` rotation line rather than a
 decoded payload. The `dstar` (4 s) and `p25p2_cc` (2 s) fixtures are shorter than one full hunt rotation (~6 s at
@@ -3653,7 +3828,7 @@ Other issue #899 cases:
 | `ENGINE_CHANNEL_SCAN` writes-wait-for-the-tune case | Review rounds 5 to 7: with the dmr row on air and a go-to of an nfm row with its own -40 dB pending, a configured -20 dB edit writes nothing while the go-to is outstanding (the dmr row keeps off); the nfm landing runs closed, never -20 dB, until the row commits on -40 dB. With the nfm row 0 landed and not committed, an edit of the outgoing dmr row (-45 dB) never reaches the receiver, which stays closed until the row commits on the configured -20 dB it inherits; configured edits between a landing and its commit leave the landing closed and the commit writes the gate resolved then (-40 dB kept by a row with its own, -30 dB taken by one that inherits). |
 | `ENGINE_CHANNEL_SCAN` round-9 cases | A typed go-to of an nfm row that lands with a stale profile (the row edited while its tune was pending) owes its commit; the list then replaced without that row drops the retry, and no settle writes the outgoing dmr row's Off onto the new frequency: the receiver stays closed until the next row commits (red before: opened on Off). A dmr row with its own -40 dB rotating to a dmr row with none, session Off: the second row's landing runs Off from its first block, before its commit (red before: -40 dB). The dropped-retry step of the tune-that-can-land case now expects the receiver closed until the next commit (it expected the nfm row 0's noise before). |
 | `ENGINE_CHANNEL_SCAN` idle-settle case | Rounds 5 to 7: on a dmr row (a digital session), 100 idle settles write nothing and read nothing of the receiver; a settle after a change writes; on an nfm row 100 idle settles write nothing and read only whether a closed start waits (one lock-free load each); a closed start nobody waited for (a tune that landed late) is written at the next settle, so no channel stays muted. Mutation-red without the closed-start check. |
-| `APP_COMMAND_QUEUE` idle-drain case | Rounds 5 to 7: 1000 empty drains on a DMR radio session resolve no gate (`dsd_scan_mode_channel_squelch()` wrapped and counted), write none, read nothing of the receiver and run no analog-default policy (`dsd_squelch_analog_default_sync()` wrapped and counted, round 7, P2); a command then re-resolves and leaves the receiver on the session's gate. Before round 5 every drain resolved the gates and took the retune-profile lock (1000 of each); before round 7 every drain ran the default's policy (mutation-red). Round 12: with a write due and a receive request the receiver holds pending across 50 drains, no drain looks the session's squelch up (`dsd_squelch_channel_gate()` wrapped and counted) until the request settles, when the next drain looks it up and makes the due write (red when the lookup is moved above the outstanding check: 50 lookups). Round 13: the command that follows must raise the resolve count taken after that settled drain (red when the command settles nothing; the old `> 0` check passed it). Round 16: the wrapped counts run in the count-only `APP_COMMAND_QUEUE_COST` entry (Skipped in a test build that may use LTO); `APP_COMMAND_QUEUE` keeps the drains, writes and reads. |
+| `APP_COMMAND_QUEUE` idle-drain case | Rounds 5 to 7: 1000 empty drains on a DMR radio session resolve no gate (`dsd_scan_mode_channel_squelch()` wrapped and counted), write none, read nothing of the receiver and run no analog-default policy (`dsd_squelch_analog_default_sync()` wrapped and counted, round 7, P2); a command then re-resolves and leaves the receiver on the session's gate. Before round 5 every drain resolved the gates and took the retune-profile lock (1000 of each); before round 7 every drain ran the default's policy (mutation-red). Round 12: with a write due and a receive request the receiver holds pending across 50 drains, no drain looks the session's squelch up (`dsd_squelch_channel_gate()` wrapped and counted) until the request settles, when the next drain looks it up and makes the due write (red when the lookup is moved above the outstanding check: 50 lookups). Round 13: the command that follows must raise the resolve count taken after that settled drain (red when the command settles nothing; the old `> 0` check passed it). Round 16: the wrapped counts run in the count-only `APP_COMMAND_QUEUE_COST` entry; `APP_COMMAND_QUEUE` keeps the drains, writes and reads. |
 | `IO_RTL_RETUNE_PREPARE` closed-start case | Round 7, "closed start, no IDs", on the real receiver (`rtl_stream_test_channel_gate()`): an NFM retune marked a new channel leaves the channel on air its gate while outstanding, and its landing through the controller's finalize or an external backend starts closed (a level no power reaches, `rtl_stream_gate_closed_start()` reporting it) whatever the profile's family did there (superseded by a live family request, or refused for a width the rate cannot run: the tuner moved); the decoder's write opens it; a profile cleared before it was taken changes nothing, nor does a retune nobody marked; a profile for the mark alone starts it closed and lands nothing else (the family, symbol rate, timing and a queued live analog request as they were). A live family request into the analog family starts closed at the demod thread's take, one onto another analog kind (AM) too, a width change on the same kind keeps the gate; one into the digital family runs the digital gate the decoder gave (-40 dB, never the analog noise +10: round 7, P2), as does a write that finds the receiver digital and an unmarked retune (a hunt) that lands the digital family from an analog channel; one refused as it is asked for changes nothing. A marked retune that retires a queued analog request starts closed, and the symbol-only request after the write keeps that gate. An analog open starts closed with the closed-start count and duration started over (round 7, P3), and the decoder's write opens it and counts one closed start. Mutation-red with the digital landing keeping the analog gate, a write ignoring the family, or the open keeping the last duration. Round 9 (each red before its fix): an AM channel's closed-start blocks before a delayed write and its open blocks under Off are counted (`got=0` before); a block produced on a marked landing's closed start, after the channel ran noise +10, is muted and publishes no dynamic squelch (it read as the tracker running before); the public squelch setters run through the gate (Off by a setter, then the decoder's noise +10 write runs; a setter ends a closed start, counted); a digital row's own -40 dB runs on its channel but not on the next digital row's marked landing, which runs the session's Off, an unmarked grant retune keeps -40 dB, and 50 symbol requests on the digital family (a P25 Phase 1 CQPSK re-push) take the gate's lock 0 times (50 before); an open the decoder resolved the gate for runs it with no closed start, and the next open starts closed. The gate write race's landings each wait for a write, so the case runs on one core (`taskset -c 0`; 1 in 20 runs found no write before). Round 12: on the digital family, 50 polls of the squelch status the telemetry reads read nothing of the setting the receiver runs (a read count in the internal test hooks), and one `rtl_stream_get_squelch_running()` after them reads it once (red when the status reads the running setting and drops it: 50). Round 13: what is counted is every load of the gate word (a counting wrapper in the internal test hooks), so an inline load in the status fails too (red: 50). |
 | `ENGINE_CHANNEL_SCAN` leave-to-a-digital-session case | Review rounds 6 and 7: leaving a committed nfm -Y row (noise +10) on a DMR session whose squelch is Off writes nothing (no Off run on the analog row) while the leave's digital family request is unsettled; its landing runs the digital gate (Off), and the decoder writes the session's gate once the request has settled. Mutation-red without the leave's gate hold, or without unsettled receive requests in the outstanding set. |
 | `ENGINE_CHANNEL_SCAN` stalled-family case | Review rounds 6 and 7: nine live family switches that replace one another while the demod thread takes none: the decoder keeps no record of them and writes nothing while any is unsettled (an edit meanwhile leaves the receiver on noise +10); once the receiver has settled them, a -30 dB edit made meanwhile reaches it. Before round 6 an eight-entry history evicted the channel on air and later edits wrote nothing. |
@@ -3670,7 +3845,7 @@ Other issue #899 cases:
 | `APP_COMMAND_QUEUE` FM-to-AM refusal publication case | An FM-to-AM switch refused where it landed on an NFM session with the default: the empty drain that puts Analog back publishes FM with noise +10 marked as the default, as the live options hold it (before the fix the published options read Off, not the default). |
 | `ENGINE_RUN_SETUP` banner case | The SoapySDR tuning notice of an NFM start with the default reads `SQ=noise+10dB (default)`, a digital start's `SQ=off` (before the fix: `SQ=off` for both). |
 | `UI_QT_LISTENER_SQUELCH_*` startup checks | The fixture sets no squelch: the channel's squelch is read at the lifecycle's start and the receiver's dynamic squelch status at the first block read, so a startup path that resolved the default after the open fails (the old fixture, which synced itself, passed). Round 9: at the lifecycle's start (the stream started, the audio output, rigctl and the frontends' start done, the main loop not yet run) the receiver must run the resolved gate, not a closed start (red before the fix in every analog case: `closed start (1)`); and the samples the first read returned must have been produced under it, read from the receiver's production counts (no closed start, no sample a closed start muted, under a noise setting none produced open without it, under Off on the monitor all produced open), apart from the status at that read. `_OPENING_NFM` and `_OPENING_NFM_OFF` replay the transmission from the capture's first sample (then 2 s of noise) on the NFM saved system: it plays from 320 ms (its talker starts at 250 ms). The replay is decoder-paced, so it produces nothing before the decoder's first read: the closed start shows at the lifecycle's start, not as muted samples here. Round 10: at the lifecycle's start, before the decoder's first settle, the setting the receiver's next block takes (`rtl_stream_get_squelch_running()`) must be the channel's own (noise +10 under the default, Off under Off), so swapping the analog and digital gates at the engine's startup handoff fails every noise case; the opening cases count audible time inside the transmission only (its carrier from the capture's first sample), not the noise after it; `_SECOND_SESSION_NFM` stops a first session with a receive request its stream never took (queued in the stop hook, still pending there), then starts the NFM session in the same process: no closed start (red before the stop settled such requests: `closed start (1)`). |
-| `ENGINE_SCAN_TIMING` owed-commit cases | Review rounds 11 and 12: a -Y DMR row's tune lands stale and its restaged tune fails, so the scan owes a commit with nothing in flight (frames held, gate closed), while the row keeps syncing every second (`-t 2`, cap and voice-only off) and the engine's real `noCarrier()` decides. The recovery step comes 2 s after the failure, held or not, never before; the `-Y` timing publication counts down to that step (`Retune retry`, the deadline equal to the step's decode time and unmoved by the syncs; red before: a hangtime deadline 7003, then 7004, against a step at 7002). When the recovery step stages no tune, onto a zero-frequency placeholder or a row whose preparation fails (`dsd_scan_mode_prepare()` wrapped), two passes at the step's decode time take one step, the next comes a full `-t` later and the publication counts down to it (red before: the row after the placeholder tuned on the second pass; the failing row was retried on every pass). Round 13: with the carrier quiet (last sync 7000 s) a preparation failing at 7002 is not retried at 7003, though the hangtime rule has run out, but at the published 7004 (red before: retried at every pass from 7003); a 10 s recovery whose `-t` is edited to 1 s one second in reads 9 s left of 10 (red before: of 1); a healthy digital pass (a typed DMR row syncing, nothing owed, avoided or capped) makes one decode clock read and one scan extension lookup in the real `noCarrier()` (`dsd_decode_now_mono_s()` and `dsd_state_ext_get()` wrapped; red with a separate clock read for the recovery, or a lookup while none is armed: 2). Round 14: the pass's `-Y` timing tick makes no call for the owed recovery's window (wrapped; red when the tick skips the armed flag: 1), no clock read and one scan lookup. These counts, and the idle-drain case's resolve, default-policy and session-lookup counts, are checked by the count-only `ENGINE_SCAN_TIMING_COST` and `APP_COMMAND_QUEUE_COST` entries, which report Skipped in a test build that may use LTO (above); `ENGINE_SCAN_TIMING` runs the pass and its tick for their behaviour. |
+| `ENGINE_SCAN_TIMING` owed-commit cases | Review rounds 11 and 12: a -Y DMR row's tune lands stale and its restaged tune fails, so the scan owes a commit with nothing in flight (frames held, gate closed), while the row keeps syncing every second (`-t 2`, cap and voice-only off) and the engine's real `noCarrier()` decides. The recovery step comes 2 s after the failure, held or not, never before; the `-Y` timing publication counts down to that step (`Retune retry`, the deadline equal to the step's decode time and unmoved by the syncs; red before: a hangtime deadline 7003, then 7004, against a step at 7002). When the recovery step stages no tune, onto a zero-frequency placeholder or a row whose preparation fails (`dsd_scan_mode_prepare()` wrapped), two passes at the step's decode time take one step, the next comes a full `-t` later and the publication counts down to it (red before: the row after the placeholder tuned on the second pass; the failing row was retried on every pass). Round 13: with the carrier quiet (last sync 7000 s) a preparation failing at 7002 is not retried at 7003, though the hangtime rule has run out, but at the published 7004 (red before: retried at every pass from 7003); a 10 s recovery whose `-t` is edited to 1 s one second in reads 9 s left of 10 (red before: of 1); a healthy digital pass (a typed DMR row syncing, nothing owed, avoided or capped) makes one decode clock read and one scan extension lookup in the real `noCarrier()` (`dsd_decode_now_mono_s()` and `dsd_state_ext_get()` wrapped; red with a separate clock read for the recovery, or a lookup while none is armed: 2). Round 14: the pass's `-Y` timing tick makes no call for the owed recovery's window (wrapped; red when the tick skips the armed flag: 1), no clock read and one scan lookup. These counts, and the idle-drain case's resolve, default-policy and session-lookup counts, are checked by the count-only `ENGINE_SCAN_TIMING_COST` and `APP_COMMAND_QUEUE_COST` entries (disabled with every `--wrap` test in a test build that may use LTO, above); `ENGINE_SCAN_TIMING` runs the pass and its tick for their behaviour. |
 | `APP_COMMAND_QUEUE` restart-session case | Review rounds 10 to 12: a stream restart under a pending tune (`DSD_APP_CMD_RTL_RESTART`) opens on the session's own squelch, Off and again at -55 dB (the outgoing DMR row runs its own -40 dB), exactly, at the open and at the next row's landing before its commit (red at -55 dB when the service resolves the start with the blocked resolver, whose zeroed session reads as Off). |
 
 #### M17 voice output (issue #658, regression cases)

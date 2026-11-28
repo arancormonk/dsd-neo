@@ -388,17 +388,6 @@ p25p2_sccb_matches_current_site(const dsd_state* state, int rfssid, int siteid) 
     return 1;
 }
 
-static int
-p25p2_sccb_implicit_channel_b_valid(int bridged_p1, int channel1, int channel2, int sysclass2) {
-    if (channel2 == channel1 || channel2 == 0xFFFF) {
-        return 0;
-    }
-    if (bridged_p1) {
-        return channel2 != 0;
-    }
-    return sysclass2 != 0;
-}
-
 /*
  * Seed the low scan-list slots with secondary control channels announced for the current site.
  *
@@ -2182,6 +2171,29 @@ BLOCK_END:
     ctx->iter_idx = i;
 }
 
+/* SNDCP Data Channel Announcement - Explicit (TIA-102.BBAD-A Fig. 52, TIA-102.AABC-D 5.2.7): octet 2 DSO, octet 3 AA
+   (bit 7) and RA (bit 6), CHAN-T octets 4-5, CHAN-R octets 6-7, DAC octets 8-9. */
+static void
+p25p2_vpdu_sndcp_channel_announcement(const p25p2_vpdu_ctx* ctx) {
+    const unsigned long long int* MAC = ctx->mac;
+    const int len_a = ctx->len_a;
+    const int dso = (int)MAC[2 + len_a];
+    const int aa = (int)((MAC[3 + len_a] >> 7) & 1U);
+    const int ra = (int)((MAC[3 + len_a] >> 6) & 1U);
+    const int channelt = (int)((MAC[4 + len_a] << 8) | MAC[5 + len_a]);
+    const int channelr = (int)((MAC[6 + len_a] << 8) | MAC[7 + len_a]);
+    const int dac = (int)((MAC[8 + len_a] << 8) | MAC[9 + len_a]);
+    DSD_FPRINTF(stderr, "\n SNDCP Data Channel Announcement ");
+    DSD_FPRINTF(stderr, "\n  AA: %d; RA: %d; DSO: %02X; DAC: %04X; CHAN-T: %04X; CHAN-R: %04X;", aa, ra, dso, dac,
+                channelt, channelr);
+    /* The channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7); 0x0000 is then IDEN 0 channel 0, and the
+       resolver refuses the 0xFFFF sentinel itself. A failed CRC caches nothing. */
+    if (aa && p25p2_vpdu_system_tables_writable(ctx)) {
+        (void)process_channel_to_freq(ctx->opts, ctx->state, channelt);
+        (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
+    }
+}
+
 static void
 p25p2_vpdu_iter_block_13(p25p2_vpdu_ctx* ctx) {
     int type = ctx->type;
@@ -2194,11 +2206,10 @@ p25p2_vpdu_iter_block_13(p25p2_vpdu_ctx* ctx) {
     int i = ctx->iter_idx;
     UNUSED4(type, mac_res, len_c, slot);
 
-    if (MAC[1 + len_a] == 0x56) {
-        int ch1 = (MAC[2 + len_a] << 8) | MAC[3 + len_a];
-        int ch2 = (MAC[4 + len_a] << 8) | MAC[5 + len_a];
-        DSD_FPRINTF(stderr, "\n SNDCP (P1 TSBK) CH1 [%04X] CH2 [%04X]", ch1, ch2);
-        // Minimal handling: just log channels, no frequency conversion per OP25 approach
+    /* The TSBK form (TIA-102.AABC-D 5.2.7) arrives bridged as 0x56 with the Phase 2 layout; Phase 2 itself defines only
+       the explicit 0xD6. */
+    if (MAC[1 + len_a] == 0x56 && p25p2_vpdu_is_bridged_p1(ctx)) {
+        p25p2_vpdu_sndcp_channel_announcement(ctx);
     }
 
     if (len_b < 0) {
@@ -2213,8 +2224,6 @@ BLOCK_END:
 
 static void
 p25p2_vpdu_iter_block_14(p25p2_vpdu_ctx* ctx) {
-    const dsd_opts* opts VPDU_MAYBE_UNUSED = ctx->opts;
-    dsd_state* state VPDU_MAYBE_UNUSED = ctx->state;
     int type = ctx->type;
     const unsigned long long int* MAC = ctx->mac;
     struct p25p2_mac_result mac_res VPDU_MAYBE_UNUSED = *ctx->mac_res;
@@ -2226,23 +2235,7 @@ p25p2_vpdu_iter_block_14(p25p2_vpdu_ctx* ctx) {
     UNUSED4(type, mac_res, len_c, slot);
 
     if (MAC[1 + len_a] == 0xD6) {
-        DSD_FPRINTF(stderr, "\n SNDCP Data Channel Announcement ");
-        int aa = (MAC[2 + len_a] >> 7) & 1;
-        int ra = (MAC[2 + len_a] >> 6) & 1;
-        int dso = MAC[2 + len_a];
-        int channelt = (MAC[4 + len_a] << 8) | MAC[5 + len_a];
-        int channelr = (MAC[6 + len_a] << 8) | MAC[7 + len_a];
-        int dac = (MAC[8 + len_a] << 8) | MAC[9 + len_a];
-        DSD_FPRINTF(stderr, "\n  AA: %d; RA: %d; DSO: %02X; DAC: %02X; CHAN-T: %04X; CHAN-R: %04X;", aa, ra, dso, dac,
-                    channelt, channelr);
-        long int freq = 0;
-        UNUSED(freq);
-        if (channelt != 0) {
-            (void)process_channel_to_freq(opts, state, channelt);
-        }
-        if (channelr != 0) {
-            (void)process_channel_to_freq(opts, state, channelr);
-        }
+        p25p2_vpdu_sndcp_channel_announcement(ctx);
     }
 
     if (len_b < 0) {
@@ -3186,14 +3179,16 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
     UNUSED4(type, mac_res, len_c, slot);
 
     if (MAC[1 + len_a] == 0x79) {
-        int bridged_p1 = p25p2_vpdu_is_bridged_p1(ctx);
         int rfssid = MAC[2 + len_a];
         int siteid = MAC[3 + len_a];
         int channel1 = (MAC[4 + len_a] << 8) | MAC[5 + len_a];
         int sysclass1 = MAC[6 + len_a];
         int channel2 = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
         int sysclass2 = MAC[9 + len_a];
-        int channel2_valid = p25p2_sccb_implicit_channel_b_valid(bridged_p1, channel1, channel2, sysclass2);
+        const int channel1_valid = p25_sccb_channel_set_valid((uint16_t)channel1, (uint8_t)sysclass1);
+        /* A filler set repeating channel A adds nothing. */
+        const int channel2_valid = p25_sccb_channel_set_valid((uint16_t)channel2, (uint8_t)sysclass2)
+                                   && !(channel1_valid && channel2 == channel1);
         long int freq1 = 0;
         long int freq2 = 0;
         // state->p2_is_lcch == 1
@@ -3201,21 +3196,26 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "  RFSS[%03d] SITE ID [%03d] CHAN1 [%04X] SSC [%02X] CHAN2 [%04X] SSC [%02X]", rfssid,
                     siteid, channel1, sysclass1, channel2, sysclass2);
 
-        freq1 = process_channel_to_freq(opts, state, channel1);
+        if (channel1_valid) {
+            freq1 = process_channel_to_freq(opts, state, channel1);
+        }
         if (channel2_valid) {
             freq2 = process_channel_to_freq(opts, state, channel2);
         }
         if (p25p2_vpdu_system_tables_writable(ctx)) {
-            (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel1, (uint8_t)rfssid, (uint8_t)siteid,
-                                                    (uint8_t)sysclass1);
+            p25_note_sccb_site(state, (uint8_t)rfssid, (uint8_t)siteid);
+            if (channel1_valid) {
+                (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel1, (uint8_t)rfssid,
+                                                        (uint8_t)siteid, (uint8_t)sysclass1);
+            }
             if (channel2_valid) {
                 (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel2, (uint8_t)rfssid,
                                                         (uint8_t)siteid, (uint8_t)sysclass2);
             }
-            const long scc_freqs[2] = {freq1, freq2};
+            const long scc_freqs[2] = {freq1, freq2}; /* 0 for a set not valid: the seeding skips it */
 
             // Place the CC freq in an empty low scan-list slot so rotating CCs can be hunted without a user LCN list
-            p25p2_seed_secondary_lcn_fallback(opts, state, rfssid, siteid, scc_freqs, channel2_valid ? 2 : 1);
+            p25p2_seed_secondary_lcn_fallback(opts, state, rfssid, siteid, scc_freqs, 2);
         }
     }
 
@@ -4103,12 +4103,11 @@ p25p2_vpdu_iter_block_48(p25p2_vpdu_ctx* ctx) {
         int lsysid = ((MAC[5 + len_a] & 0xF) << 8) | MAC[6 + len_a];
         int channelt = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
         int channelr = (MAC[9 + len_a] << 8) | MAC[10 + len_a];
-        int sysclass = MAC[9 + len_a];
+        int sysclass = MAC[11 + len_a]; /* TIA-102.BBAD-A Fig. 68: after CHAN-R */
         int lcolorcode = ((MAC[12 + len_a] & 0xF) << 8) | MAC[13 + len_a];
-        UNUSED(sysclass);
         DSD_FPRINTF(stderr, "\n Network Status Broadcast - Extended \n");
-        DSD_FPRINTF(stderr, "  LRA [%02X] WACN [%05X] SYSID [%03X] NAC [%03X] CHAN-T [%04X] CHAN-R [%04X]", lra, lwacn,
-                    lsysid, lcolorcode, channelt, channelr);
+        DSD_FPRINTF(stderr, "  LRA [%02X] WACN [%05X] SYSID [%03X] NAC [%03X] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X]",
+                    lra, lwacn, lsysid, lcolorcode, channelt, channelr, sysclass);
         long int nf1 = process_channel_to_freq(opts, state, channelt);
         (void)process_channel_to_freq(opts, state, channelr);
         if (p25p2_vpdu_system_tables_writable(ctx)) {
@@ -4440,12 +4439,14 @@ p25p2_vpdu_iter_block_53(p25p2_vpdu_ctx* ctx) {
         p25_ua_extended_function(&origin, &function);
     }
 
-    if (MAC[1 + len_a] == 0x69) {
+    /* The TSBK form alone: Phase 2 sends this message as 0xE9 and defines no 0x69. */
+    if (MAC[1 + len_a] == 0x69 && p25p2_vpdu_is_bridged_p1(ctx)) {
         int rfssid = MAC[2 + len_a];
         int siteid = MAC[3 + len_a];
         int channelt = (MAC[4 + len_a] << 8) | MAC[5 + len_a];
-        int channelr = (MAC[6 + len_a] << 8) | MAC[7 + len_a];
-        int sysclass = MAC[8 + len_a];
+        /* The TSBK form has a reserved octet 6 that the MAC form (0xE9) lacks (TIA-102.AABC-D Fig. 6.2.28-1). */
+        int channelr = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
+        int sysclass = MAC[9 + len_a];
         DSD_FPRINTF(stderr, "\n Secondary Control Channel Broadcast - Explicit (from P1 TSBK)\n");
         DSD_FPRINTF(stderr, "  RFSS [%03d] SITE ID [%03d] CHAN-T [%04X] CHAN-R [%04X] SSC [%02X]", rfssid, siteid,
                     channelt, channelr, sysclass);

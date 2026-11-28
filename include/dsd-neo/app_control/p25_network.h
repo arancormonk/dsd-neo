@@ -16,7 +16,7 @@ typedef struct {
     uint8_t rfss, site, lra;
     uint8_t wacn_valid, lra_valid;
     uint8_t is_current_cc, is_candidate;
-    char cfva_text[48];
+    char cfva_text[64];
     time_t last_seen;
 } dsd_app_p25_neighbor;
 

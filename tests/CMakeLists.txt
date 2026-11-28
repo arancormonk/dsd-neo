@@ -9,13 +9,13 @@ set(_DSD_NEO_RR_FIXTURE_DIR
     "${PROJECT_SOURCE_DIR}/tests/fixtures/radioreference"
 )
 
-# Whether these tests may be built with link-time optimization (issue #899). The cost counters
-# some cases keep (calls, lookups and reads counted through --wrap) cannot see a call that LTO
-# inlined before the wrap applied. Their count-only CTest entries (*_COST) return CTest's skip
-# code 77 in such a build (DSD_TEST_LTO_BUILD); the behaviour entries run as always. Fail-safe:
-# LTO or IPO requested for any configuration, or -flto as an argument in any configuration's
-# compile or executable link flags, sets it for every configuration. Over-skipping is accepted:
-# it only loses coverage in configurations no preset or CI job builds.
+# Whether these tests may be built with link-time optimization. A test that replaces a library
+# call through GNU ld --wrap cannot work there: LTO inlines or resolves the call before the
+# linker applies the wrap, and the test runs the real function where it meant its double. Such
+# tests are disabled in that build (cmake/TestLtoWrap.cmake). Fail-safe: LTO or IPO requested
+# for any configuration, or -flto as an argument in any configuration's compile or executable
+# link flags, sets it for every configuration. Over-disabling is accepted: no preset or CI job
+# builds the tests with LTO, so it only loses coverage there.
 set(_DSD_TEST_LTO_BUILD OFF)
 if(DSD_ENABLE_LTO OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
     set(_DSD_TEST_LTO_BUILD ON)
@@ -46,6 +46,12 @@ foreach(_dsd_lto_flags_var IN LISTS _dsd_lto_flag_vars)
         endif()
     endforeach()
 endforeach()
+
+# In that build every add_test() below also notes the targets the test runs, for
+# dsd_neo_test_lto_wrap_apply() at the end of this file (tests/fuzz links no --wrap).
+if(_DSD_TEST_LTO_BUILD)
+    include(TestLtoWrap)
+endif()
 
 # Release-style configurations put -DNDEBUG on the command line, and nearly
 # every test here carries its logic inside assert(). Left alone, a Release or
@@ -679,6 +685,20 @@ add_test(
         ${CMAKE_COMMAND}
         "-DDSD_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/macos_curses_plan" -P
         ${PROJECT_SOURCE_DIR}/tests/cmake/MacosCursesPlan.cmake
+)
+
+# Runs in every build: cmake/TestLtoWrap.cmake is included only where the tests
+# may be built with LTO, which no preset or CI job does, so a probe project
+# configured with and without it checks it everywhere.
+add_test(
+    NAME TEST_LTO_WRAP_PLAN
+    COMMAND
+        ${CMAKE_COMMAND} "-DDSD_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DDSD_TEST_GENERATOR=${CMAKE_GENERATOR}"
+        "-DDSD_TEST_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+        "-DDSD_TEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+        "-DDSD_TEST_CTEST=${CMAKE_CTEST_COMMAND}" -P
+        ${PROJECT_SOURCE_DIR}/tests/cmake/TestLtoWrapPlan.cmake
 )
 
 # Compiling this at all is most of the check; running it shows assert() still
@@ -10874,19 +10894,12 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             ${LIBS}
             dsd-neo_test_support
     )
-    if(_DSD_TEST_LTO_BUILD)
-        target_compile_definitions(
-            dsd-neo_test_engine_scan_timing
-            PRIVATE DSD_TEST_LTO_BUILD=1
-        )
-    endif()
     add_test(NAME ENGINE_SCAN_TIMING COMMAND dsd-neo_test_engine_scan_timing)
-    # The healthy -Y pass's --wrap cost counts alone (issue #899): skipped (77) in an LTO test build.
+    # The healthy -Y pass's --wrap cost counts alone (issue #899).
     add_test(
         NAME ENGINE_SCAN_TIMING_COST
         COMMAND dsd-neo_test_engine_scan_timing --cost
     )
-    set_tests_properties(ENGINE_SCAN_TIMING_COST PROPERTIES SKIP_RETURN_CODE 77)
     # --dmr-chan-overrides lies over the -C map before the first frame (discussion #900 F3).
     add_executable(
         dsd-neo_test_engine_dmr_chan_overrides
@@ -12145,12 +12158,6 @@ if(
         dsd-neo_test_app_command_queue
         PRIVATE DSD_NEO_TEST_RTL_WRAP DSD_NEO_TEST_ANALOG_WRAP
     )
-    if(_DSD_TEST_LTO_BUILD)
-        target_compile_definitions(
-            dsd-neo_test_app_command_queue
-            PRIVATE DSD_TEST_LTO_BUILD=1
-        )
-    endif()
     target_link_options(
         dsd-neo_test_app_command_queue
         PRIVATE
@@ -12207,15 +12214,12 @@ if(
     AND NOT WIN32
     AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 )
-    # The idle drain's --wrap cost counts alone (issue #899): skipped (77) in an LTO test build.
+    # The idle drain's --wrap cost counts alone (issue #899).
     add_test(
         NAME APP_COMMAND_QUEUE_COST
         COMMAND dsd-neo_test_app_command_queue --cost
     )
-    set_tests_properties(
-        APP_COMMAND_QUEUE_COST
-        PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
-    )
+    set_tests_properties(APP_COMMAND_QUEUE_COST PROPERTIES TIMEOUT 120)
 endif()
 
 add_executable(dsd-neo_test_ui_key_cleanup ui/test_ui_key_cleanup.c)
@@ -24664,6 +24668,28 @@ if(DSD_HAS_RADIO)
     # and each frame was read two samples early, where the hunt's crossing loop left the grid on the sync. 9 FICHs
     # passed before the fix, 20 after it; at least 19 (95 %) must.
     dsd_neo_add_iq_decode_test(DECODE_IQ_YSF_SYNTH ysf_synth -fy "FN: [1-8]/8 " "" 19)
+    # Issue #938: five clean generated V/D mode 2 frames (ysf_acquire_synth, SLICER_SYNTH in tools/build_iq_fixtures.py).
+    # The second frame's word, the first the symbol anchor measured after acquisition, was read on the grid the hunt's
+    # crossing loop walked; measured on those centres it moved the grid two samples where one was due, and the third
+    # frame's word, held there, lost an inner symbol and the frame (FN 3/8). Before the fix 1 of the 3 frames checked
+    # after acquisition read clean and FN 3/8 was missing; after it all three, and every FICH.
+    dsd_neo_add_iq_decode_test(DECODE_IQ_YSF_ACQUIRE ysf_acquire_synth -fy "FN: 3/8 ")
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME DECODE_IQ_YSF_ACQUIRE_SYMBOLS
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/symbol_capture_check.py
+                $<TARGET_FILE:dsd-neo>
+                ${_DSD_NEO_IQ_FIXTURE_DIR}/ysf_acquire_synth.iq.json --mode=-fy
+                --frame 480 --sync 20 --skip-frames 1 --min-clean 1.0
+                --expect-frames 3
+        )
+        set_tests_properties(
+            DECODE_IQ_YSF_ACQUIRE_SYMBOLS
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
+    endif()
     dsd_neo_add_iq_decode_test(
         DECODE_IQ_EDACS
         edacs
@@ -28360,7 +28386,10 @@ if(DSD_ENABLE_QT_UI)
         ui/test_ui_qt_recording_store.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_prefs.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/app_receiver.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_filter.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_playlist.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/frequency_query.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_payload.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/call_history_heard.cpp
@@ -30587,6 +30616,8 @@ if(DSD_ENABLE_QT_UI)
             ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
             ${LIBS}
     )
+    # A detection with a NaN power and an infinite noise floor, which fast-math folds away (and clang rejects).
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_signal_search)
     add_test(NAME UI_QT_SIGNAL_SEARCH COMMAND dsd-neo_test_ui_qt_signal_search)
     # Exercise Ubuntu's shared-library retention policy on local Linux builds too.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -30622,6 +30653,39 @@ if(DSD_ENABLE_QT_UI)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_options(
             dsd-neo_test_ui_qt_call_history_export
+            PRIVATE "LINKER:--as-needed"
+        )
+    endif()
+
+    # Issue #909: History's playlist builder over the real filter view: the rows shown, oldest first from the start
+    # row, every row's recordings in one provider read, the playable parts with their place in the call, every result
+    # code, and the base host's play. Linked as the History export test is.
+    add_executable(
+        dsd-neo_test_ui_qt_call_history_playlist
+        ui/test_ui_qt_call_history_playlist.cpp
+    )
+    target_include_directories(
+        dsd-neo_test_ui_qt_call_history_playlist
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/ui/qt
+    )
+    target_link_libraries(
+        dsd-neo_test_ui_qt_call_history_playlist
+        PRIVATE
+            dsd-neo_ui_qt
+            dsd-neo_feature_rtlsdr
+            dsd-neo_feature_codec2
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            ${LIBS}
+    )
+    # A start uid of NaN or infinity is refused, which fast-math folds away (and clang rejects).
+    dsd_neo_test_ieee_semantics(dsd-neo_test_ui_qt_call_history_playlist)
+    add_test(
+        NAME UI_QT_CALL_HISTORY_PLAYLIST
+        COMMAND dsd-neo_test_ui_qt_call_history_playlist
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_link_options(
+            dsd-neo_test_ui_qt_call_history_playlist
             PRIVATE "LINKER:--as-needed"
         )
     endif()
@@ -30753,6 +30817,10 @@ foreach(_dsd_dmr_pdu_target IN LISTS _dsd_dmr_pdu_position_targets)
         PRIVATE dsd-neo_test_position_support
     )
 endforeach()
+
+if(_DSD_TEST_LTO_BUILD)
+    dsd_neo_test_lto_wrap_apply()
+endif()
 
 # Every test here gets a temp folder of its own in the build tree, emptied
 # before each ctest run; tools/check_test_tmp_leftovers.sh, run after ctest,
