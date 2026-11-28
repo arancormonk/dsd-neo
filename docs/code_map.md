@@ -19433,12 +19433,11 @@ Qt Quick frontend (`src/ui/qt`):
     receiver's serial while that signal is handled (#924): set by the Android host before it emits, from the edge
     `UsbSourceManager.takeAttachment()` took (`"<kind>:<device name>:<serial>"` when the serial was readable at the
     attach, which needs permission for the device; an Airspy's last 16 characters, as `UsbReceiverKind.serialOf()`
-    gives it); empty when unknown and on desktop. The edge decides on the receiver the target's start opens (#924 C3,
-    A-B7): `session_args_start_receiver()` gives {kind, serial} of the last `-i` of the argv the pure builder makes
-    (the app receiver applied; the target's receiver, tuning, decode flag and extra options only, no key, profile or
-    CSV read; a scan list's tuner at a stand-in first frequency), or the resolved map's own kind and serial when the
-    build refuses. So an app RTL-TCP receiver never auto-starts, and an As saved Advanced `-i` decides the kind and
-    serial (refining D3a). Main.qml's USB start gate asks for the same receiver (`SessionArgsBuilder::startReceiver()`).
+    gives it); empty when unknown and on desktop. The edge decides on the receiver the app builds for the target
+    (#924 C3, gate r4 R22): `session_args_start_receiver()` gives {kind, serial} of the target's map with the app
+    receiver applied (`session_args_receiver_of_map()`), no argv read. So an app RTL-TCP receiver never auto-starts;
+    an As saved Advanced `-i` that names another input is a documented limit, as before: the edge and the gate ask for
+    the saved receiver. Main.qml's USB start gate asks for the same receiver (`SessionArgsBuilder::startReceiver()`).
     When that serial and `attachedDeviceSerial()` are both known and differ, `autoStartSerialMatches()` skips the
     target (RTL-SDR exact, Airspy by its last 16 characters without case); either unknown keeps the kind decision
     (D9). Each edge is judged on its own serial. The QML fixture (`tests/ui/qml_test_context.h`) wires the same
@@ -26296,8 +26295,9 @@ Airspy frequency or enabled Signal search range (`searchRanges`, which `SessionA
 `signalSearch` model's) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
 scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
 fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
-`session_args_receiver_of_args()` / `receiverOfArgs()` read the receiver an argv runs on (last `-i`, each
-`--airspy-*`'s last value, an `airspy:serial=` spec over `--airspy-serial`); start results carry it as "receiver".
+`session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
+rtlSerial, host, port, airspy}, a file's `filePath`; gate r4 R22: nothing is read back from an argv); start results
+carry it as "receiver".
 `ScanListStarter` and `SessionArgsBuilder` take one `SessionArgPrefs` snapshot per public operation and pass it down;
 `ScanListStarter` resolves its lists once per public operation (validate, build, start, startLists, joinConflict,
 bandwidthKhz, rateError) with it, so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
@@ -26355,17 +26355,18 @@ Gate rules (r1-r3). A receiver field of the wrong type (`{"serial":{}}`, a numbe
 never "any": the stored choice is damaged, a saved row with such an Airspy serial refused
 (`app_receiver_airspy_map_serial_valid()`), and `setAppReceiver()` refuses such a choice. An Airspy serial is exactly
 16 hex digits (no trailing newline); a saved row's port that is no whole number (a JSON true, 1234.6) loads as no port
-(`map_take_port()`), which the endpoint rule refuses. An `-i` starting with '-' is stdin (kind "stdin"). A late scan
-refusal names the list refused (`startLists()` result "uid"), and an entry whose saved system is gone gives no Airspy
-target. A port is decimal digits
+(`map_take_port()`), which the endpoint rule refuses; a port is exactly whole (`QJsonValue::toInteger()`, r4 K7). Only
+a QString is the stored `receiver/choice` text (r4 K1: bytes, even of valid JSON, read as damaged). A late scan refusal
+names the list refused (`startLists()` result "uid", the write of its CSV included, r4 K2), and an entry whose saved
+system is gone gives no Airspy target; `preflightBundle()` refuses more than `DSD_TRUNK_SCAN_MAX_LISTS` lists (r4 K8).
+`-f`'s argument is read by the short-option rules (`-f T` is `-fT`, the last `-f` the mode), and an AM width the decode
+flag or extra options set (`--am-bandwidth-hz`) is the decoder's to judge (r4 K4, K5). A port is decimal digits
 of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
 themselves (an `-i` there, or `--iq-replay`; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
 and AM/TETRA widths are left to the decoder at start, as before the app receiver (its source and frequency are still
-checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate still asks for the receiver the
-final argv opens (`startReceiver()`). `session_args_receiver_of_args()` gives kind "replay" for an `--iq-replay`
-(either form, by the long-option pass), the scheme for another known input (`pulse`, `soapy`, `iqtcp`, ...), and kind
-"file" with `filePath` for any other `-i` value; `startReceiver()` carries `filePath` too. A Resume of a paused Signal
+checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate, auto-start, the accepted
+record and the failure card name the receiver the app builds (`startReceiver()`, R22), the saved one in that case. A Resume of a paused Signal
 search checks its ranges against the accepted session's receiver (`SignalSearchModel::setResumeCheck()`,
 `session_args_search_resume_error()`, wired by `make_signal_search()` in `qt_ui.cpp`). The scan-list editor's Save
 holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
