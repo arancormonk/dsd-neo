@@ -108,6 +108,10 @@ Item {
             app.attemptedSource = null;
         }
         function cleanup() {
+            // The Receiver sheet reads the real AppPrefs: closed before prefs goes back to the fixture's map.
+            for (var name of ["idleSettingsScreen", "sessionSettingsScreen"])
+                findChild(findChild(app, name), "appReceiverSheet").visible = false;
+            app.currentTab = 0;
             app.wizardOpen = false;
             findChild(app, "siteChooserSheet").visible = false;
             app.cancelPendingRestart();
@@ -534,11 +538,22 @@ Item {
                 verify(app.showFailure, "the card is up");
                 compare(app.failureRepair(), data.repair);
                 app.editFailedSource();
+                var settings = findChild(app, "idleSettingsScreen");
+                var sheet = findChild(settings, "appReceiverSheet");
                 if (data.repair === "item") {
                     verify(app.wizardOpen, "the system's own editor");
+                    verify(!sheet.visible);
                 } else {
                     verify(!app.wizardOpen);
                     compare(app.currentTab, 2, "Settings");
+                }
+                if (data.repair === "receiver") {
+                    tryCompare(sheet, "visible", true, 5000, "the Receiver sheet opens");
+                    compare(sheet.kind, data.receiver.kind, "on the receiver set");
+                } else if (data.repair === "appExtras") {
+                    var extras = findChild(settings, "settingsExtraArgs");
+                    tryVerify(function () { return extras.input.activeFocus; }, 5000, "Extra decoder arguments take the focus");
+                    verify(!sheet.visible);
                 }
             } finally {
                 prefs.extraArgs = "";
