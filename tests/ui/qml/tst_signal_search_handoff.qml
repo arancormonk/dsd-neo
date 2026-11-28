@@ -734,6 +734,30 @@ Item {
             verify(!app.sessionSystem.signalSearch);
             verify(!app.exploring);
         }
+        // Issue #924 (PR follow-up): a saved system the start's receiver checks
+        // refuse (here an --iq-replay the app receiver cannot replace) is
+        // refused on the search screen before anything stops, as an avoided one.
+        function test_receiver_refused_saved_system_keeps_the_search() {
+            verify(savedSystems.add({name: "Replay", sourceType: "rtltcp", host: "127.0.0.1", port: 1234,
+                freqMhz: "463.5500", extraArgs: "--iq-replay cap.iq"}));
+            var uid = savedSystems.get(savedSystems.count - 1).uid;
+            try {
+                enterState(2);
+                // Set while the search runs: it applies from the next start.
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+                var stops = decoderHost.stopCalls();
+                screen().startSavedSystem(uid);
+                compare(decoderHost.stopCalls(), stops, "nothing stops for a refused start");
+                verify(app.signalSearchOpen, "the search stays");
+                verify(findChild(screen(), "searchMessage").text.indexOf("--iq-replay") >= 0,
+                       findChild(screen(), "searchMessage").text);
+                compare(app.startError, "", "the refusal is the screen's, not a start failure for Home");
+            } finally {
+                screen().localFailure = "";
+                testContext.clearAppReceiver();
+                savedSystems.remove(savedSystems.rowForUid(uid));
+            }
+        }
         // An avoided system is refused visibly: before anything stops, on the
         // search screen; and if it became avoided while the search stopped, on
         // Home, where Retry asks again and Edit opens that system.

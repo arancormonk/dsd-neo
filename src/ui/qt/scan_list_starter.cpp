@@ -932,6 +932,15 @@ ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& c
                     {"category", "item"},
                     {"uid", uid}};
         }
+        // PR follow-up: an imported-CSV list's file as the start takes it, in the library and a regular file, before
+        // anything opens it (the TETRA probe below included): a stale path may name a FIFO now.
+        const QString selection = list.value("targetSource", "entries").toString() == QStringLiteral("csv")
+                                      ? csvSelectionError(absolutePaths(list))
+                                      : QString();
+        if (!selection.isEmpty()) {
+            return {
+                {"message", quotedName(list) + QStringLiteral(": ") + selection}, {"category", "item"}, {"uid", uid}};
+        }
         given << list;
     }
     const SessionArgPrefs snapshot = session_args_prefs(m_prefs);
@@ -994,12 +1003,7 @@ ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
 
 QVariantMap
 ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const {
-    QString settingsError = scan_list_settings_error(list);
-    // PR follow-up: the target CSV the start would take, by the library and the file's kind, before anything reads it,
-    // so a file the start refuses is refused before the USB prompt.
-    if (settingsError.isEmpty() && list.value("targetSource", "entries").toString() == QStringLiteral("csv")) {
-        settingsError = csvSelectionError(absolutePaths(list));
-    }
+    const QString settingsError = scan_list_settings_error(list);
     if (!settingsError.isEmpty()) {
         return {{"message", quotedName(list) + QStringLiteral(": ") + settingsError}, {"category", "item"}};
     }

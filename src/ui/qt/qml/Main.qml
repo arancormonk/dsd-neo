@@ -754,6 +754,14 @@ Window {
     function leaveSearchFor(request) {
         if (request.kind === "saved") {
             var refusal = savedStartRefusal(request.uid);
+            // Issue #924 (PR follow-up): and the start's own receiver checks,
+            // before the search stops for a start they would refuse. The
+            // start checks again, for what changes while the search stops.
+            if (!refusal.length) {
+                var saved = savedSystems.get(savedSystems.rowForUid(request.uid));
+                var refused = mainRoot.startRefusal(saved, false, []);
+                refusal = refused ? mainRoot.startErrorText(refused, saved.name) : "";
+            }
             if (refusal.length) {
                 signalSearchScreen.localFailure = refusal;
                 return;

@@ -605,8 +605,10 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(refused.value("uid") == "bundle-c" && refused.value("message").toString().contains("10.000000 MHz"));
     {
         // PR follow-up: a readable target CSV the library no longer has is refused before USB with the start's own
-        // text, on the app Airspy and on the list's own tuner alike, and nothing reads it.
+        // text, on the app Airspy and on the list's own tuner alike, and nothing reads it: not the TETRA probe either,
+        // its cache emptied first so a warm one cannot hide a read.
         starter.setTargetFileLookup([](const QString&) { return false; });
+        starter.forgetTargetFiles();
         const int reads = dsd_qt::scan_list_csv_inspections_for_test(lowCsv);
         refused = starter.preflightBundle("bundle-a", {"bundle-c"});
         check(
