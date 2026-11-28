@@ -58,8 +58,9 @@ that passes each argument to the built-in as it was given and records the target
 word when that is a plain target name (an interpreter or tool path is not), and every `$<TARGET_FILE:...>` in its
 arguments, which is how a driver script names its executable. `dsd_neo_test_lto_wrap_apply()`, last in the file,
 disables each test that runs a target whose own `LINK_OPTIONS` or `LINK_LIBRARIES` carry the `--wrap` option
-(`-Wl,--wrap=`, `-Wl,--wrap,`, `LINKER:--wrap=`) outside a generator expression; a library path that merely holds the
-text, such as `.../lib--wrapper/`, does not count. `TEST_LTO_WRAP_PLAN` runs in every build: it configures a probe
+outside a generator expression: an item that starts as a linker option (`--wrap...`, `-Wl,...` or `LINKER:...`) with
+`--wrap` among its comma-separated arguments. A library path starts as no option, so one that merely holds the text
+(`.../lib--wrapper/`, `.../rtl:--wrap=x/`) does not count. `TEST_LTO_WRAP_PLAN` runs in every build: it configures a probe
 project with and without the module and checks that the registered commands match (an empty argument, `;`, a quote, an
 unpaired `[`, the words `CACHE` and `PARENT_SCOPE`, and a tool path holding `=`, `[` and `]==]` included) and that
 ctest's own listing (`--show-only=json-v1`) holds exactly the tests running a wrapped target, directly or through a

@@ -112,8 +112,11 @@ function(dsd_neo_test_lto_wrap_record)
 endfunction()
 
 # Whether @p target links --wrap outside a generator expression: the option
-# itself (--wrap=..., -Wl,--wrap=... or -Wl,--wrap,..., LINKER:--wrap=...),
-# never a library path that merely holds the text, such as .../x--wrapper/.
+# itself: an item that starts as a linker option (--wrap..., -Wl,... or
+# LINKER:...) with --wrap among its comma-separated arguments. A library path
+# starts as no option, so one holding the text (.../x--wrapper/,
+# .../rtl:--wrap=x/) never counts, and neither does a generator expression
+# ($<...>).
 function(_dsd_neo_test_target_wraps target out_var)
     set(${out_var} FALSE PARENT_SCOPE)
     if(NOT TARGET "${target}")
@@ -129,10 +132,7 @@ function(_dsd_neo_test_target_wraps target out_var)
             continue()
         endif()
         foreach(_item IN LISTS _items)
-            if(
-                _item MATCHES "(^|[,:])--wrap([=,]|$)"
-                AND NOT _item MATCHES "^\\$<"
-            )
+            if(_item MATCHES "^(--wrap|(-Wl,|LINKER:)([^,]*,)*--wrap)([=,]|$)")
                 set(${out_var} TRUE PARENT_SCOPE)
                 return()
             endif()

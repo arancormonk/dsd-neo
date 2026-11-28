@@ -61,9 +61,9 @@ endforeach()
 set_target_properties(wrapped PROPERTIES LINK_OPTIONS "-Wl,--wrap=probe_call")
 set_target_properties(linked PROPERTIES LINK_LIBRARIES "probe_lib;-Wl,--wrap=probe_call")
 set_target_properties(linker PROPERTIES LINK_OPTIONS "LINKER:--wrap=probe_call")
-set_target_properties(comma PROPERTIES LINK_OPTIONS "-Wl,--wrap,probe_call")
+set_target_properties(comma PROPERTIES LINK_OPTIONS "-Wl,--as-needed,--wrap,probe_call")
 set_target_properties(guarded PROPERTIES LINK_OPTIONS "$<$<BOOL:0>:-Wl,--wrap=probe_call>")
-set_target_properties(pathy PROPERTIES LINK_LIBRARIES "/opt/lib--wrapper/libprobe.so;-Wl,--as-needed")
+set_target_properties(pathy PROPERTIES LINK_LIBRARIES "/opt/lib--wrapper/libprobe.so;/opt/rtl:--wrap=x/libprobe.so;-Wl,--as-needed")
 set(tool "/tmp/py=3/wr-[bin]==]/python3")
 add_test(NAME DIRECT COMMAND wrapped)
 add_test(NAME LINKED COMMAND linked --arg)
@@ -105,7 +105,7 @@ foreach(_tlwp_lto IN ITEMS OFF ON)
         COMMAND
             "${CMAKE_COMMAND}" -S "${_TLWP_PROBE}" -B "${_tlwp_build}"
             ${_TLWP_GENERATOR_ARGS} "-DPROBE_LTO=${_tlwp_lto}"
-            "-DDSD_NEO_ROOT=${_TLWP_ROOT_DIR}"
+            "-DDSD_NEO_ROOT=${_TLWP_ROOT_DIR}" -DCMAKE_CONFIGURATION_TYPES=Debug
         RESULT_VARIABLE _tlwp_rc
         OUTPUT_VARIABLE _tlwp_out
         ERROR_VARIABLE _tlwp_err
@@ -150,6 +150,12 @@ foreach(_tlwp_lto IN ITEMS OFF ON)
     set(_tlwp_names "")
     set(_tlwp_disabled "")
     string(JSON _tlwp_count LENGTH "${_tlwp_json}" tests)
+    if(_tlwp_count EQUAL 0)
+        message(
+            FATAL_ERROR
+            "TEST_LTO_WRAP_PLAN: ctest lists no test (LTO ${_tlwp_lto}):\n${_tlwp_json}"
+        )
+    endif()
     math(EXPR _tlwp_last "${_tlwp_count} - 1")
     foreach(_tlwp_i RANGE ${_tlwp_last})
         string(JSON _tlwp_name GET "${_tlwp_json}" tests ${_tlwp_i} name)
