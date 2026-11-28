@@ -72,6 +72,17 @@ Column {
         return sessionArgs.airspyValue(key, value) === "1";
     }
 
+    // Gate r4 K6: a gain as the decoder reads it, in ASCII digits. The field's
+    // IntValidator follows its locale, so it takes "١٢" (Arabic-Indic 12),
+    // which the decoder's strict parse refuses: read it in that locale.
+    function asciiGain(input) {
+        var text = String(input.text).trim();
+        if (/^[0-9]+$/.test(text))
+            return text;
+        var value = Number.fromLocaleString(Qt.locale(input.validator.locale), text);
+        return isFinite(value) ? String(Math.round(value)) : text;
+    }
+
     // The serial grammar the native config takes (airspy_config.c): empty or 16 hex digits.
     function serialShapeValid(text) {
         return /^([0-9A-Fa-f]{16})?$/.test(text);
@@ -118,7 +129,7 @@ Column {
         for (var j = 0; j < gainFields.count; ++j) {
             var gain = gainFields.itemAt(j);
             if (gain && gain.input.acceptableInput && gain.input.text !== gain.input.committedText)
-                next[gain.key] = gain.input.text;
+                next[gain.key] = panel.asciiGain(gain.input);
         }
         return next;
     }
@@ -292,7 +303,7 @@ Column {
                 text: committedText
                 onEditingFinished: {
                     if (acceptableInput)
-                        panel.edited(modelData.key, text);
+                        panel.edited(modelData.key, panel.asciiGain(gainField));
 
                 }
 

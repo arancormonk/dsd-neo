@@ -52,6 +52,24 @@ Item {
                 compare(findChild(loader.item, "airspy_" + key).checked, data.on, key);
         }
         // The engine reads the gain mode in any case, so the selector and the fields shown do too.
+        // Gate r4 K6: a gain the field's locale validator takes in other digits (Arabic-Indic "١٢") is saved in the
+        // ASCII digits the decoder reads.
+        function test_locale_digits_save_as_ascii() {
+            loader.item.settings = {gain_mode: "manual", lna_gain: 3};
+            var gain = findChild(loader.item, "airspy_lna_gain");
+            var locale = gain.validator.locale;
+            gain.validator.locale = "ar_EG";
+            gain.forceActiveFocus();
+            gain.text = "\u0661\u0662";
+            verify(gain.acceptableInput, "the locale's validator takes it");
+            compare(loader.item.pendingSettings().lna_gain, "12");
+            edits.clear();
+            gain.editingFinished();
+            compare(edits.count, 1);
+            compare(edits.signalArguments[0][1], "12");
+            gain.validator.locale = locale;
+            loader.item.resetText();
+        }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);
