@@ -88,9 +88,12 @@ Item {
             }, 1000, name + "'s card");
             return card.refreshHint;
         }
+        // A stored site, on the USB dongle a wizard save gives it (an edit of
+        // one with no source holds until a source is picked, gate r2 G8).
         function site(id, freq) {
             return {
                 name: "Site " + id,
+                sourceType: "usb",
                 rrSid: 12,
                 rrSiteId: id,
                 siteName: "Site " + id,

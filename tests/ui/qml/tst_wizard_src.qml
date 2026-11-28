@@ -301,6 +301,38 @@ Item {
             tc.wizard.bwText = ""
         }
 
+        // Gate r2 G8 (A-B3): a system stored with a source the app does not
+        // know (a hand-edited or foreign store) opens with no source chip, and
+        // neither Continue nor Save goes on until one is picked: an edit can
+        // no longer save the source the start refuses.
+        function test_13_unknown_source_needs_a_chip_data() {
+            return [{tag: "soapy", source: "soapy"}, {tag: "empty", source: ""}]
+        }
+        function test_13_unknown_source_needs_a_chip(data) {
+            verify(savedSystems.add({name: "Foreign", sourceType: data.source, freqMhz: "851.5", decodeFlag: "-fp"}))
+            tc.savedRow = savedSystems.count - 1
+            tc.wizard.openForEdit(tc.savedRow)
+            for (var key of ["usb", "airspy", "rtltcp", "udp", "tcp", "file"])
+                verify(!findChild(tc.wizard, "wizardSource_" + key).selected, key + " is not chosen")
+            var next = findChild(tc.wizard, "wizardContinue")
+            verify(!tc.wizard.stepValid(), "the source step holds")
+            verify(!next.inputValid, "Continue waits for a source")
+            for (var step = 1; step <= 2; ++step) {
+                tc.wizard.step = step
+                verify(!tc.wizard.stepValid(), "step " + step + " holds")
+            }
+            tc.wizard.commit()
+            compare(savedSystems.get(tc.savedRow).name, "Foreign")
+            compare(savedSystems.get(tc.savedRow).sourceType, data.source, "Save stores nothing")
+            tc.wizard.step = 0
+            findChild(tc.wizard, "wizardSource_usb").clicked()
+            verify(tc.wizard.stepValid(), "a picked source goes on")
+            tc.wizard.step = 2
+            tc.wizard.nameText = "Foreign fixed"
+            tc.wizard.commit()
+            compare(savedSystems.get(tc.savedRow).sourceType, "usb", "and saves")
+        }
+
         // Issue #924: Off wins only while the receiver is As saved.
         function test_12_bias_tee_copy() {
             tc.wizard.advancedOpen = true
