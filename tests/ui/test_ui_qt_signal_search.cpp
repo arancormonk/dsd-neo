@@ -356,6 +356,29 @@ testRestartAfterPausedStop(dsd_qt::KnownFrequencyIndex* index) {
     dsd_app_frontend_runtime_stop();
 }
 
+/* Issue #924 (gate r1 F10): a Resume of the paused search over the running session checks its ranges with the resume
+   check (the running session's receiver); a refusal arms and queues nothing, an accepted one resumes that session. */
+void
+testResumeChecksTheRunningReceiver(dsd_qt::KnownFrequencyIndex* index) {
+    SessionHost desktop;
+    dsd_qt::SignalSearchModel search(&desktop, index);
+    int asked = 0;
+    search.setResumeCheck([&asked](const QVariantList& ranges) {
+        ++asked;
+        return ranges.isEmpty() ? QString() : QStringLiteral("Range refused on this receiver.");
+    });
+    dsd_app_frontend_runtime_start(nullptr, nullptr);
+    desktop.enter(dsd_qt::DecoderHost::Running);
+    publishPaused(search, 41, 9200);
+    assert(search.arm() == QStringLiteral("Range refused on this receiver."));
+    assert(asked == 1 && !startQueued());
+    search.setResumeCheck([](const QVariantList&) { return QString(); });
+    assert(search.arm().isEmpty());
+    assert(startQueued() && submittedSession() == 41);
+    desktop.enter(dsd_qt::DecoderHost::Idle);
+    dsd_app_frontend_runtime_stop();
+}
+
 /* Ranges saved when a dynamic squelch took 0 to 2 dB load with the 3 dB margin the receiver applied to them, rather
    than being dropped as invalid; a Level range keeps the margin it does not use. */
 void
@@ -3627,6 +3650,7 @@ main(int argc, char** argv) {
     testTickRetryWithoutInitialization(&index);
     testResumeWhileWindingDown(&index);
     testRestartAfterPausedStop(&index);
+    testResumeChecksTheRunningReceiver(&index);
     testStoredMarginBelowMinimum(&index);
     testRangesKeptAside(&index);
     testRangeSaveFailureClears(&index);

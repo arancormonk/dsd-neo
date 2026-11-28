@@ -40,7 +40,11 @@ Item {
                     {tag: "1 text", value: "1", on: true}, {tag: "padded on", value: " on ", on: true},
                     {tag: "off", value: "off", on: false}, {tag: "No", value: "No", on: false},
                     {tag: "false", value: "false", on: false}, {tag: "0 text", value: "0", on: false},
-                    {tag: "0 number", value: 0, on: false}, {tag: "false bool", value: false, on: false}];
+                    {tag: "0 number", value: 0, on: false}, {tag: "false bool", value: false, on: false},
+                    // Gate r1 F5: the engine reads a decimal 1 with a sign or a leading zero as on.
+                    {tag: "01 text", value: "01", on: true}, {tag: "+1 text", value: "+1", on: true},
+                    {tag: "+0 text", value: "+0", on: false},
+                    {tag: "2 text", value: "2", on: false}];
         }
         function test_restored_switch_values(data) {
             loader.item.settings = {gain_mode: "manual", bias_tee: data.value, lna_agc: data.value, mixer_agc: data.value};

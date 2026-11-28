@@ -199,6 +199,8 @@ wire_library_replace(ImportedFilesModel* files, SavedSystemsModel* systems) {
 
 static void
 wire_target_files(ScanListStarter* starter, ScanListsModel* scanLists, const ImportedFilesModel* files) {
+    // Gate r1 F8: a scan's start preflights its lists by UID, as they are stored.
+    starter->setListLookup([scanLists](const QString& uid) { return scanLists->getByUid(uid); });
     starter->setTargetFileLookup([files](const QString& path) {
         const int row = files->rowForPath(path);
         return row >= 0 && files->get(row).value("type") == "trunkTargets";
@@ -234,6 +236,20 @@ make_history(QQmlApplicationEngine& engine) {
     auto* history = new CallHistoryModel(&engine);
     history->setHistoryTapSource(&dsd_app_history_tap_copy);
     return history;
+}
+
+// Issue #924: Signal search on an Airspy. A Start's ranges are checked by the session builder (setSearchRanges()), a
+// Resume's against the receiver the running session was accepted on.
+static SignalSearchModel*
+make_signal_search(QQmlApplicationEngine& engine, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
+                   SessionArgsBuilder* sessionArgs, const AppPrefs* prefs) {
+    auto* signalSearch = new SignalSearchModel(host, knownFrequencies, &engine);
+    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); });
+    signalSearch->setResumeCheck([prefs](const QVariantList& ranges) {
+        return session_args_search_resume_error(
+            ranges, prefs->acceptedStartReceiver().value(QStringLiteral("kind")).toString());
+    });
+    return signalSearch;
 }
 
 // Issue #708: the call recording store indexes the recordings, History asks it which rows have one, and the session
@@ -563,8 +579,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     talkgroupView->setSourceModel(talkgroups);
     auto* spectrum = new SpectrumModel(&engine);
     auto* knownFrequencies = new KnownFrequencyIndex(systems, scanLists, &engine);
-    auto* signalSearch = new SignalSearchModel(host, knownFrequencies, &engine);
-    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); }); // #924: Airspy range check
+    auto* signalSearch = make_signal_search(engine, host, knownFrequencies, sessionArgs, prefs);
     auto* radioReference = new RadioReferenceModel(prefs, importedFiles, host, &engine);
     auto* controller = new UiController(host, metrics, history, talkgroups, &engine);
     controller->setCommandBridge(commands);

@@ -386,6 +386,17 @@ SignalSearchModel::moveRange(int row, int direction) {
     persistRanges(list);
 }
 
+bool
+SignalSearchModel::resumesPaused(const dsd_signal_search_status& live) const {
+    return live.phase == DSD_SEARCH_PAUSED && live.owned && m_host != nullptr
+           && m_host->sessionState() == DecoderHost::Running;
+}
+
+QString
+SignalSearchModel::resumeRefusal() const {
+    return m_resumeCheck ? m_resumeCheck(m_ranges) : QString();
+}
+
 QString
 SignalSearchModel::arm() {
     /* Each attempt replaces the last, and a refused one leaves nothing armed: m_pending is rebuilt as it is checked, so
@@ -405,9 +416,13 @@ SignalSearchModel::arm() {
     if (m_pending.session_id <= newest) {
         m_pending.session_id = newest + 1;
     }
-    if (live.phase == DSD_SEARCH_PAUSED && live.owned && m_host != nullptr
-        && m_host->sessionState() == DecoderHost::Running) {
+    if (resumesPaused(live)) {
         m_pending.session_id = live.session_id;
+        // A Resume runs on the session's receiver: ranges edited while paused are checked against it, as Start does.
+        const QString refusal = resumeRefusal();
+        if (!refusal.isEmpty()) {
+            return refusal;
+        }
     }
     int enabled = 0;
     for (const auto& v : m_ranges) {

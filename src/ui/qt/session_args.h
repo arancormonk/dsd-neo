@@ -434,6 +434,17 @@ bool session_args_app_receiver_overridden(const QVariantMap& map);
  */
 SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
                                               QString* message = nullptr);
+/** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
+ *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
+SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
+/** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, of kind
+ *         @p runningKind (the accepted start's, AppPrefs::acceptedStartReceiver()), or empty: on an Airspy, an enabled
+ *         range it cannot tune (session_args_airspy_ranges_error()), the sentence Start gives. */
+QString session_args_search_resume_error(const QVariantList& ranges, const QString& runningKind);
+/** @brief Why the app's Extra decoder arguments in @p prefs cannot go into a scan session's argv (a scan-wide option
+ *         such as -T, -C or -i, a "--" or a missing value, a call recording option), or empty: the refusal Settings'
+ *         Extra decoder arguments fixes, which a scan's build gives first. */
+QString session_args_scan_extras_error(const SessionArgPrefs& prefs);
 /** @brief session_args_preflight_error()'s app receiver checks for scan list @p list's tuner, whose argv carries only
  *         the app's extra options: ReceiverDamaged, ReceiverArgsAppExtras, ReceiverOptionAppExtras, or None. */
 SessionArgsError session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs);
@@ -541,6 +552,9 @@ class SessionArgsBuilder : public QObject {
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
     Q_INVOKABLE static bool airspySerialValid(const QString& serial);
+    /** @brief Airspy setting @p key's @p value as the engine reads it (app_receiver_airspy_value()): a switch is on
+     *         exactly when this is "1" (on, yes, true, 1, 01, +1 in any case). The editors show switches by it. */
+    Q_INVOKABLE static QString airspyValue(const QString& key, const QVariant& value);
 
     /** @brief Where a Signal search start's map takes the enabled ranges its Airspy checks ("searchRanges") from when it
      *         carries none: the search model's ranges. */

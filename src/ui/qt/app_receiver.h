@@ -70,6 +70,11 @@ QString app_receiver_endpoint_error(const QString& host, const QVariant& port);
  */
 QString app_receiver_airspy_value(const QString& key, const QVariant& value);
 
+/** @brief Whether the serial of Airspy settings @p airspy names an Airspy: absent, or text that
+ *         app_receiver_airspy_serial_valid() takes. A serial that is no text (a restored `{"serial":{}}`) names none:
+ *         read as text it would be empty, any Airspy. */
+bool app_receiver_airspy_map_serial_valid(const QVariantMap& airspy);
+
 /** @brief Why the Airspy settings @p airspy cannot run, or empty: each known key's value as the engine reads it, and
  *         the serial by app_receiver_airspy_serial_valid(). Keys that are no AirspyControls key are not settings. */
 QString app_receiver_airspy_error(const QVariantMap& airspy);

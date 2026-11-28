@@ -1988,6 +1988,12 @@ test_app_receiver_pref() {
         stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"serial\":\"0x12\"}"));
         expect("a stored Airspy serial no Airspy matches reads as damaged",
                reloaded.appReceiver().value("damaged").toBool());
+        // Gate r1 F1: a serial that is no text names no Airspy, never any.
+        for (const char* json : {"{\"serial\":{}}", "{\"serial\":1234}", "{\"serial\":[]}"}) {
+            stored.setValue(QStringLiteral("receiver/airspy"), QLatin1String(json));
+            expect(qPrintable(QStringLiteral("a stored serial %1 reads as damaged").arg(QLatin1String(json))),
+                   reloaded.appReceiver().value("damaged").toBool());
+        }
         stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"lna_gain\":\"99\"}"));
         expect("a stored Airspy gain the engine refuses reads as damaged",
                reloaded.appReceiver().value("damaged").toBool());

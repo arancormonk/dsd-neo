@@ -62,14 +62,14 @@ Column {
         return settings && settings[key] !== undefined ? settings[key] : fallback;
     }
 
-    // A-B6: a switch as the engine reads it: on, yes, true or 1 in any case
-    // (a stored or restored value can be any of these) is on, anything else
-    // off. Shown as Off, a restored "on" would power the tee unseen.
-    function switchOn(value) {
-        if (value === true)
-            return true;
-        var text = value === undefined || value === null ? "" : String(value).trim().toLowerCase();
-        return text === "1" || text === "true" || text === "on" || text === "yes";
+    // A-B6: a switch as the engine reads it (sessionArgs.airspyValue(), the
+    // C++ rule the start writes by): on, yes, true or a decimal 1 ("01",
+    // "+1") in any case is on, anything else off. Shown as Off, a restored
+    // "on" or "01" would power the tee unseen.
+    function switchOn(key, value) {
+        if (value === undefined || value === null)
+            return false;
+        return sessionArgs.airspyValue(key, value) === "1";
     }
 
     // The serial grammar the native config takes (airspy_config.c): empty or 16 hex digits.
@@ -336,7 +336,7 @@ Column {
             width: panel.width
             visible: modelData.key === "bias_tee" ? !panel.gainsOnly : panel.gainMode === "manual"
             title: modelData.label
-            checked: panel.switchOn(panel.setting(modelData.key, 0))
+            checked: panel.switchOn(modelData.key, panel.setting(modelData.key, 0))
             onToggled: function(on) {
                 panel.edited(modelData.key, on ? "1" : "0");
             }

@@ -565,10 +565,126 @@ test_builder_calls(void) {
     expect("cleared, the receiver is As saved again", prefs.appReceiver().value("kind").toString().isEmpty());
 }
 
+/* Gate r1 F1: an Airspy serial that is no text (a restored `{"serial":{}}`) names no Airspy: read as text it would be
+   empty, any Airspy. The app receiver reads as damaged; a saved system's start is refused. */
+void
+test_airspy_serial_not_text(void) {
+    for (const QVariant& serial : {QVariant(QVariantMap()), QVariant(1234), QVariant(QVariantList()), QVariant(true)}) {
+        const QVariantMap airspy{{"serial", serial}};
+        expect(QStringLiteral("a %1 serial is refused").arg(QString::fromLatin1(serial.typeName())),
+               !dsd_qt::app_receiver_airspy_error(airspy).isEmpty()
+                   && dsd_qt::app_receiver_from_map({{"kind", "airspy"}, {"airspy", airspy}}).damaged);
+        QVariantMap sys = stored_system("airspy");
+        sys.insert("airspy", airspy);
+        SessionArgsError error = SessionArgsError::None;
+        expect(QStringLiteral("a saved %1 serial refuses the start").arg(QString::fromLatin1(serial.typeName())),
+               session_args_build(sys, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::AirspySerial);
+    }
+    expect("an empty text serial is any Airspy", dsd_qt::app_receiver_airspy_error({{"serial", QString()}}).isEmpty());
+    expect("no serial is any Airspy", dsd_qt::app_receiver_airspy_error(QVariantMap()).isEmpty());
+}
+
+/* Gate r1 F2: the Airspy range is checked on the input the decoder opens: an As saved start's last -i among its decode
+   flag and extra options, its frequency that spec's; an I/Q replay opens no Airspy. */
+void
+test_airspy_range_on_effective_input(void) {
+    SessionArgsError error = SessionArgsError::None;
+    QVariantMap low = stored_system("airspy");
+    low.insert("freqMhz", "10");
+    expect("an Airspy row at 10 MHz is refused",
+           dsd_qt::session_args_preflight_error(low, SessionArgPrefs()) == SessionArgsError::AirspyFrequency);
+    low.insert("extraArgs", "-i airspy:145M");
+    expect("its Advanced -i airspy:145M is what it tunes",
+           dsd_qt::session_args_preflight_error(low, SessionArgPrefs()) == SessionArgsError::None
+               && !session_args_build(low, SessionArgPrefs(), &error).isEmpty());
+    low.insert("extraArgs", "-i rtl:0");
+    expect("an Advanced -i rtl:0 opens no Airspy",
+           dsd_qt::session_args_preflight_error(low, SessionArgPrefs()) == SessionArgsError::None);
+    low.insert("extraArgs", "--iq-replay capture.iq");
+    expect("an I/Q replay opens no Airspy",
+           dsd_qt::session_args_preflight_error(low, SessionArgPrefs()) == SessionArgsError::None);
+    for (const char* extra : {"-i airspy:10M", "-iairspy:serial=0000000000000001:10M", "-i AIRSPY:1800M:24"}) {
+        QVariantMap usb = stored_system("usb");
+        usb.insert("extraArgs", QLatin1String(extra));
+        QString message;
+        expect(QStringLiteral("a USB row with '%1' is refused before USB").arg(extra),
+               dsd_qt::session_args_preflight_error(usb, SessionArgPrefs(), &message)
+                       == SessionArgsError::AirspyFrequency
+                   && message.contains(QStringLiteral("“Stored”")));
+    }
+    QVariantMap noFreq = stored_system("usb");
+    noFreq.insert("extraArgs", "-i airspy");
+    expect("an Airspy spec with no frequency is the decoder's to tune",
+           dsd_qt::session_args_preflight_error(noFreq, SessionArgPrefs()) == SessionArgsError::None);
+    QVariantMap replaced = stored_system("usb");
+    replaced.insert("freqMhz", "10");
+    replaced.insert("extraArgs", "-i airspy:145M");
+    expect("a replaced start runs on the receiver, whatever -i the extras name",
+           dsd_qt::session_args_preflight_error(replaced, prefs_with(receiver("airspy")))
+               == SessionArgsError::AirspyFrequency);
+}
+
+/* Gate r1 F3: an I/Q replay among the options opens no receiver, whatever -i the argv names; the start's receiver is
+   none (kind "replay"), not the saved tuner, so the USB gate, auto-start and the accepted record agree with the
+   decoder and the Android service. */
+void
+test_replay_opens_no_receiver(void) {
+    using dsd_qt::session_args_receiver_of_args;
+    for (const QStringList& argv :
+         {QStringList{"-i", "rtl:0", "--iq-replay", "capture.iq"}, QStringList{"--iq-replay=capture.iq", "-i", "rtl:0"},
+          QStringList{"-c", "--iq-replay", "capture.iq", "-i", "airspy:145M"}}) {
+        const QVariantMap r = session_args_receiver_of_args(argv);
+        expect(QStringLiteral("'%1' opens a replay").arg(argv.join(' ')),
+               r.value("kind") == "replay" && r.value("rtlSerial").toString().isEmpty());
+    }
+    expect("--iq-replay-rate is no replay",
+           session_args_receiver_of_args({"-i", "rtl:0", "--iq-replay-rate", "fast"}).value("kind") == "usb");
+    expect("an --iq-replay after -- is no option",
+           session_args_receiver_of_args({"-i", "rtl:0", "--", "--iq-replay", "x"}).value("kind") == "usb");
+    QVariantMap sys = stored_system("rtltcp");
+    sys.insert("extraArgs", "-i rtl:0 --iq-replay capture.iq");
+    const QVariantMap start = dsd_qt::session_args_start_receiver(sys, false, SessionArgPrefs());
+    expect("the start's receiver is the replay, not the saved tuner",
+           start.value("kind") == "replay" && start.value("serial").toString().isEmpty());
+}
+
+/* Gate r1 F5: the editors show a switch as the engine reads it: a decimal 1 with a sign or a leading zero is on. */
+void
+test_airspy_switch_values(void) {
+    for (const QVariant& on : {QVariant("on"), QVariant("YES"), QVariant(" true "), QVariant(true), QVariant(1),
+                               QVariant("1"), QVariant("01"), QVariant("+1")}) {
+        expect(QStringLiteral("'%1' is on").arg(on.toString()),
+               dsd_qt::SessionArgsBuilder::airspyValue("bias_tee", on) == "1");
+    }
+    for (const QVariant& off : {QVariant("off"), QVariant("0"), QVariant("+0"), QVariant("2"), QVariant(false)}) {
+        expect(QStringLiteral("'%1' is not on").arg(off.toString()),
+               dsd_qt::SessionArgsBuilder::airspyValue("bias_tee", off) != "1");
+    }
+}
+
+/* Gate r1 F10: a Resume of a paused search checks its ranges against the receiver the running session is on. */
+void
+test_search_resume_check(void) {
+    const QVariantList ranges{
+        QVariantMap{{"name", "Local UHF"}, {"startMHz", "450"}, {"endMHz", "460"}, {"enabled", true}},
+        QVariantMap{{"name", "Low"}, {"startMHz", "10"}, {"endMHz", "30"}, {"enabled", true}}};
+    expect("a running Airspy refuses a range it cannot tune",
+           dsd_qt::session_args_search_resume_error(ranges, "airspy").contains(QStringLiteral("“Low”")));
+    for (const char* kind : {"usb", "rtltcp", ""}) {
+        expect(QStringLiteral("a running %1 does not").arg(kind),
+               dsd_qt::session_args_search_resume_error(ranges, QLatin1String(kind)).isEmpty());
+    }
+}
+
 } // namespace
 
 int
 session_args_receiver_tests(void) {
+    test_airspy_serial_not_text();
+    test_airspy_range_on_effective_input();
+    test_replay_opens_no_receiver();
+    test_airspy_switch_values();
+    test_search_resume_check();
     test_apply_matrix();
     test_unreplaced_argv();
     test_receiver_options_last();

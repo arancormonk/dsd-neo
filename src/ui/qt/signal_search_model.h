@@ -16,6 +16,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <dsd-neo/runtime/signal_search.h>
+#include <functional>
 #include <memory>
 #include <stdint.h>
 
@@ -92,6 +93,15 @@ class SignalSearchModel : public QObject {
     Q_INVOKABLE void removeRange(int row);
     Q_INVOKABLE void moveRange(int row, int direction);
     Q_INVOKABLE QString arm();
+
+    /** @brief Issue #924 (gate r1 F10): what a Resume of the paused search over the running session checks the ranges
+     *  with (the running session's receiver; session_args_search_resume_error()): its refusal, or empty. A Start is
+     *  checked by the session's own start instead. */
+    void
+    setResumeCheck(std::function<QString(const QVariantList&)> check) {
+        m_resumeCheck = std::move(check);
+    }
+
     /** The DSP bandwidth a search of the stored ranges starts at, in kHz (issue #748): 72 while any enabled range
      * identifies TETRA (it runs only at a multiple of 18 kHz), else 48. Settings' default bandwidth never applies. */
     Q_INVOKABLE int searchBandwidthKhz() const;
@@ -157,6 +167,7 @@ class SignalSearchModel : public QObject {
     QString m_error, m_storeMessage;
     QVariantList m_storeFiles;
     QTimer m_timer;
+    std::function<QString(const QVariantList&)> m_resumeCheck;
     dsd_signal_search_config m_pending{};
     /* A start waiting for the decoder to take it, and whether the session it waits for has been seen up. */
     bool m_armed = false, m_armSessionSeen = false;
@@ -164,6 +175,11 @@ class SignalSearchModel : public QObject {
     uint64_t m_historyRevision = UINT64_MAX, m_avoidsRevision = UINT64_MAX;
     bool m_owned = false;
     void followSession();
+    /* Whether an arm now resumes the paused search @p live reports, which still holds the tuner in the running
+       session. */
+    bool resumesPaused(const dsd_signal_search_status& live) const;
+    /* The resume check's refusal of the ranges (setResumeCheck()), or empty. */
+    QString resumeRefusal() const;
     bool armSessionUp() const;
     void submitArm();
     void disarm();

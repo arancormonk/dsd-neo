@@ -113,9 +113,18 @@ app_receiver_airspy_value(const QString& key, const QVariant& value) {
     return ok ? QString::number(number) : value.toString();
 }
 
+bool
+app_receiver_airspy_map_serial_valid(const QVariantMap& airspy) {
+    const auto serial = airspy.constFind(QStringLiteral("serial"));
+    if (serial == airspy.cend()) {
+        return true;
+    }
+    return serial->typeId() == QMetaType::QString && app_receiver_airspy_serial_valid(serial->toString());
+}
+
 QString
 app_receiver_airspy_error(const QVariantMap& airspy) {
-    if (!app_receiver_airspy_serial_valid(airspy.value(QStringLiteral("serial")).toString())) {
+    if (!app_receiver_airspy_map_serial_valid(airspy)) {
         return QString::fromLatin1(kAppReceiverAirspySerialText);
     }
     dsd_airspy_config config;
