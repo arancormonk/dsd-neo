@@ -26357,11 +26357,13 @@ the running one). `AirspyControls.qml` reads switch values as the engine does, t
 `app_receiver_airspy_value()`: on/yes/true or a decimal 1 such as "01" or "+1", any case) and
 exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
 editor and sheet hold Save on. `pendingSettings()` hands every gain on in the ASCII digits the decoder reads, an
-untouched stored gain in another locale's digits too (r4 K6, r5 L8), and a serial stored as no text as the text the
+untouched stored gain in another locale's digits too (r4 K6, r5 L8), and the gain mode as the editor shows it (a
+stored " Manual" is saved "manual"; PR follow-up), and a serial stored as no text as the text the
 field shows when it is an exact whole number below 2^53 (`app_receiver_airspy_serial_text()`, through
 `sessionArgs.airspySerialText()`, so JavaScript never rounds it); any other non-text serial (larger, fractional, a list,
 an object) holds Save until one is typed, never "any", and leaving its field without typing commits nothing (r5f,
-r5m, r5z); the scan-list editor saves an Airspy list's
+r5m, r5z). A field commits (`edited`) only a change when it loses the focus, so focus moving through untouched
+fields leaves an editor's draft as it was (PR follow-up); the scan-list editor saves an Airspy list's
 settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
@@ -26405,7 +26407,8 @@ when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, com
 `setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
-for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; a start's preparation reads
+for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; before it, any CSV list's
+file is checked as the start checks it, library membership and a regular file, `csvSelectionError()`, PR follow-up; a start's preparation reads
 its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f, a non-Airspy list's only
 once its arguments build, `CsvTargetsOnce`, r5m), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
 only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
