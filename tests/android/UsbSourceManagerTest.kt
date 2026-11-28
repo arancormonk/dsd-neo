@@ -234,6 +234,39 @@ private fun aPlainConnectKeepsTheRequestedSerial() {
     check(rig.text() == "Requested Airspy serial not found" && rig.record().optString("requestedSerial") == SERIAL)
 }
 
+// A request that names no serial opens a receiver the app may already use before it prompts for another, whatever the
+// bus order: B is listed first and not permitted, A is permitted. Both receiver kinds.
+private fun aPlainRequestOpensAPermittedReceiverFirst(source: String) {
+    val rig = Rig()
+    val (first, second) =
+        if (source == "airspy") airspy(AIRSPY_B, "0000000000000002") to airspy(AIRSPY_A) else rtlB() to rtl(RTL_A)
+    rig.plug(first)
+    rig.plug(second)
+    rig.usb.granted += second.deviceName
+    UsbSourceManager.requestAccessForSource(rig.context, source, "")
+    check(rig.usb.prompts.isEmpty()) { "$source: no prompt while a permitted receiver is attached" }
+    val record = rig.record()
+    check(record.optBoolean("ready") && record.optString("device") == second.deviceName) {
+        "$source: the permitted one opens: $record"
+    }
+    // A plain Connect asks the same way.
+    UsbSourceManager.release()
+    UsbSourceManager.requestAccess(rig.context)
+    check(rig.usb.prompts.isEmpty() && rig.record().optString("device") == second.deviceName) {
+        "$source: Connect opens it too: ${rig.record()}"
+    }
+}
+
+// With none permitted, the first on the bus is asked for, as before.
+private fun aPlainRequestPromptsForTheFirstWhenNonePermitted() {
+    val rig = Rig()
+    rig.plug(rtlB())
+    rig.plug(rtl(RTL_A))
+    UsbSourceManager.requestAccessForSource(rig.context, "usb", "")
+    check(rig.usb.prompts.size == 1 && rig.prompt(0).first.deviceName == RTL_B) { "the first on the bus is asked for" }
+    check(!rig.record().optBoolean("ready") && rig.record().optBoolean("pending"))
+}
+
 private fun nothingIsRequestedBeforeTheFirstRequest() {
     val rig = Rig()
     rig.plug(rtl())
@@ -1149,6 +1182,9 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "attach_connected" to ::anAttachNeverOverwritesALiveConnection,
     "connect_order" to ::aPlainConnectFollowsTheRequest,
     "connect_serial" to ::aPlainConnectKeepsTheRequestedSerial,
+    "plain_permitted_rtl" to { aPlainRequestOpensAPermittedReceiverFirst("usb") },
+    "plain_permitted_airspy" to { aPlainRequestOpensAPermittedReceiverFirst("airspy") },
+    "plain_none_permitted" to ::aPlainRequestPromptsForTheFirstWhenNonePermitted,
     "no_request" to ::nothingIsRequestedBeforeTheFirstRequest,
     "refusal" to ::aRefusedSwitchIsFeedbackAndReadyIsRewritten,
     "detach_unused" to { aDetachStopsOnlyTheSessionThatUsesTheReceiver("none") },

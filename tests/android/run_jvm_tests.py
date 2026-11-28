@@ -703,7 +703,8 @@ def ready_branch_rewrites_status(source):
 
 
 def usb_broker_contract():
-    """UsbSourceManager talks to the platform, so it never compiles here; its use of UsbRequestState is read instead."""
+    """UsbSourceManager's source read as text: its PendingIntent and detach shapes, and that the host's record maps
+    every failure kind it writes. Its behaviour runs in UsbSourceManagerTest.kt, against the platform stubs."""
     manager_path = REPO / APP_SOURCES / "UsbSourceManager.kt"
     record_path = REPO / "android/local_device_state.h"
     try:

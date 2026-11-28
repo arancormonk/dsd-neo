@@ -411,9 +411,14 @@ object UsbSourceManager {
         }
 
         val candidates = manager.deviceList.values.filter { isKnown(it) && sourceOf(it) == source }
-        val device = if (serial.isEmpty()) candidates.firstOrNull() else
+        // Without a serial, a receiver the app may already use opens before another is prompted for: the bus order is
+        // arbitrary on a phone, and the user has already allowed that one.
+        val device = if (serial.isEmpty()) {
+            candidates.firstOrNull { manager.hasPermission(it) } ?: candidates.firstOrNull()
+        } else {
             candidates.firstOrNull { manager.hasPermission(it) && matchesSerial(it, serial) } ?:
-            candidates.firstOrNull { !manager.hasPermission(it) }
+                candidates.firstOrNull { !manager.hasPermission(it) }
+        }
         if (device == null) {
             setStatus(notFoundText(source, serial), "detached")
             return
