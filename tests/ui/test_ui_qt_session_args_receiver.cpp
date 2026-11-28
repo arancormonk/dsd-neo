@@ -643,6 +643,23 @@ test_airspy_serial_text(void) {
     }
 }
 
+/* Gate r5z: an Airspy's effective settings fill the engine's defaults, so a default left out and the same default saved
+   are one receiver; the serial compares without case; another setting is another receiver. */
+void
+test_effective_airspy(void) {
+    const QVariantMap sparse{{"serial", "00000000000000AB"}};
+    const QVariantMap spelled{
+        {"serial", "00000000000000ab"}, {"sample_rate", "0"}, {"gain_mode", "Sensitivity"}, {"bias_tee", "off"}};
+    expect("a default spelled out is the same receiver",
+           dsd_qt::session_args_effective_airspy(sparse) == dsd_qt::session_args_effective_airspy(spelled));
+    expect("every key is filled", dsd_qt::session_args_effective_airspy({}).size() == 11);
+    expect("another gain mode is another receiver",
+           dsd_qt::session_args_effective_airspy(sparse)
+               != dsd_qt::session_args_effective_airspy({{"serial", "00000000000000AB"}, {"gain_mode", "linearity"}}));
+    expect("a serial no text names is none of them",
+           dsd_qt::session_args_effective_airspy({{"serial", QVariantList()}}).value("serial") == QStringLiteral("?"));
+}
+
 /* Gate r1 F5: the editors show a switch as the engine reads it: a decimal 1 with a sign or a leading zero is on. */
 void
 test_airspy_switch_values(void) {
@@ -946,6 +963,7 @@ session_args_receiver_tests(void) {
     test_serial_end();
     test_airspy_switch_values();
     test_airspy_serial_text();
+    test_effective_airspy();
     test_search_resume_check();
     test_apply_matrix();
     test_unreplaced_argv();

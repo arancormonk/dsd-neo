@@ -188,6 +188,28 @@ Item {
             serial.text = ""
         }
 
+        // Gate r5z: a stored serial no text names stays one when its field is focused and left without typing: the
+        // draft keeps it and Save stays held, never "any Airspy".
+        function test_07b_airspy_serial_no_text_survives_focus() {
+            tc.wizard.sourceType = "airspy"
+            tc.wizard.airspySettings = {serial: []}
+            tc.wizard.advancedOpen = true
+            var serial = findChild(tc.wizard, "airspy_serial")
+            verify(serial !== null)
+            serial.forceActiveFocus()
+            verify(serial.activeFocus)
+            findChild(tc.wizard, "airspy_sample_rate").forceActiveFocus()
+            verify(!serial.activeFocus)
+            verify(Array.isArray(tc.wizard.airspySettings.serial), "the draft keeps the stored serial")
+            tc.wizard.step = 2
+            tc.wizard.nameText = "Airspy no-text serial"
+            verify(!tc.wizard.stepValid())
+            var before = savedSystems.count
+            tc.wizard.commit()
+            compare(savedSystems.count, before, "nothing saved")
+            tc.wizard.airspySettings = ({})
+        }
+
         // Issue #924: under the radio chips, which receiver a radio system starts on while one is set.
         function test_08_receiver_notice_under_radio_chips() {
             var notice = findChild(tc.wizard, "wizardReceiverNotice")

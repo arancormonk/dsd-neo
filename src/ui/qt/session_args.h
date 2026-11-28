@@ -437,6 +437,11 @@ SessionArgsError session_args_preflight_error(const QVariantMap& map, const Sess
 /** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
  *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
+/** @brief Gate r5z: every Airspy setting a session on @p airspy runs with, as the engine reads it: each known key's
+ *         value (app_receiver_airspy_value()), the engine's default (app_receiver_airspy_defaults()) for one left out
+ *         (append_airspy_args() writes those, or the decoder takes them), and "serial" upper-cased ("" any, "?" for one
+ *         no text names, app_receiver_airspy_serial_text()). */
+QVariantMap session_args_effective_airspy(const QVariantMap& airspy);
 /** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, @p runningSource
  *         (the one the decoder opened, MetricsModel::radioSource(): its "sourceType"), or empty: on an Airspy, an
  *         enabled range it cannot tune (session_args_airspy_ranges_error()), the sentence Start gives. */
@@ -551,6 +556,9 @@ class SessionArgsBuilder : public QObject {
     /** @brief A stored Airspy serial as the text the editors show and save, or null when it needs correcting
      *         (app_receiver_airspy_serial_text()). */
     Q_INVOKABLE static QVariant airspySerialText(const QVariant& serial);
+    /** @brief The Airspy settings @p airspy runs with (session_args_effective_airspy()): what a receiver comparison
+     *         reads, so a default left out and the same default saved are one receiver. */
+    Q_INVOKABLE static QVariantMap effectiveAirspy(const QVariant& airspy);
     /** @brief Airspy setting @p key's @p value as the engine reads it (app_receiver_airspy_value()): a switch is on
      *         exactly when this is "1" (on, yes, true, 1, 01, +1 in any case). The editors show switches by it. */
     Q_INVOKABLE static QString airspyValue(const QString& key, const QVariant& value);

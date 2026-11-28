@@ -791,6 +791,25 @@ Item {
             verify(!app.awaitingUsbAccess, "another dongle: dropped");
         }
 
+        // Gate r5z: an Airspy is compared by the settings it runs with, defaults filled as the start fills them: the
+        // same receiver saved again with a default spelled out (sample_rate "0") or the serial in lower case keeps the
+        // wait; another gain mode moves it.
+        function test_equivalent_airspy_keeps_a_wait() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000AB"}}));
+            app.startSystem(addSaved({}));
+            verify(app.awaitingUsbAccess);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000ab", sample_rate: "0",
+                gain_mode: "sensitivity"}}));
+            app.dropStartOnOtherReceiver();
+            verify(app.awaitingUsbAccess, "the same receiver: still waiting");
+            verify(app.pendingStart !== null);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000AB", gain_mode: "linearity"}}));
+            app.dropStartOnOtherReceiver();
+            verify(!app.awaitingUsbAccess, "another gain mode: dropped");
+        }
+
         // ---- Edit source: where the failure card mends the attempt ----
 
         // Start @p saved on a desktop host, then fail it as @p kind would.

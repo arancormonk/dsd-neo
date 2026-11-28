@@ -124,6 +124,19 @@ Item {
             verify(!loader.item.valid, "reset: the stored serial again");
             serial.focus = false;
         }
+        // Gate r5z: focusing that field and leaving it without typing commits nothing; Save stays held.
+        function test_serial_no_text_names_survives_focus() {
+            loader.item.settings = {serial: []};
+            loader.item.resetText();
+            var serial = findChild(loader.item, "airspy_serial");
+            serial.forceActiveFocus();
+            verify(serial.activeFocus);
+            findChild(loader.item, "airspy_sample_rate").forceActiveFocus();
+            verify(!serial.activeFocus);
+            compare(edits.count, 0, "nothing committed");
+            verify(!loader.item.valid, "Save is held");
+            findChild(loader.item, "airspy_sample_rate").focus = false;
+        }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);

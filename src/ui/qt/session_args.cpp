@@ -1294,15 +1294,10 @@ scan_join_airspy(const QVariantMap& list) {
     if (list.value(QStringLiteral("sourceType")).toString() != QLatin1String("airspy")) {
         return settings;
     }
-    QVariantMap effective = app_receiver_airspy_defaults();
-    const QVariantMap native = list.value(QStringLiteral("airspy")).toMap();
-    for (auto it = native.cbegin(); it != native.cend(); ++it) {
-        if (it.key() != QLatin1String("serial")) {
-            effective.insert(it.key(), it.value());
-        }
-    }
+    QVariantMap effective = session_args_effective_airspy(list.value(QStringLiteral("airspy")).toMap());
+    effective.remove(QStringLiteral("serial"));
     for (auto it = effective.cbegin(); it != effective.cend(); ++it) {
-        settings << it.key() + QLatin1Char('=') + app_receiver_airspy_value(it.key(), it.value());
+        settings << it.key() + QLatin1Char('=') + it.value().toString();
     }
     return settings;
 }
@@ -2343,6 +2338,25 @@ SessionArgsBuilder::endpointError(const QString& host, const QVariant& port) {
 bool
 SessionArgsBuilder::airspySerialValid(const QString& serial) {
     return app_receiver_airspy_serial_valid(serial);
+}
+
+QVariantMap
+session_args_effective_airspy(const QVariantMap& airspy) {
+    QVariantMap effective = app_receiver_airspy_defaults();
+    for (const QString& key : app_receiver_airspy_keys()) {
+        if (key != QLatin1String("serial") && airspy.contains(key)) {
+            effective.insert(key, app_receiver_airspy_value(key, airspy.value(key)));
+        }
+    }
+    // The device: as an Airspy's serial compares, without case; one no text names stays apart from every serial.
+    const QVariant serial = app_receiver_airspy_serial_text(airspy.value(QStringLiteral("serial")));
+    effective.insert(QStringLiteral("serial"), serial.isNull() ? QStringLiteral("?") : serial.toString().toUpper());
+    return effective;
+}
+
+QVariantMap
+SessionArgsBuilder::effectiveAirspy(const QVariant& airspy) {
+    return session_args_effective_airspy(airspy.toMap());
 }
 
 QVariant

@@ -916,9 +916,10 @@ Window {
      */
     function receiverIdentity(sys) {
         var airspy = sys.sourceType === "airspy";
-        var settings = Object.assign({}, sys.airspy || {});
-        if (settings.serial !== undefined)
-            settings.serial = String(settings.serial).toUpperCase();
+        // Gate r5z: the settings the session runs with, defaults filled as
+        // the start fills them, so a default left out and the same default
+        // saved are one receiver.
+        var settings = airspy ? sessionArgs.effectiveAirspy(sys.airspy || {}) : {};
         var serial = mainRoot.wantedDeviceSerial(sys);
         return JSON.stringify([sessionArgs.appReceiverApplies(sys), sys.sourceType || "", airspy ? serial.toUpperCase() : serial,
                                sys.host || "", Number(sys.port) || 0, settings]);

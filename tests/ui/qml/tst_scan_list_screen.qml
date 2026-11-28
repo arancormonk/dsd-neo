@@ -932,6 +932,24 @@ Item {
             compare(screen.fingerprint(), screen.initialDraft);
         }
 
+        // Gate r5z: a stored serial no text names stays one when its field is focused and left without typing: Save
+        // stays held, never "any Airspy".
+        function test_airspy_serial_no_text_survives_focus() {
+            edit("scanListName", "Airspy no-text serial");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy", airspy: {serial: []}});
+            var controls = findChild(screen, "scanAirspyControls");
+            var serial = findChild(controls, "airspy_serial");
+            serial.forceActiveFocus();
+            verify(serial.activeFocus);
+            findChild(controls, "airspy_sample_rate").forceActiveFocus();
+            verify(!serial.activeFocus);
+            verify(Array.isArray(screen.draft.airspy.serial), "the draft keeps the stored serial");
+            screen.save();
+            compare(closedSpy.count, 0, "Save is held");
+            compare(scanLists.count, 0);
+        }
+
         // Gate r5t: an Airspy list saves its gains in the ASCII digits the decoder reads, an untouched stored gain in
         // another locale's digits (the field's validator takes them) included.
         function test_airspy_list_saves_ascii_gains() {

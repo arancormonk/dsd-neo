@@ -229,7 +229,12 @@ Column {
                 Accessible.description: !navigationAllowed || !visible ? "" : [placeholderText, parent.error].filter(function (s) {
                     return s.length > 0;
                 }).join(". ")
-                onEditingFinished: panel.edited(modelData.key, text.trim())
+                // Gate r5z: leaving a serial no text names without typing
+                // in it commits nothing: "" would choose any Airspy.
+                onEditingFinished: {
+                    if (!textRow.storedInvalid)
+                        panel.edited(modelData.key, text.trim());
+                }
             }
 
             ReadableText {
