@@ -310,6 +310,24 @@ Item {
             verify(sheet().visible);
         }
 
+        // Ruling R12: Main's route for an app Extra decoder arguments refusal: Radio defaults opened, the field in
+        // view with the focus in it.
+        function test_reveal_extra_args() {
+            var screen = screenLoader.item;
+            compare(screen.advancedOpen, false);
+            var scroll = control("settingsScroll");
+            scroll.contentY = 0;
+            screen.revealExtraArgs();
+            verify(screen.advancedOpen, "Radio defaults opened");
+            var field = control("settingsExtraArgs");
+            verify(field.input.activeFocus, "the focus is in the field");
+            tryVerify(function () {
+                var top = field.mapToItem(scroll, 0, 0).y;
+                return top >= 0 && top + field.height <= scroll.height + 1;
+            }, 2000, "the field is in view");
+            tryCompare(screen, "extraArgsRevealPending", false, 2000, "the reveal ends with the opening");
+        }
+
         // At the largest text on a 360 dp phone a long host wraps inside the row and the panel, and the sheet's
         // choices wrap inside the panel.
         function test_largest_text_and_long_host() {

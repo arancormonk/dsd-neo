@@ -323,6 +323,27 @@ Item {
             receiverSheet.openEditor(receiverRow);
     }
 
+    // Ruling R12 (issue #924): bring Extra decoder arguments into view with
+    // the keyboard focus in it, for a start its arguments refused (Main routes
+    // it here). Radio defaults opens first when folded; while it grows, the
+    // field is revealed again with each step, so it ends in view.
+    property bool extraArgsRevealPending: false
+    function revealExtraArgs() {
+        advancedOpen = true;
+        content.forceLayout();
+        if (Navigation.allows(settingsExtraArgs))
+            settingsExtraArgs.input.forceActiveFocus();
+        extraArgsRevealPending = true;
+        revealPendingExtraArgs();
+    }
+    function revealPendingExtraArgs() {
+        if (!extraArgsRevealPending)
+            return;
+        Theme.revealFocus(settingsScroll, content, settingsExtraArgs);
+        if (!advancedHeightAnimation.running)
+            extraArgsRevealPending = false;
+    }
+
     signal openDiagnostics
     signal openImports
     signal openCallRecordings
@@ -1060,10 +1081,17 @@ Item {
                 width: parent.width
                 height: advHeader.height + (screen.advancedOpen ? advColumn.height + 8 : 0) + Theme.cardPadding
                 clip: true
+                onHeightChanged: Qt.callLater(screen.revealPendingExtraArgs)
 
                 Behavior on height {
                     NumberAnimation {
+                        id: advancedHeightAnimation
                         duration: 150
+                        // Its last step settles a reveal still waiting.
+                        onRunningChanged: {
+                            if (!running)
+                                Qt.callLater(screen.revealPendingExtraArgs);
+                        }
                         easing.type: Easing.OutCubic
                     }
                 }
