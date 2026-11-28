@@ -18998,7 +18998,8 @@ Qt Quick frontend (`src/ui/qt`):
   files, as before), and `ScanListScreen.saved`, emitted only once `save()` or `saveDraft()` has persisted and just
   before `closed` (which also fires for a cancel and a removal), calls `showSection("scanLists")`. Both first take
   down a failure card that names what was saved (B10: `dismissFailureFor(kind, uid)`, an `attemptedSource` of that kind
-  and uid, through `dismissFailureCard()`, the card's X), since the card reported the settings just replaced and shows
+  and uid, or whose `repairUid` is the companion list a scan refusal named, which Edit source opened (#924 r5t),
+  through `dismissFailureCard()`, the card's X), since the card reported the settings just replaced and shows
   on every tab; a card naming anything else stays. A failed save, a cancel, a removal, a pin, a refusal or a failure
   selects nothing. Each tab keeps its place (`sectionScroll`, its
   `contentY` when it was left): `showSection()` cancels any flick, records the outgoing tab's place clamped to its
@@ -26352,7 +26353,8 @@ the running one). `AirspyControls.qml` reads switch values as the engine does, t
 `app_receiver_airspy_value()`: on/yes/true or a decimal 1 such as "01" or "+1", any case) and
 exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
 editor and sheet hold Save on. `pendingSettings()` hands every gain on in the ASCII digits the decoder reads, an
-untouched stored gain in another locale's digits too (r4 K6, r5 L8). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
+untouched stored gain in another locale's digits too (r4 K6, r5 L8); the scan-list editor saves an Airspy list's
+settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
 Gate rules (r1-r5). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
@@ -26361,9 +26363,10 @@ never "any": the stored choice is damaged, a saved row with such an Airspy seria
 16 hex digits (no trailing newline); a saved row's port that is no whole number (a JSON true, 1234.6) loads as no port
 (`map_take_port()`), which the endpoint rule refuses; a port is exactly whole (`QJsonValue::toInteger()`, r4 K7). Only
 a QString is the stored `receiver/choice` text (r4 K1: bytes, even of valid JSON, read as damaged), and a stored
-choice names its `kind` (`""` for As saved; one without reads as damaged, r5 L5). `setAppReceiver()` reports a choice
-stored only once its own settings object's `sync()` leaves `QSettings::NoError`; a failed write puts the old choice
-back, and the Receiver sheet keeps its draft (r5 L2). A late scan refusal
+choice names its `kind` (`""` for As saved; one without reads as damaged, r5 L5). `setAppReceiver(choice, teeDraft)` writes the choice and,
+when given, the shared RTL bias tee the sheet shows in one sync of its own settings object, and reports them stored
+only when that leaves `QSettings::NoError`; a failed write puts both back, and the Receiver sheet keeps its draft (r5
+L2, r5t). A late scan refusal
 names the list refused (`startLists()` result "uid", the write of its CSV included, r4 K2), and an entry whose saved
 system is gone gives no Airspy target; `preflightBundle()` refuses more than `DSD_TRUNK_SCAN_MAX_LISTS` lists (r4 K8).
 `-f`'s argument is read by the short-option rules (`-f T` is `-fT`, the last `-f` the mode), and an AM width the decode
@@ -26380,8 +26383,8 @@ checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
 receiver the app builds (R22), the saved one in that case; no argv is read for them. A Resume of a paused Signal
 search checks its ranges against the receiver the running session opened, as the engine snapshot names it
-(`MetricsModel::radioSource()`, through `SignalSearchModel::runningReceiverCheck()` and
-`session_args_search_resume_error()`, wired by `make_signal_search()` in `qt_ui.cpp`; r5 L1), so a search an Advanced
+(`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
+`signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
 `-i` moved off the saved Airspy resumes what it started with. The scan-list editor's Save
 holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
 when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through
