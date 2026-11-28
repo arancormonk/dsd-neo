@@ -637,6 +637,11 @@ Item {
         return /^[0-9]+$/.test(portText) && p >= 1 && p <= 65535;
     }
 
+    // A-B4, A-B6: an Airspy's serial and the gain text its fields show.
+    function airspyValid() {
+        return sourceType !== "airspy" || wizardAirspy.valid;
+    }
+
     // Shows a stored gain (below 0 App default, 0 Automatic, else the set dB).
     // A stored gain above 49 shows under Set with its error until changed.
     function loadGain(db) {
@@ -672,7 +677,7 @@ Item {
     // error at load and on reaching the tune step, rather than holding
     // Continue with nothing shown.
     function revealRefusedTuning() {
-        if (!gainValid() || !ppmValid() || !rtlSerialValid())
+        if (!gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid())
             advancedOpen = true;
     }
 
@@ -695,9 +700,9 @@ Item {
         // capture can: not until another chip is picked. Nor on a radio whose
         // bandwidth cannot filter the AM channel, or that cannot decode TETRA.
         if (step === 1)
-            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
+            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
                 && decodeFlagRunsHere(decodeFlag) && amBandwidthError().length === 0 && tetraRateError().length === 0;
-        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && encryptionValid && nameText.trim().length > 0;
+        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && encryptionValid && nameText.trim().length > 0;
     }
 
     // Whether @a sys still tunes what the import answered (@a imported): only
@@ -745,7 +750,7 @@ Item {
     }
 
     function commit() {
-        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !encryptionValid || replayPending)
+        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !encryptionValid || replayPending)
             return;
         var sys = {
             name: nameText.trim(),
@@ -1835,7 +1840,7 @@ Item {
                         PlexTextField {
                             id: rtlSerialField
                             objectName: "systemRtlSerialField"
-                            label: qsTr("Serial (empty selects first device)")
+                            label: qsTr("Serial (empty selects any available dongle)")
                             width: parent.width
                             visible: wizard.sourceType === "usb"
                             mono: true

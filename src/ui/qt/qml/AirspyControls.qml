@@ -8,12 +8,73 @@ Column {
 
     property var settings: ({
     })
-    readonly property string gainMode: String(setting("gain_mode", "sensitivity"))
+    // As the engine reads it (dsd_airspy_config_set()): the mode's name in any case.
+    readonly property string gainMode: String(setting("gain_mode", "sensitivity")).trim().toLowerCase()
+    // A-B4, A-B6: what a Save would take is what the engine runs. The serial,
+    // as typed, is empty (any Airspy) or exactly 16 hexadecimal digits, and
+    // every gain field the mode shows holds an index in its stage's range: an
+    // emptied or refused field is no gain, never the old one kept unsaid. The
+    // editors that save these settings hold Save on it.
+    readonly property bool valid: serialValid && gainsValid
+    readonly property bool serialValid: {
+        for (var i = 0; i < textFields.count; ++i) {
+            var row = textFields.itemAt(i);
+            if (row && row.key === "serial" && !row.fieldValid)
+                return false;
+        }
+        return true;
+    }
+    readonly property bool gainsValid: {
+        for (var i = 0; i < gainFields.count; ++i) {
+            var row = gainFields.itemAt(i);
+            if (row && row.shown && !row.input.acceptableInput)
+                return false;
+        }
+        return true;
+    }
+
+    /** The first field that holds Save (see valid), or null. */
+    function invalidInput() {
+        for (var repeater of [textFields, gainFields]) {
+            for (var i = 0; i < repeater.count; ++i) {
+                var row = repeater.itemAt(i);
+                if (row && row.error.length > 0)
+                    return row.input;
+            }
+        }
+        return null;
+    }
+    /** Why that field holds Save, in its own words, or empty. */
+    function invalidText() {
+        for (var repeater of [textFields, gainFields]) {
+            for (var i = 0; i < repeater.count; ++i) {
+                var row = repeater.itemAt(i);
+                if (row && row.error.length > 0)
+                    return row.error;
+            }
+        }
+        return "";
+    }
 
     signal edited(string key, string value)
 
     function setting(key, fallback) {
         return settings && settings[key] !== undefined ? settings[key] : fallback;
+    }
+
+    // A-B6: a switch as the engine reads it: on, yes, true or 1 in any case
+    // (a stored or restored value can be any of these) is on, anything else
+    // off. Shown as Off, a restored "on" would power the tee unseen.
+    function switchOn(value) {
+        if (value === true)
+            return true;
+        var text = value === undefined || value === null ? "" : String(value).trim().toLowerCase();
+        return text === "1" || text === "true" || text === "on" || text === "yes";
+    }
+
+    // The serial grammar the native config takes (airspy_config.c): empty or 16 hex digits.
+    function serialShapeValid(text) {
+        return /^([0-9A-Fa-f]{16})?$/.test(text);
     }
 
     // The text fields commit on editingFinished. A form that is saved or
@@ -84,7 +145,7 @@ Column {
 
         model: [{
             "key": "serial",
-            "label": qsTr("Serial (empty selects first device)"),
+            "label": qsTr("Serial (empty selects any available Airspy)"),
             "value": ""
         }, {
             "key": "sample_rate",
@@ -96,6 +157,10 @@ Column {
             required property var modelData
             readonly property string key: modelData.key
             property alias input: textField
+            // Only the serial has a shape checked here; a rate the device
+            // cannot run is the start's to refuse (A-B4).
+            readonly property bool fieldValid: key !== "serial" || panel.gainsOnly || panel.serialShapeValid(textField.text.trim())
+            readonly property string error: fieldValid ? "" : qsTr("Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.")
 
             width: panel.width
             spacing: 4
@@ -104,6 +169,9 @@ Column {
             // Read as the field's name (issue #782), not on its own.
             Text {
                 id: textLabel
+                objectName: "airspy_" + modelData.key + "Label"
+                width: parent.width
+                wrapMode: Text.Wrap
                 text: modelData.label
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSize(13)
@@ -119,7 +187,20 @@ Column {
                 objectName: "airspy_" + modelData.key
                 width: parent.width
                 text: committedText
+                Accessible.description: !navigationAllowed || !visible ? "" : [placeholderText, parent.error].filter(function (s) {
+                    return s.length > 0;
+                }).join(". ")
                 onEditingFinished: panel.edited(modelData.key, text.trim())
+            }
+
+            ReadableText {
+                objectName: "airspy_" + modelData.key + "Error"
+                width: parent.width
+                visible: text.length > 0
+                text: parent.error
+                wrapMode: Text.Wrap
+                color: Theme.alert
+                font.pixelSize: Theme.fontSize(12)
             }
 
         }
@@ -138,6 +219,7 @@ Column {
     PlexComboBox {
         objectName: "airspy_gain_mode"
         width: parent.width
+        accessibleName: qsTr("Airspy gain mode")
         model: [qsTr("Sensitivity"), qsTr("Linearity"), qsTr("Manual gain")]
         currentIndex: Math.max(0, ["sensitivity", "linearity", "manual"].indexOf(panel.gainMode))
         onActivated: panel.edited("gain_mode", ["sensitivity", "linearity", "manual"][currentIndex])
@@ -182,10 +264,13 @@ Column {
             required property var modelData
             readonly property string key: modelData.key
             property alias input: gainField
+            // The mode's own fields, whatever hides the panel itself.
+            readonly property bool shown: panel.gainMode === modelData.mode
+            readonly property string error: !shown || gainField.acceptableInput ? "" : qsTr("Enter an index from 0 to %1.").arg(modelData.max)
 
             width: panel.width
             spacing: 4
-            visible: panel.gainMode === modelData.mode
+            visible: shown
 
             // Read as the field's name (issue #782), not on its own.
             Text {
@@ -218,6 +303,16 @@ Column {
 
             }
 
+            ReadableText {
+                objectName: "airspy_" + modelData.key + "Error"
+                width: parent.width
+                visible: text.length > 0
+                text: parent.error
+                wrapMode: Text.Wrap
+                color: Theme.alert
+                font.pixelSize: Theme.fontSize(12)
+            }
+
         }
 
     }
@@ -241,7 +336,7 @@ Column {
             width: panel.width
             visible: modelData.key === "bias_tee" ? !panel.gainsOnly : panel.gainMode === "manual"
             title: modelData.label
-            checked: panel.setting(modelData.key, 0) === true || String(panel.setting(modelData.key, 0)) === "1" || String(panel.setting(modelData.key, 0)) === "true"
+            checked: panel.switchOn(panel.setting(modelData.key, 0))
             onToggled: function(on) {
                 panel.edited(modelData.key, on ? "1" : "0");
             }

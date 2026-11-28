@@ -404,6 +404,31 @@ Item {
             model.ranges = original;
             loader.item.sourceType = "usb";
         }
+        // A-B6: the Airspy gain text the range shows is what it saves; an emptied index holds Save with its reason.
+        function test_range_editor_holds_an_emptied_airspy_gain() {
+            loader.item.sessionActive = false;
+            loader.item.sourceType = "airspy";
+            var original = model.ranges;
+            var editor = findChild(loader.item, "signalSearchRangeEditor");
+            editor.openFor(0, Object.assign(model.defaultRange(), {airspyGainSet: true,
+                airspy: {gain_mode: "sensitivity", sensitivity_gain: 10}}));
+            waitForRendering(editor);
+            var gain = findChild(editor, "airspy_sensitivity_gain");
+            verify(gain !== null && gain.visible);
+            gain.forceActiveFocus();
+            gain.text = "";
+            findChild(editor, "searchRangeSave").activate();
+            verify(editor.visible, "Save is held");
+            compare(editor.errorText, "Enter an index from 0 to 21.");
+            compare(JSON.stringify(model.ranges), JSON.stringify(original), "nothing saved");
+            gain.forceActiveFocus();
+            gain.text = "4";
+            findChild(editor, "searchRangeSave").activate();
+            tryCompare(editor, "visible", false);
+            compare(String(model.ranges[0].airspy.sensitivity_gain), "4");
+            model.ranges = original;
+            loader.item.sourceType = "usb";
+        }
         // Every field the editor fills counts, including a selector's choice.
         function test_range_editor_counts_every_field() {
             loader.item.sessionActive = false;

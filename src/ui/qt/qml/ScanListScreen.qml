@@ -479,6 +479,11 @@ Rectangle {
             showValidation(field.error, field);
             return false;
         }
+        // A-B4, A-B6: the Airspy's serial and the gain text its fields show.
+        if (draft.sourceType === "airspy" && !scanAirspy.valid) {
+            showValidation(scanAirspy.invalidText(), scanAirspy.invalidInput());
+            return false;
+        }
         return true;
     }
 
@@ -974,7 +979,7 @@ Rectangle {
                     id: rtlSerialField
                     objectName: "scanRtlSerial"
                     width: parent.width
-                    label: qsTr("Serial (empty selects first device)")
+                    label: qsTr("Serial (empty selects any available dongle)")
                     mono: true
                     text: screen.draft.rtlSerial || ""
                     error: Util.rtlSerialError(text)

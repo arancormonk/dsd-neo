@@ -105,5 +105,46 @@ Item {
             tc.wizard.commit()
             compare(savedSystems.get(tc.savedRow).rememberTalkgroups, true)
         }
+
+        // A-B6: on an Airspy the gain text shown is what Save takes; an emptied index holds the tune step and Save
+        // rather than saving the old gain.
+        function test_06_airspy_visible_gain_text_holds_save() {
+            tc.wizard.sourceType = "airspy"
+            tc.wizard.airspySettings = {gain_mode: "manual", lna_gain: 12}
+            tc.wizard.advancedOpen = true
+            tc.wizard.step = 1
+            verify(tc.wizard.stepValid(), "a valid gain")
+            var gain = findChild(tc.wizard, "airspy_lna_gain")
+            verify(gain !== null)
+            gain.text = ""
+            verify(!tc.wizard.stepValid(), "an emptied gain holds the tune step")
+            tc.wizard.step = 2
+            tc.wizard.nameText = "Airspy gain"
+            verify(!tc.wizard.stepValid(), "and the final step")
+            var before = savedSystems.count
+            tc.wizard.commit()
+            compare(savedSystems.count, before, "nothing saved")
+            gain.text = "7"
+            tc.wizard.commit()
+            compare(savedSystems.count, before + 1)
+            tc.savedRow = savedSystems.count - 1
+            compare(String(savedSystems.get(tc.savedRow).airspy.lna_gain), "7", "the gain shown is the gain saved")
+        }
+
+        // A-B4: an Airspy serial is empty or 16 hex digits; another shape holds Save.
+        function test_07_airspy_serial_shape_holds_save() {
+            tc.wizard.sourceType = "airspy"
+            tc.wizard.advancedOpen = true
+            var serial = findChild(tc.wizard, "airspy_serial")
+            verify(serial !== null)
+            serial.text = "0x1234"
+            tc.wizard.step = 2
+            tc.wizard.nameText = "Airspy serial"
+            verify(!tc.wizard.stepValid())
+            var before = savedSystems.count
+            tc.wizard.commit()
+            compare(savedSystems.count, before)
+            serial.text = ""
+        }
     }
 }

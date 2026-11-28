@@ -906,6 +906,37 @@ Item {
             compare(screen.fingerprint(), screen.initialDraft);
         }
 
+        // A-B4, A-B6: an Airspy list saves only the serial and gain text its fields show as valid: an emptied
+        // index or a serial of another shape holds Save, with the field's own reason, rather than keep the old
+        // value or wait on a device that never matches.
+        function test_airspy_fields_hold_save_data() {
+            return [{tag: "emptied gain", field: "airspy_sensitivity_gain", text: "", error: "Enter an index from 0 to 21."},
+                    {tag: "gain out of range", field: "airspy_sensitivity_gain", text: "22", error: "Enter an index from 0 to 21."},
+                    {tag: "0x serial", field: "airspy_serial", text: "0x1234",
+                     error: "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy."}];
+        }
+        function test_airspy_fields_hold_save(data) {
+            edit("scanListName", "Airspy fields");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy", airspy: {gain_mode: "sensitivity", sensitivity_gain: 9}});
+            var controls = findChild(screen, "scanAirspyControls");
+            var field = findChild(controls, data.field);
+            verify(field !== null);
+            field.forceActiveFocus();
+            field.text = data.text;
+            screen.save();
+            compare(closedSpy.count, 0, "Save is held");
+            compare(scanLists.count, 0);
+            compare(screen.validationText, data.error);
+            screen.saveDraft();
+            compare(scanLists.count, 0, "so is Save as draft");
+            field.forceActiveFocus();
+            field.text = data.field === "airspy_serial" ? "0123456789ABCDEF" : "12";
+            screen.save();
+            compare(closedSpy.count, 1, screen.validationText);
+            compare(scanLists.get(0).airspy[data.field.substring(7)], data.field === "airspy_serial" ? "0123456789ABCDEF" : "12");
+        }
+
         function test_advanced_hidden_by_default_and_keyboard_accessible() {
             verify(!control("scanAdvancedBody").visible);
             var toggle = control("scanAdvancedToggle");
