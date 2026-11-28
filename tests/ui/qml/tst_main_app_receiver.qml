@@ -140,6 +140,7 @@ Item {
                 savedSystems.remove(0);
             while (scanLists.count)
                 scanLists.remove(0);
+            app.scanListOpen = false;
             testContext.useLifecycleHost(false);
         }
 
@@ -308,6 +309,26 @@ Item {
             compare(testContext.lastDeviceAccess().serial, airspyA);
         }
 
+        // Design 7: a companion list a scan's start refuses (a target the app
+        // receiver cannot tune) is the one Edit source opens.
+        function test_refused_companion_is_the_list_edit_opens() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            verify(scanLists.add({name: "Night scan", sourceType: "usb", entries: [
+                {kind: "freq", name: "Simplex", protocol: "p25", freqMhz: "851.5", enabled: true}]}));
+            var primary = scanLists.count - 1;
+            verify(scanLists.add({name: "Low band", sourceType: "usb", entries: [
+                {kind: "freq", name: "Low", protocol: "p25", freqMhz: "10.5", enabled: true}]}));
+            var companion = scanLists.get(scanLists.count - 1).uid;
+            app.startScanBundle(primary, [companion]);
+            compare(decoderHost.sessionState, 0, "refused");
+            verify(app.startError.indexOf("10.500000 MHz") >= 0, app.startError);
+            compare(app.attemptedSource.uid, scanLists.get(primary).uid, "Retry starts the session it was");
+            compare(app.failureRepair(), "item");
+            app.editFailedSource();
+            verify(app.scanListOpen, "the scan-list editor");
+            compare(findChild(app, "scanListScreen").editUid, companion, "on the companion it refused");
+        }
+
         // A-B3: a source the app does not know is refused with its reason, not
         // ignored or started as a file.
         function test_unknown_source_is_refused_data() {
@@ -450,18 +471,26 @@ Item {
             compare(decoderHost.sessionState, 0, "a late grant starts nothing");
         }
 
-        // A change that leaves the waiting start on the receiver it asked for keeps the wait.
+        // A change of the stored receiver that leaves the waiting start on the
+        // receiver it asked for keeps the wait: another kind's fields than the
+        // app dongle's (its RTL-TCP server), as a restore or another editor
+        // leaves them. A change that moves it drops the wait (above).
         function test_receiver_change_keeps_a_wait_on_the_same_receiver() {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
-            verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
-            verify(prefs.setAppReceiver({kind: ""}));
-            app.startSystem(addSaved({rtlSerial: "C"}));
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: "C"}));
+            app.startSystem(addSaved({}));
             verify(app.awaitingUsbAccess);
-            // Only the RTL-TCP fields an As saved start never reads.
-            testContext.clearAppReceiver();
-            verify(prefs.setAppReceiver({kind: ""}));
+            compare(testContext.lastDeviceAccess().serial, "C");
+            testContext.storeRawPref("receiver/host", "10.0.0.77");
+            compare(prefs.appReceiver.host, "10.0.0.77", "the stored receiver changed");
+            app.dropStartOnOtherReceiver();
             verify(app.awaitingUsbAccess, "still waiting");
+            verify(app.pendingStart !== null);
+            // And one that moves it, through the same check: dropped.
+            testContext.storeRawPref("receiver/rtlSerial", "D");
+            app.dropStartOnOtherReceiver();
+            verify(!app.awaitingUsbAccess, "another dongle: dropped");
         }
 
         // ---- Edit source: where the failure card mends the attempt ----

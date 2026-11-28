@@ -1399,6 +1399,30 @@ check_executor_stop_edges() {
               "stop edges: failed during the USB wait cancels");
     }
     {
+        // Issue #924: a new app receiver drops the start waiting on USB access, the user's own choice as another
+        // start is: the roam is cancelled with no recovery notice.
+        Rig rig;
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        rig.roaming.startPlan(rig.roamId());
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        rig.roaming.cancel("receiver");
+        check(rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.transactionActive()
+                  && rig.roaming.recoveryNotice().isEmpty(),
+              "stop edges: a receiver change during the USB wait cancels, silently");
+    }
+    {
+        // The same wait given up for a reason that is no user decision leaves the notice: listening stopped.
+        Rig rig;
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        rig.roaming.startPlan(rig.roamId());
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        rig.roaming.cancel("turn");
+        check(rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "stop edges: a wait given up for no user decision leaves the notice");
+    }
+    {
         // Waiting for a call, the session stops (the user's Stop from the notification): the switch never starts.
         Rig rig;
         rig.running();

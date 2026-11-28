@@ -677,7 +677,8 @@ Item {
         }
 
         // Issue #924 (design 5): a new app receiver during the roam's USB wait
-        // ends the roam, and a grant that lands later starts nothing.
+        // ends the roam, as the user's own choice: no notice, and a grant that
+        // lands later starts nothing.
         function test_14b_receiver_change_during_the_usb_wait_ends_the_roam() {
             while (savedSystems.count)
                 savedSystems.remove(0);
@@ -692,9 +693,10 @@ Item {
             verify(!siteRoaming.transactionActive, "the roam ends");
             verify(!app.awaitingUsbAccess, "its wait is dropped");
             compare(app.pendingStartRoam, null);
+            compare(siteRoaming.recoveryNotice, "", "the user's own choice: no notice");
+            verify(!roamNotice().visible);
             testContext.setDongleStatus(true, 0, "");
             compare(decoderHost.sessionState, 0, "a later grant starts nothing");
-            siteRoaming.clearRecoveryNotice();
         }
 
         // Issue #924 (D6): roaming keys on the stored sites, so with an app

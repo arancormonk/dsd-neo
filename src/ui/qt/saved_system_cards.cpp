@@ -376,7 +376,7 @@ mark_shared_titles(QList<Card>& cards, bool appReceiverSet) {
         card.sharedTitle = titles.value(keys.at(i)) > 1;
         const bool saved = appReceiverSet && !card.receiver.isEmpty();
         card.receiverLabel = !card.sharedTitle ? QString()
-                             : saved           ? QStringLiteral("Saved on %1").arg(card.receiver)
+                             : saved           ? SavedSystemCards::tr("Saved on %1").arg(card.receiver)
                                                : card.receiver;
     }
 }
