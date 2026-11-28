@@ -1903,6 +1903,112 @@ test_compact_view_pref() {
     stored.remove(key);
 }
 
+/* Issue #924: the app receiver. As saved until a whole valid choice is stored in one write; each kind's fields kept
+   apart; the Airspy settings one compact JSON object; anything stored that fails its kind's rules reads as damaged,
+   never as any receiver. The accepted session's receiver is its own device-local JSON object. */
+void
+test_app_receiver_pref() {
+    QSettings stored = prefs_file();
+    for (const char* key : {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy",
+                            "listen/acceptedStartReceiver"}) {
+        stored.remove(QLatin1String(key));
+    }
+    {
+        AppPrefs prefs;
+        const QVariantMap fresh = prefs.appReceiver();
+        expect("the app receiver starts As saved",
+               fresh.value("kind").toString().isEmpty() && !fresh.value("damaged").toBool()
+                   && fresh.value("port").toInt() == 1234 && fresh.value("airspy").toMap().isEmpty());
+        int changes = 0;
+        QObject::connect(&prefs, &AppPrefs::appReceiverChanged, &prefs, [&changes]() { ++changes; });
+        expect("an unknown kind is refused", !prefs.setAppReceiver({{"kind", "soapy"}}) && changes == 0
+                                                 && !stored.contains(QStringLiteral("receiver/kind")));
+        expect("an endpoint the rule refuses is refused",
+               !prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2:1234"}, {"port", 1234}})
+                   && !stored.contains(QStringLiteral("receiver/host")));
+        expect("its error names the host",
+               prefs.appReceiverError({{"kind", "rtltcp"}, {"host", "my host"}, {"port", 1234}})
+                   == QStringLiteral("Enter a host name or IPv4 address."));
+        expect("a port of 1e3 names the port",
+               prefs.appReceiverError({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", "1e3"}})
+                   == QStringLiteral("Enter a port from 1 to 65535."));
+        expect("an Airspy serial of 0x... is refused",
+               !prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", "0x1234"}}}}));
+        expect("an RTL serial no spec carries is refused",
+               !prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "A:B"}}));
+        expect("nothing refused notified", changes == 0);
+
+        expect("a usb choice is stored", prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
+        QVariantMap now = prefs.appReceiver();
+        expect("it reads back", now.value("kind") == QStringLiteral("usb")
+                                    && now.value("rtlSerial") == QStringLiteral("00000102") && changes == 1);
+        expect("storing it again does not notify",
+               prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}) && changes == 1);
+        expect("an rtl_tcp choice is stored, the host trimmed",
+               prefs.setAppReceiver(
+                   {{"kind", "rtltcp"}, {"rtlSerial", "ignored"}, {"host", " 192.168.1.5 "}, {"port", "1235"}}));
+        now = prefs.appReceiver();
+        expect("the rtl_tcp fields read back, the usb serial kept",
+               now.value("kind") == QStringLiteral("rtltcp") && now.value("host") == QStringLiteral("192.168.1.5")
+                   && now.value("port").toInt() == 1235 && now.value("rtlSerial") == QStringLiteral("00000102"));
+        const QVariantMap airspy{{"serial", "3A2B4C5D6E7F8091"}, {"bias_tee", "on"},      {"gain_mode", "Linearity"},
+                                 {"linearity_gain", 12},         {"sample_rate", "auto"}, {"actual_rate", 3000000}};
+        expect("an Airspy choice is stored", prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", airspy}}));
+        expect("the Airspy settings are one compact JSON object, canonical, known keys only",
+               stored.value(QStringLiteral("receiver/airspy")).toString()
+                   == QStringLiteral("{\"bias_tee\":\"1\",\"gain_mode\":\"linearity\",\"linearity_gain\":\"12\","
+                                     "\"sample_rate\":\"0\",\"serial\":\"3A2B4C5D6E7F8091\"}"));
+        now = prefs.appReceiver();
+        expect("the Airspy choice reads back with the other kinds' fields kept",
+               now.value("kind") == QStringLiteral("airspy")
+                   && now.value("airspy").toMap().value("serial") == QStringLiteral("3A2B4C5D6E7F8091")
+                   && now.value("host") == QStringLiteral("192.168.1.5")
+                   && now.value("rtlSerial") == QStringLiteral("00000102") && !now.value("damaged").toBool());
+        expect("As saved is stored as no kind, the fields kept",
+               prefs.setAppReceiver({{"kind", ""}}) && !stored.contains(QStringLiteral("receiver/kind"))
+                   && prefs.appReceiver().value("host") == QStringLiteral("192.168.1.5"));
+        prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", airspy}});
+        const QVariantMap accepted{{"kind", "usb"}, {"rtlSerial", "B"}};
+        prefs.setAcceptedStartReceiver(accepted);
+        expect("the accepted receiver reads back", prefs.acceptedStartReceiver() == accepted);
+    }
+    {
+        AppPrefs reloaded;
+        expect("the app receiver persists", reloaded.appReceiver().value("kind") == QStringLiteral("airspy")
+                                                && !reloaded.appReceiver().value("damaged").toBool());
+        expect("the accepted receiver persists",
+               reloaded.acceptedStartReceiver().value("rtlSerial") == QStringLiteral("B"));
+        expect("the receiver keys are portable, the accepted receiver device-local",
+               AppPrefs::portableKeys().contains(QStringLiteral("receiver/kind"))
+                   && AppPrefs::portableKeys().contains(QStringLiteral("receiver/airspy"))
+                   && AppPrefs::portableKeys().contains(QStringLiteral("receiver/port"))
+                   && !AppPrefs::portableKeys().contains(QStringLiteral("listen/acceptedStartReceiver")));
+        stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"serial\":"));
+        expect("malformed Airspy JSON reads as damaged", reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"serial\":\"0x12\"}"));
+        expect("a stored Airspy serial no Airspy matches reads as damaged",
+               reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/airspy"), QStringLiteral("{\"lna_gain\":\"99\"}"));
+        expect("a stored Airspy gain the engine refuses reads as damaged",
+               reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/kind"), QStringLiteral("rtltcp"));
+        stored.setValue(QStringLiteral("receiver/port"), QStringLiteral("1e3"));
+        expect("a stored rtl_tcp port of 1e3 reads as damaged", reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/kind"), QStringLiteral("soapy"));
+        expect("an unknown stored kind reads as damaged", reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("receiver/kind"), QString());
+        expect("As saved is never damaged by another kind's fields", !reloaded.appReceiver().value("damaged").toBool());
+        stored.setValue(QStringLiteral("listen/acceptedStartReceiver"), QStringLiteral("[1]"));
+        expect("an accepted receiver that is no object reads as none", reloaded.acceptedStartReceiver().isEmpty());
+        reloaded.setAcceptedStartReceiver({});
+        expect("clearing the accepted receiver removes it", !stored.contains("listen/acceptedStartReceiver"));
+    }
+    for (const char* key : {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy",
+                            "listen/acceptedStartReceiver"}) {
+        stored.remove(QLatin1String(key));
+    }
+}
+
 /* Issue #646: the Listen tab last chosen, one of three ids, Systems for anything else. */
 void
 test_listen_section_pref() {
@@ -3738,6 +3844,9 @@ test_prefs_key_table(void) {
         {"squelch", QStringLiteral("auto+14"), "radio/squelch"},
         // Issue #901: compact view.
         {"compactView", true, "ui/compactView"},
+        // Issue #924: the accepted session's receiver.
+        {"acceptedStartReceiver", QVariantMap{{QStringLiteral("kind"), QStringLiteral("usb")}},
+         "listen/acceptedStartReceiver"},
     };
     QStringList covered;
     int writable = 0;
@@ -3778,6 +3887,34 @@ test_prefs_key_table(void) {
         expect("setLocationFix writes exactly the four location keys", got == want);
         covered.append(want);
     }
+
+    // Issue #924: the app receiver writes its kind and the chosen kind's own fields together.
+    const struct {
+        QVariantMap choice;
+        QStringList keys;
+    } receivers[] = {
+        {{{"kind", "usb"}, {"rtlSerial", "00000102"}}, {"receiver/kind", "receiver/rtlSerial"}},
+        {{{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1235}},
+         {"receiver/host", "receiver/kind", "receiver/port"}},
+        {{{"kind", "airspy"}, {"airspy", QVariantMap{{"bias_tee", "1"}}}}, {"receiver/airspy", "receiver/kind"}},
+    };
+
+    for (const auto& receiver : receivers) {
+        clear_prefs_file();
+        {
+            AppPrefs prefs;
+            expect("the receiver choice is stored", prefs.setAppReceiver(receiver.choice));
+        }
+        QSettings f = prefs_file();
+        f.sync();
+        QStringList got = f.allKeys();
+        got.sort();
+        expect(qPrintable(QStringLiteral("the %1 receiver writes exactly its keys")
+                              .arg(receiver.choice.value("kind").toString())),
+               got == receiver.keys);
+        covered.append(receiver.keys);
+    }
+    covered.removeDuplicates();
     // The legacy keep-awake switch is read, never written: pin it through the migration.
     clear_prefs_file();
     {
@@ -3803,6 +3940,9 @@ test_prefs_key_table(void) {
             prefs.setProperty(pin.property, pin.value);
         }
         prefs.setLocationFix(1.5, 2.5, QDateTime::currentMSecsSinceEpoch(), 7.0);
+        for (const auto& receiver : receivers) {
+            prefs.setAppReceiver(receiver.choice);
+        }
     }
     QSettings file = prefs_file();
     file.sync();
@@ -3818,6 +3958,7 @@ test_prefs_key_table(void) {
     const QStringList wantLocal = {
         QStringLiteral("listen/acceptedStartCompanions"),
         QStringLiteral("listen/acceptedStartKind"),
+        QStringLiteral("listen/acceptedStartReceiver"),
         QStringLiteral("listen/acceptedStartTargets"),
         QStringLiteral("listen/acceptedStartUid"),
         QStringLiteral("listen/lastStartedCompanions"),
@@ -4846,6 +4987,7 @@ main(int argc, char** argv) {
     test_listen_section_pref();
     test_systems_sort_pref();
     test_compact_view_pref();
+    test_app_receiver_pref();
     test_roaming_prefs();
     test_map_prefs();
     test_hangtime_unreadable_value();

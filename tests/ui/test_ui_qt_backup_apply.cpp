@@ -670,8 +670,13 @@ make_old(TestHost& host, const Backup& b, const QString& external) {
     }
     dsd_app_signal_search_store_close();
     // Issue #801: shortcuts pinned before the restore, which the backup (taken without any) does not carry.
-    expect("old settings", dsd_qt::AppPrefs::replacePortable(
-                               {{"rr/username", "someone"}, {"tuner/gainDb", "12"}, {"listen/pinned", kOldPins}}));
+    // Issue #924: an app receiver chosen before the restore, which the backup (taken without one) does not carry.
+    expect("old settings", dsd_qt::AppPrefs::replacePortable({{"rr/username", "someone"},
+                                                              {"tuner/gainDb", "12"},
+                                                              {"listen/pinned", kOldPins},
+                                                              {"receiver/kind", "rtltcp"},
+                                                              {"receiver/host", "10.0.2.2"},
+                                                              {"receiver/port", 1235}}));
 
     old.groupsDest = free_name(b.groups);
     old.srcDest = free_name(b.src);
@@ -1311,15 +1316,23 @@ test_clean_apply(TestHost& host, const Backup& b, const Old& old) {
         prefs.setLastStartedCompanions({"hospital-uid"});
         // Issue #646: the Listen tab this device last showed, which no backup carries.
         prefs.setListenSection("scanLists");
+        // Issue #924: the receiver the running session was accepted on, this device's.
+        prefs.setAcceptedStartReceiver({{"kind", "usb"}, {"rtlSerial", "B"}});
     }
     Faults seen;
     const ApplyResult result = apply(&seen);
     expect("a clean apply applies", result.outcome == ApplyOutcome::Applied && result.reason.isEmpty());
     {
-        const dsd_qt::AppPrefs prefs;
+        dsd_qt::AppPrefs prefs;
         expect("a restore forgets the scan session's other lists",
                prefs.acceptedStartCompanions().isEmpty() && prefs.lastStartedCompanions().isEmpty());
         expect("a backup without pinned shortcuts restores none", prefs.pinned().isEmpty());
+        expect("a backup without an app receiver restores As saved",
+               prefs.appReceiver().value("kind").toString().isEmpty() && !prefs.appReceiver().value("damaged").toBool()
+                   && prefs.appReceiver().value("host").toString().isEmpty());
+        expect("a restore keeps the accepted session's receiver",
+               prefs.acceptedStartReceiver().value("rtlSerial").toString() == "B");
+        prefs.setAcceptedStartReceiver({});
         expect("a restore keeps this device's Listen tab", prefs.listenSection() == "scanLists");
     }
     expect("the result carries the summary",
@@ -1460,6 +1473,8 @@ test_io_failures_roll_back(const Backup& b, const Old& old) {
                    prefs.acceptedStartCompanions() == QStringList{"hospital-uid"});
             expect(what + ": the pinned shortcuts are back",
                    prefs.pinned().size() == 2 && prefs.pinned().first().toMap().value("kind") == "search");
+            expect(what + ": the app receiver is back", prefs.appReceiver().value("kind").toString() == "rtltcp"
+                                                            && prefs.appReceiver().value("port").toInt() == 1235);
             prefs.setAcceptedStartCompanions({});
         }
         check_failed_state(qUtf8Printable(what), old);

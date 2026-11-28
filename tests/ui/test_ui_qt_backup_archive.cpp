@@ -79,6 +79,8 @@ int g_failures = 0;
 
 /** The isolated data root's name starts with this, as main() sets the application name. */
 constexpr char kRootMarker[] = "dsd-neo-backup-archive-";
+// Issue #924: the app receiver's Airspy settings, as AppPrefs stores them (one compact JSON object).
+constexpr char kReceiverAirspy[] = R"({"bias_tee":"1","serial":"3A2B4C5D6E7F8091"})";
 
 void
 expect(const char* what, bool ok) {
@@ -567,7 +569,9 @@ populate(TestHost& host) {
                                                                          {"explore/sourceType", "airspy"},
                                                                          {"search/sourceType", "rtltcp"},
                                                                          {"search/host", "10.0.2.2"},
-                                                                         {"search/port", 1235}}));
+                                                                         {"search/port", 1235},
+                                                                         {"receiver/kind", "airspy"},
+                                                                         {"receiver/airspy", kReceiverAirspy}}));
     // Issue #646: the Listen tab this device last showed, which stays on it.
     dsd_qt::AppPrefs().setListenSection("explore");
     dsd_qt::AppPrefs().setSystemsSort("nearest");
@@ -833,6 +837,10 @@ test_round_trip(const Fixture& f) {
                && parsed.prefs.value("search/sourceType").toString() == "rtltcp"
                && parsed.prefs.value("search/host").toString() == "10.0.2.2"
                && parsed.prefs.value("search/port").toInt() == 1235);
+    // Issue #924: the app receiver travels with the backup, its Airspy settings as the JSON text they were stored as.
+    expect("the app receiver travels with the backup",
+           parsed.prefs.value("receiver/kind").toString() == "airspy"
+               && parsed.prefs.value("receiver/airspy").toString() == QLatin1String(kReceiverAirspy));
     expect("the pinned shortcuts travel with the backup",
            snapshot.prefs.value("listen/pinned").toString() == f.pinned
                && parsed.prefs.value("listen/pinned").toString() == f.pinned);
