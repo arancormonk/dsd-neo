@@ -106,6 +106,36 @@ Item {
             compare(savedSystems.get(tc.savedRow).rememberTalkgroups, true)
         }
 
+        // A-B1: an rtl_tcp or TCP audio host the field marks invalid (a host with its port, a space, a URL) or a port
+        // outside 1-65535 holds the source step and the final Save: saved, it connected to the wrong port and tuned
+        // nothing, with no error.
+        function test_05_endpoint_rule_holds_source_step_and_save_data() {
+            return [{tag: "rtltcp host:port", source: "rtltcp", host: "192.168.1.10:1234", port: "1234", ok: false},
+                    {tag: "rtltcp space", source: "rtltcp", host: "my host", port: "1234", ok: false},
+                    {tag: "rtltcp url", source: "rtltcp", host: "http://x", port: "1234", ok: false},
+                    {tag: "rtltcp empty", source: "rtltcp", host: "", port: "1234", ok: false},
+                    {tag: "rtltcp port 0", source: "rtltcp", host: "10.0.2.2", port: "0", ok: false},
+                    {tag: "rtltcp port 1e3", source: "rtltcp", host: "10.0.2.2", port: "1e3", ok: false},
+                    {tag: "tcp host:port", source: "tcp", host: "192.168.1.10:1234", port: "7355", ok: false},
+                    {tag: "rtltcp valid", source: "rtltcp", host: " sdr-box.local ", port: "1234", ok: true},
+                    {tag: "tcp valid", source: "tcp", host: "127.0.0.1", port: "7355", ok: true}];
+        }
+        function test_05_endpoint_rule_holds_source_step_and_save(data) {
+            tc.wizard.sourceType = data.source
+            tc.wizard.hostText = data.host
+            tc.wizard.portText = data.port
+            compare(tc.wizard.step, 0)
+            compare(tc.wizard.stepValid(), data.ok, "the source step")
+            tc.wizard.step = 2
+            tc.wizard.nameText = "Endpoint " + data.tag
+            compare(tc.wizard.stepValid(), data.ok, "the final step")
+            var before = savedSystems.count
+            tc.wizard.commit()
+            compare(savedSystems.count, before + (data.ok ? 1 : 0), "commit() saves only a usable endpoint")
+            if (data.ok)
+                tc.savedRow = savedSystems.count - 1
+        }
+
         // A-B6: on an Airspy the gain text shown is what Save takes; an emptied index holds the tune step and Save
         // rather than saving the old gain.
         function test_06_airspy_visible_gain_text_holds_save() {

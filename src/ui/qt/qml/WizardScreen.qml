@@ -637,6 +637,13 @@ Item {
         return /^[0-9]+$/.test(portText) && p >= 1 && p <= 65535;
     }
 
+    // A-B1: an rtl_tcp server or TCP audio source by the one endpoint rule
+    // the start applies (sessionArgs.endpointError()): a host the field marks
+    // invalid, saved, connected to the wrong port and tuned nothing.
+    function endpointValid() {
+        return (sourceType !== "rtltcp" && sourceType !== "tcp") || sessionArgs.endpointError(hostText, portText).length === 0;
+    }
+
     // A-B4, A-B6: an Airspy's serial and the gain text its fields show.
     function airspyValid() {
         return sourceType !== "airspy" || wizardAirspy.valid;
@@ -688,7 +695,7 @@ Item {
     function stepValid() {
         if (step === 0) {
             if (sourceType === "rtltcp" || sourceType === "tcp")
-                return hostText.length > 0 && portValid();
+                return endpointValid();
             if (sourceType === "udp")
                 return portValid();
             if (sourceType === "file")
@@ -700,9 +707,9 @@ Item {
         // capture can: not until another chip is picked. Nor on a radio whose
         // bandwidth cannot filter the AM channel, or that cannot decode TETRA.
         if (step === 1)
-            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
+            return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && endpointValid() && encryptionValid && (!radioSource || sessionArgs.freqValid(freqText))
                 && decodeFlagRunsHere(decodeFlag) && amBandwidthError().length === 0 && tetraRateError().length === 0;
-        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && encryptionValid && nameText.trim().length > 0;
+        return hangtimeValid() && gainValid() && ppmValid() && rtlSerialValid() && airspyValid() && endpointValid() && encryptionValid && nameText.trim().length > 0;
     }
 
     // Whether @a sys still tunes what the import answered (@a imported): only
@@ -750,7 +757,7 @@ Item {
     }
 
     function commit() {
-        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !encryptionValid || replayPending)
+        if (!hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
         var sys = {
             name: nameText.trim(),
@@ -1148,7 +1155,8 @@ Item {
                         id: hostField
                         label: qsTr("Host")
                         nextField: portField
-                        error: text.trim().length && /^[A-Za-z0-9_.-]+$/.test(text.trim()) ? "" : qsTr("Enter a host name or IPv4 address.")
+                        // The host's half of the endpoint rule (A-B1).
+                        error: sessionArgs.endpointError(text, "1")
                         width: parent.width
                         mono: true
                         text: "192.168.1.10"
@@ -1172,7 +1180,8 @@ Item {
                         id: portField
                         objectName: "wizardPortField"
                         label: qsTr("Port")
-                        error: /^[0-9]+$/.test(text) && Number(text) >= 1 && Number(text) <= 65535 ? "" : qsTr("Enter a port from 1 to 65535.")
+                        // The port's half of the endpoint rule (A-B1).
+                        error: sessionArgs.endpointError("localhost", text)
                         width: parent.width
                         mono: true
                         text: "1234"

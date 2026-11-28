@@ -429,6 +429,33 @@ Item {
             model.ranges = original;
             loader.item.sourceType = "usb";
         }
+        // A-B1: an rtl_tcp server the start could not use is refused before the ranges are armed: no arm, no start,
+        // and the endpoint rule's reason. Number() read "1e3" as port 1000 and any host passed.
+        function test_start_checks_the_endpoint_before_arming_data() {
+            return [{tag: "host:port", host: "192.168.1.10:1234", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "space", host: "my host", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "empty host", host: "", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "port 1e3", host: "10.0.2.2", port: "1e3", error: "Enter a port from 1 to 65535."},
+                    {tag: "port 0", host: "10.0.2.2", port: "0", error: "Enter a port from 1 to 65535."},
+                    {tag: "port 65536", host: "10.0.2.2", port: "65536", error: "Enter a port from 1 to 65535."},
+                    {tag: "valid", host: " sdr.local ", port: "01234", error: ""}];
+        }
+        function test_start_checks_the_endpoint_before_arming(data) {
+            var screen = loader.item;
+            screen.sessionActive = false;
+            screen.seed("rtltcp", data.host, 1234);
+            findChild(screen, "searchPort").text = data.port;
+            model.arms = 0;
+            started.clear();
+            refused.clear();
+            screen.startSearch();
+            compare(model.arms, data.error.length ? 0 : 1, "armed only for a usable endpoint");
+            compare(started.count, data.error.length ? 0 : 1);
+            compare(refused.count, data.error.length ? 1 : 0);
+            compare(screen.localFailure, data.error);
+            if (!data.error.length)
+                compare(started.signalArguments[0][2], 1234, "the port as a decimal number");
+        }
         // Every field the editor fills counts, including a selector's choice.
         function test_range_editor_counts_every_field() {
             loader.item.sessionActive = false;

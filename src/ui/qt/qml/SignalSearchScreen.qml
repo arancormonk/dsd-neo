@@ -165,6 +165,14 @@ Item {
     function startSearch() {
         if (!searchModel)
             return;
+        // A-B1: an rtl_tcp server by the start's own endpoint rule, before the
+        // ranges are armed: Number() read "1e3" as port 1000, and any host passed.
+        var endpoint = sourceType === "rtltcp" ? sessionArgs.endpointError(host, portField.text) : "";
+        if (endpoint.length) {
+            localFailure = endpoint;
+            startRefused();
+            return;
+        }
         var error = searchModel.arm();
         if (error.length) {
             localFailure = error;
@@ -173,7 +181,7 @@ Item {
         }
         var ranges = searchModel.ranges.filter(function (r) { return r.enabled; });
         localFailure = "";
-        start(sourceType, host, Number(portField.text), ranges[0].startMHz);
+        start(sourceType, host, parseInt(portField.text.trim(), 10), ranges[0].startMHz);
     }
     function act(action) {
         if (searchModel)

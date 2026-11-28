@@ -67,13 +67,9 @@ Item {
         originalDraft = draftValue();
     }
 
-    function portValid() {
-        var p = Number(portText);
-        return /^[0-9]+$/.test(portText) && p >= 1 && p <= 65535;
-    }
-
     function ready() {
-        if (needsHost && (!/^[A-Za-z0-9_.-]+$/.test(hostText.trim()) || !portValid()))
+        // The start's own endpoint rule (A-B1), as the wizard and Signal search apply it.
+        if (needsHost && sessionArgs.endpointError(hostText, portText).length > 0)
             return false;
         return sessionArgs.freqValid(freqText);
     }
@@ -190,7 +186,7 @@ Item {
                     id: hostField
                     label: qsTr("Host")
                     nextField: portField
-                    error: text.trim().length && /^[A-Za-z0-9_.-]+$/.test(text.trim()) ? "" : qsTr("Enter a host name or IPv4 address.")
+                    error: sessionArgs.endpointError(text, "1")
 
                     width: parent.width
                     mono: true
@@ -201,7 +197,7 @@ Item {
                 PlexTextField {
                     id: portField
                     label: qsTr("Port")
-                    error: /^[0-9]+$/.test(text) && Number(text) >= 1 && Number(text) <= 65535 ? "" : qsTr("Enter a port from 1 to 65535.")
+                    error: sessionArgs.endpointError("localhost", text)
 
                     width: parent.width
                     mono: true

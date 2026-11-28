@@ -939,7 +939,8 @@ Rectangle {
                     nextField: portField
                     mono: true
                     text: screen.draft.host || ""
-                    error: text.trim().length && /^[A-Za-z0-9_.-]+$/.test(text.trim()) ? "" : qsTr("Enter a host name or IPv4 address.")
+                    // The host's half of the endpoint rule (A-B1).
+                    error: sessionArgs.endpointError(text, "1")
                     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                     input.onTextEdited: screen.draft.host = text
                 }
