@@ -33,6 +33,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
@@ -509,6 +510,28 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     // Gate r3 H5: the late refusal at start names the list too, which Edit opens.
     const QVariantMap late = starter.startLists({first, second}, nullptr);
     check(!late.value("ok").toBool() && late.value("uid") == "bundle-b" && late.value("category") == "item");
+    {
+        // Gate r4 K2: a list that fails only when its CSV is written (its folder is a regular file here) is named too.
+        QVariantMap joinable = second;
+        joinable.remove("gainDb");
+        const QString folder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 2)).absolutePath();
+        QDir(folder).removeRecursively();
+        check(QDir().mkpath(QFileInfo(folder).absolutePath()));
+        QFile blocker(folder);
+        check(blocker.open(QIODevice::WriteOnly) && blocker.write("x") == 1);
+        blocker.close();
+        const QVariantMap unwritten = starter.startLists({first, joinable}, nullptr);
+        check(!unwritten.value("ok").toBool() && unwritten.value("uid") == "bundle-b");
+        check(QFile::remove(folder));
+        // Gate r4 K8: a bundle of more lists than one session scans is refused before any of them is looked at.
+        QStringList many;
+        for (int i = 0; i < DSD_TRUNK_SCAN_MAX_LISTS; ++i) {
+            many << QStringLiteral("bundle-b");
+        }
+        const QVariantMap tooMany = starter.preflightBundle("bundle-a", many);
+        check(tooMany.value("uid") == "bundle-a"
+              && tooMany.value("message").toString().contains(QString::number(DSD_TRUNK_SCAN_MAX_LISTS)));
+    }
     const QString csvFolder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 1)).absolutePath();
     check(!QDir(csvFolder).exists() || QDir(csvFolder).entryList(QDir::Files).isEmpty());
     refused = starter.preflightBundle("bundle-a", {"gone"});

@@ -7219,6 +7219,41 @@ class Setup : public QObject {
                                                     stand != nullptr ? stand : m_scan_list_starter);
     }
 
+    /** @brief Issue #924 (gate r4 R22): which receiver an argv the fixture's host was handed opens, for tests to check
+     *         what reached the decoder: of its last separate `-i`, {kind "usb", rtlSerial} for an `rtl:` spec (its
+     *         `serial=` field), {kind, host, port} for an rtl_tcp or TCP one, else {kind (the scheme), airspy: {serial}}
+     *         with the last --airspy-serial, either form. The app reads no receiver back from an argv; this is the tests' own reading. */
+    Q_INVOKABLE QVariantMap
+    receiverOfArgs(const QStringList& args) const {
+        const qsizetype at = args.lastIndexOf(QStringLiteral("-i"));
+        if (at < 0 || at + 1 >= args.size()) {
+            return {};
+        }
+        const QStringList fields = args.at(at + 1).split(QLatin1Char(':'));
+        const QString scheme = fields.value(0).toLower();
+        if (scheme == QLatin1String("rtl")) {
+            const QString device = fields.value(1);
+            return {
+                {QStringLiteral("kind"), QStringLiteral("usb")},
+                {QStringLiteral("rtlSerial"), device.startsWith(QLatin1String("serial=")) ? device.mid(7) : QString()}};
+        }
+        if (scheme == QLatin1String("rtltcp") || scheme == QLatin1String("tcp")) {
+            return {{QStringLiteral("kind"), scheme},
+                    {QStringLiteral("host"), fields.value(1)},
+                    {QStringLiteral("port"), fields.value(2).toInt()}};
+        }
+        QString serial;
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            if (args.at(i) == QLatin1String("--airspy-serial") && i + 1 < args.size()) {
+                serial = args.at(i + 1);
+            } else if (args.at(i).startsWith(QLatin1String("--airspy-serial="))) {
+                serial = args.at(i).mid(16);
+            }
+        }
+        return {{QStringLiteral("kind"), scheme},
+                {QStringLiteral("airspy"), QVariantMap{{QStringLiteral("serial"), serial}}}};
+    }
+
     /** @brief Issue #924: remove the app receiver's preference, as a fresh install has none (As saved). */
     Q_INVOKABLE void
     clearAppReceiver() {
@@ -8446,8 +8481,8 @@ class Setup : public QObject {
                                                : kind == QStringLiteral("scan") ? scan_lists->getByUid(uid)
                                                                                 : QVariantMap();
                     // Issue #924 (C3): the receiver the target's start opens now, its kind and its serial.
-                    const QVariantMap receiver = dsd_qt::session_args_start_receiver(
-                        stored, kind == QStringLiteral("scan"), dsd_qt::session_args_prefs(app_prefs));
+                    const QVariantMap receiver =
+                        dsd_qt::session_args_start_receiver(stored, dsd_qt::session_args_prefs(app_prefs));
                     const QString source = receiver.value(QStringLiteral("kind")).toString();
                     const bool receiverMatches =
                         dsd_qt::autoStartKindMatches(source, attachedKind)

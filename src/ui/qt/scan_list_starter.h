@@ -187,8 +187,9 @@ class ScanListStarter : public QObject {
     QVariantMap checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
                            QStringList* warnings) const;
     /* Write each list's CSV (@p paths, in order) and check them together; @p total is their target count. */
+    /* @p uid: the list a failure is about (the first for one across the lists). */
     QString materializeLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
-                             QStringList* paths, int* total) const;
+                             QStringList* paths, int* total, QString* uid) const;
     /* The recording session prepareForStart() began ends when the start did not happen and no session runs. */
     void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
     /* Whether the imported target CSV at @p path has a tetra-dmo-conventional row (hasTetraTargets()), read once per

@@ -848,35 +848,6 @@ session_args_with_scan_hold(const QStringList& args, const QString& targetId) {
 
 namespace {
 
-/* The values the decoder's long-option pass hands option @p name in @p argv, in order ("--name value" and
-   "--name=value"), up to the "--" that ends it, as long_option_tokens() walks it. */
-QStringList
-long_option_values(const QStringList& argv, QLatin1String name) {
-    QStringList values;
-    for (qsizetype i = 0; i < argv.size(); ++i) {
-        const QString& token = argv.at(i);
-        if (token == QLatin1String("--")) {
-            break;
-        }
-        const dsd_cli_long_arity arity = dsd_cli_long_option_arity(token.toUtf8().constData());
-        const bool hasNext = i + 1 < argv.size();
-        const bool takesNext =
-            arity == DSD_CLI_LONG_NEXT
-            || (arity == DSD_CLI_LONG_NEXT_NON_OPTION && hasNext && !argv.at(i + 1).startsWith(QLatin1Char('-')));
-        if (arity != DSD_CLI_LONG_UNKNOWN && long_option_is(token, name)) {
-            if (token.size() > name.size()) {
-                values << token.mid(name.size() + 1);
-            } else if (takesNext && hasNext) {
-                values << argv.at(i + 1);
-            }
-        }
-        if (arity != DSD_CLI_LONG_UNKNOWN && takesNext && hasNext) {
-            ++i;
-        }
-    }
-    return values;
-}
-
 /* The last -i value getopt reads in @p argv, normalized as -i normalizes its scheme (dsd_input_spec_normalize_scheme());
    empty for none. @p replay: whether the long-option pass reads an --iq-replay (either form) there, which the decoder
    opens in place of any -i (dsd_parse_args(); Android's UsbReceiverKind.inputOfArgs() reads it so too). */
@@ -895,123 +866,42 @@ last_input_spec(const QStringList& argv, bool* replay) {
     return QString::fromUtf8(spec);
 }
 
-/* The input schemes -i knows (dsd_input_spec_normalize_scheme()) that receiver_of_args reads no fields of: each is its
-   own kind; any other -i value is a file path. */
-const QStringList&
-other_input_schemes() {
-    static const QStringList schemes{QStringLiteral("pulse"), QStringLiteral("soapy"), QStringLiteral("iqreplay"),
-                                     QStringLiteral("iqtcp"), QStringLiteral("iqudp"), QStringLiteral("m17udp")};
-    return schemes;
-}
-
-/* The Airspy settings @p argv's --airspy-* options leave the session with, each its last value; the serial of an
-   `airspy:serial=` @p fields spec wins over --airspy-serial, as dsd_normalize_airspy_input_spec() takes it. */
-QVariantMap
-airspy_of_args(const QStringList& argv, const QStringList& fields) {
-    QVariantMap airspy;
-    for (const QString& key : app_receiver_airspy_keys()) {
-        QString flag = QStringLiteral("--airspy-") + key;
-        flag.replace(QLatin1Char('_'), QLatin1Char('-'));
-        const QByteArray name = flag.toLatin1();
-        const QStringList values = long_option_values(argv, QLatin1String(name.constData(), name.size()));
-        if (!values.isEmpty()) {
-            airspy.insert(key, values.constLast());
-        }
-    }
-    if (fields.value(1).startsWith(QLatin1String("serial="))) {
-        airspy.insert(QStringLiteral("serial"), fields.value(1).mid(7));
-    }
-    return airspy;
-}
-
 } // namespace
 
 QVariantMap
-session_args_receiver_of_args(const QStringList& argv) {
-    bool replay = false;
-    const QString spec = last_input_spec(argv, &replay);
-    if (spec.isEmpty() && !replay) {
-        return {};
-    }
-    const QStringList fields = spec.split(QLatin1Char(':'));
-    // Issue #924 (F3): an I/Q replay opens no receiver, whatever -i the argv names.
-    const QString scheme = replay ? QStringLiteral("replay") : fields.value(0);
-    QVariantMap receiver{{QStringLiteral("kind"), scheme},
-                         {QStringLiteral("rtlSerial"), QString()},
-                         {QStringLiteral("host"), QString()},
-                         {QStringLiteral("port"), 0},
-                         {QStringLiteral("airspy"), QVariantMap()}};
-    if (scheme == QLatin1String("rtl")) {
-        receiver.insert(QStringLiteral("kind"), QStringLiteral("usb"));
-        char serial[DSD_RTL_SERIAL_MAX + 1] = {};
-        const QByteArray device = fields.value(1).toUtf8();
-        if (dsd_rtl_device_field_parse(device.constData(), nullptr, serial, sizeof serial) == DSD_RTL_DEV_SERIAL) {
-            receiver.insert(QStringLiteral("rtlSerial"), QString::fromUtf8(serial));
-        }
-    } else if (scheme == QLatin1String("rtltcp") || scheme == QLatin1String("tcp")) {
-        receiver.insert(QStringLiteral("host"), fields.value(1));
-        receiver.insert(QStringLiteral("port"), fields.value(2).toInt());
-    } else if (scheme == QLatin1String("udp")) {
-        receiver.insert(QStringLiteral("port"), fields.value(2).toInt());
-    } else if (scheme == QLatin1String("airspy")) {
-        receiver.insert(QStringLiteral("airspy"), airspy_of_args(argv, fields));
-    } else if (!replay && spec.startsWith(QLatin1Char('-'))) {
-        // Gate r3 H10: the decoder reads any -i starting with '-' as raw PCM on stdin (dsd_audio.c), no file.
-        receiver.insert(QStringLiteral("kind"), QStringLiteral("stdin"));
-    } else if (!replay && !other_input_schemes().contains(scheme)) {
-        // Gate r2 G6: any other -i is a file the decoder reads, named by its path.
-        receiver.insert(QStringLiteral("kind"), QStringLiteral("file"));
-        receiver.insert(QStringLiteral("filePath"), spec);
-    }
-    return receiver;
-}
-
-namespace {
-
-/* {kind, serial} of receiver @p kind: @p rtlSerial for an RTL-SDR, @p airspy's serial for an Airspy, else none. */
-QVariantMap
-start_receiver_of(const QString& kind, const QVariant& rtlSerial, const QVariant& airspy, const QVariant& filePath) {
-    const QString serial = kind == QLatin1String("usb")      ? rtlSerial.toString()
-                           : kind == QLatin1String("airspy") ? airspy.toMap().value(QStringLiteral("serial")).toString()
-                                                             : QString();
-    QVariantMap receiver{{QStringLiteral("kind"), kind}, {QStringLiteral("serial"), serial}};
+session_args_receiver_of_map(const QVariantMap& map) {
+    // Gate r4 R22: the receiver the app builds, read from the map; nothing is read back from an argv.
+    const QString kind = map.value(QStringLiteral("sourceType")).toString();
+    const bool endpoint = kind == QLatin1String("rtltcp") || kind == QLatin1String("tcp");
+    QVariantMap receiver{
+        {QStringLiteral("kind"), kind},
+        {QStringLiteral("rtlSerial"),
+         kind == QLatin1String("usb") ? map.value(QStringLiteral("rtlSerial")).toString() : QString()},
+        {QStringLiteral("host"), endpoint ? map.value(QStringLiteral("host")).toString().trimmed() : QString()},
+        {QStringLiteral("port"),
+         endpoint || kind == QLatin1String("udp") ? stored_int_or(map.value(QStringLiteral("port")), 0) : 0},
+        {QStringLiteral("airspy"),
+         kind == QLatin1String("airspy") ? map.value(QStringLiteral("airspy")).toMap() : QVariantMap()}};
     if (kind == QLatin1String("file")) {
-        receiver.insert(QStringLiteral("filePath"), filePath.toString());
+        receiver.insert(QStringLiteral("filePath"), map.value(QStringLiteral("filePath")).toString());
     }
     return receiver;
 }
 
-} // namespace
-
 QVariantMap
-session_args_start_receiver(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs) {
-    const QVariantMap resolved = session_args_apply_app_receiver(target, prefs.appReceiver);
-    // What a receiver option comes from: no key, profile or CSV, which name none and need what is not read here.
-    QVariantMap input;
-    for (const auto& field : {"sourceType", "host", "port", "rtlSerial", "filePath", "gainDb", "ppm", "bandwidthKhz",
-                              "biasTee", "airspy", "appReceiver", "freqMhz", "decodeFlag", "extraArgs"}) {
-        if (resolved.contains(field)) {
-            input.insert(field, resolved.value(field));
-        }
+session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& prefs) {
+    const QVariantMap receiver =
+        session_args_receiver_of_map(session_args_apply_app_receiver(target, prefs.appReceiver));
+    const QString kind = receiver.value(QStringLiteral("kind")).toString();
+    const QString serial =
+        kind == QLatin1String("usb")
+            ? receiver.value(QStringLiteral("rtlSerial")).toString()
+            : receiver.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString();
+    QVariantMap start{{QStringLiteral("kind"), kind}, {QStringLiteral("serial"), serial}};
+    if (kind == QLatin1String("file")) {
+        start.insert(QStringLiteral("filePath"), receiver.value(QStringLiteral("filePath")));
     }
-    QStringList argv;
-    if (scanList) {
-        QString error;
-        argv = session_args_scan_build_lists(input, QStringLiteral("100"), QStringList{QStringLiteral("targets.csv")},
-                                             prefs, &error);
-    } else {
-        SessionArgsError error = SessionArgsError::None;
-        argv = session_args_build(input, prefs, &error);
-    }
-    const QVariantMap built = session_args_receiver_of_args(argv);
-    if (built.isEmpty()) {
-        // A refused build: the start fails with the reason, and this names what the map itself does.
-        return start_receiver_of(resolved.value(QStringLiteral("sourceType")).toString(),
-                                 resolved.value(QStringLiteral("rtlSerial")), resolved.value(QStringLiteral("airspy")),
-                                 resolved.value(QStringLiteral("filePath")));
-    }
-    return start_receiver_of(built.value(QStringLiteral("kind")).toString(), built.value(QStringLiteral("rtlSerial")),
-                             built.value(QStringLiteral("airspy")), built.value(QStringLiteral("filePath")));
+    return start;
 }
 
 quint32
@@ -1352,11 +1242,17 @@ append_profile_args(QStringList& args, const QVariantMap& system) {
 }
 
 /* Whether a saved decode flag selects the preset @p flag names (-fM for AM, issue #524; -fT for TETRA), alone or among
-   other tokens. */
+   other tokens: the last -f the decoder reads there, by the short-option rules (gate r4 K5: "-f T" is "-fT"), selects
+   by its value's first letter, as the CLI reads optarg[0]. */
 static bool
 decode_flag_names(const QString& decodeFlag, const QString& flag) {
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    return decodeFlag.split(whitespace, Qt::SkipEmptyParts).contains(flag);
+    QStringList options;
+    QStringList modes;
+    short_option_tokens(long_option_tokens(decodeFlag.split(whitespace, Qt::SkipEmptyParts), &options), &options,
+                        QLatin1Char('f'), &modes);
+    return !modes.isEmpty() && !modes.constLast().isEmpty() && flag.size() == 3
+           && modes.constLast().at(0) == flag.at(2);
 }
 
 static bool
@@ -1555,10 +1451,11 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
    since issue #806). @p bandwidthKhz is the DSP bandwidth the radio runs at (session_args_effective_bandwidth_khz()). A
    file source needs its recording first (issue #580: a restored backup leaves every replay system without one), so the
    reason it cannot start names that, not what the decode mode would need of the file. @p typedInput: the extra options
-   choose the input (typed_input_chosen()), so the AM and TETRA widths are the decoder's to judge on it (R19). */
+   choose the input (typed_input_chosen()), so the AM and TETRA widths are the decoder's to judge on it (R19);
+   @p amWidthTyped: they set the AM width themselves (--am-bandwidth-hz), which the decoder judges too. */
 static SessionArgsError
 session_args_source_error(const QVariantMap& system, const QString& sourceType, int bandwidthKhz,
-                          const QString& freqMhz, bool typedInput) {
+                          const QString& freqMhz, bool typedInput, bool amWidthTyped) {
     const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
     const bool am = decode_flag_names(decodeFlag, QStringLiteral("-fM"));
     if (!is_radio_source(sourceType)) {
@@ -1581,7 +1478,8 @@ session_args_source_error(const QVariantMap& system, const QString& sourceType, 
     if (typedInput) {
         return SessionArgsError::None;
     }
-    if (am && !session_args_am_fits_bandwidth(sourceType, bandwidthKhz)) {
+    // Gate r4 K4: an AM width the decode flag or extra options set themselves is the decoder's to judge (R19).
+    if (am && !amWidthTyped && !session_args_am_fits_bandwidth(sourceType, bandwidthKhz)) {
         return SessionArgsError::AmBandwidth;
     }
     return decode_flag_names(decodeFlag, QStringLiteral("-fT")) && !session_args_tetra_runs_on(sourceType, bandwidthKhz)
@@ -1819,6 +1717,15 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     return replay || !spec.isEmpty();
 }
 
+/* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves
+   (--am-bandwidth-hz, either form; gate r4 K4). */
+bool
+am_width_typed(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
+                          + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+    return extra_sets_long_option(typed, QLatin1String("--am-bandwidth-hz"));
+}
+
 /* Why an Airspy cannot tune what @p system asks of it (issue #924, R4#5), or None: on an Airspy source (the app-built
    receiver), every enabled range of a Signal search ("searchRanges"), then the frequency the session starts on.
    @p message (optional) gets the sentence naming the frequency and the item. Any other source: None. */
@@ -1863,7 +1770,7 @@ source_preflight(const QVariantMap& system, const SessionArgPrefs& prefs, QStrin
     const int systemKhz = stored_int_or(system.value(QStringLiteral("bandwidthKhz")), -1);
     const SessionArgsError sourceError = session_args_source_error(
         system, sourceType, session_args_effective_bandwidth_khz(decodeFlag, sourceType, systemKhz, prefs.bandwidthKhz),
-        system.value(QStringLiteral("freqMhz")).toString().trimmed(), typedInput);
+        system.value(QStringLiteral("freqMhz")).toString().trimmed(), typedInput, am_width_typed(system, prefs));
     if (sourceError != SessionArgsError::None || typedInput) {
         return sourceError;
     }
@@ -2261,16 +2168,16 @@ SessionArgsBuilder::prepareDmrChannels(QVariantMap* input) const {
 }
 
 QStringList
-SessionArgsBuilder::buildForStart(const QVariantMap& system, const SessionArgPrefs& prefs, const DecoderHost* host,
+SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
                                   const QString& kind, SessionArgsError* error, bool* recording,
                                   QString* channelsUid) const {
-    QStringList args = buildArgs(system, prefs, error);
+    QStringList args = buildArgs(system, *prefs, error);
     // Discussion #900 F3: a saved system starts with its own Tier III channels; Explore and a search with none.
     QVariantMap input = system;
     channelsUid->clear();
     if (*error == SessionArgsError::None && kind == QLatin1String("saved")) {
         *channelsUid = prepareDmrChannels(&input);
-        args = buildArgs(input, prefs, error);
+        args = buildArgs(input, *prefs, error);
     }
     *recording = *error == SessionArgsError::None && host != nullptr && m_recordingSessions != nullptr;
     if (*recording) {
@@ -2282,10 +2189,11 @@ SessionArgsBuilder::buildForStart(const QVariantMap& system, const SessionArgPre
             m_recordingSessions->beginSession(saved ? QStringLiteral("saved") : QStringLiteral("explore"), uid,
                                               system.value(QStringLiteral("name")).toString());
         // Built again either way: with no folder, an extra -P would record outside the app's storage and is refused.
-        SessionArgPrefs recordingPrefs = prefs;
-        recordingPrefs.recordingFolder = folder;
-        recordingPrefs.recordingUnavailable = folder.isEmpty();
-        args = buildArgs(input, recordingPrefs, error);
+        // Gate r4 K3: the prefs the final build ran with, so the verdict names who fixes a refusal of them (an
+        // extra -P with no storage is the app's own extra options').
+        prefs->recordingFolder = folder;
+        prefs->recordingUnavailable = folder.isEmpty();
+        args = buildArgs(input, *prefs, error);
     }
     return args;
 }
@@ -2324,14 +2232,14 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     bool recording = false;
     QString channelsUid;
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
-    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
-    const QStringList args = buildForStart(input, prefs, host, kind, &error, &recording, &channelsUid);
+    const QStringList args = buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid);
     auto result = verdict(error, input, prefs);
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
     const bool asked = error == SessionArgsError::None && host != nullptr;
     if (!args.isEmpty()) {
-        result.insert(QStringLiteral("receiver"), session_args_receiver_of_args(args));
+        result.insert(QStringLiteral("receiver"), session_args_receiver_of_map(input));
     }
     if (asked) {
         host->noteStartAttempt(input.value(QStringLiteral("sourceType")).toString());
@@ -2367,7 +2275,8 @@ SessionArgsBuilder::withAppReceiver(const QVariantMap& map) const {
 
 QVariantMap
 SessionArgsBuilder::startReceiver(const QVariantMap& map, bool scanList) const {
-    return session_args_start_receiver(map, scanList, session_args_prefs(m_prefs));
+    (void)scanList; // A list map resolves as any other (gate r4 R22).
+    return session_args_start_receiver(map, session_args_prefs(m_prefs));
 }
 
 bool
@@ -2392,11 +2301,6 @@ SessionArgsBuilder::preflightError(const QVariantMap& map) const {
         refusal.insert(QStringLiteral("bandwidthChoices"), session_args_am_bandwidth_choices());
     }
     return refusal;
-}
-
-QVariantMap
-SessionArgsBuilder::receiverOfArgs(const QStringList& argv) {
-    return session_args_receiver_of_args(argv);
 }
 
 QString

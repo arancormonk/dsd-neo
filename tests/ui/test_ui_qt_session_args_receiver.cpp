@@ -23,7 +23,9 @@
 #include <stdio.h>
 #include "app_prefs.h"
 #include "app_receiver.h"
+#include "decoder_host.h"
 #include "json_store.h"
+#include "recording_sessions.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
 
@@ -446,51 +448,6 @@ test_error_owner(void) {
     expect("None has no owner", dsd_qt::session_args_error_owner(SessionArgsError::None, asSaved, prefs).isEmpty());
 }
 
-/* The receiver an argv runs on: its last -i, an Airspy's last setting of each option, the serial of an
-   `airspy:serial=` spec over --airspy-serial. */
-void
-test_receiver_of_args(void) {
-    using dsd_qt::session_args_receiver_of_args;
-    expect("no -i, no receiver", session_args_receiver_of_args({"-fs", "-o", "pulse"}).isEmpty());
-    QVariantMap r = session_args_receiver_of_args({"-i", "rtl:0:851M", "-o", "pulse"});
-    expect("rtl:0 is any dongle", r.value("kind") == "usb" && r.value("rtlSerial").toString().isEmpty());
-    r = session_args_receiver_of_args({"-i", "rtl:0:851M", "-c", "-i", "-i", "rtl:serial=B:851M"});
-    expect("the last -i getopt reads, a value spelled -i stepped over",
-           r.value("kind") == "usb" && r.value("rtlSerial") == "B");
-    r = session_args_receiver_of_args({"-irtltcp:10.0.2.2:1235:851M:30"});
-    expect("rtl_tcp in the attached form",
-           r.value("kind") == "rtltcp" && r.value("host") == "10.0.2.2" && r.value("port").toInt() == 1235);
-    r = session_args_receiver_of_args({"-i", "RTL:serial=A:851M"});
-    expect("the scheme in another case", r.value("kind") == "usb" && r.value("rtlSerial") == "A");
-    r = session_args_receiver_of_args({"--airspy-serial", "0000000000000001", "--airspy-bias-tee=1", "-i",
-                                       "airspy:851M:24", "--airspy-serial", "0000000000000002", "--airspy-lna-gain",
-                                       "7"});
-    const QVariantMap airspy = r.value("airspy").toMap();
-    expect("Airspy: each setting's last value",
-           r.value("kind") == "airspy" && airspy.value("serial") == "0000000000000002"
-               && airspy.value("bias_tee") == "1" && airspy.value("lna_gain") == "7");
-    r = session_args_receiver_of_args(
-        {"-i", "airspy:serial=00000000000000AA:851M", "--airspy-serial", "0000000000000002"});
-    expect("an airspy:serial= spec beats --airspy-serial",
-           r.value("airspy").toMap().value("serial") == "00000000000000AA");
-    r = session_args_receiver_of_args({"-i", "udp:0.0.0.0:7355"});
-    expect("udp", r.value("kind") == "udp" && r.value("port").toInt() == 7355);
-    r = session_args_receiver_of_args({"-i", "/sdcard/capture.wav"});
-    expect("a file", r.value("kind") == "file");
-    r = session_args_receiver_of_args({"--", "-i", "rtl:0"});
-    expect("an -i after -- is no option", r.isEmpty());
-
-    QVariantMap sys = stored_system("rtltcp");
-    sys.insert("extraArgs", "-i rtl:serial=X:851M");
-    SessionArgsError error = SessionArgsError::None;
-    r = session_args_receiver_of_args(session_args_build(sys, prefs_with(receiver("airspy")), &error));
-    expect("a replaced start runs on the receiver whatever its extras say",
-           r.value("kind") == "airspy" && r.value("airspy").toMap().value("serial") == "3A2B4C5D6E7F8091"
-               && r.value("airspy").toMap().value("bias_tee") == "0");
-    r = session_args_receiver_of_args(session_args_build(sys, SessionArgPrefs(), &error));
-    expect("As saved, an Advanced -i is the receiver", r.value("kind") == "usb" && r.value("rtlSerial") == "X");
-}
-
 /* Remove every app receiver key, as a fresh install has none: a case that stores a choice leaves none behind. */
 void
 clear_receiver_keys(void) {
@@ -633,30 +590,6 @@ test_typed_input_is_the_decoders(void) {
                == SessionArgsError::AirspyFrequency);
 }
 
-/* Gate r1 F3: an I/Q replay among the options opens no receiver, whatever -i the argv names; the start's receiver is
-   none (kind "replay"), not the saved tuner, so the USB gate, auto-start and the accepted record agree with the
-   decoder and the Android service. */
-void
-test_replay_opens_no_receiver(void) {
-    using dsd_qt::session_args_receiver_of_args;
-    for (const QStringList& argv :
-         {QStringList{"-i", "rtl:0", "--iq-replay", "capture.iq"}, QStringList{"--iq-replay=capture.iq", "-i", "rtl:0"},
-          QStringList{"-c", "--iq-replay", "capture.iq", "-i", "airspy:145M"}}) {
-        const QVariantMap r = session_args_receiver_of_args(argv);
-        expect(QStringLiteral("'%1' opens a replay").arg(argv.join(' ')),
-               r.value("kind") == "replay" && r.value("rtlSerial").toString().isEmpty());
-    }
-    expect("--iq-replay-rate is no replay",
-           session_args_receiver_of_args({"-i", "rtl:0", "--iq-replay-rate", "fast"}).value("kind") == "usb");
-    expect("an --iq-replay after -- is no option",
-           session_args_receiver_of_args({"-i", "rtl:0", "--", "--iq-replay", "x"}).value("kind") == "usb");
-    QVariantMap sys = stored_system("rtltcp");
-    sys.insert("extraArgs", "-i rtl:0 --iq-replay capture.iq");
-    const QVariantMap start = dsd_qt::session_args_start_receiver(sys, false, SessionArgPrefs());
-    expect("the start's receiver is the replay, not the saved tuner",
-           start.value("kind") == "replay" && start.value("serial").toString().isEmpty());
-}
-
 /* Gate r1 F5: the editors show a switch as the engine reads it: a decimal 1 with a sign or a leading zero is on. */
 void
 test_airspy_switch_values(void) {
@@ -683,29 +616,6 @@ test_search_resume_check(void) {
         expect(QStringLiteral("a running %1 does not").arg(kind),
                dsd_qt::session_args_search_resume_error(ranges, QLatin1String(kind)).isEmpty());
     }
-}
-
-/* Gate r2 G6: a file -i names the file the session reads, by its path; another known scheme is its own kind. */
-void
-test_file_input_path(void) {
-    using dsd_qt::session_args_receiver_of_args;
-    QVariantMap r = session_args_receiver_of_args({"-i", "rtl:0", "-i", "/captures/replay.wav"});
-    expect("a file -i is a file with its path",
-           r.value("kind") == "file" && r.value("filePath") == QStringLiteral("/captures/replay.wav"));
-    r = session_args_receiver_of_args({"-i", "C:/captures/x.wav"});
-    expect("a drive letter is no scheme", r.value("kind") == "file" && r.value("filePath") == "C:/captures/x.wav");
-    for (const char* spec : {"pulse", "soapy:driver=airspy", "iqtcp:127.0.0.1:1234", "m17udp:0.0.0.0:17000"}) {
-        r = session_args_receiver_of_args({"-i", QLatin1String(spec)});
-        expect(QStringLiteral("'%1' is no file").arg(spec), r.value("kind") != "file" && !r.contains("filePath"));
-    }
-    QVariantMap sys = stored_system("usb");
-    sys.insert("extraArgs", "-i /captures/replay.wav");
-    const QVariantMap start = dsd_qt::session_args_start_receiver(sys, false, SessionArgPrefs());
-    expect("the start's receiver is that file",
-           start.value("kind") == "file" && start.value("filePath") == QStringLiteral("/captures/replay.wav"));
-    const QVariantMap saved = dsd_qt::session_args_start_receiver(stored_system("file"), false, SessionArgPrefs());
-    expect("a saved file row names its path",
-           saved.value("kind") == "file" && saved.value("filePath") == QStringLiteral("/sdcard/capture.wav"));
 }
 
 /* Gate r2 G9: a port is decimal digits, any number of them, in 1..65535 after a checked conversion. */
@@ -744,9 +654,11 @@ test_persisted_row_ports(void) {
         const char* source = nullptr;
         bool starts = false;
     } cases[] = {
-        {QJsonValue(true), "rtltcp", false},   {QJsonValue(1234.6), "rtltcp", false}, {QJsonValue(true), "tcp", false},
-        {QJsonValue(1234.6), "tcp", false},    {QJsonValue(1234), "rtltcp", true},    {QJsonValue(1234.0), "tcp", true},
-        {QJsonValue("01234"), "rtltcp", true}, {QJsonValue("12a"), "rtltcp", false},
+        {QJsonValue(true), "rtltcp", false},   {QJsonValue(1234.6), "rtltcp", false},
+        {QJsonValue(true), "tcp", false},      {QJsonValue(1234.6), "tcp", false},
+        {QJsonValue(1234), "rtltcp", true},    {QJsonValue(1234.0), "tcp", true},
+        {QJsonValue("01234"), "rtltcp", true}, {QJsonValue(1234.0000001), "rtltcp", false},
+        {QJsonValue("12a"), "rtltcp", false},
     };
 
     for (const auto& c : cases) {
@@ -769,21 +681,153 @@ test_persisted_row_ports(void) {
     expect("the saved systems are put back", dsd_qt::json_store_save_array(file, previous));
 }
 
-/* Gate r3 H9, H10: an Airspy serial is exactly 16 hex digits, with nothing after them; an -i starting with '-' reads
-   raw PCM on stdin, no file and no replay. */
+/* Gate r3 H9: an Airspy serial is exactly 16 hex digits, with nothing after them. */
 void
-test_serial_end_and_stdin(void) {
+test_serial_end(void) {
     expect("a trailing newline is no serial", !dsd_qt::app_receiver_airspy_serial_valid("3A2B4C5D6E7F8091\n"));
     expect("nor a non-ASCII digit", !dsd_qt::app_receiver_airspy_serial_valid(QString(15, '0') + QChar(0x0660)));
     expect("16 hex digits are one", dsd_qt::app_receiver_airspy_serial_valid("3a2b4c5d6e7f8091"));
-    for (const char* spec : {"-", "-raw"}) {
-        const QVariantMap r = dsd_qt::session_args_receiver_of_args({"-i", QLatin1String(spec)});
-        expect(QStringLiteral("-i %1 is stdin").arg(spec), r.value("kind") == "stdin" && !r.contains("filePath"));
-    }
+}
+
+/* Gate r4 R22: the receiver a start uses (the USB gate, auto-start, the accepted record) is the one the app builds:
+   the resolved map's own fields, never read back from an argv. With an app receiver its options come last, so the
+   argv opens exactly that receiver; As saved, Advanced arguments that choose another input are a documented limit,
+   described by the saved row. */
+void
+test_receiver_of_map(void) {
+    using dsd_qt::session_args_receiver_of_map;
+    using dsd_qt::session_args_start_receiver;
     QVariantMap sys = stored_system("usb");
-    sys.insert("extraArgs", "-i -");
-    const QVariantMap start = dsd_qt::session_args_start_receiver(sys, false, SessionArgPrefs());
-    expect("the start's receiver is stdin", start.value("kind") == "stdin" && !start.contains("filePath"));
+    sys.insert("extraArgs", "-i rtl:serial=X:851M --iq-replay capture.iq");
+    QVariantMap r = session_args_receiver_of_map(sys);
+    expect("As saved, the saved dongle, whatever the Advanced arguments say",
+           r.value("kind") == "usb" && r.value("rtlSerial") == "OWN" && !r.contains("filePath"));
+    QVariantMap start = session_args_start_receiver(sys, SessionArgPrefs());
+    expect("and the gate asks for it", start.value("kind") == "usb" && start.value("serial") == "OWN");
+    start = session_args_start_receiver(sys, prefs_with(receiver("airspy")));
+    expect("an app Airspy names its serial",
+           start.value("kind") == "airspy" && start.value("serial") == "3A2B4C5D6E7F8091");
+    start = session_args_start_receiver(sys, prefs_with(receiver("rtltcp")));
+    expect("an app rtl_tcp server names no serial",
+           start.value("kind") == "rtltcp" && start.value("serial").toString().isEmpty());
+    r = session_args_receiver_of_map(session_args_apply_app_receiver(sys, receiver("rtltcp")));
+    expect("its endpoint", r.value("host") == "192.168.1.5" && r.value("port").toInt() == 1235
+                               && r.value("rtlSerial").toString().isEmpty());
+    start = session_args_start_receiver(stored_system("file"), prefs_with(receiver("usb")));
+    expect("a file row keeps its own file under any receiver",
+           start.value("kind") == "file" && start.value("filePath") == QStringLiteral("/sdcard/capture.wav"));
+    r = session_args_receiver_of_map(stored_system("airspy"));
+    expect("a saved Airspy's settings",
+           r.value("kind") == "airspy" && r.value("airspy").toMap().value("serial") == "0000000000000001");
+    dsd_qt::AppPrefs prefs;
+    dsd_qt::SessionArgsBuilder builder(&prefs);
+    expect("startReceiver() is the same answer on the live prefs, a scan list's alike",
+           builder.startReceiver(sys) == session_args_start_receiver(sys, dsd_qt::session_args_prefs(&prefs))
+               && builder.startReceiver(sys, true) == builder.startReceiver(sys));
+}
+
+/* Gate r4 K4, K5: an AM width the decode flag or extra options set is the decoder's to judge; -f's argument is read
+   by the short-option rules, so "-f T" is TETRA as "-fT" is. */
+void
+test_typed_widths_and_modes(void) {
+    QVariantMap am = stored_system("usb");
+    am.insert("decodeFlag", "-fM");
+    am.insert("bandwidthKhz", 6);
+    expect("AM at 6 kHz is refused",
+           dsd_qt::session_args_preflight_error(am, SessionArgPrefs()) == SessionArgsError::AmBandwidth);
+    for (const char* extra : {"--am-bandwidth-hz 4000", "--am-bandwidth-hz=4000"}) {
+        QVariantMap typed = am;
+        typed.insert("extraArgs", QLatin1String(extra));
+        expect(QStringLiteral("'%1' leaves the AM width to the decoder").arg(extra),
+               dsd_qt::session_args_preflight_error(typed, SessionArgPrefs()) == SessionArgsError::None);
+    }
+    SessionArgPrefs appWidth;
+    appWidth.extraArgs = QStringLiteral("--am-bandwidth-hz 4000");
+    expect("and so does the app's", dsd_qt::session_args_preflight_error(am, appWidth) == SessionArgsError::None);
+    for (const char* flag : {"-fT", "-f T", "-fs -f T"}) {
+        QVariantMap tetra = stored_system("usb");
+        tetra.insert("decodeFlag", QLatin1String(flag));
+        tetra.insert("bandwidthKhz", 48);
+        expect(QStringLiteral("'%1' is TETRA").arg(flag),
+               dsd_qt::session_args_preflight_error(tetra, SessionArgPrefs()) == SessionArgsError::TetraRate);
+        tetra.remove("bandwidthKhz");
+        expect(QStringLiteral("'%1' runs at 72 kHz").arg(flag),
+               dsd_qt::session_args_effective_bandwidth_khz(QLatin1String(flag), "usb", -1, 48) == 72);
+    }
+    QVariantMap notTetra = stored_system("usb");
+    notTetra.insert("decodeFlag", "-fT -fs");
+    notTetra.insert("bandwidthKhz", 48);
+    expect("the last -f is the mode",
+           dsd_qt::session_args_preflight_error(notTetra, SessionArgPrefs()) == SessionArgsError::None);
+}
+
+/* Gate r4 K7: a port is exactly whole: a fraction however small is none. */
+void
+test_port_exactly_whole(void) {
+    expect("1234.0000001 is no port", !dsd_qt::session_args_endpoint_error("10.0.2.2", 1234.0000001).isEmpty());
+    expect("1234.0 is one", dsd_qt::session_args_endpoint_error("10.0.2.2", 1234.0).isEmpty());
+    expect("a stored 1234.0000001 is damaged",
+           dsd_qt::app_receiver_from_stored(R"({"kind":"rtltcp","host":"a","port":1234.0000001})", true)
+               .value("damaged")
+               .toBool());
+    expect("a stored 1234.0 is a port",
+           !dsd_qt::app_receiver_from_stored(R"({"kind":"rtltcp","host":"a","port":1234.0})", true)
+                .value("damaged")
+                .toBool());
+}
+
+/* Gate r4 K3: an extra -P with no storage to record into is the app's own extra options' to remove, when they hold it:
+   the verdict names the owner by the prefs the final build ran with. */
+void
+test_no_storage_owner(void) {
+    class Sessions : public dsd_qt::RecordingSessions {
+      public:
+        QString
+        beginSession(const QString&, const QString&, const QString&) override {
+            return QString();
+        }
+
+        void
+        endSession() override {}
+    } sessions;
+
+    class Host : public dsd_qt::DecoderHost {
+      public:
+        bool
+        isRunning() const override {
+            return false;
+        }
+
+        QString
+        statusText() const override {
+            return {};
+        }
+
+        bool
+        start(const QStringList&) override {
+            return true;
+        }
+
+        void
+        stop() override {}
+    } host;
+
+    dsd_qt::AppPrefs prefs;
+    const QString extras = prefs.extraArgs();
+    prefs.setExtraArgs(QStringLiteral("-P"));
+    dsd_qt::SessionArgsBuilder builder(&prefs);
+    builder.setRecordingSessions(&sessions);
+    QVariantMap sys = stored_system("usb");
+    sys.insert("uid", "sys-k3");
+    const QVariantMap result = builder.start(sys, &host, QStringLiteral("saved"));
+    expect("an extra -P with no storage is refused",
+           !result.value("ok").toBool() && result.value("error") == "call-recording-option");
+    expect("and is the app's extra options' to fix", result.value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    sys.insert("extraArgs", "-P");
+    expect("the system's own -P is the system's",
+           builder.start(sys, &host, QStringLiteral("saved")).value("category") == "item");
+    prefs.setExtraArgs(extras);
 }
 
 } // namespace
@@ -792,12 +836,10 @@ int
 session_args_receiver_tests(void) {
     test_airspy_serial_not_text();
     test_typed_input_is_the_decoders();
-    test_replay_opens_no_receiver();
-    test_file_input_path();
     test_port_digits();
     test_receiver_fields_are_text();
     test_persisted_row_ports();
-    test_serial_end_and_stdin();
+    test_serial_end();
     test_airspy_switch_values();
     test_search_resume_check();
     test_apply_matrix();
@@ -806,8 +848,11 @@ session_args_receiver_tests(void) {
     test_replaced_start_refusals();
     test_airspy_frequency();
     test_error_owner();
-    test_receiver_of_args();
     test_builder_calls();
     test_search_ranges_provider();
+    test_receiver_of_map();
+    test_typed_widths_and_modes();
+    test_port_exactly_whole();
+    test_no_storage_owner();
     return g_failures;
 }

@@ -221,7 +221,7 @@ Item {
             try {
                 app.retrySource();
                 tryCompare(decoderHost, "sessionState", 1);
-                var receiver = sessionArgs.receiverOfArgs(testContext.lastStartArgs());
+                var receiver = testContext.receiverOfArgs(testContext.lastStartArgs());
                 compare(receiver.kind, "rtltcp", "the retry runs on the app receiver");
                 compare(receiver.host, "10.0.0.9");
                 compare(app.sessionSystem.freqMhz, "463.552100", "at the detection's frequency");
@@ -231,7 +231,7 @@ Item {
                 verify(prefs.setAppReceiver({kind: ""}));
                 app.retrySource();
                 tryCompare(decoderHost, "sessionState", 1);
-                compare(sessionArgs.receiverOfArgs(testContext.lastStartArgs()).kind, "usb", "As saved, the hit's own");
+                compare(testContext.receiverOfArgs(testContext.lastStartArgs()).kind, "usb", "As saved, the hit's own");
                 compare(app.sessionSystem.gainDb, 21, "with the hit's own gain");
                 testContext.setLifecyclePhase(2);
                 app.lastExploreFreqMhz = "463.600000";

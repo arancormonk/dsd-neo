@@ -1345,10 +1345,10 @@ test_attachment_kind() {
     }
 }
 
-// Issue #924 (C3): an attachment whose serial the host could read starts the last target only when that is the
-// serial the target's start names: the last -i of its argv, on the receiver it runs on (the app receiver while one is
-// set). An unknown selector or an unreadable serial leaves the kind decision (D9). The USB start gate reads the same
-// answer (A-B7), so auto-start and the gate never disagree on the receiver.
+// Issue #924 (C3, gate r4 R22): an attachment whose serial the host could read starts the last target only when that
+// is the serial the target's start names: the receiver the app builds for it (the app receiver while one is set, else
+// its saved one). An unreadable serial or a start that names none leaves the kind decision (D9). The USB start gate
+// reads the same answer, so auto-start and the gate never disagree on the receiver.
 struct SerialEdges {
     Host host;
     dsd_qt::UiController controller{&host, nullptr, nullptr, nullptr};
@@ -1356,8 +1356,7 @@ struct SerialEdges {
     QStringList requested;
     const QString a = QStringLiteral("00000001");
     const QString b = QStringLiteral("00000002");
-    // Saved on A, an Advanced `-i rtl:serial=B` after it: the start runs on B. Its key type, with no key read, does
-    // not keep the argv from being built.
+    // Saved on A, an Advanced `-i rtl:serial=B` after it: as on main, the app's receiver is the saved one, A (R22).
     const QVariantMap advanced{{"uid", "adv"},          {"sourceType", "usb"},   {"rtlSerial", a},
                                {"freqMhz", "851.0125"}, {"encKeyType", "basic"}, {"extraArgs", "-i rtl:serial=" + b}};
     const QVariantMap plain{{"uid", "plain"}, {"sourceType", "usb"}, {"rtlSerial", a}, {"freqMhz", "851.0125"}};
@@ -1387,7 +1386,7 @@ struct SerialEdges {
     receiverOf(const QString& kind, const QVariantMap& stored) const {
         const dsd_qt::SessionArgsBuilder builder(&prefs);
         const QVariantMap gate = builder.startReceiver(stored, kind == "scan");
-        check(gate == dsd_qt::session_args_start_receiver(stored, kind == "scan", dsd_qt::session_args_prefs(&prefs)));
+        check(gate == dsd_qt::session_args_start_receiver(stored, dsd_qt::session_args_prefs(&prefs)));
         return gate;
     }
 
@@ -1401,7 +1400,7 @@ struct SerialEdges {
     void
     edge(const QString& kind, const QVariantMap& stored, const QString& attachedKind, const QString& attachedSerial) {
         const dsd_qt::SessionArgPrefs startPrefs = dsd_qt::session_args_prefs(&prefs);
-        const QVariantMap receiver = dsd_qt::session_args_start_receiver(stored, kind == "scan", startPrefs);
+        const QVariantMap receiver = dsd_qt::session_args_start_receiver(stored, startPrefs);
         QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
         target.insert("sourceType", receiver.value("kind"));
         controller.requestAutoStart(true, true, kind, stored.value("uid").toString(), target, attachedKind, {},
@@ -1412,16 +1411,16 @@ struct SerialEdges {
 static void
 test_auto_start_serial_as_saved() {
     SerialEdges f;
-    check(f.serialOf("saved", f.advanced) == f.b);
-    f.edge("saved", f.advanced, "usb", f.a);
-    check(f.requested.isEmpty());
+    // Gate r4 R22: As saved, the saved dongle A, whatever the Advanced arguments choose (a documented limit).
+    check(f.serialOf("saved", f.advanced) == f.a);
     f.edge("saved", f.advanced, "usb", f.b);
+    check(f.requested.isEmpty());
+    f.edge("saved", f.advanced, "usb", f.a);
     check(f.requested == QStringList{"saved:adv"});
-    // The app's own extra options are read after the system's too.
+    // The app's own extra options do not change it either.
     f.requested.clear();
-    check(f.serialOf("saved", f.plain) == f.a);
     f.prefs.setExtraArgs("-irtl:serial=" + f.b);
-    check(f.serialOf("saved", f.plain) == f.b);
+    check(f.serialOf("saved", f.plain) == f.a);
     f.prefs.setExtraArgs(QString());
     f.edge("saved", f.plain, "usb", f.b);
     check(f.requested.isEmpty());
@@ -1435,28 +1434,20 @@ test_auto_start_serial_as_saved() {
     check(f.serialOf("saved", any).isEmpty());
     f.edge("saved", f.advanced, "usb", QString());
     f.edge("saved", any, "usb", f.a);
-    f.edge("saved", f.advanced, "airspy", f.b);
+    f.edge("saved", f.advanced, "airspy", f.a);
     check(f.requested == (QStringList{"saved:adv", "saved:any"}));
-    // The kind is the -i the start opens too: an Advanced `-i airspy` on a row saved on a dongle runs on an Airspy.
-    f.requested.clear();
+    // The kind is the saved one too: an Advanced `-i airspy` on a dongle row still names the dongle.
     QVariantMap toAirspy = f.plain;
     toAirspy.insert("uid", "toair");
     toAirspy.insert("extraArgs", "-i airspy --airspy-serial A1B2C3D4E5F60718");
-    check(f.receiverOf("saved", toAirspy) == (QVariantMap{{"kind", "airspy"}, {"serial", "A1B2C3D4E5F60718"}}));
-    f.edge("saved", toAirspy, "usb", f.a);
-    f.edge("saved", toAirspy, "airspy", "a1b2c3d4e5f60718");
-    check(f.requested == QStringList{"saved:toair"});
-    // A refused build (a malformed PPM) names the row's own receiver, as the start's refusal will.
-    QVariantMap refused = f.advanced;
-    refused.insert("ppm", "x");
-    check(f.receiverOf("saved", refused) == (QVariantMap{{"kind", "usb"}, {"serial", f.a}}));
+    check(f.receiverOf("saved", toAirspy) == (QVariantMap{{"kind", "usb"}, {"serial", f.a}}));
     // Each edge is judged on its own serial: the newest one decides, whatever came before it.
     f.requested.clear();
     f.edge("saved", f.advanced, "usb", f.a);
     f.edge("saved", f.advanced, "usb", f.b);
     f.edge("saved", f.advanced, "usb", f.a);
     f.edge("saved", f.advanced, "usb", QString());
-    check(f.requested == (QStringList{"saved:adv", "saved:adv"}));
+    check(f.requested == (QStringList{"saved:adv", "saved:adv", "saved:adv"}));
     // A scan list's tuner names its serial the same way.
     f.requested.clear();
     check(f.serialOf("scan", f.list) == f.b);

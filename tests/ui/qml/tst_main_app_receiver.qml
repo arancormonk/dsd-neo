@@ -64,7 +64,7 @@ Item {
             return savedSystems.count - 1;
         }
         function receiverOf(args) {
-            return sessionArgs.receiverOfArgs(args);
+            return testContext.receiverOfArgs(args);
         }
         // Main rebuilt over the session the host still runs, as Android recreates the Activity.
         function recreate() {
@@ -258,9 +258,11 @@ Item {
                     saved: {sourceType: "airspy", airspy: {serial: airspyB}}, kind: "usb", serial: "C"},
                 {tag: "As saved", receiver: {kind: ""}, saved: {sourceType: "airspy", airspy: {serial: airspyB}},
                     kind: "airspy", serial: airspyB},
-                // A-B7: the dongle the argv's last -i names, which the service opens.
+                // Gate r4 R22: As saved the gate asks for the saved dongle, as on
+                // main; an Advanced -i that names another is the decoder's (a
+                // documented limit), so the argv still opens B.
                 {tag: "As saved, an Advanced -i names another dongle", receiver: {kind: ""},
-                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "B"},
+                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "A", argvSerial: "B"},
                 {tag: "app dongle over an Advanced -i", receiver: {kind: "usb", rtlSerial: "C"},
                     saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "C"}
             ];
@@ -283,7 +285,7 @@ Item {
             compare(decoderHost.sessionState, 1, "the grant starts it");
             var receiver = receiverOf(testContext.lastStartArgs());
             compare(receiver.kind, data.kind);
-            compare(data.kind === "usb" ? receiver.rtlSerial : receiver.airspy.serial, data.serial);
+            compare(data.kind === "usb" ? receiver.rtlSerial : receiver.airspy.serial, data.argvSerial || data.serial);
         }
 
         // A start the app receiver cannot run is refused before any USB
@@ -460,14 +462,14 @@ Item {
             }
         }
 
-        // Gate r3 H7: the failure card names the receiver the USB request
-        // named: an As saved RTL-SDR system whose app-wide Extra decoder
-        // arguments open an Airspy waits for, and is reported as, the Airspy;
-        // Retry and Edit keep the system as saved.
+        // Gate r3 H7 (r4 R22): the failure card names the receiver the USB
+        // request named, the one the app builds: an RTL-SDR system on an app
+        // Airspy waits for, and is reported as, the Airspy; Retry and Edit keep
+        // the system as saved.
         function test_failure_card_names_the_receiver_requested() {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No receiver attached");
-            prefs.extraArgs = "-i airspy:145M";
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
             try {
                 var row = addSaved({});
                 app.startSystem(row);
@@ -479,7 +481,7 @@ Item {
                 testContext.setLifecycleFailureKind(10);
                 compare(app.receiverStartFailure(false), "Airspy needs USB permission again, so the session was not started. Tap Retry, then allow access when asked.");
             } finally {
-                prefs.extraArgs = "";
+                testContext.clearAppReceiver();
                 testContext.setLifecycleFailureKind(0);
             }
         }
@@ -540,7 +542,7 @@ Item {
         }
 
         // Gate r2 G6: the session records the file its final input opens: the
-        // start result's filePath (receiverOfArgs(), from the C++ side; handed
+        // start result's filePath (from the C++ side's resolved map; handed
         // to noteSessionReceiver() here as that result), not the saved row's.
         // A USB row whose Advanced arguments replay a file, or a file row
         // whose arguments replay another, show that replay, after a recreation

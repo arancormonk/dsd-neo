@@ -630,7 +630,7 @@ ScanListStarter::startPrepared(const QVariantList& lists, const SessionArgPrefs&
         }
     }
     if (!args.isEmpty()) {
-        result.insert("receiver", session_args_receiver_of_args(args));
+        result.insert("receiver", session_args_receiver_of_map(list));
     }
     if (result.value("ok").toBool() && host) {
         host->noteStartAttempt(list.value("sourceType").toString());
@@ -832,6 +832,12 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
 
 QVariantMap
 ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& companionUids) const {
+    // Gate r4 K8: one session scans at most DSD_TRUNK_SCAN_MAX_LISTS lists, as startLists() refuses more.
+    if (1 + companionUids.size() > DSD_TRUNK_SCAN_MAX_LISTS) {
+        return {{"message", QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS)},
+                {"category", "item"},
+                {"uid", primaryUid}};
+    }
     QVariantList given;
     for (const QString& uid : QStringList{primaryUid} + companionUids) {
         const QVariantMap list = m_listLookup ? m_listLookup(uid) : QVariantMap();
@@ -929,13 +935,16 @@ ScanListStarter::validateSaved(const QVariantMap& list) const {
 
 QString
 ScanListStarter::materializeLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
-                                  QStringList* paths, int* total) const {
+                                  QStringList* paths, int* total, QString* uid) const {
+    // Gate r4 K2: the list a failure is about, which Edit opens; the first for one across the lists.
+    *uid = lists.value(0).toMap().value("uid").toString();
     QList<QByteArray> pathBytes;
     QList<QByteArray> nameBytes;
     for (const auto& value : lists) {
         const QVariantMap list = value.toMap();
         const auto built = prepare(list, prefs, true, tetraTargets, QStringList(), static_cast<int>(paths->size()) + 1);
         if (!built.value("ok").toBool()) {
+            *uid = list.value("uid").toString();
             return quotedName(list) + QStringLiteral(": ") + built.value("error").toString();
         }
         *paths << built.value("csvPath").toString();
@@ -980,9 +989,10 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     }
     QStringList paths;
     int total = 0;
-    const QString error = materializeLists(session, snapshot, tetraTargets, &paths, &total);
+    QString failedUid;
+    const QString error = materializeLists(session, snapshot, tetraTargets, &paths, &total, &failedUid);
     if (!error.isEmpty()) {
-        return listsRefusal(error);
+        return listsRefusal(error, QStringLiteral("item"), failedUid);
     }
     auto result = startPrepared(session, snapshot, host, paths.mid(1), holdTargetId);
     result.insert("warnings", warnings);

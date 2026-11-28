@@ -706,7 +706,7 @@ Item {
             verify(prefs.setAppReceiver({kind: "rtltcp", host: "10.0.0.9", port: 4321}));
             toLakeStarting();
             compare(app.sessionSystem.uid, uids[1], "Lake, the stored sibling");
-            var receiver = sessionArgs.receiverOfArgs(args());
+            var receiver = testContext.receiverOfArgs(args());
             compare(receiver.kind, "rtltcp");
             compare(receiver.host, "10.0.0.9", "on the app receiver");
             compare(receiver.port, 4321);
