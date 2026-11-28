@@ -100,13 +100,18 @@ UiController::onApplicationStateChanged(Qt::ApplicationState state) {
 // WP-S2: attachment consumption and target lookup happen outside this pure decision.
 void
 UiController::requestAutoStart(bool enabled, bool onboardingDone, const QString& kind, const QString& uid,
-                               const QVariantMap& target, const QString& attachedKind, const QStringList& companions) {
+                               const QVariantMap& target, const QString& attachedKind, const QStringList& companions,
+                               const QString& targetSerial, const QString& attachedSerial) {
     const bool exists = !uid.isEmpty() && target.value(QStringLiteral("uid")).toString() == uid
                         && (kind == QStringLiteral("saved") || kind == QStringLiteral("scan"));
-    // #647 D3a: the receiver that just attached, not whatever else is on the bus, decides.
-    const bool kindMatches = autoStartKindMatches(target.value(QStringLiteral("sourceType")).toString(), attachedKind);
+    // #647 D3a: the receiver that just attached, not whatever else is on the bus, decides; issue #924 (C3): not one
+    // whose readable serial is another than the start names.
+    const QString source = target.value(QStringLiteral("sourceType")).toString();
+    const bool receiverMatches =
+        autoStartKindMatches(source, attachedKind) && autoStartSerialMatches(source, targetSerial, attachedSerial);
     if (m_host
-        && autoStartAllowed(enabled, onboardingDone, m_host->sessionState(), m_autoStartBlocked, exists, kindMatches)) {
+        && autoStartAllowed(enabled, onboardingDone, m_host->sessionState(), m_autoStartBlocked, exists,
+                            receiverMatches)) {
         Q_EMIT autoStartRequested(kind, uid, kind == QStringLiteral("scan") ? companions : QStringList());
     }
 }

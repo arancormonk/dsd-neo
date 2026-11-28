@@ -13,6 +13,13 @@ Item {
         source: uiDir + "/Main.qml"
     }
 
+    SignalSpy {
+        id: autoStartSpy
+
+        signalName: "autoStartRequested"
+        target: uiController
+    }
+
     TestCase {
         function init() {
             // A session map without a name used to bind undefined to the monitor header.
@@ -665,6 +672,100 @@ Item {
                 prefs.onboardingDone = onboardingDone;
                 if (data.kind === "saved")
                     savedSystems.remove(savedSystems.rowForUid(uid));
+            }
+        }
+
+        // Issue #924 (C3): a readable attached serial starts only the target whose start names it, on the app receiver
+        // while one is set; an unreadable one leaves the kind decision.
+        function test_auto_start_attached_serial_data() {
+            return [
+                {
+                    tag: "as saved",
+                    receiver: {
+                        "kind": ""
+                    },
+                    named: "00000002",
+                    other: "00000001"
+                },
+                {
+                    tag: "app receiver",
+                    receiver: {
+                        "kind": "usb",
+                        "rtlSerial": "00000001"
+                    },
+                    named: "00000001",
+                    other: "00000002"
+                }
+            ];
+        }
+
+        function test_auto_start_attached_serial(data) {
+            var onboardingDone = prefs.onboardingDone;
+            var enabled = prefs.autoStartOnAttach;
+            var row = savedSystems.count;
+            savedSystems.add({
+                "name": "Attached serial system",
+                "sourceType": "usb",
+                "rtlSerial": "00000002",
+                "freqMhz": "851.5"
+            });
+            var uid = savedSystems.get(row).uid;
+            try {
+                verify(prefs.setAppReceiver(data.receiver));
+                prefs.onboardingDone = true;
+                prefs.autoStartOnAttach = true;
+                prefs.lastStartedKind = "saved";
+                prefs.lastStartedUid = uid;
+                testContext.setScanTestUsb(true, true);
+                tryCompare(uiController, "autoStartBlocked", false);
+                autoStartSpy.clear();
+                testContext.emitLocalDeviceAttached("usb", data.other);
+                compare(autoStartSpy.count, 0, "another dongle's serial starts nothing");
+                testContext.emitLocalDeviceAttached("airspy", data.named);
+                compare(autoStartSpy.count, 0);
+                testContext.setLocalDeviceSerial(data.named);
+                testContext.emitLocalDeviceAttached("usb", data.named);
+                compare(autoStartSpy.count, 1);
+                compare(decoderHost.sessionState, 1);
+            } finally {
+                testContext.setLocalDeviceSerial("");
+                verify(prefs.setAppReceiver({
+                    "kind": ""
+                }));
+                prefs.autoStartOnAttach = enabled;
+                prefs.onboardingDone = onboardingDone;
+                savedSystems.remove(savedSystems.rowForUid(uid));
+            }
+        }
+
+        function test_auto_start_unreadable_serial() {
+            var onboardingDone = prefs.onboardingDone;
+            var enabled = prefs.autoStartOnAttach;
+            var row = savedSystems.count;
+            savedSystems.add({
+                "name": "Unreadable serial system",
+                "sourceType": "usb",
+                "rtlSerial": "00000002",
+                "freqMhz": "851.5"
+            });
+            var uid = savedSystems.get(row).uid;
+            try {
+                prefs.onboardingDone = true;
+                prefs.autoStartOnAttach = true;
+                prefs.lastStartedKind = "saved";
+                prefs.lastStartedUid = uid;
+                testContext.setScanTestUsb(true, true);
+                tryCompare(uiController, "autoStartBlocked", false);
+                testContext.setLocalDeviceSerial("00000002");
+                autoStartSpy.clear();
+                testContext.emitLocalDeviceAttached("usb", "");
+                compare(autoStartSpy.count, 1);
+                compare(decoderHost.sessionState, 1);
+            } finally {
+                testContext.setLocalDeviceSerial("");
+                prefs.autoStartOnAttach = enabled;
+                prefs.onboardingDone = onboardingDone;
+                savedSystems.remove(savedSystems.rowForUid(uid));
             }
         }
 

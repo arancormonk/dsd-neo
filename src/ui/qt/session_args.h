@@ -455,6 +455,17 @@ QString session_args_error_code(SessionArgsError error);
  */
 QVariantMap session_args_receiver_of_args(const QStringList& argv);
 
+/**
+ * @brief The USB serial a start of saved system or scan list (@p scanList) @p target names its receiver by (issue
+ * #924, C3), or empty when it names none: on the receiver the start runs on (the app receiver of @p prefs applied),
+ * the final explicit selector of the argv the pure builder makes, an RTL-SDR's `rtl:serial=` or an Airspy's serial,
+ * by session_args_receiver_of_args(). Built from the target's receiver, tuning, decode flag and extra options only (no
+ * key, profile or file is read); a scan list's at a stand-in first frequency, which no selector depends on. Empty for
+ * an index (`rtl:0`), "any" Airspy, a start the builder refuses, a last -i of another kind, and a network or file
+ * source. For the attachment edge (auto-start), never a tick.
+ */
+QString session_args_start_serial(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs);
+
 /** @brief QML-facing wrapper binding the pure builder to the live AppPrefs. */
 class SessionArgsBuilder : public QObject {
     Q_OBJECT

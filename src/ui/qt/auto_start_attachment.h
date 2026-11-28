@@ -4,6 +4,7 @@
 
 #include <QChar>
 #include <QString>
+#include <Qt>
 
 namespace dsd_qt {
 
@@ -20,6 +21,23 @@ attachedReceiverKind(const QString& attachment) {
 inline bool
 autoStartKindMatches(const QString& source, const QString& attachedKind) {
     return (source == QStringLiteral("usb") || source == QStringLiteral("airspy")) && source == attachedKind;
+}
+
+/**
+ * Whether a target on @p source whose start names its receiver by @p targetSerial (session_args_start_serial()) may
+ * start on the receiver that attached, whose serial the host read as @p attachedSerial (issue #924, C3). Either one
+ * unknown (empty) leaves the kind decision (D9). An RTL-SDR's serial matches exactly; an Airspy's by its last 16
+ * characters without case, as the broker reads them.
+ */
+inline bool
+autoStartSerialMatches(const QString& source, const QString& targetSerial, const QString& attachedSerial) {
+    if (targetSerial.isEmpty() || attachedSerial.isEmpty()) {
+        return true;
+    }
+    if (source == QStringLiteral("airspy")) {
+        return targetSerial.right(16).compare(attachedSerial.right(16), Qt::CaseInsensitive) == 0;
+    }
+    return targetSerial == attachedSerial;
 }
 
 } // namespace dsd_qt

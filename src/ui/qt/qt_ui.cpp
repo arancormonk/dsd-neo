@@ -125,13 +125,19 @@ wire_attachment(DecoderHost* host, UiController* controller, const AppPrefs* pre
         const QString attachedKind = attachedReceiverKind(attachment);
         const QString kind = prefs->lastStartedKind();
         const QString uid = prefs->lastStartedUid();
-        const QVariantMap target = kind == QStringLiteral("saved")  ? systems->getByUid(uid)
+        const QVariantMap stored = kind == QStringLiteral("saved")  ? systems->getByUid(uid)
                                    : kind == QStringLiteral("scan") ? scanLists->getByUid(uid)
                                                                     : QVariantMap();
+        // Issue #924 (C3): the target as it starts now, on the app receiver while one is set, and the serial its argv
+        // names, built here at the edge from one prefs snapshot.
+        const SessionArgPrefs startPrefs = session_args_prefs(prefs);
+        const QVariantMap target = session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+        const QString targetSerial = session_args_start_serial(target, kind == QStringLiteral("scan"), startPrefs);
         // Issue #697: a scan session's other lists start with its own, as the bundle it was last started as.
         controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->onboardingDone(), kind, uid, target,
                                      attachedKind,
-                                     kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList());
+                                     kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList(),
+                                     targetSerial, host->attachedDeviceSerial());
     });
 }
 

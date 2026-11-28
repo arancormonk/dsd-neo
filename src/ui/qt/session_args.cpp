@@ -931,6 +931,39 @@ session_args_receiver_of_args(const QStringList& argv) {
     return receiver;
 }
 
+QString
+session_args_start_serial(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs) {
+    const QVariantMap resolved = session_args_apply_app_receiver(target, prefs.appReceiver);
+    const QString kind = resolved.value(QStringLiteral("sourceType")).toString();
+    if (kind != QLatin1String("usb") && kind != QLatin1String("airspy")) {
+        return {};
+    }
+    // What a receiver option comes from: no key, profile or file, which name none and need what is not read here.
+    QVariantMap input;
+    for (const auto& field : {"sourceType", "host", "port", "rtlSerial", "gainDb", "ppm", "bandwidthKhz", "biasTee",
+                              "airspy", "appReceiver", "freqMhz", "decodeFlag", "extraArgs"}) {
+        if (resolved.contains(field)) {
+            input.insert(field, resolved.value(field));
+        }
+    }
+    QStringList argv;
+    if (scanList) {
+        QString error;
+        argv = session_args_scan_build_lists(input, QStringLiteral("100"), QStringList{QStringLiteral("targets.csv")},
+                                             prefs, &error);
+    } else {
+        SessionArgsError error = SessionArgsError::None;
+        argv = session_args_build(input, prefs, &error);
+    }
+    const QVariantMap receiver = session_args_receiver_of_args(argv);
+    if (receiver.value(QStringLiteral("kind")).toString() != kind) {
+        return {};
+    }
+    return kind == QLatin1String("usb")
+               ? receiver.value(QStringLiteral("rtlSerial")).toString()
+               : receiver.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString();
+}
+
 quint32
 session_args_freq_hz(const QString& freqMhz) {
     const QString text = freqMhz.trimmed();

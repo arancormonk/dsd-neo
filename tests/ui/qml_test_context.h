@@ -927,6 +927,14 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
 
     QString attachedSource;
 
+    // Issue #924: the serial of the receiver the last localDeviceAttached() named, empty when unreadable.
+    QString
+    attachedDeviceSerial() const override {
+        return attachedSerial;
+    }
+
+    QString attachedSerial;
+
     // #647: the connected receiver's kind. "usb" until a case sets it, which is
     // what the base host answers, so cases that only connect an RTL-SDR read as before.
     QString
@@ -6602,8 +6610,11 @@ class Setup : public QObject {
 
     // WP-S2: deliver a consumed host event, rather than bypassing policy with a start signal.
     // #647: as Android's takeAttachment() words it, "<kind>:<device name>", for an RTL-SDR unless @p kind says.
+    // Issue #924: @p serial is the receiver's serial as the host read it at the attach, empty when unreadable; the host
+    // sets it before it emits, as the Android host does.
     Q_INVOKABLE void
-    emitLocalDeviceAttached(const QString& kind = QStringLiteral("usb")) {
+    emitLocalDeviceAttached(const QString& kind = QStringLiteral("usb"), const QString& serial = QString()) {
+        m_lifecycle_host->attachedSerial = serial;
         Q_EMIT m_lifecycle_host->localDeviceAttached(kind + QStringLiteral(":fixture"));
     }
 
@@ -8405,22 +8416,31 @@ class Setup : public QObject {
         auto* controller = new TestUiController(engine);
         auto* scan_lists = new dsd_qt::ScanListsModel(engine);
         // WP-S2: use the production pure policy for host attachment delivery in QML tests.
-        // The real controller's emission/validation contract is covered by UI_QT_CONTROLLER; the #647 D3a kind rule
-        // and the reading of the "<kind>:<device name>" attachment are production's own helpers.
+        // The real controller's emission/validation contract is covered by UI_QT_CONTROLLER; the #647 D3a kind rule,
+        // the #924 C3 serial rule and the reading of the "<kind>:<device name>" attachment are production's own
+        // helpers.
         for (ImportOnlyHost* attachmentHost : {m_import_host, static_cast<ImportOnlyHost*>(m_initializing_host)}) {
             QObject::connect(
                 attachmentHost, &dsd_qt::DecoderHost::localDeviceAttached, controller, [=](const QString& attachment) {
                     const QString attachedKind = dsd_qt::attachedReceiverKind(attachment);
                     const QString kind = app_prefs->lastStartedKind();
                     const QString uid = app_prefs->lastStartedUid();
-                    const QVariantMap target = kind == QStringLiteral("saved")  ? saved_systems->getByUid(uid)
+                    const QVariantMap stored = kind == QStringLiteral("saved")  ? saved_systems->getByUid(uid)
                                                : kind == QStringLiteral("scan") ? scan_lists->getByUid(uid)
                                                                                 : QVariantMap();
-                    const bool kindMatches = dsd_qt::autoStartKindMatches(
-                        target.value(QStringLiteral("sourceType")).toString(), attachedKind);
+                    // Issue #924 (C3): the target on the receiver it starts on now, and the serial its argv names.
+                    const dsd_qt::SessionArgPrefs startPrefs = dsd_qt::session_args_prefs(app_prefs);
+                    const QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+                    const QString source = target.value(QStringLiteral("sourceType")).toString();
+                    const bool receiverMatches =
+                        dsd_qt::autoStartKindMatches(source, attachedKind)
+                        && dsd_qt::autoStartSerialMatches(
+                            source,
+                            dsd_qt::session_args_start_serial(target, kind == QStringLiteral("scan"), startPrefs),
+                            attachmentHost->attachedDeviceSerial());
                     if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->onboardingDone(),
                                                  attachmentHost->sessionState(), controller->autoStartBlocked,
-                                                 !target.isEmpty(), kindMatches)) {
+                                                 !target.isEmpty(), receiverMatches)) {
                         controller->requestAutoStart(kind, uid,
                                                      kind == QStringLiteral("scan") ? app_prefs->lastStartedCompanions()
                                                                                     : QStringList());
