@@ -57,11 +57,13 @@ There, and only there, `tests/CMakeLists.txt` includes `cmake/TestLtoWrap.cmake`
 that passes each argument to the built-in as it was given and records the targets the test runs: its first `COMMAND`
 word when that is a plain target name (an interpreter or tool path is not), and every `$<TARGET_FILE:...>` in its
 arguments, which is how a driver script names its executable. `dsd_neo_test_lto_wrap_apply()`, last in the file,
-disables each test that runs a target whose own `LINK_OPTIONS` or `LINK_LIBRARIES` carry `--wrap` outside a generator
-expression. `TEST_LTO_WRAP_PLAN` runs in every build: it configures a probe project with and without the module and
-checks that the registered commands match (an empty argument, `;`, a quote, an unpaired `[` and a tool path holding
-`=`, `[` and `]==]` included) and that exactly the tests running a wrapped target, directly or through a driver, are
-disabled. A target whose `--wrap` options are a generator expression (`dsd_neo_test_wrap_condition()`,
+disables each test that runs a target whose own `LINK_OPTIONS` or `LINK_LIBRARIES` carry the `--wrap` option
+(`-Wl,--wrap=`, `-Wl,--wrap,`, `LINKER:--wrap=`) outside a generator expression; a library path that merely holds the
+text, such as `.../lib--wrapper/`, does not count. `TEST_LTO_WRAP_PLAN` runs in every build: it configures a probe
+project with and without the module and checks that the registered commands match (an empty argument, `;`, a quote, an
+unpaired `[`, the words `CACHE` and `PARENT_SCOPE`, and a tool path holding `=`, `[` and `]==]` included) and that
+ctest's own listing (`--show-only=json-v1`) holds exactly the tests running a wrapped target, directly or through a
+driver, disabled. A target whose `--wrap` options are a generator expression (`dsd_neo_test_wrap_condition()`,
 `RUNTIME_RDIO_EXPORT` and `RUNTIME_CONFIG_USER`) drops them in an LTO configuration itself and keeps running its other
 cases. Over-disabling is accepted: no preset or CI job builds the tests with LTO; a distribution package built with
 `-flto` in its flags and a test step is the build this covers.

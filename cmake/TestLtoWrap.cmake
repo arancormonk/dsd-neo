@@ -60,9 +60,11 @@ function(dsd_neo_test_lto_wrap_record)
     set(_seen_command FALSE)
     foreach(_index RANGE 1 ${ARGC})
         math(EXPR _arg "${_index} - 1")
-        set(_value "${ARGV${_arg}}")
+        # string(CONCAT) copies any value; set() would take an argument
+        # such as CACHE or PARENT_SCOPE as its own keyword.
+        string(CONCAT _value "${ARGV${_arg}}")
         if(_after STREQUAL "NAME")
-            set(_name "${_value}")
+            string(CONCAT _name "${_value}")
         elseif(
             _after STREQUAL "COMMAND" AND
             _value MATCHES "^${_DSD_NEO_TEST_LTO_WRAP_TOKEN}$"
@@ -109,7 +111,9 @@ function(dsd_neo_test_lto_wrap_record)
     )
 endfunction()
 
-# Whether @p target links --wrap outside a generator expression.
+# Whether @p target links --wrap outside a generator expression: the option
+# itself (--wrap=..., -Wl,--wrap=... or -Wl,--wrap,..., LINKER:--wrap=...),
+# never a library path that merely holds the text, such as .../x--wrapper/.
 function(_dsd_neo_test_target_wraps target out_var)
     set(${out_var} FALSE PARENT_SCOPE)
     if(NOT TARGET "${target}")
@@ -125,7 +129,10 @@ function(_dsd_neo_test_target_wraps target out_var)
             continue()
         endif()
         foreach(_item IN LISTS _items)
-            if(_item MATCHES "--wrap" AND NOT _item MATCHES "^\\$<")
+            if(
+                _item MATCHES "(^|[,:])--wrap([=,]|$)"
+                AND NOT _item MATCHES "^\\$<"
+            )
                 set(${out_var} TRUE PARENT_SCOPE)
                 return()
             endif()
