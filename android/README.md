@@ -1727,12 +1727,14 @@ attached dongle carries, fails with its own kind (`usb_serial_duplicate`,
 ("2 RTL-SDRs have serial 00000001, so the app cannot tell which one to open.
 Unplug the extra one, or give each its own serial with rtl_eeprom -s on a
 computer."). The engine checks the descriptor's serial again.
-On a USB system, the app waits for the saved USB dongle before the start even
-when the Advanced arguments name another input: another `-i rtl:serial=...`, or
-an `-i rtltcp:...` or `--iq-replay` that needs no dongle at all. Set the source
-in the system's settings, not in its Advanced arguments. While Settings →
+Before a start, the app asks for USB access to the receiver the start's final
+arguments open, not the one saved with the system. On a USB system whose
+Advanced arguments hold `-i rtl:serial=B`, it waits for dongle B; with
+`-i rtltcp:...` or `--iq-replay`, it asks for no USB device at all. A permission
+prompt therefore names the receiver the session will open. While Settings →
 **Receiver** names a receiver, its own `-i` comes after the Advanced arguments,
-so they never choose the input (see [App receiver](#app-receiver)).
+so they never choose the input (see [App receiver](#app-receiver)), and the
+prompt is for that receiver.
 
 ### Receiver status on Listen
 
