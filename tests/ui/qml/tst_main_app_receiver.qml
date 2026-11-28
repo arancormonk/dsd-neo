@@ -693,6 +693,20 @@ Item {
             compare(app.sessionSystem.sourceType, "airspy");
         }
 
+        // Gate r4 K9: a case-only edit of the app Airspy's serial names the
+        // same Airspy, so a start waiting on USB access for it keeps waiting.
+        function test_airspy_serial_case_edit_keeps_the_wait() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No Airspy attached");
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000ab"}}));
+            app.startSystem(addSaved({}));
+            verify(app.awaitingUsbAccess);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000AB"}}));
+            verify(app.awaitingUsbAccess, "the same Airspy: still waiting");
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "00000000000000CD"}}));
+            verify(!app.awaitingUsbAccess, "another Airspy: dropped");
+        }
+
         // After a recreation nothing names the attempt; Reconnect asks for the
         // receiver the running session's start was accepted with, by serial.
         function test_adopted_reconnect_asks_for_its_serial() {

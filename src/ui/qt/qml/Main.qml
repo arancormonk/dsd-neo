@@ -904,10 +904,19 @@ Window {
             return row;
         return Object.assign(mainRoot.onReceiver(row, fields.sourceType), fields);
     }
-    /** What tells start map @p sys's receiver apart: whether the app receiver applies, the kind, device and settings. */
+    /**
+     * What tells start map @p sys's receiver apart: whether the app receiver
+     * applies, the kind, device and settings. An Airspy's serial without case
+     * (gate r4 K9), as the device is matched: a case-only edit names the same.
+     */
     function receiverIdentity(sys) {
-        return JSON.stringify([sessionArgs.appReceiverApplies(sys), sys.sourceType || "", mainRoot.wantedDeviceSerial(sys),
-                               sys.host || "", Number(sys.port) || 0, sys.airspy || {}]);
+        var airspy = sys.sourceType === "airspy";
+        var settings = Object.assign({}, sys.airspy || {});
+        if (settings.serial !== undefined)
+            settings.serial = String(settings.serial).toUpperCase();
+        var serial = mainRoot.wantedDeviceSerial(sys);
+        return JSON.stringify([sessionArgs.appReceiverApplies(sys), sys.sourceType || "", airspy ? serial.toUpperCase() : serial,
+                               sys.host || "", Number(sys.port) || 0, settings]);
     }
     /**
      * Design 5: a new app receiver drops a start waiting on USB access that
