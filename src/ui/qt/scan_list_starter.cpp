@@ -221,10 +221,17 @@ airspyTargetError(const QVariantMap& list, const QList<quint32>& targetHz) {
                      QStringLiteral("A target at %1 MHz").arg(QString::number(*outside / 1e6, 'f', 6)));
 }
 
+#ifdef DSD_NEO_TEST_HOOKS
+int g_airspy_csv_reads = 0;
+#endif
+
 /* The frequency of each target the imported target CSV at @p path holds; none for a file the inspection cannot
    read (its validation says why). */
 QList<quint32>
 csvTargetHz(const QString& path) {
+#ifdef DSD_NEO_TEST_HOOKS
+    ++g_airspy_csv_reads;
+#endif
     QList<quint32> hz;
     const dsd_app_scan_csv_callbacks callbacks{collectCsvTargetHz, nullptr, &hz, nullptr};
     if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, nullptr, 0) != 0) {
@@ -490,6 +497,11 @@ int g_tetra_csv_reads = 0;
 int
 scan_list_tetra_csv_reads_for_test() {
     return g_tetra_csv_reads;
+}
+
+int
+scan_list_airspy_csv_reads_for_test() {
+    return g_airspy_csv_reads;
 }
 #endif
 
@@ -836,14 +848,71 @@ ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& c
     }
     const SessionArgPrefs snapshot = session_args_prefs(m_prefs);
     const QVariantList session = resolvedLists(given, snapshot);
-    const SessionArgsError receiverError = session_args_scan_preflight_error(session.value(0).toMap(), snapshot);
-    if (receiverError != SessionArgsError::None) {
-        return {{"message", session_args_error_text(receiverError)},
-                {"category", session_args_error_owner(receiverError, session.value(0).toMap(), snapshot)},
-                {"uid", primaryUid}};
+    const bool tetraTargets = sessionHasTetra(session);
+    const QVariantMap primary = session.value(0).toMap();
+    for (const QVariant& value : session) {
+        const QVariantMap list = value.toMap();
+        QVariantMap refused = bundleListRefusal(list, snapshot, tetraTargets);
+        if (refused.isEmpty()) {
+            const QString conflict = session_args_scan_join_conflict(primary, list, snapshot, tetraTargets);
+            if (!conflict.isEmpty()) {
+                refused = {{"message", QStringLiteral("%1 can't scan with %2: %3.")
+                                           .arg(quotedName(list), quotedName(primary),
+                                                conflict.left(1).toLower() + conflict.mid(1))},
+                           {"category", "item"}};
+            }
+        }
+        if (!refused.isEmpty()) {
+            refused.insert("uid", list.value("uid").toString());
+            return refused;
+        }
     }
-    QStringList warnings;
-    return checkLists(session, snapshot, sessionHasTetra(session), &warnings);
+    return {};
+}
+
+QList<quint32>
+ScanListStarter::manualTargetHz(const QVariantMap& list) const {
+    QList<quint32> hz;
+    for (const QVariant& value : list.value("entries").toList()) {
+        const QVariantMap entry = value.toMap();
+        if (!entry.value("enabled", true).toBool()) {
+            continue;
+        }
+        const bool system = entry.value("kind").toString() == QStringLiteral("system") && m_systems;
+        const QVariantMap source = system ? m_systems->getByUid(entry.value("systemUid").toString()) : entry;
+        hz << session_args_freq_hz(source.value("freqMhz").toString());
+    }
+    return hz;
+}
+
+QVariantMap
+ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const {
+    const QString settingsError = scan_list_settings_error(list);
+    if (!settingsError.isEmpty()) {
+        return {{"message", quotedName(list) + QStringLiteral(": ") + settingsError}, {"category", "item"}};
+    }
+    // Gate r2 R20: in memory only. The list's tuner as its start builds it (the app receiver's refusals, the app's
+    // extra options, the endpoint, tuner fields and serials, the TETRA rate), then an Airspy's tuning range over the
+    // targets, read from the entries or by a read-only pass over the imported CSV. Nothing is written.
+    const SessionArgsError receiverError = session_args_scan_preflight_error(list, prefs);
+    QString error;
+    (void)session_args_scan_build_lists(list, QStringLiteral("100"), QStringList{QStringLiteral("targets.csv")}, prefs,
+                                        &error, tetraTargets);
+    if (!error.isEmpty()) {
+        const QString category = receiverError != SessionArgsError::None
+                                     ? session_args_error_owner(receiverError, list, prefs)
+                                     : buildFailureCategory(error, prefs);
+        return {{"message", quotedName(list) + QStringLiteral(": ") + error}, {"category", category}};
+    }
+    if (list.value("sourceType").toString() != QStringLiteral("airspy")) {
+        return {};
+    }
+    const bool csv = list.value("targetSource", "entries").toString() == QStringLiteral("csv");
+    const QString airspyError =
+        airspyTargetError(list, csv ? csvTargetHz(list.value("targetsCsvPath").toString()) : manualTargetHz(list));
+    return airspyError.isEmpty()
+               ? QVariantMap()
+               : QVariantMap{{"message", quotedName(list) + QStringLiteral(": ") + airspyError}, {"category", "item"}};
 }
 
 QVariantMap

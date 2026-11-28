@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
 #include <QIODevice>
 #include <QJsonArray>
@@ -489,6 +490,19 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     QVariantMap lists{{"bundle-a", first}, {"bundle-b", second}};
     starter.setListLookup([&lists](const QString& uid) { return lists.value(uid).toMap(); });
     check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+#if defined(Q_OS_UNIX)
+    // Gate r2 R20: the preflight writes nothing. With the cache it would stage a CSV in unwritable, a validation (which
+    // stages one) fails, and the preflight still passes, leaving the folder as it was.
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    check(QDir().mkpath(cache));
+    const QStringList cacheBefore = QDir(cache).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
+    const QFileDevice::Permissions cacheMode = QFile(cache).permissions();
+    check(QFile(cache).setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    check(!starter.validate(first).value("ok").toBool());
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+    check(QFile(cache).setPermissions(cacheMode));
+    check(QDir(cache).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot) == cacheBefore);
+#endif
     second.insert("gainDb", 20);
     lists.insert("bundle-b", second);
     QVariantMap refused = starter.preflightBundle("bundle-a", {"bundle-b"});
@@ -583,6 +597,15 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(starter.validate(csvList).value("category") == "appExtras");
     prefs.setExtraArgs(QString());
     check(starter.validate(csvList).value("ok").toBool());
+    // Gate r2 G10: an imported CSV is read for its Airspy target frequencies only on an Airspy tuner.
+    const int airspyReads = dsd_qt::scan_list_airspy_csv_reads_for_test();
+    check(starter.validate(csvList).value("ok").toBool());
+    lists.insert("extras-csv", csvList);
+    check(starter.preflightBundle("extras-csv", {}).isEmpty());
+    check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads);
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    check(starter.preflightBundle("extras-csv", {}).isEmpty());
+    check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads + 1);
     clearAppReceiver();
 }
 

@@ -548,7 +548,8 @@ Rectangle {
             showValidation(result.error);
             return false;
         }
-        var next = scanListStarter.validate(candidate);
+        // No app receiver replaces this tuner: its next start is the check just made.
+        var next = sessionArgs.appReceiverApplies(candidate) ? scanListStarter.validate(candidate) : result;
         var notes = next.ok ? next.warnings : [next.error];
         showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"));
         return true;

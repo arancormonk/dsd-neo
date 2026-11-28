@@ -41,6 +41,8 @@ QString scan_list_csv_path(const QString& uid, const QString& name, int listNumb
 void scan_list_set_copy_written_hook_for_test(std::function<void(const QString&)> hook);
 /** @brief How many times ScanListStarter::hasTetraTargets() has read an imported target CSV since the process began. */
 int scan_list_tetra_csv_reads_for_test();
+/** @brief How many times the starter has read an imported target CSV for its Airspy target frequencies. */
+int scan_list_airspy_csv_reads_for_test();
 #endif
 
 class ScanListStarter : public QObject {
@@ -62,10 +64,12 @@ class ScanListStarter : public QObject {
     Q_INVOKABLE QVariantMap validateSaved(const QVariantMap& list) const;
     /**
      * @brief Why the scan of list @p primaryUid with its companions @p companionUids, in that order, cannot start, or
-     * {} (gate r1 F8): every list's own checks (a missing or draft list included), the app receiver's refusals, and
-     * whether each joins the first in the one session they make (join conflicts, the bandwidth they share), as
-     * startLists() checks them, but writing no CSV. {message, category ("receiver", "appExtras" or "item"), uid (the
-     * list refused, which Edit opens)}. For the start's own path before any USB request.
+     * {} (gate r1 F8, r2 R20): cheap checks in memory only, writing nothing: a missing or draft list, each list's tuner
+     * as its start builds it on the receiver it runs on (the app receiver's refusals, the app's extra options, the
+     * endpoint, tuner fields, serials and TETRA rate), an Airspy's tuning range over manual targets and imported-CSV
+     * targets (a read-only pass), and whether each joins the first (join settings, the bandwidth they share).
+     * {message, category ("receiver", "appExtras" or "item"), uid (the list refused, which Edit opens)}. What only
+     * materializing the lists finds (a target ID shared across lists) is refused by startLists(), after USB access.
      */
     Q_INVOKABLE QVariantMap preflightBundle(const QString& primaryUid, const QStringList& companionUids) const;
 
@@ -175,6 +179,10 @@ class ScanListStarter : public QObject {
     void retainProfiles(const QVariantMap& list) const;
     /* startLists()' checks before anything is written: each list's own, then whether it joins the first. Their
        warnings, each named by its list, go to @p warnings. */
+    /* preflightBundle()'s in-memory checks of one resolved list (gate r2 R20): {message, category}, or {}. */
+    QVariantMap bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const;
+    /* Each enabled manual entry's frequency in Hz: its own, or its saved system's. */
+    QList<quint32> manualTargetHz(const QVariantMap& list) const;
     /* {message, category, uid} of the first refusal, or {}. */
     QVariantMap checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
                            QStringList* warnings) const;
