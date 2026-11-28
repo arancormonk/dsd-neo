@@ -587,28 +587,60 @@ test_typed_input_is_the_decoders(void) {
     noFreq.insert("extraArgs", "-i airspy:145M");
     expect("the saved frequency is still judged",
            dsd_qt::session_args_preflight_error(noFreq, SessionArgPrefs()) == SessionArgsError::Frequency);
-    // Gate r5f: -r plays MBE files and opens no receiver: a restored RTL-TCP row with no host plays them As saved; a
-    // start the app receiver replaced still refuses -r by name.
+    // Gate r5f, r5m: -r plays MBE files, -fU takes M17 over UDP and -fB/-fP generate, none opening a receiver: a
+    // restored RTL-TCP row with no host runs them As saved; a start the app receiver replaced still refuses them by
+    // name.
     QVariantMap playback = stored_system("rtltcp");
     playback.insert("host", "");
     playback.insert("port", 1234);
     expect("an RTL-TCP row without a host is refused",
            dsd_qt::session_args_preflight_error(playback, SessionArgPrefs()) == SessionArgsError::Endpoint);
-    for (const char* extra : {"-r capture.mbe", "-r a.mbe b.mbe"}) {
+    for (const char* extra : {"-r capture.mbe", "-r a.mbe b.mbe", "-fB", "-f P", "-fU"}) {
         playback.insert("extraArgs", QLatin1String(extra));
-        expect(QStringLiteral("an Advanced '%1' plays the files As saved").arg(extra),
+        expect(QStringLiteral("an Advanced '%1' runs As saved").arg(extra),
                dsd_qt::session_args_preflight_error(playback, SessionArgPrefs()) == SessionArgsError::None
                    && !session_args_build(playback, SessionArgPrefs(), &error).isEmpty());
         expect(QStringLiteral("and '%1' is refused on a replaced start").arg(extra),
                dsd_qt::session_args_preflight_error(playback, prefs_with(receiver("usb")))
                    == SessionArgsError::ReceiverOptionExtras);
     }
+    // Gate r5m: AM on an audio row whose Advanced -i opens a radio is the decoder's to judge too.
+    QVariantMap tcpAm = stored_system("tcp");
+    tcpAm.insert("host", "127.0.0.1");
+    tcpAm.insert("decodeFlag", "-f M");
+    expect("AM on TCP audio is refused",
+           dsd_qt::session_args_preflight_error(tcpAm, SessionArgPrefs()) == SessionArgsError::AmNeedsRadio);
+    tcpAm.insert("extraArgs", "-i rtl:0");
+    expect("unless an Advanced -i opens a radio",
+           dsd_qt::session_args_preflight_error(tcpAm, SessionArgPrefs()) == SessionArgsError::None);
     QVariantMap replaced = stored_system("usb");
     replaced.insert("freqMhz", "10");
     replaced.insert("extraArgs", "-i airspy:145M");
     expect("a replaced start runs on the app receiver, judged whatever -i the extras name",
            dsd_qt::session_args_preflight_error(replaced, prefs_with(receiver("airspy")))
                == SessionArgsError::AirspyFrequency);
+}
+
+/* Gate r5m: a stored Airspy serial as the text that names it: text as it is, none as "" (any), an exact whole number
+   below 2^53 in digits; anything else (2^53 and up, a fraction, a negative, a list, an object, null) is no text. */
+void
+test_airspy_serial_text(void) {
+    const QVariant none;
+    expect("no serial is any", dsd_qt::app_receiver_airspy_serial_text(none) == QVariant(QString()));
+    expect("text stays",
+           dsd_qt::app_receiver_airspy_serial_text(QVariant("0123456789ABCDEF")) == QVariant("0123456789ABCDEF"));
+    expect(
+        "an exact whole number is its digits",
+        dsd_qt::app_receiver_airspy_serial_text(QVariant(qlonglong{1234567890123456})) == QVariant("1234567890123456")
+            && dsd_qt::app_receiver_airspy_serial_text(QVariant(1234567890123456.0)) == QVariant("1234567890123456"));
+    expect("2^53 - 1 is", dsd_qt::app_receiver_airspy_serial_text(QVariant(qlonglong{9007199254740991}))
+                              == QVariant("9007199254740991"));
+    for (const QVariant& bad : {QVariant(qlonglong{9007199254740993}), QVariant(9007199254740992.0), QVariant(1234.5),
+                                QVariant(qlonglong{-1}), QVariant(QVariantList()), QVariant(QVariantMap()),
+                                QVariant(true), QVariant::fromValue(nullptr)}) {
+        expect(QStringLiteral("'%1' is no text").arg(bad.toString()),
+               dsd_qt::app_receiver_airspy_serial_text(bad).isNull());
+    }
 }
 
 /* Gate r1 F5: the editors show a switch as the engine reads it: a decimal 1 with a sign or a leading zero is on. */
@@ -913,6 +945,7 @@ session_args_receiver_tests(void) {
     test_persisted_row_ports();
     test_serial_end();
     test_airspy_switch_values();
+    test_airspy_serial_text();
     test_search_resume_check();
     test_apply_matrix();
     test_unreplaced_argv();

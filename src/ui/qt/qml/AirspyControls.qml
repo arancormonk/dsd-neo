@@ -108,12 +108,15 @@ Column {
         for (var repeater of [textFields, gainFields]) {
             for (var i = 0; i < repeater.count; ++i) {
                 var row = repeater.itemAt(i);
-                if (row)
-                    row.input.text = Qt.binding(function (input) {
-                        return function () {
-                            return input.committedText;
-                        };
-                    }(row.input));
+                if (!row)
+                    continue;
+                row.input.text = Qt.binding(function (input) {
+                    return function () {
+                        return input.committedText;
+                    };
+                }(row.input));
+                if (row.replaced !== undefined)
+                    row.replaced = false;
             }
         }
     }
@@ -125,11 +128,14 @@ Column {
         var next = Object.assign({}, settings);
         for (var i = 0; i < textFields.count; ++i) {
             var row = textFields.itemAt(i);
-            // Gate r5f: a serial stored as no text (a JSON number) is saved
-            // as the text the field shows and accepts, which a start reads.
-            var untyped = row && row.key === "serial" && settings && settings.serial !== undefined
-                && typeof settings.serial !== "string";
-            if (row && (untyped || row.input.text.trim() !== row.input.committedText))
+            if (!row)
+                continue;
+            // Gate r5f, r5m: a serial stored as an exact whole number is
+            // saved as the text it shows; one no text names stays as stored
+            // (Save is held) until the field is typed in.
+            var untyped = row.key === "serial" && settings && settings.serial !== undefined
+                && typeof settings.serial !== "string" && row.storedSerial !== null;
+            if (untyped || row.replaced || row.input.text.trim() !== row.input.committedText)
                 next[row.key] = row.input.text.trim();
         }
         for (var j = 0; j < gainFields.count; ++j) {
@@ -174,12 +180,23 @@ Column {
         }]
 
         delegate: Column {
+            id: textRow
             required property var modelData
             readonly property string key: modelData.key
             property alias input: textField
+            // Gate r5m: the stored serial as the text that names it (C++, so a
+            // number too large for JavaScript is never rounded), or null for
+            // one no text names (2^53 and up, a list): no serial and never
+            // "any", so the field holds Save until something is typed in it.
+            readonly property var storedSerial: key === "serial"
+                ? sessionArgs.airspySerialText(panel.settings ? panel.settings.serial : undefined) : ""
+            property bool replaced: false
+            onStoredSerialChanged: replaced = false
+            readonly property bool storedInvalid: storedSerial === null && !replaced
             // Only the serial has a shape checked here; a rate the device
             // cannot run is the start's to refuse (A-B4).
-            readonly property bool fieldValid: key !== "serial" || panel.gainsOnly || panel.serialShapeValid(textField.text.trim())
+            readonly property bool fieldValid: key !== "serial" || panel.gainsOnly
+                || (!storedInvalid && panel.serialShapeValid(textField.text.trim()))
             readonly property string error: fieldValid ? "" : qsTr("Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.")
 
             width: panel.width
@@ -202,11 +219,13 @@ Column {
                 id: textField
                 Accessible.name: !navigationAllowed || !visible ? "" : textLabel.text
 
-                readonly property string committedText: modelData.key === "sample_rate" && Number(panel.setting(modelData.key, 0)) === 0 ? "auto" : String(panel.setting(modelData.key, modelData.value))
+                readonly property string committedText: modelData.key === "serial" ? (textRow.storedSerial === null ? "" : textRow.storedSerial)
+                    : modelData.key === "sample_rate" && Number(panel.setting(modelData.key, 0)) === 0 ? "auto" : String(panel.setting(modelData.key, modelData.value))
 
                 objectName: "airspy_" + modelData.key
                 width: parent.width
                 text: committedText
+                onTextEdited: textRow.replaced = true
                 Accessible.description: !navigationAllowed || !visible ? "" : [placeholderText, parent.error].filter(function (s) {
                     return s.length > 0;
                 }).join(". ")

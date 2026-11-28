@@ -548,6 +548,9 @@ class SessionArgsBuilder : public QObject {
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
     Q_INVOKABLE static bool airspySerialValid(const QString& serial);
+    /** @brief A stored Airspy serial as the text the editors show and save, or null when it needs correcting
+     *         (app_receiver_airspy_serial_text()). */
+    Q_INVOKABLE static QVariant airspySerialText(const QVariant& serial);
     /** @brief Airspy setting @p key's @p value as the engine reads it (app_receiver_airspy_value()): a switch is on
      *         exactly when this is "1" (on, yes, true, 1, 01, +1 in any case). The editors show switches by it. */
     Q_INVOKABLE static QString airspyValue(const QString& key, const QVariant& value);

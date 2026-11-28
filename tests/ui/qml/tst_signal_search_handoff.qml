@@ -269,6 +269,30 @@ Item {
                 testContext.clearAppReceiver();
             }
         }
+        // Gate r5m: a search waiting for its Airspy is checked, when access
+        // comes, on the ranges it armed, not on ranges edited meanwhile.
+        function test_usb_wait_checks_the_armed_ranges() {
+            var ranges = searchStub.ranges;
+            testContext.setSignalSearchModel(searchStub);
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            try {
+                findChild(app, "homeScreen").signalSearch();
+                wait(0);
+                findChild(screen(), "searchStartPause").activate();
+                verify(app.awaitingUsbAccess && app.pendingStart.signalSearch);
+                searchStub.ranges = [ranges[0], Object.assign({}, ranges[0], {name: "Low", startMHz: "10.000000",
+                    endMHz: "30.000000"})];
+                testContext.setLocalDeviceRecord("airspy", false, "airspy");
+                testContext.setDongleStatus(true, 0, "Ready");
+                compare(app.startError, "");
+                compare(decoderHost.sessionState, 1, "the armed ranges start");
+            } finally {
+                searchStub.ranges = ranges;
+                testContext.setSignalSearchModel(null);
+                testContext.clearAppReceiver();
+            }
+        }
         // Issue #748: a search starts at 72 kHz while an enabled range
         // identifies TETRA and at 48 kHz otherwise, never at the app's
         // default bandwidth; a retry follows the ranges as they are then.

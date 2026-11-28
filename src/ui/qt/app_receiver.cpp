@@ -138,6 +138,32 @@ app_receiver_airspy_map_serial_valid(const QVariantMap& airspy) {
     return serial->typeId() == QMetaType::QString && app_receiver_airspy_serial_valid(serial->toString());
 }
 
+QVariant
+app_receiver_airspy_serial_text(const QVariant& serial) {
+    constexpr qint64 kExactMax = (qint64{1} << 53) - 1;
+    // A null QVariant, which QML reads as null.
+    const QVariant noText = QVariant::fromValue(nullptr);
+    switch (serial.typeId()) {
+        case QMetaType::UnknownType: return QString();
+        case QMetaType::QString: return serial.toString();
+        case QMetaType::Int:
+        case QMetaType::UInt:
+        case QMetaType::LongLong:
+        case QMetaType::ULongLong: {
+            bool ok = false;
+            const qint64 value = serial.toLongLong(&ok);
+            return ok && value >= 0 && value <= kExactMax ? QVariant(QString::number(value)) : noText;
+        }
+        case QMetaType::Double:
+        case QMetaType::Float: {
+            // Exactly whole (QJsonValue::toInteger() gives the fallback otherwise), as a port is (gate r4 K7).
+            const qint64 value = QJsonValue(serial.toDouble()).toInteger(-1);
+            return value >= 0 && value <= kExactMax ? QVariant(QString::number(value)) : noText;
+        }
+        default: return noText;
+    }
+}
+
 QString
 app_receiver_airspy_error(const QVariantMap& airspy) {
     if (!app_receiver_airspy_map_serial_valid(airspy)) {

@@ -48,6 +48,7 @@
 #include "app_prefs.h"
 #include "decoder_host.h"
 #include "json_store.h"
+#include "platform_path.h"
 #include "recording_sessions.h"
 #include "saved_systems_model.h"
 #include "scan_list_starter.h"
@@ -68,7 +69,7 @@ check_at(bool ok, int line) {
 /* A fixture at the fixed path @p path holding @p bytes, created private (dsd_fopen_private()). */
 static bool
 writePrivate(const QString& path, const QByteArray& bytes) {
-    FILE* out = dsd_fopen_private(QFile::encodeName(path).constData(), "wb");
+    FILE* out = dsd_fopen_private(dsd_qt::platform_path(path).constData(), "wb");
     if (out == nullptr) {
         return false;
     }
@@ -656,6 +657,15 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(starter.validate(csvList).value("category") == "appExtras");
     prefs.setExtraArgs(QString());
     check(starter.validate(csvList).value("ok").toBool());
+    // Gate r5m: on any other tuner the targets are read only once the arguments build: a refused start reads none.
+    // Counted at every dsd_app_scan_csv_inspect() call for the file, the TETRA cache already warm.
+    const int usbReads = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
+    prefs.setExtraArgs(QStringLiteral("-T"));
+    check(starter.validate(csvList).value("category") == "appExtras");
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads);
+    prefs.setExtraArgs(QString());
+    check(starter.validate(csvList).value("ok").toBool());
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads + 1);
     // Gate r2 G10: an imported CSV is read for its Airspy target frequencies only on an Airspy tuner.
     const int airspyReads = dsd_qt::scan_list_airspy_csv_reads_for_test();
     check(starter.validate(csvList).value("ok").toBool());
@@ -666,9 +676,9 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(starter.preflightBundle("extras-csv", {}).isEmpty());
     check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads + 1);
     // Gate r5f: preparing an Airspy CSV list reads its targets once, for the range and the DSP-rate warning both.
-    const int inspections = dsd_qt::scan_list_target_csv_inspections_for_test();
+    const int inspections = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
     check(starter.validate(csvList).value("ok").toBool());
-    check(dsd_qt::scan_list_target_csv_inspections_for_test() == inspections + 1);
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == inspections + 1);
     clearAppReceiver();
 }
 

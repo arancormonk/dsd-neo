@@ -3069,6 +3069,9 @@ Window {
             // 72 kHz while an enabled range identifies TETRA, else 48 kHz;
             // the app's default bandwidth never applies (issue #748).
             sys.bandwidthKhz = searchModel.searchBandwidthKhz();
+            // Issue #924 (gate r5m): the ranges just armed, which the start's
+            // checks judge even after a USB wait while the editor stays open.
+            sys.searchRanges = searchModel.ranges.slice();
             mainRoot.startWithMap(sys, -1, false);
             mainRoot.spectrumOpen = false;
         }

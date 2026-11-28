@@ -1454,24 +1454,32 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
    choose the input (typed_input_chosen()), so the AM and TETRA widths are the decoder's to judge on it (R19);
    @p amWidthTyped: they set the AM width themselves (--am-bandwidth-hz), which the decoder judges too. @p decodeFlag:
    the decode flag the checks read, empty when the extra options choose the preset (judged_decode_flag()). */
+/* session_args_source_error() on audio that arrives demodulated (@p sourceType no radio): AM needs a radio, a file
+   source its recording, and TETRA a symbol capture file. */
+static SessionArgsError
+audio_source_error(const QVariantMap& system, const QString& decodeFlag, const QString& sourceType) {
+    if (decode_flag_names(decodeFlag, QStringLiteral("-fM"))) {
+        return SessionArgsError::AmNeedsRadio;
+    }
+    if (sourceType == QLatin1String("file")
+        && system.value(QStringLiteral("filePath")).toString().trimmed().isEmpty()) {
+        return SessionArgsError::RecordingMissing;
+    }
+    const QByteArray path = system.value(QStringLiteral("filePath")).toString().toUtf8();
+    const bool symbols =
+        sourceType == QLatin1String("file") && dsd_opts_audio_in_dev_is_symbol_capture(path.constData());
+    return decode_flag_names(decodeFlag, QStringLiteral("-fT")) && !symbols ? SessionArgsError::TetraNeedsIq
+                                                                            : SessionArgsError::None;
+}
+
 static SessionArgsError
 session_args_source_error(const QVariantMap& system, const QString& decodeFlag, const QString& sourceType,
                           int bandwidthKhz, const QString& freqMhz, bool typedInput, bool amWidthTyped) {
-    const bool am = decode_flag_names(decodeFlag, QStringLiteral("-fM"));
     if (!is_radio_source(sourceType)) {
-        if (am) {
-            return SessionArgsError::AmNeedsRadio;
-        }
-        if (sourceType == QLatin1String("file")
-            && system.value(QStringLiteral("filePath")).toString().trimmed().isEmpty()) {
-            return SessionArgsError::RecordingMissing;
-        }
-        const QByteArray path = system.value(QStringLiteral("filePath")).toString().toUtf8();
-        const bool symbols =
-            sourceType == QLatin1String("file") && dsd_opts_audio_in_dev_is_symbol_capture(path.constData());
-        return decode_flag_names(decodeFlag, QStringLiteral("-fT")) && !symbols ? SessionArgsError::TetraNeedsIq
-                                                                                : SessionArgsError::None;
+        // Gate r5m: an input the extra options choose is the decoder's to judge, AM and TETRA on it included (R19).
+        return typedInput ? SessionArgsError::None : audio_source_error(system, decodeFlag, sourceType);
     }
+    const bool am = decode_flag_names(decodeFlag, QStringLiteral("-fM"));
     if (!session_args_freq_valid(freqMhz)) {
         return SessionArgsError::Frequency;
     }
@@ -1702,8 +1710,8 @@ session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& 
 namespace {
 
 /* Whether an As saved start's decode flag or extra options (the system's, then the app's) choose the input themselves
-   (issue #924, R19): an -i the decoder reads there, which comes after the one the app builds, an --iq-replay, or an -r
-   (MBE files, gate r5f). The
+   (issue #924, R19): an -i the decoder reads there, which comes after the one the app builds, or an input that opens
+   no receiver (chooses_other_input(): --iq-replay, -r, -fU, -fB, -fP; gate r5f, r5m). The
    app then judges nothing of the input it does not open: the decoder does, at start, as before the app receiver. A start
    the app receiver replaced runs on the receiver's options, written last. */
 bool
@@ -1714,13 +1722,11 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
                           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
-    const QStringList tokens = typed.split(whitespace, Qt::SkipEmptyParts);
     bool replay = false;
-    const QString spec = last_input_spec(tokens, &replay);
-    // Gate r5f: -r plays MBE files, and the decoder opens no receiver for them.
-    QStringList options;
-    short_option_tokens(long_option_tokens(tokens, &options), &options);
-    return replay || !spec.isEmpty() || options.contains(QStringLiteral("-r"));
+    const QString spec = last_input_spec(typed.split(whitespace, Qt::SkipEmptyParts), &replay);
+    // Gate r5f, r5m: the inputs that open no receiver at all, as a replaced start refuses them (-r's MBE files, the M17
+    // UDP input and generators).
+    return replay || !spec.isEmpty() || chooses_other_input(typed);
 }
 
 /* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves
@@ -2337,6 +2343,11 @@ SessionArgsBuilder::endpointError(const QString& host, const QVariant& port) {
 bool
 SessionArgsBuilder::airspySerialValid(const QString& serial) {
     return app_receiver_airspy_serial_valid(serial);
+}
+
+QVariant
+SessionArgsBuilder::airspySerialText(const QVariant& serial) {
+    return app_receiver_airspy_serial_text(serial);
 }
 
 QString

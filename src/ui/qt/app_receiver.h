@@ -74,6 +74,13 @@ QString app_receiver_airspy_value(const QString& key, const QVariant& value);
  *         app_receiver_airspy_serial_valid() takes. A serial that is no text (a restored `{"serial":{}}`) names none:
  *         read as text it would be empty, any Airspy. */
 bool app_receiver_airspy_map_serial_valid(const QVariantMap& airspy);
+/**
+ * @brief Gate r5m: a stored Airspy serial @p serial as the text an editor shows and saves, or a null QVariant (nullptr, QML null) when no
+ * text names it: a string as it is; none (an invalid QVariant) as "" (any Airspy); a whole number from 0 to 2^53 - 1,
+ * which a double and JavaScript carry exactly, in decimal digits; anything else (a larger or fractional number, a
+ * list, an object, a bool, null) needs correcting, never "any".
+ */
+QVariant app_receiver_airspy_serial_text(const QVariant& serial);
 
 /** @brief Why the Airspy settings @p airspy cannot run, or empty: each known key's value as the engine reads it, and
  *         the serial by app_receiver_airspy_serial_valid(). Keys that are no AirspyControls key are not settings. */

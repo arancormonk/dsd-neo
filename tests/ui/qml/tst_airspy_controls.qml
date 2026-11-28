@@ -98,6 +98,32 @@ Item {
             loader.item.settings = {serial: "0123456789ABCDEF"};
             compare(typeof loader.item.pendingSettings().serial, "string", "a text serial stays as it is");
         }
+        // Gate r5m: a serial no text names exactly (past 2^53, which JavaScript rounds; a list) is no serial and never
+        // "any": the field holds Save, Save keeps what is stored, and a serial typed, or the field cleared, mends it.
+        function test_serial_no_text_names_holds_save_data() {
+            return [{tag: "past 2^53", serial: 9007199254740993}, {tag: "list", serial: []},
+                    {tag: "object", serial: {}}, {tag: "fraction", serial: 1234567890123456.5}];
+        }
+        function test_serial_no_text_names_holds_save(data) {
+            loader.item.settings = {serial: data.serial};
+            loader.item.resetText();
+            var serial = findChild(loader.item, "airspy_serial");
+            verify(!loader.item.valid, "Save is held");
+            compare(findChild(loader.item, "airspy_serialError").visible, true);
+            compare(typeof loader.item.pendingSettings().serial, typeof data.serial, "kept as stored");
+            serial.forceActiveFocus();
+            serial.text = "0123456789ABCDEF";
+            serial.textEdited();
+            verify(loader.item.valid);
+            compare(loader.item.pendingSettings().serial, "0123456789ABCDEF");
+            serial.text = "";
+            serial.textEdited();
+            verify(loader.item.valid, "cleared: any Airspy, chosen");
+            compare(loader.item.pendingSettings().serial, "");
+            loader.item.resetText();
+            verify(!loader.item.valid, "reset: the stored serial again");
+            serial.focus = false;
+        }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);
