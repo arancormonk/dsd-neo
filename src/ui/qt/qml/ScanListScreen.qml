@@ -538,11 +538,20 @@ Rectangle {
         }
         if (!validateTunerSettings() || !validateEntrySettings())
             return false;
-        var result = scanListStarter.validate(Object.assign({}, selectedDraft(), {
+        // Gate r1 F7: Save holds the list to its own tuner, as it is stored; what
+        // its next start on the app receiver would say is shown beside it.
+        var candidate = Object.assign({}, selectedDraft(), {
             isDraft: false
-        }));
-        showValidation(result.ok ? qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + result.warnings.join("\n") : result.error);
-        return result.ok;
+        });
+        var result = scanListStarter.validateSaved(candidate);
+        if (!result.ok) {
+            showValidation(result.error);
+            return false;
+        }
+        var next = scanListStarter.validate(candidate);
+        var notes = next.ok ? next.warnings : [next.error];
+        showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"));
+        return true;
     }
     function save() {
         if (!validate())

@@ -241,6 +241,14 @@ generatedTargetsError(const QVariantMap& prepared, const ScanListTargets& genera
     return airspyError.isEmpty() ? generatedInputError(uid, generated.paths) : airspyError;
 }
 
+/* Who fixes a scan build's refusal @p error (gate r1 F9): Settings' Extra decoder arguments for the app's own
+   (session_args_scan_extras_error()), the list otherwise. */
+QString
+buildFailureCategory(const QString& error, const SessionArgPrefs& prefs) {
+    const QString extras = session_args_scan_extras_error(prefs);
+    return !extras.isEmpty() && error == extras ? QStringLiteral("appExtras") : QStringLiteral("item");
+}
+
 /* A failed preparation: @p error, and who fixes it, @p category (session_args_error_owner()). */
 QVariantMap
 preparationFailure(const QString& error, const QString& category) {
@@ -778,29 +786,72 @@ ScanListStarter::rateError(const QVariantMap& list) const {
     return session_args_scan_list_rate_error(resolvedList(list, prefs), hasTetraTargets(list), prefs.bandwidthKhz);
 }
 
-QString
+QVariantMap
 ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
                             QStringList* warnings) const {
-    if (lists.size() > DSD_TRUNK_SCAN_MAX_LISTS) {
-        return QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS);
-    }
     const QVariantMap primary = lists.value(0).toMap();
+    const auto refusal = [](const QString& message, const QString& category, const QVariantMap& list) {
+        return QVariantMap{{"message", message}, {"category", category}, {"uid", list.value("uid").toString()}};
+    };
+    if (lists.size() > DSD_TRUNK_SCAN_MAX_LISTS) {
+        return refusal(QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS),
+                       QStringLiteral("item"), primary);
+    }
     for (const auto& value : lists) {
         const QVariantMap list = value.toMap();
         const auto checked = prepare(list, prefs, false, tetraTargets);
         if (!checked.value("ok").toBool()) {
-            return quotedName(list) + QStringLiteral(": ") + checked.value("error").toString();
+            return refusal(quotedName(list) + QStringLiteral(": ") + checked.value("error").toString(),
+                           checked.value("category", QStringLiteral("item")).toString(), list);
         }
         for (const auto& warning : checked.value("warnings").toStringList()) {
             *warnings << quotedName(list) + QStringLiteral(": ") + warning;
         }
         const QString conflict = session_args_scan_join_conflict(primary, list, prefs, tetraTargets);
         if (!conflict.isEmpty()) {
-            return QStringLiteral("%1 can't scan with %2: %3.")
-                .arg(quotedName(list), quotedName(primary), conflict.left(1).toLower() + conflict.mid(1));
+            return refusal(
+                QStringLiteral("%1 can't scan with %2: %3.")
+                    .arg(quotedName(list), quotedName(primary), conflict.left(1).toLower() + conflict.mid(1)),
+                QStringLiteral("item"), list);
         }
     }
     return {};
+}
+
+QVariantMap
+ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& companionUids) const {
+    QVariantList given;
+    for (const QString& uid : QStringList{primaryUid} + companionUids) {
+        const QVariantMap list = m_listLookup ? m_listLookup(uid) : QVariantMap();
+        if (list.isEmpty()) {
+            return {
+                {"message", QStringLiteral("This scan list no longer exists.")}, {"category", "item"}, {"uid", uid}};
+        }
+        if (list.value("isDraft").toBool()) {
+            return {{"message", quotedName(list) + QStringLiteral(": ") + draftRefusal()},
+                    {"category", "item"},
+                    {"uid", uid}};
+        }
+        given << list;
+    }
+    const SessionArgPrefs snapshot = session_args_prefs(m_prefs);
+    const QVariantList session = resolvedLists(given, snapshot);
+    const SessionArgsError receiverError = session_args_scan_preflight_error(session.value(0).toMap(), snapshot);
+    if (receiverError != SessionArgsError::None) {
+        return {{"message", session_args_error_text(receiverError)},
+                {"category", session_args_error_owner(receiverError, session.value(0).toMap(), snapshot)},
+                {"uid", primaryUid}};
+    }
+    QStringList warnings;
+    return checkLists(session, snapshot, sessionHasTetra(session), &warnings);
+}
+
+QVariantMap
+ScanListStarter::validateSaved(const QVariantMap& list) const {
+    // Gate r1 F7: the list as stored, on its own tuner; the app receiver is the next start's business.
+    SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    prefs.appReceiver = AppReceiver();
+    return prepare(list, prefs, false, hasTetraTargets(list));
 }
 
 QString
@@ -848,12 +899,13 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     }
     QStringList warnings;
     const bool tetraTargets = sessionHasTetra(session);
-    QString error = checkLists(session, snapshot, tetraTargets, &warnings);
+    const QVariantMap refused = checkLists(session, snapshot, tetraTargets, &warnings);
+    if (!refused.isEmpty()) {
+        return listsRefusal(refused.value("message").toString(), refused.value("category").toString());
+    }
     QStringList paths;
     int total = 0;
-    if (error.isEmpty()) {
-        error = materializeLists(session, snapshot, tetraTargets, &paths, &total);
-    }
+    const QString error = materializeLists(session, snapshot, tetraTargets, &paths, &total);
     if (!error.isEmpty()) {
         return listsRefusal(error);
     }
@@ -1040,7 +1092,9 @@ ScanListStarter::prepare(const QVariantMap& list, const SessionArgPrefs& prefs, 
     const auto args = session_args_scan_build_lists(prepared, generated.firstFreqMhz,
                                                     QStringList{path} + companionPaths, prefs, &error, tetraTargets);
     if (args.isEmpty()) {
-        return fail(error, generated.warnings);
+        QVariantMap buildRefused = fail(error, generated.warnings);
+        buildRefused.insert("category", buildFailureCategory(error, prefs));
+        return buildRefused;
     }
     int count = 0;
     if (!validateAndStoreCsv(generated.csv, path, materialize, &count, &error)) {
@@ -1094,7 +1148,10 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     if (dsd_app_trunk_scan_validate_bundle(path.toUtf8().constData(), &count, &first, detail, sizeof detail)) {
         return fail(QString::fromUtf8(detail));
     }
-    const QString airspyError = airspyTargetError(prepared, csvTargetHz(path));
+    // Only an Airspy reads the targets' frequencies: no second pass over the file for any other tuner.
+    const QString airspyError = prepared.value("sourceType").toString() == QStringLiteral("airspy")
+                                    ? airspyTargetError(prepared, csvTargetHz(path))
+                                    : QString();
     if (!airspyError.isEmpty()) {
         return fail(airspyError);
     }
@@ -1103,7 +1160,9 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
     const auto args = session_args_scan_build_lists(prepared, QString::number(first / 1e6, 'f', 6),
                                                     QStringList{runPath} + companionPaths, prefs, &error, tetraTargets);
     if (args.isEmpty()) {
-        return fail(error);
+        QVariantMap refused = fail(error);
+        refused.insert("category", buildFailureCategory(error, prefs));
+        return refused;
     }
     return {{"ok", true},           {"args", materialize ? args : QStringList()},
             {"error", QString()},   {"warnings", csvAnalogRateWarnings(prepared, path, prefs, tetraTargets)},

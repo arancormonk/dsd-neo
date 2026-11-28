@@ -54,7 +54,27 @@ class ScanListStarter : public QObject {
     explicit ScanListStarter(const AppPrefs* prefs, const SavedSystemsModel* systems, QObject* parent = nullptr);
     QVariantMap build(const QVariantMap& list) const;
     Q_INVOKABLE QVariantMap start(const QVariantMap& list, DecoderHost* host) const;
+    /** @brief @p list's checks for its next start, on the receiver it would run on (the app receiver while one is
+     *  set): the start's preflight and the warnings it would give. */
     Q_INVOKABLE QVariantMap validate(const QVariantMap& list) const;
+    /** @brief @p list's checks as it is stored, on its own tuner (gate r1 F7): what the editor's Save holds it to, so a
+     *  change of app receiver neither blocks a save nor passes a list its own tuner cannot run. */
+    Q_INVOKABLE QVariantMap validateSaved(const QVariantMap& list) const;
+    /**
+     * @brief Why the scan of list @p primaryUid with its companions @p companionUids, in that order, cannot start, or
+     * {} (gate r1 F8): every list's own checks (a missing or draft list included), the app receiver's refusals, and
+     * whether each joins the first in the one session they make (join conflicts, the bandwidth they share), as
+     * startLists() checks them, but writing no CSV. {message, category ("receiver", "appExtras" or "item"), uid (the
+     * list refused, which Edit opens)}. For the start's own path before any USB request.
+     */
+    Q_INVOKABLE QVariantMap preflightBundle(const QString& primaryUid, const QStringList& companionUids) const;
+
+    /** @brief Where preflightBundle() reads a scan list by its UID (ScanListsModel::getByUid()); {} for none. */
+    void
+    setListLookup(std::function<QVariantMap(const QString&)> lookup) {
+        m_listLookup = std::move(lookup);
+    }
+
     /**
      * @brief Start one session that scans every list of @p lists (issue #697): the first list's receiver and session
      * options, one --trunk-scan per list in that order (list 1 is the first), one call recording session, the first
@@ -155,8 +175,9 @@ class ScanListStarter : public QObject {
     void retainProfiles(const QVariantMap& list) const;
     /* startLists()' checks before anything is written: each list's own, then whether it joins the first. Their
        warnings, each named by its list, go to @p warnings. */
-    QString checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
-                       QStringList* warnings) const;
+    /* {message, category, uid} of the first refusal, or {}. */
+    QVariantMap checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
+                           QStringList* warnings) const;
     /* Write each list's CSV (@p paths, in order) and check them together; @p total is their target count. */
     QString materializeLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
                              QStringList* paths, int* total) const;
@@ -179,6 +200,7 @@ class ScanListStarter : public QObject {
 
     mutable QHash<QString, CsvTetraVerdict> m_csvTetra;
     std::function<bool(const QString&)> m_targetFileLookup;
+    std::function<QVariantMap(const QString&)> m_listLookup;
     const AppPrefs* m_prefs;
     const SavedSystemsModel* m_systems;
     DecryptionProfileProvider* m_profiles = nullptr;

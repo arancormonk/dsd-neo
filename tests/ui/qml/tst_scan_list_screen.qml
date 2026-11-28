@@ -778,6 +778,32 @@ Item {
             compare(scanLists.count, 0);
         }
 
+        // Gate r1 F7: Save holds a list to its own tuner, whatever the app
+        // receiver: an RTL list with a 10 MHz target saves under an app Airspy,
+        // with its next start's refusal shown; an Airspy list with it does not
+        // save under an app RTL-SDR.
+        function test_save_judges_the_list_on_its_own_tuner() {
+            testContext.useLifecycleHost(true);
+            try {
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+                screen.draft.name = "Low";
+                screen.addFrequency("Low", "p25", "10");
+                screen.save();
+                compare(scanLists.count, 1, screen.validationText);
+                screen.openFor(-1);
+                verify(prefs.setAppReceiver({kind: "usb"}));
+                screen.draft.name = "Low Airspy";
+                screen.draft.sourceType = "airspy";
+                screen.addFrequency("Low", "p25", "10");
+                screen.save();
+                compare(scanLists.count, 1, "an Airspy list it cannot tune is not saved");
+                verify(screen.validationText.indexOf("10.000000 MHz") >= 0, screen.validationText);
+            } finally {
+                testContext.clearAppReceiver();
+                testContext.useLifecycleHost(false);
+            }
+        }
+
         function test_invalid_requires_explicit_draft() {
             screen.draft.name = "Incomplete";
             screen.save();
