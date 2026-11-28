@@ -509,6 +509,13 @@ stored_text(const QVariant& raw) {
     return as_scalar(raw).toString();
 }
 
+/** @brief The app receiver's stored JSON text (gate r4 K1): only a QString is one. Bytes, even of valid JSON, a list
+ *         or any other value read as "", which a present preference reads as damaged. */
+QString
+receiver_choice_text(const QVariant& raw) {
+    return raw.typeId() == QMetaType::QString ? raw.toString() : QString();
+}
+
 /*
  * A stored switch: a bool, or the text QSettings writes for one ("true"/"false", any case) or 1/0. Anything else, a
  * garbled or hand-edited value such as "off", is @p fallback: QVariant::toBool() would read every other non-empty
@@ -697,7 +704,7 @@ AppPrefs::readPortable() {
         if (spec.portable && settings.contains(name)) {
             // R21: the app receiver travels as the one text it is stored as; one that is no text travels as "", which
             // reads as damaged again, never as As saved.
-            values.insert(name, name == key_name(kReceiverChoice) ? QVariant(stored_text(settings.value(name)))
+            values.insert(name, name == key_name(kReceiverChoice) ? QVariant(receiver_choice_text(settings.value(name)))
                                                                   : as_scalar(settings.value(name)));
         }
     }
@@ -1585,7 +1592,7 @@ AppPrefs::setAcceptedStartReceiver(const QVariantMap& value) {
 QVariantMap
 AppPrefs::appReceiver() const {
     const QString name = key_name(kReceiverChoice);
-    return app_receiver_from_stored(stored_text(m_settings.value(name)), m_settings.contains(name));
+    return app_receiver_from_stored(receiver_choice_text(m_settings.value(name)), m_settings.contains(name));
 }
 
 bool
@@ -1606,7 +1613,7 @@ AppPrefs::setAppReceiver(const QVariantMap& choice) {
     const QVariantMap before = appReceiver();
     const QString name = key_name(kReceiverChoice);
     /* One write of the whole choice: the kind and its fields, the other kinds' kept for a switch back. */
-    m_settings.setValue(name, app_receiver_to_stored(choice, stored_text(m_settings.value(name))));
+    m_settings.setValue(name, app_receiver_to_stored(choice, receiver_choice_text(m_settings.value(name))));
     if (appReceiver() != before) {
         Q_EMIT appReceiverChanged();
     }

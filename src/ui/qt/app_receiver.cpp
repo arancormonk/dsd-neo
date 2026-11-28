@@ -16,7 +16,6 @@
 #include <QtGlobal>
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -44,9 +43,9 @@ port_valid(const QVariant& port) {
         return ok && value >= 1U && value <= static_cast<qulonglong>(kPortMax);
     }
     if (type == QMetaType::Double || type == QMetaType::Float) {
-        const double value = port.toDouble();
-        return std::isfinite(value) && std::fabs(value - std::round(value)) < 1e-9 && value >= 1.0
-               && value <= static_cast<double>(kPortMax);
+        // Gate r4 K7: exactly whole (QJsonValue::toInteger() gives none for 1234.0000001), never rounded to one.
+        const qint64 value = QJsonValue(port.toDouble()).toInteger(-1);
+        return value >= 1 && value <= kPortMax;
     }
     if (type == QMetaType::Bool || !port.isValid()) {
         return false;
@@ -260,9 +259,8 @@ stored_field_valid(const QString& key, const QJsonValue& value) {
         return value.isString() && app_receiver_endpoint_error(value.toString(), 1).isEmpty();
     }
     if (key == QLatin1String("port")) {
-        const double port = value.toDouble(-1.0);
-        return value.isDouble() && std::fabs(port - std::round(port)) < 1e-9 && port >= 1.0
-               && port <= static_cast<double>(kPortMax);
+        const qint64 port = value.toInteger(-1);
+        return value.isDouble() && port >= 1 && port <= kPortMax;
     }
     return key != QLatin1String("airspy") || stored_airspy_valid(value);
 }
@@ -308,8 +306,8 @@ app_receiver_from_stored(const QString& text, bool present) {
             damaged = true;
             continue;
         }
-        choice.insert(key, key == QLatin1String("port") ? QVariant(static_cast<int>(std::lround(value.toDouble())))
-                                                        : value.toVariant());
+        choice.insert(key,
+                      key == QLatin1String("port") ? QVariant(static_cast<int>(value.toInteger())) : value.toVariant());
     }
     damaged = damaged || !app_receiver_error(choice).isEmpty();
     choice.insert(QStringLiteral("airspy"),

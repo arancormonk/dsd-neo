@@ -1392,6 +1392,8 @@ test_receiver_choice_round_trips() {
         {QString(), true, true, "empty text"},
         {QVariant(), true, true, "@Invalid()"},
         {QVariant(QVariantMap{{QStringLiteral("kind"), QStringLiteral("usb")}}), true, true, "no text"},
+        // Gate r4 K1: bytes are no text, even of valid JSON.
+        {QVariant(QByteArray(R"({"kind":"usb"})")), true, true, "bytes of valid JSON"},
         {QVariant(), false, false, "absent"},
     };
 

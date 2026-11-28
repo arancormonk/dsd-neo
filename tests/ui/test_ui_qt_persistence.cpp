@@ -2014,6 +2014,9 @@ test_app_receiver_pref() {
             {QStringLiteral(R"({"kind":"","port":"x"})"), true, "As saved with a malformed field (H3)"},
             {QStringLiteral(R"({"kind":"","port":1235})"), false, "As saved with a valid field"},
             {QVariant(QVariantMap{{QStringLiteral("kind"), QStringLiteral("usb")}}), true, "a map, not text"},
+            {QVariant(QByteArray(R"({"kind":"usb"})")), true, "bytes of valid JSON (K1)"},
+            {QVariant(QStringList{QStringLiteral(R"({"kind":"usb")"), QStringLiteral(R"("rtlSerial":""})")}), true,
+             "a list the ini backend split"},
             {QVariant(), true, "@Invalid()"},
         };
 

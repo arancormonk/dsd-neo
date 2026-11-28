@@ -646,8 +646,8 @@ map_take_port(const QVariantMap& map, const QString& key, int* target) {
     bool whole = type == QMetaType::Int || type == QMetaType::LongLong || type == QMetaType::UInt
                  || type == QMetaType::ULongLong;
     if (type == QMetaType::Double) {
-        const double number = value.toDouble();
-        whole = std::isfinite(number) && std::fabs(number - std::round(number)) < 1e-9;
+        // Gate r4 K7: exactly whole (QJsonValue::toInteger() gives none for 1234.0000001), never rounded to one.
+        whole = QJsonValue(value.toDouble()).toInteger(-1) >= 0;
     } else if (type == QMetaType::QString) {
         static const QRegularExpression digits(QRegularExpression::anchoredPattern(QStringLiteral("[0-9]+")));
         whole = digits.match(value.toString().trimmed()).hasMatch();
