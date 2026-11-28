@@ -244,6 +244,9 @@ qt_add_resources(
         qml/ToggleRow.qml
         qml/ToneFilterSheet.qml
         qml/ReceivePolicySheet.qml
+        # Issue #924: the app receiver's sheet and the words its screens share.
+        qml/ReceiverSheet.qml
+        qml/ReceiverText.js
         qml/TunerMarker.qml
         # Issue #800: the map screen.
         qml/MapScreen.qml

@@ -49,9 +49,9 @@ Item {
         }
 
         function test_group_order_and_disclosure() {
-            var names = ["Appearance", "Units", "Listening", "Decoding · next start",
+            var names = ["Appearance", "Units", "Listening", "Receiver · next start", "Decoding · next start",
                          "Radio defaults · next start", "Libraries", "Account", "Backup", "About & support"];
-            var headers = ["Appearance", "Units", "Listening", "Decoding", "RadioDefaults", "Libraries", "Account", "Backup", "Support"];
+            var headers = ["Appearance", "Units", "Listening", "Receiver", "Decoding", "RadioDefaults", "Libraries", "Account", "Backup", "Support"];
             var previousY = -1;
             for (var i = 0; i < names.length; ++i) {
                 var header = findChild(settings, "settings" + headers[i] + "Header");

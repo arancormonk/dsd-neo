@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+
+// Issue #924: the words every screen names the app receiver in (Settings'
+// Receiver row, the editors' notice, the Explore and Signal search line), so
+// no two of them describe one receiver two ways. @a receiver is
+// prefs.appReceiver: {kind, rtlSerial, host, port, airspy, damaged}.
+
+.pragma library
+
+// Whether a receiver other than As saved is stored, a damaged one included:
+// while it is, every radio start runs on it (or, damaged, refuses).
+function isSet(receiver) {
+    return !!receiver && (receiver.damaged === true || String(receiver.kind || "").length > 0)
+}
+
+// "As saved", "RTL-SDR · any available dongle", "Airspy · 0123456789ABCDEF",
+// "RTL-TCP · 192.168.1.5:1234"; a stored choice that fails its rules says so.
+function summary(receiver) {
+    if (!isSet(receiver))
+        return qsTr("As saved")
+    if (receiver.damaged === true)
+        return qsTr("Damaged settings · choose again")
+    if (receiver.kind === "usb") {
+        var rtlSerial = String(receiver.rtlSerial || "")
+        return rtlSerial.length > 0 ? qsTr("RTL-SDR · %1").arg(rtlSerial) : qsTr("RTL-SDR · any available dongle")
+    }
+    if (receiver.kind === "airspy") {
+        var airspySerial = String((receiver.airspy || {}).serial || "")
+        return airspySerial.length > 0 ? qsTr("Airspy · %1").arg(airspySerial) : qsTr("Airspy · any available")
+    }
+    return qsTr("RTL-TCP · %1:%2").arg(String(receiver.host || "")).arg(receiver.port)
+}
+
+// Under a system's or scan list's radio chips while a receiver is set.
+function editorNotice(receiver) {
+    return qsTr("Starts on the app receiver (%1) while it is set in Settings.").arg(summary(receiver))
+}
+
+// In place of the Explore and Signal search source choice while a receiver is set.
+function startsLine(receiver) {
+    return qsTr("Starts on the app receiver: %1").arg(summary(receiver))
+}

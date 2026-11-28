@@ -7220,6 +7220,22 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief Issue #924: store the app receiver's field @p key ("kind", "rtlSerial", "host", "port", "airspy") as
+     *         @p value behind AppPrefs, as a restored backup or a hand-edited file leaves it (an Airspy JSON text that
+     *         is no object, a kind Settings never offers); an invalid @p value removes it, as on a first launch. No
+     *         signal: a screen loaded after it reads it. */
+    Q_INVOKABLE void
+    storeAppReceiverField(const QString& key, const QVariant& value) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                         dsd_qt::AppPrefs::settingsApplication());
+        const QString name = QStringLiteral("receiver/") + key;
+        if (value.isValid() && !value.isNull()) {
+            stored.setValue(name, value);
+        } else {
+            stored.remove(name);
+        }
+    }
+
     /** @brief The saved-system cards as a fresh Home finds them: no search, no screen reader, nothing held. Location
      *         support is left as setLocationSupported() last set it on the host and the cards together. */
     Q_INVOKABLE void
@@ -7766,6 +7782,12 @@ class Setup : public QObject {
         prefs[QStringLiteral("bandwidthKhz")] = 48;
         prefs[QStringLiteral("biasTee")] = false;
         prefs[QStringLiteral("extraArgs")] = QString();
+        /* Issue #924: the app receiver As saved, as AppPrefs reads it on a fresh install. A case that sets one uses
+           the real AppPrefs (useLifecycleHost(), useAppPrefs()). */
+        prefs[QStringLiteral("appReceiver")] =
+            QVariantMap{{QStringLiteral("kind"), QString()},       {QStringLiteral("rtlSerial"), QString()},
+                        {QStringLiteral("host"), QString()},       {QStringLiteral("port"), 1234},
+                        {QStringLiteral("airspy"), QVariantMap()}, {QStringLiteral("damaged"), false}};
         /* Empty on purpose: it is what makes the explore setup's first tap ask
          * for a source rather than start something that cannot tune. */
         prefs[QStringLiteral("exploreSourceType")] = QString();
