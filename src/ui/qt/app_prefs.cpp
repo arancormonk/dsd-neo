@@ -1627,7 +1627,7 @@ AppPrefs::appReceiver() const {
 }
 
 QString
-AppPrefs::appReceiverError(const QVariantMap& choice) const {
+AppPrefs::appReceiverError(const QVariantMap& choice) {
     return app_receiver_error(choice);
 }
 

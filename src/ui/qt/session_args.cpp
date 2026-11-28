@@ -784,19 +784,19 @@ QStringList build_session_args(const QVariantMap& input, const SessionArgPrefs& 
 } // namespace
 
 QStringList
-session_args_scan_build_lists(const QVariantMap& input, const QString& firstFreqMhz, const QStringList& csvPaths,
+session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqMhz, const QStringList& csvPaths,
                               const SessionArgPrefs& prefs, QString* error, bool tetraTargets) {
     if (error) {
         error->clear();
     }
     // Issue #924: the list's tuner is the app receiver while one is set; a resolved list stays as it is.
-    const QVariantMap list = session_args_apply_app_receiver(input, prefs.appReceiver);
-    QString refusal = session_args_error_text(session_args_scan_preflight_error(list, prefs));
+    const QVariantMap resolved = session_args_apply_app_receiver(list, prefs.appReceiver);
+    QString refusal = session_args_error_text(session_args_scan_preflight_error(resolved, prefs));
     if (refusal.isEmpty()) {
-        refusal = scanBuildRefusal(list, csvPaths, prefs);
+        refusal = scanBuildRefusal(resolved, csvPaths, prefs);
     }
     if (refusal.isEmpty()) {
-        refusal = session_args_scan_list_rate_error(list, tetraTargets, prefs.bandwidthKhz);
+        refusal = session_args_scan_list_rate_error(resolved, tetraTargets, prefs.bandwidthKhz);
     }
     if (!refusal.isEmpty()) {
         if (error) {
@@ -807,13 +807,13 @@ session_args_scan_build_lists(const QVariantMap& input, const QString& firstFreq
     QVariantMap tuner;
     for (const auto& field : {"sourceType", "host", "port", "rtlSerial", "gainDb", "ppm", "bandwidthKhz", "biasTee",
                               "airspy", "appReceiver"}) {
-        if (list.contains(field)) {
-            tuner[field] = list.value(field);
+        if (resolved.contains(field)) {
+            tuner[field] = resolved.value(field);
         }
     }
     tuner["freqMhz"] = firstFreqMhz;
     /* Issue #890 (D3): App default runs a session with TETRA DMO targets at the rate TETRA decodes at. */
-    if (tetraTargets && stored_int_or(list.value("bandwidthKhz"), -1) <= 0) {
+    if (tetraTargets && stored_int_or(resolved.value("bandwidthKhz"), -1) <= 0) {
         tuner["bandwidthKhz"] = DSD_TETRA_DSP_BW_KHZ;
     }
     SessionArgsError reason;
@@ -832,7 +832,7 @@ session_args_scan_build_lists(const QVariantMap& input, const QString& firstFreq
         }
         return {};
     }
-    appendScanOptions(args, list, csvPaths, prefs);
+    appendScanOptions(args, resolved, csvPaths, prefs);
     args << receiverTail;
     return args;
 }
@@ -1637,8 +1637,8 @@ SessionArgsError
 override_field_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
     const struct {
         QString tokens;
-        SessionArgsError hides;
-        SessionArgsError input;
+        SessionArgsError hides = SessionArgsError::None;
+        SessionArgsError input = SessionArgsError::None;
     } fields[] = {
         {system.value(QStringLiteral("decodeFlag")).toString(), SessionArgsError::ReceiverArgsDecode,
          SessionArgsError::ReceiverOptionDecode},

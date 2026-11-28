@@ -149,7 +149,7 @@ test_apply_matrix(void) {
 void
 test_unreplaced_argv(void) {
     const struct {
-        const char* source;
+        const char* source = nullptr;
         QStringList argv;
     } cases[] = {
         {"usb",

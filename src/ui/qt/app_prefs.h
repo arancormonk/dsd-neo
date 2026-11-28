@@ -241,7 +241,7 @@ class AppPrefs : public QObject {
      */
     Q_INVOKABLE bool setAppReceiver(const QVariantMap& choice);
     /** @brief Why @p choice cannot be stored (app_receiver_error()), or empty: the text for the field to fix. */
-    Q_INVOKABLE QString appReceiverError(const QVariantMap& choice) const;
+    Q_INVOKABLE static QString appReceiverError(const QVariantMap& choice);
     /** @brief The pinned shortcuts as stored, sanitized: text that is no JSON array (a hand-edited unquoted value
      *         included) reads as none. */
     QVariantList pinned() const;
