@@ -26397,8 +26397,9 @@ operand as glibc does: where the decoder's getopt stops at the first operand (MS
 `-i` after one (`capture.mbe -r`) skips these checks though the decoder never reads it, so it opens the saved receiver
 unchecked, as main always did (documented limit, R26); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
-receiver the app builds (R22), the saved one in that case; no argv is read for them. A saved system a running Signal search hands off to is refused on the search screen, before the search stops, by
-the start's own receiver checks (`startRefusal()` in `leaveSearchFor()`, PR follow-up), and checked again at its start.
+receiver the app builds (R22), the saved one in that case; no argv is read for them. A saved system or an Explore here (resolved through `onAttachedReceiver()` and the app receiver, as its start resolves
+it) that a running Signal search hands off to is refused on the search screen, before the search stops, by the start's
+own receiver checks (`startRefusal()` in `leaveSearchFor()`, PR follow-up), and checked again at its start.
 A Resume of a paused Signal
 search checks its ranges against the receiver the running session opened, as the engine snapshot names it
 (`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
