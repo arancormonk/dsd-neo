@@ -70,9 +70,11 @@ The row's subtitle names the choice: "As saved",
 "Airspy · any available", "Airspy · 0123456789ABCDEF" or
 "RTL-TCP · 192.168.1.5:1234". **Save** is offered only for a complete, valid
 choice; **Cancel** or Back asks before dropping a change. Nothing is stored
-while the sheet is open, so a dongle plugged in meanwhile starts on the choice
-already in force. Each kind's fields are kept when you pick another kind, so
-switching back to the Airspy brings its settings back.
+while the sheet is open, and auto-start starts nothing while it is: a dongle
+plugged in meanwhile is not started on and its attach is used up, so start the
+session yourself after **Save**, or unplug the dongle and plug it in again. Each
+kind's fields are kept when you pick another kind, so switching back to the
+Airspy brings its settings back.
 
 **What it replaces.** While a receiver is set, every start whose own receiver is
 a radio (an RTL-SDR, an Airspy or an rtl_tcp server) runs on it: a saved system
@@ -1737,14 +1739,14 @@ attached dongle carries, fails with its own kind (`usb_serial_duplicate`,
 ("2 RTL-SDRs have serial 00000001, so the app cannot tell which one to open.
 Unplug the extra one, or give each its own serial with rtl_eeprom -s on a
 computer."). The engine checks the descriptor's serial again.
-Before a start, the app asks for USB access to the receiver the start's final
-arguments open, not the one saved with the system. On a USB system whose
-Advanced arguments hold `-i rtl:serial=B`, it waits for dongle B; with
-`-i rtltcp:...` or `--iq-replay`, it asks for no USB device at all. A permission
-prompt therefore names the receiver the session will open. While Settings →
-**Receiver** names a receiver, its own `-i` comes after the Advanced arguments,
-so they never choose the input (see [App receiver](#app-receiver)), and the
-prompt is for that receiver.
+On a USB system, the app waits for the saved USB dongle before the start even
+when the Advanced arguments name another input: another `-i rtl:serial=...`, or
+an `-i rtltcp:...` or `--iq-replay` that needs no dongle at all. The decoder
+judges those arguments when the session starts. Set the source in the system's
+settings, not in its Advanced arguments. While Settings → **Receiver** names a
+receiver, the app waits for that receiver, and its own `-i` comes after the
+Advanced arguments, so they never choose the input (see
+[App receiver](#app-receiver)).
 
 ### Receiver status on Listen
 
