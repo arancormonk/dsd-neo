@@ -129,10 +129,14 @@ class UiController : public QObject {
     // WP-S2: called for a consumed host attachment, never on preference changes. @p attachedKind is the kind of
     // the receiver that attached ("usb" for an RTL-SDR, "airspy"); only a target on that kind starts (#647 D3a).
     // @p companions: the other lists a scan target was last started with (issue #697), passed on as they are; the
-    // start resolves them.
+    // start resolves them. @p target is the stored target as it starts now (issue #924): the app receiver applied and
+    // its sourceType the kind its start opens, which decides; @p targetSerial (that receiver's serial,
+    // session_args_start_receiver()) and @p attachedSerial (the host's reading of the attached receiver's serial) skip
+    // it when both are known and differ (C3, autoStartSerialMatches()).
     void requestAutoStart(bool enabled, bool onboardingDone, const QString& kind, const QString& uid,
                           const QVariantMap& target, const QString& attachedKind,
-                          const QStringList& companions = QStringList());
+                          const QStringList& companions = QStringList(), const QString& targetSerial = QString(),
+                          const QString& attachedSerial = QString());
 
     void start();
     void stop();

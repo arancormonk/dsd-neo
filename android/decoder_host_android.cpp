@@ -1592,9 +1592,7 @@ DecoderHostAndroid::refreshLocalDevice() {
     }
     // WP-S2: consuming also preserves the cold-start attachment on the first poll.
     const QJniObject attach = QJniObject::callStaticObjectMethod(kUsbClass, "takeAttachment", "()Ljava/lang/String;");
-    if (attach.isValid() && !attach.toString().isEmpty()) {
-        Q_EMIT localDeviceAttached(attach.toString());
-    }
+    deliverAttachment(attach.isValid() ? attach.toString() : QString());
 }
 
 } // namespace dsd_android

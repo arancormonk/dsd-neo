@@ -24,8 +24,10 @@
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QMetaType>
 #include <QObject>
 #include <QSet>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -58,6 +60,7 @@
 #include <unistd.h>
 #endif
 #include "app_prefs.h"
+#include "app_receiver.h"
 #include "backup_archive.h"
 #include "backup_archive_rules.h"
 #include "decode_mode_flag.h"
@@ -79,6 +82,8 @@ int g_failures = 0;
 
 /** The isolated data root's name starts with this, as main() sets the application name. */
 constexpr char kRootMarker[] = "dsd-neo-backup-archive-";
+// Issue #924 (gate r3 R21): the app receiver, as AppPrefs stores it (one compact JSON object).
+constexpr char kReceiverChoice[] = R"({"airspy":{"bias_tee":"1","serial":"3A2B4C5D6E7F8091"},"kind":"airspy"})";
 
 void
 expect(const char* what, bool ok) {
@@ -567,7 +572,8 @@ populate(TestHost& host) {
                                                                          {"explore/sourceType", "airspy"},
                                                                          {"search/sourceType", "rtltcp"},
                                                                          {"search/host", "10.0.2.2"},
-                                                                         {"search/port", 1235}}));
+                                                                         {"search/port", 1235},
+                                                                         {"receiver/choice", kReceiverChoice}}));
     // Issue #646: the Listen tab this device last showed, which stays on it.
     dsd_qt::AppPrefs().setListenSection("explore");
     dsd_qt::AppPrefs().setSystemsSort("nearest");
@@ -833,6 +839,9 @@ test_round_trip(const Fixture& f) {
                && parsed.prefs.value("search/sourceType").toString() == "rtltcp"
                && parsed.prefs.value("search/host").toString() == "10.0.2.2"
                && parsed.prefs.value("search/port").toInt() == 1235);
+    // Issue #924: the app receiver travels with the backup, its Airspy settings as the JSON text they were stored as.
+    expect("the app receiver travels with the backup as the one text it is stored as",
+           parsed.prefs.value("receiver/choice").toString() == QLatin1String(kReceiverChoice));
     expect("the pinned shortcuts travel with the backup",
            snapshot.prefs.value("listen/pinned").toString() == f.pinned
                && parsed.prefs.value("listen/pinned").toString() == f.pinned);
@@ -1360,6 +1369,77 @@ test_repaired_scan_uid_survives_export() {
                !scans.uidsRepaired() && scans.get(scans.count() - 1).value("uid").toString() == uid);
     }
     expect("scan lists restored", dsd_qt::json_store_save_array(store, before));
+}
+
+/* Issue #924 (gate r3 R21): the app receiver travels as the one text it is stored as. A valid choice comes back exact,
+ * a damaged one (a field of the wrong type, a truncated text, an empty text, a value that is no text at all) comes back
+ * damaged, never as As saved or any receiver, and an absent one restores As saved; each re-read from the settings file
+ * by a fresh reader, as the next launch reads it. */
+void
+test_receiver_choice_round_trips() {
+    const QString name = QStringLiteral("receiver/choice");
+    const QVariantMap before = dsd_qt::AppPrefs::readPortable();
+
+    const struct {
+        QVariant stored;
+        bool present = false;
+        bool damaged = false;
+        const char* what = nullptr;
+    } cases[] = {
+        {QStringLiteral(R"({"kind":"rtltcp","host":"10.0.2.2","port":1235})"), true, false, "valid"},
+        {QStringLiteral(R"({"kind":"usb","rtlSerial":55})"), true, true, "wrong type"},
+        {QStringLiteral(R"({"kind":"airspy","airspy":{"serial":)"), true, true, "truncated JSON"},
+        {QString(), true, true, "empty text"},
+        {QVariant(), true, true, "@Invalid()"},
+        {QVariant(QVariantMap{{QStringLiteral("kind"), QStringLiteral("usb")}}), true, true, "no text"},
+        // Gate r4 K1: bytes are no text, even of valid JSON.
+        {QVariant(QByteArray(R"({"kind":"usb"})")), true, true, "bytes of valid JSON"},
+        {QVariant(), false, false, "absent"},
+    };
+
+    for (const auto& c : cases) {
+        const QString what = QString::fromLatin1(c.what);
+        {
+            QSettings settings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                               dsd_qt::AppPrefs::settingsApplication());
+            if (c.present) {
+                settings.setValue(name, c.stored);
+            } else {
+                settings.remove(name);
+            }
+            settings.sync();
+        }
+        const QVariantMap stored = dsd_qt::AppPrefs().appReceiver();
+        expect(qPrintable(what + QStringLiteral(": read as the case says")),
+               stored.value("damaged").toBool() == c.damaged);
+        const auto built = build(dsd_qt::backup::backup_take_snapshot());
+        const auto parsed = dsd_qt::backup::backup_parse_archive(built.archive, dsd_qt::json_store_root());
+        expect(qPrintable(what + QStringLiteral(": builds and parses")),
+               built.error == BackupError::None && parsed.error == BackupError::None);
+        expect(qPrintable(what + QStringLiteral(": carried as one text, or not at all")),
+               parsed.prefs.contains(name) == c.present
+                   && (!c.present || parsed.prefs.value(name).typeId() == QMetaType::QString));
+        expect(qPrintable(what + QStringLiteral(": restored")), dsd_qt::AppPrefs::replacePortable(parsed.prefs));
+        // A fresh reader of a copy of the settings file: nothing this process cached answers for it.
+        const QString file =
+            QSettings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                      dsd_qt::AppPrefs::settingsApplication())
+                .fileName();
+        const QString copy = file + QStringLiteral(".reread.ini");
+        QFile::remove(copy);
+        expect(qPrintable(what + QStringLiteral(": copied")), QFile::copy(file, copy));
+        const QSettings fresh(copy, QSettings::IniFormat);
+        const QVariantMap restored =
+            dsd_qt::app_receiver_from_stored(fresh.value(name).toString(), fresh.contains(name));
+        expect(qPrintable(what + QStringLiteral(": as damaged, or as working, after the restore")),
+               restored.value("damaged").toBool() == c.damaged && fresh.contains(name) == c.present);
+        if (!c.damaged) {
+            expect(qPrintable(what + QStringLiteral(": exact after the restore")),
+                   restored == stored && dsd_qt::AppPrefs().appReceiver() == stored);
+        }
+        QFile::remove(copy);
+    }
+    expect("settings put back", dsd_qt::AppPrefs::replacePortable(before));
 }
 
 /* A row whose file lies in another row's bundle is dropped; the bundle it names of its own is not carried either, since
@@ -2433,6 +2513,7 @@ main(int argc, char** argv) {
         test_decode_flag_counts(base.archive);
         test_export_repairs();
         test_repaired_scan_uid_survives_export();
+        test_receiver_choice_round_trips();
         test_export_drops_foreign_bundle(fixture);
         test_export_folded_bundle_paths(fixture);
         test_build_caps_and_cancel();

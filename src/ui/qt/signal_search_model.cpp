@@ -36,7 +36,9 @@
 #include "document_save_transport.h"
 #include "json_store.h"
 #include "known_frequency_index.h"
+#include "metrics_model.h"
 #include "pending_export.h"
+#include "session_args.h"
 #include "signal_search_export.h"
 #include "signal_search_model.h"
 #include "store_notices.h"
@@ -386,6 +388,17 @@ SignalSearchModel::moveRange(int row, int direction) {
     persistRanges(list);
 }
 
+bool
+SignalSearchModel::resumesPaused(const dsd_signal_search_status& live) const {
+    return live.phase == DSD_SEARCH_PAUSED && live.owned && m_host != nullptr
+           && m_host->sessionState() == DecoderHost::Running;
+}
+
+QString
+SignalSearchModel::resumeRefusal() const {
+    return m_resumeCheck ? m_resumeCheck(m_ranges) : QString();
+}
+
 QString
 SignalSearchModel::arm() {
     /* Each attempt replaces the last, and a refused one leaves nothing armed: m_pending is rebuilt as it is checked, so
@@ -405,9 +418,13 @@ SignalSearchModel::arm() {
     if (m_pending.session_id <= newest) {
         m_pending.session_id = newest + 1;
     }
-    if (live.phase == DSD_SEARCH_PAUSED && live.owned && m_host != nullptr
-        && m_host->sessionState() == DecoderHost::Running) {
+    if (resumesPaused(live)) {
         m_pending.session_id = live.session_id;
+        // A Resume runs on the session's receiver: ranges edited while paused are checked against it, as Start does.
+        const QString refusal = resumeRefusal();
+        if (!refusal.isEmpty()) {
+            return refusal;
+        }
     }
     int enabled = 0;
     for (const auto& v : m_ranges) {
@@ -1008,4 +1025,16 @@ void
 SignalSearchModel::discardExport(int token) {
     m_export->discard(token);
 }
+
+SignalSearchModel*
+make_signal_search(QObject* parent, DecoderHost* host, KnownFrequencyIndex* knownFrequencies,
+                   SessionArgsBuilder* sessionArgs, const MetricsModel* metrics) {
+    auto* signalSearch = new SignalSearchModel(host, knownFrequencies, parent);
+    sessionArgs->setSearchRanges([signalSearch]() { return signalSearch->ranges(); });
+    signalSearch->setResumeCheck([metrics](const QVariantList& ranges) {
+        return metrics == nullptr ? QString() : session_args_search_resume_error(ranges, metrics->radioSource());
+    });
+    return signalSearch;
+}
+
 } // namespace dsd_qt

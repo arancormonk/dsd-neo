@@ -778,6 +778,32 @@ Item {
             compare(scanLists.count, 0);
         }
 
+        // Gate r1 F7: Save holds a list to its own tuner, whatever the app
+        // receiver: an RTL list with a 10 MHz target saves under an app Airspy,
+        // with its next start's refusal shown; an Airspy list with it does not
+        // save under an app RTL-SDR.
+        function test_save_judges_the_list_on_its_own_tuner() {
+            testContext.useLifecycleHost(true);
+            try {
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+                screen.draft.name = "Low";
+                screen.addFrequency("Low", "p25", "10");
+                screen.save();
+                compare(scanLists.count, 1, screen.validationText);
+                screen.openFor(-1);
+                verify(prefs.setAppReceiver({kind: "usb"}));
+                screen.draft.name = "Low Airspy";
+                screen.draft.sourceType = "airspy";
+                screen.addFrequency("Low", "p25", "10");
+                screen.save();
+                compare(scanLists.count, 1, "an Airspy list it cannot tune is not saved");
+                verify(screen.validationText.indexOf("10.000000 MHz") >= 0, screen.validationText);
+            } finally {
+                testContext.clearAppReceiver();
+                testContext.useLifecycleHost(false);
+            }
+        }
+
         function test_invalid_requires_explicit_draft() {
             screen.draft.name = "Incomplete";
             screen.save();
@@ -904,6 +930,156 @@ Item {
             screen.openFor(0);
             compare(gain.text, "9", "reopening shows the setting, not the dropped typing");
             compare(screen.fingerprint(), screen.initialDraft);
+        }
+
+        // Gate r5z: a stored serial no text names stays one when its field is focused and left without typing: Save
+        // stays held, never "any Airspy".
+        function test_airspy_serial_no_text_survives_focus() {
+            edit("scanListName", "Airspy no-text serial");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy", airspy: {serial: []}});
+            var controls = findChild(screen, "scanAirspyControls");
+            var serial = findChild(controls, "airspy_serial");
+            serial.forceActiveFocus();
+            verify(serial.activeFocus);
+            findChild(controls, "airspy_sample_rate").forceActiveFocus();
+            verify(!serial.activeFocus);
+            verify(Array.isArray(screen.draft.airspy.serial), "the draft keeps the stored serial");
+            screen.save();
+            compare(closedSpy.count, 0, "Save is held");
+            compare(scanLists.count, 0);
+        }
+
+        // Gate r5t: an Airspy list saves its gains in the ASCII digits the decoder reads, an untouched stored gain in
+        // another locale's digits (the field's validator takes them) included.
+        function test_airspy_list_saves_ascii_gains() {
+            edit("scanListName", "Airspy digits");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            var gain = findChild(findChild(screen, "scanAirspyControls"), "airspy_sensitivity_gain");
+            var locale = gain.validator.locale;
+            gain.validator.locale = "ar_EG";
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy",
+                airspy: {gain_mode: "sensitivity", sensitivity_gain: "\u0661\u0662"}});
+            compare(gain.text, "\u0661\u0662", "shown as stored");
+            verify(gain.acceptableInput);
+            screen.save();
+            gain.validator.locale = locale;
+            compare(closedSpy.count, 1, screen.validationText);
+            compare(scanLists.get(0).airspy.sensitivity_gain, "12");
+        }
+
+        // A-B4, A-B6: an Airspy list saves only the serial and gain text its fields show as valid: an emptied
+        // index or a serial of another shape holds Save, with the field's own reason, rather than keep the old
+        // value or wait on a device that never matches.
+        function test_airspy_fields_hold_save_data() {
+            return [{tag: "emptied gain", field: "airspy_sensitivity_gain", text: "", error: "Enter an index from 0 to 21."},
+                    {tag: "gain out of range", field: "airspy_sensitivity_gain", text: "22", error: "Enter an index from 0 to 21."},
+                    {tag: "0x serial", field: "airspy_serial", text: "0x1234",
+                     error: "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy."}];
+        }
+        function test_airspy_fields_hold_save(data) {
+            edit("scanListName", "Airspy fields");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy", airspy: {gain_mode: "sensitivity", sensitivity_gain: 9}});
+            var controls = findChild(screen, "scanAirspyControls");
+            var field = findChild(controls, data.field);
+            verify(field !== null);
+            field.forceActiveFocus();
+            field.text = data.text;
+            screen.save();
+            compare(closedSpy.count, 0, "Save is held");
+            compare(scanLists.count, 0);
+            compare(screen.validationText, data.error);
+            screen.saveDraft();
+            compare(scanLists.count, 0, "so is Save as draft");
+            field.forceActiveFocus();
+            field.text = data.field === "airspy_serial" ? "0123456789ABCDEF" : "12";
+            screen.save();
+            compare(closedSpy.count, 1, screen.validationText);
+            compare(scanLists.get(0).airspy[data.field.substring(7)], data.field === "airspy_serial" ? "0123456789ABCDEF" : "12");
+        }
+
+        // Issue #924: the production preferences with @p choice as the app receiver; null puts the fixture's map
+        // back (As saved), every receiver field removed.
+        function useReceiver(choice) {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined);
+            testContext.useAppPrefs(choice !== null);
+            if (choice !== null)
+                verify(prefs.setAppReceiver(choice));
+        }
+
+        // Issue #924: a new list starts on the app receiver and says so under the tuner chips; an edit keeps its
+        // own tuner.
+        function test_receiver_notice_and_fresh_draft_prefill() {
+            var notice = control("scanReceiverNotice");
+            verify(!notice.visible, "As saved says nothing");
+            useReceiver({kind: "rtltcp", host: "10.9.8.7", port: 4321});
+            try {
+                verify(notice.visible);
+                compare(notice.text, "Starts on the app receiver (RTL-TCP · 10.9.8.7:4321) while it is set in Settings.");
+                screen.openFor(-1);
+                compare(screen.draft.sourceType, "rtltcp");
+                compare(control("scanHost").text, "10.9.8.7");
+                compare(control("scanPort").text, "4321");
+                compare(screen.fingerprint(), screen.initialDraft, "the prefill is the draft's baseline");
+                verify(prefs.setAppReceiver({kind: "usb", rtlSerial: "00000102"}));
+                screen.openFor(-1);
+                compare(screen.draft.sourceType, "usb");
+                compare(control("scanRtlSerial").text, "00000102");
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "0123456789ABCDEF"}}));
+                screen.openFor(-1);
+                compare(screen.draft.sourceType, "airspy");
+                compare(findChild(control("scanAirspyControls"), "airspy_serial").text, "0123456789ABCDEF");
+                verify(scanLists.add({name: "Own tuner", isDraft: true, sourceType: "usb", rtlSerial: "MINE",
+                                      entries: [{kind: "freq", name: "Simplex", protocol: "p25", freqMhz: "851.5"}]}));
+                screen.openFor(0);
+                compare(screen.draft.sourceType, "usb", "an edit keeps its own tuner");
+                compare(control("scanRtlSerial").text, "MINE");
+                verify(notice.visible, "and says what it starts on");
+            } finally {
+                useReceiver(null);
+            }
+            screen.openFor(-1);
+            compare(screen.draft.sourceType, "usb", "As saved: a new list's own default");
+        }
+
+        // Issue #924: an Airspy list that starts on an RTL receiver shows the list and entry gain, which then
+        // applies; a refused gain holds Save. The bandwidth note names what the list runs at on that receiver.
+        function test_gain_and_bandwidth_follow_the_effective_receiver() {
+            edit("scanListName", "Airspy list");
+            screen.addFrequency("Simplex", "p25", "851.5");
+            screen.draft = Object.assign({}, screen.draft, {sourceType: "airspy", airspy: {}});
+            screen.advancedOpen = true;
+            verify(!control("scanGainMode").visible, "an Airspy As saved has no RTL gain");
+            verify(!control("scanEntryGainMode").visible);
+            useReceiver({kind: "usb", rtlSerial: ""});
+            try {
+                verify(control("scanGainMode").visible, "it starts on an RTL-SDR, so the gain applies");
+                verify(control("scanEntryGainMode").visible, "the entry gain too");
+                control("scanGainMode").selected(2);
+                edit("scanTuner_gainDb", "99");
+                screen.save();
+                compare(closedSpy.count, 0, "a refused gain holds Save");
+                edit("scanTuner_gainDb", "33");
+                screen.save();
+                compare(closedSpy.count, 1, "the gain shown saves: " + screen.validationText);
+                compare(scanLists.get(0).sourceType, "airspy", "its own tuner stays");
+                compare(scanLists.get(0).gainDb, 33, "the gain shown is the gain saved");
+                screen.openFor(0);
+                screen.advancedOpen = true;
+                prefs.bandwidthKhz = 32;
+                screen.draft = Object.assign({}, screen.draft, {sourceType: "usb"});
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+                compare(control("scanBandwidthNote").text, "App default · " + sessionArgs.effectiveBandwidthKhz("", "airspy", 32) + " kHz",
+                        "the bandwidth the list runs at on the Airspy it starts on");
+                verify(sessionArgs.effectiveBandwidthKhz("", "airspy", 32) !== sessionArgs.effectiveBandwidthKhz("", "usb", 32), "the case's premise");
+                verify(prefs.setAppReceiver({kind: ""}));
+                compare(control("scanBandwidthNote").text, "App default · " + sessionArgs.effectiveBandwidthKhz("", "usb", 32) + " kHz");
+            } finally {
+                prefs.bandwidthKhz = 48;
+                useReceiver(null);
+            }
         }
 
         function test_advanced_hidden_by_default_and_keyboard_accessible() {

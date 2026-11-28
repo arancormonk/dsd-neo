@@ -52,6 +52,17 @@ class AppPrefs : public QObject {
      * here, since a list deleted while its session runs takes its generated target files with it. Device-local. */
     Q_PROPERTY(QVariantList acceptedStartTargets READ acceptedStartTargets WRITE setAcceptedStartTargets NOTIFY
                    acceptedStartChanged)
+    /* Issue #924: the receiver the accepted session runs on ({kind, rtlSerial, host, port, airspy}, as the start's argv
+     * names it), written with acceptedStart*, so a recreated Activity keeps the running session's receiver rather than
+     * the next start's choice; {} for none. Device-local. */
+    Q_PROPERTY(QVariantMap acceptedStartReceiver READ acceptedStartReceiver WRITE setAcceptedStartReceiver NOTIFY
+                   acceptedStartChanged)
+    /* Issue #924: the app receiver every radio start runs on while one is chosen: {kind, rtlSerial, host, port,
+     * airspy, damaged}. kind "" is As saved (each system's, list's and Explore's own receiver), else "usb", "airspy"
+     * or "rtltcp"; every kind's fields are given, the chosen one's in use. damaged: what is stored fails its rules (an
+     * unknown kind, the chosen kind's fields), and radio starts refuse rather than run on any receiver. Written only
+     * whole, by setAppReceiver(). Portable. */
+    Q_PROPERTY(QVariantMap appReceiver READ appReceiver NOTIFY appReceiverChanged)
     /* Issue #801: the shortcuts pinned to Listen, in order, each {kind, uid}: "system" or "site" (a saved row's UID),
      * "scan" (a scan list's UID), "search" or "explore" (uid empty). Read sanitized (unknown kinds, malformed UIDs and
      * repeats dropped, at most kPinnedCap); ListenPins resolves and edits them. Portable. */
@@ -216,6 +227,25 @@ class AppPrefs : public QObject {
     void setLastStartedCompanions(const QStringList& value);
     QVariantList acceptedStartTargets() const;
     void setAcceptedStartTargets(const QVariantList& value);
+    /** @brief The accepted session's receiver as stored (a JSON object), else {}. */
+    QVariantMap acceptedStartReceiver() const;
+    /** @brief Store @p value as compact JSON, or remove the key for {}. */
+    void setAcceptedStartReceiver(const QVariantMap& value);
+    /** @brief The app receiver as stored (see the appReceiver property). */
+    QVariantMap appReceiver() const;
+    /** @brief Whether an app receiver is set, a damaged one included (AppReceiver::isSet()): radio starts run on it. */
+    bool appReceiverSet() const;
+    /**
+     * @brief Store the whole choice @p choice ({kind, rtlSerial, host, port, airspy}) in one write: the kind and that
+     * kind's own fields (the host trimmed, the Airspy settings canonical, app_receiver_airspy_canonical()); the other
+     * kinds' fields stay as stored. @p teeDraft, when given (a bool), is the shared RTL bias tee (biasTee), written in
+     * the same sync. A choice appReceiverError() refuses writes nothing, and a write the settings file cannot take
+     * (QSettings::status() after sync()) puts both back as they were.
+     * @return whether it was stored.
+     */
+    Q_INVOKABLE bool setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft = QVariant());
+    /** @brief Why @p choice cannot be stored (app_receiver_error()), or empty: the text for the field to fix. */
+    Q_INVOKABLE static QString appReceiverError(const QVariantMap& choice);
     /** @brief The pinned shortcuts as stored, sanitized: text that is no JSON array (a hand-edited unquoted value
      *         included) reads as none. */
     QVariantList pinned() const;
@@ -514,6 +544,7 @@ class AppPrefs : public QObject {
     void mapAgeFilterChanged();
     void mapViewportChanged();
     void compactViewChanged();
+    void appReceiverChanged();
 
   private:
     /** Drop a fix 24 h old (or from the future); true when one was stored. Tells no one: callers do. */

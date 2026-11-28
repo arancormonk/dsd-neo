@@ -105,22 +105,23 @@ silent_reason(const QString& reason) {
         QStringLiteral("userStop"),   QStringLiteral("start"),      QStringLiteral("retry"),
         QStringLiteral("restore"),    QStringLiteral("close"),      QStringLiteral("dismiss"),
         QStringLiteral("failed"),     QStringLiteral("revoked"),    QStringLiteral("unarmable"),
-        QStringLiteral("superseded"), QStringLiteral("unreadable"),
+        QStringLiteral("superseded"), QStringLiteral("unreadable"), QStringLiteral("receiver"),
     };
     return silent.contains(reason);
 }
 
 /*
  * The one precedence of every reason a roam ends for (#786 r5), strongest first: the user's stop (a generation that
- * cannot be read counts as one), the user's own choice (another start, Retry, a restore, a close, a dismissal), an
- * operator command that changes what the session follows (Hold TG, a manual tune, a tuner release, trunking on or off:
- * "intent"), roaming turned off, the foreground lost, and then everything else (the verdict revoked, a stop the host
- * gave up on, a failed or refused start, the checks before a step). Lower is stronger.
+ * cannot be read counts as one), the user's own choice (another start, Retry, a restore, a close, a dismissal, an
+ * app receiver that moves a start waiting on USB access to another one: issue #924), an operator command that changes
+ * what the session follows (Hold TG, a manual tune, a tuner release, trunking on or off: "intent"), roaming turned off,
+ * the foreground lost, and then everything else (the verdict revoked, a stop the host gave up on, a failed or refused
+ * start, the checks before a step). Lower is stronger.
  */
 int
 end_rank(const QString& reason) {
-    static const QStringList manual = {QStringLiteral("start"), QStringLiteral("retry"), QStringLiteral("restore"),
-                                       QStringLiteral("close"), QStringLiteral("dismiss")};
+    static const QStringList manual = {QStringLiteral("start"), QStringLiteral("retry"),   QStringLiteral("restore"),
+                                       QStringLiteral("close"), QStringLiteral("dismiss"), QStringLiteral("receiver")};
     if (reason == QLatin1String("userStop") || reason == QLatin1String("unreadable")) {
         return 0;
     }

@@ -26,6 +26,8 @@ struct ScanListTargets {
     QStringList paths;
     QString firstFreqMhz;
     int targetCount = 0;
+    /* Issue #924: each target's frequency in Hz, in row order, so a start can check it against the receiver. */
+    QList<quint32> targetHz;
 
     ~ScanListTargets() {
         volatile char* p = csv.data();

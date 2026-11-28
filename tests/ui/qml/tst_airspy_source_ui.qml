@@ -113,6 +113,29 @@ Item {
             }
         }
 
+        // Issue #924 (A-B2): Save as system from a session on an Airspy keeps
+        // that Airspy, by its serial only (its other settings start at the
+        // defaults); a detection names its own receiver settings.
+        function test_found_session_keeps_its_airspy_serial_data() {
+            return [
+                {tag: "spectrum Airspy", sys: {sourceType: "airspy", airspy: {serial: "00000000000000AB", lna_gain: "9"}},
+                    want: {serial: "00000000000000AB"}},
+                {tag: "spectrum any Airspy", sys: {sourceType: "airspy", airspy: {}}, want: {}},
+                {tag: "spectrum dongle", sys: {sourceType: "usb", airspy: {serial: "00000000000000AB"}}, want: {}},
+                {tag: "detection", sys: {sourceType: "airspy", airspy: {serial: "00000000000000AB"}},
+                    detection: {sourceType: "airspy", airspy: {serial: "00000000000000CD", lna_gain: "4"}},
+                    want: {serial: "00000000000000CD", lna_gain: "4"}}
+            ];
+        }
+        function test_found_session_keeps_its_airspy_serial(data) {
+            screenLoader.source = uiDir + "/WizardScreen.qml";
+            var wizard = screenLoader.item;
+            verify(wizard !== null);
+            wizard.openForFound(data.sys, "851.5000", data.detection);
+            compare(JSON.stringify(wizard.airspySettings), JSON.stringify(data.want));
+            verify(!wizard.hasUnsavedDraft(), "what the session names is the draft's start, not an edit");
+        }
+
         function test_failure_source_label() {
             screenLoader.source = uiDir + "/Main.qml";
             var app = screenLoader.item;

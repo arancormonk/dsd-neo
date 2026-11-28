@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
 #include <QIODevice>
 #include <QJsonArray>
@@ -14,6 +15,7 @@
 #include <QList>
 #include <QMap>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -32,7 +34,9 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/engine/trunk_scan.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
@@ -45,6 +49,7 @@
 #include "app_prefs.h"
 #include "decoder_host.h"
 #include "json_store.h"
+#include "platform_path.h"
 #include "recording_sessions.h"
 #include "saved_systems_model.h"
 #include "scan_list_starter.h"
@@ -61,6 +66,18 @@ check_at(bool ok, int line) {
 }
 
 #define check(...) check_at((__VA_ARGS__), __LINE__)
+
+/* A fixture at the fixed path @p path holding @p bytes, created private (dsd_fopen_private()). */
+static bool
+writePrivate(const QString& path, const QByteArray& bytes) {
+    FILE* out = dsd_fopen_private(dsd_qt::platform_path(path).constData(), "wb");
+    if (out == nullptr) {
+        return false;
+    }
+    const bool written =
+        std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), out) == static_cast<size_t>(bytes.size());
+    return std::fclose(out) == 0 && written;
+}
 
 namespace {
 
@@ -354,6 +371,336 @@ checkAnalogRateDiagnostic(const QTemporaryDir& dir) {
     }
     savedList["bandwidthKhz"] = 24;
     check(savedStarter.validate(savedList).value("warnings").toStringList().isEmpty());
+}
+
+/* Issue #924: every scan operation runs its lists on the app receiver while one is set, resolved once: lists saved on
+   different tuners join, a gain or other session setting that differs still refuses, the rate checks and warnings judge
+   the receiver the session runs on, the argv carries the receiver last and the RTL gain stays the list's (an Airspy's
+   comes from the receiver), an Airspy refuses a target it cannot tune, and a damaged receiver or the app's extra
+   options name who fixes them. */
+static void
+checkAppReceiver() {
+    AppPrefs prefs;
+    const auto freqEntry = [](const QString& uid, const QString& protocol, const QString& mhz) {
+        return QVariantMap{{"uid", uid}, {"kind", "freq"}, {"protocol", protocol}, {"freqMhz", mhz}, {"enabled", true}};
+    };
+    QVariantMap usb{{"uid", "recv-usb"},
+                    {"name", "USB list"},
+                    {"sourceType", "usb"},
+                    {"rtlSerial", "A1"},
+                    {"entries", QVariantList{freqEntry("u1", "p25", "851.5")}}};
+    QVariantMap tcp{{"uid", "recv-tcp"},      {"name", "TCP list"},
+                    {"sourceType", "rtltcp"}, {"host", "10.0.2.2"},
+                    {"port", 1234},           {"entries", QVariantList{freqEntry("t1", "p25", "852.5")}}};
+    ScanListStarter starter(&prefs, nullptr);
+    check(starter.joinConflict(usb, tcp) == "Different radio source");
+    check(prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
+    check(starter.joinConflict(usb, tcp).isEmpty());
+    check(starter.validate(usb).value("ok").toBool());
+    const QStringList built = starter.build(usb).value("args").toStringList();
+    check(built.size() >= 2 && built.at(built.size() - 2) == "-i"
+          && built.constLast() == "rtl:serial=00000102:851.5M:30:0:48:0:2");
+    if (built.isEmpty() || !built.constLast().startsWith("rtl:serial=00000102")) {
+        DSD_FPRINTF(stderr, "receiver scan argv: '%s'\n", qPrintable(built.join(' ')));
+    }
+    const QVariantMap started = starter.start(tcp, nullptr);
+    check(started.value("ok").toBool() && started.value("receiver").toMap().value("kind") == "usb"
+          && started.value("receiver").toMap().value("rtlSerial") == "00000102");
+    const QVariantMap together = starter.startLists({usb, tcp}, nullptr);
+    check(together.value("ok").toBool() && together.value("receiver").toMap().value("rtlSerial") == "00000102");
+    QVariantMap louder = tcp;
+    louder.insert("gainDb", 20);
+    check(starter.joinConflict(usb, louder) == "Different gain");
+    check(starter.startLists({usb, louder}, nullptr).value("error").toString().contains("different gain"));
+
+    // The rate checks follow the receiver: a legacy 70 kHz runs at 48 on an RTL-SDR, at 72 on an Airspy.
+    QVariantMap dmo{{"uid", "recv-dmo"},
+                    {"name", "DMO"},
+                    {"sourceType", "usb"},
+                    {"bandwidthKhz", 70},
+                    {"entries", QVariantList{freqEntry("d1", "tetra_dmo", "430.5")}}};
+    check(!starter.rateError(dmo).isEmpty() && starter.bandwidthKhz(dmo) == 48);
+    QVariantMap air{{"uid", "recv-air"}, {"name", "Air"}, {"sourceType", "usb"},
+                    {"bandwidthKhz", 5}, {"gainDb", 33},  {"entries", QVariantList{freqEntry("a1", "am", "121.5")}}};
+    check(starter.validate(air).value("warnings").toStringList().isEmpty());
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap{{"lna_gain", "7"}}}}));
+    check(starter.rateError(dmo).isEmpty() && starter.bandwidthKhz(dmo) == 72);
+    check(
+        starter.validate(air).value("warnings").toStringList().join("\n").contains("does not fit the 4 kHz DSP rate"));
+    const QStringList airspyArgs = starter.build(air).value("args").toStringList();
+    const qsizetype airspyI = airspyArgs.lastIndexOf("-i");
+    check(airspyI >= 0 && airspyArgs.at(airspyI + 1) == "airspy:121.5M:4:0:2"
+          && airspyArgs.mid(airspyI).contains("--airspy-lna-gain") && airspyArgs.constLast() == "0");
+    if (airspyI < 0 || airspyArgs.at(airspyI + 1) != "airspy:121.5M:4:0:2") {
+        DSD_FPRINTF(stderr, "Airspy receiver scan argv: '%s'\n", qPrintable(airspyArgs.join(' ')));
+    }
+    QVariantMap low = air;
+    low.insert("entries", QVariantList{freqEntry("l1", "p25", "10")});
+    const QVariantMap refused = starter.validate(low);
+    check(!refused.value("ok").toBool() && refused.value("error").toString().contains("10.000000 MHz")
+          && refused.value("category") == "item");
+    check(prefs.setAppReceiver({{"kind", "usb"}}));
+    check(starter.validate(low).value("ok").toBool());
+    const QStringList rtlArgs = starter.build(air).value("args").toStringList();
+    check(!rtlArgs.isEmpty() && rtlArgs.constLast().startsWith("rtl:0:121.5M:33:"));
+
+    prefs.setExtraArgs(QStringLiteral("stray"));
+    const QVariantMap appExtras = starter.validate(usb);
+    check(!appExtras.value("ok").toBool() && appExtras.value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+              AppPrefs::settingsApplication())
+        .setValue("receiver/choice", R"({"kind":"soapy"})");
+    const QVariantMap damaged = starter.validate(usb);
+    check(!damaged.value("ok").toBool() && damaged.value("category") == "receiver");
+    check(starter.startLists({usb, tcp}, nullptr).value("category") == "receiver");
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+                     AppPrefs::settingsApplication());
+    stored.remove(QStringLiteral("receiver/choice"));
+    check(prefs.appReceiver().value("kind").toString().isEmpty() && !prefs.appReceiver().value("damaged").toBool());
+}
+
+/* Remove every app receiver key, as a fresh install has none. */
+static void
+clearAppReceiver() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+                     AppPrefs::settingsApplication());
+    stored.remove(QStringLiteral("receiver/choice"));
+}
+
+/* Gate r1 F7, F8, F9: Save holds a list to its own tuner while the next start judges the app receiver; a bundle's
+   preflight finds what startLists() would refuse, naming the list, before anything is written; a scan refused for the
+   app's own extra options says Settings fixes it, on every path. */
+static void
+checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
+    AppPrefs prefs;
+    const auto freqEntry = [](const QString& uid, const QString& mhz) {
+        return QVariantMap{{"uid", uid}, {"kind", "freq"}, {"protocol", "p25"}, {"freqMhz", mhz}, {"enabled", true}};
+    };
+    QVariantMap low{
+        {"uid", "save-low"}, {"name", "Low"}, {"sourceType", "usb"}, {"entries", QVariantList{freqEntry("lo1", "10")}}};
+    ScanListStarter starter(&prefs, nullptr);
+    // F7: an RTL list with a 10 MHz target saves under an app Airspy; its next start is refused.
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    check(starter.validateSaved(low).value("ok").toBool());
+    check(!starter.validate(low).value("ok").toBool());
+    // ... and an Airspy list with it does not save under an app RTL-SDR, though its next start would run.
+    QVariantMap airspyLow = low;
+    airspyLow.insert("sourceType", "airspy");
+    check(prefs.setAppReceiver({{"kind", "usb"}}));
+    check(!starter.validateSaved(airspyLow).value("ok").toBool()
+          && starter.validateSaved(airspyLow).value("error").toString().contains("10.000000 MHz"));
+    check(starter.validate(airspyLow).value("ok").toBool());
+
+    // F8: the bundle as startLists() judges it, by UID, writing no CSV.
+    QVariantMap first{
+        {"uid", "bundle-a"}, {"name", "A"}, {"sourceType", "usb"}, {"entries", QVariantList{freqEntry("a1", "851.5")}}};
+    QVariantMap second{{"uid", "bundle-b"},  {"name", "B"},  {"sourceType", "rtltcp"},
+                       {"host", "10.0.2.2"}, {"port", 1234}, {"entries", QVariantList{freqEntry("b1", "852.5")}}};
+    QVariantMap lists{{"bundle-a", first}, {"bundle-b", second}};
+    starter.setListLookup([&lists](const QString& uid) { return lists.value(uid).toMap(); });
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+    {
+        // Gate r2 R20 (r3 H11): the preflight writes nothing. With a regular file where the cache folder must be, every
+        // staging fails, whoever runs the test (a root container's CAP_DAC_OVERRIDE writes through permissions): a
+        // validation, which stages a CSV, fails, the preflight still passes, and the file is left as it was.
+        const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        const QString aside = cache + QStringLiteral(".aside");
+        const bool hadCache = QFileInfo(cache).isDir();
+        check(!hadCache || QDir().rename(cache, aside));
+        check(writePrivate(cache, "not a folder"));
+        check(!starter.validate(first).value("ok").toBool());
+        check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+        check(QFileInfo(cache).isFile() && QFileInfo(cache).size() == 12);
+        check(QFile::remove(cache));
+        check(!hadCache || QDir().rename(aside, cache));
+    }
+    second.insert("gainDb", 20);
+    lists.insert("bundle-b", second);
+    QVariantMap refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-b" && refused.value("category") == "item"
+          && refused.value("message").toString().contains("different gain"));
+    // Gate r3 H5: the late refusal at start names the list too, which Edit opens.
+    const QVariantMap late = starter.startLists({first, second}, nullptr);
+    check(!late.value("ok").toBool() && late.value("uid") == "bundle-b" && late.value("category") == "item");
+    {
+        // Gate r4 K2: a list that fails only when its CSV is written (its folder is a regular file here) is named too.
+        QVariantMap joinable = second;
+        joinable.remove("gainDb");
+        const QString folder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 2)).absolutePath();
+        QDir(folder).removeRecursively();
+        check(QDir().mkpath(QFileInfo(folder).absolutePath()));
+        check(writePrivate(folder, "x"));
+        const QVariantMap unwritten = starter.startLists({first, joinable}, nullptr);
+        check(!unwritten.value("ok").toBool() && unwritten.value("uid") == "bundle-b");
+        check(QFile::remove(folder));
+        // Gate r4 K8: a bundle of more lists than one session scans is refused before any of them is looked at.
+        QStringList many;
+        for (int i = 0; i < DSD_TRUNK_SCAN_MAX_LISTS; ++i) {
+            many << QStringLiteral("bundle-b");
+        }
+        const QVariantMap tooMany = starter.preflightBundle("bundle-a", many);
+        check(tooMany.value("uid") == "bundle-a"
+              && tooMany.value("message").toString().contains(QString::number(DSD_TRUNK_SCAN_MAX_LISTS)));
+    }
+    const QString csvFolder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 1)).absolutePath();
+    check(!QDir(csvFolder).exists() || QDir(csvFolder).entryList(QDir::Files).isEmpty());
+    refused = starter.preflightBundle("bundle-a", {"gone"});
+    check(refused.value("uid") == "gone" && !refused.value("message").toString().isEmpty());
+    clearAppReceiver();
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-b" && refused.value("message").toString().contains("different radio source"));
+    QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+              AppPrefs::settingsApplication())
+        .setValue("receiver/choice", R"({"kind":"soapy"})");
+    refused = starter.preflightBundle("bundle-a", {});
+    check(refused.value("uid") == "bundle-a" && refused.value("category") == "receiver");
+    clearAppReceiver();
+
+    // F8 (addendum): every list's own start checks on the receiver it runs on, the first refusal naming its list.
+    {
+        // Gate r3 H8: an entry whose saved system is gone tunes nothing, so the Airspy range names no 0 MHz target;
+        // the list's start reports the missing system.
+        check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+        QVariantMap orphan = first;
+        orphan.insert("uid", "bundle-o");
+        orphan.insert(
+            "entries",
+            QVariantList{freqEntry("o1", "851.5"),
+                         QVariantMap{{"uid", "o2"}, {"kind", "system"}, {"systemUid", "gone"}, {"enabled", true}}});
+        lists.insert("bundle-o", orphan);
+        const QVariantMap orphaned = starter.preflightBundle("bundle-o", {});
+        check(!orphaned.value("message").toString().contains("0.000000"));
+        check(!starter.validate(orphan).value("ok").toBool());
+        lists.remove("bundle-o");
+        clearAppReceiver();
+    }
+    second.remove("gainDb");
+    lists.insert("bundle-b", second);
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    check(starter.preflightBundle("bundle-a", {}).isEmpty());
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+    QVariantMap lowCompanion = second;
+    lowCompanion.insert("entries", QVariantList{freqEntry("b2", "10")});
+    lists.insert("bundle-b", lowCompanion);
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-b" && refused.value("category") == "item"
+          && refused.value("message").toString().contains("10.000000 MHz"));
+    QVariantMap lowPrimary = first;
+    lowPrimary.insert("entries", QVariantList{freqEntry("a2", "10")});
+    lists.insert("bundle-a", lowPrimary);
+    refused = starter.preflightBundle("bundle-a", {});
+    check(refused.value("uid") == "bundle-a" && refused.value("message").toString().contains("10.000000 MHz"));
+    lists.insert("bundle-a", first);
+    lists.insert("bundle-b", second);
+    const QString lowCsv = dir.filePath("bundle-low-targets.csv");
+    check(writePrivate(lowCsv, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                               "low,p25-conventional,10000000,,,,,\n"));
+    starter.setTargetFileLookup([&lowCsv](const QString& candidate) { return candidate == lowCsv; });
+    lists.insert("bundle-c", QVariantMap{{"uid", "bundle-c"},
+                                         {"name", "C"},
+                                         {"sourceType", "usb"},
+                                         {"targetSource", "csv"},
+                                         {"targetsCsvPath", lowCsv}});
+    refused = starter.preflightBundle("bundle-a", {"bundle-c"});
+    check(refused.value("uid") == "bundle-c" && refused.value("message").toString().contains("10.000000 MHz"));
+    {
+        // PR follow-up: a readable target CSV the library no longer has is refused before USB with the start's own
+        // text, on the app Airspy and on the list's own tuner alike, and nothing reads it: not the TETRA probe either,
+        // its cache emptied first so a warm one cannot hide a read.
+        starter.setTargetFileLookup([](const QString&) { return false; });
+        starter.forgetTargetFiles();
+        const int reads = dsd_qt::scan_list_csv_inspections_for_test(lowCsv);
+        refused = starter.preflightBundle("bundle-a", {"bundle-c"});
+        check(
+            refused.value("uid") == "bundle-c" && refused.value("category") == "item"
+            && refused.value("message").toString().contains(QStringLiteral("The selected target CSV is unavailable")));
+        clearAppReceiver();
+        refused = starter.preflightBundle("bundle-c", {});
+        check(
+            refused.value("uid") == "bundle-c"
+            && refused.value("message").toString().contains(QStringLiteral("The selected target CSV is unavailable")));
+        check(dsd_qt::scan_list_csv_inspections_for_test(lowCsv) == reads);
+        check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+        starter.setTargetFileLookup([&lowCsv](const QString& candidate) { return candidate == lowCsv; });
+    }
+    {
+        // Gate r5 L7: a target CSV the Airspy pass cannot read is no list with nothing to tune: refused, named.
+        QVariantMap missing = lists.value("bundle-c").toMap();
+        missing.insert("uid", "bundle-m");
+        missing.insert("name", "M");
+        missing.insert("targetsCsvPath", dir.filePath("bundle-missing-targets.csv"));
+        lists.insert("bundle-m", missing);
+        refused = starter.preflightBundle("bundle-a", {"bundle-m"});
+        check(refused.value("uid") == "bundle-m" && refused.value("category") == "item"
+              && refused.value("message").toString().startsWith(QStringLiteral("“M”: ")));
+        refused = starter.preflightBundle("bundle-m", {});
+        check(refused.value("uid") == "bundle-m" && !refused.value("message").toString().isEmpty());
+        check(!QFileInfo::exists(dir.filePath("bundle-missing-targets.csv")));
+        lists.remove("bundle-m");
+    }
+    prefs.setExtraArgs(QStringLiteral("stray"));
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-a" && refused.value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    QVariantMap dmo{
+        {"uid", "bundle-d"},
+        {"name", "D"},
+        {"sourceType", "usb"},
+        {"bandwidthKhz", 48},
+        {"entries",
+         QVariantList{QVariantMap{
+             {"uid", "d1"}, {"kind", "freq"}, {"protocol", "tetra_dmo"}, {"freqMhz", "430.5"}, {"enabled", true}}}}};
+    lists.insert("bundle-d", dmo);
+    refused = starter.preflightBundle("bundle-d", {});
+    check(refused.value("uid") == "bundle-d" && refused.value("message").toString().contains("72 kHz"));
+    refused = starter.preflightBundle("bundle-a", {"bundle-d"});
+    check(refused.value("uid") == "bundle-d" && !refused.value("message").toString().isEmpty());
+    clearAppReceiver();
+
+    // F9: a scan-wide option among the app's extra options is Settings' to remove, on each path.
+    prefs.setExtraArgs(QStringLiteral("-T"));
+    check(starter.validate(first).value("category") == "appExtras");
+    check(starter.preflightBundle("bundle-a", {}).value("category") == "appExtras");
+    second.remove("gainDb");
+    lists.insert("bundle-b", second);
+    check(prefs.setAppReceiver({{"kind", "usb"}}));
+    check(starter.startLists({first, second}, nullptr).value("category") == "appExtras");
+    const QString targetPath = dir.filePath("extras-targets.csv");
+    check(writePrivate(targetPath, "id,type,frequency_hz,chan_csv,dwell_ms,activity_hold_ms,notes,options\n"
+                                   "site,p25-conventional,851500000,,,,,\n"));
+    starter.setTargetFileLookup([&targetPath](const QString& candidate) { return candidate == targetPath; });
+    const QVariantMap csvList{{"uid", "extras-csv"},
+                              {"name", "CSV"},
+                              {"sourceType", "usb"},
+                              {"targetSource", "csv"},
+                              {"targetsCsvPath", targetPath}};
+    check(starter.validate(csvList).value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    check(starter.validate(csvList).value("ok").toBool());
+    // Gate r5m: on any other tuner the targets are read only once the arguments build: a refused start reads none.
+    // Counted at every dsd_app_scan_csv_inspect() call for the file, the TETRA cache already warm.
+    const int usbReads = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
+    prefs.setExtraArgs(QStringLiteral("-T"));
+    check(starter.validate(csvList).value("category") == "appExtras");
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads);
+    prefs.setExtraArgs(QString());
+    check(starter.validate(csvList).value("ok").toBool());
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == usbReads + 1);
+    // Gate r2 G10: an imported CSV is read for its Airspy target frequencies only on an Airspy tuner.
+    const int airspyReads = dsd_qt::scan_list_airspy_csv_reads_for_test();
+    check(starter.validate(csvList).value("ok").toBool());
+    lists.insert("extras-csv", csvList);
+    check(starter.preflightBundle("extras-csv", {}).isEmpty());
+    check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads);
+    check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    check(starter.preflightBundle("extras-csv", {}).isEmpty());
+    check(dsd_qt::scan_list_airspy_csv_reads_for_test() == airspyReads + 1);
+    // Gate r5f: preparing an Airspy CSV list reads its targets once, for the range and the DSP-rate warning both.
+    const int inspections = dsd_qt::scan_list_csv_inspections_for_test(targetPath);
+    check(starter.validate(csvList).value("ok").toBool());
+    check(dsd_qt::scan_list_csv_inspections_for_test(targetPath) == inspections + 1);
+    clearAppReceiver();
 }
 
 /* Issue #708: a scan list's start asks the call recording store for the list's folder before the host starts, names
@@ -1201,6 +1548,8 @@ main(int argc, char** argv) {
     checkMixedAnalogRoundTrip(dir);
     checkAnalogEntriesIgnoreHiddenDecryption();
     checkAnalogRateDiagnostic(dir);
+    checkAppReceiver();
+    checkReceiverSaveBundleAndExtras(dir);
     checkFallbackPathsClear();
     checkSessionSwitchesRoundTrip();
     checkTetraListRate(dir);

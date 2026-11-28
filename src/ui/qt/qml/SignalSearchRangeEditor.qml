@@ -249,6 +249,11 @@ ModalSheet {
             width: parent.width
             text: qsTr("Save range")
             onClicked: {
+                // A-B6: the Airspy gain text shown is what the range saves.
+                if (airspyGain.visible && !airspyGain.valid) {
+                    sheet.errorText = airspyGain.invalidText();
+                    return;
+                }
                 var r = Object.assign({}, sheet.draft, sheet.formValue());
                 sheet.errorText = searchModel.saveRange(sheet.row, r);
                 if (!sheet.errorText.length)

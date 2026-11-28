@@ -231,6 +231,11 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
         return m_attached_source;
     }
 
+    QString
+    attachedDeviceSerial() const override {
+        return m_attached_serial;
+    }
+
     void requestLocalDeviceAccessForSource(const QString& source, const QString& serial = QString()) override;
     void noteStartAttempt(const QString& sourceType) override;
     QString localDeviceStatus() const override;
@@ -892,6 +897,12 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     void startDisplayDensityPush();
     void refreshNotificationPermission();
     void refreshLocalDevice();
+    /**
+     * @brief Delivers an attach edge UsbSourceManager.takeAttachment() took, "<kind>:<device name>[:<serial>]":
+     * attachedDeviceSerial() is set to its serial ("" when none), then localDeviceAttached() is emitted with the kind
+     * and the name. An empty edge delivers nothing.
+     */
+    void deliverAttachment(const QString& taken);
     /** @brief Publish a phase; @p reason overrides the failure text when non-empty. */
     void setSessionPhase(SessionPhase phase, const QString& reason = QString());
     /** @brief Recompute receiverHealth() from the last record; true when it changed (the caller emits). */
@@ -938,6 +949,8 @@ class DecoderHostAndroid : public dsd_qt::DecoderHost {
     LocalDeviceState m_usb;
     // UsbSourceManager.attachedSource(), polled with the USB record.
     QString m_attached_source;
+    // The serial the last delivered attach edge carried; empty when it carried none (#924).
+    QString m_attached_serial;
     bool m_running = false;
     QString m_status = QStringLiteral("Idle");
     SessionPhaseTracker m_phase;

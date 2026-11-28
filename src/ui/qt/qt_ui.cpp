@@ -126,13 +126,20 @@ wire_attachment(DecoderHost* host, UiController* controller, const AppPrefs* pre
         const QString attachedKind = attachedReceiverKind(attachment);
         const QString kind = prefs->lastStartedKind();
         const QString uid = prefs->lastStartedUid();
-        const QVariantMap target = kind == QStringLiteral("saved")  ? systems->getByUid(uid)
+        const QVariantMap stored = kind == QStringLiteral("saved")  ? systems->getByUid(uid)
                                    : kind == QStringLiteral("scan") ? scanLists->getByUid(uid)
                                                                     : QVariantMap();
+        // Issue #924 (C3, gate r4 R22): the target as it starts now, on the receiver the app builds for it (the app
+        // receiver while one is set, else its saved one), and that receiver's serial, from one prefs snapshot.
+        const SessionArgPrefs startPrefs = session_args_prefs(prefs);
+        const QVariantMap receiver = session_args_start_receiver(stored, startPrefs);
+        const QVariantMap target = session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+        const QString targetSerial = receiver.value(QStringLiteral("serial")).toString();
         // Issue #697: a scan session's other lists start with its own, as the bundle it was last started as.
         controller->requestAutoStart(prefs->autoStartOnAttach(), prefs->onboardingDone(), kind, uid, target,
                                      attachedKind,
-                                     kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList());
+                                     kind == QStringLiteral("scan") ? prefs->lastStartedCompanions() : QStringList(),
+                                     targetSerial, host->attachedDeviceSerial());
     });
 }
 
@@ -190,6 +197,8 @@ wire_library_replace(ImportedFilesModel* files, SavedSystemsModel* systems) {
 
 static void
 wire_target_files(ScanListStarter* starter, ScanListsModel* scanLists, const ImportedFilesModel* files) {
+    // Gate r1 F8: a scan's start preflights its lists by UID, as they are stored.
+    starter->setListLookup([scanLists](const QString& uid) { return scanLists->getByUid(uid); });
     starter->setTargetFileLookup([files](const QString& path) {
         const int row = files->rowForPath(path);
         return row >= 0 && files->get(row).value("type") == "trunkTargets";
@@ -557,7 +566,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     talkgroupView->setSourceModel(talkgroups);
     auto* spectrum = new SpectrumModel(&engine);
     auto* knownFrequencies = new KnownFrequencyIndex(systems, scanLists, &engine);
-    auto* signalSearch = new SignalSearchModel(host, knownFrequencies, &engine);
+    auto* signalSearch = make_signal_search(&engine, host, knownFrequencies, sessionArgs, metrics);
     auto* radioReference = new RadioReferenceModel(prefs, importedFiles, host, &engine);
     auto* controller = new UiController(host, metrics, history, talkgroups, &engine);
     controller->setCommandBridge(commands);

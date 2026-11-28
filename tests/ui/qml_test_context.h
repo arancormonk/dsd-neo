@@ -53,6 +53,10 @@
 #include <QIODevice>
 #include <QInputMethodEvent>
 #include <QJSEngine>
+#include <QJSValue>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QKeyEvent>
 #include <QList>
 #include <QMetaEnum>
@@ -925,6 +929,14 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
     }
 
     QString attachedSource;
+
+    // Issue #924: the serial of the receiver the last localDeviceAttached() named, empty when unreadable.
+    QString
+    attachedDeviceSerial() const override {
+        return attachedSerial;
+    }
+
+    QString attachedSerial;
 
     // #647: the connected receiver's kind. "usb" until a case sets it, which is
     // what the base host answers, so cases that only connect an RTL-SDR read as before.
@@ -7060,8 +7072,11 @@ class Setup : public QObject {
 
     // WP-S2: deliver a consumed host event, rather than bypassing policy with a start signal.
     // #647: as Android's takeAttachment() words it, "<kind>:<device name>", for an RTL-SDR unless @p kind says.
+    // Issue #924: @p serial is the receiver's serial as the host read it at the attach, empty when unreadable; the host
+    // sets it before it emits, as the Android host does.
     Q_INVOKABLE void
-    emitLocalDeviceAttached(const QString& kind = QStringLiteral("usb")) {
+    emitLocalDeviceAttached(const QString& kind = QStringLiteral("usb"), const QString& serial = QString()) {
+        m_lifecycle_host->attachedSerial = serial;
         Q_EMIT m_lifecycle_host->localDeviceAttached(kind + QStringLiteral(":fixture"));
     }
 
@@ -7655,6 +7670,57 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief Issue #924 (gate r1 F8): publish @p stand as `scanListStarter`, a case's stand-in that adds what the
+     *         starter does not have yet; null publishes the real starter again. */
+    Q_INVOKABLE void
+    useScanListStarter(QObject* stand) {
+        m_engine->rootContext()->setContextProperty(QStringLiteral("scanListStarter"),
+                                                    stand != nullptr ? stand : m_scan_list_starter);
+    }
+
+    /** @brief Issue #924 (gate r4 R22): which receiver an argv the fixture's host was handed opens, for tests to check
+     *         what reached the decoder: of its last separate `-i`, {kind "usb", rtlSerial} for an `rtl:` spec (its
+     *         `serial=` field), {kind, host, port} for an rtl_tcp or TCP one, else {kind (the scheme), airspy: {serial}}
+     *         with the last --airspy-serial, either form. The app reads no receiver back from an argv; this is the tests' own reading. */
+    Q_INVOKABLE QVariantMap
+    receiverOfArgs(const QStringList& args) const {
+        const qsizetype at = args.lastIndexOf(QStringLiteral("-i"));
+        if (at < 0 || at + 1 >= args.size()) {
+            return {};
+        }
+        const QStringList fields = args.at(at + 1).split(QLatin1Char(':'));
+        const QString scheme = fields.value(0).toLower();
+        if (scheme == QLatin1String("rtl")) {
+            const QString device = fields.value(1);
+            return {
+                {QStringLiteral("kind"), QStringLiteral("usb")},
+                {QStringLiteral("rtlSerial"), device.startsWith(QLatin1String("serial=")) ? device.mid(7) : QString()}};
+        }
+        if (scheme == QLatin1String("rtltcp") || scheme == QLatin1String("tcp")) {
+            return {{QStringLiteral("kind"), scheme},
+                    {QStringLiteral("host"), fields.value(1)},
+                    {QStringLiteral("port"), fields.value(2).toInt()}};
+        }
+        QString serial;
+        for (qsizetype i = 0; i < args.size(); ++i) {
+            if (args.at(i) == QLatin1String("--airspy-serial") && i + 1 < args.size()) {
+                serial = args.at(i + 1);
+            } else if (args.at(i).startsWith(QLatin1String("--airspy-serial="))) {
+                serial = args.at(i).mid(16);
+            }
+        }
+        return {{QStringLiteral("kind"), scheme},
+                {QStringLiteral("airspy"), QVariantMap{{QStringLiteral("serial"), serial}}}};
+    }
+
+    /** @brief Issue #924: remove the app receiver's preference, as a fresh install has none (As saved). */
+    Q_INVOKABLE void
+    clearAppReceiver() {
+        QSettings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                  dsd_qt::AppPrefs::settingsApplication())
+            .remove(QStringLiteral("receiver/choice"));
+    }
+
     /** @brief Age the stored location fix past its 24 h behind AppPrefs, with no signal: as a phone that slept through
      *         the expiry timer finds it, dropped only at the next read. */
     Q_INVOKABLE void
@@ -7676,6 +7742,31 @@ class Setup : public QObject {
             stored.setValue(name, km.toDouble());
         } else {
             stored.remove(name);
+        }
+    }
+
+    /** @brief Issue #924: store the app receiver's field @p key ("kind", "rtlSerial", "host", "port", "airspy") as
+     *         @p value inside its one stored JSON object (`receiver/choice`, gate r3 R21) behind AppPrefs, as a
+     *         restored backup or a hand-edited file leaves it (a field of the wrong type, a kind Settings never
+     *         offers); an invalid @p value removes the field, and the preference with the last one, as on a first
+     *         launch. No signal: a screen loaded after it reads it. */
+    Q_INVOKABLE void
+    storeAppReceiverField(const QString& key, const QVariant& value) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                         dsd_qt::AppPrefs::settingsApplication());
+        const QString name = QStringLiteral("receiver/choice");
+        QJsonObject choice = QJsonDocument::fromJson(stored.value(name).toString().toUtf8()).object();
+        const QVariant plain =
+            value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant() : value;
+        if (plain.isValid() && !plain.isNull()) {
+            choice.insert(key, QJsonValue::fromVariant(plain));
+        } else {
+            choice.remove(key);
+        }
+        if (choice.isEmpty()) {
+            stored.remove(name);
+        } else {
+            stored.setValue(name, QString::fromUtf8(QJsonDocument(choice).toJson(QJsonDocument::Compact)));
         }
     }
 
@@ -8225,6 +8316,12 @@ class Setup : public QObject {
         prefs[QStringLiteral("bandwidthKhz")] = 48;
         prefs[QStringLiteral("biasTee")] = false;
         prefs[QStringLiteral("extraArgs")] = QString();
+        /* Issue #924: the app receiver As saved, as AppPrefs reads it on a fresh install. A case that sets one uses
+           the real AppPrefs (useLifecycleHost(), useAppPrefs()). */
+        prefs[QStringLiteral("appReceiver")] =
+            QVariantMap{{QStringLiteral("kind"), QString()},       {QStringLiteral("rtlSerial"), QString()},
+                        {QStringLiteral("host"), QString()},       {QStringLiteral("port"), 1234},
+                        {QStringLiteral("airspy"), QVariantMap()}, {QStringLiteral("damaged"), false}};
         /* Empty on purpose: it is what makes the explore setup's first tap ask
          * for a source rather than start something that cannot tune. */
         prefs[QStringLiteral("exploreSourceType")] = QString();
@@ -8260,6 +8357,8 @@ class Setup : public QObject {
         prefs[QStringLiteral("acceptedStartUid")] = QString();
         /* Issue #644: the accepted scan session's targets, none before a start. */
         prefs[QStringLiteral("acceptedStartTargets")] = QVariantList();
+        /* Issue #924: the receiver the accepted session runs on, none before a start. */
+        prefs[QStringLiteral("acceptedStartReceiver")] = QVariantMap();
         prefs[QStringLiteral("lastLat")] = 0.0;
         prefs[QStringLiteral("lastLon")] = 0.0;
         prefs[QStringLiteral("lastFixAt")] = 0;
@@ -8791,6 +8890,14 @@ class Setup : public QObject {
         m_app_prefs = app_prefs;
         auto* session_args = new dsd_qt::SessionArgsBuilder(app_prefs, engine);
         session_args->setSavedSystems(saved_systems);
+        // Issue #924: as qt_ui.cpp does, a Signal search start checks the ranges of the published `signalSearch`
+        // model (setSignalSearchModel()) against an Airspy app receiver.
+        session_args->setSearchRanges([ctx]() {
+            auto* model = ctx->contextProperty(QStringLiteral("signalSearch")).value<QObject*>();
+            const QVariant ranges = model != nullptr ? model->property("ranges") : QVariant();
+            return ranges.metaType() == QMetaType::fromType<QJSValue>() ? ranges.value<QJSValue>().toVariant().toList()
+                                                                        : ranges.toList();
+        });
         ctx->setContextProperty(QStringLiteral("importedFiles"), imported_files);
         m_imported_files = imported_files;
         m_replay_files = new ReplayFilesFake(engine);
@@ -8820,22 +8927,29 @@ class Setup : public QObject {
         auto* controller = new TestUiController(engine);
         auto* scan_lists = new dsd_qt::ScanListsModel(engine);
         // WP-S2: use the production pure policy for host attachment delivery in QML tests.
-        // The real controller's emission/validation contract is covered by UI_QT_CONTROLLER; the #647 D3a kind rule
-        // and the reading of the "<kind>:<device name>" attachment are production's own helpers.
+        // The real controller's emission/validation contract is covered by UI_QT_CONTROLLER; the #647 D3a kind rule,
+        // the #924 C3 serial rule and the reading of the "<kind>:<device name>" attachment are production's own
+        // helpers.
         for (ImportOnlyHost* attachmentHost : {m_import_host, static_cast<ImportOnlyHost*>(m_initializing_host)}) {
             QObject::connect(
                 attachmentHost, &dsd_qt::DecoderHost::localDeviceAttached, controller, [=](const QString& attachment) {
                     const QString attachedKind = dsd_qt::attachedReceiverKind(attachment);
                     const QString kind = app_prefs->lastStartedKind();
                     const QString uid = app_prefs->lastStartedUid();
-                    const QVariantMap target = kind == QStringLiteral("saved")  ? saved_systems->getByUid(uid)
+                    const QVariantMap stored = kind == QStringLiteral("saved")  ? saved_systems->getByUid(uid)
                                                : kind == QStringLiteral("scan") ? scan_lists->getByUid(uid)
                                                                                 : QVariantMap();
-                    const bool kindMatches = dsd_qt::autoStartKindMatches(
-                        target.value(QStringLiteral("sourceType")).toString(), attachedKind);
+                    // Issue #924 (C3): the receiver the target's start opens now, its kind and its serial.
+                    const QVariantMap receiver =
+                        dsd_qt::session_args_start_receiver(stored, dsd_qt::session_args_prefs(app_prefs));
+                    const QString source = receiver.value(QStringLiteral("kind")).toString();
+                    const bool receiverMatches =
+                        dsd_qt::autoStartKindMatches(source, attachedKind)
+                        && dsd_qt::autoStartSerialMatches(source, receiver.value(QStringLiteral("serial")).toString(),
+                                                          attachmentHost->attachedDeviceSerial());
                     if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->onboardingDone(),
                                                  attachmentHost->sessionState(), controller->autoStartBlocked,
-                                                 !target.isEmpty(), kindMatches)) {
+                                                 !stored.isEmpty(), receiverMatches)) {
                         controller->requestAutoStart(kind, uid,
                                                      kind == QStringLiteral("scan") ? app_prefs->lastStartedCompanions()
                                                                                     : QStringList());
@@ -8882,6 +8996,8 @@ class Setup : public QObject {
         auto* profiles = new dsd_qt::DecryptionProfilesModel(engine);
         profiles->setReferences(saved_systems, scan_lists);
         auto* starter = new dsd_qt::ScanListStarter(app_prefs, saved_systems, engine);
+        // As qt_ui.cpp's wire_target_files(): a scan's start preflights its lists by UID (gate r1 F8).
+        starter->setListLookup([scan_lists](const QString& uid) { return scan_lists->getByUid(uid); });
         scan_lists->setAcceptedRowsLookup([imported_files](const QString& path) {
             const int row = imported_files->rowForPath(path);
             return row >= 0 ? imported_files->get(row).value(QStringLiteral("accepted")).toInt() : -1;
@@ -8897,6 +9013,7 @@ class Setup : public QObject {
         session_args->setDecryptionProfiles(profiles);
         ctx->setContextProperty(QStringLiteral("decryptionProfiles"), profiles);
         ctx->setContextProperty(QStringLiteral("scanListStarter"), starter);
+        m_scan_list_starter = starter;
         ctx->setContextProperty(QStringLiteral("sessionArgs"), session_args);
         ctx->setContextProperty(QStringLiteral("appVersionText"), QStringLiteral("0.0.0-test"));
         // Issue #580: the backup model's surface, recorded rather than run.
@@ -9037,6 +9154,7 @@ class Setup : public QObject {
     ImportOnlyHost* m_initializing_host = nullptr;
     ImportOnlyHost* m_lifecycle_host = nullptr;
     dsd_qt::SiteRoaming* m_site_roaming = nullptr;
+    QObject* m_scan_list_starter = nullptr;
     dsd_qt::LocationFeed* m_location_feed = nullptr;
     dsd_qt::LocationRequests* m_location_requests = nullptr;
     qint64 m_roaming_now = 1000000;

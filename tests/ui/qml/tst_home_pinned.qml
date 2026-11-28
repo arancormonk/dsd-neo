@@ -207,18 +207,18 @@ Item {
         // An Airspy start waits on access to its serial. The serial edited meanwhile is the one the grant asks for:
         // the fixture host reports no serial open, so the edited start waits again, for the new serial.
         function grantAfterSerialEdit() {
-            var uid = addSystem("Airspy site", "airspy", {airspy: {serial: "AAAA1111"}});
+            var uid = addSystem("Airspy site", "airspy", {airspy: {serial: "00000000AAAA1111"}});
             testContext.setLocalDeviceRecord("airspy", false, "");
             testContext.setScanTestUsb(true, false);
             app.startSystem(savedSystems.rowForUid(uid));
             verify(app.awaitingUsbAccess);
-            compare(testContext.lastDeviceAccess().serial, "AAAA1111");
-            verify(savedSystems.update(savedSystems.rowForUid(uid), {airspy: {serial: "BBBB2222"}}));
+            compare(testContext.lastDeviceAccess().serial, "00000000AAAA1111");
+            verify(savedSystems.update(savedSystems.rowForUid(uid), {airspy: {serial: "00000000BBBB2222"}}));
             testContext.setScanTestUsb(true, true);
-            compare(testContext.lastDeviceAccess().serial, "BBBB2222", "the grant asks for the serial saved now");
+            compare(testContext.lastDeviceAccess().serial, "00000000BBBB2222", "the grant asks for the serial saved now");
             verify(app.awaitingUsbAccess);
-            compare(app.pendingStart.airspy.serial, "BBBB2222");
-            compare(app.attemptedSource.system.airspy.serial, "BBBB2222");
+            compare(app.pendingStart.airspy.serial, "00000000BBBB2222");
+            compare(app.attemptedSource.system.airspy.serial, "00000000BBBB2222");
         }
 
         // A USB dongle chosen by serial: the start waits until the connected

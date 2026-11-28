@@ -62,6 +62,9 @@ using dsd_qt::session_args_freq_valid;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
 
+/* Issue #924: the app receiver's cases (test_ui_qt_session_args_receiver.cpp); their failure count. */
+int session_args_receiver_tests(void);
+
 namespace {
 
 int g_failures = 0;
@@ -1652,10 +1655,11 @@ test_airspy_bandwidth(void) {
     sys["port"] = 1234;
     expect("RTL-TCP bandwidth retains its existing spec",
            input_spec(session_args_build(sys, prefs, nullptr)) == "rtltcp:localhost:1234:851.375M:30:0:25:0:2");
-    // A host is spliced in once: text in it that looks like a placeholder is not filled in again.
+    // Issue #924 (A-B1): a host no endpoint spec can carry, text that looks like a placeholder included, is refused.
     sys["host"] = "relay%1";
-    expect("RTL-TCP host kept as written",
-           input_spec(session_args_build(sys, prefs, nullptr)) == "rtltcp:relay%1:1234:851.375M:30:0:25:0:2");
+    SessionArgsError hostError = SessionArgsError::None;
+    expect("RTL-TCP host outside the endpoint rule is refused",
+           session_args_build(sys, prefs, &hostError).isEmpty() && hostError == SessionArgsError::Endpoint);
     sys["host"] = "localhost";
     /* 72 kHz reaches the RTL spec as it is: the engine runs TETRA there. */
     prefs.bandwidthKhz = 72;
@@ -1765,9 +1769,9 @@ test_bias_tee_tristate(void) {
 }
 
 /* A restored system or scan list whose whole numbers are past int's range (a backup keeps a large JSON number as a
- * 64-bit integer) never starts on their low 32 bits. Unchecked fields read as their defaults, as absent keys do: the
- * port as 0, gain, bandwidth and bias tee follow the app, a profile's force adds no option. Checked fields fail their
- * checks: the force key and a scan list's port. A scan list's dwell is left to its default. */
+ * 64-bit integer) never starts on their low 32 bits. Unchecked fields read as their defaults, as absent keys do: gain,
+ * bandwidth and bias tee follow the app, a profile's force adds no option. Checked fields fail their checks: the force
+ * key, an rtl_tcp or UDP port (issue #924, A-B1; gate r5y) and a scan list's port. A scan list's dwell is left to its default. */
 void
 test_past_int_range(void) {
     const qlonglong past = qlonglong(1) << 32;
@@ -1780,15 +1784,19 @@ test_past_int_range(void) {
     rtltcp.insert(QStringLiteral("bandwidthKhz"), past + 12);
     rtltcp.insert(QStringLiteral("biasTee"), past + 1);
     QStringList args = session_args_build(rtltcp, SessionArgPrefs(), &error);
+    expect("an oversized rtl_tcp port is refused", args.isEmpty() && error == SessionArgsError::Endpoint);
+    rtltcp.insert(QStringLiteral("port"), 1234);
+    args = session_args_build(rtltcp, SessionArgPrefs(), &error);
     expect("oversized tuning reads as the defaults",
            error == SessionArgsError::None
-               && input_spec(args) == QStringLiteral("rtltcp:192.168.1.10:0:851.375M:30:0:48:0:2"));
+               && input_spec(args) == QStringLiteral("rtltcp:192.168.1.10:1234:851.375M:30:0:48:0:2"));
     const QVariantMap udp{
         {QStringLiteral("sourceType"), QStringLiteral("udp")},
         {QStringLiteral("port"), past + 7355},
     };
-    expect("an oversized udp port reads as 0",
-           input_spec(session_args_build(udp, SessionArgPrefs(), &error)) == QStringLiteral("udp:0.0.0.0:0"));
+    // Gate r5y: refused, as an rtl_tcp port is; it used to start udp:0.0.0.0:0, which the engine reads as its default.
+    expect("an oversized udp port is refused",
+           session_args_build(udp, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::Endpoint);
 
     QVariantMap forced = usb_system();
     forced.insert(QStringLiteral("encForceKey"), past + 1);
@@ -1849,6 +1857,98 @@ test_network_and_file_sources(void) {
     file.insert(QStringLiteral("filePath"), QStringLiteral("/sdcard/capture.wav"));
     expect("file source passes the path through",
            input_spec(session_args_build(file, SessionArgPrefs(), &error)) == QStringLiteral("/sdcard/capture.wav"));
+}
+
+/* #924 A-B1: an rtl_tcp or TCP audio host or port no endpoint spec can carry builds nothing. Spliced into the
+   ':'-delimited spec, "192.168.1.10:1234" shifted every field after it (the session tuned 1234 Hz with gain 851), and
+   an inner space resolved to nothing; imported and restored rows never pass the editors' checks. */
+void
+test_endpoint_refused(void) {
+    const struct {
+        const char* host;
+        QVariant port;
+    } refused[] = {
+        {"192.168.1.10:1234", 1234}, {"my host", 1234},   {"", 1234},          {"http://x", 1234}, {"10.0.2.2", 0},
+        {"10.0.2.2", 65536},         {"10.0.2.2", "1e3"}, {"10.0.2.2", "12a"},
+    };
+
+    for (const char* source : {"rtltcp", "tcp"}) {
+        for (const auto& c : refused) {
+            QVariantMap sys = usb_system();
+            sys.insert(QStringLiteral("sourceType"), QLatin1String(source));
+            sys.insert(QStringLiteral("host"), QLatin1String(c.host));
+            sys.insert(QStringLiteral("port"), c.port);
+            SessionArgsError error = SessionArgsError::None;
+            const QStringList args = session_args_build(sys, SessionArgPrefs(), &error);
+            if (!args.isEmpty() || error != SessionArgsError::Endpoint) {
+                DSD_FPRINTF(stderr, "FAIL: %s host '%s' port '%s' built '%s'\n", source, c.host,
+                            qPrintable(c.port.toString()), qPrintable(input_spec(args)));
+                g_failures++;
+            }
+        }
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("sourceType"), QLatin1String(source));
+        sys.insert(QStringLiteral("host"), QStringLiteral(" radio-1.lan "));
+        sys.insert(QStringLiteral("port"), QStringLiteral("01234"));
+        SessionArgsError error = SessionArgsError::None;
+        expect("a trimmed host name and a decimal port build",
+               !session_args_build(sys, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::None);
+    }
+    expect("the endpoint rule names the host", dsd_qt::session_args_endpoint_error(QStringLiteral("a:b"), 1234)
+                                                   == QStringLiteral("Enter a host name or IPv4 address."));
+    expect("the endpoint rule names the port", dsd_qt::session_args_endpoint_error(QStringLiteral("a"), 0)
+                                                   == QStringLiteral("Enter a port from 1 to 65535."));
+    expect("the endpoint rule takes a valid pair",
+           dsd_qt::session_args_endpoint_error(QStringLiteral("192.168.1.10"), 1234).isEmpty());
+}
+
+/* #924 A-B3: an empty or unknown source (a hand-edited or crafted store) starts nothing, with a reason. Today an
+   unknown one opened -i <filePath>, usually -i "". */
+void
+test_unknown_source_refused(void) {
+    for (const char* source : {"", "soapy", "USB", "file "}) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("sourceType"), QLatin1String(source));
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = session_args_build(sys, SessionArgPrefs(), &error);
+        if (!args.isEmpty() || error != SessionArgsError::Source) {
+            DSD_FPRINTF(stderr, "FAIL: source '%s' built '%s'\n", source, qPrintable(input_spec(args)));
+            g_failures++;
+        }
+    }
+    QVariantMap none = usb_system();
+    none.remove(QStringLiteral("sourceType"));
+    SessionArgsError error = SessionArgsError::None;
+    expect("a map with no source builds nothing",
+           session_args_build(none, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::Source);
+    expect("the unknown source names the fix", dsd_qt::session_args_error_text(SessionArgsError::Source)
+                                                   == QStringLiteral("This system's source is not one the app knows. "
+                                                                     "Edit it."));
+}
+
+/* #924 A-B4: an Airspy serial is empty (the first Airspy) or exactly 16 hex digits, the native grammar. A saved "0x..."
+   one waited for a match it never got. */
+void
+test_airspy_serial_refused(void) {
+    for (const char* serial : {"0x1234", "12345", "3A2B4C5D6E7F80911", "3A2B4C5D6E7F809G", " 3A2B4C5D6E7F8091"}) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("sourceType"), QStringLiteral("airspy"));
+        sys.insert(QStringLiteral("airspy"), QVariantMap{{QStringLiteral("serial"), QLatin1String(serial)}});
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = session_args_build(sys, SessionArgPrefs(), &error);
+        if (!args.isEmpty() || error != SessionArgsError::AirspySerial) {
+            DSD_FPRINTF(stderr, "FAIL: Airspy serial '%s' built '%s'\n", serial, qPrintable(args.join(' ')));
+            g_failures++;
+        }
+    }
+    for (const char* serial : {"", "3A2B4C5D6E7F8091", "3a2b4c5d6e7f8091"}) {
+        QVariantMap sys = usb_system();
+        sys.insert(QStringLiteral("sourceType"), QStringLiteral("airspy"));
+        sys.insert(QStringLiteral("airspy"), QVariantMap{{QStringLiteral("serial"), QLatin1String(serial)}});
+        SessionArgsError error = SessionArgsError::None;
+        expect("a valid Airspy serial builds",
+               !session_args_build(sys, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::None);
+    }
 }
 
 /* I5 (#832): desktop Browse hands the wizard a file:// URL; the replay store keeps its plain path, which -i opens. */
@@ -2030,8 +2130,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is an RTL-SDR serial no spec can carry",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::RtlSerial);
+    expect("the last error value is an Airspy frequency outside its range",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::AirspyFrequency);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }
@@ -3284,6 +3384,9 @@ main(int argc, char** argv) {
     test_ppm_shapes();
     test_bias_tee_tristate();
     test_network_and_file_sources();
+    test_endpoint_refused();
+    test_unknown_source_refused();
+    test_airspy_serial_refused();
     test_desktop_browse_stores_a_plain_path();
     test_past_int_range();
     test_explore_system();
@@ -3302,6 +3405,7 @@ main(int argc, char** argv) {
     test_dmr_channels_start();
     test_dmr_channels_never_follow_links();
     test_dmr_channels_path_too_long();
+    g_failures += session_args_receiver_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;

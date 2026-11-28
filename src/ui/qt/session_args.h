@@ -21,10 +21,15 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <functional>
+#include <utility>
 
 #include <dsd-neo/core/opts.h>
+#include "app_receiver.h"
 #include "app_squelch_default.h"
 Q_MOC_INCLUDE("decoder_host.h")
 
@@ -69,6 +74,9 @@ struct SessionArgPrefs {
     /* The store was asked for a folder and had none (no storage available): an extra -P is refused, since it would
        record outside any folder the app manages. False for a validation-only build, which asks for none. */
     bool recordingUnavailable = false;
+    /* Issue #924: the app receiver (AppPrefs::appReceiver()) every radio start runs on while one is set;
+       session_args_apply_app_receiver(). */
+    AppReceiver appReceiver;
 };
 
 /** @brief The app-wide defaults @p prefs holds, as a session starts with them; the struct's defaults for nullptr. The
@@ -186,12 +194,37 @@ enum class SessionArgsError {
     /* An RTL-SDR system (sourceType "usb") whose rtlSerial no `rtl:serial=` spec can carry
        (session_args_rtl_serial_valid()): a map the editor never checked (an import, a restored backup) would otherwise
        open another dongle, or split the spec at a ':' into fields it never meant. */
-    RtlSerial
+    RtlSerial,
+    /* Issue #924 (A-B3): a source that is none of usb, airspy, rtltcp, udp, tcp and file (a hand-edited or crafted
+       store): an unknown one would open -i <filePath>, usually -i "". */
+    Source,
+    /* Issue #924 (A-B1): an rtl_tcp or TCP audio host or port no endpoint spec can carry (session_args_endpoint_error()):
+       "192.168.1.10:1234" would shift every field after the host, an inner space resolve to nothing. */
+    Endpoint,
+    /* Issue #924 (A-B4): an Airspy serial that is neither empty nor 16 hexadecimal digits, which no Airspy matches. */
+    AirspySerial,
+    /* Issue #924: the app receiver stored in Settings fails its rules (AppReceiver::damaged): a radio start it would
+       replace refuses rather than run on any receiver. */
+    ReceiverDamaged,
+    /* Issue #924 (R4#4): on a start the app receiver replaced, an input mode its options cannot replace by coming last
+       (-r, --iq-replay, -fU, -fB, -fP), in the decode flag, the system's extra options or the app's. */
+    ReceiverOptionDecode,
+    ReceiverOptionExtras,
+    ReceiverOptionAppExtras,
+    /* Issue #924 (R4#1): on a start the app receiver replaced, a "--", an operand or an option without its value, which
+       could stop the decoder reading before the receiver's options, in the decode flag, the system's extra options or
+       the app's. */
+    ReceiverArgsDecode,
+    ReceiverArgsExtras,
+    ReceiverArgsAppExtras,
+    /* Issue #924 (R4#5): an Airspy asked to tune outside its 24 to 1700 MHz: the system's frequency, or an enabled
+       Signal search range. */
+    AirspyFrequency
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::RtlSerial;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::AirspyFrequency;
 
 /**
  * @brief Whether @p serial can name an RTL-SDR in an `rtl:serial=` spec: dsd_rtl_serial_is_valid() (1 to 127 printable
@@ -199,6 +232,14 @@ constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::RtlSerial;
  *        end of the serial. The editors' check (Util.rtlSerialValid() in qml/Util.js) is the same rule.
  */
 bool session_args_rtl_serial_valid(const QString& serial);
+
+/**
+ * @brief Why @p host and @p port cannot name an rtl_tcp server or a TCP audio source, or empty (issue #924, A-B1): the
+ *        host, trimmed, is letters, digits, '_', '.' and '-' only ("Enter a host name or IPv4 address."), and the
+ *        port a decimal whole number from 1 to 65535 ("Enter a port from 1 to 65535."; "1e3" is none). The one rule
+ *        the wizard, Explore, Signal search, the scan list and the start share (app_receiver_endpoint_error()).
+ */
+QString session_args_endpoint_error(const QString& host, const QVariant& port);
 
 /**
  * @brief Whether one extra-options field @p tokens would change what follows it in the argv (issue #899, B17).
@@ -358,8 +399,87 @@ QString session_args_tetra_rate_error(const QString& sourceType, int bandwidthKh
  * mean "no override"; biasTee is -1 follow / 0 off / 1 on). A malformed
  * frequency, PPM or hang time must fail here, not downstream as a silently mistuned or
  * uncorrected session.
+ *
+ * Issue #924: @p system is first given the app receiver (session_args_apply_app_receiver()), and every refusal of
+ * session_args_preflight_error() is made. On a start the receiver replaced, its options (-i and, for an Airspy, every
+ * --airspy-* setting) come last, after the decode flag and the system's and the app's extra options, so none of those
+ * can choose another input, serial or bias tee; any other start's argv is as before. @p message (optional) gets a
+ * refusal's own sentence where it names more than its error text (AirspyFrequency).
  */
-QStringList session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error);
+QStringList session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error,
+                               QString* message = nullptr);
+
+/**
+ * @brief @p map with the app receiver @p receiver in place of its own (issue #924): for a radio source (usb, airspy,
+ * rtltcp) while @p receiver is set and not damaged, its sourceType, rtlSerial, host, port and airspy settings are the
+ * receiver's (the other kinds' cleared), its ppm "" (the app's) and its biasTee -1 (the app's on an RTL kind; an
+ * Airspy's is its own bias_tee), and "appReceiver" true marks it replaced; its gain, bandwidth and everything else stay
+ * its own. Any other map comes back as it is, and so does one marked already: applying one snapshot twice is applying
+ * it once.
+ */
+QVariantMap session_args_apply_app_receiver(const QVariantMap& map, const AppReceiver& receiver);
+/** @brief Whether @p map's start is one @p receiver replaces: a radio source while a receiver is set, a damaged one
+ *         included (whose start then refuses, ReceiverDamaged). */
+bool session_args_app_receiver_applies(const QVariantMap& map, const AppReceiver& receiver);
+/** @brief Whether @p map is one session_args_apply_app_receiver() replaced ("appReceiver" true). */
+bool session_args_app_receiver_overridden(const QVariantMap& map);
+
+/**
+ * @brief Why @p map cannot start, by the checks a start makes before any USB request (issue #924), or None: on the map
+ * with the app receiver applied, a damaged receiver (ReceiverDamaged); on a replaced start, the decode flag, the
+ * system's and the app's extra options (ReceiverArgs*, ReceiverOption*); the source (Source), endpoint (Endpoint) and
+ * serials (RtlSerial, AirspySerial); the frequency, AM and TETRA on the radio it runs on; an Airspy's tuning range for
+ * the frequency and every enabled range of a Signal search ("searchRanges", AirspyFrequency, its sentence in
+ * @p message). session_args_build() makes every one of them too.
+ */
+SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
+                                              QString* message = nullptr);
+/** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
+ *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
+SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
+/** @brief Gate r5z: every Airspy setting a session on @p airspy runs with, as the engine reads it: each known key's
+ *         value (app_receiver_airspy_value()), the engine's default (app_receiver_airspy_defaults()) for one left out
+ *         (append_airspy_args() writes those, or the decoder takes them), and "serial" upper-cased ("" any, "?" for one
+ *         no text names, app_receiver_airspy_serial_text()). */
+QVariantMap session_args_effective_airspy(const QVariantMap& airspy);
+/** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, @p runningSource
+ *         (the one the decoder opened, MetricsModel::radioSource(): its "sourceType"), or empty: on an Airspy, an
+ *         enabled range it cannot tune (session_args_airspy_ranges_error()), the sentence Start gives. */
+QString session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& runningSource);
+/** @brief Why the app's Extra decoder arguments in @p prefs cannot go into a scan session's argv (a scan-wide option
+ *         such as -T, -C or -i, a "--" or a missing value, a call recording option), or empty: the refusal Settings'
+ *         Extra decoder arguments fixes, which a scan's build gives first. */
+QString session_args_scan_extras_error(const SessionArgPrefs& prefs);
+/** @brief session_args_preflight_error()'s app receiver checks for scan list @p list's tuner, whose argv carries only
+ *         the app's extra options: ReceiverDamaged, ReceiverArgsAppExtras, ReceiverOptionAppExtras, or None. */
+SessionArgsError session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs);
+/**
+ * @brief Who fixes refusal @p error of start @p system (as session_args_apply_app_receiver() left it) under @p prefs:
+ * "receiver" (Settings' Receiver: a damaged choice, and a replaced start's endpoint or serial), "appExtras" (Settings'
+ * Extra decoder arguments: the Receiver* refusals of the app's, and an extra-option refusal the app's alone make), or
+ * "item" (the system's or list's own editor); empty for None.
+ */
+QString session_args_error_owner(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs);
+/** @brief The code a start result's "error" names @p error by ("frequency", "endpoint", ...); empty for None. */
+QString session_args_error_code(SessionArgsError error);
+
+/**
+ * @brief The receiver start map @p map (one session_args_apply_app_receiver() resolved) runs on (issue #924, gate r4
+ * R22): {kind, rtlSerial, host, port, airspy} from its own fields, the app-built receiver; a file's "filePath" too.
+ * kind is its sourceType; rtlSerial an RTL-SDR's, host and port an rtl_tcp or TCP source's (a UDP source's port),
+ * airspy an Airspy's settings, each empty for any other kind. Nothing is read from an argv: an As saved start whose
+ * Advanced arguments choose another input is described by its saved row (a documented limit; the decoder judges them).
+ */
+QVariantMap session_args_receiver_of_map(const QVariantMap& map);
+
+/**
+ * @brief The receiver a start of @p target (a saved system's, a scan list's or another start map's) opens, {kind,
+ * serial} (issue #924, C3; gate r4 R22): session_args_receiver_of_map() of @p target with the app receiver of @p prefs
+ * applied. serial is an RTL-SDR's rtlSerial or an Airspy's serial, empty for "any" and every other kind; a file also
+ * gives "filePath". The one answer the USB start gate and auto-start read; on a start or an attachment edge, never a
+ * tick.
+ */
+QVariantMap session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& prefs);
 
 /** @brief QML-facing wrapper binding the pure builder to the live AppPrefs. */
 class SessionArgsBuilder : public QObject {
@@ -415,6 +535,41 @@ class SessionArgsBuilder : public QObject {
     /** @brief Frequency validity for the wizard's step gating; see session_args_freq_valid(). */
     Q_INVOKABLE bool freqValid(const QString& freqMhz) const;
 
+    /** @brief @p map with the live app receiver in place of its own; see session_args_apply_app_receiver(). */
+    Q_INVOKABLE QVariantMap withAppReceiver(const QVariantMap& map) const;
+    /** @brief Whether the live app receiver replaces @p map's; see session_args_app_receiver_applies(). */
+    Q_INVOKABLE bool appReceiverApplies(const QVariantMap& map) const;
+    /** @brief {kind, serial} of the receiver @p map's start opens, with the live prefs; see
+     *         session_args_start_receiver(). @p scanList is kept for callers: a list map resolves as any other. */
+    Q_INVOKABLE QVariantMap startReceiver(const QVariantMap& map, bool scanList = false) const;
+    /**
+     * @brief Why @p map cannot start, before any USB request (session_args_preflight_error() with the live prefs): {}
+     * when it can, else {code, category, message}: the start result's error code, who fixes it
+     * (session_args_error_owner(): "receiver", "appExtras" or "item") and the sentence to show; for "am-bandwidth" also
+     * bandwidthChoices, as the start result carries them.
+     */
+    Q_INVOKABLE QVariantMap preflightError(const QVariantMap& map) const;
+    /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
+    Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
+    /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
+    Q_INVOKABLE static bool airspySerialValid(const QString& serial);
+    /** @brief A stored Airspy serial as the text the editors show and save, or null when it needs correcting
+     *         (app_receiver_airspy_serial_text()). */
+    Q_INVOKABLE static QVariant airspySerialText(const QVariant& serial);
+    /** @brief The Airspy settings @p airspy runs with (session_args_effective_airspy()): what a receiver comparison
+     *         reads, so a default left out and the same default saved are one receiver. */
+    Q_INVOKABLE static QVariantMap effectiveAirspy(const QVariant& airspy);
+    /** @brief Airspy setting @p key's @p value as the engine reads it (app_receiver_airspy_value()): a switch is on
+     *         exactly when this is "1" (on, yes, true, 1, 01, +1 in any case). The editors show switches by it. */
+    Q_INVOKABLE static QString airspyValue(const QString& key, const QVariant& value);
+
+    /** @brief Where a Signal search start's map takes the enabled ranges its Airspy checks ("searchRanges") from when it
+     *         carries none: the search model's ranges. */
+    void
+    setSearchRanges(std::function<QVariantList()> ranges) {
+        m_searchRanges = std::move(ranges);
+    }
+
     /**
      * @brief Why AM cannot run on @p sourceType at @p bandwidthKhz (0 or less: the app-wide default), or empty.
      *
@@ -453,12 +608,19 @@ class SessionArgsBuilder : public QObject {
     void extraArgsSetPrerollChanged();
 
   private:
-    QStringList buildArgs(const QVariantMap& system, SessionArgsError* error,
-                          const QString& recordingFolder = QString(), bool recordingUnavailable = false) const;
+    /* @p prefs: the operation's one snapshot, its recording folder set by the caller. */
+    QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const;
+    /* @p system with the app receiver of @p prefs applied and, for a Signal search, its ranges. */
+    QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
+    /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight
+       refusal, its own sentence. */
+    static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs);
     /* start()'s build: with the session's call recording folder when @p host can record it (@p recording set, the
        folder's session begun). @p channelsUid: prepareDmrChannels()' answer for a saved system's start, else empty. */
-    QStringList buildForStart(const QVariantMap& system, const DecoderHost* host, const QString& kind,
-                              SessionArgsError* error, bool* recording, QString* channelsUid) const;
+    /* @p prefs: the start's snapshot, given the recording folder its final build ran with. */
+    QStringList buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
+                              const QString& kind, SessionArgsError* error, bool* recording,
+                              QString* channelsUid) const;
     /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
        drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
        on without the channels, and a notice (json_store_post_notice()) says so.
@@ -474,6 +636,7 @@ class SessionArgsBuilder : public QObject {
     const SavedSystemsModel* m_systems = nullptr;
     DecryptionProfileProvider* m_profiles = nullptr;
     RecordingSessions* m_recordingSessions = nullptr;
+    std::function<QVariantList()> m_searchRanges;
 };
 
 } // namespace dsd_qt

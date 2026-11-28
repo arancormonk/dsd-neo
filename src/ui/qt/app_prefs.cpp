@@ -4,6 +4,7 @@
  */
 
 #include "app_prefs.h"
+#include "app_receiver.h"
 #include "app_squelch_default.h"
 
 #include <QAnyStringView>
@@ -146,6 +147,14 @@ enum Key {
     kRadioSquelch,
     // Issue #901: compact view. Device-local: how this device's screen is arranged, like kMonitorDetailsExpanded.
     kCompactView,
+    // Issue #924: the app receiver, the one receiver every radio start runs on while one is chosen, stored whole as one
+    // compact JSON object (gate r3 R21), so its types survive the settings file and a backup: the kind ("" As saved)
+    // and each kind's fields, kept apart so a switch back finds them. Absent is As saved. Portable, as the Explore and
+    // Signal search sources and the RTL defaults are.
+    kReceiverChoice,
+    // Issue #924: the receiver the accepted session runs on (JSON), written with the rest of the accepted start, so a
+    // recreated Activity keeps what is running, not the next start's choice. Device-local with it.
+    kAcceptedStartReceiver,
     kKeyCount
 };
 
@@ -209,6 +218,8 @@ constexpr AppPrefs::KeySpec kKeyTable[] = {
     {"map/ageFilter", false},
     {"radio/squelch", true},
     {"ui/compactView", false},
+    {"receiver/choice", true},
+    {"listen/acceptedStartReceiver", false},
 };
 static_assert(sizeof(kKeyTable) / sizeof(kKeyTable[0]) == kKeyCount, "key table and Key enum must stay in step");
 
@@ -498,6 +509,13 @@ stored_text(const QVariant& raw) {
     return as_scalar(raw).toString();
 }
 
+/** @brief The app receiver's stored JSON text (gate r4 K1): only a QString is one. Bytes, even of valid JSON, a list
+ *         or any other value read as "", which a present preference reads as damaged. */
+QString
+receiver_choice_text(const QVariant& raw) {
+    return raw.typeId() == QMetaType::QString ? raw.toString() : QString();
+}
+
 /*
  * A stored switch: a bool, or the text QSettings writes for one ("true"/"false", any case) or 1/0. Anything else, a
  * garbled or hand-edited value such as "off", is @p fallback: QVariant::toBool() would read every other non-empty
@@ -684,7 +702,10 @@ AppPrefs::readPortable() {
     for (const KeySpec& spec : kKeyTable) {
         const QString name = QLatin1String(spec.name);
         if (spec.portable && settings.contains(name)) {
-            values.insert(name, as_scalar(settings.value(name)));
+            // R21: the app receiver travels as the one text it is stored as; one that is no text travels as "", which
+            // reads as damaged again, never as As saved.
+            values.insert(name, name == key_name(kReceiverChoice) ? QVariant(receiver_choice_text(settings.value(name)))
+                                                                  : as_scalar(settings.value(name)));
         }
     }
     return values;
@@ -1541,6 +1562,106 @@ AppPrefs::setPinned(const QVariantList& value) {
         m_settings.setValue(key_name(kPinned), text);
     }
     Q_EMIT pinnedChanged();
+}
+
+QVariantMap
+AppPrefs::acceptedStartReceiver() const {
+    const QJsonDocument stored =
+        QJsonDocument::fromJson(as_scalar(m_settings.value(key_name(kAcceptedStartReceiver))).toString().toUtf8());
+    return stored.isObject() ? stored.object().toVariantMap() : QVariantMap();
+}
+
+void
+AppPrefs::setAcceptedStartReceiver(const QVariantMap& value) {
+    const QString text =
+        value.isEmpty()
+            ? QString()
+            : QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(value)).toJson(QJsonDocument::Compact));
+    const QVariant stored = m_settings.value(key_name(kAcceptedStartReceiver));
+    if (text.isEmpty() ? !stored.isValid() : as_scalar(stored).toString() == text) {
+        return;
+    }
+    if (text.isEmpty()) {
+        m_settings.remove(key_name(kAcceptedStartReceiver));
+    } else {
+        m_settings.setValue(key_name(kAcceptedStartReceiver), text);
+    }
+    Q_EMIT acceptedStartChanged();
+}
+
+QVariantMap
+AppPrefs::appReceiver() const {
+    const QString name = key_name(kReceiverChoice);
+    return app_receiver_from_stored(receiver_choice_text(m_settings.value(name)), m_settings.contains(name));
+}
+
+bool
+AppPrefs::appReceiverSet() const {
+    return app_receiver_from_map(appReceiver()).isSet();
+}
+
+QString
+AppPrefs::appReceiverError(const QVariantMap& choice) {
+    return app_receiver_error(choice);
+}
+
+namespace {
+
+/* A key as it was before a write: its value, or that it was absent. */
+struct StoredKey {
+    QString name;
+    QVariant value;
+    bool present = false;
+};
+
+StoredKey
+stored_key(const QSettings& settings, const QString& name) {
+    return {name, settings.value(name), settings.contains(name)};
+}
+
+void
+restore_key(QSettings& settings, const StoredKey& key) {
+    if (key.present) {
+        settings.setValue(key.name, key.value);
+    } else {
+        settings.remove(key.name);
+    }
+}
+
+} // namespace
+
+bool
+AppPrefs::setAppReceiver(const QVariantMap& choice, const QVariant& teeDraft) {
+    if (!app_receiver_error(choice).isEmpty()) {
+        return false;
+    }
+    const QVariantMap before = appReceiver();
+    const bool teeBefore = biasTee();
+    // Gate r5 L2: on the file now, or not stored at all. The write goes through its own settings object, whose status
+    // is this write's alone (as replacePortable()'s); one that fails puts the old values back and says so, so the
+    // sheet keeps its draft. Gate r5t: the RTL bias tee the sheet shows goes in the same write, so a choice is never
+    // on the file with another dongle's antenna power.
+    Settings settings;
+    const StoredKey receiverKey = stored_key(settings, key_name(kReceiverChoice));
+    const StoredKey teeKey = stored_key(settings, key_name(kBiasTee));
+    /* One write of the whole choice: the kind and its fields, the other kinds' kept for a switch back. */
+    settings.setValue(receiverKey.name, app_receiver_to_stored(choice, receiver_choice_text(receiverKey.value)));
+    if (teeDraft.isValid()) {
+        settings.setValue(teeKey.name, teeDraft.toBool());
+    }
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        restore_key(settings, receiverKey);
+        restore_key(settings, teeKey);
+        return false;
+    }
+    if (appReceiver() != before) {
+        Q_EMIT appReceiverChanged();
+    }
+    if (biasTee() != teeBefore) {
+        Q_EMIT biasTeeChanged();
+    }
+    return true;
 }
 
 bool

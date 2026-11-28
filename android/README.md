@@ -43,7 +43,160 @@ Pick a width from the list to change it.
 set their own gain, PPM, bandwidth and bias tee. Choose **App default** to drop
 one and use the setting from Settings again. A saved system's PPM is a plain
 field: leave it empty for the same. A scan list entry's gain has **Inherit**:
-the entry then uses its saved system's gain, else the list's.
+the entry then uses its saved system's gain, else the list's. A system's or
+list's own PPM and bias tee apply only while Settings → **Receiver** is **As
+saved** (see [App receiver](#app-receiver)).
+
+## App receiver
+
+Settings → **Receiver** (the **Receiver · next start** panel, between Listening
+and Decoding) chooses one receiver for every radio start, for when you move
+between an RTL-SDR, an Airspy and an rtl_tcp server and do not want to edit each
+saved system, scan list, Explore and Signal search. Tap the row to open the
+Receiver sheet and pick one:
+
+- **As saved**, the default: "Each system, scan list and Explore use the
+  receiver saved with it." This is how the app worked before, and what an
+  upgrade or a backup from an older version gives.
+- **RTL-SDR**, with "Serial (empty selects any available dongle)". Empty takes
+  any RTL-SDR, one the app already has USB permission for first.
+- **Airspy**, with the Airspy's own settings: serial ("Serial (empty selects any
+  available Airspy)", empty or 16 hexadecimal digits), sample rate, gain mode
+  and gains, the AGCs and the bias tee.
+- **RTL-TCP**, with the server's **Host** and **Port**.
+
+The row's subtitle names the choice: "As saved",
+"RTL-SDR · any available dongle", "RTL-SDR · 00000102",
+"Airspy · any available", "Airspy · 0123456789ABCDEF" or
+"RTL-TCP · 192.168.1.5:1234". **Save** is offered only for a complete, valid
+choice; **Cancel** or Back asks before dropping a change. Nothing is stored
+while the sheet is open, and auto-start starts nothing while it is: a dongle
+plugged in meanwhile is not started on and its attach is used up, so start the
+session yourself after **Save**, or unplug the dongle and plug it in again. Each
+kind's fields are kept when you pick another kind, so switching back to the
+Airspy brings its settings back.
+
+**What it replaces.** While a receiver is set, every start whose own receiver is
+a radio (an RTL-SDR, an Airspy or an rtl_tcp server) runs on it: a saved system
+from its card, a pin or the site chooser, Retry, a start that waited for USB
+permission, GPS roaming and auto-start; scan lists and the lists that scan with
+them; Explore, Explore here and Signal search. Systems on UDP audio, TCP audio
+or a file keep their own input. From each system and scan list the receiver
+takes the source, serial, host, port, PPM, bias tee and Airspy settings. Kept
+with each system: its RTL gain (the entry, system, list and app order is
+unchanged), its bandwidth, and everything else about it. On an Airspy the gain
+comes from the Receiver's Airspy settings. TETRA and AM bandwidth checks judge
+the receiver the start runs on. Nothing saved is rewritten: set Receiver back to
+**As saved** and every system, list, Explore and Signal search starts on its own
+receiver again.
+
+**PPM, bias tee and default gain** for RTL-SDR and RTL-TCP are the shared Radio
+defaults in Settings (**Tuner gain**, and **PPM correction** and **Bias tee**,
+both marked "For RTL-SDR and RTL-TCP"), not values kept for one dongle or
+server. The sheet shows that same bias tee switch for both RTL kinds,
+"Bias tee (antenna power)", and notes "PPM and default gain come from Radio
+defaults". A system saved with its bias tee off does not keep it off on the app
+receiver: the receiver owns its antenna power. The wizard's bias tee note says
+so: "Off wins over the app-wide setting while Receiver is As saved." An Airspy's
+bias tee is the Receiver's own Airspy setting. With the bias tee off, an rtl_tcp
+server gets no command to turn its tee off, as on any rtl_tcp start, so a tee
+something else turned on stays on.
+
+**When it applies.** At the next start. A running session keeps the receiver it
+started on, also through a squelch save, an edit of the system it runs, and
+Android recreating the screen; **Save as system** from the spectrum saves that
+receiver, its serial included. Retry starts on the receiver set when you tap it.
+Changing Receiver while a start waits for USB permission drops that start (a GPS
+roam switch waiting on it ends with no notice), and a permission granted
+afterwards starts nothing.
+
+**Advanced arguments.** On a start the app receiver runs, its options come last,
+after the decode mode, the system's or list's Advanced arguments and Settings'
+Extra decoder arguments. So none of those can choose another input, serial or
+bias tee, not even through a `--config` file; options such as `-c` and
+`--rtl-udp-control` still work. A start is refused when one of those fields
+picks an input the receiver cannot replace (`-r`, `--iq-replay`, `-fU`, `-fB`,
+`-fP`), or holds `--`, a word that is no option, or an option without its value,
+since any of those could hide the receiver's options. The message names the
+field, for example "This system's Advanced arguments choose another input (-r,
+--iq-replay, -fU, -fB or -fP), which can't run on the app receiver. Remove it,
+or set Receiver to As saved in Settings."
+
+**Checks before the USB prompt.** A start is checked before any USB permission
+is asked for: the receiver's fields, the options above, and the frequency rules
+of the receiver it runs on. An Airspy tunes 24 to 1700 MHz, so a system, scan
+target or enabled Signal search range outside that is refused, naming it. These
+checks run before the prompt for As saved starts too. A refused start asks for
+no permission.
+
+They judge the receiver the app sets up: the saved one, or the app receiver.
+When an As saved system's Advanced arguments choose the input themselves (an
+`-i` or `--iq-replay`), the decoder judges that input when it starts, as it did
+before the app receiver: an Advanced `-i airspy:145M` on a system saved at
+10 MHz starts. The first USB prompt still asks for the saved receiver; when
+the start then takes its dongle, the service follows the final arguments, so an
+Advanced `-i rtl:serial=B` switches to B or asks for B's permission (see the
+USB broker, below). For a
+scan, only quick checks run before the prompt; a target ID shared by two lists
+is still found after USB access, when the lists are prepared.
+
+**Fixing a failed start.** On a start the app receiver ran, **Edit** on the
+failure card goes to the fix: the Receiver sheet for the receiver's own problems
+(a serial, host or port, a receiver not found, opened or reached), Settings'
+Extra decoder arguments for a problem there, and the system's or scan list's
+editor for its own (frequency, bandwidth, keys, files, its Advanced arguments).
+As saved, Edit opens the system or list as before. Whatever the receiver, Edit
+on a site refused as avoided opens its site list, where the avoid can be
+cleared. A stored choice that cannot be read (from a damaged backup, say) shows
+"Damaged settings · choose again"; radio starts are refused until you choose a
+receiver, or As saved, and save it.
+
+**Editors.** The add-system wizard and the scan-list editor show, under the
+radio chips, "Starts on the app receiver (Airspy · any available) while it is
+set in Settings." The fields below are what the system or list runs on As saved,
+and are checked as saved data. A new system or list starts out on the app
+receiver's settings, so saving it as it opens stores what it runs on today;
+editing one keeps its own receiver, and so do onboarding's network path and a
+Signal search detection's **Save as system**. The RTL gain shows when either the
+saved receiver or the app receiver is an RTL-SDR or rtl_tcp server, and the
+bandwidth notes describe the receiver the next start runs on.
+
+**Explore and Signal search.** While a receiver is set, Explore setup and Signal
+search show "Starts on the app receiver: Airspy · any available" in place of the
+radio choice and host and port. They no longer follow the kind of receiver
+plugged in (see [Signal search](../docs/signal-search.md)), and a start
+remembers only Explore's frequency: the radio each one remembers stays for As
+saved. Home's Explore card and its pin start at once when a frequency is
+remembered, else they open Explore setup.
+
+**Cards and identity.** Cards, pins, site groups and GPS roaming go by the
+receiver each system is saved with. Setting Receiver does not merge them: a
+system saved for two receivers stays two cards, and their receiver line reads
+"Saved on USB 00000102" while a receiver is set. A card's line drops its
+"RTL-TCP" marker then, since every radio card starts on the app receiver. A
+pinned site starts that site on the app receiver.
+
+**Backup.** Receiver is a setting, so a backup carries it (see [Backup and
+restore](#backup-and-restore)), as one setting holding the whole choice. A
+choice that cannot be read stays "Damaged settings" after a restore, and a
+backup from a version without Receiver restores As saved. A backup restored
+from another phone can name that phone's dongle serial or rtl_tcp server: check
+Settings → Receiver after restoring one.
+
+Limits:
+
+- Saved identity stays as it is, as described under Cards and identity: rows
+  saved on different receivers stay separate cards, site groups and roaming
+  groups.
+- PPM and bias tee for RTL-SDR and RTL-TCP are one shared setting, not one per
+  dongle or server.
+- An rtl_tcp server is never told to turn its bias tee off.
+- Auto-start with a dongle whose serial the app cannot read yet (no USB
+  permission) behaves as before: it can start, prompt for permission and then
+  say "Requested RTL-SDR serial not found" (see [Auto-start on USB
+  attachment](#auto-start-on-usb-attachment)).
+- Listen's pill keeps showing USB access only, and Receiver is changed only in
+  Settings.
 
 ## Squelch
 
@@ -1107,15 +1260,17 @@ Settings → **Backup** saves your setup as one encrypted file, to keep a copy o
 A backup carries your saved systems (with their saved keys), scan lists, imported files (channel maps, talkgroup lists,
 key files, band plans, source ID lists, trunk scan targets, and the companion files bundled with them), decryption
 profiles with their keys, Signal search ranges and permanent avoids, and your settings, including the app-wide Extra
-decoder arguments and the RadioReference username and application-key override.
+decoder arguments, Settings → **Receiver** (see [App receiver](#app-receiver); a backup from a version without it
+restores **As saved**) and the RadioReference username and application-key override.
 
 It does not carry: call history, the talkgroups saved systems remember (see
 [Remembered talkgroups](#remembered-talkgroups); a restore keeps the phone's own for each saved system the restored
 setup still has, and removes the rest), call recordings, replay recordings (the files replay systems play), Signal search's
 detection history, diagnostics, the last location fix, whether GPS roaming is on (its two distances are carried), the
 Listen tab the phone opens on and the order Listen sorts saved systems in (each phone remembers its own, and a restore
-keeps them), the Map settings, age filter and saved map area (a tile server address can hold a key; a restore keeps the
-phone's own) and first-run state. The RadioReference password is never saved, so it is never in a backup.
+keeps them), the receiver the running session started on (the phone's own record, which a restore keeps), the Map
+settings, age filter and saved map area (a tile server address can hold a key; a restore keeps the phone's own) and
+first-run state. The RadioReference password is never saved, so it is never in a backup.
 Generated scan-list CSVs and compiled decryption files are not carried either; the restoring phone makes them again,
 and neither are temporary files an import left behind in a bundle folder (only when nothing uses them). An imported
 file is carried whatever it is called. A
@@ -1711,8 +1866,9 @@ still holding its descriptor, counts). Both drivers share the vendored
 libusb target, and Java retains descriptor ownership until native transfers end.
 
 An RTL-SDR can be chosen by its USB serial, for several dongles whose order on
-the bus changes: a saved system's or scan list's "Serial (empty selects first
-device)" field, which starts the session with `-i rtl:serial=<sn>`. The broker
+the bus changes: a saved system's, scan list's or the app receiver's "Serial
+(empty selects any available dongle)" field, which starts the session with
+`-i rtl:serial=<sn>`. The broker
 asks for that dongle and compares its whole serial exactly, as the engine does
 (an Airspy's last 16 characters still compare without case); a request for one
 not attached says "Requested RTL-SDR serial not found". Two dongles the app may
@@ -1731,8 +1887,12 @@ Unplug the extra one, or give each its own serial with rtl_eeprom -s on a
 computer."). The engine checks the descriptor's serial again.
 On a USB system, the app waits for the saved USB dongle before the start even
 when the Advanced arguments name another input: another `-i rtl:serial=...`, or
-an `-i rtltcp:...` or `--iq-replay` that needs no dongle at all. Set the source
-in the system's settings, not in its Advanced arguments.
+an `-i rtltcp:...` or `--iq-replay` that needs no dongle at all. The decoder
+judges those arguments when the session starts. Set the source in the system's
+settings, not in its Advanced arguments. While Settings → **Receiver** names a
+receiver, the app waits for that receiver, and its own `-i` comes after the
+Advanced arguments, so they never choose the input (see
+[App receiver](#app-receiver)).
 
 ### Receiver status on Listen
 
@@ -1861,7 +2021,9 @@ detached: <device>", so a re-plug can prompt at once. While a prompt is
 outstanding, auto-start waits.
 
 A plain Connect asks for the last requested receiver (kind and serial), then the
-connected kind, then the first known receiver on the bus. An attachment replaces
+connected kind, then the first known receiver on the bus. A request that names no
+serial opens a receiver of its kind the app already has permission for before it
+prompts for another, whatever the bus order. An attachment replaces
 the card's text only when nothing is connected and either nothing was requested or
 it is the requested receiver (an RTL-SDR plugged in never clears "Requested Airspy
 serial not found"); a request
@@ -1998,7 +2160,8 @@ Before any permission is asked, `UsbSourceManager.attachedSource()` reads the ki
 receiver plugged in (`usb`, `airspy`, `both`, or empty) from `UsbManager.deviceList`,
 which needs no permission, counting only devices in that table. The host polls it into
 `DecoderHost::attachedDeviceSource`, and Explore and Signal search start on the
-attached kind when the remembered USB kind is not plugged in.
+attached kind when the remembered USB kind is not plugged in, unless Settings →
+**Receiver** names a receiver, which they start on instead.
 
 ## Auto-start on USB attachment
 
@@ -2008,7 +2171,17 @@ USB-receiver system or scan list"). When enabled, an attachment resumes the last
 successfully initialized saved system or scan list if it still exists, uses an
 RTL-SDR or an Airspy, and is on the kind of receiver that just attached: an
 Airspy plugged in resumes an Airspy target and never an RTL-SDR one, whatever
-else is on the bus. Explore and network/file sources are never selected. The
+else is on the bus. The kind and serial are those of the receiver the app sets
+up for the start: the app receiver while Settings → **Receiver** names one (see
+[App receiver](#app-receiver)), else the saved one, which the start's USB
+request names first too. An As saved system whose Advanced arguments name
+another dongle (`-i rtl:serial=B` on a system saved on A) is matched as A, and
+its first USB request asks for A; when the start then takes its dongle, the
+service follows the final arguments and switches to B, or asks for B's
+permission and fails that start while it waits. When the
+attached receiver's serial is readable (permission granted at the attach) and
+differs, the target is skipped; an unreadable serial keeps the kind decision.
+Explore and network/file sources are never selected. The
 app must have completed onboarding, be Idle (Failed does not qualify), and have
 no overlay or USB permission request open; a permission request that expires
 unanswered lifts the block. A suppressed attachment is consumed;
@@ -3088,6 +3261,10 @@ bandwidth is refused at start (see
 Use the visible Edit action (or long-press) to edit entries, order, timing,
 modulation and gain. Choose one USB or RTL-TCP tuner for the list; it replaces
 individual systems' source, endpoint, PPM, bandwidth and bias-tee settings.
+While Settings → **Receiver** names a receiver, it replaces the list's tuner in
+turn (source, serial, endpoint, PPM, bias tee and Airspy settings; the list's
+gain and bandwidth stay), so lists saved on different tuners can scan together
+(see [App receiver](#app-receiver)).
 Scan lists use the app's voice hang time; per-system hang-time overrides do not apply.
 `-t` is separate from idle dwell on every target and the activity hold on conventional
 targets. The list editor can select imported group/source CSVs from the existing library.
@@ -3189,7 +3366,8 @@ TalkBack reads the result count once after you stop typing.
 - **Last listened**: the most recently heard first; a system you have not listened to follows, by name.
 
 Each phone remembers its sort; it is not in backups, and a restore keeps it. Sorting never changes your saved
-list, only how it is shown. A system saved for two receivers appears as two cards, and a system with several
+list, only how it is shown. A system saved for two receivers appears as two cards (also while Settings → **Receiver**
+names one; see [App receiver](#app-receiver)), and a system with several
 sites is one card with a site button. With TalkBack, a sort or search reorders the list in one step, so swiping
 follows what is on the screen.
 

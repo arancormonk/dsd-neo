@@ -1347,6 +1347,203 @@ test_attachment_kind() {
     }
 }
 
+// Issue #924 (C3, gate r4 R22): an attachment whose serial the host could read starts the last target only when that
+// is the serial the target's start names: the receiver the app builds for it (the app receiver while one is set, else
+// its saved one). An unreadable serial or a start that names none leaves the kind decision (D9). The USB start gate
+// reads the same answer, so auto-start and the gate never disagree on the receiver.
+struct SerialEdges {
+    Host host;
+    dsd_qt::UiController controller{&host, nullptr, nullptr, nullptr};
+    dsd_qt::AppPrefs prefs;
+    QStringList requested;
+    const QString a = QStringLiteral("00000001");
+    const QString b = QStringLiteral("00000002");
+    // Saved on A, an Advanced `-i rtl:serial=B` after it: as on main, the app's receiver is the saved one, A (R22).
+    const QVariantMap advanced{{"uid", "adv"},          {"sourceType", "usb"},   {"rtlSerial", a},
+                               {"freqMhz", "851.0125"}, {"encKeyType", "basic"}, {"extraArgs", "-i rtl:serial=" + b}};
+    const QVariantMap plain{{"uid", "plain"}, {"sourceType", "usb"}, {"rtlSerial", a}, {"freqMhz", "851.0125"}};
+    const QVariantMap onAirspy{{"uid", "air"},
+                               {"sourceType", "airspy"},
+                               {"freqMhz", "851.0125"},
+                               {"airspy", QVariantMap{{"serial", "A1B2C3D4E5F60718"}}}};
+    const QVariantMap list{{"uid", "list"}, {"sourceType", "usb"}, {"rtlSerial", b}, {"targetSource", "entries"}};
+
+    SerialEdges() {
+        host.phase = Host::Idle;
+        controller.setProperty("autoStartBlocked", false);
+        check(prefs.setAppReceiver({{"kind", ""}}));
+        prefs.setExtraArgs(QString());
+        QObject::connect(&controller, &dsd_qt::UiController::autoStartRequested,
+                         [this](const QString& kind, const QString& uid) { requested << kind + ":" + uid; });
+    }
+
+    ~SerialEdges() { (void)prefs.setAppReceiver({{"kind", ""}}); }
+
+    SerialEdges(const SerialEdges&) = delete;
+    SerialEdges& operator=(const SerialEdges&) = delete;
+
+    // The receiver a start opens, as the USB gate asks for it (SessionArgsBuilder::startReceiver() on the live prefs);
+    // the pure answer auto-start reads is checked to be the same one.
+    QVariantMap
+    receiverOf(const QString& kind, const QVariantMap& stored) const {
+        const dsd_qt::SessionArgsBuilder builder(&prefs);
+        const QVariantMap gate = builder.startReceiver(stored, kind == "scan");
+        check(gate == dsd_qt::session_args_start_receiver(stored, dsd_qt::session_args_prefs(&prefs)));
+        return gate;
+    }
+
+    QString
+    serialOf(const QString& kind, const QVariantMap& stored) const {
+        return receiverOf(kind, stored).value("serial").toString();
+    }
+
+    // As wire_attachment() reads an edge: one prefs snapshot, the target resolved with it on the receiver its start
+    // opens, and that receiver's serial.
+    void
+    edge(const QString& kind, const QVariantMap& stored, const QString& attachedKind, const QString& attachedSerial) {
+        const dsd_qt::SessionArgPrefs startPrefs = dsd_qt::session_args_prefs(&prefs);
+        const QVariantMap receiver = dsd_qt::session_args_start_receiver(stored, startPrefs);
+        QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+        target.insert("sourceType", receiver.value("kind"));
+        controller.requestAutoStart(true, true, kind, stored.value("uid").toString(), target, attachedKind, {},
+                                    receiver.value("serial").toString(), attachedSerial);
+    }
+};
+
+static void
+test_auto_start_serial_as_saved() {
+    SerialEdges f;
+    // Gate r4 R22: As saved, the saved dongle A, whatever the Advanced arguments choose (a documented limit).
+    check(f.serialOf("saved", f.advanced) == f.a);
+    f.edge("saved", f.advanced, "usb", f.b);
+    check(f.requested.isEmpty());
+    f.edge("saved", f.advanced, "usb", f.a);
+    check(f.requested == QStringList{"saved:adv"});
+    // The app's own extra options do not change it either.
+    f.requested.clear();
+    f.prefs.setExtraArgs("-irtl:serial=" + f.b);
+    check(f.serialOf("saved", f.plain) == f.a);
+    f.prefs.setExtraArgs(QString());
+    f.edge("saved", f.plain, "usb", f.b);
+    check(f.requested.isEmpty());
+    f.edge("saved", f.plain, "usb", f.a);
+    check(f.requested == QStringList{"saved:plain"});
+    // An unreadable serial, or a start that names none (rtl:0), keeps the kind decision.
+    f.requested.clear();
+    QVariantMap any = f.plain;
+    any.insert("uid", "any");
+    any.insert("rtlSerial", QString());
+    check(f.serialOf("saved", any).isEmpty());
+    f.edge("saved", f.advanced, "usb", QString());
+    f.edge("saved", any, "usb", f.a);
+    f.edge("saved", f.advanced, "airspy", f.a);
+    check(f.requested == (QStringList{"saved:adv", "saved:any"}));
+    // The kind is the saved one too: an Advanced `-i airspy` on a dongle row still names the dongle.
+    QVariantMap toAirspy = f.plain;
+    toAirspy.insert("uid", "toair");
+    toAirspy.insert("extraArgs", "-i airspy --airspy-serial A1B2C3D4E5F60718");
+    check(f.receiverOf("saved", toAirspy) == (QVariantMap{{"kind", "usb"}, {"serial", f.a}}));
+    // Each edge is judged on its own serial: the newest one decides, whatever came before it.
+    f.requested.clear();
+    f.edge("saved", f.advanced, "usb", f.a);
+    f.edge("saved", f.advanced, "usb", f.b);
+    f.edge("saved", f.advanced, "usb", f.a);
+    f.edge("saved", f.advanced, "usb", QString());
+    check(f.requested == (QStringList{"saved:adv", "saved:adv", "saved:adv"}));
+    // A scan list's tuner names its serial the same way.
+    f.requested.clear();
+    check(f.serialOf("scan", f.list) == f.b);
+    f.edge("scan", f.list, "usb", f.a);
+    f.edge("scan", f.list, "usb", f.b);
+    check(f.requested == QStringList{"scan:list"});
+}
+
+static void
+test_auto_start_serial_app_receiver() {
+    SerialEdges f;
+    // An app receiver on B: every radio target runs on it, whatever it was saved on.
+    check(f.prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", f.b}}));
+    for (const QVariantMap& stored : {f.plain, f.onAirspy}) {
+        check(f.serialOf("saved", stored) == f.b);
+        f.edge("saved", stored, "usb", f.a);
+        f.edge("saved", stored, "airspy", "a1b2c3d4e5f60718");
+        f.edge("saved", stored, "usb", f.b);
+    }
+    check(f.serialOf("scan", f.list) == f.b);
+    f.edge("scan", f.list, "usb", f.a);
+    f.edge("scan", f.list, "usb", f.b);
+    check(f.requested == (QStringList{"saved:plain", "saved:air", "scan:list"}));
+    // The receiver's options come last, so an Advanced -i naming A is not the start's selector: B is.
+    f.requested.clear();
+    QVariantMap advancedA = f.advanced;
+    advancedA.insert("extraArgs", "-i rtl:serial=" + f.a);
+    check(f.serialOf("saved", advancedA) == f.b);
+    f.edge("saved", advancedA, "usb", f.a);
+    check(f.requested.isEmpty());
+    f.edge("saved", advancedA, "usb", f.b);
+    check(f.requested == QStringList{"saved:adv"});
+    // A start the builder refuses names what its resolved map does, the serial the gate would ask for: B.
+    f.requested.clear();
+    QVariantMap refused = advancedA;
+    refused.insert("extraArgs", "-g 2 stray");
+    check(f.receiverOf("saved", refused) == (QVariantMap{{"kind", "usb"}, {"serial", f.b}}));
+    f.edge("saved", refused, "usb", f.a);
+    check(f.requested.isEmpty());
+    f.edge("saved", refused, "usb", f.b);
+    check(f.requested == QStringList{"saved:adv"});
+    // A row stored on RTL-TCP runs on the dongle too.
+    f.requested.clear();
+    const QVariantMap onTcp{
+        {"uid", "tcp"}, {"sourceType", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}, {"freqMhz", "851.0125"}};
+    check(f.receiverOf("saved", onTcp) == (QVariantMap{{"kind", "usb"}, {"serial", f.b}}));
+    f.edge("saved", onTcp, "usb", f.a);
+    check(f.requested.isEmpty());
+    f.edge("saved", onTcp, "usb", f.b);
+    check(f.requested == QStringList{"saved:tcp"});
+    // Any RTL-SDR names no serial.
+    check(f.prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", QString()}}));
+    check(f.serialOf("saved", f.plain).isEmpty());
+}
+
+// An Airspy's serial matches without case, as the broker reads its last 16 characters.
+static void
+test_auto_start_serial_airspy() {
+    SerialEdges f;
+    check(f.serialOf("saved", f.onAirspy) == "A1B2C3D4E5F60718");
+    f.edge("saved", f.onAirspy, "airspy", "0000000000000001");
+    f.edge("saved", f.onAirspy, "airspy", "a1b2c3d4e5f60718");
+    check(f.requested == QStringList{"saved:air"});
+    check(f.prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", "a1b2c3d4e5f60718"}}}}));
+    f.requested.clear();
+    check(f.serialOf("saved", f.plain).compare("A1B2C3D4E5F60718", Qt::CaseInsensitive) == 0);
+    f.edge("saved", f.plain, "airspy", "0000000000000001");
+    f.edge("saved", f.plain, "usb", f.a);
+    f.edge("saved", f.plain, "airspy", "A1B2C3D4E5F60718");
+    check(f.requested == QStringList{"saved:plain"});
+    check(f.prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    check(f.serialOf("saved", f.plain).isEmpty());
+    check(dsd_qt::autoStartSerialMatches("airspy", "A1B2C3D4E5F60718", "a1b2c3d4e5f60718"));
+    check(!dsd_qt::autoStartSerialMatches("usb", "abc", "ABC"));
+    check(dsd_qt::autoStartSerialMatches("usb", QString(), f.a)
+          && dsd_qt::autoStartSerialMatches("usb", f.a, QString()));
+}
+
+// An app RTL-TCP receiver never starts on a dongle, whatever its serial.
+static void
+test_auto_start_serial_rtltcp_receiver() {
+    SerialEdges f;
+    check(f.prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}));
+    for (const QVariantMap& stored : {f.advanced, f.plain, f.onAirspy}) {
+        for (const QString& attached : {QString(), f.a, f.b}) {
+            f.edge("saved", stored, "usb", attached);
+            f.edge("saved", stored, "airspy", attached);
+        }
+    }
+    f.edge("scan", f.list, "usb", f.b);
+    f.edge("scan", f.list, "usb", QString());
+    check(f.requested.isEmpty());
+}
+
 // Issue #525: the Radio sheet's NFM width control goes through the real bridge and decoder queue as
 // DSD_APP_CMD_NFM_BANDWIDTH_SET with the width as typed; the decoder applies what it accepts (0 is the default)
 // and refuses the rest with the width unchanged. PCM input keeps the front end out of it.
@@ -2763,6 +2960,10 @@ main(int argc, char** argv) {
     test_bridge_row_tokens();
     test_auto_start_requests();
     test_auto_start_follows_the_attached_kind();
+    test_auto_start_serial_as_saved();
+    test_auto_start_serial_app_receiver();
+    test_auto_start_serial_airspy();
+    test_auto_start_serial_rtltcp_receiver();
     test_auto_start_carries_the_scan_bundle();
     test_scan_bundle_prefs_and_uid_repair();
     test_scan_list_uid_repair_persists();

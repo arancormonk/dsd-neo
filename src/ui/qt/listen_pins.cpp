@@ -105,8 +105,9 @@ ListenPins::ListenPins(AppPrefs* prefs, SavedSystemsModel* systems, ScanListsMod
     : QObject(parent), m_prefs(prefs), m_systems(systems), m_lists(lists) {
     if (m_prefs != nullptr) {
         connect(m_prefs, &AppPrefs::pinnedChanged, this, [this]() { refresh(false); });
-        // Explore's pin says whether a tap starts it or asks for its radio first.
+        // Explore's pin says whether a tap starts it or asks for its radio first (issue #924: or its frequency).
         connect(m_prefs, &AppPrefs::exploreChanged, this, [this]() { refresh(false); });
+        connect(m_prefs, &AppPrefs::appReceiverChanged, this, [this]() { refresh(false); });
     }
     for (QAbstractItemModel* model :
          {static_cast<QAbstractItemModel*>(systems), static_cast<QAbstractItemModel*>(lists)}) {
@@ -290,8 +291,11 @@ ListenPins::resolveScan(const QString& uid) const {
 
 QVariantMap
 ListenPins::resolveExplore() const {
-    // As Home's Explore card reads it: a radio chosen means a tap starts, none means it opens the setup.
-    const bool configured = m_prefs != nullptr && !m_prefs->exploreSourceType().isEmpty();
+    // As Home's Explore card reads it (Main.qml exploreReady): a radio chosen means a tap starts, none means it opens
+    // the setup. Issue #924 (R4#8): while an app receiver is set, which Explore starts on, a frequency remembered.
+    const bool configured =
+        m_prefs != nullptr
+        && !(m_prefs->appReceiverSet() ? m_prefs->exploreFreqMhz() : m_prefs->exploreSourceType()).isEmpty();
     return named(text(Text::ExploreLabel), text(configured ? Text::StartExploreName : Text::SetUpExploreName));
 }
 

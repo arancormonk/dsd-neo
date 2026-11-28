@@ -353,6 +353,8 @@ class SavedSystemCards : public QAbstractListModel {
     bool m_orderDirty = true;
     bool m_userAsked = false;
     bool m_reorderHeld = false;
+    // An app receiver is set (issue #924): a receiver line says what its card was saved on.
+    bool m_appReceiverSet = false;
     bool m_locationRequested = false; // markLocationRequested() until a location change brings a newer fix
     qint64 m_markedFixAt = 0;         // the stored fix's stamp when markLocationRequested() ran, or 0
 };

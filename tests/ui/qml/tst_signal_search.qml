@@ -415,6 +415,115 @@ Item {
             model.ranges = original;
             loader.item.sourceType = "usb";
         }
+        // A-B6: the Airspy gain text the range shows is what it saves; an emptied index holds Save with its reason.
+        function test_range_editor_holds_an_emptied_airspy_gain() {
+            loader.item.sessionActive = false;
+            loader.item.sourceType = "airspy";
+            var original = model.ranges;
+            var editor = findChild(loader.item, "signalSearchRangeEditor");
+            editor.openFor(0, Object.assign(model.defaultRange(), {airspyGainSet: true,
+                airspy: {gain_mode: "sensitivity", sensitivity_gain: 10}}));
+            waitForRendering(editor);
+            var gain = findChild(editor, "airspy_sensitivity_gain");
+            verify(gain !== null && gain.visible);
+            gain.forceActiveFocus();
+            gain.text = "";
+            findChild(editor, "searchRangeSave").activate();
+            verify(editor.visible, "Save is held");
+            compare(editor.errorText, "Enter an index from 0 to 21.");
+            compare(JSON.stringify(model.ranges), JSON.stringify(original), "nothing saved");
+            gain.forceActiveFocus();
+            gain.text = "4";
+            findChild(editor, "searchRangeSave").activate();
+            tryCompare(editor, "visible", false);
+            compare(String(model.ranges[0].airspy.sensitivity_gain), "4");
+            model.ranges = original;
+            loader.item.sourceType = "usb";
+        }
+        // A-B1: an rtl_tcp server the start could not use is refused before the ranges are armed: no arm, no start,
+        // and the endpoint rule's reason. Number() read "1e3" as port 1000 and any host passed.
+        function test_start_checks_the_endpoint_before_arming_data() {
+            return [{tag: "host:port", host: "192.168.1.10:1234", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "space", host: "my host", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "empty host", host: "", port: "1234", error: "Enter a host name or IPv4 address."},
+                    {tag: "port 1e3", host: "10.0.2.2", port: "1e3", error: "Enter a port from 1 to 65535."},
+                    {tag: "port 0", host: "10.0.2.2", port: "0", error: "Enter a port from 1 to 65535."},
+                    {tag: "port 65536", host: "10.0.2.2", port: "65536", error: "Enter a port from 1 to 65535."},
+                    {tag: "valid", host: " sdr.local ", port: "01234", error: ""}];
+        }
+        function test_start_checks_the_endpoint_before_arming(data) {
+            var screen = loader.item;
+            screen.sessionActive = false;
+            screen.seed("rtltcp", data.host, 1234);
+            findChild(screen, "searchPort").text = data.port;
+            model.arms = 0;
+            started.clear();
+            refused.clear();
+            screen.startSearch();
+            compare(model.arms, data.error.length ? 0 : 1, "armed only for a usable endpoint");
+            compare(started.count, data.error.length ? 0 : 1);
+            compare(refused.count, data.error.length ? 1 : 0);
+            compare(screen.localFailure, data.error);
+            if (!data.error.length)
+                compare(started.signalArguments[0][2], 1234, "the port as a decimal number");
+        }
+        // Issue #924: the production preferences with @p choice as the app receiver; null puts the fixture's map
+        // back (As saved), every receiver field removed.
+        function useReceiver(choice) {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined);
+            testContext.useAppPrefs(choice !== null);
+            if (choice !== null)
+                verify(prefs.setAppReceiver(choice));
+        }
+        // Issue #924: while an app receiver is set, the idle screen names it in place of the radio choice and the
+        // host and port, and a start arms without asking for a host.
+        function test_receiver_line_replaces_the_radio_choice() {
+            var screen = loader.item;
+            screen.sessionActive = false;
+            screen.seed("rtltcp", "not a host", 1234);
+            var line = findChild(screen, "searchReceiverLine");
+            verify(line !== null);
+            verify(!line.visible);
+            verify(findChild(screen, "searchPort").visible);
+            useReceiver({kind: "rtltcp", host: "10.0.0.9", port: 1240});
+            try {
+                verify(line.visible);
+                compare(line.text, "Starts on the app receiver: RTL-TCP · 10.0.0.9:1240");
+                verify(!findChild(screen, "searchPort").visible, "no port asked");
+                // Typing left in the hidden field is no port either.
+                findChild(screen, "searchPort").text = "not a port";
+                model.arms = 0;
+                started.clear();
+                screen.startSearch();
+                compare(model.arms, 1, "the hidden host holds nothing");
+                compare(started.count, 1);
+                compare(started.signalArguments[0][2], 1234, "the remembered port, never NaN");
+                compare(screen.localFailure, "");
+            } finally {
+                useReceiver(null);
+            }
+            verify(!line.visible);
+        }
+        // Issue #924: idle, the range editor offers the next start's receiver; a search the decoder owns keeps the
+        // one it runs on.
+        function test_range_editor_follows_the_receiver_it_will_run_on() {
+            var screen = loader.item;
+            var editor = findChild(screen, "signalSearchRangeEditor");
+            screen.sessionActive = false;
+            screen.seed("usb", "", 1234);
+            compare(editor.sourceType, "usb");
+            useReceiver({kind: "airspy", airspy: {}});
+            try {
+                compare(editor.sourceType, "airspy", "the next start runs on the Airspy");
+                model.status = {phase: 4, session: "21", owned: true};
+                screen.sessionActive = true;
+                screen.sessionSource = {sourceType: "usb"};
+                compare(editor.sourceType, "usb", "an owned search keeps the receiver it runs on");
+            } finally {
+                useReceiver(null);
+            }
+        }
         // Every field the editor fills counts, including a selector's choice.
         function test_range_editor_counts_every_field() {
             loader.item.sessionActive = false;

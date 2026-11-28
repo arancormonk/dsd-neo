@@ -8,12 +8,84 @@ Column {
 
     property var settings: ({
     })
-    readonly property string gainMode: String(setting("gain_mode", "sensitivity"))
+    // As the engine reads it (dsd_airspy_config_set()): the mode's name in any case.
+    readonly property string gainMode: String(setting("gain_mode", "sensitivity")).trim().toLowerCase()
+    // A-B4, A-B6: what a Save would take is what the engine runs. The serial,
+    // as typed, is empty (any Airspy) or exactly 16 hexadecimal digits, and
+    // every gain field the mode shows holds an index in its stage's range: an
+    // emptied or refused field is no gain, never the old one kept unsaid. The
+    // editors that save these settings hold Save on it.
+    readonly property bool valid: serialValid && gainsValid
+    readonly property bool serialValid: {
+        for (var i = 0; i < textFields.count; ++i) {
+            var row = textFields.itemAt(i);
+            if (row && row.key === "serial" && !row.fieldValid)
+                return false;
+        }
+        return true;
+    }
+    readonly property bool gainsValid: {
+        for (var i = 0; i < gainFields.count; ++i) {
+            var row = gainFields.itemAt(i);
+            if (row && row.shown && !row.input.acceptableInput)
+                return false;
+        }
+        return true;
+    }
+
+    /** The first field that holds Save (see valid), or null. */
+    function invalidInput() {
+        for (var repeater of [textFields, gainFields]) {
+            for (var i = 0; i < repeater.count; ++i) {
+                var row = repeater.itemAt(i);
+                if (row && row.error.length > 0)
+                    return row.input;
+            }
+        }
+        return null;
+    }
+    /** Why that field holds Save, in its own words, or empty. */
+    function invalidText() {
+        for (var repeater of [textFields, gainFields]) {
+            for (var i = 0; i < repeater.count; ++i) {
+                var row = repeater.itemAt(i);
+                if (row && row.error.length > 0)
+                    return row.error;
+            }
+        }
+        return "";
+    }
 
     signal edited(string key, string value)
 
     function setting(key, fallback) {
         return settings && settings[key] !== undefined ? settings[key] : fallback;
+    }
+
+    // A-B6: a switch as the engine reads it (sessionArgs.airspyValue(), the
+    // C++ rule the start writes by): on, yes, true or a decimal 1 ("01",
+    // "+1") in any case is on, anything else off. Shown as Off, a restored
+    // "on" or "01" would power the tee unseen.
+    function switchOn(key, value) {
+        if (value === undefined || value === null)
+            return false;
+        return sessionArgs.airspyValue(key, value) === "1";
+    }
+
+    // Gate r4 K6: a gain as the decoder reads it, in ASCII digits. The field's
+    // IntValidator follows its locale, so it takes "١٢" (Arabic-Indic 12),
+    // which the decoder's strict parse refuses: read it in that locale.
+    function asciiGain(input) {
+        var text = String(input.text).trim();
+        if (/^[0-9]+$/.test(text))
+            return text;
+        var value = Number.fromLocaleString(Qt.locale(input.validator.locale), text);
+        return isFinite(value) ? String(Math.round(value)) : text;
+    }
+
+    // The serial grammar the native config takes (airspy_config.c): empty or 16 hex digits.
+    function serialShapeValid(text) {
+        return /^([0-9A-Fa-f]{16})?$/.test(text);
     }
 
     // The text fields commit on editingFinished. A form that is saved or
@@ -36,28 +108,47 @@ Column {
         for (var repeater of [textFields, gainFields]) {
             for (var i = 0; i < repeater.count; ++i) {
                 var row = repeater.itemAt(i);
-                if (row)
-                    row.input.text = Qt.binding(function (input) {
-                        return function () {
-                            return input.committedText;
-                        };
-                    }(row.input));
+                if (!row)
+                    continue;
+                row.input.text = Qt.binding(function (input) {
+                    return function () {
+                        return input.committedText;
+                    };
+                }(row.input));
+                if (row.replaced !== undefined)
+                    row.replaced = false;
             }
         }
     }
 
-    /** settings with every field's typing that would commit applied. */
+    /** settings with every field's typing that would commit applied, each
+     *  gain in the ASCII digits the decoder reads (gate r5 L8: an untouched
+     *  stored "١٢" too). */
     function pendingSettings() {
         var next = Object.assign({}, settings);
         for (var i = 0; i < textFields.count; ++i) {
             var row = textFields.itemAt(i);
-            if (row && row.input.text.trim() !== row.input.committedText)
+            if (!row)
+                continue;
+            // Gate r5f, r5m: a serial stored as an exact whole number is
+            // saved as the text it shows; one no text names stays as stored
+            // (Save is held) until the field is typed in.
+            var untyped = row.key === "serial" && settings && settings.serial !== undefined
+                && typeof settings.serial !== "string" && row.storedSerial !== null;
+            if (untyped || row.replaced || row.input.text.trim() !== row.input.committedText)
                 next[row.key] = row.input.text.trim();
         }
+        // The gain mode as the editor shows it (PR follow-up: " Manual" is
+        // saved as "manual", which the decoder reads).
+        if (settings && settings.gain_mode !== undefined && ["sensitivity", "linearity", "manual"].indexOf(gainMode) >= 0)
+            next.gain_mode = gainMode;
         for (var j = 0; j < gainFields.count; ++j) {
             var gain = gainFields.itemAt(j);
-            if (gain && gain.input.acceptableInput && gain.input.text !== gain.input.committedText)
-                next[gain.key] = gain.input.text;
+            if (!gain || !gain.input.acceptableInput)
+                continue;
+            var ascii = panel.asciiGain(gain.input);
+            if (gain.input.text !== gain.input.committedText || ascii !== gain.input.committedText)
+                next[gain.key] = ascii;
         }
         return next;
     }
@@ -84,7 +175,7 @@ Column {
 
         model: [{
             "key": "serial",
-            "label": qsTr("Serial (empty selects first device)"),
+            "label": qsTr("Serial (empty selects any available Airspy)"),
             "value": ""
         }, {
             "key": "sample_rate",
@@ -93,9 +184,24 @@ Column {
         }]
 
         delegate: Column {
+            id: textRow
             required property var modelData
             readonly property string key: modelData.key
             property alias input: textField
+            // Gate r5m: the stored serial as the text that names it (C++, so a
+            // number too large for JavaScript is never rounded), or null for
+            // one no text names (2^53 and up, a list): no serial and never
+            // "any", so the field holds Save until something is typed in it.
+            readonly property var storedSerial: key === "serial"
+                ? sessionArgs.airspySerialText(panel.settings ? panel.settings.serial : undefined) : ""
+            property bool replaced: false
+            onStoredSerialChanged: replaced = false
+            readonly property bool storedInvalid: storedSerial === null && !replaced
+            // Only the serial has a shape checked here; a rate the device
+            // cannot run is the start's to refuse (A-B4).
+            readonly property bool fieldValid: key !== "serial" || panel.gainsOnly
+                || (!storedInvalid && panel.serialShapeValid(textField.text.trim()))
+            readonly property string error: fieldValid ? "" : qsTr("Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.")
 
             width: panel.width
             spacing: 4
@@ -104,6 +210,9 @@ Column {
             // Read as the field's name (issue #782), not on its own.
             Text {
                 id: textLabel
+                objectName: "airspy_" + modelData.key + "Label"
+                width: parent.width
+                wrapMode: Text.Wrap
                 text: modelData.label
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSize(13)
@@ -114,12 +223,34 @@ Column {
                 id: textField
                 Accessible.name: !navigationAllowed || !visible ? "" : textLabel.text
 
-                readonly property string committedText: modelData.key === "sample_rate" && Number(panel.setting(modelData.key, 0)) === 0 ? "auto" : String(panel.setting(modelData.key, modelData.value))
+                readonly property string committedText: modelData.key === "serial" ? (textRow.storedSerial === null ? "" : textRow.storedSerial)
+                    : modelData.key === "sample_rate" && Number(panel.setting(modelData.key, 0)) === 0 ? "auto" : String(panel.setting(modelData.key, modelData.value))
 
                 objectName: "airspy_" + modelData.key
                 width: parent.width
                 text: committedText
-                onEditingFinished: panel.edited(modelData.key, text.trim())
+                onTextEdited: textRow.replaced = true
+                Accessible.description: !navigationAllowed || !visible ? "" : [placeholderText, parent.error].filter(function (s) {
+                    return s.length > 0;
+                }).join(". ")
+                // Leaving a field commits only a change (PR follow-up: focus
+                // alone leaves an editor's draft as it was); a serial no text
+                // names commits "" only once typed in (gate r5z: else it would
+                // choose any Airspy).
+                onEditingFinished: {
+                    if (text.trim() !== committedText || (textRow.storedSerial === null && textRow.replaced))
+                        panel.edited(modelData.key, text.trim());
+                }
+            }
+
+            ReadableText {
+                objectName: "airspy_" + modelData.key + "Error"
+                width: parent.width
+                visible: text.length > 0
+                text: parent.error
+                wrapMode: Text.Wrap
+                color: Theme.alert
+                font.pixelSize: Theme.fontSize(12)
             }
 
         }
@@ -138,6 +269,7 @@ Column {
     PlexComboBox {
         objectName: "airspy_gain_mode"
         width: parent.width
+        accessibleName: qsTr("Airspy gain mode")
         model: [qsTr("Sensitivity"), qsTr("Linearity"), qsTr("Manual gain")]
         currentIndex: Math.max(0, ["sensitivity", "linearity", "manual"].indexOf(panel.gainMode))
         onActivated: panel.edited("gain_mode", ["sensitivity", "linearity", "manual"][currentIndex])
@@ -182,10 +314,13 @@ Column {
             required property var modelData
             readonly property string key: modelData.key
             property alias input: gainField
+            // The mode's own fields, whatever hides the panel itself.
+            readonly property bool shown: panel.gainMode === modelData.mode
+            readonly property string error: !shown || gainField.acceptableInput ? "" : qsTr("Enter an index from 0 to %1.").arg(modelData.max)
 
             width: panel.width
             spacing: 4
-            visible: panel.gainMode === modelData.mode
+            visible: shown
 
             // Read as the field's name (issue #782), not on its own.
             Text {
@@ -206,8 +341,8 @@ Column {
                 width: parent.width
                 text: committedText
                 onEditingFinished: {
-                    if (acceptableInput)
-                        panel.edited(modelData.key, text);
+                    if (acceptableInput && panel.asciiGain(gainField) !== committedText)
+                        panel.edited(modelData.key, panel.asciiGain(gainField));
 
                 }
 
@@ -216,6 +351,16 @@ Column {
                     top: modelData.max
                 }
 
+            }
+
+            ReadableText {
+                objectName: "airspy_" + modelData.key + "Error"
+                width: parent.width
+                visible: text.length > 0
+                text: parent.error
+                wrapMode: Text.Wrap
+                color: Theme.alert
+                font.pixelSize: Theme.fontSize(12)
             }
 
         }
@@ -241,7 +386,7 @@ Column {
             width: panel.width
             visible: modelData.key === "bias_tee" ? !panel.gainsOnly : panel.gainMode === "manual"
             title: modelData.label
-            checked: panel.setting(modelData.key, 0) === true || String(panel.setting(modelData.key, 0)) === "1" || String(panel.setting(modelData.key, 0)) === "true"
+            checked: panel.switchOn(modelData.key, panel.setting(modelData.key, 0))
             onToggled: function(on) {
                 panel.edited(modelData.key, on ? "1" : "0");
             }

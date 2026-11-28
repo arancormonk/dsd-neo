@@ -51,7 +51,7 @@ class SavedSystemsModel : public QAbstractListModel {
   public:
     enum Roles {
         NameRole = Qt::UserRole + 1,
-        SourceTypeRole, // "usb" | "rtltcp" | "udp" | "tcp" | "file"
+        SourceTypeRole, // "usb" | "airspy" | "rtltcp" | "udp" | "tcp" | "file"
         HostRole,
         PortRole,
         FreqMhzRole, // e.g. "851.375"; empty for PCM/file sources

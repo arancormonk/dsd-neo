@@ -19012,7 +19012,9 @@ Qt Quick frontend (`src/ui/qt`):
   files, as before), and `ScanListScreen.saved`, emitted only once `save()` or `saveDraft()` has persisted and just
   before `closed` (which also fires for a cancel and a removal), calls `showSection("scanLists")`. Both first take
   down a failure card that names what was saved (B10: `dismissFailureFor(kind, uid)`, an `attemptedSource` of that kind
-  and uid, through `dismissFailureCard()`, the card's X), since the card reported the settings just replaced and shows
+  and its `repairUid` (the companion list a scan refusal named, which Edit source opens; #924 r5t, r5f) or else its
+  uid, so saving the unaffected primary leaves a companion's failure up,
+  through `dismissFailureCard()`, the card's X), since the card reported the settings just replaced and shows
   on every tab; a card naming anything else stays. A failed save, a cancel, a removal, a pin, a refusal or a failure
   selects nothing. Each tab keeps its place (`sectionScroll`, its
   `contentY` when it was left): `showSection()` cancels any flick, records the outgoing tab's place clamped to its
@@ -19443,7 +19445,20 @@ Qt Quick frontend (`src/ui/qt`):
     `auto_start_attachment.h`; `DecoderHost::localDeviceAttached` carries `"<kind>:<device name>"`, read by
     `attachedReceiverKind()` in `qt_ui.cpp`'s `wire_attachment()` and matched by `UiController::requestAutoStart()`),
     never because of what else is on
-    the bus; a suppressed attachment is still consumed. An unanswered permission request
+    the bus; a suppressed attachment is still consumed. `DecoderHost::attachedDeviceSerial()` is the attached
+    receiver's serial while that signal is handled (#924): set by the Android host before it emits, from the edge
+    `UsbSourceManager.takeAttachment()` took (`"<kind>:<device name>:<serial>"` when the serial was readable at the
+    attach, which needs permission for the device; an Airspy's last 16 characters, as `UsbReceiverKind.serialOf()`
+    gives it); empty when unknown and on desktop. The edge decides on the receiver the app builds for the target
+    (#924 C3, gate r4 R22): `session_args_start_receiver()` gives {kind, serial} of the target's map with the app
+    receiver applied (`session_args_receiver_of_map()`), no argv read. So an app RTL-TCP receiver never auto-starts;
+    an As saved Advanced `-i` that names another input is a documented limit, as before: the edge and the gate ask for
+    the saved receiver. Main.qml's USB start gate asks for the same receiver (the resolved map's kind and serial).
+    When that serial and `attachedDeviceSerial()` are both known and differ, `autoStartSerialMatches()` skips the
+    target (RTL-SDR exact, Airspy by its last 16 characters without case); either unknown keeps the kind decision
+    (D9). Each edge is judged on its own serial. The QML fixture (`tests/ui/qml_test_context.h`) wires the same
+    helpers. An unanswered
+    permission request
     (`localDeviceRequestPending`) joins `autoStartBlocked`; its expiry lifts the block without retrying the old
     attachment.
   - Saved-system start gate (Main.qml, issue #801): every saved start (card play, the site chooser, auto-start,
@@ -25188,6 +25203,8 @@ thread. The broadcast receivers, `reportAttachment()` and the service's take alr
 `requestAccess()`/`requestAccessForSource()` post their work there (`onMain`). Two reads of the Qt thread's poll also
 change state, each in one step under `lock`: `deviceStatus()` retires a permission request whose answer never came
 (`UsbRequestState.expireIfStale()`), and `takeAttachment()` takes the attach edge (`UsbAttachmentTracker.take()`).
+The edge carries the serial `reportAttachment()` read, when it could (#924); the serial is not part of the tracker's
+dedupe identity, so a repeat of the pending edge only adds a serial the first could not read.
 Otherwise `lock` only makes the record readable from other threads, and it is never held across a binder call: device
 listings and serial reads come first, and the poll applies its listing only if `events` (attach and detach events
 applied) did not move meanwhile. `deviceStatus()` names the ready connection (`device`; `epoch`, the attach edge it came
@@ -26800,6 +26817,170 @@ hidden Talkgroups screen across two targets' tables (`tst_a11y_talkgroups.qml`).
 node reads, against one allowlist with a reason per entry, and `tst_a11y_paced_names.qml` holds moving readings to their
 pace. How the harness works and how to add a case: `docs/testing.md` "Accessibility event counts".
 
+#### Qt app receiver (issue #924)
+
+One app-wide receiver replaces the receiver of every radio start while it is set. `app_receiver.{h,cpp}` (pure,
+QtCore) holds the `AppReceiver` value (kind "" As saved, "usb", "airspy" or "rtltcp"; each kind's own fields; `damaged`)
+and the field rules every editor and start share: the endpoint rule (`app_receiver_endpoint_error()`, exposed as
+`session_args_endpoint_error()` and `SessionArgsBuilder::endpointError()`: host `^[A-Za-z0-9_.-]+$` after trim,
+decimal port 1..65535, "1e3" none; the scan list's `validateScanEndpoint()` delegates), the RTL-SDR serial rule, the
+Airspy serial grammar (empty or 16 hex digits, `airspy_config.c`) and the canonical Airspy values the scan join compares
+(`app_receiver_airspy_value()`). `AppPrefs` stores the whole choice as one portable preference, `receiver/choice`
+(gate r3 R21): a compact JSON object text {kind, rtlSerial, host, port, airspy}, each kind's fields kept in it
+(`app_receiver_to_stored()`), so its types survive the settings file and a backup; absent is As saved, so an old backup
+restores As saved. `appReceiver` reads it whole (`app_receiver_from_stored()`): damaged when the text is no JSON object,
+or a present field has the wrong JSON type or fails its rule, or the chosen kind's fields fail (never "any"); the
+backup carries it as that one text (`readPortable()` exports a value that is no text as "", which reads as damaged
+again); `setAppReceiver()` validates and writes the whole choice in one go,
+keeping the other kinds' fields; `appReceiverError()` names the field. `listen/acceptedStartReceiver` (device-local
+JSON) is the accepted session's receiver.
+
+`session_args_prefs()` fills `SessionArgPrefs::appReceiver`. `session_args_apply_app_receiver()` gives a usb, airspy or
+rtltcp map the receiver's kind, serial, host, port and Airspy settings, `ppm` "" and `biasTee` -1 (the receiver owns its
+correction and antenna power; an Airspy's tee is its own `bias_tee`), keeps gain, bandwidth and everything else, and
+marks the map `appReceiver: true`; a marked map, a damaged or unset receiver and udp/tcp/file maps come back as they
+are. `session_args_build()` applies it first; on a marked start the receiver's options (`-i` and, for an Airspy, every
+`--airspy-*` key, the engine default for one left out (`app_receiver_airspy_defaults()`), the serial always,
+`--airspy-serial=` for any Airspy so no extra or config file picks the device) come after the decode flag
+and both extra options fields (`build_session_args()`' receiver tail; the scan builder appends it after the app extras
+it adds), so the decoder's last `-i`/last value of each option is the receiver's. An unmarked start's argv is as
+before. `session_args_preflight_error()` (also inside both builders; `SessionArgsBuilder::preflightError()` returns
+`{code, category, message}`) refuses a damaged receiver on a radio start (`ReceiverDamaged`); on a marked start a "--",
+a stray operand or an option missing its value (`ReceiverArgs{Decode,Extras,AppExtras}`) and `-r`, `--iq-replay`,
+`-fU`/`-f U`, `-fB`, `-fP` (`ReceiverOption*`) in the decode flag, the item's or the app's extras; an unknown source
+(`Source`), endpoint (`Endpoint`), RTL or Airspy serial; the frequency, AM and TETRA on the effective radio; and an
+Airspy frequency or enabled Signal search range (`searchRanges`, which `SessionArgsBuilder` fills through
+`setSearchRanges()` when the map carries none: `make_signal_search()` installs `SignalSearchModel::ranges()`, the QML
+test context the published `signalSearch` model's; a search start's map carries the ranges it armed, which Main sets
+in its `onStart`, so a check after a USB wait judges those, not ranges edited meanwhile, r5m) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
+scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
+fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
+Main's `receiverIdentity()` compares an Airspy by `sessionArgs.effectiveAirspy()` (`session_args_effective_airspy()`:
+every setting with the engine's defaults filled, as `append_airspy_args()` writes them, the serial upper-cased), so a
+default left out and the same default saved keep a USB wait (r5z). `session_args_receiver_of_map()` gives the receiver a resolved start map runs on, from its own fields ({kind,
+rtlSerial, host, port, airspy}, a file's `filePath`; gate r4 R22: nothing is read back from an argv); start results
+carry it as "receiver".
+`ScanListStarter` and `SessionArgsBuilder` take one `SessionArgPrefs` snapshot per public operation and pass it down;
+`ScanListStarter` resolves its lists once per public operation (validate, build, start, startLists, joinConflict,
+bandwidthKhz, rateError) with it, so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
+its refusals carry a "category" too, and an Airspy target outside its range is refused (`ScanListTargets::targetHz`).
+Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the stored rows. `UI_QT_SESSION_ARGS`
+(`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`, `UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
+and the backup suites cover it.
+
+`Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
+USB request when the preflight does (`startRefusal()`: `preflightError()` for a system, Explore or a search,
+`scanListStarter.preflightBundle()` for a scan), through `refuseStart()` with the refusal's category. The USB gate
+(the resolved map's kind and serial, R22: the receiver the app builds, never one an As saved start's Advanced arguments
+choose), the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
+USB wait (`pendingStart`) and a restart keep the map as given, so Retry and a grant resolve again and a marked map is
+never held. A receiver change drops a USB wait whose receiver it changes (`dropStartOnOtherReceiver()`, reason
+"receiver", which ends a roam; an Airspy serial compares without case). An accepted start's source is the one the app
+built, the resolved map's (`receiverOfMap()`: kind, serial, Airspy settings, server, port, a file row's path;
+`sessionReceiver`, kept as `listen/acceptedStartReceiver` for a recreated Activity); every session map taken from a
+stored row goes through `withSessionReceiver()`, so the view keeps the source the session started on whatever the row
+is edited to, and Save as system
+from the Spectrum and an operator's hold keep its serial (`heldExploreSystem()`, `foundSessionSystem()`).
+`sessionTuning` is the stored tuning, so a talkgroup list attaches. Edit source routes by `failureRepair()`: Settings'
+Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's receiver refusals and run-time receiver
+failures, the app's Extra decoder arguments for its own, an avoided site's site list, else the item's editor. While a
+receiver is set Explore and Signal search do not follow the attached kind and do not overwrite their remembered
+source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`) and the start share one readiness
+rule (`exploreKind`/`exploreReady`); a shared-title card's receiver line reads "Saved on …" (`SavedSystemCards`).
+`UI_QT_QML_MAIN_APP_RECEIVER` covers it.
+
+Settings UI: `SettingsScreen.qml`'s `settingsReceiverPanel` ("Receiver · next start", between Listening and Decoding)
+holds the `settingsReceiverRow` `DisclosureRow` (subtitle `ReceiverText.summary()`, alert colour while damaged) and the
+rule line `settingsReceiverRule`; `revealReceiver(openSheet)` scrolls to the row, focuses it and, with `true`, opens the
+sheet (Main's `openSettingsFor("receiver")`); `revealExtraArgs()` opens Radio defaults and lands on Extra decoder
+arguments (`openSettingsFor("appExtras")`). Radio defaults' PPM and Bias tee rows say "For RTL-SDR and RTL-TCP".
+`qml/ReceiverSheet.qml` (`appReceiverSheet`, a `ModalSheet` form sheet with `closesOnOutsideTap: false`) edits a draft:
+kind chips, the RTL serial (`Util.rtlSerialError()`), `AirspyControls`, host and port (each its half of
+`sessionArgs.endpointError()`), and for the RTL kinds the shared `prefs.biasTee` switch. Nothing is stored while it is
+open; `save()` gates on `validation` (a field's error, else `prefs.appReceiverError(choice())`), writes
+`prefs.setAppReceiver()` once and only then `prefs.biasTee`; Cancel, Back and Escape go through `DiscardDialog` when the
+draft changed. It judges its draft only while `editing` (from `openEditor()` to its close), because the a11y harness
+shows every branch over the fixture's plain prefs map. `qml/ReceiverText.js` (`.pragma library`) is the receiver's one
+wording: `isSet()`, `summary()`, `editorNotice()` (wizard `wizardReceiverNotice`, scan list `scanReceiverNotice`),
+`startsLine()` (Explore setup `exploreReceiverLine`, Signal search `searchReceiverLine`) and `refusedLine()` for a
+damaged choice. Both files are listed in `src/ui/qt/CMakeLists.txt`'s QML resources. The wizard and the scan-list editor
+bind `effectiveSourceType` (`sessionArgs.withAppReceiver({sourceType})`, re-read on `prefs.appReceiver`) for the RTL
+gain (`gainShown`: stored or effective kind), the bandwidth and TETRA/AM notes; the wizard's Continue still judges the
+stored kind's rates, the PPM checks the stored kind; a fresh draft (`WizardScreen.openForAdd(false)`,
+`ScanListScreen.openFor(-1)`) prefills from the receiver, never an edit, onboarding's network path or `openForFound()`.
+While a receiver is set Explore setup and Signal search hide their radio chips and host/port, Signal search emits its
+remembered port (never a hidden field's text), and the idle range editor takes `nextSourceType` (an owned search keeps
+the running one). `AirspyControls.qml` reads switch values as the engine does, through `sessionArgs.airspyValue()` (the C++
+`app_receiver_airspy_value()`: on/yes/true or a decimal 1 such as "01" or "+1", any case) and
+exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
+editor and sheet hold Save on. `pendingSettings()` hands every gain on in the ASCII digits the decoder reads, an
+untouched stored gain in another locale's digits too (r4 K6, r5 L8), and the gain mode as the editor shows it (a
+stored " Manual" is saved "manual"; PR follow-up), and a serial stored as no text as the text the
+field shows when it is an exact whole number below 2^53 (`app_receiver_airspy_serial_text()`, through
+`sessionArgs.airspySerialText()`, so JavaScript never rounds it); any other non-text serial (larger, fractional, a list,
+an object) holds Save until one is typed, never "any", and leaving its field without typing commits nothing (r5f,
+r5m, r5z). A field commits (`edited`) only a change when it loses the focus, so focus moving through untouched
+fields leaves an editor's draft as it was (PR follow-up); the scan-list editor saves an Airspy list's
+settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
+`tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
+
+Gate rules (r1-r5). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
+never "any": the stored choice is damaged, a saved row with such an Airspy serial refused
+(`app_receiver_airspy_map_serial_valid()`), and `setAppReceiver()` refuses such a choice. An Airspy serial is exactly
+16 hex digits (no trailing newline); a saved row's port that is no whole number (a JSON true, 1234.6) loads as no port
+(`map_take_port()`), which the endpoint rule refuses; a port is exactly whole (`QJsonValue::toInteger()`, r4 K7). Only
+a QString is the stored `receiver/choice` text (r4 K1: bytes, even of valid JSON, read as damaged), and a stored
+choice names its `kind` (`""` for As saved; one without reads as damaged, r5 L5). `setAppReceiver(choice, teeDraft)` writes the choice and,
+when given, the shared RTL bias tee the sheet shows in one sync of its own settings object, and reports them stored
+only when that leaves `QSettings::NoError`; a failed write puts both back, and the Receiver sheet keeps its draft (r5
+L2, r5t). A late scan refusal
+names the list refused (`startLists()` result "uid", the write of its CSV included, r4 K2), and an entry whose saved
+system is gone gives no Airspy target; `preflightBundle()` refuses more than `DSD_TRUNK_SCAN_MAX_LISTS` lists (r4 K8).
+`-f`'s argument is read by the short-option rules (`-f T` is `-fT`, the last `-f` the mode), and an AM width the decode
+flag or extra options set (`--am-bandwidth-hz`) is the decoder's to judge (r4 K4, K5); so are the AM and TETRA needs
+when the system's or the app's extra options carry a decode preset of their own (`-f`, after the decode flag;
+`judged_decode_flag()`), unless a live preset (radioSettings' `decodeFlag`, written last) makes the decode flag the
+mode again (r5 L6). On a start the app receiver replaced, an option that chooses another input (`-r`, `--iq-replay`,
+`-fU`/`-fB`/`-fP`) is reported before a stray operand, so `-r capture.mbe` names the input conflict (r5 L3). A port is decimal digits
+of any length, converted with a check, 1..65535, a UDP input's too (r5y: a restored malformed one is refused, never
+the engine's default port), and a host at most `kAppReceiverHostMax` (1023) characters, what `dsd_opts`' host fields
+hold (r5y). The checks before USB judge the receiver the app builds (R19): the
+saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
+themselves (an `-i` there, or an input that opens no receiver: `--iq-replay`, `-r`'s MBE playback, `-fU`, `-fB`,
+`-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
+and AM/TETRA needs are left to the decoder at start, as before the app receiver, on an audio source too (r5m; a radio
+source's frequency is still checked). The tokens are read by the app's getopt walk, which reads options past an
+operand as glibc does: where the decoder's getopt stops at the first operand (MSVC, or `POSIXLY_CORRECT`), an `-r` or
+`-i` after one (`capture.mbe -r`) skips these checks though the decoder never reads it, so it opens the saved receiver
+unchecked, as main always did (documented limit, R26); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
+kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
+receiver the app builds (R22), the saved one in that case; no argv is read for them. A saved system or an Explore here (resolved through `onAttachedReceiver()` and the app receiver, as its start resolves
+it) that a running Signal search hands off to is refused on the search screen, before the search stops, by the start's
+own receiver checks (`startRefusal()` in `leaveSearchFor()`, PR follow-up), and checked again at its start.
+A Resume of a paused Signal
+search checks its ranges against the receiver the running session opened, as the engine snapshot names it
+(`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
+`signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
+`-i` moved off the saved Airspy resumes what it started with. The scan-list editor's Save
+holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
+when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through
+`setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
+settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
+endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
+for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; before it, any CSV list's
+file is checked as the start checks it, library membership and a regular file, `csvSelectionError()`, while the lists
+are collected and before the TETRA probe or any read opens it (a stale path may name a FIFO), PR follow-up; a start's preparation reads
+its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f, a non-Airspy list's only
+once its arguments build, `CsvTargetsOnce`, r5m), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
+only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
+before (documented limit). A scan refused for the app's own extra options (`session_args_scan_extras_error()`) carries
+category "appExtras" on the manual, imported-CSV, joined and preflight paths.
+
+Decided limits: identity stays on the stored rows (D6), so rows saved on different receivers stay separate cards, site
+groups and roaming groups under one app receiver, and setting it regroups nothing; PPM, bias tee and default gain for
+RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an rtl_tcp start with the bias tee off sends
+no tee-off command (as As saved); auto-start with an attached serial it cannot read keeps the kind decision (D9).
+
 #### Qt scan-list start path
 
 `scan_lists_model.{h,cpp}` persists list/entry UIDs and saved-system references
@@ -26809,7 +26990,10 @@ checks imported paths, atomically writes the private CSV, validates through
 `app_control/trunk_scan_validate.h` (`dsd_app_trunk_scan_validate_target_lists()` is the several-file form, errors
 named by display name; issue #697), and delegates argv assembly to
 `session_args.cpp`. `Main.qml` shares the existing USB permission gate and extends
-the single `sessionInitialized` recency handler.
+the single `sessionInitialized` recency handler. Every public `ScanListStarter` operation resolves the primary and
+companion lists with the app receiver once (`resolvedList()`/`resolvedLists()` over one `SessionArgPrefs` snapshot)
+before joins, CSV preparation, rate checks and argv; the scan builder appends the receiver's options after the app
+extras `appendScanOptions()` adds (see "Qt app receiver (issue #924)").
 
 A manual list refuses a saved system with Extra arguments, with one exception (issue #890): an analog system whose
 Extra arguments are exactly its own kind's width option (`--nfm-bandwidth-hz N` for `-fA`, `--am-bandwidth-hz N` for
