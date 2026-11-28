@@ -786,6 +786,10 @@ p25_lcw_handle_format_61(p25_lcw_ctx* ctx) {
     uint8_t ssc_b = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH A %04X SSC %02X CH B %04X SSC %02X", rfssid, siteid, channel_a, ssc_a,
                 channel_b, ssc_b);
+    /* A secondary control channel is a hunt candidate: only a hard RS decode names one (the CRC/FEC rule). */
+    if (!ctx->lc_hard) {
+        return;
+    }
     p25_note_sccb_site(ctx->state, rfssid, siteid);
     const int valid_a = p25_sccb_channel_set_valid(channel_a, ssc_a);
     if (valid_a) {
@@ -878,8 +882,10 @@ p25_lcw_handle_format_66(p25_lcw_ctx* ctx) {
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[40], 16);
     uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[56], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", rfssid, siteid, channelt, channelr, ssc);
-    (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
-    (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channelt, rfssid, siteid, ssc);
+    if (ctx->lc_hard) { // as LCSCB's (format 0x61): nothing of a soft decode is learned, CH-R's channel map row included
+        (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
+        (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channelt, rfssid, siteid, ssc);
+    }
 }
 
 static void
@@ -907,7 +913,7 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
         .lra = lra,
         .cfva = cfva,
         .lra_valid = 1U,
-        .cfva_valid = 1U,
+        .cfva_valid = ctx->lc_hard ? 1U : 0U, /* a soft decode's flags are printed, never stored over checked ones */
     };
     (void)p25_announce_neighbor_channel(ctx->opts, ctx->state, &announcement);
 }
