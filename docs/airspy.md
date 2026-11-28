@@ -227,7 +227,7 @@ gains, LNA and mixer AGC, and bias tee. **Save** takes them only when they are
 valid: the serial is empty or exactly 16 hexadecimal digits ("Serial (empty
 selects any available Airspy)"), each gain index shown is in its range, and
 the whole set passes the decoder's own Airspy checks (a sample rate, say). The
-row then reads "Airspy · any available" or "Airspy · " and the serial.
+row then reads "Airspy · any available" or "Airspy · `<serial>`".
 
 On such a start the app writes every Airspy setting explicitly, after the decode
 mode and every extra-argument field. A setting the Receiver leaves out gets the

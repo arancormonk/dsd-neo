@@ -65,9 +65,10 @@ Receiver sheet and pick one:
   and gains, the AGCs and the bias tee.
 - **RTL-TCP**, with the server's **Host** and **Port**.
 
-The row's subtitle names the choice: "As saved", "RTL-SDR · any available
-dongle", "RTL-SDR · 00000102", "Airspy · any available", "Airspy ·
-0123456789ABCDEF" or "RTL-TCP · 192.168.1.5:1234". **Save** is offered only for a complete, valid
+The row's subtitle names the choice: "As saved",
+"RTL-SDR · any available dongle", "RTL-SDR · 00000102",
+"Airspy · any available", "Airspy · 0123456789ABCDEF" or
+"RTL-TCP · 192.168.1.5:1234". **Save** is offered only for a complete, valid
 choice; **Cancel** or Back asks before dropping a change. Nothing is stored
 while the sheet is open, so a dongle plugged in meanwhile starts on the choice
 already in force. Each kind's fields are kept when you pick another kind, so
@@ -77,25 +78,27 @@ switching back to the Airspy brings its settings back.
 a radio (an RTL-SDR, an Airspy or an rtl_tcp server) runs on it: a saved system
 from its card, a pin or the site chooser, Retry, a start that waited for USB
 permission, GPS roaming and auto-start; scan lists and the lists that scan with
-them; Explore, Explore here and Signal search. Systems on UDP audio, TCP audio or
-a file keep their own input. From each system and scan list the receiver takes
-the source, serial, host, port, PPM, bias tee and Airspy settings. Kept with each
-system: its RTL gain (the entry, system, list and app order is unchanged), its
-bandwidth, and everything else about it. On an Airspy the gain comes from the
-Receiver's Airspy settings. TETRA and AM bandwidth checks judge the receiver the
-start runs on. Nothing saved is rewritten: set Receiver back to **As saved** and
-every system, list, Explore and Signal search starts on its own receiver again.
+them; Explore, Explore here and Signal search. Systems on UDP audio, TCP audio
+or a file keep their own input. From each system and scan list the receiver
+takes the source, serial, host, port, PPM, bias tee and Airspy settings. Kept
+with each system: its RTL gain (the entry, system, list and app order is
+unchanged), its bandwidth, and everything else about it. On an Airspy the gain
+comes from the Receiver's Airspy settings. TETRA and AM bandwidth checks judge
+the receiver the start runs on. Nothing saved is rewritten: set Receiver back to
+**As saved** and every system, list, Explore and Signal search starts on its own
+receiver again.
 
 **PPM, bias tee and default gain** for RTL-SDR and RTL-TCP are the shared Radio
 defaults in Settings (**Tuner gain**, and **PPM correction** and **Bias tee**,
 both marked "For RTL-SDR and RTL-TCP"), not values kept for one dongle or
-server. The sheet shows that same bias tee switch for both RTL kinds, "Bias tee
-(antenna power)", and notes "PPM and default gain come from Radio defaults". A system saved with
-its bias tee off does not keep it off on the app receiver: the receiver owns its
-antenna power. The wizard's bias tee note says so: "Off wins over the app-wide
-setting while Receiver is As saved." An Airspy's bias tee is the Receiver's own
-Airspy setting. With the bias tee off, an rtl_tcp server gets no command to turn
-its tee off, as on any rtl_tcp start, so a tee something else turned on stays on.
+server. The sheet shows that same bias tee switch for both RTL kinds,
+"Bias tee (antenna power)", and notes "PPM and default gain come from Radio
+defaults". A system saved with its bias tee off does not keep it off on the app
+receiver: the receiver owns its antenna power. The wizard's bias tee note says
+so: "Off wins over the app-wide setting while Receiver is As saved." An Airspy's
+bias tee is the Receiver's own Airspy setting. With the bias tee off, an rtl_tcp
+server gets no command to turn its tee off, as on any rtl_tcp start, so a tee
+something else turned on stays on.
 
 **When it applies.** At the next start. A running session keeps the receiver it
 started on, also through a squelch save, an edit of the system it runs, and
@@ -114,8 +117,8 @@ picks an input the receiver cannot replace (`-r`, `--iq-replay`, `-fU`, `-fB`,
 `-fP`), or holds `--`, a word that is no option, or an option without its value,
 since any of those could hide the receiver's options. The message names the
 field, for example "This system's Advanced arguments choose another input (-r,
---iq-replay, -fU, -fB or -fP), which can't run on the app receiver. Remove it, or
-set Receiver to As saved in Settings."
+--iq-replay, -fU, -fB or -fP), which can't run on the app receiver. Remove it,
+or set Receiver to As saved in Settings."
 
 **Checks before the USB prompt.** A start is checked before any USB permission
 is asked for: the receiver's fields, the options above, and the frequency rules
@@ -135,10 +138,10 @@ cleared. A stored choice that cannot be read (from a damaged backup, say) shows
 "Damaged settings · choose again"; radio starts are refused until you choose a
 receiver, or As saved, and save it.
 
-**Editors.** The add-system wizard and the scan-list editor show, under the radio
-chips, "Starts on the app receiver (Airspy · any available) while it is set in
-Settings." The fields below are what the system or list runs on As saved, and
-are checked as saved data. A new system or list starts out on the app
+**Editors.** The add-system wizard and the scan-list editor show, under the
+radio chips, "Starts on the app receiver (Airspy · any available) while it is
+set in Settings." The fields below are what the system or list runs on As saved,
+and are checked as saved data. A new system or list starts out on the app
 receiver's settings, so saving it as it opens stores what it runs on today;
 editing one keeps its own receiver, and so do onboarding's network path and a
 Signal search detection's **Save as system**. The RTL gain shows when either the
@@ -175,8 +178,8 @@ Limits:
 - An rtl_tcp server is never told to turn its bias tee off.
 - Auto-start with a dongle whose serial the app cannot read yet (no USB
   permission) behaves as before: it can start, prompt for permission and then
-  say "Requested RTL-SDR serial not found" (see
-  [Auto-start on USB attachment](#auto-start-on-usb-attachment)).
+  say "Requested RTL-SDR serial not found" (see [Auto-start on USB
+  attachment](#auto-start-on-usb-attachment)).
 - Listen's pill keeps showing USB access only, and Receiver is changed only in
   Settings.
 
