@@ -25,6 +25,8 @@ Item {
         property var real: null
         property var answer: ({})
         property var asked: []
+        // Gate r3 H5: a late refusal startLists() gives instead of starting, or null for the real start.
+        property var startAnswer: null
         readonly property int maxLists: real ? real.maxLists : 0
         readonly property string draftRefusal: real ? real.draftRefusal : ""
         function preflightBundle(primary, companions) {
@@ -32,7 +34,7 @@ Item {
             return answer;
         }
         function validate(list) { return real.validate(list); }
-        function startLists(lists, host, hold) { return real.startLists(lists, host, hold || ""); }
+        function startLists(lists, host, hold) { return startAnswer || real.startLists(lists, host, hold || ""); }
         function sessionCsvPath(list) { return real.sessionCsvPath(list); }
         function joinConflict(primary, other, chosen) { return real.joinConflict(primary, other, chosen || []); }
         function rateError(list) { return real.rateError(list); }
@@ -396,6 +398,89 @@ Item {
             } finally {
                 testContext.useScanListStarter(null);
                 bundleStarter.real = null;
+            }
+        }
+
+        // Gate r3 H5: a companion refused only at start, past the preflight (its
+        // target CSV gone, found by preparing it), is the list Edit source
+        // opens, from the start result's uid; Retry still starts the bundle.
+        function test_late_scan_refusal_edits_the_companion_it_names() {
+            verify(scanLists.add({name: "Night scan", sourceType: "usb", entries: [
+                {kind: "freq", name: "Simplex", protocol: "p25", freqMhz: "851.5", enabled: true}]}));
+            var primary = scanLists.count - 1;
+            var primaryUid = scanLists.get(primary).uid;
+            verify(scanLists.add({name: "Low band", sourceType: "usb", entries: [
+                {kind: "freq", name: "Repeater", protocol: "p25", freqMhz: "852.5", enabled: true}]}));
+            var companion = scanLists.get(scanLists.count - 1).uid;
+            bundleStarter.real = scanListStarter;
+            bundleStarter.answer = ({});
+            bundleStarter.startAnswer = {ok: false, started: false, error: "“Low band”: the selected target CSV is unavailable.",
+                category: "item", uid: companion, warnings: [], args: [], targetCount: 0};
+            testContext.useScanListStarter(bundleStarter);
+            try {
+                app.startScanBundle(primary, [companion]);
+                compare(decoderHost.sessionState, 0);
+                compare(app.startError, "“Low band”: the selected target CSV is unavailable.");
+                compare(app.attemptedSource.uid, primaryUid, "Retry starts the bundle");
+                app.editFailedSource();
+                verify(app.scanListOpen);
+                compare(findChild(app, "scanListScreen").editUid, companion, "Edit opens the list refused");
+            } finally {
+                app.scanListOpen = false;
+                testContext.useScanListStarter(null);
+                bundleStarter.startAnswer = null;
+                bundleStarter.real = null;
+            }
+        }
+
+        // Gate r3 H6: an app receiver unplugged during the session (the run
+        // ends with no input failure, Home shows the lost-receiver notice):
+        // Edit source opens the Receiver sheet; a later start's refusal wins.
+        function test_unplugged_app_receiver_edits_the_receiver() {
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: "C"}));
+            app.startSystem(addSaved({}));
+            testContext.setLifecyclePhase(2);
+            testContext.setReceiverHealth("lost", "usb");
+            try {
+                testContext.setLifecyclePhase(0);
+                tryCompare(app, "receiverNoticeShown", true);
+                compare(decoderHost.inputFailureKind || 0, 0, "no input failure");
+                compare(app.failureRepair(), "receiver");
+                app.editFailedSource();
+                compare(app.currentTab, 2, "Settings");
+                tryCompare(findChild(findChild(app, "idleSettingsScreen"), "appReceiverSheet"), "visible", true);
+                findChild(findChild(app, "idleSettingsScreen"), "appReceiverSheet").visible = false;
+                app.currentTab = 0;
+                // A newer start the system's own settings refuse is the item's.
+                app.startSystem(addSaved({freqMhz: "x"}));
+                verify(app.startError.length > 0);
+                compare(app.failureRepair(), "item");
+            } finally {
+                testContext.setReceiverHealth("ok", "");
+            }
+        }
+
+        // Gate r3 H7: the failure card names the receiver the USB request
+        // named: an As saved RTL-SDR system whose app-wide Extra decoder
+        // arguments open an Airspy waits for, and is reported as, the Airspy;
+        // Retry and Edit keep the system as saved.
+        function test_failure_card_names_the_receiver_requested() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No receiver attached");
+            prefs.extraArgs = "-i airspy:145M";
+            try {
+                var row = addSaved({});
+                app.startSystem(row);
+                verify(app.awaitingUsbAccess);
+                compare(testContext.lastDeviceAccess().source, "airspy", "the request");
+                compare(app.attemptedSource.system.sourceType, "airspy", "the card's receiver");
+                compare(app.sourceLabel(), "Airspy R2 / Mini");
+                compare(app.attemptedSource.input.sourceType, "usb", "the attempt as given");
+                testContext.setLifecycleFailureKind(10);
+                compare(app.receiverStartFailure(false), "Airspy needs USB permission again, so the session was not started. Tap Retry, then allow access when asked.");
+            } finally {
+                prefs.extraArgs = "";
+                testContext.setLifecycleFailureKind(0);
             }
         }
 
