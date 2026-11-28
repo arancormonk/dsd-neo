@@ -388,17 +388,6 @@ p25p2_sccb_matches_current_site(const dsd_state* state, int rfssid, int siteid) 
     return 1;
 }
 
-static int
-p25p2_sccb_implicit_channel_b_valid(int bridged_p1, int channel1, int channel2, int sysclass2) {
-    if (channel2 == channel1 || channel2 == 0xFFFF) {
-        return 0;
-    }
-    if (bridged_p1) {
-        return channel2 != 0;
-    }
-    return sysclass2 != 0;
-}
-
 /*
  * Seed the low scan-list slots with secondary control channels announced for the current site.
  *
@@ -2504,7 +2493,7 @@ p25p2_vpdu_iter_block_22(p25p2_vpdu_ctx* ctx) {
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
-            p25_store_site_network_active(state, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
+            p25_store_site_network_active(state, (uint16_t)lsysid, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
             state->p2_siteid = siteid;
             state->p2_rfssid = rfssid;
             // Promote any matching IDENs to trusted on site identification
@@ -2555,7 +2544,7 @@ p25p2_vpdu_iter_block_23(p25p2_vpdu_ctx* ctx) {
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
-            p25_store_site_network_active(state, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
+            p25_store_site_network_active(state, (uint16_t)lsysid, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
             state->p2_siteid = siteid;
             state->p2_rfssid = rfssid;
             p25_confirm_idens_for_current_site(state);
@@ -3190,14 +3179,16 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
     UNUSED4(type, mac_res, len_c, slot);
 
     if (MAC[1 + len_a] == 0x79) {
-        int bridged_p1 = p25p2_vpdu_is_bridged_p1(ctx);
         int rfssid = MAC[2 + len_a];
         int siteid = MAC[3 + len_a];
         int channel1 = (MAC[4 + len_a] << 8) | MAC[5 + len_a];
         int sysclass1 = MAC[6 + len_a];
         int channel2 = (MAC[7 + len_a] << 8) | MAC[8 + len_a];
         int sysclass2 = MAC[9 + len_a];
-        int channel2_valid = p25p2_sccb_implicit_channel_b_valid(bridged_p1, channel1, channel2, sysclass2);
+        const int channel1_valid = p25_sccb_channel_set_valid((uint16_t)channel1, (uint8_t)sysclass1);
+        /* A filler set repeating channel A adds nothing. */
+        const int channel2_valid = p25_sccb_channel_set_valid((uint16_t)channel2, (uint8_t)sysclass2)
+                                   && !(channel1_valid && channel2 == channel1);
         long int freq1 = 0;
         long int freq2 = 0;
         // state->p2_is_lcch == 1
@@ -3205,21 +3196,25 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
         DSD_FPRINTF(stderr, "  RFSS[%03d] SITE ID [%03d] CHAN1 [%04X] SSC [%02X] CHAN2 [%04X] SSC [%02X]", rfssid,
                     siteid, channel1, sysclass1, channel2, sysclass2);
 
-        freq1 = process_channel_to_freq(opts, state, channel1);
+        if (channel1_valid) {
+            freq1 = process_channel_to_freq(opts, state, channel1);
+        }
         if (channel2_valid) {
             freq2 = process_channel_to_freq(opts, state, channel2);
         }
         if (p25p2_vpdu_system_tables_writable(ctx)) {
-            (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel1, (uint8_t)rfssid, (uint8_t)siteid,
-                                                    (uint8_t)sysclass1);
+            if (channel1_valid) {
+                (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel1, (uint8_t)rfssid,
+                                                        (uint8_t)siteid, (uint8_t)sysclass1);
+            }
             if (channel2_valid) {
                 (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel2, (uint8_t)rfssid,
                                                         (uint8_t)siteid, (uint8_t)sysclass2);
             }
-            const long scc_freqs[2] = {freq1, freq2};
+            const long scc_freqs[2] = {freq1, freq2}; /* 0 for a set not valid: the seeding skips it */
 
             // Place the CC freq in an empty low scan-list slot so rotating CCs can be hunted without a user LCN list
-            p25p2_seed_secondary_lcn_fallback(opts, state, rfssid, siteid, scc_freqs, channel2_valid ? 2 : 1);
+            p25p2_seed_secondary_lcn_fallback(opts, state, rfssid, siteid, scc_freqs, 2);
         }
     }
 

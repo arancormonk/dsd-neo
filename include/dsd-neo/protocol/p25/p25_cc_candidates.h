@@ -145,10 +145,20 @@ void p25_nb_tick(dsd_state* state);
 /** Store System Service Broadcast masks and request priority. */
 void p25_store_system_service_broadcast(dsd_state* state, uint32_t available, uint32_t supported,
                                         uint8_t request_priority);
+/**
+ * Whether one set of an implicit Secondary Control Channel Broadcast names a secondary control channel: a service
+ * class of $00 marks the set not valid (TIA-102.AABC-D 6.2.16, TIA-102.AABF-D 7.3.14), and 0xFFFF is no channel.
+ */
+int p25_sccb_channel_set_valid(uint16_t channel, uint8_t ssc);
 /** Store current-site Location Registration Area. */
 void p25_store_site_lra(dsd_state* state, uint8_t lra);
-/** Store current-site network-active/failsoft status. */
-void p25_store_site_network_active(dsd_state* state, uint8_t network_active);
+/**
+ * Store current-site network-active/failsoft status from an RFSS Status broadcast naming @p sysid.
+ *
+ * The flag is kept only for the system the decoder holds: with no SYSID learned yet, or another one, it is cleared,
+ * never attributed to a system that did not send it.
+ */
+void p25_store_site_network_active(dsd_state* state, uint16_t sysid, uint8_t network_active);
 /** Store protected control-channel broadcast metadata without changing call protection state. */
 void p25_store_protected_control_channel(dsd_state* state, uint8_t algid);
 

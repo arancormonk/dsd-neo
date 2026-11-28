@@ -383,8 +383,8 @@ test_mbt(void) {
     mbt[4] |= 0x10; // A: active network connection (TIA-102.AABC-D Fig. 6.2.15-2)
     (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
     rc |= expect_int("mbt rfss notes", g_notes, 1);
-    rc |= expect_int("mbt rfss network active valid", g_state.p25_site_network_active_valid, 1);
-    rc |= expect_int("mbt rfss network active", g_state.p25_site_network_active, 1);
+    /* No SYSID learned yet: the flag waits for the system to be known. */
+    rc |= expect_int("mbt rfss network active not before the system", g_state.p25_site_network_active_valid, 0);
     rc |= expect_int("mbt rfss lra valid", g_state.p25_site_lra_valid, 1);
     rc |= expect_int("mbt rfss lra", g_state.p25_site_lra, 0x01);
     rc |= expect_site("mbt rfss site", "SYS 1A3 \xC2\xB7 RFSS 2 \xC2\xB7 Site 3");
@@ -393,6 +393,17 @@ test_mbt(void) {
     rc |= expect_int("mbt network notes", g_notes, 2);
     rc |= expect_site("mbt rfss then network", "WACN BEE00 \xC2\xB7 SYS 1A3 \xC2\xB7 RFSS 2 \xC2\xB7 Site 3");
     rc |= expect_int("decoder keeps its own system", (long)g_state.p2_sysid, 0x1A3);
+    mbt_rfss(mbt, 0x1A3, 2, 3);
+    mbt[4] |= 0x10;
+    (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
+    rc |= expect_int("mbt rfss network active valid", g_state.p25_site_network_active_valid, 1);
+    rc |= expect_int("mbt rfss network active", g_state.p25_site_network_active, 1);
+    // Another system's RFSS status leaves the decoder's site alone but drops the flag it would otherwise vouch for.
+    mbt_rfss(mbt, 0x3C5, 6, 7);
+    mbt[4] |= 0x10;
+    (void)p25_decode_pdu_trunking(&g_opts, &g_state, mbt, sizeof(mbt));
+    rc |= expect_int("foreign-system mbt drops the flag", g_state.p25_site_network_active_valid, 0);
+    rc |= expect_int("foreign-system mbt keeps the site", (long)g_state.p2_rfssid, 2);
 
     // A network status of another system replaces the record whole.
     mbt_network(mbt, 0xBEE00, 0x2B4);

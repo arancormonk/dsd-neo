@@ -132,8 +132,9 @@ p25_store_site_lra(dsd_state* state, uint8_t lra) {
 }
 
 void
-p25_store_site_network_active(dsd_state* state, uint8_t network_active) {
+p25_store_site_network_active(dsd_state* state, uint16_t sysid, uint8_t network_active) {
     (void)state;
+    (void)sysid;
     (void)network_active;
 }
 

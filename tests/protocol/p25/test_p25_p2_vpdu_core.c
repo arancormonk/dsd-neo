@@ -520,6 +520,8 @@ expect_metadata_only_state(const char* tag, const dsd_opts* opts, const dsd_stat
 /* 1 while run_sccb_tsbk_candidate_case() runs: the case's octets are a Phase 1 TSBK in MAC form, decoded as the TSBK
    decoder hands it over (process_MAC_VPDU_bridged_p1()), not a FACCH MAC PDU. */
 static int g_sccb_case_is_tsbk;
+/* 1 while a case needs IDEN 0 too (851.000 MHz, as IDEN 1). */
+static int g_sccb_seed_iden0;
 
 static int
 run_sccb_candidate_case(const unsigned char* mac_bytes, int current_rfss, int current_site, long* out_freqs,
@@ -539,6 +541,10 @@ run_sccb_candidate_case(const unsigned char* mac_bytes, int current_rfss, int cu
     state->p25_iden_fdma[iden].base_freq = 851000000 / 5;
     state->p25_iden_fdma[iden].populated = 1;
     state->p25_chan_tdma_explicit[iden] = 1;
+    if (g_sccb_seed_iden0) {
+        state->p25_iden_fdma[0] = state->p25_iden_fdma[iden];
+        state->p25_chan_tdma_explicit[0] = 1;
+    }
     state->p2_rfssid = current_rfss;
     state->p2_siteid = current_site;
 
@@ -2860,8 +2866,8 @@ run_cases(void) {
         rc |= expect_eq_long("p1_bridge_sccb_explicit_downlink", freqs[0], 851000000 + 10 * 100 * 125);
     }
 
-    // Case 8: P1-bridged SCCB implicit keeps channel B even when SSC B is zero.
-    {
+    // Case 8: P1-bridged SCCB implicit: a service class of $00 marks channel B not valid (TIA-102.AABC-D 6.2.16).
+    for (int ssc_b = 0; ssc_b <= 1; ssc_b++) {
         unsigned char mac[24];
         long freqs[4] = {0};
         DSD_MEMSET(mac, 0, sizeof mac);
@@ -2874,12 +2880,41 @@ run_cases(void) {
         mac[6] = 0x01; // SSC A
         mac[7] = 0x10; // CHAN2 0x1005
         mac[8] = 0x05;
-        mac[9] = 0x00; // SSC B zero is still a valid bridged P1 channel B
+        mac[9] = (unsigned char)ssc_b; // SSC B
 
         int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, NULL, NULL, NULL, NULL, 0);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_count", count, 2);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_ch1", freqs[0], 851000000 + 10 * 100 * 125);
-        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_ch2", freqs[1], 851000000 + 5 * 100 * 125);
+        rc |= expect_eq_long(ssc_b ? "p1_bridge_sccb_implicit_ssc_count" : "p1_bridge_sccb_implicit_zero_ssc_count",
+                             count, ssc_b ? 2 : 1);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_ch1", freqs[0], 851000000 + 10 * 100 * 125);
+        rc |= expect_eq_long(ssc_b ? "p1_bridge_sccb_implicit_ch2" : "p1_bridge_sccb_implicit_zero_ssc_no_ch2",
+                             freqs[1], ssc_b ? 851000000 + 5 * 100 * 125 : 0);
+    }
+
+    // Case 8b: the same rule for channel A; channel B 0x0000 with a service class is IDEN 0 channel 0.
+    {
+        unsigned char mac[24];
+        long freqs[4] = {0};
+        int lcn_count = 0;
+        long lcn_freqs[3] = {0};
+        DSD_MEMSET(mac, 0, sizeof mac);
+        mac[0] = 0x07;
+        mac[1] = 0x79;
+        mac[2] = 0x02; // RFSS
+        mac[3] = 0x03; // SITE
+        mac[4] = 0x10; // CHAN1 0x100A
+        mac[5] = 0x0A;
+        mac[6] = 0x00; // SSC A $00: not valid
+        mac[7] = 0x00; // CHAN2 0x0000
+        mac[8] = 0x00;
+        mac[9] = 0x01; // SSC B
+
+        g_sccb_seed_iden0 = 1;
+        int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, NULL, NULL, &lcn_count, lcn_freqs, 3);
+        g_sccb_seed_iden0 = 0;
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_zero_ssc_a_count", count, 1);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_channel_zero_b", freqs[0], 851000000);
+        rc |= expect_true("p1_bridge_sccb_implicit_zero_ssc_a_not_seeded",
+                          lcn_freqs[1] != 851000000 + 10 * 100 * 125 && lcn_freqs[2] != 851000000 + 10 * 100 * 125);
     }
 
     rc |= run_bridged_sccb_explicit_layout_case();

@@ -786,8 +786,12 @@ p25_lcw_handle_format_61(p25_lcw_ctx* ctx) {
     uint8_t ssc_b = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH A %04X SSC %02X CH B %04X SSC %02X", rfssid, siteid, channel_a, ssc_a,
                 channel_b, ssc_b);
-    (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_a, rfssid, siteid, ssc_a);
-    if (channel_b != channel_a && channel_b != 0xFFFFU && ssc_b != 0U) {
+    const int valid_a = p25_sccb_channel_set_valid(channel_a, ssc_a);
+    if (valid_a) {
+        (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_a, rfssid, siteid, ssc_a);
+    }
+    /* A filler set repeating channel A adds nothing. */
+    if (p25_sccb_channel_set_valid(channel_b, ssc_b) && !(valid_a && channel_b == channel_a)) {
         (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_b, rfssid, siteid, ssc_b);
     }
 }
@@ -885,9 +889,13 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
     uint8_t rfssid = (uint8_t)convert_bits_into_output(&ctx->bits[32], 8);
     uint8_t siteid = (uint8_t)convert_bits_into_output(&ctx->bits[40], 8);
     uint16_t channelr = (uint16_t)convert_bits_into_output(&ctx->bits[48], 16);
-    uint8_t ssc = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
-    DSD_FPRINTF(stderr, " - LRA %02X RFSS %d Site %d CH-T %04X CH-R %04X SSC %02X", lra, rfssid, siteid, channelt,
-                channelr, ssc);
+    /* Octet 8 is the C/F/V/A flags and reserved bits, not a service class (TIA-102.AABF-D 7.3.25). */
+    uint8_t cfva = (uint8_t)convert_bits_into_output(&ctx->bits[64], 4);
+    DSD_FPRINTF(stderr, " - LRA %02X RFSS %d Site %d CH-T %04X CH-R %04X", lra, rfssid, siteid, channelt, channelr);
+    char cfva_text[96];
+    if (p25_format_adjacent_cfva(cfva, cfva_text, sizeof cfva_text) > 0U) {
+        DSD_FPRINTF(stderr, " %s", cfva_text);
+    }
     (void)process_channel_to_freq(ctx->opts, ctx->state, channelr);
     uint16_t sysid = ctx->state ? (uint16_t)ctx->state->p2_sysid : 0U;
     const p25_neighbor_channel_announcement_t announcement = {
@@ -896,7 +904,9 @@ p25_lcw_handle_format_67(p25_lcw_ctx* ctx) {
         .rfss = rfssid,
         .site = siteid,
         .lra = lra,
+        .cfva = cfva,
         .lra_valid = 1U,
+        .cfva_valid = 1U,
     };
     (void)p25_announce_neighbor_channel(ctx->opts, ctx->state, &announcement);
 }

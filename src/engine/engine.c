@@ -2616,6 +2616,7 @@ no_carrier_clear_stale_p25_return_hints_after_generic_activity(const dsd_opts* o
         state->p2_cc = 0;
         state->p2_wacn = 0;
         state->p2_sysid = 0;
+        state->p25_site_network_active_valid = 0; // stored under the SYSID just forgotten
     }
     dsd_state_forget_p2_proof(state);
     state->p2_rfssid = 0;

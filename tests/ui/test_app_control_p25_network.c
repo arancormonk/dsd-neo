@@ -11,6 +11,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <stdint.h>
@@ -112,6 +113,12 @@ main(void) {
     assert(dsd_app_p25_neighbors(&s, n, 2) == 2);
     assert(n[1].last_seen == 1 && !n[1].is_current_cc && !n[1].is_candidate);
     assert(strcmp(n[1].cfva_text, "?") == 0);
+    /* The longest flag text (C, F and A set, V clear: "last known") fits whole. */
+    s.p25_nb_entries[2].cfva = 0x0D;
+    assert(dsd_app_p25_neighbors(&s, n, 1) == 1);
+    char full[128];
+    assert(p25_format_adjacent_cfva(0x0D, full, sizeof full) == 4U && strlen(full) >= 48U);
+    assert(strcmp(n[0].cfva_text, full) == 0);
     s.p25_nb_count = 1000000;
     assert(dsd_app_p25_neighbors(&s, n, 2) == 2);
     dsd_app_p25_patch p[DSD_P25_PATCH_MAX];

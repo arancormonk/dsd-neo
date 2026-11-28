@@ -207,6 +207,20 @@ test_lcw_secondary_cc_implicit_resolves_and_filters(void) {
     p25_lcw(&opts, &state, bits, 0);
 
     rc |= expect_eq_int("sccb implicit foreign filtered", state.p25_secondary_cc_count, 2);
+
+    /* A set with service class $00 is not valid (TIA-102.AABF-D 7.3.14); channel B repeating that A is B's own. */
+    DSD_MEMSET(&state, 0, sizeof state);
+    seed_fdma_iden(&state, 1, 851000000L, 100);
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1010);
+    put_bits(bits, 40, 8, 0x00);
+    put_bits(bits, 48, 16, 0x1010);
+    put_bits(bits, 64, 8, 0x32);
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("sccb implicit zero ssc a count", state.p25_secondary_cc_count, 1);
+    rc |= expect_eq_int("sccb implicit b repeating an invalid a ssc", state.p25_secondary_cc_entries[0].ssc, 0x32);
     return rc;
 }
 
@@ -275,7 +289,7 @@ test_lcw_adjacent_site_implicit_and_explicit(void) {
     put_bits(bits, 32, 8, 6);
     put_bits(bits, 40, 8, 8);
     put_bits(bits, 48, 16, 0x1001);
-    put_bits(bits, 64, 8, 0x99);
+    put_bits(bits, 64, 8, 0x90); // C/F/V/A = %1001 (TIA-102.AABF-D 7.3.25), reserved bits clear
     p25_lcw(&opts, &state, bits, 0);
 
     const p25_nb_entry_t* explicit_entry = find_neighbor(&state, 6, 8);
@@ -285,7 +299,8 @@ test_lcw_adjacent_site_implicit_and_explicit(void) {
         rc |= expect_eq_long("adj explicit freq", explicit_entry->freq, 851062500L);
         rc |= expect_eq_int("adj explicit lra", explicit_entry->lra, 0x45);
         rc |= expect_eq_int("adj explicit lra valid", explicit_entry->lra_valid, 1);
-        rc |= expect_eq_int("adj explicit cfva not valid", explicit_entry->cfva_valid, 0);
+        rc |= expect_eq_int("adj explicit cfva", explicit_entry->cfva, 0x09);
+        rc |= expect_eq_int("adj explicit cfva valid", explicit_entry->cfva_valid, 1);
     }
     return rc;
 }

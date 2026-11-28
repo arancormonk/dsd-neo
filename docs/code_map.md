@@ -1640,7 +1640,10 @@ TDMA flags, the IDEN tables, the band plan, the explicit TDMA channel flags, the
 channel map, and what `p25_update_system_identity()` drops with the IDEN tables on a change of system: the pending
 announcements, which resolve against whatever IDEN tables the state holds, the secondary control channels and the
 site's protection, services, LRA and network-active broadcasts) is `dsd_p25_site_snapshot` in
-`src/engine/p25_site_snapshot.{c,h}`, which Signal search also saves once per session (see Signal search). The channel
+`src/engine/p25_site_snapshot.{c,h}`, which Signal search also saves once per session (see Signal search). The
+network-active (active/failsoft) flag comes only from the RFSS Status TSBK, MBT and MAC broadcasts, and only for the
+SYSID the decoder holds (`p25_store_site_network_active()`); a change or loss of that SYSID, another system's RFSS
+Status, and an RFSS Status LC (which carries no flag) clear it. The channel
 map row 0, which `trunk_chan_map_used[]` never lists, is saved and restored on its own (`chan_map_zero`), so P25 IDEN 0
 channel 0 never reaches another target. A Tier III RadioReference file's key-0 control-channel rows also fill channel 0
 of the shared map, so in one session that decodes both DMR and P25, a P25 grant for channel 0 can resolve to that row
@@ -14515,8 +14518,8 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   (`process_MAC_VPDU_crc()`): its grants and voice still act, but its system broadcasts change no system state
   (`p25p2_vpdu_system_tables_writable()`): the network status's WACN/SYSID/NAC and control channel anchor, the RFSS
   status's site, LRA and IDEN trust promotion, the IDEN updates (0x73/0x74/0x7D/0xF3) with their trust and the
-  pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79/0x69: site fill-in,
-  candidates, pending announcements, scan-list fallback), the adjacent-status neighbours, the system service broadcast
+  pending announcements they resolve, the secondary control channel broadcasts (0xE9/0x79: site fill-in,
+  candidates, pending announcements, scan-list fallback; 0x69 is decoded only for a Phase 1 TSBK), the adjacent-status neighbours, the system service broadcast
   (0x78), the time and date announcement (0x75) and the protection parameters (bridged 0x7F); so it proves no NAC
   either. Nor does it change the unit and group tables (`p25p2_vpdu_network_table_writable()`): no patch (the Motorola
   regroup Add/Delete 0x81/0x89 and Extended Function create/cancel 0x84, the Harris regroup with its KEY context 0xB0,

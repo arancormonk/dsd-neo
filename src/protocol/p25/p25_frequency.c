@@ -488,6 +488,9 @@ p25_update_system_identity(dsd_state* state, unsigned long long wacn, unsigned l
     }
     /* Patches are another system's too: a table owned by another system goes (dsd_p25_patch_note_system()). */
     (void)dsd_p25_patch_note_system(state, (uint32_t)wacn, (uint16_t)sysid);
+    /* The network-active flag belongs to the SYSID it was stored under (p25_store_site_network_active()), learned or
+       replaced alike. */
+    state->p25_site_network_active_valid = 0;
     const int was_known = state->p2_wacn != 0 || state->p2_sysid != 0;
     if (was_known) {
         p25_reset_iden_tables(state);
