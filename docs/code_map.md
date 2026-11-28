@@ -26397,7 +26397,9 @@ operand as glibc does: where the decoder's getopt stops at the first operand (MS
 `-i` after one (`capture.mbe -r`) skips these checks though the decoder never reads it, so it opens the saved receiver
 unchecked, as main always did (documented limit, R26); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
-receiver the app builds (R22), the saved one in that case; no argv is read for them. A Resume of a paused Signal
+receiver the app builds (R22), the saved one in that case; no argv is read for them. A saved system a running Signal search hands off to is refused on the search screen, before the search stops, by
+the start's own receiver checks (`startRefusal()` in `leaveSearchFor()`, PR follow-up), and checked again at its start.
+A Resume of a paused Signal
 search checks its ranges against the receiver the running session opened, as the engine snapshot names it
 (`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
 `signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
@@ -26408,7 +26410,8 @@ when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, com
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
 for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; before it, any CSV list's
-file is checked as the start checks it, library membership and a regular file, `csvSelectionError()`, PR follow-up; a start's preparation reads
+file is checked as the start checks it, library membership and a regular file, `csvSelectionError()`, while the lists
+are collected and before the TETRA probe or any read opens it (a stale path may name a FIFO), PR follow-up; a start's preparation reads
 its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f, a non-Airspy list's only
 once its arguments build, `CsvTargetsOnce`, r5m), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
 only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
