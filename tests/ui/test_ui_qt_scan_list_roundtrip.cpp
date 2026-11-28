@@ -364,7 +364,6 @@ checkAnalogRateDiagnostic(const QTemporaryDir& dir) {
 static void
 checkAppReceiver() {
     AppPrefs prefs;
-    const QVariantMap before = prefs.appReceiver();
     const auto freqEntry = [](const QString& uid, const QString& protocol, const QString& mhz) {
         return QVariantMap{{"uid", uid}, {"kind", "freq"}, {"protocol", protocol}, {"freqMhz", mhz}, {"enabled", true}};
     };
@@ -438,7 +437,13 @@ checkAppReceiver() {
     const QVariantMap damaged = starter.validate(usb);
     check(!damaged.value("ok").toBool() && damaged.value("category") == "receiver");
     check(starter.startLists({usb, tcp}, nullptr).value("category") == "receiver");
-    prefs.setAppReceiver(before);
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
+                     AppPrefs::settingsApplication());
+    for (const char* key :
+         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
+        stored.remove(QLatin1String(key));
+    }
+    check(prefs.appReceiver().value("kind").toString().isEmpty() && !prefs.appReceiver().value("damaged").toBool());
 }
 
 /* Issue #708: a scan list's start asks the call recording store for the list's folder before the host starts, names

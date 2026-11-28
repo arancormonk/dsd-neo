@@ -571,17 +571,18 @@ class SessionArgsBuilder : public QObject {
     void extraArgsSetPrerollChanged();
 
   private:
-    QStringList buildArgs(const QVariantMap& system, SessionArgsError* error,
-                          const QString& recordingFolder = QString(), bool recordingUnavailable = false) const;
+    /* @p prefs: the operation's one snapshot, its recording folder set by the caller. */
+    QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const;
     /* @p system with the app receiver of @p prefs applied and, for a Signal search, its ranges. */
     QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
     /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight
        refusal, its own sentence. */
-    QVariantMap verdict(SessionArgsError error, const QVariantMap& system) const;
+    static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs);
     /* start()'s build: with the session's call recording folder when @p host can record it (@p recording set, the
        folder's session begun). @p channelsUid: prepareDmrChannels()' answer for a saved system's start, else empty. */
-    QStringList buildForStart(const QVariantMap& system, const DecoderHost* host, const QString& kind,
-                              SessionArgsError* error, bool* recording, QString* channelsUid) const;
+    QStringList buildForStart(const QVariantMap& system, const SessionArgPrefs& prefs, const DecoderHost* host,
+                              const QString& kind, SessionArgsError* error, bool* recording,
+                              QString* channelsUid) const;
     /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
        drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
        on without the channels, and a notice (json_store_post_notice()) says so.

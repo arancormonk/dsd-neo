@@ -23,6 +23,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -248,7 +249,6 @@ test_saved_system(dsd_qt::AppPrefs& prefs, Sessions& sessions) {
    Airspy its own settings, its tee off when they leave it out. The start result names the receiver its argv runs on. */
 void
 test_app_receiver(dsd_qt::AppPrefs& prefs) {
-    const QVariantMap before = prefs.appReceiver();
     const bool biasBefore = prefs.biasTee();
     dsd_qt::SessionArgsBuilder builder(&prefs);
     const QVariantMap system{
@@ -289,7 +289,25 @@ test_app_receiver(dsd_qt::AppPrefs& prefs) {
            airspy.opts->airspy.bias_tee == 0 && airspy.opts->airspy.lna_gain == 7);
     expect("the result names the Airspy", result.value("receiver").toMap().value("airspy").toMap().value("serial")
                                               == QStringLiteral("3A2B4C5D6E7F8091"));
-    prefs.setAppReceiver(before);
+
+    // Any Airspy names its empty serial last: the extra option's --airspy-serial picks no device.
+    expect("any Airspy is chosen", prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    Host anyHost;
+    result = builder.start(system, &anyHost, QStringLiteral("explore"));
+    Decoder any;
+    expect("the any-Airspy start runs", result.value("started").toBool() && parse(anyHost.argv, any));
+    expect("on any Airspy, not the extra option's",
+           QString::fromUtf8(any.opts->airspy.serial).isEmpty()
+               && QString::fromUtf8(any.opts->audio_in_dev) == QStringLiteral("airspy"));
+    expect("the result names any Airspy",
+           result.value("receiver").toMap().value("airspy").toMap().value("serial").toString().isEmpty());
+
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                     dsd_qt::AppPrefs::settingsApplication());
+    for (const char* key :
+         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
+        stored.remove(QLatin1String(key));
+    }
     prefs.setBiasTee(biasBefore);
 }
 

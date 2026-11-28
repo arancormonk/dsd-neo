@@ -134,6 +134,36 @@ app_receiver_airspy_error(const QVariantMap& airspy) {
 }
 
 QVariantMap
+app_receiver_airspy_defaults() {
+    dsd_airspy_config d;
+    dsd_airspy_config_defaults(&d);
+    const char* modes[] = {"sensitivity", "linearity", "manual"};
+    const int mode = d.gain_mode >= 0 && d.gain_mode <= 2 ? d.gain_mode : 0;
+    return {{QStringLiteral("sample_rate"), QString::number(d.sample_rate)},
+            {QStringLiteral("gain_mode"), QString::fromLatin1(modes[mode])},
+            {QStringLiteral("sensitivity_gain"), QString::number(d.sensitivity_gain)},
+            {QStringLiteral("linearity_gain"), QString::number(d.linearity_gain)},
+            {QStringLiteral("lna_gain"), QString::number(d.lna_gain)},
+            {QStringLiteral("mixer_gain"), QString::number(d.mixer_gain)},
+            {QStringLiteral("vga_gain"), QString::number(d.vga_gain)},
+            {QStringLiteral("lna_agc"), QString::number(d.lna_agc)},
+            {QStringLiteral("mixer_agc"), QString::number(d.mixer_agc)},
+            {QStringLiteral("bias_tee"), QString::number(d.bias_tee)}};
+}
+
+bool
+app_receiver_airspy_tunes(quint32 hz) {
+    return hz >= kAppReceiverAirspyMinHz && hz <= kAppReceiverAirspyMaxHz;
+}
+
+QString
+app_receiver_airspy_range_text(const QString& subject) {
+    return QStringLiteral("%1 is outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver, or a frequency "
+                          "in that range.")
+        .arg(subject);
+}
+
+QVariantMap
 app_receiver_airspy_canonical(const QVariantMap& airspy) {
     QVariantMap out;
     for (const QString& key : app_receiver_airspy_keys()) {

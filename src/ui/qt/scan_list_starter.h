@@ -19,6 +19,7 @@ class SavedSystemsModel;
 class DecryptionProfileProvider;
 class DecoderHost;
 class RecordingSessions;
+struct SessionArgPrefs;
 
 /**
  * @brief The file name, without ".csv", a manual scan list's generated targets are written under (issue #697): the
@@ -127,17 +128,16 @@ class ScanListStarter : public QObject {
   private:
     QVariantList resolveSystems(const QVariantMap& list, QString* error) const;
     bool resolveEntryProfiles(QVariantMap& prepared, QString* error) const;
-    /* @p recordingFolder / @p recordingUnavailable: SessionArgPrefs::recordingFolder / recordingUnavailable. */
+    /* @p prefs: the public operation's one snapshot (issue #924), its recording folder set for a recording start. */
     /* @p companionPaths: the target CSVs of the other lists a session started from @p list scans (issue #697), each
        one more --trunk-scan after the list's own. The result's "csvPath" is the list's own CSV. */
     /* @p listNumber: the list's number in the session, which names its CSV when its own name gives nothing. */
     /* @p tetraTargets: whether the session it starts has a TETRA DMO target in any list (sessionHasTetra()), so App
        default runs at 72 kHz and another explicit bandwidth is refused (issue #890, D3). */
-    QVariantMap prepare(const QVariantMap& list, bool materialize, bool tetraTargets,
-                        const QString& recordingFolder = QString(), bool recordingUnavailable = false,
+    QVariantMap prepare(const QVariantMap& list, const SessionArgPrefs& prefs, bool materialize, bool tetraTargets,
                         const QStringList& companionPaths = QStringList(), int listNumber = 1) const;
-    QVariantMap prepareCsv(const QVariantMap& list, bool materialize, bool tetraTargets, const QString& recordingFolder,
-                           bool recordingUnavailable, const QStringList& companionPaths, int listNumber) const;
+    QVariantMap prepareCsv(const QVariantMap& list, const SessionArgPrefs& prefs, bool materialize, bool tetraTargets,
+                           const QStringList& companionPaths, int listNumber) const;
     /* Whether any list of @p lists has a TETRA DMO target (hasTetraTargets()): the whole session's rate follows it. */
     bool sessionHasTetra(const QVariantList& lists) const;
     /* Issue #697: an imported target CSV copied to the list's own file (scan_list_csv_path()), its companions still
@@ -145,19 +145,21 @@ class ScanListStarter : public QObject {
     static QString listCopyOf(const QVariantMap& list, const QString& source, int listNumber);
     /* start()'s prepare: with the list's call recording folder when @p host can record it (@p recording set, the
        folder's session begun). */
-    QVariantMap prepareForStart(const QVariantMap& list, const DecoderHost* host, bool* recording,
-                                const QStringList& companionPaths, bool tetraTargets) const;
+    QVariantMap prepareForStart(const QVariantMap& list, const SessionArgPrefs& prefs, const DecoderHost* host,
+                                bool* recording, const QStringList& companionPaths, bool tetraTargets) const;
     /* Start the first of @p lists with @p companionPaths, the others' CSVs, built already; held on @p holdTargetId
        when it is not empty. */
-    QVariantMap startPrepared(const QVariantList& lists, DecoderHost* host, const QStringList& companionPaths,
-                              const QString& holdTargetId = QString()) const;
+    QVariantMap startPrepared(const QVariantList& lists, const SessionArgPrefs& prefs, DecoderHost* host,
+                              const QStringList& companionPaths, const QString& holdTargetId = QString()) const;
     /* Hold the decryption profiles @p list's entries use for the session. */
     void retainProfiles(const QVariantMap& list) const;
     /* startLists()' checks before anything is written: each list's own, then whether it joins the first. Their
        warnings, each named by its list, go to @p warnings. */
-    QString checkLists(const QVariantList& lists, bool tetraTargets, QStringList* warnings) const;
+    QString checkLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
+                       QStringList* warnings) const;
     /* Write each list's CSV (@p paths, in order) and check them together; @p total is their target count. */
-    QString materializeLists(const QVariantList& lists, bool tetraTargets, QStringList* paths, int* total) const;
+    QString materializeLists(const QVariantList& lists, const SessionArgPrefs& prefs, bool tetraTargets,
+                             QStringList* paths, int* total) const;
     /* The recording session prepareForStart() began ends when the start did not happen and no session runs. */
     void endUnstartedRecording(bool recording, bool started, const DecoderHost* host) const;
     /* Whether the imported target CSV at @p path has a tetra-dmo-conventional row (hasTetraTargets()), read once per

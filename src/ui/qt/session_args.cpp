@@ -279,30 +279,11 @@ append_squelch_default_args(QStringList& args, const SessionArgPrefs& prefs) {
     args << QStringLiteral("--squelch-analog-default") << setting;
 }
 
-/* The engine's default for Airspy setting @p key (dsd_airspy_config_defaults()), as an option value; empty for the
-   serial, whose default is the first Airspy. */
-QString
-airspy_default_value(const QString& key) {
-    dsd_airspy_config d;
-    dsd_airspy_config_defaults(&d);
-    const char* modes[] = {"sensitivity", "linearity", "manual"};
-    const QVariantMap defaults{{QStringLiteral("sample_rate"), d.sample_rate},
-                               {QStringLiteral("gain_mode"), QString::fromLatin1(modes[d.gain_mode])},
-                               {QStringLiteral("sensitivity_gain"), d.sensitivity_gain},
-                               {QStringLiteral("linearity_gain"), d.linearity_gain},
-                               {QStringLiteral("lna_gain"), d.lna_gain},
-                               {QStringLiteral("mixer_gain"), d.mixer_gain},
-                               {QStringLiteral("vga_gain"), d.vga_gain},
-                               {QStringLiteral("lna_agc"), d.lna_agc},
-                               {QStringLiteral("mixer_agc"), d.mixer_agc},
-                               {QStringLiteral("bias_tee"), d.bias_tee}};
-    return defaults.value(key).toString();
-}
-
 /* "-i airspy:..." and an --airspy-* option for each of the system's Airspy settings. On a start the app receiver
    replaced (issue #924, @p everyKey) every setting is written, the engine's default for one the receiver leaves out
-   (the bias tee off among them), the serial only when it names one: written last, they are the settings the session
-   runs whatever an extra option or a config file says. */
+   (the bias tee off among them), and the serial always: "--airspy-serial=" for any Airspy, which the engine reads as
+   the first device. Written last, they are the settings the session runs whatever an extra option or a config file
+   says. */
 void
 append_airspy_args(QStringList& args, const QVariantMap& system, const QString& tail, bool everyKey) {
     const QStringList fields = tail.split(QLatin1Char(':'));
@@ -311,22 +292,25 @@ append_airspy_args(QStringList& args, const QVariantMap& system, const QString& 
                 .arg(fields.value(1), QString::number(airspy_bandwidth(fields.value(4).toInt())), fields.value(5),
                      fields.value(6));
     const QVariantMap native = system.value(QStringLiteral("airspy")).toMap();
+    const QVariantMap defaults = app_receiver_airspy_defaults();
     for (const auto& key : app_receiver_airspy_keys()) {
         QString value;
         if (native.contains(key)) {
             value = everyKey && key != QLatin1String("serial") ? app_receiver_airspy_value(key, native.value(key))
                                                                : native.value(key).toString();
         } else if (everyKey) {
-            value = airspy_default_value(key);
+            value = defaults.value(key).toString();
         } else {
             continue;
         }
-        if (everyKey && key == QLatin1String("serial") && value.isEmpty()) {
-            continue;
-        }
-        QString flag = key;
+        QString flag = QStringLiteral("--airspy-") + key;
         flag.replace(QLatin1Char('_'), QLatin1Char('-'));
-        args << QStringLiteral("--airspy-") + flag << value;
+        if (value.isEmpty() && everyKey) {
+            // An empty value as its own argument is easy to lose on the way to the decoder: the attached form.
+            args << flag + QLatin1Char('=');
+        } else {
+            args << flag << value;
+        }
     }
 }
 
@@ -1331,19 +1315,7 @@ scan_join_airspy(const QVariantMap& list) {
     if (list.value(QStringLiteral("sourceType")).toString() != QLatin1String("airspy")) {
         return settings;
     }
-    dsd_airspy_config d;
-    dsd_airspy_config_defaults(&d);
-    const char* modes[] = {"sensitivity", "linearity", "manual"};
-    QVariantMap effective{{QStringLiteral("sample_rate"), d.sample_rate},
-                          {QStringLiteral("gain_mode"), QString::fromLatin1(modes[d.gain_mode])},
-                          {QStringLiteral("sensitivity_gain"), d.sensitivity_gain},
-                          {QStringLiteral("linearity_gain"), d.linearity_gain},
-                          {QStringLiteral("lna_gain"), d.lna_gain},
-                          {QStringLiteral("mixer_gain"), d.mixer_gain},
-                          {QStringLiteral("vga_gain"), d.vga_gain},
-                          {QStringLiteral("lna_agc"), d.lna_agc},
-                          {QStringLiteral("mixer_agc"), d.mixer_agc},
-                          {QStringLiteral("bias_tee"), d.bias_tee}};
+    QVariantMap effective = app_receiver_airspy_defaults();
     const QVariantMap native = list.value(QStringLiteral("airspy")).toMap();
     for (auto it = native.cbegin(); it != native.cend(); ++it) {
         if (it.key() != QLatin1String("serial")) {
@@ -1698,15 +1670,6 @@ session_args_dmr_channels_csv(const QVariantMap& system) {
 
 namespace {
 
-/* The Airspy's tuning range (the native input's, airspy_config.c and the retune's), in Hz. */
-constexpr quint32 kAirspyMinHz = 24000000U;
-constexpr quint32 kAirspyMaxHz = 1700000000U;
-
-bool
-airspy_tunes(quint32 hz) {
-    return hz >= kAirspyMinHz && hz <= kAirspyMaxHz;
-}
-
 /* The Hz @p mhz names, as the search store rounds a range's ends; 0 for none. */
 quint32
 range_hz(const QVariant& mhz) {
@@ -1723,32 +1686,34 @@ airspy_frequency_error(const QVariantMap& system, const QString& sourceType, QSt
     if (sourceType != QLatin1String("airspy")) {
         return SessionArgsError::None;
     }
-    const QString rest = QStringLiteral("outside the 24 to 1700 MHz an Airspy tunes. Choose another receiver");
     if (system.value(QStringLiteral("signalSearch")).toBool()) {
         for (const QVariant& value : system.value(QStringLiteral("searchRanges")).toList()) {
             const QVariantMap range = value.toMap();
             const quint32 start = range_hz(range.value(QStringLiteral("startMHz")));
             const quint32 end = range_hz(range.value(QStringLiteral("endMHz")));
-            if (!range.value(QStringLiteral("enabled")).toBool() || (airspy_tunes(start) && airspy_tunes(end))) {
+            if (!range.value(QStringLiteral("enabled")).toBool()
+                || (app_receiver_airspy_tunes(start) && app_receiver_airspy_tunes(end))) {
                 continue;
             }
             if (message != nullptr) {
-                *message = QStringLiteral("Range “%1” (%2 to %3 MHz) is %4, or edit the range.")
-                               .arg(range.value(QStringLiteral("name")).toString(),
-                                    QString::number(start / 1e6, 'f', 6), QString::number(end / 1e6, 'f', 6), rest);
+                *message = app_receiver_airspy_range_text(QStringLiteral("Range \u201c%1\u201d (%2 to %3 MHz)")
+                                                              .arg(range.value(QStringLiteral("name")).toString(),
+                                                                   QString::number(start / 1e6, 'f', 6),
+                                                                   QString::number(end / 1e6, 'f', 6)));
             }
             return SessionArgsError::AirspyFrequency;
         }
     }
     const QString freqMhz = system.value(QStringLiteral("freqMhz")).toString().trimmed();
-    if (airspy_tunes(session_args_freq_hz(freqMhz))) {
+    if (app_receiver_airspy_tunes(session_args_freq_hz(freqMhz))) {
         return SessionArgsError::None;
     }
     if (message != nullptr) {
         const QString name = system.value(QStringLiteral("name")).toString();
-        *message =
-            QStringLiteral("%1 is at %2 MHz, %3, or a frequency in that range.")
-                .arg(name.isEmpty() ? QStringLiteral("This system") : QStringLiteral("“%1”").arg(name), freqMhz, rest);
+        *message = app_receiver_airspy_range_text(
+            QStringLiteral("%1 at %2 MHz")
+                .arg(name.isEmpty() ? QStringLiteral("This system") : QStringLiteral("\u201c%1\u201d").arg(name),
+                     freqMhz));
     }
     return SessionArgsError::AirspyFrequency;
 }
@@ -1946,11 +1911,7 @@ SessionArgsBuilder::resolved(const QVariantMap& system, const SessionArgPrefs& p
 }
 
 QStringList
-SessionArgsBuilder::buildArgs(const QVariantMap& system, SessionArgsError* error, const QString& recordingFolder,
-                              bool recordingUnavailable) const {
-    SessionArgPrefs prefs = session_args_prefs(m_prefs);
-    prefs.recordingFolder = recordingFolder;
-    prefs.recordingUnavailable = recordingUnavailable;
+SessionArgsBuilder::buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const {
     QVariantMap input = resolved(system, prefs);
     if (m_systems && !input.contains(QStringLiteral("encKeyValue"))) {
         input.insert(QStringLiteral("encKeyValue"),
@@ -2058,8 +2019,7 @@ validationResult(SessionArgsError error, const QString& message = QString(), con
 }
 
 QVariantMap
-SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system) const {
-    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs) {
     // A preflight refusal's own sentence (AirspyFrequency names the frequency and the item).
     QString message;
     if (error == SessionArgsError::None || session_args_preflight_error(system, prefs, &message) != error) {
@@ -2071,9 +2031,10 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system) c
 QVariantMap
 SessionArgsBuilder::build(const QVariantMap& system) const {
     SessionArgsError error = SessionArgsError::None;
-    const QVariantMap input = resolved(system, session_args_prefs(m_prefs));
-    (void)buildArgs(input, &error);
-    return verdict(error, input);
+    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    const QVariantMap input = resolved(system, prefs);
+    (void)buildArgs(input, prefs, &error);
+    return verdict(error, input, prefs);
 }
 
 namespace {
@@ -2166,15 +2127,16 @@ SessionArgsBuilder::prepareDmrChannels(QVariantMap* input) const {
 }
 
 QStringList
-SessionArgsBuilder::buildForStart(const QVariantMap& system, const DecoderHost* host, const QString& kind,
-                                  SessionArgsError* error, bool* recording, QString* channelsUid) const {
-    QStringList args = buildArgs(system, error);
+SessionArgsBuilder::buildForStart(const QVariantMap& system, const SessionArgPrefs& prefs, const DecoderHost* host,
+                                  const QString& kind, SessionArgsError* error, bool* recording,
+                                  QString* channelsUid) const {
+    QStringList args = buildArgs(system, prefs, error);
     // Discussion #900 F3: a saved system starts with its own Tier III channels; Explore and a search with none.
     QVariantMap input = system;
     channelsUid->clear();
     if (*error == SessionArgsError::None && kind == QLatin1String("saved")) {
         *channelsUid = prepareDmrChannels(&input);
-        args = buildArgs(input, error);
+        args = buildArgs(input, prefs, error);
     }
     *recording = *error == SessionArgsError::None && host != nullptr && m_recordingSessions != nullptr;
     if (*recording) {
@@ -2186,7 +2148,10 @@ SessionArgsBuilder::buildForStart(const QVariantMap& system, const DecoderHost* 
             m_recordingSessions->beginSession(saved ? QStringLiteral("saved") : QStringLiteral("explore"), uid,
                                               system.value(QStringLiteral("name")).toString());
         // Built again either way: with no folder, an extra -P would record outside the app's storage and is refused.
-        args = buildArgs(input, error, folder, folder.isEmpty());
+        SessionArgPrefs recordingPrefs = prefs;
+        recordingPrefs.recordingFolder = folder;
+        recordingPrefs.recordingUnavailable = folder.isEmpty();
+        args = buildArgs(input, recordingPrefs, error);
     }
     return args;
 }
@@ -2224,10 +2189,11 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     SessionArgsError error = SessionArgsError::None;
     bool recording = false;
     QString channelsUid;
-    // Issue #924: one prefs snapshot resolves the receiver the start runs on; every build below keeps it.
-    const QVariantMap input = resolved(system, session_args_prefs(m_prefs));
-    const QStringList args = buildForStart(input, host, kind, &error, &recording, &channelsUid);
-    auto result = verdict(error, input);
+    // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
+    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    const QVariantMap input = resolved(system, prefs);
+    const QStringList args = buildForStart(input, prefs, host, kind, &error, &recording, &channelsUid);
+    auto result = verdict(error, input, prefs);
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
     const bool asked = error == SessionArgsError::None && host != nullptr;
     if (!args.isEmpty()) {

@@ -239,7 +239,8 @@ test_receiver_options_last(void) {
     AppReceiver anyAirspy = receiver("airspy");
     anyAirspy.airspy = {{"serial", ""}, {"bias_tee", "on"}};
     args = session_args_build(sys, prefs_with(anyAirspy), &error);
-    expect("any Airspy names no serial of its own", args.count("--airspy-serial") == 1);
+    expect("any Airspy writes its empty serial last, attached",
+           args.count("--airspy-serial=") == 1 && args.indexOf("--airspy-serial=") > args.indexOf("--airspy-serial"));
     expect("the receiver's tee switch canonical", last_value(args, "--airspy-bias-tee") == "1");
 
     QVariantMap list{{"sourceType", "usb"}, {"gainDb", 33}};
@@ -484,12 +485,49 @@ test_receiver_of_args(void) {
     expect("As saved, an Advanced -i is the receiver", r.value("kind") == "usb" && r.value("rtlSerial") == "X");
 }
 
+/* Remove every app receiver key, as a fresh install has none: a case that stores a choice leaves none behind. */
+void
+clear_receiver_keys(void) {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                     dsd_qt::AppPrefs::settingsApplication());
+    for (const char* key :
+         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
+        stored.remove(QLatin1String(key));
+    }
+}
+
+/* A Signal search start takes its ranges from the search model the builder is given (qt_ui.cpp wires
+   SignalSearchModel::ranges()): on an Airspy receiver an enabled range below 24 MHz refuses it, though its own
+   frequency is in range; without the provider there are no ranges to check. */
+void
+test_search_ranges_provider(void) {
+    dsd_qt::AppPrefs prefs;
+    dsd_qt::SessionArgsBuilder builder(&prefs);
+    const QVariantMap search{{"name", "Signal search"}, {"sourceType", "rtltcp"}, {"host", "10.0.0.7"}, {"port", 1234},
+                             {"freqMhz", "450.000000"}, {"signalSearch", true}};
+    expect("the choice is stored", prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+    expect("without ranges the search passes", builder.preflightError(search).isEmpty());
+    builder.setSearchRanges([]() {
+        return QVariantList{
+            QVariantMap{{"name", "Local UHF"}, {"startMHz", "450"}, {"endMHz", "460"}, {"enabled", true}},
+            QVariantMap{{"name", "Low"}, {"startMHz", "10"}, {"endMHz", "30"}, {"enabled", true}}};
+    });
+    const QVariantMap refused = builder.preflightError(search);
+    expect("an enabled range the Airspy cannot tune refuses the search",
+           refused.value("code") == "airspy-frequency" && refused.value("category") == "item"
+               && refused.value("message").toString().contains(QStringLiteral("\u201cLow\u201d")));
+    const QVariantMap started = builder.start(search, nullptr, QStringLiteral("search"));
+    expect("and its start", !started.value("ok").toBool() && started.value("error") == "airspy-frequency"
+                                && started.value("errorText").toString().contains(QStringLiteral("10.000000")));
+    clear_receiver_keys();
+    expect("As saved, the rtl_tcp search starts", builder.preflightError(search).isEmpty());
+}
+
 /* The QML-facing calls read the live AppPrefs: withAppReceiver(), appReceiverApplies(), preflightError() with its
    code, category and sentence, and a validation's category. */
 void
 test_builder_calls(void) {
     dsd_qt::AppPrefs prefs;
-    const QVariantMap before = prefs.appReceiver();
     dsd_qt::SessionArgsBuilder builder(&prefs);
     const QVariantMap sys = stored_system("usb");
     expect("As saved applies to nothing", !builder.appReceiverApplies(sys) && builder.withAppReceiver(sys) == sys);
@@ -523,7 +561,8 @@ test_builder_calls(void) {
     const QVariantMap damaged = builder.preflightError(sys);
     expect("a damaged choice is the receiver's to fix",
            damaged.value("code") == "receiver-damaged" && damaged.value("category") == "receiver");
-    prefs.setAppReceiver(before);
+    clear_receiver_keys();
+    expect("cleared, the receiver is As saved again", prefs.appReceiver().value("kind").toString().isEmpty());
 }
 
 } // namespace
@@ -538,5 +577,6 @@ session_args_receiver_tests(void) {
     test_error_owner();
     test_receiver_of_args();
     test_builder_calls();
+    test_search_ranges_provider();
     return g_failures;
 }

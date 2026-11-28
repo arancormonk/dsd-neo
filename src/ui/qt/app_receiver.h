@@ -19,6 +19,7 @@
 #include <QStringList>
 #include <QVariant>
 #include <QVariantMap>
+#include <QtGlobal>
 
 namespace dsd_qt {
 
@@ -72,6 +73,21 @@ QString app_receiver_airspy_value(const QString& key, const QVariant& value);
 /** @brief Why the Airspy settings @p airspy cannot run, or empty: each known key's value as the engine reads it, and
  *         the serial by app_receiver_airspy_serial_valid(). Keys that are no AirspyControls key are not settings. */
 QString app_receiver_airspy_error(const QVariantMap& airspy);
+
+/** @brief The engine's default of every Airspy setting but the serial (dsd_airspy_config_defaults()), by
+ *         AirspyControls key, as the option values a start writes. */
+QVariantMap app_receiver_airspy_defaults();
+
+/* The Airspy's tuning range, in Hz: the native input's (airspy_config.c) and its retune's. */
+constexpr quint32 kAppReceiverAirspyMinHz = 24000000U;
+constexpr quint32 kAppReceiverAirspyMaxHz = 1700000000U;
+
+/** @brief Whether an Airspy tunes @p hz (kAppReceiverAirspyMinHz..kAppReceiverAirspyMaxHz). */
+bool app_receiver_airspy_tunes(quint32 hz);
+
+/** @brief The one refusal of a frequency an Airspy cannot tune, @p subject naming the item and its frequency
+ *         ("“Name” at 10 MHz", "Range “Low” (10 to 30 MHz)", "A target at 10 MHz"). */
+QString app_receiver_airspy_range_text(const QString& subject);
 
 /** @brief @p airspy's known keys only, each value canonical (app_receiver_airspy_value()), the serial as given. */
 QVariantMap app_receiver_airspy_canonical(const QVariantMap& airspy);

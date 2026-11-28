@@ -26263,7 +26263,8 @@ rtltcp map the receiver's kind, serial, host, port and Airspy settings, `ppm` ""
 correction and antenna power; an Airspy's tee is its own `bias_tee`), keeps gain, bandwidth and everything else, and
 marks the map `appReceiver: true`; a marked map, a damaged or unset receiver and udp/tcp/file maps come back as they
 are. `session_args_build()` applies it first; on a marked start the receiver's options (`-i` and, for an Airspy, every
-`--airspy-*` key, the engine default for one left out, the serial only when it names one) come after the decode flag
+`--airspy-*` key, the engine default for one left out (`app_receiver_airspy_defaults()`), the serial always,
+`--airspy-serial=` for any Airspy so no extra or config file picks the device) come after the decode flag
 and both extra options fields (`build_session_args()`' receiver tail; the scan builder appends it after the app extras
 it adds), so the decoder's last `-i`/last value of each option is the receiver's. An unmarked start's argv is as
 before. `session_args_preflight_error()` (also inside both builders; `SessionArgsBuilder::preflightError()` returns
@@ -26271,13 +26272,16 @@ before. `session_args_preflight_error()` (also inside both builders; `SessionArg
 a stray operand or an option missing its value (`ReceiverArgs{Decode,Extras,AppExtras}`) and `-r`, `--iq-replay`,
 `-fU`/`-f U`, `-fB`, `-fP` (`ReceiverOption*`) in the decode flag, the item's or the app's extras; an unknown source
 (`Source`), endpoint (`Endpoint`), RTL or Airspy serial; the frequency, AM and TETRA on the effective radio; and an
-Airspy frequency or enabled Signal search range (`searchRanges`, filled by the builder from the search model) outside
-24..1700 MHz (`AirspyFrequency`, its sentence naming the frequency and item). `session_args_error_owner()` names who
+Airspy frequency or enabled Signal search range (`searchRanges`, which `SessionArgsBuilder` fills through
+`setSearchRanges()`: `ui_load` in `qt_ui.cpp` installs `SignalSearchModel::ranges()`, the QML test context the published
+`signalSearch` model's) outside 24..1700 MHz (`AirspyFrequency`; one range and one sentence for systems, ranges and
+scan targets: `app_receiver_airspy_tunes()`, `app_receiver_airspy_range_text()`). `session_args_error_owner()` names who
 fixes a refusal: "receiver" (damaged, a marked start's receiver fields), "appExtras" (the app's own) or "item".
 `session_args_receiver_of_args()` / `receiverOfArgs()` read the receiver an argv runs on (last `-i`, each
 `--airspy-*`'s last value, an `airspy:serial=` spec over `--airspy-serial`); start results carry it as "receiver".
+`ScanListStarter` and `SessionArgsBuilder` take one `SessionArgPrefs` snapshot per public operation and pass it down;
 `ScanListStarter` resolves its lists once per public operation (validate, build, start, startLists, joinConflict,
-bandwidthKhz, rateError), so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
+bandwidthKhz, rateError) with it, so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
 its refusals carry a "category" too, and an Airspy target outside its range is refused (`ScanListTargets::targetHz`).
 Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the stored rows. `UI_QT_SESSION_ARGS`
 (`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`, `UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
