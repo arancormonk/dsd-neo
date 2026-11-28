@@ -432,7 +432,10 @@ Item {
         ppmField.text = "";
         hangtimeField.text = "";
         bwText = "";
-        airspySettings = ({});
+        // Issue #924 (A-B2): the Airspy the found session ran on, by its
+        // serial only, as the dongle's below: its other settings are the app
+        // defaults a new system starts with. A detection names its own.
+        airspySettings = sourceType === "airspy" && sys && sys.airspy && sys.airspy.serial ? ({serial: String(sys.airspy.serial)}) : ({});
         biasTee = -1;
         // The dongle the found session ran on, when it named one by serial
         // (Explore here on a Signal search hit carries the hit's): a system

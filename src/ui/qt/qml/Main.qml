@@ -1438,6 +1438,17 @@ Window {
             return map;
         return metrics.radioSource || {};
     }
+    // A-B2: the Explore map the operator's hold names, at @p freqMhz on
+    // receiver @p held, with the device it opens (its RTL-SDR or Airspy
+    // serial), so Save as system keeps the dongle the session ran on.
+    function heldExploreSystem(held, freqMhz) {
+        var map = mainRoot.exploreSystem(held.sourceType || "", held.host || "", held.port || 0, freqMhz);
+        if (held.sourceType === "usb" && held.rtlSerial)
+            map.rtlSerial = String(held.rtlSerial);
+        if (held.sourceType === "airspy" && held.airspy)
+            map.airspy = Object.assign({}, held.airspy);
+        return map;
+    }
 
     function forgetOperatorHold() {
         mainRoot.operatorHolds = false;
@@ -1456,7 +1467,7 @@ Window {
             mainRoot.pausedSessionRow = mainRoot.sessionRow;
             mainRoot.sessionRow = -1;
             var held = mainRoot.heldReceiver(mainRoot.sessionSystem);
-            mainRoot.sessionSystem = mainRoot.exploreSystem(held.sourceType || "", held.host || "", held.port || 0, metrics.centerFreqHz > 0 ? Util.mhzValueText(metrics.centerFreqHz) : "");
+            mainRoot.sessionSystem = mainRoot.heldExploreSystem(held, metrics.centerFreqHz > 0 ? Util.mhzValueText(metrics.centerFreqHz) : "");
             if (mainRoot.sessionScanList) {
                 // Not Explore's to remember: the list is coming back.
                 mainRoot.exploring = true;
@@ -1491,7 +1502,7 @@ Window {
     // as the operator's.
     function exploreWithNoOwner() {
         var was = mainRoot.heldReceiver(mainRoot.sessionSystem);
-        mainRoot.sessionSystem = mainRoot.exploreSystem(was.sourceType || "", was.host || "", was.port || 0, mainRoot.lastExploreFreqMhz);
+        mainRoot.sessionSystem = mainRoot.heldExploreSystem(was, mainRoot.lastExploreFreqMhz);
         // Which also means the saved row is no longer this session's, so the
         // session's edit action must not open -- and push CSVs into -- a system
         // the session detached from.

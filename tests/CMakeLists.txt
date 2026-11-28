@@ -6980,6 +6980,7 @@ if(DSD_ENABLE_QT_UI)
                 radio_persistence
                 device_status
                 main_receiver_notice
+                main_app_receiver
                 monitor_receiver
                 document_picker
                 file_browser
