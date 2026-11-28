@@ -70,6 +70,21 @@ Item {
             gain.validator.locale = locale;
             loader.item.resetText();
         }
+        // Gate r5 L8: a stored gain in those digits, left untouched, is saved in ASCII too.
+        function test_untouched_locale_gain_saves_as_ascii() {
+            var gain = findChild(loader.item, "airspy_lna_gain");
+            var locale = gain.validator.locale;
+            gain.validator.locale = "ar_EG";
+            loader.item.settings = {gain_mode: "manual", lna_gain: "\u0661\u0662"};
+            loader.item.resetText();
+            compare(gain.text, "\u0661\u0662", "shown as stored");
+            verify(gain.acceptableInput);
+            verify(!gain.activeFocus, "never focused");
+            compare(loader.item.pendingSettings().lna_gain, "12");
+            gain.validator.locale = locale;
+            loader.item.settings = {gain_mode: "manual", lna_gain: 3};
+            loader.item.resetText();
+        }
         function test_gain_mode_any_case() {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);

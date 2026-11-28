@@ -225,19 +225,35 @@ airspyTargetError(const QVariantMap& list, const QList<quint32>& targetHz) {
 int g_airspy_csv_reads = 0;
 #endif
 
-/* The frequency of each target the imported target CSV at @p path holds; none for a file the inspection cannot
-   read (its validation says why). */
+/* The frequency of each target the imported target CSV at @p path holds. A file the inspection cannot read holds
+   none, and @p error gets why (gate r5 L7: a missing or unreadable file is no list with nothing to tune). */
 QList<quint32>
-csvTargetHz(const QString& path) {
+csvTargetHz(const QString& path, QString* error) {
 #ifdef DSD_NEO_TEST_HOOKS
     ++g_airspy_csv_reads;
 #endif
     QList<quint32> hz;
     const dsd_app_scan_csv_callbacks callbacks{collectCsvTargetHz, nullptr, &hz, nullptr};
-    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, nullptr, 0) != 0) {
+    char detail[512] = {};
+    if (dsd_app_scan_csv_inspect(path.toUtf8().constData(), nullptr, 0, &callbacks, detail, sizeof detail) != 0) {
+        *error = detail[0] != '\0' ? QString::fromUtf8(detail)
+                                   : QStringLiteral("The selected target CSV is unavailable. Import it again or "
+                                                    "select another imported target CSV.");
         return {};
     }
     return hz;
+}
+
+/* Why the Airspy @p list runs on cannot run the targets of the imported target CSV at @p path: one out of its range
+   (airspyTargetError()), or the file the read-only pass cannot read (csvTargetHz()). Any other tuner reads nothing. */
+QString
+csvAirspyError(const QVariantMap& list, const QString& path) {
+    if (list.value("sourceType").toString() != QStringLiteral("airspy")) {
+        return {};
+    }
+    QString error;
+    const QList<quint32> targetHz = csvTargetHz(path, &error);
+    return error.isEmpty() ? airspyTargetError(list, targetHz) : error;
 }
 
 /* Why the manual list @p prepared cannot run its @p generated targets, or empty: an Airspy target out of its range
@@ -918,8 +934,8 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
         return {};
     }
     const bool csv = list.value("targetSource", "entries").toString() == QStringLiteral("csv");
-    const QString airspyError =
-        airspyTargetError(list, csv ? csvTargetHz(list.value("targetsCsvPath").toString()) : manualTargetHz(list));
+    const QString airspyError = csv ? csvAirspyError(list, list.value("targetsCsvPath").toString())
+                                    : airspyTargetError(list, manualTargetHz(list));
     return airspyError.isEmpty()
                ? QVariantMap()
                : QVariantMap{{"message", quotedName(list) + QStringLiteral(": ") + airspyError}, {"category", "item"}};
@@ -1234,9 +1250,7 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
         return fail(QString::fromUtf8(detail));
     }
     // Only an Airspy reads the targets' frequencies: no second pass over the file for any other tuner.
-    const QString airspyError = prepared.value("sourceType").toString() == QStringLiteral("airspy")
-                                    ? airspyTargetError(prepared, csvTargetHz(path))
-                                    : QString();
+    const QString airspyError = csvAirspyError(prepared, path);
     if (!airspyError.isEmpty()) {
         return fail(airspyError);
     }

@@ -437,10 +437,10 @@ SessionArgsError session_args_preflight_error(const QVariantMap& map, const Sess
 /** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
  *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
-/** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, of kind
- *         @p runningKind (the accepted start's, AppPrefs::acceptedStartReceiver()), or empty: on an Airspy, an enabled
- *         range it cannot tune (session_args_airspy_ranges_error()), the sentence Start gives. */
-QString session_args_search_resume_error(const QVariantList& ranges, const QString& runningKind);
+/** @brief Why a Resume of a paused Signal search over @p ranges cannot run on the session's receiver, @p runningSource
+ *         (the one the decoder opened, MetricsModel::radioSource(): its "sourceType"), or empty: on an Airspy, an
+ *         enabled range it cannot tune (session_args_airspy_ranges_error()), the sentence Start gives. */
+QString session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& runningSource);
 /** @brief Why the app's Extra decoder arguments in @p prefs cannot go into a scan session's argv (a scan-wide option
  *         such as -T, -C or -i, a "--" or a missing value, a call recording option), or empty: the refusal Settings'
  *         Extra decoder arguments fixes, which a scan's build gives first. */

@@ -49,6 +49,7 @@
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/signal_search.h>
 #include <dsd-neo/app_control/trunk_scan_validate.h>
+#include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -80,6 +81,7 @@
 #include "document_save_transport.h"
 #include "json_store.h"
 #include "known_frequency_index.h"
+#include "metrics_model.h"
 #include "pending_export.h"
 #include "saved_systems_model.h"
 #include "scan_list_targets.h"
@@ -377,6 +379,43 @@ testResumeChecksTheRunningReceiver(dsd_qt::KnownFrequencyIndex* index) {
     assert(startQueued() && submittedSession() == 41);
     desktop.enter(dsd_qt::DecoderHost::Idle);
     dsd_app_frontend_runtime_stop();
+}
+
+/* Gate r5 L1: the wired resume check reads the receiver the running session opened, as the engine snapshot names it
+   (MetricsModel::radioSource()), not the one the app built: an As saved Airspy start whose Advanced arguments opened
+   an rtl_tcp server resumes a range below the 24 MHz an Airspy reaches, and a session on an Airspy does not. */
+void
+testResumeChecksTheOpenedReceiver(dsd_qt::KnownFrequencyIndex* index) {
+    SessionHost desktop;
+    dsd_qt::SignalSearchModel search(&desktop, index);
+    QVariantMap low = search.defaultRange();
+    low[QStringLiteral("name")] = QStringLiteral("Low");
+    low[QStringLiteral("startMHz")] = QStringLiteral("10");
+    low[QStringLiteral("endMHz")] = QStringLiteral("20");
+    assert(search.saveRange(-1, low).isEmpty());
+    auto opts = std::make_unique<dsd_opts>();
+    auto state = std::make_unique<dsd_state>();
+    initOpts(opts.get());
+    initState(state.get());
+    dsd_qt::MetricsModel metrics;
+    search.setResumeCheck(dsd_qt::SignalSearchModel::runningReceiverCheck(&metrics));
+    dsd_app_frontend_runtime_start(nullptr, nullptr);
+    desktop.enter(dsd_qt::DecoderHost::Running);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "airspy:450M:8:0:0");
+    metrics.refresh(opts.get(), state.get());
+    publishPaused(search, 51, 9300);
+    assert(search.arm().contains(QStringLiteral("“Low”")) && !startQueued());
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtltcp:10.0.0.5:1234:450M");
+    DSD_SNPRINTF(opts->rtltcp_hostname, sizeof opts->rtltcp_hostname, "%s", "10.0.0.5");
+    opts->rtltcp_portno = 1234;
+    metrics.refresh(opts.get(), state.get());
+    assert(search.arm().isEmpty());
+    assert(startQueued() && submittedSession() == 51);
+    desktop.enter(dsd_qt::DecoderHost::Idle);
+    dsd_app_frontend_runtime_stop();
+    search.removeRange(static_cast<int>(search.ranges().size()) - 1);
+    freeState(state.get());
 }
 
 /* Ranges saved when a dynamic squelch took 0 to 2 dB load with the 3 dB margin the receiver applied to them, rather
@@ -3651,6 +3690,7 @@ main(int argc, char** argv) {
     testResumeWhileWindingDown(&index);
     testRestartAfterPausedStop(&index);
     testResumeChecksTheRunningReceiver(&index);
+    testResumeChecksTheOpenedReceiver(&index);
     testStoredMarginBelowMinimum(&index);
     testRangesKeptAside(&index);
     testRangeSaveFailureClears(&index);

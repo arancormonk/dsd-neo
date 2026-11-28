@@ -110,7 +110,8 @@ AppReceiver app_receiver_from_map(const QVariantMap& map);
 /**
  * @brief The choice stored as one JSON object text @p text (gate r3 R21, the `receiver/choice` preference), as the map
  * AppPrefs::appReceiver() gives: {kind, rtlSerial, host, port, airspy, damaged}. @p present: whether the preference is
- * stored at all; absent is As saved. Present, it must be a JSON object whose every present field has its JSON type
+ * stored at all; absent is As saved. Present, it must be a JSON object that names its kind ("" for As saved) and whose
+ * every present field has its JSON type
  * (kind, rtlSerial and host strings, port a whole number, airspy an object of strings) and passes its rule, and whose
  * kind's own fields pass app_receiver_error(); anything else (an empty or truncated text, a number for a serial) is
  * damaged, never any receiver. Unknown keys are ignored.

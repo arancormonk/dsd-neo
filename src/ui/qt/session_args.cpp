@@ -1452,11 +1452,11 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
    file source needs its recording first (issue #580: a restored backup leaves every replay system without one), so the
    reason it cannot start names that, not what the decode mode would need of the file. @p typedInput: the extra options
    choose the input (typed_input_chosen()), so the AM and TETRA widths are the decoder's to judge on it (R19);
-   @p amWidthTyped: they set the AM width themselves (--am-bandwidth-hz), which the decoder judges too. */
+   @p amWidthTyped: they set the AM width themselves (--am-bandwidth-hz), which the decoder judges too. @p decodeFlag:
+   the decode flag the checks read, empty when the extra options choose the preset (judged_decode_flag()). */
 static SessionArgsError
-session_args_source_error(const QVariantMap& system, const QString& sourceType, int bandwidthKhz,
-                          const QString& freqMhz, bool typedInput, bool amWidthTyped) {
-    const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
+session_args_source_error(const QVariantMap& system, const QString& decodeFlag, const QString& sourceType,
+                          int bandwidthKhz, const QString& freqMhz, bool typedInput, bool amWidthTyped) {
     const bool am = decode_flag_names(decodeFlag, QStringLiteral("-fM"));
     if (!is_radio_source(sourceType)) {
         if (am) {
@@ -1607,12 +1607,13 @@ override_field_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
         {prefs.extraArgs, SessionArgsError::ReceiverArgsAppExtras, SessionArgsError::ReceiverOptionAppExtras},
     };
 
+    // The input first (gate r5 L3): "-r capture.mbe" chooses MBE files; its file is no stray operand to report.
     for (const auto& field : fields) {
-        if (hides_what_follows(field.tokens)) {
-            return field.hides;
-        }
         if (chooses_other_input(field.tokens)) {
             return field.input;
+        }
+        if (hides_what_follows(field.tokens)) {
+            return field.hides;
         }
     }
     return SessionArgsError::None;
@@ -1690,9 +1691,9 @@ session_args_airspy_ranges_error(const QVariantList& ranges, QString* message) {
 }
 
 QString
-session_args_search_resume_error(const QVariantList& ranges, const QString& runningKind) {
+session_args_search_resume_error(const QVariantList& ranges, const QVariantMap& runningSource) {
     QString message;
-    if (runningKind == QLatin1String("airspy")) {
+    if (runningSource.value(QStringLiteral("sourceType")).toString() == QLatin1String("airspy")) {
         (void)session_args_airspy_ranges_error(ranges, &message);
     }
     return message;
@@ -1724,6 +1725,25 @@ am_width_typed(const QVariantMap& system, const SessionArgPrefs& prefs) {
     const QString typed = system.value(QStringLiteral("decodeFlag")).toString() + QLatin1Char(' ')
                           + system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
     return extra_sets_long_option(typed, QLatin1String("--am-bandwidth-hz"));
+}
+
+/* The decode flag whose AM and TETRA needs the start judges (gate r5 L6): @p system's, unless the extra options (the
+   system's or the app's) carry a decode preset (-f, either form) that would come after it; then none, and the decoder
+   judges the preset it reads (R19). A live preset (radioSettings' decodeFlag, the decode flag itself) is written after
+   the extra options, so with one the decode flag is the preset the session runs. */
+QString
+judged_decode_flag(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
+    if (system.value(QStringLiteral("radioSettings")).toMap().contains(QStringLiteral("decodeFlag"))) {
+        return decodeFlag;
+    }
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    const QString extras = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs;
+    QStringList options;
+    QStringList presets;
+    short_option_tokens(long_option_tokens(extras.split(whitespace, Qt::SkipEmptyParts), &options), &options,
+                        QLatin1Char('f'), &presets);
+    return presets.isEmpty() ? decodeFlag : QString();
 }
 
 /* Why an Airspy cannot tune what @p system asks of it (issue #924, R4#5), or None: on an Airspy source (the app-built
@@ -1769,7 +1789,8 @@ source_preflight(const QVariantMap& system, const SessionArgPrefs& prefs, QStrin
     const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
     const int systemKhz = stored_int_or(system.value(QStringLiteral("bandwidthKhz")), -1);
     const SessionArgsError sourceError = session_args_source_error(
-        system, sourceType, session_args_effective_bandwidth_khz(decodeFlag, sourceType, systemKhz, prefs.bandwidthKhz),
+        system, judged_decode_flag(system, prefs), sourceType,
+        session_args_effective_bandwidth_khz(decodeFlag, sourceType, systemKhz, prefs.bandwidthKhz),
         system.value(QStringLiteral("freqMhz")).toString().trimmed(), typedInput, am_width_typed(system, prefs));
     if (sourceError != SessionArgsError::None || typedInput) {
         return sourceError;

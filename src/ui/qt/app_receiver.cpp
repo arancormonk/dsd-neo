@@ -296,7 +296,8 @@ app_receiver_from_stored(const QString& text, bool present) {
         return choice;
     }
     QJsonObject object;
-    bool damaged = !stored_object(text, &object);
+    // Gate r5 L5: a stored choice names its kind ("" for As saved); one that names none is no choice.
+    bool damaged = !stored_object(text, &object) || !object.contains(QStringLiteral("kind"));
     for (const QString& key : stored_fields()) {
         if (!object.contains(key)) {
             continue;

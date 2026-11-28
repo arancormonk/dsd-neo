@@ -238,7 +238,8 @@ class AppPrefs : public QObject {
     /**
      * @brief Store the whole choice @p choice ({kind, rtlSerial, host, port, airspy}) in one write: the kind and that
      * kind's own fields (the host trimmed, the Airspy settings canonical, app_receiver_airspy_canonical()); the other
-     * kinds' fields stay as stored. A choice appReceiverError() refuses writes nothing.
+     * kinds' fields stay as stored. A choice appReceiverError() refuses writes nothing, and one the settings file
+     * cannot take (QSettings::status() after sync()) is put back as it was.
      * @return whether it was stored.
      */
     Q_INVOKABLE bool setAppReceiver(const QVariantMap& choice);

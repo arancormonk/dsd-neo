@@ -118,7 +118,9 @@ Column {
         }
     }
 
-    /** settings with every field's typing that would commit applied. */
+    /** settings with every field's typing that would commit applied, each
+     *  gain in the ASCII digits the decoder reads (gate r5 L8: an untouched
+     *  stored "١٢" too). */
     function pendingSettings() {
         var next = Object.assign({}, settings);
         for (var i = 0; i < textFields.count; ++i) {
@@ -128,8 +130,11 @@ Column {
         }
         for (var j = 0; j < gainFields.count; ++j) {
             var gain = gainFields.itemAt(j);
-            if (gain && gain.input.acceptableInput && gain.input.text !== gain.input.committedText)
-                next[gain.key] = panel.asciiGain(gain.input);
+            if (!gain || !gain.input.acceptableInput)
+                continue;
+            var ascii = panel.asciiGain(gain.input);
+            if (gain.input.text !== gain.input.committedText || ascii !== gain.input.committedText)
+                next[gain.key] = ascii;
         }
         return next;
     }

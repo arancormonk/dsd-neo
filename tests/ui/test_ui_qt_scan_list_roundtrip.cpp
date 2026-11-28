@@ -596,6 +596,21 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
                                          {"targetsCsvPath", lowCsv}});
     refused = starter.preflightBundle("bundle-a", {"bundle-c"});
     check(refused.value("uid") == "bundle-c" && refused.value("message").toString().contains("10.000000 MHz"));
+    {
+        // Gate r5 L7: a target CSV the Airspy pass cannot read is no list with nothing to tune: refused, named.
+        QVariantMap missing = lists.value("bundle-c").toMap();
+        missing.insert("uid", "bundle-m");
+        missing.insert("name", "M");
+        missing.insert("targetsCsvPath", dir.filePath("bundle-missing-targets.csv"));
+        lists.insert("bundle-m", missing);
+        refused = starter.preflightBundle("bundle-a", {"bundle-m"});
+        check(refused.value("uid") == "bundle-m" && refused.value("category") == "item"
+              && refused.value("message").toString().startsWith(QStringLiteral("“M”: ")));
+        refused = starter.preflightBundle("bundle-m", {});
+        check(refused.value("uid") == "bundle-m" && !refused.value("message").toString().isEmpty());
+        check(!QFileInfo::exists(dir.filePath("bundle-missing-targets.csv")));
+        lists.remove("bundle-m");
+    }
     prefs.setExtraArgs(QStringLiteral("stray"));
     refused = starter.preflightBundle("bundle-a", {"bundle-b"});
     check(refused.value("uid") == "bundle-a" && refused.value("category") == "appExtras");

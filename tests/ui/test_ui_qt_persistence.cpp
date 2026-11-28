@@ -2018,6 +2018,10 @@ test_app_receiver_pref() {
             {QVariant(QStringList{QStringLiteral(R"({"kind":"usb")"), QStringLiteral(R"("rtlSerial":""})")}), true,
              "a list the ini backend split"},
             {QVariant(), true, "@Invalid()"},
+            // Gate r5 L5: a stored choice names its kind; one that names none is no choice.
+            {QStringLiteral(R"({"rtlSerial":"A"})"), true, "a choice without a kind"},
+            {QStringLiteral("{}"), true, "an empty object"},
+            {QStringLiteral(R"({"kind":""})"), false, "As saved, named"},
         };
 
         for (const auto& c : cases) {
@@ -2045,6 +2049,41 @@ test_app_receiver_pref() {
     stored.remove(QStringLiteral("receiver/choice"));
     stored.remove(QStringLiteral("listen/acceptedStartReceiver"));
 }
+
+#ifndef _WIN32
+/* Gate r5 L2: a receiver choice the settings file cannot take is not reported stored: the old choice stays, in this
+   process and on the file, nothing notifies, and a write once the file takes it again works. */
+void
+test_app_receiver_write_failure() {
+    if (geteuid() == 0) {
+        DSD_FPRINTF(stderr, "note: running as root, the unwritable settings case is skipped\n");
+        return;
+    }
+    QSettings stored = prefs_file();
+    stored.remove(QStringLiteral("receiver/choice"));
+    stored.sync();
+    AppPrefs prefs;
+    expect("a usb choice is stored", prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
+    const QByteArray file = QFile::encodeName(stored.fileName());
+    const QByteArray folder = QFile::encodeName(QFileInfo(stored.fileName()).absolutePath());
+    int changes = 0;
+    QObject::connect(&prefs, &AppPrefs::appReceiverChanged, &prefs, [&changes]() { ++changes; });
+    expect("lock: the file and its folder", chmod(file.constData(), 0400) == 0 && chmod(folder.constData(), 0500) == 0);
+    const bool saved = prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}});
+    const QString kindAfter = prefs.appReceiver().value("kind").toString();
+    expect("unlock", chmod(folder.constData(), 0700) == 0 && chmod(file.constData(), 0600) == 0);
+    expect("a write the file cannot take is refused", !saved && changes == 0);
+    expect("the old choice stays in this process", kindAfter == QStringLiteral("usb"));
+    {
+        AppPrefs reloaded;
+        expect("and on the file", reloaded.appReceiver().value("kind") == QStringLiteral("usb"));
+    }
+    expect("a write the file takes works",
+           prefs.setAppReceiver({{"kind", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}}) && changes == 1
+               && prefs.appReceiver().value("kind") == QStringLiteral("rtltcp"));
+    stored.remove(QStringLiteral("receiver/choice"));
+}
+#endif
 
 /* Issue #646: the Listen tab last chosen, one of three ids, Systems for anything else. */
 void
@@ -5034,6 +5073,9 @@ main(int argc, char** argv) {
     test_systems_sort_pref();
     test_compact_view_pref();
     test_app_receiver_pref();
+#ifndef _WIN32
+    test_app_receiver_write_failure();
+#endif
     test_roaming_prefs();
     test_map_prefs();
     test_hangtime_unreadable_value();

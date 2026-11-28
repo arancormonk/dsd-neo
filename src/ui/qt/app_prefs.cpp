@@ -1612,8 +1612,23 @@ AppPrefs::setAppReceiver(const QVariantMap& choice) {
     }
     const QVariantMap before = appReceiver();
     const QString name = key_name(kReceiverChoice);
+    // Gate r5 L2: on the file now, or not stored at all. The write goes through its own settings object, whose status
+    // is this write's alone (as replacePortable()'s); one that fails puts the old choice back and says so, so the
+    // sheet keeps its draft.
+    Settings settings;
+    const QVariant previous = settings.value(name);
+    const bool hadPrevious = settings.contains(name);
     /* One write of the whole choice: the kind and its fields, the other kinds' kept for a switch back. */
-    m_settings.setValue(name, app_receiver_to_stored(choice, receiver_choice_text(m_settings.value(name))));
+    settings.setValue(name, app_receiver_to_stored(choice, receiver_choice_text(previous)));
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        if (hadPrevious) {
+            settings.setValue(name, previous);
+        } else {
+            settings.remove(name);
+        }
+        return false;
+    }
     if (appReceiver() != before) {
         Q_EMIT appReceiverChanged();
     }

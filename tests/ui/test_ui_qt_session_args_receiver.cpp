@@ -295,6 +295,11 @@ test_replaced_start_refusals(void) {
          SessionArgsError::ReceiverOptionAppExtras},
         {"-r", SessionArgsError::ReceiverOptionDecode, SessionArgsError::ReceiverOptionExtras,
          SessionArgsError::ReceiverOptionAppExtras},
+        // Gate r5 L3: -r's files are no stray operands; the input -r chooses is the refusal.
+        {"-r capture.mbe", SessionArgsError::ReceiverOptionDecode, SessionArgsError::ReceiverOptionExtras,
+         SessionArgsError::ReceiverOptionAppExtras},
+        {"-r a.mbe b.mbe", SessionArgsError::ReceiverOptionDecode, SessionArgsError::ReceiverOptionExtras,
+         SessionArgsError::ReceiverOptionAppExtras},
         {"--iq-replay cap.iq", SessionArgsError::ReceiverOptionDecode, SessionArgsError::ReceiverOptionExtras,
          SessionArgsError::ReceiverOptionAppExtras},
         {"--iq-replay=cap.iq", SessionArgsError::ReceiverOptionDecode, SessionArgsError::ReceiverOptionExtras,
@@ -611,11 +616,14 @@ test_search_resume_check(void) {
         QVariantMap{{"name", "Local UHF"}, {"startMHz", "450"}, {"endMHz", "460"}, {"enabled", true}},
         QVariantMap{{"name", "Low"}, {"startMHz", "10"}, {"endMHz", "30"}, {"enabled", true}}};
     expect("a running Airspy refuses a range it cannot tune",
-           dsd_qt::session_args_search_resume_error(ranges, "airspy").contains(QStringLiteral("“Low”")));
+           dsd_qt::session_args_search_resume_error(ranges, QVariantMap{{"sourceType", "airspy"}})
+               .contains(QStringLiteral("“Low”")));
     for (const char* kind : {"usb", "rtltcp", ""}) {
         expect(QStringLiteral("a running %1 does not").arg(kind),
-               dsd_qt::session_args_search_resume_error(ranges, QLatin1String(kind)).isEmpty());
+               dsd_qt::session_args_search_resume_error(ranges, QVariantMap{{"sourceType", QLatin1String(kind)}})
+                   .isEmpty());
     }
+    expect("no running receiver does not", dsd_qt::session_args_search_resume_error(ranges, QVariantMap()).isEmpty());
 }
 
 /* Gate r2 G9: a port is decimal digits, any number of them, in 1..65535 after a checked conversion. */
@@ -726,6 +734,48 @@ test_receiver_of_map(void) {
                && builder.startReceiver(sys, true) == builder.startReceiver(sys));
 }
 
+/* Gate r5 L6: a decode preset the extra options carry (the system's or the app's, either form) comes after the decode
+   flag, so the AM and TETRA needs are the decoder's to judge (R19); a live preset, written after them, is the decode
+   flag again, so it is judged. */
+void
+test_typed_presets(void) {
+    QVariantMap tetra = stored_system("usb");
+    tetra.insert("decodeFlag", "-f T");
+    tetra.insert("bandwidthKhz", 48);
+    expect("TETRA at 48 kHz is refused",
+           dsd_qt::session_args_preflight_error(tetra, SessionArgPrefs()) == SessionArgsError::TetraRate);
+    for (const char* extra : {"-fs", "-f s", "-g 2 -fs"}) {
+        QVariantMap typed = tetra;
+        typed.insert("extraArgs", QLatin1String(extra));
+        SessionArgsError error = SessionArgsError::None;
+        const bool built = !session_args_build(typed, SessionArgPrefs(), &error).isEmpty();
+        expect(QStringLiteral("extra '%1' leaves the preset to the decoder").arg(extra),
+               dsd_qt::session_args_preflight_error(typed, SessionArgPrefs()) == SessionArgsError::None && built
+                   && error == SessionArgsError::None);
+    }
+    SessionArgPrefs appPreset;
+    appPreset.extraArgs = QStringLiteral("-fs");
+    expect("and so does the app's", dsd_qt::session_args_preflight_error(tetra, appPreset) == SessionArgsError::None);
+    QVariantMap typedTetra = stored_system("usb");
+    typedTetra.insert("decodeFlag", "-fs");
+    typedTetra.insert("extraArgs", "-fT");
+    typedTetra.insert("bandwidthKhz", 48);
+    expect("a TETRA preset in the extras is the decoder's too",
+           dsd_qt::session_args_preflight_error(typedTetra, SessionArgPrefs()) == SessionArgsError::None);
+    QVariantMap am = stored_system("udp");
+    am.insert("decodeFlag", "-fM");
+    expect("AM on audio is refused",
+           dsd_qt::session_args_preflight_error(am, SessionArgPrefs()) != SessionArgsError::None);
+    am.insert("extraArgs", "-fs");
+    expect("unless the extras choose the preset",
+           dsd_qt::session_args_preflight_error(am, SessionArgPrefs()) == SessionArgsError::None);
+    QVariantMap live = tetra;
+    live.insert("extraArgs", "-fs");
+    live.insert("radioSettings", QVariantMap{{"decodeFlag", "-f T"}});
+    expect("a live preset is written last, so it is judged",
+           dsd_qt::session_args_preflight_error(live, SessionArgPrefs()) == SessionArgsError::TetraRate);
+}
+
 /* Gate r4 K4, K5: an AM width the decode flag or extra options set is the decoder's to judge; -f's argument is read
    by the short-option rules, so "-f T" is TETRA as "-fT" is. */
 void
@@ -759,6 +809,7 @@ test_typed_widths_and_modes(void) {
     notTetra.insert("bandwidthKhz", 48);
     expect("the last -f is the mode",
            dsd_qt::session_args_preflight_error(notTetra, SessionArgPrefs()) == SessionArgsError::None);
+    test_typed_presets();
 }
 
 /* Gate r4 K7: a port is exactly whole: a fraction however small is none. */
