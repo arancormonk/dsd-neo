@@ -727,11 +727,21 @@ test_persisted_row_ports(void) {
         const char* source = nullptr;
         bool starts = false;
     } cases[] = {
-        {QJsonValue(true), "rtltcp", false},   {QJsonValue(1234.6), "rtltcp", false},
-        {QJsonValue(true), "tcp", false},      {QJsonValue(1234.6), "tcp", false},
-        {QJsonValue(1234), "rtltcp", true},    {QJsonValue(1234.0), "tcp", true},
-        {QJsonValue("01234"), "rtltcp", true}, {QJsonValue(1234.0000001), "rtltcp", false},
+        {QJsonValue(true), "rtltcp", false},
+        {QJsonValue(1234.6), "rtltcp", false},
+        {QJsonValue(true), "tcp", false},
+        {QJsonValue(1234.6), "tcp", false},
+        {QJsonValue(1234), "rtltcp", true},
+        {QJsonValue(1234.0), "tcp", true},
+        {QJsonValue("01234"), "rtltcp", true},
+        {QJsonValue(1234.0000001), "rtltcp", false},
         {QJsonValue("12a"), "rtltcp", false},
+        // Gate r5y: a UDP input's port too, which loads as 0 and the engine would read as its default port.
+        {QJsonValue(1234.6), "udp", false},
+        {QJsonValue(true), "udp", false},
+        {QJsonValue("12a"), "udp", false},
+        {QJsonValue(7355), "udp", true},
+        {QJsonValue("07355"), "udp", true},
     };
 
     for (const auto& c : cases) {
@@ -750,8 +760,29 @@ test_persisted_row_ports(void) {
                         QString::fromUtf8(QJsonDocument(QJsonArray{c.port}).toJson(QJsonDocument::Compact)),
                         c.starts ? QStringLiteral("starts") : QStringLiteral("is refused")),
                built == c.starts && (c.starts || error == SessionArgsError::Endpoint));
+        expect(
+            QStringLiteral("and %1's preflight agrees, the item fixing it").arg(QLatin1String(c.source)),
+            c.starts
+                ? dsd_qt::session_args_preflight_error(systems.get(0), SessionArgPrefs()) == SessionArgsError::None
+                : dsd_qt::session_args_preflight_error(systems.get(0), SessionArgPrefs()) == SessionArgsError::Endpoint
+                      && dsd_qt::session_args_error_owner(SessionArgsError::Endpoint, systems.get(0), SessionArgPrefs())
+                             == QStringLiteral("item"));
     }
     expect("the saved systems are put back", dsd_qt::json_store_save_array(file, previous));
+}
+
+/* Gate r5y: a host is no longer than the decoder's host fields hold with their terminator (1023 characters). */
+void
+test_host_length(void) {
+    expect("the fields hold 1023 characters", dsd_qt::kAppReceiverHostMax == 1023U);
+    expect("a host at the limit is one", dsd_qt::session_args_endpoint_error(QString(1023, 'a'), 1234).isEmpty());
+    expect("one past it is none", dsd_qt::session_args_endpoint_error(QString(1024, 'a'), 1234)
+                                      == QString::fromLatin1(dsd_qt::kAppReceiverHostText));
+    expect("spaces around it are not counted",
+           dsd_qt::session_args_endpoint_error(QStringLiteral(" ") + QString(1023, 'a') + QStringLiteral(" "), 1234)
+               .isEmpty());
+    expect("the app receiver refuses one past it",
+           !dsd_qt::app_receiver_error({{"kind", "rtltcp"}, {"host", QString(1024, 'a')}, {"port", 1234}}).isEmpty());
 }
 
 /* Gate r3 H9: an Airspy serial is exactly 16 hex digits, with nothing after them. */
@@ -963,6 +994,7 @@ session_args_receiver_tests(void) {
     test_serial_end();
     test_airspy_switch_values();
     test_airspy_serial_text();
+    test_host_length();
     test_effective_airspy();
     test_search_resume_check();
     test_apply_matrix();

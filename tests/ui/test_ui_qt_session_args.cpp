@@ -1771,7 +1771,7 @@ test_bias_tee_tristate(void) {
 /* A restored system or scan list whose whole numbers are past int's range (a backup keeps a large JSON number as a
  * 64-bit integer) never starts on their low 32 bits. Unchecked fields read as their defaults, as absent keys do: gain,
  * bandwidth and bias tee follow the app, a profile's force adds no option. Checked fields fail their checks: the force
- * key, an rtl_tcp port (issue #924, A-B1) and a scan list's port. A scan list's dwell is left to its default. */
+ * key, an rtl_tcp or UDP port (issue #924, A-B1; gate r5y) and a scan list's port. A scan list's dwell is left to its default. */
 void
 test_past_int_range(void) {
     const qlonglong past = qlonglong(1) << 32;
@@ -1794,8 +1794,9 @@ test_past_int_range(void) {
         {QStringLiteral("sourceType"), QStringLiteral("udp")},
         {QStringLiteral("port"), past + 7355},
     };
-    expect("an oversized udp port reads as 0",
-           input_spec(session_args_build(udp, SessionArgPrefs(), &error)) == QStringLiteral("udp:0.0.0.0:0"));
+    // Gate r5y: refused, as an rtl_tcp port is; it used to start udp:0.0.0.0:0, which the engine reads as its default.
+    expect("an oversized udp port is refused",
+           session_args_build(udp, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::Endpoint);
 
     QVariantMap forced = usb_system();
     forced.insert(QStringLiteral("encForceKey"), past + 1);

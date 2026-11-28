@@ -1409,7 +1409,8 @@ is_known_source(const QString& source) {
 }
 
 /* Why @p system's receiver fields cannot open @p sourceType, or None (issue #924): a source the app does not know
-   (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()); a USB dongle's
+   (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()), or a UDP input's
+   port that is none (gate r5y); a USB dongle's
    serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
    (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. @p typedInput: the extra
    options choose the input (typed_input_chosen()); then only the source is judged (R19). */
@@ -1425,6 +1426,11 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
         && !session_args_endpoint_error(system.value(QStringLiteral("host")).toString(),
                                         system.value(QStringLiteral("port")))
                 .isEmpty()) {
+        return SessionArgsError::Endpoint;
+    }
+    // Gate r5y: a UDP input's port too: a restored row's malformed one loads as 0, which the engine would read as its
+    // default port, listening where the user never said.
+    if (sourceType == QLatin1String("udp") && !app_receiver_port_valid(system.value(QStringLiteral("port")))) {
         return SessionArgsError::Endpoint;
     }
     const QString rtlSerial = system.value(QStringLiteral("rtlSerial")).toString();

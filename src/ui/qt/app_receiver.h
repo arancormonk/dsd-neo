@@ -20,6 +20,8 @@
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
+#include <cstddef>
+#include <dsd-neo/core/opts.h>
 
 namespace dsd_qt {
 
@@ -133,6 +135,17 @@ QString app_receiver_to_stored(const QVariantMap& choice, const QString& storedT
 
 /** @brief @p receiver as the map AppPrefs::appReceiver() gives QML. */
 QVariantMap app_receiver_to_map(const AppReceiver& receiver);
+
+/* Gate r5y: the longest host an endpoint takes, in characters: what dsd_opts' rtl_tcp and TCP host fields hold with
+   their terminator, the smaller of the two. */
+constexpr std::size_t kAppReceiverHostMax =
+    (sizeof(dsd_opts::rtltcp_hostname) < sizeof(dsd_opts::tcp_hostname) ? sizeof(dsd_opts::rtltcp_hostname)
+                                                                        : sizeof(dsd_opts::tcp_hostname))
+    - 1U;
+
+/** @brief Whether @p port is a port (1..65535: decimal digits, or a number exactly whole), as the endpoint rule reads
+ *         it (app_receiver_endpoint_error()); a UDP input's port is judged by it too (gate r5y). */
+bool app_receiver_port_valid(const QVariant& port);
 
 /* Texts the editors and the start refusals share. */
 constexpr const char* kAppReceiverHostText = "Enter a host name or IPv4 address.";

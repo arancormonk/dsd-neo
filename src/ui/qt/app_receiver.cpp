@@ -101,10 +101,17 @@ app_receiver_airspy_serial_valid(const QString& serial) {
 QString
 app_receiver_endpoint_error(const QString& host, const QVariant& port) {
     static const QRegularExpression shape(QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z0-9_.-]+")));
-    if (!shape.match(host.trimmed()).hasMatch()) {
+    const QString trimmed = host.trimmed();
+    // Gate r5y: no longer than the decoder's host fields hold with their terminator (ASCII only: one byte each).
+    if (!shape.match(trimmed).hasMatch() || trimmed.size() > static_cast<qsizetype>(kAppReceiverHostMax)) {
         return QString::fromLatin1(kAppReceiverHostText);
     }
     return port_valid(port) ? QString() : QString::fromLatin1(kAppReceiverPortText);
+}
+
+bool
+app_receiver_port_valid(const QVariant& port) {
+    return port_valid(port);
 }
 
 QString
