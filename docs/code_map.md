@@ -26383,7 +26383,9 @@ when the system's or the app's extra options carry a decode preset of their own 
 `judged_decode_flag()`), unless a live preset (radioSettings' `decodeFlag`, written last) makes the decode flag the
 mode again (r5 L6). On a start the app receiver replaced, an option that chooses another input (`-r`, `--iq-replay`,
 `-fU`/`-fB`/`-fP`) is reported before a stray operand, so `-r capture.mbe` names the input conflict (r5 L3). A port is decimal digits
-of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
+of any length, converted with a check, 1..65535, a UDP input's too (r5y: a restored malformed one is refused, never
+the engine's default port), and a host at most `kAppReceiverHostMax` (1023) characters, what `dsd_opts`' host fields
+hold (r5y). The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
 themselves (an `-i` there, or an input that opens no receiver: `--iq-replay`, `-r`'s MBE playback, `-fU`, `-fB`,
 `-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
