@@ -758,6 +758,28 @@ Item {
                 savedSystems.remove(savedSystems.rowForUid(uid));
             }
         }
+        // Issue #924 (PR follow-up): Explore here on a detection the receiver it
+        // would start on cannot tune (10 MHz on the app Airspy) is refused on
+        // the search screen before anything stops; the search keeps running.
+        function test_receiver_refused_explore_here_keeps_the_search() {
+            try {
+                enterState(2);
+                verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+                var cancels = searchStub.cancels;
+                var stops = decoderHost.stopCalls();
+                screen().exploreDetection(Object.assign({}, detection, {freqMHz: "10.000000", frequency: 10000000}));
+                compare(decoderHost.stopCalls(), stops, "nothing stops for a refused start");
+                compare(searchStub.cancels, cancels, "nor is the search's arm cancelled");
+                verify(app.signalSearchOpen, "the search stays");
+                compare(decoderHost.sessionState, 2, "and keeps running");
+                verify(findChild(screen(), "searchMessage").text.indexOf("10.000000 MHz") >= 0,
+                       findChild(screen(), "searchMessage").text);
+                compare(app.startError, "", "the refusal is the screen's, not a start failure for Home");
+            } finally {
+                screen().localFailure = "";
+                testContext.clearAppReceiver();
+            }
+        }
         // An avoided system is refused visibly: before anything stops, on the
         // search screen; and if it became avoided while the search stopped, on
         // Home, where Retry asks again and Edit opens that system.

@@ -766,6 +766,17 @@ Window {
                 signalSearchScreen.localFailure = refusal;
                 return;
             }
+        } else if (request.kind === "explore" && request.system && request.remember === false
+                   && !request.system.signalSearch) {
+            // Explore here, as finishPendingRestart() starts it (on the
+            // receiver attached now, and the app receiver): refused on the
+            // search screen before the search stops; its start checks again.
+            var here = mainRoot.onAttachedReceiver(request.system);
+            var hereRefused = mainRoot.startRefusal(here, false, []);
+            if (hereRefused) {
+                signalSearchScreen.localFailure = mainRoot.startErrorText(hereRefused, here.name);
+                return;
+            }
         }
         abandonSignalSearchStart();
         cancelPendingRestart("start");
