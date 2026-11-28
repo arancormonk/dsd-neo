@@ -873,12 +873,15 @@ Window {
      * @p row, a map of the session's taken from a stored row (its start, a
      * squelch or profile save, a wizard edit, a recreation), on the receiver
      * the session runs on (onReceiver(), then its fields): the monitor, the
-     * operator's hold and Save as system name that one (A-B2). A row off a
-     * radio, or a session with no radio receiver, is left as it is.
+     * operator's hold and Save as system name that one (A-B2). A row edited
+     * off a radio meanwhile (a file, TCP or UDP audio) too (gate r1 F6): the
+     * session still runs on its radio, which only a new start changes; the
+     * stored row stays as it was saved. A session with no radio receiver
+     * leaves the row as it is.
      */
     function withSessionReceiver(row) {
         var fields = mainRoot.receiverFields(mainRoot.sessionReceiver);
-        if (!row || !mainRoot.radioKind(row.sourceType) || !fields.sourceType)
+        if (!row || !fields.sourceType)
             return row;
         return Object.assign(mainRoot.onReceiver(row, fields.sourceType), fields);
     }
@@ -952,9 +955,15 @@ Window {
         }
         return airspy;
     }
-    /** The USB serial the session's start was accepted with, for a Reconnect after a recreation; empty for any device. */
+    /**
+     * The USB serial the session's start was accepted with, for a Reconnect
+     * after a recreation; empty for any device. A session its receiver ended
+     * before the recreation was never taken up (gate r1 F4): its receiver is
+     * the one the accepted start kept.
+     */
     function adoptedDeviceSerial() {
-        var receiver = mainRoot.sessionReceiver || {};
+        var receiver = mainRoot.sessionReceiver && mainRoot.sessionReceiver.kind ? mainRoot.sessionReceiver
+            : (prefs.acceptedStartKind || "").length > 0 ? prefs.acceptedStartReceiver || {} : {};
         if (receiver.kind !== receiverHealth.source)
             return "";
         return receiver.kind === "airspy" ? String((receiver.airspy || {}).serial || "") : receiver.kind === "usb" ? String(receiver.rtlSerial || "") : "";
@@ -2207,6 +2216,16 @@ Window {
             return refused.code ? {error: refused.code, errorText: refused.message, bandwidthChoices: refused.bandwidthChoices,
                                    category: refused.category || "item", uid: map.uid || ""} : null;
         }
+        // Gate r1 F8: the lists as the one session they start, on its
+        // receiver: what only the bundle shows (a companion that cannot join,
+        // a bandwidth they cannot share) is refused here too, naming the list.
+        if (typeof scanListStarter.preflightBundle === "function") {
+            var bundle = scanListStarter.preflightBundle(map.uid || "", companions.map(function (list) {
+                return list.uid || "";
+            }));
+            return bundle && bundle.message ? {error: bundle.message, category: bundle.category || "item",
+                                               uid: bundle.uid || map.uid || ""} : null;
+        }
         for (var list of [map].concat(companions)) {
             var verdict = scanListStarter.validate(list);
             if (!verdict.ok)
@@ -2748,11 +2767,16 @@ Window {
             if (base) {
                 // Editing a failed Explore here: a one-off frequency, as the
                 // attempt was, so the remembered answer is not rewritten.
+                // Gate r1 F11: its endpoint only when the screen asked for one;
+                // under an app receiver it did not, and the detection keeps its
+                // own server for a later start As saved.
                 var sys = Object.assign(mainRoot.onReceiver(base, sourceType), {
-                    host: host,
-                    port: port,
                     freqMhz: freqMhz
                 });
+                if (exploreSetup.needsHost) {
+                    sys.host = host;
+                    sys.port = port;
+                }
                 mainRoot.exploreSetupOpen = false;
                 mainRoot.startWithMap(sys, -1, false, {
                     remember: false
