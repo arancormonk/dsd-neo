@@ -46,27 +46,11 @@ foreach(_dsd_lto_flags_var IN LISTS _dsd_lto_flag_vars)
         endif()
     endforeach()
 endforeach()
+
+# In that build every add_test() below also notes the targets the test runs, for
+# dsd_neo_test_lto_wrap_apply() at the end of this file (tests/fuzz links no --wrap).
 if(_DSD_TEST_LTO_BUILD)
     include(TestLtoWrap)
-    # Every add_test() below also records the targets the test runs, for
-    # dsd_neo_test_lto_wrap_apply() at the end of this file (tests/fuzz links no --wrap). Each
-    # argument is forwarded as a bracket argument, so empty arguments and ones holding ';' reach
-    # the built-in unchanged.
-    function(add_test)
-        set(_dsd_forward "")
-        foreach(_dsd_index RANGE 1 ${ARGC})
-            math(EXPR _dsd_arg "${_dsd_index} - 1")
-            if("${ARGV${_dsd_arg}}" MATCHES "]==]")
-                message(
-                    FATAL_ERROR
-                    "add_test(): an argument holds ]==]: ${ARGV${_dsd_arg}}"
-                )
-            endif()
-            string(APPEND _dsd_forward " [==[${ARGV${_dsd_arg}}]==]")
-        endforeach()
-        cmake_language(EVAL CODE "_add_test(${_dsd_forward})")
-        dsd_neo_test_lto_wrap_record(${ARGV})
-    endfunction()
 endif()
 
 # Release-style configurations put -DNDEBUG on the command line, and nearly
@@ -701,6 +685,20 @@ add_test(
         ${CMAKE_COMMAND}
         "-DDSD_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/macos_curses_plan" -P
         ${PROJECT_SOURCE_DIR}/tests/cmake/MacosCursesPlan.cmake
+)
+
+# Runs in every build: cmake/TestLtoWrap.cmake is included only where the tests
+# may be built with LTO, which no preset or CI job does, so a probe project
+# configured with and without it checks it everywhere.
+add_test(
+    NAME TEST_LTO_WRAP_PLAN
+    COMMAND
+        ${CMAKE_COMMAND}
+        "-DDSD_TEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_lto_wrap_plan"
+        "-DDSD_TEST_GENERATOR=${CMAKE_GENERATOR}"
+        "-DDSD_TEST_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
+        "-DDSD_TEST_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" -P
+        ${PROJECT_SOURCE_DIR}/tests/cmake/TestLtoWrapPlan.cmake
 )
 
 # Compiling this at all is most of the check; running it shows assert() still
