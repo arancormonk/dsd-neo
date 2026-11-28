@@ -659,9 +659,9 @@ quotedName(const QVariantMap& list) {
 }
 
 QVariantMap
-listsRefusal(const QString& error, const QString& category = QStringLiteral("item")) {
-    return {{"ok", false},      {"args", QStringList()}, {"error", error},      {"warnings", QStringList()},
-            {"targetCount", 0}, {"started", false},      {"category", category}};
+listsRefusal(const QString& error, const QString& category = QStringLiteral("item"), const QString& uid = QString()) {
+    return {{"ok", false},      {"args", QStringList()}, {"error", error},       {"warnings", QStringList()},
+            {"targetCount", 0}, {"started", false},      {"category", category}, {"uid", uid}};
 }
 } // namespace
 
@@ -880,7 +880,11 @@ ScanListStarter::manualTargetHz(const QVariantMap& list) const {
         }
         const bool system = entry.value("kind").toString() == QStringLiteral("system") && m_systems;
         const QVariantMap source = system ? m_systems->getByUid(entry.value("systemUid").toString()) : entry;
-        hz << session_args_freq_hz(source.value("freqMhz").toString());
+        const quint32 entryHz = session_args_freq_hz(source.value("freqMhz").toString());
+        // Gate r3 H8: an entry with no saved system or frequency tunes nothing; the list's start names it.
+        if (!source.isEmpty() && entryHz != 0U) {
+            hz << entryHz;
+        }
     }
     return hz;
 }
@@ -970,7 +974,9 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
     const bool tetraTargets = sessionHasTetra(session);
     const QVariantMap refused = checkLists(session, snapshot, tetraTargets, &warnings);
     if (!refused.isEmpty()) {
-        return listsRefusal(refused.value("message").toString(), refused.value("category").toString());
+        // Gate r3 H5: the list refused, which Edit opens.
+        return listsRefusal(refused.value("message").toString(), refused.value("category").toString(),
+                            refused.value("uid").toString());
     }
     QStringList paths;
     int total = 0;

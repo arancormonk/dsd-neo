@@ -955,6 +955,9 @@ session_args_receiver_of_args(const QStringList& argv) {
         receiver.insert(QStringLiteral("port"), fields.value(2).toInt());
     } else if (scheme == QLatin1String("airspy")) {
         receiver.insert(QStringLiteral("airspy"), airspy_of_args(argv, fields));
+    } else if (!replay && spec.startsWith(QLatin1Char('-'))) {
+        // Gate r3 H10: the decoder reads any -i starting with '-' as raw PCM on stdin (dsd_audio.c), no file.
+        receiver.insert(QStringLiteral("kind"), QStringLiteral("stdin"));
     } else if (!replay && !other_input_schemes().contains(scheme)) {
         // Gate r2 G6: any other -i is a file the decoder reads, named by its path.
         receiver.insert(QStringLiteral("kind"), QStringLiteral("file"));

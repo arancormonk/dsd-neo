@@ -8,6 +8,10 @@
  * decode flag and both extra options fields), the argv of a start the receiver does not replace, the preflight
  * refusals and who fixes them, and the receiver an argv runs on. Called from test_ui_qt_session_args.cpp's main. */
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QLatin1String>
 #include <QSettings>
 #include <QString>
@@ -19,6 +23,8 @@
 #include <stdio.h>
 #include "app_prefs.h"
 #include "app_receiver.h"
+#include "json_store.h"
+#include "saved_systems_model.h"
 #include "session_args.h"
 
 #include "dsd-neo/core/safe_api.h"
@@ -490,10 +496,7 @@ void
 clear_receiver_keys(void) {
     QSettings stored(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
                      dsd_qt::AppPrefs::settingsApplication());
-    for (const char* key :
-         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
-        stored.remove(QLatin1String(key));
-    }
+    stored.remove(QStringLiteral("receiver/choice"));
 }
 
 /* A Signal search start takes its ranges from the search model the builder is given (qt_ui.cpp wires
@@ -557,7 +560,7 @@ test_builder_calls(void) {
            dsd_qt::SessionArgsBuilder::airspySerialValid("") && !dsd_qt::SessionArgsBuilder::airspySerialValid("0x12"));
     QSettings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
               dsd_qt::AppPrefs::settingsApplication())
-        .setValue("receiver/kind", "soapy");
+        .setValue("receiver/choice", R"({"kind":"soapy"})");
     const QVariantMap damaged = builder.preflightError(sys);
     expect("a damaged choice is the receiver's to fix",
            damaged.value("code") == "receiver-damaged" && damaged.value("category") == "receiver");
@@ -729,6 +732,60 @@ test_receiver_fields_are_text(void) {
     expect("an absent usb serial is any dongle", dsd_qt::app_receiver_error({{"kind", "usb"}}).isEmpty());
 }
 
+/* Gate r3 H4: a restored row's port that is no whole number (a JSON true, 1234.6) stays no port through the load, so
+   the start's endpoint rule refuses it, rather than starting on the 1 or 1235 a conversion makes of it. */
+void
+test_persisted_row_ports(void) {
+    const QString file = QStringLiteral("saved_systems.json");
+    const QJsonArray previous = dsd_qt::json_store_load_array(file);
+
+    const struct {
+        QJsonValue port;
+        const char* source = nullptr;
+        bool starts = false;
+    } cases[] = {
+        {QJsonValue(true), "rtltcp", false},   {QJsonValue(1234.6), "rtltcp", false}, {QJsonValue(true), "tcp", false},
+        {QJsonValue(1234.6), "tcp", false},    {QJsonValue(1234), "rtltcp", true},    {QJsonValue(1234.0), "tcp", true},
+        {QJsonValue("01234"), "rtltcp", true}, {QJsonValue("12a"), "rtltcp", false},
+    };
+
+    for (const auto& c : cases) {
+        const QJsonObject row{{"uid", "5c7b0c02-2b8b-4a52-9d55-6a3a2f1c0f11"},
+                              {"name", "Restored"},
+                              {"sourceType", QLatin1String(c.source)},
+                              {"host", "10.0.2.2"},
+                              {"port", c.port},
+                              {"freqMhz", "851.375"}};
+        expect("the row is written", dsd_qt::json_store_save_array(file, QJsonArray{row}));
+        const dsd_qt::SavedSystemsModel systems;
+        SessionArgsError error = SessionArgsError::None;
+        const bool built = !session_args_build(systems.get(0), SessionArgPrefs(), &error).isEmpty();
+        expect(QStringLiteral("%1 port %2 %3")
+                   .arg(QLatin1String(c.source),
+                        QString::fromUtf8(QJsonDocument(QJsonArray{c.port}).toJson(QJsonDocument::Compact)),
+                        c.starts ? QStringLiteral("starts") : QStringLiteral("is refused")),
+               built == c.starts && (c.starts || error == SessionArgsError::Endpoint));
+    }
+    expect("the saved systems are put back", dsd_qt::json_store_save_array(file, previous));
+}
+
+/* Gate r3 H9, H10: an Airspy serial is exactly 16 hex digits, with nothing after them; an -i starting with '-' reads
+   raw PCM on stdin, no file and no replay. */
+void
+test_serial_end_and_stdin(void) {
+    expect("a trailing newline is no serial", !dsd_qt::app_receiver_airspy_serial_valid("3A2B4C5D6E7F8091\n"));
+    expect("nor a non-ASCII digit", !dsd_qt::app_receiver_airspy_serial_valid(QString(15, '0') + QChar(0x0660)));
+    expect("16 hex digits are one", dsd_qt::app_receiver_airspy_serial_valid("3a2b4c5d6e7f8091"));
+    for (const char* spec : {"-", "-raw"}) {
+        const QVariantMap r = dsd_qt::session_args_receiver_of_args({"-i", QLatin1String(spec)});
+        expect(QStringLiteral("-i %1 is stdin").arg(spec), r.value("kind") == "stdin" && !r.contains("filePath"));
+    }
+    QVariantMap sys = stored_system("usb");
+    sys.insert("extraArgs", "-i -");
+    const QVariantMap start = dsd_qt::session_args_start_receiver(sys, false, SessionArgPrefs());
+    expect("the start's receiver is stdin", start.value("kind") == "stdin" && !start.contains("filePath"));
+}
+
 } // namespace
 
 int
@@ -739,6 +796,8 @@ session_args_receiver_tests(void) {
     test_file_input_path();
     test_port_digits();
     test_receiver_fields_are_text();
+    test_persisted_row_ports();
+    test_serial_end_and_stdin();
     test_airspy_switch_values();
     test_search_resume_check();
     test_apply_matrix();

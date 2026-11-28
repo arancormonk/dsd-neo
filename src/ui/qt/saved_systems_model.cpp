@@ -21,6 +21,7 @@
 #include <QLatin1String>
 #include <QMap>
 #include <QMetaType>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUuid>
 #include <QVariant>
@@ -631,6 +632,32 @@ map_take_int(const QVariantMap& map, const QString& key, int* target) {
 }
 
 /**
+ * @brief As map_take_int(), for a port (issue #924, gate r3 H4): a whole number, or text of decimal digits. A restored
+ * true, 1234.6 or any other value that is none keeps no port (0), which the start's endpoint rule refuses, rather than
+ * the 1 or 1235 a conversion would make of it.
+ */
+void
+map_take_port(const QVariantMap& map, const QString& key, int* target) {
+    if (!map.contains(key)) {
+        return;
+    }
+    const QVariant value = map.value(key);
+    const int type = value.typeId();
+    bool whole = type == QMetaType::Int || type == QMetaType::LongLong || type == QMetaType::UInt
+                 || type == QMetaType::ULongLong;
+    if (type == QMetaType::Double) {
+        const double number = value.toDouble();
+        whole = std::isfinite(number) && std::fabs(number - std::round(number)) < 1e-9;
+    } else if (type == QMetaType::QString) {
+        static const QRegularExpression digits(QRegularExpression::anchoredPattern(QStringLiteral("[0-9]+")));
+        whole = digits.match(value.toString().trimmed()).hasMatch();
+    }
+    if (!whole || !stored_int(value, target)) {
+        *target = 0;
+    }
+}
+
+/**
  * @brief As map_take_int(), for a tuner gain held to what the editor offers: -1 (the app's), 0 (automatic) or
  * 1..49 dB. Below -1 reads as -1 and above 49 as 49 (past every librtlsdr tuner's top step, so the same step).
  */
@@ -727,7 +754,7 @@ SavedSystemsModel::rowFromMap(const QVariantMap& map, const Row& base) {
     map_take_string(map, QStringLiteral("name"), &row.name);
     map_take_string(map, QStringLiteral("sourceType"), &row.sourceType);
     map_take_string(map, QStringLiteral("host"), &row.host);
-    map_take_int(map, QStringLiteral("port"), &row.port);
+    map_take_port(map, QStringLiteral("port"), &row.port);
     map_take_string(map, QStringLiteral("freqMhz"), &row.freqMhz);
     map_take_string(map, QStringLiteral("decodeFlag"), &row.decodeFlag);
     if (map.contains(QStringLiteral("radioSettings"))) {

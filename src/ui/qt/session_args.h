@@ -463,7 +463,8 @@ QString session_args_error_code(SessionArgsError error);
  * decoder reads. kind is "usb" (rtl:, rtlSerial its serial, empty for an index), "rtltcp" (host, port), "airspy"
  * (airspy: every --airspy-* setting's last value, the serial of an `airspy:serial=` spec over --airspy-serial, as the
  * decoder takes them), "replay" for an --iq-replay (which the decoder opens whatever -i says), another known scheme
- * ("udp", "tcp" with host and port, "pulse", "soapy", ...), else "file" with "filePath" the -i value; {} without an
+ * ("udp", "tcp" with host and port, "pulse", "soapy", ...), "stdin" for a value starting with '-' (raw PCM on
+ * stdin), else "file" with "filePath" the -i value; {} without an
  * -i.
  */
 QVariantMap session_args_receiver_of_args(const QStringList& argv);

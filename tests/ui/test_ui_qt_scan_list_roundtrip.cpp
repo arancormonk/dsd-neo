@@ -434,16 +434,13 @@ checkAppReceiver() {
     prefs.setExtraArgs(QString());
     QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
               AppPrefs::settingsApplication())
-        .setValue("receiver/kind", "soapy");
+        .setValue("receiver/choice", R"({"kind":"soapy"})");
     const QVariantMap damaged = starter.validate(usb);
     check(!damaged.value("ok").toBool() && damaged.value("category") == "receiver");
     check(starter.startLists({usb, tcp}, nullptr).value("category") == "receiver");
     QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
                      AppPrefs::settingsApplication());
-    for (const char* key :
-         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
-        stored.remove(QLatin1String(key));
-    }
+    stored.remove(QStringLiteral("receiver/choice"));
     check(prefs.appReceiver().value("kind").toString().isEmpty() && !prefs.appReceiver().value("damaged").toBool());
 }
 
@@ -452,10 +449,7 @@ static void
 clearAppReceiver() {
     QSettings stored(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
                      AppPrefs::settingsApplication());
-    for (const char* key :
-         {"receiver/kind", "receiver/rtlSerial", "receiver/host", "receiver/port", "receiver/airspy"}) {
-        stored.remove(QLatin1String(key));
-    }
+    stored.remove(QStringLiteral("receiver/choice"));
 }
 
 /* Gate r1 F7, F8, F9: Save holds a list to its own tuner while the next start judges the app receiver; a bundle's
@@ -490,24 +484,31 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     QVariantMap lists{{"bundle-a", first}, {"bundle-b", second}};
     starter.setListLookup([&lists](const QString& uid) { return lists.value(uid).toMap(); });
     check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
-#if defined(Q_OS_UNIX)
-    // Gate r2 R20: the preflight writes nothing. With the cache it would stage a CSV in unwritable, a validation (which
-    // stages one) fails, and the preflight still passes, leaving the folder as it was.
-    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-    check(QDir().mkpath(cache));
-    const QStringList cacheBefore = QDir(cache).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot);
-    const QFileDevice::Permissions cacheMode = QFile(cache).permissions();
-    check(QFile(cache).setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner));
-    check(!starter.validate(first).value("ok").toBool());
-    check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
-    check(QFile(cache).setPermissions(cacheMode));
-    check(QDir(cache).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot) == cacheBefore);
-#endif
+    {
+        // Gate r2 R20 (r3 H11): the preflight writes nothing. With a regular file where the cache folder must be, every
+        // staging fails, whoever runs the test (a root container's CAP_DAC_OVERRIDE writes through permissions): a
+        // validation, which stages a CSV, fails, the preflight still passes, and the file is left as it was.
+        const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        const QString aside = cache + QStringLiteral(".aside");
+        const bool hadCache = QFileInfo(cache).isDir();
+        check(!hadCache || QDir().rename(cache, aside));
+        QFile blocker(cache);
+        check(blocker.open(QIODevice::WriteOnly) && blocker.write("not a folder") == 12);
+        blocker.close();
+        check(!starter.validate(first).value("ok").toBool());
+        check(starter.preflightBundle("bundle-a", {"bundle-b"}).isEmpty());
+        check(QFileInfo(cache).isFile() && QFileInfo(cache).size() == 12);
+        check(QFile::remove(cache));
+        check(!hadCache || QDir().rename(aside, cache));
+    }
     second.insert("gainDb", 20);
     lists.insert("bundle-b", second);
     QVariantMap refused = starter.preflightBundle("bundle-a", {"bundle-b"});
     check(refused.value("uid") == "bundle-b" && refused.value("category") == "item"
           && refused.value("message").toString().contains("different gain"));
+    // Gate r3 H5: the late refusal at start names the list too, which Edit opens.
+    const QVariantMap late = starter.startLists({first, second}, nullptr);
+    check(!late.value("ok").toBool() && late.value("uid") == "bundle-b" && late.value("category") == "item");
     const QString csvFolder = QFileInfo(dsd_qt::scan_list_csv_path("bundle-b", "B", 1)).absolutePath();
     check(!QDir(csvFolder).exists() || QDir(csvFolder).entryList(QDir::Files).isEmpty());
     refused = starter.preflightBundle("bundle-a", {"gone"});
@@ -517,12 +518,29 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     check(refused.value("uid") == "bundle-b" && refused.value("message").toString().contains("different radio source"));
     QSettings(QSettings::IniFormat, QSettings::UserScope, AppPrefs::settingsOrganization(),
               AppPrefs::settingsApplication())
-        .setValue("receiver/kind", "soapy");
+        .setValue("receiver/choice", R"({"kind":"soapy"})");
     refused = starter.preflightBundle("bundle-a", {});
     check(refused.value("uid") == "bundle-a" && refused.value("category") == "receiver");
     clearAppReceiver();
 
     // F8 (addendum): every list's own start checks on the receiver it runs on, the first refusal naming its list.
+    {
+        // Gate r3 H8: an entry whose saved system is gone tunes nothing, so the Airspy range names no 0 MHz target;
+        // the list's start reports the missing system.
+        check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+        QVariantMap orphan = first;
+        orphan.insert("uid", "bundle-o");
+        orphan.insert(
+            "entries",
+            QVariantList{freqEntry("o1", "851.5"),
+                         QVariantMap{{"uid", "o2"}, {"kind", "system"}, {"systemUid", "gone"}, {"enabled", true}}});
+        lists.insert("bundle-o", orphan);
+        const QVariantMap orphaned = starter.preflightBundle("bundle-o", {});
+        check(!orphaned.value("message").toString().contains("0.000000"));
+        check(!starter.validate(orphan).value("ok").toBool());
+        lists.remove("bundle-o");
+        clearAppReceiver();
+    }
     second.remove("gainDb");
     lists.insert("bundle-b", second);
     check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
