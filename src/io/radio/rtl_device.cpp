@@ -9515,10 +9515,12 @@ rtl_usb_fd_serial_descriptor_from_identity(int (*hook)(int, struct rtl_usb_ident
     if (len == 0U) {
         return -ENOENT;
     }
-    const int n = (int)(2U + 2U * len);
-    if (n > size || n > 255) {
+    /* The descriptor's length is one byte: at most 126 code units after its two header bytes, and no more than @p size
+       holds. Bounded on the count itself, so an optimizer that inlines the copy into a caller's buffer sees it fit. */
+    if (size < 2 || len > 126U || len > (size_t)(size - 2) / 2U) {
         return -EIO;
     }
+    const int n = (int)(2U + 2U * len);
     buf[0] = (unsigned char)n;
     buf[1] = 0x03U;
     for (size_t i = 0; i < len; i++) {
