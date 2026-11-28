@@ -5,6 +5,7 @@
 
 #include <QPair>
 #include <utility>
+#include "app_receiver.h"
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
 #include "json_store.h"
@@ -648,14 +649,12 @@ session_args_extra_incomplete(const QString& tokens) {
     return long_pass_incomplete(split, &rest) || short_pass_incomplete(rest);
 }
 
+/* The scan list's own wording of the endpoint rule (session_args_endpoint_error()). */
 static QString
 validateScanEndpoint(const QVariantMap& list) {
-    if (list.value("sourceType") == "rtltcp") {
-        const QString host = list.value("host").toString().trimmed();
-        const int port = stored_int_or(list.value("port"), 0);
-        if (host.isEmpty() || host.contains(QRegularExpression(QStringLiteral("[:\\s]"))) || port < 1 || port > 65535) {
-            return QStringLiteral("Enter an RTL-TCP host and port from 1 to 65535.");
-        }
+    if (list.value("sourceType") == "rtltcp"
+        && !session_args_endpoint_error(list.value("host").toString(), list.value("port")).isEmpty()) {
+        return QStringLiteral("Enter an RTL-TCP host and port from 1 to 65535.");
     }
     return {};
 }
@@ -831,11 +830,12 @@ session_args_freq_valid(const QString& freqMhz) {
 
 bool
 session_args_rtl_serial_valid(const QString& serial) {
-    if (serial.contains(QChar(u'\0'))) {
-        return false;
-    }
-    const QByteArray bytes = serial.toUtf8();
-    return dsd_rtl_serial_is_valid(bytes.constData()) != 0;
+    return app_receiver_rtl_serial_valid(serial);
+}
+
+QString
+session_args_endpoint_error(const QString& host, const QVariant& port) {
+    return app_receiver_endpoint_error(host, port);
 }
 
 /* The -i spec type a radio source's session opens, which the engine's rate policy classifies; nullptr for a source
@@ -1035,8 +1035,10 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::ExtraIncomplete,
      "The extra decoder arguments contain \"--\" or end with an option that needs a value. Remove the \"--\", or give "
      "the option its value."},
-    {SessionArgsError::RtlSerial, "Enter an RTL-SDR serial of up to 127 printable ASCII characters, with no : or \" "
-                                  "and no space at either end."},
+    {SessionArgsError::RtlSerial, kAppReceiverRtlSerialText},
+    {SessionArgsError::Source, "This system's source is not one the app knows. Edit it."},
+    {SessionArgsError::Endpoint, "Enter a host name or IPv4 address, and a port from 1 to 65535."},
+    {SessionArgsError::AirspySerial, kAppReceiverAirspySerialText},
 };
 
 constexpr std::size_t k_error_text_count = sizeof k_error_texts / sizeof k_error_texts[0];
@@ -1160,31 +1162,6 @@ session_args_effective_bandwidth_khz(const QString& decodeFlag, const QString& s
 
 namespace {
 
-/* An Airspy setting as the engine takes it (dsd_airspy_config_set()): the gain mode by name in any case, a sample
-   rate of "auto" as 0, a switch written true/on/yes or false/off/no (any case) or as a number as 0 or 1, a number as a
-   number; anything else as written, for the engine to refuse. */
-QString
-scan_join_airspy_value(const QString& key, const QVariant& value) {
-    QString text = value.toString().trimmed().toLower();
-    if (key == QLatin1String("gain_mode")) {
-        return text;
-    }
-    if (key == QLatin1String("sample_rate") && text == QLatin1String("auto")) {
-        return QStringLiteral("0");
-    }
-    const bool isSwitch =
-        key == QLatin1String("lna_agc") || key == QLatin1String("mixer_agc") || key == QLatin1String("bias_tee");
-    if (isSwitch && (text == QLatin1String("true") || text == QLatin1String("on") || text == QLatin1String("yes"))) {
-        return QStringLiteral("1");
-    }
-    if (isSwitch && (text == QLatin1String("false") || text == QLatin1String("off") || text == QLatin1String("no"))) {
-        return QStringLiteral("0");
-    }
-    bool ok = false;
-    const qlonglong number = text.toLongLong(&ok);
-    return ok ? QString::number(number) : value.toString();
-}
-
 /* Every Airspy setting the session runs with but the serial (the device, which the radio source compares), as
    "key=value" in key order: the engine's default for each one the argv leaves out (dsd_airspy_config_defaults()),
    so a key left unset and the same key set to its default are one setting; nothing for any other source. */
@@ -1214,7 +1191,7 @@ scan_join_airspy(const QVariantMap& list) {
         }
     }
     for (auto it = effective.cbegin(); it != effective.cend(); ++it) {
-        settings << it.key() + QLatin1Char('=') + scan_join_airspy_value(it.key(), it.value());
+        settings << it.key() + QLatin1Char('=') + app_receiver_airspy_value(it.key(), it.value());
     }
     return settings;
 }
@@ -1318,12 +1295,37 @@ session_args_tetra_rate_error(const QString& sourceType, int bandwidthKhz) {
                                                                 : session_args_error_text(SessionArgsError::TetraRate);
 }
 
-/* Whether @p system opens a USB dongle (@p sourceType "usb") by a serial no `rtl:serial=` spec can carry; none (the
-   first device) is always carried. */
+/* Whether @p source is one a start can open: a radio, UDP or TCP audio, or a file. */
 static bool
-rtl_serial_refused(const QVariantMap& system, const QString& sourceType) {
-    const QString serial = system.value(QStringLiteral("rtlSerial")).toString();
-    return sourceType == QLatin1String("usb") && !serial.isEmpty() && !session_args_rtl_serial_valid(serial);
+is_known_source(const QString& source) {
+    return is_radio_source(source) || source == QLatin1String("udp") || source == QLatin1String("tcp")
+           || source == QLatin1String("file");
+}
+
+/* Why @p system's receiver fields cannot open @p sourceType, or None (issue #924): a source the app does not know
+   (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()); a USB dongle's
+   serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
+   (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. */
+static SessionArgsError
+receiver_field_error(const QVariantMap& system, const QString& sourceType) {
+    if (!is_known_source(sourceType)) {
+        return SessionArgsError::Source;
+    }
+    if ((sourceType == QLatin1String("rtltcp") || sourceType == QLatin1String("tcp"))
+        && !session_args_endpoint_error(system.value(QStringLiteral("host")).toString(),
+                                        system.value(QStringLiteral("port")))
+                .isEmpty()) {
+        return SessionArgsError::Endpoint;
+    }
+    const QString rtlSerial = system.value(QStringLiteral("rtlSerial")).toString();
+    if (sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)) {
+        return SessionArgsError::RtlSerial;
+    }
+    const QString airspySerial =
+        system.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString();
+    return sourceType == QLatin1String("airspy") && !app_receiver_airspy_serial_valid(airspySerial)
+               ? SessionArgsError::AirspySerial
+               : SessionArgsError::None;
 }
 
 /* What the source allows. A radio source needs a frequency it can tune. Issue #524: -fM demodulates AM from the radio's
@@ -1353,9 +1355,6 @@ session_args_source_error(const QVariantMap& system, const QString& sourceType, 
             sourceType == QLatin1String("file") && dsd_opts_audio_in_dev_is_symbol_capture(path.constData());
         return decode_flag_names(decodeFlag, QStringLiteral("-fT")) && !symbols ? SessionArgsError::TetraNeedsIq
                                                                                 : SessionArgsError::None;
-    }
-    if (rtl_serial_refused(system, sourceType)) {
-        return SessionArgsError::RtlSerial;
     }
     if (!session_args_freq_valid(freqMhz)) {
         return SessionArgsError::Frequency;
@@ -1436,6 +1435,10 @@ session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, Sess
     const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
     const int systemKhz = stored_int_or(system.value(QStringLiteral("bandwidthKhz")), -1);
     const int bw = requested_bandwidth_khz(decodeFlag, systemKhz, prefs.bandwidthKhz);
+    const SessionArgsError fieldError = receiver_field_error(system, sourceType);
+    if (fieldError != SessionArgsError::None) {
+        return fail(fieldError);
+    }
     const SessionArgsError sourceError = session_args_source_error(
         system, sourceType, session_args_effective_bandwidth_khz(decodeFlag, sourceType, systemKhz, prefs.bandwidthKhz),
         freqMhz);
@@ -1588,6 +1591,9 @@ error_category(SessionArgsError error) {
         {SessionArgsError::IqStreamExtra, "iq-stream-extra"},
         {SessionArgsError::ExtraIncomplete, "extra-incomplete"},
         {SessionArgsError::RtlSerial, "rtl-serial"},
+        {SessionArgsError::Source, "source"},
+        {SessionArgsError::Endpoint, "endpoint"},
+        {SessionArgsError::AirspySerial, "airspy-serial"},
     };
 
     if (error == SessionArgsError::None) {

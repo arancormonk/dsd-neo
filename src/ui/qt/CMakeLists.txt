@@ -25,6 +25,7 @@ target_sources(
     dsd-neo_ui_qt
     PRIVATE
         app_prefs.cpp
+        app_receiver.cpp # Issue #924
         backup_apply.cpp
         backup_apply_fs.cpp
         backup_archive.cpp

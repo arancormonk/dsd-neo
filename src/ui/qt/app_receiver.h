@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/**
+ * @file
+ * @brief The app receiver (#924): one receiver that replaces the receiver of every radio start while it is set, and
+ * the rules a receiver's fields follow wherever they are typed or stored.
+ *
+ * Pure and Qt-Core only, so AppPrefs (which stores the choice) and the session builder (which applies it) share one
+ * set of rules without either depending on the other.
+ */
+
+#ifndef DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_
+#define DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_
+
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+#include <QVariantMap>
+
+namespace dsd_qt {
+
+/** @brief The receiver Settings chose for every radio start, as one prefs snapshot holds it. */
+struct AppReceiver {
+    /* "" for As saved (each item's own receiver), else "usb", "airspy" or "rtltcp"; with damaged, whatever was
+       stored. */
+    QString kind;
+    /* Each kind's own fields, stored apart and kept while another kind is chosen. */
+    QString rtlSerial;
+    QString host;
+    int port = 1234;
+    QVariantMap airspy;
+    /* The stored choice fails its rules (an unknown kind, or fields its kind cannot run): radio starts refuse rather
+       than run on "any". */
+    bool damaged = false;
+
+    /** @brief Whether a choice other than As saved is stored, a damaged one included. */
+    bool
+    isSet() const {
+        return damaged || !kind.isEmpty();
+    }
+};
+
+/** @brief The AirspyControls keys, in the order a start names them: serial, sample_rate, gain_mode,
+ *         sensitivity_gain, linearity_gain, lna_gain, mixer_gain, vga_gain, lna_agc, mixer_agc and bias_tee. */
+const QStringList& app_receiver_airspy_keys();
+
+/** @brief Whether @p serial can name an RTL-SDR in an `rtl:serial=` spec (session_args_rtl_serial_valid()); empty is
+ *         any dongle. */
+bool app_receiver_rtl_serial_valid(const QString& serial);
+
+/** @brief Whether @p serial names an Airspy as the native grammar takes one: empty (the first Airspy) or exactly 16
+ *         hexadecimal digits. */
+bool app_receiver_airspy_serial_valid(const QString& serial);
+
+/**
+ * @brief Why @p host and @p port cannot name an rtl_tcp server or a TCP audio source, or empty: the host, trimmed,
+ * is letters, digits, '_', '.' and '-' only, and the port a decimal whole number from 1 to 65535 (text with anything
+ * else, "1e3" included, is none). The host's reason comes first.
+ */
+QString app_receiver_endpoint_error(const QString& host, const QVariant& port);
+
+/**
+ * @brief An Airspy setting as the engine takes it (dsd_airspy_config_set()): the gain mode by name in lower case, a
+ * sample rate of "auto" as "0", a switch written true/on/yes or false/off/no (any case) as "1" or "0", a number as a
+ * number; anything else as written, for the engine to refuse.
+ */
+QString app_receiver_airspy_value(const QString& key, const QVariant& value);
+
+/** @brief Why the Airspy settings @p airspy cannot run, or empty: each known key's value as the engine reads it, and
+ *         the serial by app_receiver_airspy_serial_valid(). Keys that are no AirspyControls key are not settings. */
+QString app_receiver_airspy_error(const QVariantMap& airspy);
+
+/** @brief @p airspy's known keys only, each value canonical (app_receiver_airspy_value()), the serial as given. */
+QVariantMap app_receiver_airspy_canonical(const QVariantMap& airspy);
+
+/**
+ * @brief Why the choice @p choice ({kind, rtlSerial, host, port, airspy}) cannot be stored, or empty: a kind that is
+ * none of "", "usb", "airspy" and "rtltcp", or the chosen kind's own fields (the other kinds' are not looked at).
+ */
+QString app_receiver_error(const QVariantMap& choice);
+
+/** @brief The receiver @p map ({kind, rtlSerial, host, port, airspy, damaged}) holds; damaged also when its kind or
+ *         its kind's fields fail app_receiver_error(). */
+AppReceiver app_receiver_from_map(const QVariantMap& map);
+
+/** @brief @p receiver as the map AppPrefs::appReceiver() gives QML. */
+QVariantMap app_receiver_to_map(const AppReceiver& receiver);
+
+/* Texts the editors and the start refusals share. */
+constexpr const char* kAppReceiverHostText = "Enter a host name or IPv4 address.";
+constexpr const char* kAppReceiverPortText = "Enter a port from 1 to 65535.";
+constexpr const char* kAppReceiverRtlSerialText =
+    "Enter an RTL-SDR serial of up to 127 printable ASCII characters, with no : or \" and no space at either end.";
+constexpr const char* kAppReceiverAirspySerialText =
+    "Enter an Airspy serial of 16 hexadecimal digits, or leave it empty for any Airspy.";
+constexpr const char* kAppReceiverAirspySettingsText = "Check the Airspy settings.";
+constexpr const char* kAppReceiverKindText = "Choose As saved, RTL-SDR, Airspy or RTL-TCP.";
+
+} // namespace dsd_qt
+
+#endif /* DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_ */

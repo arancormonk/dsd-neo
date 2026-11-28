@@ -21,6 +21,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
 
@@ -186,12 +187,20 @@ enum class SessionArgsError {
     /* An RTL-SDR system (sourceType "usb") whose rtlSerial no `rtl:serial=` spec can carry
        (session_args_rtl_serial_valid()): a map the editor never checked (an import, a restored backup) would otherwise
        open another dongle, or split the spec at a ':' into fields it never meant. */
-    RtlSerial
+    RtlSerial,
+    /* Issue #924 (A-B3): a source that is none of usb, airspy, rtltcp, udp, tcp and file (a hand-edited or crafted
+       store): an unknown one would open -i <filePath>, usually -i "". */
+    Source,
+    /* Issue #924 (A-B1): an rtl_tcp or TCP audio host or port no endpoint spec can carry (session_args_endpoint_error()):
+       "192.168.1.10:1234" would shift every field after the host, an inner space resolve to nothing. */
+    Endpoint,
+    /* Issue #924 (A-B4): an Airspy serial that is neither empty nor 16 hexadecimal digits, which no Airspy matches. */
+    AirspySerial
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::RtlSerial;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::AirspySerial;
 
 /**
  * @brief Whether @p serial can name an RTL-SDR in an `rtl:serial=` spec: dsd_rtl_serial_is_valid() (1 to 127 printable
@@ -199,6 +208,14 @@ constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::RtlSerial;
  *        end of the serial. The editors' check (Util.rtlSerialValid() in qml/Util.js) is the same rule.
  */
 bool session_args_rtl_serial_valid(const QString& serial);
+
+/**
+ * @brief Why @p host and @p port cannot name an rtl_tcp server or a TCP audio source, or empty (issue #924, A-B1): the
+ *        host, trimmed, is letters, digits, '_', '.' and '-' only ("Enter a host name or IPv4 address."), and the
+ *        port a decimal whole number from 1 to 65535 ("Enter a port from 1 to 65535."; "1e3" is none). The one rule
+ *        the wizard, Explore, Signal search, the scan list and the start share (app_receiver_endpoint_error()).
+ */
+QString session_args_endpoint_error(const QString& host, const QVariant& port);
 
 /**
  * @brief Whether one extra-options field @p tokens would change what follows it in the argv (issue #899, B17).
