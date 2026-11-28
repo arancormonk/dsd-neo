@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtQuick.Window
+import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
 
 // Two answers stand between someone and a live band: what the radio is, and
@@ -54,7 +55,11 @@ Item {
     DiscardDialog {
         id: discard
     }
-    readonly property bool needsHost: sourceType === "rtltcp"
+    // Issue #924: while an app receiver is set, Explore starts on it, so the
+    // screen names it in place of the radio choice and asks for no host.
+    readonly property var appReceiver: prefs.appReceiver || ({})
+    readonly property bool appReceiverSet: ReceiverText.isSet(appReceiver)
+    readonly property bool needsHost: sourceType === "rtltcp" && !appReceiverSet
 
     /** Fill the fields from what the last explore used, or from sane firsts. */
     function reset(prefSource, prefHost, prefPort, prefFreqMhz) {
@@ -138,7 +143,8 @@ Item {
 
             ReadableText {
                 width: parent.width
-                text: qsTr("Which radio?")
+                // No question while the app receiver answers it.
+                text: screen.appReceiverSet ? qsTr("Radio") : qsTr("Which radio?")
                 font.family: Theme.sans
                 font.pixelSize: Theme.fontSize(15)
                 font.weight: Font.DemiBold
@@ -149,8 +155,20 @@ Item {
             // file have no front end to point anywhere, so offering them here
             // would be offering a session where every control on the next screen
             // is dead.
+            ReadableText {
+                objectName: "exploreReceiverLine"
+                width: parent.width
+                visible: screen.appReceiverSet
+                text: ReceiverText.startsLine(screen.appReceiver)
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(14)
+                color: Theme.textSecondary
+                wrapMode: Text.Wrap
+            }
+
             Flow {
                 width: parent.width
+                visible: !screen.appReceiverSet
                 spacing: 10
 
                 Repeater {

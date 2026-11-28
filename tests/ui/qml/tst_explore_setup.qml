@@ -24,6 +24,43 @@ Item {
             verify(loader.item !== null);
             started.clear();
         }
+        function cleanup() {
+            useReceiver(null);
+        }
+
+        // Issue #924: the production preferences with @p choice as the app receiver; null puts the fixture's map
+        // back (As saved), every receiver field removed.
+        function useReceiver(choice) {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined);
+            testContext.useAppPrefs(choice !== null);
+            if (choice !== null)
+                verify(prefs.setAppReceiver(choice));
+        }
+
+        // Issue #924: while an app receiver is set, one line names it in place of the radio choice and the host
+        // and port; Start asks for no host.
+        function test_receiver_line_replaces_the_radio_choice() {
+            var screen = loader.item;
+            screen.reset("rtltcp", "not a host", 1234, "855.0000");
+            var line = findChild(screen, "exploreReceiverLine");
+            verify(line !== null);
+            verify(!line.visible, "As saved: the radio choice");
+            verify(findChild(screen, "exploreSource_usb").visible);
+            verify(!screen.ready(), "the invalid host holds Start As saved");
+            useReceiver({kind: "airspy", airspy: {serial: "0123456789ABCDEF"}});
+            verify(line.visible);
+            compare(line.text, "Starts on the app receiver: Airspy · 0123456789ABCDEF");
+            for (var key of ["usb", "airspy", "rtltcp"])
+                verify(!findChild(screen, "exploreSource_" + key).visible, key + " chip hidden");
+            verify(!screen.needsHost, "no host asked");
+            verify(screen.ready(), "the hidden host holds nothing");
+            screen.submit();
+            compare(started.count, 1);
+            verify(prefs.setAppReceiver({kind: ""}));
+            verify(!line.visible, "As saved again: the radio choice");
+            verify(findChild(screen, "exploreSource_usb").visible);
+        }
 
         // A-B1: a host the field marks invalid, or a port outside 1-65535, holds Start.
         function test_endpoint_rule_holds_start_data() {

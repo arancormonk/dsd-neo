@@ -456,6 +456,60 @@ Item {
             if (!data.error.length)
                 compare(started.signalArguments[0][2], 1234, "the port as a decimal number");
         }
+        // Issue #924: the production preferences with @p choice as the app receiver; null puts the fixture's map
+        // back (As saved), every receiver field removed.
+        function useReceiver(choice) {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined);
+            testContext.useAppPrefs(choice !== null);
+            if (choice !== null)
+                verify(prefs.setAppReceiver(choice));
+        }
+        // Issue #924: while an app receiver is set, the idle screen names it in place of the radio choice and the
+        // host and port, and a start arms without asking for a host.
+        function test_receiver_line_replaces_the_radio_choice() {
+            var screen = loader.item;
+            screen.sessionActive = false;
+            screen.seed("rtltcp", "not a host", 1234);
+            var line = findChild(screen, "searchReceiverLine");
+            verify(line !== null);
+            verify(!line.visible);
+            verify(findChild(screen, "searchPort").visible);
+            useReceiver({kind: "rtltcp", host: "10.0.0.9", port: 1240});
+            try {
+                verify(line.visible);
+                compare(line.text, "Starts on the app receiver: RTL-TCP · 10.0.0.9:1240");
+                verify(!findChild(screen, "searchPort").visible, "no port asked");
+                model.arms = 0;
+                started.clear();
+                screen.startSearch();
+                compare(model.arms, 1, "the hidden host holds nothing");
+                compare(started.count, 1);
+                compare(screen.localFailure, "");
+            } finally {
+                useReceiver(null);
+            }
+            verify(!line.visible);
+        }
+        // Issue #924: idle, the range editor offers the next start's receiver; a search the decoder owns keeps the
+        // one it runs on.
+        function test_range_editor_follows_the_receiver_it_will_run_on() {
+            var screen = loader.item;
+            var editor = findChild(screen, "signalSearchRangeEditor");
+            screen.sessionActive = false;
+            screen.seed("usb", "", 1234);
+            compare(editor.sourceType, "usb");
+            useReceiver({kind: "airspy", airspy: {}});
+            try {
+                compare(editor.sourceType, "airspy", "the next start runs on the Airspy");
+                model.status = {phase: 4, session: "21", owned: true};
+                screen.sessionActive = true;
+                screen.sessionSource = {sourceType: "usb"};
+                compare(editor.sourceType, "usb", "an owned search keeps the receiver it runs on");
+            } finally {
+                useReceiver(null);
+            }
+        }
         // Every field the editor fills counts, including a selector's choice.
         function test_range_editor_counts_every_field() {
             loader.item.sessionActive = false;

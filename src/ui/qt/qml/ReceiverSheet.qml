@@ -29,6 +29,13 @@ ModalSheet {
     property bool openedDamaged: false
     property string openedValue: ""
     property string localMessage: ""
+    // A draft exists from openEditor() until the sheet closes: only then is
+    // there a choice to judge.
+    property bool editing: false
+    onVisibleChanged: {
+        if (!visible)
+            editing = false;
+    }
 
     readonly property bool rtlKind: kind === "usb" || kind === "rtltcp"
     readonly property var kinds: [{key: "", label: qsTr("As saved")}, {key: "usb", label: qsTr("RTL-SDR")},
@@ -46,13 +53,13 @@ ModalSheet {
         };
     }
     // What a field of the chosen kind says is wrong, in the field's own words.
-    readonly property string fieldError: !visible ? ""
+    readonly property string fieldError: !editing ? ""
         : kind === "usb" ? Util.rtlSerialError(rtlSerialField.text)
         : kind === "rtltcp" ? sessionArgs.endpointError(hostField.text, portField.text)
         : kind === "airspy" ? airspyControls.invalidText() : ""
     // Why Save waits: a field's error, else the store's own rule (an Airspy
     // sample rate it cannot run, say), which no field shows.
-    readonly property string validation: !visible ? "" : fieldError.length ? fieldError : prefs.appReceiverError(choice())
+    readonly property string validation: !editing ? "" : fieldError.length ? fieldError : prefs.appReceiverError(choice())
     readonly property string storeError: fieldError.length ? "" : validation
 
     function value() {
@@ -73,6 +80,7 @@ ModalSheet {
         openedDamaged = stored.damaged === true;
         localMessage = "";
         openedValue = value();
+        editing = true;
         open();
         if (opener)
             previousFocus = opener;

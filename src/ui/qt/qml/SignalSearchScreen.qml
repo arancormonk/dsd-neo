@@ -2,6 +2,7 @@
 // Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
 
 import QtQuick
+import "ReceiverText.js" as ReceiverText
 import "Util.js" as Util
 
 Item {
@@ -46,6 +47,16 @@ Item {
     property string sourceType: "usb"
     property string host: ""
     property int port: 1234
+    // Issue #924: while an app receiver is set, a search starts on it: the
+    // idle screen names it in place of the radio choice, and the range editor
+    // offers its controls. A search the decoder owns keeps the receiver it
+    // runs on (followSessionSource()).
+    readonly property var appReceiver: prefs.appReceiver || ({})
+    readonly property bool appReceiverSet: ReceiverText.isSet(appReceiver)
+    readonly property string nextSourceType: {
+        var receiver = appReceiver; // dependency: follow a change of receiver
+        return sessionArgs.withAppReceiver({sourceType: sourceType}).sourceType || sourceType;
+    }
     // The receiver the running session uses, copied from the decoder's options
     // snapshot (Main binds metrics.radioSource). Home seeds the source fields
     // only when it opens this screen; one reopened over a running search after
@@ -167,7 +178,7 @@ Item {
             return;
         // A-B1: an rtl_tcp server by the start's own endpoint rule, before the
         // ranges are armed: Number() read "1e3" as port 1000, and any host passed.
-        var endpoint = sourceType === "rtltcp" ? sessionArgs.endpointError(host, portField.text) : "";
+        var endpoint = sourceType === "rtltcp" && !appReceiverSet ? sessionArgs.endpointError(host, portField.text) : "";
         if (endpoint.length) {
             localFailure = endpoint;
             startRefused();
@@ -822,8 +833,19 @@ Item {
                 visible: !screen.sessionActive
                 spacing: 12
                 ReadableText { heading: true; text: qsTr("Radio"); color: Theme.textPrimary; font.family: Theme.sans; font.pixelSize: Theme.fontSize(17); font.weight: Font.DemiBold }
+                ReadableText {
+                    objectName: "searchReceiverLine"
+                    width: parent.width
+                    visible: screen.appReceiverSet
+                    text: ReceiverText.startsLine(screen.appReceiver)
+                    color: Theme.textSecondary
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(14)
+                }
                 Flow {
                     width: parent.width
+                    visible: !screen.appReceiverSet
                     spacing: 10
                     Repeater {
                         model: [{ key: "usb", label: qsTr("USB dongle") }, { key: "airspy", label: "Airspy" }, { key: "rtltcp", label: "RTL-TCP" }]
@@ -835,8 +857,8 @@ Item {
                         }
                     }
                 }
-                PlexTextField { id: hostField; width: parent.width; visible: screen.sourceType === "rtltcp"; label: qsTr("Host"); text: screen.host; onTextChanged: screen.host = text }
-                PlexTextField { id: portField; objectName: "searchPort"; width: parent.width; visible: screen.sourceType === "rtltcp"; label: qsTr("Port"); text: String(screen.port); inputMethodHints: Qt.ImhDigitsOnly }
+                PlexTextField { id: hostField; width: parent.width; visible: screen.sourceType === "rtltcp" && !screen.appReceiverSet; label: qsTr("Host"); text: screen.host; onTextChanged: screen.host = text }
+                PlexTextField { id: portField; objectName: "searchPort"; width: parent.width; visible: screen.sourceType === "rtltcp" && !screen.appReceiverSet; label: qsTr("Port"); text: String(screen.port); inputMethodHints: Qt.ImhDigitsOnly }
                 ReadableText {
                     width: parent.width
                     text: qsTr("RF strength is not a distance measurement. Search uses one radio; each detection is identified, then monitored before searching continues.")
@@ -1517,7 +1539,8 @@ Item {
         }
         OutlineButton { objectName: "searchStop"; visible: screen.sessionActive; width: (parent.width - 12) / 2; text: qsTr("Stop"); onClicked: screen.stop() }
     }
-    SignalSearchRangeEditor { id: editor; searchModel: screen.searchModel; sourceType: screen.sourceType }
+    // The idle editor offers the next start's receiver; a search the decoder owns, the one it runs on.
+    SignalSearchRangeEditor { id: editor; searchModel: screen.searchModel; sourceType: screen.ownedSession ? screen.sourceType : screen.nextSourceType }
     // One menu for a detection, from its history row or the Now panel's More.
     // It acts on the snapshot it opened with: the row or the hit can change
     // underneath while it is open.
