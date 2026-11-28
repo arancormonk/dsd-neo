@@ -1346,8 +1346,9 @@ test_attachment_kind() {
 }
 
 // Issue #924 (C3): an attachment whose serial the host could read starts the last target only when that is the
-// serial the target's start names: the final explicit selector of its argv, on the receiver it runs on (the app
-// receiver while one is set). An unknown selector or an unreadable serial leaves the kind decision (D9).
+// serial the target's start names: the last -i of its argv, on the receiver it runs on (the app receiver while one is
+// set). An unknown selector or an unreadable serial leaves the kind decision (D9). The USB start gate reads the same
+// answer (A-B7), so auto-start and the gate never disagree on the receiver.
 struct SerialEdges {
     Host host;
     dsd_qt::UiController controller{&host, nullptr, nullptr, nullptr};
@@ -1380,19 +1381,31 @@ struct SerialEdges {
     SerialEdges(const SerialEdges&) = delete;
     SerialEdges& operator=(const SerialEdges&) = delete;
 
-    QString
-    serialOf(const QString& kind, const QVariantMap& stored) const {
-        return dsd_qt::session_args_start_serial(stored, kind == "scan", dsd_qt::session_args_prefs(&prefs));
+    // The receiver a start opens, as the USB gate asks for it (SessionArgsBuilder::startReceiver() on the live prefs);
+    // the pure answer auto-start reads is checked to be the same one.
+    QVariantMap
+    receiverOf(const QString& kind, const QVariantMap& stored) const {
+        const dsd_qt::SessionArgsBuilder builder(&prefs);
+        const QVariantMap gate = builder.startReceiver(stored, kind == "scan");
+        check(gate == dsd_qt::session_args_start_receiver(stored, kind == "scan", dsd_qt::session_args_prefs(&prefs)));
+        return gate;
     }
 
-    // As wire_attachment() reads an edge: one prefs snapshot, the target resolved with it, its argv's serial.
+    QString
+    serialOf(const QString& kind, const QVariantMap& stored) const {
+        return receiverOf(kind, stored).value("serial").toString();
+    }
+
+    // As wire_attachment() reads an edge: one prefs snapshot, the target resolved with it on the receiver its start
+    // opens, and that receiver's serial.
     void
     edge(const QString& kind, const QVariantMap& stored, const QString& attachedKind, const QString& attachedSerial) {
         const dsd_qt::SessionArgPrefs startPrefs = dsd_qt::session_args_prefs(&prefs);
-        const QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+        const QVariantMap receiver = dsd_qt::session_args_start_receiver(stored, kind == "scan", startPrefs);
+        QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
+        target.insert("sourceType", receiver.value("kind"));
         controller.requestAutoStart(true, true, kind, stored.value("uid").toString(), target, attachedKind, {},
-                                    dsd_qt::session_args_start_serial(target, kind == "scan", startPrefs),
-                                    attachedSerial);
+                                    receiver.value("serial").toString(), attachedSerial);
     }
 };
 
@@ -1424,6 +1437,19 @@ test_auto_start_serial_as_saved() {
     f.edge("saved", any, "usb", f.a);
     f.edge("saved", f.advanced, "airspy", f.b);
     check(f.requested == (QStringList{"saved:adv", "saved:any"}));
+    // The kind is the -i the start opens too: an Advanced `-i airspy` on a row saved on a dongle runs on an Airspy.
+    f.requested.clear();
+    QVariantMap toAirspy = f.plain;
+    toAirspy.insert("uid", "toair");
+    toAirspy.insert("extraArgs", "-i airspy --airspy-serial A1B2C3D4E5F60718");
+    check(f.receiverOf("saved", toAirspy) == (QVariantMap{{"kind", "airspy"}, {"serial", "A1B2C3D4E5F60718"}}));
+    f.edge("saved", toAirspy, "usb", f.a);
+    f.edge("saved", toAirspy, "airspy", "a1b2c3d4e5f60718");
+    check(f.requested == QStringList{"saved:toair"});
+    // A refused build (a malformed PPM) names the row's own receiver, as the start's refusal will.
+    QVariantMap refused = f.advanced;
+    refused.insert("ppm", "x");
+    check(f.receiverOf("saved", refused) == (QVariantMap{{"kind", "usb"}, {"serial", f.a}}));
     // Each edge is judged on its own serial: the newest one decides, whatever came before it.
     f.requested.clear();
     f.edge("saved", f.advanced, "usb", f.a);
@@ -1463,13 +1489,24 @@ test_auto_start_serial_app_receiver() {
     check(f.requested.isEmpty());
     f.edge("saved", advancedA, "usb", f.b);
     check(f.requested == QStringList{"saved:adv"});
-    // A start the builder refuses names no serial, so the kind decides and the start shows the refusal.
+    // A start the builder refuses names what its resolved map does, the serial the gate would ask for: B.
     f.requested.clear();
     QVariantMap refused = advancedA;
     refused.insert("extraArgs", "-g 2 stray");
-    check(f.serialOf("saved", refused).isEmpty());
+    check(f.receiverOf("saved", refused) == (QVariantMap{{"kind", "usb"}, {"serial", f.b}}));
     f.edge("saved", refused, "usb", f.a);
+    check(f.requested.isEmpty());
+    f.edge("saved", refused, "usb", f.b);
     check(f.requested == QStringList{"saved:adv"});
+    // A row stored on RTL-TCP runs on the dongle too.
+    f.requested.clear();
+    const QVariantMap onTcp{
+        {"uid", "tcp"}, {"sourceType", "rtltcp"}, {"host", "10.0.2.2"}, {"port", 1234}, {"freqMhz", "851.0125"}};
+    check(f.receiverOf("saved", onTcp) == (QVariantMap{{"kind", "usb"}, {"serial", f.b}}));
+    f.edge("saved", onTcp, "usb", f.a);
+    check(f.requested.isEmpty());
+    f.edge("saved", onTcp, "usb", f.b);
+    check(f.requested == QStringList{"saved:tcp"});
     // Any RTL-SDR names no serial.
     check(f.prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", QString()}}));
     check(f.serialOf("saved", f.plain).isEmpty());

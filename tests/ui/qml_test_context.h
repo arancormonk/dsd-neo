@@ -8428,19 +8428,17 @@ class Setup : public QObject {
                     const QVariantMap stored = kind == QStringLiteral("saved")  ? saved_systems->getByUid(uid)
                                                : kind == QStringLiteral("scan") ? scan_lists->getByUid(uid)
                                                                                 : QVariantMap();
-                    // Issue #924 (C3): the target on the receiver it starts on now, and the serial its argv names.
-                    const dsd_qt::SessionArgPrefs startPrefs = dsd_qt::session_args_prefs(app_prefs);
-                    const QVariantMap target = dsd_qt::session_args_apply_app_receiver(stored, startPrefs.appReceiver);
-                    const QString source = target.value(QStringLiteral("sourceType")).toString();
+                    // Issue #924 (C3): the receiver the target's start opens now, its kind and its serial.
+                    const QVariantMap receiver = dsd_qt::session_args_start_receiver(
+                        stored, kind == QStringLiteral("scan"), dsd_qt::session_args_prefs(app_prefs));
+                    const QString source = receiver.value(QStringLiteral("kind")).toString();
                     const bool receiverMatches =
                         dsd_qt::autoStartKindMatches(source, attachedKind)
-                        && dsd_qt::autoStartSerialMatches(
-                            source,
-                            dsd_qt::session_args_start_serial(target, kind == QStringLiteral("scan"), startPrefs),
-                            attachmentHost->attachedDeviceSerial());
+                        && dsd_qt::autoStartSerialMatches(source, receiver.value(QStringLiteral("serial")).toString(),
+                                                          attachmentHost->attachedDeviceSerial());
                     if (dsd_qt::autoStartAllowed(app_prefs->autoStartOnAttach(), app_prefs->onboardingDone(),
                                                  attachmentHost->sessionState(), controller->autoStartBlocked,
-                                                 !target.isEmpty(), receiverMatches)) {
+                                                 !stored.isEmpty(), receiverMatches)) {
                         controller->requestAutoStart(kind, uid,
                                                      kind == QStringLiteral("scan") ? app_prefs->lastStartedCompanions()
                                                                                     : QStringList());

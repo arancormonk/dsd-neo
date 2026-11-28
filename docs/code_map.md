@@ -19433,14 +19433,16 @@ Qt Quick frontend (`src/ui/qt`):
     receiver's serial while that signal is handled (#924): set by the Android host before it emits, from the edge
     `UsbSourceManager.takeAttachment()` took (`"<kind>:<device name>:<serial>"` when the serial was readable at the
     attach, which needs permission for the device; an Airspy's last 16 characters, as `UsbReceiverKind.serialOf()`
-    gives it); empty when unknown and on desktop. The edge decides on the target as it starts now (#924 C3): in
-    `wire_attachment()`, one `session_args_prefs()` snapshot, `session_args_apply_app_receiver()` (so the kind is the
-    app receiver's while one is set, and an app RTL-TCP receiver never auto-starts) and `session_args_start_serial()`,
-    the final explicit selector of the argv the pure builder makes from the target's receiver, tuning, decode flag and
-    extra options (a scan list's tuner at a stand-in first frequency; no key, profile or file read). When that serial
-    and `attachedDeviceSerial()` are both known and differ, `autoStartSerialMatches()` skips the target (RTL-SDR
-    exact, Airspy by its last 16 characters without case); either unknown keeps the kind decision (D9). Each edge is
-    judged on its own serial. The QML fixture (`tests/ui/qml_test_context.h`) wires the same helpers. An unanswered
+    gives it); empty when unknown and on desktop. The edge decides on the receiver the target's start opens (#924 C3,
+    A-B7): `session_args_start_receiver()` gives {kind, serial} of the last `-i` of the argv the pure builder makes
+    (the app receiver applied; the target's receiver, tuning, decode flag and extra options only, no key, profile or
+    CSV read; a scan list's tuner at a stand-in first frequency), or the resolved map's own kind and serial when the
+    build refuses. So an app RTL-TCP receiver never auto-starts, and an As saved Advanced `-i` decides the kind and
+    serial (refining D3a). Main.qml's USB start gate asks for the same receiver (`SessionArgsBuilder::startReceiver()`).
+    When that serial and `attachedDeviceSerial()` are both known and differ, `autoStartSerialMatches()` skips the
+    target (RTL-SDR exact, Airspy by its last 16 characters without case); either unknown keeps the kind decision
+    (D9). Each edge is judged on its own serial. The QML fixture (`tests/ui/qml_test_context.h`) wires the same
+    helpers. An unanswered
     permission request
     (`localDeviceRequestPending`) joins `autoStartBlocked`; its expiry lifts the block without retrying the old
     attachment.

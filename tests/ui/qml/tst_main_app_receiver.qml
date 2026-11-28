@@ -233,7 +233,12 @@ Item {
                 {tag: "app dongle by serial over a saved Airspy", receiver: {kind: "usb", rtlSerial: "C"},
                     saved: {sourceType: "airspy", airspy: {serial: airspyB}}, kind: "usb", serial: "C"},
                 {tag: "As saved", receiver: {kind: ""}, saved: {sourceType: "airspy", airspy: {serial: airspyB}},
-                    kind: "airspy", serial: airspyB}
+                    kind: "airspy", serial: airspyB},
+                // A-B7: the dongle the argv's last -i names, which the service opens.
+                {tag: "As saved, an Advanced -i names another dongle", receiver: {kind: ""},
+                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "B"},
+                {tag: "app dongle over an Advanced -i", receiver: {kind: "usb", rtlSerial: "C"},
+                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "C"}
             ];
         }
         function test_gate_asks_for_the_receiver_the_start_runs_on(data) {

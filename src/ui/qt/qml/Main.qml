@@ -2302,13 +2302,19 @@ Window {
             }));
             return;
         }
-        var wantedSerial = mainRoot.wantedDeviceSerial(sys);
+        // Issue #924 (A-B7): the receiver the start opens, as its argv's
+        // last -i names it (an Advanced `-i rtl:serial=B` included), which
+        // is what the service opens: the kind and serial the gate waits and
+        // asks for. Auto-start reads the same answer.
+        var wanted = sessionArgs.startReceiver(sys, !!scan);
+        var wantedKind = String(wanted.kind || "");
+        var wantedSerial = String(wanted.serial || "");
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
         // refuses it with the reason, rather than wait on a dongle that the
         // session could never open.
-        var deviceNamed = sys.sourceType !== "usb" || Util.rtlSerialValid(wantedSerial);
-        if ((sys.sourceType === "usb" || sys.sourceType === "airspy") && deviceNamed && decoderHost.localDeviceBrokered && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== sys.sourceType || (wantedSerial.length > 0 && !mainRoot.sameDeviceSerial(sys.sourceType, decoderHost.localDeviceSerial, wantedSerial)))) {
+        var deviceNamed = wantedKind !== "usb" || Util.rtlSerialValid(wantedSerial);
+        if ((wantedKind === "usb" || wantedKind === "airspy") && deviceNamed && decoderHost.localDeviceBrokered && (!decoderHost.localDeviceReady || decoderHost.localDeviceSource !== wantedKind || (wantedSerial.length > 0 && !mainRoot.sameDeviceSerial(wantedKind, decoderHost.localDeviceSerial, wantedSerial)))) {
             // Not a silent return: the platform's status line is the only thing
             // that can say why ("USB permission denied", "No RTL-SDR attached"),
             // and it keeps updating as the permission dialog resolves. When the
@@ -2318,7 +2324,7 @@ Window {
             mainRoot.awaitingUsbAccess = true;
             mainRoot.pendingStart = map;
             mainRoot.pendingStartInput = options && options.input ? options.input : null;
-            mainRoot.pendingStartSource = sys.sourceType;
+            mainRoot.pendingStartSource = wantedKind;
             mainRoot.pendingStartReceiver = mainRoot.receiverIdentity(sys);
             mainRoot.pendingStartRow = row;
             mainRoot.pendingScanList = !!scan;
@@ -2328,7 +2334,7 @@ Window {
             mainRoot.pendingStartRoam = roam;
             if (roam)
                 siteRoaming.noteWaitingForUsb(roam.roamId);
-            decoderHost.requestLocalDeviceAccessForSource(sys.sourceType, wantedSerial);
+            decoderHost.requestLocalDeviceAccessForSource(wantedKind, wantedSerial);
             return;
         }
         mainRoot.dismissedFailure = "";

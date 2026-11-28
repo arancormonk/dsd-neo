@@ -24,7 +24,7 @@ autoStartKindMatches(const QString& source, const QString& attachedKind) {
 }
 
 /**
- * Whether a target on @p source whose start names its receiver by @p targetSerial (session_args_start_serial()) may
+ * Whether a target on @p source whose start names its receiver by @p targetSerial (session_args_start_receiver()) may
  * start on the receiver that attached, whose serial the host read as @p attachedSerial (issue #924, C3). Either one
  * unknown (empty) leaves the kind decision (D9). An RTL-SDR's serial matches exactly; an Airspy's by its last 16
  * characters without case, as the broker reads them.

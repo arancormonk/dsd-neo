@@ -1867,7 +1867,12 @@ USB-receiver system or scan list"). When enabled, an attachment resumes the last
 successfully initialized saved system or scan list if it still exists, uses an
 RTL-SDR or an Airspy, and is on the kind of receiver that just attached: an
 Airspy plugged in resumes an Airspy target and never an RTL-SDR one, whatever
-else is on the bus. Explore and network/file sources are never selected. The
+else is on the bus. The kind and serial are those of the receiver the start
+opens: its final arguments' last `-i` (the app receiver while one is set, an
+Advanced `-i rtl:serial=B` As saved), which the start's USB request names too.
+When the attached receiver's serial is readable (permission granted at the
+attach) and differs, the target is skipped; an unreadable serial keeps the kind
+decision. Explore and network/file sources are never selected. The
 app must have completed onboarding, be Idle (Failed does not qualify), and have
 no overlay or USB permission request open; a permission request that expires
 unanswered lifts the block. A suppressed attachment is consumed;

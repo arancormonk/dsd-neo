@@ -456,15 +456,16 @@ QString session_args_error_code(SessionArgsError error);
 QVariantMap session_args_receiver_of_args(const QStringList& argv);
 
 /**
- * @brief The USB serial a start of saved system or scan list (@p scanList) @p target names its receiver by (issue
- * #924, C3), or empty when it names none: on the receiver the start runs on (the app receiver of @p prefs applied),
- * the final explicit selector of the argv the pure builder makes, an RTL-SDR's `rtl:serial=` or an Airspy's serial,
- * by session_args_receiver_of_args(). Built from the target's receiver, tuning, decode flag and extra options only (no
- * key, profile or file is read); a scan list's at a stand-in first frequency, which no selector depends on. Empty for
- * an index (`rtl:0`), "any" Airspy, a start the builder refuses, a last -i of another kind, and a network or file
- * source. For the attachment edge (auto-start), never a tick.
+ * @brief The receiver a start of @p target (a scan list's when @p scanList, else a saved system's or another start
+ * map's) opens, {kind, serial} (issue #924, C3 and A-B7): the last -i of the argv the pure builder makes, the app
+ * receiver of @p prefs applied, by session_args_receiver_of_args(), so an Advanced `-i rtl:serial=B` on an As saved
+ * start names B. kind is that -i's ("usb", "airspy", "rtltcp", "udp", "tcp", "file"); serial an RTL-SDR's
+ * `rtl:serial=` or an Airspy's serial, empty for an index (`rtl:0`), "any" Airspy and every other kind. Built from the
+ * map's receiver, tuning, decode flag and extra options only (no key, profile or CSV is read); a scan list's at a
+ * stand-in first frequency, which no -i depends on. When the builder refuses, the map's own (resolved) sourceType and
+ * serial. The one answer the USB start gate and auto-start read; on a start or an attachment edge, never a tick.
  */
-QString session_args_start_serial(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs);
+QVariantMap session_args_start_receiver(const QVariantMap& target, bool scanList, const SessionArgPrefs& prefs);
 
 /** @brief QML-facing wrapper binding the pure builder to the live AppPrefs. */
 class SessionArgsBuilder : public QObject {
@@ -524,6 +525,9 @@ class SessionArgsBuilder : public QObject {
     Q_INVOKABLE QVariantMap withAppReceiver(const QVariantMap& map) const;
     /** @brief Whether the live app receiver replaces @p map's; see session_args_app_receiver_applies(). */
     Q_INVOKABLE bool appReceiverApplies(const QVariantMap& map) const;
+    /** @brief {kind, serial} of the receiver @p map's start opens, with the live prefs; see
+     *         session_args_start_receiver(). */
+    Q_INVOKABLE QVariantMap startReceiver(const QVariantMap& map, bool scanList = false) const;
     /**
      * @brief Why @p map cannot start, before any USB request (session_args_preflight_error() with the live prefs): {}
      * when it can, else {code, category, message}: the start result's error code, who fixes it
