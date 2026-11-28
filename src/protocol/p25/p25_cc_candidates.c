@@ -410,12 +410,8 @@ p25_store_site_lra(dsd_state* state, uint8_t lra) {
 }
 
 void
-p25_store_site_network_active(dsd_state* state, uint16_t sysid, uint8_t network_active) {
+p25_store_site_network_active(dsd_state* state, uint8_t network_active) {
     if (!state) {
-        return;
-    }
-    if (state->p2_sysid == 0U || state->p2_sysid != sysid) {
-        state->p25_site_network_active_valid = 0;
         return;
     }
     state->p25_site_network_active = network_active ? 1 : 0;
@@ -571,7 +567,7 @@ p25_sccb_matches_current_site(const dsd_state* state, uint8_t rfss, uint8_t site
     return 1;
 }
 
-static void
+void
 p25_note_sccb_site(dsd_state* state, uint8_t rfss, uint8_t site) {
     if (!p25_sccb_matches_current_site(state, rfss, site)) {
         return;

@@ -2917,6 +2917,27 @@ run_cases(void) {
                           lcn_freqs[1] != 851000000 + 10 * 100 * 125 && lcn_freqs[2] != 851000000 + 10 * 100 * 125);
     }
 
+    // Case 8c: neither set valid; the RFSS and site octets still fill in the site.
+    {
+        unsigned char mac[24];
+        long freqs[4] = {0};
+        int rfss = -1;
+        int site = -1;
+        DSD_MEMSET(mac, 0, sizeof mac);
+        mac[0] = 0x07;
+        mac[1] = 0x79;
+        mac[2] = 0x02; // RFSS
+        mac[3] = 0x03; // SITE
+        mac[4] = 0x10; // CHAN1 0x100A, SSC A $00
+        mac[5] = 0x0A;
+        mac[7] = 0x10; // CHAN2 0x1005, SSC B $00
+        mac[8] = 0x05;
+        int count = run_sccb_tsbk_candidate_case(mac, 0, 0, freqs, 4, &rfss, &site, NULL, NULL, 0);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_count", count, 0);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_rfss", rfss, 2);
+        rc |= expect_eq_long("p1_bridge_sccb_implicit_no_valid_set_site", site, 3);
+    }
+
     rc |= run_bridged_sccb_explicit_layout_case();
     rc |= run_sndcp_announcement_autonomous_access_case();
     rc |= run_bridged_sccb_zero_channel_b_case();

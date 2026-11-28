@@ -16,6 +16,7 @@
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <errno.h>
@@ -209,6 +210,7 @@ test_lcw_secondary_cc_implicit_resolves_and_filters(void) {
     rc |= expect_eq_int("sccb implicit foreign filtered", state.p25_secondary_cc_count, 2);
 
     /* A set with service class $00 is not valid (TIA-102.AABF-D 7.3.14); channel B repeating that A is B's own. */
+    dsd_state_ext_free_all(&state);
     DSD_MEMSET(&state, 0, sizeof state);
     seed_fdma_iden(&state, 1, 851000000L, 100);
     build_lcw(bits, 0x61);
@@ -221,6 +223,21 @@ test_lcw_secondary_cc_implicit_resolves_and_filters(void) {
     p25_lcw(&opts, &state, bits, 0);
     rc |= expect_eq_int("sccb implicit zero ssc a count", state.p25_secondary_cc_count, 1);
     rc |= expect_eq_int("sccb implicit b repeating an invalid a ssc", state.p25_secondary_cc_entries[0].ssc, 0x32);
+
+    /* Neither set valid: the RFSS and site octets still name the site. */
+    dsd_state_ext_free_all(&state);
+    DSD_MEMSET(&state, 0, sizeof state);
+    seed_fdma_iden(&state, 1, 851000000L, 100);
+    build_lcw(bits, 0x61);
+    put_bits(bits, 8, 8, 2);
+    put_bits(bits, 16, 8, 3);
+    put_bits(bits, 24, 16, 0x1010);
+    put_bits(bits, 48, 16, 0x1011);
+    p25_lcw(&opts, &state, bits, 0);
+    rc |= expect_eq_int("sccb implicit no valid set count", state.p25_secondary_cc_count, 0);
+    rc |= expect_eq_int("sccb implicit no valid set fills the rfss", (int)state.p2_rfssid, 2);
+    rc |= expect_eq_int("sccb implicit no valid set fills the site", (int)state.p2_siteid, 3);
+    dsd_state_ext_free_all(&state);
     return rc;
 }
 

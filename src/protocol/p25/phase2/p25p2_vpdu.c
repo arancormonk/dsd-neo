@@ -2493,7 +2493,7 @@ p25p2_vpdu_iter_block_22(p25p2_vpdu_ctx* ctx) {
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
-            p25_store_site_network_active(state, (uint16_t)lsysid, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
+            p25_store_site_network_active(state, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
             state->p2_siteid = siteid;
             state->p2_rfssid = rfssid;
             // Promote any matching IDENs to trusted on site identification
@@ -2544,7 +2544,7 @@ p25p2_vpdu_iter_block_23(p25p2_vpdu_ctx* ctx) {
 
         if (p25p2_vpdu_system_tables_writable(ctx)) {
             p25_store_site_lra(state, (uint8_t)lra);
-            p25_store_site_network_active(state, (uint16_t)lsysid, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
+            p25_store_site_network_active(state, (uint8_t)((MAC[3 + len_a] & 0x10U) != 0U));
             state->p2_siteid = siteid;
             state->p2_rfssid = rfssid;
             p25_confirm_idens_for_current_site(state);
@@ -3203,6 +3203,7 @@ p25p2_vpdu_iter_block_34(p25p2_vpdu_ctx* ctx) {
             freq2 = process_channel_to_freq(opts, state, channel2);
         }
         if (p25p2_vpdu_system_tables_writable(ctx)) {
+            p25_note_sccb_site(state, (uint8_t)rfssid, (uint8_t)siteid);
             if (channel1_valid) {
                 (void)p25_announce_secondary_cc_channel(opts, state, (uint16_t)channel1, (uint8_t)rfssid,
                                                         (uint8_t)siteid, (uint8_t)sysclass1);

@@ -1641,9 +1641,9 @@ channel map, and what `p25_update_system_identity()` drops with the IDEN tables 
 announcements, which resolve against whatever IDEN tables the state holds, the secondary control channels and the
 site's protection, services, LRA and network-active broadcasts) is `dsd_p25_site_snapshot` in
 `src/engine/p25_site_snapshot.{c,h}`, which Signal search also saves once per session (see Signal search). The
-network-active (active/failsoft) flag comes only from the RFSS Status TSBK, MBT and MAC broadcasts, and only for the
-SYSID the decoder holds (`p25_store_site_network_active()`); a change or loss of that SYSID, another system's RFSS
-Status, and an RFSS Status LC (which carries no flag) clear it. The channel
+network-active (active/failsoft) flag comes only from the RFSS Status TSBK and MAC broadcasts, and an RFSS Status LC,
+which carries none (TIA-102.AABF-D 7.3.16), clears it. Decided limit: the flag is kept with no owner, so one an earlier
+site or system set can show until the next RFSS Status broadcast. The channel
 map row 0, which `trunk_chan_map_used[]` never lists, is saved and restored on its own (`chan_map_zero`), so P25 IDEN 0
 channel 0 never reaches another target. A Tier III RadioReference file's key-0 control-channel rows also fill channel 0
 of the shared map, so in one session that decodes both DMR and P25, a P25 grant for channel 0 can resolve to that row

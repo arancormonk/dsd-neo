@@ -16,7 +16,6 @@
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
-#include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -455,38 +454,11 @@ test_vpdu_dispatch_0x7a(void) {
     MAC[8] = 0x0A;
     MAC[9] = 0x01;
 
-    /* No SYSID learned yet: the flag is not attributed to a system that may not be this one. */
-    process_MAC_VPDU(&opts, &st, 0 /*FACCH*/, P25_MAC_PDU_ACTIVE, MAC);
-    if (st.p25_site_network_active_valid != 0) {
-        DSD_FPRINTF(stderr, "FAIL: test_vpdu_dispatch_0x7a: flag stored with no SYSID learned\n");
-        rc = 1;
-    }
-
-    st.p2_sysid = 0x123;
     process_MAC_VPDU(&opts, &st, 0 /*FACCH*/, P25_MAC_PDU_ACTIVE, MAC);
 
     if (st.p25_site_lra_valid != 1 || st.p25_site_lra != 0xAB || st.p25_site_network_active_valid != 1
         || st.p25_site_network_active != 1 || st.p2_rfssid != 0x04 || st.p2_siteid != 0x05) {
         DSD_FPRINTF(stderr, "FAIL: test_vpdu_dispatch_0x7a: RFSS status state not retained\n");
-        rc = 1;
-    }
-
-    /* Another system's RFSS status drops the flag. */
-    st.p2_sysid = 0x456;
-    process_MAC_VPDU(&opts, &st, 0 /*FACCH*/, P25_MAC_PDU_ACTIVE, MAC);
-    if (st.p25_site_network_active_valid != 0) {
-        DSD_FPRINTF(stderr, "FAIL: test_vpdu_dispatch_0x7a: another system's flag kept\n");
-        rc = 1;
-    }
-
-    /* The flag stays with the SYSID it was stored under: learning a system, even from none, drops it. */
-    st.p2_sysid = 0x123;
-    process_MAC_VPDU(&opts, &st, 0 /*FACCH*/, P25_MAC_PDU_ACTIVE, MAC);
-    st.p2_wacn = 0;
-    st.p2_sysid = 0;
-    (void)p25_update_system_identity(&st, 0xBEE00ULL, 0x456ULL);
-    if (st.p25_site_network_active_valid != 0) {
-        DSD_FPRINTF(stderr, "FAIL: test_vpdu_dispatch_0x7a: flag kept across a system learned\n");
         rc = 1;
     }
 

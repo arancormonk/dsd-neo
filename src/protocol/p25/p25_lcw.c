@@ -461,7 +461,7 @@ p25_lcw_offer_preemption(p25_lcw_ctx* ctx, const uint16_t* channels, const uint1
 }
 
 /* The RFSS Status LCs (0x63, 0x68) name the site and its LRA but carry no network-active flag (TIA-102.AABF-D 7.3.16,
-   7.3.27), so they drop the one held: the decoder shows none until a TSBK, MBT or MAC broadcast supplies it. */
+   7.3.27), so they drop the one held: the decoder shows none until a TSBK or MAC broadcast supplies it. */
 static void
 p25_lcw_store_current_site_status(p25_lcw_ctx* ctx, uint8_t lra, uint8_t rfssid, uint8_t siteid) {
     if (!ctx || !ctx->state) {
@@ -786,6 +786,7 @@ p25_lcw_handle_format_61(p25_lcw_ctx* ctx) {
     uint8_t ssc_b = (uint8_t)convert_bits_into_output(&ctx->bits[64], 8);
     DSD_FPRINTF(stderr, " - RFSS %d Site %d CH A %04X SSC %02X CH B %04X SSC %02X", rfssid, siteid, channel_a, ssc_a,
                 channel_b, ssc_b);
+    p25_note_sccb_site(ctx->state, rfssid, siteid);
     const int valid_a = p25_sccb_channel_set_valid(channel_a, ssc_a);
     if (valid_a) {
         (void)p25_announce_secondary_cc_channel(ctx->opts, ctx->state, channel_a, rfssid, siteid, ssc_a);
