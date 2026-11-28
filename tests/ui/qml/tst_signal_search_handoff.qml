@@ -366,12 +366,12 @@ Item {
             enterState(0);
             screen().sourceType = "airspy";
             var airspyHere = Object.assign(app.exploreHereSystem(detection, app.exploreSystem("airspy", "", 0, detection.freqMHz)), {
-                airspy: {serial: "A1B2C3"}
+                airspy: {serial: "00000000A1B2C3D4"}
             });
             app.leaveSearchFor({kind: "explore", system: airspyHere, remember: false});
             compare(decoderHost.sessionState, 1);
             compare(app.sessionSystem.sourceType, "airspy");
-            compare(app.sessionSystem.airspy.serial, "A1B2C3");
+            compare(app.sessionSystem.airspy.serial, "00000000A1B2C3D4");
             testContext.setLifecyclePhase(4);
             testContext.setAttachedDeviceSource("usb");
             app.retrySource();
