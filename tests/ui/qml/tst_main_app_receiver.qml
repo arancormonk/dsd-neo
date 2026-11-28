@@ -454,6 +454,40 @@ Item {
             expectSource("a recreation");
         }
 
+        // Gate r2 G6: the session records the file its final input opens: the
+        // start result's filePath (receiverOfArgs(), from the C++ side; handed
+        // to noteSessionReceiver() here as that result), not the saved row's.
+        // A USB row whose Advanced arguments replay a file, or a file row
+        // whose arguments replay another, show that replay, after a recreation
+        // too; a result with no path keeps a file row's own.
+        function test_session_records_the_file_its_input_opens_data() {
+            return [
+                {tag: "USB row replaying a file", saved: {}, result: {kind: "file", filePath: "/captures/replay.wav"},
+                    want: "/captures/replay.wav"},
+                {tag: "file row replaying another file", saved: {sourceType: "file", filePath: "/captures/saved.wav"},
+                    result: {kind: "file", filePath: "/captures/replay.wav"}, want: "/captures/replay.wav"},
+                {tag: "no path in the result", saved: {sourceType: "file", filePath: "/captures/saved.wav"},
+                    result: {kind: "file"}, want: "/captures/saved.wav"}
+            ];
+        }
+        function test_session_records_the_file_its_input_opens(data) {
+            var row = addSaved({});
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            prefs.acceptedStartKind = "saved";
+            prefs.acceptedStartUid = savedSystems.get(row).uid;
+            verify(savedSystems.update(row, data.saved));
+            var stored = savedSystems.get(row);
+            app.noteSessionReceiver(Object.assign({rtlSerial: "", host: "", port: 0, airspy: {}}, data.result), stored);
+            compare(prefs.acceptedStartReceiver.filePath, data.want, "kept with the accepted start");
+            app.sessionSystem = app.withSessionReceiver(stored);
+            compare(app.sessionSystem.sourceType, "file");
+            compare(app.sessionSystem.filePath, data.want, "the session shows the replay it plays");
+            recreate();
+            compare(app.sessionSystem.sourceType, "file", "after a recreation");
+            compare(app.sessionSystem.filePath, data.want);
+        }
+
         // Gate r1 F11: Edit source on a failed Explore here from an RTL-TCP
         // server, under an app receiver, asks for no endpoint and keeps the
         // detection's own: As saved again, it is that server that is tried.
