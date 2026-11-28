@@ -870,15 +870,38 @@ Window {
         return {};
     }
     /**
+     * The fields a system map names the source @p receiver ({kind, ...})
+     * stands for by: a radio's (receiverFields()), TCP audio's server, UDP
+     * audio's port, a file's path (which the accepted start keeps, as no argv
+     * names it as a file). {} for one not known that far.
+     */
+    function sourceFields(receiver) {
+        var fields = mainRoot.receiverFields(receiver);
+        var kind = receiver ? String(receiver.kind || "") : "";
+        if (fields.sourceType)
+            return fields;
+        if (kind === "tcp")
+            return {sourceType: kind, host: String(receiver.host || ""), port: Number(receiver.port) || 0};
+        if (kind === "udp")
+            return {sourceType: kind, port: Number(receiver.port) || 0};
+        if (kind === "file" && String(receiver.filePath || "").length > 0)
+            return {sourceType: kind, filePath: String(receiver.filePath)};
+        return {};
+    }
+    /**
      * @p row, a map of the session's taken from a stored row (its start, a
      * squelch or profile save, a wizard edit, a recreation), on the receiver
      * the session runs on (onReceiver(), then its fields): the monitor, the
-     * operator's hold and Save as system name that one (A-B2). A row off a
-     * radio, or a session with no radio receiver, is left as it is.
+     * operator's hold and Save as system name that one (A-B2). A row edited
+     * to another kind of source meanwhile too, either way (gate r1 F6): a
+     * session started on a radio still runs on it, one started on TCP or
+     * UDP audio or a file still plays that (sourceFields()), until a new
+     * start; the stored row stays as it was saved. A session whose source is
+     * not known that far leaves the row as it is.
      */
     function withSessionReceiver(row) {
-        var fields = mainRoot.receiverFields(mainRoot.sessionReceiver);
-        if (!row || !mainRoot.radioKind(row.sourceType) || !fields.sourceType)
+        var fields = mainRoot.sourceFields(mainRoot.sessionReceiver);
+        if (!row || !fields.sourceType)
             return row;
         return Object.assign(mainRoot.onReceiver(row, fields.sourceType), fields);
     }
@@ -901,12 +924,14 @@ Window {
             mainRoot.dropPendingStarts("receiver");
     }
     /**
-     * Note the receiver a start was accepted on, @p receiver (the start
-     * result's): the session's from now, kept with the accepted start, and
-     * not yet checked against the engine's options.
+     * Note the receiver a start of @p map was accepted on, @p receiver (the
+     * start result's): the session's from now, kept with the accepted start,
+     * and not yet checked against the engine's options.
      */
-    function noteSessionReceiver(receiver) {
-        mainRoot.sessionReceiver = receiver || ({});
+    function noteSessionReceiver(receiver, map) {
+        // A file's path is the map's: the argv names it as no file.
+        mainRoot.sessionReceiver = receiver && receiver.kind === "file" && map.sourceType === "file"
+            ? Object.assign({}, receiver, {filePath: String(map.filePath || "")}) : receiver || ({});
         prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
         mainRoot.sessionReceiverCheck = "start";
     }
@@ -952,9 +977,15 @@ Window {
         }
         return airspy;
     }
-    /** The USB serial the session's start was accepted with, for a Reconnect after a recreation; empty for any device. */
+    /**
+     * The USB serial the session's start was accepted with, for a Reconnect
+     * after a recreation; empty for any device. A session its receiver ended
+     * before the recreation was never taken up (gate r1 F4): its receiver is
+     * the one the accepted start kept.
+     */
     function adoptedDeviceSerial() {
-        var receiver = mainRoot.sessionReceiver || {};
+        var receiver = mainRoot.sessionReceiver && mainRoot.sessionReceiver.kind ? mainRoot.sessionReceiver
+            : (prefs.acceptedStartKind || "").length > 0 ? prefs.acceptedStartReceiver || {} : {};
         if (receiver.kind !== receiverHealth.source)
             return "";
         return receiver.kind === "airspy" ? String((receiver.airspy || {}).serial || "") : receiver.kind === "usb" ? String(receiver.rtlSerial || "") : "";
@@ -2207,6 +2238,16 @@ Window {
             return refused.code ? {error: refused.code, errorText: refused.message, bandwidthChoices: refused.bandwidthChoices,
                                    category: refused.category || "item", uid: map.uid || ""} : null;
         }
+        // Gate r1 F8: the lists as the one session they start, on its
+        // receiver: what only the bundle shows (a companion that cannot join,
+        // a bandwidth they cannot share) is refused here too, naming the list.
+        if (typeof scanListStarter.preflightBundle === "function") {
+            var bundle = scanListStarter.preflightBundle(map.uid || "", companions.map(function (list) {
+                return list.uid || "";
+            }));
+            return bundle && bundle.message ? {error: bundle.message, category: bundle.category || "item",
+                                               uid: bundle.uid || map.uid || ""} : null;
+        }
         for (var list of [map].concat(companions)) {
             var verdict = scanListStarter.validate(list);
             if (!verdict.ok)
@@ -2400,7 +2441,7 @@ Window {
         // Issue #924: the session's map is the one given, on the receiver
         // its argv named; a talkgroup list it saves is attached by the
         // tuning stored with it, whatever receiver it ran on.
-        mainRoot.noteSessionReceiver(built.receiver);
+        mainRoot.noteSessionReceiver(built.receiver, map);
         mainRoot.sessionSystem = mainRoot.withSessionReceiver(map);
         mainRoot.sessionTuning = talkgroupSave.tuningOf(map);
         mainRoot.sessionScanList = !!scan;
@@ -2748,11 +2789,16 @@ Window {
             if (base) {
                 // Editing a failed Explore here: a one-off frequency, as the
                 // attempt was, so the remembered answer is not rewritten.
+                // Gate r1 F11: its endpoint only when the screen asked for one;
+                // under an app receiver it did not, and the detection keeps its
+                // own server for a later start As saved.
                 var sys = Object.assign(mainRoot.onReceiver(base, sourceType), {
-                    host: host,
-                    port: port,
                     freqMhz: freqMhz
                 });
+                if (exploreSetup.needsHost) {
+                    sys.host = host;
+                    sys.port = port;
+                }
                 mainRoot.exploreSetupOpen = false;
                 mainRoot.startWithMap(sys, -1, false, {
                     remember: false

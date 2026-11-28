@@ -7208,6 +7208,14 @@ class Setup : public QObject {
         }
     }
 
+    /** @brief Issue #924 (gate r1 F8): publish @p stand as `scanListStarter`, a case's stand-in that adds what the
+     *         starter does not have yet; null publishes the real starter again. */
+    Q_INVOKABLE void
+    useScanListStarter(QObject* stand) {
+        m_engine->rootContext()->setContextProperty(QStringLiteral("scanListStarter"),
+                                                    stand != nullptr ? stand : m_scan_list_starter);
+    }
+
     /** @brief Issue #924: remove every app receiver key, as a fresh install has none (As saved). */
     Q_INVOKABLE void
     clearAppReceiver() {
@@ -8502,6 +8510,7 @@ class Setup : public QObject {
         session_args->setDecryptionProfiles(profiles);
         ctx->setContextProperty(QStringLiteral("decryptionProfiles"), profiles);
         ctx->setContextProperty(QStringLiteral("scanListStarter"), starter);
+        m_scan_list_starter = starter;
         ctx->setContextProperty(QStringLiteral("sessionArgs"), session_args);
         ctx->setContextProperty(QStringLiteral("appVersionText"), QStringLiteral("0.0.0-test"));
         // Issue #580: the backup model's surface, recorded rather than run.
@@ -8640,6 +8649,7 @@ class Setup : public QObject {
     ImportOnlyHost* m_initializing_host = nullptr;
     ImportOnlyHost* m_lifecycle_host = nullptr;
     dsd_qt::SiteRoaming* m_site_roaming = nullptr;
+    QObject* m_scan_list_starter = nullptr;
     dsd_qt::LocationFeed* m_location_feed = nullptr;
     dsd_qt::LocationRequests* m_location_requests = nullptr;
     qint64 m_roaming_now = 1000000;

@@ -18,6 +18,28 @@ Item {
         source: uiDir + "/Main.qml"
     }
 
+    // Gate r1 F8: the scan-list starter with its bundle preflight, scripted
+    // (preflightBundle()'s answer), everything else the real starter's.
+    QtObject {
+        id: bundleStarter
+        property var real: null
+        property var answer: ({})
+        property var asked: []
+        readonly property int maxLists: real ? real.maxLists : 0
+        readonly property string draftRefusal: real ? real.draftRefusal : ""
+        function preflightBundle(primary, companions) {
+            asked = asked.concat([[primary].concat(companions)]);
+            return answer;
+        }
+        function validate(list) { return real.validate(list); }
+        function startLists(lists, host, hold) { return real.startLists(lists, host, hold || ""); }
+        function sessionCsvPath(list) { return real.sessionCsvPath(list); }
+        function joinConflict(primary, other, chosen) { return real.joinConflict(primary, other, chosen || []); }
+        function rateError(list) { return real.rateError(list); }
+        function hasTetraTargets(list) { return real.hasTetraTargets(list); }
+        function bandwidthKhz(list) { return real.bandwidthKhz(list); }
+    }
+
     TestCase {
         name: "MainAppReceiver"
         when: windowShown
@@ -336,6 +358,155 @@ Item {
             app.editFailedSource();
             verify(app.scanListOpen, "the scan-list editor");
             compare(findChild(app, "scanListScreen").editUid, companion, "on the companion it refused");
+        }
+
+        // Gate r1 F8: a scan of several lists is checked as the one session it
+        // starts before any USB request: a refusal only the bundle shows (a
+        // companion that cannot join) is the card's, and Edit opens that list.
+        function test_scan_bundle_is_refused_as_one_session_before_usb() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            verify(scanLists.add({name: "Night scan", sourceType: "usb", entries: [
+                {kind: "freq", name: "Simplex", protocol: "p25", freqMhz: "851.5", enabled: true}]}));
+            var primary = scanLists.count - 1;
+            var primaryUid = scanLists.get(primary).uid;
+            verify(scanLists.add({name: "Low band", sourceType: "usb", entries: [
+                {kind: "freq", name: "Repeater", protocol: "p25", freqMhz: "852.5", enabled: true}]}));
+            var companion = scanLists.get(scanLists.count - 1).uid;
+            bundleStarter.real = scanListStarter;
+            bundleStarter.asked = [];
+            bundleStarter.answer = {message: "“Low band” cannot scan with “Night scan”: another gain.", category: "item",
+                uid: companion};
+            testContext.useScanListStarter(bundleStarter);
+            try {
+                app.startScanBundle(primary, [companion]);
+                compare(JSON.stringify(bundleStarter.asked), JSON.stringify([[primaryUid, companion]]), "the whole bundle");
+                compare(testContext.lastDeviceAccess().count, 0, "no USB request");
+                verify(!app.awaitingUsbAccess);
+                compare(app.startError, "“Low band” cannot scan with “Night scan”: another gain.");
+                app.editFailedSource();
+                verify(app.scanListOpen);
+                compare(findChild(app, "scanListScreen").editUid, companion, "Edit opens the list refused");
+                app.scanListOpen = false;
+                // A bundle it passes waits on USB access as before.
+                bundleStarter.answer = ({});
+                app.startScanBundle(primary, [companion]);
+                verify(app.awaitingUsbAccess);
+                compare(testContext.lastDeviceAccess().source, "usb");
+            } finally {
+                testContext.useScanListStarter(null);
+                bundleStarter.real = null;
+            }
+        }
+
+        // Gate r1 F6: a running radio session whose row is edited off a radio
+        // (a file, TCP audio) still names its radio: the monitor, Save as
+        // system and a recreation; the stored row keeps the edit.
+        function test_session_keeps_its_radio_when_its_row_leaves_radio_data() {
+            return [{tag: "file", fields: {sourceType: "file", filePath: "/tmp/capture.wav"}},
+                    {tag: "TCP audio", fields: {sourceType: "tcp", host: "10.0.0.2", port: 7355}}];
+        }
+        function test_session_keeps_its_radio_when_its_row_leaves_radio(data) {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: airspyA}}));
+            var row = addSaved({});
+            app.startSystem(row);
+            testContext.setLifecyclePhase(2);
+            verify(savedSystems.update(row, data.fields));
+            findChild(app, "wizardScreen").saved(row);
+            compare(savedSystems.get(row).sourceType, data.fields.sourceType, "the row keeps its edit");
+            compare(app.sessionSystem.sourceType, "airspy", "the session runs on its Airspy");
+            compare(app.sessionSystem.airspy.serial, airspyA);
+            compare(app.foundSessionSystem().sourceType, "airspy", "what Save as system opens on");
+            recreate();
+            compare(app.sessionSystem.sourceType, "airspy", "after a recreation too");
+        }
+
+        // The reverse of F6: a session started on TCP or UDP audio or a file
+        // keeps that source in its view when its row is edited to a radio, a
+        // recreation included; the stored row keeps the edit.
+        function test_session_keeps_its_audio_source_when_its_row_becomes_a_radio_data() {
+            return [{tag: "TCP audio", saved: {sourceType: "tcp", host: "10.0.0.2", port: 7355},
+                        keep: {host: "10.0.0.2", port: 7355}},
+                    {tag: "UDP audio", saved: {sourceType: "udp", port: 7356}, keep: {port: 7356}},
+                    {tag: "file", saved: {sourceType: "file", decodeFlag: "-fp"}, file: "capture.wav"}];
+        }
+        function test_session_keeps_its_audio_source_when_its_row_becomes_a_radio(data) {
+            var saved = Object.assign({}, data.saved);
+            if (data.file) {
+                saved.filePath = testContext.writeFixtureCsv(data.file, "RIFF");
+                data.keep = {filePath: saved.filePath};
+            }
+            var row = addSaved(saved);
+            app.startSystem(row);
+            compare(decoderHost.sessionState, 1, app.startError);
+            testContext.setLifecyclePhase(2);
+            var expectSource = function (why) {
+                compare(app.sessionSystem.sourceType, data.saved.sourceType, why);
+                for (var key in data.keep)
+                    compare(app.sessionSystem[key], data.keep[key], why + ": " + key);
+            };
+            expectSource("the start");
+            verify(savedSystems.update(row, {sourceType: "rtltcp", host: "10.0.0.9", port: 1234}));
+            findChild(app, "wizardScreen").saved(row);
+            compare(savedSystems.get(row).sourceType, "rtltcp", "the row keeps its edit");
+            expectSource("an edit to a radio");
+            recreate();
+            expectSource("a recreation");
+        }
+
+        // Gate r1 F11: Edit source on a failed Explore here from an RTL-TCP
+        // server, under an app receiver, asks for no endpoint and keeps the
+        // detection's own: As saved again, it is that server that is tried.
+        function test_explore_here_edit_keeps_its_server_under_an_app_receiver() {
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: ""}));
+            var hit = {name: "Exploring", sourceType: "rtltcp", host: "10.0.0.8", port: 1235, freqMhz: "463.5521",
+                decodeFlag: "-fA", gainDb: 21, trunking: false};
+            app.attemptedSource = app.attemptOf({kind: "explore", uid: "", remember: false, input: hit});
+            app.editFailedSource();
+            verify(app.exploreSetupOpen);
+            findChild(app, "exploreSetupScreen").submit();
+            compare(decoderHost.sessionState, 1, "it starts, on the app receiver");
+            compare(app.attemptedSource.input.host, "10.0.0.8", "the detection's own server");
+            compare(app.attemptedSource.input.port, 1235);
+            testContext.setLifecyclePhase(4);
+            verify(prefs.setAppReceiver({kind: ""}));
+            app.retrySource();
+            tryCompare(decoderHost, "sessionState", 1);
+            var receiver = receiverOf(testContext.lastStartArgs());
+            compare(receiver.kind, "rtltcp");
+            compare(receiver.host, "10.0.0.8", "As saved, the detection's server");
+            compare(receiver.port, 1235);
+        }
+
+        // Gate r1 F4: a session its named dongle's loss ended before the
+        // Activity was recreated: Reconnect asks for that dongle by serial.
+        function test_reconnect_after_a_loss_and_a_recreation_names_the_dongle() {
+            useHost(true);
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setLocalDeviceSerial("B");
+            testContext.setDongleStatus(true, 0, "Ready: RTL-SDR");
+            app.startSystem(addSaved({rtlSerial: "B"}));
+            compare(decoderHost.sessionState, 1);
+            testContext.setLifecyclePhase(2);
+            testContext.setReceiverHealth("lost", "usb");
+            testContext.setLocalDeviceRecord("", false, "usb");
+            testContext.setDongleStatus(false, 3, "RTL-SDR detached");
+            testContext.setLifecyclePhase(0);
+            try {
+                loader.active = false;
+                wait(0);
+                loader.active = true;
+                tryCompare(loader, "status", Loader.Ready);
+                compare(app.attemptedSource, null, "a recreated Activity holds no attempt");
+                verify(app.receiverEnded);
+                testContext.resetDeviceAccess();
+                app.retrySource();
+                compare(testContext.lastDeviceAccess().count, 1, "Reconnect asks for access");
+                compare(testContext.lastDeviceAccess().source, "usb");
+                compare(testContext.lastDeviceAccess().serial, "B", "for the dongle the session ran on");
+            } finally {
+                testContext.setReceiverHealth("ok", "");
+            }
         }
 
         // A-B3: a source the app does not know is refused with its reason, not
