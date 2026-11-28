@@ -26342,10 +26342,27 @@ stored kind's rates, the PPM checks the stored kind; a fresh draft (`WizardScree
 `ScanListScreen.openFor(-1)`) prefills from the receiver, never an edit, onboarding's network path or `openForFound()`.
 While a receiver is set Explore setup and Signal search hide their radio chips and host/port, Signal search emits its
 remembered port (never a hidden field's text), and the idle range editor takes `nextSourceType` (an owned search keeps
-the running one). `AirspyControls.qml` reads switch values as the engine does (on/yes/true/1, any case, trimmed) and
+the running one). `AirspyControls.qml` reads switch values as the engine does, through `sessionArgs.airspyValue()` (the C++
+`app_receiver_airspy_value()`: on/yes/true or a decimal 1 such as "01" or "+1", any case) and
 exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
 editor and sheet hold Save on. `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
+
+Gate r1 rules. A stored Airspy serial that is no text (`{"serial":{}}`) names no Airspy
+(`app_receiver_airspy_map_serial_valid()`): the receiver is damaged, a saved row refused. The Airspy range is judged on
+the input the start opens (`effective_input()` in `session_args.cpp`): a replaced start's receiver, else the last `-i`
+among the decode flag and both extra options fields and that spec's frequency, so an As saved `-i airspy:145M` on a
+10 MHz Airspy row starts and a USB row's `-i airspy:10M` is refused before USB. An `--iq-replay` (either form, by the
+long-option pass) opens no receiver: `session_args_receiver_of_args()` gives kind "replay", so `startReceiver()`, the
+gate and auto-start ask for no USB device, as the decoder and `UsbReceiverKind.inputOfArgs()` do. A Resume of a paused
+Signal search checks its ranges against the accepted session's receiver (`SignalSearchModel::setResumeCheck()`,
+`session_args_search_resume_error()`, wired by `make_signal_search()` in `qt_ui.cpp`). The scan-list editor's Save
+holds a list to its own tuner (`ScanListStarter::validateSaved()`), while `validate()` judges its next start on the
+app receiver; `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through `setListLookup()`)
+runs every list's start checks on the receiver it runs on, the app receiver's refusals, and the join and shared
+bandwidth across the bundle without writing a CSV, giving `{message, category, uid}`; a scan refused for the app's own
+extra options (`session_args_scan_extras_error()`) carries category "appExtras" on the manual, imported-CSV and joined
+paths. An imported CSV's target frequencies are read only for an Airspy tuner.
 
 Decided limits: identity stays on the stored rows (D6), so rows saved on different receivers stay separate cards, site
 groups and roaming groups under one app receiver, and setting it regroups nothing; PPM, bias tee and default gain for
