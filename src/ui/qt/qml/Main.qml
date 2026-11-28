@@ -870,17 +870,37 @@ Window {
         return {};
     }
     /**
+     * The fields a system map names the source @p receiver ({kind, ...})
+     * stands for by: a radio's (receiverFields()), TCP audio's server, UDP
+     * audio's port, a file's path (which the accepted start keeps, as no argv
+     * names it as a file). {} for one not known that far.
+     */
+    function sourceFields(receiver) {
+        var fields = mainRoot.receiverFields(receiver);
+        var kind = receiver ? String(receiver.kind || "") : "";
+        if (fields.sourceType)
+            return fields;
+        if (kind === "tcp")
+            return {sourceType: kind, host: String(receiver.host || ""), port: Number(receiver.port) || 0};
+        if (kind === "udp")
+            return {sourceType: kind, port: Number(receiver.port) || 0};
+        if (kind === "file" && String(receiver.filePath || "").length > 0)
+            return {sourceType: kind, filePath: String(receiver.filePath)};
+        return {};
+    }
+    /**
      * @p row, a map of the session's taken from a stored row (its start, a
      * squelch or profile save, a wizard edit, a recreation), on the receiver
      * the session runs on (onReceiver(), then its fields): the monitor, the
      * operator's hold and Save as system name that one (A-B2). A row edited
-     * off a radio meanwhile (a file, TCP or UDP audio) too (gate r1 F6): the
-     * session still runs on its radio, which only a new start changes; the
-     * stored row stays as it was saved. A session with no radio receiver
-     * leaves the row as it is.
+     * to another kind of source meanwhile too, either way (gate r1 F6): a
+     * session started on a radio still runs on it, one started on TCP or
+     * UDP audio or a file still plays that (sourceFields()), until a new
+     * start; the stored row stays as it was saved. A session whose source is
+     * not known that far leaves the row as it is.
      */
     function withSessionReceiver(row) {
-        var fields = mainRoot.receiverFields(mainRoot.sessionReceiver);
+        var fields = mainRoot.sourceFields(mainRoot.sessionReceiver);
         if (!row || !fields.sourceType)
             return row;
         return Object.assign(mainRoot.onReceiver(row, fields.sourceType), fields);
@@ -904,12 +924,14 @@ Window {
             mainRoot.dropPendingStarts("receiver");
     }
     /**
-     * Note the receiver a start was accepted on, @p receiver (the start
-     * result's): the session's from now, kept with the accepted start, and
-     * not yet checked against the engine's options.
+     * Note the receiver a start of @p map was accepted on, @p receiver (the
+     * start result's): the session's from now, kept with the accepted start,
+     * and not yet checked against the engine's options.
      */
-    function noteSessionReceiver(receiver) {
-        mainRoot.sessionReceiver = receiver || ({});
+    function noteSessionReceiver(receiver, map) {
+        // A file's path is the map's: the argv names it as no file.
+        mainRoot.sessionReceiver = receiver && receiver.kind === "file" && map.sourceType === "file"
+            ? Object.assign({}, receiver, {filePath: String(map.filePath || "")}) : receiver || ({});
         prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
         mainRoot.sessionReceiverCheck = "start";
     }
@@ -2419,7 +2441,7 @@ Window {
         // Issue #924: the session's map is the one given, on the receiver
         // its argv named; a talkgroup list it saves is attached by the
         // tuning stored with it, whatever receiver it ran on.
-        mainRoot.noteSessionReceiver(built.receiver);
+        mainRoot.noteSessionReceiver(built.receiver, map);
         mainRoot.sessionSystem = mainRoot.withSessionReceiver(map);
         mainRoot.sessionTuning = talkgroupSave.tuningOf(map);
         mainRoot.sessionScanList = !!scan;

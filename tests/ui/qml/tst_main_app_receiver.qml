@@ -421,6 +421,39 @@ Item {
             compare(app.sessionSystem.sourceType, "airspy", "after a recreation too");
         }
 
+        // The reverse of F6: a session started on TCP or UDP audio or a file
+        // keeps that source in its view when its row is edited to a radio, a
+        // recreation included; the stored row keeps the edit.
+        function test_session_keeps_its_audio_source_when_its_row_becomes_a_radio_data() {
+            return [{tag: "TCP audio", saved: {sourceType: "tcp", host: "10.0.0.2", port: 7355},
+                        keep: {host: "10.0.0.2", port: 7355}},
+                    {tag: "UDP audio", saved: {sourceType: "udp", port: 7356}, keep: {port: 7356}},
+                    {tag: "file", saved: {sourceType: "file", decodeFlag: "-fp"}, file: "capture.wav"}];
+        }
+        function test_session_keeps_its_audio_source_when_its_row_becomes_a_radio(data) {
+            var saved = Object.assign({}, data.saved);
+            if (data.file) {
+                saved.filePath = testContext.writeFixtureCsv(data.file, "RIFF");
+                data.keep = {filePath: saved.filePath};
+            }
+            var row = addSaved(saved);
+            app.startSystem(row);
+            compare(decoderHost.sessionState, 1, app.startError);
+            testContext.setLifecyclePhase(2);
+            var expectSource = function (why) {
+                compare(app.sessionSystem.sourceType, data.saved.sourceType, why);
+                for (var key in data.keep)
+                    compare(app.sessionSystem[key], data.keep[key], why + ": " + key);
+            };
+            expectSource("the start");
+            verify(savedSystems.update(row, {sourceType: "rtltcp", host: "10.0.0.9", port: 1234}));
+            findChild(app, "wizardScreen").saved(row);
+            compare(savedSystems.get(row).sourceType, "rtltcp", "the row keeps its edit");
+            expectSource("an edit to a radio");
+            recreate();
+            expectSource("a recreation");
+        }
+
         // Gate r1 F11: Edit source on a failed Explore here from an RTL-TCP
         // server, under an app receiver, asks for no endpoint and keeps the
         // detection's own: As saved again, it is that server that is tried.
