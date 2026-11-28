@@ -242,6 +242,57 @@ test_saved_system(dsd_qt::AppPrefs& prefs, Sessions& sessions) {
     prefs.setAnalogPrerollMs(DSD_ANALOG_RECORD_PREROLL_DEFAULT_MS);
 }
 
+/* Issue #924: a start the app receiver replaces runs on the receiver whatever the system's extra options say: the
+   decoder keeps the last -i, the last value of each --airspy-* option and the spec's bias tee, and the receiver's come
+   last. An RTL-SDR receiver opens its serial with the app's bias tee (the system's saved Off does not reach it); an
+   Airspy its own settings, its tee off when they leave it out. The start result names the receiver its argv runs on. */
+void
+test_app_receiver(dsd_qt::AppPrefs& prefs) {
+    const QVariantMap before = prefs.appReceiver();
+    const bool biasBefore = prefs.biasTee();
+    dsd_qt::SessionArgsBuilder builder(&prefs);
+    const QVariantMap system{
+        {"name", "County"},
+        {"sourceType", "rtltcp"},
+        {"host", "10.0.2.2"},
+        {"port", 1234},
+        {"freqMhz", "851.375"},
+        {"decodeFlag", "-fs"},
+        {"biasTee", 0},
+        {"extraArgs", "-i rtl:serial=OTHER:851M --airspy-serial 0000000000000009 --airspy-bias-tee 1"}};
+
+    prefs.setBiasTee(true);
+    expect("an RTL-SDR receiver is chosen", prefs.setAppReceiver({{"kind", "usb"}, {"rtlSerial", "00000102"}}));
+    Host rtlHost;
+    QVariantMap result = builder.start(system, &rtlHost, QStringLiteral("explore"));
+    Decoder rtl;
+    expect("the replaced start runs", result.value("started").toBool() && parse(rtlHost.argv, rtl));
+    expect("its spec applies", dsd_rtl_input_spec_apply(rtl.opts.get()) >= 0);
+    expect("on the receiver's dongle, not the extra option's",
+           QString::fromUtf8(rtl.opts->rtl_dev_serial) == QStringLiteral("00000102") && rtl.opts->rtltcp_enabled == 0);
+    expect("with the app's bias tee", rtl.opts->rtl_bias_tee == 1);
+    expect("the result names the receiver",
+           result.value("receiver").toMap().value("kind") == QStringLiteral("usb")
+               && result.value("receiver").toMap().value("rtlSerial") == QStringLiteral("00000102"));
+
+    expect("an Airspy receiver is chosen",
+           prefs.setAppReceiver(
+               {{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", "3A2B4C5D6E7F8091"}, {"lna_gain", "7"}}}}));
+    Host airspyHost;
+    result = builder.start(system, &airspyHost, QStringLiteral("explore"));
+    Decoder airspy;
+    expect("the Airspy start runs", result.value("started").toBool() && parse(airspyHost.argv, airspy));
+    expect("on the receiver's Airspy",
+           QString::fromUtf8(airspy.opts->audio_in_dev).startsWith(QStringLiteral("airspy"))
+               && QString::fromUtf8(airspy.opts->airspy.serial) == QStringLiteral("3A2B4C5D6E7F8091"));
+    expect("its tee off over the extra option's On, its gain its own",
+           airspy.opts->airspy.bias_tee == 0 && airspy.opts->airspy.lna_gain == 7);
+    expect("the result names the Airspy", result.value("receiver").toMap().value("airspy").toMap().value("serial")
+                                              == QStringLiteral("3A2B4C5D6E7F8091"));
+    prefs.setAppReceiver(before);
+    prefs.setBiasTee(biasBefore);
+}
+
 /* Explore with Record calls off: the folder and journal are named anyway, so a -P among the extra options records
  * into a folder the app manages. */
 void
@@ -1528,6 +1579,7 @@ main(int argc, char** argv) {
         test_first_session_starting();
         test_saved_system(prefs, sessions);
         test_explore(prefs, sessions);
+        test_app_receiver(prefs);
         test_scan_list(prefs, sessions);
         test_scan_list_rows_inherit(prefs, sessions);
         test_scan_list_switches_over_a_config(prefs, sessions, dir.filePath(QStringLiteral("config")));

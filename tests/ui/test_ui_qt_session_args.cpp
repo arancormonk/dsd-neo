@@ -62,6 +62,9 @@ using dsd_qt::session_args_freq_valid;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
 
+/* Issue #924: the app receiver's cases (test_ui_qt_session_args_receiver.cpp); their failure count. */
+int session_args_receiver_tests(void);
+
 namespace {
 
 int g_failures = 0;
@@ -2126,8 +2129,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is an Airspy serial no Airspy matches",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::AirspySerial);
+    expect("the last error value is an Airspy frequency outside its range",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::AirspyFrequency);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }
@@ -3401,6 +3404,7 @@ main(int argc, char** argv) {
     test_dmr_channels_start();
     test_dmr_channels_never_follow_links();
     test_dmr_channels_path_too_long();
+    g_failures += session_args_receiver_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;
