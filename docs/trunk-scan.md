@@ -807,7 +807,9 @@ has a switch for each other ready list, all off, in Home order; switch on the li
 setting the session shares matches: the radio source, gain, PPM correction, bandwidth, bias tee, Airspy settings,
 voice-only setting, skip-silent setting, default dwell and hold, fallback talkgroup file and source aliases, each
 compared after defaults and path resolution. A setting the radio does not use is not compared: gain, PPM correction
-and bias tee only on a USB or rtl_tcp radio, the bandwidth only on those and an Airspy. A list that differs is shown
+and bias tee only on a USB or rtl_tcp radio, the bandwidth only on those and an Airspy. While Settings → **Receiver**
+names an app receiver, the lists are compared on that receiver, so lists saved on different tuners join; the settings
+each list keeps (gain on an RTL-SDR or rtl_tcp receiver, bandwidth) still have to match. A list that differs is shown
 greyed out with the first difference (`Different gain`, `Different skip-silent setting`), and a session runs at most 8
 lists. All the lists are checked before anything starts
 (each list's own checks, the target ids two lists share, the target budget); a refusal names the list (`“Louder” can't
@@ -1696,7 +1698,10 @@ Listen's **Scan lists** tab starts saved systems and bare frequencies as one
 `--trunk-scan` session. Long-press a list to edit, reorder, enable or remove entries.
 The editor selects USB or RTL-TCP and one tuner configuration for the entire list.
 System source, host, port, PPM, bandwidth and bias-tee settings are replaced by the
-list's settings. Entry gain overrides system gain; otherwise system gain overrides
+list's settings. While Settings → **Receiver** names an app receiver
+([App receiver](../android/README.md#app-receiver)), it replaces the list's source,
+serial, host, port, PPM, bias tee and Airspy settings in turn; the list's gain and
+bandwidth stay. Entry gain overrides system gain; otherwise system gain overrides
 the list's default. Zero dwell/hold, negative-one gain/bandwidth/bias-tee and blank
 PPM/modulation inherit their corresponding defaults. Nonzero dwell/hold must be
 250–600000 ms. Lists use the app's voice hang time, not per-system hang-time overrides;

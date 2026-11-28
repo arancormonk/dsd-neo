@@ -26321,6 +26321,37 @@ source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`
 rule (`exploreKind`/`exploreReady`); a shared-title card's receiver line reads "Saved on …" (`SavedSystemCards`).
 `UI_QT_QML_MAIN_APP_RECEIVER` covers it.
 
+Settings UI: `SettingsScreen.qml`'s `settingsReceiverPanel` ("Receiver · next start", between Listening and Decoding)
+holds the `settingsReceiverRow` `DisclosureRow` (subtitle `ReceiverText.summary()`, alert colour while damaged) and the
+rule line `settingsReceiverRule`; `revealReceiver(openSheet)` scrolls to the row, focuses it and, with `true`, opens the
+sheet (Main's `openSettingsFor("receiver")`); `revealExtraArgs()` opens Radio defaults and lands on Extra decoder
+arguments (`openSettingsFor("appExtras")`). Radio defaults' PPM and Bias tee rows say "For RTL-SDR and RTL-TCP".
+`qml/ReceiverSheet.qml` (`appReceiverSheet`, a `ModalSheet` form sheet with `closesOnOutsideTap: false`) edits a draft:
+kind chips, the RTL serial (`Util.rtlSerialError()`), `AirspyControls`, host and port (each its half of
+`sessionArgs.endpointError()`), and for the RTL kinds the shared `prefs.biasTee` switch. Nothing is stored while it is
+open; `save()` gates on `validation` (a field's error, else `prefs.appReceiverError(choice())`), writes
+`prefs.setAppReceiver()` once and only then `prefs.biasTee`; Cancel, Back and Escape go through `DiscardDialog` when the
+draft changed. It judges its draft only while `editing` (from `openEditor()` to its close), because the a11y harness
+shows every branch over the fixture's plain prefs map. `qml/ReceiverText.js` (`.pragma library`) is the receiver's one
+wording: `isSet()`, `summary()`, `editorNotice()` (wizard `wizardReceiverNotice`, scan list `scanReceiverNotice`),
+`startsLine()` (Explore setup `exploreReceiverLine`, Signal search `searchReceiverLine`) and `refusedLine()` for a
+damaged choice. Both files are listed in `src/ui/qt/CMakeLists.txt`'s QML resources. The wizard and the scan-list editor
+bind `effectiveSourceType` (`sessionArgs.withAppReceiver({sourceType})`, re-read on `prefs.appReceiver`) for the RTL
+gain (`gainShown`: stored or effective kind), the bandwidth and TETRA/AM notes; the wizard's Continue still judges the
+stored kind's rates, the PPM checks the stored kind; a fresh draft (`WizardScreen.openForAdd(false)`,
+`ScanListScreen.openFor(-1)`) prefills from the receiver, never an edit, onboarding's network path or `openForFound()`.
+While a receiver is set Explore setup and Signal search hide their radio chips and host/port, Signal search emits its
+remembered port (never a hidden field's text), and the idle range editor takes `nextSourceType` (an owned search keeps
+the running one). `AirspyControls.qml` reads switch values as the engine does (on/yes/true/1, any case, trimmed) and
+exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
+editor and sheet hold Save on. `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
+`tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
+
+Decided limits: identity stays on the stored rows (D6), so rows saved on different receivers stay separate cards, site
+groups and roaming groups under one app receiver, and setting it regroups nothing; PPM, bias tee and default gain for
+RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an rtl_tcp start with the bias tee off sends
+no tee-off command (as As saved); auto-start with an attached serial it cannot read keeps the kind decision (D9).
+
 #### Qt scan-list start path
 
 `scan_lists_model.{h,cpp}` persists list/entry UIDs and saved-system references
@@ -26330,7 +26361,10 @@ checks imported paths, atomically writes the private CSV, validates through
 `app_control/trunk_scan_validate.h` (`dsd_app_trunk_scan_validate_target_lists()` is the several-file form, errors
 named by display name; issue #697), and delegates argv assembly to
 `session_args.cpp`. `Main.qml` shares the existing USB permission gate and extends
-the single `sessionInitialized` recency handler.
+the single `sessionInitialized` recency handler. Every public `ScanListStarter` operation resolves the primary and
+companion lists with the app receiver once (`resolvedList()`/`resolvedLists()` over one `SessionArgPrefs` snapshot)
+before joins, CSV preparation, rate checks and argv; the scan builder appends the receiver's options after the app
+extras `appendScanOptions()` adds (see "Qt app receiver (issue #924)").
 
 A manual list refuses a saved system with Extra arguments, with one exception (issue #890): an analog system whose
 Extra arguments are exactly its own kind's width option (`--nfm-bandwidth-hz N` for `-fA`, `--am-bandwidth-hz N` for

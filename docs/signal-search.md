@@ -18,6 +18,18 @@ card follow the same rule. **Start search** remembers the radio it starts on
 separately from Explore, so a search never changes where Explore resumes; both
 travel with a settings backup.
 
+While Settings → **Receiver** names an app receiver (see
+[App receiver](../android/README.md#app-receiver)), a search starts on it instead.
+The screen shows "Starts on the app receiver:" and the receiver in place of the
+radio choice and the RTL-TCP host and port, the kind of receiver plugged in is
+not followed, and **Start search** does not change the radio it remembers, which
+comes back once Receiver is **As saved** again. While no search runs, the range
+editor offers the controls of the receiver the next search starts on (an Airspy
+receiver's gain controls, say); a running search's editor keeps the receiver it
+runs on. A search that would run on an Airspy, whether the app receiver or the
+radio chosen here As saved, is refused before it starts when an enabled range
+lies outside the 24 to 1700 MHz an Airspy tunes, and the message names the range.
+
 RF strength does not measure distance. Antenna, gain, propagation and other
 transmitters affect discovery. This is not hardware Close Call capture, and crowded
 RF conditions can mask weaker signals. A short burst may end before a listening
@@ -633,7 +645,11 @@ at some phases.
   another kind, only the settings that kind takes go with it: a detection heard
   on an RTL dongle starts on an Airspy without the dongle's PPM, bias tee and
   tuner gain, and an Airspy's own settings (its serial among them) never go to a
-  dongle. A P25 Phase 2 channel's scrambling code does not go with it (see
+  dongle. While Settings names an app receiver, Explore here runs on it instead:
+  the detection's receive mode and gain go with it (an RTL gain applies only on
+  an RTL-SDR or rtl_tcp receiver), and the receiver's own settings replace the
+  detection's PPM, bias tee, serial and Airspy settings. A P25 Phase 2
+  channel's scrambling code does not go with it (see
   [Ranges and reception](#ranges-and-reception)). Nor does the range's listening
   squelch: Explore here on a detection heard as NFM or AM runs the app's
   default squelch (Settings, **Radio defaults · next start**, **Squelch**;
@@ -660,6 +676,10 @@ at some phases.
   opens Explore setup on that attempt's receiver and frequency, not on Explore's
   remembered answer. Starting from there keeps the detection's receive mode and
   gain and, like Explore here, does not change where Explore resumes from Home.
+  While Settings names an app receiver, both Retries start on the app receiver as
+  it is set when you tap Retry, and **Edit** on a failure of that receiver itself
+  (its serial, host or port, or a receiver not found or not reached) opens
+  Settings' Receiver sheet instead.
 - Android Back follows the existing background-listening preference. A recreated
   Activity restarts the app under Qt 6.11.2 and ends the session (`android/README.md`
   "Known limits").
