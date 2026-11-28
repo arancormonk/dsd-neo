@@ -9,13 +9,13 @@ set(_DSD_NEO_RR_FIXTURE_DIR
     "${PROJECT_SOURCE_DIR}/tests/fixtures/radioreference"
 )
 
-# Whether these tests may be built with link-time optimization (issue #899). The cost counters
-# some cases keep (calls, lookups and reads counted through --wrap) cannot see a call that LTO
-# inlined before the wrap applied. Their count-only CTest entries (*_COST) return CTest's skip
-# code 77 in such a build (DSD_TEST_LTO_BUILD); the behaviour entries run as always. Fail-safe:
-# LTO or IPO requested for any configuration, or -flto as an argument in any configuration's
-# compile or executable link flags, sets it for every configuration. Over-skipping is accepted:
-# it only loses coverage in configurations no preset or CI job builds.
+# Whether these tests may be built with link-time optimization. A test that replaces a library
+# call through GNU ld --wrap cannot work there: LTO inlines or resolves the call before the
+# linker applies the wrap, and the test runs the real function where it meant its double. Such
+# tests are disabled in that build (cmake/TestLtoWrap.cmake). Fail-safe: LTO or IPO requested
+# for any configuration, or -flto as an argument in any configuration's compile or executable
+# link flags, sets it for every configuration. Over-disabling is accepted: no preset or CI job
+# builds the tests with LTO, so it only loses coverage there.
 set(_DSD_TEST_LTO_BUILD OFF)
 if(DSD_ENABLE_LTO OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
     set(_DSD_TEST_LTO_BUILD ON)
@@ -46,6 +46,28 @@ foreach(_dsd_lto_flags_var IN LISTS _dsd_lto_flag_vars)
         endif()
     endforeach()
 endforeach()
+if(_DSD_TEST_LTO_BUILD)
+    include(TestLtoWrap)
+    # Every add_test() below also records the targets the test runs, for
+    # dsd_neo_test_lto_wrap_apply() at the end of this file (tests/fuzz links no --wrap). Each
+    # argument is forwarded as a bracket argument, so empty arguments and ones holding ';' reach
+    # the built-in unchanged.
+    function(add_test)
+        set(_dsd_forward "")
+        foreach(_dsd_index RANGE 1 ${ARGC})
+            math(EXPR _dsd_arg "${_dsd_index} - 1")
+            if("${ARGV${_dsd_arg}}" MATCHES "]==]")
+                message(
+                    FATAL_ERROR
+                    "add_test(): an argument holds ]==]: ${ARGV${_dsd_arg}}"
+                )
+            endif()
+            string(APPEND _dsd_forward " [==[${ARGV${_dsd_arg}}]==]")
+        endforeach()
+        cmake_language(EVAL CODE "_add_test(${_dsd_forward})")
+        dsd_neo_test_lto_wrap_record(${ARGV})
+    endfunction()
+endif()
 
 # Release-style configurations put -DNDEBUG on the command line, and nearly
 # every test here carries its logic inside assert(). Left alone, a Release or
@@ -10862,19 +10884,12 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             ${LIBS}
             dsd-neo_test_support
     )
-    if(_DSD_TEST_LTO_BUILD)
-        target_compile_definitions(
-            dsd-neo_test_engine_scan_timing
-            PRIVATE DSD_TEST_LTO_BUILD=1
-        )
-    endif()
     add_test(NAME ENGINE_SCAN_TIMING COMMAND dsd-neo_test_engine_scan_timing)
-    # The healthy -Y pass's --wrap cost counts alone (issue #899): skipped (77) in an LTO test build.
+    # The healthy -Y pass's --wrap cost counts alone (issue #899).
     add_test(
         NAME ENGINE_SCAN_TIMING_COST
         COMMAND dsd-neo_test_engine_scan_timing --cost
     )
-    set_tests_properties(ENGINE_SCAN_TIMING_COST PROPERTIES SKIP_RETURN_CODE 77)
     # --dmr-chan-overrides lies over the -C map before the first frame (discussion #900 F3).
     add_executable(
         dsd-neo_test_engine_dmr_chan_overrides
@@ -12133,12 +12148,6 @@ if(
         dsd-neo_test_app_command_queue
         PRIVATE DSD_NEO_TEST_RTL_WRAP DSD_NEO_TEST_ANALOG_WRAP
     )
-    if(_DSD_TEST_LTO_BUILD)
-        target_compile_definitions(
-            dsd-neo_test_app_command_queue
-            PRIVATE DSD_TEST_LTO_BUILD=1
-        )
-    endif()
     target_link_options(
         dsd-neo_test_app_command_queue
         PRIVATE
@@ -12195,15 +12204,12 @@ if(
     AND NOT WIN32
     AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 )
-    # The idle drain's --wrap cost counts alone (issue #899): skipped (77) in an LTO test build.
+    # The idle drain's --wrap cost counts alone (issue #899).
     add_test(
         NAME APP_COMMAND_QUEUE_COST
         COMMAND dsd-neo_test_app_command_queue --cost
     )
-    set_tests_properties(
-        APP_COMMAND_QUEUE_COST
-        PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
-    )
+    set_tests_properties(APP_COMMAND_QUEUE_COST PROPERTIES TIMEOUT 120)
 endif()
 
 add_executable(dsd-neo_test_ui_key_cleanup ui/test_ui_key_cleanup.c)
@@ -30735,6 +30741,10 @@ foreach(_dsd_dmr_pdu_target IN LISTS _dsd_dmr_pdu_position_targets)
         PRIVATE dsd-neo_test_position_support
     )
 endforeach()
+
+if(_DSD_TEST_LTO_BUILD)
+    dsd_neo_test_lto_wrap_apply()
+endif()
 
 # Every test here gets a temp folder of its own in the build tree, emptied
 # before each ctest run; tools/check_test_tmp_leftovers.sh, run after ctest,

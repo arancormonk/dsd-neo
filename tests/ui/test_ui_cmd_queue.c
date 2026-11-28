@@ -34699,15 +34699,9 @@ cmd_queue_cost_cases(void) {
 
 int
 main(int argc, char** argv) {
-    /* --cost: the count-only cases (APP_COMMAND_QUEUE_COST). They count calls an LTO build can inline away, so an LTO
-       test build skips them (CTest's 77). */
+    /* --cost: the count-only cases (APP_COMMAND_QUEUE_COST). Like every --wrap test, an LTO test build disables them
+       (cmake/TestLtoWrap.cmake). */
     const int cost = argc > 1 && strcmp(argv[1], "--cost") == 0;
-#if defined(DSD_TEST_LTO_BUILD)
-    if (cost) {
-        DSD_FPRINTF(stderr, "skipped: --wrap cost counts in an LTO test build (DSD_TEST_LTO_BUILD)\n");
-        return 77;
-    }
-#endif
     if (dsd_socket_init() != 0) {
         DSD_FPRINTF(stderr, "dsd_socket_init failed\n");
         return 1;

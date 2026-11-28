@@ -774,17 +774,12 @@ test_healthy_digital_pass_costs(int counts) {
     free(opts);
 }
 
-/* ENGINE_SCAN_TIMING_COST: the --wrap cost counts alone (issue #899). They count calls an LTO build can inline away, so
-   an LTO test build skips them (CTest's 77). */
+/* ENGINE_SCAN_TIMING_COST: the --wrap cost counts alone (issue #899). Like every --wrap test, an LTO test build disables
+   it (cmake/TestLtoWrap.cmake). */
 static int
 scan_timing_cost_cases(void) {
-#if defined(DSD_TEST_LTO_BUILD)
-    DSD_FPRINTF(stderr, "skipped: --wrap cost counts in an LTO test build (DSD_TEST_LTO_BUILD)\n");
-    return 77;
-#else
     test_healthy_digital_pass_costs(1);
     return 0;
-#endif
 }
 
 int
