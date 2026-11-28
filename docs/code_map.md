@@ -18998,7 +18998,8 @@ Qt Quick frontend (`src/ui/qt`):
   files, as before), and `ScanListScreen.saved`, emitted only once `save()` or `saveDraft()` has persisted and just
   before `closed` (which also fires for a cancel and a removal), calls `showSection("scanLists")`. Both first take
   down a failure card that names what was saved (B10: `dismissFailureFor(kind, uid)`, an `attemptedSource` of that kind
-  and uid, or whose `repairUid` is the companion list a scan refusal named, which Edit source opened (#924 r5t),
+  and its `repairUid` (the companion list a scan refusal named, which Edit source opens; #924 r5t, r5f) or else its
+  uid, so saving the unaffected primary leaves a companion's failure up,
   through `dismissFailureCard()`, the card's X), since the card reported the settings just replaced and shows
   on every tab; a card naming anything else stays. A failed save, a cancel, a removal, a pin, a refusal or a failure
   selects nothing. Each tab keeps its place (`sectionScroll`, its
@@ -26353,7 +26354,8 @@ the running one). `AirspyControls.qml` reads switch values as the engine does, t
 `app_receiver_airspy_value()`: on/yes/true or a decimal 1 such as "01" or "+1", any case) and
 exposes `valid` (`serialValid`, `gainsValid`), `invalidInput()` and `invalidText()`, which the wizard, scan list, range
 editor and sheet hold Save on. `pendingSettings()` hands every gain on in the ASCII digits the decoder reads, an
-untouched stored gain in another locale's digits too (r4 K6, r5 L8); the scan-list editor saves an Airspy list's
+untouched stored gain in another locale's digits too (r4 K6, r5 L8), and a serial stored as no text as the text the
+field shows (r5f); the scan-list editor saves an Airspy list's
 settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
@@ -26377,7 +26379,7 @@ mode again (r5 L6). On a start the app receiver replaced, an option that chooses
 `-fU`/`-fB`/`-fP`) is reported before a stray operand, so `-r capture.mbe` names the input conflict (r5 L3). A port is decimal digits
 of any length, converted with a check, 1..65535. The checks before USB judge the receiver the app builds (R19): the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
-themselves (an `-i` there, or `--iq-replay`; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
+themselves (an `-i` there, `--iq-replay`, or `-r`'s MBE playback, r5f; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
 and AM/TETRA widths are left to the decoder at start, as before the app receiver (its source and frequency are still
 checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
@@ -26391,7 +26393,8 @@ when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, com
 `setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
-for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
+for an Airspy; a target CSV that pass cannot read is refused with the list's uid, r5 L7; a start's preparation reads
+its targets once for the range and the DSP-rate warning both, `inspectCsvTargets()`, r5f), and the join settings and shared bandwidth across the bundle, giving `{message, category, uid}`. What
 only materializing the lists finds (a target ID shared across lists) is refused by `startLists()` after USB access, as
 before (documented limit). A scan refused for the app's own extra options (`session_args_scan_extras_error()`) carries
 category "appExtras" on the manual, imported-CSV, joined and preflight paths.
