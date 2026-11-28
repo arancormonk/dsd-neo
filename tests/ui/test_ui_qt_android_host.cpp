@@ -346,6 +346,13 @@ usb_record() {
     return value;
 }
 
+// UsbSourceManager.takeAttachment(): the attach edge the next refresh takes, then empty, as the broker's is taken once.
+static QString&
+taken_attachment() {
+    static QString value;
+    return value;
+}
+
 // Only platform transport is replaced. The real Android host's refresh, stop,
 // phase publication and failureText getter are compiled by this desktop target.
 namespace dsd_android {
@@ -455,6 +462,7 @@ void
 DecoderHostAndroid::refreshLocalDevice() {
     ++hostRefreshes;
     m_usb.apply(*this, usb_record());
+    deliverAttachment(std::exchange(taken_attachment(), QString()));
 }
 
 void
@@ -3429,6 +3437,41 @@ check_receiver_health() {
     hostDiagnostics = 0;
 }
 
+/*
+ * #924: the attach edge's serial, when the broker could read it, is the host's attachedDeviceSerial reading while
+ * localDeviceAttached() is handled; the signal keeps carrying "<kind>:<device name>". An edge without one reads empty.
+ */
+static void
+check_attachment_serial() {
+    using dsd_android::DecoderHostAndroid;
+    DecoderHostAndroid host;
+    check(host.attachedDeviceSerial().isEmpty(), "nothing attached, no serial");
+    QStringList delivered;
+    QStringList serials;
+    QObject::connect(&host, &dsd_qt::DecoderHost::localDeviceAttached, [&](const QString& attachment) {
+        delivered.append(attachment);
+        serials.append(host.attachedDeviceSerial());
+    });
+    host.refresh();
+    check(delivered.isEmpty(), "no edge, no signal");
+    taken_attachment() = QStringLiteral("usb:/dev/bus/usb/001/002:00000001");
+    host.refresh();
+    taken_attachment() = QStringLiteral("airspy:/dev/bus/usb/001/003");
+    host.refresh();
+    taken_attachment() = QStringLiteral("usb:/dev/bus/usb/001/004:a:b");
+    host.refresh();
+    check(delivered
+              == QStringList({QStringLiteral("usb:/dev/bus/usb/001/002"), QStringLiteral("airspy:/dev/bus/usb/001/003"),
+                              QStringLiteral("usb:/dev/bus/usb/001/004")}),
+          "the signal carries the kind and the device name only");
+    check(serials == QStringList({QStringLiteral("00000001"), QString(), QStringLiteral("a:b")}),
+          "each edge's own serial while it is handled, the rest of the edge whole");
+    host.refresh();
+    check(delivered.size() == 3 && host.attachedDeviceSerial() == QStringLiteral("a:b"),
+          "a poll with no edge leaves the last edge's reading");
+    taken_attachment() = QString();
+}
+
 /* B11: a native claim error belongs to the receiver its session used, and shows only while that receiver is ready. */
 static void
 check_claim_error_scope() {
@@ -5071,6 +5114,7 @@ main(int argc, char** argv) {
     check_session_state_known_after_first_poll();
     check_receiver_health();
     check_claim_error_scope();
+    check_attachment_serial();
     check_claim_error_names_device_as_written();
     check_claim_error_connection();
     check_receiver_take_failures();
