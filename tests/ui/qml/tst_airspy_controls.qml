@@ -125,6 +125,18 @@ Item {
             serial.focus = false;
         }
         // Gate r5z: focusing that field and leaving it without typing commits nothing; Save stays held.
+        // PR follow-up: focus moving through untouched fields commits nothing.
+        function test_focus_alone_commits_nothing() {
+            loader.item.settings = {gain_mode: "manual"};
+            loader.item.resetText();
+            for (var name of ["airspy_serial", "airspy_sample_rate", "airspy_lna_gain", "airspy_mixer_gain"]) {
+                findChild(loader.item, name).forceActiveFocus();
+                verify(findChild(loader.item, name).activeFocus, name);
+            }
+            findChild(loader.item, "airspy_mixer_gain").focus = false;
+            compare(edits.count, 0);
+            compare(JSON.stringify(loader.item.pendingSettings()), JSON.stringify({gain_mode: "manual"}));
+        }
         function test_serial_no_text_names_survives_focus() {
             loader.item.settings = {serial: []};
             loader.item.resetText();
@@ -141,6 +153,10 @@ Item {
             loader.item.settings = {gain_mode: " Manual", lna_gain: 3};
             compare(findChild(loader.item, "airspy_gain_mode").currentIndex, 2);
             verify(findChild(loader.item, "airspy_lna_gain").visible, "the manual fields show");
+            // PR follow-up: and Save takes the mode shown, which the decoder reads.
+            compare(loader.item.pendingSettings().gain_mode, "manual");
+            loader.item.settings = {gain_mode: "bogus"};
+            compare(loader.item.pendingSettings().gain_mode, "bogus", "a mode the editor cannot show is left as stored");
         }
         // A-B6: the gain text shown is what a Save takes. A focused field emptied or out of range is no gain, so the
         // editor holds Save rather than keep the old gain without a word.

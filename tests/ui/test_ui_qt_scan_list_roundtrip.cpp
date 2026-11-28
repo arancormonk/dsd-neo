@@ -604,6 +604,24 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     refused = starter.preflightBundle("bundle-a", {"bundle-c"});
     check(refused.value("uid") == "bundle-c" && refused.value("message").toString().contains("10.000000 MHz"));
     {
+        // PR follow-up: a readable target CSV the library no longer has is refused before USB with the start's own
+        // text, on the app Airspy and on the list's own tuner alike, and nothing reads it.
+        starter.setTargetFileLookup([](const QString&) { return false; });
+        const int reads = dsd_qt::scan_list_csv_inspections_for_test(lowCsv);
+        refused = starter.preflightBundle("bundle-a", {"bundle-c"});
+        check(
+            refused.value("uid") == "bundle-c" && refused.value("category") == "item"
+            && refused.value("message").toString().contains(QStringLiteral("The selected target CSV is unavailable")));
+        clearAppReceiver();
+        refused = starter.preflightBundle("bundle-c", {});
+        check(
+            refused.value("uid") == "bundle-c"
+            && refused.value("message").toString().contains(QStringLiteral("The selected target CSV is unavailable")));
+        check(dsd_qt::scan_list_csv_inspections_for_test(lowCsv) == reads);
+        check(prefs.setAppReceiver({{"kind", "airspy"}, {"airspy", QVariantMap()}}));
+        starter.setTargetFileLookup([&lowCsv](const QString& candidate) { return candidate == lowCsv; });
+    }
+    {
         // Gate r5 L7: a target CSV the Airspy pass cannot read is no list with nothing to tune: refused, named.
         QVariantMap missing = lists.value("bundle-c").toMap();
         missing.insert("uid", "bundle-m");

@@ -977,9 +977,29 @@ ScanListStarter::manualTargetHz(const QVariantMap& list) const {
     return hz;
 }
 
+QString
+ScanListStarter::csvSelectionError(const QVariantMap& prepared) const {
+    const QString path = prepared.value("targetsCsvPath").toString();
+    // None chosen yet: never picked, an import that was refused, or cleared when its library file was removed.
+    if (path.isEmpty()) {
+        return QStringLiteral("Choose a target CSV for this list: import one, or select one you imported before.");
+    }
+    // A named file the library no longer has as a target CSV: why is not known here, only that it can't be used.
+    if (!m_targetFileLookup || !m_targetFileLookup(path) || !QFileInfo(path).isFile()) {
+        return QStringLiteral(
+            "The selected target CSV is unavailable. Import it again or select another imported target CSV.");
+    }
+    return {};
+}
+
 QVariantMap
 ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const {
-    const QString settingsError = scan_list_settings_error(list);
+    QString settingsError = scan_list_settings_error(list);
+    // PR follow-up: the target CSV the start would take, by the library and the file's kind, before anything reads it,
+    // so a file the start refuses is refused before the USB prompt.
+    if (settingsError.isEmpty() && list.value("targetSource", "entries").toString() == QStringLiteral("csv")) {
+        settingsError = csvSelectionError(absolutePaths(list));
+    }
     if (!settingsError.isEmpty()) {
         return {{"message", quotedName(list) + QStringLiteral(": ") + settingsError}, {"category", "item"}};
     }
@@ -1296,15 +1316,9 @@ ScanListStarter::prepareCsv(const QVariantMap& list, const SessionArgPrefs& pref
         return fail(settingsError);
     }
     const QString path = prepared.value("targetsCsvPath").toString();
-    // None chosen yet: never picked, an import that was refused, or cleared when its library file was removed.
-    if (path.isEmpty()) {
-        return fail(
-            QStringLiteral("Choose a target CSV for this list: import one, or select one you imported before."));
-    }
-    // A named file the library no longer has as a target CSV: why is not known here, only that it can't be used.
-    if (!m_targetFileLookup || !m_targetFileLookup(path) || !QFileInfo(path).isFile()) {
-        return fail(QStringLiteral(
-            "The selected target CSV is unavailable. Import it again or select another imported target CSV."));
+    const QString selectionError = csvSelectionError(prepared);
+    if (!selectionError.isEmpty()) {
+        return fail(selectionError);
     }
     if (!fallbackFilesValid(prepared)) {
         return fail(QStringLiteral("The list's fallback talkgroup or source-alias CSV is missing or invalid."));

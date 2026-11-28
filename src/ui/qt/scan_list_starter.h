@@ -184,6 +184,9 @@ class ScanListStarter : public QObject {
        warnings, each named by its list, go to @p warnings. */
     /* preflightBundle()'s in-memory checks of one resolved list (gate r2 R20): {message, category}, or {}. */
     QVariantMap bundleListRefusal(const QVariantMap& list, const SessionArgPrefs& prefs, bool tetraTargets) const;
+    /* Why an imported-CSV list @p prepared (absolute paths) has no target CSV to run, or empty: none chosen, or one the
+       library no longer has or that is no regular file. prepareCsv() and preflightBundle() both ask (PR follow-up). */
+    QString csvSelectionError(const QVariantMap& prepared) const;
     /* Each enabled manual entry's frequency in Hz: its own, or its saved system's. */
     QList<quint32> manualTargetHz(const QVariantMap& list) const;
     /* {message, category, uid} of the first refusal, or {}. */

@@ -194,6 +194,24 @@ Item {
             verify(shownDiscard() === null);
         }
 
+        // PR follow-up: moving the focus through an Airspy's untouched fields changes no draft: Cancel just closes.
+        function test_airspy_focus_alone_changes_nothing() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            var editor = openSheet();
+            compare(editor.kind, "airspy");
+            var airspy = control("appReceiverAirspy", editor);
+            for (var name of ["airspy_serial", "airspy_sample_rate", "airspy_serial"]) {
+                var field = control(name, airspy);
+                field.forceActiveFocus();
+                verify(field.activeFocus, name);
+            }
+            control("appReceiverCancel", editor).forceActiveFocus();
+            compare(JSON.stringify(editor.airspyDraft), "{}", "the draft keeps its absent keys");
+            control("appReceiverCancel", editor).activate();
+            verify(!editor.visible, "nothing to discard");
+            verify(shownDiscard() === null);
+        }
+
         // Save waits for a complete, valid choice, with each field's own reason inline.
         function test_invalid_inputs_hold_save_data() {
             return [{tag: "host with port", kind: "rtltcp", field: "appReceiverHost", text: "192.168.1.10:1234",

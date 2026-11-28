@@ -138,6 +138,10 @@ Column {
             if (untyped || row.replaced || row.input.text.trim() !== row.input.committedText)
                 next[row.key] = row.input.text.trim();
         }
+        // The gain mode as the editor shows it (PR follow-up: " Manual" is
+        // saved as "manual", which the decoder reads).
+        if (settings && settings.gain_mode !== undefined && ["sensitivity", "linearity", "manual"].indexOf(gainMode) >= 0)
+            next.gain_mode = gainMode;
         for (var j = 0; j < gainFields.count; ++j) {
             var gain = gainFields.itemAt(j);
             if (!gain || !gain.input.acceptableInput)
@@ -229,10 +233,12 @@ Column {
                 Accessible.description: !navigationAllowed || !visible ? "" : [placeholderText, parent.error].filter(function (s) {
                     return s.length > 0;
                 }).join(". ")
-                // Gate r5z: leaving a serial no text names without typing
-                // in it commits nothing: "" would choose any Airspy.
+                // Leaving a field commits only a change (PR follow-up: focus
+                // alone leaves an editor's draft as it was); a serial no text
+                // names commits "" only once typed in (gate r5z: else it would
+                // choose any Airspy).
                 onEditingFinished: {
-                    if (!textRow.storedInvalid)
+                    if (text.trim() !== committedText || (textRow.storedSerial === null && textRow.replaced))
                         panel.edited(modelData.key, text.trim());
                 }
             }
@@ -335,7 +341,7 @@ Column {
                 width: parent.width
                 text: committedText
                 onEditingFinished: {
-                    if (acceptableInput)
+                    if (acceptableInput && panel.asciiGain(gainField) !== committedText)
                         panel.edited(modelData.key, panel.asciiGain(gainField));
 
                 }
