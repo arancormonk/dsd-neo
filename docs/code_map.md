@@ -26308,13 +26308,16 @@ and the backup suites cover it.
 
 `Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
 USB request when the preflight does (`startRefusal()`: `preflightError()` for a system, Explore or a search,
-`scanListStarter.validate()` for each list of a scan), through `refuseStart()` with the refusal's category. The USB
-gate, the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
+`scanListStarter.preflightBundle()` for a scan), through `refuseStart()` with the refusal's category. The USB gate
+(the resolved map's kind and serial, R22: the receiver the app builds, never one an As saved start's Advanced arguments
+choose), the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
 USB wait (`pendingStart`) and a restart keep the map as given, so Retry and a grant resolve again and a marked map is
 never held. A receiver change drops a USB wait whose receiver it changes (`dropStartOnOtherReceiver()`, reason
-"receiver", which ends a roam). An accepted start's receiver is the start result's `receiver` (`sessionReceiver`, kept
-as `listen/acceptedStartReceiver` for a recreated Activity and checked once against `metrics.radioSource` /
-`metrics.airspy`); every session map taken from a stored row goes through `withSessionReceiver()`, and Save as system
+"receiver", which ends a roam; an Airspy serial compares without case). An accepted start's source is the one the app
+built, the resolved map's (`receiverOfMap()`: kind, serial, Airspy settings, server, port, a file row's path;
+`sessionReceiver`, kept as `listen/acceptedStartReceiver` for a recreated Activity); every session map taken from a
+stored row goes through `withSessionReceiver()`, so the view keeps the source the session started on whatever the row
+is edited to, and Save as system
 from the Spectrum and an operator's hold keep its serial (`heldExploreSystem()`, `foundSessionSystem()`).
 `sessionTuning` is the stored tuning, so a talkgroup list attaches. Edit source routes by `failureRepair()`: Settings'
 Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's receiver refusals and run-time receiver
@@ -26362,8 +26365,8 @@ of any length, converted with a check, 1..65535. The checks before USB judge the
 saved row As saved, or the app receiver. When an As saved start's decode flag or extra options choose the input
 themselves (an `-i` there, or `--iq-replay`; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
 and AM/TETRA widths are left to the decoder at start, as before the app receiver (its source and frequency are still
-checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate still asks for the receiver the
-final argv opens (`startReceiver()`). `session_args_receiver_of_args()` gives kind "replay" for an `--iq-replay`
+checked); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. Main's USB gate asks for the receiver the app
+builds (R22). `session_args_receiver_of_args()` gives kind "replay" for an `--iq-replay`
 (either form, by the long-option pass), the scheme for another known input (`pulse`, `soapy`, `iqtcp`, ...), and kind
 "file" with `filePath` for any other `-i` value; `startReceiver()` carries `filePath` too. A Resume of a paused Signal
 search checks its ranges against the accepted session's receiver (`SignalSearchModel::setResumeCheck()`,

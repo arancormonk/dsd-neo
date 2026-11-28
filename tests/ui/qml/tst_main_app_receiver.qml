@@ -258,9 +258,10 @@ Item {
                     saved: {sourceType: "airspy", airspy: {serial: airspyB}}, kind: "usb", serial: "C"},
                 {tag: "As saved", receiver: {kind: ""}, saved: {sourceType: "airspy", airspy: {serial: airspyB}},
                     kind: "airspy", serial: airspyB},
-                // A-B7: the dongle the argv's last -i names, which the service opens.
+                // R22: the receiver the app builds, the saved one As saved, even when
+                // Advanced arguments choose another; the decoder judges those.
                 {tag: "As saved, an Advanced -i names another dongle", receiver: {kind: ""},
-                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "B"},
+                    saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "A", argvSerial: "B"},
                 {tag: "app dongle over an Advanced -i", receiver: {kind: "usb", rtlSerial: "C"},
                     saved: {rtlSerial: "A", extraArgs: "-i rtl:serial=B"}, kind: "usb", serial: "C"}
             ];
@@ -283,7 +284,7 @@ Item {
             compare(decoderHost.sessionState, 1, "the grant starts it");
             var receiver = receiverOf(testContext.lastStartArgs());
             compare(receiver.kind, data.kind);
-            compare(data.kind === "usb" ? receiver.rtlSerial : receiver.airspy.serial, data.serial);
+            compare(data.kind === "usb" ? receiver.rtlSerial : receiver.airspy.serial, data.argvSerial || data.serial);
         }
 
         // A start the app receiver cannot run is refused before any USB
@@ -460,24 +461,32 @@ Item {
             }
         }
 
-        // Gate r3 H7: the failure card names the receiver the USB request
-        // named: an As saved RTL-SDR system whose app-wide Extra decoder
-        // arguments open an Airspy waits for, and is reported as, the Airspy;
-        // Retry and Edit keep the system as saved.
-        function test_failure_card_names_the_receiver_requested() {
+        // R22: the USB gate and the failure card name the receiver the app
+        // builds. As saved, the saved RTL-SDR, though app-wide Extra decoder
+        // arguments open an Airspy (a documented limit: the decoder judges
+        // them); with an app receiver set, that receiver.
+        function test_failure_card_names_the_receiver_the_app_builds_data() {
+            return [
+                {tag: "As saved, arguments open another", receiver: {kind: ""}, extras: "-i airspy:145M", kind: "usb",
+                    label: "USB RTL-SDR", text: "RTL-SDR needs USB permission again, so the session was not started. Tap Retry, then allow access when asked."},
+                {tag: "an app Airspy", receiver: {kind: "airspy", airspy: {}}, extras: "", kind: "airspy",
+                    label: "Airspy R2 / Mini", text: "Airspy needs USB permission again, so the session was not started. Tap Retry, then allow access when asked."}
+            ];
+        }
+        function test_failure_card_names_the_receiver_the_app_builds(data) {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No receiver attached");
-            prefs.extraArgs = "-i airspy:145M";
+            verify(prefs.setAppReceiver(data.receiver));
+            prefs.extraArgs = data.extras;
             try {
-                var row = addSaved({});
-                app.startSystem(row);
+                app.startSystem(addSaved({}));
                 verify(app.awaitingUsbAccess);
-                compare(testContext.lastDeviceAccess().source, "airspy", "the request");
-                compare(app.attemptedSource.system.sourceType, "airspy", "the card's receiver");
-                compare(app.sourceLabel(), "Airspy R2 / Mini");
+                compare(testContext.lastDeviceAccess().source, data.kind, "the request");
+                compare(app.attemptedSource.system.sourceType, data.kind, "the card's receiver");
+                compare(app.sourceLabel(), data.label);
                 compare(app.attemptedSource.input.sourceType, "usb", "the attempt as given");
                 testContext.setLifecycleFailureKind(10);
-                compare(app.receiverStartFailure(false), "Airspy needs USB permission again, so the session was not started. Tap Retry, then allow access when asked.");
+                compare(app.receiverStartFailure(false), data.text);
             } finally {
                 prefs.extraArgs = "";
                 testContext.setLifecycleFailureKind(0);
@@ -539,38 +548,29 @@ Item {
             expectSource("a recreation");
         }
 
-        // Gate r2 G6: the session records the file its final input opens: the
-        // start result's filePath (receiverOfArgs(), from the C++ side; handed
-        // to noteSessionReceiver() here as that result), not the saved row's.
-        // A USB row whose Advanced arguments replay a file, or a file row
-        // whose arguments replay another, show that replay, after a recreation
-        // too; a result with no path keeps a file row's own.
-        function test_session_records_the_file_its_input_opens_data() {
-            return [
-                {tag: "USB row replaying a file", saved: {}, result: {kind: "file", filePath: "/captures/replay.wav"},
-                    want: "/captures/replay.wav"},
-                {tag: "file row replaying another file", saved: {sourceType: "file", filePath: "/captures/saved.wav"},
-                    result: {kind: "file", filePath: "/captures/replay.wav"}, want: "/captures/replay.wav"},
-                {tag: "no path in the result", saved: {sourceType: "file", filePath: "/captures/saved.wav"},
-                    result: {kind: "file"}, want: "/captures/saved.wav"}
-            ];
-        }
-        function test_session_records_the_file_its_input_opens(data) {
-            var row = addSaved({});
-            app.startSystem(row);
+        // R22 (R17): the session records the source the app built: a file
+        // row's own file, its view that replay after a recreation too. A USB
+        // row whose Advanced arguments replay a file records the dongle, as
+        // the decoder judges those arguments (a documented limit).
+        function test_session_records_the_source_the_app_builds() {
+            var path = testContext.writeFixtureCsv("saved-replay.wav", "RIFF");
+            var file = addSaved({sourceType: "file", filePath: path});
+            app.startSystem(file);
+            compare(decoderHost.sessionState, 1, app.startError);
             testContext.setLifecyclePhase(2);
-            prefs.acceptedStartKind = "saved";
-            prefs.acceptedStartUid = savedSystems.get(row).uid;
-            verify(savedSystems.update(row, data.saved));
-            var stored = savedSystems.get(row);
-            app.noteSessionReceiver(Object.assign({rtlSerial: "", host: "", port: 0, airspy: {}}, data.result), stored);
-            compare(prefs.acceptedStartReceiver.filePath, data.want, "kept with the accepted start");
-            app.sessionSystem = app.withSessionReceiver(stored);
-            compare(app.sessionSystem.sourceType, "file");
-            compare(app.sessionSystem.filePath, data.want, "the session shows the replay it plays");
+            compare(prefs.acceptedStartReceiver.kind, "file");
+            compare(prefs.acceptedStartReceiver.filePath, path, "the file row's own file");
             recreate();
             compare(app.sessionSystem.sourceType, "file", "after a recreation");
-            compare(app.sessionSystem.filePath, data.want);
+            compare(app.sessionSystem.filePath, path);
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            app.startSystem(addSaved({rtlSerial: "B", extraArgs: "-i /captures/replay.wav"}));
+            compare(decoderHost.sessionState, 1, app.startError);
+            testContext.setLifecyclePhase(2);
+            compare(prefs.acceptedStartReceiver.kind, "usb", "the receiver the app built");
+            compare(prefs.acceptedStartReceiver.rtlSerial, "B");
+            compare(app.sessionSystem.sourceType, "usb");
         }
 
         // Gate r1 F11: Edit source on a failed Explore here from an RTL-TCP
@@ -673,50 +673,24 @@ Item {
             expectAirspy("a recreation");
         }
 
-        // R4#2: once the engine's options are known, the session's receiver is
-        // the one it configured: an Airspy's settings from it, "any" kept any
-        // although an Airspy was found.
-        function test_session_receiver_reconciled_with_the_engine() {
-            app.startSystem(addSaved({sourceType: "airspy", airspy: {}}));
-            testContext.setLifecyclePhase(2);
-            compare(app.sessionReceiver.kind, "airspy");
-            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"},
-                airspy: {serial: "", actual_serial: airspyB, lna_gain: 11, gain_mode: "manual"}});
-            testContext.emitSessionInitialized();
-            compare(app.sessionReceiver.airspy.lna_gain, "11", "the configured gain");
-            compare(app.sessionReceiver.airspy.serial, "", "any Airspy, as configured");
-            compare(prefs.acceptedStartReceiver.airspy.lna_gain, "11", "kept with the accepted start");
-            // Once only: a later options snapshot changes nothing.
-            testContext.setMetrics({airspy: {serial: airspyB, lna_gain: 3}});
-            compare(app.sessionReceiver.airspy.lna_gain, "11");
-        }
-        // Options that name another kind than the argv did (a snapshot that is
-        // not this session's) leave the argv's receiver as it is.
-        function test_session_receiver_kept_when_the_engine_names_another_kind() {
-            app.startSystem(addSaved({rtlSerial: "B"}));
-            testContext.setLifecyclePhase(2);
-            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"}, airspy: {serial: airspyB}});
-            testContext.emitSessionInitialized();
-            compare(app.sessionReceiver.kind, "usb");
-            compare(app.sessionReceiver.rtlSerial, "B");
-            compare(app.sessionSystem.rtlSerial, "B");
-        }
-
-        // A session a recreated Activity took up runs on the receiver the
-        // engine configured, over a record that names another kind.
-        function test_adopted_session_takes_the_engine_kind() {
-            var row = addSaved({});
+        // R22: the accepted record is the receiver the app built, whatever the
+        // engine's options say once the session runs (its configured Airspy
+        // serial, another kind): a session taken up after a recreation too.
+        function test_accepted_record_is_the_receiver_the_app_built() {
+            var row = addSaved({sourceType: "airspy", airspy: {}});
             app.startSystem(row);
             testContext.setLifecyclePhase(2);
-            prefs.acceptedStartKind = "saved";
-            prefs.acceptedStartUid = savedSystems.get(row).uid;
-            prefs.acceptedStartReceiver = {kind: "usb", rtlSerial: "B", host: "", port: 0, airspy: {}};
-            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"}, airspy: {serial: airspyB}});
-            recreate();
+            testContext.setMetrics({optionsKnown: true, radioSource: {sourceType: "airspy"},
+                airspy: {serial: airspyB, lna_gain: 11}});
+            testContext.emitSessionInitialized();
             compare(app.sessionReceiver.kind, "airspy");
-            compare(app.sessionReceiver.airspy.serial, airspyB);
+            compare(app.sessionReceiver.airspy.serial, undefined, "any Airspy, as the app built it");
+            compare(prefs.acceptedStartReceiver.airspy.lna_gain, undefined);
+            testContext.setMetrics({radioSource: {sourceType: "usb"}});
+            compare(app.sessionReceiver.kind, "airspy");
+            recreate();
+            compare(app.sessionReceiver.kind, "airspy", "taken up after a recreation");
             compare(app.sessionSystem.sourceType, "airspy");
-            verify(app.sessionSystem.rtlSerial === undefined, "no dongle serial on an Airspy");
         }
 
         // After a recreation nothing names the attempt; Reconnect asks for the

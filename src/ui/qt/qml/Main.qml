@@ -845,17 +845,14 @@ Window {
     function radioKind(kind) {
         return kind === "usb" || kind === "airspy" || kind === "rtltcp";
     }
-    // The receiver the session runs on ({kind, rtlSerial, host, port,
-    // airspy}): as the argv its start was accepted with names it (the start
-    // result's receiver), kept with the accepted start
-    // (prefs.acceptedStartReceiver) for a recreated Activity, and checked once
-    // against the engine's own options (reconcileSessionReceiver()). Never the
-    // app receiver as it is now, which is the next start's. {} before any.
+    // The source the session runs on ({kind, rtlSerial, host, port, airspy,
+    // filePath}): the receiver the app built for its start (R22: the map on
+    // the app receiver while one is set, else the saved row's; arguments
+    // that choose another input are the decoder's to judge), kept with the
+    // accepted start (prefs.acceptedStartReceiver) for a recreated Activity.
+    // Never the app receiver as it is now, which is the next start's. {}
+    // before any.
     property var sessionReceiver: ({})
-    // Until the engine's options have been read once against it: "start"
-    // from a start's acceptance here, "adopted" from a recreated Activity's
-    // taking the session up, else "".
-    property string sessionReceiverCheck: ""
     /**
      * The fields a system map names radio @p receiver ({kind, ...}) by: its
      * kind and the dongle's serial, the Airspy's settings or the server; {}
@@ -926,61 +923,30 @@ Window {
             mainRoot.dropPendingStarts("receiver");
     }
     /**
-     * Note the receiver a start of @p map was accepted on, @p receiver (the
-     * start result's): the session's from now, kept with the accepted start,
-     * and not yet checked against the engine's options.
+     * The source start map @p sys names (R22): its kind and what tells it
+     * apart, the dongle's serial, the Airspy's settings, a server, a port,
+     * a file's path.
      */
-    function noteSessionReceiver(receiver, map) {
-        // Gate r2 G6: a file's path is the one the final input opens (the
-        // result's filePath: an Advanced -i replay on any row included); a
-        // result that names none keeps a file row's own.
-        var path = receiver && receiver.kind === "file"
-            ? String(receiver.filePath || (map.sourceType === "file" ? map.filePath || "" : "")) : "";
-        mainRoot.sessionReceiver = path.length > 0 ? Object.assign({}, receiver, {filePath: path}) : receiver || ({});
-        prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
-        mainRoot.sessionReceiverCheck = "start";
+    function receiverOfMap(sys) {
+        var kind = String(sys.sourceType || "");
+        var network = kind === "rtltcp" || kind === "tcp";
+        return {
+            kind: kind,
+            rtlSerial: kind === "usb" ? String(sys.rtlSerial || "") : "",
+            host: network ? String(sys.host || "") : "",
+            port: network || kind === "udp" ? Number(sys.port) || 0 : 0,
+            airspy: kind === "airspy" ? Object.assign({}, sys.airspy || {}) : {},
+            filePath: kind === "file" ? String(sys.filePath || "") : ""
+        };
     }
     /**
-     * R4#2: once the session runs and the engine's options are known, the
-     * receiver its accepted start named is checked against what the engine
-     * configured: the kind, an RTL-TCP server, an Airspy's settings (its
-     * configured serial, so "any" stays any). A field the options do not
-     * give (an RTL-SDR's serial) keeps the start's. Options that name
-     * another kind than a start made here (no argv the app builds gives a
-     * running session that) leave its receiver as it is; a session a
-     * recreated Activity took up takes their kind over a record that may be
-     * older. The session's maps follow.
+     * Note the source a start was accepted on: the one the app built, start
+     * map @p sys (on the app receiver while one is set). The session's from
+     * now, and kept with the accepted start.
      */
-    function reconcileSessionReceiver() {
-        if (mainRoot.sessionReceiverCheck.length === 0 || decoderHost.sessionState !== 2 || !metrics.optionsKnown)
-            return;
-        var adopted = mainRoot.sessionReceiverCheck === "adopted";
-        mainRoot.sessionReceiverCheck = "";
-        var running = metrics.radioSource || {};
-        var was = mainRoot.sessionReceiver || {};
-        if (!mainRoot.radioKind(running.sourceType) || (!adopted && running.sourceType !== was.kind))
-            return;
-        var receiver = {
-            kind: running.sourceType,
-            rtlSerial: running.sourceType === was.kind ? String(was.rtlSerial || "") : "",
-            host: running.sourceType === "rtltcp" ? String(running.host || "") : "",
-            port: running.sourceType === "rtltcp" ? Number(running.port) || 0 : 0,
-            airspy: running.sourceType === "airspy" ? mainRoot.configuredAirspy(metrics.airspy || {}) : {}
-        };
-        mainRoot.sessionReceiver = receiver;
-        prefs.acceptedStartReceiver = receiver;
-        mainRoot.sessionSystem = mainRoot.withSessionReceiver(mainRoot.sessionSystem);
-        mainRoot.pausedScanSystem = mainRoot.withSessionReceiver(mainRoot.pausedScanSystem);
-    }
-    /** The Airspy settings the engine configured (metrics.airspy), as the receiver's text values. */
-    function configuredAirspy(configured) {
-        var airspy = {};
-        for (var key of ["serial", "sample_rate", "gain_mode", "sensitivity_gain", "linearity_gain", "lna_gain",
-                         "mixer_gain", "vga_gain", "lna_agc", "mixer_agc", "bias_tee"]) {
-            if (configured[key] !== undefined)
-                airspy[key] = String(configured[key]);
-        }
-        return airspy;
+    function noteSessionReceiver(sys) {
+        mainRoot.sessionReceiver = mainRoot.receiverOfMap(sys);
+        prefs.acceptedStartReceiver = mainRoot.sessionReceiver;
     }
     /**
      * The USB serial the session's start was accepted with, for a Reconnect
@@ -1586,7 +1552,6 @@ Window {
             scanLists.touch(scanLists.rowForUid(prefs.lastStartedUid));
         else if (mainRoot.sessionStartKind === "saved")
             savedSystems.touch(savedSystems.rowForUid(prefs.lastStartedUid));
-        mainRoot.reconcileSessionReceiver();
     }
     Connections {
         target: decoderHost
@@ -1641,9 +1606,6 @@ Window {
                 mainRoot.lastExploreFreqMhz = Util.mhzValueText(metrics.centerFreqHz);
         }
         function onControlChanged() {
-            // Issue #924: a session's receiver is checked once, on the first
-            // options the engine publishes after its initialization.
-            mainRoot.reconcileSessionReceiver();
             mainRoot.syncOperatorHold();
         }
     }
@@ -1695,7 +1657,6 @@ Window {
         // receiver as it is now; its maps run on it. A record that names no
         // start names no receiver either.
         mainRoot.sessionReceiver = mainRoot.sessionStartKind.length > 0 ? prefs.acceptedStartReceiver || ({}) : ({});
-        mainRoot.sessionReceiverCheck = "adopted";
         if (mainRoot.sessionStartKind === "scan") {
             mainRoot.sessionScanList = true;
             var list = scanLists.getByUid(mainRoot.sessionStartUid);
@@ -1714,7 +1675,6 @@ Window {
                 mainRoot.sessionRow = savedSystems.rowForUid(sys.uid);
             }
         }
-        mainRoot.reconcileSessionReceiver();
         mainRoot.syncOperatorHold();
         // #786: a session this window did not start never arms GPS roaming,
         // and says so.
@@ -2260,21 +2220,6 @@ Window {
         }
         return null;
     }
-    /**
-     * Gate r3 H7: start map @p sys on the USB receiver its request names
-     * (@p kind, @p serial: sessionArgs.startReceiver()), what the failure
-     * card says was tried; @p sys itself for a request that names none.
-     */
-    function requestedSystem(sys, kind, serial) {
-        if (kind !== "usb" && kind !== "airspy")
-            return sys;
-        var requested = mainRoot.onReceiver(sys, kind);
-        if (kind === "usb")
-            requested.rtlSerial = serial;
-        else
-            requested.airspy = Object.assign({}, sys.sourceType === "airspy" ? sys.airspy || {} : {}, {serial: serial});
-        return requested;
-    }
     // Issue #924: the start errors whose own sentence says what to change.
     readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "receiver-damaged", "receiver-option",
                                            "receiver-args", "airspy-frequency"]
@@ -2363,18 +2308,12 @@ Window {
             }));
             return;
         }
-        // Issue #924 (A-B7): the receiver the start opens, as its argv's
-        // last -i names it (an Advanced `-i rtl:serial=B` included), which
-        // is what the service opens: the kind and serial the gate waits and
-        // asks for. Auto-start reads the same answer.
-        var wanted = sessionArgs.startReceiver(sys, !!scan);
-        var wantedKind = String(wanted.kind || "");
-        var wantedSerial = String(wanted.serial || "");
-        // Gate r3 H7: the failure card names that receiver too; the attempt's
-        // input stays the map as given, for Retry and Edit.
-        attemptedSource = Object.assign({}, attemptedSource, {
-            system: mainRoot.requestedSystem(sys, wantedKind, wantedSerial)
-        });
+        // Issue #924 (R22): the receiver the app built for the start, the
+        // resolved map's, is what the gate waits and asks for and what the
+        // failure card names (attemptedSource.system). Arguments that choose
+        // another input are the decoder's to judge, as on main.
+        var wantedKind = String(sys.sourceType || "");
+        var wantedSerial = mainRoot.wantedDeviceSerial(sys);
         // A saved serial no spec can carry (an import or a restored backup
         // never passed the editor) asks for no device: the start below
         // refuses it with the reason, rather than wait on a dongle that the
@@ -2468,7 +2407,7 @@ Window {
         // Issue #924: the session's map is the one given, on the receiver
         // its argv named; a talkgroup list it saves is attached by the
         // tuning stored with it, whatever receiver it ran on.
-        mainRoot.noteSessionReceiver(built.receiver, map);
+        mainRoot.noteSessionReceiver(sys);
         mainRoot.sessionSystem = mainRoot.withSessionReceiver(map);
         mainRoot.sessionTuning = talkgroupSave.tuningOf(map);
         mainRoot.sessionScanList = !!scan;
