@@ -267,6 +267,43 @@ __wrap_dsd_input_level_metrics_from_pcm16_moments(const dsd_input_level_pcm16_mo
     return __real_dsd_input_level_metrics_from_pcm16_moments(moments, source, out);
 }
 
+/* A Pulse input while g_pulse_fake is set: a 700 Hz tone at 1000 peak (-30 dBFS RMS) at g_pulse_rate_hz, whose reads
+   from g_pulse_fail_from up to g_pulse_fail_to fail as a backend error or disconnect does (-1, nothing written), and
+   which asks for shutdown from read g_pulse_stop_at, so the call ends after that triplet. */
+static int g_pulse_fake = 0;
+static long g_pulse_reads = 0;
+static long g_pulse_fail_from = -1;
+static long g_pulse_fail_to = -1;
+static long g_pulse_stop_at = -1;
+static int g_pulse_rate_hz = 48000;
+
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+int __real_dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames);
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+int __wrap_dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames);
+
+int
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) {
+    if (!g_pulse_fake) {
+        return __real_dsd_audio_read(stream, buffer, frames);
+    }
+    int got = 0;
+    for (size_t k = 0U; k < frames; k++) {
+        const long index = g_pulse_reads++;
+        if (g_pulse_stop_at >= 0 && index >= g_pulse_stop_at) {
+            dsd_exitflag_store(1);
+        }
+        if (index >= g_pulse_fail_from && index < g_pulse_fail_to) {
+            return -1;
+        }
+        buffer[k] = (int16_t)lround(
+            1000.0 * sin(2.0 * 3.14159265358979323846 * 700.0 * (double)index / (double)g_pulse_rate_hz));
+        got++;
+    }
+    return got;
+}
+
 static unsigned char g_process_reset[EDACS_PROCESS_LOG_CAP];
 static unsigned char g_process_loud[EDACS_PROCESS_LOG_CAP];
 /* Issue #518 B10: the source the chain last ran (-1: none since it was cleared). */
@@ -2609,6 +2646,60 @@ edacs_run_audio_level_cases(void) {
     return rc;
 }
 
+/* A Pulse input whose reads fail for most of the call's second triplet (a backend error or an Android audio
+   disconnect: dsd_audio_read() writes nothing). That triplet holds samples nobody captured, so it publishes no level:
+   no LOW warning for the silence the failed reads leave. The triplets read whole publish the input's own -30 dBFS, OK,
+   at 48 kHz and on a 24 kHz input EDACS converts. Playback is unchanged: the failed reads play as before. */
+static int
+edacs_run_audio_read_failure_case(int rate_hz, const char* name) {
+    edacs_reset_audio_hook_state();
+    const long triplet_reads = (2880L * (long)rate_hz) / 48000L;
+    const edacs_grant_case* call = edacs_prepare_tcp_analog_call(48000, DSD_TRUNK_TUNE_RESULT_OK);
+    g_opts.audio_in_type = AUDIO_IN_PULSE;
+    g_opts.pulse_digi_rate_in = rate_hz;
+    g_opts.tcp_in_ctx = NULL;
+    g_opts.input_warn_db = -40.0;
+    g_state.carrier = 1;
+    g_pulse_fake = 1;
+    g_pulse_reads = 0;
+    g_pulse_rate_hz = rate_hz;
+    g_pulse_fail_from = triplet_reads + 10L;
+    g_pulse_fail_to = (2L * triplet_reads) - 10L;
+    g_pulse_stop_at = 5L * triplet_reads;
+    g_level_measures = 0;
+    g_level_samples = 0U;
+    g_level_watch = 1;
+    edacs_start_tcp_analog_call(call);
+    g_level_watch = 0;
+    g_pulse_fake = 0;
+    const long triplets = g_pulse_reads / triplet_reads;
+    if (g_state.input_level_last_toast_time != 0 || g_state.input_level.status != DSD_INPUT_LEVEL_OK) {
+        DSD_FPRINTF(stderr, "  %s: %ld measurements over %ld triplets, status %d rms %.1f dBFS, toast %d\n", name,
+                    g_level_measures, triplets, (int)g_state.input_level.status, g_state.input_level.rms_dbfs,
+                    (int)g_state.input_level_last_toast_status);
+    }
+    int rc = 0;
+    rc |= edacs_expect(triplets >= 5L && g_udp_blast_count >= 9, name, "call", "the call reads and plays its triplets");
+    rc |= edacs_expect(g_state.input_level_last_toast_time == 0, name, "no-warning",
+                       "a triplet with failed reads warns about nothing");
+    rc |= edacs_expect(g_level_measures >= 1 && g_level_measures < triplets, name, "measures",
+                       "the triplets read whole publish, the one with failed reads does not");
+    rc |= edacs_expect(g_state.input_level.status == DSD_INPUT_LEVEL_OK
+                           && g_state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM,
+                       name, "level", "the input's own level is published");
+    dsd_state_ext_free_all(&g_state);
+    edacs_reset_audio_hook_state();
+    return rc;
+}
+
+static int
+edacs_run_audio_read_failure_cases(void) {
+    int rc = 0;
+    rc |= edacs_run_audio_read_failure_case(48000, "audio-read-failure");
+    rc |= edacs_run_audio_read_failure_case(24000, "audio-read-failure-24k");
+    return rc;
+}
+
 /* End to end at 96 kHz: the dotting that ends the call is found in the first triplet, which plays as three 48 kHz
    blocks, and the call ends there. Before the fix the release register read the 96 kHz samples as 48 kHz ones, found
    no dotting, and the call ran on until the input ended. TCP input staged before the call is dropped when it ends. */
@@ -4533,6 +4624,7 @@ main(void) {
     rc |= edacs_run_converted_collect_cases();
     rc |= edacs_run_analog_call_cases();
     rc |= edacs_run_audio_level_cases();
+    rc |= edacs_run_audio_read_failure_cases();
     rc |= edacs_run_analog_retune_cases();
     rc |= edacs_run_analog_stop_cases();
     rc |= edacs_run_analog_wav_reopen_mark_cases();

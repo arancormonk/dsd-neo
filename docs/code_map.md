@@ -11998,16 +11998,16 @@ Key public headers:
     the EDACS call measures instead the input samples each triplet it plays read, every one, at the input's rate and
     before any conversion to 48 kHz, whose filter would overshoot the rails or round off peaks (integer moments taken as
     each sample is read, `dsd_input_level_pcm16_moments`; `DSD_INPUT_LEVEL_NOTIFY_ALL`, as the symbol path measures each
-    monitor block; none for a network sender's quiet-spell silence), and its level squelch keeps reading its own
-    triplet power. An I/Q replay in force (`dsd_opts_input_is_iq_replay()`) keeps every warning its capture calls for,
-    so a paused replay prints the same advisories in every run. PCM inputs keep the decoder's level. A raw I/Q stream's
-    level (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each snapshot over at least one block)
-    counts as RF for all of this. The warning and the terminal's level row give one advice text,
-    `dsd_input_level_advice()`: a replay's says its level was set when the capture was recorded (issue #743 B8), a
-    stream's names the sending program's gain, another radio's its RF gain, an audio input's its volume; each short
-    enough for the advisory line to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()`
-    (`<dsd-neo/app_control/input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch already read
-    (`dsd_frontend_metrics::input_level`, with `stream_session_generation` read after it), and
+    monitor block; none for a network sender's quiet-spell silence or a triplet in which an audio read failed), and its
+    level squelch keeps reading its own triplet power. An I/Q replay in force (`dsd_opts_input_is_iq_replay()`) keeps
+    every warning its capture calls for, so a paused replay prints the same advisories in every run. PCM inputs keep the
+    decoder's level. A raw I/Q stream's level (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each
+    snapshot over at least one block) counts as RF for all of this. The warning and the terminal's level row give one
+    advice text, `dsd_input_level_advice()`: a replay's says its level was set when the capture was recorded (issue #743
+    B8), a stream's names the sending program's gain, another radio's its RF gain, an audio input's its volume; each
+    short enough for the advisory line to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()`
+    (`<dsd-neo/app_control/input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch
+    already read (`dsd_frontend_metrics::input_level`, with `stream_session_generation` read after it), and
     `dsd_app_input_level_present()` is the terminal's rule for every input (issue #936). The same view holds the recent
     radio warning a polling frontend keeps on screen (`dsd_app_input_level_recent`): each fresh HOT or CLIP reading is
     observed once, by its `updated_ms`, so a stalled source renews nothing; the warning is the most severe one measured
@@ -12017,11 +12017,12 @@ Key public headers:
     between a radio and an audio input starts it over and drops that poll. A replay reader's level carries
     `dsd_input_level_snapshot::replay` through the stream's published copy, and the decoder's audio-input measurement
     carries `input_generation` (`dsd_opts::pcm_input_generation`), which `dsd_app_input_level_present()` matches against
-    the options, so neither options nor state lagging a switch pairs one input's level with another's advice. Radio LOW and audio inputs are readings, not held warnings: the engine warns about LOW only on audio
-    inputs, at publication, under conditions a frontend cannot recheck. Limit: a clip that starts and ends between two
-    polls is not held (the engine still logs and toasts it). Tests: `IO_INPUT_LEVEL_METRICS`,
-    `CORE_INPUT_LEVEL`, `APP_CONTROL_FRONTEND_METRICS`, `APP_CONTROL_INPUT_LEVEL_VIEW`,
-    `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments keep 64-bit
+    the options, so neither options nor state lagging a switch pairs one input's level with another's advice. Radio LOW
+    and audio inputs are readings, not held warnings: the engine warns about LOW only on audio inputs, at publication,
+    under conditions a frontend cannot recheck. Limit: a clip that starts and ends between two polls is not held (the
+    engine still logs and toasts it). Tests: `IO_INPUT_LEVEL_METRICS`, `CORE_INPUT_LEVEL`,
+    `APP_CONTROL_FRONTEND_METRICS`, `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments
+    keep 64-bit
     totals while accumulating at most 65536 samples per 32-bit reduction (`65536 * 255^2 < 2^32`); x86 widening reduces
     its byte extrema in registers and maps the four clipping-edge values to one unsigned interval. These integer
     reductions leave both the sample values and the statistics exact (`DSP_SIMD_WIDEN`, `IO_INPUT_LEVEL_METRICS`).

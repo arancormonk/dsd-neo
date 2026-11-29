@@ -3046,9 +3046,6 @@ struct dsd_state {
     uint64_t edacs_no_stream_since_ms;
     uint64_t edacs_no_stream_paid;
     uint64_t edacs_no_stream_owed;
-    /* The audio input samples the EDACS analog call's triplet being collected read, at the input's rate and before any
-       rate conversion: the triplet's input level (edacs_analog_publish_input_level()). Decoder-thread owned. */
-    dsd_input_level_pcm16_moments edacs_input_level_moments;
     /* The stream the decoder read was cut and the engine has still to end the reception (issue #634): 0 none,
        DSD_INPUT_BOUNDARY_REPLACED for another input (dsd_engine_note_input_replaced()), DSD_INPUT_BOUNDARY_RESTORED for
        the same input put back on its own endpoint, which keeps the tuning (dsd_engine_note_input_restored(), issue
