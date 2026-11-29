@@ -18916,6 +18916,7 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=dsd_analog_audio_process_runs_f"
             "-Wl,--wrap=dsd_audio_group_gate_mono"
             "-Wl,--wrap=dsd_rate_converter_clear"
+            "-Wl,--wrap=dsd_input_level_metrics_from_pcm_f32_i16_scale"
     )
     add_test(
         NAME EDACS_GRANT_TUNE_MATRIX

@@ -3035,8 +3035,8 @@ struct dsd_state {
        or while a TCP or UDP sender is quiet past a stream pause (issue #667 D12), which it plays as silence at the
        input's rate for the time that passes: whether such a run is on (the input delivered nothing since it began),
        when it began (realtime ms), the silent samples that time has paid for so far and those still owed, and whether
-       the triplet being collected took any from a missing RTL stream (it then has no RF power). Decoder-thread
-       owned. */
+       the triplet being collected took any of that silence (from a missing RTL stream it then has no RF power; either
+       way it publishes no input level). Decoder-thread owned. */
     uint8_t edacs_no_stream_active;
     uint8_t edacs_no_stream_seen;
     uint64_t edacs_no_stream_since_ms;

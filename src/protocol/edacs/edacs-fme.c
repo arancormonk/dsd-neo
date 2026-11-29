@@ -280,6 +280,7 @@ edacs_read_sample_net(dsd_opts* opts, dsd_state* state, short* out, edacs_net_re
     for (;;) {
         if (state->edacs_no_stream_owed > 0U) {
             state->edacs_no_stream_owed--;
+            state->edacs_no_stream_seen = 1U;
             *out = 0;
             return 1;
         }
@@ -687,9 +688,7 @@ edacs_collect_analog_triplet_lanes(dsd_opts* opts, dsd_state* state, dsd_rate_co
     if (flags && opts->audio_in_type != AUDIO_IN_RTL) {
         DSD_MEMSET(flags, 0, (size_t)EDACS_ANALOG_TRIPLET_SAMPLES);
     }
-#ifdef USE_RADIO
     state->edacs_no_stream_seen = 0U;
-#endif
     /* A rigctl peer's confirmed retune left the frequency left's samples queued in the input (issue #834): this
        reader is the decoder thread's next input read on an EDACS voice channel. */
     dsd_frame_sync_take_off_thread_unflushed_retunes(opts, state);
@@ -1714,18 +1713,31 @@ edacs_analog_collect(dsd_opts* opts, dsd_state* state, edacs_analog_ctx* call, s
     return 1;
 }
 
-/* The RF level warning on the voice channel: the call loop reads the stream itself and never runs getSymbol(), whose
-   symbol path publishes the level every 64 symbols, so it publishes it here once per triplet it plays (2880 samples,
-   60 ms of the call at 48 kHz). The stream measures its level once per block it delivers, which a triplet spans, and
-   the warning's 10 s cooldown makes a finer step pointless. A triplet a stream gap cut, or one that holds silence for
-   a missing stream (edacs_no_stream_pay()), describes no signal: it publishes nothing, as a moved or discarded one does
-   not reach here. Nothing on audio input (dsd_input_level_publish_radio()). */
+/* The input level on the voice channel: the call loop reads its input itself and never runs getSymbol(), whose symbol
+   path publishes it (every 64 symbols on a radio input, every monitor block on an audio input), so it publishes it here
+   once per triplet it plays (2880 samples, 60 ms of the call at 48 kHz), before the triplet plays. A radio input
+   publishes the stream's own measurement, which the stream takes once per block it delivers; an audio input measures
+   the triplet's samples, all of them, as the symbol path measures its block, and warns about LOW, HOT and CLIP alike.
+   On an audio input dsd_input_level_publish() also sets opts->rtl_pwr from that measurement, but the call's level
+   squelch reads its own triplet power, and the triplet sets opts->rtl_pwr to it before anything reads it
+   (edacs_analog_play_triplet()), so the squelch is unchanged. A triplet a stream gap cut, or one that holds silence
+   for a missing stream or a quiet network sender (edacs_no_stream_seen), describes no signal: it publishes nothing,
+   as a moved or discarded one does not reach here. */
 static void
-edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, int gap) {
+edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, const edacs_analog_ctx* call, int gap) {
     if (gap || state->edacs_no_stream_seen) {
         return;
     }
-    dsd_input_level_publish_radio(opts, state);
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
+        dsd_input_level_publish_radio(opts, state);
+        return;
+    }
+    dsd_input_level_snapshot snapshot;
+    if (dsd_input_level_metrics_from_pcm_f32_i16_scale(call->voice, (size_t)EDACS_ANALOG_TRIPLET_SAMPLES, 1U,
+                                                       DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)
+        == 0) {
+        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_ALL);
+    }
 }
 
 //listening to and playing back analog audio
@@ -1802,7 +1814,7 @@ edacs_analog_call(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, 
         if (moved || tune == EDACS_TUNE_WAIT) {
             count = edacs_analog_discard_triplet(&call, count);
         } else {
-            edacs_analog_publish_input_level(opts, state, gap);
+            edacs_analog_publish_input_level(opts, state, &call, gap);
             count = edacs_analog_play_triplet(opts, state, &call, analog1, analog2, analog3, sql_flags, pwr, count);
         }
         if (gap) {

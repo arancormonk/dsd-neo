@@ -11990,15 +11990,17 @@ Key public headers:
     and publish step is `dsd_input_level_publish_radio()` (HOT and CLIP only): the symbol reader runs it every 64
     symbols, the M17 encoder once per audio block it reads, and the EDACS analog voice call, which reads the stream
     itself and never runs getSymbol(), once per triplet it plays (none for a triplet a gap cut or one holding a missing
-    stream's silence), so clipping on an analog voice channel warns too (`EDACS_GRANT_TUNE_MATRIX`). An I/Q replay in
-    force (`dsd_opts_input_is_iq_replay()`) keeps every warning its capture calls for, so a paused replay prints the
-    same advisories in every run. PCM inputs keep the decoder's level. A raw I/Q stream's level
-    (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each snapshot over at least one block) counts
-    as RF for all of this. The warning and the terminal's level row give one advice text, `dsd_input_level_advice()`: a
-    replay's says its level was set when the capture was recorded (issue #743 B8), a stream's names the sending
-    program's gain, another radio's its RF gain, an audio input's its volume; each short enough for the advisory line
-    to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()` (`<dsd-neo/app_control/
-    input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch already read
+    stream's silence), so clipping on an analog voice channel warns too (`EDACS_GRANT_TUNE_MATRIX`). On an audio input
+    the EDACS call measures each triplet it plays instead (all its samples, `DSD_INPUT_LEVEL_NOTIFY_ALL`, as the symbol
+    path measures each monitor block; none for a network sender's quiet-spell silence), and its level squelch keeps
+    reading its own triplet power. An I/Q replay in force (`dsd_opts_input_is_iq_replay()`) keeps every warning its
+    capture calls for, so a paused replay prints the same advisories in every run. PCM inputs keep the decoder's level.
+    A raw I/Q stream's level (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each snapshot over at
+    least one block) counts as RF for all of this. The warning and the terminal's level row give one advice text,
+    `dsd_input_level_advice()`: a replay's says its level was set when the capture was recorded (issue #743 B8), a
+    stream's names the sending program's gain, another radio's its RF gain, an audio input's its volume; each short
+    enough for the advisory line to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()`
+    (`<dsd-neo/app_control/input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch already read
     (`dsd_frontend_metrics::input_level`, with `stream_session_generation` read after it), and
     `dsd_app_input_level_present()` is the terminal's rule for every input (issue #936). The same view holds the recent
     radio warning a polling frontend keeps on screen (`dsd_app_input_level_recent`): each fresh HOT or CLIP reading is

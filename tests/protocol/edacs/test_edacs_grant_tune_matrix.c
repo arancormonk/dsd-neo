@@ -108,7 +108,16 @@ static size_t g_udp_blast_bytes[3];
 static short g_udp_blast_first[3];
 
 /* Issue #633: what the fake TCP input carries, and the events it fires at given samples. */
-enum { EDACS_TCP_RAMP = 0, EDACS_TCP_DOTTING = 1, EDACS_TCP_TONE = 2, EDACS_TCP_SPEECH = 3 };
+/* EDACS_TCP_CLIP: a 700 Hz square at full scale, every sample on a rail; EDACS_TCP_QUIET: the 700 Hz tone at 10 peak,
+   about -73 dBFS RMS. */
+enum {
+    EDACS_TCP_RAMP = 0,
+    EDACS_TCP_DOTTING = 1,
+    EDACS_TCP_TONE = 2,
+    EDACS_TCP_SPEECH = 3,
+    EDACS_TCP_CLIP = 4,
+    EDACS_TCP_QUIET = 5
+};
 
 /* With EDACS_TCP_SPEECH: running speech (speech_synth.h) at 48 kHz, as many samples as it holds, silence after. */
 enum { EDACS_SPEECH_SAMPLES = 60 * 2880 };
@@ -232,6 +241,27 @@ __wrap_dsd_rate_converter_clear(dsd_rate_converter* converter) {
         }
         g_gap_converter_clean += clean;
     }
+}
+
+/* The audio input level measurements taken while g_level_watch is set. */
+static int g_level_watch = 0;
+static long g_level_measures = 0;
+
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+int __real_dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t count, size_t step,
+                                                          dsd_input_level_source source, dsd_input_level_snapshot* out);
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+int __wrap_dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t count, size_t step,
+                                                          dsd_input_level_source source, dsd_input_level_snapshot* out);
+
+int
+// NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
+__wrap_dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t count, size_t step,
+                                                      dsd_input_level_source source, dsd_input_level_snapshot* out) {
+    if (g_level_watch) {
+        g_level_measures++;
+    }
+    return __real_dsd_input_level_metrics_from_pcm_f32_i16_scale(samples, count, step, source, out);
 }
 
 static unsigned char g_process_reset[EDACS_PROCESS_LOG_CAP];
@@ -444,6 +474,11 @@ edacs_fake_tcp_read_sample(tcp_input_ctx* ctx, int16_t* out, unsigned int timeou
             } else {
                 *out = index < EDACS_SPEECH_SAMPLES ? (int16_t)lrintf(g_tcp_speech[index]) : 0;
             }
+            break;
+        case EDACS_TCP_CLIP: *out = ((index * 700 * 2) / g_tcp_signal_rate_hz) % 2 == 0 ? 32767 : -32768; break;
+        case EDACS_TCP_QUIET:
+            *out = (int16_t)lround(
+                10.0 * sin(2.0 * 3.14159265358979323846 * 700.0 * (double)index / (double)g_tcp_signal_rate_hz));
             break;
         default: *out = (int16_t)(1000 + index); break;
     }
@@ -2507,6 +2542,53 @@ edacs_blast_is_silent(int blast) {
     return 1;
 }
 
+/* The audio input's level during an analog call: the call loop reads the input itself and never runs getSymbol(),
+   whose symbol path measures each block, so it measures each triplet it plays and publishes it with every warning an
+   audio input has. Audio that clips warns CLIP, a quiet input LOW (against a -40 dBFS warning level), each with the
+   volume advice, from at most one measurement per triplet the call read. The carrier the grant came on is locked (a TCP
+   input that has none warns about nothing, input_level_should_suppress_tcp_pcm_toast()). */
+static int
+edacs_run_audio_level_case(int signal, dsd_input_level_status want, const char* advice, const char* name) {
+    edacs_reset_audio_hook_state();
+    g_tcp_signal = signal;
+    g_tcp_fail_at = 6 * 2880;
+    const edacs_grant_case* call = edacs_prepare_tcp_analog_call(48000, DSD_TRUNK_TUNE_RESULT_OK);
+    g_opts.input_warn_db = -40.0;
+    g_state.carrier = 1;
+    g_level_measures = 0;
+    g_level_watch = 1;
+    edacs_start_tcp_analog_call(call);
+    g_level_watch = 0;
+    const long triplets = (long)g_tcp_read_count / 2880L;
+    if (g_level_measures <= 0 || g_level_measures > triplets || g_state.input_level.status != want) {
+        DSD_FPRINTF(stderr, "  %s: %ld measurements over %ld triplets, status %d rms %.1f dBFS\n", name,
+                    g_level_measures, triplets, (int)g_state.input_level.status, g_state.input_level.rms_dbfs);
+    }
+    int rc = 0;
+    rc |= edacs_expect(triplets >= 5L && g_udp_blast_count >= 3, name, "call", "the call reads and plays its triplets");
+    rc |= edacs_expect(g_level_measures > 0 && g_level_measures <= triplets, name, "measures",
+                       "the call measures the input once per triplet at most");
+    rc |= edacs_expect(g_state.input_level.status == want && g_state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM,
+                       name, "level", "the call publishes the input's level");
+    rc |= edacs_expect(g_state.input_level_last_toast_time != 0 && g_state.input_level_last_toast_status == want
+                           && g_state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_PCM
+                           && strstr(g_state.ui_msg, advice) != NULL,
+                       name, "warning", "the level warns and toasts the volume advice");
+    dsd_state_ext_free_all(&g_state);
+    edacs_reset_audio_hook_state();
+    return rc;
+}
+
+static int
+edacs_run_audio_level_cases(void) {
+    int rc = 0;
+    rc |= edacs_run_audio_level_case(EDACS_TCP_CLIP, DSD_INPUT_LEVEL_CLIPPING, "lower source/input volume",
+                                     "audio-level-clip");
+    rc |= edacs_run_audio_level_case(EDACS_TCP_QUIET, DSD_INPUT_LEVEL_LOW, "raise source/input volume",
+                                     "audio-level-low");
+    return rc;
+}
+
 /* End to end at 96 kHz: the dotting that ends the call is found in the first triplet, which plays as three 48 kHz
    blocks, and the call ends there. Before the fix the release register read the 96 kHz samples as 48 kHz ones, found
    no dotting, and the call ran on until the input ended. TCP input staged before the call is dropped when it ends. */
@@ -4430,6 +4512,7 @@ main(void) {
     rc |= edacs_run_analog_sql_helper_cases();
     rc |= edacs_run_converted_collect_cases();
     rc |= edacs_run_analog_call_cases();
+    rc |= edacs_run_audio_level_cases();
     rc |= edacs_run_analog_retune_cases();
     rc |= edacs_run_analog_stop_cases();
     rc |= edacs_run_analog_wav_reopen_mark_cases();
