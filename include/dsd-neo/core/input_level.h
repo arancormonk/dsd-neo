@@ -83,6 +83,37 @@ typedef struct dsd_input_level_cu8_moments {
     uint8_t max_sample;
 } dsd_input_level_cu8_moments;
 
+/**
+ * @brief Exact integer moments of 16-bit PCM samples, for a reader that measures samples as it reads them one at a time
+ * (the EDACS analog call loop, which reads an input at another rate than the one it converts it to).
+ *
+ * dsd_input_level_pcm16_moments_add() takes each sample; dsd_input_level_metrics_from_pcm16_moments() gives the level
+ * dsd_input_level_metrics_from_pcm_i16() gives for the same samples with step 1.
+ */
+typedef struct dsd_input_level_pcm16_moments {
+    uint64_t count;
+    int64_t sum;
+    uint64_t sum_sq;
+    uint64_t clipped;
+    uint32_t peak_abs;
+} dsd_input_level_pcm16_moments;
+
+/** @brief Take one sample into @p moments: integer adds and compares, no floating point. */
+static inline void
+dsd_input_level_pcm16_moments_add(dsd_input_level_pcm16_moments* moments, int16_t sample) {
+    const int32_t v = (int32_t)sample;
+    const uint32_t a = (uint32_t)(v < 0 ? -v : v);
+    moments->count++;
+    moments->sum += v;
+    moments->sum_sq += (uint64_t)((int64_t)v * (int64_t)v);
+    if (a > moments->peak_abs) {
+        moments->peak_abs = a;
+    }
+    if (sample <= INT16_MIN || sample >= INT16_MAX) {
+        moments->clipped++;
+    }
+}
+
 typedef enum DSD_ATTR_PACKED dsd_input_level_notify_mask {
     DSD_INPUT_LEVEL_NOTIFY_LOW = 1U << 0U,
     DSD_INPUT_LEVEL_NOTIFY_HOT = 1U << 1U,
@@ -113,6 +144,10 @@ int dsd_input_level_metrics_from_pcm_i16(const int16_t* samples, size_t count, s
                                          dsd_input_level_source source, dsd_input_level_snapshot* out);
 int dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t count, size_t step,
                                                    dsd_input_level_source source, dsd_input_level_snapshot* out);
+void dsd_input_level_pcm16_moments_reset(dsd_input_level_pcm16_moments* moments);
+/** @brief The level of the samples @p moments took (-1 when it took none). */
+int dsd_input_level_metrics_from_pcm16_moments(const dsd_input_level_pcm16_moments* moments,
+                                               dsd_input_level_source source, dsd_input_level_snapshot* out);
 void dsd_input_level_cu8_moments_reset(dsd_input_level_cu8_moments* moments);
 int dsd_input_level_cu8_moments_merge(dsd_input_level_cu8_moments* moments, const dsd_input_level_cu8_moments* add);
 int dsd_input_level_cu8_moments_accumulate(dsd_input_level_cu8_moments* moments, const uint8_t* samples, size_t count);

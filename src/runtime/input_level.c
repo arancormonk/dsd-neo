@@ -246,6 +246,32 @@ dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t coun
     return 0;
 }
 
+void
+dsd_input_level_pcm16_moments_reset(dsd_input_level_pcm16_moments* moments) {
+    if (moments) {
+        DSD_MEMSET(moments, 0, sizeof(*moments));
+    }
+}
+
+int
+dsd_input_level_metrics_from_pcm16_moments(const dsd_input_level_pcm16_moments* moments, dsd_input_level_source source,
+                                           dsd_input_level_snapshot* out) {
+    if (!out || !moments || moments->count == 0U || moments->clipped > moments->count || moments->peak_abs > 32768U) {
+        return -1;
+    }
+    const double scale = 1.0 / 32768.0;
+    const double count = (double)moments->count;
+    const double t = (double)moments->sum * scale;
+    const double p = (double)moments->sum_sq * scale * scale;
+    double mean_power = p - ((t * t) / count);
+    if (mean_power < 0.0) {
+        mean_power = 0.0;
+    }
+    mean_power /= count;
+    input_level_fill(out, source, mean_power, (double)moments->peak_abs * scale, moments->clipped, moments->count);
+    return 0;
+}
+
 static int
 input_level_cu8_moments_valid(const dsd_input_level_cu8_moments* moments) {
     if (!moments || moments->count == 0U || moments->clipped > moments->count

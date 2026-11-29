@@ -629,6 +629,41 @@ test_replay_and_stream_advice(void) {
     free(opts);
 }
 
+/* Moments taken one sample at a time give the level the block measurement gives for the same samples: RMS, peak and
+   clipping, both rails counted, a DC offset left out of the RMS. With no sample there is no level. */
+static void
+test_pcm16_moments_match_the_block_measurement(void) {
+    static int16_t samples[4801];
+    for (size_t i = 0U; i < sizeof samples / sizeof samples[0]; i++) {
+        const double v = 1200.0 + 20000.0 * sin(2.0 * 3.14159265358979323846 * 700.0 * (double)i / 24000.0);
+        samples[i] = (int16_t)lround(v);
+    }
+    samples[100] = INT16_MAX;
+    samples[2000] = INT16_MIN;
+    samples[2001] = INT16_MIN;
+    dsd_input_level_pcm16_moments moments;
+    dsd_input_level_pcm16_moments_reset(&moments);
+    dsd_input_level_snapshot none;
+    assert(dsd_input_level_metrics_from_pcm16_moments(&moments, DSD_INPUT_LEVEL_SOURCE_PCM, &none) == -1);
+    for (size_t i = 0U; i < sizeof samples / sizeof samples[0]; i++) {
+        dsd_input_level_pcm16_moments_add(&moments, samples[i]);
+    }
+    dsd_input_level_snapshot from_moments;
+    dsd_input_level_snapshot from_block;
+    assert(dsd_input_level_metrics_from_pcm16_moments(&moments, DSD_INPUT_LEVEL_SOURCE_PCM, &from_moments) == 0);
+    assert(dsd_input_level_metrics_from_pcm_i16(samples, sizeof samples / sizeof samples[0], 1U,
+                                                DSD_INPUT_LEVEL_SOURCE_PCM, &from_block)
+           == 0);
+    assert(from_moments.sample_count == from_block.sample_count && from_moments.sample_count == 4801U);
+    assert(fabs(from_moments.rms_dbfs - from_block.rms_dbfs) < 1e-9);
+    assert(fabs(from_moments.peak_dbfs - from_block.peak_dbfs) < 1e-12 && fabs(from_moments.peak_dbfs) < 1e-12);
+    assert(fabs(from_moments.clip_pct - from_block.clip_pct) < 1e-12
+           && fabs(from_moments.clip_pct - 300.0 / 4801.0) < 1e-12);
+    assert(from_moments.source == DSD_INPUT_LEVEL_SOURCE_PCM);
+    dsd_input_level_pcm16_moments_reset(&moments);
+    assert(moments.count == 0U && moments.sum == 0 && moments.sum_sq == 0U && moments.peak_abs == 0U);
+}
+
 int
 main(void) {
     test_lagging_decoder_uses_fresh_receiver_level();
@@ -649,5 +684,6 @@ main(void) {
     test_advisory_text_selection();
     test_publish_without_state_and_default_cooldown_paths();
     test_replay_and_stream_advice();
+    test_pcm16_moments_match_the_block_measurement();
     return 0;
 }

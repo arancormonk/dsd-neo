@@ -197,12 +197,21 @@ edacs_apply_input_volume(const dsd_opts* opts, short sample) {
     return (short)v;
 }
 
+/* An audio input sample as it is read, before any rate conversion: the triplet's input level is measured from these
+   (edacs_analog_publish_input_level()), not from the converter's output, whose filter can overshoot the rails or round
+   off the input's peaks. */
+static inline void
+edacs_note_input_sample(dsd_state* state, short sample) {
+    dsd_input_level_pcm16_moments_add(&state->edacs_input_level_moments, (int16_t)sample);
+}
+
 static void
-edacs_fill_analog_block_pulse(dsd_opts* opts, short* block) {
+edacs_fill_analog_block_pulse(dsd_opts* opts, dsd_state* state, short* block) {
     short sample = 0;
     for (int i = 0; i < 960; i++) {
         dsd_audio_read(opts->audio_in_stream, &sample, 1);
         block[i] = edacs_apply_input_volume(opts, sample);
+        edacs_note_input_sample(state, block[i]);
     }
 }
 
@@ -290,6 +299,7 @@ edacs_read_sample_net(dsd_opts* opts, dsd_state* state, short* out, edacs_net_re
         if (got > 0) {
             state->edacs_no_stream_active = 0U;
             *out = edacs_apply_input_volume(opts, sample);
+            edacs_note_input_sample(state, *out);
             return 1;
         }
         if (got == 0) {
@@ -474,6 +484,7 @@ edacs_read_converted_sample(void* ctx, float* sample, uint8_t* tag) {
         case AUDIO_IN_PULSE:
             dsd_audio_read(reader->opts->audio_in_stream, &s, 1);
             s = edacs_apply_input_volume(reader->opts, s);
+            edacs_note_input_sample(reader->state, s);
             ok = 1;
             break;
 #ifdef USE_RADIO
@@ -578,10 +589,11 @@ edacs_analog_triplet_args_valid(const dsd_opts* opts, const dsd_state* state, co
 }
 
 static void
-edacs_collect_pulse_triplet(dsd_opts* opts, short* analog1, short* analog2, short* analog3, double* pwr) {
-    edacs_fill_analog_block_pulse(opts, analog1);
-    edacs_fill_analog_block_pulse(opts, analog2);
-    edacs_fill_analog_block_pulse(opts, analog3);
+edacs_collect_pulse_triplet(dsd_opts* opts, dsd_state* state, short* analog1, short* analog2, short* analog3,
+                            double* pwr) {
+    edacs_fill_analog_block_pulse(opts, state, analog1);
+    edacs_fill_analog_block_pulse(opts, state, analog2);
+    edacs_fill_analog_block_pulse(opts, state, analog3);
     *pwr = raw_pwr(analog3, 960, 1);
 }
 
@@ -652,7 +664,7 @@ edacs_collect_input_triplet(dsd_opts* opts, dsd_state* state, dsd_rate_converter
                    : 0;
     }
     switch (opts->audio_in_type) {
-        case AUDIO_IN_PULSE: edacs_collect_pulse_triplet(opts, analog[0], analog[1], analog[2], pwr); return 1;
+        case AUDIO_IN_PULSE: edacs_collect_pulse_triplet(opts, state, analog[0], analog[1], analog[2], pwr); return 1;
         case AUDIO_IN_TCP: return edacs_collect_tcp_triplet(opts, state, analog[0], analog[1], analog[2], pwr);
         case AUDIO_IN_UDP: return edacs_collect_udp_triplet(opts, state, analog[0], analog[1], analog[2], pwr);
         case AUDIO_IN_RTL:
@@ -689,6 +701,7 @@ edacs_collect_analog_triplet_lanes(dsd_opts* opts, dsd_state* state, dsd_rate_co
         DSD_MEMSET(flags, 0, (size_t)EDACS_ANALOG_TRIPLET_SAMPLES);
     }
     state->edacs_no_stream_seen = 0U;
+    dsd_input_level_pcm16_moments_reset(&state->edacs_input_level_moments);
     /* A rigctl peer's confirmed retune left the frequency left's samples queued in the input (issue #834): this
        reader is the decoder thread's next input read on an EDACS voice channel. */
     dsd_frame_sync_take_off_thread_unflushed_retunes(opts, state);
@@ -1716,15 +1729,16 @@ edacs_analog_collect(dsd_opts* opts, dsd_state* state, edacs_analog_ctx* call, s
 /* The input level on the voice channel: the call loop reads its input itself and never runs getSymbol(), whose symbol
    path publishes it (every 64 symbols on a radio input, every monitor block on an audio input), so it publishes it here
    once per triplet it plays (2880 samples, 60 ms of the call at 48 kHz), before the triplet plays. A radio input
-   publishes the stream's own measurement, which the stream takes once per block it delivers; an audio input measures
-   the triplet's samples, all of them, as the symbol path measures its block, and warns about LOW, HOT and CLIP alike.
-   On an audio input dsd_input_level_publish() also sets opts->rtl_pwr from that measurement, but the call's level
-   squelch reads its own triplet power, and the triplet sets opts->rtl_pwr to it before anything reads it
+   publishes the stream's own measurement, which the stream takes once per block it delivers. An audio input publishes
+   the level of the input samples the triplet read, every one of them, at the input's own rate and before any rate
+   conversion (edacs_note_input_sample()), as the symbol path measures its block, and warns about LOW, HOT and CLIP
+   alike. On an audio input dsd_input_level_publish() also sets opts->rtl_pwr from that measurement, but the call's
+   level squelch reads its own triplet power, and the triplet sets opts->rtl_pwr to it before anything reads it
    (edacs_analog_play_triplet()), so the squelch is unchanged. A triplet a stream gap cut, or one that holds silence
    for a missing stream or a quiet network sender (edacs_no_stream_seen), describes no signal: it publishes nothing,
    as a moved or discarded one does not reach here. */
 static void
-edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, const edacs_analog_ctx* call, int gap) {
+edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, int gap) {
     if (gap || state->edacs_no_stream_seen) {
         return;
     }
@@ -1733,8 +1747,8 @@ edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, const edacs_a
         return;
     }
     dsd_input_level_snapshot snapshot;
-    if (dsd_input_level_metrics_from_pcm_f32_i16_scale(call->voice, (size_t)EDACS_ANALOG_TRIPLET_SAMPLES, 1U,
-                                                       DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)
+    if (dsd_input_level_metrics_from_pcm16_moments(&state->edacs_input_level_moments, DSD_INPUT_LEVEL_SOURCE_PCM,
+                                                   &snapshot)
         == 0) {
         dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_ALL);
     }
@@ -1814,7 +1828,7 @@ edacs_analog_call(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, 
         if (moved || tune == EDACS_TUNE_WAIT) {
             count = edacs_analog_discard_triplet(&call, count);
         } else {
-            edacs_analog_publish_input_level(opts, state, &call, gap);
+            edacs_analog_publish_input_level(opts, state, gap);
             count = edacs_analog_play_triplet(opts, state, &call, analog1, analog2, analog3, sql_flags, pwr, count);
         }
         if (gap) {
