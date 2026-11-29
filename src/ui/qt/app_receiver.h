@@ -15,6 +15,7 @@
 #ifndef DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_
 #define DSD_NEO_SRC_UI_QT_APP_RECEIVER_H_
 
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -22,6 +23,7 @@
 #include <QtGlobal>
 #include <cstddef>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
 
 namespace dsd_qt {
 

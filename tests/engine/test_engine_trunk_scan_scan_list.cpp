@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QChar>
 #include <QIODevice>
+#include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QString>

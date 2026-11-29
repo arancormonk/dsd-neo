@@ -8,11 +8,14 @@
  * decode flag and both extra options fields), the argv of a start the receiver does not replace, the preflight
  * refusals and who fixes them, and the receiver an argv runs on. Called from test_ui_qt_session_args.cpp's main. */
 
+#include <QChar>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QLatin1String>
+#include <QList>
+#include <QMap>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -21,6 +24,7 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <stdio.h>
+#include <utility>
 #include "app_prefs.h"
 #include "app_receiver.h"
 #include "decoder_host.h"
@@ -28,6 +32,7 @@
 #include "recording_sessions.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
+#include "test_ui_qt_session_args_receiver.h"
 
 #include "dsd-neo/core/safe_api.h"
 
@@ -36,8 +41,6 @@ using dsd_qt::session_args_apply_app_receiver;
 using dsd_qt::session_args_build;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
-
-int session_args_receiver_tests(void);
 
 namespace {
 

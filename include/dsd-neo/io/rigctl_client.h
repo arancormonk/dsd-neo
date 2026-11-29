@@ -7,10 +7,10 @@
 #define DSD_NEO_INCLUDE_DSD_NEO_IO_RIGCTL_CLIENT_H_H
 
 #include <dsd-neo/platform/sockets.h>
+#include <stdint.h>
 
 #ifndef __cplusplus
 #include <stdbool.h>
-#include <stdint.h>
 #endif
 
 #ifdef __cplusplus

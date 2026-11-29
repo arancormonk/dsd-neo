@@ -53,6 +53,7 @@
 #include <functional>
 #include <mutex>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <thread>
 #include <utility>
@@ -2107,6 +2108,7 @@ storedPositionsLeaveTheFiles() {
 }
 
 namespace producers {
+namespace {
 
 /* A decoder rig: heap state as the decoder keeps it, with event history and the position feed. */
 struct Rig {
@@ -2200,7 +2202,7 @@ sendDstarSuperframe(Rig& rig, const QByteArray& chunk) {
 
 void
 dmrHeader(Rig& rig, const uint8_t* header, int crcOk) {
-    uint8_t bytes[12];
+    uint8_t bytes[12] = {0};
     uint8_t bits[96];
     DSD_MEMCPY(bytes, header, sizeof(bytes));
     for (size_t i = 0; i < 96U; ++i) {
@@ -2279,6 +2281,7 @@ checkReportRecords(const QByteArray& bytes, const QStringList& parts, const char
     return found;
 }
 
+} // namespace
 } // namespace producers
 
 /* Issue #800, D10: the redaction rests on the producer's label, not on the shape of what the air delivered. Each
@@ -2349,6 +2352,7 @@ realProducersLabelReceivedPositions() {
 }
 
 namespace producers {
+namespace {
 
 /* @p width bits of @p value, most significant first, into one-bit-per-byte @p bits at @p offset. */
 void
@@ -2399,6 +2403,7 @@ fromHex(const char* hex) {
     return QByteArray::fromHex(QByteArray(hex));
 }
 
+} // namespace
 } // namespace producers
 
 /* Issue #800, D10 (g62 gate r4): every producer of a received position is driven through its real print path, without

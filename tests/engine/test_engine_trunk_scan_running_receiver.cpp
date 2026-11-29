@@ -32,16 +32,19 @@
  * designs no plan, so it never skips (review round 6). POSIX only (the server's loopback sockets).
  */
 #include <QByteArray>
+#include <QChar>
 #include <QCoreApplication>
 #include <QFile>
 #include <QIODevice>
 #include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QtGlobal>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -54,6 +57,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "rtl_tcp_fixture_server.h"
 #include "scan_list_targets.h"
@@ -61,12 +65,15 @@
 extern "C" {
 #include <dsd-neo/core/init.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/dsp/nfm_noise_squelch.h>
 #include <dsd-neo/engine/engine.h>
 #include <dsd-neo/io/rtl_stream_c.h>
+#include <dsd-neo/io/rtl_stream_fwd.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/bootstrap.h>
