@@ -574,10 +574,15 @@ ui_reconfigure_output_for_input_policy(dsd_opts* opts, dsd_state* state) {
    the decoder held and its warning's cooldown go too (dsd_input_level_forget(), as an input switch
    drops them): the next input shows no reading until it measures a block, and warns at once. */
 static void
-ui_input_left(dsd_opts* opts, dsd_state* state) {
+ui_input_left_keep_level(dsd_opts* opts, dsd_state* state) {
     dsd_analog_rx_reset(state);
-    dsd_input_level_forget(state);
     dsd_engine_decode_clock_leave_replay(opts, state);
+}
+
+static void
+ui_input_left(dsd_opts* opts, dsd_state* state) {
+    ui_input_left_keep_level(opts, state);
+    dsd_input_level_forget(state);
 }
 
 /* An input switch that ran ends a paused -Y scan, as a stop would: its timing and rows were the input left's. A switch
@@ -10702,7 +10707,8 @@ ui_cfg_note_refused_row(dsd_opts* opts, dsd_state* state, int radio_rc) {
 
 /* A config apply that moved the input is an input switch like the commands that make one
    (ui_input_left(): the tone heard before it goes, issue #522, and so does an I/Q replay's
-   capture clock, issue #572), and one that changed the decode mode a decode-mode change, which
+   capture clock, issue #572; the input level too, except from one radio input to another, whose
+   stream start decides), and one that changed the decode mode a decode-mode change, which
    forgets the tone too. Out of the analog monitor nothing else forgets it before the row can
    come back, since no monitor block need arrive in between. An unrelated settings change keeps
    it, including the mode every runtime apply restates. A decode-mode change also withdraws the
@@ -10713,7 +10719,14 @@ cfg_forget_rx_tone_on_boundary(dsd_opts* opts, dsd_state* state, int old_audio_i
                                dsdneoUserDecodeMode old_decode_mode) {
     if (opts->audio_in_type != old_audio_in_type
         || strncmp(old_audio_in_dev, opts->audio_in_dev, sizeof opts->audio_in_dev) != 0) {
-        ui_input_left(opts, state);
+        if (old_audio_in_type == AUDIO_IN_RTL && opts->audio_in_type == AUDIO_IN_RTL) {
+            /* Radio to radio: the spec moves with the tuning and gain too. Whether the level and its warning's
+               cooldown go is the stream start's to say, which tells another source from the same one
+               (dsd_engine_note_stream_source()). */
+            ui_input_left_keep_level(opts, state);
+        } else {
+            ui_input_left(opts, state);
+        }
     } else if (dsd_infer_decode_mode_preset_exact(opts) != old_decode_mode) {
         dsd_analog_rx_reset(state);
         dsd_rtl_stream_metrics_hook_forget_p25_proof();

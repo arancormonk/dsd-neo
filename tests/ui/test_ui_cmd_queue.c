@@ -19767,6 +19767,58 @@ expect_restarted_on(const char* label, const dsd_opts* opts, const dsd_state* st
     return rc;
 }
 
+/* The level an RTL-SDR left after a clipping warning, and its cooldown. */
+static void
+seed_rtl_clip_warning(dsd_state* state) {
+    DSD_MEMSET(&state->input_level, 0, sizeof state->input_level);
+    state->input_level.source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+    state->input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level.sample_count = 65536U;
+    state->input_level_last_toast_time = dsd_decode_time();
+    state->input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+}
+
+/* A config apply that changes only the tuning and gain of the dongle that runs keeps the level the decoder holds and
+   its warning's cooldown: ongoing clipping does not warn again at once for a retuned dongle. One that names another
+   dongle drops both, as the stream start on another source does (dsd_engine_note_stream_source()); a move to another
+   kind of input drops them too (test_config_apply_input_change_clears_received_tone()). */
+static int
+test_config_same_dongle_keeps_the_input_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    int rc = 0;
+
+    init_stream_replan_context(&opts, &state, fake_ctx, "rtl:0:451.375M:20:0:48", 48, 48000);
+    seed_rtl_clip_warning(&state);
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.rtl_device = 0;
+    DSD_SNPRINTF(cfg.rtl_freq, sizeof cfg.rtl_freq, "%s", "452.5M");
+    cfg.rtl_gain = 30;
+    cfg.rtl_bw_khz = 48;
+    rc |= submit_config(&opts, &state, &cfg, "same dongle retuned");
+    rc |= expect_int("same dongle retuned: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("same dongle retuned: the input spec moved", strstr(opts.audio_in_dev, "451.375M") == NULL);
+    rc |= expect_true("same dongle retuned: the level and its cooldown stay",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8
+                          && state.input_level.sample_count == 65536U && state.input_level_last_toast_time != 0
+                          && state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+
+    cfg.rtl_device = 1;
+    rc |= submit_config(&opts, &state, &cfg, "another dongle");
+    rc |= expect_int("another dongle: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("another dongle: the level and its cooldown go",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state.input_level.sample_count == 0U
+                          && state.input_level_last_toast_time == 0);
+    freeState(&state);
+    reset_rx_family_wrap();
+    return rc;
+}
+
 /*
  * Issue #578: a config apply whose stream start fails never loses the running input. A reopen onto a SoapySDR or Airspy
  * device is held to its DSP bandwidth before it commits (issue #806), but a start can still refuse the width (the fake
@@ -34356,6 +34408,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_refused_replan_restores_the_profile();
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
+    rc |= test_config_same_dongle_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();
     rc |= test_stream_starts_say_their_rate_notes();
     rc |= test_stream_config_apply_replans();

@@ -5227,17 +5227,18 @@ suite runs under this compiler.
   file apply keep too); resets the PCM input state, so `pcm_input_generation` moves; and sets the symbol timing for the
   new rate, rescaled between PCM inputs and set afresh from the active hunt profile when the old input was a radio,
   whose timing is in no PCM rate's units. It drops the decoder's level reading and its warning's cooldown, the old
-  input's (`dsd_input_level_forget()`; app-control does too whenever the decoder leaves its input, `ui_input_left()`:
-  a radio row taking over, a config apply that moves the input; and the engine at a radio stream start on another
-  source, another dongle by index or serial, `dsd_engine_note_stream_source()`, not at a restart of the same one), so
-  the terminal's level row shows no reading until the new input measures a block and its first warning prints at once.
-  A monitor block that may hold samples of both streams publishes no level (`dsd_state::analog_block_streams_mixed`):
-  the one the PCM or RTL stream generation moved in, and the first to begin after the move, where a TCP reconnect's
-  resampler tail of the old connection lands. So the old input's last samples never warn under the new one; both still
-  play and go to the raw WAV (`DSP_SYMBOL_REPLAY`). Files must be regular files: a pipe or device would block the
-  decoder thread in its open, so only startup opens one. `dsd_audio_path_input_kind()` is `-i`'s extension rule. The
-  switch lives in its own object file so a link-time wrap of `openAudioInput()` reaches it. Tests:
-  `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`, `ENGINE_NO_CARRIER_RESET`.
+  input's (`dsd_input_level_forget()`; app-control does too whenever the decoder leaves its input, `ui_input_left()`: a
+  radio row taking over, a config apply that moves the input, though from one radio input to another only the stream
+  start decides; and the engine at a radio stream start on another source, another dongle by index or serial,
+  `dsd_engine_note_stream_source()`, not at a restart of the same one), so the terminal's level row shows no reading
+  until the new input measures a block and its first warning prints at once. A monitor block that may hold samples of
+  both streams publishes no level (`dsd_state::analog_block_streams_mixed`): the one the PCM or RTL stream generation
+  moved in, and the first to begin after the move, where a TCP reconnect's resampler tail of the old connection lands.
+  So the old input's last samples never warn under the new one; both still play and go to the raw WAV
+  (`DSP_SYMBOL_REPLAY`). Files must be regular files: a pipe or device would block the decoder thread in its open, so
+  only startup opens one. `dsd_audio_path_input_kind()` is `-i`'s extension rule. The switch lives in its own object
+  file so a link-time wrap of `openAudioInput()` reaches it. Tests: `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`,
+  `APP_COMMAND_QUEUE`, `ENGINE_NO_CARRIER_RESET`.
 - P25 patch table state (`dsd_state::p25_patch_*`, `<dsd-neo/core/p25_patch.h>`, `src/core/util/p25_patch_state.c`):
   the caps (`DSD_P25_PATCH_MAX` 16 supergroups, `DSD_P25_PATCH_GROUP_MAX` 32 groups and `DSD_P25_PATCH_RADIO_MAX` 16
   radios each) and freshness on a per-system listening clock: `dsd_p25_patch_listen_note()` adds the gap between two
