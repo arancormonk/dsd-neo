@@ -14,6 +14,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
@@ -3179,6 +3180,68 @@ test_stream_source_key_moves_off_a_replay(void) {
     const int rc =
         expect_true("a live rtl_tcp start after a replay moves the source key",
                     replay_key != 0U && state->carrier_source_key != 0U && state->carrier_source_key != replay_key);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
+/* The decoder's level reading and its warning's cooldown, as a dongle left them after a clipping warning. */
+static void
+seed_rf_level_warning(dsd_state* state) {
+    DSD_MEMSET(&state->input_level, 0, sizeof state->input_level);
+    state->input_level.source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+    state->input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level.sample_count = 65536U;
+    state->input_level_last_toast_time = dsd_decode_time();
+    state->input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+}
+
+static int
+rf_level_warning_kept(const dsd_state* state) {
+    return state->input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8 && state->input_level.sample_count == 65536U
+           && state->input_level_last_toast_time != 0
+           && state->input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING;
+}
+
+static int
+rf_level_warning_forgotten(const dsd_state* state) {
+    return state->input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state->input_level.sample_count == 0U
+           && state->input_level_last_toast_time == 0 && state->input_level_last_toast_status == DSD_INPUT_LEVEL_UNKNOWN
+           && state->input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN;
+}
+
+/* A stream that starts on another physical source (another dongle by index or serial) drops the level the decoder held
+   and its warning's cooldown, which were the old dongle's: the new dongle's first clipping warning prints at once. A
+   restart of the same dongle (a gain, PPM or mode change) keeps both, as does the first start of the run. */
+static int
+test_stream_source_change_forgets_the_input_level(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "rtl");
+    opts->rtl_dev_index = 0;
+    opts->rtl_dev_serial[0] = '\0';
+    seed_rf_level_warning(state);
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("the first start keeps the level", rf_level_warning_kept(state));
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("a restart of the same dongle keeps the level and its cooldown", rf_level_warning_kept(state));
+    opts->rtl_dev_index = 1;
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("another dongle by index drops the level and its cooldown", rf_level_warning_forgotten(state));
+
+    DSD_SNPRINTF(opts->rtl_dev_serial, sizeof opts->rtl_dev_serial, "%s", "TESTSN01");
+    dsd_engine_note_stream_source(opts, state, 0);
+    seed_rf_level_warning(state);
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("a restart of the dongle by serial keeps the level", rf_level_warning_kept(state));
+    DSD_SNPRINTF(opts->rtl_dev_serial, sizeof opts->rtl_dev_serial, "%s", "TESTSN02");
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("another dongle by serial drops the level and its cooldown", rf_level_warning_forgotten(state));
     free_test_runtime(opts, state);
     return rc;
 }
@@ -21375,6 +21438,7 @@ main(void) {
     rc |= test_untyped_find_and_enter_row();
     rc |= test_untyped_row_confirmed_only_by_its_landing();
     rc |= test_stream_source_key_moves_off_a_replay();
+    rc |= test_stream_source_change_forgets_the_input_level();
     rc |= test_iq_stream_start_sets_freq_and_source();
     rc |= test_fixed_tuning_legacy_legs_send_the_peer_nothing();
     rc |= test_legacy_step_landing_ends_the_reception_on_it();
