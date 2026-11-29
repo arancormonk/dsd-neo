@@ -30,9 +30,17 @@ namespace dsd_qt {
  *
  * Presses in progress are not followed: a tap, drag or held key already under way when a control turns unreachable may
  * still complete on its release, as before (docs/code_map.md).
+ *
+ * The same filter keeps the input modality the focus ring follows (`focusVisible`, the rule of CSS `:focus-visible`
+ * and of Qt's own `Control.visualFocus`): a pointer press (mouse button, touch, tablet) hides the ring, any key press
+ * but a lone modifier or a volume or media key shows it. A focus handed back in code after a tap then carries no ring,
+ * after a key it does.
  */
 class PressGate : public QObject {
     Q_OBJECT
+    /* Whether the focus ring is drawn: false after a pointer press, true after a key press (a modifier alone aside), true
+     * until either. */
+    Q_PROPERTY(bool focusVisible READ focusVisible NOTIFY focusVisibleChanged)
 
   public:
     static PressGate* instance();
@@ -57,6 +65,12 @@ class PressGate : public QObject {
      * holding no active focus), the item its focus scopes would hand the focus back to on its return. Null for none
      * or the window root. */
     Q_INVOKABLE QQuickItem* focusItemOf(QQuickItem* item) const;
+
+    bool
+    focusVisible() const {
+        return m_focus_visible;
+    }
+
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   Q_SIGNALS:
@@ -73,6 +87,8 @@ class PressGate : public QObject {
     void focusVanished(QQuickItem* root);
     /* @p item lost the focus (not to the window leaving), told once that change has settled. */
     void focusLeft(QQuickItem* item);
+    /* The input modality changed: a pointer press after keys, or a key press after a pointer. */
+    void focusVisibleChanged();
 
   private Q_SLOTS:
     /* The control with the focus changed its reachability. */
@@ -85,6 +101,7 @@ class PressGate : public QObject {
     void setFocusItem(QQuickItem* item, int index);
     void filterFocus(QQuickItem* item, const QEvent* event);
     bool filterClosed(QEvent* event);
+    void noteModality(const QEvent* event);
 
     /* The control with the focus (kept while its window is away), its `inReach` property index, its last
      * reachability, and whether it was composing a word as it turned unreachable (the one commit still to let
@@ -96,6 +113,8 @@ class PressGate : public QObject {
     bool m_composing = false;
     /* A composing control losing the focus disabled under it: its commit goes through the closed gate. */
     bool m_closing = false;
+    /* The input modality: the last press a pointer's (false) or a key's (true). */
+    bool m_focus_visible = true;
     QMetaObject::Connection m_watch;
     QMetaObject::Connection m_watch_enabled;
     QMetaObject::Connection m_watch_destroyed;

@@ -26657,6 +26657,21 @@ choice made meanwhile stays (a sheet opened as the first closed, its field given
 (`QT_QUICK_CONTROLS_STYLE=Basic` on `UI_QT_QML_A11Y_CHURN`): a style whose popups animate their close keeps a closing
 list visible a while.
 
+Focus ring: `FocusFrame` draws on the control with the active focus only once the keyboard is in use, the rule of CSS
+`:focus-visible` and of Qt's own `Control.visualFocus`. The same `PressGate` filter keeps the input modality
+(`PressGate.focusVisible`): a pointer press (mouse button, touch, tablet) turns it off, any key press but a modifier
+alone (Shift, Ctrl, Alt, Meta, AltGr, Super, Hyper, the lock keys) or a volume or media key (a headset's button)
+turns it on, a modified key included (Ctrl+End moves
+the focus in ListenTabs), and it starts on. With a screen reader on the ring is always drawn. So every focus hand-back
+in code (`forceActiveFocus()`: Main's session-menu return, `ModalSheet.restoreFocus`, the map's return,
+`Navigation.handBack`) still gives keyboard and screen-reader users the focus, but after a tap draws no ring on the
+opener, which looked pressed (`tst_main_session_tools.qml` `test_session_menu_tap_leaves_no_focus_ring`,
+`tst_focus_ring.qml`, `tst_a11y_focus_ring.qml`, `test_press_gate_focus_visible` in `UI_QT_CONTROLLER`). Text fields keep
+their own cyan editing border, which follows the focus alone (`PlexInput`'s ring above it follows the rule). The Basic style's own focus marks (`PlexToggle`'s
+indicator, `PlexComboBox`) follow `visualFocus`, which a focus set in code (`Qt.OtherFocusReason`) never sets.
+Decided limit: on Android a hardware Back is consumed in Kotlin and reaches QML as an untyped Back request, not a key,
+so after a touch a Back returns the focus without the ring; the next D-pad or Tab key shows it.
+
 Keyboard gate limits (decided, issue #902):
 
 - Presses in progress are not followed: a tap, drag or held key already in progress when a sheet opens or its control

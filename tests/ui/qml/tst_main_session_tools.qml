@@ -509,6 +509,38 @@ Item {
                 prefs.compactView = false;
             }
         }
+        // A tap on Session options and on a row of its menu hands the keyboard focus back to Session options as the
+        // keyboard path does, but draws no focus ring there: a tap moves no focus, so the ring stayed and the button
+        // looked pressed. The next key that moves the focus shows it again.
+        function test_session_menu_tap_leaves_no_focus_ring() {
+            prefs.compactView = false;
+            var monitor = findChild(app, "monitorScreen");
+            var button = findChild(monitor, "sessionOptionsButton");
+            var menu = findChild(app, "sessionMenu");
+            try {
+                tryVerify(function () { return monitor.enabled && button.visible && button.enabled; }, 3000, "the monitor is up");
+                mouseClick(button);
+                tryVerify(function () { return menu.visible; }, 1000, "a tap on Session options opens the menu");
+                waitForRendering(menu);
+                var row = findChild(menu, "sessionMenuCompactView");
+                verify(row !== null && row.visible);
+                mouseClick(row);
+                verify(!menu.visible);
+                compare(prefs.compactView, true, "the tapped row acted");
+                tryVerify(function () { return button.activeFocus; }, 1000, "Session options takes the focus back");
+                var frame = findChild(button, "focusFrame");
+                verify(frame !== null);
+                verify(!frame.visible, "no focus ring after a tap");
+                keyClick(Qt.Key_Tab);
+                verify(app.activeFocusItem !== button, "Tab moves on");
+                keyClick(Qt.Key_Tab, Qt.ShiftModifier);
+                tryVerify(function () { return button.activeFocus; }, 1000, "Shift+Tab comes back");
+                verify(frame.visible, "a key shows the ring");
+            } finally {
+                menu.visible = false;
+                prefs.compactView = false;
+            }
+        }
         // Activity is the session's own log: the session's end closes it and
         // leaves the tab where it was, with no screen of it outside a session.
         function test_activity_closes_with_the_session() {
