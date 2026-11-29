@@ -687,3 +687,14 @@ dsd_input_level_publish_radio(dsd_opts* opts, dsd_state* state) {
         dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
     }
 }
+
+void
+dsd_input_level_forget(dsd_state* state) {
+    if (!state) {
+        return;
+    }
+    DSD_MEMSET(&state->input_level, 0, sizeof(state->input_level));
+    state->input_level_last_toast_time = 0;
+    state->input_level_last_toast_status = DSD_INPUT_LEVEL_UNKNOWN;
+    state->input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_UNKNOWN;
+}

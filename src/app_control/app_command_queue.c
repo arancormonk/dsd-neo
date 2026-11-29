@@ -32,6 +32,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/frontend_types.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
@@ -569,10 +570,13 @@ ui_reconfigure_output_for_input_policy(dsd_opts* opts, dsd_state* state) {
 
 /* The decoder left its input. A tone heard on it does not describe the next one, so it goes now
    rather than when the detector next loses it (issue #522), and an I/Q replay's capture clock no
-   longer times what the decoder reads, so decode time is the system's again (issue #572). */
+   longer times what the decoder reads, so decode time is the system's again (issue #572). The level
+   the decoder held and its warning's cooldown go too (dsd_input_level_forget(), as an input switch
+   drops them): the next input shows no reading until it measures a block, and warns at once. */
 static void
 ui_input_left(dsd_opts* opts, dsd_state* state) {
     dsd_analog_rx_reset(state);
+    dsd_input_level_forget(state);
     dsd_engine_decode_clock_leave_replay(opts, state);
 }
 

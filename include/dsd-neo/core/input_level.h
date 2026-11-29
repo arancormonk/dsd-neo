@@ -175,6 +175,15 @@ void dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_l
  */
 void dsd_input_level_publish_radio(dsd_opts* opts, dsd_state* state);
 
+/**
+ * @brief Drop the decoder's level reading (`state->input_level`, status and source unknown, no samples) and its
+ * warning's cooldown (`state->input_level_last_toast_*`): both describe the input that measured them.
+ *
+ * An input that replaces another runs it, so the terminal's level row shows no reading until the new input measures a
+ * block, never the old input's, and the new input's first warning prints at once.
+ */
+void dsd_input_level_forget(dsd_state* state);
+
 #ifdef __cplusplus
 }
 #endif

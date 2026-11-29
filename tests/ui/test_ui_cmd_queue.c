@@ -31,6 +31,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/iq_replay_checkpoint.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
@@ -4678,6 +4679,13 @@ test_config_apply_input_change_clears_received_tone(void) {
 
     init_test_context(&opts, &state);
     seed_received_tone(&state);
+    /* The input's last level, and its warning just printed: it goes with the input, as the tone does. */
+    state.input_level.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+    state.input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    state.input_level.sample_count = 960U;
+    state.input_level_last_toast_time = dsd_decode_time();
+    state.input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+    state.input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_PCM;
     uint32_t seeded = state.analog_rx.generation;
     dsdneoUserConfig cfg;
     DSD_MEMSET(&cfg, 0, sizeof cfg);
@@ -4689,6 +4697,9 @@ test_config_apply_input_change_clears_received_tone(void) {
                       state.analog_rx.tone_state == DSD_ANALOG_TONE_STATE_LOCKED
                           && state.analog_rx.ctcss_tenths_hz == 1000 && state.analog_rx.carrier_open == 1
                           && state.analog_rx.generation == seeded);
+    rc |= expect_true("unrelated config keeps the input level",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM && state.input_level.sample_count == 960U
+                          && state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_PCM);
 
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_input = 1;
@@ -4699,6 +4710,10 @@ test_config_apply_input_change_clears_received_tone(void) {
     rc |= expect_int("input config drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_str("input config moves the input", opts.audio_in_dev, "tcp:127.0.0.1:7355");
     rc |= expect_received_tone_cleared("input config clears the received tone", &state, seeded);
+    rc |= expect_true("input config drops the input level",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state.input_level.sample_count == 0U
+                          && state.input_level_last_toast_time == 0
+                          && state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
     freeState(&state);
     return rc;
 }
@@ -16231,6 +16246,13 @@ test_stream_next_start_rules(void) {
         DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", k_stream_240k);
         opts.trunk_enable = trunking;
         const char* label = trunking ? "rtl row to a stream under trunking" : "rtl row to a stream";
+        /* Pulse's last level, and its warning just printed. */
+        state.input_level.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+        state.input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+        state.input_level.sample_count = 960U;
+        state.input_level_last_toast_time = dsd_decode_time();
+        state.input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+        state.input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_PCM;
         rc |= expect_int(label, post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
@@ -16239,9 +16261,16 @@ test_stream_next_start_rules(void) {
             rc |= expect_str(label, opts.audio_in_dev, "pulse");
             rc |= expect_toast(label, &state, "Refused: trunking.enabled cannot be used with an I/Q stream input");
             rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+            rc |= expect_int(label, state.input_level.source, DSD_INPUT_LEVEL_SOURCE_PCM);
+            rc |= expect_int(label, state.input_level_last_toast_source, DSD_INPUT_LEVEL_SOURCE_PCM);
         } else {
             rc |= expect_str(label, g_config_rtl_create_dev, k_stream_240k);
             rc |= expect_int(label, dsd_app_command_test_last_failed(), 0);
+            /* The stream's first warning is not held by Pulse's cooldown, and Pulse's level is gone. */
+            rc |= expect_int(label, state.input_level.source, DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
+            rc |= expect_int(label, state.input_level.sample_count == 0U, 1);
+            rc |= expect_int(label, state.input_level_last_toast_time == 0, 1);
+            rc |= expect_int(label, state.input_level_last_toast_source, DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
         }
         freeState(&state);
     }
