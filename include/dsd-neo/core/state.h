@@ -1788,6 +1788,10 @@ struct dsd_state {
     uint32_t analog_block_pcm_gen;
     uint32_t analog_block_rtl_gen;
     uint8_t analog_block_mixed;
+    /* The block holds samples of two input streams (the PCM stream generation or the RTL stream generation moved while
+       it filled: an input switch, a reconnect): its level describes neither, so it publishes none. It still plays and
+       goes to the -6 WAV as before. */
+    uint8_t analog_block_streams_mixed;
     /* The rate the analog sinks last said they had no memory to convert, so that is said once per rate. */
     int analog_sink_nomem_hz;
     //new stereo short sample storage

@@ -1496,9 +1496,12 @@ dsd_symbol_test_convert_analog_block_to_i16(const float* input, short* output, u
 }
 #endif
 
+/* The audio input's level from the monitor block, all of it. A block that holds samples of the stream before an input
+   switch or reconnect (analog_block_streams_mixed) publishes nothing: its level would be partly the old input's, which
+   the switch dropped with its warning's cooldown (dsd_input_level_forget()). */
 static inline void
 symbol_update_unsynced_input_power(dsd_opts* opts, dsd_state* state, unsigned int analog_block) {
-    if (opts->audio_in_type == AUDIO_IN_RTL) {
+    if (opts->audio_in_type == AUDIO_IN_RTL || state->analog_block_streams_mixed) {
         return;
     }
     dsd_input_level_snapshot snapshot;
@@ -1567,6 +1570,7 @@ symbol_analog_block_begin(const dsd_opts* opts, dsd_state* state, uint32_t rtl_g
     state->analog_block_pcm_gen = opts->pcm_input_generation;
     state->analog_block_rtl_gen = rtl_generation;
     state->analog_block_mixed = 0;
+    state->analog_block_streams_mixed = 0;
     dsd_analog_audio_block_begin(opts, state, DSD_ANALOG_AUDIO_CHAIN_MONITOR);
     dsd_analog_sink_block_begin(state);
     dsd_analog_rx_block_begin(opts, state);
@@ -1583,6 +1587,9 @@ symbol_analog_block_track_rate(const dsd_opts* opts, dsd_state* state, uint32_t 
     }
     if (symbol_analog_audio_rate_hz(opts) != state->analog_block_rate_hz) {
         state->analog_block_mixed = 1;
+    }
+    if (opts->pcm_input_generation != state->analog_block_pcm_gen || rtl_generation != state->analog_block_rtl_gen) {
+        state->analog_block_streams_mixed = 1;
     }
     state->analog_block_rate_gen = opts->input_rate_generation;
     state->analog_block_pcm_gen = opts->pcm_input_generation;

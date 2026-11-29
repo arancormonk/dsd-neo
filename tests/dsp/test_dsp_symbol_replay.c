@@ -13,6 +13,7 @@
 #include <dsd-neo/core/audio_sink.h>
 #include <dsd-neo/core/dibit.h>
 #include <dsd-neo/core/frontend_types.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/state.h>
@@ -1888,6 +1889,42 @@ test_rx_tone_rate_drop_mid_stream_keeps_pace(void) {
     assert(state.analog_sample_counter == RESET_WAV_BLOCK - 1);
     assert(ended_at > 0 && ended_at <= pace_ms_to_samples(DSD_ANALOG_RX_TAP_READ_MS));
     assert(state.analog_rx.carrier_open == 1);
+    dsd_state_ext_free_all(&state);
+}
+
+/*
+ * An input switch while the monitor block is part-full: the samples before it are the old input's, which the switch
+ * dropped with its warning's cooldown (dsd_input_level_forget()). Here the old input clips, rail to rail, for 500
+ * samples, and the new one carries a clean -21 dBFS tone for the rest of the block. The block that straddles the
+ * switch publishes no level, so no clipping warning prints for the new input; the next block, all of it the new
+ * input's, publishes its level, which is fine.
+ */
+static void
+test_input_switch_block_publishes_no_old_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    install_fake_rtl_hooks(0);
+    init_analog_monitor_fixture(&opts, &state);
+    opts.input_warn_db = -40.0;
+    for (int n = 0; n < 500; n++) {
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (n / 34) % 2 == 0 ? 32767.0f : -32768.0f);
+    }
+    assert(state.analog_sample_counter == 500);
+    dsd_opts_reset_pcm_input_state(&opts);
+    dsd_input_level_forget(&state);
+    for (int n = 0; n < RESET_WAV_BLOCK - 500; n++) {
+        const double v = 3000.0 * cos(2.0 * M_PI * 700.0 * (double)n / 48000.0);
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+    }
+    assert(state.analog_sample_counter == 0);
+    assert(state.input_level.status != DSD_INPUT_LEVEL_CLIPPING && state.input_level.sample_count == 0U);
+    assert(state.input_level_last_toast_time == 0);
+    for (int n = 0; n < RESET_WAV_BLOCK; n++) {
+        const double v = 3000.0 * cos(2.0 * M_PI * 700.0 * (double)(n + RESET_WAV_BLOCK - 500) / 48000.0);
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+    }
+    assert(state.input_level.status == DSD_INPUT_LEVEL_OK && state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM);
+    assert(state.input_level.sample_count == (uint64_t)RESET_WAV_BLOCK && state.input_level_last_toast_time == 0);
     dsd_state_ext_free_all(&state);
 }
 
@@ -7131,6 +7168,7 @@ main(void) {
     test_rx_tone_usable_rate_change_drops_lock();
     test_rx_tone_rate_drop_mid_stream_keeps_pace();
     test_rx_tone_rate_change_drops_the_unread_samples();
+    test_input_switch_block_publishes_no_old_level();
     test_rx_tone_logs_on_change_only();
     test_rx_tone_dcs_through_the_tap();
     test_rx_tone_dcs_is_fm_only();

@@ -5231,10 +5231,12 @@ suite runs under this compiler.
   a radio row taking over, a config apply that moves the input; and the engine at a radio stream start on another
   source, another dongle by index or serial, `dsd_engine_note_stream_source()`, not at a restart of the same one), so
   the terminal's level row shows no reading until the new input measures a block and its first warning prints at once.
-  Files must be regular files: a pipe or device would block the decoder thread in its open, so only startup opens one.
-  `dsd_audio_path_input_kind()` is `-i`'s extension rule. The switch lives in its own object file so a link-time wrap
-  of `openAudioInput()` reaches it. Tests: `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`,
-  `ENGINE_NO_CARRIER_RESET`.
+  A monitor block that holds samples of both streams (the PCM or RTL stream generation moved while it filled,
+  `dsd_state::analog_block_streams_mixed`) publishes no level, so the old input's last samples never warn under the new
+  one; it still plays and goes to the raw WAV (`DSP_SYMBOL_REPLAY`). Files must be regular files: a pipe or device would
+  block the decoder thread in its open, so only startup opens one. `dsd_audio_path_input_kind()` is `-i`'s extension
+  rule. The switch lives in its own object file so a link-time wrap of `openAudioInput()` reaches it. Tests:
+  `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`, `ENGINE_NO_CARRIER_RESET`.
 - P25 patch table state (`dsd_state::p25_patch_*`, `<dsd-neo/core/p25_patch.h>`, `src/core/util/p25_patch_state.c`):
   the caps (`DSD_P25_PATCH_MAX` 16 supergroups, `DSD_P25_PATCH_GROUP_MAX` 32 groups and `DSD_P25_PATCH_RADIO_MAX` 16
   radios each) and freshness on a per-system listening clock: `dsd_p25_patch_listen_note()` adds the gap between two
