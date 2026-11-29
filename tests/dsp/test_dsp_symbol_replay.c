@@ -1896,8 +1896,9 @@ test_rx_tone_rate_drop_mid_stream_keeps_pace(void) {
  * An input switch while the monitor block is part-full: the samples before it are the old input's, which the switch
  * dropped with its warning's cooldown (dsd_input_level_forget()). Here the old input clips, rail to rail, for 500
  * samples, and the new one carries a clean -21 dBFS tone for the rest of the block. The block that straddles the
- * switch publishes no level, so no clipping warning prints for the new input; the next block, all of it the new
- * input's, publishes its level, which is fine.
+ * switch publishes no level, so no clipping warning prints for the new input, nor does the first block to begin after
+ * it (where a reconnect's resampler tail would land); the block after that, all of it the new input's, publishes its
+ * level, which is fine.
  */
 static void
 test_input_switch_block_publishes_no_old_level(void) {
@@ -1919,9 +1920,12 @@ test_input_switch_block_publishes_no_old_level(void) {
     assert(state.analog_sample_counter == 0);
     assert(state.input_level.status != DSD_INPUT_LEVEL_CLIPPING && state.input_level.sample_count == 0U);
     assert(state.input_level_last_toast_time == 0);
-    for (int n = 0; n < RESET_WAV_BLOCK; n++) {
-        const double v = 3000.0 * cos(2.0 * M_PI * 700.0 * (double)(n + RESET_WAV_BLOCK - 500) / 48000.0);
-        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+    for (int b = 0; b < 2; b++) {
+        for (int n = 0; n < RESET_WAV_BLOCK; n++) {
+            const double v = 3000.0 * cos(2.0 * M_PI * 700.0 * (double)(n + (b + 1) * RESET_WAV_BLOCK - 500) / 48000.0);
+            dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+        }
+        assert(b == 1 || state.input_level.sample_count == 0U);
     }
     assert(state.input_level.status == DSD_INPUT_LEVEL_OK && state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM);
     assert(state.input_level.sample_count == (uint64_t)RESET_WAV_BLOCK && state.input_level_last_toast_time == 0);
@@ -4790,6 +4794,104 @@ test_pcm_tcp_reconnect_is_a_new_stream(void) {
     dsd_socket_cleanup();
 }
 
+/* The reconnect level test's TCP sender: before the reconnect (no open yet) a 1 kHz square on the rails, after it a
+   clean 700 Hz tone at 3000 peak; the connection drops once when g_tcp_drops_left says so. */
+static int
+fake_tcp_read_clip_then_clean(tcp_input_ctx* ctx, int16_t* out, unsigned int timeout_ms) {
+    (void)ctx;
+    (void)timeout_ms;
+    if (g_tcp_drops_left > 0) {
+        g_tcp_drops_left--;
+        g_fake_now_ms += 300U;
+        return 0;
+    }
+    if (g_tcp_opens == 0) {
+        *out = ((g_tcp_sample_n * 2000) / 16000) % 2 == 0 ? INT16_MAX : INT16_MIN;
+    } else {
+        *out = (int16_t)lround(3000.0 * cos(2.0 * M_PI * 700.0 * (double)g_tcp_sample_n / 16000.0));
+    }
+    g_tcp_sample_n++;
+    if (g_tcp_sample_n % 16 == 0) {
+        g_fake_now_ms++;
+    }
+    return 1;
+}
+
+/* A low-rate (16 kHz, staged) TCP input whose sender clips reconnects to one that is clean. The reconnect hands back
+   the old connection's resampler tail before the new connection's samples, under the new stream's generation, so the
+   first monitor block that begins after the reconnect may start in that tail: it publishes no level, nor does one that
+   straddles the reconnect. The first level published after the reconnect is the new sender's, OK, never the old one's
+   clipping, wherever in a block the reconnect lands; it plays as before. */
+static void
+test_tcp_reconnect_tail_publishes_no_old_level(void) {
+    assert(dsd_socket_init() == 0);
+    for (int offset = 0; offset < 8; offset++) {
+        static dsd_opts opts;
+        static dsd_state state;
+        install_fake_rtl_hooks(0);
+        init_analog_monitor_fixture(&opts, &state);
+        opts.audio_in_type = AUDIO_IN_TCP;
+        opts.wav_sample_rate = 16000;
+        assert(dsd_opts_input_upsample_factor(&opts) == 3);
+        opts.tcp_sockfd = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
+        g_connect_socket = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
+        assert(opts.tcp_sockfd != DSD_INVALID_SOCKET && g_connect_socket != DSD_INVALID_SOCKET);
+        opts.tcp_in_ctx = (tcp_input_ctx*)&g_tcp_ctx_token;
+        state.samplesPerSymbol = 1;
+        state.symbolCenter = 0;
+        state.jitter = -1;
+        exitflag = 0;
+        dsd_analog_rx_test_set_clock(fake_now_ms);
+        g_fake_now_ms = 960000U;
+        dsd_net_audio_input_hooks hooks;
+        DSD_MEMSET(&hooks, 0, sizeof(hooks));
+        hooks.tcp_open = fake_tcp_open;
+        hooks.tcp_connect = fake_tcp_connect;
+        hooks.tcp_close = fake_tcp_close;
+        hooks.tcp_read_sample_wait = fake_tcp_read_clip_then_clean;
+        dsd_net_audio_input_hooks_set(&hooks);
+        g_tcp_opens = 0;
+        g_tcp_drops_left = 0;
+        g_tcp_sample_n = 0;
+        for (int n = 0; n < 5 * RESET_WAV_BLOCK - offset; n++) {
+            (void)getSymbol(&opts, &state, 0);
+        }
+        assert(state.input_level.status == DSD_INPUT_LEVEL_CLIPPING);
+        g_tcp_drops_left = 1;
+        /* Read up to the reconnect (one sample a read here, so the read that reconnects completes no block of the new
+           stream), then watch what the decoder publishes from there. */
+        int reads = 0;
+        while (g_tcp_opens == 0 && reads < RESET_WAV_BLOCK) {
+            (void)getSymbol(&opts, &state, 0);
+            reads++;
+        }
+        assert(g_tcp_opens == 1);
+        DSD_MEMSET(&state.input_level, 0, sizeof(state.input_level));
+        dsd_input_level_status first = DSD_INPUT_LEVEL_UNKNOWN;
+        for (int n = 0; n < 4 * RESET_WAV_BLOCK && first == DSD_INPUT_LEVEL_UNKNOWN; n++) {
+            (void)getSymbol(&opts, &state, 0);
+            if (state.input_level.sample_count != 0U) {
+                first = state.input_level.status;
+            }
+        }
+        assert(exitflag == 0 && g_tcp_opens == 1);
+        if (first != DSD_INPUT_LEVEL_OK) {
+            DSD_FPRINTF(stderr, "reconnect at block offset %d: first level after it %d\n", offset, (int)first);
+        }
+        assert(first == DSD_INPUT_LEVEL_OK);
+
+        dsd_resampler_reset(&opts.input_resampler); /* the next offset's fixture clears opts */
+        dsd_net_audio_input_hooks_set(NULL);
+        (void)dsd_socket_close(opts.tcp_sockfd);
+        opts.tcp_sockfd = 0;
+        opts.tcp_in_ctx = NULL;
+        g_connect_socket = DSD_INVALID_SOCKET;
+        dsd_analog_rx_test_set_clock(NULL);
+        dsd_state_ext_free_all(&state);
+    }
+    dsd_socket_cleanup();
+}
+
 /* The samples the decoder took from a TCP input at @p rate_hz with the input volume at 3, over its first @p count reads
    (the matched filter seam's raw history, oldest first), after a connection that drops @p drops times before its first
    sample. A reconnect starts a new PCM stream, so its resampler starts afresh, as a session's first read does. */
@@ -7179,6 +7281,7 @@ main(void) {
     test_rx_tone_stalled_radio_stream_goes_stale();
     test_rx_tone_tcp_reconnect_starts_a_new_reception();
     test_pcm_tcp_reconnect_is_a_new_stream();
+    test_tcp_reconnect_tail_publishes_no_old_level();
     test_pcm_tcp_reconnect_scales_the_first_sample();
     test_rx_tone_retune_skips_the_input_backlog();
     test_rx_tone_backlog_skip_is_bounded();
