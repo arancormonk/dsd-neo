@@ -29,6 +29,7 @@ target_sources(
         trunk_scan_document.cpp
         frontend.c
         frontend_snr.c
+        input_level_view.c
         import_files.c
         menu_services.c
         next_start_check.c

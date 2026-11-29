@@ -84,7 +84,11 @@ typedef struct dsd_frontend_metrics {
     int channel_analog_kind;
     uint32_t stream_generation;
     int stream_active;
+    /* The stream's raw level (the producer's copy, unclassified; dsd_app_input_level_from_raw() classifies it). */
     dsd_input_level_snapshot input_level;
+    /* The stream input_level belongs to (issue #936, dsd_app_input_level_identity): the stream session generation,
+     * read after input_level, so a stream that opened or stopped in between always shows as a new one. */
+    uint32_t stream_session_generation;
 
     int cqpsk_enable;
     int cqpsk_timing_active;

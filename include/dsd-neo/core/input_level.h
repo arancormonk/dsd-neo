@@ -46,6 +46,14 @@ typedef enum DSD_ATTR_PACKED dsd_input_level_source {
 typedef struct dsd_input_level_snapshot {
     dsd_input_level_status status;
     dsd_input_level_source source;
+    /* 1 when an I/Q replay's reader measured it from the capture (issue #936): the level was set when the capture was
+       recorded. It travels with the level, so a frontend names the recording in its advice for exactly the samples that
+       came from one, whatever options snapshot it reads them with. 0 for a live receiver's and every other level. */
+    uint8_t replay;
+    /* The decoder's measurement of an audio input carries the input it measured (dsd_opts::pcm_input_generation when
+       dsd_input_level_publish() took it), so a frontend that reads options and state from separate publications never
+       shows one input's level for the next (issue #936). 0 for the stream's own levels. */
+    uint32_t input_generation;
     double rms_dbfs;
     double peak_dbfs;
     double clip_pct;

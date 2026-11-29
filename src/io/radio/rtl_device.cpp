@@ -2621,10 +2621,12 @@ replay_thread_process_block(struct rtl_device* s, uint8_t* raw_block, size_t raw
             dsd_input_level_cu8_moments_finalize(&moments, rtl_u8_input_level_source(s), &input_level) == 0;
     }
 
-    /* The chunk's input level travels with it: the demod publishes it when it starts the chunk's block. */
+    /* The chunk's input level travels with it: the demod publishes it when it starts the chunk's block. It says it is
+       the capture's (issue #936), so a frontend's advice names the recording. */
     struct rtl_replay_chunk_meta chunk;
     DSD_MEMSET(&chunk, 0, sizeof(chunk));
     if (have_input_level) {
+        input_level.replay = 1U;
         chunk.have_input_level = 1;
         chunk.input_level = input_level;
     }

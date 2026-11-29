@@ -11990,8 +11990,23 @@ Key public headers:
     as RF for all of this. The warning and the terminal's level row give one advice text, `dsd_input_level_advice()`: a
     replay's says its level was set when the capture was recorded (issue #743 B8), a stream's names the sending
     program's gain, another radio's its RF gain, an audio input's its volume; each short enough for the advisory line
-    to keep to 80 columns. Tests: `IO_INPUT_LEVEL_METRICS`,
-    `CORE_INPUT_LEVEL`, `APP_CONTROL_FRONTEND_METRICS`, `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments keep 64-bit
+    to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()` (`<dsd-neo/app_control/
+    input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch already read
+    (`dsd_frontend_metrics::input_level`, with `stream_session_generation` read after it), and
+    `dsd_app_input_level_present()` is the terminal's rule for every input (issue #936). The same view holds the recent
+    radio warning a polling frontend keeps on screen (`dsd_app_input_level_recent`): each fresh HOT or CLIP reading is
+    observed once, by its `updated_ms`, so a stalled source renews nothing; the warning is the most severe one measured
+    within `DSD_APP_INPUT_LEVEL_RECENT_MS` (10 s, the default warning cooldown), "current" while measured within
+    `DSD_INPUT_LEVEL_STALE_MS`, and a new decoder run (`dsd_app_command_session_generation()`), stream
+    (`rtl_stream_session_generation()`, never a retune or a reconnect; a live/replay change opens one) or a change
+    between a radio and an audio input starts it over and drops that poll. A replay reader's level carries
+    `dsd_input_level_snapshot::replay` through the stream's published copy, and the decoder's audio-input measurement
+    carries `input_generation` (`dsd_opts::pcm_input_generation`), which `dsd_app_input_level_present()` matches against
+    the options, so neither options nor state lagging a switch pairs one input's level with another's advice. Radio LOW and audio inputs are readings, not held warnings: the engine warns about LOW only on audio
+    inputs, at publication, under conditions a frontend cannot recheck. Limit: a clip that starts and ends between two
+    polls is not held (the engine still logs and toasts it). Tests: `IO_INPUT_LEVEL_METRICS`,
+    `CORE_INPUT_LEVEL`, `APP_CONTROL_FRONTEND_METRICS`, `APP_CONTROL_INPUT_LEVEL_VIEW`,
+    `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments keep 64-bit
     totals while accumulating at most 65536 samples per 32-bit reduction (`65536 * 255^2 < 2^32`); x86 widening reduces
     its byte extrema in registers and maps the four clipping-edge values to one unsigned interval. These integer
     reductions leave both the sample values and the statistics exact (`DSP_SIMD_WIDEN`, `IO_INPUT_LEVEL_METRICS`).
@@ -21927,6 +21942,26 @@ Qt Quick frontend (`src/ui/qt`):
   `test_home_recent_calls_*`; `tst_monitor_recent_calls.qml` `test_06_a_hidden_monitor_builds_no_rows`;
   `tst_history_session_identity.qml` `test_hidden_monitor_builds_no_rows_until_a_session_shows_it`),
   `UI_QT_TALKGROUP_LIST_MODEL`.
+- Monitor input level (issue #936, `qml/MonitorScreen.qml`, `input_level_readout.{h,cpp}`): `MetricsModel`'s
+  `inputLevel*` group (one `inputLevelChanged`) is `InputLevelReadout`'s value: the live reading, the recent radio
+  warning from the app-control observer, and numbered speech events. The warning takes an existing header line, never
+  a new one, so neither the tier nor the phone guarantees move: the scan timing line while a rotation keeps one, else
+  the first line, ahead of a paused, resuming or rotating scan's state (the warning first, so an elision cuts the
+  state's tail, never the warning) or in place of the session's metadata (a replay's file moves to the signal strip's
+  FILE reading). It reads `RF CLIP 1.9% · <advice>` while that status was measured within the last 2 s
+  (`DSD_INPUT_LEVEL_STALE_MS`) and `Recent RF CLIP 1.9% · …` after, in `Theme.alert`, falling back to `RF CLIP 1.9% ·
+  lower gain`, `RF CLIP · lower gain` / `Recent CLIP`, then the status alone. Its advice names the recording only for a
+  level the replay reader measured (`dsd_input_level_snapshot::replay`), never from an options snapshot that can lag a
+  switch. In tier 5, where the header scrolls away, it is shown fixed above Stop instead (`monitorRfWarningLine`; a
+  lost receiver's line wins the place). Its accessible name is its words without readings (`rfWarningSpoken`); a start
+  or worsening (a warning measured after the last one expired counts as a start), and "RF level OK" on a fresh OK
+  reading, are announced once through `Navigation.announce()` while the app is active, the session runs and the
+  Monitor is shown and uncovered; one that waits is said only if `inputLevelSpeechCurrent()` still holds: the same
+  stream and input kind, a warning at least as severe as the one it said, an OK reading still fresh (and a gate that
+  just opened waits for the model's next poll). Details shows LEVEL, RMS, PEAK
+  and CLIP (`monitorInputLevel`) once the run has had a reading, and the advice (`monitorInputLevelAdvice`, a recent
+  warning's as `Recent: …`); the Radio sheet shows the live level under the gain controls (`radioInputLevel`). The engine's toast is unchanged. Tests:
+  `UI_QT_METRICS_MODEL`, `tst_monitor_input_level.qml`, `tst_radio_input_level.qml`, `tst_a11y_paced_names.qml`.
 - Monitor layout (issue #718, `qml/MonitorScreen.qml`): calls first. Top to bottom: header, hero, live strip
   (`monitorLiveStrip`: the second-slot strip, the scan controls, then Listen with its settings, each only when the
   session has them), one

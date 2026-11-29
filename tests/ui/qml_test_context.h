@@ -4183,6 +4183,8 @@ class ReadingMap : public QQmlPropertyMap {
     void recordingShareFailed(const QString& path);
     void tunerChanged();
     void controlChanged();
+    /* Issue #936: MetricsModel's input-level group, raised by setMetric()/setMetrics() for an inputLevel* key. */
+    void inputLevelChanged();
     void siteChanged();
     void qualityChanged();
     void runningChanged();
@@ -5404,16 +5406,21 @@ class Setup : public QObject {
     Q_INVOKABLE void
     setMetrics(const QVariantMap& values) {
         bool tuner = false;
+        bool level = false;
         for (auto it = values.cbegin(); it != values.cend(); ++it) {
             m_metrics[it.key()] = it.value();
             if (m_engine != nullptr) {
                 m_metric_readings->insert(it.key(), it.value());
             }
             tuner = tuner || it.key() == QStringLiteral("centerFreqHz");
+            level = level || it.key().startsWith(QStringLiteral("inputLevel"));
         }
         if (m_engine != nullptr) {
             if (tuner) {
                 Q_EMIT m_metric_readings->tunerChanged();
+            }
+            if (level) {
+                Q_EMIT m_metric_readings->inputLevelChanged();
             }
             Q_EMIT m_metric_readings->controlChanged();
         }
@@ -5434,6 +5441,9 @@ class Setup : public QObject {
             m_metric_readings->insert(key, value);
             if (key == QStringLiteral("centerFreqHz")) {
                 Q_EMIT m_metric_readings->tunerChanged();
+            }
+            if (key.startsWith(QStringLiteral("inputLevel"))) {
+                Q_EMIT m_metric_readings->inputLevelChanged();
             }
             Q_EMIT m_metric_readings->controlChanged();
         }
@@ -8463,6 +8473,26 @@ class Setup : public QObject {
         // The receiver the session runs on, as the Qt start path names it; none at rest.
         metrics[QStringLiteral("radioSource")] = QVariantMap();
         metrics[QStringLiteral("tunerGainText")] = QStringLiteral("auto");
+        /* Issue #936: the input level at rest: no reading, no warning, nothing said. */
+        metrics[QStringLiteral("inputLevelState")] = QStringLiteral("none");
+        metrics[QStringLiteral("inputLevelLabel")] = QString();
+        metrics[QStringLiteral("inputLevelStatus")] = QString();
+        metrics[QStringLiteral("inputLevelRms")] = QString();
+        metrics[QStringLiteral("inputLevelPeak")] = QString();
+        metrics[QStringLiteral("inputLevelClip")] = QString();
+        metrics[QStringLiteral("inputLevelAlert")] = false;
+        metrics[QStringLiteral("inputLevelAdvice")] = QString();
+        metrics[QStringLiteral("inputLevelAdviceKind")] = QString();
+        metrics[QStringLiteral("inputLevelSeen")] = false;
+        metrics[QStringLiteral("inputLevelWarning")] = QString();
+        metrics[QStringLiteral("inputLevelWarningCurrent")] = false;
+        metrics[QStringLiteral("inputLevelWarningClip")] = QString();
+        metrics[QStringLiteral("inputLevelWarningPeak")] = QString();
+        metrics[QStringLiteral("inputLevelWarningAdvice")] = QString();
+        metrics[QStringLiteral("inputLevelWarningAdviceKind")] = QString();
+        metrics[QStringLiteral("inputLevelWarningText")] = QString();
+        metrics[QStringLiteral("inputLevelSpeechSeq")] = 0;
+        metrics[QStringLiteral("inputLevelSpeech")] = QString();
         // WP-F3 decode quality: validity is independent of radioInput.
         metrics[QStringLiteral("qualityValid")] = false;
         metrics[QStringLiteral("voiceErrsValid")] = false;

@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/app_control/frontend.h>
+#include <dsd-neo/app_control/input_level_view.h>
 #include <dsd-neo/app_control/snapshot.h>
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
@@ -101,6 +102,8 @@ frontend_metrics_from_runtime_hooks(dsd_frontend_metrics* out) {
     out->stream_generation = dsd_rtl_stream_metrics_hook_stream_generation();
     out->stream_active = dsd_rtl_stream_metrics_hook_stream_active();
     (void)dsd_rtl_stream_metrics_hook_input_level(&out->input_level);
+    /* After the level: a stream that opened or stopped since the level was read moves it (issue #936). */
+    out->stream_session_generation = dsd_rtl_stream_metrics_hook_stream_session_generation();
     (void)dsd_rtl_stream_metrics_hook_cqpsk_status(&out->cqpsk_enable, &out->cqpsk_timing_active);
     out->cqpsk_timing_bias = dsd_rtl_stream_metrics_hook_cqpsk_timing_bias();
     out->snr_bias_evm = dsd_rtl_stream_metrics_hook_snr_bias_evm();
@@ -126,13 +129,10 @@ dsd_app_frontend_input_level(const dsd_opts* opts, dsd_input_level_snapshot* out
     }
     dsd_input_level_snapshot level;
     DSD_MEMSET(&level, 0, sizeof(level));
-    if (dsd_rtl_stream_metrics_hook_input_level(&level) != 0
-        || dsd_input_level_is_stale(&level, dsd_realtime_mono_ms())) {
+    if (dsd_rtl_stream_metrics_hook_input_level(&level) != 0) {
         return 0;
     }
-    dsd_input_level_classify(&level, opts->input_warn_db);
-    *out = level;
-    return 1;
+    return dsd_app_input_level_from_raw(opts, &level, dsd_realtime_mono_ms(), out) == 1 ? 1 : 0;
 }
 
 const char*

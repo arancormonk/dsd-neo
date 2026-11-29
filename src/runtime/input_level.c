@@ -122,6 +122,8 @@ input_level_fill(dsd_input_level_snapshot* out, dsd_input_level_source source, d
     }
     out->status = DSD_INPUT_LEVEL_UNKNOWN;
     out->source = source;
+    out->replay = 0U;
+    out->input_generation = 0U;
     out->rms_dbfs = input_level_pwr_to_db(mean_power);
     out->peak_dbfs = input_level_peak_to_dbfs(peak);
     out->clip_pct = (count > 0U) ? ((double)clipped * 100.0 / (double)count) : 0.0;
@@ -652,6 +654,9 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
        the real time it was measured at, and the toast stays up for real time (ui_msg_expire below). */
     const time_t decode_now = dsd_decode_time();
     const int notify = input_level_publish_notifies(opts, state, &next, notify_mask, decode_now);
+    if (opts && next.source == DSD_INPUT_LEVEL_SOURCE_PCM) {
+        next.input_generation = opts->pcm_input_generation;
+    }
     state->input_level = next;
     if (!notify) {
         return;

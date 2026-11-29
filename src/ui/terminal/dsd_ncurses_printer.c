@@ -758,7 +758,10 @@ ui_render_input_level_status(const dsd_opts* opts, const dsd_state* state) {
         }
         level = &presented;
     } else if (state && state->input_level.source != DSD_INPUT_LEVEL_SOURCE_UNKNOWN
-               && state->input_level.sample_count != 0U) {
+               && state->input_level.sample_count != 0U
+               && state->input_level.input_generation == opts->pcm_input_generation) {
+        /* The decoder's measurement of this input (issue #936): options and state are fetched apart, so a redraw across
+           a switch could otherwise show the old input's level under the new one. */
         level = &state->input_level;
     } else {
         return;
@@ -773,8 +776,9 @@ ui_render_input_level_status(const dsd_opts* opts, const dsd_state* state) {
     ui_row_field(&row, " rms %s dBFS", ui_num(rms, sizeof rms, level->rms_dbfs, 6, 1, 0));
     ui_row_field(&row, " peak %s dBFS", ui_num(peak, sizeof peak, level->peak_dbfs, 6, 1, 0));
     ui_row_field(&row, " clip %s%%", ui_num(clip, sizeof clip, level->clip_pct, 5, 1, 0));
-    /* The warning's own advice (B8: a replay's level was set when it was recorded). */
-    const char* advice = dsd_input_level_advice(level, dsd_opts_input_is_iq_replay(opts));
+    /* The warning's own advice (B8: a replay's level was set when it was recorded), from the reading's own flag, which
+       the replay reader sets (issue #936), never options that can lag a switch. */
+    const char* advice = dsd_input_level_advice(level, level->replay != 0U);
     if (advice) {
         ui_row_field(&row, " %s", advice);
     }

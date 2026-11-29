@@ -603,6 +603,7 @@ test_blocks_exactly_one_chunk(void) {
     dsd_input_level_snapshot level{};
     assert(rtl_stream_test_input_level_read(&level) == 1);
     assert(level.source == DSD_INPUT_LEVEL_SOURCE_NET_IQ);
+    assert(level.replay == 0U); /* a live sender's, not a recording's (issue #936) */
     assert(fabs(level.peak_dbfs - (-12.04)) < 0.1);
     assert(fabs(level.rms_dbfs - (-15.05)) < 0.1);
     tcp_close(t);

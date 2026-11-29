@@ -38,6 +38,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <stdint.h>
+#include "input_level_readout.h"
 #include "scan_avoid_list_model.h"
 #include "scan_list_toggle_model.h"
 
@@ -124,6 +125,28 @@ class MetricsModel : public QObject {
      * binding in the status card on every poll tick. A signal-strip change must
      * not repaint the hero canvas, and a ticking call must not re-lay-out the
      * signal strip. */
+    /* Issue #936: the receiver's input level (InputLevelReadout): the live reading, the recent radio warning, and
+     * the speech events for it. One group: the readings move together, and nothing else re-evaluates with them. */
+    Q_PROPERTY(QString inputLevelState READ inputLevelState NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelLabel READ inputLevelLabel NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelStatus READ inputLevelStatus NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelRms READ inputLevelRms NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelPeak READ inputLevelPeak NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelClip READ inputLevelClip NOTIFY inputLevelChanged)
+    Q_PROPERTY(bool inputLevelAlert READ inputLevelAlert NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelAdvice READ inputLevelAdvice NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelAdviceKind READ inputLevelAdviceKind NOTIFY inputLevelChanged)
+    Q_PROPERTY(bool inputLevelSeen READ inputLevelSeen NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarning READ inputLevelWarning NOTIFY inputLevelChanged)
+    Q_PROPERTY(bool inputLevelWarningCurrent READ inputLevelWarningCurrent NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarningClip READ inputLevelWarningClip NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarningPeak READ inputLevelWarningPeak NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarningAdvice READ inputLevelWarningAdvice NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarningAdviceKind READ inputLevelWarningAdviceKind NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelWarningText READ inputLevelWarningText NOTIFY inputLevelChanged)
+    Q_PROPERTY(quint32 inputLevelSpeechSeq READ inputLevelSpeechSeq NOTIFY inputLevelChanged)
+    Q_PROPERTY(QString inputLevelSpeech READ inputLevelSpeech NOTIFY inputLevelChanged)
+
     Q_PROPERTY(double snrDb READ snrDb NOTIFY tunerChanged)
     Q_PROPERTY(bool snrValid READ snrValid NOTIFY tunerChanged)
     Q_PROPERTY(bool carrierLock READ carrierLock NOTIFY tunerChanged)
@@ -677,6 +700,101 @@ class MetricsModel : public QObject {
     const QString&
     tunerGainText() const {
         return m_view.tuner_gain_text;
+    }
+
+    QString
+    inputLevelState() const {
+        return m_view.input_level.state;
+    }
+
+    QString
+    inputLevelLabel() const {
+        return m_view.input_level.label;
+    }
+
+    QString
+    inputLevelStatus() const {
+        return m_view.input_level.status;
+    }
+
+    QString
+    inputLevelRms() const {
+        return m_view.input_level.rms;
+    }
+
+    QString
+    inputLevelPeak() const {
+        return m_view.input_level.peak;
+    }
+
+    QString
+    inputLevelClip() const {
+        return m_view.input_level.clip;
+    }
+
+    bool
+    inputLevelAlert() const {
+        return m_view.input_level.alert;
+    }
+
+    QString
+    inputLevelAdvice() const {
+        return m_view.input_level.advice;
+    }
+
+    QString
+    inputLevelAdviceKind() const {
+        return m_view.input_level.adviceKind;
+    }
+
+    bool
+    inputLevelSeen() const {
+        return m_view.input_level.seen;
+    }
+
+    QString
+    inputLevelWarning() const {
+        return m_view.input_level.warning;
+    }
+
+    bool
+    inputLevelWarningCurrent() const {
+        return m_view.input_level.warningCurrent;
+    }
+
+    QString
+    inputLevelWarningClip() const {
+        return m_view.input_level.warningClip;
+    }
+
+    QString
+    inputLevelWarningPeak() const {
+        return m_view.input_level.warningPeak;
+    }
+
+    QString
+    inputLevelWarningAdvice() const {
+        return m_view.input_level.warningAdvice;
+    }
+
+    QString
+    inputLevelWarningAdviceKind() const {
+        return m_view.input_level.warningAdviceKind;
+    }
+
+    QString
+    inputLevelWarningText() const {
+        return m_view.input_level.warningText;
+    }
+
+    quint32
+    inputLevelSpeechSeq() const {
+        return m_view.input_level.speechSeq;
+    }
+
+    QString
+    inputLevelSpeech() const {
+        return m_view.input_level.speech;
     }
 
     /**
@@ -2284,8 +2402,11 @@ class MetricsModel : public QObject {
      * @param opts_snapshot Options snapshot, or nullptr before the first publish.
      * @param snapshot      State snapshot, or nullptr before the first publish.
      * @param new_target    The scan rotation moved to another target since the last frame.
+     * @param command_session The decoder run (dsd_app_command_session_generation()), which the input level's recent
+     *                      warning belongs to.
      */
-    void refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, bool new_target = false);
+    void refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, bool new_target = false,
+                 quint64 command_session = 0);
 
     int
     configuredForce() const {
@@ -2355,6 +2476,7 @@ class MetricsModel : public QObject {
     void toneFilterChanged();
     void toneFilterSettingChanged();
     void tetraChanged();
+    void inputLevelChanged();
     void uiMessageChanged();
     void uiMessageSeqChanged();
     void decodeNowMsChanged();
@@ -2482,6 +2604,7 @@ class MetricsModel : public QObject {
         QString scan_mode;
         QString ui_message;
         quint32 ui_message_seq = 0;
+        InputLevelReadout::Value input_level;
         QString squelch_readout;
         QString squelch_auto_status;
         bool squelch_gate_open = false;
@@ -3015,6 +3138,8 @@ class MetricsModel : public QObject {
     /* Armed for a live ui_message's expiry stamp, so the message leaves the screen
      * on time even when the idle engine never publishes another frame. */
     QTimer m_messageTimer;
+    /* Issue #936: the input level's observer and its text. */
+    InputLevelReadout m_inputLevel;
 };
 
 } // namespace dsd_qt

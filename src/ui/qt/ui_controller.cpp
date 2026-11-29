@@ -422,7 +422,7 @@ UiController::refreshModels() {
     const bool new_target = invalidateForTarget(opts_snapshot, snapshot);
     if (m_metrics != nullptr) {
         if (live) {
-            m_metrics->refresh(opts_snapshot, snapshot, new_target);
+            m_metrics->refresh(opts_snapshot, snapshot, new_target, dsd_app_command_session_generation());
         } else if (new_target) {
             m_metrics->clear();
         }
