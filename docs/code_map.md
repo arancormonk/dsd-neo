@@ -11983,9 +11983,13 @@ Key public headers:
     refreshes only every 64 decoded symbols, and classified with `opts->input_warn_db` by `dsd_input_level_classify()`;
     a stale or missing level reads `No input` with no readings. When the live decoder is behind,
     `dsd_input_level_publish()` replaces its stale RF level with a fresh producer snapshot before classifying
-    warnings; with no fresh measurement it keeps the old level and warns about nothing. An I/Q replay in force
-    (`dsd_opts_input_is_iq_replay()`) keeps every warning its capture calls for, so a paused replay prints the same
-    advisories in every run. PCM inputs keep the decoder's level. A raw I/Q stream's level
+    warnings; with no fresh measurement it keeps the old level and warns about nothing. A radio input's read, classify
+    and publish step is `dsd_input_level_publish_radio()` (HOT and CLIP only): the symbol reader runs it every 64
+    symbols, the M17 encoder once per audio block it reads, and the EDACS analog voice call, which reads the stream
+    itself and never runs getSymbol(), once per triplet it plays (none for a triplet a gap cut or one holding a missing
+    stream's silence), so clipping on an analog voice channel warns too (`EDACS_GRANT_TUNE_MATRIX`). An I/Q replay in
+    force (`dsd_opts_input_is_iq_replay()`) keeps every warning its capture calls for, so a paused replay prints the
+    same advisories in every run. PCM inputs keep the decoder's level. A raw I/Q stream's level
     (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each snapshot over at least one block) counts
     as RF for all of this. The warning and the terminal's level row give one advice text, `dsd_input_level_advice()`: a
     replay's says its level was set when the capture was recorded (issue #743 B8), a stream's names the sending

@@ -165,6 +165,16 @@ int dsd_input_level_format_advisory_for(const dsd_input_level_snapshot* snapshot
 void dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_snapshot* snapshot,
                              unsigned int notify_mask);
 
+/**
+ * @brief On a radio input (`AUDIO_IN_RTL`), dsd_input_level_publish() the stream's current level, which warns about
+ * HOT and CLIP only (DSD_INPUT_LEVEL_NOTIFY_RF); nothing on another input or before the stream measured a block.
+ *
+ * The one read, classify and publish step for an RF input. The symbol reader runs it every 64 symbols; a decode loop
+ * that reads the stream itself and so never runs getSymbol() (the EDACS analog voice call) runs it once per triplet
+ * of voice blocks it plays.
+ */
+void dsd_input_level_publish_radio(dsd_opts* opts, dsd_state* state);
+
 #ifdef __cplusplus
 }
 #endif

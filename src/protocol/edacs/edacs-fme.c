@@ -33,6 +33,7 @@
 #include <dsd-neo/core/edacs_session.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/received_identity.h>
@@ -1713,6 +1714,20 @@ edacs_analog_collect(dsd_opts* opts, dsd_state* state, edacs_analog_ctx* call, s
     return 1;
 }
 
+/* The RF level warning on the voice channel: the call loop reads the stream itself and never runs getSymbol(), whose
+   symbol path publishes the level every 64 symbols, so it publishes it here once per triplet it plays (2880 samples,
+   60 ms of the call at 48 kHz). The stream measures its level once per block it delivers, which a triplet spans, and
+   the warning's 10 s cooldown makes a finer step pointless. A triplet a stream gap cut, or one that holds silence for
+   a missing stream (edacs_no_stream_pay()), describes no signal: it publishes nothing, as a moved or discarded one does
+   not reach here. Nothing on audio input (dsd_input_level_publish_radio()). */
+static void
+edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, int gap) {
+    if (gap || state->edacs_no_stream_seen) {
+        return;
+    }
+    dsd_input_level_publish_radio(opts, state);
+}
+
 //listening to and playing back analog audio
 static void
 edacs_analog_call(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, uint64_t tune_request) {
@@ -1787,6 +1802,7 @@ edacs_analog_call(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, 
         if (moved || tune == EDACS_TUNE_WAIT) {
             count = edacs_analog_discard_triplet(&call, count);
         } else {
+            edacs_analog_publish_input_level(opts, state, gap);
             count = edacs_analog_play_triplet(opts, state, &call, analog1, analog2, analog3, sql_flags, pwr, count);
         }
         if (gap) {

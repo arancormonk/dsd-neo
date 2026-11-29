@@ -2483,10 +2483,7 @@ symbol_maybe_publish_rtl_input_level(dsd_opts* opts, dsd_state* state) {
     if ((state->symbolcnt & 0x3FU) != 0) {
         return;
     }
-    dsd_input_level_snapshot snapshot;
-    if (dsd_rtl_stream_metrics_hook_input_level(&snapshot) == 0 && snapshot.sample_count > 0U) {
-        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
-    }
+    dsd_input_level_publish_radio(opts, state);
 }
 
 /* The monitor the front end publishes it runs (symbol_work_ctx::rtl_monitor_kind), read on the monitor output once per

@@ -20,6 +20,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/received_identity.h>
@@ -3203,6 +3204,25 @@ typedef struct {
     int released;
 } edacs_call_result;
 
+/* The stream's input level while g_call_level_hook is set: a fresh clipping reading off an RTL dongle, as the stream
+   publishes it once per block; each read counted. */
+static int g_call_level_hook = 0;
+static long g_call_level_reads = 0;
+
+static int
+edacs_call_input_level(dsd_input_level_snapshot* out) {
+    g_call_level_reads++;
+    DSD_MEMSET(out, 0, sizeof(*out));
+    out->source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+    out->status = DSD_INPUT_LEVEL_CLIPPING;
+    out->rms_dbfs = -3.0;
+    out->peak_dbfs = 0.0;
+    out->clip_pct = 12.5;
+    out->sample_count = 65536U;
+    out->updated_ms = dsd_realtime_mono_ms();
+    return 0;
+}
+
 /* One analog group call under squelch @p mode, granted on LCN 4 and played to its end. */
 static edacs_call_result
 edacs_run_analog_call(int mode) {
@@ -3244,6 +3264,8 @@ edacs_run_analog_call(int mode) {
     dsd_rtl_stream_metrics_hooks rates;
     DSD_MEMSET(&rates, 0, sizeof(rates));
     rates.output_rate_hz = edacs_call_output_rate_hz;
+    rates.input_level = g_call_level_hook ? edacs_call_input_level : NULL;
+    g_call_level_reads = 0;
     dsd_rtl_stream_metrics_hooks_set(&rates);
     dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){.blast_analog = edacs_call_blast_analog});
     g_call_noise = 1U;
@@ -3299,6 +3321,55 @@ edacs_call_defaults(long drop, unsigned int rate_hz) {
     g_call_status_active = 1;
     g_call_rate_hz = rate_hz;
     g_call_unmodulated = 0;
+}
+
+/* The RF level warning during an analog call: the call loop reads the stream itself, never through getSymbol(), whose
+   symbol path publishes the stream's level every 64 symbols, so the loop publishes it once per triplet it plays. A
+   stream that reports clipping warns and toasts with the RF advice, from at most one level read per triplet the call
+   read (never one per sample), at 48 kHz and on a 24 kHz stream EDACS converts. On audio input nothing reads the
+   stream's level. */
+static int
+edacs_run_rf_level_warning_cases(void) {
+    static const unsigned int rates[2] = {48000U, 24000U};
+    int rc = 0;
+    for (int r = 0; r < 2; r++) {
+        edacs_call_defaults(8L * edacs_triplet_reads(rates[r]), rates[r]);
+        g_call_level_hook = 1;
+        const edacs_call_result call = edacs_run_analog_call(DSD_SQUELCH_MODE_LEVEL);
+        g_call_level_hook = 0;
+        const long triplets = call.reads / edacs_triplet_reads(rates[r]);
+        const char* name = r == 0 ? "rf-level" : "rf-level-converted";
+        if (g_call_level_reads <= 0 || g_call_level_reads > triplets) {
+            DSD_FPRINTF(stderr, "  %s: %ld level reads over %ld stream reads (%ld triplets)\n", name,
+                        g_call_level_reads, call.reads, triplets);
+        }
+        rc |= edacs_expect(call.released && triplets >= 8L, name, "call", "the call plays and ends on its squelch");
+        rc |= edacs_expect(g_call_level_reads > 0 && g_call_level_reads <= triplets, name, "reads",
+                           "the call reads the stream's level once per triplet at most");
+        rc |= edacs_expect(g_state.input_level.status == DSD_INPUT_LEVEL_CLIPPING
+                               && g_state.input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8,
+                           name, "level", "the call publishes the stream's level");
+        rc |= edacs_expect(g_state.input_level_last_toast_time != 0
+                               && g_state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING
+                               && g_state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8
+                               && strstr(g_state.ui_msg, "lower RF gain") != NULL,
+                           name, "warning", "clipping on the voice channel warns and toasts the RF advice");
+    }
+
+    edacs_reset_audio_hook_state();
+    dsd_rtl_stream_metrics_hooks levels;
+    DSD_MEMSET(&levels, 0, sizeof(levels));
+    levels.input_level = edacs_call_input_level;
+    dsd_rtl_stream_metrics_hooks_set(&levels);
+    g_call_level_reads = 0;
+    g_tcp_signal = EDACS_TCP_DOTTING;
+    g_tcp_fail_at = 4 * 2880;
+    edacs_run_tcp_analog_call(48000, DSD_TRUNK_TUNE_RESULT_OK);
+    rc |= edacs_expect(g_call_level_reads == 0, "rf-level-audio", "reads", "a call on audio input reads no RF level");
+    dsd_rtl_stream_metrics_hooks_set(NULL);
+    dsd_state_ext_free_all(&g_state);
+    edacs_reset_audio_hook_state();
+    return rc;
 }
 
 /* Issue #518 B10: an analog call on an RTL input asks for the stream's voice lane before its tune, so every sample of
@@ -3988,6 +4059,8 @@ edacs_run_no_stream_case(unsigned int rate_hz, int mode, const char* name) {
     dsd_rtl_stream_metrics_hooks rates;
     DSD_MEMSET(&rates, 0, sizeof(rates));
     rates.output_rate_hz = edacs_call_output_rate_hz;
+    rates.input_level = edacs_call_input_level;
+    g_call_level_reads = 0;
     dsd_rtl_stream_metrics_hooks_set(&rates);
     dsd_udp_audio_hooks_set((dsd_udp_audio_hooks){.blast_analog = edacs_call_blast_analog});
     g_call_noise = 1U;
@@ -4021,6 +4094,10 @@ edacs_run_no_stream_case(unsigned int rate_hz, int mode, const char* name) {
             : (uint64_t)(edacs_gate_hold_samples(EDACS_ANALOG_RATE_HZ) * 1000U / (size_t)EDACS_ANALOG_RATE_HZ);
     rc |= edacs_expect(outage_ms + 5U >= hang_ms && outage_ms < 20000U, name, "paced",
                        "the time without a stream, not the reads, pays for the silent samples");
+    /* Four triplets of the call carry the stream's samples; every later one holds silence for the missing stream, and
+       the stream's level, which stands where the stream left it, is not read for those. */
+    rc |= edacs_expect(g_call_level_reads <= 4L, name, "input-level",
+                       "no RF level is published for the silence a missing stream plays");
     if (rc != 0) {
         DSD_FPRINTF(stderr, "  %s: asks %d no-stream %d plain-after-drop %d reads %ld outage %llu ms (hang %llu ms)\n",
                     name, g_no_stream_asks, g_no_stream_returned, g_plain_reads_after_drop, (long)g_rtl_read_count,
@@ -4371,6 +4448,7 @@ main(void) {
     rc |= edacs_run_rtl_rate_switch_case();
     rc |= edacs_run_tune_completion_race_case();
     rc |= edacs_run_voice_lane_request_cases();
+    rc |= edacs_run_rf_level_warning_cases();
     rc |= edacs_run_voice_lane_level_cases();
     rc |= edacs_run_voice_lane_fallback_cases();
     rc |= edacs_run_analog_gap_case(48000U);

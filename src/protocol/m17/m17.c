@@ -3175,9 +3175,7 @@ static void
 m17_str_update_input_power(m17_str_ctx* ctx) {
     dsd_input_level_snapshot snapshot;
     if (ctx->opts->audio_in_type == AUDIO_IN_RTL) {
-        if (dsd_rtl_stream_metrics_hook_input_level(&snapshot) == 0 && snapshot.sample_count > 0U) {
-            dsd_input_level_publish(ctx->opts, ctx->state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
-        }
+        dsd_input_level_publish_radio(ctx->opts, ctx->state);
         return;
     }
     if (dsd_input_level_metrics_from_pcm_i16(ctx->voice1, (size_t)ctx->nsam, 1U, DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)

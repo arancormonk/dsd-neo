@@ -676,3 +676,14 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
         opts->last_input_warn_time = decode_now;
     }
 }
+
+void
+dsd_input_level_publish_radio(dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || opts->audio_in_type != AUDIO_IN_RTL) {
+        return;
+    }
+    dsd_input_level_snapshot snapshot;
+    if (dsd_rtl_stream_metrics_hook_input_level(&snapshot) == 0 && snapshot.sample_count > 0U) {
+        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
+    }
+}
