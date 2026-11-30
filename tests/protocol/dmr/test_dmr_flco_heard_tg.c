@@ -14,6 +14,9 @@
  * - Capacity Plus FID 0x10 FLCO 0x04 (8-bit group) only on a carrier checked messages named Capacity Plus.
  * - Capacity Max FID 0x10 FLCO 0x10 only on a carrier a checked Tier III system code named.
  *
+ * A Capacity Plus or XPT branding an earlier system left blocks a standard LC's proof only while no current checked
+ * message names the carrier's system, and a checked Tier III system code clears it.
+ *
  * Embedded LCs, grants and voice syncs never prove a group, unit-to-unit calls are never noted, and a terminator
  * promotes only the open transmission on its own slot that it names.
  */
@@ -30,6 +33,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_trunk_sm.h>
+#include <dsd-neo/protocol/dmr/dmr_utils_api.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdint.h>
@@ -435,6 +439,124 @@ capplus_group(void) {
     free(opts);
 }
 
+/* A Capacity Plus channel status CSBK (opcode 0x3E, FID 0x10) in one block naming rest LSN 5, its CRC passed: it
+   brands the site "Cap+ ". */
+static void
+capplus_status(dsd_opts* opts, dsd_state* state) {
+    uint8_t bits[196];
+    uint8_t bytes[24];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    DSD_MEMSET(bytes, 0, sizeof(bytes));
+    bytes[0] = 0x3EU;
+    bytes[1] = 0x10U;
+    write_bits(bits, 0U, 0x3EU, 8U);
+    write_bits(bits, 8U, 0x10U, 8U);
+    write_bits(bits, 16U, 3U, 2U); // first and last block
+    write_bits(bits, 19U, 5U, 5U);
+    dmr_cspdu(opts, state, bits, bytes, 1U, 0U);
+}
+
+/* One Hamming(17,12,3) row of a short LC: @p data's 12 bits and their parity. */
+static void
+slc_row(uint8_t out[17], const uint8_t data[12]) {
+    DSD_MEMCPY(out, data, 12U);
+    out[12] = out[0] ^ out[1] ^ out[2] ^ out[3] ^ out[6] ^ out[7] ^ out[9];
+    out[13] = out[0] ^ out[1] ^ out[2] ^ out[3] ^ out[4] ^ out[7] ^ out[8] ^ out[10];
+    out[14] = out[1] ^ out[2] ^ out[3] ^ out[4] ^ out[5] ^ out[8] ^ out[9] ^ out[11];
+    out[15] = out[0] ^ out[1] ^ out[4] ^ out[5] ^ out[7] ^ out[10];
+    out[16] = out[0] ^ out[1] ^ out[2] ^ out[5] ^ out[6] ^ out[8] ^ out[11];
+}
+
+/* A P_SYS_PARMS short LC (opcode 3) naming Tier III system code @p syscode, its Hamming rows, column parity and CRC-8
+   passing, fed as the four CACH fragments that carry it. */
+static void
+p_sys_parms(dsd_opts* opts, dsd_state* state, uint16_t syscode) {
+    static const uint8_t tact[4][7] = {
+        {0, 0, 0, 0, 0, 0, 0},
+        {0, 0, 0, 1, 0, 1, 1},
+        {0, 0, 1, 0, 1, 1, 0},
+        {0, 0, 1, 1, 1, 0, 1},
+    };
+    static const uint8_t lcss[4] = {1U, 3U, 3U, 2U};
+    uint8_t data[36];
+    DSD_MEMSET(data, 0, sizeof(data));
+    write_bits(data, 0U, 0x3U, 4U);
+    write_bits(data, 4U, syscode, 14U);
+    unsigned nonce = 0U;
+    for (; nonce <= 0xFFU; nonce++) {
+        write_bits(data, 28U, nonce, 8U);
+        if (crc8(data, 36U) == 0U) {
+            break;
+        }
+    }
+    assert(nonce <= 0xFFU);
+    uint8_t rows[68];
+    uint8_t raw[68];
+    DSD_MEMSET(rows, 0, sizeof(rows));
+    for (size_t row = 0; row < 3U; row++) {
+        slc_row(&rows[row * 17U], &data[row * 12U]);
+    }
+    for (size_t col = 0; col < 17U; col++) { /* the fourth row: even column parity (TS 102 361-1 B.2.1) */
+        rows[51U + col] = rows[col] ^ rows[17U + col] ^ rows[34U + col];
+    }
+    for (size_t i = 0; i < 67U; i++) {
+        raw[(i * 4U) % 67U] = rows[i];
+    }
+    raw[67] = rows[67];
+    for (size_t f = 0; f < 4U; f++) {
+        uint8_t cach[25];
+        DSD_MEMSET(cach, 0, sizeof(cach));
+        DSD_MEMCPY(cach, tact[lcss[f]], 7U);
+        DSD_MEMCPY(&cach[7], &raw[f * 17U], 17U);
+        assert(dmr_cach(opts, state, cach) == 0U);
+    }
+}
+
+/* A checked Capacity Plus status brands the site "Cap+ "; a checked P_SYS_PARMS then names the carrier Tier III, with
+   or without a carrier boundary between them (which resets the received identity and keeps the branding). The
+   branding no longer stands for the carrier: it is cleared, and a checked FID 0 group header proves its group as DMR. */
+static void
+tier3_after_capplus_status(void) {
+    dsd_opts* opts = new_opts();
+    for (int boundary = 0; boundary <= 1; boundary++) {
+        dsd_state* state = new_state();
+        capplus_status(opts, state);
+        assert(strcmp(state->dmr_branding_sub, "Cap+ ") == 0);
+        if (boundary) {
+            dsd_rxid_reset(state);
+        }
+        p_sys_parms(opts, state, 0x1234U);
+        assert(dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3);
+        assert(state->dmr_branding_sub[0] == '\0');
+        run_lc(opts, state, LC_HEADER, 0, 0x00U, 0x00U, 100U, 0x456U);
+        assert(proved(state, 0U, DSD_HEARD_TG_DMR, 100U));
+        free_state(state);
+    }
+    free(opts);
+}
+
+/* The branding counts only while no current checked message names the carrier's system: a carrier checked messages
+   name Tier III or Connect Plus (whose short LCs set no branding) proves a standard group LC whatever branding an
+   earlier system left. */
+static void
+current_system_outranks_branding(void) {
+    dsd_opts* opts = new_opts();
+    dsd_state* state = new_state();
+    DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "%s", "Cap+ ");
+    dsd_rxid_note_dmr_t3_syscode(state, 0x1234U);
+    run_lc(opts, state, LC_HEADER, 0, 0x00U, 0x00U, 0x000321U, 0x456U);
+    assert(proved(state, 0U, DSD_HEARD_TG_DMR, 0x000321U));
+    free_state(state);
+
+    state = new_state();
+    DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "%s", "Cap+ ");
+    dsd_rxid_note_dmr_brand(state, "Connect Plus");
+    run_lc(opts, state, LC_HEADER, 0, 0x00U, 0x00U, 0x00ABCDU, 0x456U);
+    assert(proved(state, 0U, DSD_HEARD_TG_CONPLUS, 0x00ABCDU));
+    free_state(state);
+    free(opts);
+}
+
 /* Connect Plus: the 24-bit group of a standard LC, where checked messages named Connect Plus. */
 static void
 conplus_group(void) {
@@ -653,6 +775,8 @@ main(void) {
     terminator_promotes_only_its_transmission();
     grant_then_voice_sync_is_not_noted();
     capplus_group();
+    tier3_after_capplus_status();
+    current_system_outranks_branding();
     conplus_group();
     xpt_group();
     vendor_variant_needs_current_evidence();

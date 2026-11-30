@@ -8,6 +8,7 @@
 
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <stddef.h>
@@ -156,7 +157,7 @@ void dmr_ras_numbering_note_site(dsd_state* state, int follows, uint16_t syscode
  * passed Hamming(17,12,3) and its CRC-8 (C/P_SYS_PARMS), after it was handled and after its recognition was decided
  * (dmr_ras_numbering_recognise() at the start of its handler). @p syscode is the message's 14-bit system
  * code (MODEL, NET, SITE), whose raw fields the record keeps, and @p dmrla_n the user's DMRLA. The text names the
- * numbering the network uses (dmr_tiii_site_text()). */
+ * numbering the network uses (dmr_tiii_site_text()). It also clears the vendor branding (dsd_state::dmr_branding_sub). */
 static inline void
 dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) {
     const dmr_tiii_code code = dmr_tiii_decode_syscode(syscode);
@@ -171,6 +172,9 @@ dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) 
     dmr_tiii_site_text(note.text, sizeof(note.text), syscode, dmrla_n,
                        dsd_rxid_dmr_t3_is_capmax(state, code.model, code.net));
     dsd_rxid_note_dmr_site(state, (uint8_t)DSD_RXID_DMR_TRUNK_TIER3, 1, code.net, code.site, code.model, note.text);
+    /* The carrier is Tier III: a Capacity Plus, Connect Plus or XPT branding an earlier system left no longer
+       applies. */
+    state->dmr_branding_sub[0] = '\0';
     if (dsd_signal_search_is_running(state)) {
         dsd_signal_search_note_site(state, &note);
     }

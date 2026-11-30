@@ -15169,7 +15169,8 @@ the message passed its own check, with that message's values, an unchanged repea
   before the burst is dispatched), an MS data burst's slot type only once the lock takes it (`dmr_data.c`); the Tier III
   system code and site (raw network, site and model, and the text) at `dmr_tiii_note_search_site()` (C_ALOHA with a
   genuine CRC, Capacity Max's FID 0x10 one included, C/P_SYS_PARMS short LCs), which notes the record whether or not a
-  search runs; the control channel at C_ALOHA and C_SYS_PARMS. Connect Plus site (its 12-bit network, short LC bits
+  search runs and clears the vendor branding (`dmr_branding_sub`) an earlier system left; the control channel at
+  C_ALOHA and C_SYS_PARMS. Connect Plus site (its 12-bit network, short LC bits
   4..15, and 8-bit site) and brand from its control (0xA, with the control channel) and traffic (0x9) short LCs and the
   brand from its CSBKs; Capacity Plus rest LSN and brand from the channel status CSBK 0x3E and the voice LC, its site
   (`dmr_cap_plus_note_site()`) and brand from the checked neighbour CSBK 0x3B (own site, bits 25..28), and rest LSN,
@@ -15686,8 +15687,10 @@ Private per-protocol modules worth knowing about:
   system again or a carrier boundary resets the record; a stale Tier III record reads as DMR either way. FLCO 0x00 under FID 0, a Kenwood scrambler LC or Hytera FID 0x68 is DMR (no trunking system or
   Tier III) or Connect Plus with its 24-bit target, and Hytera XPT with its 16-bit target only while the XPT layout
   the LC was read with (`dmr_address_layout_of()`) and the checked XPT evidence agree (either alone proves nothing); a
-  Capacity Plus carrier's standard LC proves nothing, and so does one read with the standard layout while the display
-  branding still names Capacity Plus or XPT (a trunk-scan revisit restores it before fresh evidence arrives). FID 0x10 FLCO 0x04 is Capacity Plus (its 8-bit group) on a carrier checked
+  Capacity Plus carrier's standard LC proves nothing, and so does one read with the standard layout on a carrier no
+  current checked message names while the display branding still names Capacity Plus or XPT (a trunk-scan revisit
+  restores it before fresh evidence arrives); once a checked message names the carrier's system, that system decides,
+  and a checked Tier III system code clears the branding. FID 0x10 FLCO 0x04 is Capacity Plus (its 8-bit group) on a carrier checked
   messages named Capacity Plus, a rest LSN of the same checked LC included; FID 0x10 FLCO 0x10 (a group voice user with
   FLCO bit 0x10 set, the form Motorola's embedded LC takes as its RAS marker, seen on Capacity Plus as on Capacity Max
   carriers, so not a Capacity Max feature; no capture shows it in a header or terminator) is DMR on a checked Tier III
