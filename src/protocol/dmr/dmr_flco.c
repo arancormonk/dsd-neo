@@ -331,7 +331,7 @@ dmr_flco_detect_hytera_xpt(dmr_flco_ctx* ctx) {
     if (ctx->flco == 0x09 && ctx->fid == 0x68 && dmr_flco_crc_checked(ctx)) {
         DSD_SNPRINTF(ctx->state->dmr_branding, sizeof(ctx->state->dmr_branding), "%s", "  Hytera");
         DSD_SNPRINTF(ctx->state->dmr_branding_sub, sizeof(ctx->state->dmr_branding_sub), "XPT ");
-        dsd_rxid_note_dmr_brand(ctx->state, "Hytera XPT");
+        dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     }
 }
 
@@ -1637,7 +1637,7 @@ dmr_flco_prepare_regular_state(dmr_flco_ctx* ctx) {
     // before the change test below, so an unchanged repeat proves it again.
     if (ctx->restchannel != -1 && dmr_flco_crc_checked(ctx)) {
         dsd_rxid_note_dmr_rest_lsn(ctx->state, (uint16_t)ctx->restchannel);
-        dsd_rxid_note_dmr_brand(ctx->state, "Capacity Plus");
+        dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
     }
     // The rest LSN steers Cap+ following (the release destination, the no-carrier return), so it is taken only from an
     // LC whose own check passed; clean FEC does not vouch for the payload. Under -F a RAS-accepted LC counts as checked,
@@ -2570,13 +2570,15 @@ dmr_slco_tg_hold_not_on_slot(const dsd_state* state) {
    names it otherwise (issue #799 F10, L1). */
 static void
 dmr_slco_note_cap_plus_site(dsd_state* state, const dmr_slco_data* data) {
+    char text[32] = "";
     if (data->cap_reserved == 0U) {
-        dmr_cap_plus_note_site(state, data->capsite);
+        dmr_cap_plus_note_site(state, data->capsite, text,
+                               sizeof(text)); // before the rest LSN: a new site drops the old
     }
     if (dmr_flco_cap_plus_rest_lsn(data->restchannel) > 0) {
         dsd_rxid_note_dmr_rest_lsn(state, data->restchannel);
     }
-    dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, text);
 }
 
 static void
@@ -2586,7 +2588,7 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
                  (unsigned)data->con_siteid);
     dsd_rxid_note_dmr_site(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, 1, data->con_netid, data->con_siteid, 0U,
                            text);
-    dsd_rxid_note_dmr_brand(state, "Connect Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, text);
 }
 
 /* The short LC opcode 0xF is "Manufacturer Selectable" (TS 102 361-4 Table B.2), and Capacity Max sends it too, on
@@ -2636,8 +2638,8 @@ dmr_slco_handle_xpt(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data)
                 data->xpt_hash);
     dmr_sm_note_xpt_site(opts, state); // a completed XPT SLCO (Hamming and CRC-8): no control channel
     DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "XPT ");
-    dsd_rxid_note_dmr_brand(state, "Hytera XPT");
     dsd_rxid_note_dmr_xpt_free_lcn(state, data->xpt_free);
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     DSD_SNPRINTF(state->dmr_site_parms, sizeof(state->dmr_site_parms), "Free LCN - %d ", data->xpt_free);
 
     if (state->tg_hold != 0 && opts->trunk_enable == 1 && state->dmrburstL == 16 && state->dmrburstR == 16

@@ -215,14 +215,22 @@ Generated (do not edit/commit):
     `dsd_engine_signal_search_target()` validates an action
     against the live coordinator without acting and gives the frequency it acts on;
     `dsd_engine_signal_search_notice()` shows a refusal decided outside the coordinator in
-    the running session's status. The coordinator keeps the visit's checked site record
-    (`dsd_engine_signal_search_site()`, installed as the runtime site hook): it accepts notes
-    only while a visit is receiving and no input interruption stands, clears the record in
-    `search_visit_candidate()` at each landing (nothing from the span or an earlier visit
-    survives) and when the hit's identified protocol changes to another, and copies its formatted
-    text into `hit.site` while the record's protocol is the hit's ("NXDN" for NXDN48/NXDN96; a
-    site noted before identification waits for it), publishing the hit when the text changes,
-    so a final broadcast before silence reaches the live status and the ended hit. Decoder state
+    the running session's status. The coordinator keeps the visit's checked site records, one per
+    protocol family (P25, DMR, NXDN, TETRA: `search_site_family()`), from
+    `dsd_engine_signal_search_site()`, installed as the runtime site hook: it accepts notes
+    only while a visit is receiving and no input interruption stands, puts each in its own family's
+    record (so a broadcast of another protocol never replaces the shown site, issue #950), clears
+    all in `search_visit_candidate()` at each landing (nothing from the span or an earlier visit
+    survives) and, at every admitted evidence report (`search_identified_protocol()`), every
+    family's but the reporting one's (a TETRA withdrawal excepted: it lasts until the next landing and holds back only a
+    TETRA detection's site and access code), and copies the hit's family's formatted text into `hit.site`
+    while it is the hit's protocol's ("NXDN" for NXDN48/NXDN96; a site noted before
+    identification waits for it), publishing the hit when the text changes, so a final broadcast
+    before silence reaches the live status and the ended hit. A DMR note names its trunking system
+    (`dmr_trunk`): DMR protocol code sends the vendor systems' notes from
+    `dmr_note_vendor_system()`, the one place a checked Capacity Plus, Connect Plus or XPT message
+    notes its brand to the received identity, with the site text it named or none; one with none
+    empties a DMR record of another system (`dsd_signal_search_site_apply()`). Decoder state
     (`p2_wacn`, `p2_sysid`, `p2_cc`, RFSS/site, `dmr_t3_syscode`) is never written from the site record
     (`ENGINE_SIGNAL_SEARCH`, `APP_SIGNAL_SEARCH_PROVENANCE`). The session's own P25 site is restored at every
     departure instead (issue #804): Start saves a `dsd_p25_site_snapshot` after the preset (the code and its hand-set

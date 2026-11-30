@@ -86,7 +86,7 @@ static void
 dmr_csbk_brand_xpt(dsd_state* state) {
     if (dmr_csbk_crc_checked(state)) {
         DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "XPT ");
-        dsd_rxid_note_dmr_brand(state, "Hytera XPT");
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     }
 }
 
@@ -1850,8 +1850,9 @@ dmr_cspdu_cap_plus_handle_3b(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bi
     DSD_FPRINTF(stderr, "%s", KYEL);
     DSD_FPRINTF(stderr, " Capacity Plus Site: %d - Adjacent Sites\n  ", site);
     if (dmr_csbk_crc_checked(state)) {
-        dmr_cap_plus_note_site(state, site);
-        dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+        char text[32];
+        dmr_cap_plus_note_site(state, site, text, sizeof(text));
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, text);
     }
     DSD_MEMSET(nl, 0, sizeof(nl));
     DSD_MEMSET(nr, 0, sizeof(nr));
@@ -1960,7 +1961,7 @@ dmr_cspdu_cap_plus_3e_sync_rest(const dsd_opts* opts, dsd_state* state, const dm
         if (rest_valid) {
             dsd_rxid_note_dmr_rest_lsn(state, ctx->rest_channel);
         }
-        dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
     }
     if (!rest_valid) {
         return;
@@ -2548,7 +2549,7 @@ dmr_cspdu_con_plus_set_branding(dsd_state* state) {
     state->dmr_mfid = 0x06;
     DSD_SNPRINTF(state->dmr_branding, sizeof(state->dmr_branding), "%s", "Motorola");
     DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "Con+ ");
-    dsd_rxid_note_dmr_brand(state, "Connect Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, NULL);
 }
 
 static void

@@ -1481,6 +1481,58 @@ site_text_is(const dsd_signal_search_site* record, const char* want) {
     return strcmp(text, want) == 0;
 }
 
+/* A DMR note of trunking system @p trunk, with the site @p text ("" for none). */
+static dsd_signal_search_site_note
+dmr_system_note(uint8_t trunk, const char* text) {
+    dsd_signal_search_site_note note = {0};
+    note.kind = DSD_SEARCH_SITE_NOTE_DMR;
+    note.dmr_trunk = trunk;
+    DSD_SNPRINTF(note.text, sizeof(note.text), "%s", text);
+    return note;
+}
+
+/* Issue #950: a DMR note names its trunking system. One with a site replaces the record; one with none empties a DMR
+   record of another system and changes nothing else: the site of its own system, an empty record, a record of another
+   protocol and a withdrawn TETRA record all stay. A note naming no system, or a Tier III one with no site, is no note. */
+static void
+test_site_record_dmr_systems(void) {
+    static const char tiii[] = "TIII Small \xC2\xB7 Net 13 \xC2\xB7 Site 4 \xC2\xB7 SYS 1183";
+    static const char cap[] = "Cap+ \xC2\xB7 Site 2";
+    dsd_signal_search_site record;
+    dsd_signal_search_site_clear(&record);
+    dsd_signal_search_site_note note = dmr_system_note(DSD_RXID_DMR_TRUNK_TIER3, tiii);
+    assert(dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, tiii));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, cap);
+    assert(dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, cap));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, "");
+    assert(!dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, cap));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_XPT, "");
+    assert(dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, "") && record.protocol[0] == '\0');
+    assert(!dsd_signal_search_site_apply(&record, &note));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_CONNECT_PLUS, "Con+ \xC2\xB7 Net 3 \xC2\xB7 Site 5");
+    assert(dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, note.text));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_TIER3, tiii);
+    assert(dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, tiii));
+    // No system, an unknown one, or a Tier III note with no site: no note.
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_NONE, cap);
+    assert(!dsd_signal_search_site_apply(&record, &note));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_XPT + 1U, "");
+    assert(!dsd_signal_search_site_apply(&record, &note));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_TIER3, "");
+    assert(!dsd_signal_search_site_apply(&record, &note) && site_text_is(&record, tiii));
+    // A site-less note leaves a record of another protocol alone, a withdrawn TETRA one included.
+    dsd_signal_search_site_clear(&record);
+    dsd_signal_search_site_note p25 = p25_network_note(0xBEE00, 0x1A3);
+    assert(dsd_signal_search_site_apply(&record, &p25));
+    note = dmr_system_note(DSD_RXID_DMR_TRUNK_XPT, "");
+    assert(!dsd_signal_search_site_apply(&record, &note) && strcmp(record.protocol, "P25") == 0);
+    dsd_signal_search_site_clear(&record);
+    dsd_signal_search_site_note withdraw = {0};
+    withdraw.kind = DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW;
+    assert(dsd_signal_search_site_apply(&record, &withdraw) && record.withdrawn);
+    assert(!dsd_signal_search_site_apply(&record, &note) && record.withdrawn);
+}
+
 /* The checked site record joins notes by the SYSID each one advertises and replaces itself on a new system. */
 static void
 test_site_record_binding(void) {
@@ -1524,7 +1576,8 @@ test_site_record_binding(void) {
     assert(site_text_is(&record, "WACN BEE00 \xC2\xB7 SYS 2B4"));
     // Another protocol's note replaces the record; DMR and NXDN notes are whole identities.
     dsd_signal_search_site_note dmr = {0};
-    dmr.kind = DSD_SEARCH_SITE_NOTE_DMR_TIII;
+    dmr.kind = DSD_SEARCH_SITE_NOTE_DMR;
+    dmr.dmr_trunk = DSD_RXID_DMR_TRUNK_TIER3;
     assert(!dsd_signal_search_site_apply(&record, &dmr)); // no text, no identity
     DSD_SNPRINTF(dmr.text, sizeof(dmr.text), "%s", "TIII Small \xC2\xB7 Net 12 \xC2\xB7 Site 3.1 \xC2\xB7 SYS 0A3F");
     assert(dsd_signal_search_site_apply(&record, &dmr));
@@ -2762,7 +2815,8 @@ test_refused_probe_actions(dsd_opts* o, dsd_state* s, const dsd_signal_search_co
 static dsd_signal_search_site_note
 dmr_site_note(const char* text) {
     dsd_signal_search_site_note note = {0};
-    note.kind = DSD_SEARCH_SITE_NOTE_DMR_TIII;
+    note.kind = DSD_SEARCH_SITE_NOTE_DMR;
+    note.dmr_trunk = DSD_RXID_DMR_TRUNK_TIER3;
     DSD_SNPRINTF(note.text, sizeof(note.text), "%s", text);
     return note;
 }
@@ -5814,6 +5868,7 @@ main(void) {
     test_status_names_running_range(o, s, &config);
     test_avoid_by_frequency(o, s, &config);
     test_site_record_binding();
+    test_site_record_dmr_systems();
     test_site_notes_on_detection(o, s, &config);
     test_call_tuple_on_detection(o, s, &config);
     test_access_note_on_detection(o, s, &config);

@@ -27,6 +27,7 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
+#include <dsd-neo/runtime/signal_search.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -50,11 +51,15 @@ search_running(const dsd_state* state) {
 static int g_notes;
 static dsd_signal_search_site_note g_note;
 
+/* The visit's DMR site record, joined from the notes as the search coordinator joins them. */
+static dsd_signal_search_site g_record;
+
 static void
 capture_site(const dsd_state* state, const dsd_signal_search_site_note* note) {
     (void)state;
     ++g_notes;
     g_note = *note;
+    (void)dsd_signal_search_site_apply(&g_record, note);
 }
 
 static int
@@ -380,6 +385,34 @@ slco_xpt(dsd_opts* opts, dsd_state* state, int free_lcn, int corrupt) {
     put_bits(payload, 12, (uint32_t)free_lcn, 4);
     put_bits(payload, 16, 1, 4);
     slco_send(opts, state, payload, corrupt);
+}
+
+/* A Hytera XPT adjacent site CSBK (opcode 0x0B, FID 0x68), its CRC passed. */
+static void
+xpt_adjacent(dsd_opts* opts, dsd_state* state) {
+    uint8_t bits[196];
+    uint8_t bytes[24];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    DSD_MEMSET(bytes, 0, sizeof(bytes));
+    bytes[0] = 0x0B;
+    bytes[1] = 0x68;
+    put_bits(bits, 0, 0x0B, 8);
+    put_bits(bits, 8, 0x68, 8);
+    dmr_cspdu(opts, state, bits, bytes, 1U, 0U);
+}
+
+/* A Connect Plus CSBK (FID 0x06) of opcode @p opcode with an empty payload, its CRC passed. */
+static void
+con_plus_csbk(dsd_opts* opts, dsd_state* state, int opcode) {
+    uint8_t bits[196];
+    uint8_t bytes[24];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    DSD_MEMSET(bytes, 0, sizeof(bytes));
+    bytes[0] = (uint8_t)opcode;
+    bytes[1] = 0x06;
+    put_bits(bits, 0, (uint32_t)opcode, 8);
+    put_bits(bits, 8, 0x06, 8);
+    dmr_cspdu(opts, state, bits, bytes, 1U, 0U);
 }
 
 /* What a checked Tier III site message notes: the system code, the raw network and site, and the text. */
@@ -2145,6 +2178,190 @@ test_aloha_needs_last_block(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+#define DOT_950 " \xC2\xB7 "
+
+/* The site the joined record shows. */
+static int
+expect_record(const char* tag, const char* want) {
+    char text[96];
+    (void)dsd_signal_search_site_format(&g_record, text, sizeof(text));
+    return expect_text(tag, text, want);
+}
+
+/* A fresh carrier whose checked P_SYS_PARMS named a Tier III site, the record showing it. */
+static int
+tier3_carrier(dsd_opts* opts, dsd_state* state) {
+    clear_record(state);
+    dsd_signal_search_site_clear(&g_record);
+    slco_sys_parms(opts, state, 3, 0);
+    return expect_record("tier iii site first", "TIII Small" DOT_950 "Net 13" DOT_950 "Site 4" DOT_950 "SYS 1183");
+}
+
+typedef void (*vendor_message_fn)(dsd_opts*, dsd_state*);
+
+static void
+m_cap_neighbours(dsd_opts* o, dsd_state* s) {
+    cap_plus_neighbours(o, s, 9);
+}
+
+static void
+m_cap_status(dsd_opts* o, dsd_state* s) {
+    cap_plus_status(o, s, 5);
+}
+
+static void
+m_cap_lc(dsd_opts* o, dsd_state* s) {
+    cap_plus_lc(o, s, 9, 1U);
+}
+
+static void
+m_con_control(dsd_opts* o, dsd_state* s) {
+    slco_con_plus(o, s, 0xA, 3, 5);
+}
+
+static void
+m_con_traffic(dsd_opts* o, dsd_state* s) {
+    slco_con_plus(o, s, 0x9, 3, 5);
+}
+
+static void
+m_con_adjacent(dsd_opts* o, dsd_state* s) {
+    con_plus_csbk(o, s, 0x01);
+}
+
+static void
+m_con_voice_grant(dsd_opts* o, dsd_state* s) {
+    con_plus_csbk(o, s, 0x03);
+}
+
+static void
+m_con_data_grant(dsd_opts* o, dsd_state* s) {
+    con_plus_csbk(o, s, 0x06);
+}
+
+static void
+m_con_termination(dsd_opts* o, dsd_state* s) {
+    con_plus_csbk(o, s, 0x0C);
+}
+
+static void
+m_xpt_status(dsd_opts* o, dsd_state* s) {
+    xpt_site_status(o, s, 6);
+}
+
+static void
+m_xpt_adjacent(dsd_opts* o, dsd_state* s) {
+    xpt_adjacent(o, s);
+}
+
+static void
+m_xpt_alert(dsd_opts* o, dsd_state* s) {
+    xpt_call_alert(o, s, 7, 1U);
+}
+
+static void
+m_xpt_short_lc(dsd_opts* o, dsd_state* s) {
+    slco_xpt(o, s, 8, 0);
+}
+
+/* Issue #950: every checked message that names a vendor trunking system makes one signal search site note of that
+   system, with the site it names as the received identity shows it, or none. After a Tier III site, one naming a site
+   shows that site and one naming none clears the Tier III site; a site-less one of the system already shown keeps its
+   site. A message whose check failed, or that -F accepted as RAS, makes none. */
+static int
+test_vendor_system_notes(dsd_opts* opts, dsd_state* state) {
+    static const struct {
+        const char* tag;
+        vendor_message_fn send;
+        uint8_t trunk;
+        const char* site;
+    } k_messages[] = {
+        {"cap+ 0x3b", m_cap_neighbours, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, "Cap+" DOT_950 "Site 9"},
+        {"cap+ 0x3e", m_cap_status, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, ""},
+        {"cap+ voice lc", m_cap_lc, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, ""},
+        {"con+ short lc 0xa", m_con_control, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, "Con+" DOT_950 "Net 3" DOT_950 "Site 5"},
+        {"con+ short lc 0x9", m_con_traffic, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, "Con+" DOT_950 "Net 3" DOT_950 "Site 5"},
+        {"con+ csbk 0x01", m_con_adjacent, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, ""},
+        {"con+ csbk 0x03", m_con_voice_grant, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, ""},
+        {"con+ csbk 0x06", m_con_data_grant, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, ""},
+        {"con+ csbk 0x0c", m_con_termination, DSD_RXID_DMR_TRUNK_CONNECT_PLUS, ""},
+        {"xpt csbk 0x0a", m_xpt_status, DSD_RXID_DMR_TRUNK_XPT, ""},
+        {"xpt csbk 0x0b", m_xpt_adjacent, DSD_RXID_DMR_TRUNK_XPT, ""},
+        {"xpt lc 0x09", m_xpt_alert, DSD_RXID_DMR_TRUNK_XPT, ""},
+        {"xpt short lc", m_xpt_short_lc, DSD_RXID_DMR_TRUNK_XPT, ""},
+    };
+
+    int rc = 0;
+    char t[96];
+    g_search_running = 1;
+    for (size_t i = 0; i < sizeof(k_messages) / sizeof(k_messages[0]); i++) {
+        rc |= tier3_carrier(opts, state);
+        g_notes = 0;
+        k_messages[i].send(opts, state);
+        DSD_SNPRINTF(t, sizeof(t), "%s: one note", k_messages[i].tag);
+        rc |= expect_int(t, g_notes, 1);
+        DSD_SNPRINTF(t, sizeof(t), "%s: its system", k_messages[i].tag);
+        rc |= expect_int(t, g_note.dmr_trunk, k_messages[i].trunk);
+        DSD_SNPRINTF(t, sizeof(t), "%s: its site", k_messages[i].tag);
+        rc |= expect_text(t, g_note.text, k_messages[i].site);
+        DSD_SNPRINTF(t, sizeof(t), "%s: the hit's site", k_messages[i].tag);
+        rc |= expect_record(t, k_messages[i].site);
+    }
+
+    // The issue's sequence: a Tier III site, a Capacity Plus status, then its short LC naming site 2.
+    rc |= tier3_carrier(opts, state);
+    cap_plus_status(opts, state, 5);
+    rc |= expect_record("issue 950: the status clears the tier iii site", "");
+    slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= expect_record("issue 950: the short lc names site 2", "Cap+" DOT_950 "Site 2");
+    rc |= expect_text("issue 950: as the received identity shows it", state->rx_id.dmr_site_text,
+                      "Cap+" DOT_950 "Site 2");
+    // A site-less message of the same system keeps it; a Tier III site replaces it.
+    cap_plus_status(opts, state, 5);
+    rc |= expect_record("same system without a site keeps it", "Cap+" DOT_950 "Site 2");
+    slco_sys_parms(opts, state, 3, 0);
+    rc |= expect_record("tier iii again", "TIII Small" DOT_950 "Net 13" DOT_950 "Site 4" DOT_950 "SYS 1183");
+
+    // Two Capacity Plus sites in turn, each naming its rest channel: the received identity keeps the rest channel the
+    // new site named (the site is noted first, and a new site drops the old site's).
+    clear_record(state);
+    slco_cap_plus(opts, state, 3, 1, 0);
+    slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= expect_int("new cap+ site keeps its own rest lsn",
+                     (state->rx_id.valid & DSD_RXID_DMR_REST_LSN) != 0U ? state->rx_id.dmr_rest_lsn : -1, 4);
+
+    // Right after a fresh Tier III site the short LC 0xF is not Capacity Plus (#957): no note, the site stays.
+    rc |= tier3_carrier(opts, state);
+    g_notes = 0;
+    slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= expect_int("short lc 0xf on a fresh tier iii carrier notes nothing", g_notes, 0);
+
+    // Failed checks and RAS acceptance name nothing.
+    rc |= tier3_carrier(opts, state);
+    g_notes = 0;
+    cap_plus_lc(opts, state, 9, 0U);
+    slco_cap_plus(opts, state, 4, 2, 1);
+    state->currentslot = 1;
+    state->event_crc_invalid[1] = DSD_CRC_RAS_UNVERIFIED;
+    cap_plus_status(opts, state, 5);
+    state->event_crc_invalid[1] = 0;
+    state->currentslot = 0;
+    rc |= expect_int("unchecked vendor messages note nothing", g_notes, 0);
+    rc |= expect_record("unchecked vendor messages keep the site",
+                        "TIII Small" DOT_950 "Net 13" DOT_950 "Site 4" DOT_950 "SYS 1183");
+
+    // Without a search the received identity still takes the brand, and nothing is noted.
+    clear_record(state);
+    g_search_running = 0;
+    g_notes = 0;
+    cap_plus_status(opts, state, 5);
+    rc |= expect_int("no search, no note", g_notes, 0);
+    rc |= expect_text("no search, the brand still", state->rx_id.dmr_brand, "Capacity Plus");
+    g_search_running = 1;
+    clear_record(state);
+    return rc;
+}
+
 int
 main(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -2164,7 +2381,7 @@ main(void) {
 
     aloha(opts, state, 1);
     rc |= expect_int("crc-valid aloha notes once", g_notes, 1);
-    rc |= expect_int("aloha note kind", g_note.kind, DSD_SEARCH_SITE_NOTE_DMR_TIII);
+    rc |= expect_int("aloha note kind", g_note.kind, DSD_SEARCH_SITE_NOTE_DMR);
     rc |= expect_text("aloha note text", g_note.text, "TIII Small \xC2\xB7 Net 13 \xC2\xB7 Site 4 \xC2\xB7 SYS 1183");
     rc |= expect_text("aloha site parameters agree", state->dmr_site_parms, "TIII Small:13-4;1183; ");
     g_notes = 0;
@@ -2223,6 +2440,7 @@ main(void) {
 
     rc |= test_received_identity(opts, state);
     rc |= test_opcode15_needs_motorola_vendor_byte(opts, state);
+    rc |= test_vendor_system_notes(opts, state);
     rc |= test_site_numbers(opts, state);
     rc |= test_capmax_numbering_evidence(opts, state);
     rc |= test_sys_parms_feed_network_baseline(opts, state);

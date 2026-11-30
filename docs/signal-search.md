@@ -330,16 +330,31 @@ C_SYS_PARMS/P_SYS_PARMS short LC that passed its checks, read as
 **TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101** on a network recognised as
 Motorola Capacity Max, from its Motorola C_ALOHA or from the RAS signature its base
 station sends: see `-D` in `docs/cli.md`; until then the site reads with the standard
-numbers); or the NXDN location of a CRC-checked site,
+numbers); a DMR Capacity Plus or Connect Plus site as the Site sheet shows it,
+**Cap+ · Site 2** from a Capacity Plus neighbour list or short LC, or
+**Con+ · Net 3 · Site 5** from a Connect Plus short LC; or the NXDN location of a CRC-checked site,
 service or control channel message once the transmission is confirmed, read as
 **Site 12 · Sys 3**. A P25 RFSS status joins only the system its SYSID names, and a
-network status of another system replaces what was shown. Voice link control (whose
+network status of another system replaces what was shown. A checked DMR message of
+another trunking system than the one shown replaces the site with its own, or clears it
+when it names none (a Capacity Plus channel status or voice link control, a Connect Plus
+control block, any Hytera XPT message); one of the same system that names no site keeps
+it. The search reads a DMR message's system as the decoder does: a short LC of opcode 15
+is Capacity Plus only when it carries Motorola's vendor byte, so the Capacity Max short LC
+of that opcode names nothing. Limits: a Capacity Max one for channels 0x100 to 0x10F
+carries the same byte and, on a carrier that sent no Tier III message since it was
+reached or since a pause in its signal, reads as Capacity Plus until the next Tier III
+system parameters; a change of colour code alone, or Tier III traffic that names no site
+(a channel grant or announcement), leaves a DMR site in place until a checked message
+names another; the colour code shown beside it is always the current one. Voice link control (whose
 Reed-Solomon check accepts random input), a Phase 2 broadcast let through with a failed
 CRC by `-F`, a secondary control channel or adjacent site broadcast, and any value the
 decoder keeps from earlier, from a hard-set system or from a cache never set it. Each
 detection starts with no site, a site is shown only once the detection's protocol is
-identified and matches it, and a change to another protocol clears it; the last broadcast
-before the channel falls silent is kept on the ended detection, and in its history row.
+identified and matches it, and checked traffic of another protocol clears it. A broadcast
+of another protocol than the one shown never replaces the site shown: it waits, and shows
+if its protocol confirms next, even in the same frame. The last broadcast before the
+channel falls silent is kept on the ended detection, and in its history row.
 Without `-F`, a visit to a DMR RAS control channel that hears no voice, only control
 signalling whose CRC RAS keys, is not confirmed as DMR and shows no site.
 

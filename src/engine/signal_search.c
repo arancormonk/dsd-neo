@@ -1101,7 +1101,7 @@ search_site_of_kind(search_coord* c, int kind) {
     switch (kind) {
         case DSD_SEARCH_SITE_NOTE_P25_NETWORK:
         case DSD_SEARCH_SITE_NOTE_P25_SITE: return &c->sites[0];
-        case DSD_SEARCH_SITE_NOTE_DMR_TIII: return &c->sites[1];
+        case DSD_SEARCH_SITE_NOTE_DMR: return &c->sites[1];
         case DSD_SEARCH_SITE_NOTE_NXDN: return &c->sites[2];
         case DSD_SEARCH_SITE_NOTE_TETRA:
         case DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW: return &c->sites[3];
@@ -1335,7 +1335,7 @@ dsd_engine_signal_search_evidence_at(const dsd_state* state, const char* protoco
 static int
 search_site_sync(const dsd_state* state, int kind) {
     int family = DSD_SYNC_P25P1_POS;
-    if (kind == DSD_SEARCH_SITE_NOTE_DMR_TIII) {
+    if (kind == DSD_SEARCH_SITE_NOTE_DMR) {
         family = DSD_SYNC_DMR_BS_DATA_POS;
     } else if (kind == DSD_SEARCH_SITE_NOTE_NXDN) {
         family = DSD_SYNC_NXDN_POS;
