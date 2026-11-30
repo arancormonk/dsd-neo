@@ -1204,7 +1204,10 @@ read back, and the 2.1-second quiet time (see `docs/testing.md`). The figures un
 [Measured times and costs](#measured-times-and-costs) were taken with a local
 harness around the same rig executable, `dsd-neo_test_signal_search_rig`, on
 Release builds, playing the scenes listed there; the harness is not part of the
-repository.
+repository. `ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG` runs the same rig without `-F` on a
+synthetic RAS Capacity Max payload channel (RAS signatures and a P_SYS_PARMS short LC,
+no C_ALOHA) and checks that its site reads with the numbers as sent live, on the ended
+detection and in the history read back.
 
 Local Linux Debug measurements on 2026-10-12, RTL-SDR USB device 0 at 1.536 Msps,
 hardware gain auto, 801 channels, 16 kHz channel width and 15 dB sensitivity:

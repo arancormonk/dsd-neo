@@ -1757,6 +1757,23 @@ About 2 to 3 minutes in real time (a run stops at 180 s); the CTest TIMEOUT is 4
 
 The measured times and costs in [Signal search verification](signal-search.md#verification-and-measured-limits) were
 taken with a local harness around the same rig executable; the harness is not part of the repository.
+
+#### Signal search shows a RAS Capacity Max site as sent
+
+`ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG` (`tests/signal_search_dmr_capmax_rig_check.py`, label `scan-rig`; radio builds,
+not Windows, and numpy, else skipped) runs the same rig at the 48 kHz DSP bandwidth an app search with no TETRA range
+starts at, with no `-F`, on one Auto range. Its one transmitter is a DMR base station the test generator makes at run
+time (`--slc 3:0x2307 --ras`): a payload channel of a made-up Large model network 3, site 7, colour code 5, with a clear
+call on slot 1 whose voice LC headers and terminator carry the RAS signature, a P_SYS_PARMS short LC on every CACH and
+no C_ALOHA. The script reads the generator's symbols back from its raised-cosine audio, shapes them through the
+standard's root raised cosine at +/-1944 Hz as one circular 2.4 s loop with its phase closed, so the loop plays with
+no seam, and stops the carrier 6 s after the search lands on it. The decoder must announce the RAS it detected (so
+the run is strict), a live status of the visit must show it confirmed as DMR with the site `TIII Large · Capacity Max
+· Net 3 · Site 7 · SYS 2307`, and every status showing the hit ended, its one history row (confirmed and ended) and the
+row read back after the store is closed and opened again must show the same site under the same hit ID. A site may
+read with the standard numbering (`Net 4 · Site 8`) before the second signature; the visit's last site may not.
+Without the recognition at the P_SYS_PARMS short LC the history row reads `TIII Large · Net 4 · Site 8 · SYS 2307`
+and the case fails. About 11 s in real time; the CTest TIMEOUT is 180 s.
 `ENGINE_SIGNAL_SEARCH_RIG_LIMIT_*` check that the rig refuses a negative, overflowing, zero or over-a-day limit.
 
 #### Received tone (CTCSS) on the analog monitor
@@ -2454,6 +2471,10 @@ exactly there), CACH and sync noise, a wrong colour code, a TACT miscorrected to
 fragments, and voice superframes lost after the headers. It can also change the colour code from a given voice
 superframe on, with no new header (`--cc-change`), and start the voice at another point of its waveform (`--voice-t0`),
 so separately generated calls carry different audio. Output is deterministic for a given seed.
+With `--slc SLCO:CODE` every CACH carries a C_SYS_PARMS (2) or P_SYS_PARMS (3) short LC with that system code, its
+CRC-8, Hamming(17,12,3) rows, column parity and interleave written in the generator, and with `--ras` the voice LC
+headers, PI headers and terminators carry the RAS signature (BPTC reserved bits set, the codeword whole, the check
+keyed so the standard one fails); `ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG` uses both.
 With `--ms` it writes one MS transmission instead (issue #834): the MS sourced voice and data syncs, no CACH, and slot
 1's bursts alone, 27.5 ms on every 60 ms, with the audio at 0 between them. `DMR_SYNTH_MS_CLEAR_VOICE` decodes it
 through the MS path and checks all 49 bits of every frame. The hunt re-acquires each voice superframe on its burst A,

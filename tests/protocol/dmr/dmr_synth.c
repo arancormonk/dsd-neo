@@ -71,6 +71,12 @@
  *   --lead SEC         idle bursts on both slots before the calls (default 0.6)
  *   --tail SEC         idle bursts after the calls (default 0.4)
  *   --invert           write the discriminator audio at the other polarity (a receiver that inverts it)
+ *   --slc SLCO:CODE    every CACH carries a short LC (ETSI TS 102 361-1 clause 7.1.4 and B.2.1): SLCO 2 (C_SYS_PARMS)
+ *                      or 3 (P_SYS_PARMS) with the 14-bit system code CODE (0x prefix for hex), its four fragments on
+ *                      four consecutive CACH opportunities, one per burst whichever slot, for the whole signal
+ *   --ras              the voice LC headers, PI headers and terminators carry the on-air RAS signature a Motorola
+ *                      repeater's do: BPTC reserved bits set, the codeword whole, and the RS(12,9) parity (CRC-CCITT
+ *                      for a PI header) keyed, so the standard check fails
  *   --pulse rrc|rc     the 4FSK pulse (default rrc): rrc is ETSI TS 102 361-1 clause 10.2.2.2's square root raised
  *                      cosine (roll-off 0.2), the transmit half whose receive half is the decoder's DMR filter; rc is
  *                      the whole raised cosine, which crosses zero at every other symbol centre, so the audio at a
@@ -380,6 +386,8 @@ typedef struct {
     int invert;
     int pulse_rc;
     int ms;
+    int slc_on, slco, slc_code;
+    int ras;
     int lose_first;
     uint64_t seed;
     fault_t faults[MAX_FAULTS];
@@ -559,20 +567,95 @@ skip_crypto_frame(const char* d49) {
     return is_sil || zero_tail;
 }
 
+/* ---------------------------------------------------------------- short LC (--slc)
+ * ETSI TS 102 361-1 B.2.1 and B.3.7: the 28 data bits (SLCO, then its 24 bits) and their CRC-8 (x^8+x^2+x+1, no
+ * mask) in three Hamming(17,12,3) rows and a row of even column parity; bit i of that 4 x 17 matrix is sent as bit
+ * (4 * i) mod 67 of the 68, bit 67 as itself, and fragment f is bits 17 f .. 17 f + 16. Written here, not taken from
+ * the decoder. */
+static unsigned char g_slc_raw[68];
+
+static void
+hamming17123_parity(unsigned char* r) {
+    r[12] = (unsigned char)(r[0] ^ r[1] ^ r[2] ^ r[3] ^ r[6] ^ r[7] ^ r[9]);
+    r[13] = (unsigned char)(r[0] ^ r[1] ^ r[2] ^ r[3] ^ r[4] ^ r[7] ^ r[8] ^ r[10]);
+    r[14] = (unsigned char)(r[1] ^ r[2] ^ r[3] ^ r[4] ^ r[5] ^ r[8] ^ r[9] ^ r[11]);
+    r[15] = (unsigned char)(r[0] ^ r[1] ^ r[4] ^ r[5] ^ r[7] ^ r[10]);
+    r[16] = (unsigned char)(r[0] ^ r[1] ^ r[2] ^ r[5] ^ r[6] ^ r[8] ^ r[11]);
+}
+
+static void
+build_short_lc(int slco, int code) {
+    unsigned char data[36];
+    DSD_MEMSET(data, 0, sizeof data);
+    for (int i = 0; i < 4; i++) {
+        data[i] = (unsigned char)((slco >> (3 - i)) & 1);
+    }
+    for (int i = 0; i < 14; i++) {
+        data[4 + i] = (unsigned char)((code >> (13 - i)) & 1);
+    }
+    /* The CRC-8 is the remainder of the data bits times x^8. */
+    unsigned char rem[36];
+    DSD_MEMCPY(rem, data, sizeof rem);
+    for (int i = 0; i < 28; i++) {
+        if (rem[i]) {
+            rem[i] ^= 1;
+            rem[i + 6] ^= 1;
+            rem[i + 7] ^= 1;
+            rem[i + 8] ^= 1;
+        }
+    }
+    DSD_MEMCPY(data + 28, rem + 28, 8);
+    unsigned char m[68];
+    DSD_MEMSET(m, 0, sizeof m);
+    for (int row = 0; row < 3; row++) {
+        DSD_MEMCPY(m + ((size_t)17 * row), data + ((size_t)12 * row), 12);
+        hamming17123_parity(m + ((size_t)17 * row));
+    }
+    for (int j = 0; j < 17; j++) {
+        m[51 + j] = (unsigned char)(m[j] ^ m[17 + j] ^ m[34 + j]);
+    }
+    for (int i = 0; i < 67; i++) {
+        g_slc_raw[(4 * i) % 67] = m[i];
+    }
+    g_slc_raw[67] = m[67];
+}
+
+/* The burst period being built, which picks the --slc fragment its CACH carries. */
+static int g_cach_period;
+
+/* The LCSS and 17 short LC bits of this period's CACH: the next fragment of --slc's short LC (first, two continuations,
+ * last, over and over), else LCSS 0 and no bits (NULL). */
+static int
+cach_fragment(const unsigned char** bits17) {
+    static const int k_lcss[4] = {1, 3, 3, 2};
+    if (!cfg.slc_on) {
+        *bits17 = NULL;
+        return 0;
+    }
+    const int f = g_cach_period & 3;
+    *bits17 = g_slc_raw + ((size_t)17 * f);
+    return k_lcss[f];
+}
+
 /* ---------------------------------------------------------------- burst assembly */
 static void
-make_tact(int slot, unsigned char* tact7) {
+make_tact(int slot, int lcss, unsigned char* tact7) {
     DSD_MEMSET(tact7, 0, 7);
     tact7[0] = 1; /* AT: channel busy */
     tact7[1] = (unsigned char)slot;
+    tact7[2] = (unsigned char)((lcss >> 1) & 1);
+    tact7[3] = (unsigned char)(lcss & 1);
     fill_parity(tact7, 4, 7, d_h74, "hamming(7,4)");
 }
 
 static void
-put_cach_bits(const unsigned char* tact7, int* out) {
+put_cach_bits(const unsigned char* tact7, const unsigned char* bits17, int* out) {
     unsigned char cach[24];
     DSD_MEMSET(cach, 0, sizeof cach);
     DSD_MEMCPY(cach, tact7, 7);
+    if (bits17) {
+        DSD_MEMCPY(cach + 7, bits17, 17);
+    }
     for (int i = 0; i < 12; i++) {
         out[i] = (cach[k_cach_interleave[(size_t)2 * i]] << 1) | cach[k_cach_interleave[((size_t)2 * i) + 1]];
     }
@@ -581,8 +664,9 @@ put_cach_bits(const unsigned char* tact7, int* out) {
 static void
 put_cach(int slot, int* out) {
     unsigned char tact[7];
-    make_tact(slot, tact);
-    put_cach_bits(tact, out);
+    const unsigned char* bits17 = NULL;
+    make_tact(slot, cach_fragment(&bits17), tact);
+    put_cach_bits(tact, bits17, out);
 }
 
 /* TACT for @p slot with the first 2-bit error pattern Hamming(7,4) miscorrects to the other slot with AT kept (the
@@ -590,7 +674,8 @@ put_cach(int slot, int* out) {
 static void
 put_flipped_cach(int slot, int* out) {
     unsigned char tact[7];
-    make_tact(slot, tact);
+    const unsigned char* bits17 = NULL;
+    make_tact(slot, cach_fragment(&bits17), tact);
     for (int a = 0; a < 7; a++) {
         for (int b = a + 1; b < 7; b++) {
             unsigned char w[7];
@@ -603,7 +688,7 @@ put_flipped_cach(int slot, int* out) {
                 continue;
             }
             if (rx[0] == tact[0] && rx[1] != tact[1]) {
-                put_cach_bits(w, out);
+                put_cach_bits(w, bits17, out);
                 return;
             }
         }
@@ -662,11 +747,18 @@ build_voice_burst(int slot, int vc, int cc, char fr[3][4][24], const uint8_t* fr
     put_frame_dibits(fr[2], 0, 36, out + 108);
 }
 
+/* The key --ras puts on a header's or terminator's check: any nonzero value fails the standard one, which is all a
+ * receiver without the system's key sees. */
+#define RAS_CHECK_KEY 0x2D4B1Eu
+
+/* A BPTC burst. With @p ras the reserved bits are set (R(2), as Motorola's RAS bursts carry them), the codeword stays
+ * whole. */
 static void
-build_data_burst(int slot, int cc, int dtype, const uint8_t* data96, int* out) {
+build_data_burst(int slot, int cc, int dtype, const uint8_t* data96, int ras, int* out) {
     static const uint8_t k_reserved[3] = {0, 0, 0};
+    static const uint8_t k_ras_reserved[3] = {0, 0, 1};
     uint8_t info[196];
-    dmr_test_encode_bptc_196x96(data96, k_reserved, info);
+    dmr_test_encode_bptc_196x96(data96, ras ? k_ras_reserved : k_reserved, info);
     unsigned char st[20];
     DSD_MEMSET(st, 0, sizeof st);
     for (int k = 0; k < 4; k++) {
@@ -744,7 +836,7 @@ pi_burst_payload(int slot, uint8_t* data96) {
     b[5] = (uint8_t)(cfg.mi[slot] >> 8);
     b[6] = (uint8_t)cfg.mi[slot];
     bytes_to_bits(b, 12, data96);
-    uint16_t crc = (uint16_t)(crc_ccitt80(data96) ^ 0x6969);
+    uint16_t crc = (uint16_t)(crc_ccitt80(data96) ^ 0x6969 ^ (cfg.ras ? RAS_CHECK_KEY & 0xFFFFu : 0u));
     b[10] = (uint8_t)(crc >> 8);
     b[11] = (uint8_t)crc;
     bytes_to_bits(b, 12, data96);
@@ -1316,6 +1408,25 @@ parse_pulse(const char* v) {
     }
 }
 
+/* SLCO:CODE whole: an argument the buffer cannot hold, or with another count of fields, is refused rather than read in
+   part, and each field must parse whole. */
+static void
+parse_slc(const char* arg) {
+    char buf[64];
+    char* fld[2];
+    const char* colon = strchr(arg, ':');
+    if (strlen(arg) >= sizeof buf || colon == NULL || strchr(colon + 1, ':') != NULL) {
+        usage();
+    }
+    DSD_SNPRINTF(buf, sizeof buf, "%s", arg);
+    if (split_fields(buf, fld, 2) != 2) {
+        usage();
+    }
+    cfg.slco = parse_int_arg(fld[0], 2, 3);
+    cfg.slc_code = parse_int_arg(fld[1], 0, 0x3FFF);
+    cfg.slc_on = 1;
+}
+
 static void
 parse_args(int argc, char** argv, int* have_key) {
     for (int i = 1; i < argc; i++) {
@@ -1393,6 +1504,10 @@ parse_args(int argc, char** argv, int* have_key) {
             parse_pulse(next_arg(argc, argv, &i));
         } else if (strcmp(a, "--ms") == 0) {
             cfg.ms = 1;
+        } else if (strcmp(a, "--slc") == 0) {
+            parse_slc(next_arg(argc, argv, &i));
+        } else if (strcmp(a, "--ras") == 0) {
+            cfg.ras = 1;
         } else if (strcmp(a, "--no-le") == 0) {
             cfg.le = 0;
         } else if (strcmp(a, "--le-corrupt") == 0) {
@@ -1501,6 +1616,9 @@ main(int argc, char** argv) {
     if (cfg.ms && cfg.voice[1]) {
         die("--ms transmits on slot 1 alone; drop --s2 voice");
     }
+    if (cfg.ms && cfg.slc_on) {
+        die("--ms sends no CACH; drop --slc");
+    }
     FILE* wav = open_output(cfg.out, "wbx");
     FILE* ef = cfg.expect ? open_output(cfg.expect, "wx") : NULL;
     g_rng ^= cfg.seed * 0x9E3779B97F4A7C15ULL;
@@ -1537,6 +1655,9 @@ main(int argc, char** argv) {
     Golay_24_12_init();
     QR_16_7_6_init();
     find_le_bits();
+    if (cfg.slc_on) {
+        build_short_lc(cfg.slco, cfg.slc_code);
+    }
 
     /* schedule: 30 ms periods alternate slot 1 / slot 2; each slot has its own burst list */
     const int periods = (int)(cfg.secs / 0.030);
@@ -1601,23 +1722,25 @@ main(int argc, char** argv) {
         }
         int* out = &sym[kpos];
         uint8_t d96[96];
+        const uint32_t ras_key = cfg.ras ? RAS_CHECK_KEY : 0u;
+        g_cach_period = p;
         switch (bd.type) {
             case B_VLC:
-                lc_burst_payload(slot, 0x969696u, d96);
-                build_data_burst(slot, g_cc, 1, d96, out);
+                lc_burst_payload(slot, 0x969696u ^ ras_key, d96);
+                build_data_burst(slot, g_cc, 1, d96, cfg.ras, out);
                 break;
             case B_TLC:
-                lc_burst_payload(slot, 0x999999u, d96);
-                build_data_burst(slot, g_cc, 2, d96, out);
+                lc_burst_payload(slot, 0x999999u ^ ras_key, d96);
+                build_data_burst(slot, g_cc, 2, d96, cfg.ras, out);
                 break;
             case B_PI:
                 pi_burst_payload(slot, d96);
-                build_data_burst(slot, g_cc, 0, d96, out);
+                build_data_burst(slot, g_cc, 0, d96, cfg.ras, out);
                 break;
             case B_VOICE: emit_voice_burst(&calls[slot], slot, bd, p, ef, out); break;
             default:
                 idle_payload(d96);
-                build_data_burst(slot, g_cc, 9, d96, out);
+                build_data_burst(slot, g_cc, 9, d96, 0, out);
                 break;
         }
         if (cfg.ms) {

@@ -19547,6 +19547,19 @@ set_tests_properties(
     PROPERTIES LABELS "dmr-synth" TIMEOUT 60
 )
 
+# The generator's --slc argument is read whole or refused (protocol/dmr/dmr_synth_slc_args.cmake).
+add_test(
+    NAME DMR_SYNTH_SLC_ARGS
+    COMMAND
+        ${CMAKE_COMMAND} "-DGEN_BIN=$<TARGET_FILE:dsd-neo_test_dmr_synth_gen>"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dmr_synth/slc_args" -P
+        "${CMAKE_CURRENT_SOURCE_DIR}/protocol/dmr/dmr_synth_slc_args.cmake"
+)
+set_tests_properties(
+    DMR_SYNTH_SLC_ARGS
+    PROPERTIES LABELS "dmr-synth" TIMEOUT 60
+)
+
 # Three repeaters sharing one DMR frequency, named by colour code (issue #637): separate calls and one call whose
 # colour code changes keep their own names and audio (protocol/dmr/dmr_receive_names_check.py).
 find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -22891,6 +22904,24 @@ if(DSD_HAS_RADIO)
             set_tests_properties(
                 ENGINE_SIGNAL_SEARCH_TETRA_RIG
                 PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 420
+            )
+            # Signal search shows a RAS Capacity Max payload channel's site with the numbers as sent: a strict search
+            # (no -F) at 48 kHz on the same paced scene visits a synthetic DMR base station the test generator makes at
+            # run time, a call whose voice LC headers and terminator carry the RAS signature and a P_SYS_PARMS short LC
+            # on every CACH, with no C_ALOHA. The site must read TIII Large · Capacity Max · Net 3 · Site 7 · SYS 2307
+            # live, on the ended hit and in the history read back from the journal. About 11 s in real time (the run
+            # stops at 90 s). numpy, so CTest reports it skipped where the tests' Python has none.
+            add_test(
+                NAME ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/signal_search_dmr_capmax_rig_check.py
+                    $<TARGET_FILE:dsd-neo_test_signal_search_rig>
+                    $<TARGET_FILE:dsd-neo_test_dmr_synth_gen>
+            )
+            set_tests_properties(
+                ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG
+                PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 180
             )
         endif()
     endif()
