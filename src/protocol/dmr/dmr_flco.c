@@ -462,7 +462,9 @@ dmr_flco_short_source_of(const uint8_t* lc_bits) {
 // talkgroups run 1..255, so reading bits 24..47 as a standard 24-bit target named a talkgroup no group list holds
 // whenever bits 24..39 were set. Every LC type carries this layout: Cap+ follows calls already in progress, so the
 // embedded LC usually supplies the identity, and it must match the header's. FLCO 0x07, the private call header,
-// has no published layout; its standard target, 16-bit source and 4-bit rest LSN are kept as they were.
+// has no published layout; its standard target, 16-bit source and 4-bit rest LSN are kept as they were. The LC's own
+// layout wins over the one the carrier's last checked system set: the first Capacity Plus LC after an XPT message is
+// read, labelled and proved as Capacity Plus, not with XPT's 16-bit target (dmr_flco_handle_no_error_paths()).
 static void
 dmr_flco_handle_cap_plus(dmr_flco_ctx* ctx) {
     if (ctx->fid != 0x10 || ctx->protected_lc) {
@@ -470,11 +472,13 @@ dmr_flco_handle_cap_plus(dmr_flco_ctx* ctx) {
     }
     if (ctx->flco == 0x04) {
         ctx->is_cap_plus = 1;
+        ctx->is_xpt = 0;
         ctx->target = dmr_flco_cap_plus_group_of(ctx->lc_bits);
         ctx->restchannel = dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[51], 5));
         ctx->source = dmr_flco_short_source_of(ctx->lc_bits);
     } else if (ctx->type == 1 && ctx->flco == 0x07) {
         ctx->is_cap_plus = 1;
+        ctx->is_xpt = 0;
         ctx->restchannel = dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[52], 4));
         ctx->source = (uint32_t)convert_bits_into_output(&ctx->lc_bits[56], 16);
     }
@@ -1280,6 +1284,13 @@ dmr_flco_standard_group_variant(const dmr_flco_ctx* ctx, uint8_t trunk) {
    evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
 static dsd_heard_tg_variant
 dmr_flco_heard_group_variant(const dmr_flco_ctx* ctx) {
+    /* A Capacity Plus group call that names its own rest channel names Capacity Plus itself, as the brand it notes once
+       read says (dmr_flco_prepare_regular_state()). A header has noted it by now; a terminator proves its group before
+       it is read, so its own field decides here, whatever system the carrier named before (issue #950). */
+    if (ctx->raw_fid == 0x10U && ctx->raw_flco == 0x04U && !ctx->protected_lc
+        && dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[51], 5)) > 0) {
+        return DSD_HEARD_TG_CAPPLUS;
+    }
     if (dmr_flco_stale_vendor_trunk(ctx->state)) {
         return DSD_HEARD_TG_NONE;
     }
