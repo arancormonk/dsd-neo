@@ -3791,6 +3791,7 @@ dmr_hop_cap_plus_rest_slco(dsd_opts* opts, dsd_state* state, uint8_t lsn) {
     uint8_t slco[36];
     DSD_MEMSET(slco, 0, sizeof slco);
     dmr_hop_put_bits(slco, 0U, 0xFU, 4U);
+    dmr_hop_put_bits(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
     dmr_hop_put_bits(slco, 16U, lsn, 4U);
     dmr_hop_put_bits(slco, 22U, 1U, 3U);
     int crc_ok = 0;

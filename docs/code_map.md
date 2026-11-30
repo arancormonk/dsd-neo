@@ -15673,10 +15673,14 @@ Private per-protocol modules worth knowing about:
   reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
   open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
-  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) carries no feature ID, and Capacity Max payload channels send
-  the opcode too: on a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is
-  printed only, with no site, brand or rest channel noted, no control-channel activity and no hop (a cold landing whose
-  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). Its rest field (bits
+  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) is a manufacturer-selectable opcode (TS 102 361-4 Table B.2)
+  that Capacity Max control and payload channels send too, with a 12-bit channel number in bits 4..15. Capacity Plus
+  carries Motorola's 0x10 in bits 4..11 (`cap_vendor`, the byte SDRTrunk reads it by), so any other value is printed
+  only. On a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is printed only
+  whatever that byte holds. Printed only, it notes no site, brand or rest channel and makes no control-channel activity
+  and no hop. Limit: a Capacity Max one for channels 0x100..0x10F also has 0x10 there, and on a cold landing or after
+  the no-carrier pass left the Tier III parts stale it reads as Capacity Plus until the next C_SYS_PARMS or
+  P_SYS_PARMS. Its rest field (bits
   16..19) takes the LC's 1..16 rule before any channel-map lookup: a field of 0 notes no rest channel or
   control-channel activity and tunes nowhere (whether the field is 4 or 5 bits wide is open, issue #951). The 0x3E
   channel status reads its rest LSN as 5 bits (19..23) and decodes each active LSN's ID in the parser, one byte per

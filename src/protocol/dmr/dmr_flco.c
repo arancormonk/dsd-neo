@@ -2408,6 +2408,7 @@ typedef struct {
     uint8_t capsite;
     uint8_t restchannel;
     uint8_t cap_reserved;
+    uint8_t cap_vendor; /* bits 4..11 of a short LC 0xF: Motorola's 0x10 on Capacity Plus */
     uint8_t xpt_free;
     uint8_t xpt_pri;
     uint8_t xpt_hash;
@@ -2477,6 +2478,7 @@ dmr_slco_decode(uint8_t slco_bits[], const dsd_opts* opts, dmr_slco_data* data) 
     data->capsite = (uint8_t)convert_bits_into_output(&slco_bits[22], 3);
     data->restchannel = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->cap_reserved = (uint8_t)convert_bits_into_output(&slco_bits[20], 2);
+    data->cap_vendor = (uint8_t)convert_bits_into_output(&slco_bits[4], 8);
     data->xpt_free = (uint8_t)convert_bits_into_output(&slco_bits[12], 4);
     data->xpt_pri = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->xpt_hash = (uint8_t)convert_bits_into_output(&slco_bits[20], 8);
@@ -2587,11 +2589,19 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
     dsd_rxid_note_dmr_brand(state, "Connect Plus");
 }
 
-/* The short LC opcode 0xF carries no feature ID the handler can check, and Capacity Max payload channels send it too.
-   On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk()) it is printed and read as
-   nothing else: no Capacity Plus site, brand or rest channel, no control-channel activity and no hop. */
+/* The short LC opcode 0xF is "Manufacturer Selectable" (TS 102 361-4 Table B.2), and Capacity Max sends it too, on
+   control and payload channels, with a 12-bit channel number in bits 4..15. Capacity Plus sends Motorola's 0x10 in
+   bits 4..11 (the vendor byte SDRTrunk reads it by; every Capacity Plus capture shows it), so any other value there is
+   printed and read as nothing. On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk())
+   it is printed and read as nothing else either, whatever bits 4..11 hold: a Capacity Max one may carry 0x10 there
+   (channels 0x100..0x10F). Read as nothing, it names no Capacity Plus site, brand or rest channel, makes no
+   control-channel activity and no hop. */
 static void
 dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
+    if (data->cap_vendor != 0x10U) {
+        DSD_FPRINTF(stderr, " SLCO 15 (bits 4..11 %02X, no Capacity Plus signature: not read)", data->cap_vendor);
+        return;
+    }
     DSD_FPRINTF(stderr, " SLCO Capacity Plus Site: %d - Rest LSN: %d - RS: %02X", data->capsite, data->restchannel,
                 data->cap_reserved);
     if (dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3) {

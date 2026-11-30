@@ -251,25 +251,28 @@ slco_con_plus(dsd_opts* opts, dsd_state* state, int slco, int net, int site) {
     slco_send(opts, state, payload, 0);
 }
 
-/* A Capacity Plus short LC (0xF) naming the rest channel @p rest (bits 16..19) and site @p site (bits 22..24), with
-   @p high in bits 20..21 (two more site bits in one reading of the field, reserved in another). */
+/* A Capacity Plus short LC (0xF, Motorola's 0x10 in bits 4..11) naming the rest channel @p rest (bits 16..19) and site
+   @p site (bits 22..24), with @p high in bits 20..21 (two more site bits in one reading of the field, reserved in
+   another). */
 static void
 slco_cap_plus_high(dsd_opts* opts, dsd_state* state, int rest, int high, int site) {
     uint8_t payload[28];
     DSD_MEMSET(payload, 0, sizeof(payload));
     put_bits(payload, 0, 0xF, 4);
+    put_bits(payload, 4, 0x10, 8);
     put_bits(payload, 16, (uint32_t)rest, 4);
     put_bits(payload, 20, (uint32_t)high, 2);
     put_bits(payload, 22, (uint32_t)site, 3);
     slco_send(opts, state, payload, 0);
 }
 
-/* A Capacity Plus short LC (0xF) naming the rest channel @p rest and site @p site. */
+/* A Capacity Plus short LC (0xF, Motorola's 0x10 in bits 4..11) naming the rest channel @p rest and site @p site. */
 static void
 slco_cap_plus(dsd_opts* opts, dsd_state* state, int rest, int site, int corrupt) {
     uint8_t payload[28];
     DSD_MEMSET(payload, 0, sizeof(payload));
     put_bits(payload, 0, 0xF, 4);
+    put_bits(payload, 4, 0x10, 8);
     put_bits(payload, 16, (uint32_t)rest, 4);
     put_bits(payload, 22, (uint32_t)site, 3);
     slco_send(opts, state, payload, corrupt);
@@ -821,6 +824,50 @@ test_capplus_slco_on_tier3_carrier(dsd_opts* opts, dsd_state* state) {
     rc |= expect_text("short lc 0xf on a fresh carrier text", id->dmr_site_text, "Cap+" DOT "Site 1");
     rc |= expect_int("short lc 0xf on a fresh carrier rest lsn",
                      (id->valid & DSD_RXID_DMR_REST_LSN) != 0U ? id->dmr_rest_lsn : -1, 4);
+    clear_record(state);
+    return rc;
+}
+
+/* A short LC 0xF whose bits 4..15 hold @p bits4_15 and bits 16..19 the rest field @p rest, the rest clear. */
+static void
+slco_opcode15(dsd_opts* opts, dsd_state* state, int bits4_15, int rest) {
+    uint8_t payload[28];
+    DSD_MEMSET(payload, 0, sizeof(payload));
+    put_bits(payload, 0, 0xF, 4);
+    put_bits(payload, 4, (uint32_t)bits4_15, 12);
+    put_bits(payload, 16, (uint32_t)rest, 4);
+    slco_send(opts, state, payload, 0);
+}
+
+/* Capacity Max sends the short LC 0xF too, with a channel number in bits 4..15: the one observed is 0x6C7, rest clear
+   (RadioReference thread 413124). Without Motorola's 0x10 in bits 4..11 it is no Capacity Plus message on any carrier:
+   a cold one, or one whose Tier III parts the no-carrier pass left stale, where the Tier III guard does not hold. It
+   names no Capacity Plus brand, site or rest channel, and a Tier III record keeps its parts. */
+static int
+test_opcode15_needs_motorola_vendor_byte(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    const dsd_received_identity* id = &state->rx_id;
+    clear_record(state);
+    slco_opcode15(opts, state, 0x6C7, 0);
+    rc |= expect_int("capmax 0xf on a cold carrier names no trunk", dsd_rxid_dmr_trunk_named(state),
+                     DSD_RXID_DMR_TRUNK_NONE);
+    rc |= expect_int("capmax 0xf on a cold carrier notes nothing", (long)(id->valid & ~DSD_RXID_ACCESS), 0);
+    slco_opcode15(opts, state, 0x6C7, 4); // a rest field the Capacity Plus reading would take
+    rc |= expect_int("non-motorola 0xf names no rest lsn", (long)(id->valid & DSD_RXID_DMR_REST_LSN), 0);
+
+    slco_sys_parms_code(opts, state, 3, SYSCODE_SMALL_2_27, 0);
+    const uint32_t valid = id->valid;
+    dsd_rxid_mark_stale(state);
+    slco_opcode15(opts, state, 0x6C7, 0);
+    rc |=
+        expect_int("capmax 0xf after a stale tier iii record keeps the trunk", id->dmr_trunk, DSD_RXID_DMR_TRUNK_TIER3);
+    rc |= expect_int("capmax 0xf after a stale tier iii record keeps the parts", (long)id->valid, (long)valid);
+    rc |= expect_int("capmax 0xf after a stale tier iii record names no cap+ brand",
+                     strcmp(id->dmr_brand, "Capacity Plus") != 0, 1);
+
+    // The same message with Motorola's byte is Capacity Plus on a stale record, as before.
+    slco_opcode15(opts, state, 0x100, 4);
+    rc |= expect_int("motorola 0xf after a stale record is cap+", id->dmr_trunk, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
     clear_record(state);
     return rc;
 }
@@ -2175,6 +2222,7 @@ main(void) {
     }
 
     rc |= test_received_identity(opts, state);
+    rc |= test_opcode15_needs_motorola_vendor_byte(opts, state);
     rc |= test_site_numbers(opts, state);
     rc |= test_capmax_numbering_evidence(opts, state);
     rc |= test_sys_parms_feed_network_baseline(opts, state);
