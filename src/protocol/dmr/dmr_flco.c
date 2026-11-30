@@ -2554,10 +2554,17 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
     dsd_rxid_note_dmr_brand(state, "Connect Plus");
 }
 
+/* The short LC opcode 0xF carries no feature ID the handler can check, and Capacity Max payload channels send it too.
+   On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk()) it is printed and read as
+   nothing else: no Capacity Plus site, brand or rest channel, no control-channel activity and no hop. */
 static void
 dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
     DSD_FPRINTF(stderr, " SLCO Capacity Plus Site: %d - Rest LSN: %d - RS: %02X", data->capsite, data->restchannel,
                 data->cap_reserved);
+    if (dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3) {
+        DSD_FPRINTF(stderr, " (Tier III carrier: not read as Capacity Plus)");
+        return;
+    }
     dmr_slco_note_cap_plus_site(state, data);
 
     const long rest = state->trunk_chan_map[data->restchannel];

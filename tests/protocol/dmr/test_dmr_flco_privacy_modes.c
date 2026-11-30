@@ -3925,6 +3925,45 @@ test_completed_slco_capacity_plus_hold_returns_to_rest_channel(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* The same hold while following a call on a Tier III payload channel (a checked P_SYS_PARMS names it): a short LC 0xF
+   there is not Capacity Plus, so its rest field names no channel. The receiver stays on the call and the control
+   channel stays the return point. */
+static void
+test_completed_slco_capacity_plus_hold_ignored_on_tier3(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    uint8_t slco[36] = {0};
+    opts->trunk_enable = 1;
+    opts->trunk_is_tuned = 1;
+    state->tg_hold = 99U;
+    seed_voice_call(state, 0U, DSD_CALL_KIND_GROUP_VOICE, 11U, 101U);
+    seed_voice_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 22U, 202U);
+    state->dmrburstL = state->dmrburstR = 16;
+    state->trunk_cc_freq = 451000000L;     // the control channel
+    state->trunk_chan_map[3] = 451300000L; // a channel of the Tier III map the rest field would name
+    write_bits_u64(slco, 0U, 0x3U, 4U);    // P_SYS_PARMS
+    write_bits_u64(slco, 4U, 1U, 2U);      // Small
+    write_bits_u64(slco, 6U, 17U, 7U);     // network 17
+    write_bits_u64(slco, 13U, 3U, 5U);     // site 3
+    run_completed_slco(opts, state, slco);
+    assert(dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3);
+    s_tune_to_cc_calls = 0;
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
+    DSD_MEMSET(slco, 0, sizeof(slco));
+    write_bits_u64(slco, 0U, 0xFU, 4U);
+    write_bits_u64(slco, 16U, 3U, 4U);
+    write_bits_u64(slco, 22U, 1U, 3U);
+    run_completed_slco(opts, state, slco);
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    assert(s_tune_to_cc_calls == 0);
+    assert(opts->trunk_is_tuned == 1 && state->trunk_cc_freq == 451000000L);
+    assert(state->rx_id.dmr_trunk == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
 /* A held TG absent from an idle carrier, and an SLCO naming a rest LSN the map lacks: there is no destination, so the
    old alias, which is no rest channel, is never tuned to. */
 static void
@@ -4367,6 +4406,7 @@ main(void) {
     test_completed_slco_activity_uses_each_slot_value();
     test_completed_slco_connect_plus_and_xpt_update_site_state();
     test_completed_slco_capacity_plus_hold_returns_to_rest_channel();
+    test_completed_slco_capacity_plus_hold_ignored_on_tier3();
     test_completed_slco_xpt_hold_does_not_start_cc_hunt();
     test_slco_xpt_free_lcn_hint();
     test_completed_slco_capacity_plus_hold_needs_a_mapped_rest();

@@ -761,6 +761,49 @@ test_capplus_slco_and_3b_agree(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* Capacity Max payload channels send the short LC opcode 0xF too. On a carrier whose current checked messages name
+   Tier III it is not read as Capacity Plus: the received identity keeps its system code, site, text, epoch and Capacity
+   Max marker, gains no Capacity Plus brand or rest channel, and the next P_SYS_PARMS reads the same site. On a carrier
+   no current checked message names (a fresh one, or one the no-carrier pass left stale), it is Capacity Plus. */
+static int
+test_capplus_slco_on_tier3_carrier(dsd_opts* opts, dsd_state* state) {
+    static const char capmax_text[] = "TIII Small" DOT "Capacity Max" DOT "Net 2" DOT "Site 27" DOT "SYS 105B";
+    int rc = 0;
+    const dsd_received_identity* id = &state->rx_id;
+    clear_record(state);
+    aloha_code(opts, state, 0x10, SYSCODE_SMALL_2_27, 1); // recognises the network as Capacity Max
+    slco_sys_parms_code(opts, state, 3, SYSCODE_SMALL_2_27, 0);
+    rc |= expect_text("tier iii text before the short lc 0xf", id->dmr_site_text, capmax_text);
+    const uint32_t valid = id->valid;
+    const uint32_t epoch = id->epoch;
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf on tier iii keeps the trunk", id->dmr_trunk, DSD_RXID_DMR_TRUNK_TIER3);
+    rc |= expect_int("short lc 0xf on tier iii adds or drops no part", (long)id->valid, (long)valid);
+    rc |= expect_int("short lc 0xf on tier iii keeps the system code", id->dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_text("short lc 0xf on tier iii keeps the text", id->dmr_site_text, capmax_text);
+    rc |= expect_int("short lc 0xf on tier iii keeps the epoch", (long)id->epoch, (long)epoch);
+    rc |= expect_int("short lc 0xf on tier iii keeps the marker", dsd_rxid_dmr_t3_is_capmax(state, 1U, 2U), 1);
+    rc |= expect_int("short lc 0xf on tier iii names no cap+ brand", strcmp(id->dmr_brand, "Capacity Plus") != 0, 1);
+    slco_sys_parms_code(opts, state, 3, SYSCODE_SMALL_2_27, 0);
+    rc |= expect_text("the next p_sys_parms reads the same site", id->dmr_site_text, capmax_text);
+    rc |= expect_int("the next p_sys_parms keeps the epoch", (long)id->epoch, (long)epoch);
+
+    dsd_rxid_mark_stale(state);
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf after a stale tier iii record is cap+", id->dmr_trunk,
+                     DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
+
+    clear_record(state);
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf on a fresh carrier is cap+", id->dmr_trunk, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
+    rc |= expect_text("short lc 0xf on a fresh carrier brand", id->dmr_brand, "Capacity Plus");
+    rc |= expect_text("short lc 0xf on a fresh carrier text", id->dmr_site_text, "Cap+" DOT "Site 1");
+    rc |= expect_int("short lc 0xf on a fresh carrier rest lsn",
+                     (id->valid & DSD_RXID_DMR_REST_LSN) != 0U ? id->dmr_rest_lsn : -1, 4);
+    clear_record(state);
+    return rc;
+}
+
 /* The reporter's Motorola Capacity Max control channel (issue #40), each CSBK as received: RAS-masked, so they fail
    the standard CRC. FID 0x10 and FID 0x00 C_ALOHA name SYS 2101 (Large, raw network 1, site 1; partition A, then AB);
    the C_BCAST names adjacent SYS 2104 (raw site 4) on LPCN 38. Its C_SYS_PARMS short LC passes Hamming and CRC-8. */
@@ -1739,6 +1782,7 @@ test_site_numbers(dsd_opts* opts, dsd_state* state) {
     rc |= test_capplus_csbk_3b_site(opts, state);
     rc |= test_capplus_slco_reserved_bits_no_site(opts, state);
     rc |= test_capplus_slco_and_3b_agree(opts, state);
+    rc |= test_capplus_slco_on_tier3_carrier(opts, state);
     rc |= test_capplus_slco_selects_layout(opts, state);
     rc |= test_capplus_layout_counts_while_fresh(opts, state);
     rc |= test_capmax_numbering(opts, state);

@@ -15645,7 +15645,11 @@ Private per-protocol modules worth knowing about:
   Kenwood scrambler LC (any other FID 0x20 LC is unknown); the Motorola and Hytera FIDs keep every FLCO the decoder
   reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
-  open no call in any LC type, a header or terminator included: their bits are no group address. The 0x3E
+  open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
+  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) carries no feature ID, and Capacity Max payload channels send
+  the opcode too: on a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is
+  printed only, with no site, brand or rest channel noted, no control-channel activity and no hop (a cold landing whose
+  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). The 0x3E
   channel status reads its rest LSN as 5 bits (19..23) and decodes each active LSN's ID in the parser, one byte per
   active group LSN and one 16-bit word per active private LSN, so which LSNs the display window shows never moves an
   offset. Cap+ follows a call already in progress on that status alone, outside the DMR SM grant path, so the voice
@@ -15665,7 +15669,7 @@ Private per-protocol modules worth knowing about:
   leaves it. The slot's LSN is the followed carrier's (LSN n is slot (n - 1) & 1 of the channel-map frequency,
   `dmr_cspdu_cap_plus_slot_lsn()`), not the record's, so a slot whose identity expired with its call while the
   companion kept the carrier busy (no record left) takes the group a status names for its next call. Tests:
-  `DMR_FLCO_PRIVACY_MODES`, `DMR_GRANT_POLICY`, `DMR_FLCO_FID0`, `DMR_CSBK_BRANDING`.
+  `DMR_FLCO_PRIVACY_MODES`, `DMR_GRANT_POLICY`, `DMR_FLCO_FID0`, `DMR_CSBK_BRANDING`, `DMR_SEARCH_SITE_NOTES`.
 - DMR verified talkgroup (`dmr_flco.c`, issue #903). Only a voice LC header or terminator proves a group
   (`dmr_flco_note_heard_group()`): never an embedded LC, a grant or the voice sync that opens a grant's call, which
   copies the grant's identity. The LC's own check must have passed (`dmr_flco_crc_checked()`: a RAS acceptance under
