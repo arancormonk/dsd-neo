@@ -328,7 +328,9 @@ RFSS and site) from a TSBK, MBT or Phase 2 MAC whose CRC passed, read as
 C_SYS_PARMS/P_SYS_PARMS short LC that passed its checks, read as
 **TIII Small · Net 13 · Site 4 · SYS 1183** (or, with the numbers as sent, as
 **TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101** on a network recognised as
-Motorola Capacity Max); or the NXDN location of a CRC-checked site,
+Motorola Capacity Max, from its Motorola C_ALOHA or from the RAS signature its base
+station sends: see `-D` in `docs/cli.md`; until then the site reads with the standard
+numbers); or the NXDN location of a CRC-checked site,
 service or control channel message once the transmission is confirmed, read as
 **Site 12 · Sys 3**. A P25 RFSS status joins only the system its SYSID names, and a
 network status of another system replaces what was shown. Voice link control (whose
@@ -338,6 +340,8 @@ decoder keeps from earlier, from a hard-set system or from a cache never set it.
 detection starts with no site, a site is shown only once the detection's protocol is
 identified and matches it, and a change to another protocol clears it; the last broadcast
 before the channel falls silent is kept on the ended detection, and in its history row.
+Without `-F`, a visit to a DMR RAS control channel that hears no voice, only control
+signalling whose CRC RAS keys, is not confirmed as DMR and shows no site.
 
 A digital detection's call details -- talkgroup or destination, source, callsigns, the
 timeslot and the encryption -- come together from one checked call record: the call the

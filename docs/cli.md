@@ -2852,13 +2852,18 @@ setting, shown apart from what is received, and it is off by default: then the o
   How Tier III numbers are shown depends on the maker's numbering. Standard numbering is the value sent + 1 (the
   network, the site and, with `-D`, the area and the site in it), as Hytera's programming software numbers them: system
   code `105B` (Small, network 2, site 27 = 11011₂ as sent) reads `TIII Small · Net 3 · Site 28 · SYS 105B`, `Site 4.4`
-  with `-D 2` and `Site 28.1` with `-D 5`. A network dsd-neo recognises as Motorola Capacity Max, from its Motorola
-  C_ALOHA (under `-F` also when RAS hides that message's CRC), shows the network and site as sent and the site whole,
-  and ignores `-D`, because Motorola numbers them that way and Capacity Max uses no location area. Its site text says
-  so: system code `2101` (Large, network 1, site 1 as sent) reads
-  `TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101`. A RAS Capacity Max system decoded without `-F`, and the
-  first moments before its C_ALOHA arrives, read as standard. Sites are told apart by the values sent, never by this
-  text. Capacity Plus and Connect Plus numbers are shown as sent.
+  with `-D 2` and `Site 28.1` with `-D 5`. A network dsd-neo recognises as Motorola Capacity Max shows the network and
+  site as sent and the site whole, and ignores `-D`, because Motorola numbers them that way and Capacity Max uses no
+  location area. Its site text says so: system code `2101` (Large, network 1, site 1 as sent) reads
+  `TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101`. dsd-neo recognises a network from its Motorola C_ALOHA
+  (under `-F` also when RAS hides that message's CRC), or, with or without `-F`, from the RAS signature Capacity Max
+  carriers show: once the base station has sent two bursts carrying it, the next checked system parameters short LC
+  (C_SYS_PARMS or P_SYS_PARMS) or checked C_ALOHA names its network as Capacity Max. That second rule is observed, not
+  documented by Motorola: a Tier III system of another maker whose bursts carried the same signature would read as
+  Capacity Max too (none is known). A Capacity Max system without RAS is recognised only from its Motorola C_ALOHA, so
+  its payload channels read as standard when dsd-neo lands on one directly (a payload channel followed from the control
+  channel keeps the recognition), and on every network the messages before recognition read as standard. Sites are
+  told apart by the values sent, never by this text. Capacity Plus and Connect Plus numbers are shown as sent.
 - Env (CQPSK timing):
   - `DSD_NEO_TED_GAIN=<float>` overrides the CQPSK/OP25 Gardner timing loop gain, including the lower gains it steps to
     once locked ("CQPSK timing" below).
