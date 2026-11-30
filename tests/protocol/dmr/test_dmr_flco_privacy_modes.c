@@ -3964,6 +3964,61 @@ test_completed_slco_capacity_plus_hold_ignored_on_tier3(void) {
     free(opts);
 }
 
+/* A Capacity Plus short LC whose rest field (bits 16..19) is 0 names no rest channel, as the voice LC and the 0x3E
+   status read theirs, whatever bit 15 holds: channel-map row 0 (the hunt seed a key-0 row names) is neither looked up
+   nor tuned to, and the return point stays. */
+static void
+test_completed_slco_capacity_plus_rest_field_zero_names_no_channel(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (unsigned bit15 = 0U; bit15 <= 1U; bit15++) {
+        uint8_t slco[36] = {0};
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->trunk_enable = 1;
+        opts->trunk_is_tuned = 1;
+        state->tg_hold = 99U;
+        seed_voice_call(state, 0U, DSD_CALL_KIND_GROUP_VOICE, 11U, 101U);
+        seed_voice_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 22U, 202U);
+        state->dmrburstL = state->dmrburstR = 16;
+        state->trunk_cc_freq = 851000000L;
+        state->trunk_chan_map[0] = 451112500L;
+        state->trunk_chan_map[16] = 851500000L;
+        s_tune_to_cc_calls = 0;
+        dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
+        write_bits_u64(slco, 0U, 0xFU, 4U);
+        write_bits_u64(slco, 15U, bit15, 1U);
+        write_bits_u64(slco, 22U, 5U, 3U);
+        run_completed_slco(opts, state, slco);
+        dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+        assert(s_tune_to_cc_calls == 0);
+        assert(opts->trunk_is_tuned == 1 && state->trunk_cc_freq == 851000000L);
+        assert((state->rx_id.valid & DSD_RXID_DMR_REST_LSN) == 0U);
+        dsd_state_ext_free_all(state);
+    }
+
+    // Without trunking, on the frequency map row 0 names: no control-channel activity is noted there. A rest field
+    // naming the row of the same frequency does note it.
+    for (unsigned rest = 0U; rest <= 4U; rest += 4U) {
+        uint8_t slco[36] = {0};
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->audio_in_type = AUDIO_IN_RTL;
+        opts->rtlsdr_center_freq = 451112500U;
+        state->trunk_chan_map[0] = 451112500L;
+        state->trunk_chan_map[4] = 451112500L;
+        write_bits_u64(slco, 0U, 0xFU, 4U);
+        write_bits_u64(slco, 16U, rest, 4U);
+        write_bits_u64(slco, 22U, 5U, 3U);
+        run_completed_slco(opts, state, slco);
+        assert(state->trunk_cc_freq == (rest == 0U ? 0L : 451112500L));
+        dsd_state_ext_free_all(state);
+    }
+    free(state);
+    free(opts);
+}
+
 /* A held TG absent from an idle carrier, and an SLCO naming a rest LSN the map lacks: there is no destination, so the
    old alias, which is no rest channel, is never tuned to. */
 static void
@@ -4407,6 +4462,7 @@ main(void) {
     test_completed_slco_connect_plus_and_xpt_update_site_state();
     test_completed_slco_capacity_plus_hold_returns_to_rest_channel();
     test_completed_slco_capacity_plus_hold_ignored_on_tier3();
+    test_completed_slco_capacity_plus_rest_field_zero_names_no_channel();
     test_completed_slco_xpt_hold_does_not_start_cc_hunt();
     test_slco_xpt_free_lcn_hint();
     test_completed_slco_capacity_plus_hold_needs_a_mapped_rest();

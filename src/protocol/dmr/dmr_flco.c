@@ -2538,7 +2538,7 @@ dmr_slco_note_cap_plus_site(dsd_state* state, const dmr_slco_data* data) {
     if (data->cap_reserved == 0U) {
         dmr_cap_plus_note_site(state, data->capsite);
     }
-    if (data->restchannel != 0U) {
+    if (dmr_flco_cap_plus_rest_lsn(data->restchannel) > 0) {
         dsd_rxid_note_dmr_rest_lsn(state, data->restchannel);
     }
     dsd_rxid_note_dmr_brand(state, "Capacity Plus");
@@ -2567,7 +2567,13 @@ dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* 
     }
     dmr_slco_note_cap_plus_site(state, data);
 
-    const long rest = state->trunk_chan_map[data->restchannel];
+    /* The rest field (bits 16..19) names a rest channel only within 1..16, as the voice LC and the 0x3E status read
+       theirs: a field of 0 names none, and channel-map row 0 is no Capacity Plus channel. */
+    const int rest_lsn = dmr_flco_cap_plus_rest_lsn(data->restchannel);
+    if (rest_lsn < 0) {
+        return;
+    }
+    const long rest = state->trunk_chan_map[rest_lsn];
     if (rest > 0) {
         dmr_sm_note_cc_activity(opts, state, rest);
     }

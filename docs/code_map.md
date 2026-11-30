@@ -15649,7 +15649,9 @@ Private per-protocol modules worth knowing about:
   short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) carries no feature ID, and Capacity Max payload channels send
   the opcode too: on a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is
   printed only, with no site, brand or rest channel noted, no control-channel activity and no hop (a cold landing whose
-  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). The 0x3E
+  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). Its rest field (bits
+  16..19) takes the LC's 1..16 rule before any channel-map lookup: a field of 0 notes no rest channel or
+  control-channel activity and tunes nowhere (whether the field is 4 or 5 bits wide is open, issue #951). The 0x3E
   channel status reads its rest LSN as 5 bits (19..23) and decodes each active LSN's ID in the parser, one byte per
   active group LSN and one 16-bit word per active private LSN, so which LSNs the display window shows never moves an
   offset. Cap+ follows a call already in progress on that status alone, outside the DMR SM grant path, so the voice
