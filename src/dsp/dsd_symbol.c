@@ -1498,17 +1498,23 @@ dsd_symbol_test_convert_analog_block_to_i16(const float* input, short* output, u
 
 /* The audio input's level from the monitor block, all of it. A block that may hold samples of the stream before an
    input switch or reconnect (analog_block_streams_mixed: it spans the change, or is the first to begin after it)
-   publishes nothing: its level would be partly the old input's, which the switch dropped with its warning's cooldown
-   (dsd_input_level_forget()). */
+   publishes no level and no warning: its level would be partly the old input's, which the switch dropped with its
+   warning's cooldown (dsd_input_level_forget()). It still sets the level squelch's power, which judges this block
+   (symbol_unsynced_audio_allowed()). */
 static inline void
 symbol_update_unsynced_input_power(dsd_opts* opts, dsd_state* state, unsigned int analog_block) {
-    if (opts->audio_in_type == AUDIO_IN_RTL || state->analog_block_streams_mixed) {
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
         return;
     }
     dsd_input_level_snapshot snapshot;
     if (dsd_input_level_metrics_from_pcm_f32_i16_scale(state->analog_out_f, analog_block, 1U,
                                                        DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)
-        == 0) {
+        != 0) {
+        return;
+    }
+    if (state->analog_block_streams_mixed) {
+        dsd_input_level_note_power(opts, &snapshot);
+    } else {
         dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_ALL);
     }
 }
@@ -1574,11 +1580,13 @@ symbol_analog_block_begin(const dsd_opts* opts, dsd_state* state, uint32_t rtl_g
        inside the block before: SYMBOL_BLOCK_STREAM_CHANGED) may hold what the old one left: a TCP reconnect hands back
        the old connection's resampler tail under the new generation, a few dozen samples. It publishes no level, as the
        block the change landed in does not (symbol_analog_block_track_rate()). */
-    state->analog_block_streams_mixed =
-        (state->analog_block_streams_mixed == SYMBOL_BLOCK_STREAM_CHANGED
-         || opts->pcm_input_generation != state->analog_block_pcm_gen || rtl_generation != state->analog_block_rtl_gen)
-            ? SYMBOL_BLOCK_AFTER_STREAM_CHANGE
-            : 0U;
+    const int block_seen = state->analog_block_rate_hz > 0; /* 0 until the run's first block begins */
+    state->analog_block_streams_mixed = block_seen
+                                                && (state->analog_block_streams_mixed == SYMBOL_BLOCK_STREAM_CHANGED
+                                                    || opts->pcm_input_generation != state->analog_block_pcm_gen
+                                                    || rtl_generation != state->analog_block_rtl_gen)
+                                            ? SYMBOL_BLOCK_AFTER_STREAM_CHANGE
+                                            : 0U;
     state->analog_block_rate_hz = symbol_analog_audio_rate_hz(opts);
     state->analog_block_rate_gen = opts->input_rate_generation;
     state->analog_block_pcm_gen = opts->pcm_input_generation;

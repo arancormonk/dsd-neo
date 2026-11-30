@@ -656,6 +656,14 @@ input_level_refresh_live(const dsd_opts* opts, dsd_input_level_snapshot* next) {
 }
 
 void
+dsd_input_level_note_power(dsd_opts* opts, const dsd_input_level_snapshot* snapshot) {
+    if (opts && snapshot && snapshot->source == DSD_INPUT_LEVEL_SOURCE_PCM && snapshot->sample_count > 0U
+        && snapshot->rms_dbfs > -200.0) {
+        opts->rtl_pwr = input_level_db_to_pwr(snapshot->rms_dbfs);
+    }
+}
+
+void
 dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_snapshot* snapshot,
                         unsigned int notify_mask) {
     if (!snapshot) {
@@ -667,9 +675,7 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
     double low_warn_db = opts ? opts->input_warn_db : -40.0;
     dsd_input_level_classify(&next, low_warn_db);
 
-    if (opts && next.source == DSD_INPUT_LEVEL_SOURCE_PCM && next.sample_count > 0U && next.rms_dbfs > -200.0) {
-        opts->rtl_pwr = input_level_db_to_pwr(next.rms_dbfs);
-    }
+    dsd_input_level_note_power(opts, &next);
     if (!state) {
         return;
     }

@@ -19819,6 +19819,31 @@ test_config_same_dongle_keeps_the_input_level(void) {
     return rc;
 }
 
+/* The RTL-SDR row selected again while that dongle runs keeps the level and its warning's cooldown, which the stream
+   start on the same source keeps (dsd_engine_note_stream_source()): a dongle that still clips does not warn again at
+   once. From an audio input the row drops them ("rtl row to a stream", test_stream_next_start_rules()). */
+static int
+test_rtl_row_reselect_keeps_the_input_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    int rc = 0;
+    init_stream_replan_context(&opts, &state, fake_ctx, "rtl:0:451.375M:20:0:48", 48, 48000);
+    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "rtl:0:451.375M:20:0:48");
+    seed_rtl_clip_warning(&state);
+    rc |= expect_int("rtl row reselected: queued", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("rtl row reselected: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("rtl row reselected: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("rtl row reselected: the level and its cooldown stay",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8
+                          && state.input_level.sample_count == 65536U && state.input_level_last_toast_time != 0
+                          && state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+    freeState(&state);
+    reset_rx_family_wrap();
+    return rc;
+}
+
 /*
  * Issue #578: a config apply whose stream start fails never loses the running input. A reopen onto a SoapySDR or Airspy
  * device is held to its DSP bandwidth before it commits (issue #806), but a start can still refuse the width (the fake
@@ -34409,6 +34434,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
     rc |= test_config_same_dongle_keeps_the_input_level();
+    rc |= test_rtl_row_reselect_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();
     rc |= test_stream_starts_say_their_rate_notes();
     rc |= test_stream_config_apply_replans();

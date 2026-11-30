@@ -201,6 +201,13 @@ void dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_l
                              unsigned int notify_mask);
 
 /**
+ * @brief The PCM level squelch's power from an audio input's @p snapshot (`opts->rtl_pwr`), as
+ * dsd_input_level_publish() sets it; nothing for another source or an empty snapshot. A block whose level is not
+ * published (it may hold another stream's samples) still sets it, so the squelch judges that block on its own power.
+ */
+void dsd_input_level_note_power(dsd_opts* opts, const dsd_input_level_snapshot* snapshot);
+
+/**
  * @brief On a radio input (`AUDIO_IN_RTL`), dsd_input_level_publish() the stream's current level, which warns about
  * HOT and CLIP only (DSD_INPUT_LEVEL_NOTIFY_RF); nothing on another input or before the stream measured a block.
  *

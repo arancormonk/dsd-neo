@@ -2109,6 +2109,17 @@ ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, dsdneoUser
     free(left);
 }
 
+/* A radio row's stream took over: ui_input_switched(), but from a radio input (@p from_radio) the stream start has
+   decided about the level and its warning's cooldown, which stay (dsd_engine_note_stream_source()). */
+static int
+ui_radio_row_input_switched(dsd_opts* opts, dsd_state* state, int from_radio) {
+    if (!from_radio) {
+        return ui_input_switched(opts, state);
+    }
+    ui_input_left_keep_level(opts, state);
+    return ui_reconfigure_output_for_input_policy(opts, state);
+}
+
 /* Input > Switch source > RTL-SDR or Airspy. The watchdog reads the input, and may retune it, while it holds the P25 SM
    tick guard, so the switch holds that guard from the copy of the input it would put back, through its rewrite of the
    input and its start, and, when the start fails, on through putting back the input that ran and starting it again
@@ -2134,6 +2145,9 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     int capture_stopped = 0;
     int output_failed = 0;
     dsdneoUserConfig* left_for_replay = ui_input_left_for_replay(opts, state, c->id);
+    /* From a radio input, the stream start decides whether the level and its warning's cooldown go: another dongle or
+       device is another source, the one that runs reselected is not (dsd_engine_note_stream_source()). */
+    const int from_radio = opts->audio_in_type == AUDIO_IN_RTL;
     p25_sm_tick_guard_enter();
     ui_radio_input before;
     ui_capture_radio_input(opts, state, &before);
@@ -2148,7 +2162,7 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
         ui_input_switch_ends_paused_scan(opts, state);
         /* The output follows the new input under the guard too: the watchdog may flush audio into the stream a
            reconfigure closes (issue #634). */
-        output_failed = ui_input_switched(opts, state) != 0;
+        output_failed = ui_radio_row_input_switched(opts, state, from_radio) != 0;
     }
     p25_sm_tick_guard_leave();
     ui_keep_input_left_for_replay(opts, state, left_for_replay);

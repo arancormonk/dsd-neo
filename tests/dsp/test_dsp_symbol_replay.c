@@ -1933,6 +1933,58 @@ test_input_switch_block_publishes_no_old_level(void) {
 }
 
 /*
+ * A block whose level is withheld after a stream change still sets the PCM level squelch's power, which judges that
+ * block: a switch at a block boundary from a quiet input (-63 dBFS) to a loud one (-13 dBFS) under a -40 dB level
+ * squelch opens the squelch on the new input's first block, which publishes no level.
+ */
+static void
+test_input_switch_block_keeps_the_squelch_power(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    install_fake_rtl_hooks(0);
+    init_analog_monitor_fixture(&opts, &state);
+    opts.rtl_squelch_level = 1.0e-4; /* -40 dB */
+    for (int n = 0; n < 2 * RESET_WAV_BLOCK; n++) {
+        const double v = 30.0 * cos(2.0 * M_PI * 700.0 * (double)n / 48000.0);
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+    }
+    assert(state.analog_sample_counter == 0);
+    assert(opts.rtl_pwr < opts.rtl_squelch_level && state.input_level.sample_count != 0U);
+    dsd_opts_reset_pcm_input_state(&opts);
+    dsd_input_level_forget(&state);
+    for (int n = 0; n < RESET_WAV_BLOCK; n++) {
+        const double v = 10000.0 * cos(2.0 * M_PI * 700.0 * (double)n / 48000.0);
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (float)v);
+    }
+    assert(state.analog_sample_counter == 0 && state.input_level.sample_count == 0U);
+    assert(opts.rtl_pwr > opts.rtl_squelch_level);
+    assert(fabs(10.0 * log10(opts.rtl_pwr) - (20.0 * log10(10000.0 / (sqrt(2.0) * 32768.0)))) < 0.5);
+    dsd_state_ext_free_all(&state);
+}
+
+/*
+ * The run's first monitor block is no stream change, though opening the input moved the PCM stream generation: a
+ * fresh run whose first 960 samples clip warns CLIP from that block.
+ */
+static void
+test_first_block_of_a_run_publishes_its_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    install_fake_rtl_hooks(0);
+    init_analog_monitor_fixture(&opts, &state);
+    dsd_opts_reset_pcm_input_state(&opts); /* as openAudioInDevice() does at the run's start */
+    assert(opts.pcm_input_generation != 0U);
+    for (int n = 0; n < RESET_WAV_BLOCK; n++) {
+        dsd_symbol_test_push_unsynced_analog_sample(&opts, &state, (n / 34) % 2 == 0 ? 32767.0f : -32768.0f);
+    }
+    assert(state.analog_sample_counter == 0);
+    assert(state.input_level.status == DSD_INPUT_LEVEL_CLIPPING
+           && state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM);
+    assert(state.input_level_last_toast_time != 0 && state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+    dsd_state_ext_free_all(&state);
+}
+
+/*
  * A drop in input rate while the monitor block is part-full: the samples the tap has not read
  * yet arrived at the old rate, and read at the new one they are another signal. A 1920 Hz tone
  * at 48 kHz fills all but two samples of a block -- a carrier with no sub-audible tone, as the
@@ -7271,6 +7323,8 @@ main(void) {
     test_rx_tone_rate_drop_mid_stream_keeps_pace();
     test_rx_tone_rate_change_drops_the_unread_samples();
     test_input_switch_block_publishes_no_old_level();
+    test_input_switch_block_keeps_the_squelch_power();
+    test_first_block_of_a_run_publishes_its_level();
     test_rx_tone_logs_on_change_only();
     test_rx_tone_dcs_through_the_tap();
     test_rx_tone_dcs_is_fm_only();
