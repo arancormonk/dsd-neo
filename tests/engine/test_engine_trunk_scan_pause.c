@@ -587,7 +587,7 @@ static void
 aloha(void) {
     uint8_t bits[196] = {0};
     uint8_t bytes[24] = {0};
-    bytes[0] = 25;
+    bytes[0] = 0x80U | 25U; // last block, C_ALOHA
     for (int i = 0; i < 8; ++i) {
         bits[i] = (uint8_t)((bytes[0] >> (7 - i)) & 1);
     }

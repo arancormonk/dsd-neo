@@ -588,6 +588,11 @@ dmr_cspdu_pf0_handle_move(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[
     dmr_cspdu_pf0_note_absolute_tscc(opts, state, chan, freq);
 }
 
+/* C_ALOHA is a single CSBK, its last-block bit set. Opcode 25 with LB clear (an MBC header whose continuation the
+   assembler appended, or a lone block) is no C_ALOHA: that is decided here, before any of its effects (the site, the
+   system code and parameters, the search note, the control channel's activity and output file rotation), and it only
+   prints a line. The control channel heartbeat and anchor dmr_cspdu() ran before this still stand. The feature set is
+   not checked: Hytera (FID 0x68) sends its ALOHA on this opcode too. */
 static void
 dmr_cspdu_pf0_handle_aloha(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], int csbk_o, int csbk_fid) {
     if (csbk_o != 25) {
@@ -595,6 +600,10 @@ dmr_cspdu_pf0_handle_aloha(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits
     }
 
     DSD_FPRINTF(stderr, "\n");
+    if (cs_pdu_bits[0] != 1U) {
+        DSD_FPRINTF(stderr, " CSBKO 19 (FID %02X) without the last-block bit: no C_ALOHA; ignored", (unsigned)csbk_fid);
+        return;
+    }
     dmr_decode_syscode(opts, state, cs_pdu_bits, csbk_fid, 0);
 
     dmr_sm_note_cc_activity(opts, state, 0);

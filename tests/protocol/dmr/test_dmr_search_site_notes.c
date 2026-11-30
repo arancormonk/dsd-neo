@@ -115,7 +115,7 @@ static void
 aloha_burst(dsd_opts* opts, dsd_state* state, int ras) {
     uint8_t bits[96];
     DSD_MEMSET(bits, 0, sizeof(bits));
-    put_bits(bits, 0, 25, 8);
+    put_bits(bits, 0, 0x80U | 25U, 8); // last block, C_ALOHA
     put_bits(bits, 40, SYSCODE_SMALL_12_3, 14);
     uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xA5A5U);
     if (ras) {
@@ -2009,6 +2009,95 @@ test_short_lc_assembly(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* An opcode 25 PDU of feature set @p fid naming the system code @p code, CRC valid, through the burst handler as a base
+   station sent it: a single CSBK with its last-block bit @p lb, or (@p mbc) an MBC header (LB clear) followed by its
+   last continuation, the next burst of the slot. Its printout lands in g_log. */
+static int
+opcode25_send(dsd_opts* opts, dsd_state* state, int fid, int code, int lb, int mbc) {
+    static const uint8_t k_no_reserved[3] = {0, 0, 0};
+    uint8_t bits[96];
+    uint8_t info[196];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    put_bits(bits, 0, (lb && !mbc ? 0x80U : 0U) | 25U, 8);
+    put_bits(bits, 8, (uint32_t)fid, 8);
+    put_bits(bits, 40, (uint32_t)code, 14);
+    put_bits(bits, 80, (uint32_t)(ComputeCrcCCITT(bits) ^ (mbc ? 0xAAAAU : 0xA5A5U)), 16);
+    dmr_test_encode_bptc_196x96(bits, k_no_reserved, info);
+    dsd_test_capture_stderr cap;
+    if (log_begin(&cap) != 0) {
+        return 1;
+    }
+    state->symbol_clock += 288U;
+    dmr_data_burst_handler_origin(opts, state, info, mbc ? 0x04 : 0x03, NULL, DMR_BURST_ORIGIN_BS);
+    if (mbc) {
+        DSD_MEMSET(bits, 0, sizeof(bits));
+        bits[0] = 1U; // the last block
+        put_bits(bits, 80, dsd_crc_ccitt16_bits(bits, 80U), 16);
+        dmr_test_encode_bptc_196x96(bits, k_no_reserved, info);
+        state->symbol_clock += 288U;
+        dmr_data_burst_handler_origin(opts, state, info, 0x05, NULL, DMR_BURST_ORIGIN_BS);
+    }
+    return log_end(&cap);
+}
+
+/* Opcode 25 is a C_ALOHA only as a single CSBK with its last-block bit set. A checked one with LB clear, alone or as an
+   assembled MBC header plus continuation, writes no system code, site parameters, received identity or search note,
+   and keeps the channels the air taught; the control channel heartbeat still runs. A Hytera (FID 0x68) C_ALOHA with LB
+   set keeps its effects. */
+static int
+test_aloha_needs_last_block(dsd_opts* opts, dsd_state* state) {
+    enum { LPCN = 41 };
+
+    static const char* const tags[2] = {"lb-clear csbk", "lb-clear mbc"};
+    const long hz = 452012500L;
+    int rc = 0;
+    for (int mbc = 0; mbc <= 1; ++mbc) {
+        numbering_setup(opts, state);
+        set_dmrla(opts, 1, 0);
+        dmr_t3_chan_network_changed(opts, state);
+        rc |= opcode25_send(opts, state, 0x00, SYSCODE_SMALL_12_3, 1, 0);
+        rc |= expect_int("lb set: checked aloha notes", g_notes, 1);
+        rc |= expect_int("lb set: syscode", state->dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        rc |= expect_int("lb set: learn", dmr_t3_chan_learn(NULL, state, LPCN, hz, DMR_CHAN_ORIGIN_SITE), 1);
+        char parms[sizeof(state->dmr_site_parms)];
+        DSD_SNPRINTF(parms, sizeof(parms), "%s", state->dmr_site_parms);
+        char t[96];
+        g_notes = 0;
+        state->last_cc_sync_time = 0;
+        rc |= opcode25_send(opts, state, 0x00, SYSCODE_SMALL_2_27, 0, mbc);
+        DSD_SNPRINTF(t, sizeof(t), "%s: diagnostic", tags[mbc]);
+        rc |= expect_log(t, "without the last-block bit: no C_ALOHA");
+        DSD_SNPRINTF(t, sizeof(t), "%s: no aloha line", tags[mbc]);
+        rc |= expect_int(t, strstr(g_log, "C_ALOHA_SYS_PARMS") != NULL, 0);
+        DSD_SNPRINTF(t, sizeof(t), "%s: heartbeat", tags[mbc]);
+        rc |= expect_int(t, state->last_cc_sync_time != 0, 1);
+        DSD_SNPRINTF(t, sizeof(t), "%s: no note", tags[mbc]);
+        rc |= expect_int(t, g_notes, 0);
+        DSD_SNPRINTF(t, sizeof(t), "%s: syscode kept", tags[mbc]);
+        rc |= expect_int(t, state->dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        DSD_SNPRINTF(t, sizeof(t), "%s: record kept", tags[mbc]);
+        rc |= expect_int(t, state->rx_id.dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        DSD_SNPRINTF(t, sizeof(t), "%s: site parameters kept", tags[mbc]);
+        rc |= expect_text(t, state->dmr_site_parms, parms);
+        DSD_SNPRINTF(t, sizeof(t), "%s: channel kept", tags[mbc]);
+        rc |= expect_int(t, state->trunk_chan_map[LPCN], hz);
+    }
+
+    g_notes = 0;
+    rc |= opcode25_send(opts, state, 0x68, SYSCODE_SMALL_2_27, 1, 0);
+    rc |= expect_log("hytera lb set: aloha line", "C_ALOHA_SYS_PARMS");
+    rc |= expect_int("hytera lb set: notes", g_notes, 1);
+    rc |= expect_text("hytera lb set: note text", g_note.text,
+                      "TIII Small \xC2\xB7 Net 3 \xC2\xB7 Site 28 \xC2\xB7 SYS 105B");
+    rc |= expect_int("hytera lb set: syscode", state->dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_int("hytera lb set: record", state->rx_id.dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_text("hytera lb set: site parameters", state->dmr_site_parms, "TIII Small:3-28;105B; ");
+    rc |= expect_int("hytera lb set: another network drops the channel", state->trunk_chan_map[LPCN], 0);
+    dmr_t3_chan_network_changed(opts, state);
+    clear_record(state);
+    return rc;
+}
+
 int
 main(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -2091,6 +2180,7 @@ main(void) {
     rc |= test_sys_parms_feed_network_baseline(opts, state);
     rc |= test_short_lc_read_timeline(opts, state);
     rc |= test_short_lc_assembly(opts, state);
+    rc |= test_aloha_needs_last_block(opts, state);
 
     dsd_signal_search_site_set(NULL);
     dsd_signal_search_active_set(NULL);

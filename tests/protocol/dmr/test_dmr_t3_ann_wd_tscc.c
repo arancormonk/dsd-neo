@@ -367,7 +367,8 @@ static void
 build_c_aloha_small(uint8_t* bits, uint8_t* bytes, uint16_t net, uint16_t site) {
     DSD_MEMSET(bits, 0, 256);
     DSD_MEMSET(bytes, 0, 48);
-    bytes[0] = 25U; /* C_ALOHA_SYS_PARMS */
+    bytes[0] = 0x80U | 25U; /* last block, C_ALOHA_SYS_PARMS */
+    write_bits_u32(bits, 0U, bytes[0], 8U);
     write_bits_u32(bits, 40U, 1U, 2U);
     write_bits_u32(bits, 42U, net & 0x007FU, 7U);
     write_bits_u32(bits, 49U, site & 0x001FU, 5U);

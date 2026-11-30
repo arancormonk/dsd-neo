@@ -15236,9 +15236,10 @@ the message passed its own check, with that message's values, an unchanged repea
   (co-channel, no carrier gap) can pair one's signatures with the other's system code, also when the first was named
   only by a C_BCAST's transmitter field (the received identity already treats such traffic as one carrier); a stream
   gap keeps the record and the marker, so a different system reusing the model, network and colour code across it
-  inherits the numbering; and another vendor's own numbering reads as standard. With strict CRC a signal search visit
-  to a RAS TSCC that hears only its keyed control signalling, with no independent DMR confirmation, stays unresolved
-  with no site (confirmation policy, unchanged). The decoder never writes `-D` (`dsd_opts::dmr_dmrla_*`). Capacity Plus and Connect Plus numbers are shown as sent. The
+  inherits the numbering; another vendor's own numbering reads as standard; and an opcode 25 CSBK under an unknown
+  manufacturer FID is still read as an ALOHA (unchanged); no such vendor message is known. With strict CRC a signal
+  search visit to a RAS TSCC that hears only its keyed control signalling, with no independent DMR confirmation, stays
+  unresolved with no site (confirmation policy, unchanged). The decoder never writes `-D` (`dsd_opts::dmr_dmrla_*`). Capacity Plus and Connect Plus numbers are shown as sent. The
   colour code a slot type or EMB split by a carrier boundary would carry is neither noted nor fed to the confidence lock
   (`dmr_data_carrier_left()`, `dsd_state_frame_read_lost()` before the decode). A CSBK or full LC counts as checked only when the slot's `event_crc_invalid` is clear, so one RAS accepted
   under `-F` (and an MBC whose header CRC failed) is decoded and followed but names nothing (`dmr_csbk_crc_checked()`,
@@ -15737,8 +15738,12 @@ Private per-protocol modules worth knowing about:
   (`dmr_cspdu_pf0_handle_standard_only()`); under another FID they print as `Manufacturer CSBK`. No vendor dispatcher
   decodes these opcodes today; one added later must take its opcode out of `dmr_cspdu_pf0_is_standard_only()`, or both
   lines print. Grants, C_ALOHA (Capacity Max recognition included), P_CLEAR, P_PROTECT, C_BCAST and preambles
-  still run for any FID. Grants are outbound only: opcode 56 on MS data is BS_Dwn_Act (TS 102 361-2 Table 7.5a)
-  under any FID and never reaches the grant parser. Fields of an appended MBC block (an absolute grant's or a standard
+  still run for any FID. Opcode 25 is a C_ALOHA only as a single CSBK with its last-block bit set
+  (`dmr_cspdu_pf0_handle_aloha()`), decided before any of its effects: one with LB clear, alone or heading an MBC,
+  prints a line and writes no system code, site parameters, site or control channel note, confirms no control channel
+  and rotates no output file; the heartbeat and anchor `dmr_cspdu()` ran before it stand. Grants are outbound only:
+  opcode 56 on MS data is BS_Dwn_Act (TS 102 361-2 Table 7.5a) under any FID and never reaches the grant parser.
+  Fields of an appended MBC block (an absolute grant's or a standard
   C_MOVE's or P_CLEAR's CdefParms, a C_BCAST's Chan_Freq frequencies and Vote_Now/Adjacent_Site absolute parameters)
   are read only through `dmr_abs_params_decode()`, from the PDU's shape as the MBC assembler handed it over
   (`dmr_cspdu_ex()`, `dmr_cspdu_shape`: exactly one continuation, the last block, carrying its header's CSBKO, TS 102

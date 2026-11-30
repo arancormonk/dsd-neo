@@ -227,7 +227,7 @@ static void
 aloha(int crc_ok) {
     uint8_t bits[196] = {0};
     uint8_t bytes[24] = {0};
-    bytes[0] = 25;
+    bytes[0] = 0x80U | 25U; // last block, C_ALOHA
     for (int i = 0; i < 8; ++i) {
         bits[i] = (uint8_t)((bytes[0] >> (7 - i)) & 1);
     }
@@ -1726,6 +1726,64 @@ dmr_cold_start_hunts_the_map(void) {
     return rc;
 }
 
+/* A checked opcode 25 PDU of feature set @p fid with the system code @p code: a single CSBK with its last-block bit
+   @p lb, or (@p mbc) an MBC header (LB clear) with one last continuation, as the block assembler hands it over. */
+static void
+opcode25(uint8_t fid, uint16_t code, int lb, int mbc) {
+    uint8_t bits[256] = {0};
+    uint8_t bytes[48] = {0};
+    bytes[0] = (uint8_t)((lb && !mbc ? 0x80U : 0U) | 25U);
+    bytes[1] = fid;
+    put_csbk_bits(bits, 0U, bytes[0], 8U);
+    put_csbk_bits(bits, 8U, fid, 8U);
+    put_csbk_bits(bits, 40U, code, 14U);
+    g_state.synctype = g_state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
+    if (!mbc) {
+        dmr_cspdu(&g_opts, &g_state, bits, bytes, 1U, 0U);
+        return;
+    }
+    bytes[12] = 0x80U;
+    bits[96] = 1U;
+    const dmr_cspdu_shape shape = {1U, 1U, 25U, 0U, 1U, 0U, 0U};
+    dmr_cspdu_ex(&g_opts, &g_state, bits, bytes, 1U, 0U, &shape);
+}
+
+/* Opcode 25 with its last-block bit clear, alone or heading an MBC, is no C_ALOHA: on a startup probe it confirms no
+   control channel and ends no hunt, though the control channel heartbeat still runs. A Hytera (FID 0x68) C_ALOHA, LB
+   set, still does both. System codes are made up. */
+static int
+dmr_aloha_needs_last_block(void) {
+    static const char* const tags[2] = {"lb: a lone block", "lb: an mbc header"};
+    int rc = 0;
+    for (int mbc = 0; mbc <= 1; ++mbc) {
+        if (setup(0.0f)) {
+            cleanup();
+            return 1;
+        }
+        single_system_cold_start(0);
+        dmr_sm_ctx_t* dmr = dmr_sm_get_ctx();
+        dmr_cold_start_first_probe(dmr);
+        rc |= expect(g_frequency == 451000000L && dmr->cold_start_hunt == 1 && dmr->cc_acquiring,
+                     "lb: the startup hunt probes the first map row");
+        g_state.last_cc_sync_time = 0;
+        g_state.dmr_t3_syscode = 0;
+        opcode25(0x00U, 0x1A2BU, 0, mbc);
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "%s still beats the heartbeat", tags[mbc]);
+        rc |= expect(g_state.last_cc_sync_time != 0, what);
+        DSD_SNPRINTF(what, sizeof what, "%s confirms no control channel and ends no hunt", tags[mbc]);
+        rc |= expect(dmr->cold_start_hunt == 1 && dmr->cc_acquiring && !dmr->cc_confirmed, what);
+        DSD_SNPRINTF(what, sizeof what, "%s names no site", tags[mbc]);
+        rc |= expect(g_state.dmr_t3_syscode == 0U, what);
+        opcode25(0x68U, 0x1A2BU, 1, 0);
+        rc |= expect(dmr->cold_start_hunt == 0 && dmr->cc_confirmed && !dmr->cc_acquiring
+                         && g_state.trunk_cc_freq == 451000000L && g_state.dmr_t3_syscode == 0x1A2BU,
+                     "lb: a hytera c_aloha still confirms the probe and ends the hunt");
+        cleanup();
+    }
+    return rc;
+}
+
 static int
 dmr_live_cc_at_start_never_hunts(void) {
     if (setup(0.0f)) {
@@ -2923,6 +2981,7 @@ main(void) {
     rc |= visit_hook_defers_tuning_until_decoder_unwinds();
     rc |= list_departure_yields_a_continuous_dmr_carrier();
     rc |= dmr_cold_start_hunts_the_map();
+    rc |= dmr_aloha_needs_last_block();
     rc |= dmr_live_cc_at_start_never_hunts();
     rc |= dmr_cold_start_holds_validated_content();
     rc |= dmr_owner_named_without_confirmation_keeps_hunting();
