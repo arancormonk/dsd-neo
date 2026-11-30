@@ -123,6 +123,14 @@ dmr_ras_note_numbering_signature(dsd_state* state) {
     if (state == NULL || !dmr_ras_burst_on_carrier(state)) {
         return;
     }
+    /* The burst is noted before its CACH is handed over (dmr_cach()), so the stream timeline the last CACH was handed
+       over on is the one the burst before this one ended on. A move since then (a flush, a looped replay's wrap, a scan
+       step) may lie inside this burst, whose dibits may then come from two passes: it counts for nothing, fail-closed,
+       and the evidence held starts over. */
+    if (state->dmr_cach_epoch != state->symbol_clock_epoch) {
+        dmr_ras_numbering_reset(state);
+        return;
+    }
     dmr_ras_numbering_evidence now;
     dmr_ras_numbering_binding_now(state, &now);
     dmr_ras_numbering_evidence* const held = &state->dmr_ras_numbering;

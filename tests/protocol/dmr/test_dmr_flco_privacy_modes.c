@@ -212,15 +212,22 @@ build_completed_slco_cach_without_crc_fixup(uint8_t cach[4][25], const uint8_t s
     build_cach_fragment(cach[3], 2U, &raw[51]);
 }
 
+/* One burst's CACH, a burst (144 symbols) after the last one's, as the burst readers hand it to dmr_cach(). */
+static uint8_t
+cach_burst(dsd_opts* opts, dsd_state* state, uint8_t cach[25]) {
+    state->symbol_clock += 144U;
+    return dmr_cach(opts, state, cach);
+}
+
 static void
 run_completed_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[36]) {
     uint8_t cach[4][25];
 
     build_completed_slco_cach(cach, slco_bits);
-    assert(dmr_cach(opts, state, cach[0]) == 0U);
-    assert(dmr_cach(opts, state, cach[1]) == 0U);
-    assert(dmr_cach(opts, state, cach[2]) == 0U);
-    assert(dmr_cach(opts, state, cach[3]) == 0U);
+    assert(cach_burst(opts, state, cach[0]) == 0U);
+    assert(cach_burst(opts, state, cach[1]) == 0U);
+    assert(cach_burst(opts, state, cach[2]) == 0U);
+    assert(cach_burst(opts, state, cach[3]) == 0U);
 }
 
 static int s_scan_activity_calls = 0;
@@ -2928,16 +2935,17 @@ test_cach_completed_fragment_crc_error_reports_voice_payload_context(void) {
 
     dsd_test_capture_stderr cap;
     assert(dsd_test_capture_stderr_begin(&cap, "dmr_cach_crc_error") == 0);
-    assert(dmr_cach(&opts, &state, cach[0]) == 0U);
-    assert(dmr_cach(&opts, &state, cach[1]) == 0U);
-    assert(dmr_cach(&opts, &state, cach[2]) == 0U);
-    assert(dmr_cach(&opts, &state, cach[3]) == 0U);
+    assert(cach_burst(&opts, &state, cach[0]) == 0U);
+    assert(cach_burst(&opts, &state, cach[1]) == 0U);
+    assert(cach_burst(&opts, &state, cach[2]) == 0U);
+    assert(cach_burst(&opts, &state, cach[3]) == 0U);
     assert(dsd_test_capture_stderr_end(&cap) == 0);
     assert(read_file_to_buffer(cap.path, out, sizeof(out)) == 0);
     (void)remove(cap.path);
     assert(strstr(out, "SLCO CRC ERR") != NULL);
 }
 
+/* A short LC has two continuations: a third one after them joins nothing and clears what was held. */
 static void
 test_cach_fragment_counter_overflow_resets_fragments(void) {
     static dsd_opts opts;
@@ -2951,17 +2959,15 @@ test_cach_fragment_counter_overflow_resets_fragments(void) {
     build_slc17(slc, 0x0U, 0x0U, 0x0U);
 
     build_cach_fragment(cach, 1U, slc);
-    assert(dmr_cach(&opts, &state, cach) == 0U);
-    assert(state.dmr_cach_counter == 0);
+    assert(cach_burst(&opts, &state, cach) == 0U);
+    assert(state.dmr_cach_counter == 1);
 
     build_cach_fragment(cach, 3U, slc);
-    assert(dmr_cach(&opts, &state, cach) == 0U);
-    assert(state.dmr_cach_counter == 1);
-    assert(dmr_cach(&opts, &state, cach) == 0U);
+    assert(cach_burst(&opts, &state, cach) == 0U);
     assert(state.dmr_cach_counter == 2);
-    assert(dmr_cach(&opts, &state, cach) == 0U);
+    assert(cach_burst(&opts, &state, cach) == 0U);
     assert(state.dmr_cach_counter == 3);
-    assert(dmr_cach(&opts, &state, cach) == 1U);
+    assert(cach_burst(&opts, &state, cach) == 1U);
     assert(state.dmr_cach_counter == 0);
     assert(state.dmr_cach_fragment[0][0] == 1U);
 }

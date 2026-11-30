@@ -508,6 +508,7 @@ p_sys_parms(dsd_opts* opts, dsd_state* state, uint16_t syscode) {
         DSD_MEMSET(cach, 0, sizeof(cach));
         DSD_MEMCPY(cach, tact[lcss[f]], 7U);
         DSD_MEMCPY(&cach[7], &raw[f * 17U], 17U);
+        state->symbol_clock += 144U; /* one burst on: the fragments ride consecutive CACH opportunities */
         assert(dmr_cach(opts, state, cach) == 0U);
     }
 }

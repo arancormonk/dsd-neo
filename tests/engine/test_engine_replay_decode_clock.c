@@ -146,6 +146,9 @@ check_floor_decisions(dsd_opts* opts, dsd_state* state) {
         check("stderr capture", 0);
         return;
     }
+    /* The run's first CACH is dropped (dmr_cach(): the first one handed over on a new stream timeline), as a decoder's
+       first burst of the run would be; the three after it are the ones checked. */
+    (void)dmr_cach(opts, state, cach);
     (void)dmr_cach(opts, state, cach);
     (void)dmr_cach(opts, state, cach);
     dsd_decode_clock_set_media_ns(NS_PER_S);
@@ -193,6 +196,8 @@ observe_start(dsd_opts* opts, dsd_state* state, void* context) {
         build_single_fragment_cach(cach);
         const int slot = state->currentslot;
         state->currentslot = 0;
+        /* The run's first CACH is dropped (a new stream timeline); the SLCO checked is the one after it. */
+        (void)dmr_cach(opts, state, cach);
         (void)dmr_cach(opts, state, cach);
         state->currentslot = slot;
         view->slco_stamp_after = state->slco_sfrag_last[0];

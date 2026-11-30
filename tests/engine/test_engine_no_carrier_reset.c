@@ -3780,7 +3780,9 @@ dmr_hop_slc_word(uint8_t out[17], const uint8_t payload[12]) {
 }
 
 /* A Capacity Plus SLCO (0xF, site 1) naming rest LSN @p lsn, CRC-8 checked, in the four CACH fragments that carry it,
-   each fed to dmr_cach() as a burst's CACH would be. 1 when the short LC was built. */
+   each fed to dmr_cach() as a burst's CACH would be, after a burst whose CACH carries the first fragment too: the
+   assembler drops the first CACH handed over after a retune moved the stream timeline (dmr_cach()). 1 when the short LC
+   was built. */
 static int
 dmr_hop_cap_plus_rest_slco(dsd_opts* opts, dsd_state* state, uint8_t lsn) {
     static const uint8_t tact[4][7] = {
@@ -3802,15 +3804,20 @@ dmr_hop_cap_plus_rest_slco(dsd_opts* opts, dsd_state* state, uint8_t lsn) {
     for (int word = 0; word < 3; word++) {
         dmr_hop_slc_word(&expanded[(size_t)word * 17U], &slco[(size_t)word * 12U]);
     }
+    for (size_t col = 0; col < 17U; col++) { /* the fourth row: even column parity (TS 102 361-1 B.2.1) */
+        expanded[51U + col] = (uint8_t)(expanded[col] ^ expanded[17U + col] ^ expanded[34U + col]);
+    }
     for (int i = 0; i < 67; i++) {
         raw[(i * 4) % 67] = expanded[i];
     }
     raw[67] = expanded[67];
-    for (int fragment = 0; fragment < 4; fragment++) {
+    for (int burst = 0; burst < 5; burst++) {
+        const int fragment = burst > 0 ? burst - 1 : 0;
         uint8_t cach[25];
         DSD_MEMSET(cach, 0, sizeof cach);
         DSD_MEMCPY(cach, tact[lcss[fragment]], 7U);
         DSD_MEMCPY(&cach[7], &raw[(size_t)fragment * 17U], 17U);
+        state->symbol_clock += 144U; /* one burst on: the fragments ride consecutive CACH opportunities */
         (void)dmr_cach(opts, state, cach);
     }
     return crc_ok;
@@ -10492,6 +10499,9 @@ test_dmr_ras_numbering_lifetime(void) {
                                                       DSD_CARRIER_BOUNDARY_SOURCE, DSD_CARRIER_BOUNDARY_STREAM_GAP};
     for (int point = 0; point < 5; point++) {
         dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+        /* The boundary before moved the stream timeline; a burst on the new one handed its CACH over (dmr_cach()), so
+           the signatures below are read whole on it. */
+        state->dmr_cach_epoch = state->symbol_clock_epoch;
         for (int i = 0; i < 2; i++) {
             dmr_ras_note_signature(state);
             dmr_ras_note_numbering_signature(state);
@@ -10513,6 +10523,7 @@ test_dmr_ras_numbering_lifetime(void) {
     // A no-carrier pass whose identity step finds the tick guard taken (the P25 watchdog holds it) leaves the record
     // and the general RAS evidence to the next pass, but the numbering evidence goes all the same.
     dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+    state->dmr_cach_epoch = state->symbol_clock_epoch;
     for (int i = 0; i < 2; i++) {
         dmr_ras_note_signature(state);
         dmr_ras_note_numbering_signature(state);

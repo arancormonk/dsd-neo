@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "dmr_cach.h"
+#include "dmr_cach_assembly.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -380,12 +381,17 @@ dmr_data_dispatch_burst(dmr_data_sync_ctx* ctx) {
         return;
     }
 
+    /* The burst's CACH is handed over after its dispatch, which may move the receiver
+       (dmr_cach_dispatch_kept_receiver()). */
+    const dmr_cach_receiver before = dmr_cach_receiver_now(ctx->state);
     if (ctx->burst == 6 || ctx->burst == 7 || ctx->burst == 8 || ctx->burst == 10) {
         dmr_sm_emit_data_sync(ctx->opts, ctx->state, ctx->state->currentslot);
     }
     dmr_data_burst_handler_origin(ctx->opts, ctx->state, ctx->info, ctx->burst, ctx->rel98, ctx->origin);
     if (ctx->state->dmr_ms_mode == 0) {
-        (void)dmr_cach(ctx->opts, ctx->state, ctx->cachdata);
+        if (dmr_cach_dispatch_kept_receiver(ctx->state, &before)) {
+            (void)dmr_cach(ctx->opts, ctx->state, ctx->cachdata);
+        }
     }
     DSD_FPRINTF(stderr, "\n");
 }

@@ -12,6 +12,7 @@
 #include <dsd-neo/runtime/signal_search_hooks.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "dmr_cach_assembly.h"
 #include "dmr_confidence.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -128,9 +129,11 @@ dmr_confidence_observe_cc(const dsd_opts* opts, dsd_state* state, unsigned int c
             state->dmr_confidence_mismatch_count = 0;
             // The previous system identity is gone; voice slots must
             // re-qualify under the new colour code before audio resumes,
-            // and RAS is the new system's to prove.
+            // RAS is the new system's to prove, and a short LC the old one
+            // began is not the new one's to complete.
             dmr_confidence_clear_voice(state);
             dmr_ras_reset(state);
+            dmr_cach_assembler_reset(state);
             dmr_confidence_note_evidence(opts, state, color_code, defer);
             return DMR_CONFIDENCE_LOCKED;
         }
@@ -148,7 +151,11 @@ dmr_confidence_observe_cc(const dsd_opts* opts, dsd_state* state, unsigned int c
         state->dmr_confidence_locked = 1;
         state->dmr_confidence_color_code = (uint8_t)color_code;
         /* A lock after an acquisition reset on the same carrier onto another colour code than the carrier's is another
-           system, whose RAS is its own to prove; a carrier's first lock (16, not decoded) changes nothing. */
+           system, whose RAS is its own to prove and whose short LC the old one's fragments do not begin; a carrier's
+           first lock (16, not decoded) changes nothing. */
+        if (state->dmr_color_code <= 15U && state->dmr_color_code != color_code) {
+            dmr_cach_assembler_reset(state);
+        }
         dmr_ras_note_color_code(state, color_code);
         state->dmr_color_code = color_code;
         dmr_confidence_note_evidence(opts, state, color_code, defer);

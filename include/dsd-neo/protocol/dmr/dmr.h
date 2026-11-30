@@ -147,6 +147,8 @@ void dmr_flco(dsd_opts* opts, dsd_state* state, uint8_t lc_bits[], uint32_t CRCC
  * GPS FLCOs (0x10: the Capacity Max 0x14..0x18; 0x68: 0x04..0x08, as under FID 0), in any LC type. No other FID opens a
  * call; @p kenwood_sc is ignored for any FID but 0x20. */
 int dmr_flco_opens_voice_call(uint8_t raw_fid, uint8_t flco, int kenwood_sc);
+/** Hands a burst's CACH (TACT then the short LC fragment, 25 bits) to the short LC assembler. The first CACH handed
+ * over after the stream timeline moved (dsd_state::symbol_clock_epoch) is dropped with the fragments held. */
 uint8_t dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]);
 /** A DMR burst of the sender kind its sync word names is on over-the-air slot @p slot (0/1; -1 when not known: both)
  * (issue #800, fail closed): the sender evidence and data header binding of another sender kind on its lanes are

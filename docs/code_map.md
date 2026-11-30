@@ -15614,6 +15614,30 @@ Private per-protocol modules worth knowing about:
   failed) rides the slot's `event_crc_invalid` as a CSBK's does. Tests: `DMR_T3_CHANNELS`, `DMR_T3_MOVE_RELEASE`,
   `DMR_T3_CMOVE`, `DMR_EVENT_CRC`, `DMR_RELAXED_HEADER_IP`, `DMR_BS_SYNC_TIMES`, `DMR_MS_DATA`,
   `ENGINE_NO_CARRIER_RESET`.
+- Short LC assembly (`dmr_cach()` in `dmr_flco.c`, `dmr_cach_assembly.h`). A short LC is four CACH fragments on
+  consecutive CACH opportunities, one per burst whichever slot (TS 102 361-1 §7.1.4): a first (LCSS 1), two
+  continuations (LCSS 3) and a last (LCSS 2), one assembler for both slots. A fragment joins only as the next
+  opportunity after the last one held, 144 symbols on (±12 for grid slips) on the same carrier and reception
+  (`dsd_state::dmr_cach_clock`/`_carrier`/`_tune`: `symbol_clock`, `carrier_seq`, `rx_tune_seq`, taken when the
+  fragment is handed over), and the last decodes only after a first and two continuations; any other order, a missed
+  opportunity (the clock moved a burst further), an undecodable TACT, a completed message, a colour code change (the
+  gate's relock, a lock after an acquisition reset onto another code: `dmr_confidence.c`), a sync loss or retune
+  (`dmr_reset_blocks()`), a stream gap and the no-carrier pass clear it; a first fragment always starts a new message,
+  so a repeat of a message's last fragment never completes the message held before. The standard defines no
+  single-fragment short LC (Table 9.20): one (LCSS 0) is printed as a diagnostic and clears the assembler. The burst
+  readers hand a burst's CACH over after reading the rest of the burst and dispatching it (its CSBK or data in
+  `dmr_data_sync()`, its voice and burst F's embedded LC in `process_dmr_bs_voice_burst()`, burst A in the BS
+  bootstrap), so a stream timeline move (`symbol_clock_epoch`: a flush, a looped replay's wrap, a scan step) since the
+  last CACH handed over may lie inside this CACH's 12 dibits or anywhere in its burst. The assembler remembers the
+  timeline of the last CACH handed over (`dsd_state::dmr_cach_epoch`) and drops the first one handed over on a new
+  timeline with the fragments held, fail-closed; the ones after it assemble as before. So no message is spliced from
+  two sides of a move. `dmr_cach_dispatch_kept_receiver()` drops the CACH and clears the assembler when the dispatch
+  moved the carrier or reception (a grant, a forced release's return to the control channel, a rest channel hop) or an
+  input interruption cut it, so a CACH of the carrier left neither starts nor completes a short LC; a dispatch that
+  moved only the timeline hands its CACH over for the assembler to drop. Decided limit: at most one short LC is lost
+  per replay wrap, flush or scan step, also when all four of its CACHs were read before the move (the last one's burst
+  straddled it). Tests: `DMR_SEARCH_SITE_NOTES`, `DMR_DATA_SYNC`, `DMR_BS_SYNC_TIMES`, `DMR_FLCO_PRIVACY_MODES`,
+  `ENGINE_NO_CARRIER_RESET`.
 - Capacity Plus identity (`dmr_flco.c`, `dmr_csbk.c`, `dmr_trunk_sm.c`). Cap+ talkgroups are 8-bit (1..255) and
   radio IDs 16-bit. The FID 0x10 FLCO 0x04 group voice LC carries the talkgroup at bits 40..47, a 5-bit rest LSN at
   51..55 and the radio at 56..71 in every LC type (header, embedded, terminator); bits 24..39 are not part of the

@@ -46,6 +46,7 @@
 #include <string.h>
 #include <time.h>
 #include "dmr_address_layout.h"
+#include "dmr_cach_assembly.h"
 #include "dmr_call_channel.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_hytera.h"
@@ -2191,12 +2192,6 @@ dmr_is_voice_payload_active(const dsd_opts* opts, const dsd_state* state) {
 }
 
 static void
-dmr_cach_reset_fragments(dsd_state* state) {
-    state->dmr_cach_counter = 0;
-    DSD_MEMSET(state->dmr_cach_fragment, 1, sizeof(state->dmr_cach_fragment));
-}
-
-static void
 dmr_cach_print_single_fragment(const dsd_state* state, uint8_t slco_bits[68]) {
     uint8_t slco = (uint8_t)convert_bits_into_output(&slco_bits[0], 4);
 
@@ -2252,11 +2247,35 @@ dmr_cach_handle_single_fragment(dsd_state* state, uint8_t cach_bits[25], uint8_t
     return err;
 }
 
-static void
-dmr_cach_store_fragment(dsd_state* state, uint8_t cach_bits[25]) {
-    for (int i = 0; i < 17; i++) {
-        state->dmr_cach_fragment[state->dmr_cach_counter][i] = cach_bits[i + 7];
+/* A short LC's four fragments ride four consecutive CACH opportunities, one per burst whichever slot it is
+   (TS 102 361-1 §7.1.4): one burst on is 144 symbols, a few either way for the grid's slips; a burst the decoder never
+   saw moves the clock a burst further. */
+#define DMR_CACH_NEXT_BURST_SYMBOLS 144U
+#define DMR_CACH_POSITION_TOLERANCE 12U
+
+/* 1 when a fragment is held and this CACH is the next opportunity after the last one held, on the same carrier and
+   reception. The stream timeline is the same too: dmr_cach() clears the assembler when it moves. */
+static int
+dmr_cach_is_next_opportunity(const dsd_state* state) {
+    if (state->dmr_cach_counter <= 0 || state->dmr_cach_carrier != state->carrier_seq
+        || state->dmr_cach_tune != state->rx_tune_seq) {
+        return 0;
     }
+    const uint64_t since = state->symbol_clock - state->dmr_cach_clock;
+    return since >= (uint64_t)(DMR_CACH_NEXT_BURST_SYMBOLS - DMR_CACH_POSITION_TOLERANCE)
+           && since <= (uint64_t)(DMR_CACH_NEXT_BURST_SYMBOLS + DMR_CACH_POSITION_TOLERANCE);
+}
+
+/* Holds the fragment as the next one of the short LC, and where it was taken. */
+static void
+dmr_cach_store_fragment(dsd_state* state, const uint8_t cach_bits[25]) {
+    for (int i = 0; i < 17; i++) {
+        state->dmr_cach_fragment[state->dmr_cach_counter][i] = (char)cach_bits[i + 7];
+    }
+    state->dmr_cach_counter++;
+    state->dmr_cach_clock = state->symbol_clock;
+    state->dmr_cach_carrier = state->carrier_seq;
+    state->dmr_cach_tune = state->rx_tune_seq;
 }
 
 static void
@@ -2311,50 +2330,63 @@ dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state) {
     }
 }
 
-//externalized dmr cach - tact and slco fragment handling
+/* The short LC in the CACH (TS 102 361-1 §7.1.4, Table 9.20): a first fragment (LCSS 1), two continuations (LCSS 3)
+   and a last fragment (LCSS 2), on consecutive CACH opportunities of either slot. A last fragment decodes only the four
+   received in that order (dmr_cach_is_next_opportunity()); any other order, a missed opportunity, an undecodable TACT
+   and a completed message clear the assembler, and a first fragment always starts a new message. The standard defines
+   no single-fragment short LC (LCSS 0): one is printed as a diagnostic and clears the assembler too.
+
+   A burst reader hands a CACH over after the rest of its burst, so a stream timeline move (symbol_clock_epoch: a
+   flush, a looped replay's wrap, a scan step) since the last CACH handed over may lie inside this one's 12 dibits or
+   anywhere in its burst: which side of the move the CACH was read on is unknown. The first CACH handed over on a new
+   timeline is dropped with the fragments held, fail-closed, and the ones after it assemble as before; at most one short
+   LC is lost per move (dmr_cach_epoch remembers the timeline).
+
+   Returns 1 for a dropped CACH, an undecodable TACT or a fragment that joins nothing, else 0. */
 uint8_t
 dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
-    uint8_t err = 0;
     uint8_t tact_bits[7];
-    uint8_t lcss = 0;
-    int tact_valid = 0;
+
+    if (state->dmr_cach_epoch != state->symbol_clock_epoch) {
+        state->dmr_cach_epoch = state->symbol_clock_epoch;
+        dmr_cach_assembler_reset(state);
+        return 1;
+    }
 
     for (int i = 0; i < 7; i++) {
         tact_bits[i] = cach_bits[i];
     }
 
-    if (Hamming_7_4_decode(tact_bits)) {
-        lcss = (tact_bits[2] << 1) | tact_bits[3];
-        tact_valid = 1;
-    } else {
-        err = 1;
-    }
-
-    if (tact_valid && lcss == 0) {
-        uint8_t slco_bits[68];
-        dmr_cach_reset_fragments(state);
-        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, err);
-    }
-
-    if (lcss == 1) {
-        dmr_cach_reset_fragments(state);
-    } else if (lcss == 3) {
-        state->dmr_cach_counter++;
-    } else if (lcss == 2) {
-        state->dmr_cach_counter = 3;
-    }
-
-    if (state->dmr_cach_counter > 3) {
-        dmr_cach_reset_fragments(state);
+    if (!Hamming_7_4_decode(tact_bits)) {
+        dmr_cach_assembler_reset(state);
         return 1;
     }
+    const uint8_t lcss = (uint8_t)((tact_bits[2] << 1) | tact_bits[3]);
 
-    dmr_cach_store_fragment(state, cach_bits);
-    if (lcss == 2) {
-        dmr_cach_process_final_fragment(opts, state);
+    if (lcss == 0U) {
+        uint8_t slco_bits[68];
+        dmr_cach_assembler_reset(state);
+        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, 0);
+    }
+    if (lcss == 1U) {
+        dmr_cach_assembler_reset(state);
+        dmr_cach_store_fragment(state, cach_bits);
+        return 0;
     }
 
-    return err;
+    /* A continuation joins a first and at most one continuation; the last fragment joins a first and two. */
+    const int held = state->dmr_cach_counter;
+    const int joins = lcss == 3U ? (held == 1 || held == 2) : held == 3;
+    if (!joins || !dmr_cach_is_next_opportunity(state)) {
+        dmr_cach_assembler_reset(state);
+        return 1;
+    }
+    dmr_cach_store_fragment(state, cach_bits);
+    if (lcss == 2U) {
+        dmr_cach_process_final_fragment(opts, state);
+        dmr_cach_assembler_reset(state);
+    }
+    return 0;
 }
 
 typedef struct {

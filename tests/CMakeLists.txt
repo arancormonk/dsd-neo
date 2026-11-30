@@ -16440,7 +16440,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_dmr_search_site_notes
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
 target_link_libraries(
     dsd-neo_test_dmr_search_site_notes

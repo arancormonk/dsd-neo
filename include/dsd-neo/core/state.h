@@ -2433,8 +2433,19 @@ struct dsd_state {
         [2][7]
         [48]; //embedded signalling 2 slots by 6 vc by 48 bits (replacing TS1SuperFrame.TimeSlotRawVoiceFrame.Sync structure)
 
-    char dmr_cach_fragment[4][17]; //unsure of size, will need to check/verify
-    int dmr_cach_counter;          //counter for dmr_cach_fragments 0-3; not sure if needed yet.
+    /* The short LC being assembled from CACH fragments (dmr_cach()): the 17 bits of each fragment held, in order, and
+     * how many are held (0 none, 1-3 a first and the continuations after it). A fragment joins only as the next CACH
+     * opportunity after the last one held, one burst on (144 symbols, a few either way for grid slips), on the same
+     * carrier (carrier_seq) and reception (rx_tune_seq): dmr_cach_clock, dmr_cach_carrier and dmr_cach_tune say where
+     * the last one was handed over. Anything else clears it. dmr_cach_epoch is the stream timeline (symbol_clock_epoch)
+     * of the last CACH handed over at all: the first one handed over on another timeline (a flush, a looped replay's
+     * wrap, a scan step) is dropped with the fragments held, since its burst may straddle the move. */
+    char dmr_cach_fragment[4][17];
+    int dmr_cach_counter;
+    uint64_t dmr_cach_clock;
+    uint32_t dmr_cach_epoch;
+    uint32_t dmr_cach_carrier;
+    uint32_t dmr_cach_tune;
 
     //dmr talker alias new/fixed stuff
     uint8_t dmr_alias_format[2];                     //per slot

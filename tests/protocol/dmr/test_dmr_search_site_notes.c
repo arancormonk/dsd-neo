@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dmr_bptc_test_encoder.h"
+#include "dmr_confidence.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -137,12 +138,12 @@ hamming17_parity(uint8_t* slc) {
     slc[16] = (uint8_t)(slc[0] ^ slc[1] ^ slc[2] ^ slc[5] ^ slc[6] ^ slc[8] ^ slc[11]);
 }
 
-/* The TACT for @p lcss: the Hamming(7,4) codeword the decoder takes as it is. */
+/* The TACT for @p lcss on slot @p slot (0 TS1, 1 TS2): the Hamming(7,4) codeword the decoder takes as it is. */
 static void
-tact(uint8_t cach[25], int lcss) {
+tact(uint8_t cach[25], int lcss, int slot) {
     for (int p = 0; p < 8; ++p) {
         uint8_t bits[7] = {0,
-                           0,
+                           (uint8_t)(slot & 1),
                            (uint8_t)((lcss >> 1) & 1),
                            (uint8_t)(lcss & 1),
                            (uint8_t)((p >> 2) & 1),
@@ -158,10 +159,11 @@ tact(uint8_t cach[25], int lcss) {
     abort();
 }
 
-/* Feed a four-fragment short LC whose 28 data bits are @p payload; @p corrupt flips one data bit after the CRC-8 is
-   computed, so the message fails it. */
+/* The four CACH fragments, in the order sent, of a short LC whose 28 data bits are @p payload; @p corrupt flips one data
+   bit after the CRC-8 is computed, so the message fails it. The first rides slot 1, and with @p alternate each next one
+   the other slot, as a repeater's alternating bursts carry them; else all name slot 1. */
 static void
-slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corrupt) {
+slco_fragments(const uint8_t payload[28], int corrupt, int alternate, uint8_t cach[4][25]) {
     uint8_t data[44];
     DSD_MEMSET(data, 0, sizeof(data));
     DSD_MEMCPY(data, payload, 28);
@@ -187,6 +189,9 @@ slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corru
         }
         hamming17_parity(&slco_bits[block * 17]);
     }
+    for (size_t col = 0; col < 17; ++col) { /* the fourth row: even column parity (TS 102 361-1 B.2.1) */
+        slco_bits[51 + col] = (uint8_t)(slco_bits[col] ^ slco_bits[17 + col] ^ slco_bits[34 + col]);
+    }
     uint8_t raw[68];
     for (int i = 0; i < 67; ++i) {
         raw[(i * 4) % 67] = slco_bits[i];
@@ -194,11 +199,27 @@ slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corru
     raw[67] = slco_bits[67];
     static const int lcss[4] = {1, 3, 3, 2};
     for (size_t f = 0; f < 4; ++f) {
-        uint8_t cach[25];
-        DSD_MEMSET(cach, 0, sizeof(cach));
-        tact(cach, lcss[f]);
-        DSD_MEMCPY(&cach[7], &raw[f * 17], 17);
-        (void)dmr_cach(opts, state, cach);
+        DSD_MEMSET(cach[f], 0, sizeof(cach[f]));
+        tact(cach[f], lcss[f], alternate ? (int)(f & 1U) : 0);
+        DSD_MEMCPY(&cach[f][7], &raw[f * 17], 17);
+    }
+}
+
+/* The next CACH opportunity, one burst (144 symbols) after the last, carrying @p cach. */
+static void
+cach_next(dsd_opts* opts, dsd_state* state, uint8_t cach[25]) {
+    state->symbol_clock += 144U;
+    (void)dmr_cach(opts, state, cach);
+}
+
+/* Feed a four-fragment short LC whose 28 data bits are @p payload on consecutive CACH opportunities; @p corrupt as for
+   slco_fragments(). */
+static void
+slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corrupt) {
+    uint8_t cach[4][25];
+    slco_fragments(payload, corrupt, 0, cach);
+    for (size_t f = 0; f < 4; ++f) {
+        cach_next(opts, state, cach[f]);
     }
 }
 
@@ -1548,11 +1569,14 @@ test_numbering_binding_follows_checked_codes(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
-/* A looped replay's wrap: the stream timeline moves (symbol_clock_epoch). */
+/* A looped replay's wrap: the stream timeline moves (symbol_clock_epoch), and the first CACH after it, which the short
+   LC assembler drops (dmr_cach()), goes by. */
 static void
 stream_wrap(dsd_opts* opts, dsd_state* state) {
-    (void)opts;
+    uint8_t cach[25];
+    DSD_MEMSET(cach, 0, sizeof(cach));
     state->symbol_clock_epoch++;
+    cach_next(opts, state, cach);
 }
 
 /* The numbering evidence is bound to the stream timeline: a looped replay's next pass repeats the same recorded bursts,
@@ -1586,6 +1610,27 @@ test_numbering_stream_timeline(dsd_opts* opts, dsd_state* state) {
     stream_wrap(opts, state);
     aloha_code(opts, state, 0x68, 0x2101, 1);
     rc |= expect_int("a site after a wrap clears the count", state->dmr_ras_numbering.signatures, 0);
+
+    // A wrap inside a signature burst: the timeline moved after the last CACH was handed over, so the burst may hold
+    // dibits of two passes and counts for nothing; its CACH is then dropped, and whole bursts after it count again.
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    state->symbol_clock_epoch++;
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("a burst straddling a wrap counts for nothing", state->dmr_ras_numbering.signatures, 0);
+    uint8_t straddled_cach[25];
+    DSD_MEMSET(straddled_cach, 0, sizeof(straddled_cach));
+    cach_next(opts, state, straddled_cach);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("one whole signature after the straddle: standard",
+                     "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("one whole signature after the straddle: no marker", code_is_capmax(state, 0x2101), 0);
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("two whole signatures after the straddle: raw", "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+    rc |= expect_int("two whole signatures after the straddle: marker", code_is_capmax(state, 0x2101), 1);
     return rc;
 }
 
@@ -1821,6 +1866,149 @@ test_sys_parms_feed_network_baseline(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* Small model, network 5, site 9: a made-up system code for the short LC assembly cases. */
+enum { SYSCODE_SMALL_5_9 = (1 << 12) | (5 << 5) | 9 };
+
+/* @p count observations of colour code @p cc, each a data burst's. */
+static void
+observe_colour_code(dsd_state* state, unsigned int cc, int count) {
+    for (int i = 0; i < count; ++i) {
+        (void)dmr_confidence_note_data_burst(NULL, state, cc);
+    }
+}
+
+/* Feeds the fragments of @p cach named by @p order (indices into it; -1 is a CACH opportunity the decoder missed) on
+   consecutive opportunities, and returns how many site notes they made. */
+static int
+short_lc_notes(dsd_opts* opts, dsd_state* state, uint8_t cach[4][25], const int* order, size_t count) {
+    g_notes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (order[i] < 0) {
+            state->symbol_clock += 144U;
+        } else {
+            cach_next(opts, state, cach[order[i]]);
+        }
+    }
+    return g_notes;
+}
+
+/* One burst as a burst reader hands it over: its CACH (12 symbols) and the rest of it (132) are read, then the CACH goes
+   to dmr_cach(). The stream timeline moves (a looped replay's wrap) @p wrap_at symbols into the burst: 0..11 inside the
+   CACH's dibits, 12..143 in the rest of the burst; -1 never. */
+static void
+cach_read_burst(dsd_opts* opts, dsd_state* state, uint8_t cach[25], int wrap_at) {
+    if (wrap_at >= 0) {
+        state->symbol_clock += (uint64_t)wrap_at;
+        state->symbol_clock_epoch++;
+        state->symbol_clock += 144U - (uint64_t)wrap_at;
+    } else {
+        state->symbol_clock += 144U;
+    }
+    (void)dmr_cach(opts, state, cach);
+}
+
+/* The four fragments of @p cach as four bursts a reader hands over, the stream timeline moving @p wrap_at symbols into
+   burst @p wrap_in (-1: never); returns how many site notes they made. */
+static int
+short_lc_read_notes(dsd_opts* opts, dsd_state* state, uint8_t cach[4][25], int wrap_in, int wrap_at) {
+    g_notes = 0;
+    for (int f = 0; f < 4; ++f) {
+        cach_read_burst(opts, state, cach[f], f == wrap_in ? wrap_at : -1);
+    }
+    return g_notes;
+}
+
+/* A burst reader hands a CACH over after the rest of its burst, so the side of a stream timeline move it was read on is
+   unknown: the first CACH handed over after the move is dropped with the fragments held, and the ones after it
+   assemble (dmr_cach()). A looped replay that wraps inside the first fragment's burst, or inside that CACH's own 12
+   dibits, splices no message from two passes; one that wraps inside the last fragment's burst loses that message, the
+   decided limit of one short LC per move, and the next whole message decodes. */
+static int
+test_short_lc_read_timeline(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    uint8_t payload[28];
+    uint8_t cach[4][25];
+    DSD_MEMSET(payload, 0, sizeof(payload));
+    put_bits(payload, 0, 3, 4); /* P_SYS_PARMS */
+    put_bits(payload, 4, SYSCODE_SMALL_5_9, 14);
+    slco_fragments(payload, 0, 1, cach);
+    state->dmr_cach_counter = 0;
+    rc |= expect_int("read timeline: a whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the first fragment's burst splices nothing",
+                     short_lc_read_notes(opts, state, cach, 0, 50), 0);
+    rc |= expect_int("after it a whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the first fragment's cach splices nothing",
+                     short_lc_read_notes(opts, state, cach, 0, 5), 0);
+    rc |= expect_int("after it a whole message decodes again", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the last fragment's burst loses that message",
+                     short_lc_read_notes(opts, state, cach, 3, 50), 0);
+    rc |= expect_int("the next whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    return rc;
+}
+
+/* A short LC decodes only from a first fragment and two continuations followed by the last, each on the CACH
+   opportunity after the one before (TS 102 361-1 §7.1.4): fragments in any other order, across a missed opportunity,
+   a colour code change, a retune or another carrier, decode nothing; a completed message is not completed again by
+   its last fragment alone, and a new first fragment starts a new message. */
+static int
+test_short_lc_assembly(dsd_opts* opts, dsd_state* state) {
+    static const int whole[4] = {0, 1, 2, 3};
+    static const int last_again[1] = {3};
+    static const int gap[8] = {0, 1, -1, -1, -1, -1, 2, 3};
+    static const int restart[6] = {0, 1, 0, 1, 2, 3};
+    int rc = 0;
+    uint8_t payload[28];
+    uint8_t cach[4][25];
+    DSD_MEMSET(payload, 0, sizeof(payload));
+    put_bits(payload, 0, 2, 4); /* C_SYS_PARMS */
+    put_bits(payload, 4, SYSCODE_SMALL_5_9, 14);
+    slco_fragments(payload, 0, 1, cach);
+    state->dmr_cach_counter = 0;
+
+    rc |= expect_int("short lc on alternating slots", short_lc_notes(opts, state, cach, whole, 4), 1);
+    rc |= expect_int("a completed short lc clears the assembler", state->dmr_cach_counter, 0);
+    rc |= expect_int("its last fragment again decodes nothing", short_lc_notes(opts, state, cach, last_again, 1), 0);
+
+    // Two fragments, four opportunities missed (a sync loss), then the last two of a repeat of the message.
+    rc |= expect_int("fragments across missed opportunities decode nothing", short_lc_notes(opts, state, cach, gap, 8),
+                     0);
+    rc |= expect_int("a first fragment starts a new message", short_lc_notes(opts, state, cach, restart, 6), 1);
+
+    // A colour code change between the second and third fragments: the locked gate relocking, and a lock after an
+    // acquisition reset onto another code than the carrier's.
+    dmr_confidence_reset(state);
+    state->dmr_color_code = 16U;
+    observe_colour_code(state, 1U, 2);
+    rc |= expect_int("locked on colour code 1", (long)state->dmr_color_code, 1);
+    rc |= expect_int("relock: first half", short_lc_notes(opts, state, cach, whole, 2), 0);
+    observe_colour_code(state, 2U, 4);
+    rc |= expect_int("relocked on colour code 2", (long)state->dmr_color_code, 2);
+    rc |= expect_int("a relock between fragments decodes nothing", short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+    rc |= expect_int("relock: first half again", short_lc_notes(opts, state, cach, whole, 2), 0);
+    dmr_confidence_reset(state);
+    observe_colour_code(state, 3U, 2);
+    rc |= expect_int("locked on colour code 3", (long)state->dmr_color_code, 3);
+    rc |= expect_int("a lock on another code between fragments decodes nothing",
+                     short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+
+    // A retune, another carrier or a stream flush between the second and third fragments.
+    for (int move = 0; move < 3; ++move) {
+        rc |= expect_int("move: first half", short_lc_notes(opts, state, cach, whole, 2), 0);
+        if (move == 0) {
+            state->rx_tune_seq++;
+        } else if (move == 1) {
+            state->carrier_seq++;
+        } else {
+            state->symbol_clock_epoch++;
+        }
+        rc |=
+            expect_int("a move between fragments decodes nothing", short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+    }
+    rc |= expect_int("after them a whole message decodes", short_lc_notes(opts, state, cach, whole, 4), 1);
+    dmr_confidence_reset(state);
+    return rc;
+}
+
 int
 main(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -1901,6 +2089,8 @@ main(void) {
     rc |= test_site_numbers(opts, state);
     rc |= test_capmax_numbering_evidence(opts, state);
     rc |= test_sys_parms_feed_network_baseline(opts, state);
+    rc |= test_short_lc_read_timeline(opts, state);
+    rc |= test_short_lc_assembly(opts, state);
 
     dsd_signal_search_site_set(NULL);
     dsd_signal_search_active_set(NULL);
