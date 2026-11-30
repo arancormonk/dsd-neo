@@ -15635,8 +15635,10 @@ Private per-protocol modules worth knowing about:
   the LC was read with (`dmr_address_layout_of()`) and the checked XPT evidence agree (either alone proves nothing); a
   Capacity Plus carrier's standard LC proves nothing, and so does one read with the standard layout while the display
   branding still names Capacity Plus or XPT (a trunk-scan revisit restores it before fresh evidence arrives). FID 0x10 FLCO 0x04 is Capacity Plus (its 8-bit group) on a carrier checked
-  messages named Capacity Plus, a rest LSN of the same checked LC included; FID 0x10 FLCO 0x10 (Capacity Max group
-  voice) is DMR on a checked Tier III carrier. Unit-to-unit calls and every other FLCO prove nothing.
+  messages named Capacity Plus, a rest LSN of the same checked LC included; FID 0x10 FLCO 0x10 (a group voice user with
+  FLCO bit 0x10 set, the form Motorola's embedded LC takes as its RAS marker, seen on Capacity Plus as on Capacity Max
+  carriers, so not a Capacity Max feature; no capture shows it in a header or terminator) is DMR on a checked Tier III
+  carrier. Unit-to-unit calls and every other FLCO prove nothing.
   `dsd_call_state_note_verified_target()` classifies the first proof of the transmission once. Tests:
   `DMR_FLCO_HEARD_TG`.
 - DMR reasons and C_AHOY meaning (`src/protocol/dmr/dmr_reason.{c,h}`). The Tier II NACK_Rsp Reason Code (TS 102 361-2

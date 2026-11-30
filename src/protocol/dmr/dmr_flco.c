@@ -922,8 +922,10 @@ dmr_flco_sync_active_call_state(dmr_flco_ctx* ctx) {
     }
 }
 
-// Motorola Capacity Max sets bit 0x10 on the standard FLCO under FID 0x10 (0x10 group voice, 0x14..0x17 talker alias,
-// which dmr_flco_store_flco_and_normalize() maps back), so FLCO 0x13 is its unit-to-unit voice call user.
+// Under FID 0x10, Motorola sets bit 0x20 or 0x10 on the standard FLCO of an embedded LC as its RAS marker: with bit
+// 0x10, FLCO 0x10 is a group and 0x13 a unit-to-unit voice call user. It is seen on Capacity Plus RAS carriers as on
+// Capacity Max ones, so it marks RAS, not Capacity Max. The talker alias and GPS forms 0x14..0x18 are mapped back by
+// dmr_flco_store_flco_and_normalize().
 static int
 dmr_flco_is_capmax_private(const dmr_flco_ctx* ctx) {
     return ctx->fid == 0x10 && ctx->flco == 0x13;
@@ -1267,11 +1269,13 @@ dmr_flco_standard_group_variant(const dmr_flco_ctx* ctx, uint8_t trunk) {
 /* The variant whose group this LC names in a layout the decoder reads positively for its raw FID and FLCO, checked
    against the carrier's trunking system where that layout depends on it; NONE for any other LC. Besides the standard
    group LC: the Capacity Plus group call (FID 0x10 FLCO 0x04, an 8-bit group) on a Capacity Plus carrier, and the
-   Capacity Max group voice user (FID 0x10 FLCO 0x10, a standard 24-bit group) on a Tier III one. The carrier's system
-   is the one its current checked messages name (dsd_rxid_dmr_layout_trunk(), the address layout's source), never one
-   the record only still holds: while that is a vendor system's, which system the carrier is on is unknown and nothing
-   is proved, until a checked message names it again or a carrier boundary resets the record. The Capacity Max marker
-   alone is no evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
+   FID 0x10 FLCO 0x10 group voice user (a standard 24-bit group) on a Tier III one. That FLCO is the embedded-LC RAS
+   marker form (see dmr_flco_is_capmax_private()), seen on Capacity Plus too; only a header or terminator is eligible
+   here (dmr_flco_may_prove_group()), and no capture shows one in this form. The carrier's system is the one its
+   current checked messages name (dsd_rxid_dmr_layout_trunk(), the address layout's source), never one the record only
+   still holds: while that is a vendor system's, which system the carrier is on is unknown and nothing is proved, until
+   a checked message names it again or a carrier boundary resets the record. The Capacity Max marker alone is no
+   evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
 static dsd_heard_tg_variant
 dmr_flco_heard_group_variant(const dmr_flco_ctx* ctx) {
     if (dmr_flco_stale_vendor_trunk(ctx->state)) {
