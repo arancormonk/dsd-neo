@@ -39,6 +39,7 @@ static int g_snr_qpsk_const_calls;
 static int g_p25p1_ber_calls;
 static int g_p25p2_err_calls;
 static int g_stream_active_calls;
+static int g_stream_session_calls;
 static int g_input_level_calls;
 static int g_channel_squelch_calls;
 static int g_channel_squelch_setting_calls;
@@ -281,6 +282,12 @@ int
 rtl_stream_is_active(void) {
     ++g_stream_active_calls;
     return 1;
+}
+
+uint32_t
+rtl_stream_session_generation(void) {
+    ++g_stream_session_calls;
+    return 42U;
 }
 
 int
@@ -552,6 +559,8 @@ main(void) {
 
     assert(dsd_rtl_stream_metrics_hook_stream_active() == 1);
     assert(g_stream_active_calls == 1);
+    assert(dsd_rtl_stream_metrics_hook_stream_session_generation() == 42U);
+    assert(g_stream_session_calls == 1);
     dsd_input_level_snapshot level = {0};
     assert(dsd_rtl_stream_metrics_hook_input_level(&level) == -9);
     assert(g_input_level_calls == 1);

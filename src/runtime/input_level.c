@@ -122,6 +122,8 @@ input_level_fill(dsd_input_level_snapshot* out, dsd_input_level_source source, d
     }
     out->status = DSD_INPUT_LEVEL_UNKNOWN;
     out->source = source;
+    out->replay = 0U;
+    out->input_generation = 0U;
     out->rms_dbfs = input_level_pwr_to_db(mean_power);
     out->peak_dbfs = input_level_peak_to_dbfs(peak);
     out->clip_pct = (count > 0U) ? ((double)clipped * 100.0 / (double)count) : 0.0;
@@ -241,6 +243,32 @@ dsd_input_level_metrics_from_pcm_f32_i16_scale(const float* samples, size_t coun
         mean_power /= (double)used;
     }
     input_level_fill(out, source, mean_power, peak, clipped, used);
+    return 0;
+}
+
+void
+dsd_input_level_pcm16_moments_reset(dsd_input_level_pcm16_moments* moments) {
+    if (moments) {
+        DSD_MEMSET(moments, 0, sizeof(*moments));
+    }
+}
+
+int
+dsd_input_level_metrics_from_pcm16_moments(const dsd_input_level_pcm16_moments* moments, dsd_input_level_source source,
+                                           dsd_input_level_snapshot* out) {
+    if (!out || !moments || moments->count == 0U || moments->clipped > moments->count || moments->peak_abs > 32768U) {
+        return -1;
+    }
+    const double scale = 1.0 / 32768.0;
+    const double count = (double)moments->count;
+    const double t = (double)moments->sum * scale;
+    const double p = (double)moments->sum_sq * scale * scale;
+    double mean_power = p - ((t * t) / count);
+    if (mean_power < 0.0) {
+        mean_power = 0.0;
+    }
+    mean_power /= count;
+    input_level_fill(out, source, mean_power, (double)moments->peak_abs * scale, moments->clipped, moments->count);
     return 0;
 }
 
@@ -628,6 +656,14 @@ input_level_refresh_live(const dsd_opts* opts, dsd_input_level_snapshot* next) {
 }
 
 void
+dsd_input_level_note_power(dsd_opts* opts, const dsd_input_level_snapshot* snapshot) {
+    if (opts && snapshot && snapshot->source == DSD_INPUT_LEVEL_SOURCE_PCM && snapshot->sample_count > 0U
+        && snapshot->rms_dbfs > -200.0) {
+        opts->rtl_pwr = input_level_db_to_pwr(snapshot->rms_dbfs);
+    }
+}
+
+void
 dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_snapshot* snapshot,
                         unsigned int notify_mask) {
     if (!snapshot) {
@@ -639,9 +675,7 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
     double low_warn_db = opts ? opts->input_warn_db : -40.0;
     dsd_input_level_classify(&next, low_warn_db);
 
-    if (opts && next.source == DSD_INPUT_LEVEL_SOURCE_PCM && next.sample_count > 0U && next.rms_dbfs > -200.0) {
-        opts->rtl_pwr = input_level_db_to_pwr(next.rms_dbfs);
-    }
+    dsd_input_level_note_power(opts, &next);
     if (!state) {
         return;
     }
@@ -652,6 +686,9 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
        the real time it was measured at, and the toast stays up for real time (ui_msg_expire below). */
     const time_t decode_now = dsd_decode_time();
     const int notify = input_level_publish_notifies(opts, state, &next, notify_mask, decode_now);
+    if (opts && next.source == DSD_INPUT_LEVEL_SOURCE_PCM) {
+        next.input_generation = opts->pcm_input_generation;
+    }
     state->input_level = next;
     if (!notify) {
         return;
@@ -670,4 +707,26 @@ dsd_input_level_publish(dsd_opts* opts, dsd_state* state, const dsd_input_level_
     if (opts) {
         opts->last_input_warn_time = decode_now;
     }
+}
+
+void
+dsd_input_level_publish_radio(dsd_opts* opts, dsd_state* state) {
+    if (!opts || !state || opts->audio_in_type != AUDIO_IN_RTL) {
+        return;
+    }
+    dsd_input_level_snapshot snapshot;
+    if (dsd_rtl_stream_metrics_hook_input_level(&snapshot) == 0 && snapshot.sample_count > 0U) {
+        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
+    }
+}
+
+void
+dsd_input_level_forget(dsd_state* state) {
+    if (!state) {
+        return;
+    }
+    DSD_MEMSET(&state->input_level, 0, sizeof(state->input_level));
+    state->input_level_last_toast_time = 0;
+    state->input_level_last_toast_status = DSD_INPUT_LEVEL_UNKNOWN;
+    state->input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_UNKNOWN;
 }

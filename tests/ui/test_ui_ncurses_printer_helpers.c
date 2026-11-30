@@ -1884,6 +1884,14 @@ test_input_level_row_fixed_width(void) {
     reset_printw_capture();
     ui_render_input_level_status(opts, &state);
     assert_capture_equals("| Input Level: OK      rms  -23.4 dBFS peak    0.0 dBFS clip   0.0%\n");
+    /* Issue #936: options of the next input (its PCM stream generation moved) with the old input's level: no row. */
+    opts->pcm_input_generation = 1U;
+    reset_printw_capture();
+    ui_render_input_level_status(opts, &state);
+    assert_capture_equals("");
+    opts->pcm_input_generation = 0U;
+    reset_printw_capture();
+    ui_render_input_level_status(opts, &state);
     const int rms_col = capture_column_of(" rms");
     const int peak_col = capture_column_of(" peak");
     const int clip_col = capture_column_of(" clip");
@@ -1915,11 +1923,17 @@ test_input_level_row_fixed_width(void) {
     reset_printw_capture();
     ui_render_input_level_status(opts, &state);
     assert_capture_equals("| RF Level: CLIP    rms   -3.0 dBFS peak    0.0 dBFS clip 100.0% advice(replay=0)\n");
-    /* B8: a replay's row asks for a replay's advice, never the tuner's. */
+    /* B8: a replay's row asks for a replay's advice, never the tuner's: the reading's own flag says so (issue #936). */
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqreplay:/tmp/capture.iq.json");
+    g_presented_level.replay = 1U;
     reset_printw_capture();
     ui_render_input_level_status(opts, &state);
     assert_capture_equals("| RF Level: CLIP    rms   -3.0 dBFS peak    0.0 dBFS clip 100.0% advice(replay=1)\n");
+    /* A live receiver's reading under options that still say replay (a redraw across a switch) asks for the tuner's. */
+    g_presented_level.replay = 0U;
+    reset_printw_capture();
+    ui_render_input_level_status(opts, &state);
+    assert_capture_equals("| RF Level: CLIP    rms   -3.0 dBFS peak    0.0 dBFS clip 100.0% advice(replay=0)\n");
     opts->audio_in_dev[0] = '\0';
     g_presented_level_result = 0;
     g_stub_max_x = 80;

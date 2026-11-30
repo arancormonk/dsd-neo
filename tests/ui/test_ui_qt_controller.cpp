@@ -4,6 +4,7 @@
 #include <QChar>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -12,12 +13,16 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QKeyEvent>
 #include <QLatin1String>
 #include <QMap>
 #include <QMetaMethod>
 #include <QMetaProperty>
 #include <QMetaType>
+#include <QMouseEvent>
 #include <QObject>
+#include <QPointF>
+#include <QPointingDevice>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -26,6 +31,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTouchEvent>
 #include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
@@ -541,7 +547,7 @@ connectEveryMetricsSignal(dsd_qt::MetricsModel& metrics, const std::function<voi
         &dsd_qt::MetricsModel::toneFilterChanged,     &dsd_qt::MetricsModel::toneFilterSettingChanged,
         &dsd_qt::MetricsModel::tetraChanged,          &dsd_qt::MetricsModel::uiMessageChanged,
         &dsd_qt::MetricsModel::decodeNowMsChanged,    &dsd_qt::MetricsModel::callBusyChanged,
-        &dsd_qt::MetricsModel::uiMessageSeqChanged,
+        &dsd_qt::MetricsModel::uiMessageSeqChanged,   &dsd_qt::MetricsModel::inputLevelChanged,
     };
     std::vector<QMetaMethod> watched;
     for (const Signal signal : kSignals) {
@@ -686,6 +692,77 @@ test_target_change_while_stopped_clears() {
     check(!metrics.radioInput() && !metrics.optionsKnown() && !metrics.scanRotationActive());
     check(!metrics.twoSlotCarrier() && metrics.syncLabel().isEmpty());
     freeState(&state);
+}
+
+// The input modality the focus ring follows (PressGate.focusVisible, the :focus-visible rule): on until the first
+// press, off after a pointer press (mouse, touch, tablet), on after a key press other than a modifier alone, and told
+// once per change. Run first, before anything has sent the application an input event.
+static void
+test_press_gate_focus_visible() {
+    const dsd_qt::PressGate* const gate = dsd_qt::PressGate::instance();
+    check(gate != nullptr);
+    check(gate->focusVisible());
+    check(gate->property("focusVisible").toBool());
+    int changes = 0;
+    const QMetaObject::Connection counted =
+        QObject::connect(gate, &dsd_qt::PressGate::focusVisibleChanged, [&changes] { ++changes; });
+    QObject receiver; // The application filter sees an event sent to any object.
+    const auto key = [&receiver](QEvent::Type type, int code, Qt::KeyboardModifiers modifiers) {
+        QKeyEvent event(type, code, modifiers);
+        QCoreApplication::sendEvent(&receiver, &event);
+    };
+    const auto mouse = [&receiver](QEvent::Type type) {
+        QMouseEvent event(type, QPointF(4, 4), QPointF(4, 4), Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&receiver, &event);
+    };
+
+    // A key while already on changes nothing.
+    key(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    check(gate->focusVisible() && changes == 0);
+    // A mouse press turns it off, once, however many receivers the press reaches.
+    mouse(QEvent::MouseButtonPress);
+    check(!gate->focusVisible() && changes == 1);
+    mouse(QEvent::MouseButtonPress);
+    mouse(QEvent::MouseButtonRelease);
+    check(!gate->focusVisible() && changes == 1);
+    // A modifier alone, a volume or media key, or a key's release, leaves it off.
+    for (const int modifier :
+         {static_cast<int>(Qt::Key_Shift), static_cast<int>(Qt::Key_Control), static_cast<int>(Qt::Key_Alt),
+          static_cast<int>(Qt::Key_Meta), static_cast<int>(Qt::Key_AltGr), static_cast<int>(Qt::Key_CapsLock),
+          static_cast<int>(Qt::Key_VolumeDown), static_cast<int>(Qt::Key_MediaTogglePlayPause),
+          static_cast<int>(Qt::Key_MediaRecord), static_cast<int>(Qt::Key_AudioRewind),
+          static_cast<int>(Qt::Key_AudioCycleTrack)}) {
+        key(QEvent::KeyPress, modifier, Qt::NoModifier);
+        key(QEvent::KeyRelease, modifier, Qt::NoModifier);
+    }
+    key(QEvent::KeyRelease, Qt::Key_Tab, Qt::NoModifier);
+    key(QEvent::ShortcutOverride, Qt::Key_Tab, Qt::NoModifier);
+    check(!gate->focusVisible() && changes == 1);
+    // Any other key turns it on, a modified one included (Ctrl+End moves the focus), once.
+    key(QEvent::KeyPress, Qt::Key_End, Qt::ControlModifier);
+    check(gate->focusVisible() && changes == 2);
+    key(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    check(gate->focusVisible() && changes == 2);
+    // A touch press and a tablet press are pointer presses too.
+    {
+        QTouchEvent touch(QEvent::TouchBegin, QPointingDevice::primaryPointingDevice());
+        QCoreApplication::sendEvent(&receiver, &touch);
+    }
+    check(!gate->focusVisible() && changes == 3);
+    key(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+    check(gate->focusVisible() && changes == 4);
+    {
+        /* The filter reads only the event's type, so a plain event of the tablet press's type stands for one; a Qt built
+           without tablet support has no QTabletEvent to construct. */
+        QEvent tablet(QEvent::TabletPress);
+        QCoreApplication::sendEvent(&receiver, &tablet);
+    }
+    check(!gate->focusVisible() && changes == 5);
+    // Left on, as it starts, for the tests after this one.
+    key(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    check(gate->focusVisible() && changes == 6);
+    QObject::disconnect(counted);
 }
 
 // Run the actual sheet against the real bridge and decoder queue, including CSV media overrides.
@@ -2928,6 +3005,7 @@ main(int argc, char** argv) {
     QCoreApplication::setOrganizationName("dsd-neo-test");
     QCoreApplication::setApplicationName("dsd-neo-controller");
     dsd_test_qt_isolate_paths();
+    test_press_gate_focus_visible();
     test_history_receives_effective_scan_options();
     test_history_handoff_after_resume_without_redraw();
     test_session_end_saves_after_final_ingest();

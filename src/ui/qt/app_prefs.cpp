@@ -10,6 +10,7 @@
 #include <QAnyStringView>
 #include <QChar>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>

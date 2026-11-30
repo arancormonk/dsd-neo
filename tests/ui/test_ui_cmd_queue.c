@@ -31,6 +31,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/iq_replay_checkpoint.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/keyring.h>
@@ -4678,6 +4679,13 @@ test_config_apply_input_change_clears_received_tone(void) {
 
     init_test_context(&opts, &state);
     seed_received_tone(&state);
+    /* The input's last level, and its warning just printed: it goes with the input, as the tone does. */
+    state.input_level.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+    state.input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    state.input_level.sample_count = 960U;
+    state.input_level_last_toast_time = dsd_decode_time();
+    state.input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+    state.input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_PCM;
     uint32_t seeded = state.analog_rx.generation;
     dsdneoUserConfig cfg;
     DSD_MEMSET(&cfg, 0, sizeof cfg);
@@ -4689,6 +4697,9 @@ test_config_apply_input_change_clears_received_tone(void) {
                       state.analog_rx.tone_state == DSD_ANALOG_TONE_STATE_LOCKED
                           && state.analog_rx.ctcss_tenths_hz == 1000 && state.analog_rx.carrier_open == 1
                           && state.analog_rx.generation == seeded);
+    rc |= expect_true("unrelated config keeps the input level",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM && state.input_level.sample_count == 960U
+                          && state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_PCM);
 
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_input = 1;
@@ -4699,6 +4710,10 @@ test_config_apply_input_change_clears_received_tone(void) {
     rc |= expect_int("input config drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_str("input config moves the input", opts.audio_in_dev, "tcp:127.0.0.1:7355");
     rc |= expect_received_tone_cleared("input config clears the received tone", &state, seeded);
+    rc |= expect_true("input config drops the input level",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state.input_level.sample_count == 0U
+                          && state.input_level_last_toast_time == 0
+                          && state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
     freeState(&state);
     return rc;
 }
@@ -16231,6 +16246,13 @@ test_stream_next_start_rules(void) {
         DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", k_stream_240k);
         opts.trunk_enable = trunking;
         const char* label = trunking ? "rtl row to a stream under trunking" : "rtl row to a stream";
+        /* Pulse's last level, and its warning just printed. */
+        state.input_level.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+        state.input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+        state.input_level.sample_count = 960U;
+        state.input_level_last_toast_time = dsd_decode_time();
+        state.input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+        state.input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_PCM;
         rc |= expect_int(label, post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT), DSD_APP_COMMAND_SUBMIT_QUEUED);
         state.ui_msg[0] = '\0';
         rc |= expect_int(label, dsd_app_drain_cmds(&opts, &state), 1);
@@ -16239,9 +16261,16 @@ test_stream_next_start_rules(void) {
             rc |= expect_str(label, opts.audio_in_dev, "pulse");
             rc |= expect_toast(label, &state, "Refused: trunking.enabled cannot be used with an I/Q stream input");
             rc |= expect_int(label, dsd_app_command_test_last_failed(), 1);
+            rc |= expect_int(label, state.input_level.source, DSD_INPUT_LEVEL_SOURCE_PCM);
+            rc |= expect_int(label, state.input_level_last_toast_source, DSD_INPUT_LEVEL_SOURCE_PCM);
         } else {
             rc |= expect_str(label, g_config_rtl_create_dev, k_stream_240k);
             rc |= expect_int(label, dsd_app_command_test_last_failed(), 0);
+            /* The stream's first warning is not held by Pulse's cooldown, and Pulse's level is gone. */
+            rc |= expect_int(label, state.input_level.source, DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
+            rc |= expect_int(label, state.input_level.sample_count == 0U, 1);
+            rc |= expect_int(label, state.input_level_last_toast_time == 0, 1);
+            rc |= expect_int(label, state.input_level_last_toast_source, DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
         }
         freeState(&state);
     }
@@ -19735,6 +19764,83 @@ expect_restarted_on(const char* label, const dsd_opts* opts, const dsd_state* st
     rc |= expect_str(label, g_config_rtl_create_dev, dev);
     rc |= expect_str(label, opts->audio_in_dev, dev);
     rc |= expect_int(label, state->rtl_ctx != NULL && opts->rtl_started == 1, 1);
+    return rc;
+}
+
+/* The level an RTL-SDR left after a clipping warning, and its cooldown. */
+static void
+seed_rtl_clip_warning(dsd_state* state) {
+    DSD_MEMSET(&state->input_level, 0, sizeof state->input_level);
+    state->input_level.source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+    state->input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level.sample_count = 65536U;
+    state->input_level_last_toast_time = dsd_decode_time();
+    state->input_level_last_toast_status = DSD_INPUT_LEVEL_CLIPPING;
+    state->input_level_last_toast_source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+}
+
+/* A config apply that changes only the tuning and gain of the dongle that runs keeps the level the decoder holds and
+   its warning's cooldown: ongoing clipping does not warn again at once for a retuned dongle. One that names another
+   dongle drops both, as the stream start on another source does (dsd_engine_note_stream_source()); a move to another
+   kind of input drops them too (test_config_apply_input_change_clears_received_tone()). */
+static int
+test_config_same_dongle_keeps_the_input_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig cfg;
+    int rc = 0;
+
+    init_stream_replan_context(&opts, &state, fake_ctx, "rtl:0:451.375M:20:0:48", 48, 48000);
+    seed_rtl_clip_warning(&state);
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_RTL;
+    cfg.rtl_device = 0;
+    DSD_SNPRINTF(cfg.rtl_freq, sizeof cfg.rtl_freq, "%s", "452.5M");
+    cfg.rtl_gain = 30;
+    cfg.rtl_bw_khz = 48;
+    rc |= submit_config(&opts, &state, &cfg, "same dongle retuned");
+    rc |= expect_int("same dongle retuned: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("same dongle retuned: the input spec moved", strstr(opts.audio_in_dev, "451.375M") == NULL);
+    rc |= expect_true("same dongle retuned: the level and its cooldown stay",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8
+                          && state.input_level.sample_count == 65536U && state.input_level_last_toast_time != 0
+                          && state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+
+    cfg.rtl_device = 1;
+    rc |= submit_config(&opts, &state, &cfg, "another dongle");
+    rc |= expect_int("another dongle: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("another dongle: the level and its cooldown go",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state.input_level.sample_count == 0U
+                          && state.input_level_last_toast_time == 0);
+    freeState(&state);
+    reset_rx_family_wrap();
+    return rc;
+}
+
+/* The RTL-SDR row selected again while that dongle runs keeps the level and its warning's cooldown, which the stream
+   start on the same source keeps (dsd_engine_note_stream_source()): a dongle that still clips does not warn again at
+   once. From an audio input the row drops them ("rtl row to a stream", test_stream_next_start_rules()). */
+static int
+test_rtl_row_reselect_keeps_the_input_level(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    int rc = 0;
+    init_stream_replan_context(&opts, &state, fake_ctx, "rtl:0:451.375M:20:0:48", 48, 48000);
+    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "rtl:0:451.375M:20:0:48");
+    seed_rtl_clip_warning(&state);
+    rc |= expect_int("rtl row reselected: queued", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("rtl row reselected: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("rtl row reselected: applied", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("rtl row reselected: the level and its cooldown stay",
+                      state.input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8
+                          && state.input_level.sample_count == 65536U && state.input_level_last_toast_time != 0
+                          && state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+    freeState(&state);
+    reset_rx_family_wrap();
     return rc;
 }
 
@@ -34327,6 +34433,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_refused_replan_restores_the_profile();
     rc |= test_replay_config_apply_replans();
     rc |= test_stream_bandwidth_change_replans();
+    rc |= test_config_same_dongle_keeps_the_input_level();
+    rc |= test_rtl_row_reselect_keeps_the_input_level();
     rc |= test_stream_mode_change_replans();
     rc |= test_stream_starts_say_their_rate_notes();
     rc |= test_stream_config_apply_replans();

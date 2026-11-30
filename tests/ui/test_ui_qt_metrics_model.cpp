@@ -45,6 +45,7 @@
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/init.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/power.h>
@@ -69,12 +70,12 @@ extern "C" {
 #include <dsd-neo/runtime/scan_row_edit.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <functional>
-#include <memory>
 #include <vector>
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include "../test_support/radio_policy_test.h"
+#include "input_level_readout.h"
 #include "metrics_model.h"
 #include "scan_avoid_list_model.h"
 #include "scan_list_toggle_model.h"
@@ -92,6 +93,9 @@ static int g_stub_stream_active = 0;
 /* The demodulator kind of the published analog width (issue #524): FM unless a case publishes an AM width. */
 static int g_stub_channel_analog_kind = DSD_ANALOG_DEMOD_FM;
 static int g_stub_demod_rate_hz = 0;
+/* The stream's raw input level and session generation the stubbed fetch reports (issue #936). */
+static dsd_input_level_snapshot g_stub_input_level{};
+static uint32_t g_stub_stream_session = 0;
 
 /* The scan-timing view a case feeds the model. Zeroed between cases: reason NONE
  * is the contract's "nothing to show", which is what every other case wants. */
@@ -126,6 +130,8 @@ dsd_app_frontend_get_metrics_for_snapshot(const dsd_opts* opts, const dsd_state*
     out->stream_active = g_stub_stream_active;
     out->channel_analog_kind = g_stub_channel_analog_kind;
     out->demod_rate_hz = g_stub_demod_rate_hz;
+    out->input_level = g_stub_input_level;
+    out->stream_session_generation = g_stub_stream_session;
     return 0;
 }
 
@@ -3372,6 +3378,270 @@ test_dmr_tier3_readings() {
     freeState(&state);
 }
 
+/* Issue #936: a raw stream level (unclassified, as the producer publishes it) measured at @p measured_ms. */
+static dsd_input_level_snapshot
+stream_level(double rms, double peak, double clip, uint64_t measured_ms) {
+    dsd_input_level_snapshot level{};
+    level.source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
+    level.rms_dbfs = rms;
+    level.peak_dbfs = peak;
+    level.clip_pct = clip;
+    level.sample_count = 16384U;
+    level.updated_ms = measured_ms;
+    return level;
+}
+
+/*
+ * Issue #936: the readout across polls, on a simulated clock: the live reading, the recent warning and its tense, the
+ * speech events (a start, a worsening, "OK" only on a fresh OK), and a new run that starts it over silently.
+ */
+static void
+test_input_level_readout() {
+    /* On the heap, as every decoder state is kept: one is about 2 MiB. */
+    auto opts_owner = std::make_unique<dsd_opts>();
+    auto state_owner = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_owner;
+    dsd_state& state = *state_owner;
+    initOpts(&opts);
+    initState(&state);
+    opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0");
+    dsd_qt::InputLevelReadout readout;
+    const uint64_t t0 = 500000U;
+
+    dsd_input_level_snapshot raw = stream_level(-20.0, -6.0, 0.0, t0);
+    dsd_qt::InputLevelReadout::Value v = readout.update(&opts, &state, &raw, 3U, 1U, t0);
+    expect("the first poll of a run only takes its identity", v.state == QStringLiteral("none") && !v.seen);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 250U);
+    expect("a live OK reading", v.state == QStringLiteral("reading") && v.label == QStringLiteral("RF Level")
+                                    && v.status == QStringLiteral("OK") && v.rms == QStringLiteral("-20.0")
+                                    && v.peak == QStringLiteral("-6.0") && v.clip == QStringLiteral("0.0"));
+    expect("an OK reading has no warning, advice or alert",
+           v.warning.isEmpty() && v.advice.isEmpty() && !v.alert && v.seen);
+    const quint32 quiet = v.speechSeq;
+    expect("nothing to say yet", v.speech.isEmpty());
+
+    /* CLIP on a voice channel: a warning, current, said once. */
+    raw = stream_level(-12.0, 0.0, 1.9, t0 + 500U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 500U);
+    expect("clipping warns", v.warning == QStringLiteral("CLIP") && v.warningCurrent && v.alert);
+    expect("with the engine's words",
+           v.warningText == QStringLiteral("RF Level CLIP 1.9%: lower RF gain or add filtering/attenuation")
+               && v.warningAdvice == QStringLiteral("lower RF gain or add filtering/attenuation")
+               && v.warningAdviceKind == QStringLiteral("rf") && v.warningClip == QStringLiteral("1.9"));
+    expect("and one speech event", v.speechSeq == quiet + 1U
+                                       && v.speech
+                                              == QStringLiteral("RF level clipping, lower RF gain or add "
+                                                                "filtering/attenuation"));
+    const quint32 clipSaid = v.speechSeq;
+
+    /* Back on a clean control channel: the warning stays, recent once 2 s pass; nothing new is said. */
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 1000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 1000U);
+    expect("still current right after", v.warning == QStringLiteral("CLIP") && v.warningCurrent);
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 3000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 3000U);
+    expect("recent once the clean channel has read for a while",
+           v.warning == QStringLiteral("CLIP") && !v.warningCurrent && v.status == QStringLiteral("OK") && !v.alert);
+    expect("current to recent says nothing", v.speechSeq == clipSaid);
+
+    /* Changing percentages say nothing; HOT after CLIP says nothing; HOT then CLIP again is news. */
+    raw = stream_level(-12.0, 0.0, 4.2, t0 + 3500U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 3500U);
+    expect("a new percentage is no new event", v.speechSeq == clipSaid && v.warningClip == QStringLiteral("4.2"));
+
+    /* The warning ends on a fresh OK reading: "RF level OK". */
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 14000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 14000U);
+    expect("expired", v.warning.isEmpty());
+    expect("ending on a fresh OK says so", v.speechSeq == clipSaid + 1U && v.speech == QStringLiteral("RF level OK"));
+
+    /* HOT, then CLIP: two events; CLIP expiring into HOT: none. */
+    raw = stream_level(-20.0, -0.5, 0.0, t0 + 20000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 20000U);
+    const quint32 hotSaid = v.speechSeq;
+    expect("HOT is said", v.warning == QStringLiteral("HOT") && v.speech.startsWith(QStringLiteral("RF level near")));
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 20500U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 20500U);
+    expect("getting worse is said", v.speechSeq == hotSaid + 1U && v.warning == QStringLiteral("CLIP"));
+    raw = stream_level(-20.0, -0.5, 0.0, t0 + 29000U);
+    (void)readout.update(&opts, &state, &raw, 3U, 1U, t0 + 29000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 30600U);
+    expect("CLIP expiring into HOT says nothing", v.warning == QStringLiteral("HOT") && v.speechSeq == hotSaid + 1U);
+
+    /* The warning ends while the receiver delivers nothing: no "OK". */
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 41000U);
+    expect("no input", v.state == QStringLiteral("noInput") && v.warning.isEmpty() && v.seen);
+    expect("ending on no input says nothing", v.speechSeq == hotSaid + 1U);
+
+    /* An RF LOW reading: subdued, with live advice, never a warning. */
+    raw = stream_level(-45.0, -30.0, 0.0, t0 + 42000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 42000U);
+    expect("RF LOW is a reading", v.status == QStringLiteral("LOW") && !v.alert && v.warning.isEmpty()
+                                      && v.advice == QStringLiteral("raise RF gain if signal is present"));
+
+    /* A held warning, then a new run: everything starts over, silently, and the old event no longer stands. */
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 43000U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 43000U);
+    const quint32 lastClip = v.speechSeq;
+    expect("held before the restart", v.warning == QStringLiteral("CLIP"));
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 43500U);
+    v = readout.update(&opts, &state, &raw, 3U, 2U, t0 + 43500U);
+    expect("a new run drops the poll and the warning", v.state == QStringLiteral("none") && v.warning.isEmpty());
+    expect("silently", v.speech.isEmpty() && v.speechSeq != lastClip);
+    v = readout.update(&opts, &state, &raw, 3U, 2U, t0 + 43750U);
+    expect("the new run reads its own level, and no OK for the old warning",
+           v.status == QStringLiteral("OK") && v.speech.isEmpty());
+
+    /* A replay's warning names the recording. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "iqreplay:capture.iq.json");
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 50000U);
+    raw.replay = 1U;
+    (void)readout.update(&opts, &state, &raw, 4U, 2U, t0 + 50000U);
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 50250U);
+    raw.replay = 1U;
+    v = readout.update(&opts, &state, &raw, 4U, 2U, t0 + 50250U);
+    expect("a replay's warning names the recording", v.warning == QStringLiteral("CLIP")
+                                                         && v.warningAdviceKind == QStringLiteral("recording")
+                                                         && v.adviceKind == QStringLiteral("recording"));
+
+    /* The reading's own flag, not the options, says whether it is the recording's: a live block read while the options
+       still say replay (a snapshot lagging a switch) gets the gain advice. */
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 50500U);
+    v = readout.update(&opts, &state, &raw, 4U, 2U, t0 + 50500U);
+    expect("a live block under lagging replay options names the gain",
+           v.adviceKind == QStringLiteral("rf") && v.warningAdviceKind == QStringLiteral("rf"));
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0");
+
+    /* A new stream of the same run and kind (a restart for a gain change that then delivers nothing) starts the warning
+       over but keeps "this run has had a reading", so the rows say "No recent samples" rather than vanish. */
+    v = readout.update(&opts, &state, &raw, 5U, 2U, t0 + 50600U);
+    expect("the restart's own poll keeps the rows, with no reading",
+           v.seen && v.state == QStringLiteral("noInput") && v.warning.isEmpty());
+    v = readout.update(&opts, &state, &raw, 5U, 2U, t0 + 60000U);
+    expect("a restarted stream with no samples still shows its rows",
+           v.seen && v.state == QStringLiteral("noInput") && v.warning.isEmpty());
+
+    /* A CLIP event that waited while only HOT remains no longer stands; the HOT reading says nothing new. */
+    readout.reset();
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 70000U);
+    (void)readout.update(&opts, &state, &raw, 6U, 3U, t0 + 70000U);
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 70250U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 70250U);
+    const quint32 pendingClip = v.speechSeq;
+    expect("CLIP said", v.warning == QStringLiteral("CLIP") && v.speech.startsWith(QStringLiteral("RF level clip")));
+    raw = stream_level(-20.0, -0.5, 0.0, t0 + 79000U);
+    (void)readout.update(&opts, &state, &raw, 6U, 3U, t0 + 79000U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 80500U);
+    expect("only HOT remains", v.warning == QStringLiteral("HOT") && v.speechSeq == pendingClip);
+
+    /* "OK" stands only while the OK reading it was said on is fresh. */
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 89000U);
+    (void)readout.update(&opts, &state, &raw, 6U, 3U, t0 + 89000U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 89100U);
+    expect("the HOT episode ends on OK", v.warning.isEmpty() && v.speech == QStringLiteral("RF level OK"));
+
+    /* A warning that expires and a new one measured before the next poll: a new episode, said again. */
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 100000U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 100000U);
+    const quint32 firstClip = v.speechSeq;
+    expect("a new CLIP episode",
+           v.warning == QStringLiteral("CLIP") && v.speech.startsWith(QStringLiteral("RF level clip")));
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 110000U);
+    expect("still held at its last moment", v.warning == QStringLiteral("CLIP") && v.speechSeq == firstClip);
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 110200U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 110250U);
+    expect("clipping after the hold expired between polls is said again",
+           v.warning == QStringLiteral("CLIP") && v.speechSeq == firstClip + 1U);
+
+    /* Episodes are judged at measurement time: a CLIP measured just before the last one's hold ended renews it (no new
+       event however late the poll); a CLIP measured after a lesser HOT outlasted the first is a worsening. */
+    readout.reset();
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 200000U);
+    (void)readout.update(&opts, &state, &raw, 6U, 3U, t0 + 200000U);
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 200250U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 200250U);
+    const quint32 episode = v.speechSeq;
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 210240U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 210350U);
+    expect("a renewal polled after the old hold would have ended is no new episode",
+           v.warning == QStringLiteral("CLIP") && v.speechSeq == episode);
+    raw = stream_level(-20.0, -0.5, 0.0, t0 + 218000U);
+    (void)readout.update(&opts, &state, &raw, 6U, 3U, t0 + 218000U);
+    raw = stream_level(-12.0, 0.0, 2.0, t0 + 220300U);
+    v = readout.update(&opts, &state, &raw, 6U, 3U, t0 + 220400U);
+    expect("CLIP after a lesser HOT outlasted the first CLIP is a worsening",
+           v.warning == QStringLiteral("CLIP") && v.speechSeq == episode + 1U);
+
+    /* A switch to an audio input with the same run and stream (the radio stream keeps running) starts over: the radio
+       warning goes and nothing of it is said again. */
+    const quint32 radioEvent = v.speechSeq;
+    opts.audio_in_type = AUDIO_IN_TCP;
+    v = readout.update(&opts, &state, nullptr, 6U, 3U, t0 + 220500U);
+    expect("an audio input drops the radio warning", v.warning.isEmpty() && v.speech.isEmpty());
+    expect("as a new episode count", v.speechSeq == radioEvent + 1U);
+    opts.audio_in_type = AUDIO_IN_RTL;
+
+    /* An audio input: the decoder's measurement, as the terminal shows it; never a warning. */
+    opts.audio_in_type = AUDIO_IN_TCP;
+    state.input_level = stream_level(-10.0, 0.0, 2.0, t0);
+    state.input_level.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+    state.input_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    (void)readout.update(&opts, &state, nullptr, 0U, 2U, t0 + 60000U);
+    v = readout.update(&opts, &state, nullptr, 0U, 2U, t0 + 60250U);
+    expect("an audio input shows its level", v.state == QStringLiteral("reading")
+                                                 && v.label == QStringLiteral("Input Level")
+                                                 && v.status == QStringLiteral("CLIP") && v.alert);
+    expect("with its advice and no warning",
+           v.adviceKind == QStringLiteral("source") && v.warning.isEmpty() && v.speech.isEmpty());
+
+    const quint32 beforeReset = v.speechSeq;
+    readout.reset();
+    raw = stream_level(-20.0, -6.0, 0.0, t0 + 60400U);
+    v = readout.update(&opts, &state, &raw, 6U, 2U, t0 + 60400U);
+    expect("a reset starts the count past the last event", v.speechSeq > beforeReset && v.speech.isEmpty());
+    freeState(&state);
+}
+
+/* Issue #936: the model publishes the readout in its own group, from the level the fetch read, and clears it. */
+static void
+test_input_level_metrics() {
+    /* On the heap, as every decoder state is kept: one is about 2 MiB. */
+    auto opts_owner = std::make_unique<dsd_opts>();
+    auto state_owner = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_owner;
+    dsd_state& state = *state_owner;
+    initOpts(&opts);
+    initState(&state);
+    opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0");
+    dsd_qt::MetricsModel model;
+    int levels = 0;
+    int tuners = 0;
+    QObject::connect(&model, &dsd_qt::MetricsModel::inputLevelChanged, [&]() { ++levels; });
+    QObject::connect(&model, &dsd_qt::MetricsModel::tunerChanged, [&]() { ++tuners; });
+    /* The stream the hook reports with no stream installed (0), so the speech event's stream stands at delivery. */
+    g_stub_stream_session = 0U;
+    g_stub_input_level = stream_level(-12.0, 0.0, 1.9, dsd_realtime_mono_ms());
+    model.refresh(&opts, &state, false, 4U);
+    model.refresh(&opts, &state, false, 4U);
+    expect("the model shows the stream's level", model.inputLevelState() == QStringLiteral("reading")
+                                                     && model.inputLevelStatus() == QStringLiteral("CLIP")
+                                                     && model.inputLevelWarning() == QStringLiteral("CLIP"));
+    expect("in its own group", levels > 0);
+    const int before = levels;
+    const int tunersBefore = tuners;
+    model.refresh(&opts, &state, false, 4U);
+    expect("an unchanged level notifies nothing", levels == before && tuners == tunersBefore);
+    expect("the warning is said", model.inputLevelSpeech().startsWith(QStringLiteral("RF level clipping")));
+    model.clear();
+    expect("a cleared model shows nothing",
+           model.inputLevelState() == QStringLiteral("none") && model.inputLevelWarning().isEmpty() && levels > before);
+    g_stub_input_level = dsd_input_level_snapshot{};
+    g_stub_stream_session = 0U;
+    freeState(&state);
+}
+
 int
 main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -3397,6 +3667,8 @@ main(int argc, char** argv) {
     test_rigctl_audio_passband();
     test_options_readiness();
     test_replay_input();
+    test_input_level_readout();
+    test_input_level_metrics();
     test_tunable();
     test_radio_source();
     test_decode_clock_readings();

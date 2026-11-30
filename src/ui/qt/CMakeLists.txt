@@ -58,6 +58,7 @@ target_sources(
         csv_bundle_import.cpp
         json_store.cpp
         p25_network_model.cpp # WP-F2
+        input_level_readout.cpp
         metrics_model.cpp
         qt_ui.cpp
         radio_reference_model.cpp

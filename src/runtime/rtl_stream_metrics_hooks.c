@@ -89,6 +89,14 @@ dsd_rtl_stream_metrics_hook_stream_active(void) {
     return 0;
 }
 
+uint32_t
+dsd_rtl_stream_metrics_hook_stream_session_generation(void) {
+    if (g_rtl_stream_metrics_hooks.stream_session_generation) {
+        return g_rtl_stream_metrics_hooks.stream_session_generation();
+    }
+    return 0;
+}
+
 int
 dsd_rtl_stream_metrics_hook_input_level(dsd_input_level_snapshot* out) {
     if (g_rtl_stream_metrics_hooks.input_level) {

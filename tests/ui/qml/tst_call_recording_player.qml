@@ -350,8 +350,13 @@ Item {
             var bar = item("recordingSeekBar");
             bar.Window.window.requestActivate();
             tryVerify(function () { return bar.Window.window.active; });
-            bar.forceActiveFocus();
-            tryVerify(function () { return bar.activeFocus; });
+            // Reached by the keyboard, as the ring is drawn only once keys are in use (a tap above hid it): Tab from
+            // the play button, the stop before the bar.
+            var play = item("recordingPlayButton");
+            play.forceActiveFocus();
+            tryVerify(function () { return play.activeFocus; });
+            keyClick(Qt.Key_Tab);
+            tryVerify(function () { return bar.activeFocus; }, 1000, "Tab from the play button reaches the bar");
             var frame = item("recordingSeekFocus");
             verify(frame.visible);
             var time = item("recordingTime");

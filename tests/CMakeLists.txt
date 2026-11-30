@@ -1335,6 +1335,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/app_control/squelch_view.h
   CXX
 )
+# Issue #936: the input level a frontend shows, and the recent radio warning it holds.
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_input_level_view
+  HEADERS_PUBLIC_APP_CONTROL_INPUT_LEVEL_VIEW
+  dsd-neo/app_control/input_level_view.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_app_control_input_level_view_cxx
+  HEADERS_PUBLIC_APP_CONTROL_INPUT_LEVEL_VIEW_CXX
+  dsd-neo/app_control/input_level_view.h
+  CXX
+)
 # The shared tuner gain readout under --trunk-scan (issue #518 follow-up).
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_app_control_rtl_gain_view
@@ -4048,6 +4061,22 @@ add_test(
     COMMAND dsd-neo_test_app_control_squelch_view
 )
 
+# Issue #936: the live input level (the terminal's rule) and the recent radio warning a polling
+# frontend holds.
+add_executable(
+    dsd-neo_test_app_control_input_level_view
+    ui/test_app_control_input_level_view.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
+)
+target_link_libraries(
+    dsd-neo_test_app_control_input_level_view
+    PRIVATE dsd-neo_core dsd-neo_runtime ${DSD_NEO_TEST_MATH_LIB}
+)
+add_test(
+    NAME APP_CONTROL_INPUT_LEVEL_VIEW
+    COMMAND dsd-neo_test_app_control_input_level_view
+)
+
 # Issue #518 follow-up: the configured tuner gain under --trunk-scan, "(target: X)" while the
 # parked target's own rtl_gain overrides it.
 add_executable(
@@ -5804,7 +5833,9 @@ if(DSD_ENABLE_QT_UI)
     add_executable(
         dsd-neo_test_ui_qt_metrics_model
         ui/test_ui_qt_metrics_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/input_level_readout.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/metrics_model.cpp
+        ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_avoid_list_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_toggle_model.cpp
         ${PROJECT_SOURCE_DIR}/src/app_control/access_code_view.c
@@ -7407,6 +7438,7 @@ add_executable(
     dsd-neo_test_app_control_frontend_metrics
     ui/test_ui_frontend_metrics.c
     ${PROJECT_SOURCE_DIR}/src/app_control/frontend.c
+    ${PROJECT_SOURCE_DIR}/src/app_control/input_level_view.c
     ${PROJECT_SOURCE_DIR}/src/runtime/decode_clock.c
     ${PROJECT_SOURCE_DIR}/src/runtime/input_level.c
     ${PROJECT_SOURCE_DIR}/src/runtime/number_text.c
@@ -18884,6 +18916,8 @@ if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=dsd_analog_audio_process_runs_f"
             "-Wl,--wrap=dsd_audio_group_gate_mono"
             "-Wl,--wrap=dsd_rate_converter_clear"
+            "-Wl,--wrap=dsd_input_level_metrics_from_pcm16_moments"
+            "-Wl,--wrap=dsd_audio_read"
     )
     add_test(
         NAME EDACS_GRANT_TUNE_MATRIX
@@ -28282,6 +28316,7 @@ if(DSD_ENABLE_QT_UI)
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_import_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/document_save_transport.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/import_names.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/qt/input_level_readout.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/metrics_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_avoid_list_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/scan_list_toggle_model.cpp

@@ -732,6 +732,28 @@ Item {
         }
 
         // A hidden screen's pacers stay silent over time: the monitor hidden at a short period, its readings moving.
+        // Issue #936: the RF warning a header line carries is named by its words, never its readings: the start of a
+        // warning renames the line once, and a clip percentage that moves every tick after it renames nothing.
+        function test_l_rf_warning_readings_rename_nothing() {
+            var timing = item(monitor, "scanTimingRow");
+            stepPace();
+            set({inputLevelState: "reading", inputLevelLabel: "RF Level", inputLevelStatus: "CLIP", inputLevelSeen: true,
+                inputLevelWarning: "CLIP", inputLevelWarningCurrent: true, inputLevelWarningClip: "1.0",
+                inputLevelWarningPeak: "0.0", inputLevelWarningAdviceKind: "rf",
+                inputLevelWarningAdvice: "lower RF gain or add filtering/attenuation"});
+            var spoken = "RF level clipping, lower RF gain or add filtering/attenuation";
+            tryVerify(function () { return nameOf(timing) === spoken; }, 200, "the warning is said at once: " + nameOf(timing));
+            testContext.startAccessibilityCount();
+            var elapsed = run(function (i) {
+                set({inputLevelWarningClip: (1 + i * 0.1).toFixed(1), inputLevelClip: (1 + i * 0.1).toFixed(1)});
+            });
+            var counts = testContext.accessibilityCount();
+            compare(raised(counts, "NameChanged", "scanTimingRow"), 0, "readings rename nothing in " + elapsed + " ms: "
+                    + JSON.stringify(counts.chains));
+            compare(nameOf(timing), spoken);
+            verify(timing.text.indexOf("4.9%") >= 0 || timing.text.indexOf("RF CLIP") === 0, "the text stays live: " + timing.text);
+        }
+
         function test_g_hidden_monitor_stays_silent() {
             Ui.Navigation.speechPeriodMs = 30;
             monitor.visible = false;

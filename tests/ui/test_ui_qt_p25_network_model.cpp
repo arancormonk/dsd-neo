@@ -3,6 +3,7 @@
 #include <QMap>
 #include <QObject>
 #include <QString>
+#include <QVariantMap>
 #include <cstdio>
 #include <cstdlib>
 #include <dsd-neo/core/safe_api.h>

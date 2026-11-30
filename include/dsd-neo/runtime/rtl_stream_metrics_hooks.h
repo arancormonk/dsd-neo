@@ -72,6 +72,8 @@ typedef struct {
        (dsd_rtl_stream_metrics_hook_note_p25_proven(), dsd_rtl_stream_metrics_hook_forget_p25_proof()). */
     void (*p25_timing_proof)(uint64_t proof);
     int (*stream_active)(void);
+    /** rtl_stream_session_generation(): moves when a stream opens or stops, never on a retune (issue #936). */
+    uint32_t (*stream_session_generation)(void);
     int (*input_level)(dsd_input_level_snapshot* out);
     int (*apply_demod_profile)(int cqpsk_enable, int cqpsk_explicit, int symbol_rate_hz, int levels,
                                int channel_profile, int ted_sps);
@@ -144,6 +146,11 @@ uint32_t dsd_rtl_stream_metrics_hook_stream_generation(void);
  */
 double dsd_rtl_stream_metrics_hook_monitor_deemph_gain(void);
 int dsd_rtl_stream_metrics_hook_stream_active(void);
+/**
+ * @brief The stream session generation (rtl_stream_session_generation()): it moves whenever a stream opens and
+ * whenever one stops, never on a retune, an rtl_tcp reconnect or a USB recovery. 0 with no hook installed.
+ */
+uint32_t dsd_rtl_stream_metrics_hook_stream_session_generation(void);
 int dsd_rtl_stream_metrics_hook_input_level(dsd_input_level_snapshot* out);
 /**
  * @brief Synchronize the RTL demodulator family, symbol profile, and timing recovery rate.

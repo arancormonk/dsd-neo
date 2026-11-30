@@ -26,7 +26,6 @@
 #include <QList>
 #include <QMap>
 #include <QRegularExpression>
-#include <QRegularExpressionMatch>
 #include <QSet>
 #include <QStringList>
 #include <QVariant>

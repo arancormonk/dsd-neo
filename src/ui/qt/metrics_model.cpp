@@ -385,7 +385,7 @@ MetricsModel::View::operator==(const View& other) const {
            && controlEquals(other) && scanReadingsEqual(other) && rxToneEquals(other)
            && rx_tone_configured_text == other.rx_tone_configured_text && toneFilterEquals(other)
            && toneFilterSettingEquals(other) && tetraEquals(other) && ui_message == other.ui_message
-           && ui_message_seq == other.ui_message_seq;
+           && ui_message_seq == other.ui_message_seq && input_level == other.input_level;
 }
 
 void
@@ -411,6 +411,7 @@ MetricsModel::publish(const View& next) {
     const bool tetraMoved = !next.tetraEquals(m_view);
     const bool messageMoved = next.ui_message != m_view.ui_message;
     const bool messageSeqMoved = next.ui_message_seq != m_view.ui_message_seq;
+    const bool inputLevelMoved = next.input_level != m_view.input_level;
     m_view = next;
     if (siteMoved) {
         Q_EMIT siteChanged();
@@ -443,6 +444,9 @@ MetricsModel::publish(const View& next) {
     emitRxToneSignals(rxToneMoved, rxToneConfiguredMoved, toneFilterMoved, toneFilterSettingMoved);
     if (tetraMoved) {
         Q_EMIT tetraChanged();
+    }
+    if (inputLevelMoved) {
+        Q_EMIT inputLevelChanged();
     }
     emitMessageSignals(messageMoved, messageSeqMoved);
 }
@@ -512,6 +516,7 @@ MetricsModel::clear() {
     m_scanListModel.clear();
     m_scanEntryKey = dsd_app_scan_entry_summary{};
     m_scanTargetEligible.clear();
+    m_inputLevel.reset();
     publish(cleared);
 }
 
@@ -1301,7 +1306,8 @@ MetricsModel::fillUiMessage(View& next, const dsd_state* snapshot) {
 }
 
 void
-MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, bool new_target) {
+MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, bool new_target,
+                      quint64 command_session) {
     if (new_target) {
         resetTargetLatches();
     }
@@ -1392,6 +1398,10 @@ MetricsModel::refresh(const dsd_opts* opts_snapshot, const dsd_state* snapshot, 
     refreshScanLists(next, opts_snapshot, snapshot);
 
     fillUiMessage(next, snapshot);
+    /* Issue #936: from the stream level the fetch above read (no second read of the stream's copy), on real time:
+       the level's freshness and the warning's hold are the receiver's, which a stalled decode clock must not stop. */
+    next.input_level = m_inputLevel.update(opts_snapshot, snapshot, &metrics.input_level,
+                                           metrics.stream_session_generation, command_session, dsd_realtime_mono_ms());
 
     publish(next);
     notifyDecodeNow();

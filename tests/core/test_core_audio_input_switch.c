@@ -12,6 +12,7 @@
 
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/audio_input_switch.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/dsp/frame_sync.h>
@@ -19,6 +20,7 @@
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <sndfile.h>
@@ -491,6 +493,80 @@ test_leaving_rtl_rederives_timing_and_keeps_the_spec(void) {
     return rc;
 }
 
+/* A level reading of @p source with @p status, as the decoder last published it, and its warning just printed. */
+static void
+hold_level(dsd_state* state, dsd_input_level_source source, dsd_input_level_status status) {
+    DSD_MEMSET(&state->input_level, 0, sizeof state->input_level);
+    state->input_level.source = source;
+    state->input_level.status = status;
+    state->input_level.rms_dbfs = -3.0;
+    state->input_level.peak_dbfs = 0.0;
+    state->input_level.clip_pct = 12.5;
+    state->input_level.sample_count = 65536U;
+    state->input_level.updated_ms = 1234U;
+    state->input_level_last_toast_time = dsd_decode_time();
+    state->input_level_last_toast_status = status;
+    state->input_level_last_toast_source = source;
+}
+
+static int
+level_forgotten(const dsd_state* state) {
+    return state->input_level.status == DSD_INPUT_LEVEL_UNKNOWN
+           && state->input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN && state->input_level.sample_count == 0U
+           && state->input_level_last_toast_time == 0 && state->input_level_last_toast_status == DSD_INPUT_LEVEL_UNKNOWN
+           && state->input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN;
+}
+
+/* The decoder's level reading and its warning's cooldown describe the input that measured them. A switch that runs
+   drops both: the terminal's level row shows a PCM input's reading from the decoder's copy, so a switch from a radio to
+   an input that has not measured a block yet would show the radio's readings and RF advice under it, and the new
+   input's first warning would wait out the cooldown of the old input's last one. A switch that does not run keeps
+   them. */
+static int
+test_a_switch_forgets_the_input_level(void) {
+    int rc = 0;
+    session_init(&g_opts, &g_state);
+    g_opts.audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(g_opts.audio_in_dev, sizeof g_opts.audio_in_dev, "%s", "rtl:0:450.5M:22:0:24");
+    g_state.samplesPerSymbol = 1;
+    hold_level(&g_state, DSD_INPUT_LEVEL_SOURCE_RTL_CU8, DSD_INPUT_LEVEL_CLIPPING);
+    rc |= expect_int_eq("rtl to a wav", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "a.wav"),
+                        DSD_AUDIO_INPUT_SWITCHED);
+    rc |= expect_true("the radio's level is gone", level_forgotten(&g_state));
+
+    /* The new input's first clipping block warns at once. */
+    dsd_input_level_snapshot clip;
+    DSD_MEMSET(&clip, 0, sizeof clip);
+    clip.source = DSD_INPUT_LEVEL_SOURCE_PCM;
+    clip.rms_dbfs = -3.0;
+    clip.peak_dbfs = 0.0;
+    clip.clip_pct = 12.5;
+    clip.sample_count = 960U;
+    clip.updated_ms = dsd_realtime_mono_ms();
+    g_state.ui_msg[0] = '\0';
+    dsd_input_level_publish(&g_opts, &g_state, &clip, DSD_INPUT_LEVEL_NOTIFY_ALL);
+    rc |= expect_true("the wav's clipping warns at once",
+                      g_state.input_level_last_toast_source == DSD_INPUT_LEVEL_SOURCE_PCM
+                          && g_state.input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING
+                          && strstr(g_state.ui_msg, "volume") != NULL);
+
+    hold_level(&g_state, DSD_INPUT_LEVEL_SOURCE_PCM, DSD_INPUT_LEVEL_LOW);
+    rc |= expect_int_eq("a wav to another", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "b.wav"),
+                        DSD_AUDIO_INPUT_SWITCHED);
+    rc |= expect_true("the first wav's level is gone", level_forgotten(&g_state));
+
+    hold_level(&g_state, DSD_INPUT_LEVEL_SOURCE_PCM, DSD_INPUT_LEVEL_HOT);
+    rc |= expect_int_eq("a missing file", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "missing.wav"),
+                        DSD_AUDIO_INPUT_KEPT);
+    rc |= expect_true("a switch that did not run keeps the level",
+                      g_state.input_level.status == DSD_INPUT_LEVEL_HOT
+                          && g_state.input_level.source == DSD_INPUT_LEVEL_SOURCE_PCM
+                          && g_state.input_level.sample_count == 65536U && g_state.input_level_last_toast_time != 0
+                          && g_state.input_level_last_toast_status == DSD_INPUT_LEVEL_HOT);
+    closeAudioInDevice(&g_opts);
+    return rc;
+}
+
 static int
 test_invalid_requests_change_nothing(void) {
     int rc = 0;
@@ -574,6 +650,7 @@ main(void) {
     rc |= test_switch_away_from_udp_stops_it_only_on_success();
     rc |= test_tcp_switch_takes_the_socket();
     rc |= test_leaving_rtl_rederives_timing_and_keeps_the_spec();
+    rc |= test_a_switch_forgets_the_input_level();
     rc |= test_invalid_requests_change_nothing();
     rc |= test_network_switch_ignores_its_path();
     closeAudioInDevice(&g_opts);

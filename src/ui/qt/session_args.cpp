@@ -37,7 +37,6 @@
 #include <Qt>
 #include <QtGlobal>
 
-#include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
@@ -756,7 +755,7 @@ session_args_scan_extras_error(const SessionArgPrefs& prefs) {
    call recording they would take over, the endpoint and the tuner fields, and 1 to DSD_TRUNK_SCAN_MAX_LISTS lists. */
 static QString
 scanBuildRefusal(const QVariantMap& list, const QStringList& csvPaths, const SessionArgPrefs& prefs) {
-    const QString extras = session_args_scan_extras_error(prefs);
+    QString extras = session_args_scan_extras_error(prefs);
     if (!extras.isEmpty()) {
         return extras;
     }
@@ -1745,7 +1744,7 @@ am_width_typed(const QVariantMap& system, const SessionArgPrefs& prefs) {
    the extra options, so with one the decode flag is the preset the session runs. */
 QString
 judged_decode_flag(const QVariantMap& system, const SessionArgPrefs& prefs) {
-    const QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
+    QString decodeFlag = system.value(QStringLiteral("decodeFlag")).toString();
     if (system.value(QStringLiteral("radioSettings")).toMap().contains(QStringLiteral("decodeFlag"))) {
         return decodeFlag;
     }

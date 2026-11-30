@@ -1496,6 +1496,11 @@ dsd_symbol_test_convert_analog_block_to_i16(const float* input, short* output, u
 }
 #endif
 
+/* The audio input's level from the monitor block, all of it. A block that may hold samples of the stream before an
+   input switch or reconnect (analog_block_streams_mixed: it spans the change, or is the first to begin after it)
+   publishes no level and no warning: its level would be partly the old input's, which the switch dropped with its
+   warning's cooldown (dsd_input_level_forget()). It still sets the level squelch's power, which judges this block
+   (symbol_unsynced_audio_allowed()). */
 static inline void
 symbol_update_unsynced_input_power(dsd_opts* opts, dsd_state* state, unsigned int analog_block) {
     if (opts->audio_in_type == AUDIO_IN_RTL) {
@@ -1504,7 +1509,12 @@ symbol_update_unsynced_input_power(dsd_opts* opts, dsd_state* state, unsigned in
     dsd_input_level_snapshot snapshot;
     if (dsd_input_level_metrics_from_pcm_f32_i16_scale(state->analog_out_f, analog_block, 1U,
                                                        DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)
-        == 0) {
+        != 0) {
+        return;
+    }
+    if (state->analog_block_streams_mixed) {
+        dsd_input_level_note_power(opts, &snapshot);
+    } else {
         dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_ALL);
     }
 }
@@ -1557,11 +1567,26 @@ symbol_analog_block_rate_hz(const dsd_opts* opts, const dsd_state* state) {
     return rate_hz;
 }
 
+/* dsd_state::analog_block_streams_mixed: the block is the first to begin after a stream change, or the change landed
+   inside it. Either publishes no level. */
+enum { SYMBOL_BLOCK_AFTER_STREAM_CHANGE = 1U, SYMBOL_BLOCK_STREAM_CHANGED = 2U };
+
 /* A block starts filling: the rate it runs at and what that rate is keyed on (issue #633), the reception the audio
    chain notes for it (dsd_analog_audio_block_begin()), and the analog sinks' gap bookkeeping. @p rtl_generation is the
    RTL stream generation of the samples (0 off RTL input). */
 static inline void
 symbol_analog_block_begin(const dsd_opts* opts, dsd_state* state, uint32_t rtl_generation) {
+    /* The first block to begin after a new stream started (its generation moved since the last block's sample, or
+       inside the block before: SYMBOL_BLOCK_STREAM_CHANGED) may hold what the old one left: a TCP reconnect hands back
+       the old connection's resampler tail under the new generation, a few dozen samples. It publishes no level, as the
+       block the change landed in does not (symbol_analog_block_track_rate()). */
+    const int block_seen = state->analog_block_rate_hz > 0; /* 0 until the run's first block begins */
+    state->analog_block_streams_mixed = block_seen
+                                                && (state->analog_block_streams_mixed == SYMBOL_BLOCK_STREAM_CHANGED
+                                                    || opts->pcm_input_generation != state->analog_block_pcm_gen
+                                                    || rtl_generation != state->analog_block_rtl_gen)
+                                            ? SYMBOL_BLOCK_AFTER_STREAM_CHANGE
+                                            : 0U;
     state->analog_block_rate_hz = symbol_analog_audio_rate_hz(opts);
     state->analog_block_rate_gen = opts->input_rate_generation;
     state->analog_block_pcm_gen = opts->pcm_input_generation;
@@ -1583,6 +1608,9 @@ symbol_analog_block_track_rate(const dsd_opts* opts, dsd_state* state, uint32_t 
     }
     if (symbol_analog_audio_rate_hz(opts) != state->analog_block_rate_hz) {
         state->analog_block_mixed = 1;
+    }
+    if (opts->pcm_input_generation != state->analog_block_pcm_gen || rtl_generation != state->analog_block_rtl_gen) {
+        state->analog_block_streams_mixed = SYMBOL_BLOCK_STREAM_CHANGED;
     }
     state->analog_block_rate_gen = opts->input_rate_generation;
     state->analog_block_pcm_gen = opts->pcm_input_generation;
@@ -2483,10 +2511,7 @@ symbol_maybe_publish_rtl_input_level(dsd_opts* opts, dsd_state* state) {
     if ((state->symbolcnt & 0x3FU) != 0) {
         return;
     }
-    dsd_input_level_snapshot snapshot;
-    if (dsd_rtl_stream_metrics_hook_input_level(&snapshot) == 0 && snapshot.sample_count > 0U) {
-        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_RF);
-    }
+    dsd_input_level_publish_radio(opts, state);
 }
 
 /* The monitor the front end publishes it runs (symbol_work_ctx::rtl_monitor_kind), read on the monitor output once per

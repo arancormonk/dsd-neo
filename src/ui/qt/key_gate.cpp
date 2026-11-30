@@ -15,6 +15,8 @@
 #include <QTouchEvent>
 #include <QVariant>
 #include <Qt>
+#include <algorithm>
+#include <iterator>
 #include "input_commit.h"
 
 namespace dsd_qt {
@@ -35,6 +37,47 @@ rootOf(const QQuickItem* item) {
 bool
 isComposing(const QQuickItem* item) {
     return item != nullptr && !item->property("preeditText").toString().isEmpty();
+}
+
+// Keys that only change what another key means, or lock that change, and the volume and media keys (a headset's
+// button, a car's controls): pressed alone they move no focus and act on no control, so they leave the focus ring as it
+// was (Shift or Ctrl held for a click, Alt as the system switches windows, a play key while the screen is touched).
+constexpr int kLoneModifierKeys[] = {
+    Qt::Key_Shift,
+    Qt::Key_Control,
+    Qt::Key_Meta,
+    Qt::Key_Alt,
+    Qt::Key_AltGr,
+    Qt::Key_Super_L,
+    Qt::Key_Super_R,
+    Qt::Key_Hyper_L,
+    Qt::Key_Hyper_R,
+    Qt::Key_CapsLock,
+    Qt::Key_NumLock,
+    Qt::Key_ScrollLock,
+    Qt::Key_Mode_switch,
+    Qt::Key_VolumeUp,
+    Qt::Key_VolumeDown,
+    Qt::Key_VolumeMute,
+    Qt::Key_MediaPlay,
+    Qt::Key_MediaPause,
+    Qt::Key_MediaTogglePlayPause,
+    Qt::Key_MediaStop,
+    Qt::Key_MediaNext,
+    Qt::Key_MediaPrevious,
+    Qt::Key_MediaRecord,
+    Qt::Key_MediaLast,
+    Qt::Key_AudioRewind,
+    Qt::Key_AudioForward,
+    Qt::Key_AudioRepeat,
+    Qt::Key_AudioRandomPlay,
+    Qt::Key_AudioCycleTrack,
+};
+
+bool
+isLoneModifier(int key) {
+    return std::any_of(std::begin(kLoneModifierKeys), std::end(kLoneModifierKeys),
+                       [key](int modifier) { return key == modifier; });
 }
 
 } // namespace
@@ -275,8 +318,27 @@ PressGate::passStoredFocus(QQuickItem* from, QQuickItem* to) const {
     return true;
 }
 
+void
+PressGate::noteModality(const QEvent* event) {
+    // Seen for every event: a type compare first, and nothing allocated. A press reaches the filter more than once (the
+    // window, then each item it is delivered to); only a change is told.
+    const QEvent::Type type = event->type();
+    bool visible = m_focus_visible;
+    if (type == QEvent::MouseButtonPress || type == QEvent::TouchBegin || type == QEvent::TabletPress) {
+        visible = false;
+    } else if (type == QEvent::KeyPress) {
+        const auto* key = dynamic_cast<const QKeyEvent*>(event);
+        visible = visible || (key != nullptr && !isLoneModifier(key->key()));
+    }
+    if (visible != m_focus_visible) {
+        m_focus_visible = visible;
+        Q_EMIT focusVisibleChanged();
+    }
+}
+
 bool
 PressGate::eventFilter(QObject* watched, QEvent* event) {
+    noteModality(event);
     const QEvent::Type type = event->type();
     if (type == QEvent::FocusIn || type == QEvent::FocusOut) {
         auto* item = qobject_cast<QQuickItem*>(watched);

@@ -56,14 +56,12 @@
 #include "dsd-neo/core/safe_api.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
+#include "test_ui_qt_session_args_receiver.h"
 
 using dsd_qt::session_args_build;
 using dsd_qt::session_args_freq_valid;
 using dsd_qt::SessionArgPrefs;
 using dsd_qt::SessionArgsError;
-
-/* Issue #924: the app receiver's cases (test_ui_qt_session_args_receiver.cpp); their failure count. */
-int session_args_receiver_tests(void);
 
 namespace {
 

@@ -317,11 +317,14 @@ test_edacs_stalls(void) {
                  "EDACS short stall: no silence was inserted");
     rc |=
         expect(a1[959] == k_first && a2[0] == k_after && a3[959] == k_after, "EDACS short stall: the samples in order");
+    rc |= expect(g_state.edacs_no_stream_seen == 0U, "EDACS short stall: the triplet is the sender's");
     rc |= expect(dsd_exitflag_load() == 0, "EDACS short stall: nothing shut down");
 
     rc |= expect(edacs_triplet_across_stall(6, a1, a2, a3) == 1, "EDACS long stall: the triplet is read");
     rc |= expect(a1[959] == k_first && a2[0] == 0 && a3[959] == 0 && !block_holds(a2, 960U, k_after),
                  "EDACS long stall: the stall plays as silence");
+    /* The triplet holds silence, which describes no input: the call publishes no input level for it. */
+    rc |= expect(g_state.edacs_no_stream_seen == 1U, "EDACS long stall: the triplet is marked as holding silence");
     rc |= expect(dsd_exitflag_load() == 0, "EDACS long stall: nothing shut down");
     return rc;
 }

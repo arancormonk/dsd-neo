@@ -706,6 +706,117 @@ Item {
     readonly property string speechStep: [Util.tuneStep(metrics), metrics.carrierLock, metrics.syncedHere,
         metrics.syncLabel, heroSlot, heroTgId, heroSrc, otherSlot, otherTgId].join("|")
 
+    // Issue #936: the receiver's recent RF warning (MetricsModel's input level),
+    // which takes the place of a header line that is already there, so the
+    // header, the tier and the list never move with it: the scan timing line
+    // while a rotation keeps one, otherwise the first line, after a paused or
+    // resuming scan's state, or in place of the session's metadata (also in
+    // Details). While the readings still have its status it is current
+    // ("RF CLIP 1.9% · lower RF gain…"); once they do not, recent ("Recent RF
+    // CLIP 1.9% · …"). Where the whole line does not fit, the longest form
+    // that does, each keeping the action or the tense: "RF CLIP 1.9% · lower
+    // gain", then "RF CLIP · lower gain"; "Recent RF CLIP 1.9%", then
+    // "Recent CLIP".
+    readonly property bool rfWarningShown: metrics.inputLevelWarning.length > 0
+    readonly property string rfWarningReading: metrics.inputLevelWarning === "CLIP"
+        ? metrics.inputLevelWarningClip + "%"
+        : Util.fill(qsTr("peak %1 dBFS"), [metrics.inputLevelWarningPeak])
+    readonly property string rfWarningToken: !rfWarningShown ? ""
+        : (metrics.inputLevelWarningCurrent ? "" : qsTr("Recent") + " ") + qsTr("RF %1").arg(metrics.inputLevelWarning) + " " + rfWarningReading
+    readonly property string rfWarningFullText: !rfWarningShown ? "" : rfWarningToken + " · " + metrics.inputLevelWarningAdvice
+    readonly property string rfWarningAction: {
+        var kind = metrics.inputLevelWarningAdviceKind;
+        return kind === "recording" ? qsTr("recorded too strong") : kind === "sender" ? qsTr("lower sender gain") : qsTr("lower gain");
+    }
+    readonly property string rfWarningMidText: !rfWarningShown ? "" : metrics.inputLevelWarningCurrent ? rfWarningToken + " · " + rfWarningAction : rfWarningToken
+    readonly property string rfWarningShortText: !rfWarningShown ? ""
+        : metrics.inputLevelWarningCurrent ? qsTr("RF %1").arg(metrics.inputLevelWarning) + " · " + rfWarningAction
+        : qsTr("Recent %1").arg(metrics.inputLevelWarning)
+    // The warning as a listener hears it, never its numbers: a changing clip
+    // percentage renames nothing (issue #782 pacing).
+    readonly property string rfWarningSpoken: !rfWarningShown ? ""
+        : (metrics.inputLevelWarningCurrent ? "" : qsTr("Recent") + " ")
+          + (metrics.inputLevelWarning === "CLIP" ? qsTr("RF level clipping") : qsTr("RF level near full scale"))
+          + ", " + metrics.inputLevelWarningAdvice
+    // What the lines carrying it step on: its status and tense, not readings.
+    readonly property string rfWarningStep: rfWarningShown ? [metrics.inputLevelWarning, metrics.inputLevelWarningCurrent].join("|") : ""
+    // In the header, except in tier 5, where the header scrolls away and the
+    // line fixed above Stop carries it (rfWarningHost): one copy on screen.
+    readonly property bool rfWarningInHeader: rfWarningShown && !scrollAll
+    // The first line carries it unless a rotation keeps a timing line.
+    readonly property bool rfWarningOnTargetLine: rfWarningInHeader && !scanTimingLineShown
+    // The input level's speech events (MetricsModel inputLevelSpeechSeq): a
+    // warning starting or getting worse, and "RF level OK" when one ends on a
+    // fresh OK reading. Each is said once, when it arrives, through the first
+    // header line, which is always there, and only while the app is active, the
+    // session runs and the Monitor is shown and not covered. One that arrives
+    // otherwise is not said later: the header shows the warning once the
+    // Monitor is back (a documented limit), and nothing read late can describe
+    // an input that has since changed.
+    property bool rfAppActive: Qt.application.state === Qt.ApplicationActive
+    Connections {
+        target: Qt.application
+        function onStateChanged(state) {
+            screen.rfAppActive = state === Qt.ApplicationActive;
+        }
+    }
+    readonly property bool rfSpeechGate: rfAppActive && decoderHost.running && Navigation.presented(scanTargetLine) && Navigation.allows(scanTargetLine)
+    // At once, as the model publishes: an event is said only if the gate is
+    // open when it arrives, never because a sheet closed a moment later.
+    Connections {
+        target: metrics
+        function onInputLevelChanged() {
+            screen.deliverRfSpeech();
+        }
+    }
+    QtObject {
+        id: rfLevelSpeech
+        objectName: "rfLevelSpeech"
+        // Navigation.announce()'s record, for tests.
+        property string announced: ""
+        property int announcements: 0
+        // The last event seen, said or not.
+        property real handled: -1
+    }
+    function deliverRfSpeech() {
+        var seq = metrics.inputLevelSpeechSeq;
+        if (seq === rfLevelSpeech.handled)
+            return;
+        rfLevelSpeech.handled = seq;
+        if (metrics.inputLevelSpeech.length > 0 && screen.rfSpeechGate)
+            Navigation.announce(rfLevelSpeech, scanTargetLine, metrics.inputLevelSpeech);
+    }
+
+    // In the header lines' font (scanHeaderMetrics), read so a text-size
+    // change re-fits the line.
+    // The first line with the warning (rfWarningOnTargetLine), as markup whose
+    // words are escaped (Util.summaryMarkup). A paused, resuming or rotating
+    // scan keeps its state after the warning: the warning comes first, in the
+    // longest form that leaves room for the state's first word, so an elision
+    // cuts the state's tail and never the warning (the state is in the scan
+    // controls too). Off a scan the session's metadata gives way.
+    function targetLineWarning(width) {
+        var sep = " · ";
+        var alert = String(Theme.alert);
+        var state = screen.scanPaused ? pausedScanText(Number.POSITIVE_INFINITY) : scanningText();
+        if (state.length === 0)
+            return Util.summaryMarkup([{text: rfWarningFitting(width), color: alert}]);
+        var word = state.split(" · ")[0];
+        var warning = rfWarningFitting(width - scanHeaderMetrics.advanceWidth(sep + word));
+        var left = width - scanHeaderMetrics.advanceWidth(warning + sep);
+        var rest = screen.scanPaused ? pausedScanText(left) : state;
+        return Util.summaryMarkup([{text: warning, color: alert}, {text: rest, color: ""}]);
+    }
+    function rfWarningFitting(width) {
+        var font = scanHeaderMetrics.font;
+        for (var text of [rfWarningFullText, rfWarningMidText, rfWarningShortText]) {
+            if (scanHeaderMetrics.advanceWidth(text) <= width + 0.5)
+                return text;
+        }
+        // The status alone, which large text on a narrow screen still fits.
+        return metrics.inputLevelWarningCurrent ? qsTr("RF %1").arg(metrics.inputLevelWarning) : rfWarningShortText;
+    }
+
     // The disclosure's one-line summary, most important first: the radio's SNR,
     // decode quality (a codec fault in the alert colour ahead of it), the
     // decryption state, an ENC LOCKOUT count in magenta, a NO FREQ count in the
@@ -859,16 +970,26 @@ Item {
                     height: screen.headerMetaBox
                     verticalAlignment: Text.AlignVCenter
                     objectName: "scanTargetHeader"
-                    step: screen.scanPaused ? "paused" : metrics.scanRotationActive ? ["scan", metrics.scanHold].join("|") : text
+                    // Issue #936: the RF warning it carries steps it too, by its
+                    // status and tense, never its readings.
+                    readonly property string ownStep: screen.scanPaused ? "paused" : metrics.scanRotationActive ? ["scan", metrics.scanHold].join("|") : ownText
+                    step: screen.rfWarningOnTargetLine ? ownStep + "|" + screen.rfWarningStep : ownStep
                     // A paused scan's line drops its noun, then its count, to
                     // fit; speech has no width, so it hears the whole line
                     // (issue #901 r2 C1).
                     speech: function () {
-                        return screen.scanPaused ? Util.oneLine(screen.pausedScanText(Number.POSITIVE_INFINITY)) : scanTargetLine.text;
+                        var own = screen.scanPaused ? Util.oneLine(screen.pausedScanText(Number.POSITIVE_INFINITY)) : scanTargetLine.ownText;
+                        if (!screen.rfWarningOnTargetLine)
+                            return own;
+                        return screen.scanPaused || screen.scanningText().length > 0 ? own + ". " + screen.rfWarningSpoken : screen.rfWarningSpoken;
                     }
                     // One line in its box (r2 B1): a break in a target's or
                     // system's name is a space.
-                    text: Util.oneLine(screen.scanPaused ? screen.pausedScanText(width) : screen.scanningText() || (screen.system ? Util.monitorMeta(screen.system) : ""))
+                    readonly property string ownText: Util.oneLine(screen.scanPaused ? screen.pausedScanText(width) : screen.scanningText() || (screen.system ? Util.monitorMeta(screen.system) : ""))
+                    readonly property var warningMarkup: screen.rfWarningOnTargetLine ? screen.targetLineWarning(width) : null
+                    // The warning's words are escaped markup; every other text plain (ReadableText).
+                    textFormat: warningMarkup ? Text.StyledText : Text.PlainText
+                    text: warningMarkup ? Util.oneLine(warningMarkup.markup) : ownText
                     maximumLineCount: 1
                     // Fits its box (r5 H3): a taller script is drawn smaller.
                     fontSizeMode: Text.VerticalFit
@@ -900,7 +1021,8 @@ Item {
                     // pace of the countdown. So are the voice gate's own variants of one stay
                     // (Qualify, Voice tail): a sync that starts the qualify window is already
                     // a step of speechStep, and voice ending changes the reason itself.
-                    step: [screen.speechStep, metrics.scanTimingVisible, metrics.scanStayReason, metrics.scanDwellState,
+                    // Issue #936: while it carries the RF warning, the warning's step.
+                    step: screen.rfWarningInHeader ? "rf|" + screen.rfWarningStep : [screen.speechStep, metrics.scanTimingVisible, metrics.scanStayReason, metrics.scanDwellState,
                         metrics.scanVisitLive].join("|")
                     // The skip status whose sentence was last said (#834). The line's words are
                     // followed by what a "Quiet check" or "No check: tuner" means once, at the
@@ -911,6 +1033,8 @@ Item {
                     // descriptionForInterface()).
                     property string quietSaid: ""
                     speech: function () {
+                        if (screen.rfWarningInHeader)
+                            return screen.rfWarningSpoken;
                         var key = metrics.scanQuietStatus + "/" + metrics.scanQuietReason;
                         if (!metrics.scanQuietText || key === scanTimingRow.quietSaid)
                             return scanTimingRow.text;
@@ -929,7 +1053,12 @@ Item {
                     // publishes and withdraws it with each followed call, and a line
                     // coming and going would move everything below the header.
                     visible: screen.scanTimingLineShown
+                    // Issue #936: the RF warning takes the line while it is recent;
+                    // the timing returns after it.
+                    color: screen.rfWarningInHeader ? Theme.alert : Theme.textSubdued
                     text: {
+                        if (screen.rfWarningInHeader)
+                            return Util.oneLine(screen.rfWarningFitting(width));
                         if (!metrics.scanTimingVisible)
                             return "";
                         var out = metrics.scanStayPhrase;
@@ -971,7 +1100,6 @@ Item {
                     font.family: Theme.mono
                     font.pixelSize: Theme.fontSize(11)
                     font.letterSpacing: 0.8
-                    color: Theme.textSubdued
                     // On a narrow phone screen, elide long budgets to leave room for controls.
                     elide: Text.ElideRight
                 }
@@ -2116,7 +2244,7 @@ Item {
         id: actionsHost
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: lostLineHost.top
+        anchors.bottom: rfWarningHost.top
         anchors.leftMargin: Theme.screenPadding
         anchors.rightMargin: Theme.screenPadding
         anchors.bottomMargin: screen.scrollAll ? 0 : 8
@@ -2683,6 +2811,101 @@ Item {
                         color: metrics.streamActive ? Theme.cyan : Theme.textSubdued
                     }
                 }
+
+                // Issue #936: a replay's file, which the header's metadata line
+                // gives up while it carries an RF warning.
+                Text {
+                    objectName: "monitorReplayFile"
+                    width: Math.min(implicitWidth, parent.width)
+                    visible: text.length > 0
+                    text: screen.system && screen.system.sourceType === "file" ? qsTr("FILE") + " " + String(screen.system.filePath || "").split('/').pop() : ""
+                    textFormat: Text.PlainText
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.fontSize(11)
+                    color: Theme.textSubdued
+                    elide: Text.ElideRight
+                }
+            }
+
+            // Issue #936: the input level as the terminal's I/O row has it: the
+            // status, then rms, peak and clip, each a reading of its own so a
+            // wrap never splits a label from its value. A radio input's level is
+            // the receiver's own (no recent samples once it stops delivering);
+            // another input's the decoder's last measurement. Shown once the
+            // run has had a reading, so a run that reads no input has none.
+            ReadingFlow {
+                id: inputLevelRow
+                objectName: "monitorInputLevel"
+                speechStep: [metrics.inputLevelState, metrics.inputLevelStatus].join("|")
+                width: parent.width
+                visible: metrics.inputLevelSeen && metrics.inputLevelState !== "none"
+                spacing: 10
+                readonly property bool reading: metrics.inputLevelState === "reading"
+
+                Row {
+                    spacing: 5
+
+                    Text {
+                        text: qsTr("LEVEL")
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.fontSize(11)
+                        color: Theme.textSubdued
+                    }
+
+                    Text {
+                        objectName: "monitorInputLevelStatus"
+                        text: inputLevelRow.reading ? metrics.inputLevelStatus : qsTr("No recent samples")
+                        font.family: Theme.mono
+                        font.pixelSize: Theme.fontSize(11)
+                        color: !inputLevelRow.reading ? Theme.textSubdued : metrics.inputLevelAlert ? Theme.alert : metrics.inputLevelStatus === "OK" ? Theme.cyan : Theme.textSubdued
+                    }
+                }
+
+                Text {
+                    visible: inputLevelRow.reading
+                    text: Util.fill(qsTr("RMS %1 dBFS"), [metrics.inputLevelRms])
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.fontSize(11)
+                    color: Theme.textSubdued
+                }
+
+                Text {
+                    visible: inputLevelRow.reading
+                    text: Util.fill(qsTr("PEAK %1 dBFS"), [metrics.inputLevelPeak])
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.fontSize(11)
+                    color: Theme.textSubdued
+                }
+
+                Text {
+                    visible: inputLevelRow.reading
+                    text: Util.fill(qsTr("CLIP %1%"), [metrics.inputLevelClip])
+                    font.family: Theme.mono
+                    font.pixelSize: Theme.fontSize(11)
+                    color: Theme.textSubdued
+                }
+            }
+
+            // What to do about it: the live reading's advice (the terminal's), and
+            // a recent RF warning's when the receiver has since moved on. Named at
+            // the readings' pace (LiveText): a scan between LOW and HOT channels
+            // flips it at every poll.
+            LiveText {
+                objectName: "monitorInputLevelAdvice"
+                width: parent.width
+                visible: inputLevelRow.visible && text.length > 0
+                wrapMode: Text.Wrap
+                text: {
+                    var lines = [];
+                    if (inputLevelRow.reading && metrics.inputLevelAdvice.length > 0)
+                        lines.push(metrics.inputLevelAdvice);
+                    if (screen.rfWarningShown && metrics.inputLevelWarningAdvice !== metrics.inputLevelAdvice)
+                        lines.push(Util.fill(qsTr("Recent: %1"), [metrics.inputLevelWarningAdvice]));
+                    return lines.join("\n");
+                }
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(12)
+                color: metrics.inputLevelAlert || screen.rfWarningShown ? Theme.alert : Theme.textSecondary
             }
 
             // Decode quality also applies to PCM, network and file sources.
@@ -3625,6 +3848,63 @@ Item {
                 height: liveActions.cellHeight
                 maximumLineCount: liveActions.labelLines
                 wrapMode: Text.WordWrap
+            }
+        }
+    }
+
+    // Issue #936: in tier 5 the header scrolls with the calls, so the RF
+    // warning is also shown here, fixed above Stop, as a lost receiver is
+    // (which keeps the place while both stand). Outside the budget, as that
+    // line: it shows only where the budget has already left Stop in place.
+    Item {
+        id: rfWarningHost
+        readonly property bool shown: screen.scrollAll && screen.rfWarningShown && !lostLineHost.shown
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: lostLineHost.top
+        anchors.leftMargin: Theme.screenPadding
+        anchors.rightMargin: Theme.screenPadding
+        anchors.bottomMargin: shown ? 8 : 0
+        height: shown ? rfWarningLine.height : 0
+
+        Rectangle {
+            id: rfWarningLine
+            objectName: "monitorRfWarningLine"
+            visible: rfWarningHost.shown
+            width: parent.width
+            height: Math.max(screen.pillHeight, rfWarningLabel.implicitHeight + 16)
+            radius: Theme.radiusButton
+            color: Theme.panel
+            border.width: 1
+            border.color: Theme.alertBorder
+
+            Rectangle {
+                x: 12
+                anchors.verticalCenter: parent.verticalCenter
+                width: 8
+                height: 8
+                radius: 4
+                color: Theme.alert
+            }
+
+            LiveText {
+                id: rfWarningLabel
+                objectName: "monitorRfWarningText"
+                x: 12 + 8 + 7
+                width: parent.width - x - 12
+                anchors.verticalCenter: parent.verticalCenter
+                Accessible.role: reachable ? Accessible.AlertMessage : Accessible.Pane
+                step: screen.rfWarningStep
+                speech: function () {
+                    return screen.rfWarningSpoken;
+                }
+                text: Util.oneLine(screen.rfWarningFitting(width))
+                maximumLineCount: 1
+                elide: Text.ElideRight
+                font.family: Theme.mono
+                font.pixelSize: Theme.fontSize(11)
+                font.letterSpacing: 0.8
+                color: Theme.alert
             }
         }
     }

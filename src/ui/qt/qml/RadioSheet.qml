@@ -850,6 +850,39 @@ ModalSheet {
         }
     }
 
+    // Issue #936: the receiver's level, live (no hold), under whichever of the
+    // gain controls or the "no tuner controls" note is shown, so stepping the
+    // gain down shows CLIP clearing; with what to do about it while it needs
+    // something. Named at the readings' pace.
+    Column {
+        objectName: "radioInputLevel"
+        visible: metrics.radioInput === true && metrics.inputLevelSeen === true && metrics.inputLevelState !== "none"
+        width: parent.width
+        spacing: 4
+        readonly property bool reading: metrics.inputLevelState === "reading"
+        LiveText {
+            objectName: "radioInputLevelText"
+            width: parent.width
+            wrapMode: Text.Wrap
+            step: [metrics.inputLevelState, metrics.inputLevelStatus].join("|")
+            text: parent.reading
+                ? Util.fill(qsTr("%1 %2 · peak %3 dBFS · clip %4%"), [metrics.inputLevelLabel, metrics.inputLevelStatus, metrics.inputLevelPeak, metrics.inputLevelClip])
+                : Util.fill(qsTr("%1 · no recent samples"), [metrics.inputLevelLabel])
+            color: parent.reading && metrics.inputLevelAlert ? Theme.alert : Theme.textSecondary
+            font.family: Theme.mono
+            font.pixelSize: Theme.fontSize(12)
+        }
+        LiveText {
+            objectName: "radioInputLevelAdvice"
+            width: parent.width
+            visible: parent.reading && metrics.inputLevelAdvice.length > 0
+            wrapMode: Text.Wrap
+            text: metrics.inputLevelAdvice
+            color: metrics.inputLevelAlert ? Theme.alert : Theme.textSecondary
+            font.pixelSize: Theme.fontSize(12)
+        }
+    }
+
     Column {
         width: parent.width
         spacing: 8

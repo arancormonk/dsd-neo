@@ -5226,10 +5226,23 @@ suite runs under this compiler.
   the raw rate a WAV header replaced (`dsd_opts::wav_header_replaced_rate`, which `openAudioInDevice()` and the config
   file apply keep too); resets the PCM input state, so `pcm_input_generation` moves; and sets the symbol timing for the
   new rate, rescaled between PCM inputs and set afresh from the active hunt profile when the old input was a radio,
-  whose timing is in no PCM rate's units. Files must be regular files: a pipe or device would block the decoder thread
-  in its open, so only startup opens one. `dsd_audio_path_input_kind()` is `-i`'s extension rule. The switch lives in
-  its own object file so a link-time wrap of `openAudioInput()` reaches it. Tests: `CORE_AUDIO_INPUT_SWITCH`,
-  `CORE_AUDIO_OPEN_INPUT`.
+  whose timing is in no PCM rate's units. It drops the decoder's level reading and its warning's cooldown, the old
+  input's (`dsd_input_level_forget()`; app-control does too whenever the decoder leaves its input, `ui_input_left()`: a
+  radio row taking over from an audio input, a config apply that moves the input; from one radio input to another, by a
+  row or a config, only the stream start decides; and the engine at a radio stream start on another source, another
+  dongle by index or serial, `dsd_engine_note_stream_source()`, not at a restart of the same one), so the terminal's
+  level row shows no reading until the new input measures a block and its first warning prints at once. A monitor block
+  that may hold samples of both streams publishes no level (`dsd_state::analog_block_streams_mixed`): the one the PCM or
+  RTL stream generation moved in, and the first to begin after the move (not the run's first block), where a TCP
+  reconnect's resampler tail of the old connection lands; such a block still sets the PCM level squelch's power
+  (`dsd_input_level_note_power()`), which judges it. So the old input's last samples never warn under the new one; both
+  still play and go to the raw WAV (`DSP_SYMBOL_REPLAY`). Decided limit, the fail-closed side of that rule: the block
+  after any stream change publishes no level even when it holds only the new input's samples (a file switched at a
+  block boundary, the first block of a later run on a reused decoder state), so a clip confined to that one block
+  (about 20 ms at 48 kHz) is not warned about. Files must be regular files: a pipe or device would block the
+  decoder thread in its open, so only startup opens one. `dsd_audio_path_input_kind()` is `-i`'s extension rule. The
+  switch lives in its own object file so a link-time wrap of `openAudioInput()` reaches it. Tests:
+  `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`, `ENGINE_NO_CARRIER_RESET`.
 - P25 patch table state (`dsd_state::p25_patch_*`, `<dsd-neo/core/p25_patch.h>`, `src/core/util/p25_patch_state.c`):
   the caps (`DSD_P25_PATCH_MAX` 16 supergroups, `DSD_P25_PATCH_GROUP_MAX` 32 groups and `DSD_P25_PATCH_RADIO_MAX` 16
   radios each) and freshness on a per-system listening clock: `dsd_p25_patch_listen_note()` adds the gap between two
@@ -11983,15 +11996,42 @@ Key public headers:
     refreshes only every 64 decoded symbols, and classified with `opts->input_warn_db` by `dsd_input_level_classify()`;
     a stale or missing level reads `No input` with no readings. When the live decoder is behind,
     `dsd_input_level_publish()` replaces its stale RF level with a fresh producer snapshot before classifying
-    warnings; with no fresh measurement it keeps the old level and warns about nothing. An I/Q replay in force
-    (`dsd_opts_input_is_iq_replay()`) keeps every warning its capture calls for, so a paused replay prints the same
-    advisories in every run. PCM inputs keep the decoder's level. A raw I/Q stream's level
-    (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each snapshot over at least one block) counts
-    as RF for all of this. The warning and the terminal's level row give one advice text, `dsd_input_level_advice()`: a
-    replay's says its level was set when the capture was recorded (issue #743 B8), a stream's names the sending
-    program's gain, another radio's its RF gain, an audio input's its volume; each short enough for the advisory line
-    to keep to 80 columns. Tests: `IO_INPUT_LEVEL_METRICS`,
-    `CORE_INPUT_LEVEL`, `APP_CONTROL_FRONTEND_METRICS`, `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments keep 64-bit
+    warnings; with no fresh measurement it keeps the old level and warns about nothing. A radio input's read, classify
+    and publish step is `dsd_input_level_publish_radio()` (HOT and CLIP only): the symbol reader runs it every 64
+    symbols, the M17 encoder once per audio block it reads, and the EDACS analog voice call, which reads the stream
+    itself and never runs getSymbol(), once per triplet it plays (none for a triplet a gap cut or one holding a missing
+    stream's silence), so clipping on an analog voice channel warns too (`EDACS_GRANT_TUNE_MATRIX`). On an audio input
+    the EDACS call measures instead the input samples each triplet it plays read, every one, at the input's rate and
+    before any conversion to 48 kHz, whose filter would overshoot the rails or round off peaks (integer moments taken as
+    each sample is read, `dsd_input_level_pcm16_moments`; `DSD_INPUT_LEVEL_NOTIFY_ALL`, as the symbol path measures each
+    monitor block; none for a network sender's quiet-spell silence or a triplet in which an audio read failed), and its
+    level squelch keeps reading its own triplet power. An I/Q replay in force (`dsd_opts_input_is_iq_replay()`) keeps
+    every warning its capture calls for, so a paused replay prints the same advisories in every run. PCM inputs keep the
+    decoder's level. A raw I/Q stream's level (`DSD_INPUT_LEVEL_SOURCE_NET_IQ`, the sending program's own samples, each
+    snapshot over at least one block) counts as RF for all of this. The warning and the terminal's level row give one
+    advice text, `dsd_input_level_advice()`: a replay's says its level was set when the capture was recorded (issue #743
+    B8), a stream's names the sending program's gain, another radio's its RF gain, an audio input's its volume; each
+    short enough for the advisory line to keep to 80 columns. The classification is `dsd_app_input_level_from_raw()`
+    (`<dsd-neo/app_control/input_level_view.h>`), which the getter calls and Qt calls on the level its metrics fetch
+    already read (`dsd_frontend_metrics::input_level`, with `stream_session_generation` read after it), and
+    `dsd_app_input_level_present()` is the terminal's rule for every input (issue #936). The same view holds the recent
+    radio warning a polling frontend keeps on screen (`dsd_app_input_level_recent`): each fresh HOT or CLIP reading is
+    observed once (`dsd_app_input_level_recent_is_new()`: measured later, or at the same millisecond with other
+    readings), so a stalled source renews nothing; the warning is the most severe one measured
+    within `DSD_APP_INPUT_LEVEL_RECENT_MS` (10 s, the default warning cooldown), "current" while measured within
+    `DSD_INPUT_LEVEL_STALE_MS`, and a new decoder run (`dsd_app_command_session_generation()`), stream
+    (`rtl_stream_session_generation()`, never a retune or a reconnect; a live/replay change opens one) or a change
+    between a radio and an audio input starts it over and drops that poll. A replay reader's level carries
+    `dsd_input_level_snapshot::replay` through the stream's published copy, and the decoder's audio-input measurement
+    carries `input_generation` (`dsd_opts::pcm_input_generation`), which `dsd_app_input_level_present()` matches against
+    the options, so neither options nor state lagging a switch pairs one input's level with another's advice. The
+    terminal's level row follows the same two flags: its advice names the recording from the reading's `replay`, and it
+    shows an audio reading only for the matching `input_generation`. Radio LOW
+    and audio inputs are readings, not held warnings: the engine warns about LOW only on audio inputs, at publication,
+    under conditions a frontend cannot recheck. Limit: a clip that starts and ends between two polls is not held (the
+    engine still logs and toasts it). Tests: `IO_INPUT_LEVEL_METRICS`, `CORE_INPUT_LEVEL`,
+    `APP_CONTROL_FRONTEND_METRICS`, `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_NCURSES_PRINTER_HELPERS{,_RADIO}`. CU8 moments
+    keep 64-bit
     totals while accumulating at most 65536 samples per 32-bit reduction (`65536 * 255^2 < 2^32`); x86 widening reduces
     its byte extrema in registers and maps the four clipping-edge values to one unsigned interval. These integer
     reductions leave both the sample values and the statistics exact (`DSP_SIMD_WIDEN`, `IO_INPUT_LEVEL_METRICS`).
@@ -21927,6 +21967,26 @@ Qt Quick frontend (`src/ui/qt`):
   `test_home_recent_calls_*`; `tst_monitor_recent_calls.qml` `test_06_a_hidden_monitor_builds_no_rows`;
   `tst_history_session_identity.qml` `test_hidden_monitor_builds_no_rows_until_a_session_shows_it`),
   `UI_QT_TALKGROUP_LIST_MODEL`.
+- Monitor input level (issue #936, `qml/MonitorScreen.qml`, `input_level_readout.{h,cpp}`): `MetricsModel`'s
+  `inputLevel*` group (one `inputLevelChanged`) is `InputLevelReadout`'s value: the live reading, the recent radio
+  warning from the app-control observer, and numbered speech events. The warning takes an existing header line, never
+  a new one, so neither the tier nor the phone guarantees move: the scan timing line while a rotation keeps one, else
+  the first line, ahead of a paused, resuming or rotating scan's state (the warning first, so an elision cuts the
+  state's tail, never the warning) or in place of the session's metadata (a replay's file moves to the signal strip's
+  FILE reading). It reads `RF CLIP 1.9% · <advice>` while that status was measured within the last 2 s
+  (`DSD_INPUT_LEVEL_STALE_MS`) and `Recent RF CLIP 1.9% · …` after, in `Theme.alert`, falling back to `RF CLIP 1.9% ·
+  lower gain`, `RF CLIP · lower gain` / `Recent CLIP`, then the status alone. Its advice names the recording only for a
+  level the replay reader measured (`dsd_input_level_snapshot::replay`), never from an options snapshot that can lag a
+  switch. In tier 5, where the header scrolls away, it is shown fixed above Stop instead (`monitorRfWarningLine`; a
+  lost receiver's line wins the place). Its accessible name is its words without readings (`rfWarningSpoken`); a start
+  or worsening, judged at the warning's measurement time (a warning measured after the last one expired counts as a
+  start), and "RF level OK" on a fresh OK reading, are announced once through `Navigation.announce()` when they
+  arrive, only while the app is active, the session runs and the Monitor is shown and uncovered. One that arrives
+  otherwise is never said later (a decided limit: the header shows it once the Monitor is back, and nothing read late
+  can describe an input that has changed since). Details shows LEVEL, RMS, PEAK
+  and CLIP (`monitorInputLevel`) once the run has had a reading, and the advice (`monitorInputLevelAdvice`, a recent
+  warning's as `Recent: …`); the Radio sheet shows the live level under the gain controls (`radioInputLevel`). The engine's toast is unchanged. Tests:
+  `UI_QT_METRICS_MODEL`, `tst_monitor_input_level.qml`, `tst_radio_input_level.qml`, `tst_a11y_paced_names.qml`.
 - Monitor layout (issue #718, `qml/MonitorScreen.qml`): calls first. Top to bottom: header, hero, live strip
   (`monitorLiveStrip`: the second-slot strip, the scan controls, then Listen with its settings, each only when the
   session has them), one
@@ -26612,6 +26672,21 @@ choice made meanwhile stays (a sheet opened as the first closed, its field given
 `test_empty_list_closes_on_return`). These tests run on the Basic controls style the app pins
 (`QT_QUICK_CONTROLS_STYLE=Basic` on `UI_QT_QML_A11Y_CHURN`): a style whose popups animate their close keeps a closing
 list visible a while.
+
+Focus ring: `FocusFrame` draws on the control with the active focus only once the keyboard is in use, the rule of CSS
+`:focus-visible` and of Qt's own `Control.visualFocus`. The same `PressGate` filter keeps the input modality
+(`PressGate.focusVisible`): a pointer press (mouse button, touch, tablet) turns it off, any key press but a modifier
+alone (Shift, Ctrl, Alt, Meta, AltGr, Super, Hyper, the lock keys) or a volume or media key (a headset's button)
+turns it on, a modified key included (Ctrl+End moves
+the focus in ListenTabs), and it starts on. With a screen reader on the ring is always drawn. So every focus hand-back
+in code (`forceActiveFocus()`: Main's session-menu return, `ModalSheet.restoreFocus`, the map's return,
+`Navigation.handBack`) still gives keyboard and screen-reader users the focus, but after a tap draws no ring on the
+opener, which looked pressed (`tst_main_session_tools.qml` `test_session_menu_tap_leaves_no_focus_ring`,
+`tst_focus_ring.qml`, `tst_a11y_focus_ring.qml`, `test_press_gate_focus_visible` in `UI_QT_CONTROLLER`). Text fields keep
+their own cyan editing border, which follows the focus alone (`PlexInput`'s ring above it follows the rule). The Basic style's own focus marks (`PlexToggle`'s
+indicator, `PlexComboBox`) follow `visualFocus`, which a focus set in code (`Qt.OtherFocusReason`) never sets.
+Decided limit: on Android a hardware Back is consumed in Kotlin and reaches QML as an untyped Back request, not a key,
+so after a touch a Back returns the focus without the ring; the next D-pad or Tab key shows it.
 
 Keyboard gate limits (decided, issue #902):
 

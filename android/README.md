@@ -384,6 +384,21 @@ do both at once:
   while scanning and holding as well, and an I/Q replay shows the frequency each part
   of the capture was recorded on.
 
+When the receiver's input level is too strong, the Monitor says so in its header in
+orange: **RF CLIP 1.9% · lower RF gain or add filtering/attenuation** while the
+receiver measured it within the last 2 s, then **Recent RF CLIP …** until 10 s after
+it last did, so clipping that
+happens only on a voice channel or one scan target stays on screen after the
+receiver moves on (narrow screens show a shorter form such as **RF CLIP · lower
+gain**). It takes the place of the frequency and source line, or of the scan timing
+line while scanning, so nothing below it moves. **Signal & site** shows the level
+(**LEVEL**, **RMS**, **PEAK**, **CLIP**, or **No recent samples** when the receiver
+stops delivering) with what to do about it, and the Radio sheet shows it live under
+**Gain**, so stepping the gain down shows the clipping clear. A low level on a radio
+input is shown but is not a warning: it mostly measures the noise floor and the
+gain, so a weak station shows up as a low SNR instead. With a screen reader, a new
+or worse warning is read once, and "RF level OK" when it clears.
+
 On a two-slot TDMA carrier (DMR, P25 Phase 2, X2-TDMA) the second slot's strip
 stays in place under the hero card, reading **SLOT 2 · idle** (or **SLOT 1 · idle**
 while slot 2 leads) between that slot's calls, so the screen below it does not jump

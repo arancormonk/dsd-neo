@@ -17,6 +17,7 @@
 #include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/audio_filters.h>
 #include <dsd-neo/core/audio_input_switch.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -494,5 +495,7 @@ dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_r
     switch_commit_name(opts, name);
     switch_commit_rate(opts, raw_rate_hz, req->kind == DSD_AUDIO_INPUT_PCM_FILE ? opened.rate_hz : raw_rate_hz);
     switch_commit_timing(opts, state, old_type, old_rate_hz);
+    /* The level the decoder holds, and its warning's cooldown, are the old input's. */
+    dsd_input_level_forget(state);
     return DSD_AUDIO_INPUT_SWITCHED;
 }

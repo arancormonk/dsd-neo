@@ -9,13 +9,16 @@
 #include <QChar>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QJsonValue>
 #include <QLatin1String>
+#include <QList>
 #include <QMetaType>
 #include <QRegularExpression>
 #include <QtGlobal>
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -149,7 +152,7 @@ QVariant
 app_receiver_airspy_serial_text(const QVariant& serial) {
     constexpr qint64 kExactMax = (qint64{1} << 53) - 1;
     // A null QVariant, which QML reads as null.
-    const QVariant noText = QVariant::fromValue(nullptr);
+    QVariant noText = QVariant::fromValue(nullptr);
     switch (serial.typeId()) {
         case QMetaType::UnknownType: return QString();
         case QMetaType::QString: return serial.toString();

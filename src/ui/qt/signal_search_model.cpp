@@ -651,7 +651,7 @@ receiverRefusal(const QString& spec) {
    history (B6). "" when both can go ahead. */
 static QString
 handoffRefusal(const QString& spec, bool confirmed, const QString& protocol) {
-    const QString receiver = receiverRefusal(spec);
+    QString receiver = receiverRefusal(spec);
     if (!receiver.isEmpty() || !confirmed || protocol.isEmpty() || !confirmedDecodeFlag(protocol).isEmpty()) {
         return receiver;
     }

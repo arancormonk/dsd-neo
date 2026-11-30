@@ -6,7 +6,9 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_PROTOCOL_DMR_DMR_UTILS_API_H_H
 #define DSD_NEO_INCLUDE_DSD_NEO_PROTOCOL_DMR_DMR_UTILS_API_H_H
 
+#ifndef __cplusplus
 #include <stdbool.h>
+#endif
 #include <stdint.h>
 
 #ifdef __cplusplus

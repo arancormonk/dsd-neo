@@ -32,6 +32,7 @@
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/frontend_types.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/key_presence.h>
 #include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/nxdn_channel_access.h>
@@ -569,11 +570,19 @@ ui_reconfigure_output_for_input_policy(dsd_opts* opts, dsd_state* state) {
 
 /* The decoder left its input. A tone heard on it does not describe the next one, so it goes now
    rather than when the detector next loses it (issue #522), and an I/Q replay's capture clock no
-   longer times what the decoder reads, so decode time is the system's again (issue #572). */
+   longer times what the decoder reads, so decode time is the system's again (issue #572). The level
+   the decoder held and its warning's cooldown go too (dsd_input_level_forget(), as an input switch
+   drops them): the next input shows no reading until it measures a block, and warns at once. */
 static void
-ui_input_left(dsd_opts* opts, dsd_state* state) {
+ui_input_left_keep_level(dsd_opts* opts, dsd_state* state) {
     dsd_analog_rx_reset(state);
     dsd_engine_decode_clock_leave_replay(opts, state);
+}
+
+static void
+ui_input_left(dsd_opts* opts, dsd_state* state) {
+    ui_input_left_keep_level(opts, state);
+    dsd_input_level_forget(state);
 }
 
 /* An input switch that ran ends a paused -Y scan, as a stop would: its timing and rows were the input left's. A switch
@@ -2100,6 +2109,17 @@ ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, dsdneoUser
     free(left);
 }
 
+/* A radio row's stream took over: ui_input_switched(), but from a radio input (@p from_radio) the stream start has
+   decided about the level and its warning's cooldown, which stay (dsd_engine_note_stream_source()). */
+static int
+ui_radio_row_input_switched(dsd_opts* opts, dsd_state* state, int from_radio) {
+    if (!from_radio) {
+        return ui_input_switched(opts, state);
+    }
+    ui_input_left_keep_level(opts, state);
+    return ui_reconfigure_output_for_input_policy(opts, state);
+}
+
 /* Input > Switch source > RTL-SDR or Airspy. The watchdog reads the input, and may retune it, while it holds the P25 SM
    tick guard, so the switch holds that guard from the copy of the input it would put back, through its rewrite of the
    input and its start, and, when the start fails, on through putting back the input that ran and starting it again
@@ -2125,6 +2145,9 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
     int capture_stopped = 0;
     int output_failed = 0;
     dsdneoUserConfig* left_for_replay = ui_input_left_for_replay(opts, state, c->id);
+    /* From a radio input, the stream start decides whether the level and its warning's cooldown go: another dongle or
+       device is another source, the one that runs reselected is not (dsd_engine_note_stream_source()). */
+    const int from_radio = opts->audio_in_type == AUDIO_IN_RTL;
     p25_sm_tick_guard_enter();
     ui_radio_input before;
     ui_capture_radio_input(opts, state, &before);
@@ -2139,7 +2162,7 @@ ui_cmd_handle_rtl_enable_input(dsd_opts* opts, dsd_state* state, const struct ds
         ui_input_switch_ends_paused_scan(opts, state);
         /* The output follows the new input under the guard too: the watchdog may flush audio into the stream a
            reconfigure closes (issue #634). */
-        output_failed = ui_input_switched(opts, state) != 0;
+        output_failed = ui_radio_row_input_switched(opts, state, from_radio) != 0;
     }
     p25_sm_tick_guard_leave();
     ui_keep_input_left_for_replay(opts, state, left_for_replay);
@@ -10698,7 +10721,8 @@ ui_cfg_note_refused_row(dsd_opts* opts, dsd_state* state, int radio_rc) {
 
 /* A config apply that moved the input is an input switch like the commands that make one
    (ui_input_left(): the tone heard before it goes, issue #522, and so does an I/Q replay's
-   capture clock, issue #572), and one that changed the decode mode a decode-mode change, which
+   capture clock, issue #572; the input level too, except from one radio input to another, whose
+   stream start decides), and one that changed the decode mode a decode-mode change, which
    forgets the tone too. Out of the analog monitor nothing else forgets it before the row can
    come back, since no monitor block need arrive in between. An unrelated settings change keeps
    it, including the mode every runtime apply restates. A decode-mode change also withdraws the
@@ -10709,7 +10733,14 @@ cfg_forget_rx_tone_on_boundary(dsd_opts* opts, dsd_state* state, int old_audio_i
                                dsdneoUserDecodeMode old_decode_mode) {
     if (opts->audio_in_type != old_audio_in_type
         || strncmp(old_audio_in_dev, opts->audio_in_dev, sizeof opts->audio_in_dev) != 0) {
-        ui_input_left(opts, state);
+        if (old_audio_in_type == AUDIO_IN_RTL && opts->audio_in_type == AUDIO_IN_RTL) {
+            /* Radio to radio: the spec moves with the tuning and gain too. Whether the level and its warning's
+               cooldown go is the stream start's to say, which tells another source from the same one
+               (dsd_engine_note_stream_source()). */
+            ui_input_left_keep_level(opts, state);
+        } else {
+            ui_input_left(opts, state);
+        }
     } else if (dsd_infer_decode_mode_preset_exact(opts) != old_decode_mode) {
         dsd_analog_rx_reset(state);
         dsd_rtl_stream_metrics_hook_forget_p25_proof();

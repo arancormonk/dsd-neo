@@ -1021,6 +1021,8 @@ test_cu8_replay_publishes_raw_input_level(void) {
         rc |= expect_int_eq("cu8 replay input level source", (int)level.source, (int)DSD_INPUT_LEVEL_SOURCE_RTL_CU8);
         rc |= expect_true("cu8 replay input level has samples", level.sample_count > 0U);
         rc |= expect_true("cu8 replay input level is unclipped", level.clip_pct == 0.0);
+        /* Issue #936: the level says it is the capture's through the stream's published copy. */
+        rc |= expect_int_eq("cu8 replay input level is the recording's", (int)level.replay, 1);
     }
 
     rc |= finish_level_replay("cu8 replay input level", ctx, &first);
@@ -1108,6 +1110,7 @@ test_cf32_replay_fs4_level_uses_raw_block(void) {
 
     rc |= expect_true("CF32 replay raw input level published", saw_level);
     if (saw_level) {
+        rc |= expect_int_eq("CF32 replay input level is the recording's", (int)level.replay, 1);
         rc |= expect_true("CF32 replay raw DC level remains near zero RMS", level.rms_dbfs < -100.0);
         rc |= expect_true("CF32 replay raw peak still reflects DC offset",
                           level.peak_dbfs > -7.0 && level.peak_dbfs < -5.0);

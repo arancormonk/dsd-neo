@@ -93,6 +93,7 @@ dsd_engine_rtl_stream_metrics_hooks_install(void) {
     hooks.p25p2_err_update = rtl_stream_p25p2_err_update;
     hooks.p25_timing_proof = rtl_stream_set_p25_timing_proof;
     hooks.stream_active = rtl_stream_is_active;
+    hooks.stream_session_generation = rtl_stream_session_generation;
     hooks.input_level = rtl_stream_get_input_level;
     /* No bare squelch setter (issue #899): the engine writes the gate through the closed-start rules. */
     hooks.write_squelch_gate = rtl_stream_write_squelch_gate;

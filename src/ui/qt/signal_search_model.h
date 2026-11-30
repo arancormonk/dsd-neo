@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <stdint.h>
+#include <utility>
 
 namespace dsd_qt {
 class DecoderHost;

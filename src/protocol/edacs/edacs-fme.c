@@ -33,6 +33,7 @@
 #include <dsd-neo/core/edacs_session.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/file_io.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/received_identity.h>
@@ -196,12 +197,52 @@ edacs_apply_input_volume(const dsd_opts* opts, short sample) {
     return (short)v;
 }
 
+/* The audio input level of the triplet being collected (edacs_analog_publish_input_level()): the input samples it
+   read, as they were read, before any rate conversion, whose filter can overshoot the rails or round off the input's
+   peaks; and whether a read of it failed (an audio backend error or disconnect, dsd_audio_read() not returning its
+   frame), which leaves samples that were never captured in it: such a triplet publishes no level. Held by the call,
+   reset as each triplet starts; NULL where nothing measures. */
+typedef struct {
+    dsd_input_level_pcm16_moments moments;
+    uint8_t read_failed;
+} edacs_triplet_level;
+
+static inline void
+edacs_level_note(edacs_triplet_level* level, short sample) {
+    if (level) {
+        dsd_input_level_pcm16_moments_add(&level->moments, (int16_t)sample);
+    }
+}
+
+/* edacs_level_note() for a sample whose read (@p read nonzero) returned it. */
+static inline void
+edacs_level_note_read(edacs_triplet_level* level, int read, short sample) {
+    if (read) {
+        edacs_level_note(level, sample);
+    }
+}
+
+/* One audio backend (Pulse) sample into *@p raw, before the input volume: 1 when the read returned its frame. One that
+   does not (a backend error or disconnect) leaves *@p raw as it was, which plays as before, and marks the triplet's
+   level. */
+static inline int
+edacs_read_audio_raw(dsd_opts* opts, edacs_triplet_level* level, short* raw) {
+    if (dsd_audio_read(opts->audio_in_stream, raw, 1) == 1) {
+        return 1;
+    }
+    if (level) {
+        level->read_failed = 1U;
+    }
+    return 0;
+}
+
 static void
-edacs_fill_analog_block_pulse(dsd_opts* opts, short* block) {
+edacs_fill_analog_block_pulse(dsd_opts* opts, edacs_triplet_level* level, short* block) {
     short sample = 0;
     for (int i = 0; i < 960; i++) {
-        dsd_audio_read(opts->audio_in_stream, &sample, 1);
+        const int read = edacs_read_audio_raw(opts, level, &sample);
         block[i] = edacs_apply_input_volume(opts, sample);
+        edacs_level_note_read(level, read, block[i]);
     }
 }
 
@@ -279,6 +320,7 @@ edacs_read_sample_net(dsd_opts* opts, dsd_state* state, short* out, edacs_net_re
     for (;;) {
         if (state->edacs_no_stream_owed > 0U) {
             state->edacs_no_stream_owed--;
+            state->edacs_no_stream_seen = 1U;
             *out = 0;
             return 1;
         }
@@ -327,21 +369,23 @@ edacs_read_sample_udp(dsd_opts* opts, dsd_state* state, short* out) {
 }
 
 static int
-edacs_fill_analog_block_tcp(dsd_opts* opts, dsd_state* state, short* block) {
+edacs_fill_analog_block_tcp(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, short* block) {
     for (int i = 0; i < 960; i++) {
         if (!edacs_read_sample_tcp(opts, state, &block[i])) {
             return 0;
         }
+        edacs_level_note(level, block[i]);
     }
     return 1;
 }
 
 static int
-edacs_fill_analog_block_udp(dsd_opts* opts, dsd_state* state, short* block) {
+edacs_fill_analog_block_udp(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, short* block) {
     for (int i = 0; i < 960; i++) {
         if (!edacs_read_sample_udp(opts, state, &block[i])) {
             return 0;
         }
+        edacs_level_note(level, block[i]);
     }
     return 1;
 }
@@ -456,6 +500,7 @@ edacs_fill_analog_block_rtl(dsd_opts* opts, dsd_state* state, short* block, floa
 typedef struct {
     dsd_opts* opts;
     dsd_state* state;
+    edacs_triplet_level* level;
 } edacs_analog_reader;
 
 static int
@@ -467,13 +512,21 @@ edacs_read_converted_sample(void* ctx, float* sample, uint8_t* tag) {
     short s = 0;
     int ok = 0;
     switch (reader->opts->audio_in_type) {
-        case AUDIO_IN_TCP: ok = edacs_read_sample_tcp(reader->opts, reader->state, &s); break;
-        case AUDIO_IN_UDP: ok = edacs_read_sample_udp(reader->opts, reader->state, &s); break;
-        case AUDIO_IN_PULSE:
-            dsd_audio_read(reader->opts->audio_in_stream, &s, 1);
+        case AUDIO_IN_TCP:
+            ok = edacs_read_sample_tcp(reader->opts, reader->state, &s);
+            edacs_level_note_read(reader->level, ok, s);
+            break;
+        case AUDIO_IN_UDP:
+            ok = edacs_read_sample_udp(reader->opts, reader->state, &s);
+            edacs_level_note_read(reader->level, ok, s);
+            break;
+        case AUDIO_IN_PULSE: {
+            const int read = edacs_read_audio_raw(reader->opts, reader->level, &s);
             s = edacs_apply_input_volume(reader->opts, s);
+            edacs_level_note_read(reader->level, read, s);
             ok = 1;
             break;
+        }
 #ifdef USE_RADIO
         case AUDIO_IN_RTL: ok = edacs_read_sample_rtl(reader->opts, reader->state, &s, NULL, tag); break;
 #endif
@@ -501,10 +554,11 @@ edacs_read_converted_rtl_pair(void* ctx, float* sample, float* voice, uint8_t* t
    (960, or NULL): the flag of the newest input sample it was made from. With @p voice (960, or NULL; RTL input only),
    the voice lane goes through @p voice_conv beside it, made from the same input samples. */
 static int
-edacs_fill_analog_block_converted(dsd_opts* opts, dsd_state* state, dsd_rate_converter* conv,
-                                  dsd_rate_converter* voice_conv, short* block, float* voice, uint8_t* flags) {
+edacs_fill_analog_block_converted(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level,
+                                  dsd_rate_converter* conv, dsd_rate_converter* voice_conv, short* block, float* voice,
+                                  uint8_t* flags) {
     float out[960];
-    edacs_analog_reader reader = {opts, state};
+    edacs_analog_reader reader = {opts, state, level};
 #ifdef USE_RADIO
     if (voice) {
         if (voice_conv == NULL
@@ -550,12 +604,12 @@ edacs_block_voice(float* buf, int i) {
 }
 
 static int
-edacs_collect_converted_triplet(dsd_opts* opts, dsd_state* state, dsd_rate_converter* conv,
+edacs_collect_converted_triplet(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, dsd_rate_converter* conv,
                                 dsd_rate_converter* voice_conv, short* const analog[3], float* voice, uint8_t* flags,
                                 double* pwr) {
     for (int i = 0; i < 3; i++) {
-        if (!edacs_fill_analog_block_converted(opts, state, conv, voice_conv, analog[i], edacs_block_voice(voice, i),
-                                               edacs_block_flags(flags, i))) {
+        if (!edacs_fill_analog_block_converted(opts, state, level, conv, voice_conv, analog[i],
+                                               edacs_block_voice(voice, i), edacs_block_flags(flags, i))) {
             return 0;
         }
     }
@@ -576,18 +630,20 @@ edacs_analog_triplet_args_valid(const dsd_opts* opts, const dsd_state* state, co
 }
 
 static void
-edacs_collect_pulse_triplet(dsd_opts* opts, short* analog1, short* analog2, short* analog3, double* pwr) {
-    edacs_fill_analog_block_pulse(opts, analog1);
-    edacs_fill_analog_block_pulse(opts, analog2);
-    edacs_fill_analog_block_pulse(opts, analog3);
+edacs_collect_pulse_triplet(dsd_opts* opts, edacs_triplet_level* level, short* analog1, short* analog2, short* analog3,
+                            double* pwr) {
+    edacs_fill_analog_block_pulse(opts, level, analog1);
+    edacs_fill_analog_block_pulse(opts, level, analog2);
+    edacs_fill_analog_block_pulse(opts, level, analog3);
     *pwr = raw_pwr(analog3, 960, 1);
 }
 
 static int
-edacs_collect_udp_triplet(dsd_opts* opts, dsd_state* state, short* analog1, short* analog2, short* analog3,
-                          double* pwr) {
-    if (!edacs_fill_analog_block_udp(opts, state, analog1) || !edacs_fill_analog_block_udp(opts, state, analog2)
-        || !edacs_fill_analog_block_udp(opts, state, analog3)) {
+edacs_collect_udp_triplet(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, short* analog1, short* analog2,
+                          short* analog3, double* pwr) {
+    if (!edacs_fill_analog_block_udp(opts, state, level, analog1)
+        || !edacs_fill_analog_block_udp(opts, state, level, analog2)
+        || !edacs_fill_analog_block_udp(opts, state, level, analog3)) {
         return 0;
     }
     *pwr = raw_pwr(analog3, 960, 1);
@@ -595,15 +651,15 @@ edacs_collect_udp_triplet(dsd_opts* opts, dsd_state* state, short* analog1, shor
 }
 
 static int
-edacs_collect_tcp_triplet(dsd_opts* opts, dsd_state* state, short* analog1, short* analog2, short* analog3,
-                          double* pwr) {
-    if (!edacs_fill_analog_block_tcp(opts, state, analog1)) {
+edacs_collect_tcp_triplet(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, short* analog1, short* analog2,
+                          short* analog3, double* pwr) {
+    if (!edacs_fill_analog_block_tcp(opts, state, level, analog1)) {
         return 0;
     }
-    if (!edacs_fill_analog_block_tcp(opts, state, analog2)) {
+    if (!edacs_fill_analog_block_tcp(opts, state, level, analog2)) {
         return 0;
     }
-    if (!edacs_fill_analog_block_tcp(opts, state, analog3)) {
+    if (!edacs_fill_analog_block_tcp(opts, state, level, analog3)) {
         return 0;
     }
     *pwr = raw_pwr(analog3, 960, 1);
@@ -642,17 +698,19 @@ edacs_analog_input_readable(dsd_audio_in_type audio_in_type) {
 
 /* The triplet from the input, its RTL voice lane into @p rtl_voice (2880, or NULL; RTL input only). */
 static int
-edacs_collect_input_triplet(dsd_opts* opts, dsd_state* state, dsd_rate_converter* conv, dsd_rate_converter* voice_conv,
-                            short* const analog[3], float* rtl_voice, uint8_t* flags, double* pwr) {
+edacs_collect_input_triplet(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level, dsd_rate_converter* conv,
+                            dsd_rate_converter* voice_conv, short* const analog[3], float* rtl_voice, uint8_t* flags,
+                            double* pwr) {
     if (conv != NULL && conv->mode == DSD_RATE_CONVERTER_CONVERTING) {
         return edacs_analog_input_readable(opts->audio_in_type)
-                   ? edacs_collect_converted_triplet(opts, state, conv, voice_conv, analog, rtl_voice, flags, pwr)
+                   ? edacs_collect_converted_triplet(opts, state, level, conv, voice_conv, analog, rtl_voice, flags,
+                                                     pwr)
                    : 0;
     }
     switch (opts->audio_in_type) {
-        case AUDIO_IN_PULSE: edacs_collect_pulse_triplet(opts, analog[0], analog[1], analog[2], pwr); return 1;
-        case AUDIO_IN_TCP: return edacs_collect_tcp_triplet(opts, state, analog[0], analog[1], analog[2], pwr);
-        case AUDIO_IN_UDP: return edacs_collect_udp_triplet(opts, state, analog[0], analog[1], analog[2], pwr);
+        case AUDIO_IN_PULSE: edacs_collect_pulse_triplet(opts, level, analog[0], analog[1], analog[2], pwr); return 1;
+        case AUDIO_IN_TCP: return edacs_collect_tcp_triplet(opts, state, level, analog[0], analog[1], analog[2], pwr);
+        case AUDIO_IN_UDP: return edacs_collect_udp_triplet(opts, state, level, analog[0], analog[1], analog[2], pwr);
         case AUDIO_IN_RTL:
 #ifdef USE_RADIO
             return edacs_collect_rtl_triplet(opts, state, analog, rtl_voice, flags, pwr);
@@ -675,29 +733,32 @@ edacs_samples_as_voice(short* const analog[3], float* voice) {
     }
 }
 
-int
-edacs_collect_analog_triplet_lanes(dsd_opts* opts, dsd_state* state, dsd_rate_converter* conv,
-                                   dsd_rate_converter* voice_conv, short* analog1, short* analog2, short* analog3,
+/* edacs_collect_analog_triplet_lanes() into the three blocks @p analog, with the triplet's audio input level into
+   @p level (or NULL), which starts over here. */
+static int
+edacs_collect_analog_triplet_level(dsd_opts* opts, dsd_state* state, edacs_triplet_level* level,
+                                   dsd_rate_converter* conv, dsd_rate_converter* voice_conv, short* const analog[3],
                                    float* voice, uint8_t* flags, double* pwr) {
-    if (!edacs_analog_triplet_args_valid(opts, state, analog1, analog2, analog3) || pwr == NULL) {
+    if (!edacs_analog_triplet_args_valid(opts, state, analog[0], analog[1], analog[2]) || pwr == NULL) {
         return 0;
+    }
+    if (level) {
+        dsd_input_level_pcm16_moments_reset(&level->moments);
+        level->read_failed = 0U;
     }
     /* Audio input carries no flags: every sample reads open. */
     if (flags && opts->audio_in_type != AUDIO_IN_RTL) {
         DSD_MEMSET(flags, 0, (size_t)EDACS_ANALOG_TRIPLET_SAMPLES);
     }
-#ifdef USE_RADIO
     state->edacs_no_stream_seen = 0U;
-#endif
     /* A rigctl peer's confirmed retune left the frequency left's samples queued in the input (issue #834): this
        reader is the decoder thread's next input read on an EDACS voice channel. */
     dsd_frame_sync_take_off_thread_unflushed_retunes(opts, state);
     if (state->input_drop_pending) {
         dsd_symbol_apply_input_drop(opts, state);
     }
-    short* const analog[3] = {analog1, analog2, analog3};
     const int rtl = opts->audio_in_type == AUDIO_IN_RTL;
-    if (!edacs_collect_input_triplet(opts, state, conv, voice_conv, analog, rtl ? voice : NULL, flags, pwr)) {
+    if (!edacs_collect_input_triplet(opts, state, level, conv, voice_conv, analog, rtl ? voice : NULL, flags, pwr)) {
         return 0;
     }
     /* Audio input is its own voice: the samples as they are. */
@@ -705,6 +766,14 @@ edacs_collect_analog_triplet_lanes(dsd_opts* opts, dsd_state* state, dsd_rate_co
         edacs_samples_as_voice(analog, voice);
     }
     return 1;
+}
+
+int
+edacs_collect_analog_triplet_lanes(dsd_opts* opts, dsd_state* state, dsd_rate_converter* conv,
+                                   dsd_rate_converter* voice_conv, short* analog1, short* analog2, short* analog3,
+                                   float* voice, uint8_t* flags, double* pwr) {
+    short* const analog[3] = {analog1, analog2, analog3};
+    return edacs_collect_analog_triplet_level(opts, state, NULL, conv, voice_conv, analog, voice, flags, pwr);
 }
 
 int
@@ -1528,6 +1597,8 @@ typedef struct {
        samples. */
     dsd_analog_audio_source voice_source;
     float voice[EDACS_ANALOG_TRIPLET_SAMPLES];
+    /* The triplet's audio input level (edacs_analog_publish_input_level()). */
+    edacs_triplet_level level;
 } edacs_analog_ctx;
 
 /* Both converters drop what they hold: the samples and their voice lane start over together. */
@@ -1703,14 +1774,42 @@ static int
 edacs_analog_collect(dsd_opts* opts, dsd_state* state, edacs_analog_ctx* call, short* const analog[3],
                      uint8_t* sql_flags, double* pwr) {
     const int fsk_voice = call->voice_source == DSD_ANALOG_AUDIO_SOURCE_RTL_FSK;
-    if (!edacs_collect_analog_triplet_lanes(opts, state, &call->conv, &call->voice_conv, analog[0], analog[1],
-                                            analog[2], fsk_voice ? NULL : call->voice, sql_flags, pwr)) {
+    if (!edacs_collect_analog_triplet_level(opts, state, &call->level, &call->conv, &call->voice_conv, analog,
+                                            fsk_voice ? NULL : call->voice, sql_flags, pwr)) {
         return 0;
     }
     if (fsk_voice) {
         edacs_samples_as_voice(analog, call->voice);
     }
     return 1;
+}
+
+/* The input level on the voice channel: the call loop reads its input itself and never runs getSymbol(), whose symbol
+   path publishes it (every 64 symbols on a radio input, every monitor block on an audio input), so it publishes it here
+   once per triplet it plays (2880 samples, 60 ms of the call at 48 kHz), before the triplet plays. A radio input
+   publishes the stream's own measurement, which the stream takes once per block it delivers. An audio input publishes
+   the level of the input samples the triplet read, every one of them, at the input's own rate and before any rate
+   conversion (edacs_triplet_level), as the symbol path measures its block, and warns about LOW, HOT and CLIP alike; a
+   triplet in which an audio read failed holds samples nobody captured and publishes nothing. On an audio input dsd_input_level_publish() also sets opts->rtl_pwr from that measurement, but the call's
+   level squelch reads its own triplet power, and the triplet sets opts->rtl_pwr to it before anything reads it
+   (edacs_analog_play_triplet()), so the squelch is unchanged. A triplet a stream gap cut, or one that holds silence
+   for a missing stream or a quiet network sender (edacs_no_stream_seen), describes no signal: it publishes nothing,
+   as a moved or discarded one does not reach here. */
+static void
+edacs_analog_publish_input_level(dsd_opts* opts, dsd_state* state, const edacs_analog_ctx* call, int gap) {
+    if (gap || state->edacs_no_stream_seen) {
+        return;
+    }
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
+        dsd_input_level_publish_radio(opts, state);
+        return;
+    }
+    dsd_input_level_snapshot snapshot;
+    if (!call->level.read_failed
+        && dsd_input_level_metrics_from_pcm16_moments(&call->level.moments, DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot)
+               == 0) {
+        dsd_input_level_publish(opts, state, &snapshot, DSD_INPUT_LEVEL_NOTIFY_ALL);
+    }
 }
 
 //listening to and playing back analog audio
@@ -1787,6 +1886,7 @@ edacs_analog_call(dsd_opts* opts, dsd_state* state, int afs, unsigned char lcn, 
         if (moved || tune == EDACS_TUNE_WAIT) {
             count = edacs_analog_discard_triplet(&call, count);
         } else {
+            edacs_analog_publish_input_level(opts, state, &call, gap);
             count = edacs_analog_play_triplet(opts, state, &call, analog1, analog2, analog3, sql_flags, pwr, count);
         }
         if (gap) {
