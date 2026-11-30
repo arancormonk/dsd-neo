@@ -23361,6 +23361,18 @@ if(DSD_HAS_RADIO)
         "DMR RAS \\(Restricted Access to System\\) detected: control and data fail the standard CRC; -F decodes them"
         "C_ALOHA_SYS_PARMS|-RAS "
     )
+    # Still without -F, the carrier's base station sends its RAS signature before its first short LC, so every one of
+    # the 15 complete C_SYS_PARMS short LCs the fixture holds recognises the network as Capacity Max and reads its
+    # network 1, site 1 as sent, never with the standard numbering's Net 2, Site 2. Its CSBKs stay refused. (The
+    # forbidden pattern reads each ';' as '.': an optional argument is a list element, which a ';' would split.)
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_DMR_T3_RAS_CC_STRICT
+        dmr_t3_ras_cc
+        -fs
+        "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;"
+        "SLC_C_SYS_PARMS: Large. Net ID: 2. Site ID: 2.|C_ALOHA_SYS_PARMS|-RAS "
+        15
+    )
     dsd_neo_add_iq_decode_test(DECODE_IQ_NXDN48 nxdn48 -fi "Src=901")
     # The run's FTZ/DAZ mode on every thread an in-process I/Q replay decode starts, across an on-to-off restart
     # (issue #672 B12): tests/engine/fp_mode_replay.c.

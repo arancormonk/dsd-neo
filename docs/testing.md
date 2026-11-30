@@ -117,7 +117,10 @@ The error patterns behave the same on any codeword (both decoders are syndrome d
 BS colour relock forget the evidence; each other reset point is pinned beside the received identity test of its
 module (see the received identity record in `docs/code_map.md`). `DECODE_IQ_DMR_T3_RAS_CC_DETECT` replays the RAS
 control channel without `-F` and requires the notice and no accepted content; `DECODE_IQ_DMR_T3_CC` and
-`DECODE_IQ_DMR_POLARITY_AUTO` are its controls and must never print it.
+`DECODE_IQ_DMR_POLARITY_AUTO` are its controls and must never print it. `DECODE_IQ_DMR_T3_RAS_CC_STRICT` replays it
+without `-F` too: its base station's signatures come before its first short LC, so each of the 15 complete C_SYS_PARMS
+short LCs it holds recognises the network as Capacity Max and reads network 1, site 1 as sent, none the standard
+numbering's 2 and 2, and still no C_ALOHA or RAS acceptance is printed.
 
 `CORE_EVENTS_STAGED_PAYLOAD` checks that data-notice staging is independent of active-call enrichment.
 `CORE_GPS_LRRP_CRC_GATING` checks that the real GPS decoders keep a CRC-failed fix out of both their position
