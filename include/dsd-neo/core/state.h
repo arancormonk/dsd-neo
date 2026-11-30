@@ -690,6 +690,31 @@ typedef struct dmr_talker_alias_assembly {
 } dmr_talker_alias_assembly;
 
 /**
+ * The DMR carrier's numbering evidence (src/protocol/dmr/dmr_ras.c): the RAS signature bursts a base station sent
+ * (DMR_BURST_ORIGIN_BS, either slot), counted from the same signatures as dsd_state::dmr_ras_signatures but kept apart
+ * from it, so the general RAS state (the indicator, -F acceptance, the announcement) never reads it. With two of them a
+ * checked serving-site message may recognise its Tier III network as Motorola Capacity Max
+ * (dmr_ras_numbering_recognise()). The count is bound to what it was gathered under: the reception (carrier_seq), the
+ * stream timeline (symbol_clock_epoch, which a flush, a looped replay's wrap or a scan step moves: a replay's next pass
+ * repeats the same recorded bursts), the Tier III network the received identity named then (model and raw network; none
+ * yet when has_net is 0) and, while it named no network, its epoch, which another trunking system, protocol or access
+ * code moves. A signature under another binding starts the count again at 1. Every checked Tier III code noted
+ * re-stamps the binding with its network and the epoch its note leaves, keeping the count, when nothing else moved the
+ * epoch since the last stamp and the code names the bound network (or none was bound); otherwise it clears the count
+ * (dmr_ras_numbering_note_site()). So another site of the same network keeps it, and a network named again after
+ * another system came between does not. Recognition and that re-stamp need the count's own stream timeline.
+ */
+typedef struct dmr_ras_numbering_evidence {
+    uint8_t signatures;   /* BS signature bursts under this binding, saturating at the two that count */
+    uint8_t has_net;      /* the record named a Tier III network when they were counted */
+    uint8_t model;        /* that network's model (0..3), with has_net */
+    uint16_t net;         /* that network's raw network number, with has_net */
+    uint32_t epoch;       /* dsd_received_identity::epoch at the last stamp (a signature, a checked Tier III code) */
+    uint32_t carrier_seq; /* dsd_state::carrier_seq then */
+    uint32_t clock_epoch; /* dsd_state::symbol_clock_epoch then */
+} dmr_ras_numbering_evidence;
+
+/**
  * The M17 LSF being assembled from LICH chunks (src/protocol/m17/m17.c, issue #800): which chunks it holds (bit n: chunk
  * n of six) and what its first chunk was heard under -- the transmission (the slot 0 ACTIVE M17 call's epoch, 0 none;
  * an LSF frame, a packet frame, an EOT and the carrier's end begin another and empty the assembly), whether the
@@ -2248,6 +2273,10 @@ struct dsd_state {
        confirmation shows through the received identity (DSD_RXID_DMR_RAS). Decoder thread only; dmr_ras_reset() clears
        it at every carrier change. */
     uint8_t dmr_ras_signatures;
+    /* The carrier's numbering evidence (dmr_ras_numbering_evidence). Decoder thread only; dmr_ras_reset() clears it
+       with dmr_ras_signatures, and so do a stream gap, every no-carrier pass, a received identity that contradicts the
+       pairing and a checked Tier III code it does not follow (dmr_ras_numbering_note_site()). */
+    dmr_ras_numbering_evidence dmr_ras_numbering;
     /* Decode-clock seconds DMR content last passed the colour-code confidence gate (dmr_confidence.c), 0 never. Written
        only from processFrame() under the P25 SM tick guard and never cleared, not even by a carrier boundary: a startup
        control-channel hunt restarts its window from it (issue #703). */

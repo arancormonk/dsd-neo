@@ -25,7 +25,9 @@ extern "C" {
    header's CSBKO, the number of continuation blocks received after the header (1..3 are well formed, TS 102 361-1
    §7.4.0), and the first continuation's CSBKO and last-block bit (CSBK bits 98..103 and 96). proves_content is 1 when
    the bursts it came from prove content to a scan quiet check (a CSBK or MBC header by its own check, or a RAS
-   signature -F accepts; an MBC also accepted as a whole): dmr_cspdu_ex() notes it only for a PDU it does not refuse. */
+   signature -F accepts; an MBC also accepted as a whole): dmr_cspdu_ex() notes it only for a PDU it does not refuse.
+   origin is the dmr_burst_origin of a single CSBK's burst (its sync word's sender), DMR_BURST_ORIGIN_UNKNOWN (0) for
+   an MBC and for a CSBK handed in without a burst. */
 typedef struct {
     uint8_t is_mbc;
     uint8_t continuations;
@@ -33,6 +35,7 @@ typedef struct {
     uint8_t cont_csbko;
     uint8_t cont_lb;
     uint8_t proves_content;
+    uint8_t origin;
 } dmr_cspdu_shape;
 
 /* Absolute channel parameters (Cdeftype 0): the LPCN they define (CHAN, which may be 0 or 4095: a frequency that names

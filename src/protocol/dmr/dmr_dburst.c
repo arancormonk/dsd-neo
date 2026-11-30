@@ -923,7 +923,8 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             break;
         case 0x03: {
             // Its scan activity evidence is noted only if dmr_cspdu_ex() does not refuse it.
-            const dmr_cspdu_shape single = {.proves_content = (uint8_t)dmr_dburst_proves_content(ctx)};
+            const dmr_cspdu_shape single = {.proves_content = (uint8_t)dmr_dburst_proves_content(ctx),
+                                            .origin = (uint8_t)ctx->origin};
             dmr_cspdu_ex(ctx->opts, ctx->state, ctx->dmr_pdu_bits, ctx->dmr_pdu, ctx->crc_correct,
                          ctx->irrecoverable_errors, &single);
             break;
@@ -1001,7 +1002,8 @@ dmr_dburst_finalize_status(dmr_data_burst_ctx* ctx) {
 /* The carrier's RAS evidence (dmr_ras.c), noted before the burst dispatches: a retune its handler makes resets it with
    the carrier left. The second signature confirms RAS; without relaxed CRC the operator is told once that -F decodes
    what this carrier sends, or, with -F configured under a scan row's own --strict-crc, that the channel keeps strict
-   CRC. */
+   CRC. A base station's signature also counts toward the numbering evidence; an MS, direct-mode or unknown sender's
+   does not. */
 static void
 dmr_dburst_note_ras_signature(dmr_data_burst_ctx* ctx) {
     if (!ctx->ras_signature) {
@@ -1009,6 +1011,9 @@ dmr_dburst_note_ras_signature(dmr_data_burst_ctx* ctx) {
     }
     const int was_confirmed = dmr_ras_confirmed(ctx->state);
     dmr_ras_note_signature(ctx->state);
+    if (ctx->origin == DMR_BURST_ORIGIN_BS) {
+        dmr_ras_note_numbering_signature(ctx->state);
+    }
     ctx->ras_announce = (uint8_t)(!was_confirmed && dmr_ras_confirmed(ctx->state) && !dsd_opts_relaxed_crc(ctx->opts));
     ctx->ras_row_strict = (uint8_t)(ctx->ras_announce && dsd_scan_mode_configured_relaxed_crc(ctx->opts, ctx->state));
 }

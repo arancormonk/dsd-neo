@@ -2469,6 +2469,9 @@ dmr_slco_print_tiii_site_parms(dsd_state* state, const dmr_slco_data* data, uint
 static void
 dmr_slco_handle_c_sys_parms(const dsd_opts* opts, dsd_state* state, uint8_t slco_bits[], const dmr_slco_data* data) {
     uint16_t syscode = (uint16_t)convert_bits_into_output(&slco_bits[4], 14);
+    /* Recognition first (dmr_ras_numbering_recognise()), so the line, the site parameters, the record and the search
+       note below agree. */
+    (void)dmr_ras_numbering_recognise(state, syscode);
     char site_label[16];
     const uint16_t net = dmr_slco_print_tiii_site_parms(state, data, syscode, site_label, sizeof(site_label));
     DSD_FPRINTF(stderr, " SLC_C_SYS_PARMS: %s; Net ID: %u; Site ID: %s; Reg Req: %d; CSC: %d;", data->model_str,
@@ -2488,6 +2491,8 @@ dmr_slco_handle_c_sys_parms(const dsd_opts* opts, dsd_state* state, uint8_t slco
 static void
 dmr_slco_handle_p_sys_parms(dsd_state* state, uint8_t slco_bits[], const dmr_slco_data* data) {
     uint16_t syscode = (uint16_t)convert_bits_into_output(&slco_bits[4], 14);
+    /* Recognition first, as for C_SYS_PARMS. */
+    (void)dmr_ras_numbering_recognise(state, syscode);
     char site_label[16];
     const uint16_t net = dmr_slco_print_tiii_site_parms(state, data, syscode, site_label, sizeof(site_label));
     DSD_FPRINTF(stderr, " SLC_P_SYS_PARMS: %s; Net ID: %u; Site ID: %s; Comp CC: %d;", data->model_str, (unsigned)net,

@@ -560,6 +560,46 @@ dsd_rxid_note_dmr_t3_capmax_unchecked(dsd_state* state, uint8_t model, uint16_t 
 }
 
 int
+dsd_rxid_dmr_t3_capmax_contradicted(const dsd_state* state, uint8_t model, uint16_t net) {
+    if (state == NULL) {
+        return 0;
+    }
+    const dsd_received_identity* const id = &state->rx_id;
+    if (rxid_capmax_marker_conflicts(id, model, net)) {
+        return 1;
+    }
+    return id->family == (uint8_t)DSD_RXID_FAMILY_DMR && rxid_has(id, DSD_RXID_DMR_T3_CAPMAX)
+           && (id->dmr_t3_capmax_model != model || id->dmr_t3_capmax_net != net);
+}
+
+int
+dsd_rxid_dmr_t3_network(const dsd_state* state, uint8_t* model, uint16_t* net) {
+    if (state == NULL || state->rx_id.family != (uint8_t)DSD_RXID_FAMILY_DMR) {
+        return 0;
+    }
+    const dsd_received_identity* const id = &state->rx_id;
+    uint8_t m = 0U;
+    uint16_t n = 0U;
+    if (rxid_has(id, DSD_RXID_DMR_T3_SYSCODE)) {
+        const rxid_t3_code code = rxid_t3_decode(id->dmr_t3_syscode);
+        m = code.model;
+        n = code.net;
+    } else if (rxid_has(id, DSD_RXID_DMR_T3_CAPMAX)) {
+        m = (uint8_t)id->dmr_t3_capmax_model;
+        n = id->dmr_t3_capmax_net;
+    } else {
+        return 0;
+    }
+    if (model != NULL) {
+        *model = m;
+    }
+    if (net != NULL) {
+        *net = n;
+    }
+    return 1;
+}
+
+int
 dsd_rxid_dmr_t3_is_capmax(const dsd_state* state, uint8_t model, uint16_t net) {
     if (state == NULL) {
         return 0;

@@ -28,10 +28,16 @@
  *   -D n splits off the top n bits as the area, and an n of the SITE width or more makes the whole SITE the area, with
  *   site 0 in it ("<SITE + 1>.1").
  *
- * Recognition comes only from a type-0 C_ALOHA (the TSCC's own system code) of Motorola's feature set (FID 0x10) that
- * passed its CRC, or that -F accepted as RAS on a carrier whose RAS is confirmed (dmr_csbk.c). Limits: a RAS Capacity
- * Max network decoded without -F is never recognised, the first messages before recognition read as standard, and
- * another vendor's own numbering reads as standard too. The received identity keeps the raw values.
+ * Recognition comes from a type-0 C_ALOHA (the TSCC's own system code) of Motorola's feature set (FID 0x10) that
+ * passed its CRC, or that -F accepted as RAS on a carrier whose RAS is confirmed (dmr_csbk.c); or, with or without -F,
+ * from the carrier's numbering evidence (dmr_ras_numbering_recognise(), dmr_ras.c): two RAS signature bursts a base
+ * station sent, then a checked serving-site message (a C_SYS_PARMS or P_SYS_PARMS short LC, a checked FID 0x00 or 0x10
+ * C_ALOHA from a BS burst), decided before that message is printed or noted. The second is an observed heuristic: the
+ * RAS signature is Motorola's, and Capacity Max carriers show it. Limits: a Capacity Max network without RAS is
+ * recognised only from its C_ALOHA, so its payload channels read as standard on a cold landing; on any network the
+ * messages before recognition read as standard; a non-Motorola Tier III system whose keyed bursts carried the same
+ * signature would read as Capacity Max (none is known); and another vendor's own numbering reads as standard too. The
+ * received identity keeps the raw values.
  */
 
 /* The SITE width of Tier III model @p model (Tiny 3, Small 5, Large 8, Huge 10 bits). */
@@ -134,9 +140,21 @@ dmr_tiii_site_text(char* out, size_t out_size, uint16_t syscode, uint16_t dmrla_
                  dot, site_label, dot, (unsigned)syscode);
 }
 
+/* The numbering evidence's side of a site note (dmr_ras.c). Before a checked Tier III system code @p syscode is noted
+   (dmr_tiii_note_search_site()): whether the numbering evidence follows the note, that is evidence is held, nothing
+   moved the received identity's epoch, the reception or the stream timeline since its binding was last stamped (a
+   signature or an earlier note), the record holds nothing contrary (dsd_rxid_dmr_t3_capmax_contradicted()), and the
+   code names the bound network or none was bound yet. */
+int dmr_ras_numbering_follows_site(const dsd_state* state, uint16_t syscode);
+/* After that note: with @p follows (dmr_ras_numbering_follows_site() before it) the binding moves to the code's network
+   and the epoch the note left, the count kept; otherwise the numbering evidence is cleared (never the general RAS
+   state). A site change within the network moves the epoch, so this keeps the count across it. */
+void dmr_ras_numbering_note_site(dsd_state* state, int follows, uint16_t syscode);
+
 /* Site note for a Tier III system identity, to the received identity record (dsd_state::rx_id) and, while one runs, the
  * signal search: call it only from a CSBK that passed its CRC (C_ALOHA, not one -F accepted by RAS) or a short LC that
- * passed Hamming(17,12,3) and its CRC-8 (C/P_SYS_PARMS), after it was handled. @p syscode is the message's 14-bit system
+ * passed Hamming(17,12,3) and its CRC-8 (C/P_SYS_PARMS), after it was handled and after its recognition was decided
+ * (dmr_ras_numbering_recognise() at the start of its handler). @p syscode is the message's 14-bit system
  * code (MODEL, NET, SITE), whose raw fields the record keeps, and @p dmrla_n the user's DMRLA. The text names the
  * numbering the network uses (dmr_tiii_site_text()). */
 static inline void
@@ -145,6 +163,8 @@ dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) 
     dsd_signal_search_site_note note;
     DSD_MEMSET(&note, 0, sizeof(note));
     note.kind = DSD_SEARCH_SITE_NOTE_DMR_TIII;
+    /* Whether the numbering evidence follows this code, decided on the record before the note (dmr_ras.c). */
+    const int numbering_follows = dmr_ras_numbering_follows_site(state, syscode);
     /* The system code first: another one drops the site the old system left, and a Capacity Max mark of another
        network. */
     dsd_rxid_note_dmr_t3_syscode(state, syscode);
@@ -154,6 +174,9 @@ dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) 
     if (dsd_signal_search_is_running(state)) {
         dsd_signal_search_note_site(state, &note);
     }
+    /* Every checked Tier III code passes here: the numbering evidence's binding moves to this code, or the evidence
+       goes. */
+    dmr_ras_numbering_note_site(state, numbering_follows, syscode);
 }
 
 /* The Capacity Plus site a checked message names (its short LC 0xF with bits 20..21 clear, or its CSBK 0x3B), raw as

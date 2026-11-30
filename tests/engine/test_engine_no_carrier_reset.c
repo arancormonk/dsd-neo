@@ -10477,6 +10477,58 @@ test_dmr_ras_carrier_lifetime(void) {
     return rc;
 }
 
+/* The DMR numbering evidence (BS RAS signatures, dmr_ras_note_numbering_signature()) is cleared wherever the general
+   RAS evidence is, and also at a stream gap, which keeps the general evidence and the record: signatures heard before
+   the gap never pair with a system code heard after it. */
+static int
+test_dmr_ras_numbering_lifetime(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    static const dsd_carrier_boundary_kind kinds[] = {DSD_CARRIER_BOUNDARY_TUNE, DSD_CARRIER_BOUNDARY_SCAN_STEP,
+                                                      DSD_CARRIER_BOUNDARY_SOURCE, DSD_CARRIER_BOUNDARY_STREAM_GAP};
+    for (int point = 0; point < 5; point++) {
+        dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+        for (int i = 0; i < 2; i++) {
+            dmr_ras_note_signature(state);
+            dmr_ras_note_numbering_signature(state);
+        }
+        rc |= expect_true("ras numbering: two bs signatures counted", state->dmr_ras_numbering.signatures == 2U);
+        if (point < 4) {
+            dsd_engine_carrier_boundary(opts, state, kinds[point], 0);
+        } else {
+            noCarrier(opts, state);
+        }
+        rc |= expect_true("ras numbering: the reset point clears it", state->dmr_ras_numbering.signatures == 0U);
+        if (point == 3) {
+            rc |= expect_true("ras numbering: a stream gap keeps the general ras evidence",
+                              dmr_ras_confirmed(state) && (state->rx_id.valid & DSD_RXID_DMR_RAS) != 0U);
+        }
+        dmr_ras_reset(state);
+    }
+
+    // A no-carrier pass whose identity step finds the tick guard taken (the P25 watchdog holds it) leaves the record
+    // and the general RAS evidence to the next pass, but the numbering evidence goes all the same.
+    dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+    for (int i = 0; i < 2; i++) {
+        dmr_ras_note_signature(state);
+        dmr_ras_note_numbering_signature(state);
+    }
+    p25_sm_tick_guard_enter();
+    dsd_engine_no_carrier_identity_stale(state, 0);
+    p25_sm_tick_guard_leave();
+    rc |=
+        expect_true("ras numbering: a pass that misses the guard clears it", state->dmr_ras_numbering.signatures == 0U);
+    rc |= expect_true("ras numbering: that pass leaves the general ras evidence to the next",
+                      dmr_ras_confirmed(state) && (state->rx_id.valid & DSD_RXID_DMR_RAS) != 0U);
+    dmr_ras_reset(state);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
 /* The Tier III control-channel evidence (a checked C_ALOHA or C_SYS_Parms on the tuned carrier,
    dmr_t3_cc_note_evidence()) ends with reception: the no-carrier pass leaves the carrier, the received identity's epoch
    and the tuning generation as they were, yet the carrier is offered as the control channel again only once a new
@@ -21386,6 +21438,7 @@ main(void) {
     rc |= test_operator_boundary_forgets_the_nxdn_system_type();
     rc |= test_received_identity_lifetime();
     rc |= test_dmr_ras_carrier_lifetime();
+    rc |= test_dmr_ras_numbering_lifetime();
     rc |= test_dmr_t3_cc_evidence_ends_with_reception();
     rc |= test_carrier_boundary_restarts_the_evidence();
     rc |= test_carrier_boundary_closes_mbe_captures();

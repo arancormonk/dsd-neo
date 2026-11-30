@@ -3354,7 +3354,7 @@ dmr_cspdu_malformed(const dsd_state* state, const uint8_t cs_pdu_bits[], int csb
     return !dmr_abs_params_decode(cs_pdu_bits, shape, &ap);
 }
 
-static const dmr_cspdu_shape k_dmr_cspdu_single_shape = {0U, 0U, 0U, 0U, 0U, 0U};
+static const dmr_cspdu_shape k_dmr_cspdu_single_shape = {0U, 0U, 0U, 0U, 0U, 0U, 0U};
 
 /* The shape of the PDU dmr_cspdu_ex() is dispatching; NULL outside one. Decoder thread only. */
 static const dmr_cspdu_shape* s_dmr_cspdu_shape;
@@ -3549,6 +3549,17 @@ dmr_aloha_recognises_capmax(const dsd_opts* opts, const dsd_state* state, const 
     return dmr_csbk_crc_checked(state) || dmr_csbk_ras_accepted(opts, state);
 }
 
+/* Whether the C_ALOHA being handled is a serving-site message the carrier's numbering evidence may recognise its
+   network from (dmr_ras_numbering_recognise()): a single CSBK (last-block bit set) of the standard (FID 0x00) or
+   Motorola (FID 0x10) feature set that passed its CRC, sent by a base station (its burst's BS data sync). dmr_cspdu()
+   handles a C_ALOHA only with no irrecoverable errors and the protect flag clear. One -F accepted as RAS never counts. */
+static int
+dmr_aloha_numbering_eligible(const dsd_state* state, const uint8_t* cs_pdu_bits, int csbk_fid) {
+    const dmr_cspdu_shape* const shape = dmr_cspdu_current_shape();
+    return cs_pdu_bits[0] == 1U && (csbk_fid == 0x00 || csbk_fid == 0x10) && shape->is_mbc == 0U
+           && shape->origin == (uint8_t)DMR_BURST_ORIGIN_BS && dmr_csbk_crc_checked(state);
+}
+
 /* The C_ALOHA line. It names Capacity Max only on a recognised network (@p capmax), whose numbers it shows raw: a
    Motorola C_ALOHA read before recognition shows the standard numbers and so does not name it. */
 static void
@@ -3629,8 +3640,13 @@ dmr_decode_syscode(const dsd_opts* opts, dsd_state* state, const uint8_t* cs_pdu
     const uint8_t is_motorola = dmr_syscode_note_capmax(state, csbk_fid);
     if (type == 0) {
         state->dmr_t3_syscode = syscode;
+        /* Recognition is decided before anything is printed or noted, so the line, the site parameters, the record and
+           the search note agree. A Motorola C_ALOHA recognises on its own; the numbering evidence decides for a
+           checked FID 0x00 one. */
         if (is_motorola && dmr_aloha_recognises_capmax(opts, state, cs_pdu_bits)) {
             dmr_syscode_note_capmax_marker(state, &code);
+        } else if (dmr_aloha_numbering_eligible(state, cs_pdu_bits, csbk_fid)) {
+            (void)dmr_ras_numbering_recognise(state, syscode);
         }
     }
     const int capmax = dsd_rxid_dmr_t3_is_capmax(state, code.model, code.net);
