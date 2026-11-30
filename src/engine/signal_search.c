@@ -133,8 +133,10 @@ typedef struct {
     /* The visit heard protocol-confirmed traffic the receive policy rejects (issue #802 B9); cleared at each tune. */
     int refused;
     uint32_t ticket, target, before_generation;
-    /* The current visit's checked site identity, from site notes alone; cleared at each landing. */
-    dsd_signal_search_site site;
+    /* The current visit's checked site identity, from site notes alone, one record per protocol family (P25, DMR, NXDN,
+       TETRA: search_site_family()), so a note of one family never touches another's. Every admitted evidence report
+       keeps only its own family's; a landing clears all. */
+    dsd_signal_search_site sites[4];
     /* The visit's call tuple, from call notes alone; cleared at each landing and when the protocol changes. */
     search_call call;
     /* The access code the visit's latest admitted carried access note named (issue #748 B14), shown on the hit while
@@ -1080,36 +1082,74 @@ dsd_engine_signal_search_start_with_commit(dsd_opts* opts, dsd_state* state, con
 #endif
 }
 
-/* Whether the visit's site record belongs to @p protocol ("NXDN" for NXDN48 and NXDN96). A TETRA record says its mode
-   itself (issue #748): a trunked cell's is "TETRA"'s, a direct mode route "TETRA DMO"'s, and a withdrawn record is
-   either's, so the withdrawal stays with the visit's TETRA detection. */
+/* The site record family of a hit protocol name ("P25 Phase 1", "DMR", "NXDN48", "TETRA DMO", ...), -1 for one that
+   names no site. */
+static int
+search_site_family(const char* protocol) {
+    static const char* const k_family[4] = {"P25", "DMR", "NXDN", "TETRA"};
+    for (int i = 0; i < 4; i++) {
+        if (strncmp(protocol, k_family[i], strlen(k_family[i])) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* The site record of the family a note of @p kind belongs to; NULL for no known kind. */
+static dsd_signal_search_site*
+search_site_of_kind(search_coord* c, int kind) {
+    switch (kind) {
+        case DSD_SEARCH_SITE_NOTE_P25_NETWORK:
+        case DSD_SEARCH_SITE_NOTE_P25_SITE: return &c->sites[0];
+        case DSD_SEARCH_SITE_NOTE_DMR_TIII: return &c->sites[1];
+        case DSD_SEARCH_SITE_NOTE_NXDN: return &c->sites[2];
+        case DSD_SEARCH_SITE_NOTE_TETRA:
+        case DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW: return &c->sites[3];
+        default: return NULL;
+    }
+}
+
+/* The site record of @p protocol's family; NULL for a protocol that names no site. */
+static const dsd_signal_search_site*
+search_site_of(const search_coord* c, const char* protocol) {
+    const int family = search_site_family(protocol);
+    return family < 0 ? NULL : &c->sites[family];
+}
+
+/* Whether the visit's site record of @p protocol's family belongs to @p protocol ("NXDN" for NXDN48 and NXDN96). A
+   TETRA record says its mode itself (issue #748): a trunked cell's is "TETRA"'s, a direct mode route "TETRA DMO"'s,
+   and a withdrawn record is either's, so the withdrawal stays with the visit's TETRA detection. */
 static int
 search_site_is(const search_coord* c, const char* protocol) {
-    if (strcmp(c->site.protocol, "TETRA") == 0) {
-        if (c->site.withdrawn) {
+    const dsd_signal_search_site* site = search_site_of(c, protocol);
+    if (!site) {
+        return 0;
+    }
+    if (strcmp(site->protocol, "TETRA") == 0) {
+        if (site->withdrawn) {
             return dsd_engine_signal_search_protocol_is_tetra(protocol);
         }
-        return strcmp(protocol, c->site.tetra.mode == DSD_SEARCH_TETRA_DMO ? "TETRA DMO" : "TETRA") == 0;
+        return strcmp(protocol, site->tetra.mode == DSD_SEARCH_TETRA_DMO ? "TETRA DMO" : "TETRA") == 0;
     }
-    const size_t n = strlen(c->site.protocol);
-    return n && strncmp(protocol, c->site.protocol, n) == 0;
+    const size_t n = strlen(site->protocol);
+    return n && strncmp(protocol, site->protocol, n) == 0;
 }
 
 /* Whether the visit's TETRA site and access were withdrawn (issue #748): no later note or evidence of the visit gives
    the hit either again. */
 static int
 search_tetra_withdrawn(const search_coord* c) {
-    return c->site.withdrawn && strcmp(c->site.protocol, "TETRA") == 0;
+    return c->sites[3].withdrawn && strcmp(c->sites[3].protocol, "TETRA") == 0;
 }
 
-/* The hit shows the visit's site record only while it belongs to the hit's protocol: a site noted before the protocol
-   is identified shows once it is. 1 when the shown site changed. */
+/* The hit shows its protocol family's site record only while it belongs to the hit's protocol: a site noted before the
+   protocol is identified shows once it is. 1 when the shown site changed. */
 static int
 search_refresh_site(search_coord* c) {
     dsd_signal_search_hit* hit = &c->status.hit;
     char site[sizeof(hit->site)] = "";
     if (search_site_is(c, hit->protocol)) {
-        (void)dsd_signal_search_site_format(&c->site, site, sizeof(site));
+        (void)dsd_signal_search_site_format(search_site_of(c, hit->protocol), site, sizeof(site));
     }
     if (strcmp(site, hit->site) == 0) {
         return 0;
@@ -1174,22 +1214,32 @@ search_identified_protocol(search_coord* c, const dsd_state* state, const char* 
         identified = state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_2400_4 ? "NXDN48" : "NXDN96";
     }
     dsd_signal_search_hit* hit = &c->status.hit;
+    /* Admitted traffic of one family says what the carrier is now: a site another family noted, pending or shown, is
+       not its site, so a later broadcast of that family starts from nothing. One the identified family noted before
+       this report, the same frame's included, stays. */
+    const int family = search_site_family(identified);
+    for (int i = 0; i < 4; i++) {
+        /* A TETRA withdrawal lasts the visit (search_tetra_withdrawn()): only the next landing clears it. */
+        if (i != family && !(i == 3 && search_tetra_withdrawn(c))) {
+            dsd_signal_search_site_clear(&c->sites[i]);
+        }
+    }
     if (strcmp(hit->protocol, identified) != 0) {
         hit->target = hit->source = 0;
         hit->slot = 0;
         hit->access[0] = hit->source_text[0] = hit->target_text[0] = hit->crypt[0] = '\0';
         hit->access_noted = 0;
         /* Another protocol's identity is not this one's site or call: they clear, and only a new note shows one again.
-           A site or call noted before any protocol was identified waits for it. */
-        if (hit->protocol[0] && !search_site_is(c, identified)) {
-            dsd_signal_search_site_clear(&c->site);
+           A site or call noted before the first identification waits for it, and goes if it is another protocol's. */
+        if (family >= 0 && !search_site_is(c, identified)) {
+            dsd_signal_search_site_clear(&c->sites[family]);
         }
-        if (hit->protocol[0] && !search_call_is(c, identified)) {
+        if (!search_call_is(c, identified)) {
             DSD_MEMSET(&c->call, 0, sizeof(c->call));
         }
         /* A carried code is its family's: leaving that family takes it, so a later transmission of the family that
            names none shows none. One noted for the incoming family stays. */
-        if (hit->protocol[0] && !dsd_engine_signal_search_family_matches(identified, c->access_note.sync)) {
+        if (!dsd_engine_signal_search_family_matches(identified, c->access_note.sync)) {
             c->access_noted = 0;
         }
     }
@@ -1272,7 +1322,9 @@ dsd_engine_signal_search_evidence_at(const dsd_state* state, const char* protoco
             c->status.hit.source = source;
         }
     }
-    if (access && access[0] && !(search_tetra_withdrawn(c) && search_site_is(c, c->status.hit.protocol))) {
+    /* A TETRA withdrawal holds back a TETRA detection's access code only: each family has its own site record. */
+    if (access && access[0]
+        && !(search_tetra_withdrawn(c) && dsd_engine_signal_search_protocol_is_tetra(c->status.hit.protocol))) {
         DSD_SNPRINTF(c->status.hit.access, sizeof(c->status.hit.access), "%s", access);
     }
     search_publish(c, 1);
@@ -1302,16 +1354,18 @@ dsd_engine_signal_search_site(const dsd_state* state, const dsd_signal_search_si
        visit, before the hit is confirmed or after, whichever slot carried it (issue #802 B11). A repeated broadcast
        changes nothing and publishes nothing; a new identity publishes the hit at once, so the last broadcast before
        the channel falls silent still reaches it. */
-    if (!c || !note || !search_receiving(c, state)
+    dsd_signal_search_site* site = c && note ? search_site_of_kind(c, note->kind) : NULL;
+    if (!site || !search_receiving(c, state)
         || dsd_receive_code_rejects(c->opts, state, search_site_sync(state, note->kind))
-        || !dsd_signal_search_site_apply(&c->site, note)) {
+        || !dsd_signal_search_site_apply(site, note)) {
         return;
     }
     int changed = search_refresh_site(c);
     /* A TETRA withdrawal takes the access code with the site (issue #748), from a TETRA detection: published at once,
        and kept cleared for the visit (search_tetra_withdrawn()). */
-    if (note->kind == DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW && search_site_is(c, c->status.hit.protocol)
-        && c->status.hit.access[0]) {
+    if (note->kind == DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW
+        && dsd_engine_signal_search_protocol_is_tetra(c->status.hit.protocol)
+        && search_site_is(c, c->status.hit.protocol) && c->status.hit.access[0]) {
         c->status.hit.access[0] = '\0';
         changed = 1;
     }
@@ -2080,7 +2134,9 @@ search_visit_candidate(search_coord* c, dsd_opts* opts, dsd_state* state, const 
     dsd_signal_search_hit* hit = &c->status.hit;
     DSD_MEMSET(hit, 0, sizeof(*hit));
     /* Nothing noted before this landing, on the span or an earlier visit, is this detection's. */
-    dsd_signal_search_site_clear(&c->site);
+    for (int i = 0; i < 4; i++) {
+        dsd_signal_search_site_clear(&c->sites[i]);
+    }
     DSD_MEMSET(&c->call, 0, sizeof(c->call));
     c->access_noted = 0;
     hit->session_id = c->status.session_id;

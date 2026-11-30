@@ -2837,6 +2837,112 @@ test_rejected_code_site(dsd_opts* o, dsd_state* s, const dsd_signal_search_confi
     stop_refusal_session(o, s);
 }
 
+/* Issue #950: one site record per protocol family. A note of one family never touches another family's site: a DMR
+   broadcast heard while the hit is P25 leaves the P25 site shown and on the ended hit, and shows once DMR confirms (a
+   site decoded in the frame that confirms its protocol). Every admitted evidence report keeps only its own family's
+   site, so a P25 site heard in a DMR stretch cannot block a later P25 broadcast of another system. Before the first
+   identification each family keeps its own pending site, and the identification keeps only its own, with the pending
+   call and carried code of another family going too. */
+static void
+test_site_records_per_family(dsd_opts* o, dsd_state* s, const dsd_signal_search_config* config) {
+    static const char p25_text[] = "WACN BEE00 \xC2\xB7 SYS 1A3";
+    const dsd_signal_search_site_note dmr = dmr_site_note("TIII Small \xC2\xB7 Net 13 \xC2\xB7 Site 4");
+    const dsd_signal_search_site_note p25 = p25_network_note(0xBEE00, 0x1A3);
+    DSD_MEMSET(calls, 0, sizeof(calls));
+    const dsd_signal_search_config one = refusal_config(config, 64, 0);
+    start_tag_session(o, s, &one);
+
+    // A DMR broadcast while the hit is P25: the P25 site stays, live and on the ended hit.
+    probe_next(o, s);
+    s->synctype = DSD_SYNC_P25P1_POS;
+    dsd_signal_search_note_evidence(s, "P25", 0, 0, NULL);
+    dsd_signal_search_note_site(s, &p25);
+    assert(strcmp(status.hit.site, p25_text) == 0);
+    dsd_signal_search_note_site(s, &dmr);
+    assert(strcmp(status.hit.site, p25_text) == 0);
+    skip_visit(o, s);
+    assert(strcmp(status.hit.site, p25_text) == 0 && strcmp(published_hit.site, p25_text) == 0);
+
+    // The same broadcast, then DMR confirms: its site shows, and stays on the ended hit.
+    probe_next(o, s);
+    dsd_signal_search_note_evidence(s, "P25", 0, 0, NULL);
+    dsd_signal_search_note_site(s, &p25);
+    dsd_signal_search_note_site(s, &dmr);
+    dmr_evidence(s, 1);
+    assert(strcmp(status.hit.protocol, "DMR") == 0 && strcmp(status.hit.site, dmr.text) == 0);
+    skip_visit(o, s);
+    assert(strcmp(published_hit.site, dmr.text) == 0);
+
+    // A P25 network status heard while DMR is confirmed goes with the next DMR report: the RFSS status of another
+    // system that confirms P25 later is the site, not refused against the stale SYSID.
+    probe_next(o, s);
+    dmr_evidence(s, 1);
+    dsd_signal_search_note_site(s, &p25);
+    dmr_evidence(s, 1);
+    const dsd_signal_search_site_note other = p25_site_note(0x2B4, 1, 9);
+    dsd_signal_search_note_site(s, &other);
+    s->synctype = DSD_SYNC_P25P1_POS;
+    dsd_signal_search_note_evidence(s, "P25", 0, 0, NULL);
+    assert(strcmp(status.hit.site, "SYS 2B4 \xC2\xB7 RFSS 1 \xC2\xB7 Site 9") == 0);
+    skip_visit(o, s);
+
+    // Before the first identification: a DMR site, then a P25 one, then DMR confirms: the DMR site.
+    probe_next(o, s);
+    dsd_signal_search_note_site(s, &dmr);
+    dsd_signal_search_note_site(s, &p25);
+    dmr_evidence(s, 1);
+    assert(strcmp(status.hit.site, dmr.text) == 0);
+    skip_visit(o, s);
+
+    // A DMR site and call pending, P25 confirms, then DMR without a new note: neither comes back.
+    probe_next(o, s);
+    dsd_signal_search_note_site(s, &dmr);
+    (void)put_call(0, 1, 1.0, DSD_SYNC_DMR_BS_VOICE_POS, 300, 400);
+    dsd_signal_search_note_call(s, 0);
+    s->synctype = DSD_SYNC_P25P1_POS;
+    dsd_signal_search_note_evidence(s, "P25", 0, 0, NULL);
+    assert(status.hit.site[0] == '\0' && tuple_is(&status.hit, 0, 0, 0, ""));
+    s->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    s->dmr_color_code = 1;
+    dsd_signal_search_note_evidence(s, "DMR", 0, 0, NULL);
+    assert(status.hit.site[0] == '\0' && tuple_is(&status.hit, 0, 0, 0, ""));
+    skip_visit(o, s);
+    DSD_MEMSET(calls, 0, sizeof(calls));
+
+    // A TETRA withdrawal heard while the hit is DMR takes nothing from it: the DMR site and colour code stay.
+    probe_next(o, s);
+    s->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    s->dmr_color_code = 3;
+    dsd_signal_search_note_evidence(s, "DMR", 100, 200, "CC 3");
+    dsd_signal_search_note_site(s, &dmr);
+    dsd_signal_search_site_note withdraw = {0};
+    withdraw.kind = DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW;
+    dsd_signal_search_note_site(s, &withdraw);
+    assert(strcmp(status.hit.access, "CC 3") == 0 && strcmp(status.hit.site, dmr.text) == 0);
+    // The withdrawal lasts the visit, and holds back TETRA's access code only: a DMR colour code that changes still shows,
+    // and TETRA confirming later shows none.
+    s->dmr_color_code = 4;
+    dsd_signal_search_note_evidence(s, "DMR", 100, 200, "CC 4");
+    assert(strcmp(status.hit.access, "CC 4") == 0 && strcmp(published_hit.access, "CC 4") == 0);
+    s->synctype = DSD_SYNC_TETRA_SB_POS;
+    dsd_signal_search_note_evidence(s, "TETRA", 0, 0, "CC 1");
+    assert(strcmp(status.hit.protocol, "TETRA") == 0 && status.hit.access[0] == '\0' && status.hit.site[0] == '\0');
+    skip_visit(o, s);
+
+    // An M17 CAN pending, P25 confirms, then M17 naming none: no CAN.
+    probe_next(o, s);
+    s->synctype = DSD_SYNC_M17_LSF_POS;
+    dsd_signal_search_note_access_code(s, DSD_SYNC_M17_LSF_POS, DSD_ACCESS_CODE_CAN, 9U);
+    s->synctype = DSD_SYNC_P25P1_POS;
+    dsd_signal_search_note_evidence(s, "P25", 0, 0, NULL);
+    s->synctype = DSD_SYNC_M17_BRT_POS;
+    dsd_signal_search_note_evidence(s, "M17", 0, 0, NULL);
+    assert(strcmp(status.hit.protocol, "M17") == 0 && !status.hit.access_noted);
+    s->dmr_color_code = 16;
+    s->synctype = DSD_SYNC_NONE;
+    stop_refusal_session(o, s);
+}
+
 /* The code alone: a slot filter blocking the slot the decoder is on never keeps a P25 Phase 2 carrier's network status
    or its proven NAC from a detection its admitted slot confirmed. The NAC filter does. */
 static void
@@ -5731,6 +5837,7 @@ main(void) {
     test_refused_probe_max_visit(o, s, &config);
     test_refused_probe_actions(o, s, &config);
     test_rejected_code_site(o, s, &config);
+    test_site_records_per_family(o, s, &config);
     test_rejected_code_p25p2_slot(o, s, &config);
     test_p25_site_and_codes(o, s, &config);
     test_avoid_lists(o, s, &config);
