@@ -46,6 +46,7 @@
 #include <string.h>
 #include <time.h>
 #include "dmr_address_layout.h"
+#include "dmr_cach_assembly.h"
 #include "dmr_call_channel.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_hytera.h"
@@ -922,8 +923,10 @@ dmr_flco_sync_active_call_state(dmr_flco_ctx* ctx) {
     }
 }
 
-// Motorola Capacity Max sets bit 0x10 on the standard FLCO under FID 0x10 (0x10 group voice, 0x14..0x17 talker alias,
-// which dmr_flco_store_flco_and_normalize() maps back), so FLCO 0x13 is its unit-to-unit voice call user.
+// Under FID 0x10, Motorola sets bit 0x20 or 0x10 on the standard FLCO of an embedded LC as its RAS marker: with bit
+// 0x10, FLCO 0x10 is a group and 0x13 a unit-to-unit voice call user. It is seen on Capacity Plus RAS carriers as on
+// Capacity Max ones, so it marks RAS, not Capacity Max. The talker alias and GPS forms 0x14..0x18 are mapped back by
+// dmr_flco_store_flco_and_normalize().
 static int
 dmr_flco_is_capmax_private(const dmr_flco_ctx* ctx) {
     return ctx->fid == 0x10 && ctx->flco == 0x13;
@@ -1236,7 +1239,8 @@ dmr_flco_is_standard_group_lc(const dmr_flco_ctx* ctx) {
 
 /* Whether the display branding names a trunking system whose LCs carry 16-bit addresses (Capacity Plus, Hytera XPT).
    The branding is set only from checked messages but outlives their evidence: a trunk-scan revisit restores it while
-   the received identity starts over, and the decoder then reads the standard layout until fresh evidence arrives. */
+   the received identity starts over, and the decoder then reads the standard layout until fresh evidence arrives. It
+   counts only while no current checked message names the carrier's system: fresh evidence of one decides instead. */
 static int
 dmr_flco_branded_short_layout(const dsd_state* state) {
     return strncmp(state->dmr_branding_sub, "XPT", 3U) == 0 || strncmp(state->dmr_branding_sub, "Cap+", 4U) == 0;
@@ -1245,15 +1249,15 @@ dmr_flco_branded_short_layout(const dsd_state* state) {
 /* The variant a standard group LC proves on a carrier of checked trunking system @p trunk. Hytera XPT reads its target
    with the 16-bit layout: only where the layout the LC was read with (is_xpt, dmr_address_layout_of()) and the
    carrier's checked evidence agree, never one without the other. A Capacity Plus carrier's standard LC is not read,
-   and neither is one read with the standard layout while the branding still names Capacity Plus or XPT: its 24 bits
-   may be a 16-bit address with another field above it. */
+   and neither is one read with the standard layout on a carrier no current checked message names while the branding
+   still names Capacity Plus or XPT: its 24 bits may be a 16-bit address with another field above it. */
 static dsd_heard_tg_variant
 dmr_flco_standard_group_variant(const dmr_flco_ctx* ctx, uint8_t trunk) {
     const int xpt_carrier = trunk == (uint8_t)DSD_RXID_DMR_TRUNK_XPT;
     if (xpt_carrier || ctx->is_xpt) {
         return (xpt_carrier && ctx->is_xpt) ? DSD_HEARD_TG_XPT : DSD_HEARD_TG_NONE;
     }
-    if (dmr_flco_branded_short_layout(ctx->state)) {
+    if (trunk == (uint8_t)DSD_RXID_DMR_TRUNK_NONE && dmr_flco_branded_short_layout(ctx->state)) {
         return DSD_HEARD_TG_NONE;
     }
     switch (trunk) {
@@ -1267,11 +1271,13 @@ dmr_flco_standard_group_variant(const dmr_flco_ctx* ctx, uint8_t trunk) {
 /* The variant whose group this LC names in a layout the decoder reads positively for its raw FID and FLCO, checked
    against the carrier's trunking system where that layout depends on it; NONE for any other LC. Besides the standard
    group LC: the Capacity Plus group call (FID 0x10 FLCO 0x04, an 8-bit group) on a Capacity Plus carrier, and the
-   Capacity Max group voice user (FID 0x10 FLCO 0x10, a standard 24-bit group) on a Tier III one. The carrier's system
-   is the one its current checked messages name (dsd_rxid_dmr_layout_trunk(), the address layout's source), never one
-   the record only still holds: while that is a vendor system's, which system the carrier is on is unknown and nothing
-   is proved, until a checked message names it again or a carrier boundary resets the record. The Capacity Max marker
-   alone is no evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
+   FID 0x10 FLCO 0x10 group voice user (a standard 24-bit group) on a Tier III one. That FLCO is the embedded-LC RAS
+   marker form (see dmr_flco_is_capmax_private()), seen on Capacity Plus too; only a header or terminator is eligible
+   here (dmr_flco_may_prove_group()), and no capture shows one in this form. The carrier's system is the one its
+   current checked messages name (dsd_rxid_dmr_layout_trunk(), the address layout's source), never one the record only
+   still holds: while that is a vendor system's, which system the carrier is on is unknown and nothing is proved, until
+   a checked message names it again or a carrier boundary resets the record. The Capacity Max marker alone is no
+   evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
 static dsd_heard_tg_variant
 dmr_flco_heard_group_variant(const dmr_flco_ctx* ctx) {
     if (dmr_flco_stale_vendor_trunk(ctx->state)) {
@@ -2186,12 +2192,6 @@ dmr_is_voice_payload_active(const dsd_opts* opts, const dsd_state* state) {
 }
 
 static void
-dmr_cach_reset_fragments(dsd_state* state) {
-    state->dmr_cach_counter = 0;
-    DSD_MEMSET(state->dmr_cach_fragment, 1, sizeof(state->dmr_cach_fragment));
-}
-
-static void
 dmr_cach_print_single_fragment(const dsd_state* state, uint8_t slco_bits[68]) {
     uint8_t slco = (uint8_t)convert_bits_into_output(&slco_bits[0], 4);
 
@@ -2247,11 +2247,35 @@ dmr_cach_handle_single_fragment(dsd_state* state, uint8_t cach_bits[25], uint8_t
     return err;
 }
 
-static void
-dmr_cach_store_fragment(dsd_state* state, uint8_t cach_bits[25]) {
-    for (int i = 0; i < 17; i++) {
-        state->dmr_cach_fragment[state->dmr_cach_counter][i] = cach_bits[i + 7];
+/* A short LC's four fragments ride four consecutive CACH opportunities, one per burst whichever slot it is
+   (TS 102 361-1 §7.1.4): one burst on is 144 symbols, a few either way for the grid's slips; a burst the decoder never
+   saw moves the clock a burst further. */
+#define DMR_CACH_NEXT_BURST_SYMBOLS 144U
+#define DMR_CACH_POSITION_TOLERANCE 12U
+
+/* 1 when a fragment is held and this CACH is the next opportunity after the last one held, on the same carrier and
+   reception. The stream timeline is the same too: dmr_cach() clears the assembler when it moves. */
+static int
+dmr_cach_is_next_opportunity(const dsd_state* state) {
+    if (state->dmr_cach_counter <= 0 || state->dmr_cach_carrier != state->carrier_seq
+        || state->dmr_cach_tune != state->rx_tune_seq) {
+        return 0;
     }
+    const uint64_t since = state->symbol_clock - state->dmr_cach_clock;
+    return since >= (uint64_t)(DMR_CACH_NEXT_BURST_SYMBOLS - DMR_CACH_POSITION_TOLERANCE)
+           && since <= (uint64_t)(DMR_CACH_NEXT_BURST_SYMBOLS + DMR_CACH_POSITION_TOLERANCE);
+}
+
+/* Holds the fragment as the next one of the short LC, and where it was taken. */
+static void
+dmr_cach_store_fragment(dsd_state* state, const uint8_t cach_bits[25]) {
+    for (int i = 0; i < 17; i++) {
+        state->dmr_cach_fragment[state->dmr_cach_counter][i] = (char)cach_bits[i + 7];
+    }
+    state->dmr_cach_counter++;
+    state->dmr_cach_clock = state->symbol_clock;
+    state->dmr_cach_carrier = state->carrier_seq;
+    state->dmr_cach_tune = state->rx_tune_seq;
 }
 
 static void
@@ -2306,50 +2330,63 @@ dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state) {
     }
 }
 
-//externalized dmr cach - tact and slco fragment handling
+/* The short LC in the CACH (TS 102 361-1 §7.1.4, Table 9.20): a first fragment (LCSS 1), two continuations (LCSS 3)
+   and a last fragment (LCSS 2), on consecutive CACH opportunities of either slot. A last fragment decodes only the four
+   received in that order (dmr_cach_is_next_opportunity()); any other order, a missed opportunity, an undecodable TACT
+   and a completed message clear the assembler, and a first fragment always starts a new message. The standard defines
+   no single-fragment short LC (LCSS 0): one is printed as a diagnostic and clears the assembler too.
+
+   A burst reader hands a CACH over after the rest of its burst, so a stream timeline move (symbol_clock_epoch: a
+   flush, a looped replay's wrap, a scan step) since the last CACH handed over may lie inside this one's 12 dibits or
+   anywhere in its burst: which side of the move the CACH was read on is unknown. The first CACH handed over on a new
+   timeline is dropped with the fragments held, fail-closed, and the ones after it assemble as before; at most one short
+   LC is lost per move (dmr_cach_epoch remembers the timeline).
+
+   Returns 1 for a dropped CACH, an undecodable TACT or a fragment that joins nothing, else 0. */
 uint8_t
 dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
-    uint8_t err = 0;
     uint8_t tact_bits[7];
-    uint8_t lcss = 0;
-    int tact_valid = 0;
+
+    if (state->dmr_cach_epoch != state->symbol_clock_epoch) {
+        state->dmr_cach_epoch = state->symbol_clock_epoch;
+        dmr_cach_assembler_reset(state);
+        return 1;
+    }
 
     for (int i = 0; i < 7; i++) {
         tact_bits[i] = cach_bits[i];
     }
 
-    if (Hamming_7_4_decode(tact_bits)) {
-        lcss = (tact_bits[2] << 1) | tact_bits[3];
-        tact_valid = 1;
-    } else {
-        err = 1;
-    }
-
-    if (tact_valid && lcss == 0) {
-        uint8_t slco_bits[68];
-        dmr_cach_reset_fragments(state);
-        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, err);
-    }
-
-    if (lcss == 1) {
-        dmr_cach_reset_fragments(state);
-    } else if (lcss == 3) {
-        state->dmr_cach_counter++;
-    } else if (lcss == 2) {
-        state->dmr_cach_counter = 3;
-    }
-
-    if (state->dmr_cach_counter > 3) {
-        dmr_cach_reset_fragments(state);
+    if (!Hamming_7_4_decode(tact_bits)) {
+        dmr_cach_assembler_reset(state);
         return 1;
     }
+    const uint8_t lcss = (uint8_t)((tact_bits[2] << 1) | tact_bits[3]);
 
-    dmr_cach_store_fragment(state, cach_bits);
-    if (lcss == 2) {
-        dmr_cach_process_final_fragment(opts, state);
+    if (lcss == 0U) {
+        uint8_t slco_bits[68];
+        dmr_cach_assembler_reset(state);
+        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, 0);
+    }
+    if (lcss == 1U) {
+        dmr_cach_assembler_reset(state);
+        dmr_cach_store_fragment(state, cach_bits);
+        return 0;
     }
 
-    return err;
+    /* A continuation joins a first and at most one continuation; the last fragment joins a first and two. */
+    const int held = state->dmr_cach_counter;
+    const int joins = lcss == 3U ? (held == 1 || held == 2) : held == 3;
+    if (!joins || !dmr_cach_is_next_opportunity(state)) {
+        dmr_cach_assembler_reset(state);
+        return 1;
+    }
+    dmr_cach_store_fragment(state, cach_bits);
+    if (lcss == 2U) {
+        dmr_cach_process_final_fragment(opts, state);
+        dmr_cach_assembler_reset(state);
+    }
+    return 0;
 }
 
 typedef struct {
@@ -2465,6 +2502,9 @@ dmr_slco_print_tiii_site_parms(dsd_state* state, const dmr_slco_data* data, uint
 static void
 dmr_slco_handle_c_sys_parms(const dsd_opts* opts, dsd_state* state, uint8_t slco_bits[], const dmr_slco_data* data) {
     uint16_t syscode = (uint16_t)convert_bits_into_output(&slco_bits[4], 14);
+    /* Recognition first (dmr_ras_numbering_recognise()), so the line, the site parameters, the record and the search
+       note below agree. */
+    (void)dmr_ras_numbering_recognise(state, syscode);
     char site_label[16];
     const uint16_t net = dmr_slco_print_tiii_site_parms(state, data, syscode, site_label, sizeof(site_label));
     DSD_FPRINTF(stderr, " SLC_C_SYS_PARMS: %s; Net ID: %u; Site ID: %s; Reg Req: %d; CSC: %d;", data->model_str,
@@ -2484,6 +2524,8 @@ dmr_slco_handle_c_sys_parms(const dsd_opts* opts, dsd_state* state, uint8_t slco
 static void
 dmr_slco_handle_p_sys_parms(dsd_state* state, uint8_t slco_bits[], const dmr_slco_data* data) {
     uint16_t syscode = (uint16_t)convert_bits_into_output(&slco_bits[4], 14);
+    /* Recognition first, as for C_SYS_PARMS. */
+    (void)dmr_ras_numbering_recognise(state, syscode);
     char site_label[16];
     const uint16_t net = dmr_slco_print_tiii_site_parms(state, data, syscode, site_label, sizeof(site_label));
     DSD_FPRINTF(stderr, " SLC_P_SYS_PARMS: %s; Net ID: %u; Site ID: %s; Comp CC: %d;", data->model_str, (unsigned)net,
@@ -2529,7 +2571,7 @@ dmr_slco_note_cap_plus_site(dsd_state* state, const dmr_slco_data* data) {
     if (data->cap_reserved == 0U) {
         dmr_cap_plus_note_site(state, data->capsite);
     }
-    if (data->restchannel != 0U) {
+    if (dmr_flco_cap_plus_rest_lsn(data->restchannel) > 0) {
         dsd_rxid_note_dmr_rest_lsn(state, data->restchannel);
     }
     dsd_rxid_note_dmr_brand(state, "Capacity Plus");
@@ -2545,13 +2587,26 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
     dsd_rxid_note_dmr_brand(state, "Connect Plus");
 }
 
+/* The short LC opcode 0xF carries no feature ID the handler can check, and Capacity Max payload channels send it too.
+   On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk()) it is printed and read as
+   nothing else: no Capacity Plus site, brand or rest channel, no control-channel activity and no hop. */
 static void
 dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
     DSD_FPRINTF(stderr, " SLCO Capacity Plus Site: %d - Rest LSN: %d - RS: %02X", data->capsite, data->restchannel,
                 data->cap_reserved);
+    if (dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3) {
+        DSD_FPRINTF(stderr, " (Tier III carrier: not read as Capacity Plus)");
+        return;
+    }
     dmr_slco_note_cap_plus_site(state, data);
 
-    const long rest = state->trunk_chan_map[data->restchannel];
+    /* The rest field (bits 16..19) names a rest channel only within 1..16, as the voice LC and the 0x3E status read
+       theirs: a field of 0 names none, and channel-map row 0 is no Capacity Plus channel. */
+    const int rest_lsn = dmr_flco_cap_plus_rest_lsn(data->restchannel);
+    if (rest_lsn < 0) {
+        return;
+    }
+    const long rest = state->trunk_chan_map[rest_lsn];
     if (rest > 0) {
         dmr_sm_note_cc_activity(opts, state, rest);
     }

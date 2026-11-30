@@ -9,7 +9,9 @@
  * note nothing. Tier III numbers are shown one-based, split only by -D (the top SITE bits are the area), except on a
  * network a Motorola C_ALOHA recognised as Capacity Max, which shows them raw and whole; the received identity keeps
  * them raw, with the Connect Plus network in full and the Capacity Plus site from its checked messages. The checked
- * short LCs also feed the Tier III channel map's network baseline, as a checked C_ALOHA does (discussion #900).
+ * short LCs also feed the Tier III channel map's network baseline, as a checked C_ALOHA does (discussion #900). Without
+ * a recognising C_ALOHA, two RAS signature bursts a base station sent recognise the network at the next checked
+ * serving-site message, unless the received identity contradicts the pairing.
  */
 
 #include <dsd-neo/core/access_code.h>
@@ -31,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dmr_bptc_test_encoder.h"
+#include "dmr_confidence.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -112,7 +115,7 @@ static void
 aloha_burst(dsd_opts* opts, dsd_state* state, int ras) {
     uint8_t bits[96];
     DSD_MEMSET(bits, 0, sizeof(bits));
-    put_bits(bits, 0, 25, 8);
+    put_bits(bits, 0, 0x80U | 25U, 8); // last block, C_ALOHA
     put_bits(bits, 40, SYSCODE_SMALL_12_3, 14);
     uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xA5A5U);
     if (ras) {
@@ -135,12 +138,12 @@ hamming17_parity(uint8_t* slc) {
     slc[16] = (uint8_t)(slc[0] ^ slc[1] ^ slc[2] ^ slc[5] ^ slc[6] ^ slc[8] ^ slc[11]);
 }
 
-/* The TACT for @p lcss: the Hamming(7,4) codeword the decoder takes as it is. */
+/* The TACT for @p lcss on slot @p slot (0 TS1, 1 TS2): the Hamming(7,4) codeword the decoder takes as it is. */
 static void
-tact(uint8_t cach[25], int lcss) {
+tact(uint8_t cach[25], int lcss, int slot) {
     for (int p = 0; p < 8; ++p) {
         uint8_t bits[7] = {0,
-                           0,
+                           (uint8_t)(slot & 1),
                            (uint8_t)((lcss >> 1) & 1),
                            (uint8_t)(lcss & 1),
                            (uint8_t)((p >> 2) & 1),
@@ -156,10 +159,11 @@ tact(uint8_t cach[25], int lcss) {
     abort();
 }
 
-/* Feed a four-fragment short LC whose 28 data bits are @p payload; @p corrupt flips one data bit after the CRC-8 is
-   computed, so the message fails it. */
+/* The four CACH fragments, in the order sent, of a short LC whose 28 data bits are @p payload; @p corrupt flips one data
+   bit after the CRC-8 is computed, so the message fails it. The first rides slot 1, and with @p alternate each next one
+   the other slot, as a repeater's alternating bursts carry them; else all name slot 1. */
 static void
-slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corrupt) {
+slco_fragments(const uint8_t payload[28], int corrupt, int alternate, uint8_t cach[4][25]) {
     uint8_t data[44];
     DSD_MEMSET(data, 0, sizeof(data));
     DSD_MEMCPY(data, payload, 28);
@@ -185,6 +189,9 @@ slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corru
         }
         hamming17_parity(&slco_bits[block * 17]);
     }
+    for (size_t col = 0; col < 17; ++col) { /* the fourth row: even column parity (TS 102 361-1 B.2.1) */
+        slco_bits[51 + col] = (uint8_t)(slco_bits[col] ^ slco_bits[17 + col] ^ slco_bits[34 + col]);
+    }
     uint8_t raw[68];
     for (int i = 0; i < 67; ++i) {
         raw[(i * 4) % 67] = slco_bits[i];
@@ -192,11 +199,27 @@ slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corru
     raw[67] = slco_bits[67];
     static const int lcss[4] = {1, 3, 3, 2};
     for (size_t f = 0; f < 4; ++f) {
-        uint8_t cach[25];
-        DSD_MEMSET(cach, 0, sizeof(cach));
-        tact(cach, lcss[f]);
-        DSD_MEMCPY(&cach[7], &raw[f * 17], 17);
-        (void)dmr_cach(opts, state, cach);
+        DSD_MEMSET(cach[f], 0, sizeof(cach[f]));
+        tact(cach[f], lcss[f], alternate ? (int)(f & 1U) : 0);
+        DSD_MEMCPY(&cach[f][7], &raw[f * 17], 17);
+    }
+}
+
+/* The next CACH opportunity, one burst (144 symbols) after the last, carrying @p cach. */
+static void
+cach_next(dsd_opts* opts, dsd_state* state, uint8_t cach[25]) {
+    state->symbol_clock += 144U;
+    (void)dmr_cach(opts, state, cach);
+}
+
+/* Feed a four-fragment short LC whose 28 data bits are @p payload on consecutive CACH opportunities; @p corrupt as for
+   slco_fragments(). */
+static void
+slco_send(dsd_opts* opts, dsd_state* state, const uint8_t payload[28], int corrupt) {
+    uint8_t cach[4][25];
+    slco_fragments(payload, corrupt, 0, cach);
+    for (size_t f = 0; f < 4; ++f) {
+        cach_next(opts, state, cach[f]);
     }
 }
 
@@ -759,6 +782,49 @@ test_capplus_slco_and_3b_agree(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* Capacity Max payload channels send the short LC opcode 0xF too. On a carrier whose current checked messages name
+   Tier III it is not read as Capacity Plus: the received identity keeps its system code, site, text, epoch and Capacity
+   Max marker, gains no Capacity Plus brand or rest channel, and the next P_SYS_PARMS reads the same site. On a carrier
+   no current checked message names (a fresh one, or one the no-carrier pass left stale), it is Capacity Plus. */
+static int
+test_capplus_slco_on_tier3_carrier(dsd_opts* opts, dsd_state* state) {
+    static const char capmax_text[] = "TIII Small" DOT "Capacity Max" DOT "Net 2" DOT "Site 27" DOT "SYS 105B";
+    int rc = 0;
+    const dsd_received_identity* id = &state->rx_id;
+    clear_record(state);
+    aloha_code(opts, state, 0x10, SYSCODE_SMALL_2_27, 1); // recognises the network as Capacity Max
+    slco_sys_parms_code(opts, state, 3, SYSCODE_SMALL_2_27, 0);
+    rc |= expect_text("tier iii text before the short lc 0xf", id->dmr_site_text, capmax_text);
+    const uint32_t valid = id->valid;
+    const uint32_t epoch = id->epoch;
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf on tier iii keeps the trunk", id->dmr_trunk, DSD_RXID_DMR_TRUNK_TIER3);
+    rc |= expect_int("short lc 0xf on tier iii adds or drops no part", (long)id->valid, (long)valid);
+    rc |= expect_int("short lc 0xf on tier iii keeps the system code", id->dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_text("short lc 0xf on tier iii keeps the text", id->dmr_site_text, capmax_text);
+    rc |= expect_int("short lc 0xf on tier iii keeps the epoch", (long)id->epoch, (long)epoch);
+    rc |= expect_int("short lc 0xf on tier iii keeps the marker", dsd_rxid_dmr_t3_is_capmax(state, 1U, 2U), 1);
+    rc |= expect_int("short lc 0xf on tier iii names no cap+ brand", strcmp(id->dmr_brand, "Capacity Plus") != 0, 1);
+    slco_sys_parms_code(opts, state, 3, SYSCODE_SMALL_2_27, 0);
+    rc |= expect_text("the next p_sys_parms reads the same site", id->dmr_site_text, capmax_text);
+    rc |= expect_int("the next p_sys_parms keeps the epoch", (long)id->epoch, (long)epoch);
+
+    dsd_rxid_mark_stale(state);
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf after a stale tier iii record is cap+", id->dmr_trunk,
+                     DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
+
+    clear_record(state);
+    slco_cap_plus(opts, state, 4, 1, 0);
+    rc |= expect_int("short lc 0xf on a fresh carrier is cap+", id->dmr_trunk, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
+    rc |= expect_text("short lc 0xf on a fresh carrier brand", id->dmr_brand, "Capacity Plus");
+    rc |= expect_text("short lc 0xf on a fresh carrier text", id->dmr_site_text, "Cap+" DOT "Site 1");
+    rc |= expect_int("short lc 0xf on a fresh carrier rest lsn",
+                     (id->valid & DSD_RXID_DMR_REST_LSN) != 0U ? id->dmr_rest_lsn : -1, 4);
+    clear_record(state);
+    return rc;
+}
+
 /* The reporter's Motorola Capacity Max control channel (issue #40), each CSBK as received: RAS-masked, so they fail
    the standard CRC. FID 0x10 and FID 0x00 C_ALOHA name SYS 2101 (Large, raw network 1, site 1; partition A, then AB);
    the C_BCAST names adjacent SYS 2104 (raw site 4) on LPCN 38. Its C_SYS_PARMS short LC passes Hamming and CRC-8. */
@@ -816,10 +882,10 @@ csbk_send(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], uint8_t crc
     return csbk_send_bits(opts, state, bytes, crc_flags, bits);
 }
 
-/* @p bytes as a BPTC CSBK burst through the burst handler, with the RAS reserved-bit marker when @p ras: a CSBK that
-   fails the standard CRC is then a RAS signature, which -F accepts. */
+/* @p bytes as a BPTC CSBK burst through the burst handler, sent by @p origin (its sync word's sender), with the RAS
+   reserved-bit marker when @p ras: a CSBK that fails the standard CRC is then a RAS signature, which -F accepts. */
 static int
-csbk_burst(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int ras) {
+csbk_burst_from(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int ras, dmr_burst_origin origin) {
     static const uint8_t k_ras_reserved[3] = {0, 0, 1};
     static const uint8_t k_no_reserved[3] = {0, 0, 0};
     uint8_t bits[96];
@@ -830,8 +896,14 @@ csbk_burst(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int ras) {
     if (log_begin(&cap) != 0) {
         return 1;
     }
-    dmr_data_burst_handler(opts, state, info, 0x03, NULL);
+    dmr_data_burst_handler_origin(opts, state, info, 0x03, NULL, origin);
     return log_end(&cap);
+}
+
+/* csbk_burst_from() with no sync naming the sender. */
+static int
+csbk_burst(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int ras) {
+    return csbk_burst_from(opts, state, bytes, ras, DMR_BURST_ORIGIN_UNKNOWN);
 }
 
 /* @p bytes with its CRC-16 recomputed against the CSBK mask, so it passes the standard check. */
@@ -1131,6 +1203,512 @@ test_capmax_dmrla(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* Made-up system codes: Large network 1 site 2, Large network 3 site 1, and Small network 1 site 1 (another model with
+   the same raw network as SYS 2101). */
+enum { SYSCODE_LARGE_1_2 = 0x2102, SYSCODE_LARGE_3_1 = 0x2301, SYSCODE_SMALL_1_1 = 0x1021 };
+
+static const char k_capmax_2101[] = "TIII Large" DOT "Capacity Max" DOT "Net 1" DOT "Site 1" DOT "SYS 2101";
+static const char k_standard_2101[] = "TIII Large" DOT "Net 2" DOT "Site 2" DOT "SYS 2101";
+
+/* A RAS signature burst on slot @p slot from @p origin: a made-up group preamble CSBK whose CRC is one bit off, with the
+   RAS reserved-bit marker. Strict CRC decodes nothing of it. */
+static int
+ras_signature(dsd_opts* opts, dsd_state* state, int slot, dmr_burst_origin origin) {
+    static const uint8_t k_preamble[12] = {0xBD, 0x00, 0x80, 0x00, 0x00, 0x00, 0x07, 0x00, 0x01, 0x2C, 0x00, 0x00};
+    uint8_t bytes[12];
+    with_valid_crc(k_preamble, bytes);
+    bytes[11] ^= 0x01U;
+    const int current = state->currentslot;
+    state->currentslot = slot;
+    const int rc = csbk_burst_from(opts, state, bytes, 1, origin);
+    state->currentslot = current;
+    return rc;
+}
+
+/* Two base-station signatures, one on each slot. */
+static int
+bs_signatures(dsd_opts* opts, dsd_state* state) {
+    int rc = ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    return rc;
+}
+
+/* A checked short LC @p slco naming @p code, its printout in g_log. */
+static int
+slco_code_log(dsd_opts* opts, dsd_state* state, int slco, int code) {
+    dsd_test_capture_stderr cap;
+    if (log_begin(&cap) != 0) {
+        return 1;
+    }
+    slco_sys_parms_code(opts, state, slco, code, 0);
+    return log_end(&cap);
+}
+
+/* A fresh strict carrier with no -D, the search running so its notes can be read. */
+static void
+numbering_setup(dsd_opts* opts, dsd_state* state) {
+    clear_record(state);
+    dsd_opts_set_relaxed_crc(opts, 0);
+    set_dmrla(opts, 0, 0);
+    state->currentslot = 0;
+    g_search_running = 1;
+    g_notes = 0;
+    DSD_MEMSET(&g_note, 0, sizeof(g_note));
+}
+
+/* The four places a serving-site message writes agree on @p text (with @p parms the site parameters): the received
+   identity's site text, the search note, the site parameters and, for Capacity Max, the marker. */
+static int
+expect_site_everywhere(const char* tag, const dsd_state* state, const char* text, const char* parms, int capmax) {
+    int rc = 0;
+    char t[96];
+    DSD_SNPRINTF(t, sizeof(t), "%s text", tag);
+    rc |= expect_text(t, state->rx_id.dmr_site_text, text);
+    DSD_SNPRINTF(t, sizeof(t), "%s note", tag);
+    rc |= expect_text(t, g_note.text, text);
+    DSD_SNPRINTF(t, sizeof(t), "%s site parameters", tag);
+    rc |= expect_text(t, state->dmr_site_parms, parms);
+    DSD_SNPRINTF(t, sizeof(t), "%s marker", tag);
+    rc |= expect_int(t, capmax_recognised(state), capmax);
+    return rc;
+}
+
+/* Under strict CRC, two base-station RAS signatures and then a checked serving-site message (C_SYS_PARMS, P_SYS_PARMS
+   or a FID 0x00 C_ALOHA from a BS burst) recognise SYS 2101 as Capacity Max: the line, the site parameters, the
+   received identity and the search note all read it raw. */
+static int
+test_numbering_serving_site_messages(dsd_opts* opts, dsd_state* state) {
+    static const char* const lines[3] = {
+        "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;", "SLC_P_SYS_PARMS: Large; Net ID: 1; Site ID: 1;",
+        "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: AB; SYS: 2101; Capacity Max"};
+    int rc = 0;
+    uint8_t fid0[12];
+    with_valid_crc(k_capmax_aloha_fid0, fid0);
+    for (int m = 0; m < 3; ++m) {
+        numbering_setup(opts, state);
+        rc |= bs_signatures(opts, state);
+        rc |= expect_int("numbering: general ras confirmed", dmr_ras_confirmed(state), 1);
+        rc |= expect_int("numbering: signatures note nothing", g_notes, 0);
+        if (m < 2) {
+            rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, m + 2);
+        } else {
+            rc |= csbk_burst_from(opts, state, fid0, 0, DMR_BURST_ORIGIN_BS);
+        }
+        rc |= expect_log("numbering: line", lines[m]);
+        rc |= expect_int("numbering: notes once", g_notes, 1);
+        rc |= expect_site_everywhere("numbering", state, k_capmax_2101, "TIII Large:1-1;2101; ", 1);
+    }
+    return rc;
+}
+
+/* One signature reads standard everywhere; the second alone notes and changes nothing; the next short LC recognises. */
+static int
+test_numbering_one_then_two(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 3);
+    rc |= expect_log("one signature: line", "SLC_P_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_site_everywhere("one signature", state, k_standard_2101, "TIII Large:2-2;2101; ", 0);
+    g_notes = 0;
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("second signature notes nothing", g_notes, 0);
+    rc |= expect_site_everywhere("second signature alone", state, k_standard_2101, "TIII Large:2-2;2101; ", 0);
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 3);
+    rc |= expect_log("then the short lc: line", "SLC_P_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+    rc |= expect_site_everywhere("then the short lc", state, k_capmax_2101, "TIII Large:1-1;2101; ", 1);
+    return rc;
+}
+
+typedef struct {
+    const char* tag;
+    dmr_burst_origin origin[2];
+    int slot[2];
+    int want;
+} numbering_origin_case;
+
+/* Only base-station signatures count, on either slot; every signature still counts for the general RAS state. */
+static int
+test_numbering_origins(dsd_opts* opts, dsd_state* state) {
+    static const numbering_origin_case cases[] = {
+        {"bs on alternating slots", {DMR_BURST_ORIGIN_BS, DMR_BURST_ORIGIN_BS}, {1, 0}, 1},
+        {"bs on one slot", {DMR_BURST_ORIGIN_BS, DMR_BURST_ORIGIN_BS}, {1, 1}, 1},
+        {"ms", {DMR_BURST_ORIGIN_MS, DMR_BURST_ORIGIN_MS}, {0, 1}, 0},
+        {"direct", {DMR_BURST_ORIGIN_DIRECT_TS1, DMR_BURST_ORIGIN_DIRECT_TS2}, {0, 1}, 0},
+        {"unknown", {DMR_BURST_ORIGIN_UNKNOWN, DMR_BURST_ORIGIN_UNKNOWN}, {0, 1}, 0},
+        {"bs and ms", {DMR_BURST_ORIGIN_BS, DMR_BURST_ORIGIN_MS}, {0, 1}, 0},
+        {"direct and bs", {DMR_BURST_ORIGIN_DIRECT_TS1, DMR_BURST_ORIGIN_BS}, {0, 1}, 0},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const numbering_origin_case* c = &cases[i];
+        numbering_setup(opts, state);
+        rc |= ras_signature(opts, state, c->slot[0], c->origin[0]);
+        rc |= ras_signature(opts, state, c->slot[1], c->origin[1]);
+        rc |= expect_int(c->tag, dmr_ras_confirmed(state), 1);
+        rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 2);
+        rc |= expect_int(c->tag, capmax_recognised(state), c->want);
+    }
+    return rc;
+}
+
+/* A checked FID 0x00 C_ALOHA recognises only from a base station's burst: one an MS, a direct-mode or an unknown
+   sender sent reads standard (it still names the site, as before). */
+static int
+test_numbering_aloha_origin(dsd_opts* opts, dsd_state* state) {
+    static const dmr_burst_origin others[3] = {DMR_BURST_ORIGIN_MS, DMR_BURST_ORIGIN_DIRECT_TS1,
+                                               DMR_BURST_ORIGIN_UNKNOWN};
+    int rc = 0;
+    uint8_t fid0[12];
+    with_valid_crc(k_capmax_aloha_fid0, fid0);
+    for (int i = 0; i < 3; ++i) {
+        numbering_setup(opts, state);
+        rc |= bs_signatures(opts, state);
+        rc |= csbk_burst_from(opts, state, fid0, 0, others[i]);
+        rc |= expect_log("non-bs aloha line", "C_ALOHA_SYS_PARMS: Large; Net ID: 2; Site ID: 2; Cat: AB; SYS: 2101;");
+        rc |= expect_site_everywhere("non-bs aloha", state, k_standard_2101, "TIII Large:2-2;2101; ", 0);
+    }
+    return rc;
+}
+
+/* A record that contradicts the pairing clears the numbering evidence alone: the RAS indicator stays, the general count
+   stays confirmed (no second announcement), and -F still accepts the next RAS CSBK. */
+static int
+test_numbering_conflict_keeps_general_ras(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_log("conflict: the announcement", "DMR RAS (Restricted Access to System) detected");
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 2);
+    rc |= expect_int("conflict: no marker", capmax_recognised(state), 0);
+    rc |= expect_int("conflict: numbering cleared", state->dmr_ras_numbering.signatures, 0);
+    rc |= expect_int("conflict: general ras stays", dmr_ras_confirmed(state), 1);
+    rc |= expect_int("conflict: indicator stays", (long)(state->rx_id.valid & DSD_RXID_DMR_RAS), DSD_RXID_DMR_RAS);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("conflict: no second announcement", strstr(g_log, "Restricted Access") == NULL, 1);
+    dsd_opts_set_relaxed_crc(opts, 1);
+    rc |= csbk_burst(opts, state, k_capmax_aloha, 1);
+    dsd_opts_set_relaxed_crc(opts, 0);
+    rc |=
+        expect_log("conflict: -F still accepts", "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101;");
+    rc |= expect_int("conflict: -F acceptance still recognises", capmax_recognised(state), 1);
+    return rc;
+}
+
+/* Whether the record holds the Capacity Max marker for the network of system code @p code. */
+static int
+code_is_capmax(const dsd_state* state, int code) {
+    static const int k_site_bits[4] = {3, 5, 8, 10};
+    const int model = (code >> 12) & 3;
+    const int net = (code & 0xFFF) >> k_site_bits[model];
+    return dsd_rxid_dmr_t3_is_capmax(state, (uint8_t)model, (uint16_t)net);
+}
+
+/* After a conflict, @p code repeated reads standard (@p standard_line), and two new signatures then recognise it. */
+static int
+expect_repeat_then_recognise(dsd_opts* opts, dsd_state* state, const char* tag, int code, const char* standard_line,
+                             const char* capmax_line) {
+    int rc = slco_code_log(opts, state, 2, code);
+    rc |= expect_log(tag, standard_line);
+    rc |= expect_int(tag, code_is_capmax(state, code), 0);
+    rc |= bs_signatures(opts, state);
+    rc |= slco_code_log(opts, state, 2, code);
+    rc |= expect_log(tag, capmax_line);
+    rc |= expect_int(tag, code_is_capmax(state, code), 1);
+    return rc;
+}
+
+/* An identity change between the signatures and the site message (another trunking system noted, another protocol in
+   between) leaves no marker, also on the immediate repeat of the new code; two new signatures then recognise. */
+static int
+test_numbering_epoch_moves(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= bs_signatures(opts, state);
+    dsd_rxid_note_sync(state, DSD_SYNC_NXDN_POS);
+    dsd_rxid_note_sync(state, DSD_SYNC_DMR_BS_DATA_POS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("protocol change: standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("protocol change: no marker", capmax_recognised(state), 0);
+    rc |= expect_repeat_then_recognise(opts, state, "protocol change: repeat", 0x2101,
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;",
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+
+    // The same with signatures heard before the record named any network.
+    numbering_setup(opts, state);
+    rc |= bs_signatures(opts, state);
+    dsd_rxid_note_sync(state, DSD_SYNC_NXDN_POS);
+    dsd_rxid_note_sync(state, DSD_SYNC_DMR_BS_DATA_POS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("protocol change before a network: standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("protocol change before a network: no marker", capmax_recognised(state), 0);
+    rc |= expect_repeat_then_recognise(opts, state, "protocol change before a network: repeat", 0x2101,
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;",
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+
+    numbering_setup(opts, state);
+    rc |= bs_signatures(opts, state);
+    slco_con_plus(opts, state, 0xA, 3, 5);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("another system: standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("another system: no marker", capmax_recognised(state), 0);
+    rc |= expect_repeat_then_recognise(opts, state, "another system: repeat", 0x2101,
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;",
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+    return rc;
+}
+
+/* What the record holds that contradicts the pairing: Capacity Plus checked parts, a Tier III code of another network
+   (another NET, or another model with the same raw NET) or a Capacity Max marker of another network, noted alone by a
+   RAS-accepted C_ALOHA before or after the signatures. None recognises; each clears the numbering evidence; the
+   conflicting code repeated stays standard. */
+static int
+test_numbering_contrary_records(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= bs_signatures(opts, state);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_int("cap+ record: no marker", capmax_recognised(state), 0);
+    rc |= expect_int("cap+ record: cleared", state->dmr_ras_numbering.signatures, 0);
+    rc |= expect_repeat_then_recognise(opts, state, "cap+ record: repeat", 0x2101,
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;",
+                                       "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+
+    static const int others[2] = {SYSCODE_LARGE_3_1, SYSCODE_SMALL_1_1};
+    static const char* const other_lines[2][2] = {
+        {"SLC_C_SYS_PARMS: Large; Net ID: 4; Site ID: 2;", "SLC_C_SYS_PARMS: Large; Net ID: 3; Site ID: 1;"},
+        {"SLC_C_SYS_PARMS: Small; Net ID: 2; Site ID: 2;", "SLC_C_SYS_PARMS: Small; Net ID: 1; Site ID: 1;"},
+    };
+    for (int i = 0; i < 2; ++i) {
+        numbering_setup(opts, state);
+        rc |= slco_code_log(opts, state, 2, 0x2101);
+        rc |= bs_signatures(opts, state);
+        rc |= slco_code_log(opts, state, 2, others[i]);
+        rc |= expect_log("other network code: standard", other_lines[i][0]);
+        rc |= expect_int("other network code: cleared", state->dmr_ras_numbering.signatures, 0);
+        rc |= expect_repeat_then_recognise(opts, state, "other network code: repeat", others[i], other_lines[i][0],
+                                           other_lines[i][1]);
+    }
+
+    for (int order = 0; order < 2; ++order) {
+        numbering_setup(opts, state);
+        if (order == 0) {
+            recognise_by_ras(opts, state);
+            rc |= bs_signatures(opts, state);
+        } else {
+            rc |= bs_signatures(opts, state);
+            recognise_by_ras(opts, state);
+        }
+        rc |= expect_int("marker of another network: held", capmax_recognised(state), 1);
+        rc |= slco_code_log(opts, state, 2, SYSCODE_LARGE_3_1);
+        rc |= expect_log("marker of another network: standard", "SLC_C_SYS_PARMS: Large; Net ID: 4; Site ID: 2;");
+        rc |= expect_int("marker of another network: no marker", dsd_rxid_dmr_t3_is_capmax(state, 2U, 3U), 0);
+        rc |= expect_int("marker of another network: cleared", state->dmr_ras_numbering.signatures, 0);
+    }
+    return rc;
+}
+
+/* Another site of the same network is no contradiction, whichever side of the site change the signatures fall. */
+static int
+test_numbering_same_network_site_change(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= slco_code_log(opts, state, 3, 0x2101);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 3, SYSCODE_LARGE_1_2);
+    rc |= expect_log("site change: one signature reads standard", "SLC_P_SYS_PARMS: Large; Net ID: 2; Site ID: 3;");
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 3, SYSCODE_LARGE_1_2);
+    rc |= expect_log("site change: recognised", "SLC_P_SYS_PARMS: Large; Net ID: 1; Site ID: 2;");
+    rc |= expect_site_everywhere("site change", state,
+                                 "TIII Large" DOT "Capacity Max" DOT "Net 1" DOT "Site 2" DOT "SYS 2102",
+                                 "TIII Large:1-2;2102; ", 1);
+    return rc;
+}
+
+/* Every checked Tier III code moves the numbering evidence's binding along or clears it (dmr_ras_numbering_note_site()).
+   A signature heard before any network was named binds to the first network then named, and another site of it keeps
+   the count (made-up codes: Large network 3, sites 7 and 8). Evidence bound to a network does not survive another
+   trunking system coming between, though a checked code that does not run the recognition (a Hytera FID 0x68 C_ALOHA)
+   names the network again before its next serving-site message. */
+static int
+test_numbering_binding_follows_checked_codes(dsd_opts* opts, dsd_state* state) {
+    enum { SYSCODE_LARGE_3_7 = 0x2307, SYSCODE_LARGE_3_8 = 0x2308 };
+
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, SYSCODE_LARGE_3_7);
+    rc |= expect_log("first network: one signature reads standard", "SLC_C_SYS_PARMS: Large; Net ID: 4; Site ID: 8;");
+    rc |= slco_code_log(opts, state, 2, SYSCODE_LARGE_3_8);
+    rc |= expect_log("first network: its other site reads standard", "SLC_C_SYS_PARMS: Large; Net ID: 4; Site ID: 9;");
+    rc |= expect_int("first network: the count stays", state->dmr_ras_numbering.signatures, 1);
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("first network: the second signature counts", state->dmr_ras_numbering.signatures, 2);
+    rc |= slco_code_log(opts, state, 3, SYSCODE_LARGE_3_8);
+    rc |= expect_log("first network: recognised", "SLC_P_SYS_PARMS: Large; Net ID: 3; Site ID: 8;");
+    rc |= expect_int("first network: marker", code_is_capmax(state, SYSCODE_LARGE_3_8), 1);
+    rc |= expect_text("first network: note", g_note.text,
+                      "TIII Large" DOT "Capacity Max" DOT "Net 3" DOT "Site 8" DOT "SYS 2308");
+    rc |= expect_text("first network: site parameters", state->dmr_site_parms, "TIII Large:3-8;2308; ");
+
+    numbering_setup(opts, state);
+    rc |= slco_code_log(opts, state, 2, SYSCODE_LARGE_3_7);
+    rc |= bs_signatures(opts, state);
+    slco_con_plus(opts, state, 0xA, 3, 5);
+    aloha_code(opts, state, 0x68, SYSCODE_LARGE_3_7, 1);
+    rc |= expect_int("system between: the hytera aloha names the network", code_is_capmax(state, SYSCODE_LARGE_3_7), 0);
+    rc |= expect_int("system between: the evidence is cleared", state->dmr_ras_numbering.signatures, 0);
+    rc |= slco_code_log(opts, state, 3, SYSCODE_LARGE_3_7);
+    rc |= expect_log("system between: standard", "SLC_P_SYS_PARMS: Large; Net ID: 4; Site ID: 8;");
+    rc |= expect_int("system between: no marker", code_is_capmax(state, SYSCODE_LARGE_3_7), 0);
+    return rc;
+}
+
+/* A looped replay's wrap: the stream timeline moves (symbol_clock_epoch), and the first CACH after it, which the short
+   LC assembler drops (dmr_cach()), goes by. */
+static void
+stream_wrap(dsd_opts* opts, dsd_state* state) {
+    uint8_t cach[25];
+    DSD_MEMSET(cach, 0, sizeof(cach));
+    state->symbol_clock_epoch++;
+    cach_next(opts, state, cach);
+}
+
+/* The numbering evidence is bound to the stream timeline: a looped replay's next pass repeats the same recorded bursts,
+   so one signature before a wrap and the same burst after it are not two. A signature after the wrap starts the count
+   again at 1, two signatures before it recognise nothing after it, and a site note after it does not re-stamp a count
+   gathered before it (a checked code that runs no recognition: a Hytera FID 0x68 C_ALOHA). */
+static int
+test_numbering_stream_timeline(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("first pass: one signature reads standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    stream_wrap(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("second pass: the same burst starts the count again", state->dmr_ras_numbering.signatures, 1);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("second pass: standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("second pass: no marker", code_is_capmax(state, 0x2101), 0);
+
+    numbering_setup(opts, state);
+    rc |= bs_signatures(opts, state);
+    stream_wrap(opts, state);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("signatures before a wrap: standard", "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("signatures before a wrap: no marker", code_is_capmax(state, 0x2101), 0);
+
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    stream_wrap(opts, state);
+    aloha_code(opts, state, 0x68, 0x2101, 1);
+    rc |= expect_int("a site after a wrap clears the count", state->dmr_ras_numbering.signatures, 0);
+
+    // A wrap inside a signature burst: the timeline moved after the last CACH was handed over, so the burst may hold
+    // dibits of two passes and counts for nothing; its CACH is then dropped, and whole bursts after it count again.
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    state->symbol_clock_epoch++;
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("a burst straddling a wrap counts for nothing", state->dmr_ras_numbering.signatures, 0);
+    uint8_t straddled_cach[25];
+    DSD_MEMSET(straddled_cach, 0, sizeof(straddled_cach));
+    cach_next(opts, state, straddled_cach);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("one whole signature after the straddle: standard",
+                     "SLC_C_SYS_PARMS: Large; Net ID: 2; Site ID: 2;");
+    rc |= expect_int("one whole signature after the straddle: no marker", code_is_capmax(state, 0x2101), 0);
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= slco_code_log(opts, state, 2, 0x2101);
+    rc |= expect_log("two whole signatures after the straddle: raw", "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;");
+    rc |= expect_int("two whole signatures after the straddle: marker", code_is_capmax(state, 0x2101), 1);
+    return rc;
+}
+
+/* A C_BCAST adjacent site stays a lookup with -D 2: after the numbering evidence recognised the serving network, a
+   neighbour of it reads raw and whole, one of another network standard and split. */
+static int
+test_numbering_adjacent(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    set_dmrla(opts, 1, 2);
+    rc |= bs_signatures(opts, state);
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 2);
+    rc |= expect_int("adjacent: serving network recognised", capmax_recognised(state), 1);
+    rc |= csbk_send(opts, state, k_capmax_adjacent, 0U);
+    rc |= expect_log("adjacent: same network raw", "Large; Net ID: 1; Site ID: 4; SYS: 2104;");
+    uint8_t other[12];
+    adjacent_with_code(other, 0x2204U);
+    rc |= csbk_send(opts, state, other, 0U);
+    rc |= expect_log("adjacent: other network standard", "Large; Net ID: 3; Site ID: 1.5; SYS: 2204;");
+    set_dmrla(opts, 0, 0);
+    return rc;
+}
+
+/* The numbering evidence goes with the general RAS evidence (dmr_ras_reset(): a carrier change, a colour code change). */
+static int
+test_numbering_reset(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    numbering_setup(opts, state);
+    rc |= bs_signatures(opts, state);
+    dmr_ras_reset(state);
+    rc |= expect_int("ras reset clears the numbering", state->dmr_ras_numbering.signatures, 0);
+    state->dmr_color_code = 1U;
+    rc |= bs_signatures(opts, state);
+    dmr_ras_note_color_code(state, 2U);
+    rc |= expect_int("colour change clears the numbering", state->dmr_ras_numbering.signatures, 0);
+    state->dmr_color_code = 16U;
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 2);
+    rc |= expect_int("after the reset nothing recognises", capmax_recognised(state), 0);
+
+    // Another reception (dsd_state::carrier_seq) between the signatures, or between them and the message, binds them
+    // apart, whatever reset ran.
+    numbering_setup(opts, state);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    state->carrier_seq++;
+    rc |= ras_signature(opts, state, 1, DMR_BURST_ORIGIN_BS);
+    rc |= expect_int("another reception restarts the count", state->dmr_ras_numbering.signatures, 1);
+    rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
+    state->carrier_seq++;
+    rc |= slco_send_bytes(opts, state, k_capmax_sys_parms, 2);
+    rc |= expect_int("signatures of another reception recognise nothing", capmax_recognised(state), 0);
+    rc |= expect_int("and are cleared", state->dmr_ras_numbering.signatures, 0);
+    return rc;
+}
+
+/* The serving-site numbering inference (dmr_ras_numbering_recognise()): base-station RAS signatures pair with the next
+   checked serving-site message under the same identity. */
+static int
+test_capmax_numbering_evidence(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    rc |= test_numbering_serving_site_messages(opts, state);
+    rc |= test_numbering_one_then_two(opts, state);
+    rc |= test_numbering_origins(opts, state);
+    rc |= test_numbering_aloha_origin(opts, state);
+    rc |= test_numbering_conflict_keeps_general_ras(opts, state);
+    rc |= test_numbering_epoch_moves(opts, state);
+    rc |= test_numbering_contrary_records(opts, state);
+    rc |= test_numbering_same_network_site_change(opts, state);
+    rc |= test_numbering_binding_follows_checked_codes(opts, state);
+    rc |= test_numbering_stream_timeline(opts, state);
+    rc |= test_numbering_adjacent(opts, state);
+    rc |= test_numbering_reset(opts, state);
+    clear_record(state);
+    dsd_opts_set_relaxed_crc(opts, 0);
+    set_dmrla(opts, 1, 0);
+    state->currentslot = 0;
+    return rc;
+}
+
 /* The address layout (Cap+ 16-bit or standard 24-bit) of data headers and preamble CSBKs follows the carrier's current
    checked trunking system in the received identity record, never a display string. On a RAS Capacity Plus carrier
    under -F the 0x3E statuses never pass their CRC and select nothing; a checked Capacity Plus short LC, or a checked
@@ -1249,6 +1827,7 @@ test_site_numbers(dsd_opts* opts, dsd_state* state) {
     rc |= test_capplus_csbk_3b_site(opts, state);
     rc |= test_capplus_slco_reserved_bits_no_site(opts, state);
     rc |= test_capplus_slco_and_3b_agree(opts, state);
+    rc |= test_capplus_slco_on_tier3_carrier(opts, state);
     rc |= test_capplus_slco_selects_layout(opts, state);
     rc |= test_capplus_layout_counts_while_fresh(opts, state);
     rc |= test_capmax_numbering(opts, state);
@@ -1284,6 +1863,238 @@ test_sys_parms_feed_network_baseline(dsd_opts* opts, dsd_state* state) {
         rc |= expect_int("dropped row has no origin", dmr_t3_chan_origin(state, LPCN), DMR_CHAN_ORIGIN_NONE);
     }
     dmr_t3_chan_network_changed(opts, state);
+    return rc;
+}
+
+/* Small model, network 5, site 9: a made-up system code for the short LC assembly cases. */
+enum { SYSCODE_SMALL_5_9 = (1 << 12) | (5 << 5) | 9 };
+
+/* @p count observations of colour code @p cc, each a data burst's. */
+static void
+observe_colour_code(dsd_state* state, unsigned int cc, int count) {
+    for (int i = 0; i < count; ++i) {
+        (void)dmr_confidence_note_data_burst(NULL, state, cc);
+    }
+}
+
+/* Feeds the fragments of @p cach named by @p order (indices into it; -1 is a CACH opportunity the decoder missed) on
+   consecutive opportunities, and returns how many site notes they made. */
+static int
+short_lc_notes(dsd_opts* opts, dsd_state* state, uint8_t cach[4][25], const int* order, size_t count) {
+    g_notes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (order[i] < 0) {
+            state->symbol_clock += 144U;
+        } else {
+            cach_next(opts, state, cach[order[i]]);
+        }
+    }
+    return g_notes;
+}
+
+/* One burst as a burst reader hands it over: its CACH (12 symbols) and the rest of it (132) are read, then the CACH goes
+   to dmr_cach(). The stream timeline moves (a looped replay's wrap) @p wrap_at symbols into the burst: 0..11 inside the
+   CACH's dibits, 12..143 in the rest of the burst; -1 never. */
+static void
+cach_read_burst(dsd_opts* opts, dsd_state* state, uint8_t cach[25], int wrap_at) {
+    if (wrap_at >= 0) {
+        state->symbol_clock += (uint64_t)wrap_at;
+        state->symbol_clock_epoch++;
+        state->symbol_clock += 144U - (uint64_t)wrap_at;
+    } else {
+        state->symbol_clock += 144U;
+    }
+    (void)dmr_cach(opts, state, cach);
+}
+
+/* The four fragments of @p cach as four bursts a reader hands over, the stream timeline moving @p wrap_at symbols into
+   burst @p wrap_in (-1: never); returns how many site notes they made. */
+static int
+short_lc_read_notes(dsd_opts* opts, dsd_state* state, uint8_t cach[4][25], int wrap_in, int wrap_at) {
+    g_notes = 0;
+    for (int f = 0; f < 4; ++f) {
+        cach_read_burst(opts, state, cach[f], f == wrap_in ? wrap_at : -1);
+    }
+    return g_notes;
+}
+
+/* A burst reader hands a CACH over after the rest of its burst, so the side of a stream timeline move it was read on is
+   unknown: the first CACH handed over after the move is dropped with the fragments held, and the ones after it
+   assemble (dmr_cach()). A looped replay that wraps inside the first fragment's burst, or inside that CACH's own 12
+   dibits, splices no message from two passes; one that wraps inside the last fragment's burst loses that message, the
+   decided limit of one short LC per move, and the next whole message decodes. */
+static int
+test_short_lc_read_timeline(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    uint8_t payload[28];
+    uint8_t cach[4][25];
+    DSD_MEMSET(payload, 0, sizeof(payload));
+    put_bits(payload, 0, 3, 4); /* P_SYS_PARMS */
+    put_bits(payload, 4, SYSCODE_SMALL_5_9, 14);
+    slco_fragments(payload, 0, 1, cach);
+    state->dmr_cach_counter = 0;
+    rc |= expect_int("read timeline: a whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the first fragment's burst splices nothing",
+                     short_lc_read_notes(opts, state, cach, 0, 50), 0);
+    rc |= expect_int("after it a whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the first fragment's cach splices nothing",
+                     short_lc_read_notes(opts, state, cach, 0, 5), 0);
+    rc |= expect_int("after it a whole message decodes again", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    rc |= expect_int("a wrap inside the last fragment's burst loses that message",
+                     short_lc_read_notes(opts, state, cach, 3, 50), 0);
+    rc |= expect_int("the next whole message decodes", short_lc_read_notes(opts, state, cach, -1, -1), 1);
+    return rc;
+}
+
+/* A short LC decodes only from a first fragment and two continuations followed by the last, each on the CACH
+   opportunity after the one before (TS 102 361-1 §7.1.4): fragments in any other order, across a missed opportunity,
+   a colour code change, a retune or another carrier, decode nothing; a completed message is not completed again by
+   its last fragment alone, and a new first fragment starts a new message. */
+static int
+test_short_lc_assembly(dsd_opts* opts, dsd_state* state) {
+    static const int whole[4] = {0, 1, 2, 3};
+    static const int last_again[1] = {3};
+    static const int gap[8] = {0, 1, -1, -1, -1, -1, 2, 3};
+    static const int restart[6] = {0, 1, 0, 1, 2, 3};
+    int rc = 0;
+    uint8_t payload[28];
+    uint8_t cach[4][25];
+    DSD_MEMSET(payload, 0, sizeof(payload));
+    put_bits(payload, 0, 2, 4); /* C_SYS_PARMS */
+    put_bits(payload, 4, SYSCODE_SMALL_5_9, 14);
+    slco_fragments(payload, 0, 1, cach);
+    state->dmr_cach_counter = 0;
+
+    rc |= expect_int("short lc on alternating slots", short_lc_notes(opts, state, cach, whole, 4), 1);
+    rc |= expect_int("a completed short lc clears the assembler", state->dmr_cach_counter, 0);
+    rc |= expect_int("its last fragment again decodes nothing", short_lc_notes(opts, state, cach, last_again, 1), 0);
+
+    // Two fragments, four opportunities missed (a sync loss), then the last two of a repeat of the message.
+    rc |= expect_int("fragments across missed opportunities decode nothing", short_lc_notes(opts, state, cach, gap, 8),
+                     0);
+    rc |= expect_int("a first fragment starts a new message", short_lc_notes(opts, state, cach, restart, 6), 1);
+
+    // A colour code change between the second and third fragments: the locked gate relocking, and a lock after an
+    // acquisition reset onto another code than the carrier's.
+    dmr_confidence_reset(state);
+    state->dmr_color_code = 16U;
+    observe_colour_code(state, 1U, 2);
+    rc |= expect_int("locked on colour code 1", (long)state->dmr_color_code, 1);
+    rc |= expect_int("relock: first half", short_lc_notes(opts, state, cach, whole, 2), 0);
+    observe_colour_code(state, 2U, 4);
+    rc |= expect_int("relocked on colour code 2", (long)state->dmr_color_code, 2);
+    rc |= expect_int("a relock between fragments decodes nothing", short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+    rc |= expect_int("relock: first half again", short_lc_notes(opts, state, cach, whole, 2), 0);
+    dmr_confidence_reset(state);
+    observe_colour_code(state, 3U, 2);
+    rc |= expect_int("locked on colour code 3", (long)state->dmr_color_code, 3);
+    rc |= expect_int("a lock on another code between fragments decodes nothing",
+                     short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+
+    // A retune, another carrier or a stream flush between the second and third fragments.
+    for (int move = 0; move < 3; ++move) {
+        rc |= expect_int("move: first half", short_lc_notes(opts, state, cach, whole, 2), 0);
+        if (move == 0) {
+            state->rx_tune_seq++;
+        } else if (move == 1) {
+            state->carrier_seq++;
+        } else {
+            state->symbol_clock_epoch++;
+        }
+        rc |=
+            expect_int("a move between fragments decodes nothing", short_lc_notes(opts, state, cach, whole + 2, 2), 0);
+    }
+    rc |= expect_int("after them a whole message decodes", short_lc_notes(opts, state, cach, whole, 4), 1);
+    dmr_confidence_reset(state);
+    return rc;
+}
+
+/* An opcode 25 PDU of feature set @p fid naming the system code @p code, CRC valid, through the burst handler as a base
+   station sent it: a single CSBK with its last-block bit @p lb, or (@p mbc) an MBC header (LB clear) followed by its
+   last continuation, the next burst of the slot. Its printout lands in g_log. */
+static int
+opcode25_send(dsd_opts* opts, dsd_state* state, int fid, int code, int lb, int mbc) {
+    static const uint8_t k_no_reserved[3] = {0, 0, 0};
+    uint8_t bits[96];
+    uint8_t info[196];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    put_bits(bits, 0, (lb && !mbc ? 0x80U : 0U) | 25U, 8);
+    put_bits(bits, 8, (uint32_t)fid, 8);
+    put_bits(bits, 40, (uint32_t)code, 14);
+    put_bits(bits, 80, (uint32_t)(ComputeCrcCCITT(bits) ^ (mbc ? 0xAAAAU : 0xA5A5U)), 16);
+    dmr_test_encode_bptc_196x96(bits, k_no_reserved, info);
+    dsd_test_capture_stderr cap;
+    if (log_begin(&cap) != 0) {
+        return 1;
+    }
+    state->symbol_clock += 288U;
+    dmr_data_burst_handler_origin(opts, state, info, mbc ? 0x04 : 0x03, NULL, DMR_BURST_ORIGIN_BS);
+    if (mbc) {
+        DSD_MEMSET(bits, 0, sizeof(bits));
+        bits[0] = 1U; // the last block
+        put_bits(bits, 80, dsd_crc_ccitt16_bits(bits, 80U), 16);
+        dmr_test_encode_bptc_196x96(bits, k_no_reserved, info);
+        state->symbol_clock += 288U;
+        dmr_data_burst_handler_origin(opts, state, info, 0x05, NULL, DMR_BURST_ORIGIN_BS);
+    }
+    return log_end(&cap);
+}
+
+/* Opcode 25 is a C_ALOHA only as a single CSBK with its last-block bit set. A checked one with LB clear, alone or as an
+   assembled MBC header plus continuation, writes no system code, site parameters, received identity or search note,
+   and keeps the channels the air taught; the control channel heartbeat still runs. A Hytera (FID 0x68) C_ALOHA with LB
+   set keeps its effects. */
+static int
+test_aloha_needs_last_block(dsd_opts* opts, dsd_state* state) {
+    enum { LPCN = 41 };
+
+    static const char* const tags[2] = {"lb-clear csbk", "lb-clear mbc"};
+    const long hz = 452012500L;
+    int rc = 0;
+    for (int mbc = 0; mbc <= 1; ++mbc) {
+        numbering_setup(opts, state);
+        set_dmrla(opts, 1, 0);
+        dmr_t3_chan_network_changed(opts, state);
+        rc |= opcode25_send(opts, state, 0x00, SYSCODE_SMALL_12_3, 1, 0);
+        rc |= expect_int("lb set: checked aloha notes", g_notes, 1);
+        rc |= expect_int("lb set: syscode", state->dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        rc |= expect_int("lb set: learn", dmr_t3_chan_learn(NULL, state, LPCN, hz, DMR_CHAN_ORIGIN_SITE), 1);
+        char parms[sizeof(state->dmr_site_parms)];
+        DSD_SNPRINTF(parms, sizeof(parms), "%s", state->dmr_site_parms);
+        char t[96];
+        g_notes = 0;
+        state->last_cc_sync_time = 0;
+        rc |= opcode25_send(opts, state, 0x00, SYSCODE_SMALL_2_27, 0, mbc);
+        DSD_SNPRINTF(t, sizeof(t), "%s: diagnostic", tags[mbc]);
+        rc |= expect_log(t, "without the last-block bit: no C_ALOHA");
+        DSD_SNPRINTF(t, sizeof(t), "%s: no aloha line", tags[mbc]);
+        rc |= expect_int(t, strstr(g_log, "C_ALOHA_SYS_PARMS") != NULL, 0);
+        DSD_SNPRINTF(t, sizeof(t), "%s: heartbeat", tags[mbc]);
+        rc |= expect_int(t, state->last_cc_sync_time != 0, 1);
+        DSD_SNPRINTF(t, sizeof(t), "%s: no note", tags[mbc]);
+        rc |= expect_int(t, g_notes, 0);
+        DSD_SNPRINTF(t, sizeof(t), "%s: syscode kept", tags[mbc]);
+        rc |= expect_int(t, state->dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        DSD_SNPRINTF(t, sizeof(t), "%s: record kept", tags[mbc]);
+        rc |= expect_int(t, state->rx_id.dmr_t3_syscode, SYSCODE_SMALL_12_3);
+        DSD_SNPRINTF(t, sizeof(t), "%s: site parameters kept", tags[mbc]);
+        rc |= expect_text(t, state->dmr_site_parms, parms);
+        DSD_SNPRINTF(t, sizeof(t), "%s: channel kept", tags[mbc]);
+        rc |= expect_int(t, state->trunk_chan_map[LPCN], hz);
+    }
+
+    g_notes = 0;
+    rc |= opcode25_send(opts, state, 0x68, SYSCODE_SMALL_2_27, 1, 0);
+    rc |= expect_log("hytera lb set: aloha line", "C_ALOHA_SYS_PARMS");
+    rc |= expect_int("hytera lb set: notes", g_notes, 1);
+    rc |= expect_text("hytera lb set: note text", g_note.text,
+                      "TIII Small \xC2\xB7 Net 3 \xC2\xB7 Site 28 \xC2\xB7 SYS 105B");
+    rc |= expect_int("hytera lb set: syscode", state->dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_int("hytera lb set: record", state->rx_id.dmr_t3_syscode, SYSCODE_SMALL_2_27);
+    rc |= expect_text("hytera lb set: site parameters", state->dmr_site_parms, "TIII Small:3-28;105B; ");
+    rc |= expect_int("hytera lb set: another network drops the channel", state->trunk_chan_map[LPCN], 0);
+    dmr_t3_chan_network_changed(opts, state);
+    clear_record(state);
     return rc;
 }
 
@@ -1365,7 +2176,11 @@ main(void) {
 
     rc |= test_received_identity(opts, state);
     rc |= test_site_numbers(opts, state);
+    rc |= test_capmax_numbering_evidence(opts, state);
     rc |= test_sys_parms_feed_network_baseline(opts, state);
+    rc |= test_short_lc_read_timeline(opts, state);
+    rc |= test_short_lc_assembly(opts, state);
+    rc |= test_aloha_needs_last_block(opts, state);
 
     dsd_signal_search_site_set(NULL);
     dsd_signal_search_active_set(NULL);

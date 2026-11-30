@@ -584,6 +584,8 @@ build_c_ahoy(uint8_t* bits, uint8_t* bytes, uint8_t gi, uint8_t svc_kind, uint32
 static void
 build_aloha(uint8_t* bits, uint8_t* bytes, uint8_t fid) {
     build_pf0(bits, bytes, 25U, fid);
+    bytes[0] |= 0x80U; // LB: a C_ALOHA is a single block
+    bits[0] = 1U;
 }
 
 /* A single-block C_MOVE (TS 102 361-4 Table 7.17): Mask 25..29, Reg 35, Backoff 36..39, PCN 44..55, MS address 56..79;

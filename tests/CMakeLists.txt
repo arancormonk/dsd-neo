@@ -16440,7 +16440,7 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_dmr_search_site_notes
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
 target_link_libraries(
     dsd-neo_test_dmr_search_site_notes
@@ -19544,6 +19544,19 @@ add_test(
 )
 set_tests_properties(
     DMR_SYNTH_OUTPUT_PATHS
+    PROPERTIES LABELS "dmr-synth" TIMEOUT 60
+)
+
+# The generator's --slc argument is read whole or refused (protocol/dmr/dmr_synth_slc_args.cmake).
+add_test(
+    NAME DMR_SYNTH_SLC_ARGS
+    COMMAND
+        ${CMAKE_COMMAND} "-DGEN_BIN=$<TARGET_FILE:dsd-neo_test_dmr_synth_gen>"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dmr_synth/slc_args" -P
+        "${CMAKE_CURRENT_SOURCE_DIR}/protocol/dmr/dmr_synth_slc_args.cmake"
+)
+set_tests_properties(
+    DMR_SYNTH_SLC_ARGS
     PROPERTIES LABELS "dmr-synth" TIMEOUT 60
 )
 
@@ -22892,6 +22905,24 @@ if(DSD_HAS_RADIO)
                 ENGINE_SIGNAL_SEARCH_TETRA_RIG
                 PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 420
             )
+            # Signal search shows a RAS Capacity Max payload channel's site with the numbers as sent: a strict search
+            # (no -F) at 48 kHz on the same paced scene visits a synthetic DMR base station the test generator makes at
+            # run time, a call whose voice LC headers and terminator carry the RAS signature and a P_SYS_PARMS short LC
+            # on every CACH, with no C_ALOHA. The site must read TIII Large · Capacity Max · Net 3 · Site 7 · SYS 2307
+            # live, on the ended hit and in the history read back from the journal. About 11 s in real time (the run
+            # stops at 90 s). numpy, so CTest reports it skipped where the tests' Python has none.
+            add_test(
+                NAME ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG
+                COMMAND
+                    ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/signal_search_dmr_capmax_rig_check.py
+                    $<TARGET_FILE:dsd-neo_test_signal_search_rig>
+                    $<TARGET_FILE:dsd-neo_test_dmr_synth_gen>
+            )
+            set_tests_properties(
+                ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG
+                PROPERTIES LABELS "scan-rig" SKIP_RETURN_CODE 77 TIMEOUT 180
+            )
         endif()
     endif()
 
@@ -23360,6 +23391,18 @@ if(DSD_HAS_RADIO)
         -fs
         "DMR RAS \\(Restricted Access to System\\) detected: control and data fail the standard CRC; -F decodes them"
         "C_ALOHA_SYS_PARMS|-RAS "
+    )
+    # Still without -F, the carrier's base station sends its RAS signature before its first short LC, so every one of
+    # the 15 complete C_SYS_PARMS short LCs the fixture holds recognises the network as Capacity Max and reads its
+    # network 1, site 1 as sent, never with the standard numbering's Net 2, Site 2. Its CSBKs stay refused. (The
+    # forbidden pattern reads each ';' as '.': an optional argument is a list element, which a ';' would split.)
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_DMR_T3_RAS_CC_STRICT
+        dmr_t3_ras_cc
+        -fs
+        "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;"
+        "SLC_C_SYS_PARMS: Large. Net ID: 2. Site ID: 2.|C_ALOHA_SYS_PARMS|-RAS "
+        15
     )
     dsd_neo_add_iq_decode_test(DECODE_IQ_NXDN48 nxdn48 -fi "Src=901")
     # The run's FTZ/DAZ mode on every thread an in-process I/Q replay decode starts, across an on-to-off restart

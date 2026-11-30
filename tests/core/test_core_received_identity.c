@@ -1150,6 +1150,49 @@ test_dmr_t3_capmax_marker_epoch(void) {
     free(state);
 }
 
+/* What contradicts a Capacity Max recognition the carrier's numbering evidence would make
+   (dsd_rxid_dmr_t3_capmax_contradicted()): checked parts of another trunking system, a Tier III code of another
+   network (another NET, or another model with the same raw NET) and a marker of another network. Another site of the
+   same network, an empty record and a record of another family contradict nothing. The network a record names
+   (dsd_rxid_dmr_t3_network()) is its code's, else its marker's. */
+static void
+test_dmr_t3_capmax_contradicted_and_network(void) {
+    dsd_state* state = new_state();
+    uint8_t model = 9U;
+    uint16_t net = 999U;
+    expect_u("empty contradicts nothing", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 1U), 0U);
+    expect_u("empty names no network", (unsigned long)dsd_rxid_dmr_t3_network(state, &model, &net), 0U);
+    expect_u("no network writes nothing", model, 9U);
+    expect_u("null state", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(NULL, 2U, 1U), 0U);
+    expect_u("null state names none", (unsigned long)dsd_rxid_dmr_t3_network(NULL, &model, &net), 0U);
+
+    note_t3_site(state, 0x2102U, 1U, 2U, 2U);
+    expect_u("another site of the network", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 1U), 0U);
+    expect_u("another net", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 3U), 1U);
+    expect_u("another model, same raw net", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 1U, 1U), 1U);
+    expect_u("code names its network", (unsigned long)dsd_rxid_dmr_t3_network(state, &model, &net), 1U);
+    expect_u("code's model", model, 2U);
+    expect_u("code's net", net, 1U);
+
+    dsd_rxid_reset(state);
+    dsd_rxid_note_dmr_t3_capmax(state, 2U, 1U);
+    expect_u("marker of the network", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 1U), 0U);
+    expect_u("marker of another network", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 3U), 1U);
+    expect_u("marker names its network", (unsigned long)dsd_rxid_dmr_t3_network(state, &model, &net), 1U);
+    expect_u("marker's net", net, 1U);
+    expect_u("network outputs may be null", (unsigned long)dsd_rxid_dmr_t3_network(state, NULL, NULL), 1U);
+
+    dsd_rxid_reset(state);
+    dsd_rxid_note_dmr_rest_lsn(state, 4U);
+    expect_u("capacity plus parts", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 1U), 1U);
+    expect_u("capacity plus names no t3 network", (unsigned long)dsd_rxid_dmr_t3_network(state, &model, &net), 0U);
+
+    dsd_rxid_reset(state);
+    dsd_rxid_note_p25_network(state, 0xBEE00U, 0x1A3U);
+    expect_u("another family", (unsigned long)dsd_rxid_dmr_t3_capmax_contradicted(state, 2U, 1U), 0U);
+    free(state);
+}
+
 /* Issue #800 (g62-r7): a sync of another protocol is another reception even when neither protocol sent any identity.
    D-STAR leaves no family and an M17 BERT frame notes no CAN, yet a D-STAR call, an M17 frame and D-STAR again are
    three receptions: the epoch moves at each switch, so nothing captured under the first (a D-STAR header's naming)
@@ -1273,6 +1316,7 @@ main(void) {
     test_dmr_t3_capmax_marker_pair();
     test_dmr_t3_capmax_marker_lifecycle();
     test_dmr_t3_capmax_marker_epoch();
+    test_dmr_t3_capmax_contradicted_and_network();
     test_protocol_switch_moves_the_epoch();
     test_dmr_layout_lifecycle();
     dsd_rxid_reset(NULL);

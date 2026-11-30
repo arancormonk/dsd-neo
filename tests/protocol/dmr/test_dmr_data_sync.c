@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dmr_confidence.h"
 
@@ -39,6 +40,9 @@ static int g_skip_calls;
 static int g_handler_slot;
 static int g_handler_mono_slot;
 static int g_handler_moves_carrier;
+/* What the handler moves while it runs (a grant or a return the burst's CSBK makes): 1 the reception (rx_tune_seq, an
+   accepted trunking retune), 2 the stream timeline (symbol_clock_epoch, a rigctl retune), 0 nothing. */
+static int g_handler_moves_receiver;
 static int g_handler_writes_fix;
 /* The handler observes the lane-0 call as a voice LC header the single-slot output folds there does (issue #637):
    0 none, 1 a new epoch for g_handler_target, 2 that epoch again (a repeated header). */
@@ -168,6 +172,11 @@ dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t info[196
     g_handler_mono_slot = state->dmr_mono_rx_slot;
     if (g_handler_moves_carrier) {
         state->carrier_seq++;
+    }
+    if (g_handler_moves_receiver == 1) {
+        state->rx_tune_seq++;
+    } else if (g_handler_moves_receiver == 2) {
+        state->symbol_clock_epoch++;
     }
     g_handler_burst = databurst;
     g_handler_rxid = state->rx_id;
@@ -671,6 +680,42 @@ test_mono_option_keeps_bs_confidence_and_cach(void) {
     assert(g_cach_calls == 1);
 }
 
+/* A burst's CACH is handed over after its dispatch: a dispatch that moved the receiver (a retune, another carrier)
+   leaves a CACH of the carrier left, which is dropped with the short LC fragments gathered before it. One that moved
+   nothing hands it to dmr_cach() and keeps them, and so does one that moved only the stream timeline (a stream flush):
+   the assembler drops the first CACH handed to it on a new timeline itself (dmr_cach()). */
+static void
+test_cach_dropped_when_the_dispatch_moved_the_receiver(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    int payload[90];
+    dsd_dibit_soft_t reliab[90];
+    /* {moves the carrier, moves the receiver (g_handler_moves_receiver), CACH dropped} */
+    static const int cases[4][3] = {{1, 0, 1}, {0, 1, 1}, {0, 2, 0}, {0, 0, 0}};
+    for (size_t c = 0; c < 4U; c++) {
+        prepare_state(state, payload, reliab);
+        reset_fixture();
+        state->dmr_cach_counter = 2; /* a first fragment and a continuation held */
+        state->dmr_cach_fragment[0][0] = 0;
+        g_handler_moves_carrier = cases[c][0];
+        g_handler_moves_receiver = cases[c][1];
+        dmr_data_sync(opts, state);
+        g_handler_moves_carrier = 0;
+        g_handler_moves_receiver = 0;
+        assert(g_handler_calls == 1);
+        if (cases[c][2]) {
+            assert(g_cach_calls == 0);
+            assert(state->dmr_cach_counter == 0 && state->dmr_cach_fragment[0][0] == 1);
+        } else {
+            assert(g_cach_calls == 1);
+            assert(state->dmr_cach_counter == 2 && state->dmr_cach_fragment[0][0] == 0);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 static void
 test_cach_failure_resets_without_dispatch(void) {
     static dsd_opts opts;
@@ -1146,6 +1191,7 @@ main(void) {
     test_data_burst_receive_slot();
     test_mono_burst_copies_no_call_but_a_headers();
     test_mono_option_keeps_bs_confidence_and_cach();
+    test_cach_dropped_when_the_dispatch_moved_the_receiver();
     test_cach_failure_resets_without_dispatch();
     test_golay_failure_resets_and_skips_live_tail();
     test_burst_not_read_back_whole_decodes_nothing();

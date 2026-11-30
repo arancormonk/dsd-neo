@@ -5309,15 +5309,22 @@ suite runs under this compiler.
   points") and is never compared. Text copies zero their whole field, so equal notes leave equal bytes. One part is the
   decoder's, not the carrier's identity: the Capacity Max marker (`DSD_RXID_DMR_T3_CAPMAX`,
   `dmr_t3_capmax_model`/`dmr_t3_capmax_net`, `dsd_rxid_note_dmr_t3_capmax()`, `dsd_rxid_dmr_t3_is_capmax()`) names the
-  Tier III network (model and raw network, never `syscode >> SITE width`, which two models can share) a C_ALOHA
-  recognised as Motorola Capacity Max, so the DMR decoder writes that network's site text with raw numbers and the
-  `DSD_RXID_T3_CAPMAX_TOKEN` part. It is the one note a RAS-accepted message under `-F` may make (it publishes no
-  number), and such a note never contradicts a checked part (`dsd_rxid_note_dmr_t3_capmax_unchecked()`: on a record of
-  another trunking system, or beside a checked Tier III system code of another network, it changes nothing). It is set
-  valid and never fresh, noting or dropping it alone never moves the epoch, and no site snapshot, compare, union, store
-  or API feed carries it. It goes with the DMR system parts (another access code, the DMR reset) and the trunking parts
-  (another trunking system), and a Tier III system code of another network drops it; another site of the same network, a
-  trunk tune, the RAS reset and the no-carrier pass keep it. One site can so carry two texts (standard before
+  Tier III network (model and raw network, never `syscode >> SITE width`, which two models can share) the DMR decoder
+  recognised as Motorola Capacity Max, from a C_ALOHA or from the carrier's numbering evidence at a checked
+  serving-site message (Protocols, "Received identity note points"), so it writes that network's site text with raw
+  numbers and the `DSD_RXID_T3_CAPMAX_TOKEN` part. It is the one note a RAS-accepted message under `-F` may make (it
+  publishes no number), and such a note, like the numbering evidence's, never contradicts a checked part
+  (`dsd_rxid_note_dmr_t3_capmax_unchecked()`: on a record of another trunking system, or beside a checked Tier III
+  system code of another network, it changes nothing). The numbering evidence also stands back from a marker of
+  another network (`dsd_rxid_dmr_t3_capmax_contradicted()`), and reads the network the record names through
+  `dsd_rxid_dmr_t3_network()`. It is set valid and never fresh, noting or dropping it alone never moves the epoch, and
+  no site snapshot, compare, union, store or API feed carries it. It goes with the DMR system parts (another access
+  code, the DMR reset) and the trunking parts (another trunking system), and a Tier III system code of another network
+  drops it, as does the record's reset at every carrier boundary but a stream gap, a `-Y` step and a trunk-scan target
+  switch (a revisit starts from an empty record: no target snapshot holds it); another site of the same network, a
+  trunk tune, the RAS reset, the no-carrier pass and a stream gap keep it, and a trunk-scan rollback (a walk none of
+  whose parks was accepted, back to the original target; a resume that did not park, back to the manual session)
+  restores the record it had, marker included, while the RAS and numbering evidence start again. One site can so carry two texts (standard before
   recognition, Capacity Max after): a merge keeps the one that names Capacity Max (`dsd_rxid_site_union()`), the `-J`
   event line keeps the part (`SITE: Capacity Max Net 1 Site 1;`), and Qt History re-reads a row whose text alone changed
   (its seen digest, Frontends, "Call history site and channel"). `dsd_rxid_dmr_trunk_named()` reads which DMR trunking
@@ -15162,7 +15169,8 @@ the message passed its own check, with that message's values, an unchanged repea
   before the burst is dispatched), an MS data burst's slot type only once the lock takes it (`dmr_data.c`); the Tier III
   system code and site (raw network, site and model, and the text) at `dmr_tiii_note_search_site()` (C_ALOHA with a
   genuine CRC, Capacity Max's FID 0x10 one included, C/P_SYS_PARMS short LCs), which notes the record whether or not a
-  search runs; the control channel at C_ALOHA and C_SYS_PARMS. Connect Plus site (its 12-bit network, short LC bits
+  search runs and clears the vendor branding (`dmr_branding_sub`) an earlier system left; the control channel at
+  C_ALOHA and C_SYS_PARMS. Connect Plus site (its 12-bit network, short LC bits
   4..15, and 8-bit site) and brand from its control (0xA, with the control channel) and traffic (0x9) short LCs and the
   brand from its CSBKs; Capacity Plus rest LSN and brand from the channel status CSBK 0x3E and the voice LC, its site
   (`dmr_cap_plus_note_site()`) and brand from the checked neighbour CSBK 0x3B (own site, bits 25..28), and rest LSN,
@@ -15181,16 +15189,57 @@ the message passed its own check, with that message's values, an unchanged repea
   and an n of the SITE width or more makes the whole SITE the area with site 0 in it (`<SITE+1>.1`). Each message
   formats with the recognition of the network its own system code names (`dsd_rxid_dmr_t3_is_capmax()` with the code's
   model and raw network), so a C_BCAST neighbour of a recognised network reads raw and one of another network
-  standard. Recognition (`dmr_aloha_recognises_capmax()` in `dmr_csbk.c`) comes only from a single type-0 C_ALOHA
-  (last-block bit set) with FID 0x10 that dmr_cspdu() handled (protect flag clear, no irrecoverable errors) and that
-  either passed its CRC, or that `-F` accepted as RAS: the slot's `event_crc_invalid` exactly
-  `DSD_CRC_RAS_UNVERIFIED`, RAS confirmed on the carrier (`dmr_ras_confirmed()`), not interrupted, not read across a
-  carrier boundary and not the synthesized P_CLEAR. It sets the record's decoder-side Capacity Max marker (Core,
-  "Received identity record"), the one note a RAS acceptance may make; it names no site. The C_ALOHA line ends in
-  "Capacity Max" only on a recognised network. Decided limits: a RAS Capacity Max network decoded without `-F` is
-  never recognised, the messages before the first recognising C_ALOHA read as standard (a site already noted keeps its
-  standard text until a checked message notes it again), and another vendor's own numbering reads as standard. The
-  decoder never writes `-D` (`dsd_opts::dmr_dmrla_*`). Capacity Plus and Connect Plus numbers are shown as sent. The
+  standard. Recognition has two sources, both decided before the message is printed or noted, so its line, the site
+  parameters (`dmr_site_parms`), the record's site text and the search note agree. (1) A Motorola C_ALOHA
+  (`dmr_aloha_recognises_capmax()` in `dmr_csbk.c`): a single type-0 C_ALOHA (last-block bit set) with FID 0x10 that
+  dmr_cspdu() handled (protect flag clear, no irrecoverable errors) and that either passed its CRC, or that `-F`
+  accepted as RAS: the slot's `event_crc_invalid` exactly `DSD_CRC_RAS_UNVERIFIED`, RAS confirmed on the carrier
+  (`dmr_ras_confirmed()`), not interrupted, not read across a carrier boundary and not the synthesized P_CLEAR. It
+  takes precedence. (2) The carrier's numbering evidence (`dmr_ras_numbering_recognise()` in `dmr_ras.c`, an observed
+  heuristic: the on-air RAS signature is Motorola's and Capacity Max carriers show it): RAS signature bursts a base
+  station sent (`DMR_BURST_ORIGIN_BS`, either slot; `dmr_ras_note_numbering_signature()` from the burst handler,
+  whole bursts of this carrier only), counted in `dsd_state::dmr_ras_numbering` apart from the general RAS count, so
+  the RAS indicator, `-F` acceptance and the strict-mode announcement never read it. The count is bound to the
+  reception (`carrier_seq`), the stream timeline (`symbol_clock_epoch`: a looped replay's next pass repeats the same
+  recorded bursts, and a flush or a scan step moves it too), the Tier III network the record named then
+  (`dsd_rxid_dmr_t3_network()`: its system code's, else its marker's) and, while it named none, the record's epoch; a
+  signature under another binding starts it again at 1, and neither the recognition nor a checked code's move of the
+  binding takes a count gathered on another timeline. A signature burst noted while the timeline differs from the one
+  the last CACH was handed over on (`dmr_cach_epoch`) may straddle the move, its dibits from two passes: it counts for
+  nothing and the evidence held starts over, so only that one burst is lost. The general RAS state keeps its own count
+  across a timeline move. Every checked Tier III code moves the binding along (`dmr_tiii_note_search_site()`, the one place each is
+  noted: `dmr_ras_numbering_follows_site()` on the record before the note, `dmr_ras_numbering_note_site()` after): when
+  nothing moved the epoch since the binding was last stamped (a signature or an earlier code), the record held nothing
+  contrary and the code names the bound network or none was bound, the binding takes the code's network and the epoch
+  its note leaves, the count kept; any other checked code clears the count. So a signature heard before any network was
+  named and another site of the same network keep it, and evidence bound to a network never survives another system
+  coming between, even when a code that does not run the recognition (a Hytera FID 0x68 C_ALOHA) names the network
+  again. It is cleared wherever `dmr_ras_reset()` runs, at a stream gap, and on every no-carrier pass, also one whose
+  identity step misses the tick guard (`dsd_engine_no_carrier_identity_stale()`: the evidence is the decoder thread's
+  alone). At a serving-site message (a checked C_SYS_PARMS or P_SYS_PARMS short LC, at the start of its handler;
+  a type-0 C_ALOHA that passed its CRC, single, FID 0x00 or 0x10, from a BS burst: `dmr_cspdu_shape::origin`) two
+  signatures recognise the message's network through `dsd_rxid_note_dmr_t3_capmax_unchecked()` when the binding still
+  holds (the same network, or none yet in the same identity, the message's being the record's first) and the record
+  holds nothing contrary (`dsd_rxid_dmr_t3_capmax_contradicted()`: checked parts of another trunking system, a Tier
+  III code of another network, a marker of another network). A contrary record or a broken binding clears the
+  numbering evidence alone. The burst that brings the second signature re-notes nothing: the text changes at the next
+  serving-site message. A C_BCAST vote or adjacent site only looks its network up. Either source sets the record's
+  decoder-side Capacity Max marker (Core, "Received identity record"), the one note a RAS acceptance may make; it names
+  no site. The C_ALOHA line ends in "Capacity Max" only on a recognised network. Decided limits: a Capacity Max network
+  without RAS (or a RAS Migration outbound) is recognised only from its Motorola C_ALOHA, so its payload channels read
+  as standard on a cold landing (a followed payload channel keeps the marker); on a network not yet recognised the
+  site reads as standard until two BS signature bursts and the next serving-site message after them, all since the
+  last replay wrap, flush or scan step (a site already noted keeps its standard text until then), and each such move
+  loses at most one short LC; recognition rests on the on-air RAS signature, which Motorola's documents
+  do not name for Capacity Max, so a non-Motorola Tier III system whose keyed bursts set the BPTC reserved bits would
+  read as Capacity Max (none is known); two transmitters sharing the frequency and colour code within one reception
+  (co-channel, no carrier gap) can pair one's signatures with the other's system code, also when the first was named
+  only by a C_BCAST's transmitter field (the received identity already treats such traffic as one carrier); a stream
+  gap keeps the record and the marker, so a different system reusing the model, network and colour code across it
+  inherits the numbering; another vendor's own numbering reads as standard; and an opcode 25 CSBK under an unknown
+  manufacturer FID is still read as an ALOHA (unchanged); no such vendor message is known. With strict CRC a signal
+  search visit to a RAS TSCC that hears only its keyed control signalling, with no independent DMR confirmation, stays
+  unresolved with no site (confirmation policy, unchanged). The decoder never writes `-D` (`dsd_opts::dmr_dmrla_*`). Capacity Plus and Connect Plus numbers are shown as sent. The
   colour code a slot type or EMB split by a carrier boundary would carry is neither noted nor fed to the confidence lock
   (`dmr_data_carrier_left()`, `dsd_state_frame_read_lost()` before the decode). A CSBK or full LC counts as checked only when the slot's `event_crc_invalid` is clear, so one RAS accepted
   under `-F` (and an MBC whose header CRC failed) is decoded and followed but names nothing (`dmr_csbk_crc_checked()`,
@@ -15224,7 +15273,8 @@ the message passed its own check, with that message's values, an unchanged repea
   anything stays configuration).
 
 Tests: `P25_SEARCH_SITE_NOTES`, `P25_P1_SYNC_DISPATCH`, `P25_P2_ESS_CARRIER`, `DMR_SEARCH_SITE_NOTES`,
-`DMR_CONFIDENCE_GATE`, `DMR_DATA_SYNC`, `NXDN_SEARCH_SITE_NOTES`, `NXDN_ELEMENT_BOUNDS`, `DPMR_VOICE_BRIDGE`,
+`DECODE_IQ_DMR_T3_RAS_CC_STRICT`, `ENGINE_SIGNAL_SEARCH_DMR_CAPMAX_RIG`, `DMR_CONFIDENCE_GATE`, `DMR_DATA_SYNC`,
+`NXDN_SEARCH_SITE_NOTES`, `NXDN_ELEMENT_BOUNDS`, `DPMR_VOICE_BRIDGE`,
 `M17_STATE_DISPATCH`, `EDACS_GRANT_TUNE_MATRIX`, `TETRA_MAC_STATE`, `TETRA_PUBLICATION`, `TETRA_BURST_VERDICT`.
 
 Key public headers (selection):
@@ -15566,6 +15616,30 @@ Private per-protocol modules worth knowing about:
   failed) rides the slot's `event_crc_invalid` as a CSBK's does. Tests: `DMR_T3_CHANNELS`, `DMR_T3_MOVE_RELEASE`,
   `DMR_T3_CMOVE`, `DMR_EVENT_CRC`, `DMR_RELAXED_HEADER_IP`, `DMR_BS_SYNC_TIMES`, `DMR_MS_DATA`,
   `ENGINE_NO_CARRIER_RESET`.
+- Short LC assembly (`dmr_cach()` in `dmr_flco.c`, `dmr_cach_assembly.h`). A short LC is four CACH fragments on
+  consecutive CACH opportunities, one per burst whichever slot (TS 102 361-1 §7.1.4): a first (LCSS 1), two
+  continuations (LCSS 3) and a last (LCSS 2), one assembler for both slots. A fragment joins only as the next
+  opportunity after the last one held, 144 symbols on (±12 for grid slips) on the same carrier and reception
+  (`dsd_state::dmr_cach_clock`/`_carrier`/`_tune`: `symbol_clock`, `carrier_seq`, `rx_tune_seq`, taken when the
+  fragment is handed over), and the last decodes only after a first and two continuations; any other order, a missed
+  opportunity (the clock moved a burst further), an undecodable TACT, a completed message, a colour code change (the
+  gate's relock, a lock after an acquisition reset onto another code: `dmr_confidence.c`), a sync loss or retune
+  (`dmr_reset_blocks()`), a stream gap and the no-carrier pass clear it; a first fragment always starts a new message,
+  so a repeat of a message's last fragment never completes the message held before. The standard defines no
+  single-fragment short LC (Table 9.20): one (LCSS 0) is printed as a diagnostic and clears the assembler. The burst
+  readers hand a burst's CACH over after reading the rest of the burst and dispatching it (its CSBK or data in
+  `dmr_data_sync()`, its voice and burst F's embedded LC in `process_dmr_bs_voice_burst()`, burst A in the BS
+  bootstrap), so a stream timeline move (`symbol_clock_epoch`: a flush, a looped replay's wrap, a scan step) since the
+  last CACH handed over may lie inside this CACH's 12 dibits or anywhere in its burst. The assembler remembers the
+  timeline of the last CACH handed over (`dsd_state::dmr_cach_epoch`) and drops the first one handed over on a new
+  timeline with the fragments held, fail-closed; the ones after it assemble as before. So no message is spliced from
+  two sides of a move. `dmr_cach_dispatch_kept_receiver()` drops the CACH and clears the assembler when the dispatch
+  moved the carrier or reception (a grant, a forced release's return to the control channel, a rest channel hop) or an
+  input interruption cut it, so a CACH of the carrier left neither starts nor completes a short LC; a dispatch that
+  moved only the timeline hands its CACH over for the assembler to drop. Decided limit: at most one short LC is lost
+  per replay wrap, flush or scan step, also when all four of its CACHs were read before the move (the last one's burst
+  straddled it). Tests: `DMR_SEARCH_SITE_NOTES`, `DMR_DATA_SYNC`, `DMR_BS_SYNC_TIMES`, `DMR_FLCO_PRIVACY_MODES`,
+  `ENGINE_NO_CARRIER_RESET`.
 - Capacity Plus identity (`dmr_flco.c`, `dmr_csbk.c`, `dmr_trunk_sm.c`). Cap+ talkgroups are 8-bit (1..255) and
   radio IDs 16-bit. The FID 0x10 FLCO 0x04 group voice LC carries the talkgroup at bits 40..47, a 5-bit rest LSN at
   51..55 and the radio at 56..71 in every LC type (header, embedded, terminator); bits 24..39 are not part of the
@@ -15598,7 +15672,13 @@ Private per-protocol modules worth knowing about:
   Kenwood scrambler LC (any other FID 0x20 LC is unknown); the Motorola and Hytera FIDs keep every FLCO the decoder
   reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
-  open no call in any LC type, a header or terminator included: their bits are no group address. The 0x3E
+  open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
+  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) carries no feature ID, and Capacity Max payload channels send
+  the opcode too: on a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is
+  printed only, with no site, brand or rest channel noted, no control-channel activity and no hop (a cold landing whose
+  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). Its rest field (bits
+  16..19) takes the LC's 1..16 rule before any channel-map lookup: a field of 0 notes no rest channel or
+  control-channel activity and tunes nowhere (whether the field is 4 or 5 bits wide is open, issue #951). The 0x3E
   channel status reads its rest LSN as 5 bits (19..23) and decodes each active LSN's ID in the parser, one byte per
   active group LSN and one 16-bit word per active private LSN, so which LSNs the display window shows never moves an
   offset. Cap+ follows a call already in progress on that status alone, outside the DMR SM grant path, so the voice
@@ -15618,7 +15698,7 @@ Private per-protocol modules worth knowing about:
   leaves it. The slot's LSN is the followed carrier's (LSN n is slot (n - 1) & 1 of the channel-map frequency,
   `dmr_cspdu_cap_plus_slot_lsn()`), not the record's, so a slot whose identity expired with its call while the
   companion kept the carrier busy (no record left) takes the group a status names for its next call. Tests:
-  `DMR_FLCO_PRIVACY_MODES`, `DMR_GRANT_POLICY`, `DMR_FLCO_FID0`, `DMR_CSBK_BRANDING`.
+  `DMR_FLCO_PRIVACY_MODES`, `DMR_GRANT_POLICY`, `DMR_FLCO_FID0`, `DMR_CSBK_BRANDING`, `DMR_SEARCH_SITE_NOTES`.
 - DMR verified talkgroup (`dmr_flco.c`, issue #903). Only a voice LC header or terminator proves a group
   (`dmr_flco_note_heard_group()`): never an embedded LC, a grant or the voice sync that opens a grant's call, which
   copies the grant's identity. The LC's own check must have passed (`dmr_flco_crc_checked()`: a RAS acceptance under
@@ -15633,10 +15713,14 @@ Private per-protocol modules worth knowing about:
   system again or a carrier boundary resets the record; a stale Tier III record reads as DMR either way. FLCO 0x00 under FID 0, a Kenwood scrambler LC or Hytera FID 0x68 is DMR (no trunking system or
   Tier III) or Connect Plus with its 24-bit target, and Hytera XPT with its 16-bit target only while the XPT layout
   the LC was read with (`dmr_address_layout_of()`) and the checked XPT evidence agree (either alone proves nothing); a
-  Capacity Plus carrier's standard LC proves nothing, and so does one read with the standard layout while the display
-  branding still names Capacity Plus or XPT (a trunk-scan revisit restores it before fresh evidence arrives). FID 0x10 FLCO 0x04 is Capacity Plus (its 8-bit group) on a carrier checked
-  messages named Capacity Plus, a rest LSN of the same checked LC included; FID 0x10 FLCO 0x10 (Capacity Max group
-  voice) is DMR on a checked Tier III carrier. Unit-to-unit calls and every other FLCO prove nothing.
+  Capacity Plus carrier's standard LC proves nothing, and so does one read with the standard layout on a carrier no
+  current checked message names while the display branding still names Capacity Plus or XPT (a trunk-scan revisit
+  restores it before fresh evidence arrives); once a checked message names the carrier's system, that system decides,
+  and a checked Tier III system code clears the branding. FID 0x10 FLCO 0x04 is Capacity Plus (its 8-bit group) on a carrier checked
+  messages named Capacity Plus, a rest LSN of the same checked LC included; FID 0x10 FLCO 0x10 (a group voice user with
+  FLCO bit 0x10 set, the form Motorola's embedded LC takes as its RAS marker, seen on Capacity Plus as on Capacity Max
+  carriers, so not a Capacity Max feature; no capture shows it in a header or terminator) is DMR on a checked Tier III
+  carrier. Unit-to-unit calls and every other FLCO prove nothing.
   `dsd_call_state_note_verified_target()` classifies the first proof of the transmission once. Tests:
   `DMR_FLCO_HEARD_TG`.
 - DMR reasons and C_AHOY meaning (`src/protocol/dmr/dmr_reason.{c,h}`). The Tier II NACK_Rsp Reason Code (TS 102 361-2
@@ -15655,8 +15739,12 @@ Private per-protocol modules worth knowing about:
   (`dmr_cspdu_pf0_handle_standard_only()`); under another FID they print as `Manufacturer CSBK`. No vendor dispatcher
   decodes these opcodes today; one added later must take its opcode out of `dmr_cspdu_pf0_is_standard_only()`, or both
   lines print. Grants, C_ALOHA (Capacity Max recognition included), P_CLEAR, P_PROTECT, C_BCAST and preambles
-  still run for any FID. Grants are outbound only: opcode 56 on MS data is BS_Dwn_Act (TS 102 361-2 Table 7.5a)
-  under any FID and never reaches the grant parser. Fields of an appended MBC block (an absolute grant's or a standard
+  still run for any FID. Opcode 25 is a C_ALOHA only as a single CSBK with its last-block bit set
+  (`dmr_cspdu_pf0_handle_aloha()`), decided before any of its effects: one with LB clear, alone or heading an MBC,
+  prints a line and writes no system code, site parameters, site or control channel note, confirms no control channel
+  and rotates no output file; the heartbeat and anchor `dmr_cspdu()` ran before it stand. Grants are outbound only:
+  opcode 56 on MS data is BS_Dwn_Act (TS 102 361-2 Table 7.5a) under any FID and never reaches the grant parser.
+  Fields of an appended MBC block (an absolute grant's or a standard
   C_MOVE's or P_CLEAR's CdefParms, a C_BCAST's Chan_Freq frequencies and Vote_Now/Adjacent_Site absolute parameters)
   are read only through `dmr_abs_params_decode()`, from the PDU's shape as the MBC assembler handed it over
   (`dmr_cspdu_ex()`, `dmr_cspdu_shape`: exactly one continuation, the last block, carrying its header's CSBKO, TS 102

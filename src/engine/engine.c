@@ -3962,6 +3962,9 @@ carrier_boundary_stream_gap(dsd_opts* opts, dsd_state* state) {
     dsd_engine_analog_call_end(opts, state);
     no_carrier_finalize_canonical_calls(opts, state, 0);
     dmr_confidence_reset(state);
+    /* The received identity and the RAS evidence stay (the same carrier), but signatures heard before the gap never
+       pair with a system code heard after it: whoever sends next may be another system on the frequency. */
+    dmr_ras_numbering_reset(state);
     dsd_engine_forget_carrier_decoding(opts, state);
     dsd_analog_rx_reset(state);
     /* The same carrier, so the same system's patches: only the listening clock's continuity breaks. */
@@ -4384,6 +4387,11 @@ dsd_engine_no_carrier_identity_stale(dsd_state* state, int guard_held) {
     if (!state) {
         return;
     }
+    /* The DMR numbering evidence is the decoder thread's alone (the watchdog never reaches it: its tunes reset the RAS
+       evidence only inside a frame dispatch, which the decoder runs under the guard), so it goes on every pass: a pass
+       that misses the guard would leave signatures of the reception that ended to pair with the next one's system
+       code. */
+    dmr_ras_numbering_reset(state);
     /* The P25 watchdog's call ends read the record under the tick guard. A pass that finds it taken leaves the step to
        the next one, as it leaves the playout's drain (no_carrier_drain_playout()): the record stays as the last frame
        left it, and a retune's drop is applied before the next frame's notes all the same. */

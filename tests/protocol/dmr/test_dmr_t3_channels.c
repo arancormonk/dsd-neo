@@ -115,7 +115,7 @@ dispatch_mbc(uint8_t* bits, uint8_t* bytes, uint8_t opcode) {
     bits[96] = 1U;
     put_bits(bits, 98, opcode & 0x3FU, 6);
     bytes[12] = (uint8_t)(0x80U | (opcode & 0x3FU));
-    const dmr_cspdu_shape shape = {1U, 1U, (uint8_t)(opcode & 0x3FU), (uint8_t)(opcode & 0x3FU), 1U, 0U};
+    const dmr_cspdu_shape shape = {1U, 1U, (uint8_t)(opcode & 0x3FU), (uint8_t)(opcode & 0x3FU), 1U, 0U, 0U};
     dmr_cspdu_ex(&g_opts, &g_state, bits, bytes, 1U, 0U, &shape);
 }
 

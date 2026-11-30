@@ -1468,12 +1468,14 @@ main(void) {
     opts->aggressive_framesync = 0;
 
     // Preserve RAS MBC decoding only with a checked continuation, without laundering its header.
-    // This BPTC codeword carries C_ALOHA (190000000000000000000000), reserved bits = 4.
+    // This BPTC codeword carries an MBC header with CSBKO 25 (190000000000000000000000), reserved bits = 4. The PDU is
+    // decoded when the control channel heartbeat runs; its header's LB is clear, so it is never read as a C_ALOHA.
     static const uint8_t ras_mbc[25] = {0x40, 0x10, 0x00, 0x25, 0x00, 0x04, 0x00, 0x20, 0x00, 0x38, 0x01, 0x10, 0x01,
                                         0x80, 0x08, 0x80, 0x0D, 0x00, 0x04, 0x00, 0x28, 0x00, 0x24, 0x00, 0x40};
     for (int mode = 0; mode < 3; mode++) {
         opts->aggressive_framesync = mode == 1;
         state->dmr_t3_syscode = 0xFFFF;
+        state->last_cc_sync_time = 0;
         unpack(ras_mbc, info, sizeof ras_mbc);
         dmr_data_burst_handler(opts, state, info, 0x04, NULL);
         DSD_MEMSET(block, 0, sizeof block);
@@ -1487,7 +1489,8 @@ main(void) {
         // itself, so the header's RAS provenance and the continuation's CRC16 decide.
         unpack(block, bits, sizeof block);
         send_burst_bits(opts, state, bits, k_no_reserved, 0x05);
-        assert(state->dmr_t3_syscode == (mode == 0 ? 0 : 0xFFFF));
+        assert((state->last_cc_sync_time != 0) == (mode == 0));
+        assert(state->dmr_t3_syscode == 0xFFFF);
     }
     opts->aggressive_framesync = 0;
 

@@ -41,6 +41,7 @@
 #include <string.h>
 #include <time.h>
 #include "dmr_cach.h"
+#include "dmr_cach_assembly.h"
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
 #include "dmr_vcrypt.h"
@@ -670,6 +671,9 @@ collect_dmr_bs_late_entry(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
 
 static dmr_bs_action
 process_dmr_bs_voice_burst(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
+    /* The burst's CACH is handed over after its voice and, on burst F, its embedded LC, which may move the receiver (an
+       encrypted call's forced release returns to the control channel): dmr_cach_dispatch_kept_receiver(). */
+    const dmr_cach_receiver before = dmr_cach_receiver_now(state);
     dmr_bs_action action = check_dmr_bs_emb_and_confidence(opts, state, ctx);
     if (action != DMR_BS_ACTION_CONTINUE) {
         return action;
@@ -705,7 +709,9 @@ process_dmr_bs_voice_burst(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     }
 
     run_dmr_bs_slot_vc6_sbrc(opts, state, ctx);
-    (void)dmr_cach(opts, state, ctx->cachdata);
+    if (dmr_cach_dispatch_kept_receiver(state, &before)) {
+        (void)dmr_cach(opts, state, ctx->cachdata);
+    }
 
     if (opts->payload == 0) {
         DSD_FPRINTF(stderr, "\n");
@@ -875,6 +881,7 @@ prepare_dmr_bs_bootstrap_slot_output(const dsd_opts* opts, uint8_t internalslot,
 
 static void
 process_dmr_bs_bootstrap_voice_if_open(dsd_opts* opts, dsd_state* state, dmr_bs_bootstrap_ctx* ctx) {
+    const dmr_cach_receiver before = dmr_cach_receiver_now(state);
     dmr_alg_reset(opts, state);
     if (!dmr_confidence_voice_slot_open(state, ctx->internalslot)) {
         return;
@@ -902,7 +909,9 @@ process_dmr_bs_bootstrap_voice_if_open(dsd_opts* opts, dsd_state* state, dmr_bs_
 
     dmr_late_entry_mi_fragment(opts, state, 1, ctx->m1, ctx->m2, ctx->m3);
 
-    (void)dmr_cach(opts, state, ctx->cachdata);
+    if (dmr_cach_dispatch_kept_receiver(state, &before)) {
+        (void)dmr_cach(opts, state, ctx->cachdata);
+    }
     if (opts->payload == 0) {
         DSD_FPRINTF(stderr, "\n");
     }

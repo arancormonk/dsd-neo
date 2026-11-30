@@ -37,6 +37,7 @@
 #include "dmr_address_layout.h"
 #include "dmr_ars.h"
 #include "dmr_block_crypto.h"
+#include "dmr_cach_assembly.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_pdu_internal.h"
 #include "dmr_slot_reset.h"
@@ -2027,7 +2028,7 @@ dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
     UNUSED(opts);
     dmr_slot_reset_blocks(state, 0U);
     dmr_slot_reset_blocks(state, 1U);
-    DSD_MEMSET(state->dmr_cach_fragment, 1, sizeof(state->dmr_cach_fragment));
+    dmr_cach_assembler_reset(state);
     DSD_MEMSET(state->cap_plus_csbk_bits, 0, sizeof(state->cap_plus_csbk_bits));
     DSD_MEMSET(state->cap_plus_block_num, 0, sizeof(state->cap_plus_block_num));
     DSD_MEMSET(state->cap_plus_csbk_crc_invalid, 0, sizeof(state->cap_plus_csbk_crc_invalid));

@@ -19,7 +19,9 @@
  * a hand-set seed or a preset. Content accepted only because `-F` or RAS relaxed a check is never noted, with one
  * narrow exception: the Capacity Max marker (DSD_RXID_DMR_T3_CAPMAX) may come from a type-0 C_ALOHA that `-F` accepted
  * as RAS (its BPTC codeword within the unique-decoding radius, only the keyed CRC unverifiable, RAS confirmed on the
- * carrier). It publishes no number or site; it only selects how the numbers checked messages sent are written. Each
+ * carrier), or from the DMR decoder's numbering evidence (RAS signature bursts a base station sent, an observed
+ * heuristic) at a checked serving-site message. It publishes no number or site; it only selects how the numbers
+ * checked messages sent are written. Each
  * part has its own valid bit, so a carrier that sent some parts shows those alone, and a fresh bit, which the
  * no-carrier pass clears, so a retained value never reads as live.
  *
@@ -146,10 +148,11 @@ enum {
     /** dmr_site: the Tier III, Capacity Plus or Connect Plus site number as the message sends it, with dmr_t3_model for
      * Tier III. */
     DSD_RXID_DMR_SITE = 1U << 24,
-    /** dmr_t3_capmax_model/dmr_t3_capmax_net: the Tier III network (model and raw network) a C_ALOHA recognised as
-     * Motorola Capacity Max. A decoder-side marker, never a site part: no site snapshot, compare, merge, store or feed
-     * carries it. It is set valid and never fresh, so it alone never makes a record read as live, and noting or
-     * dropping it alone never moves the epoch. */
+    /** dmr_t3_capmax_model/dmr_t3_capmax_net: the Tier III network (model and raw network) the DMR decoder recognised
+     * as Motorola Capacity Max, from a Motorola C_ALOHA or from the carrier's numbering evidence (BS RAS signatures) at
+     * a checked C_SYS_PARMS, P_SYS_PARMS or C_ALOHA. A decoder-side marker, never a site part: no site snapshot,
+     * compare, merge, store or feed carries it. It is set valid and never fresh, so it alone never makes a record read
+     * as live, and noting or dropping it alone never moves the epoch. */
     DSD_RXID_DMR_T3_CAPMAX = 1U << 25,
 };
 
@@ -306,12 +309,24 @@ void dsd_rxid_note_dmr_t3_syscode(dsd_state* state, uint16_t syscode);
  * of range (NET width Tiny 9, Small 7, Large 4, Huge 2 bits) is ignored. Sets the part valid, never fresh, and moves
  * no epoch. */
 void dsd_rxid_note_dmr_t3_capmax(dsd_state* state, uint8_t model, uint16_t net);
-/** dsd_rxid_note_dmr_t3_capmax() for a marker whose CSBK passed no CRC of its own (a C_ALOHA -F accepted as RAS on a
- * RAS-confirmed carrier): noted only when no checked part contradicts it, that is when the DMR record holds no parts
+/** dsd_rxid_note_dmr_t3_capmax() for a marker no check of its own vouches for (a C_ALOHA -F accepted as RAS on a
+ * RAS-confirmed carrier, or the DMR decoder's numbering evidence): noted only when no checked part contradicts it, that
+ * is when the DMR record holds no parts
  * of another trunking system than Tier III and no Tier III system code of another network (MODEL and NET). So
  * unchecked content never drops another system's checked brand or parts, nor adds a marker beside a checked code
  * of another network. */
 void dsd_rxid_note_dmr_t3_capmax_unchecked(dsd_state* state, uint8_t model, uint16_t net);
+/** 1 when @p state's DMR record contradicts recognising the Tier III network of model @p model and raw network @p net
+ * as Capacity Max from the carrier's numbering evidence (dmr_ras_numbering_recognise()): it holds checked parts of
+ * another DMR trunking system than Tier III, a Tier III system code of another network (MODEL and NET), or a Capacity
+ * Max marker of another network (one a RAS-accepted C_ALOHA may have noted alone). What contradicts the unchecked note
+ * (dsd_rxid_note_dmr_t3_capmax_unchecked()) and the marker of another network; another site of the same network is no
+ * contradiction. 0 for a record of another family, or none (NULL too). */
+int dsd_rxid_dmr_t3_capmax_contradicted(const dsd_state* state, uint8_t model, uint16_t net);
+/** The Tier III network the DMR record names now: the model (0..3) and raw network of its system code, else of its
+ * Capacity Max marker. Returns 1 and writes @p model and @p net (each may be NULL) when it names one; 0, writing
+ * nothing, for a record of another family or with neither part valid (NULL too). */
+int dsd_rxid_dmr_t3_network(const dsd_state* state, uint8_t* model, uint16_t* net);
 /** 1 when @p state's record is DMR and holds the Capacity Max marker for exactly @p model and @p net; else 0 (NULL
  * too). */
 int dsd_rxid_dmr_t3_is_capmax(const dsd_state* state, uint8_t model, uint16_t net);

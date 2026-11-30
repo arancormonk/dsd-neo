@@ -35,6 +35,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
@@ -98,6 +99,14 @@ static int g_stage_mix_media = 0;
 /* A Capacity Plus or XPT rest channel's retune, which the SLCO in a CACH makes: the dmr_cach() call that accepts it
    (1-based; 0 for none) requests the received identity's drop of the access code, as the engine's trunk tuning does. */
 static unsigned int g_cach_retune_at = 0;
+/* Whether burst F's embedded LC dispatch (dmr_data_burst_handler(), 0xEB) moves the receiver, as an encrypted call's
+   forced release returning to the control channel does (an accepted trunking retune: rx_tune_seq). It also stands for
+   the first fragment and continuation of a short LC held then (dsd_state::dmr_cach_counter). */
+static int g_eb_moves_receiver = 0;
+/* The symbol clock at the last 0xEB dispatch (0 for none), and the dmr_cach() calls made at that clock: the same
+   burst's CACH. */
+static uint64_t g_eb_clock = 0;
+static unsigned int g_cach_calls_at_eb = 0;
 /* The colour code each burst's checked EMB notes in the received identity, as the confidence gate's evidence does
    (dmr_confidence_note_evidence()); 0 entries note nothing. */
 static uint8_t g_burst_colour_codes[8];
@@ -150,6 +159,9 @@ reset_spies(void) {
     g_any_voice_open = 0;
     g_stage_mix_media = 0;
     g_cach_retune_at = 0;
+    g_eb_moves_receiver = 0;
+    g_eb_clock = 0;
+    g_cach_calls_at_eb = 0;
     DSD_MEMSET(g_burst_colour_codes, 0, sizeof(g_burst_colour_codes));
     DSD_MEMSET(g_published_rx_id, 0, sizeof(g_published_rx_id));
     exitflag = 0;
@@ -444,10 +456,16 @@ void
 dmr_data_burst_handler(dsd_opts* opts, dsd_state* state, uint8_t info[196], uint8_t databurst,
                        const uint8_t* reliab98) {
     (void)opts;
-    (void)state;
     (void)info;
     (void)reliab98;
-    (void)databurst;
+    if (databurst != 0xEBU) {
+        return;
+    }
+    g_eb_clock = state->symbol_clock;
+    state->dmr_cach_counter = 2;
+    if (g_eb_moves_receiver) {
+        state->rx_tune_seq++;
+    }
 }
 
 void
@@ -464,6 +482,9 @@ dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     (void)opts;
     (void)cach_bits;
     g_cach_calls++;
+    if (g_eb_clock != 0U && state->symbol_clock == g_eb_clock) {
+        g_cach_calls_at_eb++;
+    }
     if (g_cach_calls == g_cach_retune_at) {
         dsd_rxid_request_trunk_tune(state);
     }
@@ -1454,6 +1475,46 @@ test_bs_retune_in_a_burst_keeps_the_next_bursts_colour_code(void) {
     assert(state.rx_id.epoch == epoch);
 }
 
+/* A burst's CACH is read after its voice and, on burst F, its embedded LC: a dispatch there that moved the receiver
+   leaves a CACH of the carrier left, which is dropped with the short LC fragments held before it; one that moved
+   nothing hands the CACH on. Slot 1's superframe continues from the bootstrap's burst A through burst F, the loop's
+   tenth burst, on a stream of two EMB bursts. */
+static void
+test_bs_burst_f_dispatch_that_moved_the_receiver_drops_its_cach(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (int moves = 0; moves < 2; moves++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        DSD_MEMSET(g_dibits, 0, sizeof(g_dibits));
+        reset_spies();
+        state->currentslot = 0; /* the bootstrap read slot 1's burst A */
+        state->dmr_color_code = 16;
+        g_dibits[12U + 16U] = 1U;
+        g_dibits[144U + 12U + 16U] = 2U;
+        set_cach_tact_bit(0U, 1, 1);
+        set_cach_tact_bit(144U, 1, 0);
+        g_continuous_voice = 1;
+        g_any_voice_open = 1;
+        g_eb_moves_receiver = moves;
+
+        dmrBS(opts, state);
+
+        g_continuous_voice = 0;
+        assert(g_eb_clock != 0U);
+        if (moves) {
+            assert(g_cach_calls_at_eb == 0U);
+            assert(state->dmr_cach_counter == 0);
+        } else {
+            assert(g_cach_calls_at_eb == 1U);
+            assert(state->dmr_cach_counter == 2);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1234567890ULL);
@@ -1482,6 +1543,7 @@ main(void) {
     test_bs_consecutive_colour_code_rejections_end_the_loop();
     test_bs_polarity_run_needs_adjacent_bursts();
     test_bs_retune_in_a_burst_keeps_the_next_bursts_colour_code();
+    test_bs_burst_f_dispatch_that_moved_the_receiver_drops_its_cach();
     reset_spies();
     test_continuous_voice_yields_to_a_frame_loop_command();
     dsd_decode_clock_use_system();

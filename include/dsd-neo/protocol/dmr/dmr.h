@@ -147,6 +147,8 @@ void dmr_flco(dsd_opts* opts, dsd_state* state, uint8_t lc_bits[], uint32_t CRCC
  * GPS FLCOs (0x10: the Capacity Max 0x14..0x18; 0x68: 0x04..0x08, as under FID 0), in any LC type. No other FID opens a
  * call; @p kenwood_sc is ignored for any FID but 0x20. */
 int dmr_flco_opens_voice_call(uint8_t raw_fid, uint8_t flco, int kenwood_sc);
+/** Hands a burst's CACH (TACT then the short LC fragment, 25 bits) to the short LC assembler. The first CACH handed
+ * over after the stream timeline moved (dsd_state::symbol_clock_epoch) is dropped with the fragments held. */
 uint8_t dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]);
 /** A DMR burst of the sender kind its sync word names is on over-the-air slot @p slot (0/1; -1 when not known: both)
  * (issue #800, fail closed): the sender evidence and data header binding of another sender kind on its lanes are
@@ -185,6 +187,23 @@ void dmr_ras_reset(dsd_state* state);
  * MS/direct mode's slot type and embedded code): another one than a decoded one is another system on the carrier, so
  * the RAS evidence is reset. The carrier's first code (16, not decoded, before it) changes nothing. */
 void dmr_ras_note_color_code(dsd_state* state, unsigned int color_code);
+/** A RAS signature burst a base station sent (DMR_BURST_ORIGIN_BS, either slot), beside dmr_ras_note_signature():
+ * counts toward the carrier's numbering evidence (dsd_state::dmr_ras_numbering) under the received identity's binding
+ * now (the reception and stream timeline, the Tier III network or none yet in the same identity), starting again at 1
+ * when the evidence was gathered under another. A frame read across a carrier boundary or cut by an input interruption
+ * counts for nothing. Decoder thread, under the P25 SM tick guard. */
+void dmr_ras_note_numbering_signature(dsd_state* state);
+/** Forget the numbering evidence alone (dmr_ras_reset() does it with the rest; a stream gap and the no-carrier pass do
+ * it alone). */
+void dmr_ras_numbering_reset(dsd_state* state);
+/** A checked serving-site message (a C_SYS_PARMS or P_SYS_PARMS short LC, an eligible type-0 C_ALOHA) names the 14-bit
+ * Tier III system code @p syscode: decide, before the message is formatted or noted, whether the carrier's numbering
+ * evidence recognises its network as Motorola Capacity Max. It does when two BS signatures were counted under the
+ * received identity's binding now (the same reception, stream timeline and network, or no network yet in the same
+ * identity), and the record holds nothing contrary (dsd_rxid_dmr_t3_capmax_contradicted()); the marker is then noted
+ * through dsd_rxid_note_dmr_t3_capmax_unchecked(). A contrary record or another binding clears the numbering evidence
+ * alone (never the general RAS state). Returns 1 when the network is recognised now. */
+int dmr_ras_numbering_recognise(dsd_state* state, uint16_t syscode);
 size_t dmr_debug_format_burst(char* out, size_t out_size, const dsd_state* state, uint8_t slot_index,
                               uint8_t burst_type);
 size_t dmr_debug_format_burst_payload(char* out, size_t out_size, const int payload[144], uint8_t slot_index,
