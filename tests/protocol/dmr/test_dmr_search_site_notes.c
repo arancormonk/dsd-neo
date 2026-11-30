@@ -303,6 +303,21 @@ cap_plus_neighbours(dsd_opts* opts, dsd_state* state, int site) {
     dmr_cspdu(opts, state, bits, bytes, 1U, 0U);
 }
 
+/* The same neighbour CSBK with its protect flag set, its CRC passed. */
+static void
+cap_plus_neighbours_protected(dsd_opts* opts, dsd_state* state, int site) {
+    uint8_t bits[196];
+    uint8_t bytes[24];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    DSD_MEMSET(bytes, 0, sizeof(bytes));
+    bytes[0] = 0x40 | 0x3B;
+    bytes[1] = 0x10;
+    put_bits(bits, 0, 0x40 | 0x3B, 8);
+    put_bits(bits, 8, 0x10, 8);
+    put_bits(bits, 25, (uint32_t)site, 4);
+    dmr_cspdu(opts, state, bits, bytes, 1U, 0U);
+}
+
 /* A Capacity Plus channel status CSBK (opcode 0x3E, FID 0x10) in one block, naming rest LSN @p rest. */
 static void
 cap_plus_status(dsd_opts* opts, dsd_state* state, int rest) {
@@ -1324,6 +1339,24 @@ slco_code_log(dsd_opts* opts, dsd_state* state, int slco, int code) {
     return log_end(&cap);
 }
 
+/* The short LC 0xF without Motorola's byte says why it is not read: bits 4..11 (6C of the Capacity Max channel 0x6C7),
+   not the channel number. */
+static int
+test_opcode15_diagnostic(dsd_opts* opts, dsd_state* state) {
+    dsd_test_capture_stderr cap;
+    clear_record(state);
+    if (log_begin(&cap) != 0) {
+        return 1;
+    }
+    slco_opcode15(opts, state, 0x6C7, 0);
+    int rc = log_end(&cap);
+    rc |= expect_log("opcode 15 without the signature says why", "SLCO 15 (bits 4..11 6C, no Capacity Plus signature");
+    rc |=
+        expect_int("opcode 15 diagnostic prints no capacity plus site", strstr(g_log, "Capacity Plus Site") == NULL, 1);
+    clear_record(state);
+    return rc;
+}
+
 /* A fresh strict carrier with no -D, the search running so its notes can be read. */
 static void
 numbering_setup(dsd_opts* opts, dsd_state* state) {
@@ -2308,11 +2341,13 @@ test_vendor_system_notes(dsd_opts* opts, dsd_state* state) {
         rc |= expect_record(t, k_messages[i].site);
     }
 
-    // The issue's sequence: a Tier III site, a Capacity Plus status, then its short LC naming site 2.
+    // The issue's sequence: a Tier III site, a Capacity Plus status, then its short LC naming site 2: one note each.
     rc |= tier3_carrier(opts, state);
+    g_notes = 0;
     cap_plus_status(opts, state, 5);
     rc |= expect_record("issue 950: the status clears the tier iii site", "");
     slco_cap_plus(opts, state, 4, 2, 0);
+    rc |= expect_int("issue 950: one note per message", g_notes, 2);
     rc |= expect_record("issue 950: the short lc names site 2", "Cap+" DOT_950 "Site 2");
     rc |= expect_text("issue 950: as the received identity shows it", state->rx_id.dmr_site_text,
                       "Cap+" DOT_950 "Site 2");
@@ -2329,6 +2364,25 @@ test_vendor_system_notes(dsd_opts* opts, dsd_state* state) {
     slco_cap_plus(opts, state, 4, 2, 0);
     rc |= expect_int("new cap+ site keeps its own rest lsn",
                      (state->rx_id.valid & DSD_RXID_DMR_REST_LSN) != 0U ? state->rx_id.dmr_rest_lsn : -1, 4);
+
+    // A Capacity Plus short LC whose site field is not read (bits 20..21 set) still names the system: after a Connect
+    // Plus site it makes one site-less Capacity Plus note, which clears that site.
+    clear_record(state);
+    dsd_signal_search_site_clear(&g_record);
+    slco_con_plus(opts, state, 0xA, 3, 5);
+    g_notes = 0;
+    slco_cap_plus_high(opts, state, 4, 1, 1);
+    rc |= expect_int("cap+ short lc without a site: one note", g_notes, 1);
+    rc |= expect_int("cap+ short lc without a site: its system", g_note.dmr_trunk, DSD_RXID_DMR_TRUNK_CAPACITY_PLUS);
+    rc |= expect_text("cap+ short lc without a site: no site", g_note.text, "");
+    rc |= expect_record("cap+ short lc without a site clears the con+ site", "");
+
+    // A Capacity Plus neighbour CSBK whose protect flag is set names nothing, though its CRC passed.
+    rc |= tier3_carrier(opts, state);
+    g_notes = 0;
+    cap_plus_neighbours_protected(opts, state, 9);
+    rc |= expect_int("protected 0x3b notes nothing", g_notes, 0);
+    rc |= expect_int("protected 0x3b names no cap+ site", state->rx_id.dmr_trunk, DSD_RXID_DMR_TRUNK_TIER3);
 
     // Right after a fresh Tier III site the short LC 0xF is not Capacity Plus (#957): no note, the site stays.
     rc |= tier3_carrier(opts, state);
@@ -2441,6 +2495,7 @@ main(void) {
     rc |= test_received_identity(opts, state);
     rc |= test_opcode15_needs_motorola_vendor_byte(opts, state);
     rc |= test_vendor_system_notes(opts, state);
+    rc |= test_opcode15_diagnostic(opts, state);
     rc |= test_site_numbers(opts, state);
     rc |= test_capmax_numbering_evidence(opts, state);
     rc |= test_sys_parms_feed_network_baseline(opts, state);

@@ -5500,7 +5500,9 @@ suite runs under this compiler.
     (`RUNTIME_SIGNAL_SEARCH_VISIT_INIT_FAILURE`). The engine sets and clears it (Engine, Signal search). The checked
     site record (`dsd_signal_search_site`, `dsd_signal_search_site_apply()`, `dsd_signal_search_site_format()`) is
     runtime's: a P25 site note joins only a record with no SYSID or the same one, and a network note naming another
-    WACN or SYSID, another protocol's note, or a DMR, NXDN or TETRA note replaces it whole. A TETRA note
+    WACN or SYSID, another protocol's note, or an NXDN or TETRA note replaces it whole. A DMR note names its trunking
+    system (`dmr_trunk`, issue #950): one with a site text replaces the record whole; one with none empties a DMR record
+    of another system and changes nothing else (its own system's site, an empty record, another protocol's record). A TETRA note
     (`DSD_SEARCH_SITE_NOTE_TETRA`, issue #748) names its mode, so a "TETRA DMO" detection never takes a trunked
     record by a name prefix: a trunked cell keeps MCC, MNC, the location area when known and its main carrier, shown
     main carrier first ("Main carrier 426.70625 MHz · MCC 228 · MNC 8889 · LA 12", "No main carrier · MCC 228 ·

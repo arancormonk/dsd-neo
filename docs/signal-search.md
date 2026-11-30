@@ -337,9 +337,9 @@ service or control channel message once the transmission is confirmed, read as
 **Site 12 · Sys 3**. A P25 RFSS status joins only the system its SYSID names, and a
 network status of another system replaces what was shown. A checked DMR message of
 another trunking system than the one shown replaces the site with its own, or clears it
-when it names none (a Capacity Plus channel status or voice link control, a Connect Plus
-control block, any Hytera XPT message); one of the same system that names no site keeps
-it. The search reads a DMR message's system as the decoder does: a short LC of opcode 15
+when it names none (a Capacity Plus channel status, a Capacity Plus voice link control
+that names a rest channel, a Connect Plus control block, any Hytera XPT message); one of
+the same system that names no site keeps it. A protected control block names nothing. The search reads a DMR message's system as the decoder does: a short LC of opcode 15
 is Capacity Plus only when it carries Motorola's vendor byte, so the Capacity Max short LC
 of that opcode names nothing. Limits: a Capacity Max one for channels 0x100 to 0x10F
 carries the same byte and, on a carrier that sent no Tier III message since it was
