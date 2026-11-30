@@ -384,6 +384,12 @@ do both at once:
   while scanning and holding as well, and an I/Q replay shows the frequency each part
   of the capture was recorded on.
 
+**Compact view** (Settings → **Appearance**, off by default) makes the Monitor's calls,
+History, Listen's recent activity and the system and scan-list cards denser, so more
+fit on the screen. During a session the session menu's **Turn on compact view** (or
+**Turn off compact view**) switches it without leaving the Monitor. The setting stays
+on this device: a backup does not carry it.
+
 When the receiver's input level is too strong, the Monitor says so in its header in
 orange: **RF CLIP 1.9% · lower RF gain or add filtering/attenuation** while the
 receiver measured it within the last 2 s, then **Recent RF CLIP …** until 10 s after
