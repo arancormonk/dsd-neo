@@ -97,48 +97,22 @@ class AirspyLock {
 };
 } // namespace
 
-/* Whether libairspy retired @p device for good (airspy_is_wedged(), #963 D5). 0 for NULL, or with a libairspy that
- * has no such query (its waits are unbounded, so it never retires one). */
-static int
-device_wedged(airspy_device* device) {
-#ifdef AIRSPY_HAS_WEDGE_QUERY
-    return (device != nullptr && airspy_is_wedged(device) != 0) ? 1 : 0;
-#else
-    /* A round trip through a volatile object: the answer stays a runtime value, so the checks on it are the same
-     * runtime checks in every build. */
-    (void)device;
-    volatile int wedged = 0;
-    return wedged;
-#endif
-}
-
-/* After an SDK call on @p s's device, @p when: a device libairspy retired meanwhile is recorded once, with one error
- * line, and the stream counts as stopped. Whether it is retired. */
+/* After an SDK call on @p s's device, @p when: a device libairspy retired meanwhile (airspy_is_wedged(), #963 D5) is
+ * recorded once, with one error line, and the stream counts as stopped. Whether it is retired, as recorded. A
+ * libairspy without the query never retires a device (its waits are unbounded): only the record answers then. */
 static bool
 note_wedge(airspy_source* s, const char* when) {
-    if (s->wedged.load(std::memory_order_acquire)) {
-        return true;
-    }
-    if (!device_wedged(s->device)) {
-        return false;
-    }
-    if (s->wedged.exchange(1, std::memory_order_acq_rel) == 0) {
+#ifdef AIRSPY_HAS_WEDGE_QUERY
+    if (!s->wedged.load(std::memory_order_acquire) && s->device != nullptr && airspy_is_wedged(s->device) != 0
+        && s->wedged.exchange(1, std::memory_order_acq_rel) == 0) {
         LOG_ERROR("Airspy: the receiver stopped completing USB transfers (%s); its USB connection is retired, and "
                   "nothing more is read from it\n",
                   when);
     }
-    return true;
-}
-
-/* Whether airspy_close() kept the device because it is retired (#963 D5); 0 with a libairspy that cannot say so. */
-static bool
-close_reported_wedge(int result) {
-#ifdef AIRSPY_HAS_WEDGE_QUERY
-    return result == AIRSPY_ERROR_WEDGED;
 #else
-    (void)result;
-    return false;
+    (void)when;
 #endif
+    return s->wedged.load(std::memory_order_acquire) != 0;
 }
 
 /* @p result of an SDK call on @p s's device, @p operation: logged when it failed, unless the failure is the device's
@@ -244,18 +218,9 @@ retire_fd(const airspy_source* s) {
     }
 }
 
-/* Whether airspy_open_fd() kept a device a control wedged while it opened (#963 D5); it leaves no device to ask. */
-static bool
-open_reported_wedge(int result) {
 #ifdef AIRSPY_OPEN_REPORTS_WEDGE
-    return result == AIRSPY_ERROR_WEDGED;
-#else
-    (void)result;
-    return false;
-#endif
-}
-
-/* An open that wedged: recorded once, with one error line, and the connection retired before the held marker clears. */
+/* An open that wedged (airspy_open_fd() kept a device a control wedged while it opened, #963 D5, and left no device to
+ * ask): recorded once, with one error line, and the connection retired before the held marker clears. */
 static void
 note_open_wedge(airspy_source* s) {
     if (s->wedged.exchange(1, std::memory_order_acq_rel) == 0) {
@@ -264,6 +229,7 @@ note_open_wedge(airspy_source* s) {
     }
     retire_fd(s);
 }
+#endif
 #endif
 
 static int
@@ -279,9 +245,11 @@ open_device(airspy_source* s, uint64_t serial) {
     rtl_usb_log_install();
 #endif
     const int rc = airspy_open_fd(&s->device, fd);
-    if (open_reported_wedge(rc)) {
+#ifdef AIRSPY_OPEN_REPORTS_WEDGE
+    if (rc == AIRSPY_ERROR_WEDGED) {
         note_open_wedge(s);
     }
+#endif
     return rc;
 #else
     if (s->config.serial[0]) {
@@ -437,10 +405,14 @@ airspy_source_close(airspy_source* s) {
             (void)airspy_set_rf_bias(s->device, 0);
             (void)note_wedge(s, "its bias tee was turned off");
         }
+#ifdef AIRSPY_HAS_WEDGE_QUERY
         /* libairspy keeps a device it finds wedged while it closes, and says so (#963 D5): the pointer stays valid. */
-        if (close_reported_wedge(airspy_close(s->device))) {
+        if (airspy_close(s->device) == AIRSPY_ERROR_WEDGED) {
             (void)note_wedge(s, "it was closed");
         }
+#else
+        (void)airspy_close(s->device);
+#endif
     }
 #ifdef AIRSPY_SOURCE_OPENS_FD
     /* Retired before the held marker clears, so the host never finds the connection free and usable (#963 D5). */

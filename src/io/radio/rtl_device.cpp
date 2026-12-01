@@ -740,7 +740,7 @@ rtl_usb_ctrl_unlock(const struct rtl_device* dev) {
  * that control's retries can see its session end (rtl_usb_admitted_control_cancelled()). */
 static thread_local const struct rtl_device* t_rtl_usb_admitted = nullptr;
 
-static int rtl_usb_ctl_is_wedged(rtlsdr_dev_t* handle);
+static int rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle);
 static int rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when);
 static void rtl_usb_control_note_wedge(struct rtl_device* dev);
 
@@ -3872,7 +3872,7 @@ rtl_usb_note_wedge(struct rtl_device* dev, const char* when) {
  * retired. */
 static int
 rtl_usb_check_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when) {
-    if (!rtl_usb_ctl_is_wedged(handle)) {
+    if (!rtl_usb_ctl_is_wedged(dev, handle)) {
         return 0;
     }
     (void)rtl_usb_note_wedge(dev, when);
@@ -3892,7 +3892,7 @@ rtl_usb_admitted_control_cancelled(void) {
     const struct rtl_device* dev = t_rtl_usb_admitted;
     return (dev
             && (dev->stop_requested.load(std::memory_order_acquire) || dev->usb_wedged.load(std::memory_order_acquire)
-                || rtl_usb_ctl_is_wedged(dev->dev)))
+                || rtl_usb_ctl_is_wedged(dev, dev->dev)))
                ? 1
                : 0;
 }
@@ -4282,7 +4282,7 @@ dongle_thread_fn(void* arg) {
     /* librtlsdr returns -ETIMEDOUT for transfers that never came back (#963 D5); a control may have retired the
      * handle under the reader too. Recorded before the exit is published, so a stop, a destroy or a recovery that
      * joins this reader finds it, and before rtl_usb_reader_finished() leaves a stop's return alone. */
-    if (rc == -ETIMEDOUT || rtl_usb_ctl_is_wedged(s->dev)) {
+    if (rc == -ETIMEDOUT || rtl_usb_ctl_is_wedged(s, s->dev)) {
         (void)rtl_usb_note_wedge(s, "its transfers did not come back");
     }
     s->reader_exited.store(1, std::memory_order_release);
@@ -8536,25 +8536,28 @@ rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const c
     return rc;
 }
 
-/* Whether librtlsdr retired @p handle for good (rtlsdr_is_wedged(), #963 D5): its bulk drain or a synchronous control
- * missed its deadline, so it keeps the handle, its transfers and its libusb context for the life of the process and
- * refuses every USB operation on it. 0 for NULL, or with a librtlsdr that has no such query (its waits are unbounded,
- * so it never retires one). */
+/* Whether librtlsdr retired @p handle, @p dev's, for good (rtlsdr_is_wedged(), #963 D5): its bulk drain or a
+ * synchronous control missed its deadline, so it keeps the handle, its transfers and its libusb context for the life of
+ * the process and refuses every USB operation on it. 0 for NULL. A librtlsdr without the query never retires a handle
+ * by itself (its waits are unbounded); there the answer is the retirement @p dev recorded from a close or an open that
+ * reported one, whichever of its handles is asked about. */
 static int
-rtl_usb_ctl_is_wedged(rtlsdr_dev_t* handle) {
+rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle) {
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
     if (g_test_usb_dongle) {
         return (handle != nullptr && g_test_usb_dongle_wedged.load(std::memory_order_acquire)) ? 1 : 0;
     }
+    /* The gain and tuning test doubles stand in for a handle librtlsdr never saw: never ask it about one. */
+    if (g_test_usb_gain_fake || g_test_usb_tuner_fake) {
+        return 0;
+    }
 #endif
 #if defined(RTLSDR_HAS_WEDGE_QUERY)
+    (void)dev;
     return (handle != nullptr && rtlsdr_is_wedged(handle) != 0) ? 1 : 0;
 #else
-    /* A round trip through a volatile object, as the stand-ins at the top of the file make: the answer stays a runtime
-     * value, so the checks on it are the same runtime checks in every build. */
     (void)handle;
-    volatile int wedged = 0;
-    return wedged;
+    return dev->usb_wedged.load(std::memory_order_acquire) ? 1 : 0;
 #endif
 }
 
@@ -12868,7 +12871,7 @@ rtl_usb_set_recovering(struct rtl_device* dev, int on) {
 static void
 rtl_usb_close_swapped(struct rtl_device* dev, rtlsdr_dev_t* handle) {
 #ifdef USE_RTLSDR_BIAS_TEE
-    if (dev->usb_eff.bias_tee_took && dev->usb_eff.bias_tee && !rtl_usb_ctl_is_wedged(handle)) {
+    if (dev->usb_eff.bias_tee_took && dev->usb_eff.bias_tee && !rtl_usb_ctl_is_wedged(dev, handle)) {
         (void)rtl_usb_ctl_set_bias_tee(handle, 0);
     }
 #endif
@@ -13204,7 +13207,7 @@ rtl_usb_swap_close_old(struct rtl_device* dev, char* why, size_t why_size) {
         /* Release the endpoint FIFO before the USB reset, as normal destruction does. Leaving it held in reset can
          * make an RTL2832U repeat stale samples after reopening. A stalled handle may refuse; still reset the device.
          * One librtlsdr retired takes no more writes. */
-        if (!rtl_usb_ctl_is_wedged(retired)) {
+        if (!rtl_usb_ctl_is_wedged(dev, retired)) {
             (void)rtl_usb_ctl_reset_buffer(retired);
         }
         rtl_usb_close_swapped(dev, retired);
