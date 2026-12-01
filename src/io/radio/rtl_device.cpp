@@ -10265,7 +10265,8 @@ rtl_device_open_by_serial(struct rtl_device* dev, const char* serial, int* out_i
         (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
         dev->dev = nullptr;
         if (dev->usb_wedged.load(std::memory_order_acquire)) {
-            return -ETIMEDOUT;
+            /* A failed open like any other: latched and reported as the session's failure. */
+            return rtl_usb_open_failed(-ETIMEDOUT);
         }
     }
     return rtl_usb_serial_open_refused(serial, found, &rep);

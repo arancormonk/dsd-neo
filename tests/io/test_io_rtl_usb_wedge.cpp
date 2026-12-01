@@ -19,6 +19,7 @@
 #include <atomic>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/rtl_device.h>
+#include <dsd-neo/io/rtl_device_select.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -120,6 +121,34 @@ wedging_usb_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, char* 
 }
 
 const rtl_select_driver_ops k_wedging_ops = {nullptr, nullptr, wedging_usb_strings};
+
+/* One dongle listed with serial "00000001" whose opened handle reports "00000002": the dongles changed between the
+ * lookup and the open. */
+int
+one_device_count(uint32_t* count) {
+    *count = 1U;
+    return 0;
+}
+
+int
+listed_usb_strings(uint32_t index, char* manufacturer, char* product, char* serial) {
+    (void)index;
+    DSD_SNPRINTF(manufacturer, RTL_DEVICE_STRING_SIZE, "%s", "Realtek");
+    DSD_SNPRINTF(product, RTL_DEVICE_STRING_SIZE, "%s", "RTL2838UHIDIR");
+    DSD_SNPRINTF(serial, RTL_DEVICE_STRING_SIZE, "%s", "00000001");
+    return 0;
+}
+
+int
+other_handle_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, char* serial) {
+    (void)dev;
+    DSD_SNPRINTF(manufacturer, RTL_DEVICE_STRING_SIZE, "%s", "Realtek");
+    DSD_SNPRINTF(product, RTL_DEVICE_STRING_SIZE, "%s", "RTL2838UHIDIR");
+    DSD_SNPRINTF(serial, RTL_DEVICE_STRING_SIZE, "%s", "00000002");
+    return 0;
+}
+
+const rtl_select_driver_ops k_changed_serial_ops = {one_device_count, listed_usb_strings, other_handle_strings};
 
 /* ---- Log tap: the error lines, apart ---- */
 
@@ -669,6 +698,34 @@ test_open_serial_check_wedge(void) {
     rig_close(r);
 }
 
+/* An open by serial whose handle reports another serial, and whose close then meets a wedge: the open fails as any
+ * failed open does, its error latched and reported as the session's failure, with the one wedge line. */
+void
+test_serial_mismatch_close_wedge(void) {
+    auto dongle = std::make_unique<rtl_device_test_usb_dongle>();
+    auto ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(ring.get(), 1U << 16) == 0);
+    dongle_init(dongle.get());
+    dongle->wedge_on_op = RTL_TEST_DONGLE_CLOSE + 1;
+    rtl_device_test_usb_dongle_install(dongle.get());
+    rtl_device_select_set_driver_ops(&k_changed_serial_ops);
+    rtl_device_set_preopened_fd(-1);
+    reset_session();
+    (void)errors_take();
+    int index = -1;
+    assert(rtl_device_create_selected(0, "00000001", ring.get(), &index) == nullptr);
+    rtl_device_select_set_driver_ops(nullptr);
+    expect_one_wedge_line("its handle was closed");
+    assert(rtl_device_last_open_error() == -ETIMEDOUT);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+    assert(dongle->open_handles == 0);
+    rtl_device_test_usb_dongle_install(nullptr);
+    input_ring_destroy(ring.get());
+    reset_session();
+}
+
 /* A wedge first seen at the close, with no reader: recorded before the descriptor is handed back. */
 void
 test_close_wedge(void) {
@@ -759,6 +816,7 @@ main(void) {
     test_retirement_inside_the_owed_clear_keeps_the_reset();
     test_wedge_is_never_recovered_in_place();
     test_open_serial_check_wedge();
+    test_serial_mismatch_close_wedge();
     test_close_wedge();
     test_close_reports_wedge();
     test_open_reports_wedge();
