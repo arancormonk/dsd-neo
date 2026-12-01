@@ -150,6 +150,17 @@ other_handle_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, char*
 
 const rtl_select_driver_ops k_changed_serial_ops = {one_device_count, listed_usb_strings, other_handle_strings};
 
+int
+unreadable_handle_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, char* serial) {
+    (void)dev;
+    (void)manufacturer;
+    (void)product;
+    (void)serial;
+    return -1;
+}
+
+const rtl_select_driver_ops k_unreadable_serial_ops = {one_device_count, listed_usb_strings, unreadable_handle_strings};
+
 /* ---- Log tap: the error lines, apart ---- */
 
 struct log_capture {
@@ -726,6 +737,38 @@ test_serial_mismatch_close_wedge(void) {
     reset_session();
 }
 
+/* The descriptor passes the serial check before the open, but the opened handle reports another serial, or none it
+ * can read, and the close of that refused handle meets a wedge in its power-down: the open fails as the wedge's
+ * (-ETIMEDOUT latched and reported, not the serial refusal), with the one wedge line, and the connection is retired
+ * before the descriptor is handed back. */
+void
+test_preopened_serial_refusal_close_wedge(void) {
+    const rtl_select_driver_ops* const handle_reads[] = {&k_changed_serial_ops, &k_unreadable_serial_ops};
+    for (const rtl_select_driver_ops* ops : handle_reads) {
+        rig r;
+        r.ring = std::make_unique<input_ring_state>();
+        assert(input_ring_init(r.ring.get(), 1U << 16) == 0);
+        dongle_init(r.dongle.get());
+        r.dongle->wedge_on_op = RTL_TEST_DONGLE_CLOSE + 1;
+        rtl_device_test_usb_dongle_install(r.dongle.get());
+        rtl_device_select_set_driver_ops(ops);
+        rtl_device_publish_preopened_fd(kFd, 0);
+        reset_session();
+        (void)errors_take();
+        int index = -1;
+        assert(rtl_device_create_selected(0, "00000001", r.ring.get(), &index) == nullptr);
+        rtl_device_select_set_driver_ops(nullptr);
+        expect_one_wedge_line("its handle was closed");
+        assert(rtl_device_last_open_error() == -ETIMEDOUT);
+        dsd_input_failure failure{};
+        dsd_input_failure_get(&failure);
+        assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+        assert(rtl_device_preopened_fd_held() == -1);
+        expect_connection_retired();
+        rig_close(r);
+    }
+}
+
 /* A wedge first seen at the close, with no reader: recorded before the descriptor is handed back. */
 void
 test_close_wedge(void) {
@@ -817,6 +860,7 @@ main(void) {
     test_wedge_is_never_recovered_in_place();
     test_open_serial_check_wedge();
     test_serial_mismatch_close_wedge();
+    test_preopened_serial_refusal_close_wedge();
     test_close_wedge();
     test_close_reports_wedge();
     test_open_reports_wedge();

@@ -9912,6 +9912,14 @@ rtl_usb_fd_identity_same(const struct rtl_usb_identity* a, const struct rtl_usb_
 }
 #endif
 
+/* A USB open that failed with @p r: latched and reported as the session's failure. Returns @p r. */
+static int
+rtl_usb_open_failed(int r) {
+    g_last_usb_open_error.store(r, std::memory_order_release);
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
+    return r;
+}
+
 /* An open whose handle librtlsdr retired while it was opened (#963 D5: a control in the open, or a string read on the
  * handle after it, missed its deadline): recorded, the handle closed as it is (librtlsdr keeps it), the descriptor
  * handed back and the session's failure reported. -ETIMEDOUT then; 0 when the handle is usable. */
@@ -9926,9 +9934,7 @@ rtl_usb_open_refuse_wedged(struct rtl_device* dev) {
         dev->owns_preopened_fd = 0;
         g_preopened_usb_fd_held.store(-1, std::memory_order_release);
     }
-    g_last_usb_open_error.store(-ETIMEDOUT, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
-    return -ETIMEDOUT;
+    return rtl_usb_open_failed(-ETIMEDOUT);
 }
 
 #if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
@@ -10141,6 +10147,12 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
              * clears (#963 D5). */
             (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
             dev->dev = nullptr;
+            if (dev->usb_wedged.load(std::memory_order_acquire)) {
+                /* The power-down wedged it: the open fails as the wedge's, as the open by serial does, the held
+                 * marker cleared only after the retirement was recorded. */
+                g_preopened_usb_fd_held.store(-1, std::memory_order_release);
+                return rtl_usb_open_failed(-ETIMEDOUT);
+            }
             const int refused = rtl_device_refuse_preopened(nullptr, preopened_fd, serial, got);
             return refused;
         }
@@ -10166,14 +10178,6 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     return 0;
 }
 #endif
-
-/* A USB open that failed with @p r: latched and reported as the session's failure. Returns @p r. */
-static int
-rtl_usb_open_failed(int r) {
-    g_last_usb_open_error.store(r, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
-    return r;
-}
 
 /* The opened handle's USB identity, @p identified before the open, checked on it: stall recovery is on only for a
  * dongle that is the device identified (D3). */
