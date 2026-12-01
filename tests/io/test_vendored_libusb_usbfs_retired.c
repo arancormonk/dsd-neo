@@ -277,6 +277,7 @@ reaped_through_another_handle(void) {
 }
 
 static struct libusb_transfer* g_disconnect_transfers[2][2];
+static int g_kept_fds[2];
 static unsigned char g_disconnect_buffers[2][2][512];
 
 /* The device goes away with two transfers in flight, and the first one's callback retires the handle: the second must
@@ -320,10 +321,12 @@ disconnect_callback_retires(int reap_after_disconnect) {
         abort();
     }
     (void)close(gone[0]);
-    if (dup2(gone[1], fd) < 0) {
+    const int gone_fd = dup2(gone[1], fd);
+    if (gone_fd < 0) {
         abort();
     }
     (void)close(gone[1]);
+    g_kept_fds[reap_after_disconnect] = gone_fd; /* the retired handle's descriptor stays open */
     poll_context(ctx, 2);
 
     expect(name, retiring.calls == 1, "the first transfer was called back, and retired the handle");
