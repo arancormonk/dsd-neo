@@ -59,12 +59,14 @@ constexpr const char* kWedgeLine = "stopped completing USB transfers";
 
 std::atomic<int> g_resets{0};
 std::atomic<int> g_opens{0};
+/* What a reset through the descriptor answers: 0 done, or the kernel's refusal (the obligation then stays). */
+std::atomic<int> g_reset_rc{0};
 
 int
 fake_fd_reset(int fd) {
     (void)fd;
     g_resets.fetch_add(1);
-    return 0;
+    return g_reset_rc.load();
 }
 
 /* A positive answer opens the fake dongle as the device behind the descriptor. */
@@ -226,14 +228,15 @@ struct rig {
     posts posted;
 };
 
-/* Open the device from the published descriptor and configure it; started too unless @p start is 0. */
+/* Open the device from the published descriptor and configure it; started too unless @p start is 0. The descriptor is
+ * published owing a reset when @p reset_first is set. */
 void
-rig_open(rig& r, int start = 1) {
+rig_open(rig& r, int start = 1, int reset_first = 0) {
     r.ring = std::make_unique<input_ring_state>();
     assert(input_ring_init(r.ring.get(), 1U << 18) == 0);
     dongle_init(r.dongle.get());
     rtl_device_test_usb_dongle_install(r.dongle.get());
-    rtl_device_publish_preopened_fd(kFd, 0);
+    rtl_device_publish_preopened_fd(kFd, reset_first);
     r.dev = rtl_device_create(0, r.ring.get());
     assert(r.dev != nullptr);
     assert(rtl_device_preopened_fd_held() == kFd);
@@ -510,6 +513,66 @@ test_control_wedge_ends_the_session(void) {
     rig_close(r);
 }
 
+/* The progress monitor's clear of the obligation the descriptor came with, held open in the window after its wedge
+ * check: a control retires the connection there, and a user Stop then owns the reader's return, so nothing after the
+ * clear sets the obligation again. The clear must leave the retirement's reset. */
+struct retire_in_clear {
+    std::atomic<int> armed{0};
+    std::atomic<int> in_clear{0};
+    std::atomic<int> released{0};
+};
+
+retire_in_clear g_retire_race;
+
+void
+hold_the_clear(const rtl_device* dev, void* ctx) {
+    (void)dev;
+    auto* race = static_cast<retire_in_clear*>(ctx);
+    if (race->armed.exchange(0) == 0) {
+        return;
+    }
+    race->in_clear.store(1);
+    for (uint64_t waited = 0; waited < kWaitMs && race->released.load() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+}
+
+void
+test_retirement_inside_the_owed_clear_keeps_the_reset(void) {
+    g_reset_rc.store(-EACCES);
+    rig r;
+    rig_open(r, 1, 1);
+    g_reset_rc.store(0);
+    assert(rtl_device_preopened_fd_reset_owed() == kFd);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    g_retire_race.in_clear.store(0);
+    g_retire_race.released.store(0);
+    g_retire_race.armed.store(1);
+    rtl_device_test_set_owed_clear_hook(hold_the_clear, &g_retire_race);
+    /* Until the monitor, watching, sees samples. */
+    for (uint64_t waited = 0; waited < kWaitMs && g_retire_race.in_clear.load() == 0; waited += 10U) {
+        rtl_device_test_usb_stream_deliver(r.dev, g_buffer, 512U);
+        dsd_sleep_ms(10U);
+    }
+    assert(g_retire_race.in_clear.load() == 1);
+    r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ECANCELED);
+    assert(rtl_device_preopened_fd_retired() == kFd && rtl_device_preopened_fd_reset_owed() == kFd);
+    std::thread stopper([&] { (void)rtl_device_stop_async(r.dev); });
+    wait_until([&] { return swap_state(r).running == 0; });
+    g_retire_race.released.store(1);
+    stopper.join();
+    rtl_device_test_set_owed_clear_hook(nullptr, nullptr);
+    /* The monitor is joined, its clear done; the Stop ended the session. */
+    assert(rtl_device_preopened_fd_reset_owed() == kFd);
+    assert(dsd_input_failure_receiver_ended() == 0);
+    expect_one_wedge_line("a control did not complete");
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_connection_retired();
+    rig_close(r);
+}
+
 /* A stall whose recovery finds the receiver wedged: the old handle is closed as it is, and the dongle is neither reset
  * nor reopened in place; the recovery fails and the session ends, with the one wedge line only. */
 void
@@ -650,6 +713,7 @@ main(void) {
     test_user_stop_finds_a_wedge();
     test_bulk_wedge_ends_the_session();
     test_control_wedge_ends_the_session();
+    test_retirement_inside_the_owed_clear_keeps_the_reset();
     test_wedge_is_never_recovered_in_place();
     test_open_serial_check_wedge();
     test_close_wedge();

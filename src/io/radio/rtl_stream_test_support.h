@@ -629,6 +629,7 @@ typedef struct {
     uint8_t identity_bus;
     uint8_t identity_ports[8];
     int identity_port_depth;
+    int running; /* the session runs: a stop clears it before it joins the progress monitor */
 } rtl_device_test_usb_swap_state;
 
 void rtl_device_test_usb_swap_state_get(struct rtl_device* dev, rtl_device_test_usb_swap_state* out);

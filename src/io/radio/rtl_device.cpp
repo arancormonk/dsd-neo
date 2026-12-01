@@ -3850,6 +3850,19 @@ rtl_usb_conn_retire(int fd, uint32_t generation) {
     }
 }
 
+/* The progress monitor's clear of @p dev's obligation (rtl_usb_owed_on_progress()): never once the connection the
+ * device took is retired (#963 D5). The check and the clear are one step under the slot's lock, the one
+ * rtl_usb_conn_retire() sets both under, so a control that retires the connection after the monitor checked for a
+ * wedge keeps the reset it set, whoever owns the reader's return. Whether this cleared it. */
+static int
+rtl_usb_reset_owed_clear_unretired(const struct rtl_device* dev) {
+    const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
+    if (dev->preopened_generation != 0U && g_preopened_usb_fd_retired_generation == dev->preopened_generation) {
+        return 0;
+    }
+    return rtl_usb_reset_owed_clear(dev->preopened_fd);
+}
+
 /* @p dev's receiver stopped completing USB transfers (#963 D5), as seen @p when: librtlsdr retired its handle and keeps
  * it, its transfers and its libusb context for the life of the process. Recorded once, by whichever thread sees it
  * first, against the descriptor and publish the device took (before the held marker clears): one error line, the
@@ -4513,7 +4526,7 @@ rtl_usb_owed_on_progress(const struct rtl_device* s, rtl_usb_owed_watch* w, uint
         g_test_owed_clear_hook.invoke(s);
 #endif
         w->set = 0;
-        if (rtl_usb_reset_owed_clear(s->preopened_fd) && s->reader_exited.load(std::memory_order_acquire)) {
+        if (rtl_usb_reset_owed_clear_unretired(s) && s->reader_exited.load(std::memory_order_acquire)) {
             rtl_usb_reset_owed_set(s);
         }
     }
@@ -13638,6 +13651,7 @@ rtl_device_test_usb_swap_state_get(struct rtl_device* dev, rtl_device_test_usb_s
     out->identity_bus = dev->identity.bus;
     DSD_MEMCPY(out->identity_ports, dev->identity.ports, sizeof out->identity_ports);
     out->identity_port_depth = dev->identity.port_depth;
+    out->running = dev->run.load(std::memory_order_acquire);
 }
 #endif
 
