@@ -295,6 +295,49 @@ test_retired_connection() {
     CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == -1);
     CHECK(airspy_source_set_fd(-1) == 0 && airspy_source_fd_retired() == -1);
 }
+
+/* #963 contract: libusb wraps a usbfs descriptor in one context at a time, and never wraps a retired handle's
+ * descriptor in another; dsd-neo guarantees it. Retired by a stop at the close, by the close itself or by an open that
+ * wedged, the published descriptor is not wrapped again by the next two sessions' opens (a session configured from the
+ * saved settings takes the same slot); only a fresh publish is. Every wrap is an airspy_open_fd() (fd_opens). */
+void
+test_retired_descriptor_is_never_wrapped_again() {
+    const int retire_at[] = {WEDGE_STOP, WEDGE_CLOSE, WEDGE_OPEN};
+    for (const int how : retire_at) {
+        if (how == WEDGE_OPEN) {
+            wedge_at = WEDGE_OPEN;
+            wedged = false;
+            failure = 0;
+            CHECK(airspy_source_set_fd(kFd) == 0);
+            dsd_airspy_config cfg;
+            dsd_airspy_config_defaults(&cfg);
+            CHECK(airspy_source_open(&cfg, discard, nullptr) == nullptr);
+        } else {
+            airspy_source* s = open_started();
+            wedge_at = how;
+            airspy_source_close(s);
+        }
+        (void)errors_take();
+        CHECK(airspy_source_fd_retired() == kFd && airspy_source_fd_held() == -1);
+        wedge_at = WEDGE_NONE;
+        wedged = false;
+        const int opened = fd_opens;
+        dsd_airspy_config cfg;
+        dsd_airspy_config_defaults(&cfg);
+        for (int session = 0; session < 2; ++session) {
+            CHECK(airspy_source_open(&cfg, discard, nullptr) == nullptr);
+            CHECK(fd_opens == opened && airspy_source_fd_held() == -1);
+        }
+        (void)errors_take();
+        CHECK(airspy_source_set_fd(kFd) == 0 && airspy_source_fd_retired() == -1);
+        airspy_source* fresh = airspy_source_open(&cfg, discard, nullptr);
+        CHECK(fresh != nullptr && fd_opens == opened + 1 && airspy_source_fd_held() == kFd);
+        airspy_source_close(fresh);
+        CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == -1);
+    }
+    CHECK(airspy_source_set_fd(-1) == 0);
+    (void)errors_take();
+}
 #endif
 
 } // namespace
@@ -314,6 +357,7 @@ main() {
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
     test_open_reports_wedge();
     test_retired_connection();
+    test_retired_descriptor_is_never_wrapped_again();
 #else
     CHECK(airspy_source_fd_retired() == -1);
 #endif

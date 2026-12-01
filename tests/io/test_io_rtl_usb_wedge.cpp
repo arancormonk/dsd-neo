@@ -907,6 +907,72 @@ test_open_reports_wedge(void) {
     rig_close(r);
 }
 
+/* #963 contract: libusb wraps a usbfs descriptor in one context at a time, and never wraps a retired handle's
+ * descriptor in another; dsd-neo guarantees it. After a retirement, no path wraps the published descriptor again: a
+ * new session's open, the next one (a session configured from the saved settings takes the same slot), an open by
+ * serial. Only a fresh publish, the host's new connection, is wrapped. Each wrap goes through the descriptor open seam
+ * (fake_open_fd()), so g_opens counts them. */
+void
+expect_never_wrapped_again(input_ring_state* ring) {
+    const int opens = g_opens.load();
+    for (int session = 0; session < 2; ++session) {
+        dsd_input_failure_clear();
+        assert(rtl_device_create(0, ring) == nullptr);
+        assert(g_opens.load() == opens && rtl_device_preopened_fd_held() == -1);
+    }
+    int index = -1;
+    assert(rtl_device_create_selected(0, "00000001", ring, &index) == nullptr);
+    assert(g_opens.load() == opens && rtl_device_preopened_fd_held() == -1);
+    (void)errors_take();
+    rtl_device_test_usb_dongle_wedge(0);
+    rtl_device_publish_preopened_fd(kFd, 0);
+    rtl_device* fresh = rtl_device_create(0, ring);
+    assert(fresh != nullptr && g_opens.load() == opens + 1 && rtl_device_preopened_fd_held() == kFd);
+    rtl_device_destroy(fresh);
+    assert(rtl_device_preopened_fd_held() == -1 && rtl_device_preopened_fd_retired() == -1);
+}
+
+/* The contract on the stall recovery's path, then on every later open: a session whose receiver wedged while its
+ * recovery was pending is neither reset nor reopened by that recovery, and no later session wraps the descriptor; nor
+ * after an open that wedged. */
+void
+test_retired_descriptor_is_never_wrapped_again(void) {
+    rtl_device_test_set_progress_limit_ms(kStallLimitMs);
+    {
+        rig r;
+        rig_open(r);
+        wait_until([&] { return r.posted.count.load() >= 1; });
+        assert(rtl_device_usb_recovery_take(r.dev) == 1);
+        rtl_device_test_usb_dongle_wedge(1);
+        const int opens = g_opens.load();
+        const int resets = g_resets.load();
+        char why[256] = "";
+        const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
+        rtl_device_usb_recovery_finish(r.dev, rc, why);
+        assert(rc == -ETIMEDOUT && g_opens.load() == opens && g_resets.load() == resets);
+        rtl_device_destroy(r.dev);
+        r.dev = nullptr;
+        assert(rtl_device_preopened_fd_retired() == kFd);
+        expect_never_wrapped_again(r.ring.get());
+        rig_close(r);
+    }
+    rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
+    {
+        rig r;
+        r.ring = std::make_unique<input_ring_state>();
+        assert(input_ring_init(r.ring.get(), 1U << 16) == 0);
+        dongle_init(r.dongle.get());
+        rtl_device_test_usb_dongle_install(r.dongle.get());
+        rtl_device_publish_preopened_fd(kFd, 0);
+        g_open_fd_rc.store(-ETIMEDOUT);
+        assert(rtl_device_create(0, r.ring.get()) == nullptr);
+        g_open_fd_rc.store(1);
+        assert(rtl_device_preopened_fd_retired() == kFd);
+        expect_never_wrapped_again(r.ring.get());
+        rig_close(r);
+    }
+}
+
 /* A wedge recorded after the host replaced the connection retires nothing: the slot's connection is the host's new
  * one. */
 void
@@ -956,6 +1022,7 @@ main(void) {
     test_close_reports_wedge();
     test_open_reports_wedge();
     test_wedge_after_replacement_retires_nothing();
+    test_retired_descriptor_is_never_wrapped_again();
 
     dsd_neo_log_set_tap(nullptr, nullptr);
     DSD_FPRINTF(stderr, "IO_RTL_USB_WEDGE: OK\n");
