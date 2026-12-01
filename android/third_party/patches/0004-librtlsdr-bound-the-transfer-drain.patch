@@ -10,7 +10,11 @@ The drain now has an absolute deadline: RTLSDR_DRAIN_TIMEOUT_MS (6000 ms,
 past a host controller's own 5 s command timeout) from the stop, which is
 the moment rtlsdr_cancel_async() ended the stream, or the moment the reader
 saw it end by itself (a lost device, an event error, a failed submission).
-Each poll waits at most the time left. A drain that misses the deadline, or
+Each poll waits at most the time left, at most 1 s, as a valid timeval (a
+whole second goes in tv_sec: libusb refuses a tv_usec of 1000000). A drain
+that reaches the deadline makes one last pass for whatever already came
+back, so a sample callback that held the reader past it does not wedge a
+healthy device. A drain that misses the deadline, or
 finds the libusb handle retired (a control transfer that missed its own
 deadline, with the vendored Android libusb), wedges the device: nothing is
 freed, the handle is retired where libusb can (LIBUSB_HAS_RETIRE_DEVICE_HANDLE),
@@ -21,8 +25,12 @@ keeps and the running total, from the actual counts and sizes.
 
 A wedged device sees no further USB I/O. The register, demodulator and I2C
 funnels, the string descriptors of an open device, rtlsdr_read_sync() and
-rtlsdr_read_async() fail at once; rtlsdr_cancel_async() still moves a running reader out of
-RUNNING and wakes it, since it does no I/O. rtlsdr_close() waits until the
+rtlsdr_read_async() fail at once; rtlsdr_cancel_async() still moves a
+running reader out of RUNNING, since it does no I/O. Every public control
+that does USB I/O returns -ETIMEDOUT once the device is wedged, from before
+the call or from a transfer of that very call, also those that ignore their
+writes' results as upstream does (rtlsdr_reset_buffer(), the bias tee); a
+healthy device gets upstream's results. rtlsdr_close() waits until the
 reader is back to inactive on every path, a lost device included, and then
 checks for a wedge before the power-down, after it and after the interface
 release: a wedged device is kept, not powered down, released or freed, and
@@ -44,11 +52,17 @@ publishes any wedge before it releases the device, its last touch of it.
 device is not marked lost, so close still powers the dongle down.
 async_status and dev_lost go through the atomic shim with the other shared
 fields, and the poll no longer passes the plain async_cancel flag that
-rtlsdr_cancel_async() wrote while libusb read it: the cancel changes the
-state with a compare-and-swap (which also stops it from overwriting a state
-the reader has just changed) and wakes the poll with
-libusb_interrupt_event_handler(); a wake another thread's poll consumed
-costs at most the reader's 1 s poll. Enumeration reads string descriptors
+rtlsdr_cancel_async() wrote while libusb read it. async_status becomes a
+64-bit word: the state in its low two bits and, in the CANCELING a cancel
+sets, the cancel's moment above them, so the cancel publishes both in one
+compare-and-swap from RUNNING (which also stops it from overwriting a state
+the reader has just changed), the reader claims the device in one
+compare-and-swap from INACTIVE, and nothing can overwrite the stop's moment.
+A moment read before the run began is ignored. The cancel takes no lock and
+wakes nothing (rtl_sdr and rtl_tcp call it from a signal handler, where
+libusb_interrupt_event_handler()'s mutex could deadlock): the reader sees
+it at its next event, every few milliseconds while streaming, or within its
+1 s poll. Enumeration reads string descriptors
 through a helper that takes the libusb handle only, rather than a partial
 device on the stack.
 
@@ -56,7 +70,7 @@ Applies on top of 0003-librtlsdr-account-for-every-transfer.patch, with or
 without 0001-librtlsdr-add-rtlsdr_open_fd.patch.
 
 diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
-index 6f75802..393852a 100644
+index 6f75802..cbee3ed 100644
 --- a/include/rtl-sdr.h
 +++ b/include/rtl-sdr.h
 @@ -378,7 +378,9 @@ RTLSDR_API int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, v
@@ -70,7 +84,17 @@ index 6f75802..393852a 100644
   */
  RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
  				 rtlsdr_read_async_cb_t cb,
-@@ -394,6 +396,22 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
+@@ -389,17 +391,41 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
+ /*!
+  * Cancel all pending asynchronous operations on the device.
+  *
++ * It only moves the reader out of streaming, with one lock-free atomic step
++ * and no USB I/O, so it may be called from a signal handler. The reader
++ * notices at its next USB event, or within its 1 s event poll when none
++ * comes.
++ *
+  * \param dev the device handle given by rtlsdr_open()
+  * \return 0 on success
   */
  RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
  
@@ -79,7 +103,9 @@ index 6f75802..393852a 100644
 + * async reader's drain missed its deadline, or libusb retired the device's
 + * handle after a control transfer missed its own). A wedged device sees no
 + * further USB I/O: every control and rtlsdr_read_async() fail at once, and
-+ * rtlsdr_read_async() returns -ETIMEDOUT when its drain gives up. Its
++ * rtlsdr_read_async() returns -ETIMEDOUT when its drain gives up. A control
++ * returns -ETIMEDOUT once the device is wedged, also when the wedge came
++ * from a transfer of that very call, whatever its writes reported. Its
 + * memory, libusb handle and context are kept for the life of the process:
 + * rtlsdr_close() returns -ETIMEDOUT without powering it down or freeing it,
 + * and the pointer stays valid for this query.
@@ -93,11 +119,29 @@ index 6f75802..393852a 100644
  /*!
   * Enable or disable the bias tee on GPIO PIN 0.
   *
+  * \param dev the device handle given by rtlsdr_open()
+  * \param on  1 for Bias T on. 0 for Bias T off.
+- * \return -1 if device is not initialized. 0 otherwise.
++ * \return -1 if device is not initialized, -ETIMEDOUT if it is wedged
++ * (see rtlsdr_is_wedged()). 0 otherwise.
+  */
+ RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
+ 
+@@ -409,7 +435,8 @@ RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
+  * \param dev the device handle given by rtlsdr_open()
+  * \param gpio the gpio pin to configure as a Bias T control.
+  * \param on  1 for Bias T on. 0 for Bias T off.
+- * \return -1 if device is not initialized. 0 otherwise.
++ * \return -1 if device is not initialized, -ETIMEDOUT if it is wedged
++ * (see rtlsdr_is_wedged()). 0 otherwise.
+  */
+ RTLSDR_API int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on);
+ 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 5aa1bae..8aa4329 100644
+index 5aa1bae..65ea42e 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
-@@ -64,6 +64,28 @@ static void shared_add(shared_int *value, int delta)
+@@ -64,6 +64,33 @@ static void shared_add(shared_int *value, int delta)
  {
  	InterlockedExchangeAdd(value, delta);
  }
@@ -123,10 +167,15 @@ index 5aa1bae..8aa4329 100644
 +{
 +	return (long long)InterlockedExchangeAdd64(value, delta) + delta;
 +}
++
++static int shared_ll_cas(shared_ll *value, long long expected, long long desired)
++{
++	return InterlockedCompareExchange64(value, desired, expected) == expected;
++}
  #else
  #include <stdatomic.h>
  typedef atomic_int shared_int;
-@@ -82,7 +104,68 @@ static void shared_add(shared_int *value, int delta)
+@@ -82,8 +109,74 @@ static void shared_add(shared_int *value, int delta)
  {
  	atomic_fetch_add(value, delta);
  }
@@ -151,6 +200,11 @@ index 5aa1bae..8aa4329 100644
 +static long long shared_ll_add(shared_ll *value, long long delta)
 +{
 +	return atomic_fetch_add(value, delta) + delta;
++}
++
++static int shared_ll_cas(shared_ll *value, long long expected, long long desired)
++{
++	return atomic_compare_exchange_strong(value, &expected, desired);
 +}
 +#endif
 +
@@ -182,32 +236,46 @@ index 5aa1bae..8aa4329 100644
 +	clock_gettime(CLOCK_MONOTONIC, &ts);
 +	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 +}
-+#endif
-+
+ #endif
+ 
 +static void rtlsdr_sleep_ms(void)
 +{
 +#ifdef _WIN32
 +	Sleep(1);
 +#else
 +	usleep(1000);
- #endif
++#endif
 +}
- 
++
  /* two raised to the power of n */
  #define TWO_POW(n)		((double)(1ULL<<(n)))
-@@ -140,8 +223,9 @@ struct rtlsdr_dev {
+ 
+@@ -111,6 +204,9 @@ enum rtlsdr_async_status {
+ 	RTLSDR_RUNNING
+ };
+ 
++#define ASYNC_STATE_BITS	2
++#define ASYNC_STATE_MASK	((1LL << ASYNC_STATE_BITS) - 1)
++
+ #define FIR_LEN 16
+ 
+ /*
+@@ -140,8 +236,12 @@ struct rtlsdr_dev {
  	unsigned char **xfer_buf;
  	rtlsdr_read_async_cb_t cb;
  	void *cb_ctx;
 -	enum rtlsdr_async_status async_status;
 -	int async_cancel;
-+	/* an enum rtlsdr_async_status; the reader owns the device until it
-+	 * is back to RTLSDR_INACTIVE */
-+	shared_int async_status;
++	/* an enum rtlsdr_async_status in the low ASYNC_STATE_BITS; the reader
++	 * owns the device until it is back to RTLSDR_INACTIVE. The
++	 * RTLSDR_CANCELING that rtlsdr_cancel_async() sets carries the cancel's
++	 * moment (rtlsdr_now_ms()) above them, so the state and the stop's
++	 * timestamp change in one atomic step. */
++	shared_ll async_status;
  	int use_zerocopy;
  	/* rtl demod context */
  	uint32_t rate; /* Hz */
-@@ -161,7 +245,7 @@ struct rtlsdr_dev {
+@@ -161,7 +261,7 @@ struct rtlsdr_dev {
  	struct r82xx_config r82xx_c;
  	struct r82xx_priv r82xx_p;
  	/* status */
@@ -216,7 +284,7 @@ index 5aa1bae..8aa4329 100644
  	int driver_active;
  	unsigned int xfer_errors;
  	/* transfers libusb still owns (submitted, not called back for
-@@ -171,6 +255,20 @@ struct rtlsdr_dev {
+@@ -171,6 +271,18 @@ struct rtlsdr_dev {
  	 * a callback may run on any thread that handles events */
  	shared_int xfer_outstanding;
  	shared_int xfer_submitting;
@@ -226,8 +294,6 @@ index 5aa1bae..8aa4329 100644
 +	/* callbacks running now, each counted from its start to its last
 +	 * touch of the device */
 +	shared_int cb_active;
-+	/* when rtlsdr_cancel_async() ended the stream (rtlsdr_now_ms()), or 0 */
-+	shared_ll stop_ms;
 +	/* sticky: a transfer never came back, so the device, its transfers
 +	 * and buffers, its libusb handle and context are kept for the life of
 +	 * the process and see no further USB I/O */
@@ -237,10 +303,16 @@ index 5aa1bae..8aa4329 100644
  	char manufact[256];
  	char product[256];
  };
-@@ -178,6 +276,86 @@ struct rtlsdr_dev {
+@@ -178,6 +290,101 @@ struct rtlsdr_dev {
  void rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val);
  static int rtlsdr_set_if_freq(rtlsdr_dev_t *dev, uint32_t freq);
  
++/* the enum rtlsdr_async_status part of dev->async_status */
++static int async_state(rtlsdr_dev_t *dev)
++{
++	return (int)(shared_ll_load(&dev->async_status) & ASYNC_STATE_MASK);
++}
++
 +int rtlsdr_is_wedged(rtlsdr_dev_t *dev)
 +{
 +	if (!dev)
@@ -321,10 +393,19 @@ index 5aa1bae..8aa4329 100644
 +	return -ETIMEDOUT;
 +}
 +
++/* A public control's result: -ETIMEDOUT once the device is wedged, from
++ * before the call or from a transfer of the call that never came back,
++ * whatever its writes reported (several controls ignore them, as upstream
++ * does); otherwise the control's own result. */
++static int rtlsdr_control_result(rtlsdr_dev_t *dev, int r)
++{
++	return rtlsdr_is_wedged(dev) ? -ETIMEDOUT : r;
++}
++
  /* generic tuner interface functions, shall be moved to the tuner implementations */
  int e4000_init(void *dev) {
  	rtlsdr_dev_t* devt = (rtlsdr_dev_t*)dev;
-@@ -459,6 +637,9 @@ int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *
+@@ -459,6 +666,9 @@ int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *
  	int r;
  	uint16_t index = (block << 8);
  
@@ -334,7 +415,7 @@ index 5aa1bae..8aa4329 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
  #if 0
  	if (r < 0)
-@@ -472,6 +653,9 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t
+@@ -472,6 +682,9 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t
  	int r;
  	uint16_t index = (block << 8) | 0x10;
  
@@ -344,7 +425,7 @@ index 5aa1bae..8aa4329 100644
  	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
  #if 0
  	if (r < 0)
-@@ -528,6 +712,9 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
+@@ -528,6 +741,9 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
  	uint16_t index = (block << 8);
  	uint16_t reg;
  
@@ -354,7 +435,7 @@ index 5aa1bae..8aa4329 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
  
  	if (r < 0)
-@@ -545,6 +732,9 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
+@@ -545,6 +761,9 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
  
  	uint16_t index = (block << 8) | 0x10;
  
@@ -364,7 +445,7 @@ index 5aa1bae..8aa4329 100644
  	if (len == 1)
  		data[0] = val & 0xff;
  	else
-@@ -569,6 +759,9 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
+@@ -569,6 +788,9 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
  	uint16_t reg;
  	addr = (addr << 8) | 0x20;
  
@@ -374,7 +455,7 @@ index 5aa1bae..8aa4329 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
  
  	if (r < 0)
-@@ -586,6 +779,9 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
+@@ -586,6 +808,9 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
  	uint16_t index = 0x10 | page;
  	addr = (addr << 8) | 0x20;
  
@@ -384,7 +465,24 @@ index 5aa1bae..8aa4329 100644
  	if (len == 1)
  		data[0] = val & 0xff;
  	else
-@@ -829,18 +1025,18 @@ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_
+@@ -803,14 +1028,14 @@ int rtlsdr_set_xtal_freq(rtlsdr_dev_t *dev, uint32_t rtl_freq, uint32_t tuner_fr
+ 		/* read corrected clock value into e4k and r82xx structure */
+ 		if (rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc) ||
+ 		    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal))
+-			return -3;
++			return rtlsdr_control_result(dev, -3);
+ 
+ 		/* update xtal-dependent settings */
+ 		if (dev->freq)
+ 			r = rtlsdr_set_center_freq(dev, dev->freq);
+ 	}
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_freq)
+@@ -829,18 +1054,18 @@ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_
  	return 0;
  }
  
@@ -409,7 +507,7 @@ index 5aa1bae..8aa4329 100644
  
  	r = libusb_get_device_descriptor(device, &dd);
  	if (r < 0)
-@@ -848,21 +1044,21 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
+@@ -848,21 +1073,21 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
  
  	if (manufact) {
  		memset(manufact, 0, buf_max);
@@ -434,7 +532,7 @@ index 5aa1bae..8aa4329 100644
  						   (unsigned char *)serial,
  						   buf_max);
  	}
-@@ -870,6 +1066,18 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
+@@ -870,6 +1095,19 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
  	return 0;
  }
  
@@ -445,15 +543,164 @@ index 5aa1bae..8aa4329 100644
 +		return -1;
 +
 +	if (rtlsdr_is_wedged(dev))
-+		return -1;
++		return -ETIMEDOUT;
 +
-+	return rtlsdr_read_usb_strings(dev->devh, manufact, product, serial);
++	return rtlsdr_control_result(dev,
++		rtlsdr_read_usb_strings(dev->devh, manufact, product, serial));
 +}
 +
  int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_t len)
  {
  	int r = 0;
-@@ -1423,7 +1631,7 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
+@@ -894,7 +1132,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
+ 		cmd[1] = data[i];
+ 		r = rtlsdr_write_array(dev, IICB, EEPROM_ADDR, cmd, 2);
+ 		if (r != sizeof(cmd))
+-			return -3;
++			return rtlsdr_control_result(dev, -3);
+ 
+ 		/* for some EEPROMs (e.g. ATC 240LC02) we need a delay
+ 		 * between write operations, otherwise they will fail */
+@@ -905,7 +1143,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
+ #endif
+ 	}
+ 
+-	return 0;
++	return rtlsdr_control_result(dev, 0);
+ }
+ 
+ int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_t len)
+@@ -921,16 +1159,16 @@ int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_
+ 
+ 	r = rtlsdr_write_array(dev, IICB, EEPROM_ADDR, &offset, 1);
+ 	if (r < 0)
+-		return -3;
++		return rtlsdr_control_result(dev, -3);
+ 
+ 	for (i = 0; i < len; i++) {
+ 		r = rtlsdr_read_array(dev, IICB, EEPROM_ADDR, data + i, 1);
+ 
+ 		if (r < 0)
+-			return -3;
++			return rtlsdr_control_result(dev, -3);
+ 	}
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
+@@ -948,6 +1186,7 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
+ 		rtlsdr_set_i2c_repeater(dev, 0);
+ 	}
+ 
++	r = rtlsdr_control_result(dev, r);
+ 	if (!r)
+ 		dev->freq = freq;
+ 	else
+@@ -981,12 +1220,12 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
+ 	/* read corrected clock value into e4k and r82xx structure */
+ 	if (rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc) ||
+ 	    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal))
+-		return -3;
++		return rtlsdr_control_result(dev, -3);
+ 
+ 	if (dev->freq) /* retune to apply new correction value */
+ 		r |= rtlsdr_set_center_freq(dev, dev->freq);
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_get_freq_correction(rtlsdr_dev_t *dev)
+@@ -1070,11 +1309,12 @@ int rtlsdr_set_tuner_bandwidth(rtlsdr_dev_t *dev, uint32_t bw)
+ 		rtlsdr_set_i2c_repeater(dev, 1);
+ 		r = dev->tuner->set_bw(dev, bw > 0 ? bw : dev->rate);
+ 		rtlsdr_set_i2c_repeater(dev, 0);
++		r = rtlsdr_control_result(dev, r);
+ 		if (r)
+ 			return r;
+ 		dev->bw = bw;
+ 	}
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
+@@ -1090,6 +1330,7 @@ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
+ 		rtlsdr_set_i2c_repeater(dev, 0);
+ 	}
+ 
++	r = rtlsdr_control_result(dev, r);
+ 	if (!r)
+ 		dev->gain = gain;
+ 	else
+@@ -1119,7 +1360,7 @@ int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain)
+ 		rtlsdr_set_i2c_repeater(dev, 0);
+ 	}
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
+@@ -1135,7 +1376,7 @@ int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
+ 		rtlsdr_set_i2c_repeater(dev, 0);
+ 	}
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
+@@ -1187,7 +1428,7 @@ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
+ 	if (dev->offs_freq)
+ 		rtlsdr_set_offset_tuning(dev, 1);
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ uint32_t rtlsdr_get_sample_rate(rtlsdr_dev_t *dev)
+@@ -1203,7 +1444,8 @@ int rtlsdr_set_testmode(rtlsdr_dev_t *dev, int on)
+ 	if (!dev)
+ 		return -1;
+ 
+-	return rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x03 : 0x05, 1);
++	return rtlsdr_control_result(dev,
++		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x03 : 0x05, 1));
+ }
+ 
+ int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
+@@ -1211,7 +1453,8 @@ int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
+ 	if (!dev)
+ 		return -1;
+ 
+-	return rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x25 : 0x05, 1);
++	return rtlsdr_control_result(dev,
++		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x25 : 0x05, 1));
+ }
+ 
+ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
+@@ -1274,7 +1517,7 @@ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
+ 
+ 	r |= rtlsdr_set_center_freq(dev, dev->freq);
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_get_direct_sampling(rtlsdr_dev_t *dev)
+@@ -1320,7 +1563,7 @@ int rtlsdr_set_offset_tuning(rtlsdr_dev_t *dev, int on)
+ 	if (dev->freq > dev->offs_freq)
+ 		r |= rtlsdr_set_center_freq(dev, dev->freq);
+ 
+-	return r;
++	return rtlsdr_control_result(dev, r);
+ }
+ 
+ int rtlsdr_get_offset_tuning(rtlsdr_dev_t *dev)
+@@ -1423,7 +1666,7 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
  	libusb_device **list;
  	struct libusb_device_descriptor dd;
  	rtlsdr_dongle_t *device = NULL;
@@ -462,7 +709,7 @@ index 5aa1bae..8aa4329 100644
  	uint32_t device_count = 0;
  	ssize_t cnt;
  
-@@ -1442,13 +1650,13 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
+@@ -1442,13 +1685,13 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
  			device_count++;
  
  			if (index == device_count - 1) {
@@ -482,7 +729,7 @@ index 5aa1bae..8aa4329 100644
  				}
  				break;
  			}
-@@ -1801,21 +2009,30 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
+@@ -1801,21 +2044,30 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -499,7 +746,7 @@ index 5aa1bae..8aa4329 100644
 +	 * whatever ended the stream, a lost device included: the reader
 +	 * owns the device until it is back to inactive, and that release is
 +	 * its last touch of it. */
-+	while (RTLSDR_INACTIVE != shared_load(&dev->async_status))
++	while (RTLSDR_INACTIVE != async_state(dev))
 +		rtlsdr_sleep_ms();
 +
 +	/* A wedged device is kept, never closed: a transfer of it that never
@@ -523,7 +770,17 @@ index 5aa1bae..8aa4329 100644
  #ifdef DETACH_KERNEL_DRIVER
  	if (dev->driver_active) {
  		if (!libusb_attach_kernel_driver(dev->devh, 0))
-@@ -1850,6 +2067,9 @@ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
+@@ -1842,7 +2094,8 @@ int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
+ 	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
+ 	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
+ 
+-	return 0;
++	/* the writes' results are ignored, as upstream does, but a wedge is not */
++	return rtlsdr_control_result(dev, 0);
+ }
+ 
+ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
+@@ -1850,6 +2103,9 @@ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
  	if (!dev)
  		return -1;
  
@@ -533,7 +790,7 @@ index 5aa1bae..8aa4329 100644
  	return libusb_bulk_transfer(dev->devh, 0x81, buf, len, n_read, BULK_TIMEOUT);
  }
  
-@@ -1857,14 +2077,31 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1857,14 +2113,31 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  {
  	rtlsdr_dev_t *dev = (rtlsdr_dev_t *)xfer->user_data;
  	int resubmitted = 0;
@@ -545,7 +802,7 @@ index 5aa1bae..8aa4329 100644
 +	 * counting itself, so either the reader waits for this callback or
 +	 * the callback delivers nothing. */
 +	shared_add(&dev->cb_active, 1);
-+	streaming = RTLSDR_RUNNING == shared_load(&dev->async_status) &&
++	streaming = RTLSDR_RUNNING == async_state(dev) &&
 +		    !shared_load(&dev->wedged);
  
  	if (LIBUSB_TRANSFER_COMPLETED == xfer->status) {
@@ -557,7 +814,7 @@ index 5aa1bae..8aa4329 100644
  		/* resubmit transfer, only while streaming */
 -		if (RTLSDR_RUNNING == dev->async_status)
 -			resubmitted = !libusb_submit_transfer(xfer);
-+		if (streaming && RTLSDR_RUNNING == shared_load(&dev->async_status)) {
++		if (streaming && RTLSDR_RUNNING == async_state(dev)) {
 +			r = libusb_submit_transfer(xfer);
 +			resubmitted = !r;
 +			if (LIBUSB_ERROR_NO_DEVICE == r) {
@@ -568,7 +825,7 @@ index 5aa1bae..8aa4329 100644
  		dev->xfer_errors = 0;
  	} else if (LIBUSB_TRANSFER_CANCELLED != xfer->status) {
  #ifndef _WIN32
-@@ -1874,7 +2111,7 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1874,7 +2147,7 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  		if (dev->xfer_errors >= dev->xfer_buf_num ||
  		    LIBUSB_TRANSFER_NO_DEVICE == xfer->status) {
  #endif
@@ -577,7 +834,7 @@ index 5aa1bae..8aa4329 100644
  			fprintf(stderr, "cb transfer status: %d, "
  				"canceling...\n", xfer->status);
  #ifndef _WIN32
-@@ -1887,6 +2124,9 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1887,6 +2160,9 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  	 * free it. */
  	if (!resubmitted)
  		shared_add(&dev->xfer_outstanding, -1);
@@ -587,11 +844,26 @@ index 5aa1bae..8aa4329 100644
  }
  
  int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
-@@ -2035,15 +2275,20 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2028,6 +2304,14 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
+ 	return 0;
+ }
+ 
++/* The reader ends the stream itself (a lost device, an event error, a failed
++ * submission), unless a cancel already did: a cancel's CANCELING keeps its
++ * moment. */
++static void async_end_stream(rtlsdr_dev_t *dev)
++{
++	shared_ll_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
++}
++
+ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+ 			  uint32_t buf_num, uint32_t buf_len)
+ {
+@@ -2035,15 +2319,23 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  	int r = 0;
  	int ret = 0;
  	struct timeval tv = { 1, 0 };
-+	long long deadline, now;
++	long long deadline, now, start_ms;
  
  	if (!dev)
  		return -1;
@@ -601,31 +873,34 @@ index 5aa1bae..8aa4329 100644
 +	if (rtlsdr_is_wedged(dev))
 +		return -ETIMEDOUT;
 +
-+	if (!shared_cas(&dev->async_status, RTLSDR_INACTIVE, RTLSDR_RUNNING))
++	/* Claimed in one step: a cancel from here on finds RUNNING, and its
++	 * moment travels in the CANCELING it sets, so nothing here can
++	 * overwrite it. */
++	start_ms = rtlsdr_now_ms();
++	if (!shared_ll_cas(&dev->async_status, RTLSDR_INACTIVE, RTLSDR_RUNNING))
  		return -2;
  
 -	dev->async_status = RTLSDR_RUNNING;
 -	dev->async_cancel = 0;
-+	shared_ll_store(&dev->stop_ms, 0);
 +	shared_store(&dev->no_xfer_left, 0);
  
  	dev->cb = cb;
  	dev->cb_ctx = ctx;
-@@ -2063,7 +2308,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2063,7 +2355,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		/* nothing was submitted: release what was allocated and
  		 * report the failure instead of filling NULL transfers */
  		_rtlsdr_free_async_buffers(dev);
 -		dev->async_status = RTLSDR_INACTIVE;
-+		shared_store(&dev->async_status, RTLSDR_INACTIVE);
++		shared_ll_store(&dev->async_status, RTLSDR_INACTIVE);
  		return r;
  	}
  
-@@ -2096,16 +2341,18 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2096,16 +2388,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			shared_add(&dev->xfer_outstanding,
  				   -(int)(dev->xfer_buf_num - i));
  			ret = r;
 -			dev->async_status = RTLSDR_CANCELING;
-+			shared_store(&dev->async_status, RTLSDR_CANCELING);
++			async_end_stream(dev);
  			break;
  		}
  	}
@@ -635,20 +910,21 @@ index 5aa1bae..8aa4329 100644
 -	while (RTLSDR_RUNNING == dev->async_status) {
 -		r = libusb_handle_events_timeout_completed(dev->ctx, &tv,
 -							   &dev->async_cancel);
-+	/* The poll gets no completion flag: rtlsdr_cancel_async() changes the
-+	 * state and wakes it with libusb_interrupt_event_handler(), and a wake
-+	 * that another thread's poll consumed costs at most this 1 s poll. */
-+	while (RTLSDR_RUNNING == shared_load(&dev->async_status)) {
++	/* The poll gets no completion flag: rtlsdr_cancel_async() only
++	 * changes the state (it must stay async-signal-safe), so the reader
++	 * sees a cancel at its next event, which a streaming device delivers
++	 * every few milliseconds, or at the end of this 1 s poll. */
++	while (RTLSDR_RUNNING == async_state(dev)) {
 +		r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
  		if (r < 0) {
  			/*fprintf(stderr, "handle_events returned: %d\n", r);*/
  			if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal */
-@@ -2120,55 +2367,93 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2120,55 +2415,98 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		 * resubmit once CANCELING) is seen with that cancel. */
  		if (!shared_load(&dev->xfer_submitting) &&
  		    !shared_load(&dev->xfer_outstanding) &&
 -		    RTLSDR_RUNNING == dev->async_status) {
-+		    RTLSDR_RUNNING == shared_load(&dev->async_status)) {
++		    RTLSDR_RUNNING == async_state(dev)) {
  			fprintf(stderr, "no transfer left, canceling...\n");
 -			dev->dev_lost = 1;
 +			shared_store(&dev->no_xfer_left, 1);
@@ -667,13 +943,14 @@ index 5aa1bae..8aa4329 100644
  	}
  
 -	dev->async_status = RTLSDR_CANCELING;
-+	shared_store(&dev->async_status, RTLSDR_CANCELING);
++	async_end_stream(dev);
 +
-+	/* The drain's deadline runs from the stop: the cancel's moment when
-+	 * rtlsdr_cancel_async() ended the stream, else now. */
-+	deadline = shared_ll_load(&dev->stop_ms);
++	/* The drain's deadline runs from the stop: the moment a cancel's
++	 * CANCELING carries, else now (the reader ended the stream itself, or
++	 * the cancel read its clock before this run began). */
++	deadline = shared_ll_load(&dev->async_status) >> ASYNC_STATE_BITS;
 +	now = rtlsdr_now_ms();
-+	if (!deadline || deadline > now)
++	if (deadline < start_ms || deadline > now)
 +		deadline = now;
 +	deadline += RTLSDR_DRAIN_TIMEOUT_MS;
  
@@ -692,7 +969,9 @@ index 5aa1bae..8aa4329 100644
 +	 * thread may have resubmitted just before it saw CANCELING; a
 +	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 +	 * Event errors here are not the stream's: the first error is kept.
-+	 * Past the deadline a completion is taken as lost for good. */
++	 * Past the deadline a completion is taken as lost for good, after one
++	 * last pass that takes whatever already came back (the sample
++	 * callback may have held the reader past the deadline). */
 +	while (shared_load(&dev->xfer_outstanding) > 0 ||
 +	       shared_load(&dev->cb_active) > 0) {
 +		struct timeval poll_tv;
@@ -701,12 +980,12 @@ index 5aa1bae..8aa4329 100644
 +		if (rtlsdr_is_wedged(dev))
 +			break;
 +		left = deadline - rtlsdr_now_ms();
-+		if (left <= 0)
-+			break;
++		if (left < 0)
++			left = 0;
 +		if (left > 1000)
 +			left = 1000;
-+		poll_tv.tv_sec = 0;
-+		poll_tv.tv_usec = (long)left * 1000;
++		poll_tv.tv_sec = (long)(left / 1000);
++		poll_tv.tv_usec = (long)(left % 1000) * 1000;
 +
  		for(i = 0; i < dev->xfer_buf_num; ++i)
  			libusb_cancel_transfer(dev->xfer[i]);
@@ -721,6 +1000,8 @@ index 5aa1bae..8aa4329 100644
 -			usleep(1000);
 -#endif
 +			rtlsdr_sleep_ms();
++		if (!left)
++			break;
  	}
  
 -	_rtlsdr_free_async_buffers(dev);
@@ -757,14 +1038,14 @@ index 5aa1bae..8aa4329 100644
 -		return -1;
 +	/* The result is set and any wedge published: releasing the device
 +	 * is the reader's last touch of it. */
-+	shared_store(&dev->async_status, RTLSDR_INACTIVE);
++	shared_ll_store(&dev->async_status, RTLSDR_INACTIVE);
  
 -	return 0;
 +	return r;
  }
  
  int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
-@@ -2176,10 +2461,14 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
+@@ -2176,12 +2514,15 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -772,14 +1053,26 @@ index 5aa1bae..8aa4329 100644
 -	if (RTLSDR_RUNNING == dev->async_status) {
 -		dev->async_status = RTLSDR_CANCELING;
 -		dev->async_cancel = 1;
-+	/* if streaming, try to cancel gracefully: the reader's poll wakes,
-+	 * and it drains its transfers (no USB I/O here, so this works on a
-+	 * wedged device too) */
-+	if (shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING)) {
-+		shared_ll_store(&dev->stop_ms, rtlsdr_now_ms());
-+#if defined(LIBUSB_API_VERSION) && (LIBUSB_API_VERSION >= 0x01000105)
-+		libusb_interrupt_event_handler(dev->ctx);
-+#endif
++	/* If streaming, try to cancel gracefully: one atomic step moves the
++	 * reader out of RUNNING with the cancel's moment, and the reader then
++	 * drains its transfers. Nothing here takes a lock, wakes libusb or does
++	 * USB I/O, so this stays async-signal-safe (rtl_sdr and rtl_tcp call it
++	 * from a signal handler) wherever 64-bit atomics are lock-free, and it
++	 * works on a wedged device too. */
++	if (shared_ll_cas(&dev->async_status, RTLSDR_RUNNING,
++			  RTLSDR_CANCELING | (rtlsdr_now_ms() << ASYNC_STATE_BITS)))
  		return 0;
- 	}
+-	}
  
+ 	/* if called while in pending state, change the state forcefully */
+ #if 0
+@@ -2231,7 +2572,8 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
+ 	rtlsdr_set_gpio_output(dev, gpio);
+ 	rtlsdr_set_gpio_bit(dev, gpio, on);
+ 
+-	return 0;
++	/* the writes' results are ignored, as upstream does, but a wedge is not */
++	return rtlsdr_control_result(dev, 0);
+ }
+ 
+ int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on)

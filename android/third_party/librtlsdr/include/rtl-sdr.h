@@ -391,6 +391,11 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
 /*!
  * Cancel all pending asynchronous operations on the device.
  *
+ * It only moves the reader out of streaming, with one lock-free atomic step
+ * and no USB I/O, so it may be called from a signal handler. The reader
+ * notices at its next USB event, or within its 1 s event poll when none
+ * comes.
+ *
  * \param dev the device handle given by rtlsdr_open()
  * \return 0 on success
  */
@@ -401,7 +406,9 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
  * async reader's drain missed its deadline, or libusb retired the device's
  * handle after a control transfer missed its own). A wedged device sees no
  * further USB I/O: every control and rtlsdr_read_async() fail at once, and
- * rtlsdr_read_async() returns -ETIMEDOUT when its drain gives up. Its
+ * rtlsdr_read_async() returns -ETIMEDOUT when its drain gives up. A control
+ * returns -ETIMEDOUT once the device is wedged, also when the wedge came
+ * from a transfer of that very call, whatever its writes reported. Its
  * memory, libusb handle and context are kept for the life of the process:
  * rtlsdr_close() returns -ETIMEDOUT without powering it down or freeing it,
  * and the pointer stays valid for this query.
@@ -425,7 +432,8 @@ RTLSDR_API int rtlsdr_is_wedged(rtlsdr_dev_t *dev);
  *
  * \param dev the device handle given by rtlsdr_open()
  * \param on  1 for Bias T on. 0 for Bias T off.
- * \return -1 if device is not initialized. 0 otherwise.
+ * \return -1 if device is not initialized, -ETIMEDOUT if it is wedged
+ * (see rtlsdr_is_wedged()). 0 otherwise.
  */
 RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
 
@@ -435,7 +443,8 @@ RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
  * \param dev the device handle given by rtlsdr_open()
  * \param gpio the gpio pin to configure as a Bias T control.
  * \param on  1 for Bias T on. 0 for Bias T off.
- * \return -1 if device is not initialized. 0 otherwise.
+ * \return -1 if device is not initialized, -ETIMEDOUT if it is wedged
+ * (see rtlsdr_is_wedged()). 0 otherwise.
  */
 RTLSDR_API int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on);
 

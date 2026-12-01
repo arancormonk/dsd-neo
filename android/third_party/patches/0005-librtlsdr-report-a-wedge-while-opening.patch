@@ -22,10 +22,10 @@ wedge.
 Applies on top of 0004-librtlsdr-bound-the-transfer-drain.patch.
 
 diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
-index 393852a..311f30e 100644
+index cbee3ed..41582ca 100644
 --- a/include/rtl-sdr.h
 +++ b/include/rtl-sdr.h
-@@ -412,6 +412,14 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
+@@ -419,6 +419,14 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
  #define RTLSDR_HAS_WEDGE_QUERY 1
  RTLSDR_API int rtlsdr_is_wedged(rtlsdr_dev_t *dev);
  
@@ -41,10 +41,10 @@ index 393852a..311f30e 100644
   * Enable or disable the bias tee on GPIO PIN 0.
   *
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 8aa4329..4e14f41 100644
+index 65ea42e..bcccaf8 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
-@@ -1740,6 +1740,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)
+@@ -1775,6 +1775,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)
  
  	/* perform a dummy write, if it fails, reset the device */
  	if (rtlsdr_write_reg(dev, USBB, USB_SYSCTL, 0x09, 1) < 0) {
@@ -55,7 +55,7 @@ index 8aa4329..4e14f41 100644
  		fprintf(stderr, "Resetting device...\n");
  		libusb_reset_device(dev->devh);
  	}
-@@ -1851,6 +1855,10 @@ found:
+@@ -1886,6 +1890,10 @@ found:
  
  	rtlsdr_set_i2c_repeater(dev, 0);
  
@@ -66,7 +66,7 @@ index 8aa4329..4e14f41 100644
  	return 0;
  }
  
-@@ -1923,6 +1931,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+@@ -1958,6 +1966,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
  	return 0;
  err:
  	if (dev) {
@@ -78,7 +78,7 @@ index 8aa4329..4e14f41 100644
  		if (dev->devh)
  			libusb_close(dev->devh);
  
-@@ -1986,6 +1999,11 @@ int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int sys_fd)
+@@ -2021,6 +2034,11 @@ int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int sys_fd)
  	return 0;
  err:
  	if (dev) {

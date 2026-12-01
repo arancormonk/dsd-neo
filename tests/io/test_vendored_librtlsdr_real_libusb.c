@@ -5,8 +5,9 @@
  * library on the real libusb core with the vendored libusb's retirement patch, over the test backend
  * (usb_test_backend.c). The device's completions can be lost (usbfs drops a completion whose copy to user memory
  * faults), held or delayed: the reader must end within RTLSDR_DRAIN_TIMEOUT_MS of the stop with -ETIMEDOUT and run no
- * sample callback after it returns, a wedged device must see no further USB I/O, and close must keep it, while a
- * healthy device stops, restarts and closes as before, powered down.
+ * sample callback after it returns, a wedged device must see no further USB I/O, every control must report the wedge
+ * (also one that met it), and close must keep it, while a healthy device stops at once (also from a signal handler),
+ * restarts and closes as before, powered down.
  */
 
 #include "usb_test_backend.h"
@@ -17,6 +18,7 @@
 #include <libusb.h>
 #include <pthread.h>
 #include <rtl-sdr.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +39,12 @@ enum {
     /* the power-down write rtlsdr_deinit_baseband() makes last: DEMOD_CTL in the system block */
     kDemodCtl = 0x3000,
     kSysBlockWrite = (2 << 8) | 0x10,
+    /* rtlsdr_reset_buffer()'s writes: USB_EPA_CTL in the USB block; the bias tee's first write: GPD */
+    kUsbEpaCtl = 0x2148,
+    kUsbBlockWrite = (1 << 8) | 0x10,
+    kGpd = 0x3004,
+    /* a healthy stop drains in milliseconds; well under the drain timeout and the reader's 1 s poll */
+    kHealthyStopMs = 250,
 };
 
 static int g_failures;
@@ -195,10 +203,28 @@ static void
 expect_wedged_and_kept(const char* name, rtlsdr_dev_t* dev) {
     expect(name, rtlsdr_is_wedged(dev) == 1, "the device is wedged");
     const struct tb_counts before = tb_get_counts();
-    expect(name, rtlsdr_set_agc_mode(dev, 1) != 0, "a control fails");
+    /* every control that does USB I/O reports the wedge */
+    expect(name, rtlsdr_set_agc_mode(dev, 1) == -ETIMEDOUT, "agc mode reports the wedge");
+    expect(name, rtlsdr_set_testmode(dev, 1) == -ETIMEDOUT, "test mode reports the wedge");
+    expect(name, rtlsdr_reset_buffer(dev) == -ETIMEDOUT, "a FIFO reset reports the wedge");
+    expect(name, rtlsdr_set_bias_tee(dev, 1) == -ETIMEDOUT, "the bias tee reports the wedge");
+    expect(name, rtlsdr_set_bias_tee_gpio(dev, 5, 0) == -ETIMEDOUT, "a bias tee GPIO reports the wedge");
+    expect(name, rtlsdr_set_center_freq(dev, 100000000u) == -ETIMEDOUT, "a retune reports the wedge");
+    expect(name, rtlsdr_set_sample_rate(dev, 2400000u) == -ETIMEDOUT, "a rate change reports the wedge");
+    expect(name, rtlsdr_set_tuner_gain_mode(dev, 1) == -ETIMEDOUT, "a gain mode reports the wedge");
+    expect(name, rtlsdr_set_tuner_gain(dev, 100) == -ETIMEDOUT, "a gain reports the wedge");
+    expect(name, rtlsdr_set_tuner_if_gain(dev, 1, 10) == -ETIMEDOUT, "an IF gain reports the wedge");
+    expect(name, rtlsdr_set_tuner_bandwidth(dev, 1000000u) == -ETIMEDOUT, "a bandwidth reports the wedge");
+    expect(name, rtlsdr_set_direct_sampling(dev, 0) == -ETIMEDOUT, "direct sampling reports the wedge");
+    expect(name, rtlsdr_set_freq_correction(dev, 7) == -ETIMEDOUT, "a correction reports the wedge");
+    expect(name, rtlsdr_set_xtal_freq(dev, 28800000u, 28000000u) == -ETIMEDOUT, "a crystal change reports the wedge");
+    uint8_t eeprom[4] = {0};
+    expect(name, rtlsdr_read_eeprom(dev, eeprom, 0, sizeof(eeprom)) == -ETIMEDOUT, "an EEPROM read reports the wedge");
+    expect(name, rtlsdr_write_eeprom(dev, eeprom, 0, sizeof(eeprom)) == -ETIMEDOUT,
+           "an EEPROM write reports the wedge");
     char manufact[256];
     char product[256];
-    expect(name, rtlsdr_get_usb_strings(dev, manufact, product, NULL) != 0, "a string read fails");
+    expect(name, rtlsdr_get_usb_strings(dev, manufact, product, NULL) == -ETIMEDOUT, "a string read reports the wedge");
     expect(name, rtlsdr_read_async(dev, on_samples, NULL, kBufNum, kBufLen) == -ETIMEDOUT, "a reader refuses");
     expect(name, rtlsdr_cancel_async(dev) == -2, "nothing to cancel");
     expect(name, rtlsdr_close(dev) == -ETIMEDOUT, "close keeps the device");
@@ -218,12 +244,16 @@ healthy_stop_restart_close(void) {
     for (int run = 0; run < 2; ++run) {
         reader_start(&r, dev);
         expect(name, reader_wait_samples(&r, 50), "samples");
+        const long long stop = now_ms();
         expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
         expect(name, reader_join(&r) == 0, "the reader returns 0");
+        expect(name, r.returned_ms - stop < kHealthyStopMs, "a healthy stop returns at once");
         expect_no_late_samples(name, &r);
         reader_destroy(&r);
         /* stop, configure, start */
         expect(name, rtlsdr_set_agc_mode(dev, run) == 0, "a control between stop and start");
+        expect(name, rtlsdr_reset_buffer(dev) == 0, "a FIFO reset between stop and start");
+        expect(name, rtlsdr_set_bias_tee(dev, run) == 0, "the bias tee between stop and start");
     }
     const int power_downs = tb_control_count(0, kDemodCtl, kSysBlockWrite, 0);
     expect(name, rtlsdr_close(dev) == 0, "close");
@@ -260,14 +290,25 @@ failed_reap_while_streaming(void) {
     const char* name = "failed_reap_while_streaming";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
+    /* A cancelled run first, long enough ago that its stop's moment would leave the next drain no time at all if it
+     * were still about: the next run's drain must count from its own end. */
+    reader_start(&r, dev);
+    expect(name, reader_wait_samples(&r, 20), "samples");
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
+    expect(name, reader_join(&r) == 0, "a healthy stop");
+    reader_destroy(&r);
+    dsd_sleep_us((kDrainMs + 200) * 1000);
+
     reader_start(&r, dev);
     expect(name, reader_wait_samples(&r, 50), "samples");
     tb_fail_next_bulk_reap();
+    const long long failed = now_ms();
     const long long deadline = now_ms() + kWaitMs;
     while (!reader_returned(&r) && now_ms() < deadline) {
         dsd_sleep_us(1000);
     }
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT by itself");
+    expect(name, r.returned_ms - failed >= kDrainMs - 100, "its drain counted from its own end");
     expect(name, tb_get_counts().failed_reap == 1, "one reap failed");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);
@@ -536,11 +577,71 @@ late_completion_through_other_context(void) {
         (void)libusb_handle_events_timeout_completed(ctx2, &tv, NULL);
     }
     expect(name, tb_get_counts().reaped == reaped + 1, "the second context reaped the late completion");
-    expect(name, reader_samples(&r) == samples, "the late callback delivered nothing");
+    expect(name, tb_get_counts().dropped == 1, "and dropped it: a retired handle's transfer is never completed");
+    expect(name, reader_samples(&r) == samples, "nothing delivered");
     libusb_close(handle2);
     libusb_exit(ctx2);
     reader_destroy(&r);
     expect_wedged_and_kept(name, dev);
+}
+
+/* A control's own transfer never comes back: rtlsdr_reset_buffer() and the bias tee ignore their writes' results, as
+ * upstream does, but must report the wedge that call met. */
+static void
+lost_control_in_ignored_write(int bias_tee) {
+    const char* name = bias_tee ? "lost_control_in_ignored_write (bias tee)" : "lost_control_in_ignored_write (reset)";
+    rtlsdr_dev_t* dev = open_case(name);
+    if (bias_tee) {
+        tb_control_rule(0, kGpd, kSysBlockWrite, 0, TB_LOSE, 0);
+    } else {
+        tb_control_rule(0, kUsbEpaCtl, kUsbBlockWrite, 0, TB_LOSE, 0);
+    }
+    const long long start = now_ms();
+    const int rc = bias_tee ? rtlsdr_set_bias_tee(dev, 1) : rtlsdr_reset_buffer(dev);
+    expect(name, tb_control_rule_matched(), "the write was lost");
+    expect(name, now_ms() - start >= kCtrlTimeoutMs + kGraceMs - 50, "after its deadline");
+    expect(name, rc == -ETIMEDOUT, "the call reports the wedge");
+    expect_wedged_and_kept(name, dev);
+}
+
+static rtlsdr_dev_t* volatile g_signal_dev;
+static volatile sig_atomic_t g_signal_rc = 1;
+
+/* rtl_sdr's and rtl_tcp's SIGINT handler: it may only make async-signal-safe calls. */
+static void
+on_stop_signal(int sig) {
+    (void)sig;
+    g_signal_rc = rtlsdr_cancel_async(g_signal_dev);
+}
+
+/* A stop from a signal handler on the reader's own thread, which is inside libusb's event handling: the cancel takes
+ * no lock and makes no libusb call, and the stream stops at once. */
+static void
+cancel_from_signal_handler(void) {
+    const char* name = "cancel_from_signal_handler";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct sigaction sa;
+    struct sigaction old;
+    DSD_MEMSET(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_stop_signal;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGUSR1, &sa, &old) != 0) {
+        abort();
+    }
+    g_signal_dev = dev;
+    g_signal_rc = 1;
+    struct reader r;
+    reader_start(&r, dev);
+    expect(name, reader_wait_samples(&r, 50), "samples");
+    const long long stop = now_ms();
+    expect(name, pthread_kill(r.thread, SIGUSR1) == 0, "signal the reader");
+    expect(name, reader_join(&r) == 0, "the reader returns 0");
+    expect(name, g_signal_rc == 0, "the handler's cancel took");
+    expect(name, r.returned_ms - stop < kHealthyStopMs, "the stop returns at once");
+    expect_no_late_samples(name, &r);
+    reader_destroy(&r);
+    (void)sigaction(SIGUSR1, &old, NULL);
+    expect(name, rtlsdr_close(dev) == 0, "close");
 }
 
 /* Device strings by index and by serial, through a handle of their own, and the open receiver's own strings. */
@@ -578,6 +679,9 @@ main(void) {
     close_during_no_device_resubmit();
     callback_paused_across_close();
     late_completion_through_other_context();
+    lost_control_in_ignored_write(0);
+    lost_control_in_ignored_write(1);
+    cancel_from_signal_handler();
 #ifdef RTLSDR_OPEN_REPORTS_WEDGE
     lost_control_at_open_fd();
 #endif
