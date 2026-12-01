@@ -115,6 +115,12 @@ static long long shared_ll_add(shared_ll* value, long long delta)
 #define AIRSPY_DRAIN_TIMEOUT_MS 6000
 #endif
 
+/* Past that deadline the drain still takes what already came back, in
+ * passes that do not wait, for as long as each pass takes some back, and at
+ * most this many: a backlog can be larger than one pass reaps (usbfs reaps
+ * a few dozen URBs per handle per pass, and a transfer can be 16 of them). */
+#define AIRSPY_DRAIN_LATE_PASSES 64
+
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
 static long long airspy_now_ms(void)
@@ -796,13 +802,15 @@ static void* transfer_threadproc(void* arg)
  * case a callback on another thread resubmitted before it saw the stop; a
  * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND. At the
  * deadline (AIRSPY_DRAIN_TIMEOUT_MS from the stop's first cancellation) a
- * completion is taken as lost for good, after one last pass that takes
- * whatever already came back while the threads were joined: the device is
- * wedged and kept, and AIRSPY_ERROR_WEDGED returned. */
+ * completion is taken as lost for good, after the passes that take whatever
+ * already came back while the threads were joined: the device is wedged and
+ * kept, and AIRSPY_ERROR_WEDGED returned. */
 static int wait_for_transfers(airspy_device_t* device, long long deadline)
 {
 	struct timeval timeout;
 	long long left;
+	int late_passes = 0;
+	int before;
 
 	while (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0)
 	{
@@ -823,12 +831,15 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 		timeout.tv_usec = (long)(left % 1000) * 1000;
 
 		cancel_transfers(device);
+		before = shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active);
 		if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
 		{
 			/* a poll that keeps failing must not spin */
 			airspy_sleep_ms();
 		}
-		if (left == 0)
+		if (left == 0 &&
+			(shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active) >= before ||
+			++late_passes >= AIRSPY_DRAIN_LATE_PASSES))
 		{
 			break;
 		}

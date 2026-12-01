@@ -345,12 +345,14 @@ slow_consumer_lost_completion(void) {
     expect_wedged(name, dev, stop.rc, "the stop returns the wedge");
 }
 
-/* The consumer returns only after the drain's deadline, and every cancelled transfer came back meanwhile: the stop's
- * last pass takes them, and the device is healthy. */
+/* The consumer returns only after the drain's deadline, and every cancelled transfer came back meanwhile, more of them
+ * than one event pass reaps: the stop's passes past the deadline take them all, and the device is healthy. */
 static void
 slow_consumer_past_deadline(void) {
     const char* name = "slow_consumer_past_deadline";
     struct airspy_device* dev = open_case(name);
+    /* more completions than one event pass takes (two per pass here) */
+    tb_set_reap_limit(2);
     pthread_mutex_lock(&g_mu);
     g_pause_at = 30;
     pthread_mutex_unlock(&g_mu);

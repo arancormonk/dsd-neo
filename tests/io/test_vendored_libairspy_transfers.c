@@ -211,8 +211,10 @@ test_pthread_attr_destroy(pthread_attr_t* attr) {
 
 /* The library source, with its heap calls and thread starts routed through the accounting above. It keeps upstream
  * style, so only the warnings it raises under the project's flags are silenced, and only for it. */
-/* The drain's deadline, kept short so a lost completion ends a case in about half a second. */
-#define AIRSPY_DRAIN_TIMEOUT_MS 500
+/* The drain's deadline, kept short so a lost completion ends a case in about a second and a half. It counts from the
+ * stop's first cancel, through the thread joins, so it leaves a loaded machine room for a join and a late
+ * cancellation (kCancelDelayMs) before a healthy drain must be done. */
+#define AIRSPY_DRAIN_TIMEOUT_MS 1500
 #define malloc                  test_malloc
 #define calloc                  test_calloc
 #define free                    test_free
