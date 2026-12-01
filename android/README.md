@@ -2125,6 +2125,26 @@ wins over the stored one and the merged record is written, and a stored obligati
 that loaded too late for that descriptor is kept for the next one, whatever the
 engine says about a descriptor it never received it with.
 
+A receiver can also stop handing back its USB transfers altogether (#963): the
+kernel lost a completion, so libusb would wait for it for ever, and Stop would
+hang in STOPPING. The vendored libraries give up after a deadline (6 s past the
+stop for the bulk stream; a control's own timeout plus 6 s) and keep that
+receiver's USB objects for the life of the process, never touching it again. The
+engine then logs one line (`RTL-SDR: the receiver stopped completing USB transfers
+(<where>); its USB connection is retired, and nothing more is read from it`, or
+`Airspy: ...`), ends the session as a receiver that stopped sending samples (a Stop
+you asked for first stays yours), never resets and reopens it in place, and
+retires the connection it took: the engine never opens that connection again, and
+an RTL-SDR's attachment owes a USB reset, as above. After the run, and before any
+session takes a connection, the broker asks the engine which published connection
+is retired (`nativeRetiredUsbFds()`) and replaces one: it closes it and opens the
+same attachment again (no prompt while permission holds), with the reset. That also
+covers a session started from settings alone, which takes the descriptor in the
+engine without the broker's take. A fresh connection that happens to get the same
+descriptor number is not retired. The kept objects cost a few MB per wedge until the
+app restarts; whether the receiver answers again depends on the device, and
+unplugging it, or a powered OTG hub, may be needed.
+
 `ANDROID_USB_BROKER_JVM` runs `UsbRequestState.kt` and the real
 `UsbSourceManager.kt` on the JVM against stubs of the USB service and its prompts.
 The request-code identity itself is checked against the Android documentation and

@@ -12262,6 +12262,53 @@ Key public headers:
     runs), `rtl_device_test_recovery_grace_started_ms()` (the monitor's own start reading, which a grace length is
     measured from) and `rtl_device_test_recovery_graces_ended()` / `_grace_result()`. Tests: `IO_RTL_USB_FD_RECOVERY`,
     `IO_RTL_FD_HELD`.
+  - A receiver that stops completing USB transfers (#963; `rtl_device.cpp`, `airspy_source.cpp`). A lost USB
+    completion leaves libusb waiting for good; the vendored librtlsdr and libairspy bound their drains and Android's
+    libusb its synchronous control wait, and a device that misses the deadline is wedged: the library keeps its handle,
+    transfers and libusb context for the life of the process and refuses every later USB operation on it
+    (`rtlsdr_is_wedged()`, `airspy_is_wedged()`, compiled only where `RTLSDR_HAS_WEDGE_QUERY` /
+    `AIRSPY_HAS_WEDGE_QUERY` exist; `rtlsdr_read_async()` returns `-ETIMEDOUT` for one). Each backend asks through one
+    helper (`rtl_usb_ctl_is_wedged()`, `device_wedged()`). RTL: `rtl_usb_note_wedge()` records it once on the device
+    (`usb_wedged`), with one error line (`... stopped completing USB transfers (<where>); its USB connection is
+    retired, and nothing more is read from it`), and retires the connection the device took (`preopened_fd`,
+    `preopened_generation`, set at the take, before the serial check): `rtl_usb_conn_retire()` keeps that publish's
+    generation (`g_preopened_usb_fd_retired_generation`) and sets the reset obligation for its descriptor, both only
+    while the host still publishes it. It is checked at the reader's return (`-ETIMEDOUT`, or the query; before the
+    exit is published and before `rtl_usb_reader_finished()` leaves a stop's return alone), at every control's end
+    (`rtl_usb_control_end()`), after the open's handle reads (`rtl_usb_open_refuse_wedged()`: the open fails with
+    `-ETIMEDOUT`, the descriptor handed back), at the retired handle's close (`rtl_usb_close_retired()`,
+    `rtl_usb_close_swapped()`, before the close and before the held marker clears) and in the stall recovery's swap
+    before any reset. Then: the session ends as the receiver's, silently (the line said why: `rtl_device_end_for_receiver()`
+    with a NULL cause), through the reader's return, which the progress monitor forces with a cancel when a control saw
+    the wedge (`rtl_usb_monitor_step()`); a user Stop that came first keeps the session's end its own; the swap fails
+    before `USBDEVFS_RESET` or a port reset (`the receiver stopped completing USB transfers`), so a wedged dongle is never
+    reset and reopened in place; no USB write reaches a retired handle at its close. `rtl_preopened_fd_take()` refuses
+    a retired publish (the open fails with `-ETIMEDOUT`, nothing held), and `rtl_device_preopened_fd_retired()` names
+    the published descriptor while its publish is retired; a fresh publish of the same number is not. A wedge seen
+    first inside `rtlsdr_close()`'s power-down is the library's alone (the handle is gone when close returns). Airspy:
+    the source records it once (`airspy_source::wedged`, `note_wedge()`) at a failed SDK call (`checked_on()`), the
+    monitor's poll (`airspy_source_running()`) and the close; from then on no rollback, restart, control or bias-tee
+    write, only the SDK's stop that joins its consumer; the monitor ends the session silently
+    (`airspy_source_wedged()`); the close retires the connection the source took (`take_fd()` keeps the publish
+    generation, `airspy_source_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`) before the held marker clears.
+    An Airspy owes no reset: the host replaces the connection. Host side: `nativeRetiredUsbFds()` in "USB broker" below.
+    Controls end at a stop's latch (#963 D3): `rtl_usb_control_begin()` refuses every USB control with `-ECANCELED`
+    from `stop_requested` (latched first by `rtl_device_stop_async()` and destroy) until a start begins another session
+    (`rtl_device_start_async()` clears it under `usb_lifecycle_lock`; the stop latches again under that lock, so a
+    stop racing a start is the new session's), so a controller still running between the stop and its join writes
+    nothing and a retune's later setters are refused too; setters between a stop and a start are refused (no caller
+    restarts a stopped USB device: production stops only to destroy). A control already admitted finishes its USB
+    operation; its retry loop (`rtl_usb_apply_with_retry()`) asks `rtl_usb_admitted_control_cancelled()` (the
+    thread's admitted device, `t_rtl_usb_admitted`) before each further attempt and gives up with `-ECANCELED`, with no
+    warning, gain rollback write or controller error line (`program_capture_frequency_and_rate()`,
+    `capture_rate_write_failed()`). The USB reader applies its scheduling roles on its own thread
+    (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then just before `rtlsdr_read_async()`, inside which
+    librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` / `DSD_NEO_CPU_USB` configure
+    (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test seams: the fake dongle's
+    wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`), `rtl_device_test_set_reader_role_hook()`, the Airspy
+    SDK double's `wedge_at` / `wedged` and the host fd build (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests:
+    `IO_RTL_USB_WEDGE`, `IO_AIRSPY_SOURCE_WEDGE_SERIAL`, `IO_AIRSPY_SOURCE_WEDGE_FD`, `IO_RTL_CAPTURE_WRITES`
+    (`hop_after_stop_latch`), `RUNTIME_RT_SCHED`.
   - A retune writes only the capture settings that changed (#782 D3; `rtl_sdr_fm.cpp` `CaptureWriteRecord`). The
     stream records, per open device, the sample rate it asked for and the one it read back, the tuner bandwidth it
     asked for, and the gain mode and manual gain it asked for (the gain that took is `dongle.gain`). The comparison is
@@ -25494,7 +25541,15 @@ release goes through `detachConnection()`: it reconciles the reset obligation (b
 native slots (`nativeSetUsbFd(-1, false)`, `nativeSetAirspyUsbFd(-1)`), and only then hands the connection back.
 `closeWhenReleased()` closes it once that connection's own descriptor is not in `nativeHeldUsbFds()`
 (`rtl_device_preopened_fd_held()`, `rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every
-50 ms, and leaks it after 10 s. The reset obligation's host side: `nativeSetUsbFd(fd, resetFirst)` →
+50 ms, and leaks it after 10 s. A connection the engine retired (#963: its receiver stopped completing USB
+transfers; IO, "A receiver that stops completing USB transfers") is never handed to another session:
+`nativeRetiredUsbFds()` (`rtl_device_preopened_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`; bound to the
+publish, so a fresh connection that reuses the number is not retired; a failed call counts as not retired, since the
+engine refuses a retired one itself) is asked by `isRetired()` after each run (`noteSessionEnded()` →
+`replaceRetired()`, unless the engine still owns the receiver) and by every `takeForSession()`, which reopens a retired
+connection even when no session took it here (a session configured from an INI input takes the descriptor natively
+without a take); both reopen through `reopen()` (close, open the same attachment, publish with its reset), the
+replacement after a session with `sessionsTaken` 0. The reset obligation's host side: `nativeSetUsbFd(fd, resetFirst)` →
 `rtl_device_publish_preopened_fd()` binds it to the descriptor it publishes; `reconcileResetOwed()` compares
 `nativeUsbResetOwed()` with the connected RTL-SDR's descriptor and records the answer on its attachment
 (`UsbResetObligations.kt`, plain Kotlin: device name, VID:PID and serial; an entry for another device under that name is
