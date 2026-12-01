@@ -22337,7 +22337,171 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
         ${_kind_upper}_LIBAIRSPY_TRANSFERS
         PROPERTIES TIMEOUT 120
     )
+
+    if(NOT TARGET dsd-neo_test_host_libusb)
+        return()
+    endif()
+
+    # The same sources as libraries on the real libusb core (see dsd-neo_test_host_libusb below), kept in upstream
+    # style and built without the project warnings, as android/third_party/CMakeLists.txt builds them.
+    set(_rtlsdr_lib dsd-neo_test_${kind}_rtlsdr_on_libusb)
+    add_library(${_rtlsdr_lib} STATIC ${rtlsdr_root}/src/librtlsdr.c)
+    # link_libraries() above sets both of these, and the interface would carry the warnings to whatever links it.
+    set_target_properties(
+        ${_rtlsdr_lib}
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        ${_rtlsdr_lib}
+        SYSTEM
+        PUBLIC ${rtlsdr_root}/include ${_libusb_include}
+    )
+    target_compile_definitions(
+        ${_rtlsdr_lib}
+        PUBLIC rtlsdr_STATIC ${_dsd_neo_usb_wedge_timing}
+    )
+    target_link_libraries(
+        ${_rtlsdr_lib}
+        PUBLIC dsd-neo_test_host_libusb
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    set(_airspy_lib dsd-neo_test_${kind}_airspy_on_libusb)
+    add_library(
+        ${_airspy_lib}
+        STATIC
+        ${airspy_src}
+        ${_airspy_dir}/iqconverter_float.c
+        ${_airspy_dir}/iqconverter_int16.c
+    )
+    set_target_properties(
+        ${_airspy_lib}
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        ${_airspy_lib}
+        SYSTEM
+        PUBLIC ${_airspy_dir} ${_libusb_include}
+    )
+    target_compile_definitions(
+        ${_airspy_lib}
+        PUBLIC ${_dsd_neo_usb_wedge_timing}
+    )
+    target_link_libraries(
+        ${_airspy_lib}
+        PUBLIC dsd-neo_test_host_libusb ${threads} m
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    foreach(_lib librtlsdr libairspy)
+        string(TOUPPER "${_lib}" _lib_upper)
+        set(_target dsd-neo_test_${kind}_${_lib}_real_libusb)
+        add_executable(${_target} io/test_vendored_${_lib}_real_libusb.c)
+        if(_lib STREQUAL "librtlsdr")
+            # The tuner drivers here, not on the library: their interface carries the project warnings.
+            target_link_libraries(${_target} PRIVATE ${_rtlsdr_lib} ${_tuners})
+        else()
+            target_link_libraries(${_target} PRIVATE ${_airspy_lib})
+        endif()
+        target_link_libraries(
+            ${_target}
+            PRIVATE dsd-neo_test_host_libusb dsd-neo_platform ${threads}
+        )
+        add_test(
+            NAME ${_kind_upper}_${_lib_upper}_REAL_LIBUSB
+            COMMAND ${_target}
+        )
+        set_tests_properties(
+            ${_kind_upper}_${_lib_upper}_REAL_LIBUSB
+            PROPERTIES TIMEOUT 180
+        )
+    endforeach()
 endfunction()
+
+# The vendored libusb core (android/third_party/libusb, with its retirement patch) for the host, with the test OS
+# backend io/usb_test_backend.c in place of linux_usbfs.c: it lists an RTL2832U and an Airspy and lets a case lose,
+# hold or delay a transfer's completion. The core runs on the POSIX event and thread shims, as on Android, so this is
+# Linux only. The deadlines are shortened so a lost completion ends a case in about a second.
+set(_dsd_neo_usb_wedge_timing
+    LIBUSB_SYNC_CONTROL_GRACE_MS=400
+    RTLSDR_DRAIN_TIMEOUT_MS=1500
+    AIRSPY_DRAIN_TIMEOUT_MS=1500
+)
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND NOT ANDROID
+    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+)
+    set(_libusb_src "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb")
+
+    # The backend is project code, built with the project warnings; libusb's own headers come in as system headers.
+    add_library(dsd-neo_test_usb_backend OBJECT io/usb_test_backend.c)
+    target_include_directories(
+        dsd-neo_test_usb_backend
+        SYSTEM
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_link_libraries(dsd-neo_test_usb_backend PRIVATE dsd-neo_platform)
+
+    add_library(
+        dsd-neo_test_host_libusb
+        STATIC
+        ${_libusb_src}/core.c
+        ${_libusb_src}/descriptor.c
+        ${_libusb_src}/hotplug.c
+        ${_libusb_src}/io.c
+        ${_libusb_src}/strerror.c
+        ${_libusb_src}/sync.c
+        ${_libusb_src}/os/events_posix.c
+        ${_libusb_src}/os/threads_posix.c
+        $<TARGET_OBJECTS:dsd-neo_test_usb_backend>
+    )
+    # link_libraries() above sets both of these, and the interface would carry the warnings to whatever links it.
+    set_target_properties(
+        dsd-neo_test_host_libusb
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb
+        SYSTEM
+        INTERFACE "${_libusb_src}"
+    )
+    target_compile_definitions(
+        dsd-neo_test_host_libusb
+        PUBLIC ${_dsd_neo_usb_wedge_timing}
+    )
+    # The backend's objects call dsd-neo_platform's clock; every executable links it after this library (linked here,
+    # it would bring the project warnings to the upstream sources that build on this one).
+    target_link_libraries(
+        dsd-neo_test_host_libusb
+        PUBLIC Threads::Threads
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    add_executable(
+        dsd-neo_test_vendored_libusb_retire
+        io/test_vendored_libusb_retire.c
+    )
+    target_link_libraries(
+        dsd-neo_test_vendored_libusb_retire
+        PRIVATE dsd-neo_test_host_libusb dsd-neo_platform
+    )
+    add_test(
+        NAME VENDORED_LIBUSB_RETIRE
+        COMMAND dsd-neo_test_vendored_libusb_retire
+    )
+    set_tests_properties(VENDORED_LIBUSB_RETIRE PROPERTIES TIMEOUT 120)
+endif()
 
 set(_dsd_neo_usb_test_threads "")
 if(NOT ANDROID AND NOT CYGWIN)

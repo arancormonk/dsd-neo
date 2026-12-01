@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * libairspy's bounded transfer drain and wedge handling (0002-libairspy-bound-the-transfer-drain.patch), the vendored
+ * Android copy (VENDORED_LIBAIRSPY_REAL_LIBUSB) and the desktop series (DESKTOP_LIBAIRSPY_REAL_LIBUSB), built as a
+ * library on the real libusb core with the vendored libusb's retirement patch, over the test backend
+ * (usb_test_backend.c). A stop, close, packing change or restart that meets a lost completion must return
+ * AIRSPY_ERROR_WEDGED in preference to any other error, within AIRSPY_DRAIN_TIMEOUT_MS of its drain, after joining the
+ * transfer and consumer threads, so no sample callback runs once it returned; a wedged device must see no further USB
+ * I/O and close must keep it. A healthy device streams, stops and closes as before.
+ */
+
+#include "usb_test_backend.h"
+
+#include <airspy.h>
+#include <airspy_commands.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/timing.h>
+#include <libusb.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct airspy_device;
+
+#ifndef AIRSPY_HAS_WEDGE_QUERY
+#error "airspy.h declares airspy_is_wedged() with 0002-libairspy-bound-the-transfer-drain.patch"
+#endif
+
+enum {
+    kDrainMs = AIRSPY_DRAIN_TIMEOUT_MS,
+    kGraceMs = LIBUSB_SYNC_CONTROL_GRACE_MS,
+    kCtrlTimeoutMs = 500, /* libairspy's LIBUSB_CTRL_TIMEOUT_MS */
+    kWaitMs = 5000,
+    kSerial = 0x12345678,
+};
+
+static int g_failures;
+
+static void
+expect(const char* name, int ok, const char* what) {
+    if (!ok) {
+        g_failures++;
+        DSD_FPRINTF(stderr, "FAIL %s: %s\n", name, what);
+    }
+}
+
+static long long
+now_ms(void) {
+    return (long long)dsd_time_monotonic_ms();
+}
+
+/* The firmware's sample rate list, which the open reads: its length, then the rates. */
+static int
+airspy_control(const struct tb_control_request* rq, unsigned char* data) {
+    static const uint32_t kRates[2] = {10000000u, 2500000u};
+    if (rq->b_request != AIRSPY_GET_SAMPLERATES) {
+        return TB_UNHANDLED;
+    }
+    if (rq->w_index == 0) {
+        const uint32_t count = 2;
+        DSD_MEMCPY(data, &count, sizeof(count));
+        return (int)sizeof(count);
+    }
+    DSD_MEMCPY(data, kRates, sizeof(kRates));
+    return (int)sizeof(kRates);
+}
+
+/* ---- the consumer's sample callback ---- */
+
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
+static int g_samples;
+static int g_pause_at; /* the callback blocks at this count until released; 0: never */
+static int g_paused;
+static int g_release;
+
+static int
+on_samples(airspy_transfer* transfer) {
+    (void)transfer;
+    pthread_mutex_lock(&g_mu);
+    g_samples++;
+    if (g_pause_at > 0 && g_samples == g_pause_at) {
+        g_paused = 1;
+        pthread_cond_broadcast(&g_cv);
+        while (!g_release) {
+            pthread_cond_wait(&g_cv, &g_mu);
+        }
+        g_paused = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+}
+
+static int
+samples(void) {
+    pthread_mutex_lock(&g_mu);
+    const int count = g_samples;
+    pthread_mutex_unlock(&g_mu);
+    return count;
+}
+
+static int
+wait_samples(int count) {
+    const long long deadline = now_ms() + kWaitMs;
+    while (samples() < count) {
+        if (now_ms() > deadline) {
+            return 0;
+        }
+        dsd_sleep_us(1000);
+    }
+    return 1;
+}
+
+static void
+release_consumer(void) {
+    pthread_mutex_lock(&g_mu);
+    g_release = 1;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* ---- cases ---- */
+
+static struct airspy_device*
+open_case(const char* name) {
+    tb_reset();
+    pthread_mutex_lock(&g_mu);
+    g_samples = 0;
+    g_pause_at = 0;
+    g_paused = 0;
+    g_release = 0;
+    pthread_mutex_unlock(&g_mu);
+    struct airspy_device* dev = NULL;
+    const int rc = airspy_open_sn(&dev, kSerial);
+    if (rc != AIRSPY_SUCCESS || !dev) {
+        DSD_FPRINTF(stderr, "%s: airspy_open_sn failed (%d)\n", name, rc);
+        abort();
+    }
+    (void)airspy_set_sample_type(dev, AIRSPY_SAMPLE_RAW);
+    expect(name, !airspy_is_wedged(dev), "a fresh device is not wedged");
+    return dev;
+}
+
+static void
+stream(const char* name, struct airspy_device* dev) {
+    const int base = samples();
+    expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_SUCCESS, "start");
+    expect(name, wait_samples(base + 20), "samples");
+}
+
+/* What a wedged device must show once the call under test returned @p rc: AIRSPY_ERROR_WEDGED, no sample callback
+ * after the return, and no further USB I/O: a second stop, a start, a packing change, a control and close each fail
+ * at once, and close keeps the device (no interface release, no handle close) and stays callable. */
+static void
+expect_wedged(const char* name, struct airspy_device* dev, int rc, const char* what) {
+    expect(name, rc == AIRSPY_ERROR_WEDGED, what);
+    expect(name, airspy_is_wedged(dev) == 1, "the device is wedged");
+    expect(name, !airspy_is_streaming(dev), "not streaming");
+    const int count = samples();
+    dsd_sleep_us(100000);
+    expect(name, samples() == count, "no sample callback after the wedge was reported");
+    const struct tb_counts before = tb_get_counts();
+    expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
+    expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
+    expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    expect(name, airspy_set_freq(dev, 100000000u) != AIRSPY_SUCCESS, "a control fails");
+    expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "close keeps the device");
+    expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "a repeated close keeps it too");
+    const struct tb_counts after = tb_get_counts();
+    expect(name, memcmp(&before, &after, sizeof(before)) == 0, "no backend operation once wedged");
+}
+
+static void
+healthy_stream_stop_close(void) {
+    const char* name = "healthy_stream_stop_close";
+    struct airspy_device* dev = open_case(name);
+    for (int run = 0; run < 2; ++run) {
+        stream(name, dev);
+        expect(name, airspy_stop_rx(dev) == AIRSPY_SUCCESS, "stop");
+        const int count = samples();
+        dsd_sleep_us(50000);
+        expect(name, samples() == count, "no sample callback after the stop");
+    }
+    expect(name, airspy_set_packing(dev, 1) == AIRSPY_SUCCESS, "a packing change on an idle device");
+    stream(name, dev);
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close stops and closes");
+    const struct tb_counts counts = tb_get_counts();
+    expect(name, counts.releases == 1 && counts.closes == 1, "interface released and handle closed");
+}
+
+/* A stop, and one cancelled transfer never comes back; in the second run the receiver-off request fails too, and the
+ * wedge must take precedence over that error. */
+static void
+lost_completion_on_stop(int receiver_off_fails) {
+    const char* name =
+        receiver_off_fails ? "lost_completion_on_stop (receiver-off fails too)" : "lost_completion_on_stop";
+    struct airspy_device* dev = open_case(name);
+    stream(name, dev);
+    if (receiver_off_fails) {
+        tb_control_rule(AIRSPY_RECEIVER_MODE, RECEIVER_MODE_OFF, -1, 0, TB_STALL, 0);
+    }
+    tb_lose_next_bulk_cancels(1);
+    const long long start = now_ms();
+    const int rc = airspy_stop_rx(dev);
+    const long long took = now_ms() - start;
+    expect(name, took >= kDrainMs - 50 && took < kDrainMs + 2000, "the drain ended at its deadline");
+    expect(name, !receiver_off_fails || tb_control_rule_matched(), "the receiver-off request failed");
+    expect_wedged(name, dev, rc, "the stop returns the wedge");
+}
+
+/* Close stops by itself and meets the lost completion: it must decide after its stop, before it frees anything. */
+static void
+close_discovers_wedge(void) {
+    const char* name = "close_discovers_wedge";
+    struct airspy_device* dev = open_case(name);
+    stream(name, dev);
+    tb_lose_next_bulk_cancels(1);
+    const int rc = airspy_close(dev);
+    const struct tb_counts counts = tb_get_counts();
+    expect(name, counts.releases == 0 && counts.closes == 0, "no interface release, no handle close");
+    expect_wedged(name, dev, rc, "close returns the wedge");
+}
+
+/* A stream that ends by itself (a resubmission refused), with a cancelled transfer lost: the packing change, and in the
+ * second run a restart, reap it first, and must return the wedge rather than free or resubmit the transfers. */
+static void
+ended_stream_with_lost_completion(int restart) {
+    const char* name =
+        restart ? "ended_stream_with_lost_completion (restart)" : "ended_stream_with_lost_completion (packing change)";
+    struct airspy_device* dev = open_case(name);
+    stream(name, dev);
+    tb_lose_next_bulk_cancels(1);
+    tb_refuse_bulk_submits_after(3, LIBUSB_ERROR_IO);
+    const long long deadline = now_ms() + kWaitMs;
+    while (airspy_is_streaming(dev) && now_ms() < deadline) {
+        dsd_sleep_us(1000);
+    }
+    expect(name, !airspy_is_streaming(dev), "the stream ended by itself");
+    const int rc = restart ? airspy_start_rx(dev, on_samples, NULL) : airspy_set_packing(dev, 1);
+    expect_wedged(name, dev, rc, restart ? "the restart returns the wedge" : "the packing change returns the wedge");
+}
+
+struct call {
+    struct airspy_device* dev;
+    int rc;
+    int done;
+    long long took_ms;
+};
+
+static void*
+set_freq_main(void* arg) {
+    struct call* call = arg;
+    const long long start = now_ms();
+    call->rc = airspy_set_freq(call->dev, 100000000u);
+    call->took_ms = now_ms() - start;
+    return NULL;
+}
+
+static void*
+stop_main(void* arg) {
+    struct call* call = arg;
+    const int rc = airspy_stop_rx(call->dev);
+    pthread_mutex_lock(&g_mu);
+    call->rc = rc;
+    call->done = 1;
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+/* A control transfer's completion is lost while streaming, with the consumer inside the application's sample callback.
+ * Once libusb retires the handle the stream ends by itself; the stop must still wait for the consumer, return the
+ * wedge, and let no sample callback run after it. */
+static void
+lost_control_with_paused_consumer(void) {
+    const char* name = "lost_control_with_paused_consumer";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+
+    tb_control_rule(AIRSPY_SET_FREQ, -1, -1, 0, TB_LOSE, 0);
+    struct call control = {dev, 0, 0, 0};
+    pthread_t controller;
+    if (pthread_create(&controller, NULL, set_freq_main, &control) != 0) {
+        abort();
+    }
+    (void)pthread_join(controller, NULL);
+    expect(name, control.rc != AIRSPY_SUCCESS, "the control fails");
+    expect(name, control.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
+    expect(name, airspy_is_wedged(dev) == 1, "the device is wedged");
+
+    struct call stop = {dev, 0, 0, 0};
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+        abort();
+    }
+    dsd_sleep_us(150000);
+    pthread_mutex_lock(&g_mu);
+    const int stopped_early = stop.done;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, !stopped_early, "the stop waits for the consumer");
+    release_consumer();
+    (void)pthread_join(stopper, NULL);
+    expect_wedged(name, dev, stop.rc, "the stop returns the wedge");
+}
+
+/* A control of the open is lost: the firmware's sample rate read, or (by serial) the serial string read. The open
+ * returns AIRSPY_ERROR_WEDGED, leaves the device pointer NULL and keeps the device: no interface release or handle
+ * close. */
+static void
+lost_control_at_open(int serial_read) {
+    const char* name = serial_read ? "lost_control_at_open (serial read)" : "lost_control_at_open (sample rates)";
+    tb_reset();
+    if (serial_read) {
+        tb_control_rule(LIBUSB_REQUEST_GET_DESCRIPTOR, (LIBUSB_DT_STRING << 8) | 3, -1, 1, TB_LOSE, 0);
+    } else {
+        tb_control_rule(AIRSPY_GET_SAMPLERATES, -1, -1, 1, TB_LOSE, 0);
+    }
+    struct airspy_device* dev = (struct airspy_device*)&g_mu; /* any non-NULL value */
+    const long long start = now_ms();
+    const int rc = airspy_open_sn(&dev, kSerial);
+    expect(name, now_ms() - start >= kGraceMs - 50, "after the lost control's deadline");
+    expect(name, tb_control_rule_matched(), "the control was lost");
+    expect(name, rc == AIRSPY_ERROR_WEDGED, "the open reports the wedge");
+    expect(name, dev == NULL, "no device returned");
+    const struct tb_counts counts = tb_get_counts();
+    expect(name, counts.releases == 0 && counts.closes == 0, "no interface release, no handle close");
+}
+
+int
+main(void) {
+    tb_set_control_handler(TB_AIRSPY, airspy_control);
+    tb_start();
+    healthy_stream_stop_close();
+    lost_completion_on_stop(0);
+    lost_completion_on_stop(1);
+    close_discovers_wedge();
+    ended_stream_with_lost_completion(0);
+    ended_stream_with_lost_completion(1);
+    lost_control_with_paused_consumer();
+    lost_control_at_open(0);
+    lost_control_at_open(1);
+    tb_stop();
+    if (g_failures != 0) {
+        DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);
+        return 1;
+    }
+    return 0;
+}
