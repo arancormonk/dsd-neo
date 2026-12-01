@@ -6848,6 +6848,11 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
     const uint32_t ask_hz = capture_snapshot_restore_rate_hz(snapshot);
     *out_written_hz = ask_hz;
     int rc = device->set_sample_rate(rtl_device_handle, ask_hz, out_written_hz);
+    if (rc == -ECANCELED) {
+        /* The session's stop refused it (#963 D3): nothing more is written or read back. */
+        *out_actual = 0;
+        return rc;
+    }
     *out_actual = device->get_sample_rate(rtl_device_handle);
     const bool restored = rc == 0 && *out_actual > 0 && (uint32_t)*out_actual == snapshot->dongle_rate_hz;
     const uint32_t programmed_hz = capture_snapshot_programmed_rate_hz(snapshot);
@@ -6883,6 +6888,19 @@ controller_restore_refused_step(int replan_refusal) {
  * @return 0 when the device took the capture frequency and rate back (or none is open); otherwise the return code of
  * the first of the two calls it refused, of the capture correction for the rate it then reports, or of a rate chain
  * that rate cannot run, after which the device can still run the capture the retune programmed. */
+/* A refused retune's restore that the session's stop cancelled (#963 D3): the rate chain stays on the capture
+ * restore_capture_settings() put back, the I/Q rate step follows it (turned off, silently, when it cannot), and nothing
+ * more is written, read back or judged. Returns -ECANCELED, which wins over any other step's failure, so the stop, not
+ * a device failure, ends the session. */
+static int
+controller_restore_cancelled(void) {
+    if (rate_chain_sync_step() != 0) {
+        dsd_live_iq_step_disable(&demod.live_iq_step);
+    }
+    stream_refresh_watermark_for_current_rate();
+    return -ECANCELED;
+}
+
 static int
 controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint32_t center_freq_hz) {
     restore_capture_settings(previous);
@@ -6893,11 +6911,12 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         return controller_restore_refused_step(kCaptureRefusalNone);
     }
     const int frequency_rc = device->set_frequency(rtl_device_handle, previous->dongle_frequency_hz);
+    if (frequency_rc == -ECANCELED) {
+        return controller_restore_cancelled();
+    }
     if (frequency_rc != 0) {
-        if (frequency_rc != -ECANCELED) {
-            LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
-                      frequency_rc);
-        }
+        LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
+                  frequency_rc);
     } else {
         capture_writes_note_frequency();
     }
@@ -6905,6 +6924,9 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
     uint32_t programmed_hz = 0U;
     int actual = 0;
     const int rate_rc = capture_write_restore_rate(device, previous, &programmed_hz, &actual);
+    if (rate_rc == -ECANCELED) {
+        return controller_restore_cancelled();
+    }
     uint32_t capture_rate_hz = previous->dongle_rate_hz;
     int correction_rc = 0;
     int refusal = kCaptureRefusalNone;
@@ -6916,6 +6938,9 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         const CaptureReadback rb = {center_freq_hz, previous->dongle_frequency_hz, capture_rate_hz, programmed_hz,
                                     (uint32_t)actual};
         correction_rc = apply_actual_capture_rate(&rb, &capture_rate_hz, &refusal);
+        if (correction_rc == -ECANCELED) {
+            return controller_restore_cancelled();
+        }
     }
     const int step_rc =
         controller_restore_refused_step(refusal == kCaptureRefusalCorrection ? kCaptureRefusalNone : refusal);
