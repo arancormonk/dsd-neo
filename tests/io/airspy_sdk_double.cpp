@@ -271,6 +271,9 @@ airspy_set_rf_bias(airspy_device*, uint8_t value) {
     if (refused_by_wedge(WEDGE_BIAS)) {
         return AIRSPY_ERROR_LIBUSB;
     }
+    if (failure == 5) {
+        return AIRSPY_ERROR_LIBUSB;
+    }
     bias = value;
     return 0;
 }

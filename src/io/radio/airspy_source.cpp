@@ -563,8 +563,9 @@ airspy_source_controls(airspy_source* s, const dsd_airspy_config* config) {
     if (rc == 0) {
         s->config = *config;
     } else if (note_wedge(s, "controls") || controls(s, &s->config) != 0) {
-        /* A retired device is not written again: its stop is the SDK's join alone. */
-        (void)airspy_stop_rx(s->device);
+        /* A retired device is not written again: its stop is the SDK's join alone. The stop can be what first finds
+         * the device retired (#963 D5), so its result is checked while the source still holds the device. */
+        (void)checked_on(s, airspy_stop_rx(s->device), "stop after failed controls");
         s->started = false;
     }
     return rc;

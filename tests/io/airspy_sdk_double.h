@@ -55,7 +55,7 @@ extern int stops;
 extern int closes;
 extern int opens;
 /* Injected failure: 1 the open, 2 the receive start (after it submitted transfers), 3 every frequency
-   change, 4 a frequency change to a new value. */
+   change, 4 a frequency change to a new value, 5 every bias tee write (an ordinary control failure, no wedge). */
 extern int failure;
 extern uint32_t frequency;
 extern uint32_t rate;

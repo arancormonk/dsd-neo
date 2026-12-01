@@ -190,6 +190,30 @@ test_monitor_poll_finds_a_wedge() {
     close_retired(s, 1);
 }
 
+/* A control change and its rollback both fail for ordinary reasons, and the cleanup's stop is what first finds the
+ * device retired: recorded there, with one wedge line after the two control failures, the stream stopped, and the
+ * close writes nothing more (no bias tee). */
+void
+test_controls_cleanup_stop_finds_a_wedge() {
+    airspy_source* s = open_started();
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    cfg.bias_tee = 1;
+    cfg.vga_gain = cfg.vga_gain == 5 ? 6 : 5;
+    failure = 5;
+    wedge_at = WEDGE_STOP;
+    CHECK(airspy_source_controls(s, &cfg) != 0);
+    failure = 0;
+    std::vector<std::string> errors = errors_take();
+    CHECK(errors.size() == 3U);
+    CHECK(errors[0].find("stopped completing USB transfers") == std::string::npos);
+    CHECK(errors[1].find("stopped completing USB transfers") == std::string::npos);
+    CHECK(errors[2].find("stopped completing USB transfers") != std::string::npos
+          && errors[2].find("stop after failed controls") != std::string::npos);
+    CHECK(airspy_source_wedged(s) == 1 && !airspy_source_running(s));
+    close_retired(s, 0);
+}
+
 /* A wedge libairspy first meets inside its close: the close reports it and keeps the device; the adapter records it
  * once, after the healthy bias-tee write, and retires the connection before the held marker clears. */
 void
@@ -285,6 +309,7 @@ main() {
     test_controls_wedge();
     test_monitor_poll_finds_a_wedge();
     test_close_reports_wedge();
+    test_controls_cleanup_stop_finds_a_wedge();
     test_healthy_close();
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
     test_open_reports_wedge();
