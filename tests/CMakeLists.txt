@@ -22027,6 +22027,26 @@ if(DSD_HAS_RADIO)
     )
     set_tests_properties(IO_RTL_USB_FD_RECOVERY PROPERTIES TIMEOUT 120)
 
+    # #963: an RTL-SDR whose USB transfers stop completing, over the fake dongle, its reader seam and the descriptor
+    # seams: controls closed from a stop's latch and a retry loop that stops there, the stop latch tied to its session,
+    # the wedge recorded once wherever it is seen first, the connection retired and owing a reset, the session ending,
+    # no in-place recovery, and the USB scheduling role on the reader thread.
+    add_executable(dsd-neo_test_io_rtl_usb_wedge io/test_io_rtl_usb_wedge.cpp)
+    target_include_directories(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+    )
+    target_compile_definitions(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    )
+    target_link_libraries(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core ${LIBS}
+    )
+    add_test(NAME IO_RTL_USB_WEDGE COMMAND dsd-neo_test_io_rtl_usb_wedge)
+    set_tests_properties(IO_RTL_USB_WEDGE PROPERTIES TIMEOUT 120)
+
     # Issue #782 D3: a retune writes only the capture settings that changed. The stream's
     # programming on a whole fake dongle: same-rate hops write the frequency alone and run the
     # rate read back, a quantized rate or a nearest gain is never rewritten, a changed rate is

@@ -198,6 +198,20 @@ void rtl_device_publish_preopened_fd(int sys_fd, int reset_first);
 int rtl_device_preopened_fd_reset_owed(void);
 
 /**
+ * @brief The published descriptor when its connection is retired, or -1 (#963).
+ *
+ * A dongle that stopped completing USB transfers (librtlsdr retired its handle: a bulk drain or a synchronous control
+ * missed its deadline) retires the connection the host published at the descriptor's take, while the host still
+ * publishes it. The engine never opens a retired connection again, and its dongle owes a USB reset
+ * (rtl_device_preopened_fd_reset_owed()). Bound to that publish, not to the descriptor's number: a fresh connection
+ * published with the same number is not retired. The Android host replaces a retired connection before the next
+ * session takes it. Takes the slot's short lock.
+ *
+ * @return The descriptor, or -1.
+ */
+int rtl_device_preopened_fd_retired(void);
+
+/**
  * @brief Whether this build can open a device from a pre-opened descriptor.
  *
  * Requires Android and a librtlsdr providing `rtlsdr_open_fd()`. Where this is 0,

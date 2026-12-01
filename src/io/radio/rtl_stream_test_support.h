@@ -593,11 +593,23 @@ typedef struct rtl_device_test_usb_dongle {
     /* Called first by every op, from the thread making it, before its fault is checked. */
     void (*on_op)(void* ctx, int op);
     void* on_op_ctx;
+    /* RTL_TEST_DONGLE_* + 1 (0: never): the dongle stops completing USB transfers at that op, once it was made
+     * wedge_after_calls times before, as librtlsdr retires a device whose transfer missed its deadline: that op and
+     * every one after it but the close is refused, and counted in calls_while_wedged
+     * (rtl_device_test_usb_dongle_wedge()). */
+    int wedge_on_op;
+    int wedge_after_calls;
+    int calls_while_wedged;
 } rtl_device_test_usb_dongle;
 
 /* Route rtlsdr_open() and every librtlsdr control to @p fake (NULL restores librtlsdr). Install while no device is
- * open. */
+ * open; installing clears the wedge below. */
 void rtl_device_test_usb_dongle_install(rtl_device_test_usb_dongle* fake);
+/* The installed fake dongle stops (@p wedged 1) completing USB transfers, as librtlsdr's wedged device: every op but
+ * the close is refused from now on, and rtlsdr_is_wedged() reports it, on every thread; or resumes (0). Whether it is
+ * wedged now. */
+void rtl_device_test_usb_dongle_wedge(int wedged);
+int rtl_device_test_usb_dongle_wedged(void);
 /* Arm the USB reader seam for the next rtl_device_start_async(): the reader streams, delivering nothing, until a cancel
  * reaches it, as rtl_device_test_usb_stream_start()'s does, and a reader restarted by a recovery streams again. Detach
  * after the device is destroyed. */

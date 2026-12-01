@@ -6235,7 +6235,10 @@ static int
 capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uint32_t capture_rate_hz,
                           const CaptureSettingsSnapshot* previous, int rc, int* out_refusal) {
     capture_writes_forget_tuning();
-    LOG_ERROR("Failed to apply the device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+    /* A USB control refused after the session's stop latched is no failure to report (#963 D3). */
+    if (rc != -ECANCELED) {
+        LOG_ERROR("Failed to apply the device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+    }
     int actual = rtl_device_get_sample_rate(rtl_device_handle);
     if (actual > 0) {
         const dsd_rate_plan_backend backend = rate_chain_backend();
@@ -6375,7 +6378,10 @@ program_capture_frequency_and_rate(uint32_t center_freq_hz, const CaptureSetting
     if (rc != 0) {
         capture_writes_forget_tuning();
         restore_capture_settings(&previous);
-        LOG_ERROR("Failed to apply the device center frequency %u Hz (rc=%d).\n", programmed.capture_freq_hz, rc);
+        /* A USB control refused after the session's stop latched is no failure to report (#963 D3). */
+        if (rc != -ECANCELED) {
+            LOG_ERROR("Failed to apply the device center frequency %u Hz (rc=%d).\n", programmed.capture_freq_hz, rc);
+        }
         return rc;
     }
     capture_writes_note_frequency();

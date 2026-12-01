@@ -78,7 +78,9 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_ring.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/stream_notice_hooks.h>
+#include <errno.h>
 #include <memory>
 #include "dsd-neo/core/opts_fwd.h"
 #include "rtl_replay_device.h"
@@ -459,6 +461,37 @@ test_failed_frequency_rewrites_rate(void) {
     expect_capture_at(r, hop(kHopsHz[1]), kHopsHz[1], r.start.capture_rate_hz, 0);
     writes w = writes_since(r, mark);
     assert(w.rate == 1 && w.bandwidth == 1);
+    rig_close(r);
+}
+
+/* Error lines logged while it is installed (count_errors()). */
+std::atomic<int> g_error_lines{0};
+
+void
+count_errors(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)text;
+    (void)ctx;
+    if (level == LOG_LEVEL_ERROR) {
+        g_error_lines.fetch_add(1);
+    }
+}
+
+/* #963 D3: once the session's stop latched, a retune the controller still runs writes nothing to the dongle and logs
+ * no failure: the refusal is the stop's, not the device's. */
+void
+test_hop_after_stop_latch_is_quiet(void) {
+    rig r;
+    rig_open(r, kTunerR820T);
+    (void)rtl_device_stop_async(r.dev);
+    const writes mark = writes_now(r);
+    g_error_lines.store(0);
+    dsd_neo_log_set_tap(count_errors, nullptr);
+    const rtl_stream_test_capture_result refused = hop(kHopsHz[0], 30000);
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    assert(refused.rc == -ECANCELED);
+    const writes w = writes_since(r, mark);
+    assert(w.freq == 0 && w.rate == 0 && w.bandwidth == 0 && gain_writes(w) == 0);
+    assert(g_error_lines.load() == 0);
     rig_close(r);
 }
 
@@ -1614,6 +1647,7 @@ main(int argc, char** argv) {
         {"failed_gain", test_failed_gain_rewritten},
         {"failed_rate", test_failed_rate_rewritten},
         {"failed_frequency", test_failed_frequency_rewrites_rate},
+        {"hop_after_stop_latch", test_hop_after_stop_latch_is_quiet},
         {"ppm", test_ppm_change_rewrites},
         {"offset_tuning", test_offset_tuning_change_rewrites},
         {"readback", test_readback_disagreeing_rewrites},

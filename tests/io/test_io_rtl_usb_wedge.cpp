@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * #963: an RTL-SDR whose USB transfers stop completing, over the fake dongle, its USB reader seam and the Android
+ * descriptor seams (nothing reaches a real descriptor). The fake dongle's wedge stands for librtlsdr's: every op after
+ * it is refused and rtlsdr_is_wedged() reports it; the reader seam returns -ETIMEDOUT as rtlsdr_read_async() does for
+ * transfers that never came back.
+ *
+ * - D3: no USB control is admitted from a stop's latch until a start begins another session (the controller runs on
+ *   until its join), a control already admitted stops retrying at the latch, and the latch is the session's: after
+ *   stop and start, a reader that gives up ends the session as the receiver's, not as a user Stop.
+ * - D5: a wedge is recorded once, with one error line, wherever it is seen first (the reader's return, a control, the
+ *   open's serial check, the close, the stall recovery), against the connection the device took: that connection is
+ *   retired (never opened again; a fresh one with the same descriptor number is) and its dongle owes a USB reset. The
+ *   session ends as the receiver's unless the user's Stop came first, and no recovery resets and reopens in place.
+ * - D7: the reader thread applies DONGLE, then the USB role's own settings, before it reads, every time it starts.
+ */
+
+#include <assert.h>
+#include <atomic>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/io/rtl_device.h>
+#include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/input_ring.h>
+#include <dsd-neo/runtime/log.h>
+#include <errno.h>
+#include <memory>
+#include <mutex>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <thread>
+#include <vector>
+#include "rtl_select_driver.h"
+#include "rtl_stream_test_support.h"
+#include "rtl_usb_identity.h"
+
+struct rtl_device;
+
+extern "C" void rtl_device_test_set_open_fd_failure_hook(int (*hook)(int));
+extern "C" void rtl_device_test_set_fd_serial_descriptor_hook(int (*hook)(int, unsigned char*, int));
+
+// LLVM 22+ misclassifies these runtime test oracles as compile-time assertions.
+// NOLINTBEGIN(cert-dcl03-c,misc-static-assert)
+
+namespace {
+
+/* No silence verdict unless a test asks for one (the stall recovery's); the monitor samples every 20 ms. */
+constexpr uint32_t kQuietLimitMs = 60000U;
+constexpr uint32_t kStallLimitMs = 300U;
+constexpr uint32_t kPeriodMs = 20U;
+constexpr uint64_t kWaitMs = 5000U;
+constexpr int kFd = 41;
+constexpr const char* kWedgeLine = "stopped completing USB transfers";
+
+/* ---- Descriptor seams ---- */
+
+std::atomic<int> g_resets{0};
+std::atomic<int> g_opens{0};
+
+int
+fake_fd_reset(int fd) {
+    (void)fd;
+    g_resets.fetch_add(1);
+    return 0;
+}
+
+/* A positive answer opens the fake dongle as the device behind the descriptor. */
+int
+fake_open_fd(int fd) {
+    (void)fd;
+    g_opens.fetch_add(1);
+    return 1;
+}
+
+int
+fake_fd_identity(int fd, rtl_usb_identity* out) {
+    (void)fd;
+    out->vid = 0x0bda;
+    out->pid = 0x2838;
+    DSD_SNPRINTF(out->manufacturer, sizeof out->manufacturer, "%s", "Realtek");
+    DSD_SNPRINTF(out->product, sizeof out->product, "%s", "RTL2838UHIDIR");
+    DSD_SNPRINTF(out->serial, sizeof out->serial, "%s", "00000001");
+    return 0;
+}
+
+/* The serial "00000001" as GET_DESCRIPTOR returns it through the descriptor. */
+int
+fake_serial_descriptor(int fd, unsigned char* buf, int size) {
+    (void)fd;
+    const char* serial = "00000001";
+    const int n = 2 + 2 * (int)strlen(serial);
+    assert(size >= n);
+    buf[0] = (unsigned char)n;
+    buf[1] = 0x03;
+    for (int i = 0; serial[i] != '\0'; ++i) {
+        buf[2 + 2 * i] = (unsigned char)serial[i];
+        buf[3 + 2 * i] = 0;
+    }
+    return n;
+}
+
+/* The opened handle's strings: reading them wedges the dongle, as a control that missed its deadline does. */
+int
+wedging_usb_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, char* serial) {
+    (void)dev;
+    (void)manufacturer;
+    (void)product;
+    (void)serial;
+    rtl_device_test_usb_dongle_wedge(1);
+    return -1;
+}
+
+const rtl_select_driver_ops k_wedging_ops = {nullptr, nullptr, wedging_usb_strings};
+
+/* ---- Log tap: the error lines, apart ---- */
+
+struct log_capture {
+    std::mutex lock;
+    std::vector<std::string> errors;
+};
+
+log_capture g_log;
+
+void
+capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    if (level != LOG_LEVEL_ERROR) {
+        return;
+    }
+    auto* log = static_cast<log_capture*>(ctx);
+    const std::lock_guard<std::mutex> guard(log->lock);
+    log->errors.emplace_back(text != nullptr ? text : "");
+}
+
+std::vector<std::string>
+errors_take(void) {
+    const std::lock_guard<std::mutex> guard(g_log.lock);
+    std::vector<std::string> out;
+    out.swap(g_log.errors);
+    return out;
+}
+
+/* Exactly one error line, the wedge's, naming @p when. */
+void
+expect_one_wedge_line(const char* when) {
+    const std::vector<std::string> errors = errors_take();
+    if (errors.size() != 1U || errors[0].find(kWedgeLine) == std::string::npos
+        || errors[0].find(when) == std::string::npos) {
+        DSD_FPRINTF(stderr, "expected one wedge line (%s), got %zu:\n", when, errors.size());
+        for (const std::string& e : errors) {
+            DSD_FPRINTF(stderr, "  %s", e.c_str());
+        }
+        assert(false);
+    }
+}
+
+/* ---- Session ---- */
+
+void
+reset_session(void) {
+    dsd_input_failure_clear();
+    dsd_exitflag_store(0);
+}
+
+int
+wait_receiver_ended(void) {
+    for (uint64_t waited = 0; waited < kWaitMs; ++waited) {
+        if (dsd_input_failure_receiver_ended() != 0) {
+            return 1;
+        }
+        dsd_sleep_ms(1);
+    }
+    return 0;
+}
+
+void
+expect_receiver_ending(int native_code) {
+    assert(wait_receiver_ended() == 1);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE);
+    assert(failure.native_code == native_code);
+}
+
+template <typename Done>
+void
+wait_until(Done done) {
+    for (uint64_t waited = 0; waited < kWaitMs && !done(); ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(done());
+}
+
+/* ---- A device opened from the descriptor, its controller played by the test ---- */
+
+unsigned char g_buffer[16384];
+const int k_gains[] = {-10, 15, 40, 65, 90, 115, 140, 165, 190, 215, 240, 290, 340, 420};
+
+void
+dongle_init(rtl_device_test_usb_dongle* dongle) {
+    DSD_MEMSET(dongle, 0, sizeof *dongle);
+    dongle->tuner.tuner_type = 1; /* E4000 */
+    dongle->gain.gain_count = (int)(sizeof k_gains / sizeof k_gains[0]);
+    DSD_MEMCPY(dongle->gain.gains, k_gains, sizeof k_gains);
+}
+
+struct posts {
+    std::atomic<int> count{0};
+};
+
+void
+note_post(void* ctx) {
+    static_cast<posts*>(ctx)->count.fetch_add(1);
+}
+
+struct rig {
+    std::unique_ptr<input_ring_state> ring;
+    std::unique_ptr<rtl_device_test_usb_dongle> dongle = std::make_unique<rtl_device_test_usb_dongle>();
+    rtl_device* dev = nullptr;
+    posts posted;
+};
+
+/* Open the device from the published descriptor and configure it; started too unless @p start is 0. */
+void
+rig_open(rig& r, int start = 1) {
+    r.ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(r.ring.get(), 1U << 18) == 0);
+    dongle_init(r.dongle.get());
+    rtl_device_test_usb_dongle_install(r.dongle.get());
+    rtl_device_publish_preopened_fd(kFd, 0);
+    r.dev = rtl_device_create(0, r.ring.get());
+    assert(r.dev != nullptr);
+    assert(rtl_device_preopened_fd_held() == kFd);
+    assert(rtl_device_set_frequency(r.dev, 851012500U) == 0);
+    assert(rtl_device_set_sample_rate(r.dev, 1536000U) == 0);
+    rtl_device_set_recovery_callback(r.dev, note_post, &r.posted);
+    rtl_device_test_usb_stream_attach();
+    reset_session();
+    (void)errors_take();
+    if (start) {
+        assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    }
+}
+
+void
+rig_close(rig& r) {
+    if (r.dev != nullptr) {
+        rtl_device_destroy(r.dev);
+        r.dev = nullptr;
+    }
+    rtl_device_test_usb_stream_detach();
+    rtl_device_test_usb_dongle_install(nullptr);
+    assert(r.dongle->open_handles == 0);
+    assert(r.dongle->stale_handle_calls == 0);
+    assert(rtl_device_preopened_fd_held() == -1);
+    input_ring_destroy(r.ring.get());
+    rtl_device_set_preopened_fd(-1);
+    reset_session();
+    (void)errors_take();
+}
+
+rtl_device_test_usb_swap_state
+swap_state(const rig& r) {
+    rtl_device_test_usb_swap_state st{};
+    rtl_device_test_usb_swap_state_get(r.dev, &st);
+    return st;
+}
+
+/* The connection the device took is retired and its dongle owes a reset; the engine refuses to open it again. */
+void
+expect_connection_retired(void) {
+    assert(rtl_device_preopened_fd_retired() == kFd);
+    assert(rtl_device_preopened_fd_reset_owed() == kFd);
+    auto ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(ring.get(), 1U << 16) == 0);
+    const int opens = g_opens.load();
+    dsd_input_failure_clear();
+    assert(rtl_device_create(0, ring.get()) == nullptr);
+    assert(g_opens.load() == opens && rtl_device_preopened_fd_held() == -1);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+    const std::vector<std::string> errors = errors_take();
+    assert(errors.size() == 1U && errors[0].find("is not opened again") != std::string::npos);
+    input_ring_destroy(ring.get());
+}
+
+/* ---- D7 ---- */
+
+struct roles {
+    std::mutex lock;
+    std::vector<std::string> seen;
+    std::vector<std::thread::id> threads;
+};
+
+void
+note_role(const char* role, void* ctx) {
+    auto* r = static_cast<roles*>(ctx);
+    const std::lock_guard<std::mutex> guard(r->lock);
+    r->seen.emplace_back(role);
+    r->threads.push_back(std::this_thread::get_id());
+}
+
+/* B7: the reader thread takes DONGLE, then the USB role's own settings, before it reads; a reader restarted on a new
+ * device does again (the role is no longer applied once per process, on whichever thread ran the first callback). */
+void
+test_reader_applies_the_usb_role(void) {
+    roles seen;
+    rtl_device_test_set_reader_role_hook(note_role, &seen);
+    for (int round = 0; round < 2; ++round) {
+        rig r;
+        rig_open(r);
+        wait_until([&] {
+            const std::lock_guard<std::mutex> guard(seen.lock);
+            return seen.seen.size() >= 2U * (size_t)(round + 1);
+        });
+        rig_close(r);
+    }
+    rtl_device_test_set_reader_role_hook(nullptr, nullptr);
+    const std::lock_guard<std::mutex> guard(seen.lock);
+    assert(seen.seen.size() == 4U);
+    for (size_t i = 0; i < 4U; i += 2U) {
+        assert(seen.seen[i] == "DONGLE" && seen.seen[i + 1U] == "USB");
+        assert(seen.threads[i] == seen.threads[i + 1U] && seen.threads[i] != std::this_thread::get_id());
+    }
+}
+
+/* ---- D3 ---- */
+
+std::atomic<int> g_stop_latched{0};
+
+void
+note_stop_latched(rtl_device* dev, void* ctx) {
+    (void)dev;
+    (void)ctx;
+    g_stop_latched.store(1);
+}
+
+/* D3, r3 #10: a controller paused between two setters of one retune, a stop latching meanwhile: the second setter is
+ * refused untouched, and so is every setter until the controller's join (the stop has returned by then). A start
+ * begins another session, whose controls are admitted again. */
+void
+test_stop_latch_closes_controls(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == 0);
+    g_stop_latched.store(0);
+    rtl_device_test_set_stop_latched_hook(note_stop_latched, nullptr);
+    std::thread stopper([&] { assert(rtl_device_stop_async(r.dev) == 0); });
+    wait_until([] { return g_stop_latched.load() != 0; });
+    const int rate_calls = r.dongle->calls[RTL_TEST_DONGLE_RATE];
+    assert(rtl_device_set_sample_rate(r.dev, 2048000U) == -ECANCELED);
+    stopper.join();
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
+    assert(rtl_device_set_gain(r.dev, 240) == -ECANCELED);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_RATE] == rate_calls);
+    assert(dsd_input_failure_receiver_ended() == 0 && errors_take().empty());
+    /* Another session. */
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == 0);
+    rig_close(r);
+}
+
+struct latch_in_op {
+    rtl_device* dev = nullptr;
+    std::atomic<int> latched{0};
+    std::thread stopper;
+};
+
+void
+note_latched(rtl_device* dev, void* ctx) {
+    (void)dev;
+    static_cast<latch_in_op*>(ctx)->latched.store(1);
+}
+
+/* The first frequency write, while the control holds the USB lock, has a stop latch from another thread before it is
+ * refused: as a stop landing between two attempts of the retune's retry loop. */
+void
+latch_on_first_frequency(void* ctx, int op) {
+    auto* l = static_cast<latch_in_op*>(ctx);
+    if (op != RTL_TEST_DONGLE_FREQ || l->stopper.joinable()) {
+        return;
+    }
+    l->stopper = std::thread([l] { (void)rtl_device_stop_async(l->dev); });
+    wait_until([l] { return l->latched.load() != 0; });
+}
+
+/* D3: an admitted control's retry loop gives up at the latch, after the attempt in progress: one write, not the
+ * policy's ten, and no warning, retry log or recovery request. The same refusal without a stop retries. */
+void
+test_retry_loop_stops_at_the_latch(void) {
+    rig r;
+    rig_open(r);
+    r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_from_call = 1;
+    const int before = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
+    assert(rtl_device_set_frequency(r.dev, 852000000U) != 0);
+    const int unstopped = r.dongle->calls[RTL_TEST_DONGLE_FREQ] - before;
+    assert(unstopped > 1);
+
+    latch_in_op l;
+    l.dev = r.dev;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l);
+    r.dongle->on_op = latch_on_first_frequency;
+    r.dongle->on_op_ctx = &l;
+    const int from = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] - from == 1);
+    l.stopper.join();
+    r.dongle->on_op = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(r.posted.count.load() == 0 && errors_take().empty());
+    rig_close(r);
+}
+
+/* r3 #10: after stop and start, the old stop's latch is gone: a reader that then gives up for good ends the session as
+ * the receiver's, which a user Stop would have kept silent. */
+void
+test_restart_then_wedge_is_the_receivers(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(swap_state(r).stop_requested == 0);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    rtl_device_test_usb_stream_return(-ETIMEDOUT);
+    expect_receiver_ending(-ETIMEDOUT);
+    expect_one_wedge_line("its transfers did not come back");
+    rig_close(r);
+}
+
+/* ---- D5 ---- */
+
+/* The reported case: the user's Stop finds the receiver wedged. The wedge is recorded before the reader's return is
+ * left alone as a stop's: one line, the connection retired and owing a reset, the session ended by the Stop (not as
+ * the receiver's). The close makes no USB write to the retired handle, and only then hands the descriptor back. The
+ * engine refuses the retired connection; a fresh one with the same number opens, reset first. */
+void
+test_user_stop_finds_a_wedge(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    rtl_device_test_usb_dongle_wedge(1);
+    const int refused = r.dongle->calls_while_wedged;
+    assert(rtl_device_stop_async(r.dev) == 0);
+    expect_one_wedge_line("its transfers did not come back");
+    assert(rtl_device_preopened_fd_held() == kFd && rtl_device_preopened_fd_reset_owed() == kFd);
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    assert(r.dongle->calls_while_wedged == refused);
+    assert(dsd_input_failure_receiver_ended() == 0);
+    assert(rtl_device_preopened_fd_held() == -1);
+    expect_connection_retired();
+    rig_close(r);
+
+    /* A fresh connection the host publishes with the same number is not retired, and its open resets it first. */
+    rig fresh;
+    fresh.ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(fresh.ring.get(), 1U << 16) == 0);
+    dongle_init(fresh.dongle.get());
+    rtl_device_test_usb_dongle_install(fresh.dongle.get());
+    rtl_device_publish_preopened_fd(kFd, 1);
+    assert(rtl_device_preopened_fd_retired() == -1);
+    const int resets = g_resets.load();
+    fresh.dev = rtl_device_create(0, fresh.ring.get());
+    assert(fresh.dev != nullptr && g_resets.load() == resets + 1);
+    rig_close(fresh);
+}
+
+/* Transfers that never came back while streaming: the reader returns -ETIMEDOUT and the session ends as the
+ * receiver's, with the one wedge line (no second "reader stopped" line). */
+void
+test_bulk_wedge_ends_the_session(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    rtl_device_test_usb_stream_return(-ETIMEDOUT);
+    expect_receiver_ending(-ETIMEDOUT);
+    expect_one_wedge_line("its transfers did not come back");
+    assert(r.posted.count.load() == 0);
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_connection_retired();
+    rig_close(r);
+}
+
+/* A control that wedges the receiver while it streams: the control stops retrying, the wedge is recorded at once, and
+ * the progress monitor makes the reader return, whose return ends the session as the receiver's. */
+void
+test_control_wedge_ends_the_session(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
+    const int before = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ECANCELED);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] == before);
+    assert(rtl_device_preopened_fd_retired() == kFd);
+    expect_receiver_ending(-ETIMEDOUT);
+    wait_until([&] { return rtl_device_test_usb_stream_reader_exited(r.dev) != 0; });
+    expect_one_wedge_line("a control did not complete");
+    rig_close(r);
+}
+
+/* A stall whose recovery finds the receiver wedged: the old handle is closed as it is, and the dongle is neither reset
+ * nor reopened in place; the recovery fails and the session ends, with the one wedge line only. */
+void
+test_wedge_is_never_recovered_in_place(void) {
+    rtl_device_test_set_progress_limit_ms(kStallLimitMs);
+    rig r;
+    rig_open(r);
+    assert(rtl_device_usb_recovery_eligible(r.dev) == 1);
+    wait_until([&] { return r.posted.count.load() >= 1; });
+    rtl_device_test_usb_dongle_wedge(1);
+    const int resets = g_resets.load();
+    const int opens = g_opens.load();
+    assert(rtl_device_usb_recovery_take(r.dev) == 1);
+    char why[256] = "";
+    const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
+    assert(rc == -ETIMEDOUT && strstr(why, kWedgeLine) != nullptr);
+    rtl_device_usb_recovery_finish(r.dev, rc, why);
+    assert(g_resets.load() == resets && g_opens.load() == opens);
+    expect_receiver_ending(-ETIMEDOUT);
+    expect_one_wedge_line("its transfers did not come back");
+    assert(rtl_device_preopened_fd_held() == kFd);
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_connection_retired();
+    rig_close(r);
+    rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
+}
+
+/* The open's serial check on the handle wedges it: the open fails with the wedge, the descriptor handed back retired
+ * and owing a reset, recorded against the connection the take found. */
+void
+test_open_serial_check_wedge(void) {
+    rig r;
+    r.ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(r.ring.get(), 1U << 16) == 0);
+    dongle_init(r.dongle.get());
+    rtl_device_test_usb_dongle_install(r.dongle.get());
+    rtl_device_select_set_driver_ops(&k_wedging_ops);
+    rtl_device_publish_preopened_fd(kFd, 0);
+    reset_session();
+    (void)errors_take();
+    int index = -1;
+    assert(rtl_device_create_selected(0, "00000001", r.ring.get(), &index) == nullptr);
+    rtl_device_select_set_driver_ops(nullptr);
+    expect_one_wedge_line("while it was opened");
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+    assert(rtl_device_last_open_error() == -ETIMEDOUT);
+    assert(rtl_device_preopened_fd_held() == -1);
+    expect_connection_retired();
+    rig_close(r);
+}
+
+/* A wedge first seen at the close, with no reader: recorded before the descriptor is handed back. */
+void
+test_close_wedge(void) {
+    rig r;
+    rig_open(r, 0);
+    rtl_device_test_usb_dongle_wedge(1);
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_one_wedge_line("its handle was closed");
+    expect_connection_retired();
+    rig_close(r);
+}
+
+/* A wedge recorded after the host replaced the connection retires nothing: the slot's connection is the host's new
+ * one. */
+void
+test_wedge_after_replacement_retires_nothing(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    rtl_device_publish_preopened_fd(kFd + 1, 0);
+    rtl_device_test_usb_stream_return(-ETIMEDOUT);
+    expect_receiver_ending(-ETIMEDOUT);
+    expect_one_wedge_line("its transfers did not come back");
+    assert(rtl_device_preopened_fd_retired() == -1 && rtl_device_preopened_fd_reset_owed() == -1);
+    rig_close(r);
+}
+
+} // namespace
+
+int
+main(void) {
+    dsd_neo_log_set_tap(capture_log, &g_log);
+    for (size_t i = 0; i < sizeof g_buffer; ++i) {
+        g_buffer[i] = (unsigned char)(127U + (i & 1U));
+    }
+    rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
+    rtl_device_test_set_progress_period_ms(kPeriodMs);
+    rtl_device_test_set_open_fd_failure_hook(fake_open_fd);
+    rtl_device_test_set_fd_reset_hook(fake_fd_reset);
+    rtl_device_test_set_fd_identity_hook(fake_fd_identity);
+    rtl_device_test_set_fd_serial_descriptor_hook(fake_serial_descriptor);
+
+    test_reader_applies_the_usb_role();
+    test_stop_latch_closes_controls();
+    test_retry_loop_stops_at_the_latch();
+    test_restart_then_wedge_is_the_receivers();
+    test_user_stop_finds_a_wedge();
+    test_bulk_wedge_ends_the_session();
+    test_control_wedge_ends_the_session();
+    test_wedge_is_never_recovered_in_place();
+    test_open_serial_check_wedge();
+    test_close_wedge();
+    test_wedge_after_replacement_retires_nothing();
+
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    DSD_FPRINTF(stderr, "IO_RTL_USB_WEDGE: OK\n");
+    return 0;
+}
+
+// NOLINTEND(cert-dcl03-c,misc-static-assert)
