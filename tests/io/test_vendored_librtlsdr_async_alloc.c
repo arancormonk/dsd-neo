@@ -184,6 +184,27 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
     return 0;
 }
 
+void LIBUSB_CALL
+libusb_interrupt_event_handler(libusb_context* ctx) {
+    (void)ctx;
+}
+
+/* Whether the case has libusb retire the handle, as a control transfer that missed its deadline does. */
+static int g_handle_retired;
+
+int LIBUSB_CALL
+libusb_device_handle_retired(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    return g_handle_retired;
+}
+
+int LIBUSB_CALL
+libusb_retire_device_handle(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    g_handle_retired = 1;
+    return 0;
+}
+
 /* Entry points the rest of the source links against; the reader under test never reaches them. */
 int LIBUSB_CALL
 libusb_bulk_transfer(libusb_device_handle* dev_handle, unsigned char endpoint, unsigned char* data, int length,
@@ -396,5 +417,19 @@ main(void) {
     assert(g_submit_calls == 1);
     assert(g_live_count == 0);
     assert(dev.async_status == RTLSDR_INACTIVE);
+
+    /* A wedged device (its handle retired after a control transfer missed its deadline) sees no further USB I/O: the
+     * reader refuses at once, with nothing allocated or submitted, and stays inactive. */
+    g_handle_retired = 1;
+    const int wedged_rc = run_reader(-1, &dev);
+    assert(wedged_rc == -ETIMEDOUT);
+    assert(g_alloc_calls == 0);
+    assert(g_submit_calls == 0);
+    assert(g_live_count == 0);
+    assert(dev.async_status == RTLSDR_INACTIVE);
+    assert(rtlsdr_is_wedged(&dev) == 1);
+    assert(rtlsdr_is_wedged(NULL) == 0);
+    assert(rtlsdr_cancel_async(&dev) == -2);
+    g_handle_retired = 0;
     return 0;
 }

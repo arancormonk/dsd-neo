@@ -1,0 +1,92 @@
+librtlsdr: report a device that wedged while opening
+
+With the vendored Android libusb, a control transfer that never comes back
+retires the device's libusb handle (see
+0001-libusb-bound-the-synchronous-control-wait.patch), so the open's own
+controls can wedge the device. The open then went on: a failed dummy write
+asked for a device reset, the probe ran its controls against a retired
+handle, and the open returned the device as if it were healthy.
+
+rtlsdr_init_opened_device() now returns -ETIMEDOUT as soon as the dummy
+write failed on a wedged device (no reset, no further control) and when any
+other control of the probe wedged it. Both open paths, rtlsdr_open() and
+rtlsdr_open_fd(), then keep the device (rtlsdr_keep() of 0004: its memory,
+libusb handle and context stay for the life of the process, nothing is
+closed) instead of tearing it down, and return -ETIMEDOUT with *dev left
+untouched. RTLSDR_OPEN_REPORTS_WEDGE in rtl-sdr.h says the build does this.
+
+Android only, like 0001, whose open paths it changes: the desktop libusb
+waits for a control transfer without a deadline, so an open there cannot
+wedge.
+
+Applies on top of 0004-librtlsdr-bound-the-transfer-drain.patch.
+
+diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
+index 393852a..311f30e 100644
+--- a/include/rtl-sdr.h
++++ b/include/rtl-sdr.h
+@@ -412,6 +412,14 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
+ #define RTLSDR_HAS_WEDGE_QUERY 1
+ RTLSDR_API int rtlsdr_is_wedged(rtlsdr_dev_t *dev);
+ 
++/*!
++ * Defined when rtlsdr_open() and rtlsdr_open_fd() return -ETIMEDOUT for a
++ * device that wedged during the open (a control transfer never came back):
++ * the device is then kept for the life of the process, not closed, and
++ * *dev is left untouched.
++ */
++#define RTLSDR_OPEN_REPORTS_WEDGE 1
++
+ /*!
+  * Enable or disable the bias tee on GPIO PIN 0.
+  *
+diff --git a/src/librtlsdr.c b/src/librtlsdr.c
+index 8aa4329..4e14f41 100644
+--- a/src/librtlsdr.c
++++ b/src/librtlsdr.c
+@@ -1740,6 +1740,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)
+ 
+ 	/* perform a dummy write, if it fails, reset the device */
+ 	if (rtlsdr_write_reg(dev, USBB, USB_SYSCTL, 0x09, 1) < 0) {
++		/* the write never came back: no reset, no further USB I/O,
++		 * and the caller keeps the device */
++		if (rtlsdr_is_wedged(dev))
++			return -ETIMEDOUT;
+ 		fprintf(stderr, "Resetting device...\n");
+ 		libusb_reset_device(dev->devh);
+ 	}
+@@ -1851,6 +1855,10 @@ found:
+ 
+ 	rtlsdr_set_i2c_repeater(dev, 0);
+ 
++	/* a control of the probe never came back */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	return 0;
+ }
+ 
+@@ -1923,6 +1931,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+ 	return 0;
+ err:
+ 	if (dev) {
++		/* A control of the open never came back: the device, its
++		 * libusb handle and context are kept, never closed. */
++		if (rtlsdr_is_wedged(dev))
++			return rtlsdr_keep(dev, "open");
++
+ 		if (dev->devh)
+ 			libusb_close(dev->devh);
+ 
+@@ -1986,6 +1999,11 @@ int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int sys_fd)
+ 	return 0;
+ err:
+ 	if (dev) {
++		/* A control of the open never came back: the device, its
++		 * libusb handle and context are kept, never closed. */
++		if (rtlsdr_is_wedged(dev))
++			return rtlsdr_keep(dev, "open");
++
+ 		if (dev->devh)
+ 			libusb_close(dev->devh);
+ 

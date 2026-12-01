@@ -378,7 +378,9 @@ RTLSDR_API int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, v
  * \param buf_len optional buffer length, must be multiple of 512,
  *		  should be a multiple of 16384 (URB size), set to 0
  *		  for default buffer length (16 * 32 * 512)
- * \return 0 on success
+ * \return 0 on success, -1 when the device was lost or the stream ran out of
+ *	   transfers, -ETIMEDOUT when a transfer never came back (the device
+ *	   is wedged, see rtlsdr_is_wedged()), another negative error otherwise
  */
 RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
 				 rtlsdr_read_async_cb_t cb,
@@ -393,6 +395,30 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
  * \return 0 on success
  */
 RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
+
+/*!
+ * Whether the device is wedged: a USB transfer of it never came back (the
+ * async reader's drain missed its deadline, or libusb retired the device's
+ * handle after a control transfer missed its own). A wedged device sees no
+ * further USB I/O: every control and rtlsdr_read_async() fail at once, and
+ * rtlsdr_read_async() returns -ETIMEDOUT when its drain gives up. Its
+ * memory, libusb handle and context are kept for the life of the process:
+ * rtlsdr_close() returns -ETIMEDOUT without powering it down or freeing it,
+ * and the pointer stays valid for this query.
+ *
+ * \param dev the device handle given by rtlsdr_open(), or NULL
+ * \return 1 if wedged, 0 otherwise or for NULL
+ */
+#define RTLSDR_HAS_WEDGE_QUERY 1
+RTLSDR_API int rtlsdr_is_wedged(rtlsdr_dev_t *dev);
+
+/*!
+ * Defined when rtlsdr_open() and rtlsdr_open_fd() return -ETIMEDOUT for a
+ * device that wedged during the open (a control transfer never came back):
+ * the device is then kept for the life of the process, not closed, and
+ * *dev is left untouched.
+ */
+#define RTLSDR_OPEN_REPORTS_WEDGE 1
 
 /*!
  * Enable or disable the bias tee on GPIO PIN 0.
