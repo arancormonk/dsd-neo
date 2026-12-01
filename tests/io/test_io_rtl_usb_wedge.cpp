@@ -505,6 +505,95 @@ test_latch_in_the_last_gain_attempt_rolls_nothing_back(void) {
     rig_close(r);
 }
 
+/* A Stop latched from another thread inside the first @p op the dongle sees from now on (before it is counted), as a
+ * user Stop lands while a compound write runs; the gain fake's counters are taken at the latch. */
+struct latch_in_step {
+    latch_in_op latch;
+    rtl_device_test_usb_dongle* dongle = nullptr;
+    int op = 0;
+    int mode_calls = -1;
+    int gain_calls = -1;
+    int reg19_calls = -1;
+};
+
+void
+latch_on_step(void* ctx, int op) {
+    auto* l = static_cast<latch_in_step*>(ctx);
+    if (op != l->op || l->latch.stopper.joinable()) {
+        return;
+    }
+    l->mode_calls = l->dongle->gain.mode_calls;
+    l->gain_calls = l->dongle->gain.gain_calls;
+    l->reg19_calls = l->dongle->gain.reg19_calls;
+    latch_in_op* latch = &l->latch;
+    latch->stopper = std::thread([latch] { (void)rtl_device_stop_async(latch->dev); });
+    wait_until([latch] { return latch->latched.load() != 0; });
+}
+
+void
+arm_latch_in_step(rig& r, latch_in_step* l, int op) {
+    l->latch.dev = r.dev;
+    l->dongle = r.dongle.get();
+    l->op = op;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l->latch);
+    r.dongle->on_op = latch_on_step;
+    r.dongle->on_op_ctx = l;
+}
+
+void
+disarm_latch_in_step(rig& r, latch_in_step* l) {
+    if (l->latch.stopper.joinable()) {
+        l->latch.stopper.join();
+    }
+    r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+}
+
+/* A manual gain change is register 0x19, then the tuner's gain mode, then its gain: a Stop that latches during the
+ * register write lets neither of the other two start. The change is cancelled, the gain reads as unknown, and
+ * nothing is logged. */
+void
+test_latch_inside_the_gain_change_stops_its_steps(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_gain(r.dev, 240) == 0);
+    latch_in_step l;
+    arm_latch_in_step(r, &l, RTL_TEST_DONGLE_REG19);
+    assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
+    disarm_latch_in_step(r, &l);
+    assert(l.reg19_calls >= 0);
+    assert(r.dongle->gain.reg19_calls == l.reg19_calls + 1);
+    assert(r.dongle->gain.mode_calls == l.mode_calls && r.dongle->gain.gain_calls == l.gain_calls);
+    assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
+    assert(r.posted.count.load() == 0 && errors_take().empty());
+    rig_close(r);
+}
+
+/* A stall recovery replays the manual gain as the tuner's gain mode, then its gain: a Stop that latches during the
+ * mode write ends the replay there, so the gain write does not start. */
+void
+test_latch_inside_the_replay_stops_its_steps(void) {
+    rtl_device_test_set_progress_limit_ms(kStallLimitMs);
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_gain(r.dev, 240) == 0);
+    wait_until([&] { return r.posted.count.load() >= 1; });
+    assert(rtl_device_usb_recovery_take(r.dev) == 1);
+    latch_in_step l;
+    arm_latch_in_step(r, &l, RTL_TEST_DONGLE_GAIN_MODE);
+    char why[256] = "";
+    const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
+    rtl_device_usb_recovery_finish(r.dev, rc, why);
+    disarm_latch_in_step(r, &l);
+    assert(rc != 0);
+    assert(l.mode_calls >= 0);
+    assert(r.dongle->gain.mode_calls == l.mode_calls + 1 && r.dongle->gain.gain_calls == l.gain_calls);
+    assert(dsd_input_failure_receiver_ended() == 0);
+    rig_close(r);
+    rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
+}
+
 /* r3 #10: after stop and start, the old stop's latch is gone: a reader that then gives up for good ends the session as
  * the receiver's, which a user Stop would have kept silent. */
 void
@@ -852,6 +941,8 @@ main(void) {
     test_stop_latch_closes_controls();
     test_retry_loop_stops_at_the_latch();
     test_latch_in_the_last_gain_attempt_rolls_nothing_back();
+    test_latch_inside_the_gain_change_stops_its_steps();
+    test_latch_inside_the_replay_stops_its_steps();
     test_restart_then_wedge_is_the_receivers();
     test_user_stop_finds_a_wedge();
     test_bulk_wedge_ends_the_session();

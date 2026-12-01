@@ -737,8 +737,15 @@ rtl_usb_ctrl_unlock(const struct rtl_device* dev) {
 }
 
 /* The device whose USB control this thread was admitted for (rtl_usb_control_begin() to rtl_usb_control_end()), so
- * that control's retries can see its session end (rtl_usb_admitted_control_cancelled()). */
+ * that control's retries and the steps of a compound write can see its session end
+ * (rtl_usb_admitted_control_cancelled()). */
 static thread_local const struct rtl_device* t_rtl_usb_admitted = nullptr;
+/* The device whose stall recovery this thread replays onto its reopened handle (rtl_usb_replay_effective()): its
+ * steps see the session end the same way, a stop or an exit request (the handle is unpublished, so no control is
+ * admitted for it). */
+static thread_local const struct rtl_device* t_rtl_usb_replaying = nullptr;
+
+static int rtl_usb_session_ending(const struct rtl_device* dev);
 
 static int rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle);
 static int rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when);
@@ -3898,10 +3905,14 @@ rtl_usb_control_note_wedge(struct rtl_device* dev) {
     (void)rtl_usb_check_wedge(dev, dev->dev, "a control did not complete");
 }
 
-/* Whether the control this thread was admitted for should stop retrying: its session's stop latched, or librtlsdr
- * retired the handle (#963 D3). The USB operation in progress finishes; no other starts. */
+/* Whether the control this thread was admitted for should stop retrying, or stop before the next SDK call of a
+ * compound write: its session's stop latched, or librtlsdr retired the handle (#963 D3). For a recovery's replay, its
+ * session ending (a wedge there fails the replay as before). The USB operation in progress finishes; no other starts. */
 static int
 rtl_usb_admitted_control_cancelled(void) {
+    if (const struct rtl_device* replaying = t_rtl_usb_replaying) {
+        return rtl_usb_session_ending(replaying);
+    }
     const struct rtl_device* dev = t_rtl_usb_admitted;
     return (dev
             && (dev->stop_requested.load(std::memory_order_acquire) || dev->usb_wedged.load(std::memory_order_acquire)
@@ -8924,7 +8935,11 @@ rtl_usb_write_tuner_gain(rtlsdr_dev_t* handle, int gain) {
         return rtl_usb_ctl_set_tuner_gain_mode(handle, 0);
     }
     const int r = rtl_usb_ctl_set_tuner_gain_mode(handle, 1);
-    return (r != 0) ? r : rtl_usb_ctl_set_tuner_gain(handle, gain);
+    if (r != 0) {
+        return r;
+    }
+    /* A stop latched during the mode write: the gain write does not start (#963 D3). */
+    return rtl_usb_admitted_control_cancelled() ? -ECANCELED : rtl_usb_ctl_set_tuner_gain(handle, gain);
 }
 
 /* Whether the tuner on @p handle reads back the manual @p gain (automatic gain has nothing to read back). */
@@ -8945,12 +8960,19 @@ rtl_usb_apply_gain_record(struct rtl_device* dev) {
         return -1;
     }
     int r = 0;
+    /* Each step after the first starts only while the control is not cancelled (#963 D3). */
     if (dev->gain == RTL_AUTO_GAIN) {
         r = rtl_usb_write_tuner_gain(dev->dev, RTL_AUTO_GAIN);
-        return (r != 0) ? r : rtl_usb_apply_register19(dev);
+        if (r != 0) {
+            return r;
+        }
+        return rtl_usb_admitted_control_cancelled() ? -ECANCELED : rtl_usb_apply_register19(dev);
     }
     r = rtl_usb_apply_register19(dev);
-    return (r != 0) ? r : rtl_usb_write_tuner_gain(dev->dev, dev->gain);
+    if (r != 0) {
+        return r;
+    }
+    return rtl_usb_admitted_control_cancelled() ? -ECANCELED : rtl_usb_write_tuner_gain(dev->dev, dev->gain);
 }
 
 static int
@@ -12915,7 +12937,11 @@ rtl_usb_replay_step(const struct rtl_device* dev, int wanted, const char* name,
     if (rtl_usb_session_ending(dev)) {
         return -ECANCELED;
     }
-    if (rtl_usb_apply_with_runtime_retry<Ctx>(apply, verify, ctx, NULL) != 0) {
+    const int rc = rtl_usb_apply_with_runtime_retry<Ctx>(apply, verify, ctx, NULL);
+    if (rc == -ECANCELED) {
+        return rc;
+    }
+    if (rc != 0) {
         *failed = name;
         return -EIO;
     }
@@ -13005,8 +13031,8 @@ rtl_usb_replay_gain_and_frontend(const struct rtl_device* dev, rtlsdr_dev_t* han
  * reset. A control that never took is skipped (the fresh dongle keeps its default); one that took and does not take
  * again fails the replay, naming it in @p failed. Returns 0, -ECANCELED once a stop latched, or -EIO. */
 static int
-rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
-                         const char** failed) {
+rtl_usb_replay_effective_steps(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
+                               const char** failed) {
     rtl_usb_frequency_apply_ctx freq{handle, e->freq};
     rtl_usb_int_apply_ctx ppm{handle, e->ppm};
     int rc = rtl_usb_replay_tuning(dev, handle, e, failed);
@@ -13025,6 +13051,18 @@ rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, con
     if (rc == 0) {
         rc = rtl_usb_replay_gain_and_frontend(dev, handle, e, failed);
     }
+    return rc;
+}
+
+/* rtl_usb_replay_effective_steps() with this thread marked as replaying @p dev's recovery, so a stop that latches
+ * inside one of its controls also ends the control's retries and the rest of a compound write (#963 D3). */
+static int
+rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
+                         const char** failed) {
+    const struct rtl_device* const outer = t_rtl_usb_replaying;
+    t_rtl_usb_replaying = dev;
+    const int rc = rtl_usb_replay_effective_steps(dev, handle, e, failed);
+    t_rtl_usb_replaying = outer;
     return rc;
 }
 
