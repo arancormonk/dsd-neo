@@ -419,6 +419,9 @@ int rtl_device_test_usb_stream_reader_exited(struct rtl_device* dev);
 unsigned int rtl_device_test_usb_reader_returns(void);
 /* Stop the device (rtl_device_stop_async()) and destroy it. */
 void rtl_device_test_usb_stream_stop(struct rtl_device* dev);
+/* Call @p hook(role, @p ctx) on the USB reader thread after it applied each scheduling role: "DONGLE" as it starts,
+ * then "USB" (only what the environment configures for it) just before it reads. NULL removes it. */
+void rtl_device_test_set_reader_role_hook(void (*hook)(const char* role, void* ctx), void* ctx);
 
 /* SoapySDR's readStream() results the seam below returns, as SoapySDR/Errors.h numbers them. */
 enum {

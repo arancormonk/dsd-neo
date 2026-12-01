@@ -4039,6 +4039,9 @@ Misc
 - `DSD_NEO_RT_SCHED=1` — enable real‑time thread scheduling (requires privileges)
 - `DSD_NEO_RT_PRIO_USB|DSD_NEO_RT_PRIO_DONGLE|DSD_NEO_RT_PRIO_DEMOD=<1..99>` — per-thread RT priority (only used when `DSD_NEO_RT_SCHED=1`)
 - `DSD_NEO_CPU_USB|DSD_NEO_CPU_DONGLE|DSD_NEO_CPU_DEMOD=<cpu>` — per-thread CPU affinity (only used when `DSD_NEO_RT_SCHED=1`)
+- The RTL-SDR's USB reader thread, which also runs librtlsdr's sample callbacks, takes the `DONGLE` settings when it
+  starts, then the `USB` priority and CPU, each only when set, just before it reads; every reader thread does, one a
+  stall recovery restarted too
 - `DSD_NEO_FTZ_DAZ=1|0` — SSE flush‑to‑zero / denormals‑are‑zero for every decoding thread. Read once at start and
   fixed for the run: `1` turns both on, `0` turns both off (even when the build or the host started them on), and
   unset leaves the threads as they started. x86 and x86‑64 builds only (Windows included); elsewhere it is ignored.

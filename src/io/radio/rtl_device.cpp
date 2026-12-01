@@ -3554,15 +3554,6 @@ rtlsdr_callback(unsigned char* buf, uint32_t len, void* ctx) {
         s->progress.fetch_add(1U, std::memory_order_relaxed);
     }
 
-    /* One-time: ensure the USB callback thread gets RT scheduling/affinity if enabled */
-    {
-        static std::atomic<int> usb_sched_applied{0};
-        int expected = 0;
-        if (usb_sched_applied.compare_exchange_strong(expected, 1)) {
-            maybe_set_thread_realtime_and_affinity("USB");
-        }
-    }
-
     if (dsd_exitflag_load()) {
         return;
     }
@@ -4126,6 +4117,31 @@ rtl_usb_reader_finished(struct rtl_device* s, int rc, uint32_t incarnation) {
     rtl_usb_reader_end_session(s, rc);
 }
 
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+/* rtl_device_test_set_reader_role_hook(): called on the USB reader thread with each scheduling role it applied. */
+static RtlTestHook<const char*> g_test_reader_role_hook;
+
+extern "C" void
+rtl_device_test_set_reader_role_hook(void (*hook)(const char* role, void* ctx), void* ctx) {
+    g_test_reader_role_hook.set(hook, ctx);
+}
+#endif
+
+/* The USB reader thread's scheduling role @p role: in full (DONGLE, at the thread's start), or only the parts the
+ * environment configures for it (@p overrides_only: USB, applied over DONGLE just before rtlsdr_read_async(), inside
+ * which librtlsdr runs its callbacks on this thread, #963 B7). Every reader thread applies both, a restarted one too. */
+static void
+rtl_usb_reader_apply_role(const char* role, int overrides_only) {
+    if (overrides_only) {
+        maybe_apply_thread_role_overrides(role);
+    } else {
+        maybe_set_thread_realtime_and_affinity(role);
+    }
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    g_test_reader_role_hook.invoke(role);
+#endif
+}
+
 /**
  * @brief RTL-SDR USB thread entry: reads samples asynchronously into the input ring.
  * Applies optional realtime scheduling/affinity if configured.
@@ -4137,7 +4153,7 @@ static DSD_THREAD_RETURN_TYPE DSD_RTL_THREAD_CALL
 dongle_thread_fn(void* arg) {
     dsd_runtime_fp_mode_apply_thread("rtl_usb");
     struct rtl_device* s = static_cast<rtl_device*>(arg);
-    maybe_set_thread_realtime_and_affinity("DONGLE");
+    rtl_usb_reader_apply_role("DONGLE", 0);
     /* No other reader starts before this one is joined, so the value is this reader's. */
     const uint32_t incarnation = s->reader_incarnation.load(std::memory_order_acquire);
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -4148,6 +4164,7 @@ dongle_thread_fn(void* arg) {
     /* A stop that cleared run before this point found nothing to cancel (librtlsdr refuses until the reader streams);
      * the reader must not start streaming for it. A stop after the check keeps cancelling until the reader exits. */
     if (s->run.load(std::memory_order_acquire)) {
+        rtl_usb_reader_apply_role("USB", 1);
 #if defined(_MSC_VER) && DSD_PLATFORM_WIN_NATIVE
         __try {
             rc = rtl_usb_read_async(s);

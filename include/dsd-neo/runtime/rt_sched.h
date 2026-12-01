@@ -30,6 +30,18 @@ extern "C" {
  */
 void maybe_set_thread_realtime_and_affinity(const char* role);
 
+/**
+ * @brief Apply, on top of what the current thread already has, only the parts of @p role that are configured.
+ *
+ * With `DSD_NEO_RT_SCHED=1`: the priority `DSD_NEO_RT_PRIO_<ROLE>` names, when it names one, and the CPU
+ * `DSD_NEO_CPU_<ROLE>` names, when it names one. An unconfigured part leaves the thread as it is, so a thread that
+ * took a broader role first (the USB reader takes "DONGLE", then "USB") keeps that role's settings where this one sets
+ * none. Nothing happens when realtime scheduling is off or @p role is NULL.
+ *
+ * @param role Role label (e.g. "USB").
+ */
+void maybe_apply_thread_role_overrides(const char* role);
+
 #ifdef __cplusplus
 }
 #endif
