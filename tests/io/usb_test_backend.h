@@ -114,6 +114,10 @@ void tb_pause_next_submit(int bulk);
 int tb_wait_submit_paused(int timeout_ms); /* 1 once a submission is paused */
 void tb_resume_submit(void);
 
+/* At most this many completed transfers per file in one event pass (25 by default, as linux_usbfs.c reaps), so a
+ * backlog takes several passes. */
+void tb_set_reap_limit(int per_pass);
+
 /* The next retirement pauses inside the backend, with libusb's event handling lock held, until tb_resume_retire(). */
 void tb_pause_next_retire(void);
 int tb_wait_retire_paused(int timeout_ms); /* 1 once a retirement is paused */

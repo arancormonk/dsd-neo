@@ -2816,13 +2816,16 @@ static int op_handle_events(struct libusb_context *ctx,
 							  handle->dev->device_address);
 			usbi_mutex_static_unlock(&linux_hotplug_lock);
 
+			/* A callback in either step may retire the handle:
+			 * its remaining transfers are then left as they are. */
 			if (hpriv->caps & USBFS_CAP_REAP_AFTER_DISCONNECT) {
 				do {
 					r = reap_for_handle(handle);
-				} while (r == 0);
+				} while (r == 0 && !usbi_handle_retired(handle));
 			}
 
-			usbi_handle_disconnect(ctx, handle);
+			if (!usbi_handle_retired(handle))
+				usbi_handle_disconnect(ctx, handle);
 			continue;
 		}
 

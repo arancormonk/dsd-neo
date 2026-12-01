@@ -1620,6 +1620,7 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 	struct libusb_context *ctx;
 	unsigned int event_flags;
 	int handling_events;
+	int retired;
 
 	if (!dev_handle)
 		return;
@@ -1659,8 +1660,22 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 		libusb_lock_events(ctx);
 	}
 
+	/* A transfer callback may have retired the handle while this waited
+	 * for the event handling lock: decide again, under the lock that
+	 * retirement decides under, so a retirement either came first and
+	 * keeps the handle or finds it closing and leaves it. */
+	usbi_mutex_lock(&ctx->flying_transfers_lock);
+	retired = usbi_handle_retired(dev_handle);
+	if (!retired)
+		usbi_atomic_store(&dev_handle->closing, 1);
+	usbi_mutex_unlock(&ctx->flying_transfers_lock);
+
 	/* Close the device */
-	do_close(ctx, dev_handle);
+	if (retired)
+		usbi_warn(ctx, "not closing device handle %p: it was retired while the close waited; it is kept for the life of the process",
+			  (void *) dev_handle);
+	else
+		do_close(ctx, dev_handle);
 
 	if (!handling_events) {
 		/* We're done with closing this device.
@@ -1701,7 +1716,14 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * taking the event source out, returns only once it is out; one made from a
  * transfer callback, on the thread that handles events, takes it out itself.
  *
+ * The caller guarantees that the handle's usbfs descriptor is wrapped by one
+ * context at a time, and that a retired handle's descriptor is never wrapped
+ * by another context: such a context could still reap the handle's
+ * transfers. (linux_usbfs drops a retired handle's URB that another handle
+ * reaps, as a safety net.)
+ *
  * \returns 0, also when the handle was retired already
+ * \returns \ref LIBUSB_ERROR_NOT_FOUND if libusb_close() is closing the handle
  * \returns \ref LIBUSB_ERROR_INVALID_PARAM if dev_handle is NULL
  */
 int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
@@ -1719,6 +1741,11 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	/* Admission is decided under the lock libusb_submit_transfer() holds
 	 * while it puts a transfer on the in-flight list. */
 	usbi_mutex_lock(&ctx->flying_transfers_lock);
+	if (usbi_atomic_load(&dev_handle->closing)) {
+		/* libusb_close() decided first and is freeing the handle */
+		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+		return LIBUSB_ERROR_NOT_FOUND;
+	}
 	first = !usbi_handle_retired(dev_handle);
 	if (first)
 		usbi_atomic_store(&dev_handle->retired, 1);
@@ -1731,8 +1758,12 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	/* Admission is closed; the retirement is complete once the event
 	 * source is out of the poll set. Every call, a repeated one too,
 	 * returns only then. */
-	if (!usbi_backend.retire_device_handle ||
-	    usbi_atomic_load(&dev_handle->retire_complete))
+	if (!usbi_backend.retire_device_handle) {
+		/* nothing to take out: complete at once */
+		usbi_atomic_store(&dev_handle->retire_complete, 1);
+		return LIBUSB_SUCCESS;
+	}
+	if (usbi_atomic_load(&dev_handle->retire_complete))
 		return LIBUSB_SUCCESS;
 
 	/* Remove the event source with the event handling lock held, as

@@ -103,6 +103,8 @@ static int g_pause_bulk = -1; /* the kind of the next submission to pause; -1: n
 static int g_paused;
 static int g_resume;
 
+static int g_reap_limit = 25; /* transfers one event pass reaps per file, as linux_usbfs.c's loop does */
+
 static int g_pause_retire; /* the next retirement pauses inside the backend */
 static int g_retire_paused;
 static int g_retire_resume;
@@ -392,6 +394,7 @@ tb_reset(void) {
     g_pause_retire = 0;
     g_retire_paused = 0;
     g_retire_resume = 0;
+    g_reap_limit = 25;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -557,6 +560,13 @@ tb_resume_submit(void) {
     pthread_mutex_lock(&g_mu);
     g_resume = 1;
     pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_set_reap_limit(int per_pass) {
+    pthread_mutex_lock(&g_mu);
+    g_reap_limit = per_pass > 0 ? per_pass : 1;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -943,7 +953,8 @@ op_submit_transfer(struct usbi_transfer* itransfer) {
     struct libusb_transfer* transfer = USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer);
     struct tb_transfer_priv* tpriv = usbi_get_transfer_priv(itransfer);
     struct tb_handle_priv* hpriv = usbi_get_device_handle_priv(transfer->dev_handle);
-    const int bulk = transfer->type == LIBUSB_TRANSFER_TYPE_BULK;
+    /* an interrupt transfer goes through the bulk model */
+    const int bulk = transfer->type == LIBUSB_TRANSFER_TYPE_BULK || transfer->type == LIBUSB_TRANSFER_TYPE_INTERRUPT;
     int r = LIBUSB_SUCCESS;
 
     if (!bulk && transfer->type != LIBUSB_TRANSFER_TYPE_CONTROL) {
@@ -1078,6 +1089,9 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
     struct pollfd* fds = event_data;
     int r = LIBUSB_SUCCESS;
 
+    pthread_mutex_lock(&g_mu);
+    const int reap_limit = g_reap_limit;
+    pthread_mutex_unlock(&g_mu);
     usbi_mutex_lock(&ctx->open_devs_lock);
     for (unsigned int n = 0; n < count && num_ready > 0 && r == LIBUSB_SUCCESS; ++n) {
         if (!fds[n].revents) {
@@ -1097,7 +1111,7 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
             continue;
         }
         const struct tb_handle_priv* hpriv = usbi_get_device_handle_priv(found);
-        for (int reaps = 0; reaps < 25 && !usbi_handle_retired(found); ++reaps) {
+        for (int reaps = 0; reaps < reap_limit && !usbi_handle_retired(found); ++reaps) {
             const int one = reap_one(hpriv->file);
             if (one == 1) {
                 break;

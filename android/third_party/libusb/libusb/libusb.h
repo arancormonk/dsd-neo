@@ -1826,7 +1826,12 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
  * its descriptor again. Transfers already in flight stay listed and are never
  * completed. Never close a retired handle; the caller keeps it, its transfers
  * and its context for the life of the process. Idempotent: every call returns
- * once the event source is out of the poll set. */
+ * once the event source is out of the poll set. A synchronous transfer in
+ * flight on the handle returns LIBUSB_ERROR_IO and is kept.
+ * Contract: a usbfs descriptor is wrapped by one context at a time, and a
+ * retired handle's descriptor is never wrapped by another context; the
+ * caller guarantees it, since such a context could still reap the retired
+ * handle's transfers. */
 int LIBUSB_CALL libusb_retire_device_handle(libusb_device_handle *dev_handle);
 int LIBUSB_CALL libusb_device_handle_retired(libusb_device_handle *dev_handle);
 libusb_device * LIBUSB_CALL libusb_get_device(libusb_device_handle *dev_handle);

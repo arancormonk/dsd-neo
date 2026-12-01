@@ -547,6 +547,10 @@ struct libusb_device_handle {
 	/* Set once the backend took the retired handle's event source out of
 	 * the poll set, under the event handling lock; read atomically. */
 	usbi_atomic_t retire_complete;
+
+	/* Set by libusb_close() under the flying_transfers_lock once it
+	 * decided to free the handle: a retirement then refuses it. */
+	usbi_atomic_t closing;
 };
 
 static inline int usbi_handle_retired(struct libusb_device_handle *dev_handle)

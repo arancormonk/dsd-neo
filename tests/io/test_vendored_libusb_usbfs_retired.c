@@ -9,7 +9,12 @@
  * While the submitting handle is in service, a bulk transfer whose first URB fails is torn down as upstream does: the
  * rest of its URBs are discarded on that handle's own descriptor. Once the handle is retired, the same completion,
  * reaped through the other handle, must be dropped: no discard on the retired handle's descriptor (which may be closed
- * and its number reused), and no callback.
+ * and its number reused), and no callback. A retired handle's descriptor wrapped by another context is outside the
+ * retirement contract (libusb.h); this is the per-handle check that backs it up.
+ *
+ * A device that goes away (the descriptor polls POLLERR) has its transfers completed with NO_DEVICE, reaped first when
+ * usbfs keeps them reapable after a disconnect. A callback in either step may retire the handle: the transfers left
+ * must then stay as they are, neither reaped nor completed.
  */
 
 #include "usbfs_test_ioctl.h"
@@ -59,6 +64,7 @@ static struct urb_record g_reapable[kMaxUrbs]; /* completed URBs, each handed to
 static int g_reapable_count;
 static struct urb_record g_discarded[kMaxUrbs];
 static int g_discarded_count;
+static uint32_t g_caps; /* what USBDEVFS_GET_CAPABILITIES reports for the next wrap */
 
 int
 dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
@@ -74,7 +80,7 @@ dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
     switch (request) {
         case USBDEVFS_GET_CAPABILITIES:
             /* no bulk continuation or scatter-gather: a 32 KiB bulk transfer goes out as two URBs */
-            *(uint32_t*)arg = 0;
+            *(uint32_t*)arg = g_caps;
             return 0;
         case USBDEVFS_CONNECTINFO: {
             struct usbdevfs_connectinfo* ci = arg;
@@ -184,17 +190,27 @@ poll_context(libusb_context* ctx, int passes) {
     }
 }
 
+struct retiring_record {
+    libusb_device_handle* handle;
+    int calls;
+};
+
+/* The first transfer's callback retires its handle, as a reader that meets a wedge does. */
+static void LIBUSB_CALL
+retire_on_callback(struct libusb_transfer* transfer) {
+    struct retiring_record* record = transfer->user_data;
+    record->calls++;
+    (void)libusb_retire_device_handle(record->handle);
+}
+
 /* Kept with the retired handle's context, for the life of the process. */
-static libusb_context* g_kept_contexts[1];
+static libusb_context* g_kept_contexts[3];
 static struct libusb_transfer* g_kept_transfer;
 static unsigned char g_buffers[2][kTransferLen];
 
-int
-main(void) {
-    const char* name = "usbfs_retired_handle";
-    if (libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY) != 0) {
-        abort();
-    }
+static void
+reaped_through_another_handle(void) {
+    const char* name = "reaped_through_another_handle";
     libusb_context* ctx_a = NULL;
     libusb_context* ctx_b = NULL;
     if (libusb_init(&ctx_a) != 0 || libusb_init(&ctx_b) != 0) {
@@ -207,7 +223,7 @@ main(void) {
     expect(name, libusb_wrap_sys_device(ctx_a, fd_a, &handle_a) == 0, "wrap the first descriptor");
     expect(name, libusb_wrap_sys_device(ctx_b, fd_b, &handle_b) == 0, "wrap the second descriptor");
     if (!handle_a || !handle_b) {
-        return 1;
+        return;
     }
 
     /* In service: the first URB stalls, reaped through the other handle, and the rest of the transfer is discarded on
@@ -258,6 +274,77 @@ main(void) {
     libusb_exit(ctx_a);     /* kept too */
     g_kept_contexts[0] = ctx_a;
     (void)close(fd_b);
+}
+
+static struct libusb_transfer* g_disconnect_transfers[2][2];
+static unsigned char g_disconnect_buffers[2][2][512];
+
+/* The device goes away with two transfers in flight, and the first one's callback retires the handle: the second must
+ * be left as it is, whether usbfs hands the URBs back after the disconnect (reaped first) or not (completed NO_DEVICE). */
+static void
+disconnect_callback_retires(int reap_after_disconnect) {
+    const char* name =
+        reap_after_disconnect ? "disconnect_callback_retires (reaped after disconnect)" : "disconnect_callback_retires";
+    libusb_context* ctx = NULL;
+    if (libusb_init(&ctx) != 0) {
+        abort();
+    }
+    g_caps = reap_after_disconnect ? USBDEVFS_CAP_REAP_AFTER_DISCONNECT : 0;
+    const int fd = descriptor_file();
+    libusb_device_handle* handle = NULL;
+    expect(name, libusb_wrap_sys_device(ctx, fd, &handle) == 0, "wrap the descriptor");
+    g_caps = 0;
+    if (!handle) {
+        return;
+    }
+    struct retiring_record retiring = {handle, 0};
+    struct callback_record second = {0, LIBUSB_TRANSFER_COMPLETED};
+    struct libusb_transfer** transfers = g_disconnect_transfers[reap_after_disconnect];
+    const int first_urb = g_submitted_count;
+    for (int i = 0; i < 2; ++i) {
+        transfers[i] = libusb_alloc_transfer(0);
+        libusb_fill_bulk_transfer(transfers[i], handle, 0x81, g_disconnect_buffers[reap_after_disconnect][i], 512,
+                                  i == 0 ? retire_on_callback : on_transfer, i == 0 ? (void*)&retiring : (void*)&second,
+                                  0);
+        expect(name, libusb_submit_transfer(transfers[i]) == 0, "a bulk transfer in flight");
+    }
+    expect(name, g_submitted_count == first_urb + 2, "one URB each");
+    if (reap_after_disconnect) {
+        complete_urb(g_submitted[first_urb].urb, -ENODEV, fd);
+        complete_urb(g_submitted[first_urb + 1].urb, -ENODEV, fd);
+    }
+
+    /* The device goes away: the descriptor now polls POLLERR (a pipe with no reader). */
+    int gone[2];
+    if (pipe(gone) != 0) {
+        abort();
+    }
+    (void)close(gone[0]);
+    if (dup2(gone[1], fd) < 0) {
+        abort();
+    }
+    (void)close(gone[1]);
+    poll_context(ctx, 2);
+
+    expect(name, retiring.calls == 1, "the first transfer was called back, and retired the handle");
+    expect(name, libusb_device_handle_retired(handle) == 1, "the handle is retired");
+    expect(name, second.calls == 0, "the second transfer was left as it is");
+    if (reap_after_disconnect) {
+        expect(name, g_reapable_count == 1, "its URB was not reaped");
+        g_reapable_count = 0;
+    }
+    libusb_exit(ctx); /* kept: it holds a retired handle */
+    g_kept_contexts[1 + reap_after_disconnect] = ctx;
+}
+
+int
+main(void) {
+    if (libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY) != 0) {
+        abort();
+    }
+    reaped_through_another_handle();
+    disconnect_callback_retires(0);
+    disconnect_callback_retires(1);
 
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

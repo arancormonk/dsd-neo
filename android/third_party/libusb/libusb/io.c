@@ -2856,6 +2856,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
 	 */
 
 	while (1) {
+		/* a callback below retired the handle: its remaining transfers
+		 * are kept as they are, never completed */
+		if (usbi_handle_retired(dev_handle))
+			break;
+
 		to_cancel = NULL;
 		usbi_mutex_lock(&ctx->flying_transfers_lock);
 		for_each_transfer(ctx, cur) {
