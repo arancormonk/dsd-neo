@@ -68,11 +68,15 @@ fake_fd_reset(int fd) {
 }
 
 /* A positive answer opens the fake dongle as the device behind the descriptor. */
+/* What the next descriptor open returns: 1 opens the fake dongle, -ETIMEDOUT is librtlsdr keeping a device a control
+ * wedged while it opened (RTLSDR_OPEN_REPORTS_WEDGE). */
+std::atomic<int> g_open_fd_rc{1};
+
 int
 fake_open_fd(int fd) {
     (void)fd;
     g_opens.fetch_add(1);
-    return 1;
+    return g_open_fd_rc.load();
 }
 
 int
@@ -573,6 +577,42 @@ test_close_wedge(void) {
     rig_close(r);
 }
 
+/* A wedge librtlsdr first meets in the close's own power-down: the close reports it (-ETIMEDOUT, the handle kept), and
+ * it is recorded before the descriptor is handed back. */
+void
+test_close_reports_wedge(void) {
+    rig r;
+    rig_open(r, 0);
+    r.dongle->wedge_on_op = RTL_TEST_DONGLE_CLOSE + 1;
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_one_wedge_line("its handle was closed");
+    expect_connection_retired();
+    rig_close(r);
+}
+
+/* librtlsdr kept a device a control wedged while it opened from the descriptor, leaving no handle: the open fails with
+ * the wedge, and the connection is retired before the descriptor is handed back. */
+void
+test_open_reports_wedge(void) {
+    rig r;
+    r.ring = std::make_unique<input_ring_state>();
+    assert(input_ring_init(r.ring.get(), 1U << 16) == 0);
+    dongle_init(r.dongle.get());
+    rtl_device_test_usb_dongle_install(r.dongle.get());
+    rtl_device_publish_preopened_fd(kFd, 0);
+    reset_session();
+    (void)errors_take();
+    g_open_fd_rc.store(-ETIMEDOUT);
+    assert(rtl_device_create(0, r.ring.get()) == nullptr);
+    g_open_fd_rc.store(1);
+    expect_one_wedge_line("while it was opened");
+    assert(rtl_device_last_open_error() == -ETIMEDOUT);
+    assert(rtl_device_preopened_fd_held() == -1);
+    expect_connection_retired();
+    rig_close(r);
+}
+
 /* A wedge recorded after the host replaced the connection retires nothing: the slot's connection is the host's new
  * one. */
 void
@@ -613,6 +653,8 @@ main(void) {
     test_wedge_is_never_recovered_in_place();
     test_open_serial_check_wedge();
     test_close_wedge();
+    test_close_reports_wedge();
+    test_open_reports_wedge();
     test_wedge_after_replacement_retires_nothing();
 
     dsd_neo_log_set_tap(nullptr, nullptr);

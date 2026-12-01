@@ -11685,8 +11685,9 @@ Key public headers:
   (`AIRSPY_SOURCE_PREFER_LOWEST_RATE`), the highest elsewhere. Tests: `IO_AIRSPY_SOURCE` and
   `IO_AIRSPY_SOURCE_PREFER_LOWEST` (the adapter built with Android's preference), each with the plan that follows.
   The libairspy stop patch (0001-libairspy) waits until libusb has called back every cancelled transfer, so
-  `airspy_close()` and the restart after a retune never free or resubmit one still in flight. The vendored Android
-  copy and the Windows, AppImage and macOS release builds carry it (`tools/usb_dependency_patches.sh`; the vcpkg
+  `airspy_close()` and the restart after a retune never free or resubmit one still in flight; 0002-libairspy bounds
+  that wait (6 s from the joins) and keeps a device that misses it for the life of the process (#963, below). The
+  vendored Android copy and the Windows, AppImage and macOS release builds carry both (`tools/usb_dependency_patches.sh`; the vcpkg
   overlay records its digest, the release jobs check the bundled library with `tools/check_patched_usb_libs.sh`); a
   build against a system libairspy keeps upstream's single poll. Its shared fields go through a C11 / MSVC
   `Interlocked*` shim, so one patch file builds everywhere. Tests: `VENDORED_LIBAIRSPY_TRANSFERS` (MSVC included) and
@@ -12277,8 +12278,13 @@ Key public headers:
     exit is published and before `rtl_usb_reader_finished()` leaves a stop's return alone), at every control's end
     (`rtl_usb_control_end()`), after the open's handle reads (`rtl_usb_open_refuse_wedged()`: the open fails with
     `-ETIMEDOUT`, the descriptor handed back), at the retired handle's close (`rtl_usb_close_retired()`,
-    `rtl_usb_close_swapped()`, before the close and before the held marker clears) and in the stall recovery's swap
-    before any reset. Then: the session ends as the receiver's, silently (the line said why: `rtl_device_end_for_receiver()`
+    `rtl_usb_close_swapped()`, before the close and before the held marker clears), in the close's own result
+    (`rtl_usb_close_noting_wedge()`: librtlsdr's `rtlsdr_close()` returns `-ETIMEDOUT` when it kept a device, a wedge
+    first met in its power-down included), in an open from the descriptor or the recovery's reopen that returns
+    `-ETIMEDOUT` (`RTLSDR_OPEN_REPORTS_WEDGE`: librtlsdr kept a device a control wedged while it opened, leaving no
+    handle) and in the stall recovery's swap before any reset. Airspy the same way: `airspy_close()` and
+    `airspy_open_fd()` return `AIRSPY_ERROR_WEDGED` for a device libairspy kept (`close_reported_wedge()`,
+    `note_open_wedge()`). Then: the session ends as the receiver's, silently (the line said why: `rtl_device_end_for_receiver()`
     with a NULL cause), through the reader's return, which the progress monitor forces with a cancel when a control saw
     the wedge (`rtl_usb_monitor_step()`); a user Stop that came first keeps the session's end its own; the swap fails
     before `USBDEVFS_RESET` or a port reset (`the receiver stopped completing USB transfers`), so a wedged dongle is never

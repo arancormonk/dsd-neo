@@ -111,6 +111,9 @@ airspy_open_fd(airspy_device** out, int fd) {
     if (failure == 1) {
         return AIRSPY_ERROR_NOT_FOUND;
     }
+    if (wedge_at == WEDGE_OPEN) {
+        return AIRSPY_ERROR_WEDGED;
+    }
     CHECK(!device_open);
     device_open = true;
     opened_fd = fd;
@@ -128,7 +131,10 @@ airspy_close(airspy_device*) {
     ++closes;
     device_open = false;
     streaming = false;
-    return 0;
+    if (wedge_at == WEDGE_CLOSE) {
+        wedged = true;
+    }
+    return wedged ? AIRSPY_ERROR_WEDGED : 0;
 }
 
 int

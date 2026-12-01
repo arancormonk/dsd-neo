@@ -130,6 +130,17 @@ note_wedge(airspy_source* s, const char* when) {
     return true;
 }
 
+/* Whether airspy_close() kept the device because it is retired (#963 D5); 0 with a libairspy that cannot say so. */
+static bool
+close_reported_wedge(int result) {
+#ifdef AIRSPY_HAS_WEDGE_QUERY
+    return result == AIRSPY_ERROR_WEDGED;
+#else
+    (void)result;
+    return false;
+#endif
+}
+
 /* @p result of an SDK call on @p s's device, @p operation: logged when it failed, unless the failure is the device's
  * retirement, whose one line note_wedge() logged. */
 static int
@@ -232,6 +243,27 @@ retire_fd(const airspy_source* s) {
         usb_fd_retired_generation = s->fd_generation;
     }
 }
+
+/* Whether airspy_open_fd() kept a device a control wedged while it opened (#963 D5); it leaves no device to ask. */
+static bool
+open_reported_wedge(int result) {
+#ifdef AIRSPY_OPEN_REPORTS_WEDGE
+    return result == AIRSPY_ERROR_WEDGED;
+#else
+    (void)result;
+    return false;
+#endif
+}
+
+/* An open that wedged: recorded once, with one error line, and the connection retired before the held marker clears. */
+static void
+note_open_wedge(airspy_source* s) {
+    if (s->wedged.exchange(1, std::memory_order_acq_rel) == 0) {
+        LOG_ERROR("Airspy: the receiver stopped completing USB transfers (while it was opened); its USB connection is "
+                  "retired, and nothing more is read from it\n");
+    }
+    retire_fd(s);
+}
 #endif
 
 static int
@@ -246,7 +278,11 @@ open_device(airspy_source* s, uint64_t serial) {
     /* libusb's own error text reaches the diagnostics from here on (#782). */
     rtl_usb_log_install();
 #endif
-    return airspy_open_fd(&s->device, fd);
+    const int rc = airspy_open_fd(&s->device, fd);
+    if (open_reported_wedge(rc)) {
+        note_open_wedge(s);
+    }
+    return rc;
 #else
     if (s->config.serial[0]) {
         return airspy_open_sn(&s->device, serial);
@@ -337,7 +373,11 @@ airspy_source_open(const dsd_airspy_config* config, airspy_source_callback callb
     s->callback = callback;
     s->context = context;
     s->config = *config;
-    int rc = checked(open_device(s, serial), "open");
+    int rc = open_device(s, serial);
+    /* An open that wedged logged its one line already (note_open_wedge()). */
+    if (!s->wedged.load(std::memory_order_acquire)) {
+        rc = checked(rc, "open");
+    }
     /* The last open's result, as the RTL-SDR's latch is (#782): an open that succeeds clears an earlier one's error, so
        a reconfigure that failed to open and then reopened the previous stream reports no open/claim error. */
     last_open_error.store(rc, std::memory_order_release);
@@ -397,7 +437,10 @@ airspy_source_close(airspy_source* s) {
             (void)airspy_set_rf_bias(s->device, 0);
             (void)note_wedge(s, "its bias tee was turned off");
         }
-        (void)airspy_close(s->device);
+        /* libairspy keeps a device it finds wedged while it closes, and says so (#963 D5): the pointer stays valid. */
+        if (close_reported_wedge(airspy_close(s->device))) {
+            (void)note_wedge(s, "it was closed");
+        }
     }
 #ifdef AIRSPY_SOURCE_OPENS_FD
     /* Retired before the held marker clears, so the host never finds the connection free and usable (#963 D5). */

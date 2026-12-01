@@ -78,8 +78,10 @@ extern int control_delay_ms;
 /* #963: the SDK call at which the device stops completing USB transfers, as libairspy retires a device whose
    transfer or control missed its deadline (0: never). That call and every later one fail with AIRSPY_ERROR_LIBUSB
    (a stop still ends the stream and joins the consumer, as the SDK's first stop on a retired device does; a close
-   still closes), and airspy_is_wedged() reports it. A test may also set wedged itself. */
-enum Wedge { WEDGE_NONE = 0, WEDGE_STOP, WEDGE_START, WEDGE_FREQ, WEDGE_RATE, WEDGE_BIAS };
+   still closes), and airspy_is_wedged() reports it. A test may also set wedged itself.
+   WEDGE_CLOSE is a wedge first met inside airspy_close() (it reports AIRSPY_ERROR_WEDGED and keeps the device);
+   WEDGE_OPEN one inside airspy_open_fd(), which reports AIRSPY_ERROR_WEDGED and leaves no device. */
+enum Wedge { WEDGE_NONE = 0, WEDGE_STOP, WEDGE_START, WEDGE_FREQ, WEDGE_RATE, WEDGE_BIAS, WEDGE_CLOSE, WEDGE_OPEN };
 
 extern int wedge_at;
 extern std::atomic<bool> wedged;

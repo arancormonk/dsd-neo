@@ -190,6 +190,39 @@ test_monitor_poll_finds_a_wedge() {
     close_retired(s, 1);
 }
 
+/* A wedge libairspy first meets inside its close: the close reports it and keeps the device; the adapter records it
+ * once, after the healthy bias-tee write, and retires the connection before the held marker clears. */
+void
+test_close_reports_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_CLOSE;
+    airspy_source_close(s);
+    CHECK(bias == 0);
+    expect_one_wedge_line("it was closed");
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == kFd);
+#endif
+}
+
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+/* libairspy kept a device a control wedged while it opened from the descriptor, leaving none: the open fails, with one
+ * wedge line, and the connection is retired before the held marker clears. */
+void
+test_open_reports_wedge() {
+    wedge_at = WEDGE_OPEN;
+    wedged = false;
+    failure = 0;
+    CHECK(airspy_source_set_fd(kFd) == 0);
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    (void)errors_take();
+    CHECK(airspy_source_open(&cfg, discard, nullptr) == nullptr);
+    expect_one_wedge_line("while it was opened");
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == kFd);
+    wedge_at = WEDGE_NONE;
+}
+#endif
+
 /* A healthy close writes the bias tee off and retires nothing. */
 void
 test_healthy_close() {
@@ -251,8 +284,10 @@ main() {
     test_change_restart_wedge();
     test_controls_wedge();
     test_monitor_poll_finds_a_wedge();
+    test_close_reports_wedge();
     test_healthy_close();
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    test_open_reports_wedge();
     test_retired_connection();
 #else
     CHECK(airspy_source_fd_retired() == -1);

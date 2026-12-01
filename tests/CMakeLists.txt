@@ -30009,14 +30009,6 @@ string(
     _AIRSPY_TEST_HEADER
     "${_AIRSPY_TEST_HEADER}"
 )
-# The double answers libairspy's wedge query (#963); a vendored header without it gets the declaration.
-string(
-    APPEND _AIRSPY_TEST_HEADER
-    "\n#ifndef AIRSPY_HAS_WEDGE_QUERY\n#define AIRSPY_HAS_WEDGE_QUERY 1\n"
-    "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
-    "int airspy_is_wedged(struct airspy_device* device);\n"
-    "#ifdef __cplusplus\n}\n#endif\n#endif\n"
-)
 file(WRITE "${_AIRSPY_TEST_SDK}/airspy.h" "${_AIRSPY_TEST_HEADER}")
 configure_file(
     "${PROJECT_SOURCE_DIR}/android/third_party/libairspy/airspy_commands.h"

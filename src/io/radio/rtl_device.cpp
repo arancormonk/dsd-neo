@@ -741,6 +741,7 @@ rtl_usb_ctrl_unlock(const struct rtl_device* dev) {
 static thread_local const struct rtl_device* t_rtl_usb_admitted = nullptr;
 
 static int rtl_usb_ctl_is_wedged(rtlsdr_dev_t* handle);
+static int rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when);
 static void rtl_usb_control_note_wedge(struct rtl_device* dev);
 
 /* Begin a USB control: usb_ctrl_lock held and 0 returned; else the lock released and nothing changes: -ECANCELED once
@@ -8513,13 +8514,26 @@ rtl_usb_ctl_close(rtlsdr_dev_t* dev) {
             g_test_usb_dongle_handle = nullptr;
             d->open_handles--;
         }
-        return 0;
+        /* As librtlsdr: a wedged device, its close's own steps included (wedge_on_op), is kept and reported. */
+        return g_test_usb_dongle_wedged.load(std::memory_order_acquire) ? -ETIMEDOUT : 0;
     }
     if (g_test_usb_gain_fake || g_test_usb_tuner_fake) {
         return DSD_ERR_NOT_SUPPORTED;
     }
 #endif
     return rtlsdr_close(dev);
+}
+
+/* Close @p handle, @p dev's, recording a retirement the close itself reports (#963 D5): librtlsdr returns -ETIMEDOUT
+ * when it kept the handle instead of freeing it, a wedge first seen during its power-down included. Called before the
+ * held marker clears. Returns the close's result. */
+static int
+rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when) {
+    const int rc = rtl_usb_ctl_close(handle);
+    if (rc == -ETIMEDOUT) {
+        (void)rtl_usb_note_wedge(dev, when);
+    }
+    return rc;
 }
 
 /* Whether librtlsdr retired @p handle for good (rtlsdr_is_wedged(), #963 D5): its bulk drain or a synchronous control
@@ -10085,6 +10099,11 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     }
     const int r = rtl_usb_open_preopened_fd(&dev->dev, preopened_fd);
     if (r < 0) {
+        /* librtlsdr kept a device a control wedged while it opened, and says so with -ETIMEDOUT (#963 D5): the
+         * connection is retired before the held marker clears. */
+        if (r == -ETIMEDOUT) {
+            (void)rtl_usb_note_wedge(dev, "while it was opened");
+        }
         g_last_usb_open_error.store(r, std::memory_order_release);
         g_preopened_usb_fd_held.store(-1, std::memory_order_release);
         /* The session's failure, as Airspy's open reports its own: the UI words a device failure from it (#782). */
@@ -10098,8 +10117,11 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
             if (rtl_usb_open_refuse_wedged(dev) != 0) {
                 return -ETIMEDOUT;
             }
-            const int refused = rtl_device_refuse_preopened(dev->dev, preopened_fd, serial, got);
+            /* Closed here, not in the refusal, so a wedge its power-down meets is recorded before the held marker
+             * clears (#963 D5). */
+            (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
             dev->dev = nullptr;
+            const int refused = rtl_device_refuse_preopened(nullptr, preopened_fd, serial, got);
             return refused;
         }
         DSD_SNPRINTF(dev->opened_serial, sizeof dev->opened_serial, "%s", serial);
@@ -10220,8 +10242,11 @@ rtl_device_open_by_serial(struct rtl_device* dev, const char* serial, int* out_i
         rtl_device_string_shown(got, shown, sizeof shown);
         LOG_WARN("RTL-SDR: device %d reports serial \"%s\", not \"%s\"; looking the serial up again.\n", rep.index,
                  shown, serial);
-        (void)rtl_usb_ctl_close(dev->dev);
+        (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
         dev->dev = nullptr;
+        if (dev->usb_wedged.load(std::memory_order_acquire)) {
+            return -ETIMEDOUT;
+        }
     }
     return rtl_usb_serial_open_refused(serial, found, &rep);
 }
@@ -10991,7 +11016,7 @@ rtl_usb_close_retired(struct rtl_device* dev, rtlsdr_dev_t* handle) {
             /* Recorded while the handle is still there to ask, and before the held marker below clears. */
             (void)rtl_usb_check_wedge(dev, handle, "its handle was closed");
         }
-        (void)rtl_usb_ctl_close(handle);
+        (void)rtl_usb_close_noting_wedge(dev, handle, "its handle was closed");
     }
     if (dev->owns_preopened_fd) {
         /* Released only now that libusb is done with it: the owner polls this to
@@ -12849,7 +12874,7 @@ rtl_usb_close_swapped(struct rtl_device* dev, rtlsdr_dev_t* handle) {
 #endif
     /* Checked before the close, whose power-down follows (a retired handle librtlsdr keeps, a usable one it frees). */
     (void)rtl_usb_check_wedge(dev, handle, "its handle was closed");
-    (void)rtl_usb_ctl_close(handle);
+    (void)rtl_usb_close_noting_wedge(dev, handle, "its handle was closed");
 }
 
 /* One replay step: nothing when the control is not @p wanted, else apply (and verify) it, naming it in @p failed when
@@ -13117,6 +13142,10 @@ rtl_usb_fd_reset_and_reopen(struct rtl_device* dev, rtlsdr_dev_t** out, char* wh
         return -ECANCELED;
     }
     const int rc = rtl_usb_open_preopened_fd(out, fd);
+    if (rc == -ETIMEDOUT) {
+        /* Reopened into a wedge (#963 D5): librtlsdr kept that device; the connection is retired. */
+        (void)rtl_usb_note_wedge(dev, "while it was reopened");
+    }
     if (rc < 0 || !*out) {
         DSD_SNPRINTF(why, why_size, "could not reopen the receiver's descriptor after the USB reset (rc=%d)", rc);
         return (rc < 0) ? rc : -EIO;
