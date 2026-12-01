@@ -9087,6 +9087,12 @@ rtl_usb_change_gain(struct rtl_device* dev, int gain, int digital_agc, int* out_
     const int restored = dev->gain_took ? rtl_usb_apply_with_runtime_retry(rtl_usb_apply_gain_record,
                                                                            rtl_usb_verify_gain_record, dev, &attempts)
                                         : -1;
+    if (rtl_usb_control_ended(restored)) {
+        /* Ended while the previous gain was put back: as a change that ended, unknown, with no warning. */
+        dev->gain_state_unknown = 1;
+        rtl_usb_effective_note_gain(dev);
+        return restored;
+    }
     if (restored == 0) {
         dev->gain_state_unknown = 0;
         rtl_usb_effective_note_gain(dev);

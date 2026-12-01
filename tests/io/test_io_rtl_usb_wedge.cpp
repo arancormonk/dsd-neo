@@ -696,6 +696,31 @@ test_latch_inside_the_replay_stops_its_steps(void) {
     rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
 }
 
+/* The change exhausts its ten attempts (every gain write fails), and the Stop latches during the first write of the
+ * restore of the previous gain: the restore ends there, as a change that ended does. The gain reads as unknown, the
+ * call returns -ECANCELED (not the change's own error), and no write follows the latch. */
+void
+test_latch_in_the_gain_restore_ends_it(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_gain(r.dev, 240) == 0);
+    r.dongle->gain.gain_fault.fail_from_call = 1;
+    latch_on_last_gain l;
+    l.latch.dev = r.dev;
+    l.last = 11;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l.latch);
+    r.dongle->on_op = latch_on_last_gain_write;
+    r.dongle->on_op_ctx = &l;
+    assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
+    l.latch.stopper.join();
+    r.dongle->on_op = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(l.gain_ops == l.last);
+    assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
+    assert(r.posted.count.load() == 0 && errors_take().empty());
+    rig_close(r);
+}
+
 /* r3 #10: after stop and start, the old stop's latch is gone: a reader that then gives up for good ends the session as
  * the receiver's, which a user Stop would have kept silent. */
 void
@@ -1112,6 +1137,7 @@ main(void) {
     test_stop_inside_a_starts_clear_keeps_its_latch();
     test_retry_loop_stops_at_the_latch();
     test_latch_in_the_last_gain_attempt_rolls_nothing_back();
+    test_latch_in_the_gain_restore_ends_it();
     test_latch_inside_the_gain_change_stops_its_steps();
     test_latch_inside_the_replay_stops_its_steps();
     test_restart_then_wedge_is_the_receivers();
