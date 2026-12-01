@@ -726,9 +726,9 @@ test_replay_carrier_is_the_decoded_batch(void) {
         g_s->p2_is_lcch = 1;
         g_rigctl_queries = 0;
         g_rigctl_hz = CC_B_HZ;
-        int outer = p25_block_phase_enter(DSD_P25_CC_PHASE_TDMA);
+        int saved_phase = p25_block_phase_enter(DSD_P25_CC_PHASE_TDMA);
         p25_sm_note_validated_cc(g_o, g_s);
-        p25_block_phase_leave(outer);
+        p25_block_phase_leave(saved_phase);
         check(g_s->p25_cc_freq == CC_A_HZ && g_s->p25_cc_is_tdma == 1, "replay+rigctl: the batch's A is seeded TDMA");
         lcch_nsb(0, 0x100A);
         check(g_s->p25_cc_is_tdma == 1 && p25_sm_receiving_carrier_hz(g_o) == CC_A_HZ,
