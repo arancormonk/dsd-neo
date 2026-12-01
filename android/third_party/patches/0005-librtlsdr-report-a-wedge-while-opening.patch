@@ -41,10 +41,10 @@ index cbee3ed..41582ca 100644
   * Enable or disable the bias tee on GPIO PIN 0.
   *
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index c3c1992..6e56cd1 100644
+index 3e9e02b..b06415c 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
-@@ -1852,6 +1852,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)
+@@ -1821,6 +1821,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)
  
  	/* perform a dummy write, if it fails, reset the device */
  	if (rtlsdr_write_reg(dev, USBB, USB_SYSCTL, 0x09, 1) < 0) {
@@ -55,7 +55,7 @@ index c3c1992..6e56cd1 100644
  		fprintf(stderr, "Resetting device...\n");
  		libusb_reset_device(dev->devh);
  	}
-@@ -1963,6 +1967,10 @@ found:
+@@ -1932,6 +1936,10 @@ found:
  
  	rtlsdr_set_i2c_repeater(dev, 0);
  
@@ -66,7 +66,7 @@ index c3c1992..6e56cd1 100644
  	return 0;
  }
  
-@@ -2035,6 +2043,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
+@@ -2004,6 +2012,11 @@ int rtlsdr_open(rtlsdr_dev_t **out_dev, uint32_t index)
  	return 0;
  err:
  	if (dev) {
@@ -78,7 +78,7 @@ index c3c1992..6e56cd1 100644
  		if (dev->devh)
  			libusb_close(dev->devh);
  
-@@ -2098,6 +2111,11 @@ int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int sys_fd)
+@@ -2067,6 +2080,11 @@ int rtlsdr_open_fd(rtlsdr_dev_t **out_dev, int sys_fd)
  	return 0;
  err:
  	if (dev) {

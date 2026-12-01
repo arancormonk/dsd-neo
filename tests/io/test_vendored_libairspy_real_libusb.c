@@ -16,12 +16,17 @@
 #include <airspy_commands.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <libusb.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
+#endif
 
 struct airspy_device;
 
@@ -37,6 +42,14 @@ enum {
     kSerial = 0x12345678,
 };
 
+/* The vendored Android libusb, which retires a handle whose control never came back; the _STOCK build sees a desktop
+ * release's libusb header without that extension. */
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+static const int kRetiringLibusb = 1;
+#else
+static const int kRetiringLibusb = 0;
+#endif
+
 static int g_failures;
 
 static void
@@ -49,7 +62,7 @@ expect(const char* name, int ok, const char* what) {
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 /* The firmware's sample rate list, which the open reads: its length, then the rates. */
@@ -376,6 +389,23 @@ slow_consumer_past_deadline(void) {
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
 }
 
+/* Transfers of 16 URBs, and usbfs hands back 10 per pass here: the event pass right after the stop's first cancellation
+ * holds its thread past the drain's deadline, so the drain's passes past the deadline reap URBs without completing a
+ * transfer. They must go on while a transfer could still be coming back in parts, and the stop is healthy. */
+static void
+urb_backlog_past_deadline(void) {
+    const char* name = "urb_backlog_past_deadline";
+    struct airspy_device* dev = open_case(name);
+    tb_set_bulk_urb_bytes(16384);
+    tb_set_reap_limit(10);
+    stream(name, dev);
+    tb_delay_events_after_next_bulk_cancel(kDrainMs + 300);
+    const int rc = airspy_stop_rx(dev);
+    expect(name, rc == AIRSPY_SUCCESS, "the stop succeeds");
+    expect(name, !airspy_is_wedged(dev), "the device is not wedged");
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
+}
+
 /* A control of the open is lost: the firmware's sample rate read, or (by serial) the serial string read. The open
  * returns AIRSPY_ERROR_WEDGED, leaves the device pointer NULL and keeps the device: no interface release or handle
  * close. */
@@ -409,11 +439,16 @@ main(void) {
     close_discovers_wedge();
     ended_stream_with_lost_completion(0);
     ended_stream_with_lost_completion(1);
-    lost_control_with_paused_consumer();
+    if (kRetiringLibusb) { /* a stock libusb waits for a lost control as upstream does */
+        lost_control_with_paused_consumer();
+    }
     slow_consumer_lost_completion();
     slow_consumer_past_deadline();
-    lost_control_at_open(0);
-    lost_control_at_open(1);
+    urb_backlog_past_deadline();
+    if (kRetiringLibusb) {
+        lost_control_at_open(0);
+        lost_control_at_open(1);
+    }
     tb_stop();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

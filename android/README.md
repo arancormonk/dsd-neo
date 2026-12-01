@@ -2489,8 +2489,8 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   transfers from a second thread.
 - `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that drain: usbfs drops
   a completion whose copy to user memory faults, so a transfer may never come
-  back. `RTLSDR_DRAIN_TIMEOUT_MS` (6 s) after the stop, or at once when libusb
-  retired the handle, the device is wedged: nothing is freed, no further USB
+  back. `RTLSDR_DRAIN_TIMEOUT_MS` (6 s) after the reader's first cancellation
+  following a stop, or at once when libusb retired the handle, the device is wedged: nothing is freed, no further USB
   I/O reaches it, `rtlsdr_read_async()` and `rtlsdr_close()` return `-ETIMEDOUT`
   (close keeps the device, unpowered-down) and `rtlsdr_is_wedged()` says so. It
   also stops "no transfer left" from marking the device lost, marks a

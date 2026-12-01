@@ -15,9 +15,9 @@ project:
   USB transfers libusb owns, returns -1 once none is left, and frees nothing
   until every transfer has been called back.
 - 0004-librtlsdr-bound-the-transfer-drain.patch: the async reader waits at most
-  six seconds from a stop for those callbacks; a device whose transfer never
-  came back is kept for the life of the process with no further USB I/O, and
-  the reader and close report it with -ETIMEDOUT.
+  six seconds, from its first cancellation after a stop, for those callbacks; a
+  device whose transfer never came back is kept for the life of the process
+  with no further USB I/O, and the reader and close report it with -ETIMEDOUT.
 
 All three patch files are part of the dsd-neo source, in
 android/third_party/patches/; tools/usb_dependency_patches.sh applies them.

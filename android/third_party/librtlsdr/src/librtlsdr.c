@@ -72,24 +72,9 @@ static int shared_cas(shared_int *value, int expected, int desired)
 
 typedef volatile LONGLONG shared_ll;
 
-static long long shared_ll_load(shared_ll *value)
-{
-	return (long long)InterlockedCompareExchange64(value, 0, 0);
-}
-
-static void shared_ll_store(shared_ll *value, long long new_value)
-{
-	InterlockedExchange64(value, new_value);
-}
-
 static long long shared_ll_add(shared_ll *value, long long delta)
 {
 	return (long long)InterlockedExchangeAdd64(value, delta) + delta;
-}
-
-static int shared_ll_cas(shared_ll *value, long long expected, long long desired)
-{
-	return InterlockedCompareExchange64(value, desired, expected) == expected;
 }
 #else
 #include <stdatomic.h>
@@ -117,24 +102,9 @@ static int shared_cas(shared_int *value, int expected, int desired)
 
 typedef atomic_llong shared_ll;
 
-static long long shared_ll_load(shared_ll *value)
-{
-	return atomic_load(value);
-}
-
-static void shared_ll_store(shared_ll *value, long long new_value)
-{
-	atomic_store(value, new_value);
-}
-
 static long long shared_ll_add(shared_ll *value, long long delta)
 {
 	return atomic_fetch_add(value, delta) + delta;
-}
-
-static int shared_ll_cas(shared_ll *value, long long expected, long long desired)
-{
-	return atomic_compare_exchange_strong(value, &expected, desired);
 }
 #endif
 
@@ -152,10 +122,16 @@ static int shared_ll_cas(shared_ll *value, long long expected, long long desired
 #endif
 
 /* Past that deadline the reader still takes what already came back, in
- * passes that do not wait, for as long as each pass takes some back, and at
- * most this many: a backlog can be larger than one pass reaps (usbfs reaps
- * a few dozen URBs per handle per pass, and a transfer can be 16 of them). */
-#define RTLSDR_DRAIN_LATE_PASSES 64
+ * passes that do not wait. A pass reaps at most one backend batch (usbfs:
+ * 26 URBs per handle), and without scatter-gather a transfer is one URB per
+ * 16 KiB of its buffer, so a pass can reap without completing a transfer:
+ * the reader allows as many passes in a row without a callback as one
+ * transfer can take, plus a margin, not counting a poll a signal
+ * interrupted, and at most RTLSDR_DRAIN_LATE_PASSES passes in all. */
+#define RTLSDR_URB_BYTES		16384
+#define RTLSDR_REAP_BATCH		26
+#define RTLSDR_DRAIN_IDLE_MARGIN	2
+#define RTLSDR_DRAIN_LATE_PASSES	4096
 
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
@@ -210,9 +186,6 @@ enum rtlsdr_async_status {
 	RTLSDR_RUNNING
 };
 
-#define ASYNC_STATE_BITS	2
-#define ASYNC_STATE_MASK	((1LL << ASYNC_STATE_BITS) - 1)
-
 #define FIR_LEN 16
 
 /*
@@ -242,12 +215,9 @@ struct rtlsdr_dev {
 	unsigned char **xfer_buf;
 	rtlsdr_read_async_cb_t cb;
 	void *cb_ctx;
-	/* an enum rtlsdr_async_status in the low ASYNC_STATE_BITS; the reader
-	 * owns the device until it is back to RTLSDR_INACTIVE. The
-	 * RTLSDR_CANCELING that rtlsdr_cancel_async() sets carries the cancel's
-	 * moment (rtlsdr_now_ms()) above them, so the state and the stop's
-	 * timestamp change in one atomic step. */
-	shared_ll async_status;
+	/* an enum rtlsdr_async_status; the reader owns the device until it
+	 * is back to RTLSDR_INACTIVE */
+	shared_int async_status;
 	int use_zerocopy;
 	/* rtl demod context */
 	uint32_t rate; /* Hz */
@@ -296,10 +266,9 @@ struct rtlsdr_dev {
 void rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val);
 static int rtlsdr_set_if_freq(rtlsdr_dev_t *dev, uint32_t freq);
 
-/* the enum rtlsdr_async_status part of dev->async_status */
 static int async_state(rtlsdr_dev_t *dev)
 {
-	return (int)(shared_ll_load(&dev->async_status) & ASYNC_STATE_MASK);
+	return shared_load(&dev->async_status);
 }
 
 int rtlsdr_is_wedged(rtlsdr_dev_t *dev)
@@ -2404,11 +2373,10 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
 }
 
 /* The reader ends the stream itself (a lost device, an event error, a failed
- * submission), unless a cancel already did: a cancel's CANCELING keeps its
- * moment. */
+ * submission), unless a cancel already did. */
 static void async_end_stream(rtlsdr_dev_t *dev)
 {
-	shared_ll_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
+	shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
 }
 
 int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
@@ -2418,8 +2386,8 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	int r = 0;
 	int ret = 0;
 	struct timeval tv = { 1, 0 };
-	long long deadline, now, start_ms;
-	int late_passes;
+	long long deadline;
+	int late_passes, idle_passes, idle_allowed;
 
 	if (!dev)
 		return -1;
@@ -2428,11 +2396,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	if (rtlsdr_is_wedged(dev))
 		return -ETIMEDOUT;
 
-	/* Claimed in one step: a cancel from here on finds RUNNING, and its
-	 * moment travels in the CANCELING it sets, so nothing here can
-	 * overwrite it. */
-	start_ms = rtlsdr_now_ms();
-	if (!shared_ll_cas(&dev->async_status, RTLSDR_INACTIVE, RTLSDR_RUNNING))
+	if (!shared_cas(&dev->async_status, RTLSDR_INACTIVE, RTLSDR_RUNNING))
 		return -2;
 
 	shared_store(&dev->no_xfer_left, 0);
@@ -2455,7 +2419,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 		/* nothing was submitted: release what was allocated and
 		 * report the failure instead of filling NULL transfers */
 		_rtlsdr_free_async_buffers(dev);
-		shared_ll_store(&dev->async_status, RTLSDR_INACTIVE);
+		shared_store(&dev->async_status, RTLSDR_INACTIVE);
 		return r;
 	}
 
@@ -2533,14 +2497,15 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 
 	async_end_stream(dev);
 
-	/* The drain's deadline runs from the stop: the moment a cancel's
-	 * CANCELING carries, else now (the reader ended the stream itself, or
-	 * the cancel read its clock before this run began). */
-	deadline = shared_ll_load(&dev->async_status) >> ASYNC_STATE_BITS;
-	now = rtlsdr_now_ms();
-	if (deadline < start_ms || deadline > now)
-		deadline = now;
-	deadline += RTLSDR_DRAIN_TIMEOUT_MS;
+	/* The drain's deadline runs from here, where the reader issues its
+	 * first cancellation: rtlsdr_cancel_async() only changes the state, so
+	 * a reader held in a sample callback or descheduled after it still
+	 * gets the whole budget for its transfers to come back. */
+	deadline = rtlsdr_now_ms() + RTLSDR_DRAIN_TIMEOUT_MS;
+	idle_allowed = (int)((dev->xfer_buf_len +
+			      (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH) - 1) /
+			     (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH)) +
+		       RTLSDR_DRAIN_IDLE_MARGIN;
 
 	/* Whatever ended the stream, wait for every transfer's callback
 	 * (and for every callback to finish) before freeing anything: libusb
@@ -2550,9 +2515,10 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 	 * Event errors here are not the stream's: the first error is kept.
 	 * Past the deadline a completion is taken as lost for good, after the
-	 * passes that take whatever already came back (the sample callback
-	 * may have held the reader past the deadline). */
+	 * passes that take whatever already came back (the reader may have
+	 * been descheduled past the deadline). */
 	late_passes = 0;
+	idle_passes = 0;
 	while (shared_load(&dev->xfer_outstanding) > 0 ||
 	       shared_load(&dev->cb_active) > 0) {
 		struct timeval poll_tv;
@@ -2580,10 +2546,16 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 		/* a poll that keeps failing must not spin */
 		if (r < 0)
 			rtlsdr_sleep_ms();
-		if (!left && (shared_load(&dev->xfer_outstanding) +
-			      shared_load(&dev->cb_active) >= before ||
-			      ++late_passes >= RTLSDR_DRAIN_LATE_PASSES))
-			break;
+		if (!left) {
+			if (shared_load(&dev->xfer_outstanding) +
+			    shared_load(&dev->cb_active) < before)
+				idle_passes = 0;
+			else if (r != LIBUSB_ERROR_INTERRUPTED &&
+				 ++idle_passes > idle_allowed)
+				break;
+			if (++late_passes >= RTLSDR_DRAIN_LATE_PASSES)
+				break;
+		}
 	}
 
 	if (shared_load(&dev->xfer_outstanding) > 0 ||
@@ -2610,7 +2582,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 
 	/* The result is set and any wedge published: releasing the device
 	 * is the reader's last touch of it. */
-	shared_ll_store(&dev->async_status, RTLSDR_INACTIVE);
+	shared_store(&dev->async_status, RTLSDR_INACTIVE);
 
 	return r;
 }
@@ -2621,13 +2593,12 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
 		return -1;
 
 	/* If streaming, try to cancel gracefully: one atomic step moves the
-	 * reader out of RUNNING with the cancel's moment, and the reader then
-	 * drains its transfers. Nothing here takes a lock, wakes libusb or does
-	 * USB I/O, so this stays async-signal-safe (rtl_sdr and rtl_tcp call it
-	 * from a signal handler) wherever 64-bit atomics are lock-free, and it
-	 * works on a wedged device too. */
-	if (shared_ll_cas(&dev->async_status, RTLSDR_RUNNING,
-			  RTLSDR_CANCELING | (rtlsdr_now_ms() << ASYNC_STATE_BITS)))
+	 * reader out of RUNNING, and the reader then drains its transfers,
+	 * its deadline counted from its own first cancellation. Nothing here
+	 * takes a lock, reads a clock, wakes libusb or does USB I/O, so this
+	 * stays async-signal-safe (rtl_sdr and rtl_tcp call it from a signal
+	 * handler), and it works on a wedged device too. */
+	if (shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING))
 		return 0;
 
 	/* if called while in pending state, change the state forcefully */

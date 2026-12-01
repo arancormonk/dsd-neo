@@ -6,7 +6,9 @@
  * one poller at a time, as libusb does under its event lock. libairspy's own transfer thread polls while it streams,
  * and its stop, close, restart and packing change run on the caller's thread. A cancel returns at once and its
  * CANCELLED callback comes later; libusb owns a transfer from its submission to its callback, so freeing it or its
- * buffer before then is undefined behaviour, and submitting it again is refused as busy.
+ * buffer before then is undefined behaviour, and submitting it again is refused as busy. After a wedge the transfers
+ * still out are called back late, as a stock libusb may: nothing may come of it. The _STOCK build sees libusb.h
+ * without the retirement extension (tests/io/stock_libusb), as the desktop releases do.
  */
 
 /* Every system header airspy.c uses comes in here, before its heap calls are renamed below. */
@@ -21,6 +23,7 @@
 #include <assert.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <libusb.h>
 #include <limits.h>
@@ -43,6 +46,10 @@
 // IWYU pragma: no_include <airspy_commands.h>
 // IWYU pragma: no_include <iqconverter_float.h>
 // IWYU pragma: no_include <iqconverter_int16.h>
+
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
+#endif
 
 enum { kMaxQueued = 64, kMaxLive = 128, kMaxQuarantined = 128 };
 
@@ -73,7 +80,7 @@ static int g_quarantined_count;
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 static void
@@ -1103,6 +1110,32 @@ drop_kept_blocks(void) {
 
 static void expect_kept(const char* name, int usb_calls);
 
+/* A wedged device's transfers are kept, and libusb may still call one back after the stop returned (a stock libusb,
+ * with no retirement, keeps polling its descriptor): each callback must queue no samples and resubmit nothing. */
+static void
+expect_late_callbacks_deliver_nothing(const char* name) {
+    struct libusb_transfer* late[kMaxQueued];
+    int late_count = 0;
+    pthread_mutex_lock(&g_events_mu);
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < g_queued; ++i) {
+        late[late_count++] = g_queue[i].transfer;
+    }
+    g_queued = 0;
+    const int submits = g_submits;
+    pthread_mutex_unlock(&g_mu);
+    for (int i = 0; i < late_count; ++i) {
+        late[i]->status = LIBUSB_TRANSFER_COMPLETED;
+        late[i]->actual_length = late[i]->length;
+        late[i]->callback(late[i]);
+    }
+    pthread_mutex_unlock(&g_events_mu);
+    const int samples = read_counter(&g_samples);
+    sleep_us(20000);
+    expect(name, read_counter(&g_submits) == submits, "a late callback after the wedge resubmits nothing");
+    expect(name, read_counter(&g_samples) == samples, "and queues no samples");
+}
+
 /* What a wedged device must show once the call under test returned @p rc: AIRSPY_ERROR_WEDGED, the device marked wedged
  * and its handle retired, nothing freed while libusb owned it, no sample callback after the return (the consumer was
  * joined), and no further USB I/O: a second stop, a start, a packing change and close each return the wedge at once,
@@ -1112,8 +1145,11 @@ static void
 expect_wedged(const char* name, airspy_device_t* dev, int rc, const char* what) {
     expect(name, rc == AIRSPY_ERROR_WEDGED, what);
     expect(name, airspy_is_wedged(dev) == 1, "device wedged");
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     expect(name, read_counter(&g_retire_calls) >= 1, "libusb handle retired");
+#endif
     expect(name, !airspy_is_streaming(dev), "not streaming");
+    expect_late_callbacks_deliver_nothing(name);
     const int samples = read_counter(&g_samples);
     const int usb_calls = read_counter(&g_usb_calls);
     sleep_us(50000);
@@ -1282,8 +1318,15 @@ main(void) {
     ended_stream_with_lost_completion(0);
     ended_stream_with_lost_completion(1);
     partial_start_with_lost_completion();
-    retired_handle_while_streaming();
-    packing_change_reports_wedge_first();
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    const int retiring_libusb = 1;
+#else
+    const int retiring_libusb = 0;
+#endif
+    if (retiring_libusb) { /* with a stock libusb nothing retires a handle */
+        retired_handle_while_streaming();
+        packing_change_reports_wedge_first();
+    }
 
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

@@ -35,8 +35,9 @@ not a finding that every component is cleared for redistribution.
   `0002-librtlsdr-check-async-buffer-allocation.patch` makes the async reader check its transfer allocations and
   return `-ENOMEM` instead of submitting NULL transfers, and `0003-librtlsdr-account-for-every-transfer.patch` makes
   it count the transfers libusb owns, return `-1` once none is left, and free nothing until every transfer has been
-  called back, `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that wait at six seconds from a stop and keeps a
-  device whose transfer never came back for the life of the process, with no further USB I/O (`rtlsdr_is_wedged()`;
+  called back, `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that wait at six seconds from the reader's first
+  cancellation after a stop and keeps a device whose transfer never came back for the life of the process, with no
+  further USB I/O (`rtlsdr_is_wedged()`;
   the reader and close return `-ETIMEDOUT`), and the Android-only `0005-librtlsdr-report-a-wedge-while-opening.patch`
   makes both open paths report a device that wedged while opening the same way. The snapshot is not part of any
   non-Android build, but the Windows, AppImage and macOS release packages build librtlsdr from the same pinned

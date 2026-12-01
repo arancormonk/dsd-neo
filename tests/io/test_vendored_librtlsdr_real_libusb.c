@@ -14,6 +14,7 @@
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <libusb.h>
 #include <pthread.h>
@@ -24,6 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
+#endif
 
 #ifndef RTLSDR_HAS_WEDGE_QUERY
 #error "rtl-sdr.h declares rtlsdr_is_wedged() with 0004-librtlsdr-bound-the-transfer-drain.patch"
@@ -47,6 +52,14 @@ enum {
     kHealthyStopMs = 250,
 };
 
+/* The vendored Android libusb, which retires a handle whose control never came back; the _STOCK build sees a desktop
+ * release's libusb header without that extension. */
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+static const int kRetiringLibusb = 1;
+#else
+static const int kRetiringLibusb = 0;
+#endif
+
 static int g_failures;
 
 static void
@@ -59,7 +72,7 @@ expect(const char* name, int ok, const char* what) {
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 /* ---- the reader, on a thread of its own ---- */
@@ -74,6 +87,7 @@ struct reader {
     int paused;   /* it is blocked now */
     int release;  /* let it go */
     int returned; /* rtlsdr_read_async() has returned */
+    uint32_t buf_len;
     int rc;
     long long returned_ms;
     int samples_at_return;
@@ -101,7 +115,7 @@ on_samples(unsigned char* buf, uint32_t len, void* ctx) {
 static void*
 reader_main(void* arg) {
     struct reader* r = arg;
-    const int rc = rtlsdr_read_async(r->dev, on_samples, r, kBufNum, kBufLen);
+    const int rc = rtlsdr_read_async(r->dev, on_samples, r, kBufNum, r->buf_len);
     pthread_mutex_lock(&r->mu);
     r->rc = rc;
     r->returned = 1;
@@ -112,17 +126,24 @@ reader_main(void* arg) {
     return NULL;
 }
 
-/* Starts the reader; with pause_at > 0 the sample callback blocks at that count, armed before the reader runs. */
+/* Starts the reader with buffers of buf_len bytes; with pause_at > 0 the sample callback blocks at that count. Both are
+ * set before the reader runs. */
 static void
-reader_start(struct reader* r, rtlsdr_dev_t* dev, int pause_at) {
+reader_start_with(struct reader* r, rtlsdr_dev_t* dev, int pause_at, uint32_t buf_len) {
     DSD_MEMSET(r, 0, sizeof(*r));
     r->dev = dev;
     r->pause_at = pause_at;
+    r->buf_len = buf_len;
     pthread_mutex_init(&r->mu, NULL);
     pthread_cond_init(&r->cv, NULL);
     if (pthread_create(&r->thread, NULL, reader_main, r) != 0) {
         abort();
     }
+}
+
+static void
+reader_start(struct reader* r, rtlsdr_dev_t* dev, int pause_at) {
+    reader_start_with(r, dev, pause_at, kBufLen);
 }
 
 /* Waits for this many samples; 0 after kWaitMs. */
@@ -608,7 +629,11 @@ late_completion_through_other_context(void) {
         (void)libusb_handle_events_timeout_completed(ctx2, &tv, NULL);
     }
     expect(name, tb_get_counts().reaped == reaped + 1, "the second context reaped the late completion");
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     expect(name, tb_get_counts().dropped == 1, "and dropped it: a retired handle's transfer is never completed");
+#else
+    expect(name, tb_get_counts().dropped == 0, "a stock libusb calls the kept transfer back");
+#endif
     expect(name, reader_samples(&r) == samples, "nothing delivered");
     libusb_close(handle2);
     libusb_exit(ctx2);
@@ -635,9 +660,9 @@ lost_control_in_ignored_write(int bias_tee) {
     expect_wedged_and_kept(name, dev);
 }
 
-/* The sample callback holds the reader past the drain's deadline, and the transfers' completions pile up meanwhile:
- * more than one event pass reaps (two per pass here). The drain's passes past the deadline must take all of them while
- * they keep coming, so the stop is healthy, and no blocking wait is added to it. */
+/* After a stop, the sample callback holds the reader for longer than the drain's whole budget, and the transfers'
+ * completions pile up meanwhile: more than one event pass reaps (two per pass here). The drain, whose deadline starts
+ * only at its own first cancellation, must take all of them, so the stop is healthy, and adds no wait to it. */
 static void
 late_backlog_after_held_callback(void) {
     const char* name = "late_backlog_after_held_callback";
@@ -656,6 +681,64 @@ late_backlog_after_held_callback(void) {
     reader_release(&r);
     expect(name, reader_join(&r) == 0, "a healthy stop");
     expect(name, r.returned_ms - released < 500, "with no wait added");
+    expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
+    reader_destroy(&r);
+    expect(name, rtlsdr_close(dev) == 0, "close");
+}
+
+/* The sample callback holds the reader past the drain's whole budget before the reader has cancelled anything (the
+ * stop only changed its state), with every other transfer still out and one transfer's cancellation lost: the drain's
+ * deadline must count from the reader's own first cancellation, so it still waits its whole budget for the others
+ * before the wedge. */
+static void
+callback_held_before_first_cancel(void) {
+    const char* name = "callback_held_before_first_cancel";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct reader r;
+    reader_start(&r, dev, 0);
+    expect(name, reader_wait_samples(&r, 20), "samples");
+    tb_set_bulk_streaming(0); /* from now on a transfer comes back only through its cancellation */
+    dsd_sleep_us(100000);     /* every transfer called back once and resubmitted: all out */
+    pthread_mutex_lock(&r.mu);
+    r.pause_at = r.samples + 1; /* the reader waits in its poll: nothing completes until the next line */
+    pthread_mutex_unlock(&r.mu);
+    expect(name, tb_complete_one_bulk(), "one transfer completes");
+    pthread_mutex_lock(&r.mu);
+    while (!r.paused && !r.returned) {
+        pthread_cond_wait(&r.cv, &r.mu);
+    }
+    pthread_mutex_unlock(&r.mu);
+    tb_lose_next_bulk_cancels(1);
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel while the callback runs");
+    dsd_sleep_us((uint64_t)(kDrainMs + 300) * 1000U);
+    const long long released = now_ms();
+    reader_release(&r);
+    expect(name, reader_join(&r) == -ETIMEDOUT, "the lost cancellation wedges the device");
+    expect(name, r.returned_ms - released >= kDrainMs - 100, "after the drain's whole budget from its first cancel");
+    expect_no_late_samples(name, &r);
+    reader_destroy(&r);
+    if (rtlsdr_is_wedged(dev)) {
+        expect_wedged_and_kept(name, dev);
+    } else {
+        (void)rtlsdr_close(dev);
+    }
+}
+
+/* Transfers of 512 KiB, 32 URBs each, and usbfs hands back 26 URBs per pass: the drain's thread is held past its
+ * deadline right after it cancels, so its passes past the deadline reap URBs without completing a transfer at first.
+ * They must go on while a transfer could still be coming back in parts, and the stop is healthy. */
+static void
+urb_backlog_past_deadline(void) {
+    const char* name = "urb_backlog_past_deadline";
+    rtlsdr_dev_t* dev = open_case(name);
+    tb_set_bulk_urb_bytes(16384);
+    tb_set_reap_limit(26);
+    struct reader r;
+    reader_start_with(&r, dev, 0, 32 * 16384);
+    expect(name, reader_wait_samples(&r, 10), "samples");
+    tb_delay_events_after_next_bulk_cancel(kDrainMs + 300);
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
+    expect(name, reader_join(&r) == 0, "a healthy stop");
     expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
     reader_destroy(&r);
     expect(name, rtlsdr_close(dev) == 0, "close");
@@ -728,17 +811,25 @@ main(void) {
     healthy_stop_restart_close();
     lost_bulk_completion_on_stop();
     failed_reap_while_streaming();
-    lost_control_during_stop();
-    lost_control_while_streaming();
-    lost_power_down_at_close();
-    lost_control_at_open(0);
-    lost_control_at_open(1);
+    /* A lost control wedges a device only where libusb bounds the control and retires its handle; a stock libusb
+     * waits for it as upstream does. */
+    if (kRetiringLibusb) {
+        lost_control_during_stop();
+        lost_control_while_streaming();
+        lost_power_down_at_close();
+        lost_control_at_open(0);
+        lost_control_at_open(1);
+    }
     close_during_no_device_resubmit();
     callback_paused_across_close();
     late_completion_through_other_context();
     late_backlog_after_held_callback();
-    lost_control_in_ignored_write(0);
-    lost_control_in_ignored_write(1);
+    callback_held_before_first_cancel();
+    urb_backlog_past_deadline();
+    if (kRetiringLibusb) {
+        lost_control_in_ignored_write(0);
+        lost_control_in_ignored_write(1);
+    }
     cancel_from_signal_handler();
 #ifdef RTLSDR_OPEN_REPORTS_WEDGE
     lost_control_at_open_fd();

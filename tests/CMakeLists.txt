@@ -22285,11 +22285,21 @@ set(DSD_TEST_DESKTOP_USB_SOURCES
     "Patched desktop libairspy and librtlsdr sources (tools/usb_dependency_patches.sh fetch-all)"
 )
 
+# The optional fifth argument, STOCK, builds the sources against io/stock_libusb first: the vendored libusb header
+# without the retirement extension, as a desktop release's vcpkg or system libusb has it.
 function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
     string(TOUPPER "${kind}" _kind_upper)
     set(_libusb_include
         "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
     )
+    set(_stock_definitions "")
+    if(ARGC GREATER 4 AND "${ARGV4}" STREQUAL "STOCK")
+        list(
+            PREPEND _libusb_include
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb"
+        )
+        set(_stock_definitions DSD_TEST_STOCK_LIBUSB)
+    endif()
 
     # The tuner drivers stay in upstream style, built without the project
     # warnings as android/third_party/CMakeLists.txt builds them.
@@ -22320,11 +22330,13 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
             PRIVATE
                 rtlsdr_STATIC
                 "DSD_TEST_LIBRTLSDR_SOURCE=\"${rtlsdr_root}/src/librtlsdr.c\""
+                ${_stock_definitions}
         )
         target_link_libraries(
             ${_target}
             PRIVATE
                 ${_tuners}
+                dsd-neo_runtime
                 dsd-neo_platform
                 ${threads}
                 ${DSD_NEO_TEST_MATH_LIB}
@@ -22349,9 +22361,14 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
     )
     target_compile_definitions(
         ${_target}
-        PRIVATE "DSD_TEST_LIBAIRSPY_SOURCE=\"${airspy_src}\""
+        PRIVATE
+            "DSD_TEST_LIBAIRSPY_SOURCE=\"${airspy_src}\""
+            ${_stock_definitions}
     )
-    target_link_libraries(${_target} PRIVATE dsd-neo_platform ${threads})
+    target_link_libraries(
+        ${_target}
+        PRIVATE dsd-neo_runtime dsd-neo_platform ${threads}
+    )
     add_test(NAME ${_kind_upper}_LIBAIRSPY_TRANSFERS COMMAND ${_target})
     set_tests_properties(
         ${_kind_upper}_LIBAIRSPY_TRANSFERS
@@ -22423,9 +22440,14 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
         else()
             target_link_libraries(${_target} PRIVATE ${_airspy_lib})
         endif()
+        target_compile_definitions(${_target} PRIVATE ${_stock_definitions})
         target_link_libraries(
             ${_target}
-            PRIVATE dsd-neo_test_host_libusb dsd-neo_platform ${threads}
+            PRIVATE
+                dsd-neo_test_host_libusb
+                dsd-neo_runtime
+                dsd-neo_platform
+                ${threads}
         )
         add_test(
             NAME ${_kind_upper}_${_lib_upper}_REAL_LIBUSB
@@ -22464,7 +22486,10 @@ if(
             "${_libusb_src}"
             "${_libusb_src}/os"
     )
-    target_link_libraries(dsd-neo_test_usb_backend PRIVATE dsd-neo_platform)
+    target_link_libraries(
+        dsd-neo_test_usb_backend
+        PRIVATE dsd-neo_runtime dsd-neo_platform
+    )
 
     add_library(
         dsd-neo_test_host_libusb
@@ -22500,8 +22525,8 @@ if(
         dsd-neo_test_host_libusb
         PUBLIC ${_dsd_neo_usb_wedge_timing}
     )
-    # The backend's objects call dsd-neo_platform's clock; every executable links it after this library (linked here,
-    # it would bring the project warnings to the upstream sources that build on this one).
+    # The backend's objects call the runtime clock and dsd-neo_platform; every executable links both after this library
+    # (linked here, they would bring the project warnings to the upstream sources that build on this one).
     target_link_libraries(
         dsd-neo_test_host_libusb
         PUBLIC Threads::Threads
@@ -22514,7 +22539,7 @@ if(
     )
     target_link_libraries(
         dsd-neo_test_vendored_libusb_retire
-        PRIVATE dsd-neo_test_host_libusb dsd-neo_platform
+        PRIVATE dsd-neo_test_host_libusb dsd-neo_runtime dsd-neo_platform
     )
     add_test(
         NAME VENDORED_LIBUSB_RETIRE
@@ -22644,6 +22669,17 @@ if(_dsd_neo_usb_test_threads)
             "${_desktop_rtlsdr}"
             "${_dsd_neo_usb_test_threads}"
         )
+        # The same desktop sources as a release builds them: against a libusb header without the retirement
+        # extension (the shim needs #include_next).
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            dsd_neo_add_usb_library_tests(
+                desktop_stock
+                "${_desktop_airspy}"
+                "${_desktop_rtlsdr}"
+                "${_dsd_neo_usb_test_threads}"
+                STOCK
+            )
+        endif()
     endif()
 elseif(DSD_TEST_DESKTOP_USB_SOURCES)
     message(

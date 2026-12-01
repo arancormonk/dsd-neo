@@ -116,10 +116,17 @@ static long long shared_ll_add(shared_ll* value, long long delta)
 #endif
 
 /* Past that deadline the drain still takes what already came back, in
- * passes that do not wait, for as long as each pass takes some back, and at
- * most this many: a backlog can be larger than one pass reaps (usbfs reaps
- * a few dozen URBs per handle per pass, and a transfer can be 16 of them). */
-#define AIRSPY_DRAIN_LATE_PASSES 64
+ * passes that do not wait. A pass reaps at most one backend batch (usbfs:
+ * 26 URBs per handle), and without scatter-gather a transfer is one URB per
+ * 16 KiB of its buffer, so a pass can reap without completing a transfer
+ * (URBs of several transfers come back interleaved): the drain allows as
+ * many passes in a row without a callback as one transfer can take, plus a
+ * margin, not counting a poll a signal interrupted, and at most
+ * AIRSPY_DRAIN_LATE_PASSES passes in all. */
+#define AIRSPY_URB_BYTES 16384
+#define AIRSPY_REAP_BATCH 26
+#define AIRSPY_DRAIN_IDLE_MARGIN 2
+#define AIRSPY_DRAIN_LATE_PASSES 4096
 
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
@@ -810,7 +817,13 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 	struct timeval timeout;
 	long long left;
 	int late_passes = 0;
+	int idle_passes = 0;
+	int idle_allowed;
 	int before;
+	int r;
+
+	idle_allowed = (int)((device->buffer_size + (AIRSPY_URB_BYTES * AIRSPY_REAP_BATCH) - 1) /
+		(AIRSPY_URB_BYTES * AIRSPY_REAP_BATCH)) + AIRSPY_DRAIN_IDLE_MARGIN;
 
 	while (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0)
 	{
@@ -832,16 +845,26 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 
 		cancel_transfers(device);
 		before = shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active);
-		if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
+		r = libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
+		if (r < 0)
 		{
 			/* a poll that keeps failing must not spin */
 			airspy_sleep_ms();
 		}
-		if (left == 0 &&
-			(shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active) >= before ||
-			++late_passes >= AIRSPY_DRAIN_LATE_PASSES))
+		if (left == 0)
 		{
-			break;
+			if (shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active) < before)
+			{
+				idle_passes = 0;
+			}
+			else if (r != LIBUSB_ERROR_INTERRUPTED && ++idle_passes > idle_allowed)
+			{
+				break;
+			}
+			if (++late_passes >= AIRSPY_DRAIN_LATE_PASSES)
+			{
+				break;
+			}
 		}
 	}
 

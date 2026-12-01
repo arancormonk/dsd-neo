@@ -8,6 +8,8 @@
  * transfer polling on another thread does. A reader with no transfer left must return -1 instead of waiting forever,
  * and whatever ends it, it must keep handling events until every transfer it submitted has been called back: libusb
  * owns a transfer from its submission to its callback, so freeing it or its buffer before then is undefined behaviour.
+ * After a wedge the transfers still out are called back late, as a stock libusb may: nothing may come of it. The _STOCK
+ * build sees libusb.h without the retirement extension (tests/io/stock_libusb), as the desktop releases do.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -22,6 +24,7 @@
 #include <assert.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <libusb.h>
 #include <limits.h>
@@ -40,6 +43,10 @@
 #else
 #include <sys/time.h> // IWYU pragma: keep
 #include <unistd.h>   // IWYU pragma: keep
+#endif
+
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
 #endif
 
 enum { kMaxQueued = 64, kMaxLive = 128, kMaxQuarantined = 128 };
@@ -72,7 +79,7 @@ static int g_quarantined_count;
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 static void
@@ -795,6 +802,8 @@ struct outcome {
     int cancel_rc;             /* then rtlsdr_cancel_async() */
     int io_after_wedge;        /* submissions, control requests and libusb teardown calls those made */
     int interrupt_calls;
+    int late_samples; /* a wedged device: samples and submissions from callbacks after the reader returned */
+    int late_submits;
 };
 
 static struct outcome
@@ -854,13 +863,38 @@ run_case(const struct scenario* sc) {
         out.io_after_wedge = read_counter(&g_submits) - submits + read_counter(&g_teardown_calls) - teardown;
     }
 
-    /* Stop delivering; whatever is still queued was in flight when the reader returned, and goes without a callback. */
+    /* Stop delivering; whatever is still queued was in flight when the reader returned. */
+    struct libusb_transfer* late[kMaxQueued];
+    int late_count = 0;
     pthread_mutex_lock(&g_deliver_mu);
     pthread_mutex_lock(&g_mu);
     g_active = 0;
     g_sc = &g_idle;
     out.left_in_flight = g_queued;
+    for (int i = 0; i < g_queued; ++i) {
+        late[late_count++] = g_queue[i].transfer;
+    }
     g_queued = 0;
+    const int samples_before_late = g_samples;
+    const int submits_before_late = g_submits;
+    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_unlock(&g_deliver_mu);
+
+    /* A wedged device's transfers are kept, and libusb may still call one back after the reader returned (a stock
+     * libusb, with no retirement, keeps polling its descriptor): the callback must deliver nothing and resubmit
+     * nothing. */
+    if (out.wedged) {
+        for (int i = 0; i < late_count; ++i) {
+            late[i]->status = LIBUSB_TRANSFER_COMPLETED;
+            late[i]->actual_length = late[i]->length;
+            late[i]->callback(late[i]);
+        }
+    }
+
+    pthread_mutex_lock(&g_deliver_mu);
+    pthread_mutex_lock(&g_mu);
+    out.late_samples = g_samples - samples_before_late;
+    out.late_submits = g_submits - submits_before_late;
     out.dev_lost = dev.dev_lost;
     out.status = (int)dev.async_status;
     out.arrays_freed = dev.xfer == NULL && dev.xfer_buf == NULL;
@@ -1113,7 +1147,11 @@ expect_wedged_exit(const char* name, const struct outcome* out) {
     expect(name, out->rc == -ETIMEDOUT, "rc == -ETIMEDOUT", out);
     expect(name, !out->forced_cancel, "the reader returned by itself", out);
     expect(name, out->wedged == 1, "device wedged", out);
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     expect(name, out->retire_calls >= 1, "libusb handle retired", out);
+#endif
+    expect(name, out->late_samples == 0 && out->late_submits == 0,
+           "a late callback after the wedge delivers and resubmits nothing", out);
     expect(name, out->early_transfer_frees == 0, "no transfer freed before its callback", out);
     expect(name, out->early_buffer_frees == 0, "no buffer freed before its transfer's callback", out);
     expect(name, !out->arrays_freed && out->live > 0, "transfers and buffers kept", out);
@@ -1218,7 +1256,14 @@ main(void) {
     no_device_resubmit_marks_lost();
     lost_completion_on_stop_wedges();
     events_error_then_lost_completion();
-    retired_handle_ends_stream();
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    const int retiring_libusb = 1;
+#else
+    const int retiring_libusb = 0;
+#endif
+    if (retiring_libusb) { /* with a stock libusb nothing retires a handle */
+        retired_handle_ends_stream();
+    }
 #ifndef _WIN32
     cancel_from_signal_handler();
 #endif
