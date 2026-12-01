@@ -112,10 +112,12 @@ reader_main(void* arg) {
     return NULL;
 }
 
+/* Starts the reader; with pause_at > 0 the sample callback blocks at that count, armed before the reader runs. */
 static void
-reader_start(struct reader* r, rtlsdr_dev_t* dev) {
+reader_start(struct reader* r, rtlsdr_dev_t* dev, int pause_at) {
     DSD_MEMSET(r, 0, sizeof(*r));
     r->dev = dev;
+    r->pause_at = pause_at;
     pthread_mutex_init(&r->mu, NULL);
     pthread_cond_init(&r->cv, NULL);
     if (pthread_create(&r->thread, NULL, reader_main, r) != 0) {
@@ -203,6 +205,16 @@ static void
 expect_wedged_and_kept(const char* name, rtlsdr_dev_t* dev) {
     expect(name, rtlsdr_is_wedged(dev) == 1, "the device is wedged");
     const struct tb_counts before = tb_get_counts();
+    /* the wedge first, before a same-value or invalid-argument return */
+    expect(name, rtlsdr_set_freq_correction(dev, rtlsdr_get_freq_correction(dev)) == -ETIMEDOUT,
+           "a correction to the same value reports the wedge");
+    expect(name, rtlsdr_set_sample_rate(dev, 1) == -ETIMEDOUT, "an invalid rate reports the wedge");
+    expect(name, rtlsdr_set_xtal_freq(dev, 1, 0) == -ETIMEDOUT, "an invalid crystal reports the wedge");
+    uint8_t probe[4] = {0};
+    expect(name, rtlsdr_read_eeprom(dev, probe, 255, sizeof(probe)) == -ETIMEDOUT,
+           "an EEPROM read out of range reports the wedge");
+    expect(name, rtlsdr_write_eeprom(dev, probe, 255, sizeof(probe)) == -ETIMEDOUT,
+           "an EEPROM write out of range reports the wedge");
     /* every control that does USB I/O reports the wedge */
     expect(name, rtlsdr_set_agc_mode(dev, 1) == -ETIMEDOUT, "agc mode reports the wedge");
     expect(name, rtlsdr_set_testmode(dev, 1) == -ETIMEDOUT, "test mode reports the wedge");
@@ -242,7 +254,7 @@ healthy_stop_restart_close(void) {
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
     for (int run = 0; run < 2; ++run) {
-        reader_start(&r, dev);
+        reader_start(&r, dev, 0);
         expect(name, reader_wait_samples(&r, 50), "samples");
         const long long stop = now_ms();
         expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
@@ -269,7 +281,7 @@ lost_bulk_completion_on_stop(void) {
     const char* name = "lost_bulk_completion_on_stop";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     tb_lose_next_bulk_cancels(1);
     const long long stop = now_ms();
@@ -292,14 +304,14 @@ failed_reap_while_streaming(void) {
     struct reader r;
     /* A cancelled run first, long enough ago that its stop's moment would leave the next drain no time at all if it
      * were still about: the next run's drain must count from its own end. */
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 20), "samples");
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
     reader_destroy(&r);
     dsd_sleep_us((uint64_t)(kDrainMs + 200) * 1000U);
 
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     tb_fail_next_bulk_reap();
     const long long failed = now_ms();
@@ -352,7 +364,7 @@ lost_control_during_stop(void) {
     const char* name = "lost_control_during_stop";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     pthread_t controller;
     struct control_call call;
@@ -378,7 +390,7 @@ lost_control_while_streaming(void) {
     const char* name = "lost_control_while_streaming";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     pthread_t controller;
     struct control_call call;
@@ -404,7 +416,7 @@ lost_power_down_at_close(void) {
     const char* name = "lost_power_down_at_close";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
@@ -480,12 +492,32 @@ lost_control_at_open_fd(void) {
 }
 #endif
 
+struct close_call {
+    rtlsdr_dev_t* dev;
+    int rc;
+    int done;
+    long long done_ms;
+    pthread_mutex_t mu;
+};
+
 static void*
 close_main(void* arg) {
-    struct control_call* call = arg;
-    call->rc = rtlsdr_close(call->dev);
-    call->took_ms = now_ms();
+    struct close_call* call = arg;
+    const int rc = rtlsdr_close(call->dev);
+    pthread_mutex_lock(&call->mu);
+    call->rc = rc;
+    call->done = 1;
+    call->done_ms = now_ms();
+    pthread_mutex_unlock(&call->mu);
     return NULL;
+}
+
+static int
+close_done(struct close_call* call) {
+    pthread_mutex_lock(&call->mu);
+    const int done = call->done;
+    pthread_mutex_unlock(&call->mu);
+    return done;
 }
 
 /* A resubmission is refused NO_DEVICE (an unplug), and close comes from another thread while the reader still drains
@@ -495,7 +527,7 @@ close_during_no_device_resubmit(void) {
     const char* name = "close_during_no_device_resubmit";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     tb_hold_next_bulk_cancels(kBufNum);
     tb_refuse_bulk_submits_after(1, LIBUSB_ERROR_NO_DEVICE);
@@ -506,17 +538,17 @@ close_during_no_device_resubmit(void) {
     dsd_sleep_us(20000);
     const int power_downs = tb_control_count(0, kDemodCtl, kSysBlockWrite, 0);
     pthread_t closer;
-    struct control_call call = {dev, 1, 0};
+    struct close_call call = {dev, 1, 0, 0, PTHREAD_MUTEX_INITIALIZER};
     if (pthread_create(&closer, NULL, close_main, &call) != 0) {
         abort();
     }
     dsd_sleep_us(100000);
     expect(name, !reader_returned(&r), "the reader still drains");
+    expect(name, !close_done(&call), "close waits while the reader's transfers are held");
     tb_release_held();
     (void)pthread_join(closer, NULL);
     expect(name, reader_join(&r) == -1, "the reader reports the lost device");
     expect(name, call.rc == 0, "close");
-    expect(name, call.took_ms >= r.returned_ms, "close returned after the reader");
     expect(name, tb_control_count(0, kDemodCtl, kSysBlockWrite, 0) == power_downs, "no power-down on a lost device");
     reader_destroy(&r);
 }
@@ -528,16 +560,15 @@ callback_paused_across_close(void) {
     const char* name = "callback_paused_across_close";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 30);
     pthread_mutex_lock(&r.mu);
-    r.pause_at = 30;
     while (!r.paused && !r.returned) {
         pthread_cond_wait(&r.cv, &r.mu);
     }
     pthread_mutex_unlock(&r.mu);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel while the callback runs");
     pthread_t closer;
-    struct control_call call = {dev, 1, 0};
+    struct close_call call = {dev, 1, 0, 0, PTHREAD_MUTEX_INITIALIZER};
     if (pthread_create(&closer, NULL, close_main, &call) != 0) {
         abort();
     }
@@ -548,7 +579,7 @@ callback_paused_across_close(void) {
     (void)pthread_join(closer, NULL);
     expect(name, reader_join(&r) == 0, "a healthy stop");
     expect(name, call.rc == 0, "close");
-    expect(name, call.took_ms >= released, "close returned after the callback");
+    expect(name, call.done_ms >= released, "close returned after the callback");
     reader_destroy(&r);
 }
 
@@ -559,7 +590,7 @@ late_completion_through_other_context(void) {
     const char* name = "late_completion_through_other_context";
     rtlsdr_dev_t* dev = open_case(name);
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     tb_hold_next_bulk_cancels(1);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
@@ -604,6 +635,32 @@ lost_control_in_ignored_write(int bias_tee) {
     expect_wedged_and_kept(name, dev);
 }
 
+/* The sample callback holds the reader past the drain's deadline, and the transfers' completions pile up meanwhile:
+ * more than one event pass reaps (two per pass here). The drain's passes past the deadline must take all of them while
+ * they keep coming, so the stop is healthy, and no blocking wait is added to it. */
+static void
+late_backlog_after_held_callback(void) {
+    const char* name = "late_backlog_after_held_callback";
+    rtlsdr_dev_t* dev = open_case(name);
+    tb_set_reap_limit(2);
+    struct reader r;
+    reader_start(&r, dev, 30);
+    pthread_mutex_lock(&r.mu);
+    while (!r.paused && !r.returned) {
+        pthread_cond_wait(&r.cv, &r.mu);
+    }
+    pthread_mutex_unlock(&r.mu);
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel while the callback runs");
+    dsd_sleep_us((uint64_t)(kDrainMs + 300) * 1000U);
+    const long long released = now_ms();
+    reader_release(&r);
+    expect(name, reader_join(&r) == 0, "a healthy stop");
+    expect(name, r.returned_ms - released < 500, "with no wait added");
+    expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
+    reader_destroy(&r);
+    expect(name, rtlsdr_close(dev) == 0, "close");
+}
+
 static rtlsdr_dev_t* volatile g_signal_dev;
 static volatile sig_atomic_t g_signal_rc = 1;
 
@@ -631,7 +688,7 @@ cancel_from_signal_handler(void) {
     g_signal_dev = dev;
     g_signal_rc = 1;
     struct reader r;
-    reader_start(&r, dev);
+    reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     const long long stop = now_ms();
     expect(name, pthread_kill(r.thread, SIGUSR1) == 0, "signal the reader");
@@ -679,6 +736,7 @@ main(void) {
     close_during_no_device_resubmit();
     callback_paused_across_close();
     late_completion_through_other_context();
+    late_backlog_after_held_callback();
     lost_control_in_ignored_write(0);
     lost_control_in_ignored_write(1);
     cancel_from_signal_handler();

@@ -151,6 +151,12 @@ static int shared_ll_cas(shared_ll *value, long long expected, long long desired
 #define RTLSDR_DRAIN_TIMEOUT_MS 6000
 #endif
 
+/* Past that deadline the reader still takes what already came back, in
+ * passes that do not wait, for as long as each pass takes some back, and at
+ * most this many: a backlog can be larger than one pass reaps (usbfs reaps
+ * a few dozen URBs per handle per pass, and a transfer can be 16 of them). */
+#define RTLSDR_DRAIN_LATE_PASSES 64
+
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
 static long long rtlsdr_now_ms(void)
@@ -1007,6 +1013,10 @@ int rtlsdr_set_xtal_freq(rtlsdr_dev_t *dev, uint32_t rtl_freq, uint32_t tuner_fr
 	if (!dev)
 		return -1;
 
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
 	if (rtl_freq > 0 &&
 		(rtl_freq < MIN_RTL_XTAL_FREQ || rtl_freq > MAX_RTL_XTAL_FREQ))
 		return -2;
@@ -1117,6 +1127,10 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
 	if (!dev)
 		return -1;
 
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
 	if ((len + offset) > 256)
 		return -2;
 
@@ -1154,6 +1168,10 @@ int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_
 	if (!dev)
 		return -1;
 
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
 	if ((len + offset) > 256)
 		return -2;
 
@@ -1175,7 +1193,14 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
 {
 	int r = -1;
 
-	if (!dev || !dev->tuner)
+	if (!dev)
+		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
+	if (!dev->tuner)
 		return -1;
 
 	if (dev->direct_sampling) {
@@ -1209,6 +1234,10 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
 
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	if (dev->corr == ppm)
 		return -2;
@@ -1302,7 +1331,14 @@ int rtlsdr_set_tuner_bandwidth(rtlsdr_dev_t *dev, uint32_t bw)
 {
 	int r = 0;
 
-	if (!dev || !dev->tuner)
+	if (!dev)
+		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
+	if (!dev->tuner)
 		return -1;
 
 	if (dev->tuner->set_bw) {
@@ -1321,7 +1357,14 @@ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
 {
 	int r = 0;
 
-	if (!dev || !dev->tuner)
+	if (!dev)
+		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
+	if (!dev->tuner)
 		return -1;
 
 	if (dev->tuner->set_gain) {
@@ -1351,7 +1394,14 @@ int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain)
 {
 	int r = 0;
 
-	if (!dev || !dev->tuner)
+	if (!dev)
+		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
+	if (!dev->tuner)
 		return -1;
 
 	if (dev->tuner->set_if_gain) {
@@ -1367,7 +1417,14 @@ int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
 {
 	int r = 0;
 
-	if (!dev || !dev->tuner)
+	if (!dev)
+		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
+	if (!dev->tuner)
 		return -1;
 
 	if (dev->tuner->set_gain_mode) {
@@ -1388,6 +1445,10 @@ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
 
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	/* check if the rate is supported by the resampler */
 	if ((samp_rate <= 225000) || (samp_rate > 3200000) ||
@@ -1444,6 +1505,10 @@ int rtlsdr_set_testmode(rtlsdr_dev_t *dev, int on)
 	if (!dev)
 		return -1;
 
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
 	return rtlsdr_control_result(dev,
 		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x03 : 0x05, 1));
 }
@@ -1452,6 +1517,10 @@ int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
 {
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	return rtlsdr_control_result(dev,
 		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x25 : 0x05, 1));
@@ -1463,6 +1532,10 @@ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
 
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	if (on) {
 		if (dev->tuner && dev->tuner->exit) {
@@ -1535,6 +1608,10 @@ int rtlsdr_set_offset_tuning(rtlsdr_dev_t *dev, int on)
 
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	if ((dev->tuner_type == RTLSDR_TUNER_R820T) ||
 	    (dev->tuner_type == RTLSDR_TUNER_R828D))
@@ -2109,6 +2186,10 @@ int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
 	if (!dev)
 		return -1;
 
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
+
 	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
 	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
 
@@ -2338,6 +2419,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	int ret = 0;
 	struct timeval tv = { 1, 0 };
 	long long deadline, now, start_ms;
+	int late_passes;
 
 	if (!dev)
 		return -1;
@@ -2467,13 +2549,15 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	 * thread may have resubmitted just before it saw CANCELING; a
 	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 	 * Event errors here are not the stream's: the first error is kept.
-	 * Past the deadline a completion is taken as lost for good, after one
-	 * last pass that takes whatever already came back (the sample
-	 * callback may have held the reader past the deadline). */
+	 * Past the deadline a completion is taken as lost for good, after the
+	 * passes that take whatever already came back (the sample callback
+	 * may have held the reader past the deadline). */
+	late_passes = 0;
 	while (shared_load(&dev->xfer_outstanding) > 0 ||
 	       shared_load(&dev->cb_active) > 0) {
 		struct timeval poll_tv;
 		long long left;
+		int before;
 
 		if (rtlsdr_is_wedged(dev))
 			break;
@@ -2490,11 +2574,15 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 #ifdef _WIN32
 		Sleep(1);
 #endif
+		before = shared_load(&dev->xfer_outstanding) +
+			 shared_load(&dev->cb_active);
 		r = libusb_handle_events_timeout_completed(dev->ctx, &poll_tv, NULL);
 		/* a poll that keeps failing must not spin */
 		if (r < 0)
 			rtlsdr_sleep_ms();
-		if (!left)
+		if (!left && (shared_load(&dev->xfer_outstanding) +
+			      shared_load(&dev->cb_active) >= before ||
+			      ++late_passes >= RTLSDR_DRAIN_LATE_PASSES))
 			break;
 	}
 
@@ -2586,6 +2674,10 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
 {
 	if (!dev)
 		return -1;
+
+	/* a wedge first, before any early return */
+	if (rtlsdr_is_wedged(dev))
+		return -ETIMEDOUT;
 
 	rtlsdr_set_gpio_output(dev, gpio);
 	rtlsdr_set_gpio_bit(dev, gpio, on);

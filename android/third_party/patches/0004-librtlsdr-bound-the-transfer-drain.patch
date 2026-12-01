@@ -14,7 +14,10 @@ Each poll waits at most the time left, at most 1 s, as a valid timeval (a
 whole second goes in tv_sec: libusb refuses a tv_usec of 1000000). A drain
 that reaches the deadline makes one last pass for whatever already came
 back, so a sample callback that held the reader past it does not wedge a
-healthy device. A drain that misses the deadline, or
+healthy device; it goes on with further such passes for as long as each
+takes some back, at most RTLSDR_DRAIN_LATE_PASSES (64), since a backlog can
+be larger than one pass reaps (usbfs reaps a few dozen URBs per handle per
+pass, and a transfer can be 16 of them). A drain that misses the deadline, or
 finds the libusb handle retired (a control transfer that missed its own
 deadline, with the vendored Android libusb), wedges the device: nothing is
 freed, the handle is retired where libusb can (LIBUSB_HAS_RETIRE_DEVICE_HANDLE),
@@ -27,10 +30,12 @@ A wedged device sees no further USB I/O. The register, demodulator and I2C
 funnels, the string descriptors of an open device, rtlsdr_read_sync() and
 rtlsdr_read_async() fail at once; rtlsdr_cancel_async() still moves a
 running reader out of RUNNING, since it does no I/O. Every public control
-that does USB I/O returns -ETIMEDOUT once the device is wedged, from before
-the call or from a transfer of that very call, also those that ignore their
-writes' results as upstream does (rtlsdr_reset_buffer(), the bias tee); a
-healthy device gets upstream's results. rtlsdr_close() waits until the
+that does USB I/O returns -ETIMEDOUT once the device is wedged: checked at
+entry, before any same-value, invalid-argument or tuner-specific early
+return, and again at exit for a wedge from a transfer of that very call,
+also in those that ignore their writes' results as upstream does
+(rtlsdr_reset_buffer(), the bias tee); a healthy device gets upstream's
+results. rtlsdr_close() waits until the
 reader is back to inactive on every path, a lost device included, and then
 checks for a wedge before the power-down, after it and after the interface
 release: a wedged device is kept, not powered down, released or freed, and
@@ -138,7 +143,7 @@ index 6f75802..cbee3ed 100644
  RTLSDR_API int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on);
  
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 5aa1bae..65ea42e 100644
+index 5aa1bae..c3c1992 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -64,6 +64,33 @@ static void shared_add(shared_int *value, int delta)
@@ -175,7 +180,7 @@ index 5aa1bae..65ea42e 100644
  #else
  #include <stdatomic.h>
  typedef atomic_int shared_int;
-@@ -82,8 +109,74 @@ static void shared_add(shared_int *value, int delta)
+@@ -82,7 +109,79 @@ static void shared_add(shared_int *value, int delta)
  {
  	atomic_fetch_add(value, delta);
  }
@@ -221,6 +226,12 @@ index 5aa1bae..65ea42e 100644
 +#define RTLSDR_DRAIN_TIMEOUT_MS 6000
 +#endif
 +
++/* Past that deadline the reader still takes what already came back, in
++ * passes that do not wait, for as long as each pass takes some back, and at
++ * most this many: a backlog can be larger than one pass reaps (usbfs reaps
++ * a few dozen URBs per handle per pass, and a transfer can be 16 of them). */
++#define RTLSDR_DRAIN_LATE_PASSES 64
++
 +/* milliseconds on a monotonic clock */
 +#ifdef _WIN32
 +static long long rtlsdr_now_ms(void)
@@ -236,21 +247,20 @@ index 5aa1bae..65ea42e 100644
 +	clock_gettime(CLOCK_MONOTONIC, &ts);
 +	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 +}
- #endif
- 
++#endif
++
 +static void rtlsdr_sleep_ms(void)
 +{
 +#ifdef _WIN32
 +	Sleep(1);
 +#else
 +	usleep(1000);
-+#endif
+ #endif
 +}
-+
+ 
  /* two raised to the power of n */
  #define TWO_POW(n)		((double)(1ULL<<(n)))
- 
-@@ -111,6 +204,9 @@ enum rtlsdr_async_status {
+@@ -111,6 +210,9 @@ enum rtlsdr_async_status {
  	RTLSDR_RUNNING
  };
  
@@ -260,7 +270,7 @@ index 5aa1bae..65ea42e 100644
  #define FIR_LEN 16
  
  /*
-@@ -140,8 +236,12 @@ struct rtlsdr_dev {
+@@ -140,8 +242,12 @@ struct rtlsdr_dev {
  	unsigned char **xfer_buf;
  	rtlsdr_read_async_cb_t cb;
  	void *cb_ctx;
@@ -275,7 +285,7 @@ index 5aa1bae..65ea42e 100644
  	int use_zerocopy;
  	/* rtl demod context */
  	uint32_t rate; /* Hz */
-@@ -161,7 +261,7 @@ struct rtlsdr_dev {
+@@ -161,7 +267,7 @@ struct rtlsdr_dev {
  	struct r82xx_config r82xx_c;
  	struct r82xx_priv r82xx_p;
  	/* status */
@@ -284,7 +294,7 @@ index 5aa1bae..65ea42e 100644
  	int driver_active;
  	unsigned int xfer_errors;
  	/* transfers libusb still owns (submitted, not called back for
-@@ -171,6 +271,18 @@ struct rtlsdr_dev {
+@@ -171,6 +277,18 @@ struct rtlsdr_dev {
  	 * a callback may run on any thread that handles events */
  	shared_int xfer_outstanding;
  	shared_int xfer_submitting;
@@ -303,7 +313,7 @@ index 5aa1bae..65ea42e 100644
  	char manufact[256];
  	char product[256];
  };
-@@ -178,6 +290,101 @@ struct rtlsdr_dev {
+@@ -178,6 +296,101 @@ struct rtlsdr_dev {
  void rtlsdr_set_gpio_bit(rtlsdr_dev_t *dev, uint8_t gpio, int val);
  static int rtlsdr_set_if_freq(rtlsdr_dev_t *dev, uint32_t freq);
  
@@ -405,7 +415,7 @@ index 5aa1bae..65ea42e 100644
  /* generic tuner interface functions, shall be moved to the tuner implementations */
  int e4000_init(void *dev) {
  	rtlsdr_dev_t* devt = (rtlsdr_dev_t*)dev;
-@@ -459,6 +666,9 @@ int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *
+@@ -459,6 +672,9 @@ int rtlsdr_read_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t *
  	int r;
  	uint16_t index = (block << 8);
  
@@ -415,7 +425,7 @@ index 5aa1bae..65ea42e 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, array, len, CTRL_TIMEOUT);
  #if 0
  	if (r < 0)
-@@ -472,6 +682,9 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t
+@@ -472,6 +688,9 @@ int rtlsdr_write_array(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_t
  	int r;
  	uint16_t index = (block << 8) | 0x10;
  
@@ -425,7 +435,7 @@ index 5aa1bae..65ea42e 100644
  	r = libusb_control_transfer(dev->devh, CTRL_OUT, 0, addr, index, array, len, CTRL_TIMEOUT);
  #if 0
  	if (r < 0)
-@@ -528,6 +741,9 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
+@@ -528,6 +747,9 @@ uint16_t rtlsdr_read_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint8_
  	uint16_t index = (block << 8);
  	uint16_t reg;
  
@@ -435,7 +445,7 @@ index 5aa1bae..65ea42e 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
  
  	if (r < 0)
-@@ -545,6 +761,9 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
+@@ -545,6 +767,9 @@ int rtlsdr_write_reg(rtlsdr_dev_t *dev, uint8_t block, uint16_t addr, uint16_t v
  
  	uint16_t index = (block << 8) | 0x10;
  
@@ -445,7 +455,7 @@ index 5aa1bae..65ea42e 100644
  	if (len == 1)
  		data[0] = val & 0xff;
  	else
-@@ -569,6 +788,9 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
+@@ -569,6 +794,9 @@ uint16_t rtlsdr_demod_read_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, u
  	uint16_t reg;
  	addr = (addr << 8) | 0x20;
  
@@ -455,7 +465,7 @@ index 5aa1bae..65ea42e 100644
  	r = libusb_control_transfer(dev->devh, CTRL_IN, 0, addr, index, data, len, CTRL_TIMEOUT);
  
  	if (r < 0)
-@@ -586,6 +808,9 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
+@@ -586,6 +814,9 @@ int rtlsdr_demod_write_reg(rtlsdr_dev_t *dev, uint8_t page, uint16_t addr, uint1
  	uint16_t index = 0x10 | page;
  	addr = (addr << 8) | 0x20;
  
@@ -465,7 +475,18 @@ index 5aa1bae..65ea42e 100644
  	if (len == 1)
  		data[0] = val & 0xff;
  	else
-@@ -803,14 +1028,14 @@ int rtlsdr_set_xtal_freq(rtlsdr_dev_t *dev, uint32_t rtl_freq, uint32_t tuner_fr
+@@ -782,6 +1013,10 @@ int rtlsdr_set_xtal_freq(rtlsdr_dev_t *dev, uint32_t rtl_freq, uint32_t tuner_fr
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if (rtl_freq > 0 &&
+ 		(rtl_freq < MIN_RTL_XTAL_FREQ || rtl_freq > MAX_RTL_XTAL_FREQ))
+ 		return -2;
+@@ -803,14 +1038,14 @@ int rtlsdr_set_xtal_freq(rtlsdr_dev_t *dev, uint32_t rtl_freq, uint32_t tuner_fr
  		/* read corrected clock value into e4k and r82xx structure */
  		if (rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc) ||
  		    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal))
@@ -482,7 +503,7 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_freq)
-@@ -829,18 +1054,18 @@ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_
+@@ -829,18 +1064,18 @@ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_
  	return 0;
  }
  
@@ -507,7 +528,7 @@ index 5aa1bae..65ea42e 100644
  
  	r = libusb_get_device_descriptor(device, &dd);
  	if (r < 0)
-@@ -848,21 +1073,21 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
+@@ -848,21 +1083,21 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
  
  	if (manufact) {
  		memset(manufact, 0, buf_max);
@@ -532,7 +553,7 @@ index 5aa1bae..65ea42e 100644
  						   (unsigned char *)serial,
  						   buf_max);
  	}
-@@ -870,6 +1095,19 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
+@@ -870,6 +1105,19 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
  	return 0;
  }
  
@@ -552,7 +573,18 @@ index 5aa1bae..65ea42e 100644
  int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_t len)
  {
  	int r = 0;
-@@ -894,7 +1132,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
+@@ -879,6 +1127,10 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if ((len + offset) > 256)
+ 		return -2;
+ 
+@@ -894,7 +1146,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
  		cmd[1] = data[i];
  		r = rtlsdr_write_array(dev, IICB, EEPROM_ADDR, cmd, 2);
  		if (r != sizeof(cmd))
@@ -561,7 +593,7 @@ index 5aa1bae..65ea42e 100644
  
  		/* for some EEPROMs (e.g. ATC 240LC02) we need a delay
  		 * between write operations, otherwise they will fail */
-@@ -905,7 +1143,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
+@@ -905,7 +1157,7 @@ int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16
  #endif
  	}
  
@@ -570,7 +602,16 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_t len)
-@@ -921,16 +1159,16 @@ int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_
+@@ -916,28 +1168,39 @@ int rtlsdr_read_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if ((len + offset) > 256)
+ 		return -2;
  
  	r = rtlsdr_write_array(dev, IICB, EEPROM_ADDR, &offset, 1);
  	if (r < 0)
@@ -590,7 +631,22 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
-@@ -948,6 +1186,7 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
+ {
+ 	int r = -1;
+ 
+-	if (!dev || !dev->tuner)
++	if (!dev)
++		return -1;
++
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
++	if (!dev->tuner)
+ 		return -1;
+ 
+ 	if (dev->direct_sampling) {
+@@ -948,6 +1211,7 @@ int rtlsdr_set_center_freq(rtlsdr_dev_t *dev, uint32_t freq)
  		rtlsdr_set_i2c_repeater(dev, 0);
  	}
  
@@ -598,7 +654,18 @@ index 5aa1bae..65ea42e 100644
  	if (!r)
  		dev->freq = freq;
  	else
-@@ -981,12 +1220,12 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
+@@ -971,6 +1235,10 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if (dev->corr == ppm)
+ 		return -2;
+ 
+@@ -981,12 +1249,12 @@ int rtlsdr_set_freq_correction(rtlsdr_dev_t *dev, int ppm)
  	/* read corrected clock value into e4k and r82xx structure */
  	if (rtlsdr_get_xtal_freq(dev, NULL, &dev->e4k_s.vco.fosc) ||
  	    rtlsdr_get_xtal_freq(dev, NULL, &dev->r82xx_c.xtal))
@@ -613,7 +680,22 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_get_freq_correction(rtlsdr_dev_t *dev)
-@@ -1070,11 +1309,12 @@ int rtlsdr_set_tuner_bandwidth(rtlsdr_dev_t *dev, uint32_t bw)
+@@ -1063,25 +1331,40 @@ int rtlsdr_set_tuner_bandwidth(rtlsdr_dev_t *dev, uint32_t bw)
+ {
+ 	int r = 0;
+ 
+-	if (!dev || !dev->tuner)
++	if (!dev)
++		return -1;
++
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
++	if (!dev->tuner)
+ 		return -1;
+ 
+ 	if (dev->tuner->set_bw) {
  		rtlsdr_set_i2c_repeater(dev, 1);
  		r = dev->tuner->set_bw(dev, bw > 0 ? bw : dev->rate);
  		rtlsdr_set_i2c_repeater(dev, 0);
@@ -627,7 +709,22 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
-@@ -1090,6 +1330,7 @@ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
+ {
+ 	int r = 0;
+ 
+-	if (!dev || !dev->tuner)
++	if (!dev)
++		return -1;
++
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
++	if (!dev->tuner)
+ 		return -1;
+ 
+ 	if (dev->tuner->set_gain) {
+@@ -1090,6 +1373,7 @@ int rtlsdr_set_tuner_gain(rtlsdr_dev_t *dev, int gain)
  		rtlsdr_set_i2c_repeater(dev, 0);
  	}
  
@@ -635,7 +732,23 @@ index 5aa1bae..65ea42e 100644
  	if (!r)
  		dev->gain = gain;
  	else
-@@ -1119,7 +1360,7 @@ int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain)
+@@ -1110,7 +1394,14 @@ int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain)
+ {
+ 	int r = 0;
+ 
+-	if (!dev || !dev->tuner)
++	if (!dev)
++		return -1;
++
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
++	if (!dev->tuner)
+ 		return -1;
+ 
+ 	if (dev->tuner->set_if_gain) {
+@@ -1119,14 +1410,21 @@ int rtlsdr_set_tuner_if_gain(rtlsdr_dev_t *dev, int stage, int gain)
  		rtlsdr_set_i2c_repeater(dev, 0);
  	}
  
@@ -644,7 +757,22 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
-@@ -1135,7 +1376,7 @@ int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
+ {
+ 	int r = 0;
+ 
+-	if (!dev || !dev->tuner)
++	if (!dev)
++		return -1;
++
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
++	if (!dev->tuner)
+ 		return -1;
+ 
+ 	if (dev->tuner->set_gain_mode) {
+@@ -1135,7 +1433,7 @@ int rtlsdr_set_tuner_gain_mode(rtlsdr_dev_t *dev, int mode)
  		rtlsdr_set_i2c_repeater(dev, 0);
  	}
  
@@ -653,7 +781,18 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
-@@ -1187,7 +1428,7 @@ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
+@@ -1148,6 +1446,10 @@ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	/* check if the rate is supported by the resampler */
+ 	if ((samp_rate <= 225000) || (samp_rate > 3200000) ||
+ 	   ((samp_rate > 300000) && (samp_rate <= 900000))) {
+@@ -1187,7 +1489,7 @@ int rtlsdr_set_sample_rate(rtlsdr_dev_t *dev, uint32_t samp_rate)
  	if (dev->offs_freq)
  		rtlsdr_set_offset_tuning(dev, 1);
  
@@ -662,27 +801,46 @@ index 5aa1bae..65ea42e 100644
  }
  
  uint32_t rtlsdr_get_sample_rate(rtlsdr_dev_t *dev)
-@@ -1203,7 +1444,8 @@ int rtlsdr_set_testmode(rtlsdr_dev_t *dev, int on)
+@@ -1203,7 +1505,12 @@ int rtlsdr_set_testmode(rtlsdr_dev_t *dev, int on)
  	if (!dev)
  		return -1;
  
 -	return rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x03 : 0x05, 1);
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
 +	return rtlsdr_control_result(dev,
 +		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x03 : 0x05, 1));
  }
  
  int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
-@@ -1211,7 +1453,8 @@ int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
+@@ -1211,7 +1518,12 @@ int rtlsdr_set_agc_mode(rtlsdr_dev_t *dev, int on)
  	if (!dev)
  		return -1;
  
 -	return rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x25 : 0x05, 1);
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
 +	return rtlsdr_control_result(dev,
 +		rtlsdr_demod_write_reg(dev, 0, 0x19, on ? 0x25 : 0x05, 1));
  }
  
  int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
-@@ -1274,7 +1517,7 @@ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
+@@ -1221,6 +1533,10 @@ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if (on) {
+ 		if (dev->tuner && dev->tuner->exit) {
+ 			rtlsdr_set_i2c_repeater(dev, 1);
+@@ -1274,7 +1590,7 @@ int rtlsdr_set_direct_sampling(rtlsdr_dev_t *dev, int on)
  
  	r |= rtlsdr_set_center_freq(dev, dev->freq);
  
@@ -691,7 +849,18 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_get_direct_sampling(rtlsdr_dev_t *dev)
-@@ -1320,7 +1563,7 @@ int rtlsdr_set_offset_tuning(rtlsdr_dev_t *dev, int on)
+@@ -1293,6 +1609,10 @@ int rtlsdr_set_offset_tuning(rtlsdr_dev_t *dev, int on)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
+ 	if ((dev->tuner_type == RTLSDR_TUNER_R820T) ||
+ 	    (dev->tuner_type == RTLSDR_TUNER_R828D))
+ 		return -2;
+@@ -1320,7 +1640,7 @@ int rtlsdr_set_offset_tuning(rtlsdr_dev_t *dev, int on)
  	if (dev->freq > dev->offs_freq)
  		r |= rtlsdr_set_center_freq(dev, dev->freq);
  
@@ -700,7 +869,7 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_get_offset_tuning(rtlsdr_dev_t *dev)
-@@ -1423,7 +1666,7 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
+@@ -1423,7 +1743,7 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
  	libusb_device **list;
  	struct libusb_device_descriptor dd;
  	rtlsdr_dongle_t *device = NULL;
@@ -709,7 +878,7 @@ index 5aa1bae..65ea42e 100644
  	uint32_t device_count = 0;
  	ssize_t cnt;
  
-@@ -1442,13 +1685,13 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
+@@ -1442,13 +1762,13 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
  			device_count++;
  
  			if (index == device_count - 1) {
@@ -729,7 +898,7 @@ index 5aa1bae..65ea42e 100644
  				}
  				break;
  			}
-@@ -1801,21 +2044,30 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
+@@ -1801,21 +2121,30 @@ int rtlsdr_close(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -770,7 +939,14 @@ index 5aa1bae..65ea42e 100644
  #ifdef DETACH_KERNEL_DRIVER
  	if (dev->driver_active) {
  		if (!libusb_attach_kernel_driver(dev->devh, 0))
-@@ -1842,7 +2094,8 @@ int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
+@@ -1839,10 +2168,15 @@ int rtlsdr_reset_buffer(rtlsdr_dev_t *dev)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
  	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x1002, 2);
  	rtlsdr_write_reg(dev, USBB, USB_EPA_CTL, 0x0000, 2);
  
@@ -780,7 +956,7 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
-@@ -1850,6 +2103,9 @@ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
+@@ -1850,6 +2184,9 @@ int rtlsdr_read_sync(rtlsdr_dev_t *dev, void *buf, int len, int *n_read)
  	if (!dev)
  		return -1;
  
@@ -790,7 +966,7 @@ index 5aa1bae..65ea42e 100644
  	return libusb_bulk_transfer(dev->devh, 0x81, buf, len, n_read, BULK_TIMEOUT);
  }
  
-@@ -1857,14 +2113,31 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1857,14 +2194,31 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  {
  	rtlsdr_dev_t *dev = (rtlsdr_dev_t *)xfer->user_data;
  	int resubmitted = 0;
@@ -825,7 +1001,7 @@ index 5aa1bae..65ea42e 100644
  		dev->xfer_errors = 0;
  	} else if (LIBUSB_TRANSFER_CANCELLED != xfer->status) {
  #ifndef _WIN32
-@@ -1874,7 +2147,7 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1874,7 +2228,7 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  		if (dev->xfer_errors >= dev->xfer_buf_num ||
  		    LIBUSB_TRANSFER_NO_DEVICE == xfer->status) {
  #endif
@@ -834,7 +1010,7 @@ index 5aa1bae..65ea42e 100644
  			fprintf(stderr, "cb transfer status: %d, "
  				"canceling...\n", xfer->status);
  #ifndef _WIN32
-@@ -1887,6 +2160,9 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
+@@ -1887,6 +2241,9 @@ static void LIBUSB_CALL _libusb_callback(struct libusb_transfer *xfer)
  	 * free it. */
  	if (!resubmitted)
  		shared_add(&dev->xfer_outstanding, -1);
@@ -844,7 +1020,7 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
-@@ -2028,6 +2304,14 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
+@@ -2028,6 +2385,14 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
  	return 0;
  }
  
@@ -859,11 +1035,12 @@ index 5aa1bae..65ea42e 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2035,15 +2319,23 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2035,15 +2400,24 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  	int r = 0;
  	int ret = 0;
  	struct timeval tv = { 1, 0 };
 +	long long deadline, now, start_ms;
++	int late_passes;
  
  	if (!dev)
  		return -1;
@@ -886,7 +1063,7 @@ index 5aa1bae..65ea42e 100644
  
  	dev->cb = cb;
  	dev->cb_ctx = ctx;
-@@ -2063,7 +2355,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2063,7 +2437,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		/* nothing was submitted: release what was allocated and
  		 * report the failure instead of filling NULL transfers */
  		_rtlsdr_free_async_buffers(dev);
@@ -895,7 +1072,7 @@ index 5aa1bae..65ea42e 100644
  		return r;
  	}
  
-@@ -2096,16 +2388,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2096,16 +2470,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			shared_add(&dev->xfer_outstanding,
  				   -(int)(dev->xfer_buf_num - i));
  			ret = r;
@@ -919,7 +1096,7 @@ index 5aa1bae..65ea42e 100644
  		if (r < 0) {
  			/*fprintf(stderr, "handle_events returned: %d\n", r);*/
  			if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal */
-@@ -2120,55 +2415,98 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2120,55 +2497,104 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		 * resubmit once CANCELING) is seen with that cancel. */
  		if (!shared_load(&dev->xfer_submitting) &&
  		    !shared_load(&dev->xfer_outstanding) &&
@@ -969,13 +1146,15 @@ index 5aa1bae..65ea42e 100644
 +	 * thread may have resubmitted just before it saw CANCELING; a
 +	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 +	 * Event errors here are not the stream's: the first error is kept.
-+	 * Past the deadline a completion is taken as lost for good, after one
-+	 * last pass that takes whatever already came back (the sample
-+	 * callback may have held the reader past the deadline). */
++	 * Past the deadline a completion is taken as lost for good, after the
++	 * passes that take whatever already came back (the sample callback
++	 * may have held the reader past the deadline). */
++	late_passes = 0;
 +	while (shared_load(&dev->xfer_outstanding) > 0 ||
 +	       shared_load(&dev->cb_active) > 0) {
 +		struct timeval poll_tv;
 +		long long left;
++		int before;
 +
 +		if (rtlsdr_is_wedged(dev))
 +			break;
@@ -994,13 +1173,17 @@ index 5aa1bae..65ea42e 100644
  #endif
 -		r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
 -#ifndef _WIN32
++		before = shared_load(&dev->xfer_outstanding) +
++			 shared_load(&dev->cb_active);
 +		r = libusb_handle_events_timeout_completed(dev->ctx, &poll_tv, NULL);
  		/* a poll that keeps failing must not spin */
  		if (r < 0)
 -			usleep(1000);
 -#endif
 +			rtlsdr_sleep_ms();
-+		if (!left)
++		if (!left && (shared_load(&dev->xfer_outstanding) +
++			      shared_load(&dev->cb_active) >= before ||
++			      ++late_passes >= RTLSDR_DRAIN_LATE_PASSES))
 +			break;
  	}
  
@@ -1045,7 +1228,7 @@ index 5aa1bae..65ea42e 100644
  }
  
  int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
-@@ -2176,12 +2514,15 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
+@@ -2176,12 +2602,15 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -1066,7 +1249,14 @@ index 5aa1bae..65ea42e 100644
  
  	/* if called while in pending state, change the state forcefully */
  #if 0
-@@ -2231,7 +2572,8 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
+@@ -2228,10 +2657,15 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedge first, before any early return */
++	if (rtlsdr_is_wedged(dev))
++		return -ETIMEDOUT;
++
  	rtlsdr_set_gpio_output(dev, gpio);
  	rtlsdr_set_gpio_bit(dev, gpio, on);
  
