@@ -214,6 +214,49 @@ test_controls_cleanup_stop_finds_a_wedge() {
     close_retired(s, 0);
 }
 
+/* The first start, before any monitor runs, finds the device retired (its start refused, or the stop that cleans up a
+ * start that failed): the wedge is recorded once and reported as the session's device failure, nothing else would. */
+void
+test_failed_start_reports_a_wedge() {
+    const int how[] = {WEDGE_START, WEDGE_STOP};
+    for (const int at : how) {
+        wedge_at = WEDGE_NONE;
+        wedged = false;
+        calls_while_wedged = 0;
+        failure = 0;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+        CHECK(airspy_source_set_fd(kFd) == 0);
+#endif
+        dsd_airspy_config cfg;
+        dsd_airspy_config_defaults(&cfg);
+        cfg.bias_tee = 1;
+        airspy_source* s = airspy_source_open(&cfg, discard, nullptr);
+        CHECK(s != nullptr && bias == 1);
+        (void)errors_take();
+        /* A start refused by the wedge; or one whose thread failed after it submitted transfers, the cleanup's stop
+           then finding the wedge. */
+        wedge_at = at;
+        failure = at == WEDGE_STOP ? 2 : 0;
+        CHECK(airspy_source_start(s) != 0);
+        failure = 0;
+        if (at == WEDGE_STOP) {
+            /* The start's own failure first, then the wedge its cleanup found. */
+            std::vector<std::string> errors = errors_take();
+            CHECK(errors.size() == 2U && errors[0].find("stopped completing USB transfers") == std::string::npos
+                  && errors[1].find("stopped completing USB transfers") != std::string::npos
+                  && errors[1].find("stop after failed start") != std::string::npos);
+        } else {
+            expect_one_wedge_line("start");
+        }
+        CHECK(airspy_source_wedged(s) == 1 && !airspy_source_running(s));
+        dsd_input_failure failure_seen{};
+        dsd_input_failure_get(&failure_seen);
+        CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE);
+        dsd_input_failure_clear();
+        close_retired(s, 0);
+    }
+}
+
 /* A wedge libairspy first meets inside its close: the close reports it and keeps the device; the adapter records it
  * once, after the healthy bias-tee write, and retires the connection before the held marker clears. */
 void
@@ -353,6 +396,7 @@ main() {
     test_monitor_poll_finds_a_wedge();
     test_close_reports_wedge();
     test_controls_cleanup_stop_finds_a_wedge();
+    test_failed_start_reports_a_wedge();
     test_healthy_close();
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
     test_open_reports_wedge();

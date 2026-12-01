@@ -375,6 +375,11 @@ airspy_source_start(airspy_source* s) {
     if (rc != 0) {
         // The SDK can leave submitted transfers active after thread creation fails; it stops a retired device's too.
         (void)checked_on(s, airspy_stop_rx(s->device), "stop after failed start");
+        /* A wedge the start or its cleanup found (#963 D5), logged once: no monitor runs yet to end the session as the
+         * receiver's, so the start's failure reports it. */
+        if (s->wedged.load(std::memory_order_acquire)) {
+            dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, rc);
+        }
     } else {
         s->generation.fetch_add(1, std::memory_order_relaxed);
     }
