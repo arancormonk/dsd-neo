@@ -2119,6 +2119,13 @@ static void handle_timeouts(struct libusb_context *ctx)
 	usbi_mutex_unlock(&ctx->flying_transfers_lock);
 }
 
+/* Handle expired transfer timeouts without the event handling lock, as an
+ * event waiter whose wait timed out does (sync.c). */
+void usbi_handle_timeouts(struct libusb_context *ctx)
+{
+	handle_timeouts(ctx);
+}
+
 static int handle_event_trigger(struct libusb_context *ctx)
 {
 	struct list_head hotplug_msgs;

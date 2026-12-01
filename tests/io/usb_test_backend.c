@@ -103,6 +103,10 @@ static int g_pause_bulk = -1; /* the kind of the next submission to pause; -1: n
 static int g_paused;
 static int g_resume;
 
+static int g_pause_retire; /* the next retirement pauses inside the backend */
+static int g_retire_paused;
+static int g_retire_resume;
+
 static pthread_t g_thread;
 static int g_thread_running;
 static int g_thread_quit;
@@ -385,6 +389,9 @@ tb_reset(void) {
     g_pause_bulk = -1;
     g_paused = 0;
     g_resume = 0;
+    g_pause_retire = 0;
+    g_retire_paused = 0;
+    g_retire_resume = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -549,6 +556,37 @@ void
 tb_resume_submit(void) {
     pthread_mutex_lock(&g_mu);
     g_resume = 1;
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_pause_next_retire(void) {
+    pthread_mutex_lock(&g_mu);
+    g_pause_retire = 1;
+    g_retire_paused = 0;
+    g_retire_resume = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+int
+tb_wait_retire_paused(int timeout_ms) {
+    const long long deadline = now_ms() + timeout_ms;
+    pthread_mutex_lock(&g_mu);
+    while (!g_retire_paused && now_ms() < deadline) {
+        pthread_mutex_unlock(&g_mu);
+        dsd_sleep_us(500);
+        pthread_mutex_lock(&g_mu);
+    }
+    const int paused = g_retire_paused;
+    pthread_mutex_unlock(&g_mu);
+    return paused;
+}
+
+void
+tb_resume_retire(void) {
+    pthread_mutex_lock(&g_mu);
+    g_retire_resume = 1;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
 }
@@ -720,9 +758,20 @@ op_close(struct libusb_device_handle* handle) {
 }
 
 /* As linux_usbfs.c does: the descriptor stays (the handle is never closed), but no thread of this context polls or
- * reaps on it again. */
+ * reaps on it again. A retirement the case asked to pause waits here first, with libusb's event handling lock held. */
 static void
 op_retire_device_handle(struct libusb_device_handle* handle) {
+    pthread_mutex_lock(&g_mu);
+    g_counts.retires++;
+    if (g_pause_retire) {
+        g_pause_retire = 0;
+        g_retire_paused = 1;
+        while (!g_retire_resume) {
+            pthread_cond_wait(&g_cv, &g_mu);
+        }
+        g_retire_paused = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
     remove_source(handle);
 }
 
@@ -1005,6 +1054,15 @@ reap_one(struct tb_file* file) {
     }
 
     struct usbi_transfer* itransfer = TRANSFER_PRIV_TO_USBI_TRANSFER(tpriv);
+    const struct libusb_transfer* transfer = USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer);
+    if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
+        /* As linux_usbfs.c does with a URB of a retired handle reaped through another handle on the same file: the
+         * transfer is never completed, and nothing of its handle is touched. */
+        pthread_mutex_lock(&g_mu);
+        g_counts.dropped++;
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
     usbi_mutex_lock(&itransfer->lock);
     itransfer->transferred += length;
     if (itransfer->state_flags & USBI_TRANSFER_CANCELLING) {

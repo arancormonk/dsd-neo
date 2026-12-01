@@ -123,10 +123,14 @@ static enum sync_control_state sync_control_decide(struct libusb_context *ctx,
 
 /* Handle events for at most *tv, unless the transfer is already decided.
  * The state is checked with the event lock held, so a completion on this
- * context cannot slip in between the check and the poll. */
+ * context cannot slip in between the check and the poll. Expired transfer
+ * timeouts are handled on either path: libusb's ordinary timeout processing
+ * cancels this transfer at its own timeout, and the grace only bounds a
+ * cancellation whose callback never comes. */
 static int sync_control_poll(struct libusb_context *ctx, struct sync_control *sc,
 	struct timeval *tv)
 {
+	struct timeval next;
 	int r = 0;
 
 	if (libusb_try_lock_events(ctx) == 0) {
@@ -136,12 +140,29 @@ static int sync_control_poll(struct libusb_context *ctx, struct sync_control *sc
 		return r;
 	}
 
-	/* another thread is handling events: wait for it to finish a pass */
+	/* Another thread is handling events: wait for it to finish a pass,
+	 * but no longer than to the next transfer timeout, and then handle
+	 * the timeouts that expired, as libusb_handle_events_timeout_completed()
+	 * does. That thread's poll may have started before this transfer was
+	 * submitted, so this transfer's own timeout is enforced here. */
+	if (libusb_get_next_timeout(ctx, &next) == 1) {
+		if (!timerisset(&next)) {
+			usbi_handle_timeouts(ctx);
+			return 0;
+		}
+		if (timercmp(&next, tv, <))
+			*tv = next;
+	}
+
 	libusb_lock_event_waiters(ctx);
 	if (sc->state == SYNC_CONTROL_PENDING && libusb_event_handler_active(ctx))
 		r = libusb_wait_for_event(ctx, tv);
 	libusb_unlock_event_waiters(ctx);
-	return r < 0 ? r : 0;
+	if (r < 0)
+		return r;
+	if (r == 1)
+		usbi_handle_timeouts(ctx);
+	return 0;
 }
 
 /* Wait for a synchronous control transfer submitted at *submitted. Returns 0
@@ -181,8 +202,8 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 			if (remaining_ms > SYNC_CONTROL_POLL_MS)
 				remaining_ms = SYNC_CONTROL_POLL_MS;
 		}
-		tv.tv_sec = 0;
-		tv.tv_usec = (long)remaining_ms * 1000L;
+		tv.tv_sec = (time_t)(remaining_ms / 1000);
+		tv.tv_usec = (long)(remaining_ms % 1000) * 1000L;
 
 		r = sync_control_poll(ctx, sc, &tv);
 		if (r < 0) {

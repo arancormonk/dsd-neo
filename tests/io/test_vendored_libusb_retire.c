@@ -4,9 +4,11 @@
  * (android/third_party/patches/0001-libusb-bound-the-synchronous-control-wait.patch), run on the real libusb core
  * over the test backend (usb_test_backend.c). A control transfer whose completion never comes back must end at its
  * timeout plus LIBUSB_SYNC_CONTROL_GRACE_MS with LIBUSB_ERROR_TIMEOUT and retire the handle; one that comes back late
- * but before that deadline must not; one that comes back after it, through another context on the same descriptor,
- * must find its state kept. A retired handle must refuse every later submission and direct backend call without
- * reaching the backend, leave the context's poll set, and survive libusb_close() and libusb_exit().
+ * but before that deadline must not, also while another thread handles events, since libusb's own timeout handling
+ * still cancels it at its timeout; one that comes back after it, through another context on the same descriptor, is
+ * dropped there. A retired handle must refuse every later submission and direct backend call without reaching the
+ * backend, leave the context's poll set (every retirement call, a repeated or concurrent one too, returns only once it
+ * has), and survive libusb_close() and libusb_exit().
  */
 
 #include "usb_test_backend.h"
@@ -205,6 +207,7 @@ late_control_through_other_context(void) {
     expect(name, tb_get_counts().reaped == reaped, "the first context no longer reaps the descriptor");
     poll_context(ctx2, 10);
     expect(name, tb_get_counts().reaped == reaped + 1, "the second context reaped the late completion");
+    expect(name, tb_get_counts().dropped == 1, "and dropped it: a retired handle's transfer is never completed");
     expect(name, vendor_write(handle2, 0x1236, 1000) == 1, "the second handle works");
     close_healthy(ctx2, handle2);
     libusb_close(handle);
@@ -335,6 +338,7 @@ struct events_call {
     libusb_context* ctx;
     int quit;
     pthread_mutex_t mu;
+    long poll_s; /* each poll's length; 0: 5 s */
 };
 
 static void*
@@ -347,7 +351,7 @@ events_main(void* arg) {
         if (quit) {
             return NULL;
         }
-        struct timeval tv = {5, 0};
+        struct timeval tv = {call->poll_s ? call->poll_s : 5, 0};
         (void)libusb_handle_events_timeout_completed(call->ctx, &tv, NULL);
     }
 }
@@ -367,7 +371,7 @@ retire_while_another_thread_polls(void) {
                               ignore_callback, NULL, 0);
     expect(name, libusb_submit_transfer(g_polled_transfer) == 0, "a bulk transfer in flight");
 
-    struct events_call events = {ctx, 0, PTHREAD_MUTEX_INITIALIZER};
+    struct events_call events = {ctx, 0, PTHREAD_MUTEX_INITIALIZER, 0};
     pthread_t poller;
     if (pthread_create(&poller, NULL, events_main, &events) != 0) {
         abort();
@@ -394,6 +398,170 @@ retire_while_another_thread_polls(void) {
     keep_context(ctx);
 }
 
+static void
+events_stop(struct events_call* events, pthread_t poller) {
+    pthread_mutex_lock(&events->mu);
+    events->quit = 1;
+    pthread_mutex_unlock(&events->mu);
+    libusb_interrupt_event_handler(events->ctx);
+    (void)pthread_join(poller, NULL);
+}
+
+/* Another thread is in a 1 s event poll that began before the control was submitted, so only the control's waiter can
+ * notice its 100 ms timeout. libusb's ordinary timeout handling must still cancel it then, and the completion that comes
+ * back 250 ms after the submission, ignoring that cancellation, must end the wait as a timeout. The grace only bounds a
+ * cancellation that never calls back: the handle stays usable. */
+static void
+control_timeout_while_another_thread_polls(void) {
+    const char* name = "control_timeout_while_another_thread_polls";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    struct events_call events = {ctx, 0, PTHREAD_MUTEX_INITIALIZER, 1};
+    pthread_t poller;
+    if (pthread_create(&poller, NULL, events_main, &events) != 0) {
+        abort();
+    }
+    dsd_sleep_us(50000);
+    tb_control_rule(0, 0x1234, -1, 0, TB_DELAY, 250);
+    const int cancels = tb_get_counts().cancels;
+    struct control_call call = {handle, 100, 0, 0};
+    pthread_t controller;
+    if (pthread_create(&controller, NULL, control_main, &call) != 0) {
+        abort();
+    }
+    while (!tb_control_rule_matched()) {
+        dsd_sleep_us(500);
+    }
+    dsd_sleep_us(200000);
+    expect(name, tb_get_counts().cancels > cancels, "the control was cancelled at its own timeout");
+    (void)pthread_join(controller, NULL);
+    expect(name, call.result == LIBUSB_ERROR_TIMEOUT, "the control reports its timeout");
+    expect(name, call.took_ms >= 230 && call.took_ms < 100 + kGraceMs, "it returned at the late completion");
+    expect(name, !libusb_device_handle_retired(handle), "the handle is not retired");
+    expect(name, vendor_write(handle, 0x1235, 1000) == 1, "the next control succeeds");
+    events_stop(&events, poller);
+    close_healthy(ctx, handle);
+}
+
+/* Two retirements of one handle: the second comes while the first is still taking the event source out (paused inside
+ * the backend). It must not return before that is done, and the source is taken out once. */
+static void
+concurrent_retire_waits_for_removal(void) {
+    const char* name = "concurrent_retire_waits_for_removal";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    tb_pause_next_retire();
+    struct retire_call first = {handle, 0, PTHREAD_MUTEX_INITIALIZER};
+    pthread_t first_thread;
+    if (pthread_create(&first_thread, NULL, retire_main, &first) != 0) {
+        abort();
+    }
+    expect(name, tb_wait_retire_paused(2000), "the first retirement is taking the event source out");
+    expect(name, libusb_device_handle_retired(handle) == 1, "admission is closed");
+    struct retire_call second = {handle, 0, PTHREAD_MUTEX_INITIALIZER};
+    pthread_t second_thread;
+    if (pthread_create(&second_thread, NULL, retire_main, &second) != 0) {
+        abort();
+    }
+    dsd_sleep_us(150000);
+    expect(name, !retire_done(&second), "the second retirement waits for the removal");
+    expect(name, !retire_done(&first), "the first is still removing");
+    tb_resume_retire();
+    (void)pthread_join(first_thread, NULL);
+    (void)pthread_join(second_thread, NULL);
+    expect(name, retire_done(&first) && retire_done(&second), "both returned");
+    expect(name, tb_get_counts().retires == 1, "the event source was taken out once");
+    expect(name, libusb_retire_device_handle(handle) == 0 && tb_get_counts().retires == 1, "a later call is a no-op");
+    keep_context(ctx);
+}
+
+struct callback_retire {
+    libusb_device_handle* handle;
+    struct retire_call other; /* the retirement another thread started from the callback */
+    pthread_t other_thread;
+    int calls;
+    int admission_closed; /* the other thread had closed admission when the callback retired */
+    int result;
+    int retires; /* backend retirements when the callback's own call returned */
+    long long took_ms;
+};
+
+static void LIBUSB_CALL
+retire_from_callback(struct libusb_transfer* transfer) {
+    struct callback_retire* cr = transfer->user_data;
+    if (cr->calls++ > 0) {
+        return;
+    }
+    if (pthread_create(&cr->other_thread, NULL, retire_main, &cr->other) != 0) {
+        abort();
+    }
+    const long long deadline = now_ms() + 2000;
+    while (!libusb_device_handle_retired(cr->handle) && now_ms() < deadline) {
+        dsd_sleep_us(500);
+    }
+    cr->admission_closed = libusb_device_handle_retired(cr->handle);
+    dsd_sleep_us(20000); /* the other thread now waits for the event handling lock this thread holds */
+    const long long start = now_ms();
+    cr->result = libusb_retire_device_handle(cr->handle);
+    cr->took_ms = now_ms() - start;
+    cr->retires = tb_get_counts().retires;
+}
+
+static struct libusb_transfer* g_callback_transfer;
+static unsigned char g_callback_buffer[512];
+static struct callback_retire g_callback_retire;
+
+/* A transfer callback, on the thread that handles events, retires the handle while another thread's retirement, which
+ * closed admission first, waits for the event handling lock that thread holds: the callback's call takes the event
+ * source out itself and returns, rather than wait on its own lock, and the other call then returns too. */
+static void
+retire_from_callback_while_another_retires(void) {
+    const char* name = "retire_from_callback_while_another_retires";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    struct callback_retire* cr = &g_callback_retire;
+    DSD_MEMSET(cr, 0, sizeof(*cr));
+    cr->handle = handle;
+    cr->other.handle = handle;
+    pthread_mutex_init(&cr->other.mu, NULL);
+    g_callback_transfer = libusb_alloc_transfer(0);
+    libusb_fill_bulk_transfer(g_callback_transfer, handle, 0x81, g_callback_buffer, sizeof(g_callback_buffer),
+                              retire_from_callback, cr, 0);
+    tb_set_bulk_streaming(1);
+    expect(name, libusb_submit_transfer(g_callback_transfer) == 0, "a bulk transfer in flight");
+    const long long deadline = now_ms() + 2000;
+    while (cr->calls == 0 && now_ms() < deadline) {
+        struct timeval tv = {0, 100000};
+        (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+    }
+    expect(name, cr->calls == 1, "the callback ran");
+    expect(name, cr->admission_closed, "the other thread had closed admission");
+    expect(name, cr->result == 0 && cr->took_ms < 1000, "the callback's retirement returned at once");
+    expect(name, cr->retires == 1, "having taken the event source out itself");
+    (void)pthread_join(cr->other_thread, NULL);
+    expect(name, retire_done(&cr->other), "the other retirement returned");
+    expect(name, tb_get_counts().retires == 1, "the event source was taken out once");
+    keep_context(ctx);
+}
+
+/* A thread looks at the handle (not retired), the retirement then runs to completion, and only then does that thread
+ * poll for events: the poll must return at once, so the thread sees the retirement, rather than sleep out its timeout
+ * because the pass took the event source change in before it polled. */
+static void
+poll_after_retirement_returns_at_once(void) {
+    const char* name = "poll_after_retirement_returns_at_once";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    expect(name, !libusb_device_handle_retired(handle), "in service when the thread looked");
+    expect(name, libusb_retire_device_handle(handle) == 0, "retire");
+    struct timeval tv = {1, 0};
+    const long long start = now_ms();
+    (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+    expect(name, now_ms() - start < 500, "the next poll returned at once");
+    expect(name, libusb_device_handle_retired(handle) == 1, "and the thread sees the retirement");
+    keep_context(ctx);
+}
+
 int
 main(void) {
     tb_start();
@@ -404,6 +572,10 @@ main(void) {
     control_completes_through_other_context();
     paused_submit_then_retire();
     retire_while_another_thread_polls();
+    control_timeout_while_another_thread_polls();
+    concurrent_retire_waits_for_removal();
+    retire_from_callback_while_another_retires();
+    poll_after_retirement_returns_at_once();
     tb_stop();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

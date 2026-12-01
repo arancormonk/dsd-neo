@@ -2741,6 +2741,16 @@ static int reap_for_handle(struct libusb_device_handle *handle)
 
 	usbi_dbg(HANDLE_CTX(handle), "urb type=%u status=%d transferred=%d", urb->type, urb->status, urb->actual_length);
 
+	/* A URB of a retired handle, reaped through another handle on the
+	 * same file: its transfer is never completed, and the completion
+	 * makes no call on the retired handle's descriptor (discarding the
+	 * rest of its URBs, say), which may be closed and its number reused. */
+	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
+		usbi_dbg(HANDLE_CTX(handle), "dropping urb of retired device handle %p",
+			 (void *) transfer->dev_handle);
+		return 0;
+	}
+
 	switch (transfer->type) {
 	case LIBUSB_TRANSFER_TYPE_ISOCHRONOUS:
 		return handle_iso_completion(itransfer, urb);

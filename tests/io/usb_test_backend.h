@@ -9,8 +9,10 @@
  *
  * The case controls what the device does with the transfers that follow: a bulk transfer or a control transfer that
  * never completes (usbfs dropped its completion), one that completes only when the test releases it, or after a
- * delay whatever its cancellation, a reap that fails as one whose copy to user memory faulted, a submission that
- * pauses inside the backend, and a refused resubmission. Every backend operation is counted.
+ * delay whatever its cancellation, a reap that fails as one whose copy to user memory faulted, a submission or a
+ * handle's retirement that pauses inside the backend, and a refused resubmission. A transfer of a retired handle that
+ * another handle on its file reaps is dropped, never completed, as linux_usbfs.c drops it. Every backend operation is
+ * counted.
  */
 #ifndef DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
 #define DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
@@ -50,6 +52,8 @@ struct tb_counts {
     int reaped;      /* transfers handed back to libusb by a reap */
     int lost;        /* transfers that will never complete */
     int failed_reap; /* reaps that consumed a completion and failed */
+    int retires;     /* event sources taken out for a retired handle */
+    int dropped;     /* reaped transfers of a retired handle, never completed */
 };
 
 /* A control transfer the device answers: the reply for an IN request goes into data (at most w_length bytes), and
@@ -109,6 +113,11 @@ int tb_held_count(void);
 void tb_pause_next_submit(int bulk);
 int tb_wait_submit_paused(int timeout_ms); /* 1 once a submission is paused */
 void tb_resume_submit(void);
+
+/* The next retirement pauses inside the backend, with libusb's event handling lock held, until tb_resume_retire(). */
+void tb_pause_next_retire(void);
+int tb_wait_retire_paused(int timeout_ms); /* 1 once a retirement is paused */
+void tb_resume_retire(void);
 
 /* Files: the one the last libusb_open() of a model created, for libusb_wrap_sys_device() in another context, and a
  * new one the test opens itself. */

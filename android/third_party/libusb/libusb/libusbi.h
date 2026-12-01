@@ -543,6 +543,10 @@ struct libusb_device_handle {
 	 * libusb_submit_transfer() reads it under before it admits a transfer;
 	 * everything else reads it atomically. */
 	usbi_atomic_t retired;
+
+	/* Set once the backend took the retired handle's event source out of
+	 * the poll set, under the event handling lock; read atomically. */
+	usbi_atomic_t retire_complete;
 };
 
 static inline int usbi_handle_retired(struct libusb_device_handle *dev_handle)
@@ -833,6 +837,7 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
 int usbi_handle_transfer_completion(struct usbi_transfer *itransfer,
 	enum libusb_transfer_status status);
 int usbi_handle_transfer_cancellation(struct usbi_transfer *itransfer);
+void usbi_handle_timeouts(struct libusb_context *ctx);
 void usbi_signal_transfer_completion(struct usbi_transfer *itransfer);
 
 void usbi_attach_device(struct libusb_device *dev);

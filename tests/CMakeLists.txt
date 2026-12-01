@@ -22521,6 +22521,89 @@ if(
         COMMAND dsd-neo_test_vendored_libusb_retire
     )
     set_tests_properties(VENDORED_LIBUSB_RETIRE PROPERTIES TIMEOUT 120)
+
+    # The vendored core again, with its real Linux usbfs backend: linux_usbfs.c's ioctl() calls go to the scripted
+    # usbfs in the test, over a memfd that holds the device's descriptors, so a URB of a retired handle can be reaped
+    # through another handle on the same file.
+    add_library(
+        dsd-neo_test_usbfs_backend
+        OBJECT
+        ${_libusb_src}/os/linux_usbfs.c
+        ${_libusb_src}/os/linux_netlink.c
+    )
+    set_target_properties(
+        dsd-neo_test_usbfs_backend
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_usbfs_backend
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_compile_definitions(
+        dsd-neo_test_usbfs_backend
+        PRIVATE ioctl=dsd_test_usbfs_ioctl
+    )
+    target_link_libraries(dsd-neo_test_usbfs_backend PRIVATE dsd-neo_sanitizers)
+
+    add_library(
+        dsd-neo_test_host_libusb_usbfs
+        STATIC
+        ${_libusb_src}/core.c
+        ${_libusb_src}/descriptor.c
+        ${_libusb_src}/hotplug.c
+        ${_libusb_src}/io.c
+        ${_libusb_src}/strerror.c
+        ${_libusb_src}/sync.c
+        ${_libusb_src}/os/events_posix.c
+        ${_libusb_src}/os/threads_posix.c
+        $<TARGET_OBJECTS:dsd-neo_test_usbfs_backend>
+    )
+    set_target_properties(
+        dsd-neo_test_host_libusb_usbfs
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb_usbfs
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb_usbfs
+        SYSTEM
+        INTERFACE "${_libusb_src}"
+    )
+    target_link_libraries(
+        dsd-neo_test_host_libusb_usbfs
+        PUBLIC Threads::Threads
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    add_executable(
+        dsd-neo_test_vendored_libusb_usbfs_retired
+        io/test_vendored_libusb_usbfs_retired.c
+    )
+    target_include_directories(
+        dsd-neo_test_vendored_libusb_usbfs_retired
+        SYSTEM
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb" "${_libusb_src}/os"
+    )
+    target_link_libraries(
+        dsd-neo_test_vendored_libusb_usbfs_retired
+        PRIVATE dsd-neo_test_host_libusb_usbfs dsd-neo_platform
+    )
+    add_test(
+        NAME VENDORED_LIBUSB_USBFS_RETIRED
+        COMMAND dsd-neo_test_vendored_libusb_usbfs_retired
+    )
+    set_tests_properties(
+        VENDORED_LIBUSB_USBFS_RETIRED
+        PROPERTIES TIMEOUT 60
+    )
 endif()
 
 set(_dsd_neo_usb_test_threads "")

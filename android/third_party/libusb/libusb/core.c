@@ -1697,6 +1697,10 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * libusb_exit() keeps a context that holds one.
  *
  * \param dev_handle the handle to retire
+ * A repeated call, also one made while another thread's call is still
+ * taking the event source out, returns only once it is out; one made from a
+ * transfer callback, on the thread that handles events, takes it out itself.
+ *
  * \returns 0, also when the handle was retired already
  * \returns \ref LIBUSB_ERROR_INVALID_PARAM if dev_handle is NULL
  */
@@ -1705,6 +1709,8 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	struct libusb_context *ctx;
 	unsigned int event_flags;
 	int handling_events;
+	int first;
+	int removed = 0;
 
 	if (!dev_handle)
 		return LIBUSB_ERROR_INVALID_PARAM;
@@ -1713,21 +1719,27 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	/* Admission is decided under the lock libusb_submit_transfer() holds
 	 * while it puts a transfer on the in-flight list. */
 	usbi_mutex_lock(&ctx->flying_transfers_lock);
-	if (usbi_handle_retired(dev_handle)) {
-		usbi_mutex_unlock(&ctx->flying_transfers_lock);
-		return LIBUSB_SUCCESS;
-	}
-	usbi_atomic_store(&dev_handle->retired, 1);
+	first = !usbi_handle_retired(dev_handle);
+	if (first)
+		usbi_atomic_store(&dev_handle->retired, 1);
 	usbi_mutex_unlock(&ctx->flying_transfers_lock);
 
-	usbi_warn(ctx, "device handle %p retired: no further I/O, kept for the life of the process",
-		  (void *) dev_handle);
+	if (first)
+		usbi_warn(ctx, "device handle %p retired: no further I/O, kept for the life of the process",
+			  (void *) dev_handle);
 
-	if (!usbi_backend.retire_device_handle)
+	/* Admission is closed; the retirement is complete once the event
+	 * source is out of the poll set. Every call, a repeated one too,
+	 * returns only then. */
+	if (!usbi_backend.retire_device_handle ||
+	    usbi_atomic_load(&dev_handle->retire_complete))
 		return LIBUSB_SUCCESS;
 
 	/* Remove the event source with the event handling lock held, as
-	 * libusb_close() does, interrupting a handler that is waiting. */
+	 * libusb_close() does, interrupting a handler that is waiting. A call
+	 * made while handling events (from a transfer callback) holds that
+	 * lock already: it removes the source itself if no other call has,
+	 * rather than wait for a lock its own thread holds. */
 	handling_events = usbi_handling_events(ctx);
 	if (!handling_events) {
 		usbi_mutex_lock(&ctx->event_data_lock);
@@ -1741,7 +1753,11 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 		libusb_lock_events(ctx);
 	}
 
-	usbi_backend.retire_device_handle(dev_handle);
+	if (!usbi_atomic_load(&dev_handle->retire_complete)) {
+		usbi_backend.retire_device_handle(dev_handle);
+		usbi_atomic_store(&dev_handle->retire_complete, 1);
+		removed = 1;
+	}
 
 	if (!handling_events) {
 		usbi_mutex_lock(&ctx->event_data_lock);
@@ -1753,6 +1769,13 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 
 		libusb_unlock_events(ctx);
 	}
+
+	/* The next event handling pass returns at once. It takes the source
+	 * change in before it polls, which clears that wake, so a thread that
+	 * looked at the handle before the retirement and polls after it would
+	 * otherwise sleep out its whole timeout. */
+	if (removed)
+		libusb_interrupt_event_handler(ctx);
 
 	return LIBUSB_SUCCESS;
 }
