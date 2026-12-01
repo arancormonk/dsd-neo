@@ -17,8 +17,10 @@ typedef enum {
     DSD_SEARCH_SITE_NOTE_P25_NETWORK = 1,
     /** P25 RFSS status broadcast: the sysid it advertises, rfss and site. */
     DSD_SEARCH_SITE_NOTE_P25_SITE,
-    /** DMR Tier III system identity (CSBK Aloha or C/P_SYS_PARMS short LC): text. */
-    DSD_SEARCH_SITE_NOTE_DMR_TIII,
+    /** A DMR trunking system's identity, dmr_trunk naming which (issue #950): a Tier III site (CSBK Aloha or
+     * C/P_SYS_PARMS short LC) in text, or a checked Capacity Plus, Connect Plus or Hytera XPT message with its site in
+     * text, or with no text when the message names the system but no site. */
+    DSD_SEARCH_SITE_NOTE_DMR,
     /** NXDN current-site location ID: nxdn_site and nxdn_sys. */
     DSD_SEARCH_SITE_NOTE_NXDN,
     /** TETRA (issue #748): what the visit's checked TETRA content shows, in tetra (see dsd_signal_search_tetra_note). */
@@ -73,6 +75,8 @@ typedef struct {
     uint16_t sysid;
     uint8_t rfss, site;
     char text[64];
+    /** DMR: the trunking system the message names (a dsd_rxid_dmr_trunk value, never NONE). */
+    uint8_t dmr_trunk;
     uint32_t nxdn_sys;
     uint16_t nxdn_site;
     dsd_signal_search_tetra_note tetra;

@@ -3917,6 +3917,7 @@ test_completed_slco_capacity_plus_hold_returns_to_rest_channel(void) {
     });
 
     write_bits_u64(slco, 0U, 0xFU, 4U);
+    write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
     write_bits_u64(slco, 16U, 4U, 4U);
     write_bits_u64(slco, 20U, 2U, 2U);
     write_bits_u64(slco, 22U, 5U, 3U);
@@ -3929,6 +3930,48 @@ test_completed_slco_capacity_plus_hold_returns_to_rest_channel(void) {
     assert(state.trunk_vc_freq[0] == 0);
     assert(state.p25_vc_freq[0] == 0);
     dsd_state_ext_free_all(&state);
+}
+
+/* The same hold with another manufacturer's bits 4..11 (Capacity Max sends the short LC 0xF with a channel number
+   there): no Capacity Plus message, so its rest field names no channel and the receiver stays on the call. */
+static void
+test_completed_slco_opcode15_without_motorola_byte_holds_nothing(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    uint8_t slco[36];
+
+    DSD_MEMSET(slco, 0, sizeof(slco));
+    opts->trunk_enable = 1;
+    opts->trunk_is_tuned = 1;
+    state->tg_hold = 99U;
+    seed_voice_call(state, 0U, DSD_CALL_KIND_GROUP_VOICE, 11U, 101U);
+    seed_voice_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 22U, 202U);
+    state->dmrburstL = 16;
+    state->dmrburstR = 16;
+    state->trunk_vc_freq[0] = 852000000L;
+    state->trunk_vc_freq[1] = 852000000L;
+    state->trunk_chan_map[4] = 851250000L;
+    s_tune_to_cc_calls = 0;
+    s_tune_to_cc_freq = 0;
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
+        .tune_to_cc_request = capture_tune_to_cc,
+    });
+
+    write_bits_u64(slco, 0U, 0xFU, 4U);
+    write_bits_u64(slco, 4U, 0x6CU, 8U);
+    write_bits_u64(slco, 16U, 4U, 4U);
+    write_bits_u64(slco, 22U, 5U, 3U);
+    run_completed_slco(opts, state, slco);
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+
+    assert(s_tune_to_cc_calls == 0);
+    assert(opts->trunk_is_tuned == 1);
+    assert(state->trunk_vc_freq[0] == 852000000L);
+    assert(strcmp(state->dmr_branding_sub, "Cap+ ") != 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
 }
 
 /* The same hold while following a call on a Tier III payload channel (a checked P_SYS_PARMS names it): a short LC 0xF
@@ -3958,6 +4001,7 @@ test_completed_slco_capacity_plus_hold_ignored_on_tier3(void) {
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     DSD_MEMSET(slco, 0, sizeof(slco));
     write_bits_u64(slco, 0U, 0xFU, 4U);
+    write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
     write_bits_u64(slco, 16U, 3U, 4U);
     write_bits_u64(slco, 22U, 1U, 3U);
     run_completed_slco(opts, state, slco);
@@ -3994,6 +4038,7 @@ test_completed_slco_capacity_plus_rest_field_zero_names_no_channel(void) {
         s_tune_to_cc_calls = 0;
         dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
         write_bits_u64(slco, 0U, 0xFU, 4U);
+        write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
         write_bits_u64(slco, 15U, bit15, 1U);
         write_bits_u64(slco, 22U, 5U, 3U);
         run_completed_slco(opts, state, slco);
@@ -4015,6 +4060,7 @@ test_completed_slco_capacity_plus_rest_field_zero_names_no_channel(void) {
         state->trunk_chan_map[0] = 451112500L;
         state->trunk_chan_map[4] = 451112500L;
         write_bits_u64(slco, 0U, 0xFU, 4U);
+        write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
         write_bits_u64(slco, 16U, rest, 4U);
         write_bits_u64(slco, 22U, 5U, 3U);
         run_completed_slco(opts, state, slco);
@@ -4042,7 +4088,8 @@ test_completed_slco_capacity_plus_hold_needs_a_mapped_rest(void) {
     s_tune_to_cc_calls = 0;
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     write_bits_u64(slco, 0U, 0xFU, 4U);
-    write_bits_u64(slco, 16U, 4U, 4U); // rest LSN 4, unmapped
+    write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
+    write_bits_u64(slco, 16U, 4U, 4U);   // rest LSN 4, unmapped
     write_bits_u64(slco, 22U, 5U, 3U);
     run_completed_slco(&opts, &state, slco);
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
@@ -4071,6 +4118,7 @@ test_completed_slco_capacity_plus_hold_on_the_rest_keeps_it(void) {
     s_tune_to_cc_calls = 0;
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
     write_bits_u64(slco, 0U, 0xFU, 4U);
+    write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
     write_bits_u64(slco, 16U, 4U, 4U);
     write_bits_u64(slco, 22U, 5U, 3U);
     for (int i = 0; i < 3; ++i) {
@@ -4467,6 +4515,7 @@ main(void) {
     test_completed_slco_activity_uses_each_slot_value();
     test_completed_slco_connect_plus_and_xpt_update_site_state();
     test_completed_slco_capacity_plus_hold_returns_to_rest_channel();
+    test_completed_slco_opcode15_without_motorola_byte_holds_nothing();
     test_completed_slco_capacity_plus_hold_ignored_on_tier3();
     test_completed_slco_capacity_plus_rest_field_zero_names_no_channel();
     test_completed_slco_xpt_hold_does_not_start_cc_hunt();

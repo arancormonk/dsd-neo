@@ -188,6 +188,8 @@ typedef struct {
     uint16_t sysid;
     uint8_t rfss, site;
     char text[64];
+    /** DMR (issue #950): the trunking system the record's site belongs to (a dsd_rxid_dmr_trunk value). */
+    uint8_t dmr_trunk;
     uint32_t nxdn_sys;
     uint16_t nxdn_site;
     /** TETRA (issue #748): the latest note's identity, only the fields its mode shows (TMO: MCC, MNC, the LA when
@@ -201,8 +203,12 @@ typedef struct {
 void dsd_signal_search_site_clear(dsd_signal_search_site* record);
 /** Join @p note to @p record; 1 when the record changed. A P25 site note joins only a record with no SYSID or the same
  * one, giving it that SYSID; a P25 network note naming another WACN or SYSID, a note of another protocol, and every
- * DMR, NXDN or TETRA note replace the record whole. A TETRA note with no known mode is no note; a TETRA withdrawal
- * empties the record and latches (dsd_signal_search_site::withdrawn), so a TETRA note after it changes nothing. */
+ * NXDN or TETRA note replace the record whole. A DMR note with a site text replaces it whole; one with none (issue
+ * #950: a checked message that names its trunking system but no site) empties a DMR record of another trunking system
+ * and changes nothing else, a DMR record of its own system or a record of another protocol included. A DMR note naming
+ * no trunking system, or a Tier III one with no text, is no note. A TETRA note with no known mode is no note; a TETRA
+ * withdrawal empties the record and latches (dsd_signal_search_site::withdrawn), so a TETRA note after it changes
+ * nothing. */
 int dsd_signal_search_site_apply(dsd_signal_search_site* record, const dsd_signal_search_site_note* note);
 /** Format @p record for display ("" for an empty or withdrawn record); returns the length written. TETRA TMO:
  * "Main carrier 426.70625 MHz · MCC 228 · MNC 8889 · LA 12", the main carrier first and only when shown ("No main

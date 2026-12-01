@@ -331,7 +331,7 @@ dmr_flco_detect_hytera_xpt(dmr_flco_ctx* ctx) {
     if (ctx->flco == 0x09 && ctx->fid == 0x68 && dmr_flco_crc_checked(ctx)) {
         DSD_SNPRINTF(ctx->state->dmr_branding, sizeof(ctx->state->dmr_branding), "%s", "  Hytera");
         DSD_SNPRINTF(ctx->state->dmr_branding_sub, sizeof(ctx->state->dmr_branding_sub), "XPT ");
-        dsd_rxid_note_dmr_brand(ctx->state, "Hytera XPT");
+        dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     }
 }
 
@@ -462,7 +462,9 @@ dmr_flco_short_source_of(const uint8_t* lc_bits) {
 // talkgroups run 1..255, so reading bits 24..47 as a standard 24-bit target named a talkgroup no group list holds
 // whenever bits 24..39 were set. Every LC type carries this layout: Cap+ follows calls already in progress, so the
 // embedded LC usually supplies the identity, and it must match the header's. FLCO 0x07, the private call header,
-// has no published layout; its standard target, 16-bit source and 4-bit rest LSN are kept as they were.
+// has no published layout; its standard target, 16-bit source and 4-bit rest LSN are kept as they were. The LC's own
+// layout wins over the one the carrier's last checked system set: the first Capacity Plus LC after an XPT message is
+// read, labelled and proved as Capacity Plus, not with XPT's 16-bit target (dmr_flco_handle_no_error_paths()).
 static void
 dmr_flco_handle_cap_plus(dmr_flco_ctx* ctx) {
     if (ctx->fid != 0x10 || ctx->protected_lc) {
@@ -470,11 +472,13 @@ dmr_flco_handle_cap_plus(dmr_flco_ctx* ctx) {
     }
     if (ctx->flco == 0x04) {
         ctx->is_cap_plus = 1;
+        ctx->is_xpt = 0;
         ctx->target = dmr_flco_cap_plus_group_of(ctx->lc_bits);
         ctx->restchannel = dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[51], 5));
         ctx->source = dmr_flco_short_source_of(ctx->lc_bits);
     } else if (ctx->type == 1 && ctx->flco == 0x07) {
         ctx->is_cap_plus = 1;
+        ctx->is_xpt = 0;
         ctx->restchannel = dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[52], 4));
         ctx->source = (uint32_t)convert_bits_into_output(&ctx->lc_bits[56], 16);
     }
@@ -1280,6 +1284,13 @@ dmr_flco_standard_group_variant(const dmr_flco_ctx* ctx, uint8_t trunk) {
    evidence: -F may take it from a RAS C_ALOHA whose CRC no one can check. */
 static dsd_heard_tg_variant
 dmr_flco_heard_group_variant(const dmr_flco_ctx* ctx) {
+    /* A Capacity Plus group call that names its own rest channel names Capacity Plus itself, as the brand it notes once
+       read says (dmr_flco_prepare_regular_state()). A header has noted it by now; a terminator proves its group before
+       it is read, so its own field decides here, whatever system the carrier named before (issue #950). */
+    if (ctx->raw_fid == 0x10U && ctx->raw_flco == 0x04U && !ctx->protected_lc
+        && dmr_flco_cap_plus_rest_lsn((uint32_t)convert_bits_into_output(&ctx->lc_bits[51], 5)) > 0) {
+        return DSD_HEARD_TG_CAPPLUS;
+    }
     if (dmr_flco_stale_vendor_trunk(ctx->state)) {
         return DSD_HEARD_TG_NONE;
     }
@@ -1637,7 +1648,7 @@ dmr_flco_prepare_regular_state(dmr_flco_ctx* ctx) {
     // before the change test below, so an unchanged repeat proves it again.
     if (ctx->restchannel != -1 && dmr_flco_crc_checked(ctx)) {
         dsd_rxid_note_dmr_rest_lsn(ctx->state, (uint16_t)ctx->restchannel);
-        dsd_rxid_note_dmr_brand(ctx->state, "Capacity Plus");
+        dmr_note_vendor_system(ctx->state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
     }
     // The rest LSN steers Cap+ following (the release destination, the no-carrier return), so it is taken only from an
     // LC whose own check passed; clean FEC does not vouch for the payload. Under -F a RAS-accepted LC counts as checked,
@@ -2408,6 +2419,7 @@ typedef struct {
     uint8_t capsite;
     uint8_t restchannel;
     uint8_t cap_reserved;
+    uint8_t cap_vendor; /* bits 4..11 of a short LC 0xF: Motorola's 0x10 on Capacity Plus */
     uint8_t xpt_free;
     uint8_t xpt_pri;
     uint8_t xpt_hash;
@@ -2477,6 +2489,7 @@ dmr_slco_decode(uint8_t slco_bits[], const dsd_opts* opts, dmr_slco_data* data) 
     data->capsite = (uint8_t)convert_bits_into_output(&slco_bits[22], 3);
     data->restchannel = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->cap_reserved = (uint8_t)convert_bits_into_output(&slco_bits[20], 2);
+    data->cap_vendor = (uint8_t)convert_bits_into_output(&slco_bits[4], 8);
     data->xpt_free = (uint8_t)convert_bits_into_output(&slco_bits[12], 4);
     data->xpt_pri = (uint8_t)convert_bits_into_output(&slco_bits[16], 4);
     data->xpt_hash = (uint8_t)convert_bits_into_output(&slco_bits[20], 8);
@@ -2568,13 +2581,15 @@ dmr_slco_tg_hold_not_on_slot(const dsd_state* state) {
    names it otherwise (issue #799 F10, L1). */
 static void
 dmr_slco_note_cap_plus_site(dsd_state* state, const dmr_slco_data* data) {
+    char text[32] = "";
     if (data->cap_reserved == 0U) {
-        dmr_cap_plus_note_site(state, data->capsite);
+        dmr_cap_plus_note_site(state, data->capsite, text,
+                               sizeof(text)); // before the rest LSN: a new site drops the old
     }
     if (dmr_flco_cap_plus_rest_lsn(data->restchannel) > 0) {
         dsd_rxid_note_dmr_rest_lsn(state, data->restchannel);
     }
-    dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, text);
 }
 
 static void
@@ -2584,14 +2599,22 @@ dmr_slco_note_con_plus_site(dsd_state* state, const dmr_slco_data* data) {
                  (unsigned)data->con_siteid);
     dsd_rxid_note_dmr_site(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, 1, data->con_netid, data->con_siteid, 0U,
                            text);
-    dsd_rxid_note_dmr_brand(state, "Connect Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, text);
 }
 
-/* The short LC opcode 0xF carries no feature ID the handler can check, and Capacity Max payload channels send it too.
-   On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk()) it is printed and read as
-   nothing else: no Capacity Plus site, brand or rest channel, no control-channel activity and no hop. */
+/* The short LC opcode 0xF is "Manufacturer Selectable" (TS 102 361-4 Table B.2), and Capacity Max sends it too, on
+   control and payload channels, with a 12-bit channel number in bits 4..15. Capacity Plus sends Motorola's 0x10 in
+   bits 4..11 (the vendor byte SDRTrunk reads it by; every Capacity Plus capture shows it), so any other value there is
+   printed and read as nothing. On a carrier whose current checked messages name Tier III (dsd_rxid_dmr_layout_trunk())
+   it is printed and read as nothing else either, whatever bits 4..11 hold: a Capacity Max one may carry 0x10 there
+   (channels 0x100..0x10F). Read as nothing, it names no Capacity Plus site, brand or rest channel, makes no
+   control-channel activity and no hop. */
 static void
 dmr_slco_handle_cap_plus(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data) {
+    if (data->cap_vendor != 0x10U) {
+        DSD_FPRINTF(stderr, " SLCO 15 (bits 4..11 %02X, no Capacity Plus signature: not read)", data->cap_vendor);
+        return;
+    }
     DSD_FPRINTF(stderr, " SLCO Capacity Plus Site: %d - Rest LSN: %d - RS: %02X", data->capsite, data->restchannel,
                 data->cap_reserved);
     if (dsd_rxid_dmr_layout_trunk(state) == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3) {
@@ -2626,8 +2649,8 @@ dmr_slco_handle_xpt(dsd_opts* opts, dsd_state* state, const dmr_slco_data* data)
                 data->xpt_hash);
     dmr_sm_note_xpt_site(opts, state); // a completed XPT SLCO (Hamming and CRC-8): no control channel
     DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "XPT ");
-    dsd_rxid_note_dmr_brand(state, "Hytera XPT");
     dsd_rxid_note_dmr_xpt_free_lcn(state, data->xpt_free);
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     DSD_SNPRINTF(state->dmr_site_parms, sizeof(state->dmr_site_parms), "Free LCN - %d ", data->xpt_free);
 
     if (state->tg_hold != 0 && opts->trunk_enable == 1 && state->dmrburstL == 16 && state->dmrburstR == 16

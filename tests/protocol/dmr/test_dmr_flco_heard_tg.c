@@ -414,6 +414,41 @@ capplus_group(void) {
     assert(proved(state, 0U, DSD_HEARD_TG_CAPPLUS, 0x07U));
     free_state(state);
 
+    // The first Capacity Plus header after a checked XPT message: the LC's own layout reads it, its 8-bit group and not
+    // XPT's bits 32..47 (0xA52A here), and its own rest LSN proves it as Capacity Plus.
+    state = new_state();
+    dsd_rxid_note_dmr_brand(state, "Hytera XPT");
+    build_capplus_lc(bits, 0x2AU, 3U, 0x1234U);
+    run_bits(opts, state, bits, LC_HEADER, 0, 1U, 0U);
+    assert(slot_call(state, 0U).ota_target_id == 0x2AU);
+    assert(proved(state, 0U, DSD_HEARD_TG_CAPPLUS, 0x2AU));
+    free_state(state);
+
+    // Late entry after XPT: the embedded LC opens the call with its own 8-bit group, and the checked terminator that names
+    // its own rest LSN proves it as Capacity Plus before the call ends.
+    state = new_state();
+    dsd_rxid_note_dmr_brand(state, "Hytera XPT");
+    build_capplus_lc(bits, 0x2AU, 0U, 0x1234U);
+    run_bits(opts, state, bits, LC_EMBEDDED, 0, 1U, 0U);
+    assert(slot_call(state, 0U).ota_target_id == 0x2AU && not_noted(state, 0U));
+    build_capplus_lc(bits, 0x2AU, 3U, 0x1234U);
+    run_bits(opts, state, bits, LC_TERMINATOR, 0, 1U, 0U);
+    assert(proved(state, 0U, DSD_HEARD_TG_CAPPLUS, 0x2AU));
+    free_state(state);
+
+    // The same for a Capacity Plus private call header (FLCO 0x07): its full 24-bit target, not XPT's bits 32..47.
+    state = new_state();
+    dsd_rxid_note_dmr_brand(state, "Hytera XPT");
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    write_bits(bits, 2U, 0x07U, 6U);
+    write_bits(bits, 8U, 0x10U, 8U);
+    write_bits(bits, 24U, 0x123456U, 24U);
+    write_bits(bits, 52U, 3U, 4U);
+    write_bits(bits, 56U, 0x1234U, 16U);
+    run_bits(opts, state, bits, LC_HEADER, 0, 1U, 0U);
+    assert(slot_call(state, 0U).ota_target_id == 0x123456U);
+    free_state(state);
+
     // A RAS-accepted Capacity Plus LC names no rest LSN to the record and proves nothing.
     state = new_state();
     build_capplus_lc(bits, 0x2AU, 3U, 0x1234U);

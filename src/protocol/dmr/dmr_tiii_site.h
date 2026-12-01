@@ -163,7 +163,8 @@ dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) 
     const dmr_tiii_code code = dmr_tiii_decode_syscode(syscode);
     dsd_signal_search_site_note note;
     DSD_MEMSET(&note, 0, sizeof(note));
-    note.kind = DSD_SEARCH_SITE_NOTE_DMR_TIII;
+    note.kind = DSD_SEARCH_SITE_NOTE_DMR;
+    note.dmr_trunk = (uint8_t)DSD_RXID_DMR_TRUNK_TIER3;
     /* Whether the numbering evidence follows this code, decided on the record before the note (dmr_ras.c). */
     const int numbering_follows = dmr_ras_numbering_follows_site(state, syscode);
     /* The system code first: another one drops the site the old system left, and a Capacity Max mark of another
@@ -183,12 +184,36 @@ dmr_tiii_note_search_site(dsd_state* state, uint16_t syscode, uint16_t dmrla_n) 
     dmr_ras_numbering_note_site(state, numbering_follows, syscode);
 }
 
-/* The Capacity Plus site a checked message names (its short LC 0xF with bits 20..21 clear, or its CSBK 0x3B), raw as
- * SDRTrunk and OP25 show it: one text for both, so the two alternating are one site. Capacity Plus names no network. */
+/* A checked message of a vendor trunking system (@p trunk: Capacity Plus, Connect Plus or Hytera XPT) names it: the
+ * received identity takes its brand and, while one runs, the signal search one site note of it (issue #950), with the
+ * site text this message named (@p site_text, as the received identity shows it) or none. Every checked message that
+ * names a vendor system goes through here, once per message, after its own site note to the received identity. */
 static inline void
-dmr_cap_plus_note_site(dsd_state* state, uint8_t site) {
-    char text[32];
-    DSD_SNPRINTF(text, sizeof(text), "Cap+ \xC2\xB7 Site %u", (unsigned)site);
+dmr_note_vendor_system(dsd_state* state, uint8_t trunk, const char* site_text) {
+    static const char* const k_brand[] = {"Capacity Plus", "Connect Plus", "Hytera XPT"};
+    if (trunk < (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS || trunk > (uint8_t)DSD_RXID_DMR_TRUNK_XPT) {
+        return;
+    }
+    dsd_rxid_note_dmr_brand(state, k_brand[trunk - (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS]);
+    if (dsd_signal_search_is_running(state)) {
+        dsd_signal_search_site_note note;
+        DSD_MEMSET(&note, 0, sizeof(note));
+        note.kind = DSD_SEARCH_SITE_NOTE_DMR;
+        note.dmr_trunk = trunk;
+        if (site_text != NULL) {
+            DSD_SNPRINTF(note.text, sizeof(note.text), "%s", site_text);
+        }
+        dsd_signal_search_note_site(state, &note);
+    }
+}
+
+/* A checked Capacity Plus message (its short LC 0xF, or its CSBK 0x3B) names its site @p site (the short LC's only while
+ * bits 20..21 are clear), raw as SDRTrunk and OP25 show it: one text for both, so the two alternating are one site,
+ * written to @p text (capacity @p text_size). Capacity Plus names no network. Call it before the message's rest LSN is
+ * noted: another site than the received identity held drops that site's rest channel there. */
+static inline void
+dmr_cap_plus_note_site(dsd_state* state, uint8_t site, char* text, size_t text_size) {
+    DSD_SNPRINTF(text, text_size, "Cap+ \xC2\xB7 Site %u", (unsigned)site);
     dsd_rxid_note_dmr_site(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, 0, 0U, site, 0U, text);
 }
 

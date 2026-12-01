@@ -215,14 +215,22 @@ Generated (do not edit/commit):
     `dsd_engine_signal_search_target()` validates an action
     against the live coordinator without acting and gives the frequency it acts on;
     `dsd_engine_signal_search_notice()` shows a refusal decided outside the coordinator in
-    the running session's status. The coordinator keeps the visit's checked site record
-    (`dsd_engine_signal_search_site()`, installed as the runtime site hook): it accepts notes
-    only while a visit is receiving and no input interruption stands, clears the record in
-    `search_visit_candidate()` at each landing (nothing from the span or an earlier visit
-    survives) and when the hit's identified protocol changes to another, and copies its formatted
-    text into `hit.site` while the record's protocol is the hit's ("NXDN" for NXDN48/NXDN96; a
-    site noted before identification waits for it), publishing the hit when the text changes,
-    so a final broadcast before silence reaches the live status and the ended hit. Decoder state
+    the running session's status. The coordinator keeps the visit's checked site records, one per
+    protocol family (P25, DMR, NXDN, TETRA: `search_site_family()`), from
+    `dsd_engine_signal_search_site()`, installed as the runtime site hook: it accepts notes
+    only while a visit is receiving and no input interruption stands, puts each in its own family's
+    record (so a broadcast of another protocol never replaces the shown site, issue #950), clears
+    all in `search_visit_candidate()` at each landing (nothing from the span or an earlier visit
+    survives) and, at every admitted evidence report (`search_identified_protocol()`), every
+    family's but the reporting one's (a TETRA withdrawal excepted: it lasts until the next landing and holds back only a
+    TETRA detection's site and access code), and copies the hit's family's formatted text into `hit.site`
+    while it is the hit's protocol's ("NXDN" for NXDN48/NXDN96; a site noted before
+    identification waits for it), publishing the hit when the text changes, so a final broadcast
+    before silence reaches the live status and the ended hit. A DMR note names its trunking system
+    (`dmr_trunk`): DMR protocol code sends the vendor systems' notes from
+    `dmr_note_vendor_system()`, the one place a checked Capacity Plus, Connect Plus or XPT message
+    notes its brand to the received identity, with the site text it named or none; one with none
+    empties a DMR record of another system (`dsd_signal_search_site_apply()`). Decoder state
     (`p2_wacn`, `p2_sysid`, `p2_cc`, RFSS/site, `dmr_t3_syscode`) is never written from the site record
     (`ENGINE_SIGNAL_SEARCH`, `APP_SIGNAL_SEARCH_PROVENANCE`). The session's own P25 site is restored at every
     departure instead (issue #804): Start saves a `dsd_p25_site_snapshot` after the preset (the code and its hand-set
@@ -5492,7 +5500,9 @@ suite runs under this compiler.
     (`RUNTIME_SIGNAL_SEARCH_VISIT_INIT_FAILURE`). The engine sets and clears it (Engine, Signal search). The checked
     site record (`dsd_signal_search_site`, `dsd_signal_search_site_apply()`, `dsd_signal_search_site_format()`) is
     runtime's: a P25 site note joins only a record with no SYSID or the same one, and a network note naming another
-    WACN or SYSID, another protocol's note, or a DMR, NXDN or TETRA note replaces it whole. A TETRA note
+    WACN or SYSID, another protocol's note, or an NXDN or TETRA note replaces it whole. A DMR note names its trunking
+    system (`dmr_trunk`, issue #950): one with a site text replaces the record whole; one with none empties a DMR record
+    of another system and changes nothing else (its own system's site, an empty record, another protocol's record). A TETRA note
     (`DSD_SEARCH_SITE_NOTE_TETRA`, issue #748) names its mode, so a "TETRA DMO" detection never takes a trunked
     record by a name prefix: a trunked cell keeps MCC, MNC, the location area when known and its main carrier, shown
     main carrier first ("Main carrier 426.70625 MHz · MCC 228 · MNC 8889 · LA 12", "No main carrier · MCC 228 ·
@@ -15673,10 +15683,14 @@ Private per-protocol modules worth knowing about:
   reads as a call, but their talker alias and GPS FLCOs (Hytera 0x04..0x08, as under FID 0) in any LC type. The Capacity
   Max FLCOs 0x14..0x18 under FID 0x10 are its talker alias and GPS LCs (the FID 0 0x04..0x08 with bit 0x10 set), so they
   open no call in any LC type, a header or terminator included: their bits are no group address. The Capacity Plus
-  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) carries no feature ID, and Capacity Max payload channels send
-  the opcode too: on a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is
-  printed only, with no site, brand or rest channel noted, no control-channel activity and no hop (a cold landing whose
-  first checked message is one reads Capacity Plus until the next C_SYS_PARMS or P_SYS_PARMS). Its rest field (bits
+  short LC (opcode 0xF, `dmr_slco_handle_cap_plus()`) is a manufacturer-selectable opcode (TS 102 361-4 Table B.2)
+  that Capacity Max control and payload channels send too, with a 12-bit channel number in bits 4..15. Capacity Plus
+  carries Motorola's 0x10 in bits 4..11 (`cap_vendor`, the byte SDRTrunk reads it by), so any other value is printed
+  only. On a carrier whose current checked messages name Tier III (`dsd_rxid_dmr_layout_trunk()`) it is printed only
+  whatever that byte holds. Printed only, it notes no site, brand or rest channel and makes no control-channel activity
+  and no hop. Limit: a Capacity Max one for channels 0x100..0x10F also has 0x10 there, and on a cold landing or after
+  the no-carrier pass left the Tier III parts stale it reads as Capacity Plus until the next C_SYS_PARMS or
+  P_SYS_PARMS. Its rest field (bits
   16..19) takes the LC's 1..16 rule before any channel-map lookup: a field of 0 notes no rest channel or
   control-channel activity and tunes nowhere (whether the field is 4 or 5 bits wide is open, issue #951). The 0x3E
   channel status reads its rest LSN as 5 bits (19..23) and decodes each active LSN's ID in the parser, one byte per

@@ -5,6 +5,7 @@
 
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -264,7 +265,7 @@ site_note_protocol(int kind) {
     switch (kind) {
         case DSD_SEARCH_SITE_NOTE_P25_NETWORK:
         case DSD_SEARCH_SITE_NOTE_P25_SITE: return "P25";
-        case DSD_SEARCH_SITE_NOTE_DMR_TIII: return "DMR";
+        case DSD_SEARCH_SITE_NOTE_DMR: return "DMR";
         case DSD_SEARCH_SITE_NOTE_NXDN: return "NXDN";
         case DSD_SEARCH_SITE_NOTE_TETRA:
         case DSD_SEARCH_SITE_NOTE_TETRA_WITHDRAW: return "TETRA";
@@ -316,8 +317,9 @@ site_from_note(dsd_signal_search_site* record, const dsd_signal_search_site_note
             record->rfss = note->rfss;
             record->site = note->site;
             break;
-        case DSD_SEARCH_SITE_NOTE_DMR_TIII:
+        case DSD_SEARCH_SITE_NOTE_DMR:
             record->valid = DSD_SEARCH_SITE_TEXT;
+            record->dmr_trunk = note->dmr_trunk;
             DSD_SNPRINTF(record->text, sizeof(record->text), "%.*s", (int)sizeof(note->text) - 1, note->text);
             break;
         case DSD_SEARCH_SITE_NOTE_TETRA:
@@ -344,8 +346,9 @@ site_tetra_equal(const dsd_signal_search_tetra_note* a, const dsd_signal_search_
 static int
 site_equal(const dsd_signal_search_site* a, const dsd_signal_search_site* b) {
     return strcmp(a->protocol, b->protocol) == 0 && a->valid == b->valid && a->wacn == b->wacn && a->sysid == b->sysid
-           && a->rfss == b->rfss && a->site == b->site && strcmp(a->text, b->text) == 0 && a->nxdn_sys == b->nxdn_sys
-           && a->nxdn_site == b->nxdn_site && site_tetra_equal(&a->tetra, &b->tetra) && a->withdrawn == b->withdrawn;
+           && a->rfss == b->rfss && a->site == b->site && strcmp(a->text, b->text) == 0 && a->dmr_trunk == b->dmr_trunk
+           && a->nxdn_sys == b->nxdn_sys && a->nxdn_site == b->nxdn_site && site_tetra_equal(&a->tetra, &b->tetra)
+           && a->withdrawn == b->withdrawn;
 }
 
 /* Whether @p note is no TETRA note this record may take: a mode the hooks do not define, or any TETRA note once the
@@ -385,11 +388,31 @@ site_merge_note(dsd_signal_search_site* next, const dsd_signal_search_site* reco
     return 1;
 }
 
+/* Whether @p note is no DMR note this record takes: one naming no trunking system or a Tier III one with no site, or one
+   with no site (issue #950) that names nothing against this record: the record's own trunking system's, or a record
+   of another protocol, which a confirmed identification clears itself. */
+static int
+site_dmr_refused(const dsd_signal_search_site* record, const dsd_signal_search_site_note* note) {
+    if (note->dmr_trunk == (uint8_t)DSD_RXID_DMR_TRUNK_NONE || note->dmr_trunk > (uint8_t)DSD_RXID_DMR_TRUNK_XPT) {
+        return 1;
+    }
+    if (note->text[0]) {
+        return 0;
+    }
+    return note->dmr_trunk == (uint8_t)DSD_RXID_DMR_TRUNK_TIER3 || strcmp(record->protocol, "DMR") != 0
+           || record->dmr_trunk == note->dmr_trunk;
+}
+
 int
 dsd_signal_search_site_apply(dsd_signal_search_site* record, const dsd_signal_search_site_note* note) {
     const char* protocol = note ? site_note_protocol(note->kind) : NULL;
-    if (!record || !protocol || (note->kind == DSD_SEARCH_SITE_NOTE_DMR_TIII && !note->text[0])) {
+    if (!record || !protocol || (note->kind == DSD_SEARCH_SITE_NOTE_DMR && site_dmr_refused(record, note))) {
         return 0;
+    }
+    if (note->kind == DSD_SEARCH_SITE_NOTE_DMR && !note->text[0]) {
+        /* Another trunking system names itself on the carrier, with no site: the old system's site goes. */
+        dsd_signal_search_site_clear(record);
+        return 1;
     }
     if (strcmp(protocol, "TETRA") == 0 && site_tetra_refused(record, note)) {
         return 0;

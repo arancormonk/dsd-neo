@@ -69,13 +69,18 @@
    only. */
 static int s_dmr_cspdu_synthesized;
 
-/* Whether the CSBK being handled passed its own CRC. dmr_cspdu() also handles one -F accepted by RAS and an MBC whose
-   header CRC failed, which the burst handler flags for the slot, and a P_CLEAR the encryption lockout synthesized,
-   which was never received: they keep decoding, following and releasing, but name no identity in the received
-   identity record. */
+/* 1 while dmr_cspdu() hands a CSBK whose protect flag is set (after the XPT override) to the vendor handlers. Decoder
+   thread only. */
+static int s_dmr_cspdu_protected;
+
+/* Whether the CSBK being handled passed its own CRC and can be read. dmr_cspdu() also handles one -F accepted by RAS
+   and an MBC whose header CRC failed, which the burst handler flags for the slot, a P_CLEAR the encryption lockout
+   synthesized, which was never received, and a vendor CSBK whose protect flag is set, whose payload the CRC vouches
+   for but which may not read as sent (issue #950): they keep decoding, following and releasing, but name no identity
+   in the received identity record or the signal search. */
 static int
 dmr_csbk_crc_checked(const dsd_state* state) {
-    return !s_dmr_cspdu_synthesized && state->event_crc_invalid[state->currentslot & 1] == 0U;
+    return !s_dmr_cspdu_synthesized && !s_dmr_cspdu_protected && state->event_crc_invalid[state->currentslot & 1] == 0U;
 }
 
 /* The Hytera XPT branding is display text: the address layout later LCs, preamble CSBKs and data headers are read with
@@ -86,7 +91,7 @@ static void
 dmr_csbk_brand_xpt(dsd_state* state) {
     if (dmr_csbk_crc_checked(state)) {
         DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "XPT ");
-        dsd_rxid_note_dmr_brand(state, "Hytera XPT");
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_XPT, NULL);
     }
 }
 
@@ -1850,8 +1855,9 @@ dmr_cspdu_cap_plus_handle_3b(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bi
     DSD_FPRINTF(stderr, "%s", KYEL);
     DSD_FPRINTF(stderr, " Capacity Plus Site: %d - Adjacent Sites\n  ", site);
     if (dmr_csbk_crc_checked(state)) {
-        dmr_cap_plus_note_site(state, site);
-        dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+        char text[32];
+        dmr_cap_plus_note_site(state, site, text, sizeof(text));
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, text);
     }
     DSD_MEMSET(nl, 0, sizeof(nl));
     DSD_MEMSET(nr, 0, sizeof(nr));
@@ -1960,7 +1966,7 @@ dmr_cspdu_cap_plus_3e_sync_rest(const dsd_opts* opts, dsd_state* state, const dm
         if (rest_valid) {
             dsd_rxid_note_dmr_rest_lsn(state, ctx->rest_channel);
         }
-        dsd_rxid_note_dmr_brand(state, "Capacity Plus");
+        dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CAPACITY_PLUS, NULL);
     }
     if (!rest_valid) {
         return;
@@ -2548,7 +2554,7 @@ dmr_cspdu_con_plus_set_branding(dsd_state* state) {
     state->dmr_mfid = 0x06;
     DSD_SNPRINTF(state->dmr_branding, sizeof(state->dmr_branding), "%s", "Motorola");
     DSD_SNPRINTF(state->dmr_branding_sub, sizeof(state->dmr_branding_sub), "Con+ ");
-    dsd_rxid_note_dmr_brand(state, "Connect Plus");
+    dmr_note_vendor_system(state, (uint8_t)DSD_RXID_DMR_TRUNK_CONNECT_PLUS, NULL);
 }
 
 static void
@@ -3409,9 +3415,12 @@ dmr_cspdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], uint
         dmr_cspdu_init_cc_anchor(opts, state);
 
         dmr_cspdu_handle_pf0(opts, state, cs_pdu_bits, cs_pdu, csbk_pf, csbk_o, csbk_fid);
+        const int outer_protected = s_dmr_cspdu_protected;
+        s_dmr_cspdu_protected = csbk_pf != 0;
         dmr_cspdu_handle_cap_plus(opts, state, cs_pdu_bits, cs_pdu, csbk_o, csbk_fid);
         dmr_cspdu_handle_con_plus(opts, state, cs_pdu_bits, cs_pdu, csbk_o, csbk_fid);
         dmr_cspdu_handle_xpt(opts, state, cs_pdu_bits, cs_pdu, csbk_o, csbk_fid);
+        s_dmr_cspdu_protected = outer_protected;
         dmr_cspdu_handle_moto_unknown(cs_pdu, csbk_o, csbk_fid);
     }
     // Relaxed CC heartbeat: when CRC fails (e.g., RAS/vendor variants), allow
