@@ -12288,43 +12288,54 @@ Key public headers:
     handle) and in the stall recovery's swap before any reset. Airspy the same way: `airspy_close()` and
     `airspy_open_fd()` return `AIRSPY_ERROR_WEDGED` for a device libairspy kept (`airspy_source_close()`,
     `note_open_wedge()`). Every open that fails on a wedge latches the open error and reports the input failure, the
-    serial-selected handle whose close wedges after it reported another serial included (`rtl_usb_open_failed()`). The
-    progress monitor's clear of a reset obligation checks the retirement and clears under the slot's lock
-    (`rtl_usb_reset_owed_clear_unretired()`), so a control that retires the connection inside that window keeps its
-    reset even when a user Stop owns the reader's return. Then: the session ends as the receiver's, silently (the line
-    said why: `rtl_device_end_for_receiver()` with a NULL cause), through the reader's return, which the progress
-    monitor forces with a cancel when a control saw the wedge (`rtl_usb_monitor_step()`); a user Stop that came first
-    keeps the session's end its own; the swap fails before `USBDEVFS_RESET` or a port reset (`the receiver stopped
-    completing USB transfers`), so a wedged dongle is never reset and reopened in place; no USB write reaches a retired
-    handle at its close. `rtl_preopened_fd_take()` refuses a retired publish (the open fails with `-ETIMEDOUT`, nothing
-    held), and `rtl_device_preopened_fd_retired()` names the published descriptor while its publish is retired; a fresh
-    publish of the same number is not. A wedge seen first inside `rtlsdr_close()`'s power-down comes back as the close's
-    `-ETIMEDOUT` (above). Airspy: the source records it once (`airspy_source::wedged`, `note_wedge()`) at a failed SDK
-    call (`checked_on()`), the monitor's poll (`airspy_source_running()`) and the close; from then on no rollback,
-    restart, control or bias-tee write, only the SDK's stop that joins its consumer; the monitor ends the session
-    silently (`airspy_source_wedged()`); the close retires the connection the source took (`take_fd()` keeps the publish
-    generation, `airspy_source_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`) before the held marker clears.
-    An Airspy owes no reset: the host replaces the connection. Host side: `nativeRetiredUsbFds()` in "USB broker" below.
-    Controls end at a stop's latch (#963 D3): `rtl_usb_control_begin()` refuses every USB control with `-ECANCELED` from
-    `stop_requested` (latched first by `rtl_device_stop_async()` and destroy) until a start begins another session
-    (`rtl_device_start_async()` clears it under `usb_lifecycle_lock`; the stop latches again under that lock, so a stop
-    racing a start is the new session's), so a controller still running between the stop and its join writes nothing and
-    a retune's later setters are refused too; setters between a stop and a start are refused (no caller restarts a
-    stopped USB device: production stops only to destroy). A control already admitted finishes its USB operation; its
-    retry loop (`rtl_usb_apply_with_retry()`) asks `rtl_usb_admitted_control_cancelled()` (the thread's admitted device,
-    `t_rtl_usb_admitted`) before every attempt and once more after a failed last one, and gives up with `-ECANCELED`,
-    with no warning, gain rollback write (`rtl_usb_change_gain()` marks the gain unknown) or controller error line
+    refused handle whose close wedges after it reported another serial or none it could read included, by index or
+    serial and from the descriptor alike (`rtl_usb_open_failed()`; the descriptor's held marker clears after the
+    retirement is recorded). The progress monitor's clear of a reset obligation checks the retirement and clears under
+    the slot's lock (`rtl_usb_reset_owed_clear_unretired()`), so a control that retires the connection inside that
+    window keeps its reset even when a user Stop owns the reader's return. Then: the session ends as the receiver's,
+    silently (the line said why: `rtl_device_end_for_receiver()` with a NULL cause), through the reader's return, which
+    the progress monitor forces with a cancel when a control saw the wedge (`rtl_usb_monitor_step()`); a user Stop that
+    came first keeps the session's end its own; the swap fails before `USBDEVFS_RESET` or a port reset (`the receiver
+    stopped completing USB transfers`), so a wedged dongle is never reset and reopened in place; no USB write reaches a
+    retired handle at its close. `rtl_preopened_fd_take()` refuses a retired publish (the open fails with `-ETIMEDOUT`,
+    nothing held), and `rtl_device_preopened_fd_retired()` names the published descriptor while its publish is retired;
+    a fresh publish of the same number is not. A wedge seen first inside `rtlsdr_close()`'s power-down comes back as the
+    close's `-ETIMEDOUT` (above). Airspy: the source records it once (`airspy_source::wedged`, `note_wedge()`) at a
+    failed SDK call (`checked_on()`), the monitor's poll (`airspy_source_running()`) and the close; from then on no
+    rollback, restart, control or bias-tee write, only the SDK's stop that joins its consumer; the monitor ends the
+    session silently (`airspy_source_wedged()`); the close retires the connection the source took (`take_fd()` keeps the
+    publish generation, `airspy_source_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`) before the held marker
+    clears. The stop of a failed control change's cleanup is checked the same way (`airspy_source_controls()`), as every
+    SDK result that can be the first sight of a wedge is. An Airspy owes no reset: the host replaces the connection.
+    Host side: `nativeRetiredUsbFds()` in "USB broker" below. Controls end at a stop's latch (#963 D3):
+    `rtl_usb_control_begin()` refuses every USB control with `-ECANCELED` from `stop_requested` (latched first by
+    `rtl_device_stop_async()` and destroy) until a start begins another session (`rtl_device_start_async()` clears it
+    under `usb_lifecycle_lock`; the stop latches again under that lock, so a stop racing a start is the new session's),
+    so a controller still running between the stop and its join writes nothing and a retune's later setters are refused
+    too; setters between a stop and a start are refused (no caller restarts a stopped USB device: production stops only
+    to destroy). A control already admitted finishes its USB operation; its retry loop (`rtl_usb_apply_with_retry()`)
+    asks `rtl_usb_admitted_control_cancelled()` (the thread's admitted device, `t_rtl_usb_admitted`) before every
+    attempt, once more after a failed last one, and between the SDK calls of a compound write (the gain record: register
+    0x19, the tuner's gain mode, its gain; `rtl_usb_write_tuner_gain()`), and gives up with `-ECANCELED`, with no
+    warning, gain rollback write (`rtl_usb_change_gain()` marks the gain unknown) or controller error line
     (`program_capture_frequency_and_rate()`). A retune the stop cancels after its frequency write is not read back,
     refused or rolled back (`capture_rate_write_failed()`); a capture correction or a refused retune's restore the stop
     cancels sets no refusal and no device failure (`apply_actual_capture_rate()`,
-    `controller_roll_back_refused_retune()`). The USB reader applies its scheduling roles on its own thread
-    (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then just before `rtlsdr_read_async()`, inside which
-    librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` / `DSD_NEO_CPU_USB` configure
-    (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test seams: the fake dongle's
-    wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`), `rtl_device_test_set_reader_role_hook()`, the Airspy
-    SDK double's `wedge_at` / `wedged` and the host fd build (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests: `IO_RTL_USB_WEDGE`,
-    `IO_AIRSPY_SOURCE_WEDGE_SERIAL`, `IO_AIRSPY_SOURCE_WEDGE_FD`, `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`,
-    `stop_between_frequency_and_rate`, `stop_inside_the_rollback`), `RUNTIME_RT_SCHED`.
+    `controller_roll_back_refused_retune()`). A stall recovery's replay onto the reopened handle runs marked
+    (`t_rtl_usb_replaying`), so a stop that latches inside one of its controls ends that control's retries and compound
+    steps too, and the replay returns `-ECANCELED`. The descriptor contract (the vendored libusb patch): libusb wraps a
+    usbfs descriptor in one context at a time and never wraps a retired handle's descriptor in another, which the app
+    relies on and enforces. Every wrap goes through a take of the published slot (`rtl_preopened_fd_take()`,
+    `take_fd()`), which refuses a retired publish, or through the stall recovery's reopen, which never runs for a wedged
+    receiver; the host publishes a new connection instead (`replaceRetired()`). The USB reader applies its scheduling
+    roles on its own thread (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then just before
+    `rtlsdr_read_async()`, inside which librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` /
+    `DSD_NEO_CPU_USB` configure (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test
+    seams: the fake dongle's wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`),
+    `rtl_device_test_set_reader_role_hook()`, the Airspy SDK double's `wedge_at` / `wedged` and the host fd build
+    (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests: `IO_RTL_USB_WEDGE`, `IO_AIRSPY_SOURCE_WEDGE_SERIAL`,
+    `IO_AIRSPY_SOURCE_WEDGE_FD` (both with `test_retired_descriptor_is_never_wrapped_again`), `IO_RTL_CAPTURE_WRITES`
+    (`hop_after_stop_latch`, `stop_between_frequency_and_rate`, `stop_inside_the_rollback`), `RUNTIME_RT_SCHED`.
   - A retune writes only the capture settings that changed (#782 D3; `rtl_sdr_fm.cpp` `CaptureWriteRecord`). The
     stream records, per open device, the sample rate it asked for and the one it read back, the tuner bandwidth it
     asked for, and the gain mode and manual gain it asked for (the gain that took is `dongle.gain`). The comparison is
