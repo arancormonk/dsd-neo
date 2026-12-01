@@ -60,6 +60,18 @@ static void shared_add(shared_int* value, int delta)
 {
 	InterlockedExchangeAdd(value, delta);
 }
+
+static int shared_cas(shared_int* value, int expected, int desired)
+{
+	return InterlockedCompareExchange(value, desired, expected) == expected;
+}
+
+typedef volatile LONGLONG shared_ll;
+
+static long long shared_ll_add(shared_ll* value, long long delta)
+{
+	return (long long)InterlockedExchangeAdd64(value, delta) + delta;
+}
 #else
 #include <stdatomic.h>
 typedef atomic_int shared_int;
@@ -78,7 +90,56 @@ static void shared_add(shared_int* value, int delta)
 {
 	atomic_fetch_add(value, delta);
 }
+
+static int shared_cas(shared_int* value, int expected, int desired)
+{
+	return atomic_compare_exchange_strong(value, &expected, desired);
+}
+
+typedef atomic_llong shared_ll;
+
+static long long shared_ll_add(shared_ll* value, long long delta)
+{
+	return atomic_fetch_add(value, delta) + delta;
+}
 #endif
+
+/* How long a stop waits, once its threads are joined, for libusb to call back
+ * every cancelled transfer before it gives up on them. A cancelled transfer
+ * normally comes back within milliseconds; the margin is longer than a host
+ * controller's own command timeout (5 s on xHCI). A transfer that has not come
+ * back by then has lost its completion (usbfs drops a completion whose copy to
+ * user memory faults), and the device is wedged: kept for the life of the
+ * process, with no further USB I/O. */
+#ifndef AIRSPY_DRAIN_TIMEOUT_MS
+#define AIRSPY_DRAIN_TIMEOUT_MS 6000
+#endif
+
+/* milliseconds on a monotonic clock */
+#ifdef _WIN32
+static long long airspy_now_ms(void)
+{
+	return (long long)GetTickCount64();
+}
+#else
+#include <time.h>
+static long long airspy_now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+#endif
+
+static void airspy_sleep_ms(void)
+{
+#ifdef _WIN32
+	Sleep(1);
+#else
+	usleep(1000);
+#endif
+}
 
 #include "airspy.h"
 #include "iqconverter_float.h"
@@ -143,6 +204,15 @@ typedef struct airspy_device
 	/* transfers libusb still owns (submitted, not called back for good);
 	 * a callback runs on whichever thread handles events */
 	shared_int transfers_outstanding;
+	/* callbacks running now, each counted from its start to its last
+	 * touch of the device */
+	shared_int callbacks_active;
+	/* sticky: a transfer never came back, so the device, its transfers
+	 * and buffers, its libusb handle and context are kept for the life of
+	 * the process and see no further USB I/O */
+	shared_int wedged;
+	shared_int kept;
+	struct airspy_device* kept_next;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
 	uint16_t *received_samples_queue[RAW_BUFFER_COUNT];
@@ -174,9 +244,126 @@ uint8_t airspy_sensitivity_vga_gains[GAIN_COUNT] = { 13, 12, 11, 10, 9, 8, 7, 6,
 uint8_t airspy_sensitivity_mixer_gains[GAIN_COUNT] = { 12, 12, 12, 12, 11, 10, 10, 9, 9, 8, 7, 4, 4, 4, 3, 2, 2, 1, 0, 0, 0, 0 };
 uint8_t airspy_sensitivity_lna_gains[GAIN_COUNT] = { 14, 14, 14, 14, 14, 14, 14, 14, 14, 13, 12, 12, 9, 9, 8, 7, 6, 5, 3, 2, 1, 0 };
 
+static int device_wedged(airspy_device_t* device)
+{
+	if (shared_load(&device->wedged))
+	{
+		return 1;
+	}
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+	/* a control transfer that missed its deadline retired the handle */
+	if (device->usb_device != NULL && libusb_device_handle_retired(device->usb_device))
+	{
+		shared_store(&device->wedged, 1);
+		return 1;
+	}
+#endif
+	return 0;
+}
+
+/* A wedge takes precedence over any other error. */
+static int prefer_wedge(airspy_device_t* device, int result)
+{
+	return device_wedged(device) ? AIRSPY_ERROR_WEDGED : result;
+}
+
+/* Every wedged device, kept for the life of the process (and reachable, so
+ * leak checkers do not report it), with running totals for the log line. */
+#if defined(_MSC_VER)
+static struct airspy_device* volatile kept_devices;
+
+static void kept_push(struct airspy_device* device)
+{
+	struct airspy_device* head;
+
+	do
+	{
+		head = kept_devices;
+		device->kept_next = head;
+	} while (InterlockedCompareExchangePointer((PVOID volatile*)&kept_devices, device, head) != head);
+}
+#else
+static atomic_uintptr_t kept_devices;
+
+static void kept_push(struct airspy_device* device)
+{
+	uintptr_t head = atomic_load(&kept_devices);
+
+	do
+	{
+		device->kept_next = (struct airspy_device*)head;
+	} while (!atomic_compare_exchange_weak(&kept_devices, &head, (uintptr_t)device));
+}
+#endif
+static shared_int kept_count;
+static shared_ll kept_bytes;
+
+/* Mark the device wedged (retiring its libusb handle where libusb can) and
+ * keep it, once, with everything it allocated. */
+static void airspy_keep(airspy_device_t* device, const char* where)
+{
+	unsigned long long transfer_bytes = 0;
+	unsigned long long queue_bytes = 0;
+	unsigned long long output_bytes = 0;
+	unsigned long long bytes;
+	size_t sample_count;
+
+	shared_store(&device->wedged, 1);
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+	if (device->usb_device != NULL)
+	{
+		libusb_retire_device_handle(device->usb_device);
+	}
+#endif
+	if (!shared_cas(&device->kept, 0, 1))
+	{
+		return;
+	}
+
+	if (device->transfers != NULL)
+	{
+		sample_count = device->packing_enabled ? ((device->buffer_size / 2) * 4) / 3 : device->buffer_size / 2;
+		transfer_bytes = (unsigned long long)device->transfer_count * device->buffer_size;
+		queue_bytes = (unsigned long long)RAW_BUFFER_COUNT * device->buffer_size;
+		output_bytes = (unsigned long long)sample_count * sizeof(float);
+		if (device->packing_enabled)
+		{
+			output_bytes += (unsigned long long)sample_count * sizeof(uint16_t);
+		}
+	}
+	bytes = transfer_bytes + queue_bytes + output_bytes + sizeof(*device);
+	kept_push(device);
+	shared_add(&kept_count, 1);
+	fprintf(stderr, "airspy: receiver wedged (%s): a USB transfer never came back; keeping its %u transfers "
+		"(%llu bytes of transfer buffers, %llu of sample queue, %llu of conversion output, %s packing) and the "
+		"device, with its libusb handle and context, for the life of the process (%d receivers, %lld bytes of "
+		"buffers and device state kept in all)\n",
+		where, device->transfers != NULL ? device->transfer_count : 0, transfer_bytes, queue_bytes, output_bytes,
+		device->packing_enabled ? "with" : "without", shared_load(&kept_count),
+		shared_ll_add(&kept_bytes, (long long)bytes));
+}
+
+/* Every vendor request goes through here: a wedged device sees no further
+ * USB I/O. */
+static int airspy_control_transfer(airspy_device_t* device, uint8_t request_type, uint8_t request,
+	uint16_t value, uint16_t index, unsigned char* data, uint16_t length, unsigned int timeout)
+{
+	if (device_wedged(device))
+	{
+		return LIBUSB_ERROR_IO;
+	}
+	return libusb_control_transfer(device->usb_device, request_type, request, value, index, data, length, timeout);
+}
+
 static int cancel_transfers(airspy_device_t* device)
 {
 	uint32_t transfer_index;
+
+	/* no USB I/O on a wedged device */
+	if (device_wedged(device))
+	{
+		return AIRSPY_ERROR_WEDGED;
+	}
 
 	if (device->transfers != NULL)
 	{
@@ -500,20 +687,33 @@ static void* consumer_threadproc(void *arg)
 	return NULL;
 }
 
-/* A transfer is back for good: called back and not resubmitted. This must be
- * the callback's last touch of the device, since at zero a stop may go on to
- * free the transfers. */
+/* A transfer is back for good: called back and not resubmitted. A stop may
+ * free the transfers once this count and the active count are both zero. */
 static void transfer_returned(airspy_device_t* device)
 {
 	shared_add(&device->transfers_outstanding, -1);
 }
 
+static void transfer_callback_body(airspy_device_t* device, struct libusb_transfer* usb_transfer);
+
 static void airspy_libusb_transfer_callback(struct libusb_transfer* usb_transfer)
 {
-	uint16_t *temp;
 	airspy_device_t* device = (airspy_device_t*)usb_transfer->user_data;
 
-	if (!shared_load(&device->streaming) || shared_load(&device->stop_requested))
+	/* Active from here to the last touch of the device. A drain marks a
+	 * wedge before it reads this count, and the body reads the wedge after
+	 * this, so either the drain waits for this callback or the callback
+	 * queues nothing. */
+	shared_add(&device->callbacks_active, 1);
+	transfer_callback_body(device, usb_transfer);
+	shared_add(&device->callbacks_active, -1);
+}
+
+static void transfer_callback_body(airspy_device_t* device, struct libusb_transfer* usb_transfer)
+{
+	uint16_t *temp;
+
+	if (!shared_load(&device->streaming) || shared_load(&device->stop_requested) || shared_load(&device->wedged))
 	{
 		transfer_returned(device);
 		return;
@@ -571,6 +771,12 @@ static void* transfer_threadproc(void* arg)
 
 	while (shared_load(&device->streaming) && !shared_load(&device->stop_requested))
 	{
+		/* A control transfer that missed its deadline retired the
+		 * handle: nothing of this stream comes back any more. */
+		if (device_wedged(device))
+		{
+			break;
+		}
 		error = libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
 		if (error < 0)
 		{
@@ -585,32 +791,65 @@ static void* transfer_threadproc(void* arg)
 }
 
 /* libusb calls a cancelled transfer back later, and owns it and its buffer
- * until then: wait for every callback before anything frees or resubmits a
- * transfer. There is no timeout, since each callback is guaranteed. Each pass
- * cancels again, in case a callback on another thread resubmitted before it
- * saw the stop; a transfer that is not in flight only returns
- * LIBUSB_ERROR_NOT_FOUND. */
-static void wait_for_transfers(airspy_device_t* device)
+ * until then: wait for every callback (and for every callback to finish)
+ * before anything frees or resubmits a transfer. Each pass cancels again, in
+ * case a callback on another thread resubmitted before it saw the stop; a
+ * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND. Past
+ * AIRSPY_DRAIN_TIMEOUT_MS a completion is taken as lost for good: the device
+ * is wedged and kept, and AIRSPY_ERROR_WEDGED returned. */
+static int wait_for_transfers(airspy_device_t* device)
 {
-	struct timeval timeout = { 0, 500000 };
+	struct timeval timeout;
+	long long deadline = airspy_now_ms() + AIRSPY_DRAIN_TIMEOUT_MS;
+	long long left;
 
-	while (shared_load(&device->transfers_outstanding) > 0)
+	while (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0)
 	{
+		if (device_wedged(device))
+		{
+			break;
+		}
+		left = deadline - airspy_now_ms();
+		if (left <= 0)
+		{
+			break;
+		}
+		if (left > 500)
+		{
+			left = 500;
+		}
+		timeout.tv_sec = 0;
+		timeout.tv_usec = (long)left * 1000;
+
 		cancel_transfers(device);
 		if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
 		{
 			/* a poll that keeps failing must not spin */
-#ifdef _WIN32
-			Sleep(1);
-#else
-			usleep(1000);
-#endif
+			airspy_sleep_ms();
 		}
 	}
+
+	if (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0 || device_wedged(device))
+	{
+		/* Wedged: nothing is freed, and no USB I/O follows. A callback
+		 * under way finishes first. */
+		airspy_keep(device, "the transfer drain");
+		while (shared_load(&device->callbacks_active) > 0)
+		{
+			airspy_sleep_ms();
+		}
+		return AIRSPY_ERROR_WEDGED;
+	}
+	return AIRSPY_SUCCESS;
 }
 
+/* A wedge removes USB I/O only: the stop still closes callback admission,
+ * wakes and joins both threads (the consumer calls the application), so no
+ * sample callback runs once it returns. */
 static int kill_io_threads(airspy_device_t* device)
 {
+	int result = AIRSPY_SUCCESS;
+
 	if (shared_load(&device->stop_requested))
 	{
 		shared_store(&device->stop_requested, false);
@@ -630,19 +869,20 @@ static int kill_io_threads(airspy_device_t* device)
 		    device->consumer_thread_running = false;
 		}
 
-		wait_for_transfers(device);
+		result = wait_for_transfers(device);
 	}
 
-	return AIRSPY_SUCCESS;
+	return result;
 }
 
 /* A stream that ended by itself (a failed transfer or event poll, or the
  * sample callback asking to stop) leaves its threads to join, and transfers
- * that may still be in flight: reap it as a stop would. */
-static void reap_ended_stream(airspy_device_t* device)
+ * that may still be in flight: reap it as a stop would. Returns the drain's
+ * result: AIRSPY_ERROR_WEDGED means nothing may be freed or resubmitted. */
+static int reap_ended_stream(airspy_device_t* device)
 {
 	shared_store(&device->stop_requested, true);
-	kill_io_threads(device);
+	return kill_io_threads(device);
 }
 
 static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn callback)
@@ -660,7 +900,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn 
 		{
 			/* the transfers already submitted are in flight: take them
 			 * back, so the failed start leaves the device idle */
-			reap_ended_stream(device);
+			if (reap_ended_stream(device) == AIRSPY_ERROR_WEDGED)
+			{
+				return AIRSPY_ERROR_WEDGED;
+			}
 			return result;
 		}
 
@@ -675,7 +918,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn 
 		if (result != 0)
 		{
 			pthread_attr_destroy(&attr);
-			reap_ended_stream(device);
+			if (reap_ended_stream(device) == AIRSPY_ERROR_WEDGED)
+			{
+				return AIRSPY_ERROR_WEDGED;
+			}
 			return AIRSPY_ERROR_THREAD;
 		}
 		device->consumer_thread_running = true;
@@ -684,7 +930,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn 
 		if (result != 0)
 		{
 			pthread_attr_destroy(&attr);
-			reap_ended_stream(device);
+			if (reap_ended_stream(device) == AIRSPY_ERROR_WEDGED)
+			{
+				return AIRSPY_ERROR_WEDGED;
+			}
 			return AIRSPY_ERROR_THREAD;
 		}
 		device->transfer_thread_running = true;
@@ -762,6 +1011,17 @@ static void airspy_open_device(airspy_device_t* device,
 						serial_descriptor_index,
 						serial_number,
 						sizeof(serial_number));
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+					/* the serial read never came back: libusb keeps the
+					 * retired handle and its context, and so does the open */
+					if (libusb_device_handle_retired(dev_handle))
+					{
+						*libusb_dev_handle = NULL;
+						libusb_free_device_list(devices, 1);
+						*ret = AIRSPY_ERROR_WEDGED;
+						return;
+					}
+#endif
 					if (serial_number_len == SERIAL_AIRSPY_EXPECTED_SIZE)
 					{
 						uint64_t serial = 0;
@@ -919,8 +1179,8 @@ static int airspy_read_samplerates_from_fw(struct airspy_device* device, uint32_
 {
 	int result;
 
-	result = libusb_control_transfer(
-		device->usb_device,
+	result = airspy_control_transfer(
+		device,
 		LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 		AIRSPY_GET_SAMPLERATES,
 		0,
@@ -978,6 +1238,12 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
 
 	if (lib_device->usb_device == NULL)
 	{
+		if (result == AIRSPY_ERROR_WEDGED)
+		{
+			/* kept with its context: a transfer of it never came back */
+			airspy_keep(lib_device, "open");
+			return result;
+		}
 		libusb_exit(lib_device->usb_context);
 		free(lib_device);
 		return result;
@@ -1012,6 +1278,14 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
 	}
 
 	airspy_set_packing(lib_device, 0);
+
+	/* A control transfer that missed its deadline retired the handle: the
+	 * device is kept, as close would keep it, and never freed. */
+	if (device_wedged(lib_device))
+	{
+		airspy_keep(lib_device, "open");
+		return AIRSPY_ERROR_WEDGED;
+	}
 
 	result = allocate_transfers(lib_device);
 	if (result != 0)
@@ -1179,6 +1453,16 @@ int airspy_list_devices(uint64_t *serials, int count)
 		{
 			result = airspy_stop_rx(device);
 
+			/* Decided after the nested stop, before the first step that
+			 * frees: a wedged device is kept, never closed, since a
+			 * transfer of it that never came back may still complete
+			 * into its memory. */
+			if (device_wedged(device))
+			{
+				airspy_keep(device, "close");
+				return AIRSPY_ERROR_WEDGED;
+			}
+
 			iqconverter_float_free(device->cnv_f);
 			iqconverter_int16_free(device->cnv_i);
 
@@ -1250,12 +1534,15 @@ int airspy_list_devices(uint64_t *serials, int count)
 			}
 		}
 
-		libusb_clear_halt(device->usb_device, LIBUSB_ENDPOINT_IN | 1);
+		if (!device_wedged(device))
+		{
+			libusb_clear_halt(device->usb_device, LIBUSB_ENDPOINT_IN | 1);
+		}
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_SAMPLERATE,
 			0,
@@ -1276,8 +1563,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	int ADDCALL airspy_set_receiver_mode(airspy_device_t* device, receiver_mode_t value)
 	{
 		int result;
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_RECEIVER_MODE,
 			value,
@@ -1299,12 +1586,22 @@ int airspy_list_devices(uint64_t *serials, int count)
 	{
 		int result;
 
+		/* a wedged device sees no further USB I/O */
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
+
 		/* A stream that ended by itself is reaped first: its consumer may
 		 * still use the converters reset below, and its transfers may
 		 * still be in flight. */
 		if (!shared_load(&device->streaming) && !shared_load(&device->stop_requested))
 		{
-			reap_ended_stream(device);
+			result = reap_ended_stream(device);
+			if (result != AIRSPY_SUCCESS)
+			{
+				return result;
+			}
 		}
 
 		iqconverter_float_reset(device->cnv_f);
@@ -1316,10 +1613,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 		result = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);
 		if (result != AIRSPY_SUCCESS)
 		{
-			return result;
+			return prefer_wedge(device, result);
 		}
 
-		libusb_clear_halt(device->usb_device, LIBUSB_ENDPOINT_IN | 1);
+		if (!device_wedged(device))
+		{
+			libusb_clear_halt(device->usb_device, LIBUSB_ENDPOINT_IN | 1);
+		}
 
 		result = airspy_set_receiver_mode(device, RECEIVER_MODE_RX);
 		if (result == AIRSPY_SUCCESS)
@@ -1336,6 +1636,10 @@ int airspy_list_devices(uint64_t *serials, int count)
 			}
 		}
 
+		if (result != AIRSPY_SUCCESS)
+		{
+			return prefer_wedge(device, result);
+		}
 		return result;
 	}
 
@@ -1347,6 +1651,11 @@ int airspy_list_devices(uint64_t *serials, int count)
 		result1 = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);
 		result2 = kill_io_threads(device);
 
+		/* a wedge first, whichever step met it */
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
 		if (result1 != AIRSPY_SUCCESS)
 		{
 			return result1;
@@ -1360,8 +1669,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		int result;
 
 		temp_value = 0;
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SI5351C_READ,
 			0,
@@ -1384,8 +1693,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	{
 		int result;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SI5351C_WRITE,
 			value,
@@ -1407,8 +1716,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	{
 		int result;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_R820T_READ,
 			0,
@@ -1430,8 +1739,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	{
 		int result;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_R820T_WRITE,
 			value,
@@ -1457,8 +1766,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		port_pin = ((uint8_t)port) << 5;
 		port_pin = port_pin | pin;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_GPIO_READ,
 			0,
@@ -1484,8 +1793,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		port_pin = ((uint8_t)port) << 5;
 		port_pin = port_pin | pin;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_GPIO_WRITE,
 			value,
@@ -1512,8 +1821,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		port_pin = ((uint8_t)port) << 5;
 		port_pin = port_pin | pin;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_GPIODIR_READ,
 			0,
@@ -1539,8 +1848,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		port_pin = ((uint8_t)port) << 5;
 		port_pin = port_pin | pin;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_GPIODIR_WRITE,
 			value,
@@ -1561,8 +1870,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	int ADDCALL airspy_spiflash_erase(airspy_device_t* device)
 	{
 		int result;
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SPIFLASH_ERASE,
 			0,
@@ -1583,8 +1892,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	int ADDCALL airspy_spiflash_erase_sector(airspy_device_t* device, const uint16_t sector_num)
 	{
 		int result;
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SPIFLASH_ERASE_SECTOR,
 			sector_num,
@@ -1611,8 +1920,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 			return AIRSPY_ERROR_INVALID_PARAM;
 		}
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SPIFLASH_WRITE,
 			address >> 16,
@@ -1634,8 +1943,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	{
 		int result;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SPIFLASH_READ,
 			address >> 16,
@@ -1656,8 +1965,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 	int ADDCALL airspy_board_id_read(airspy_device_t* device, uint8_t* value)
 	{
 		int result;
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_BOARD_ID_READ,
 			0,
@@ -1681,8 +1990,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		int result;
 		char version_local[VERSION_LOCAL_SIZE] = "";
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_VERSION_STRING_READ,
 			0,
@@ -1717,8 +2026,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		int result;
 
 		length = sizeof(airspy_read_partid_serialno_t);
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_BOARD_PARTID_SERIALNO_READ,
 			0,
@@ -1759,8 +2068,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 		set_freq_params.freq_hz = TO_LE(freq_hz);
 		length = sizeof(set_freq_params_t);
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_FREQ,
 			0,
@@ -1815,8 +2124,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_LNA_GAIN,
 			0,
@@ -1845,8 +2154,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_MIXER_GAIN,
 			0,
@@ -1875,8 +2184,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_VGA_GAIN,
 			0,
@@ -1902,8 +2211,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_LNA_AGC,
 			0,
@@ -1929,8 +2238,8 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		length = 1;
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_MIXER_AGC,
 			0,
@@ -2032,8 +2341,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 			return AIRSPY_ERROR_BUSY;
 		}
 
-		result = libusb_control_transfer(
-			device->usb_device,
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
+
+		result = airspy_control_transfer(
+			device,
 			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
 			AIRSPY_SET_PACKING,
 			0,
@@ -2044,13 +2358,18 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		if (result < 1)
 		{
-			return  AIRSPY_ERROR_LIBUSB;
+			return prefer_wedge(device, AIRSPY_ERROR_LIBUSB);
 		}
 
 		packing_enabled = value ? true : false;
 		if (packing_enabled != device->packing_enabled)
 		{
-			reap_ended_stream(device);
+			/* a wedged device's transfers are never freed */
+			result = reap_ended_stream(device);
+			if (result != AIRSPY_SUCCESS)
+			{
+				return result;
+			}
 			free_transfers(device);
 
 			device->packing_enabled = packing_enabled;
@@ -2064,6 +2383,15 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 
 		return AIRSPY_SUCCESS;
+	}
+
+	int ADDCALL airspy_is_wedged(airspy_device_t* device)
+	{
+		if (device == NULL)
+		{
+			return 0;
+		}
+		return device_wedged(device);
 	}
 
 	int ADDCALL airspy_is_streaming(airspy_device_t* device)
@@ -2104,6 +2432,9 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		case AIRSPY_ERROR_STREAMING_STOPPED:
 			return "AIRSPY_ERROR_STREAMING_STOPPED";
+
+		case AIRSPY_ERROR_WEDGED:
+			return "AIRSPY_ERROR_WEDGED";
 
 		case AIRSPY_ERROR_OTHER:
 			return "AIRSPY_ERROR_OTHER";

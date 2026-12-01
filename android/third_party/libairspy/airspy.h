@@ -72,6 +72,8 @@ enum airspy_error
 	AIRSPY_ERROR_THREAD = -1001,
 	AIRSPY_ERROR_STREAMING_THREAD_ERR = -1002,
 	AIRSPY_ERROR_STREAMING_STOPPED = -1003,
+	/* a USB transfer never came back: see airspy_is_wedged() */
+	AIRSPY_ERROR_WEDGED = -1100,
 	AIRSPY_ERROR_OTHER = -9999,
 };
 
@@ -145,6 +147,23 @@ extern ADDAPI int ADDCALL airspy_stop_rx(struct airspy_device* device);
 
 /* return AIRSPY_TRUE if success */
 extern ADDAPI int ADDCALL airspy_is_streaming(struct airspy_device* device);
+
+/* Whether the device is wedged: a USB transfer of it never came back (a stop's
+ * drain missed its deadline, or libusb retired the device's handle after a
+ * control transfer missed its own). A wedged device sees no further USB I/O:
+ * every control fails at once, and airspy_start_rx(), airspy_stop_rx(),
+ * airspy_set_packing() and airspy_close() return AIRSPY_ERROR_WEDGED in
+ * preference to any other error. Its memory, libusb handle and context are
+ * kept for the life of the process: airspy_close() returns AIRSPY_ERROR_WEDGED
+ * without freeing it (the pointer stays valid for this query), and so does an
+ * open that wedged, keeping the device it never returns.
+ * Returns 1 if wedged, 0 otherwise or for NULL. */
+#define AIRSPY_HAS_WEDGE_QUERY 1
+/* airspy_open_sn(), airspy_open_fd() and airspy_open() return AIRSPY_ERROR_WEDGED
+ * (and leave *device NULL) when a control transfer of the open never came back;
+ * the device is then kept, as close keeps one. */
+#define AIRSPY_OPEN_REPORTS_WEDGE 1
+extern ADDAPI int ADDCALL airspy_is_wedged(struct airspy_device* device);
 
 extern ADDAPI int ADDCALL airspy_si5351c_write(struct airspy_device* device, uint8_t register_number, uint8_t value);
 extern ADDAPI int ADDCALL airspy_si5351c_read(struct airspy_device* device, uint8_t register_number, uint8_t* value);

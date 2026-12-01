@@ -23,6 +23,7 @@
 #include <dsd-neo/platform/timing.h>
 #include <errno.h>
 #include <libusb.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -210,12 +211,14 @@ test_pthread_attr_destroy(pthread_attr_t* attr) {
 
 /* The library source, with its heap calls and thread starts routed through the accounting above. It keeps upstream
  * style, so only the warnings it raises under the project's flags are silenced, and only for it. */
-#define malloc               test_malloc
-#define calloc               test_calloc
-#define free                 test_free
-#define pthread_create       test_pthread_create
-#define pthread_attr_init    test_pthread_attr_init
-#define pthread_attr_destroy test_pthread_attr_destroy
+/* The drain's deadline, kept short so a lost completion ends a case in about half a second. */
+#define AIRSPY_DRAIN_TIMEOUT_MS 500
+#define malloc                  test_malloc
+#define calloc                  test_calloc
+#define free                    test_free
+#define pthread_create          test_pthread_create
+#define pthread_attr_init       test_pthread_attr_init
+#define pthread_attr_destroy    test_pthread_attr_destroy
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-prototypes"
@@ -264,10 +267,15 @@ static int g_park_on_thread;
 static pthread_t g_park_thread;
 static int g_parked; /* a resubmission is waiting */
 static int g_cancels_while_parked;
-static int g_late_resubmits; /* resubmissions that went in after those cancels */
-static int g_park_done;      /* the parked resubmission has gone in */
-static int g_idle_polls;     /* polls in a row with nothing to deliver and no cancellation to come */
-static int g_receiver_mode;  /* the last receiver mode requested (RECEIVER_MODE_OFF or _RX); -1: none yet */
+static int g_late_resubmits;    /* resubmissions that went in after those cancels */
+static int g_park_done;         /* the parked resubmission has gone in */
+static int g_idle_polls;        /* polls in a row with nothing to deliver and no cancellation to come */
+static int g_receiver_mode;     /* the last receiver mode requested (RECEIVER_MODE_OFF or _RX); -1: none yet */
+static int g_lose_next_cancel;  /* the next transfer cancelled never comes back: its completion was lost */
+static int g_fail_receiver_off; /* a request to switch the receiver off fails */
+static int g_handle_retired;    /* libusb retired the handle (a control transfer missed its deadline) */
+static int g_retire_calls;
+static int g_usb_calls; /* control requests, clear-halts, interface releases, closes and exits */
 static const char* g_case_name = "";
 static pthread_t g_main_thread;
 
@@ -309,6 +317,21 @@ next_delivery_locked(void) {
 }
 
 /* ---- libusb stubs ---- */
+
+static void
+count_usb_call(void) {
+    pthread_mutex_lock(&g_mu);
+    g_usb_calls++;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static int
+read_locked(const int* counter) {
+    pthread_mutex_lock(&g_mu);
+    const int value = *counter;
+    pthread_mutex_unlock(&g_mu);
+    return value;
+}
 
 static char g_fake_context;
 static char g_fake_handle;
@@ -399,7 +422,9 @@ libusb_cancel_transfer(struct libusb_transfer* transfer) {
     const int i = queued_index_locked(transfer);
     if (i >= 0 && !g_queue[i].cancel_requested) {
         g_queue[i].cancel_requested = 1;
-        g_queue[i].cancel_due_ms = now_ms() + kCancelDelayMs;
+        /* A lost completion: the cancel is accepted, and no callback ever comes. */
+        g_queue[i].cancel_due_ms = g_lose_next_cancel ? LLONG_MAX : now_ms() + kCancelDelayMs;
+        g_lose_next_cancel = 0;
         r = 0;
     }
     pthread_mutex_unlock(&g_mu);
@@ -425,13 +450,14 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
         return 0;
     }
     pthread_mutex_lock(&g_mu);
-    const int pick = next_delivery_locked();
+    /* A retired handle's event source is gone: nothing of it is called back. */
+    const int pick = g_handle_retired ? -1 : next_delivery_locked();
     if (pick < 0) {
         int cancel_to_come = 0;
         for (int i = 0; i < g_queued; ++i) {
             cancel_to_come |= g_queue[i].cancel_requested;
         }
-        g_idle_polls = cancel_to_come ? 0 : g_idle_polls + 1;
+        g_idle_polls = cancel_to_come || g_handle_retired ? 0 : g_idle_polls + 1;
         if (g_idle_polls >= kIdlePollsBeforeAbort) {
             DSD_FPRINTF(stderr, "FAIL %s: still polling with %d transfer(s) in flight and no cancellation to come\n",
                         g_case_name, g_queued);
@@ -473,11 +499,18 @@ libusb_control_transfer(libusb_device_handle* dev_handle, uint8_t bmRequestType,
     (void)dev_handle;
     (void)wIndex;
     (void)timeout;
+    count_usb_call();
     if ((bmRequestType & LIBUSB_ENDPOINT_IN) == 0) {
         if (bRequest == AIRSPY_RECEIVER_MODE) {
             pthread_mutex_lock(&g_mu);
-            g_receiver_mode = (int)wValue;
+            const int fail = g_fail_receiver_off && wValue == RECEIVER_MODE_OFF;
+            if (!fail) {
+                g_receiver_mode = (int)wValue;
+            }
             pthread_mutex_unlock(&g_mu);
+            if (fail) {
+                return LIBUSB_ERROR_PIPE;
+            }
         }
         return (int)wLength;
     }
@@ -492,6 +525,24 @@ int LIBUSB_CALL
 libusb_clear_halt(libusb_device_handle* dev_handle, unsigned char endpoint) {
     (void)dev_handle;
     (void)endpoint;
+    count_usb_call();
+    return 0;
+}
+
+int LIBUSB_CALL
+libusb_device_handle_retired(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    return read_locked(&g_handle_retired);
+}
+
+/* libusb's contract: from here on nothing of this handle is called back, and transfers in flight stay listed. */
+int LIBUSB_CALL
+libusb_retire_device_handle(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    pthread_mutex_lock(&g_mu);
+    g_retire_calls++;
+    g_handle_retired = 1;
+    pthread_mutex_unlock(&g_mu);
     return 0;
 }
 
@@ -504,6 +555,7 @@ libusb_init(libusb_context** ctx) {
 void LIBUSB_CALL
 libusb_exit(libusb_context* ctx) {
     (void)ctx;
+    count_usb_call();
 }
 
 ssize_t LIBUSB_CALL
@@ -538,6 +590,7 @@ libusb_open(libusb_device* dev, libusb_device_handle** dev_handle) {
 void LIBUSB_CALL
 libusb_close(libusb_device_handle* dev_handle) {
     (void)dev_handle;
+    count_usb_call();
 }
 
 int LIBUSB_CALL
@@ -572,6 +625,7 @@ int LIBUSB_CALL
 libusb_release_interface(libusb_device_handle* dev_handle, int interface_number) {
     (void)dev_handle;
     (void)interface_number;
+    count_usb_call();
     return 0;
 }
 
@@ -699,6 +753,11 @@ open_case(const char* name) {
     g_late_resubmits = 0;
     g_idle_polls = 0;
     g_receiver_mode = -1;
+    g_lose_next_cancel = 0;
+    g_fail_receiver_off = 0;
+    g_handle_retired = 0;
+    g_retire_calls = 0;
+    g_usb_calls = 0;
     g_fail_thread_at = -1;
     g_thread_starts = 0;
     g_attr_inits = 0;
@@ -1014,6 +1073,155 @@ drain_cancels_a_late_resubmit(int on_other_thread) {
     close_case(name, dev);
 }
 
+/* The next transfer cancelled never comes back (usbfs dropped its completion). */
+static void
+lose_next_cancel(void) {
+    pthread_mutex_lock(&g_mu);
+    g_lose_next_cancel = 1;
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* The harness drops the blocks a wedged device kept, so the next case starts clean. */
+static void
+drop_kept_blocks(void) {
+    pthread_mutex_lock(&g_mu);
+    g_queued = 0;
+    for (int i = 0; i < g_quarantined_count; ++i) {
+        free(g_quarantined[i]);
+    }
+    g_quarantined_count = 0;
+    for (int i = 0; i < g_live_count; ++i) {
+        free(g_live[i]);
+    }
+    g_live_count = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+static void expect_kept(const char* name, int usb_calls);
+
+/* What a wedged device must show once the call under test returned @p rc: AIRSPY_ERROR_WEDGED, the device marked wedged
+ * and its handle retired, nothing freed while libusb owned it, no sample callback after the return (the consumer was
+ * joined), and no further USB I/O: a second stop, a start, a packing change and close each return the wedge at once,
+ * and close keeps the device instead of releasing the interface, closing the handle or exiting the context. Close
+ * comes last: the device is not used after it (VENDORED_LIBAIRSPY_REAL_LIBUSB checks a repeated close). */
+static void
+expect_wedged(const char* name, airspy_device_t* dev, int rc, const char* what) {
+    expect(name, rc == AIRSPY_ERROR_WEDGED, what);
+    expect(name, airspy_is_wedged(dev) == 1, "device wedged");
+    expect(name, read_counter(&g_retire_calls) >= 1, "libusb handle retired");
+    expect(name, !airspy_is_streaming(dev), "not streaming");
+    const int samples = read_counter(&g_samples);
+    const int usb_calls = read_counter(&g_usb_calls);
+    sleep_us(50000);
+    expect(name, read_counter(&g_samples) == samples, "no sample callback after the wedge was reported");
+    expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
+    expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
+    expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    uint8_t board_id = 0;
+    expect(name, airspy_board_id_read(dev, &board_id) != AIRSPY_SUCCESS, "a control request fails");
+    expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "close keeps the device");
+    expect_kept(name, usb_calls);
+}
+
+/* After close kept the device: no USB I/O since @p usb_calls, nothing freed while libusb owned it, the device and its
+ * buffers still allocated. */
+static void
+expect_kept(const char* name, int usb_calls) {
+    expect(name, read_counter(&g_usb_calls) == usb_calls, "no USB I/O once wedged");
+    expect(name, read_counter(&g_early_transfer_frees) == 0, "no transfer freed before its callback");
+    expect(name, read_counter(&g_early_buffer_frees) == 0, "no buffer freed before its transfer's callback");
+    expect(name, read_counter(&g_live_count) > 0, "the device and its buffers kept");
+    drop_kept_blocks();
+}
+
+/* A stop while streaming, and one cancelled transfer never comes back: the stop gives up AIRSPY_DRAIN_TIMEOUT_MS into
+ * its drain instead of waiting forever. */
+static void
+stop_with_lost_completion_wedges(int fail_receiver_off) {
+    const char* name = fail_receiver_off ? "stop_with_lost_completion_wedges (receiver-off request fails too)"
+                                         : "stop_with_lost_completion_wedges";
+    airspy_device_t* dev = open_case(name);
+    stream_run(name, dev, "start");
+    hold_stream();
+    lose_next_cancel();
+    pthread_mutex_lock(&g_mu);
+    g_fail_receiver_off = fail_receiver_off;
+    pthread_mutex_unlock(&g_mu);
+    const long long started = now_ms();
+    const int rc = airspy_stop_rx(dev);
+    const long long took = now_ms() - started;
+    expect(name, took >= AIRSPY_DRAIN_TIMEOUT_MS - 50, "the drain waited out its deadline");
+    expect(name, took < AIRSPY_DRAIN_TIMEOUT_MS + 3000, "the drain ended near its deadline");
+    expect(name, read_counter(&g_queued) == 1, "only the lost transfer is still in flight");
+    expect_wedged(name, dev, rc, "the stop returns the wedge, not the receiver-off error");
+}
+
+/* Close that stops by itself meets the lost completion: it must decide after its stop, before it frees anything. */
+static void
+close_discovers_wedge(void) {
+    const char* name = "close_discovers_wedge";
+    airspy_device_t* dev = open_case(name);
+    stream_run(name, dev, "start");
+    hold_stream();
+    lose_next_cancel();
+    const int usb_calls = read_counter(&g_usb_calls);
+    expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "close returns the wedge");
+    /* Only the stop's receiver-off request: no interface release, handle close or context exit. */
+    expect_kept(name, usb_calls + 1);
+}
+
+/* A stream ends by itself (a transfer failed) with a cancelled transfer lost: the packing change, and in the second
+ * run a restart, reap it first, and must return the wedge instead of freeing or resubmitting the transfers. */
+static void
+ended_stream_with_lost_completion(int restart) {
+    const char* name =
+        restart ? "ended_stream_with_lost_completion (restart)" : "ended_stream_with_lost_completion (packing change)";
+    airspy_device_t* dev = open_case(name);
+    stream_run(name, dev, "start");
+    lose_next_cancel();
+    fail_next_completion();
+    expect(name, wait_for_stream_end(dev), "the stream ended after the failed transfer");
+    const int submits = read_counter(&g_submits);
+    const int rc = restart ? airspy_start_rx(dev, on_samples, NULL) : airspy_set_packing(dev, 1);
+    expect(name, read_counter(&g_submits) == submits, "nothing resubmitted");
+    expect_wedged(name, dev, rc, restart ? "the restart returns the wedge" : "the packing change returns the wedge");
+}
+
+/* The third submission of a start is refused and one of the two in flight is lost: the failed start returns the wedge
+ * in preference to its own error. */
+static void
+partial_start_with_lost_completion(void) {
+    const char* name = "partial_start_with_lost_completion";
+    airspy_device_t* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_refuse_submit_at = 2;
+    g_holding = 1;
+    g_lose_next_cancel = 1;
+    pthread_mutex_unlock(&g_mu);
+    const int rc = airspy_start_rx(dev, on_samples, NULL);
+    expect_wedged(name, dev, rc, "the failed start returns the wedge");
+}
+
+/* A control transfer on another thread missed its deadline while streaming and libusb retired the handle: nothing
+ * comes back any more. The transfer thread must end the stream by itself, and the stop must still join both threads
+ * and return the wedge at once, with no USB I/O. */
+static void
+retired_handle_while_streaming(void) {
+    const char* name = "retired_handle_while_streaming";
+    airspy_device_t* dev = open_case(name);
+    stream_run(name, dev, "start");
+    pthread_mutex_lock(&g_mu);
+    g_handle_retired = 1;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, wait_for_stream_end(dev), "the stream ended by itself");
+    const int usb_calls = read_counter(&g_usb_calls);
+    const long long started = now_ms();
+    const int rc = airspy_stop_rx(dev);
+    expect(name, now_ms() - started < AIRSPY_DRAIN_TIMEOUT_MS, "the stop did not wait for the drain deadline");
+    expect(name, read_counter(&g_usb_calls) == usb_calls, "the stop made no USB I/O");
+    expect_wedged(name, dev, rc, "the stop returns the wedge");
+}
+
 int
 main(void) {
 #ifdef _WIN32
@@ -1034,6 +1242,13 @@ main(void) {
     failed_resubmit_returns_its_slot();
     drain_cancels_a_late_resubmit(0);
     drain_cancels_a_late_resubmit(1);
+    stop_with_lost_completion_wedges(0);
+    stop_with_lost_completion_wedges(1);
+    close_discovers_wedge();
+    ended_stream_with_lost_completion(0);
+    ended_stream_with_lost_completion(1);
+    partial_start_with_lost_completion();
+    retired_handle_while_streaming();
 
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);
