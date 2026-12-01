@@ -4,9 +4,10 @@
  * Android copy (VENDORED_LIBAIRSPY_REAL_LIBUSB) and the desktop series (DESKTOP_LIBAIRSPY_REAL_LIBUSB), built as a
  * library on the real libusb core with the vendored libusb's retirement patch, over the test backend
  * (usb_test_backend.c). A stop, close, packing change or restart that meets a lost completion must return
- * AIRSPY_ERROR_WEDGED in preference to any other error, within AIRSPY_DRAIN_TIMEOUT_MS of its drain, after joining the
- * transfer and consumer threads, so no sample callback runs once it returned; a wedged device must see no further USB
- * I/O and close must keep it. A healthy device streams, stops and closes as before.
+ * AIRSPY_ERROR_WEDGED in preference to any other error, within AIRSPY_DRAIN_TIMEOUT_MS of the stop's first
+ * cancellation, and after joining the transfer and consumer threads, so no sample callback runs once it returned; a
+ * wedged device must see no further USB I/O and close must keep it. A healthy device streams, stops and closes as
+ * before, also when the consumer returns only after the drain's deadline.
  */
 
 #include "usb_test_backend.h"
@@ -312,6 +313,67 @@ lost_control_with_paused_consumer(void) {
     expect_wedged(name, dev, stop.rc, "the stop returns the wedge");
 }
 
+/* The consumer is inside the application's sample callback when the stop comes, and returns only a second later; one
+ * cancelled transfer never comes back. The stop still joins the consumer, but its drain's deadline counts from its
+ * first cancellation, not from the joins. */
+static void
+slow_consumer_lost_completion(void) {
+    const char* name = "slow_consumer_lost_completion";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    tb_lose_next_bulk_cancels(1);
+    struct call stop = {dev, 0, 0, 0};
+    const long long start = now_ms();
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+        abort();
+    }
+    dsd_sleep_us(1000 * 1000);
+    release_consumer();
+    (void)pthread_join(stopper, NULL);
+    const long long took = now_ms() - start;
+    expect(name, took >= kDrainMs - 50, "the drain waited out its deadline");
+    expect(name, took < kDrainMs + 400, "a deadline counted from the stop's first cancellation, through the joins");
+    expect_wedged(name, dev, stop.rc, "the stop returns the wedge");
+}
+
+/* The consumer returns only after the drain's deadline, and every cancelled transfer came back meanwhile: the stop's
+ * last pass takes them, and the device is healthy. */
+static void
+slow_consumer_past_deadline(void) {
+    const char* name = "slow_consumer_past_deadline";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    struct call stop = {dev, 0, 0, 0};
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+        abort();
+    }
+    dsd_sleep_us((kDrainMs + 300) * 1000);
+    release_consumer();
+    (void)pthread_join(stopper, NULL);
+    expect(name, stop.rc == AIRSPY_SUCCESS, "the stop succeeds");
+    expect(name, !airspy_is_wedged(dev), "the device is not wedged");
+    stream(name, dev);
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
+}
+
 /* A control of the open is lost: the firmware's sample rate read, or (by serial) the serial string read. The open
  * returns AIRSPY_ERROR_WEDGED, leaves the device pointer NULL and keeps the device: no interface release or handle
  * close. */
@@ -346,6 +408,8 @@ main(void) {
     ended_stream_with_lost_completion(0);
     ended_stream_with_lost_completion(1);
     lost_control_with_paused_consumer();
+    slow_consumer_lost_completion();
+    slow_consumer_past_deadline();
     lost_control_at_open(0);
     lost_control_at_open(1);
     tb_stop();

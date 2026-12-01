@@ -269,6 +269,7 @@ static int g_parked; /* a resubmission is waiting */
 static int g_cancels_while_parked;
 static int g_late_resubmits;    /* resubmissions that went in after those cancels */
 static int g_park_done;         /* the parked resubmission has gone in */
+static int g_park_release;      /* the parked resubmission goes in now, whatever the cancels */
 static int g_idle_polls;        /* polls in a row with nothing to deliver and no cancellation to come */
 static int g_receiver_mode;     /* the last receiver mode requested (RECEIVER_MODE_OFF or _RX); -1: none yet */
 static int g_lose_next_cancel;  /* the next transfer cancelled never comes back: its completion was lost */
@@ -386,7 +387,7 @@ libusb_submit_transfer(struct libusb_transfer* transfer) {
         g_cancels_while_parked = 0;
         /* A library that never makes those passes gets the resubmission after kWaitMs, so the case reports. */
         const long long deadline = now_ms() + kWaitMs;
-        while (g_cancels_while_parked < passes * kTransfers && now_ms() <= deadline) {
+        while (g_cancels_while_parked < passes * kTransfers && !g_park_release && now_ms() <= deadline) {
             pthread_mutex_unlock(&g_mu);
             sleep_us(200);
             pthread_mutex_lock(&g_mu);
@@ -747,6 +748,7 @@ open_case(const char* name) {
     g_refused_resubmits = 0;
     g_park_cancel_passes = 0;
     g_park_on_thread = 0;
+    g_park_release = 0;
     g_park_done = 0;
     g_parked = 0;
     g_cancels_while_parked = 0;
@@ -1222,6 +1224,36 @@ retired_handle_while_streaming(void) {
     expect_wedged(name, dev, rc, "the stop returns the wedge");
 }
 
+/* A control transfer on another thread misses its deadline while the transfer thread is still inside a callback, so
+ * the stream is still on when libusb retires the handle: a packing change must report the wedge, not that the device
+ * is busy. */
+static void
+packing_change_reports_wedge_first(void) {
+    const char* name = "packing_change_reports_wedge_first";
+    airspy_device_t* dev = open_case(name);
+    stream_run(name, dev, "start");
+    pthread_mutex_lock(&g_mu);
+    g_park_cancel_passes = 1;
+    pthread_mutex_unlock(&g_mu);
+    const long long deadline = now_ms() + kWaitMs;
+    while (!read_counter(&g_parked) && now_ms() < deadline) {
+        sleep_us(500);
+    }
+    expect(name, read_counter(&g_parked), "the transfer thread is inside a callback");
+    pthread_mutex_lock(&g_mu);
+    g_handle_retired = 1;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, airspy_is_streaming(dev), "the stream has not noticed yet");
+    const int usb_calls = read_counter(&g_usb_calls);
+    expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "the packing change reports the wedge");
+    expect(name, read_counter(&g_usb_calls) == usb_calls, "with no USB I/O");
+    pthread_mutex_lock(&g_mu);
+    g_park_release = 1;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, wait_for_stream_end(dev), "the stream ended by itself");
+    expect_wedged(name, dev, airspy_stop_rx(dev), "the stop returns the wedge");
+}
+
 int
 main(void) {
 #ifdef _WIN32
@@ -1249,6 +1281,7 @@ main(void) {
     ended_stream_with_lost_completion(1);
     partial_start_with_lost_completion();
     retired_handle_while_streaming();
+    packing_change_reports_wedge_first();
 
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

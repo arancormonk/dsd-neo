@@ -11686,7 +11686,7 @@ Key public headers:
   `IO_AIRSPY_SOURCE_PREFER_LOWEST` (the adapter built with Android's preference), each with the plan that follows.
   The libairspy stop patch (0001-libairspy) waits until libusb has called back every cancelled transfer, so
   `airspy_close()` and the restart after a retune never free or resubmit one still in flight; 0002-libairspy bounds
-  that wait (6 s from the joins) and keeps a device that misses it for the life of the process (#963, below). The
+  that wait (6 s from the stop's first cancel) and keeps a device that misses it for the life of the process (#963, below). The
   vendored Android copy and the Windows, AppImage and macOS release builds carry both (`tools/usb_dependency_patches.sh`; the vcpkg
   overlay records its digest, the release jobs check the bundled library with `tools/check_patched_usb_libs.sh`); a
   build against a system libairspy keeps upstream's single poll. Its shared fields go through a C11 / MSVC

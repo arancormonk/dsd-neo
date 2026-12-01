@@ -12,7 +12,7 @@ set(DSD_NEO_PATCH_SERIES
     0002-libairspy-bound-the-transfer-drain.patch
 )
 set(DSD_NEO_PATCH_SERIES_SHA256
-    0c7f88bcc93e52ce9b892320886a415ecccf136b5f6e56675d2ec842ed76e502
+    d10d6c2c163c369d62616fdc94e68b3f2b228bf5bce60c72528259a811732a8b
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

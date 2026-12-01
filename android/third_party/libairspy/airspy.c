@@ -794,13 +794,14 @@ static void* transfer_threadproc(void* arg)
  * until then: wait for every callback (and for every callback to finish)
  * before anything frees or resubmits a transfer. Each pass cancels again, in
  * case a callback on another thread resubmitted before it saw the stop; a
- * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND. Past
- * AIRSPY_DRAIN_TIMEOUT_MS a completion is taken as lost for good: the device
- * is wedged and kept, and AIRSPY_ERROR_WEDGED returned. */
-static int wait_for_transfers(airspy_device_t* device)
+ * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND. At the
+ * deadline (AIRSPY_DRAIN_TIMEOUT_MS from the stop's first cancellation) a
+ * completion is taken as lost for good, after one last pass that takes
+ * whatever already came back while the threads were joined: the device is
+ * wedged and kept, and AIRSPY_ERROR_WEDGED returned. */
+static int wait_for_transfers(airspy_device_t* device, long long deadline)
 {
 	struct timeval timeout;
-	long long deadline = airspy_now_ms() + AIRSPY_DRAIN_TIMEOUT_MS;
 	long long left;
 
 	while (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0)
@@ -810,22 +811,26 @@ static int wait_for_transfers(airspy_device_t* device)
 			break;
 		}
 		left = deadline - airspy_now_ms();
-		if (left <= 0)
+		if (left < 0)
 		{
-			break;
+			left = 0;
 		}
 		if (left > 500)
 		{
 			left = 500;
 		}
-		timeout.tv_sec = 0;
-		timeout.tv_usec = (long)left * 1000;
+		timeout.tv_sec = (long)(left / 1000);
+		timeout.tv_usec = (long)(left % 1000) * 1000;
 
 		cancel_transfers(device);
 		if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
 		{
 			/* a poll that keeps failing must not spin */
 			airspy_sleep_ms();
+		}
+		if (left == 0)
+		{
+			break;
 		}
 	}
 
@@ -845,13 +850,17 @@ static int wait_for_transfers(airspy_device_t* device)
 
 /* A wedge removes USB I/O only: the stop still closes callback admission,
  * wakes and joins both threads (the consumer calls the application), so no
- * sample callback runs once it returns. */
+ * sample callback runs once it returns. The drain's deadline runs from the
+ * first cancellation here, through the joins: a consumer slow to return
+ * delays the stop's return, not its deadline. */
 static int kill_io_threads(airspy_device_t* device)
 {
 	int result = AIRSPY_SUCCESS;
+	long long deadline;
 
 	if (shared_load(&device->stop_requested))
 	{
+		deadline = airspy_now_ms() + AIRSPY_DRAIN_TIMEOUT_MS;
 		shared_store(&device->stop_requested, false);
 		shared_store(&device->streaming, false);
 		cancel_transfers(device);
@@ -869,7 +878,7 @@ static int kill_io_threads(airspy_device_t* device)
 		    device->consumer_thread_running = false;
 		}
 
-		result = wait_for_transfers(device);
+		result = wait_for_transfers(device, deadline);
 	}
 
 	return result;
@@ -2336,14 +2345,16 @@ int airspy_list_devices(uint64_t *serials, int count)
 		uint8_t retval;
 		bool packing_enabled;
 
-		if (shared_load(&device->streaming))
-		{
-			return AIRSPY_ERROR_BUSY;
-		}
-
+		/* a wedge first: a control may have retired the handle while
+		 * the stream has not noticed yet */
 		if (device_wedged(device))
 		{
 			return AIRSPY_ERROR_WEDGED;
+		}
+
+		if (shared_load(&device->streaming))
+		{
+			return AIRSPY_ERROR_BUSY;
 		}
 
 		result = airspy_control_transfer(
