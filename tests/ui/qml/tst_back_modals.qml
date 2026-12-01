@@ -758,7 +758,7 @@ Item {
         function test_session_menu_routes_data() {
             var rows = [];
             for (var height of [900, 440]) {
-                for (var text of ["Sites", "Radio", "Spectrum", "Talkgroups", "Activity", "Map", "History", "Compact view", "Settings", "Diagnostics", "Edit saved system", "Cancel"])
+                for (var text of ["Sites", "Radio", "Spectrum", "Talkgroups", "Activity", "Map", "History", "Turn on compact view", "Settings", "Diagnostics", "Edit saved system", "Cancel"])
                     rows.push({tag: text + "-" + height, text: text, height: height});
             }
             // Issue #901: Compact view starts past tier 1 on a tall phone too,
@@ -842,8 +842,8 @@ Item {
             }
             if (data.text === "History")
                 compare(app.sessionDestination, "history");
-            if (data.text === "Compact view") {
-                verify(prefs.compactView, "Compact view turns compact view on");
+            if (data.text === "Turn on compact view") {
+                verify(prefs.compactView, "Turn on compact view turns compact view on");
                 prefs.compactView = false;
             }
             if (data.text === "Settings")

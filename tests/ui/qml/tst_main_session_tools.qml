@@ -474,8 +474,9 @@ Item {
                 savedSystems.remove(saved);
             }
         }
-        // Issue #901: Compact view in the session menu, just before Settings, says whether it is on and flips it. It
-        // opens nothing, so the keyboard focus returns to Session options at once.
+        // Issue #901: Compact view in the session menu, just before Settings, flips the setting. It opens nothing, so
+        // the keyboard focus returns to Session options at once. Issue #949: the row names what a tap does (Turn on /
+        // Turn off compact view), as every row of the menu does, and no line of the menu shows a state.
         function test_session_menu_compact_view() {
             prefs.compactView = false;
             var monitor = findChild(app, "monitorScreen");
@@ -493,10 +494,17 @@ Item {
                     compare(keys[index + 1], "settings", "just before Settings");
                     var row = findChild(menu, "sessionMenuCompactView");
                     verify(row !== null && row.visible);
-                    compare(row.text, "Compact view");
+                    var label = want ? "Turn on compact view" : "Turn off compact view";
+                    compare(row.text, label);
+                    compare(row.Accessible.name, label);
                     var description = findChild(menu, "actionMenuDescription" + index);
-                    compare(description.text, want ? "Off" : "On");
-                    compare(row.accessibleName, "Compact view. " + (want ? "Off" : "On"));
+                    compare(description.text, "");
+                    verify(!description.visible);
+                    for (var i = 0; i < keys.length; ++i) {
+                        var line = findChild(menu, "actionMenuDescription" + i);
+                        verify(line !== null);
+                        verify(line.text !== "On" && line.text !== "Off", "no state line under row " + keys[i]);
+                    }
                     row.forceActiveFocus();
                     keyClick(Qt.Key_Return);
                     verify(!menu.visible);
