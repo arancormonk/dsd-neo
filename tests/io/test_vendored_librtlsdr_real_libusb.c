@@ -297,7 +297,7 @@ failed_reap_while_streaming(void) {
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
     reader_destroy(&r);
-    dsd_sleep_us((kDrainMs + 200) * 1000);
+    dsd_sleep_us((uint64_t)(kDrainMs + 200) * 1000U);
 
     reader_start(&r, dev);
     expect(name, reader_wait_samples(&r, 50), "samples");

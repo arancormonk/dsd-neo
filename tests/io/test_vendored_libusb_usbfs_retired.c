@@ -12,28 +12,29 @@
  * and its number reused), and no callback.
  */
 
-/* libusbi.h pulls in the build configuration (host_libusb/config.h) ahead of every system header. */
-#include "libusbi.h"
+#include "usbfs_test_ioctl.h"
 
-#include "linux_usbfs.h"
-
+#include <asm/ioctl.h> /* the _IO* macros the usbfs requests are made of */
 #include <dsd-neo/core/safe_api.h>
 #include <errno.h>
 #include <libusb.h>
+#include <linux/usb/ch9.h>
+#include <linux/usbdevice_fs.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sys/ioctl.h> /* the _IO* macros of the usbfs requests */
 #include <sys/mman.h>
 #include <sys/time.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #ifndef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
 #error "the vendored libusb.h declares libusb_retire_device_handle()"
 #endif
 
-enum { kMaxUrbs = 16, kTransferLen = 2 * MAX_BULK_BUFFER_LENGTH };
+/* linux_usbfs.c's MAX_BULK_BUFFER_LENGTH: what one URB carries when usbfs offers no bulk continuation. */
+enum { kMaxUrbs = 16, kUrbLen = 16384, kTransferLen = 2 * kUrbLen };
 
 static int g_failures;
 
@@ -49,7 +50,7 @@ expect(const char* name, int ok, const char* what) {
 
 struct urb_record {
     int fd;
-    struct usbfs_urb* urb;
+    struct usbdevfs_urb* urb;
 };
 
 static struct urb_record g_submitted[kMaxUrbs];
@@ -59,8 +60,6 @@ static int g_reapable_count;
 static struct urb_record g_discarded[kMaxUrbs];
 static int g_discarded_count;
 
-int dsd_test_usbfs_ioctl(int fd, unsigned long request, ...);
-
 int
 dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
     va_list args;
@@ -68,21 +67,25 @@ dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
     void* arg = va_arg(args, void*);
     va_end(args);
 
+    if (_IOC_TYPE(request) != 'U') { /* not a usbfs request */
+        errno = ENOTTY;
+        return -1;
+    }
     switch (request) {
-        case IOCTL_USBFS_GET_CAPABILITIES:
+        case USBDEVFS_GET_CAPABILITIES:
             /* no bulk continuation or scatter-gather: a 32 KiB bulk transfer goes out as two URBs */
             *(uint32_t*)arg = 0;
             return 0;
-        case IOCTL_USBFS_CONNECTINFO: {
-            struct usbfs_connectinfo* ci = arg;
+        case USBDEVFS_CONNECTINFO: {
+            struct usbdevfs_connectinfo* ci = arg;
             ci->devnum = 1;
             ci->slow = 0;
             return 0;
         }
-        case IOCTL_USBFS_GET_SPEED: return USBFS_SPEED_HIGH;
-        case IOCTL_USBFS_CLAIMINTERFACE:
-        case IOCTL_USBFS_RELEASEINTERFACE: return 0;
-        case IOCTL_USBFS_SUBMITURB:
+        case USBDEVFS_GET_SPEED: return USB_SPEED_HIGH;
+        case USBDEVFS_CLAIMINTERFACE:
+        case USBDEVFS_RELEASEINTERFACE: return 0;
+        case USBDEVFS_SUBMITURB:
             if (g_submitted_count >= kMaxUrbs) {
                 errno = ENOMEM;
                 return -1;
@@ -91,14 +94,14 @@ dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
             g_submitted[g_submitted_count].urb = arg;
             g_submitted_count++;
             return 0;
-        case IOCTL_USBFS_DISCARDURB:
+        case USBDEVFS_DISCARDURB:
             if (g_discarded_count < kMaxUrbs) {
                 g_discarded[g_discarded_count].fd = fd;
                 g_discarded[g_discarded_count].urb = arg;
                 g_discarded_count++;
             }
             return 0;
-        case IOCTL_USBFS_REAPURBNDELAY:
+        case USBDEVFS_REAPURBNDELAY:
             for (int i = 0; i < g_reapable_count; ++i) {
                 if (g_reapable[i].fd != fd) {
                     continue;
@@ -118,7 +121,7 @@ dsd_test_usbfs_ioctl(int fd, unsigned long request, ...) {
 
 /* The URB completes with this status, and the reap on this descriptor hands it back. */
 static void
-complete_urb(struct usbfs_urb* urb, int status, int reap_fd) {
+complete_urb(struct usbdevfs_urb* urb, int status, int reap_fd) {
     urb->status = status;
     urb->actual_length = 0;
     g_reapable[g_reapable_count].fd = reap_fd;
@@ -130,50 +133,11 @@ complete_urb(struct usbfs_urb* urb, int status, int reap_fd) {
 
 /* An RTL2832U-like device: one configuration, one interface, one bulk IN endpoint. */
 static const uint8_t kDescriptors[] = {
-    18,
-    LIBUSB_DT_DEVICE,
-    0x00,
-    0x02,
-    0x00,
-    0x00,
-    0x00,
-    64,
-    0xda,
-    0x0b,
-    0x38,
-    0x28,
-    0x00,
-    0x01,
-    1,
-    2,
-    3,
-    1,
-    9,
-    LIBUSB_DT_CONFIG,
-    25,
-    0,
-    1,
-    1,
-    0,
-    0x80,
-    50,
-    9,
-    LIBUSB_DT_INTERFACE,
-    0,
-    0,
-    1,
-    0xff,
-    0xff,
-    0xff,
-    0,
-    7,
-    LIBUSB_DT_ENDPOINT,
-    0x81,
-    LIBUSB_TRANSFER_TYPE_BULK,
-    0x00,
-    0x02,
-    0,
-};
+    /* device */
+    18, LIBUSB_DT_DEVICE, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 0xda, 0x0b, 0x38, 0x28, 0x00, 0x01, 1, 2, 3, 1,
+    /* configuration, interface, bulk IN endpoint */
+    9, LIBUSB_DT_CONFIG, 25, 0, 1, 1, 0, 0x80, 50, 9, LIBUSB_DT_INTERFACE, 0, 0, 1, 0xff, 0xff, 0xff, 0, 7,
+    LIBUSB_DT_ENDPOINT, 0x81, LIBUSB_TRANSFER_TYPE_BULK, 0x00, 0x02, 0};
 
 static int
 descriptor_file(void) {
@@ -221,7 +185,7 @@ poll_context(libusb_context* ctx, int passes) {
 }
 
 /* Kept with the retired handle's context, for the life of the process. */
-static libusb_context* g_kept_ctx;
+static libusb_context* g_kept_contexts[1];
 static struct libusb_transfer* g_kept_transfer;
 static unsigned char g_buffers[2][kTransferLen];
 
@@ -280,9 +244,9 @@ main(void) {
     struct callback_record own_record = {0, LIBUSB_TRANSFER_COMPLETED};
     first = submit_bulk(handle_b, own, g_buffers[0], &own_record);
     complete_urb(g_submitted[first].urb, 0, fd_b);
-    g_submitted[first].urb->actual_length = MAX_BULK_BUFFER_LENGTH;
+    g_submitted[first].urb->actual_length = kUrbLen;
     complete_urb(g_submitted[first + 1].urb, 0, fd_b);
-    g_submitted[first + 1].urb->actual_length = MAX_BULK_BUFFER_LENGTH;
+    g_submitted[first + 1].urb->actual_length = kUrbLen;
     poll_context(ctx_b, 3);
     expect(name, own_record.calls == 1 && own_record.status == LIBUSB_TRANSFER_COMPLETED,
            "the other handle's own transfer completes");
@@ -292,7 +256,7 @@ main(void) {
     libusb_exit(ctx_b);
     libusb_close(handle_a); /* kept: a retired handle is never closed */
     libusb_exit(ctx_a);     /* kept too */
-    g_kept_ctx = ctx_a;
+    g_kept_contexts[0] = ctx_a;
     (void)close(fd_b);
 
     if (g_failures != 0) {

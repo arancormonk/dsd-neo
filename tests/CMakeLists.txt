@@ -22587,11 +22587,6 @@ if(
         dsd-neo_test_vendored_libusb_usbfs_retired
         io/test_vendored_libusb_usbfs_retired.c
     )
-    target_include_directories(
-        dsd-neo_test_vendored_libusb_usbfs_retired
-        SYSTEM
-        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb" "${_libusb_src}/os"
-    )
     target_link_libraries(
         dsd-neo_test_vendored_libusb_usbfs_retired
         PRIVATE dsd-neo_test_host_libusb_usbfs dsd-neo_platform
@@ -22600,10 +22595,7 @@ if(
         NAME VENDORED_LIBUSB_USBFS_RETIRED
         COMMAND dsd-neo_test_vendored_libusb_usbfs_retired
     )
-    set_tests_properties(
-        VENDORED_LIBUSB_USBFS_RETIRED
-        PROPERTIES TIMEOUT 60
-    )
+    set_tests_properties(VENDORED_LIBUSB_USBFS_RETIRED PROPERTIES TIMEOUT 60)
 endif()
 
 set(_dsd_neo_usb_test_threads "")

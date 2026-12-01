@@ -336,7 +336,7 @@ slow_consumer_lost_completion(void) {
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
     }
-    dsd_sleep_us(1000 * 1000);
+    dsd_sleep_us(1000000U);
     release_consumer();
     (void)pthread_join(stopper, NULL);
     const long long took = now_ms() - start;
@@ -365,7 +365,7 @@ slow_consumer_past_deadline(void) {
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
     }
-    dsd_sleep_us((kDrainMs + 300) * 1000);
+    dsd_sleep_us((uint64_t)(kDrainMs + 300) * 1000U);
     release_consumer();
     (void)pthread_join(stopper, NULL);
     expect(name, stop.rc == AIRSPY_SUCCESS, "the stop succeeds");
