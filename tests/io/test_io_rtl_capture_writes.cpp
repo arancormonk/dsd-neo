@@ -1093,6 +1093,42 @@ test_stop_inside_the_rollback_is_the_stops(void) {
     rig_close(r);
 }
 
+/* #963 D5: the receiver stops completing transfers in the start's first frequency write, or in its sample-rate write,
+ * after the open and before any reader or monitor runs: the start fails with the receiver's timeout (not a cancel, as
+ * no Stop was asked for), with the one wedge line, and reports the input failure itself, as nothing else would. */
+void
+test_wedge_in_the_start_reports_the_device(void) {
+    const int wedge_at[] = {RTL_TEST_DONGLE_FREQ, RTL_TEST_DONGLE_RATE};
+    for (const int op : wedge_at) {
+        rig r;
+        assert(input_ring_init(r.ring.get(), 1U << 18) == 0);
+        DSD_MEMSET(r.dongle.get(), 0, sizeof *r.dongle);
+        r.dongle->tuner.tuner_type = kTunerR820T;
+        r.dongle->gain.gain_count = (int)(sizeof k_gains / sizeof k_gains[0]);
+        DSD_MEMCPY(r.dongle->gain.gains, k_gains, sizeof k_gains);
+        rtl_device_test_usb_dongle_install(r.dongle.get());
+        rtl_device_publish_preopened_fd(kFd, 0);
+        r.dev = rtl_device_create(0, r.ring.get());
+        assert(r.dev != nullptr);
+        r.dongle->wedge_on_op = op + 1;
+        r.opts = make_rtl_opts();
+        dsd_input_failure_clear();
+        g_error_lines.store(0);
+        dsd_neo_log_set_tap(count_errors, nullptr);
+        assert(rtl_stream_test_capture_session_begin(r.dev, r.opts, kCenterHz, &r.start) == 0);
+        dsd_neo_log_set_tap(nullptr, nullptr);
+        assert(r.start.rc == -ETIMEDOUT);
+        assert(g_error_lines.load() == 1);
+        dsd_input_failure failure{};
+        dsd_input_failure_get(&failure);
+        assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+        assert(rtl_device_preopened_fd_retired() == kFd);
+        dsd_input_failure_clear();
+        rtl_device_test_usb_dongle_wedge(0);
+        rig_close(r);
+    }
+}
+
 /* ---- Issue #806: the live rate chain ---- */
 
 /* An RTL-SDR that reads back 1,536,200 Hz for 1.536 MS/s (130 ppm) at the start: its chain would run a fractional
@@ -1777,6 +1813,7 @@ main(int argc, char** argv) {
         {"failed_rate_write_refused", test_failed_rate_write_out_of_tolerance_refused},
         {"stop_between_frequency_and_rate", test_stop_between_frequency_and_rate_is_the_stops},
         {"stop_inside_the_rollback", test_stop_inside_the_rollback_is_the_stops},
+        {"wedge_in_the_start", test_wedge_in_the_start_reports_the_device},
         {"failed_rollback", test_failed_rollback_stops_stream},
         {"start_readback_refused", test_start_readback_out_of_tolerance_refused},
         {"retune_readback_refused", test_retune_readback_out_of_tolerance_refused},

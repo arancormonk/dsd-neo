@@ -768,8 +768,9 @@ test_bulk_wedge_ends_the_session(void) {
     rig_close(r);
 }
 
-/* A control that wedges the receiver while it streams: the control stops retrying, the wedge is recorded at once, and
- * the progress monitor makes the reader return, whose return ends the session as the receiver's. */
+/* A control that wedges the receiver while it streams: the control stops retrying and fails with -ETIMEDOUT (no Stop
+ * was asked for: the receiver's timeout, not a cancel), the wedge is recorded at once, and the progress monitor makes
+ * the reader return, whose return ends the session as the receiver's. */
 void
 test_control_wedge_ends_the_session(void) {
     rig r;
@@ -777,7 +778,7 @@ test_control_wedge_ends_the_session(void) {
     wait_until([&] { return swap_state(r).reader_running != 0; });
     r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
     const int before = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
-    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ECANCELED);
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ETIMEDOUT);
     assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] == before);
     assert(rtl_device_preopened_fd_retired() == kFd);
     expect_receiver_ending(-ETIMEDOUT);
@@ -829,7 +830,7 @@ test_retirement_inside_the_owed_clear_keeps_the_reset(void) {
     }
     assert(g_retire_race.in_clear.load() == 1);
     r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
-    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ECANCELED);
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ETIMEDOUT);
     assert(rtl_device_preopened_fd_retired() == kFd && rtl_device_preopened_fd_reset_owed() == kFd);
     std::thread stopper([&] { (void)rtl_device_stop_async(r.dev); });
     wait_until([&] { return swap_state(r).running == 0; });

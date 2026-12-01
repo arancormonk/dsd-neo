@@ -212,6 +212,15 @@ int rtl_device_preopened_fd_reset_owed(void);
 int rtl_device_preopened_fd_retired(void);
 
 /**
+ * @brief Whether @p dev's receiver stopped completing USB transfers (#963): an RTL-SDR whose handle librtlsdr retired,
+ * or an Airspy libairspy retired, recorded with its one error line. A start that fails on such a receiver before its
+ * reader or monitor runs reports the input failure from this (nothing else would).
+ *
+ * @return 1 when wedged, else 0 (any other backend, or NULL).
+ */
+int rtl_device_receiver_wedged(const struct rtl_device* dev);
+
+/**
  * @brief Whether this build can open a device from a pre-opened descriptor.
  *
  * Requires Android and a librtlsdr providing `rtlsdr_open_fd()`. Where this is 0,

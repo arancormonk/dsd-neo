@@ -1316,6 +1316,15 @@ capture_legacy_demod_rate_hz(uint32_t capture_rate_hz) {
  * or nothing to move), else the device's return code or kCaptureFrequencyOutOfRange: the device then still runs
  * @p requested_capture_freq_hz while the rate chain runs @p actual_capture_rate_hz, so the caller gives the capture up
  * (issue #670 B16). */
+/* Whether @p rc is a control the device refused because it takes no more USB writes this session (#963): its stop
+ * latched (-ECANCELED), or the receiver stopped completing transfers (-ETIMEDOUT from a retired receiver, whose one
+ * error line said why). Nothing is reported, judged or rolled back after one: the session ends as the Stop's, or as
+ * the receiver's. */
+static int
+capture_control_ended(int rc) {
+    return (rc == -ECANCELED || (rc == -ETIMEDOUT && rtl_device_receiver_wedged(rtl_device_handle))) ? 1 : 0;
+}
+
 static int
 retune_capture_frequency_for_actual_rate(uint32_t center_freq_hz, uint32_t requested_capture_freq_hz,
                                          uint32_t actual_capture_rate_hz) {
@@ -1336,8 +1345,8 @@ retune_capture_frequency_for_actual_rate(uint32_t center_freq_hz, uint32_t reque
                  actual_capture_freq_hz);
     } else {
         capture_writes_forget_tuning();
-        /* Refused after the session's stop latched (#963 D3): no failure to report. */
-        if (rc != -ECANCELED) {
+        /* Refused after the session's stop latched, or the receiver retired (#963): no failure to report. */
+        if (!capture_control_ended(rc)) {
             LOG_ERROR("Failed to adjust fs/4 capture center for actual device rate: center=%u, capture=%u Hz "
                       "(rc=%d).\n",
                       center_freq_hz, actual_capture_freq_hz, rc);
@@ -1435,8 +1444,9 @@ apply_actual_capture_rate(const CaptureReadback* rb, uint32_t* out_rate_hz, int*
        the rate asked for, sits on the centre until the rate delivered places it, or refuses it. A capture already
        placed for the rate is left as it is (retune_capture_frequency_for_actual_rate() writes nothing then). */
     const int rc = retune_capture_frequency_for_actual_rate(rb->center_freq_hz, rb->capture_freq_hz, rate_hz);
-    /* A correction the session's stop refused (#963 D3) is not the device's: nothing is rolled back after it. */
-    if (rc != 0 && rc != -ECANCELED) {
+    /* A correction the session's stop or the receiver's retirement refused (#963) is no refusal: nothing is rolled
+       back after it. */
+    if (rc != 0 && !capture_control_ended(rc)) {
         *out_refusal = kCaptureRefusalCorrection;
     }
     return rc;
@@ -6240,10 +6250,10 @@ static int
 capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uint32_t capture_rate_hz,
                           const CaptureSettingsSnapshot* previous, int rc, int* out_refusal) {
     capture_writes_forget_tuning();
-    if (rc == -ECANCELED) {
-        /* The session's stop latched between the frequency and the rate (#963 D3): no failure to report, and none to
-         * judge or roll back, as nothing more reaches the device and the session ends as the Stop's. The chain goes
-         * back on @p previous. */
+    if (capture_control_ended(rc)) {
+        /* The session's stop latched, or the receiver retired, between the frequency and the rate (#963): no failure
+         * to report, and none to judge or roll back, as nothing more reaches the device and the session ends as the
+         * Stop's or the receiver's. The chain goes back on @p previous. */
         restore_capture_rate_settings(previous);
         stream_refresh_watermark_for_current_rate();
         return rc;
@@ -6388,8 +6398,9 @@ program_capture_frequency_and_rate(uint32_t center_freq_hz, const CaptureSetting
     if (rc != 0) {
         capture_writes_forget_tuning();
         restore_capture_settings(&previous);
-        /* A USB control refused after the session's stop latched is no failure to report (#963 D3). */
-        if (rc != -ECANCELED) {
+        /* A USB control refused after the session's stop latched, or by a retired receiver, is no failure to report
+           (#963). */
+        if (!capture_control_ended(rc)) {
             LOG_ERROR("Failed to apply the device center frequency %u Hz (rc=%d).\n", programmed.capture_freq_hz, rc);
         }
         return rc;
@@ -6848,8 +6859,8 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
     const uint32_t ask_hz = capture_snapshot_restore_rate_hz(snapshot);
     *out_written_hz = ask_hz;
     int rc = device->set_sample_rate(rtl_device_handle, ask_hz, out_written_hz);
-    if (rc == -ECANCELED) {
-        /* The session's stop refused it (#963 D3): nothing more is written or read back. */
+    if (capture_control_ended(rc)) {
+        /* The session's stop or the receiver's retirement refused it (#963): nothing more is written or read back. */
         *out_actual = 0;
         return rc;
     }
@@ -6861,7 +6872,7 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
         rc = device->set_sample_rate(rtl_device_handle, programmed_hz, out_written_hz);
         *out_actual = device->get_sample_rate(rtl_device_handle);
     }
-    if (rc != 0 && rc != -ECANCELED) {
+    if (rc != 0 && !capture_control_ended(rc)) {
         LOG_ERROR("Failed to return the device to sample rate %u Hz (rc=%d).\n", ask_hz, rc);
     }
     return rc;
@@ -6881,6 +6892,20 @@ controller_restore_refused_step(int replan_refusal) {
     return kCaptureRateChainRefused;
 }
 
+/* A refused retune's restore whose device takes no more writes (@p rc, capture_control_ended()): the session's stop
+ * latched, or the receiver stopped completing transfers. The rate chain stays on the capture
+ * restore_capture_settings() put back, the I/Q rate step follows it (turned off, silently, when it cannot), and nothing
+ * more is written, read back or judged. Returns @p rc, which wins over any other step's failure, so the stop or the
+ * receiver's own ending, not a failure to put the capture back, ends the session. */
+static int
+controller_restore_ended(int rc) {
+    if (rate_chain_sync_step() != 0) {
+        dsd_live_iq_step_disable(&demod.live_iq_step);
+    }
+    stream_refresh_watermark_for_current_rate();
+    return rc;
+}
+
 /* Put the device back on the capture a refused retune moved it from: the rate chain restore_capture_settings() keeps,
  * then that capture frequency and rate on the device, synced to the rate the device then reports as any programming
  * is (apply_actual_capture_rate(), which plans that read-back again, issue #806), and the I/Q rate step for the plan
@@ -6888,19 +6913,6 @@ controller_restore_refused_step(int replan_refusal) {
  * @return 0 when the device took the capture frequency and rate back (or none is open); otherwise the return code of
  * the first of the two calls it refused, of the capture correction for the rate it then reports, or of a rate chain
  * that rate cannot run, after which the device can still run the capture the retune programmed. */
-/* A refused retune's restore that the session's stop cancelled (#963 D3): the rate chain stays on the capture
- * restore_capture_settings() put back, the I/Q rate step follows it (turned off, silently, when it cannot), and nothing
- * more is written, read back or judged. Returns -ECANCELED, which wins over any other step's failure, so the stop, not
- * a device failure, ends the session. */
-static int
-controller_restore_cancelled(void) {
-    if (rate_chain_sync_step() != 0) {
-        dsd_live_iq_step_disable(&demod.live_iq_step);
-    }
-    stream_refresh_watermark_for_current_rate();
-    return -ECANCELED;
-}
-
 static int
 controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint32_t center_freq_hz) {
     restore_capture_settings(previous);
@@ -6911,8 +6923,8 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         return controller_restore_refused_step(kCaptureRefusalNone);
     }
     const int frequency_rc = device->set_frequency(rtl_device_handle, previous->dongle_frequency_hz);
-    if (frequency_rc == -ECANCELED) {
-        return controller_restore_cancelled();
+    if (capture_control_ended(frequency_rc)) {
+        return controller_restore_ended(frequency_rc);
     }
     if (frequency_rc != 0) {
         LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
@@ -6924,8 +6936,8 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
     uint32_t programmed_hz = 0U;
     int actual = 0;
     const int rate_rc = capture_write_restore_rate(device, previous, &programmed_hz, &actual);
-    if (rate_rc == -ECANCELED) {
-        return controller_restore_cancelled();
+    if (capture_control_ended(rate_rc)) {
+        return controller_restore_ended(rate_rc);
     }
     uint32_t capture_rate_hz = previous->dongle_rate_hz;
     int correction_rc = 0;
@@ -6938,8 +6950,8 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         const CaptureReadback rb = {center_freq_hz, previous->dongle_frequency_hz, capture_rate_hz, programmed_hz,
                                     (uint32_t)actual};
         correction_rc = apply_actual_capture_rate(&rb, &capture_rate_hz, &refusal);
-        if (correction_rc == -ECANCELED) {
-            return controller_restore_cancelled();
+        if (capture_control_ended(correction_rc)) {
+            return controller_restore_ended(correction_rc);
         }
     }
     const int step_rc =
@@ -6977,8 +6989,9 @@ controller_roll_back_refused_retune(const CaptureSettingsSnapshot* previous_capt
                                     uint32_t* center_freq_hz, const RtlRetuneProfile** profile) {
     const uint32_t kept_center_hz = previous_center_freq_hz != 0U ? previous_center_freq_hz : *center_freq_hz;
     const int restore_rc = controller_restore_refused_capture(previous_capture, kept_center_hz);
-    /* A restore the session's stop refused (#963 D3) leaves the session's end to the Stop: no device failure. */
-    if (restore_rc != 0 && restore_rc != -ECANCELED) {
+    /* A restore the session's stop or the receiver's retirement refused (#963) leaves the session's end to the Stop or
+       the receiver's own: no second device failure. */
+    if (restore_rc != 0 && !capture_control_ended(restore_rc)) {
         controller_stop_for_unrestored_capture(kept_center_hz, restore_rc);
     }
     *center_freq_hz = kept_center_hz;
@@ -7897,7 +7910,10 @@ static int
 controller_set_initial_frequency(uint32_t capture_freq_hz) {
     int rc = rtl_device_set_frequency(rtl_device_handle, capture_freq_hz);
     if (rc != 0) {
-        LOG_ERROR("Failed to apply the initial device center frequency %u Hz (rc=%d).\n", capture_freq_hz, rc);
+        /* A receiver that retired logged why (#963); the start's failure reports it (controller_program_initial_device()). */
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to apply the initial device center frequency %u Hz (rc=%d).\n", capture_freq_hz, rc);
+        }
     } else {
         capture_writes_note_frequency();
     }
@@ -7925,7 +7941,9 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
     uint32_t written_rate_hz = capture_rate_hz;
     rc = rtl_device_set_sample_rate_written(rtl_device_handle, capture_rate_hz, &written_rate_hz);
     if (rc != 0) {
-        LOG_ERROR("Failed to apply the initial device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to apply the initial device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+        }
         return rc;
     }
     uint32_t actual_rate_hz = 0U;
@@ -7957,6 +7975,21 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
     return 0;
 }
 
+/* A start that failed after its device opened, before any reader or monitor runs to report the receiver's ending: a
+ * receiver that stopped completing USB transfers meanwhile (#963 D5; its one line logged) fails the session as a device
+ * that timed out, unless a failure was reported already. */
+static void
+stream_report_wedged_receiver(void) {
+    if (!rtl_device_handle || !rtl_device_receiver_wedged(rtl_device_handle)) {
+        return;
+    }
+    dsd_input_failure failure = {};
+    dsd_input_failure_get(&failure);
+    if (failure.kind == DSD_INPUT_FAILURE_NONE) {
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
+    }
+}
+
 static int
 controller_program_initial_device(const struct controller_state* s, const dsd_opts* opts) {
     /* A fresh device has no offset tuning until it takes, so the planned centre carries the Fs/4 shift. */
@@ -7973,7 +8006,11 @@ controller_program_initial_device(const struct controller_state* s, const dsd_op
     if (dongle.direct_sampling) {
         (void)rtl_device_set_direct_sampling(rtl_device_handle, dongle.direct_sampling);
     }
-    return controller_program_initial_capture_settings(s, opts);
+    const int programmed = controller_program_initial_capture_settings(s, opts);
+    if (programmed != 0) {
+        stream_report_wedged_receiver();
+    }
+    return programmed;
 }
 
 static int
@@ -11194,6 +11231,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
         // failure (device open, ring resize, initial tuner programming) leaves rings,
         // primitives and possibly an open device behind. Tear them down here; the
         // orchestrator never marks a failed open as started and will not do it.
+        stream_report_wedged_receiver();
         if (g_stream) {
             (void)dsd_rtl_stream_soft_stop();
         }
@@ -11214,6 +11252,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
     if (stream_open_start_io_pipeline(opts, source_kind) != 0) {
         // Pipeline initialization succeeded, so all teardown primitives exist.
         // Release the backend too: the orchestrator does not own a failed open.
+        stream_report_wedged_receiver();
         (void)dsd_rtl_stream_soft_stop();
         return -1;
     }
