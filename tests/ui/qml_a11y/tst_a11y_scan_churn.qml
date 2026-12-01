@@ -1303,10 +1303,10 @@ Item {
 
         // Issue #901: Compact view flipped with the session menu closed (from Settings, or the menu's own item, which
         // closes it first) changes nothing in the closed menu: no row is rebuilt, so nothing shows or hides, and
-        // nothing in it is renamed. The item's On/Off is the menu's describe(), which the row calls in its own
-        // binding, so the menu's action list neither reads the preference nor holds a function, and its re-runs (each
-        // metrics tick or hop) give the Repeater an equal model. Opened, the row reads the state and follows a change
-        // in place.
+        // nothing in it is renamed. Issue #949: the item's label (Turn on / Turn off compact view) is the menu's
+        // label(), which the row calls in its own binding, so the menu's action list neither reads the preference
+        // nor holds a function, and its re-runs (each metrics tick or hop) give the Repeater an equal model. Opened,
+        // the row is a plain button a screen reader reads by that label, and it follows a change in place.
         function test_m8_closed_session_menu_ignores_a_density_change() {
             testContext.setLifecyclePhase(0);
             var menu = findChild(app, "sessionMenu");
@@ -1327,6 +1327,9 @@ Item {
                 }
                 return -1;
             };
+            var labelOf = function (on) {
+                return on ? "Turn off compact view" : "Turn on compact view";
+            };
             repeater.itemAdded.connect(onRow);
             repeater.itemRemoved.connect(onRow);
             try {
@@ -1334,6 +1337,8 @@ Item {
                 wait(50);
                 var at = indexOfCompact();
                 verify(at >= 0, "the menu offers Compact view");
+                var button = findChild(menu, "sessionMenuCompactView");
+                verify(button !== null);
                 for (var on of [true, false, true]) {
                     rowsMade = 0;
                     testContext.startAccessibilityCount();
@@ -1345,11 +1350,14 @@ Item {
                     compare(showHide(menu), 0, "shows or hides in the closed menu: " + churn(counts));
                     compare(testContext.accessibilityCountWithin(menu, "NameChanged"), 0, "renames in the closed menu: "
                         + churn(counts));
-                    compare(menu.actionDescription(indexOfCompact()), on ? "On" : "Off");
+                    compare(menu.actionText(indexOfCompact()), labelOf(on));
+                    compare(menu.actions[indexOfCompact()].text, "Compact view", "the list holds only the fallback");
+                    compare(button.Accessible.name, "", "no name while closed");
+                    verify(!testContext.accessibleNode(button).inTree, "out of the tree while closed");
                 }
                 compare(menu.actions[at].description, undefined, "the action list holds the state");
-                compare(typeof menu.describe, "function", "the row's state comes from the menu's describe()");
-                compare(menu.actionDescription(at), "On");
+                compare(typeof menu.label, "function", "the row's label comes from the menu's label()");
+                compare(menu.describe, undefined, "no state line hook is left");
                 // Metrics ticks and hops re-run the action list: an equal list, no row rebuilt.
                 rowsMade = 0;
                 testContext.tickMetrics(5);
@@ -1357,19 +1365,27 @@ Item {
                     testContext.publishTarget(reading(i));
                 wait(50);
                 compare(rowsMade, 0, "a tick or a hop rebuilt the menu's rows");
-                // Open, the row says the state and follows a change in place.
+                // Open, the row is a plain button read by its label, with no state of its own, and follows a change
+                // in place.
                 menu.open();
                 tryCompare(menu, "visible", true);
                 waitForRendering(menu);
-                var line = findChild(menu, "actionMenuDescription" + indexOfCompact());
-                var button = findChild(menu, "sessionMenuCompactView");
-                compare(line.text, "On");
-                compare(button.accessibleName, "Compact view. On");
-                rowsMade = 0;
-                prefs.compactView = false;
-                tryCompare(line, "text", "Off");
-                compare(button.accessibleName, "Compact view. Off");
-                compare(rowsMade, 0, "the open menu rebuilt its rows");
+                for (var want of [true, false]) {
+                    if (want !== prefs.compactView) {
+                        rowsMade = 0;
+                        prefs.compactView = want;
+                        compare(rowsMade, 0, "the open menu rebuilt its rows");
+                    }
+                    var line = findChild(menu, "actionMenuDescription" + indexOfCompact());
+                    compare(line.text, "");
+                    verify(!line.visible);
+                    compare(button.text, labelOf(want));
+                    var node = testContext.accessibleNode(button);
+                    verify(node.inTree, "the row is in the tree while open");
+                    compare(node.name, labelOf(want));
+                    compare(node.description, "");
+                    verify(!node.checkable, "an action, not a switch");
+                }
             } finally {
                 testContext.stopAccessibilityCount();
                 repeater.itemAdded.disconnect(onRow);

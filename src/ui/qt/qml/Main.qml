@@ -3334,12 +3334,13 @@ Window {
         objectName: "sessionMenu"
         anchors.fill: safeArea
         title: qsTr("Session options")
-        // Issue #901: the Compact view row's On/Off, read by the row in its
-        // own binding (ActionMenu.describe), never by the action list below:
+        // Issue #949: the Compact view row names what a tap does, as every row
+        // of this menu does, and shows no state of its own. Read by the row in
+        // its own binding (ActionMenu.label), never by the action list below:
         // a change of the preference with the menu closed then re-runs
         // nothing and rebuilds no row of it.
-        describe: function (key) {
-            return key === "compactView" ? (prefs.compactView ? qsTr("On") : qsTr("Off")) : "";
+        label: function (key) {
+            return key === "compactView" ? (prefs.compactView ? qsTr("Turn off compact view") : qsTr("Turn on compact view")) : "";
         }
         actions: {
             var items = [];
@@ -3357,9 +3358,10 @@ Window {
             // Issue #800: every protocol can carry positions, so always offered.
             items.push({text: qsTr("Map"), key: "map", objectName: "sessionMenuMap"});
             items.push({text: qsTr("History"), key: "history", objectName: "sessionMenuHistory"});
-            // Issue #901: the Settings switch, one tap from the session it changes. Its On/Off is the menu's
-            // describe(), never the preference read here: a change of it would re-run this list and rebuild every
-            // row of the closed menu, and a function in the list is unequal to the last run's on every re-run.
+            // Issue #901: the Settings switch, one tap from the session it changes. Its label (Turn on / Turn off,
+            // issue #949) is the menu's label(), never the preference read here: a change of it would re-run this
+            // list and rebuild every row of the closed menu, and a function in the list is unequal to the last run's
+            // on every re-run. This text is only the fallback label() replaces.
             items.push({text: qsTr("Compact view"), key: "compactView", objectName: "sessionMenuCompactView"});
             items.push({text: qsTr("Settings"), key: "settings", objectName: "sessionMenuSettings"});
             items.push({text: qsTr("Diagnostics"), key: "diagnostics", objectName: "sessionMenuDiagnostics"});

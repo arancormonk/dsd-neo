@@ -14,13 +14,14 @@ ModalSheet {
     // bindings, so what they read keeps the row current while the menu is
     // open (a state that ends meanwhile enables it in place).
     property var actions: []
-    // Optional function (key) -> description for a row whose action has no
-    // description of its own: for a state the action list must not read. The
-    // row calls it in its own binding, so the row follows the state in place,
-    // while the list stays plain data the Repeater finds equal when its
-    // binding re-runs. A function inside the list is never equal to the last
-    // run's (not even the same one), so each re-run rebuilt every row.
-    property var describe: null
+    // Optional function (key) -> label for a row whose label follows a state
+    // the action list must not read (issue #949: the session menu's "Turn on
+    // compact view" / "Turn off compact view"); "" keeps the action's own
+    // text. The row calls it in its own binding, so the row follows the state
+    // in place, while the list stays plain data the Repeater finds equal when
+    // its binding re-runs. A function inside the list is never equal to the
+    // last run's (not even the same one), so each re-run rebuilt every row.
+    property var label: null
     signal triggered(int index)
     signal cancelled
     accessibleName: title
@@ -34,10 +35,13 @@ ModalSheet {
         return index >= 0 && index < actions.length && actionField(index, "enabled") !== false;
     }
     function actionDescription(index) {
-        var own = actionField(index, "description");
-        if (own)
-            return own;
-        return typeof describe === "function" && index >= 0 && index < actions.length ? describe(actions[index].key) || "" : "";
+        return actionField(index, "description") || "";
+    }
+    function actionText(index) {
+        if (index < 0 || index >= actions.length)
+            return "";
+        var shown = typeof label === "function" ? label(actions[index].key) : "";
+        return shown || actions[index].text || "";
     }
     function activate(index) {
         if (!visible || !actionEnabled(index))
@@ -74,15 +78,20 @@ ModalSheet {
             OutlineButton {
                 objectName: row.modelData.objectName || "actionMenuAction" + row.index
                 width: parent.width
-                text: row.modelData.text
+                text: menu.actionText(row.index)
                 textColor: row.modelData.destructive ? Theme.magenta : Theme.buttonSecondaryText
                 enabled: menu.actionEnabled(row.index)
                 readonly property string descriptionText: menu.actionDescription(row.index)
-                // The description only while shown: a state that changes with
-                // the menu closed (issue #901's Compact view) renames nothing
-                // under it.
+                // The description only while shown: a description that changes
+                // with the menu closed (a function one) renames nothing under it.
                 accessibleName: (row.modelData.accessibleName || text)
                     + (descriptionText && visible ? ". " + descriptionText : "")
+                // Issue #949: a tap acts only on the label its press began on,
+                // so a label that follows a state is never turned into the
+                // opposite command between press and release.
+                pressKey: function () {
+                    return text;
+                }
                 onClicked: menu.activate(row.index)
             }
             // Read in the action's own name above (issue #782).
