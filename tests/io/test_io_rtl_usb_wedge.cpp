@@ -412,6 +412,52 @@ test_stop_latch_closes_controls(void) {
     rig_close(r);
 }
 
+/* A Stop that latched and waits for the lifecycle lock while a start holds it: the start is the Stop's session, so it
+ * leaves the latch set, and no control is admitted from the latch until the Stop completes. A start after the Stop
+ * completed begins another session, whose controls are admitted. */
+struct start_inside_the_stop {
+    rtl_device* dev = nullptr;
+    std::atomic<int> armed{0};
+    int start_rc = -1;
+    int control_rc = 0;
+};
+
+void
+start_while_the_stop_waits(rtl_device* dev, void* ctx) {
+    auto* t = static_cast<start_inside_the_stop*>(ctx);
+    if (t->armed.exchange(0) == 0) {
+        return;
+    }
+    (void)dev;
+    rtl_device_test_usb_stream_attach();
+    t->start_rc = rtl_device_start_async(t->dev, 16U * 32U * 512U);
+    t->control_rc = rtl_device_set_frequency(t->dev, 853000000U);
+}
+
+void
+test_start_inside_a_stop_keeps_its_latch(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    start_inside_the_stop t;
+    t.dev = r.dev;
+    t.armed.store(1);
+    rtl_device_test_set_stop_latched_hook(start_while_the_stop_waits, &t);
+    const int freq_calls = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
+    (void)rtl_device_stop_async(r.dev);
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(t.start_rc == 0);
+    assert(t.control_rc == -ECANCELED && r.dongle->calls[RTL_TEST_DONGLE_FREQ] == freq_calls);
+    assert(swap_state(r).stop_requested == 1 && swap_state(r).reader_running == 0);
+    assert(dsd_input_failure_receiver_ended() == 0 && errors_take().empty());
+    /* Another session, after the Stop completed. */
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(swap_state(r).stop_requested == 0);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == 0);
+    rig_close(r);
+}
+
 struct latch_in_op {
     rtl_device* dev = nullptr;
     std::atomic<int> latched{0};
@@ -1005,6 +1051,7 @@ main(void) {
 
     test_reader_applies_the_usb_role();
     test_stop_latch_closes_controls();
+    test_start_inside_a_stop_keeps_its_latch();
     test_retry_loop_stops_at_the_latch();
     test_latch_in_the_last_gain_attempt_rolls_nothing_back();
     test_latch_inside_the_gain_change_stops_its_steps();

@@ -632,8 +632,12 @@ struct rtl_device {
     std::atomic<int> recovering{0};
     /* Latched by stop and destroy before anything else: the swap gives up, the reader never restarts and no USB control
      * is admitted (rtl_usb_control_begin()). It belongs to the session it stopped: a start clears it, under
-     * usb_lifecycle_lock, which a stop takes (and latches again under) before it stops the reader. */
+     * usb_lifecycle_lock, once no stop is in progress (stops_in_progress). */
     std::atomic<int> stop_requested{0};
+    /* Stops and destroys still in progress: raised before the latch, lowered by the stop itself once it stopped the
+     * reader, under usb_lifecycle_lock. A start clears only the latch of a stop that completed: one still waiting for
+     * the lock keeps the controls closed from its latch on (#963 D3). */
+    std::atomic<int> stops_in_progress{0};
     /* librtlsdr retired the handle for good (#963 D5): its bulk transfers or a synchronous control missed their
      * deadline, and it keeps the handle for the life of the process. Set once (rtl_usb_note_wedge()), by whichever
      * thread saw it first; never cleared. */
@@ -11137,8 +11141,10 @@ rtl_device_destroy(struct rtl_device* dev) {
         return;
     }
     if (dev->backend == RTL_BACKEND_USB) {
-        /* Latched first, whatever runs: a recovery in progress gives up at its next step, and it is waited for. */
-        dev->stop_requested.store(1, std::memory_order_release);
+        /* Latched first, whatever runs: a recovery in progress gives up at its next step, and it is waited for. A
+         * destroy is a stop that never completes: no start clears its latch. */
+        dev->stops_in_progress.fetch_add(1, std::memory_order_seq_cst);
+        dev->stop_requested.store(1, std::memory_order_seq_cst);
         rtl_usb_lifecycle_lock(dev);
         rtl_usb_reader_stop(dev);
         rtl_usb_close_retired(dev, rtl_usb_retire_handle(dev));
@@ -12770,9 +12776,12 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
         if (!dev->thread_started) {
             dev->buf_len = buf_len;
             rtl_reset_capture_state_on_stream_boundary(dev);
-            /* A new session: an earlier stop's latch was that session's (#963 D3). A stop racing this start latches
-             * again once it holds the lifecycle lock, before it stops the reader started here. */
-            dev->stop_requested.store(0, std::memory_order_release);
+            /* A new session: a completed stop's latch was the previous session's (#963 D3). A stop still in progress
+             * (latched, waiting for this lock) is this session's: its latch stays, and it stops the reader started
+             * here once it holds the lock. */
+            if (dev->stops_in_progress.load(std::memory_order_seq_cst) == 0) {
+                dev->stop_requested.store(0, std::memory_order_seq_cst);
+            }
             dev->thread_started = 1;
             r = rtl_usb_start_reader(dev);
             if (r != 0) {
@@ -12801,15 +12810,16 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
  * and no reader restarts after it (rtl_device_usb_resume_reader()); the lock waits for it. */
 static int
 rtl_usb_stop_async(struct rtl_device* dev) {
-    dev->stop_requested.store(1, std::memory_order_release);
+    dev->stops_in_progress.fetch_add(1, std::memory_order_seq_cst);
+    dev->stop_requested.store(1, std::memory_order_seq_cst);
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
     g_test_stop_latched_hook.invoke(dev);
 #endif
     rtl_usb_lifecycle_lock(dev);
-    /* Again under the lock: a start that came between cleared the first latch, and this stop is its session's. */
-    dev->stop_requested.store(1, std::memory_order_release);
     const int stopped = (dev->thread_started || dev->progress_monitor_started) ? 1 : 0;
     rtl_usb_reader_stop(dev);
+    /* Done: a start from here on begins a session this stop no longer belongs to. */
+    dev->stops_in_progress.fetch_sub(1, std::memory_order_seq_cst);
     rtl_usb_lifecycle_unlock(dev);
     if (!stopped) {
         return -1;
