@@ -1336,8 +1336,12 @@ retune_capture_frequency_for_actual_rate(uint32_t center_freq_hz, uint32_t reque
                  actual_capture_freq_hz);
     } else {
         capture_writes_forget_tuning();
-        LOG_ERROR("Failed to adjust fs/4 capture center for actual device rate: center=%u, capture=%u Hz (rc=%d).\n",
-                  center_freq_hz, actual_capture_freq_hz, rc);
+        /* Refused after the session's stop latched (#963 D3): no failure to report. */
+        if (rc != -ECANCELED) {
+            LOG_ERROR("Failed to adjust fs/4 capture center for actual device rate: center=%u, capture=%u Hz "
+                      "(rc=%d).\n",
+                      center_freq_hz, actual_capture_freq_hz, rc);
+        }
     }
     return rc;
 }
@@ -1431,7 +1435,8 @@ apply_actual_capture_rate(const CaptureReadback* rb, uint32_t* out_rate_hz, int*
        the rate asked for, sits on the centre until the rate delivered places it, or refuses it. A capture already
        placed for the rate is left as it is (retune_capture_frequency_for_actual_rate() writes nothing then). */
     const int rc = retune_capture_frequency_for_actual_rate(rb->center_freq_hz, rb->capture_freq_hz, rate_hz);
-    if (rc != 0) {
+    /* A correction the session's stop refused (#963 D3) is not the device's: nothing is rolled back after it. */
+    if (rc != 0 && rc != -ECANCELED) {
         *out_refusal = kCaptureRefusalCorrection;
     }
     return rc;
@@ -6235,10 +6240,15 @@ static int
 capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uint32_t capture_rate_hz,
                           const CaptureSettingsSnapshot* previous, int rc, int* out_refusal) {
     capture_writes_forget_tuning();
-    /* A USB control refused after the session's stop latched is no failure to report (#963 D3). */
-    if (rc != -ECANCELED) {
-        LOG_ERROR("Failed to apply the device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+    if (rc == -ECANCELED) {
+        /* The session's stop latched between the frequency and the rate (#963 D3): no failure to report, and none to
+         * judge or roll back, as nothing more reaches the device and the session ends as the Stop's. The chain goes
+         * back on @p previous. */
+        restore_capture_rate_settings(previous);
+        stream_refresh_watermark_for_current_rate();
+        return rc;
     }
+    LOG_ERROR("Failed to apply the device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
     int actual = rtl_device_get_sample_rate(rtl_device_handle);
     if (actual > 0) {
         const dsd_rate_plan_backend backend = rate_chain_backend();
@@ -6846,7 +6856,7 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
         rc = device->set_sample_rate(rtl_device_handle, programmed_hz, out_written_hz);
         *out_actual = device->get_sample_rate(rtl_device_handle);
     }
-    if (rc != 0) {
+    if (rc != 0 && rc != -ECANCELED) {
         LOG_ERROR("Failed to return the device to sample rate %u Hz (rc=%d).\n", ask_hz, rc);
     }
     return rc;
@@ -6884,8 +6894,10 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
     }
     const int frequency_rc = device->set_frequency(rtl_device_handle, previous->dongle_frequency_hz);
     if (frequency_rc != 0) {
-        LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
-                  frequency_rc);
+        if (frequency_rc != -ECANCELED) {
+            LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
+                      frequency_rc);
+        }
     } else {
         capture_writes_note_frequency();
     }
@@ -6940,7 +6952,8 @@ controller_roll_back_refused_retune(const CaptureSettingsSnapshot* previous_capt
                                     uint32_t* center_freq_hz, const RtlRetuneProfile** profile) {
     const uint32_t kept_center_hz = previous_center_freq_hz != 0U ? previous_center_freq_hz : *center_freq_hz;
     const int restore_rc = controller_restore_refused_capture(previous_capture, kept_center_hz);
-    if (restore_rc != 0) {
+    /* A restore the session's stop refused (#963 D3) leaves the session's end to the Stop: no device failure. */
+    if (restore_rc != 0 && restore_rc != -ECANCELED) {
         controller_stop_for_unrestored_capture(kept_center_hz, restore_rc);
     }
     *center_freq_hz = kept_center_hz;

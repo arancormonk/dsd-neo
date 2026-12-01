@@ -74,6 +74,7 @@
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -82,6 +83,7 @@
 #include <dsd-neo/runtime/stream_notice_hooks.h>
 #include <errno.h>
 #include <memory>
+#include <thread>
 #include "dsd-neo/core/opts_fwd.h"
 #include "rtl_replay_device.h"
 #include "rtl_stream_test_support.h"
@@ -984,6 +986,113 @@ test_failed_rollback_stops_stream(void) {
     rig_close(r);
 }
 
+/* ---- #963 D3: a user Stop that latches inside a retune ---- */
+
+/* A Stop latched from another thread inside the frequency write numbered at_call (as counted by the dongle), as a user
+ * Stop lands while the controller retunes: that write finishes, and every USB control after it is refused. */
+struct stop_in_frequency_write {
+    rtl_device* dev = nullptr;
+    rtl_device_test_usb_dongle* dongle = nullptr;
+    int at_call = 0;
+    int rate_calls_at_latch = -1;
+    std::atomic<int> latched{0};
+    std::thread stopper;
+};
+
+void
+note_stop_in_write(rtl_device* dev, void* ctx) {
+    (void)dev;
+    static_cast<stop_in_frequency_write*>(ctx)->latched.store(1);
+}
+
+void
+stop_on_frequency_write(void* ctx, int op) {
+    auto* l = static_cast<stop_in_frequency_write*>(ctx);
+    /* Called before the op is counted. */
+    if (op != RTL_TEST_DONGLE_FREQ || l->dongle->calls[RTL_TEST_DONGLE_FREQ] + 1 != l->at_call
+        || l->stopper.joinable()) {
+        return;
+    }
+    l->rate_calls_at_latch = l->dongle->calls[RTL_TEST_DONGLE_RATE];
+    l->stopper = std::thread([l] { (void)rtl_device_stop_async(l->dev); });
+    for (int waited = 0; waited < 5000 && l->latched.load() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(l->latched.load() == 1);
+}
+
+/* Latch a Stop inside the @p nth frequency write from now on. */
+void
+arm_stop_in_frequency_write(rig& r, stop_in_frequency_write* l, int nth) {
+    l->dev = r.dev;
+    l->dongle = r.dongle.get();
+    l->at_call = r.dongle->calls[RTL_TEST_DONGLE_FREQ] + nth;
+    rtl_device_test_set_stop_latched_hook(note_stop_in_write, l);
+    r.dongle->on_op = stop_on_frequency_write;
+    r.dongle->on_op_ctx = l;
+}
+
+void
+disarm_stop_in_frequency_write(rig& r, stop_in_frequency_write* l) {
+    if (l->stopper.joinable()) {
+        l->stopper.join();
+    }
+    r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+}
+
+/* The Stop latches after the retune's frequency write took and before its changed rate is written: the retune is
+ * cancelled there. Its rate write is refused, and nothing is read back, refused or rolled back after it: no rate
+ * write, no error line, and no device failure for what is the user's Stop. */
+void
+test_stop_between_frequency_and_rate_is_the_stops(void) {
+    rig r;
+    rig_open(r, kTunerR820T);
+    stop_in_frequency_write l;
+    arm_stop_in_frequency_write(r, &l, 1);
+    const writes mark = writes_now(r);
+    dsd_input_failure_clear();
+    g_error_lines.store(0);
+    dsd_neo_log_set_tap(count_errors, nullptr);
+    const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    disarm_stop_in_frequency_write(r, &l);
+    assert(got.rc == -ECANCELED);
+    const writes w = writes_since(r, mark);
+    assert(w.freq == 1 && w.rate == 0 && w.bandwidth == 0);
+    assert(g_error_lines.load() == 0);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE);
+    rig_close(r);
+}
+
+/* A retune refused for its read-back (the rate write failed, the device still runs 1.536 MS/s) whose rollback the Stop
+ * cancels: the rollback's frequency write finishes, its rate write is refused, and the session ends as the Stop's,
+ * not as a device that could not be put back. */
+void
+test_stop_inside_the_rollback_is_the_stops(void) {
+    rig r;
+    rig_open(r, kTunerR820T);
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 1;
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value = (int)kCapture960kHz;
+    stop_in_frequency_write l;
+    arm_stop_in_frequency_write(r, &l, 2);
+    dsd_input_failure_clear();
+    const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
+    disarm_stop_in_frequency_write(r, &l);
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 0;
+    assert(got.rc != 0);
+    assert(l.rate_calls_at_latch >= 0 && r.dongle->calls[RTL_TEST_DONGLE_RATE] == l.rate_calls_at_latch);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE);
+    rig_close(r);
+}
+
 /* ---- Issue #806: the live rate chain ---- */
 
 /* An RTL-SDR that reads back 1,536,200 Hz for 1.536 MS/s (130 ppm) at the start: its chain would run a fractional
@@ -1666,6 +1775,8 @@ main(int argc, char** argv) {
         {"failed_rate_write_correction", test_failed_rate_write_correction_rolls_back},
         {"failed_rate_write_in_tolerance", test_failed_rate_write_in_tolerance_runs},
         {"failed_rate_write_refused", test_failed_rate_write_out_of_tolerance_refused},
+        {"stop_between_frequency_and_rate", test_stop_between_frequency_and_rate_is_the_stops},
+        {"stop_inside_the_rollback", test_stop_inside_the_rollback_is_the_stops},
         {"failed_rollback", test_failed_rollback_stops_stream},
         {"start_readback_refused", test_start_readback_out_of_tolerance_refused},
         {"retune_readback_refused", test_retune_readback_out_of_tolerance_refused},
