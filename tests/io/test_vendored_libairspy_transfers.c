@@ -1147,6 +1147,8 @@ expect_wedged(const char* name, airspy_device_t* dev, int rc, const char* what) 
     expect(name, airspy_is_wedged(dev) == 1, "device wedged");
 #ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     expect(name, read_counter(&g_retire_calls) >= 1, "libusb handle retired");
+#else
+    expect(name, read_counter(&g_retire_calls) == 0, "no retirement asked of a stock libusb");
 #endif
     expect(name, !airspy_is_streaming(dev), "not streaming");
     expect_late_callbacks_deliver_nothing(name);

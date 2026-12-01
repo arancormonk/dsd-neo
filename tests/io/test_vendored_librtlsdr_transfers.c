@@ -1149,6 +1149,8 @@ expect_wedged_exit(const char* name, const struct outcome* out) {
     expect(name, out->wedged == 1, "device wedged", out);
 #ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     expect(name, out->retire_calls >= 1, "libusb handle retired", out);
+#else
+    expect(name, out->retire_calls == 0, "no retirement asked of a stock libusb", out);
 #endif
     expect(name, out->late_samples == 0 && out->late_submits == 0,
            "a late callback after the wedge delivers and resubmits nothing", out);
