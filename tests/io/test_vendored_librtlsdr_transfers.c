@@ -186,6 +186,8 @@ test_free(void* p) {
 #define ENABLE_ZEROCOPY         1
 /* The drain's deadline, kept short so a lost completion ends a case in about a second. */
 #define RTLSDR_DRAIN_TIMEOUT_MS 1000
+/* and the late window past it, kept short too */
+#define RTLSDR_DRAIN_LATE_MS    100
 #define malloc                  test_malloc
 #define calloc                  test_calloc
 #define free                    test_free

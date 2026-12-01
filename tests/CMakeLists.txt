@@ -22466,8 +22466,11 @@ endfunction()
 # Linux only. The deadlines are shortened so a lost completion ends a case in about a second.
 set(_dsd_neo_usb_wedge_timing
     LIBUSB_SYNC_CONTROL_GRACE_MS=400
+    LIBUSB_SYNC_CONTROL_LATE_MS=300
     RTLSDR_DRAIN_TIMEOUT_MS=1500
+    RTLSDR_DRAIN_LATE_MS=300
     AIRSPY_DRAIN_TIMEOUT_MS=1500
+    AIRSPY_DRAIN_LATE_MS=300
 )
 if(
     CMAKE_SYSTEM_NAME STREQUAL "Linux"

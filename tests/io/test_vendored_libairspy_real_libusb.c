@@ -36,6 +36,7 @@ struct airspy_device;
 
 enum {
     kDrainMs = AIRSPY_DRAIN_TIMEOUT_MS,
+    kLateMs = AIRSPY_DRAIN_LATE_MS, /* the late window past the drain's deadline */
     kGraceMs = LIBUSB_SYNC_CONTROL_GRACE_MS,
     kCtrlTimeoutMs = 500, /* libairspy's LIBUSB_CTRL_TIMEOUT_MS */
     kWaitMs = 5000,
@@ -49,6 +50,10 @@ static const int kRetiringLibusb = 1;
 #else
 static const int kRetiringLibusb = 0;
 #endif
+
+/* Conversion filters for the setters that replace a converter */
+static const float kFilterFloat[3] = {0.25f, 0.5f, 0.25f};
+static const int16_t kFilterInt16[3] = {8192, 16384, 8192};
 
 static int g_failures;
 
@@ -179,6 +184,10 @@ expect_wedged(const char* name, struct airspy_device* dev, int rc, const char* w
     expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
     expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
     expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    expect(name, airspy_set_conversion_filter_float32(dev, kFilterFloat, 3) == AIRSPY_ERROR_WEDGED,
+           "a float filter change returns the wedge");
+    expect(name, airspy_set_conversion_filter_int16(dev, kFilterInt16, 3) == AIRSPY_ERROR_WEDGED,
+           "an int16 filter change returns the wedge");
     expect(name, airspy_set_freq(dev, 100000000u) != AIRSPY_SUCCESS, "a control fails");
     expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "close keeps the device");
     expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "a repeated close keeps it too");
@@ -353,13 +362,15 @@ slow_consumer_lost_completion(void) {
     release_consumer();
     (void)pthread_join(stopper, NULL);
     const long long took = now_ms() - start;
-    expect(name, took >= kDrainMs - 50, "the drain waited out its deadline");
-    expect(name, took < kDrainMs + 400, "a deadline counted from the stop's first cancellation, through the joins");
+    expect(name, took >= kDrainMs + kLateMs - 50, "the drain waited out its deadline and the late window");
+    expect(name, took < kDrainMs + kLateMs + 400,
+           "a deadline counted from the stop's first cancellation, through the joins");
     expect_wedged(name, dev, stop.rc, "the stop returns the wedge");
 }
 
-/* The consumer returns only after the drain's deadline, and every cancelled transfer came back meanwhile, more of them
- * than one event pass reaps: the stop's passes past the deadline take them all, and the device is healthy. */
+/* The consumer returns only after the drain's deadline, within its late window, and every cancelled transfer came back
+ * meanwhile, more of them than one event pass reaps: the stop's polls in the late window take them all, and the device
+ * is healthy. */
 static void
 slow_consumer_past_deadline(void) {
     const char* name = "slow_consumer_past_deadline";
@@ -380,7 +391,7 @@ slow_consumer_past_deadline(void) {
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
     }
-    dsd_sleep_us((uint64_t)(kDrainMs + 300) * 1000U);
+    dsd_sleep_us((uint64_t)(kDrainMs + kLateMs / 3) * 1000U); /* past the deadline, within the late window */
     release_consumer();
     (void)pthread_join(stopper, NULL);
     expect(name, stop.rc == AIRSPY_SUCCESS, "the stop succeeds");
@@ -389,20 +400,81 @@ slow_consumer_past_deadline(void) {
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
 }
 
-/* Transfers of 16 URBs, and usbfs hands back 10 per pass here: the event pass right after the stop's first cancellation
- * holds its thread past the drain's deadline, so the drain's passes past the deadline reap URBs without completing a
- * transfer. They must go on while a transfer could still be coming back in parts, and the stop is healthy. */
+/* Transfers of 16 URBs, and usbfs hands back 10 per pass here, in the second run one URB of each transfer in turn: the
+ * event pass right after the stop's first cancellation holds its thread past the drain's deadline, into the late
+ * window, so the drain's polls there reap URBs, and for a while partly reaped transfers only. They must go on until the
+ * late window ends, and the stop is healthy. */
 static void
-urb_backlog_past_deadline(void) {
-    const char* name = "urb_backlog_past_deadline";
+urb_backlog_past_deadline(int interleaved) {
+    const char* name = interleaved ? "urb_backlog_past_deadline (interleaved)" : "urb_backlog_past_deadline";
     struct airspy_device* dev = open_case(name);
     tb_set_bulk_urb_bytes(16384);
+    tb_set_urb_interleave(interleaved);
     tb_set_reap_limit(10);
     stream(name, dev);
-    tb_delay_events_after_next_bulk_cancel(kDrainMs + 300);
+    tb_delay_events_after_next_bulk_cancel(kDrainMs + kLateMs / 3);
     const int rc = airspy_stop_rx(dev);
     expect(name, rc == AIRSPY_SUCCESS, "the stop succeeds");
     expect(name, !airspy_is_wedged(dev), "the device is not wedged");
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
+}
+
+struct filter_call {
+    struct airspy_device* dev;
+    int int16;
+    int rc;
+    int done;
+};
+
+static void*
+filter_main(void* arg) {
+    struct filter_call* call = arg;
+    const int rc = call->int16 ? airspy_set_conversion_filter_int16(call->dev, kFilterInt16, 3)
+                               : airspy_set_conversion_filter_float32(call->dev, kFilterFloat, 3);
+    pthread_mutex_lock(&g_mu);
+    call->rc = rc;
+    call->done = 1;
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+/* The stream ends by itself (a resubmission refused) while the consumer is inside the application's sample callback:
+ * a filter change replaces a converter that consumer uses, so it must first join the consumer, as a start does. */
+static void
+filter_change_joins_ended_stream(int int16) {
+    const char* name = int16 ? "filter_change_joins_ended_stream (int16)" : "filter_change_joins_ended_stream (float)";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    tb_refuse_bulk_submits_after(1, LIBUSB_ERROR_IO);
+    const long long deadline = now_ms() + kWaitMs;
+    while (airspy_is_streaming(dev) && now_ms() < deadline) {
+        dsd_sleep_us(1000);
+    }
+    expect(name, !airspy_is_streaming(dev), "the stream ended by itself");
+    struct filter_call call = {dev, int16, 1, 0};
+    pthread_t setter;
+    if (pthread_create(&setter, NULL, filter_main, &call) != 0) {
+        abort();
+    }
+    dsd_sleep_us(150000);
+    pthread_mutex_lock(&g_mu);
+    const int early = call.done;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, !early, "the filter change waits for the consumer");
+    release_consumer();
+    (void)pthread_join(setter, NULL);
+    expect(name, call.rc == AIRSPY_SUCCESS, "the filter change succeeds");
+    expect(name, !airspy_is_wedged(dev), "the device is not wedged");
+    tb_allow_bulk_submits();
+    stream(name, dev);
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
 }
 
@@ -444,7 +516,10 @@ main(void) {
     }
     slow_consumer_lost_completion();
     slow_consumer_past_deadline();
-    urb_backlog_past_deadline();
+    filter_change_joins_ended_stream(0);
+    filter_change_joins_ended_stream(1);
+    urb_backlog_past_deadline(0);
+    urb_backlog_past_deadline(1);
     if (kRetiringLibusb) {
         lost_control_at_open(0);
         lost_control_at_open(1);

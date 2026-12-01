@@ -27,7 +27,7 @@ set(DSD_NEO_PATCH_SERIES
     0004-librtlsdr-bound-the-transfer-drain.patch
 )
 set(DSD_NEO_PATCH_SERIES_SHA256
-    9c4824d8034a8c4166ce7b436160ad05a4bea4104de1306918fbe20f88c799e1
+    21bc01b64c138bae9d98b9cb1b5b089b02d03b55435422ed65f9cbce98ab7f9d
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

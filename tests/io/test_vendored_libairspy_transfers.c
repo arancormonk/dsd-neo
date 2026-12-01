@@ -222,6 +222,8 @@ test_pthread_attr_destroy(pthread_attr_t* attr) {
  * stop's first cancel, through the thread joins, so it leaves a loaded machine room for a join and a late
  * cancellation (kCancelDelayMs) before a healthy drain must be done. */
 #define AIRSPY_DRAIN_TIMEOUT_MS 1500
+/* and the late window past it, kept short too */
+#define AIRSPY_DRAIN_LATE_MS    100
 #define malloc                  test_malloc
 #define calloc                  test_calloc
 #define free                    test_free
@@ -1159,6 +1161,12 @@ expect_wedged(const char* name, airspy_device_t* dev, int rc, const char* what) 
     expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
     expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
     expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    static const float kFilterFloat[3] = {0.25f, 0.5f, 0.25f};
+    static const int16_t kFilterInt16[3] = {8192, 16384, 8192};
+    expect(name, airspy_set_conversion_filter_float32(dev, kFilterFloat, 3) == AIRSPY_ERROR_WEDGED,
+           "a float filter change returns the wedge");
+    expect(name, airspy_set_conversion_filter_int16(dev, kFilterInt16, 3) == AIRSPY_ERROR_WEDGED,
+           "an int16 filter change returns the wedge");
     uint8_t board_id = 0;
     expect(name, airspy_board_id_read(dev, &board_id) != AIRSPY_SUCCESS, "a control request fails");
     expect(name, airspy_close(dev) == AIRSPY_ERROR_WEDGED, "close keeps the device");

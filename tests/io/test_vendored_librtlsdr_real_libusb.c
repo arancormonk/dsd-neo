@@ -36,6 +36,7 @@
 
 enum {
     kDrainMs = RTLSDR_DRAIN_TIMEOUT_MS,
+    kLateMs = RTLSDR_DRAIN_LATE_MS, /* the late window past the drain's deadline */
     kGraceMs = LIBUSB_SYNC_CONTROL_GRACE_MS,
     kCtrlTimeoutMs = 300, /* librtlsdr's CTRL_TIMEOUT */
     kBufNum = 8,
@@ -724,19 +725,21 @@ callback_held_before_first_cancel(void) {
     }
 }
 
-/* Transfers of 512 KiB, 32 URBs each, and usbfs hands back 26 URBs per pass: the drain's thread is held past its
- * deadline right after it cancels, so its passes past the deadline reap URBs without completing a transfer at first.
- * They must go on while a transfer could still be coming back in parts, and the stop is healthy. */
+/* Transfers of 512 KiB, 32 URBs each, and usbfs hands back 26 URBs per pass, in the second run one URB of each
+ * transfer in turn: the drain's thread is held past its deadline right after it cancels, into the late window, so its
+ * polls there reap URBs, and for a while partly reaped transfers only. They must go on until the late window ends, and
+ * the stop is healthy. */
 static void
-urb_backlog_past_deadline(void) {
-    const char* name = "urb_backlog_past_deadline";
+urb_backlog_past_deadline(int interleaved) {
+    const char* name = interleaved ? "urb_backlog_past_deadline (interleaved)" : "urb_backlog_past_deadline";
     rtlsdr_dev_t* dev = open_case(name);
     tb_set_bulk_urb_bytes(16384);
+    tb_set_urb_interleave(interleaved);
     tb_set_reap_limit(26);
     struct reader r;
     reader_start_with(&r, dev, 0, 32 * 16384);
     expect(name, reader_wait_samples(&r, 10), "samples");
-    tb_delay_events_after_next_bulk_cancel(kDrainMs + 300);
+    tb_delay_events_after_next_bulk_cancel(kDrainMs + kLateMs / 3);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
     expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
@@ -825,7 +828,8 @@ main(void) {
     late_completion_through_other_context();
     late_backlog_after_held_callback();
     callback_held_before_first_cancel();
-    urb_backlog_past_deadline();
+    urb_backlog_past_deadline(0);
+    urb_backlog_past_deadline(1);
     if (kRetiringLibusb) {
         lost_control_in_ignored_write(0);
         lost_control_in_ignored_write(1);

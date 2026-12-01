@@ -121,17 +121,17 @@ static long long shared_ll_add(shared_ll *value, long long delta)
 #define RTLSDR_DRAIN_TIMEOUT_MS 6000
 #endif
 
-/* Past that deadline the reader still takes what already came back, in
- * passes that do not wait. A pass reaps at most one backend batch (usbfs:
- * 26 URBs per handle), and without scatter-gather a transfer is one URB per
- * 16 KiB of its buffer, so a pass can reap without completing a transfer:
- * the reader allows as many passes in a row without a callback as one
- * transfer can take, plus a margin, not counting a poll a signal
- * interrupted, and at most RTLSDR_DRAIN_LATE_PASSES passes in all. */
-#define RTLSDR_URB_BYTES		16384
-#define RTLSDR_REAP_BATCH		26
-#define RTLSDR_DRAIN_IDLE_MARGIN	2
-#define RTLSDR_DRAIN_LATE_PASSES	4096
+/* Past that deadline the reader keeps taking what already came back, in
+ * polls of at most 1 ms, for this much longer and no longer, before it takes
+ * a completion as lost: its thread may have been held past the deadline
+ * while a backlog sat ready (usbfs reaps 26 URBs per handle per pass, and a
+ * transfer without scatter-gather is one URB per 16 KiB). The window is
+ * time, not passes, so traffic that keeps completing cannot stretch it. A
+ * reader held for longer than the deadline plus this window can still make
+ * a healthy device read as wedged: the limit of this bound. */
+#ifndef RTLSDR_DRAIN_LATE_MS
+#define RTLSDR_DRAIN_LATE_MS 500
+#endif
 
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
@@ -2386,8 +2386,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	int r = 0;
 	int ret = 0;
 	struct timeval tv = { 1, 0 };
-	long long deadline;
-	int late_passes, idle_passes, idle_allowed;
+	long long deadline, late_end, now;
 
 	if (!dev)
 		return -1;
@@ -2502,10 +2501,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	 * a reader held in a sample callback or descheduled after it still
 	 * gets the whole budget for its transfers to come back. */
 	deadline = rtlsdr_now_ms() + RTLSDR_DRAIN_TIMEOUT_MS;
-	idle_allowed = (int)((dev->xfer_buf_len +
-			      (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH) - 1) /
-			     (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH)) +
-		       RTLSDR_DRAIN_IDLE_MARGIN;
+	late_end = deadline + RTLSDR_DRAIN_LATE_MS;
 
 	/* Whatever ended the stream, wait for every transfer's callback
 	 * (and for every callback to finish) before freeing anything: libusb
@@ -2514,22 +2510,22 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	 * thread may have resubmitted just before it saw CANCELING; a
 	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 	 * Event errors here are not the stream's: the first error is kept.
-	 * Past the deadline a completion is taken as lost for good, after the
-	 * passes that take whatever already came back (the reader may have
-	 * been descheduled past the deadline). */
-	late_passes = 0;
-	idle_passes = 0;
+	 * A completion is taken as lost for good at the end of the late
+	 * window past the deadline (the reader may have been descheduled
+	 * past the deadline while its transfers came back). */
 	while (shared_load(&dev->xfer_outstanding) > 0 ||
 	       shared_load(&dev->cb_active) > 0) {
 		struct timeval poll_tv;
 		long long left;
-		int before;
 
 		if (rtlsdr_is_wedged(dev))
 			break;
-		left = deadline - rtlsdr_now_ms();
-		if (left < 0)
-			left = 0;
+		now = rtlsdr_now_ms();
+		if (now >= late_end)
+			break;
+		left = deadline - now;
+		if (left < 1)
+			left = 1;	/* the late window: polls of 1 ms */
 		if (left > 1000)
 			left = 1000;
 		poll_tv.tv_sec = (long)(left / 1000);
@@ -2540,22 +2536,10 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 #ifdef _WIN32
 		Sleep(1);
 #endif
-		before = shared_load(&dev->xfer_outstanding) +
-			 shared_load(&dev->cb_active);
 		r = libusb_handle_events_timeout_completed(dev->ctx, &poll_tv, NULL);
 		/* a poll that keeps failing must not spin */
 		if (r < 0)
 			rtlsdr_sleep_ms();
-		if (!left) {
-			if (shared_load(&dev->xfer_outstanding) +
-			    shared_load(&dev->cb_active) < before)
-				idle_passes = 0;
-			else if (r != LIBUSB_ERROR_INTERRUPTED &&
-				 ++idle_passes > idle_allowed)
-				break;
-			if (++late_passes >= RTLSDR_DRAIN_LATE_PASSES)
-				break;
-		}
 	}
 
 	if (shared_load(&dev->xfer_outstanding) > 0 ||

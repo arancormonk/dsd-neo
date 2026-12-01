@@ -115,18 +115,18 @@ static long long shared_ll_add(shared_ll* value, long long delta)
 #define AIRSPY_DRAIN_TIMEOUT_MS 6000
 #endif
 
-/* Past that deadline the drain still takes what already came back, in
- * passes that do not wait. A pass reaps at most one backend batch (usbfs:
- * 26 URBs per handle), and without scatter-gather a transfer is one URB per
- * 16 KiB of its buffer, so a pass can reap without completing a transfer
- * (URBs of several transfers come back interleaved): the drain allows as
- * many passes in a row without a callback as one transfer can take, plus a
- * margin, not counting a poll a signal interrupted, and at most
- * AIRSPY_DRAIN_LATE_PASSES passes in all. */
-#define AIRSPY_URB_BYTES 16384
-#define AIRSPY_REAP_BATCH 26
-#define AIRSPY_DRAIN_IDLE_MARGIN 2
-#define AIRSPY_DRAIN_LATE_PASSES 4096
+/* Past that deadline the drain keeps taking what already came back, in
+ * polls of at most 1 ms, for this much longer and no longer, before it takes
+ * a completion as lost: the thread that handles events may have been held
+ * past the deadline while a backlog sat ready (usbfs reaps 26 URBs per
+ * handle per pass, interleaved across transfers, and a transfer without
+ * scatter-gather is one URB per 16 KiB). The window is time, not passes, so
+ * traffic that keeps completing cannot stretch it. A thread held for longer
+ * than the deadline plus this window can still make a healthy device read
+ * as wedged: the limit of this bound. */
+#ifndef AIRSPY_DRAIN_LATE_MS
+#define AIRSPY_DRAIN_LATE_MS 500
+#endif
 
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
@@ -808,22 +808,17 @@ static void* transfer_threadproc(void* arg)
  * before anything frees or resubmits a transfer. Each pass cancels again, in
  * case a callback on another thread resubmitted before it saw the stop; a
  * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND. At the
- * deadline (AIRSPY_DRAIN_TIMEOUT_MS from the stop's first cancellation) a
- * completion is taken as lost for good, after the passes that take whatever
- * already came back while the threads were joined: the device is wedged and
- * kept, and AIRSPY_ERROR_WEDGED returned. */
+ * end of the late window (AIRSPY_DRAIN_LATE_MS past the deadline, itself
+ * AIRSPY_DRAIN_TIMEOUT_MS from the stop's first cancellation) a completion is
+ * taken as lost for good: the device is wedged and kept, and
+ * AIRSPY_ERROR_WEDGED returned. The drain makes at least one poll, so what
+ * came back while slow joins outlasted the window is still taken. */
 static int wait_for_transfers(airspy_device_t* device, long long deadline)
 {
 	struct timeval timeout;
-	long long left;
-	int late_passes = 0;
-	int idle_passes = 0;
-	int idle_allowed;
-	int before;
-	int r;
-
-	idle_allowed = (int)((device->buffer_size + (AIRSPY_URB_BYTES * AIRSPY_REAP_BATCH) - 1) /
-		(AIRSPY_URB_BYTES * AIRSPY_REAP_BATCH)) + AIRSPY_DRAIN_IDLE_MARGIN;
+	long long left, now;
+	long long late_end = deadline + AIRSPY_DRAIN_LATE_MS;
+	int polled = 0;
 
 	while (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0)
 	{
@@ -831,10 +826,15 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 		{
 			break;
 		}
-		left = deadline - airspy_now_ms();
-		if (left < 0)
+		now = airspy_now_ms();
+		if (polled && now >= late_end)
 		{
-			left = 0;
+			break;
+		}
+		left = deadline - now;
+		if (left < 1)
+		{
+			left = now < late_end ? 1 : 0;
 		}
 		if (left > 500)
 		{
@@ -844,28 +844,12 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 		timeout.tv_usec = (long)(left % 1000) * 1000;
 
 		cancel_transfers(device);
-		before = shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active);
-		r = libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
-		if (r < 0)
+		if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
 		{
 			/* a poll that keeps failing must not spin */
 			airspy_sleep_ms();
 		}
-		if (left == 0)
-		{
-			if (shared_load(&device->transfers_outstanding) + shared_load(&device->callbacks_active) < before)
-			{
-				idle_passes = 0;
-			}
-			else if (r != LIBUSB_ERROR_INTERRUPTED && ++idle_passes > idle_allowed)
-			{
-				break;
-			}
-			if (++late_passes >= AIRSPY_DRAIN_LATE_PASSES)
-			{
-				break;
-			}
-		}
+		polled = 1;
 	}
 
 	if (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0 || device_wedged(device))
@@ -2132,9 +2116,30 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
 	{
+		int result;
+
+		/* a wedge first: a stream that a control wedge ended has not
+		 * joined its consumer, which may still use the converter */
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
+
 		if (shared_load(&device->streaming))
 		{
 			return AIRSPY_ERROR_BUSY;
+		}
+
+		/* A stream that ended by itself is reaped first, as
+		 * airspy_start_rx() does: its consumer may still use the
+		 * converter replaced below. */
+		if (!shared_load(&device->stop_requested))
+		{
+			result = reap_ended_stream(device);
+			if (result != AIRSPY_SUCCESS)
+			{
+				return result;
+			}
 		}
 
 		iqconverter_float_free(device->cnv_f);
@@ -2145,9 +2150,30 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
 	{
+		int result;
+
+		/* a wedge first: a stream that a control wedge ended has not
+		 * joined its consumer, which may still use the converter */
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
+
 		if (shared_load(&device->streaming))
 		{
 			return AIRSPY_ERROR_BUSY;
+		}
+
+		/* A stream that ended by itself is reaped first, as
+		 * airspy_start_rx() does: its consumer may still use the
+		 * converter replaced below. */
+		if (!shared_load(&device->stop_requested))
+		{
+			result = reap_ended_stream(device);
+			if (result != AIRSPY_SUCCESS)
+			{
+				return result;
+			}
 		}
 
 		iqconverter_int16_free(device->cnv_i);

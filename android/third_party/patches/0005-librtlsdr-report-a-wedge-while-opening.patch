@@ -22,10 +22,10 @@ wedge.
 Applies on top of 0004-librtlsdr-bound-the-transfer-drain.patch.
 
 diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
-index cbee3ed..41582ca 100644
+index b0bfbab..cf497d8 100644
 --- a/include/rtl-sdr.h
 +++ b/include/rtl-sdr.h
-@@ -419,6 +419,14 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
+@@ -421,6 +421,14 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
  #define RTLSDR_HAS_WEDGE_QUERY 1
  RTLSDR_API int rtlsdr_is_wedged(rtlsdr_dev_t *dev);
  
@@ -41,7 +41,7 @@ index cbee3ed..41582ca 100644
   * Enable or disable the bias tee on GPIO PIN 0.
   *
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 3e9e02b..b06415c 100644
+index 4f41ca3..642ce04 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -1821,6 +1821,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)

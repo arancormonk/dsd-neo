@@ -411,7 +411,9 @@ RTLSDR_API int rtlsdr_cancel_async(rtlsdr_dev_t *dev);
  * from a transfer of that very call, whatever its writes reported. Its
  * memory, libusb handle and context are kept for the life of the process:
  * rtlsdr_close() returns -ETIMEDOUT without powering it down or freeing it,
- * and the pointer stays valid for this query.
+ * and the pointer stays valid for this query. A reader held for longer than
+ * its drain's deadline plus the late window can still make a healthy device
+ * read as wedged.
  *
  * \param dev the device handle given by rtlsdr_open(), or NULL
  * \return 1 if wedged, 0 otherwise or for NULL

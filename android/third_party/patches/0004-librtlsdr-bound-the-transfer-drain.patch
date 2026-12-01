@@ -13,14 +13,14 @@ the state, so a reader held in a sample callback or descheduled after a
 stop still gets the whole budget for its transfers to come back. Each poll
 waits at most the time left, at most 1 s, as a valid timeval (a whole
 second goes in tv_sec: libusb refuses a tv_usec of 1000000). Past the
-deadline the reader still takes what already came back, in passes that do
-not wait. A pass reaps at most one backend batch (usbfs: 26 URBs per
-handle), and without scatter-gather a transfer is one URB per 16 KiB of its
-buffer, so a pass can reap without completing a transfer: the reader allows
-as many passes in a row without a callback as one transfer of its buffer
-size can take, plus two, not counting a poll a signal interrupted, and at
-most RTLSDR_DRAIN_LATE_PASSES (4096) in all. A drain that misses the
-deadline, or
+deadline the reader keeps taking what already came back, in polls of at
+most 1 ms, for one fixed late window (RTLSDR_DRAIN_LATE_MS, 500 ms) counted
+from the deadline, and stops as soon as every transfer is back: it may have
+been held past the deadline while a backlog sat ready (usbfs reaps 26 URBs
+per handle per pass, and a transfer without scatter-gather is one URB per
+16 KiB). The window is time, not passes, so traffic cannot stretch it. The
+limit: a reader held for longer than the deadline plus the window can still
+make a healthy device read as wedged. A drain that misses that, or
 finds the libusb handle retired (a control transfer that missed its own
 deadline, with the vendored Android libusb), wedges the device: nothing is
 freed, the handle is retired where libusb can (LIBUSB_HAS_RETIRE_DEVICE_HANDLE),
@@ -75,7 +75,7 @@ Applies on top of 0003-librtlsdr-account-for-every-transfer.patch, with or
 without 0001-librtlsdr-add-rtlsdr_open_fd.patch.
 
 diff --git a/include/rtl-sdr.h b/include/rtl-sdr.h
-index 6f75802..cbee3ed 100644
+index 6f75802..b0bfbab 100644
 --- a/include/rtl-sdr.h
 +++ b/include/rtl-sdr.h
 @@ -378,7 +378,9 @@ RTLSDR_API int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, v
@@ -89,7 +89,7 @@ index 6f75802..cbee3ed 100644
   */
  RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
  				 rtlsdr_read_async_cb_t cb,
-@@ -389,17 +391,41 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
+@@ -389,17 +391,43 @@ RTLSDR_API int rtlsdr_read_async(rtlsdr_dev_t *dev,
  /*!
   * Cancel all pending asynchronous operations on the device.
   *
@@ -113,7 +113,9 @@ index 6f75802..cbee3ed 100644
 + * from a transfer of that very call, whatever its writes reported. Its
 + * memory, libusb handle and context are kept for the life of the process:
 + * rtlsdr_close() returns -ETIMEDOUT without powering it down or freeing it,
-+ * and the pointer stays valid for this query.
++ * and the pointer stays valid for this query. A reader held for longer than
++ * its drain's deadline plus the late window can still make a healthy device
++ * read as wedged.
 + *
 + * \param dev the device handle given by rtlsdr_open(), or NULL
 + * \return 1 if wedged, 0 otherwise or for NULL
@@ -132,7 +134,7 @@ index 6f75802..cbee3ed 100644
   */
  RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
  
-@@ -409,7 +435,8 @@ RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
+@@ -409,7 +437,8 @@ RTLSDR_API int rtlsdr_set_bias_tee(rtlsdr_dev_t *dev, int on);
   * \param dev the device handle given by rtlsdr_open()
   * \param gpio the gpio pin to configure as a Bias T control.
   * \param on  1 for Bias T on. 0 for Bias T off.
@@ -143,7 +145,7 @@ index 6f75802..cbee3ed 100644
  RTLSDR_API int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on);
  
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 5aa1bae..3e9e02b 100644
+index 5aa1bae..4f41ca3 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -64,6 +64,18 @@ static void shared_add(shared_int *value, int delta)
@@ -196,17 +198,17 @@ index 5aa1bae..3e9e02b 100644
 +#define RTLSDR_DRAIN_TIMEOUT_MS 6000
  #endif
  
-+/* Past that deadline the reader still takes what already came back, in
-+ * passes that do not wait. A pass reaps at most one backend batch (usbfs:
-+ * 26 URBs per handle), and without scatter-gather a transfer is one URB per
-+ * 16 KiB of its buffer, so a pass can reap without completing a transfer:
-+ * the reader allows as many passes in a row without a callback as one
-+ * transfer can take, plus a margin, not counting a poll a signal
-+ * interrupted, and at most RTLSDR_DRAIN_LATE_PASSES passes in all. */
-+#define RTLSDR_URB_BYTES		16384
-+#define RTLSDR_REAP_BATCH		26
-+#define RTLSDR_DRAIN_IDLE_MARGIN	2
-+#define RTLSDR_DRAIN_LATE_PASSES	4096
++/* Past that deadline the reader keeps taking what already came back, in
++ * polls of at most 1 ms, for this much longer and no longer, before it takes
++ * a completion as lost: its thread may have been held past the deadline
++ * while a backlog sat ready (usbfs reaps 26 URBs per handle per pass, and a
++ * transfer without scatter-gather is one URB per 16 KiB). The window is
++ * time, not passes, so traffic that keeps completing cannot stretch it. A
++ * reader held for longer than the deadline plus this window can still make
++ * a healthy device read as wedged: the limit of this bound. */
++#ifndef RTLSDR_DRAIN_LATE_MS
++#define RTLSDR_DRAIN_LATE_MS 500
++#endif
 +
 +/* milliseconds on a monotonic clock */
 +#ifdef _WIN32
@@ -880,13 +882,13 @@ index 5aa1bae..3e9e02b 100644
 +	 * its last touch of it. */
 +	while (RTLSDR_INACTIVE != async_state(dev))
 +		rtlsdr_sleep_ms();
-+
+ 
 +	/* A wedged device is kept, never closed: a transfer of it that never
 +	 * came back may still complete into its memory. Checked again after
 +	 * every step that does USB I/O, before the first that frees. */
 +	if (rtlsdr_is_wedged(dev))
 +		return rtlsdr_keep(dev, "close");
- 
++
 +	if (!shared_load(&dev->dev_lost))
  		rtlsdr_deinit_baseband(dev);
 -	}
@@ -997,12 +999,11 @@ index 5aa1bae..3e9e02b 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2035,15 +2368,20 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2035,15 +2368,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  	int r = 0;
  	int ret = 0;
  	struct timeval tv = { 1, 0 };
-+	long long deadline;
-+	int late_passes, idle_passes, idle_allowed;
++	long long deadline, late_end, now;
  
  	if (!dev)
  		return -1;
@@ -1021,7 +1022,7 @@ index 5aa1bae..3e9e02b 100644
  
  	dev->cb = cb;
  	dev->cb_ctx = ctx;
-@@ -2063,7 +2401,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2063,7 +2400,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		/* nothing was submitted: release what was allocated and
  		 * report the failure instead of filling NULL transfers */
  		_rtlsdr_free_async_buffers(dev);
@@ -1030,7 +1031,7 @@ index 5aa1bae..3e9e02b 100644
  		return r;
  	}
  
-@@ -2096,16 +2434,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2096,16 +2433,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			shared_add(&dev->xfer_outstanding,
  				   -(int)(dev->xfer_buf_num - i));
  			ret = r;
@@ -1054,7 +1055,7 @@ index 5aa1bae..3e9e02b 100644
  		if (r < 0) {
  			/*fprintf(stderr, "handle_events returned: %d\n", r);*/
  			if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal */
-@@ -2120,55 +2461,112 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2120,55 +2460,97 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		 * resubmit once CANCELING) is seen with that cancel. */
  		if (!shared_load(&dev->xfer_submitting) &&
  		    !shared_load(&dev->xfer_outstanding) &&
@@ -1085,10 +1086,7 @@ index 5aa1bae..3e9e02b 100644
 +	 * a reader held in a sample callback or descheduled after it still
 +	 * gets the whole budget for its transfers to come back. */
 +	deadline = rtlsdr_now_ms() + RTLSDR_DRAIN_TIMEOUT_MS;
-+	idle_allowed = (int)((dev->xfer_buf_len +
-+			      (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH) - 1) /
-+			     (RTLSDR_URB_BYTES * RTLSDR_REAP_BATCH)) +
-+		       RTLSDR_DRAIN_IDLE_MARGIN;
++	late_end = deadline + RTLSDR_DRAIN_LATE_MS;
  
  	/* Whatever ended the stream, wait for every transfer's callback
 -	 * before freeing anything: libusb calls a cancelled transfer back
@@ -1105,22 +1103,22 @@ index 5aa1bae..3e9e02b 100644
 +	 * thread may have resubmitted just before it saw CANCELING; a
 +	 * transfer that is not in flight only returns LIBUSB_ERROR_NOT_FOUND.
 +	 * Event errors here are not the stream's: the first error is kept.
-+	 * Past the deadline a completion is taken as lost for good, after the
-+	 * passes that take whatever already came back (the reader may have
-+	 * been descheduled past the deadline). */
-+	late_passes = 0;
-+	idle_passes = 0;
++	 * A completion is taken as lost for good at the end of the late
++	 * window past the deadline (the reader may have been descheduled
++	 * past the deadline while its transfers came back). */
 +	while (shared_load(&dev->xfer_outstanding) > 0 ||
 +	       shared_load(&dev->cb_active) > 0) {
 +		struct timeval poll_tv;
 +		long long left;
-+		int before;
 +
 +		if (rtlsdr_is_wedged(dev))
 +			break;
-+		left = deadline - rtlsdr_now_ms();
-+		if (left < 0)
-+			left = 0;
++		now = rtlsdr_now_ms();
++		if (now >= late_end)
++			break;
++		left = deadline - now;
++		if (left < 1)
++			left = 1;	/* the late window: polls of 1 ms */
 +		if (left > 1000)
 +			left = 1000;
 +		poll_tv.tv_sec = (long)(left / 1000);
@@ -1133,24 +1131,12 @@ index 5aa1bae..3e9e02b 100644
  #endif
 -		r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
 -#ifndef _WIN32
-+		before = shared_load(&dev->xfer_outstanding) +
-+			 shared_load(&dev->cb_active);
 +		r = libusb_handle_events_timeout_completed(dev->ctx, &poll_tv, NULL);
  		/* a poll that keeps failing must not spin */
  		if (r < 0)
 -			usleep(1000);
 -#endif
 +			rtlsdr_sleep_ms();
-+		if (!left) {
-+			if (shared_load(&dev->xfer_outstanding) +
-+			    shared_load(&dev->cb_active) < before)
-+				idle_passes = 0;
-+			else if (r != LIBUSB_ERROR_INTERRUPTED &&
-+				 ++idle_passes > idle_allowed)
-+				break;
-+			if (++late_passes >= RTLSDR_DRAIN_LATE_PASSES)
-+				break;
-+		}
  	}
  
 -	_rtlsdr_free_async_buffers(dev);
@@ -1194,7 +1180,7 @@ index 5aa1bae..3e9e02b 100644
  }
  
  int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
-@@ -2176,12 +2574,14 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
+@@ -2176,12 +2558,14 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -1214,7 +1200,7 @@ index 5aa1bae..3e9e02b 100644
  
  	/* if called while in pending state, change the state forcefully */
  #if 0
-@@ -2228,10 +2628,15 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
+@@ -2228,10 +2612,15 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
  	if (!dev)
  		return -1;
  
