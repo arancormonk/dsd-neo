@@ -5,7 +5,7 @@ This package bundles librtlsdr, the osmocom rtl-sdr library (GPL-2.0-or-later;
 the license text is librtlsdr-GPL-2.0-or-later.txt next to this file). It is
 built from rtl-sdr v2.0.3, commit 797f8143266d983c56d8f35d2d442527529dd8a5
 (https://github.com/arancormonk/rtl-sdr, a mirror of
-https://gitea.osmocom.org/sdr/rtl-sdr), with two changes made by the dsd-neo
+https://gitea.osmocom.org/sdr/rtl-sdr), with three changes made by the dsd-neo
 project:
 
 - 0002-librtlsdr-check-async-buffer-allocation.patch: the async reader checks
@@ -14,6 +14,10 @@ project:
 - 0003-librtlsdr-account-for-every-transfer.patch: the async reader counts the
   USB transfers libusb owns, returns -1 once none is left, and frees nothing
   until every transfer has been called back.
+- 0004-librtlsdr-bound-the-transfer-drain.patch: the async reader waits at most
+  six seconds from a stop for those callbacks; a device whose transfer never
+  came back is kept for the life of the process with no further USB I/O, and
+  the reader and close report it with -ETIMEDOUT.
 
-Both patch files are part of the dsd-neo source, in
+All three patch files are part of the dsd-neo source, in
 android/third_party/patches/; tools/usb_dependency_patches.sh applies them.

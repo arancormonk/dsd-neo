@@ -636,6 +636,7 @@
       "name": "libusb Android snapshot",
       "paths": [
         "android/third_party/libusb/",
+        "android/third_party/patches/0001-libusb-bound-the-synchronous-control-wait.patch",
         "LICENSES/libusb-android-NOTICES.txt"
       ],
       "distribution": [
@@ -651,7 +652,7 @@
         "android/third_party/libusb/COPYING",
         "LICENSES/libusb-android-NOTICES.txt"
       ],
-      "assessment": "Library-only Linux USBFS/POSIX snapshot of release 1.0.30, linked statically into the Android app. The APK carries its COPYING as licenses/libusb-LGPL-2.1-or-later.txt and LICENSES/libusb-android-NOTICES.txt, the header of every compiled file and included header up to its license text and the upstream AUTHORS file, as licenses/libusb-android-NOTICES.txt.",
+      "assessment": "Library-only Linux USBFS/POSIX snapshot of release 1.0.30, linked statically into the Android app, with a project patch that bounds the synchronous control-transfer wait and retires a device handle whose transfer never came back. The APK carries its COPYING as licenses/libusb-LGPL-2.1-or-later.txt and LICENSES/libusb-android-NOTICES.txt, the header of every compiled file and included header up to its license text and the upstream AUTHORS file, as licenses/libusb-android-NOTICES.txt.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
@@ -675,6 +676,8 @@
         "android/third_party/patches/0001-librtlsdr-add-rtlsdr_open_fd.patch",
         "android/third_party/patches/0002-librtlsdr-check-async-buffer-allocation.patch",
         "android/third_party/patches/0003-librtlsdr-account-for-every-transfer.patch",
+        "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
+        "android/third_party/patches/0005-librtlsdr-report-a-wedge-while-opening.patch",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
       "distribution": [
@@ -712,6 +715,7 @@
       "paths": [
         "android/third_party/patches/0002-librtlsdr-check-async-buffer-allocation.patch",
         "android/third_party/patches/0003-librtlsdr-account-for-every-transfer.patch",
+        "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
         "packaging/librtlsdr-PATCHES.txt",
         "tools/usb_dependency_patches.sh",
         "vcpkg-ports/rtlsdr/",
@@ -732,14 +736,14 @@
         "packaging/librtlsdr-PATCHES.txt",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
-      "assessment": "Pinned 2.0.3 built for the Windows, AppImage and macOS releases with project patches 0002 and 0003, the library sources only (librtlsdr.c and the five tuner drivers). Each ships the GPL text as licenses/librtlsdr-GPL-2.0-or-later.txt, a note naming the patches (licenses/librtlsdr-PATCHES.txt) and LICENSES/librtlsdr-NOTICES.txt, the holder lines of every compiled source and included header from the pinned commit (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower Integrated Technology Inc and Mauro Carvalho Chehab), as licenses/librtlsdr-NOTICES.txt. Corresponding source remains open (CORRESPONDING-SOURCE).",
+      "assessment": "Pinned 2.0.3 built for the Windows, AppImage and macOS releases with project patches 0002, 0003 and 0004, the library sources only (librtlsdr.c and the five tuner drivers). Each ships the GPL text as licenses/librtlsdr-GPL-2.0-or-later.txt, a note naming the patches (licenses/librtlsdr-PATCHES.txt) and LICENSES/librtlsdr-NOTICES.txt, the holder lines of every compiled source and included header from the pinned commit (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower Integrated Technology Inc and Mauro Carvalho Chehab), as licenses/librtlsdr-NOTICES.txt. Corresponding source remains open (CORRESPONDING-SOURCE).",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
       "review_date": "2026-11-18",
       "notice_sha256": {
         "android/third_party/librtlsdr/COPYING": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
-        "packaging/librtlsdr-PATCHES.txt": "ac421aea8ffd8e777ce8e1d1132906b75db5404d19c0da61abb8da450942dbfb",
+        "packaging/librtlsdr-PATCHES.txt": "7185fe1c25ad84a846700e3fe61f349799e39d035b3297eba25aa6fddc575ce5",
         "LICENSES/librtlsdr-NOTICES.txt": "e78e85b444c0528624bccf368480145f432e26da649e0d584132ceb0f167863f"
       },
       "windows_release": {
@@ -770,6 +774,7 @@
       "paths": [
         "android/third_party/libairspy/",
         "android/third_party/patches/0001-libairspy-wait-for-cancelled-transfers.patch",
+        "android/third_party/patches/0002-libairspy-bound-the-transfer-drain.patch",
         "vcpkg-ports/airspy/"
       ],
       "distribution": [
@@ -787,7 +792,7 @@
       "notices": [
         "android/third_party/libairspy/LICENSE"
       ],
-      "assessment": "Pinned library with complete source-header copyrights and both upstream licenses; the Android copy and the Windows, AppImage and macOS release builds carry a transfer-teardown patch.",
+      "assessment": "Pinned library with complete source-header copyrights and both upstream licenses; the Android copy and the Windows, AppImage and macOS release builds carry two transfer-teardown patches.",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",

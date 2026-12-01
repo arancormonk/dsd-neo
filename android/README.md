@@ -2446,8 +2446,8 @@ they came from.
 
 The `*-librtlsdr-*` patches in `third_party/patches/` are already applied to the
 vendored copy, in order; they are kept as files so the delta stays reviewable and can be re-applied
-when the snapshot is refreshed. The desktop release packages (Windows, AppImage, macOS) apply `0002`
-and `0003` to the same pinned upstream source, so those two files have a second consumer; see
+when the snapshot is refreshed. The desktop release packages (Windows, AppImage, macOS) apply `0002`,
+`0003` and `0004` to the same pinned upstream source, so those three files have a second consumer; see
 "Patches the desktop releases share" below.
 
 - `0001-librtlsdr-add-rtlsdr_open_fd.patch` adds `rtlsdr_open_fd()` and splits the
@@ -2467,6 +2467,18 @@ and `0003` to the same pinned upstream source, so those two files have a second 
   device is lost while the reader drains.
   `VENDORED_LIBRTLSDR_TRANSFERS` (a desktop test) completes, fails and cancels
   transfers from a second thread.
+- `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that drain: usbfs drops
+  a completion whose copy to user memory faults, so a transfer may never come
+  back. `RTLSDR_DRAIN_TIMEOUT_MS` (6 s) after the stop, or at once when libusb
+  retired the handle, the device is wedged: nothing is freed, no further USB
+  I/O reaches it, `rtlsdr_read_async()` and `rtlsdr_close()` return `-ETIMEDOUT`
+  (close keeps the device, unpowered-down) and `rtlsdr_is_wedged()` says so. It
+  also stops "no transfer left" from marking the device lost, marks a
+  `NO_DEVICE` resubmission lost, and makes the shared state atomic.
+- `0005-librtlsdr-report-a-wedge-while-opening.patch` (Android only, like `0001`)
+  makes `rtlsdr_open()` and `rtlsdr_open_fd()` return `-ETIMEDOUT`, keeping the
+  device, when a control of the open never came back.
+  `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004` and `0005` on the real libusb core.
 
 To move to a newer librtlsdr:
 
@@ -2478,9 +2490,23 @@ cd /tmp/rtlsdr && for p in <repo>/android/third_party/patches/*-librtlsdr-*.patc
 # regenerate the patches against the new baseline, and update the table above
 ```
 
-### The libairspy patch
+### The libusb patch
 
-`0001-libairspy-wait-for-cancelled-transfers.patch` is already applied to the
+`0001-libusb-bound-the-synchronous-control-wait.patch` is already applied to the
+vendored copy (its `config.h` is upstream's `android/config.h`). A synchronous
+control transfer waits at most its timeout plus `LIBUSB_SYNC_CONTROL_GRACE_MS`
+(6 s); one that never came back is abandoned and kept, and its handle retired
+with `libusb_retire_device_handle()`: no further transfer or backend call, out of
+the poll set, and kept by `libusb_close()` and `libusb_exit()`. The config also
+turns on monotonic condition waits. `VENDORED_LIBUSB_RETIRE` builds the core for
+the host over a test backend (`tests/io/usb_test_backend.c`); to move to a newer
+libusb, apply the patch to the new tag, copy the files over and update the upstream
+hashes in `tests/tools/test_airspy_packaging.py`.
+
+### The libairspy patches
+
+`0001-libairspy-wait-for-cancelled-transfers.patch` and
+`0002-libairspy-bound-the-transfer-drain.patch` are already applied to the
 vendored copy, like the librtlsdr ones.
 
 - It makes the device count the transfers libusb owns. A stop cancels them and
@@ -2494,6 +2520,11 @@ vendored copy, like the librtlsdr ones.
   atomic too, since the library's own threads share them.
   `VENDORED_LIBAIRSPY_TRANSFERS` (a desktop test) drives the library's threads
   against a stub libusb whose cancellations call back late.
+- `0002` bounds that wait at `AIRSPY_DRAIN_TIMEOUT_MS` (6 s) once the threads are
+  joined: a device whose transfer never came back is kept with no further USB
+  I/O, and stop, close, start, a packing change and the open return
+  `AIRSPY_ERROR_WEDGED` (`airspy_is_wedged()`). `VENDORED_LIBAIRSPY_REAL_LIBUSB`
+  runs it on the real libusb core.
 
 To move to a newer libairspy:
 
@@ -2510,8 +2541,9 @@ cd /tmp/airspy && for p in <repo>/android/third_party/patches/*-libairspy-*.patc
 
 The Windows ZIP, the Linux AppImage and the macOS DMG build libairspy and
 librtlsdr from the pinned upstream sources with the same patch files:
-`0001-libairspy-*` and librtlsdr's `0002` and `0003` (`0001` adds the
-Android-only open path). `tools/usb_dependency_patches.sh` names that series and
+libairspy's `0001` and `0002` and librtlsdr's `0002`, `0003` and `0004` (`0001` and
+`0005` change the Android-only open path), against vcpkg's or the system libusb,
+without the vendored libusb patch. `tools/usb_dependency_patches.sh` names that series and
 applies it; the vcpkg overlays in `vcpkg-ports/airspy` and `vcpkg-ports/rtlsdr`
 list it with its SHA-256, and the AppImage and macOS jobs key their dependency
 caches on it.
