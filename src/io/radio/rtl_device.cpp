@@ -8794,8 +8794,8 @@ rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl
     int last_rc = -1;
     int used_attempts = 0;
     for (int i = 0; i < attempts; i++) {
-        /* A stop latched, or the handle was retired, since the last attempt (#963 D3): no retry, and no warning. */
-        if (i > 0 && rtl_usb_admitted_control_cancelled()) {
+        /* A stop latched, or the handle was retired, before this attempt (#963 D3): no write, and no warning. */
+        if (rtl_usb_admitted_control_cancelled()) {
             last_rc = -ECANCELED;
             break;
         }
@@ -8815,6 +8815,10 @@ rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl
 
     if (out_attempts) {
         *out_attempts = used_attempts;
+    }
+    /* One that latched during the last attempt ends the control the same way: its caller starts no rollback. */
+    if (rtl_usb_admitted_control_cancelled()) {
+        return -ECANCELED;
     }
     return (last_rc < 0) ? last_rc : -1;
 }
@@ -8989,8 +8993,8 @@ rtl_usb_change_gain(struct rtl_device* dev, int gain, int digital_agc, int* out_
     dev->gain = previous_gain;
     dev->digital_agc_wanted = previous_digital_agc;
     if (rc == -ECANCELED) {
-        /* The session's stop came between attempts (#963 D3): no USB write to roll back with, and what the first
-         * attempt left is unknown. */
+        /* The session's stop latched, or the handle was retired, during the change, its last attempt included
+         * (#963 D3): no USB write to roll back with, and what the attempts left is unknown. */
         dev->gain_state_unknown = 1;
         rtl_usb_effective_note_gain(dev);
         return rc;

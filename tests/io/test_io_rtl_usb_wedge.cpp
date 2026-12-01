@@ -423,6 +423,48 @@ test_retry_loop_stops_at_the_latch(void) {
     rig_close(r);
 }
 
+/* The stop latches during the last of the policy's ten gain attempts, which fails: the change is cancelled, not a
+ * failure to roll back from. No rollback writes after the latch, the gain reads as unknown, and nothing is logged. */
+struct latch_on_last_gain {
+    latch_in_op latch;
+    int gain_ops = 0;
+    int last = 0;
+};
+
+void
+latch_on_last_gain_write(void* ctx, int op) {
+    auto* l = static_cast<latch_on_last_gain*>(ctx);
+    if (op != RTL_TEST_DONGLE_GAIN || ++l->gain_ops != l->last || l->latch.stopper.joinable()) {
+        return;
+    }
+    latch_in_op* latch = &l->latch;
+    latch->stopper = std::thread([latch] { (void)rtl_device_stop_async(latch->dev); });
+    wait_until([latch] { return latch->latched.load() != 0; });
+}
+
+void
+test_latch_in_the_last_gain_attempt_rolls_nothing_back(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_gain(r.dev, 240) == 0);
+    assert(rtl_device_test_usb_gain_unknown(r.dev) == 0);
+    r.dongle->gain.gain_fault.fail_from_call = 1;
+    latch_on_last_gain l;
+    l.latch.dev = r.dev;
+    l.last = 10;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l.latch);
+    r.dongle->on_op = latch_on_last_gain_write;
+    r.dongle->on_op_ctx = &l;
+    assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
+    l.latch.stopper.join();
+    r.dongle->on_op = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(l.gain_ops == l.last);
+    assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
+    assert(r.posted.count.load() == 0 && errors_take().empty());
+    rig_close(r);
+}
+
 /* r3 #10: after stop and start, the old stop's latch is gone: a reader that then gives up for good ends the session as
  * the receiver's, which a user Stop would have kept silent. */
 void
@@ -709,6 +751,7 @@ main(void) {
     test_reader_applies_the_usb_role();
     test_stop_latch_closes_controls();
     test_retry_loop_stops_at_the_latch();
+    test_latch_in_the_last_gain_attempt_rolls_nothing_back();
     test_restart_then_wedge_is_the_receivers();
     test_user_stop_finds_a_wedge();
     test_bulk_wedge_ends_the_session();
