@@ -107,6 +107,7 @@ static int g_resume;
 
 static int g_reap_limit = 25;       /* reaps one event pass makes per file (linux_usbfs.c's loop makes 26) */
 static int g_bulk_urb_bytes;        /* the URB model: a bulk completion takes one reap per this many bytes; 0: one */
+static int g_urb_interleave;        /* the URB model hands back one URB of each completed transfer in turn */
 static int g_delay_after_cancel_ms; /* armed by the next bulk cancel: the next event pass waits this long first */
 static int g_delay_armed;
 
@@ -401,6 +402,7 @@ tb_reset(void) {
     g_retire_resume = 0;
     g_reap_limit = 25;
     g_bulk_urb_bytes = 0;
+    g_urb_interleave = 0;
     g_delay_after_cancel_ms = 0;
     g_delay_armed = 0;
     pthread_mutex_unlock(&g_mu);
@@ -454,6 +456,13 @@ tb_refuse_bulk_submits_after(int completions, int libusb_error) {
     pthread_mutex_lock(&g_mu);
     g_refuse_after = g_bulk_completions + completions;
     g_refuse_error = libusb_error;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_allow_bulk_submits(void) {
+    pthread_mutex_lock(&g_mu);
+    g_refuse_after = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -604,6 +613,13 @@ void
 tb_set_bulk_urb_bytes(int bytes) {
     pthread_mutex_lock(&g_mu);
     g_bulk_urb_bytes = bytes > 0 ? bytes : 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_set_urb_interleave(int interleave) {
+    pthread_mutex_lock(&g_mu);
+    g_urb_interleave = interleave != 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -1104,6 +1120,11 @@ reap_one(struct tb_file* file) {
         const int length = USBI_TRANSFER_TO_LIBUSB_TRANSFER(TRANSFER_PRIV_TO_USBI_TRANSFER(tpriv))->length;
         const int urbs = length > g_bulk_urb_bytes ? (length + g_bulk_urb_bytes - 1) / g_bulk_urb_bytes : 1;
         if (++tpriv->urbs_reaped < urbs) {
+            if (g_urb_interleave) {
+                /* the next reap takes a URB of the next transfer */
+                list_del(&tpriv->node);
+                list_add_tail(&tpriv->node, &file->completed);
+            }
             pthread_mutex_unlock(&g_mu);
             return 0;
         }
@@ -1190,7 +1211,6 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
             if (one == 1) {
                 break;
             }
-            (void)usbi_atomic_inc(&ctx->reaped_urbs);
             if (one < 0) {
                 r = one;
                 break;

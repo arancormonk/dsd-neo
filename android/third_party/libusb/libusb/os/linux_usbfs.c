@@ -2738,7 +2738,6 @@ static int reap_for_handle(struct libusb_device_handle *handle)
 
 	itransfer = urb->usercontext;
 	transfer = USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer);
-	(void)usbi_atomic_inc(&HANDLE_CTX(handle)->reaped_urbs);
 
 	usbi_dbg(HANDLE_CTX(handle), "urb type=%u status=%d transferred=%d", urb->type, urb->status, urb->actual_length);
 

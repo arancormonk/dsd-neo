@@ -29,7 +29,11 @@
 #error "the vendored libusb.h declares libusb_retire_device_handle()"
 #endif
 
-enum { kGraceMs = LIBUSB_SYNC_CONTROL_GRACE_MS, kVendorOut = LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_OUT };
+enum {
+    kGraceMs = LIBUSB_SYNC_CONTROL_GRACE_MS,
+    kLateMs = LIBUSB_SYNC_CONTROL_LATE_MS,
+    kVendorOut = LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_OUT
+};
 
 static int g_failures;
 
@@ -646,8 +650,8 @@ static unsigned char g_backlog_buffers[kBacklogTransfers][kBacklogBytes];
 /* The control waiter is the only thread handling events. A bulk transfer on another handle of the context completes
  * first, and its callback holds that thread past the control's deadline, while the control's own completion, 50 ms after
  * its submission, waits ready on its file behind a backlog of bulk transfers: 160 URBs, which usbfs hands back 26 per
- * pass. Before taking the completion as lost, the waiter must take what is already ready, for as long as the backend
- * reaps something: the control ends with its own timeout, and the handle stays in service. */
+ * pass. The thread is free again within the late window past the deadline, and the waiter's polls in that window must
+ * take the backlog and the completion: the control ends with its own timeout, and the handle stays in service. */
 static void
 control_completion_ready_at_deadline(void) {
     const char* name = "control_completion_ready_at_deadline";
@@ -711,6 +715,171 @@ retired_then_unplugged(void) {
     keep_context(ctx);
 }
 
+/* ---- the late window against live traffic and an event lock owner ---- */
+
+struct traffic {
+    int stop;
+    int callbacks;
+    int in_flight;
+};
+
+static struct traffic g_traffic;
+static struct libusb_transfer* g_traffic_transfer;
+static unsigned char g_traffic_buffer[512];
+
+/* Streams on its own: resubmits itself until told to stop. */
+static void LIBUSB_CALL
+traffic_callback(struct libusb_transfer* transfer) {
+    struct traffic* t = transfer->user_data;
+    t->callbacks++;
+    t->in_flight = !t->stop && libusb_submit_transfer(transfer) == 0;
+}
+
+/* A lost control while another handle of the context streams, its completions arriving every millisecond through the
+ * waiter's own polls: the traffic must not stretch the late window, and the control returns within its timeout, the
+ * grace and the window. */
+static void
+lost_control_under_live_traffic(void) {
+    const char* name = "lost_control_under_live_traffic";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    libusb_device_handle* other = NULL;
+    expect(name, libusb_wrap_sys_device(ctx, tb_open_file(TB_RTL2832U), &other) == 0, "a second handle");
+    if (!other) {
+        return;
+    }
+    DSD_MEMSET(&g_traffic, 0, sizeof(g_traffic));
+    g_traffic_transfer = libusb_alloc_transfer(0);
+    libusb_fill_bulk_transfer(g_traffic_transfer, other, 0x81, g_traffic_buffer, sizeof(g_traffic_buffer),
+                              traffic_callback, &g_traffic, 0);
+    tb_set_bulk_streaming(1);
+    g_traffic.in_flight = libusb_submit_transfer(g_traffic_transfer) == 0;
+    expect(name, g_traffic.in_flight, "the second handle streams");
+    tb_control_rule(0, 0x1234, -1, 0, TB_LOSE, 0);
+    const long long start = now_ms();
+    const int r = vendor_write(handle, 0x1234, 100);
+    const long long took = now_ms() - start;
+    expect(name, r == LIBUSB_ERROR_TIMEOUT, "the lost control times out");
+    expect(name, took >= 100 + kGraceMs + kLateMs - 20, "after its deadline and the late window");
+    expect(name, took < 100 + kGraceMs + kLateMs + 250, "which the traffic did not stretch");
+    expect(name, g_traffic.callbacks > 100, "with traffic all along");
+    expect(name, libusb_device_handle_retired(handle) == 1, "the handle is retired");
+    g_traffic.stop = 1;
+    const long long deadline = now_ms() + 2000;
+    while (g_traffic.in_flight && now_ms() < deadline) {
+        struct timeval tv = {0, 10000};
+        (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+    }
+    expect(name, !g_traffic.in_flight, "the traffic stopped");
+    libusb_free_transfer(g_traffic_transfer);
+    g_traffic_transfer = NULL;
+    libusb_close(other);
+    keep_context(ctx);
+}
+
+static void LIBUSB_CALL
+owner_slow_callback(struct libusb_transfer* transfer) {
+    (void)transfer;
+    /* past the control's deadline (100 ms + the grace), within the late window */
+    dsd_sleep_us((uint64_t)(100 + kGraceMs + kLateMs / 2) * 1000U);
+}
+
+static struct libusb_transfer* g_owner_transfer;
+static unsigned char g_owner_buffer[512];
+
+/* Another thread owns the event lock and is held in a callback across the control's deadline, while the control's
+ * completion waits ready; the waiter cannot poll for itself. The owner is free again within the late window and takes
+ * the completion: the control ends with its own timeout, and the handle stays in service. */
+static void
+event_lock_owner_across_deadline(void) {
+    const char* name = "event_lock_owner_across_deadline";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    libusb_device_handle* other = NULL;
+    expect(name, libusb_wrap_sys_device(ctx, tb_open_file(TB_RTL2832U), &other) == 0, "a second handle");
+    if (!other) {
+        return;
+    }
+    struct events_call events = {ctx, 0, PTHREAD_MUTEX_INITIALIZER, 1};
+    pthread_t owner;
+    if (pthread_create(&owner, NULL, events_main, &events) != 0) {
+        abort();
+    }
+    dsd_sleep_us(50000);
+    g_owner_transfer = libusb_alloc_transfer(0);
+    libusb_fill_bulk_transfer(g_owner_transfer, other, 0x81, g_owner_buffer, sizeof(g_owner_buffer),
+                              owner_slow_callback, NULL, 0);
+    tb_set_bulk_streaming(1);
+    expect(name, libusb_submit_transfer(g_owner_transfer) == 0, "a bulk transfer the owner calls back slowly");
+    tb_control_rule(0, 0x1234, -1, 0, TB_DELAY, 50);
+    const long long start = now_ms();
+    const int r = vendor_write(handle, 0x1234, 100);
+    const long long took = now_ms() - start;
+    expect(name, took >= 100 + kGraceMs, "the waiter was held past the deadline");
+    expect(name, took < 100 + kGraceMs + kLateMs, "and was answered within the late window");
+    expect(name, r == LIBUSB_ERROR_TIMEOUT, "the ready completion was taken, as a timeout");
+    expect(name, !libusb_device_handle_retired(handle), "the completion was not taken as lost: the handle stays");
+    expect(name, vendor_write(handle, 0x1235, 1000) == 1, "the next control succeeds");
+    events_stop(&events, owner);
+    libusb_free_transfer(g_owner_transfer);
+    g_owner_transfer = NULL;
+    libusb_close(other);
+    close_healthy(ctx, handle);
+}
+
+/* ---- a retired handle answers LIBUSB_ERROR_IO before any transient state ---- */
+
+static struct libusb_transfer* g_cancelling_transfer;
+static unsigned char g_cancelling_buffer[512];
+static libusb_device_handle* g_retired_for_callback;
+static int g_callback_sync_result = 1;
+
+static void LIBUSB_CALL
+sync_call_from_callback(struct libusb_transfer* transfer) {
+    (void)transfer;
+    g_callback_sync_result = vendor_write(g_retired_for_callback, 0x1234, 100);
+}
+
+/* A transfer whose cancellation is under way on a handle that is then retired: a second cancel and a resubmission
+ * answer LIBUSB_ERROR_IO, not NOT_FOUND or BUSY, and so does a synchronous control on the retired handle from another
+ * handle's event callback (not BUSY). */
+static void
+retired_handle_answers_io_first(void) {
+    const char* name = "retired_handle_answers_io_first";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx); /* bulk transfers held */
+    g_cancelling_transfer = libusb_alloc_transfer(0);
+    libusb_fill_bulk_transfer(g_cancelling_transfer, handle, 0x81, g_cancelling_buffer, sizeof(g_cancelling_buffer),
+                              ignore_callback, NULL, 0);
+    expect(name, libusb_submit_transfer(g_cancelling_transfer) == 0, "a bulk transfer in flight");
+    tb_hold_next_bulk_cancels(1);
+    expect(name, libusb_cancel_transfer(g_cancelling_transfer) == 0, "its cancellation is under way");
+    expect(name, libusb_retire_device_handle(handle) == 0, "retire");
+    expect(name, libusb_cancel_transfer(g_cancelling_transfer) == LIBUSB_ERROR_IO, "a second cancel answers IO");
+    expect(name, libusb_submit_transfer(g_cancelling_transfer) == LIBUSB_ERROR_IO, "a resubmission answers IO");
+
+    libusb_device_handle* other = NULL;
+    expect(name, libusb_wrap_sys_device(ctx, tb_open_file(TB_RTL2832U), &other) == 0, "a second handle");
+    if (other) {
+        g_retired_for_callback = handle;
+        g_callback_sync_result = 1;
+        struct libusb_transfer* t = libusb_alloc_transfer(0);
+        static unsigned char buffer[512];
+        libusb_fill_bulk_transfer(t, other, 0x81, buffer, sizeof(buffer), sync_call_from_callback, NULL, 0);
+        tb_set_bulk_streaming(1);
+        expect(name, libusb_submit_transfer(t) == 0, "a bulk transfer on the second handle");
+        const long long deadline = now_ms() + 2000;
+        while (g_callback_sync_result == 1 && now_ms() < deadline) {
+            struct timeval tv = {0, 10000};
+            (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+        }
+        expect(name, g_callback_sync_result == LIBUSB_ERROR_IO, "a synchronous control from a callback answers IO");
+        libusb_free_transfer(t);
+        libusb_close(other);
+    }
+    keep_context(ctx);
+}
+
 int
 main(void) {
     tb_start();
@@ -727,6 +896,9 @@ main(void) {
     poll_after_retirement_returns_at_once();
     sync_control_in_flight_when_retired();
     retired_then_unplugged();
+    lost_control_under_live_traffic();
+    event_lock_owner_across_deadline();
+    retired_handle_answers_io_first();
     control_completion_ready_at_deadline();
     tb_stop();
     if (g_failures != 0) {

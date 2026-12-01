@@ -1816,7 +1816,11 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
 /** \def LIBUSB_HAS_RETIRE_DEVICE_HANDLE
  * \ingroup libusb_dev
  * Defined when libusb_retire_device_handle() and
- * libusb_device_handle_retired() are available (a patched build).
+ * libusb_device_handle_retired() are available (a patched build). In such
+ * a build a synchronous control transfer with a timeout waits at most that
+ * timeout, a grace and a late window for its completion, then is abandoned
+ * and its handle retired; an event handling thread held for longer than all
+ * of that can make a healthy control read as lost.
  */
 #define LIBUSB_HAS_RETIRE_DEVICE_HANDLE 1
 

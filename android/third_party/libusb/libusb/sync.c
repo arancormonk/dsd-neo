@@ -39,13 +39,16 @@
  * through another context, which never wakes this one, notices soon. */
 #define SYNC_CONTROL_POLL_MS 100
 
-/* At its deadline a control waiter first takes what is already ready, in
- * passes that do not wait, for as long as the backend reaps something (its
- * thread may have been held past the deadline while its completion sat
- * ready behind a backlog), and at most this many: it gives up after two
- * passes in a row that reaped nothing (one may only have handled the
- * expired timeouts). */
-#define SYNC_CONTROL_DRAIN_PASSES 4096
+/* Past its deadline a control waiter keeps polling, for this much longer and
+ * no longer, before it takes the completion as lost: its own thread, or the
+ * thread that owns the event lock, may have been held past the deadline
+ * while the completion sat ready, behind a backlog maybe. The window is
+ * time, not passes, so traffic that keeps completing cannot stretch it. A
+ * thread held for longer than the deadline plus this window can still make
+ * a healthy control read as lost: the limit of this bound. */
+#ifndef LIBUSB_SYNC_CONTROL_LATE_MS
+#define LIBUSB_SYNC_CONTROL_LATE_MS 500
+#endif
 
 enum sync_control_state {
 	SYNC_CONTROL_PENDING = 0,
@@ -203,22 +206,30 @@ static void sync_keep(struct sync_control *sc)
 
 /* Past the deadline: take what is already ready, without waiting, while the
  * backend reaps something. */
-static void sync_control_drain(struct libusb_context *ctx,
-	struct sync_control *sc)
+/* Past the deadline: keep polling, each poll waiting at most 1 ms, until
+ * the transfer is decided or the late window, counted from the deadline
+ * and not stretched by anything that completes meanwhile, is over. */
+static void sync_control_late_window(struct libusb_context *ctx,
+	struct sync_control *sc, const struct timespec *deadline)
 {
+	struct timespec end = *deadline, now;
 	struct timeval tv;
-	long reaped, before;
-	int pass, idle = 0;
 
-	reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
-	for (pass = 0; pass < SYNC_CONTROL_DRAIN_PASSES && idle < 2 &&
-	     sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING; pass++) {
-		before = reaped;
+	end.tv_sec += LIBUSB_SYNC_CONTROL_LATE_MS / 1000;
+	end.tv_nsec += (long)(LIBUSB_SYNC_CONTROL_LATE_MS % 1000) * 1000000L;
+	if (end.tv_nsec >= NSEC_PER_SEC) {
+		end.tv_nsec -= NSEC_PER_SEC;
+		end.tv_sec++;
+	}
+
+	while (sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING) {
+		usbi_get_monotonic_time(&now);
+		if (now.tv_sec > end.tv_sec ||
+		    (now.tv_sec == end.tv_sec && now.tv_nsec >= end.tv_nsec))
+			return;
 		tv.tv_sec = 0;
-		tv.tv_usec = 0;
+		tv.tv_usec = 1000;
 		(void)sync_control_poll(ctx, sc, &tv);
-		reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
-		idle = reaped == before ? idle + 1 : 0;
 	}
 }
 
@@ -232,7 +243,7 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 {
 	struct libusb_context *ctx = HANDLE_CTX(transfer->dev_handle);
 	struct libusb_device_handle *dev_handle = transfer->dev_handle;
-	struct timespec deadline, now;
+	struct timespec deadline = { 0, 0 }, now;
 	struct timeval tv;
 	int bounded = transfer->timeout != 0;
 	int retired = 0;
@@ -304,7 +315,7 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 		return LIBUSB_ERROR_IO;
 	}
 
-	sync_control_drain(ctx, sc);
+	sync_control_late_window(ctx, sc, &deadline);
 	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
 		return 0;
 
@@ -314,8 +325,9 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
 		return 0;
 
-	usbi_err(ctx, "control transfer %p got no completion within %u ms of its %u ms timeout: abandoning it and retiring device handle %p",
-		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS, transfer->timeout,
+	usbi_err(ctx, "control transfer %p got no completion within %u ms (and a %u ms late window) of its %u ms timeout: abandoning it and retiring device handle %p",
+		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS,
+		 (unsigned)LIBUSB_SYNC_CONTROL_LATE_MS, transfer->timeout,
 		 (void *) dev_handle);
 
 	sync_keep(sc);
@@ -387,11 +399,12 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 	unsigned char *buffer;
 	int r;
 
-	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
-		return LIBUSB_ERROR_BUSY;
-
+	/* a retired handle first, from an event callback too */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
+		return LIBUSB_ERROR_BUSY;
 
 	transfer = libusb_alloc_transfer(0);
 	if (!transfer)
@@ -477,11 +490,12 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
 	int completed = 0;
 	int r;
 
-	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
-		return LIBUSB_ERROR_BUSY;
-
+	/* a retired handle first, from an event callback too */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
+		return LIBUSB_ERROR_BUSY;
 
 	transfer = libusb_alloc_transfer(0);
 	if (!transfer)

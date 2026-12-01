@@ -24,12 +24,15 @@ expired timeouts itself, as libusb_handle_events_timeout_completed() does,
 since that thread's poll may have begun before the transfer was submitted.
 So the transfer is cancelled at its timeout, and a cancellation that comes
 back ends the call with LIBUSB_ERROR_TIMEOUT and a usable handle; the grace
-only bounds a cancellation whose callback never comes. At the deadline it
-first handles events that are already ready, in passes that do not wait,
-for as long as the backend reaps something (a new per-context count of the
-URBs it reaped; its thread may have been held past the deadline while the
-completion sat ready behind a backlog of bulk URBs), and stops after two
-passes in a row that reaped nothing. Then it cancels once more and
+only bounds a cancellation whose callback never comes. Past the deadline it
+keeps polling, each poll waiting at most 1 ms, for one fixed late window
+(LIBUSB_SYNC_CONTROL_LATE_MS, 500 ms) counted from the deadline, and stops
+as soon as the transfer is decided: its own thread, or the one that owns
+the event lock, may have been held past the deadline while the completion
+sat ready behind a backlog. The window is time, not passes, so traffic that
+keeps completing cannot stretch it. The limit: an event thread held for
+longer than the deadline plus the window can still make a healthy control
+read as lost. Then it cancels once more and
 abandons the transfer if its callback has still not run: the transfer, its
 buffer and its state stay allocated, on a process-lifetime list (a late
 callback then finds the state ABANDONED and leaves it), the handle is
@@ -49,7 +52,9 @@ decided under the flying-transfers lock that libusb_submit_transfer() holds
 while it lists a transfer: a submission listed before the retirement goes
 on, and every later one fails with LIBUSB_ERROR_IO without reaching the
 backend, as do the synchronous transfers, libusb_cancel_transfer() and the
-calls that reach the backend directly (configuration, interface, alternate
+calls that reach the backend directly, before any transient answer (a
+cancel already under way, a resubmission of a transfer in flight, a
+synchronous call from an event callback) (configuration, interface, alternate
 setting, halt, reset, streams, device memory, kernel driver), a retired
 handle that was also unplugged included. The handle's
 event source then leaves the context's poll set, under the event handling
@@ -455,37 +460,40 @@ index 507066af1..66205cc5e 100644
  	list_del(&_ctx->list);
  	usbi_mutex_static_unlock(&active_contexts_lock);
 diff --git a/libusb/io.c b/libusb/io.c
-index 3dfc6c64b..72117da24 100644
+index 3dfc6c64b..8c95cf499 100644
 --- a/libusb/io.c
 +++ b/libusb/io.c
-@@ -1540,6 +1540,14 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
- 		usbi_mutex_unlock(&itransfer->lock);
- 		return LIBUSB_ERROR_BUSY;
- 	}
+@@ -1535,6 +1535,15 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
+ 	 */
+ 	usbi_mutex_lock(&ctx->flying_transfers_lock);
+ 	usbi_mutex_lock(&itransfer->lock);
 +	/* libusb_retire_device_handle() sets this under the
 +	 * flying_transfers_lock: a transfer is either admitted to the
-+	 * in-flight list before the handle retires, or refused here. */
++	 * in-flight list before the handle retires, or refused here, before
++	 * any other answer (a transfer still in flight included). */
 +	if (usbi_handle_retired(transfer->dev_handle)) {
 +		usbi_mutex_unlock(&ctx->flying_transfers_lock);
 +		usbi_mutex_unlock(&itransfer->lock);
 +		return LIBUSB_ERROR_IO;
 +	}
- 	itransfer->transferred = 0;
- 	itransfer->state_flags = 0;
- 	itransfer->timeout_flags = 0;
-@@ -1620,6 +1628,11 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
- 		r = LIBUSB_ERROR_NOT_FOUND;
- 		goto out;
- 	}
-+	/* no backend call on a retired handle; its transfers stay listed */
+ 	if (itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT) {
+ 		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+ 		usbi_mutex_unlock(&itransfer->lock);
+@@ -1615,6 +1624,13 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
+ 
+ 	usbi_dbg(ctx, "transfer %p", (void *) transfer );
+ 	usbi_mutex_lock(&itransfer->lock);
++	/* no backend call on a retired handle; its transfers stay listed.
++	 * Checked first, so a retired handle answers LIBUSB_ERROR_IO whatever
++	 * the transfer's state. */
 +	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
 +		r = LIBUSB_ERROR_IO;
 +		goto out;
 +	}
- 	r = usbi_backend.cancel_transfer(itransfer);
- 	if (r < 0) {
- 		if (r != LIBUSB_ERROR_NOT_FOUND &&
-@@ -1818,7 +1831,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
+ 	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
+ 			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
+ 		r = LIBUSB_ERROR_NOT_FOUND;
+@@ -1818,7 +1834,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
  	if (!r)
  		return 1;
  
@@ -494,7 +502,7 @@ index 3dfc6c64b..72117da24 100644
  	return 0;
  }
  
-@@ -1844,7 +1857,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
+@@ -1844,7 +1860,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
  {
  	ctx = usbi_get_context(ctx);
  	usbi_mutex_lock(&ctx->events_lock);
@@ -503,7 +511,7 @@ index 3dfc6c64b..72117da24 100644
  }
  
  /** \ingroup libusb_poll
-@@ -1858,7 +1871,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
+@@ -1858,7 +1874,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
  void API_EXPORTED libusb_unlock_events(libusb_context *ctx)
  {
  	ctx = usbi_get_context(ctx);
@@ -512,7 +520,7 @@ index 3dfc6c64b..72117da24 100644
  	usbi_mutex_unlock(&ctx->events_lock);
  
  	/* FIXME: perhaps we should be a bit more efficient by not broadcasting
-@@ -1935,7 +1948,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
+@@ -1935,7 +1951,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
  		return 1;
  	}
  
@@ -521,7 +529,7 @@ index 3dfc6c64b..72117da24 100644
  }
  
  /** \ingroup libusb_poll
-@@ -2106,6 +2119,13 @@ static void handle_timeouts(struct libusb_context *ctx)
+@@ -2106,6 +2122,13 @@ static void handle_timeouts(struct libusb_context *ctx)
  	usbi_mutex_unlock(&ctx->flying_transfers_lock);
  }
  
@@ -535,7 +543,7 @@ index 3dfc6c64b..72117da24 100644
  static int handle_event_trigger(struct libusb_context *ctx)
  {
  	struct list_head hotplug_msgs;
-@@ -2836,6 +2856,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
+@@ -2836,6 +2859,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
  	 */
  
  	while (1) {
@@ -548,10 +556,10 @@ index 3dfc6c64b..72117da24 100644
  		usbi_mutex_lock(&ctx->flying_transfers_lock);
  		for_each_transfer(ctx, cur) {
 diff --git a/libusb/libusb.h b/libusb/libusb.h
-index c641955f8..2b35db8f1 100644
+index c641955f8..8b32fdbd6 100644
 --- a/libusb/libusb.h
 +++ b/libusb/libusb.h
-@@ -1812,6 +1812,34 @@ void LIBUSB_CALL libusb_free_interface_association_descriptors(
+@@ -1812,6 +1812,38 @@ void LIBUSB_CALL libusb_free_interface_association_descriptors(
  int LIBUSB_CALL libusb_wrap_sys_device(libusb_context *ctx, intptr_t sys_dev, libusb_device_handle **dev_handle);
  int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **dev_handle);
  void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
@@ -559,7 +567,11 @@ index c641955f8..2b35db8f1 100644
 +/** \def LIBUSB_HAS_RETIRE_DEVICE_HANDLE
 + * \ingroup libusb_dev
 + * Defined when libusb_retire_device_handle() and
-+ * libusb_device_handle_retired() are available (a patched build).
++ * libusb_device_handle_retired() are available (a patched build). In such
++ * a build a synchronous control transfer with a timeout waits at most that
++ * timeout, a grace and a late window for its completion, then is abandoned
++ * and its handle retired; an event handling thread held for longer than all
++ * of that can make a healthy control read as lost.
 + */
 +#define LIBUSB_HAS_RETIRE_DEVICE_HANDLE 1
 +
@@ -587,10 +599,10 @@ index c641955f8..2b35db8f1 100644
  
  int LIBUSB_CALL libusb_set_configuration(libusb_device_handle *dev_handle,
 diff --git a/libusb/libusbi.h b/libusb/libusbi.h
-index 0fcbdd200..4f4f62f6e 100644
+index 0fcbdd200..87ebcc022 100644
 --- a/libusb/libusbi.h
 +++ b/libusb/libusbi.h
-@@ -404,8 +404,15 @@ struct libusb_context {
+@@ -404,8 +404,10 @@ struct libusb_context {
  	/* ensures that only one thread is handling events at any one time */
  	usbi_mutex_t events_lock;
  
@@ -600,15 +612,10 @@ index 0fcbdd200..4f4f62f6e 100644
 +	 * written under events_lock, read by event waiters under
 +	 * event_waiters_lock, so every access is atomic */
 +	usbi_atomic_t event_handler_active;
-+
-+	/* URBs (or the backend's unit of completion) its event handling has
-+	 * reaped, ever: a control waiter past its deadline polls without
-+	 * waiting while this advances */
-+	usbi_atomic_t reaped_urbs;
  
  	/* A thread-local storage key to track which thread is performing event
  	 * handling */
-@@ -535,8 +542,23 @@ struct libusb_device_handle {
+@@ -535,8 +537,23 @@ struct libusb_device_handle {
  	struct list_head list;
  	struct libusb_device *dev;
  	int auto_detach_kernel_driver;
@@ -632,7 +639,7 @@ index 0fcbdd200..4f4f62f6e 100644
  /* Function called by backend during device initialization to convert
   * multi-byte fields in the device descriptor to host-endian format.
   */
-@@ -820,6 +842,7 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
+@@ -820,6 +837,7 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
  int usbi_handle_transfer_completion(struct usbi_transfer *itransfer,
  	enum libusb_transfer_status status);
  int usbi_handle_transfer_cancellation(struct usbi_transfer *itransfer);
@@ -640,7 +647,7 @@ index 0fcbdd200..4f4f62f6e 100644
  void usbi_signal_transfer_completion(struct usbi_transfer *itransfer);
  
  void usbi_attach_device(struct libusb_device *dev);
-@@ -1523,6 +1546,17 @@ struct usbi_os_backend {
+@@ -1523,6 +1541,17 @@ struct usbi_os_backend {
  	 */
  	int (*handle_transfer_completion)(struct usbi_transfer *itransfer);
  
@@ -659,14 +666,10 @@ index 0fcbdd200..4f4f62f6e 100644
  	 * This private data area is accessible by calling
  	 * usbi_get_context_priv() on the libusb_context instance.
 diff --git a/libusb/os/linux_usbfs.c b/libusb/os/linux_usbfs.c
-index 74e73f9a8..fe41ab542 100644
+index 74e73f9a8..312b13932 100644
 --- a/libusb/os/linux_usbfs.c
 +++ b/libusb/os/linux_usbfs.c
-@@ -2738,9 +2738,20 @@ static int reap_for_handle(struct libusb_device_handle *handle)
- 
- 	itransfer = urb->usercontext;
- 	transfer = USBI_TRANSFER_TO_LIBUSB_TRANSFER(itransfer);
-+	(void)usbi_atomic_inc(&HANDLE_CTX(handle)->reaped_urbs);
+@@ -2741,6 +2741,16 @@ static int reap_for_handle(struct libusb_device_handle *handle)
  
  	usbi_dbg(HANDLE_CTX(handle), "urb type=%u status=%d transferred=%d", urb->type, urb->status, urb->actual_length);
  
@@ -683,7 +686,7 @@ index 74e73f9a8..fe41ab542 100644
  	switch (transfer->type) {
  	case LIBUSB_TRANSFER_TYPE_ISOCHRONOUS:
  		return handle_iso_completion(itransfer, urb);
-@@ -2786,6 +2797,11 @@ static int op_handle_events(struct libusb_context *ctx,
+@@ -2786,6 +2796,11 @@ static int op_handle_events(struct libusb_context *ctx,
  			continue;
  		}
  
@@ -695,7 +698,7 @@ index 74e73f9a8..fe41ab542 100644
  		if (pollfd->revents & POLLERR) {
  			/* remove the fd from the pollfd set so that it doesn't continuously
  			 * trigger an event, and flag that it has been removed so op_close()
-@@ -2801,20 +2817,23 @@ static int op_handle_events(struct libusb_context *ctx,
+@@ -2801,20 +2816,23 @@ static int op_handle_events(struct libusb_context *ctx,
  							  handle->dev->device_address);
  			usbi_mutex_static_unlock(&linux_hotplug_lock);
  
@@ -722,7 +725,7 @@ index 74e73f9a8..fe41ab542 100644
  
  		if (r == 1 || r == LIBUSB_ERROR_NO_DEVICE)
  			continue;
-@@ -2828,6 +2847,18 @@ out:
+@@ -2828,6 +2846,18 @@ out:
  	return r;
  }
  
@@ -741,7 +744,7 @@ index 74e73f9a8..fe41ab542 100644
  const struct usbi_os_backend usbi_backend = {
  	.name = "Linux usbfs",
  	.caps = USBI_CAP_HAS_HID_ACCESS|USBI_CAP_SUPPORTS_DETACH_KERNEL_DRIVER,
-@@ -2869,6 +2900,7 @@ const struct usbi_os_backend usbi_backend = {
+@@ -2869,6 +2899,7 @@ const struct usbi_os_backend usbi_backend = {
  	.clear_transfer_priv = op_clear_transfer_priv,
  
  	.handle_events = op_handle_events,
@@ -750,10 +753,10 @@ index 74e73f9a8..fe41ab542 100644
  	.context_priv_size = sizeof(struct linux_context_priv),
  	.device_priv_size = sizeof(struct linux_device_priv),
 diff --git a/libusb/sync.c b/libusb/sync.c
-index 733927d96..7a2af7c1f 100644
+index 733927d96..4ff207064 100644
 --- a/libusb/sync.c
 +++ b/libusb/sync.c
-@@ -25,6 +25,55 @@
+@@ -25,6 +25,58 @@
  #include <assert.h>
  #include <string.h>
  
@@ -771,13 +774,16 @@ index 733927d96..7a2af7c1f 100644
 + * through another context, which never wakes this one, notices soon. */
 +#define SYNC_CONTROL_POLL_MS 100
 +
-+/* At its deadline a control waiter first takes what is already ready, in
-+ * passes that do not wait, for as long as the backend reaps something (its
-+ * thread may have been held past the deadline while its completion sat
-+ * ready behind a backlog), and at most this many: it gives up after two
-+ * passes in a row that reaped nothing (one may only have handled the
-+ * expired timeouts). */
-+#define SYNC_CONTROL_DRAIN_PASSES 4096
++/* Past its deadline a control waiter keeps polling, for this much longer and
++ * no longer, before it takes the completion as lost: its own thread, or the
++ * thread that owns the event lock, may have been held past the deadline
++ * while the completion sat ready, behind a backlog maybe. The window is
++ * time, not passes, so traffic that keeps completing cannot stretch it. A
++ * thread held for longer than the deadline plus this window can still make
++ * a healthy control read as lost: the limit of this bound. */
++#ifndef LIBUSB_SYNC_CONTROL_LATE_MS
++#define LIBUSB_SYNC_CONTROL_LATE_MS 500
++#endif
 +
 +enum sync_control_state {
 +	SYNC_CONTROL_PENDING = 0,
@@ -809,7 +815,7 @@ index 733927d96..7a2af7c1f 100644
  /**
   * @defgroup libusb_syncio Synchronous device I/O
   *
-@@ -46,6 +95,234 @@ static void LIBUSB_CALL sync_transfer_cb(struct libusb_transfer *transfer)
+@@ -46,6 +98,243 @@ static void LIBUSB_CALL sync_transfer_cb(struct libusb_transfer *transfer)
  	 */
  }
  
@@ -921,22 +927,30 @@ index 733927d96..7a2af7c1f 100644
 +
 +/* Past the deadline: take what is already ready, without waiting, while the
 + * backend reaps something. */
-+static void sync_control_drain(struct libusb_context *ctx,
-+	struct sync_control *sc)
++/* Past the deadline: keep polling, each poll waiting at most 1 ms, until
++ * the transfer is decided or the late window, counted from the deadline
++ * and not stretched by anything that completes meanwhile, is over. */
++static void sync_control_late_window(struct libusb_context *ctx,
++	struct sync_control *sc, const struct timespec *deadline)
 +{
++	struct timespec end = *deadline, now;
 +	struct timeval tv;
-+	long reaped, before;
-+	int pass, idle = 0;
 +
-+	reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
-+	for (pass = 0; pass < SYNC_CONTROL_DRAIN_PASSES && idle < 2 &&
-+	     sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING; pass++) {
-+		before = reaped;
++	end.tv_sec += LIBUSB_SYNC_CONTROL_LATE_MS / 1000;
++	end.tv_nsec += (long)(LIBUSB_SYNC_CONTROL_LATE_MS % 1000) * 1000000L;
++	if (end.tv_nsec >= NSEC_PER_SEC) {
++		end.tv_nsec -= NSEC_PER_SEC;
++		end.tv_sec++;
++	}
++
++	while (sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING) {
++		usbi_get_monotonic_time(&now);
++		if (now.tv_sec > end.tv_sec ||
++		    (now.tv_sec == end.tv_sec && now.tv_nsec >= end.tv_nsec))
++			return;
 +		tv.tv_sec = 0;
-+		tv.tv_usec = 0;
++		tv.tv_usec = 1000;
 +		(void)sync_control_poll(ctx, sc, &tv);
-+		reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
-+		idle = reaped == before ? idle + 1 : 0;
 +	}
 +}
 +
@@ -950,7 +964,7 @@ index 733927d96..7a2af7c1f 100644
 +{
 +	struct libusb_context *ctx = HANDLE_CTX(transfer->dev_handle);
 +	struct libusb_device_handle *dev_handle = transfer->dev_handle;
-+	struct timespec deadline, now;
++	struct timespec deadline = { 0, 0 }, now;
 +	struct timeval tv;
 +	int bounded = transfer->timeout != 0;
 +	int retired = 0;
@@ -1022,7 +1036,7 @@ index 733927d96..7a2af7c1f 100644
 +		return LIBUSB_ERROR_IO;
 +	}
 +
-+	sync_control_drain(ctx, sc);
++	sync_control_late_window(ctx, sc, &deadline);
 +	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
 +		return 0;
 +
@@ -1032,8 +1046,9 @@ index 733927d96..7a2af7c1f 100644
 +	if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
 +		return 0;
 +
-+	usbi_err(ctx, "control transfer %p got no completion within %u ms of its %u ms timeout: abandoning it and retiring device handle %p",
-+		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS, transfer->timeout,
++	usbi_err(ctx, "control transfer %p got no completion within %u ms (and a %u ms late window) of its %u ms timeout: abandoning it and retiring device handle %p",
++		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS,
++		 (unsigned)LIBUSB_SYNC_CONTROL_LATE_MS, transfer->timeout,
 +		 (void *) dev_handle);
 +
 +	sync_keep(sc);
@@ -1044,7 +1059,7 @@ index 733927d96..7a2af7c1f 100644
  static void sync_transfer_wait_for_completion(struct libusb_transfer *transfer)
  {
  	int r, *completed = transfer->user_data;
-@@ -105,13 +382,17 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
+@@ -105,10 +394,15 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
  	unsigned char *data, uint16_t wLength, unsigned int timeout)
  {
  	struct libusb_transfer *transfer;
@@ -1054,16 +1069,14 @@ index 733927d96..7a2af7c1f 100644
 -	int completed = 0;
  	int r;
  
- 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
- 		return LIBUSB_ERROR_BUSY;
- 
++	/* a retired handle first, from an event callback too */
 +	if (usbi_handle_retired(dev_handle))
 +		return LIBUSB_ERROR_IO;
 +
- 	transfer = libusb_alloc_transfer(0);
- 	if (!transfer)
- 		return LIBUSB_ERROR_NO_MEM;
-@@ -122,23 +403,38 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
+ 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
+ 		return LIBUSB_ERROR_BUSY;
+ 
+@@ -122,23 +416,38 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
  		return LIBUSB_ERROR_NO_MEM;
  	}
  
@@ -1106,7 +1119,7 @@ index 733927d96..7a2af7c1f 100644
  		memcpy(data, libusb_control_transfer_get_data(transfer),
  			(size_t)transfer->actual_length);
  
-@@ -169,6 +465,7 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
+@@ -169,6 +478,7 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
  	}
  
  	libusb_free_transfer(transfer);
@@ -1114,13 +1127,14 @@ index 733927d96..7a2af7c1f 100644
  	return r;
  }
  
-@@ -183,6 +480,9 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
- 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
- 		return LIBUSB_ERROR_BUSY;
+@@ -180,6 +490,10 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
+ 	int completed = 0;
+ 	int r;
  
++	/* a retired handle first, from an event callback too */
 +	if (usbi_handle_retired(dev_handle))
 +		return LIBUSB_ERROR_IO;
 +
- 	transfer = libusb_alloc_transfer(0);
- 	if (!transfer)
- 		return LIBUSB_ERROR_NO_MEM;
+ 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
+ 		return LIBUSB_ERROR_BUSY;
+ 

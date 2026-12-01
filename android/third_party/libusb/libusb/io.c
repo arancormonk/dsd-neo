@@ -1535,18 +1535,19 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
 	 */
 	usbi_mutex_lock(&ctx->flying_transfers_lock);
 	usbi_mutex_lock(&itransfer->lock);
-	if (itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT) {
-		usbi_mutex_unlock(&ctx->flying_transfers_lock);
-		usbi_mutex_unlock(&itransfer->lock);
-		return LIBUSB_ERROR_BUSY;
-	}
 	/* libusb_retire_device_handle() sets this under the
 	 * flying_transfers_lock: a transfer is either admitted to the
-	 * in-flight list before the handle retires, or refused here. */
+	 * in-flight list before the handle retires, or refused here, before
+	 * any other answer (a transfer still in flight included). */
 	if (usbi_handle_retired(transfer->dev_handle)) {
 		usbi_mutex_unlock(&ctx->flying_transfers_lock);
 		usbi_mutex_unlock(&itransfer->lock);
 		return LIBUSB_ERROR_IO;
+	}
+	if (itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT) {
+		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+		usbi_mutex_unlock(&itransfer->lock);
+		return LIBUSB_ERROR_BUSY;
 	}
 	itransfer->transferred = 0;
 	itransfer->state_flags = 0;
@@ -1623,14 +1624,16 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
 
 	usbi_dbg(ctx, "transfer %p", (void *) transfer );
 	usbi_mutex_lock(&itransfer->lock);
+	/* no backend call on a retired handle; its transfers stay listed.
+	 * Checked first, so a retired handle answers LIBUSB_ERROR_IO whatever
+	 * the transfer's state. */
+	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
+		r = LIBUSB_ERROR_IO;
+		goto out;
+	}
 	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
 			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
 		r = LIBUSB_ERROR_NOT_FOUND;
-		goto out;
-	}
-	/* no backend call on a retired handle; its transfers stay listed */
-	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
-		r = LIBUSB_ERROR_IO;
 		goto out;
 	}
 	r = usbi_backend.cancel_transfer(itransfer);

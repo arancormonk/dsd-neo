@@ -96,6 +96,8 @@ void tb_fail_next_bulk_reap(void);
  * LIBUSB_ERROR_NO_DEVICE (an unplug) the device stops streaming. */
 void tb_refuse_bulk_submits_after(int completions, int libusb_error);
 int tb_refused_bulk_submits(void);
+/* Bulk submissions go in again (undoes tb_refuse_bulk_submits_after()). */
+void tb_allow_bulk_submits(void);
 
 /* The next control request that matches (a negative field matches anything; direction_in is 1 for IN, 0 for OUT)
  * gets this action. One rule at a time; it applies once. */
@@ -125,6 +127,9 @@ void tb_set_reap_limit(int per_pass);
  * scatter-gather), each counted against the per-pass reap limit, and the transfer completes with its last one; 0 (the
  * default): one reap. */
 void tb_set_bulk_urb_bytes(int bytes);
+/* The URB model hands back one URB of each completed transfer in turn, as usbfs does when their URBs completed
+ * interleaved: many transfers are partly reaped before the first one completes. */
+void tb_set_urb_interleave(int interleave);
 /* The next bulk cancellation arms a delay: the event pass that follows waits this long before it reaps, as a thread
  * descheduled there would. */
 void tb_delay_events_after_next_bulk_cancel(int ms);

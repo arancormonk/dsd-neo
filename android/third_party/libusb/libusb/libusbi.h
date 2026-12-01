@@ -409,11 +409,6 @@ struct libusb_context {
 	 * event_waiters_lock, so every access is atomic */
 	usbi_atomic_t event_handler_active;
 
-	/* URBs (or the backend's unit of completion) its event handling has
-	 * reaped, ever: a control waiter past its deadline polls without
-	 * waiting while this advances */
-	usbi_atomic_t reaped_urbs;
-
 	/* A thread-local storage key to track which thread is performing event
 	 * handling */
 	usbi_tls_key_t event_handling_key;
