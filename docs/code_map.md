@@ -12310,18 +12310,21 @@ Key public headers:
     Host side: `nativeRetiredUsbFds()` in "USB broker" below. Controls end at a stop's latch (#963 D3):
     `rtl_usb_control_begin()` refuses every USB control with `-ECANCELED` from `stop_requested` (latched first by
     `rtl_device_stop_async()` and destroy) until a start begins another session (`rtl_device_start_async()` clears it
-    under `usb_lifecycle_lock`; the stop latches again under that lock, so a stop racing a start is the new session's),
-    so a controller still running between the stop and its join writes nothing and a retune's later setters are refused
-    too; setters between a stop and a start are refused (no caller restarts a stopped USB device: production stops only
-    to destroy). A control already admitted finishes its USB operation; its retry loop (`rtl_usb_apply_with_retry()`)
-    asks `rtl_usb_admitted_control_cancelled()` (the thread's admitted device, `t_rtl_usb_admitted`) before every
-    attempt, once more after a failed last one, and between the SDK calls of a compound write (the gain record: register
-    0x19, the tuner's gain mode, its gain; `rtl_usb_write_tuner_gain()`), and gives up with `-ECANCELED`, with no
-    warning, gain rollback write (`rtl_usb_change_gain()` marks the gain unknown) or controller error line
-    (`program_capture_frequency_and_rate()`). A retune the stop cancels after its frequency write is not read back,
-    refused or rolled back (`capture_rate_write_failed()`); a capture correction or a refused retune's restore the stop
-    cancels sets no refusal and no device failure (`apply_actual_capture_rate()`,
-    `controller_roll_back_refused_retune()`). A stall recovery's replay onto the reopened handle runs marked
+    under `usb_lifecycle_lock`, and only for a stop that completed: `stops_in_progress` is raised before a stop's latch
+    and lowered by the stop itself once it stopped the reader, so a start that takes the lock while a latched stop waits
+    for it leaves the latch set, and that stop is the new session's), so a controller still running between the stop and
+    its join writes nothing and a retune's later setters are refused too; setters between a stop and a start are refused
+    (no caller restarts a stopped USB device: production stops only to destroy). A control already admitted finishes its
+    USB operation; its retry loop (`rtl_usb_apply_with_retry()`) asks `rtl_usb_admitted_control_cancelled()` (the
+    thread's admitted device, `t_rtl_usb_admitted`) before every attempt, once more after a failed last one, and between
+    the SDK calls of a compound write (the gain record: register 0x19, the tuner's gain mode, its gain;
+    `rtl_usb_write_tuner_gain()`), and gives up with `-ECANCELED`, with no warning, gain rollback write
+    (`rtl_usb_change_gain()` marks the gain unknown) or controller error line (`program_capture_frequency_and_rate()`).
+    A retune the stop cancels after its frequency write is not read back, refused or rolled back
+    (`capture_rate_write_failed()`); a capture correction or a refused retune's restore the stop cancels sets no refusal
+    and no device failure (`apply_actual_capture_rate()`, `controller_roll_back_refused_retune()`); in the restore a
+    cancelled step wins over any step that failed before it and ends the restore there
+    (`controller_restore_cancelled()`). A stall recovery's replay onto the reopened handle runs marked
     (`t_rtl_usb_replaying`), so a stop that latches inside one of its controls ends that control's retries and compound
     steps too, and the replay returns `-ECANCELED`. The descriptor contract (the vendored libusb patch): libusb wraps a
     usbfs descriptor in one context at a time and never wraps a retired handle's descriptor in another, which the app
