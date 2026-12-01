@@ -458,6 +458,62 @@ test_start_inside_a_stop_keeps_its_latch(void) {
     rig_close(r);
 }
 
+/* A Stop that lands inside a start's clear of the previous stop's latch, between its read and its clear: the start
+ * must not overwrite it. The clear fails, the start runs as the Stop's session, the Stop then stops its reader, and no
+ * control is admitted from the Stop's latch on, during the Stop and after it, until another start. */
+struct stop_inside_the_clear {
+    rtl_device* dev = nullptr;
+    std::atomic<int> armed{0};
+    std::atomic<int> latched{0};
+    std::thread stopper;
+};
+
+void
+note_clear_stop_latched(rtl_device* dev, void* ctx) {
+    (void)dev;
+    static_cast<stop_inside_the_clear*>(ctx)->latched.store(1);
+}
+
+void
+stop_between_check_and_clear(rtl_device* dev, void* ctx) {
+    (void)dev;
+    auto* t = static_cast<stop_inside_the_clear*>(ctx);
+    if (t->armed.exchange(0) == 0) {
+        return;
+    }
+    t->stopper = std::thread([t] { (void)rtl_device_stop_async(t->dev); });
+    wait_until([t] { return t->latched.load() != 0; });
+}
+
+void
+test_stop_inside_a_starts_clear_keeps_its_latch(void) {
+    rig r;
+    rig_open(r);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    stop_inside_the_clear t;
+    t.dev = r.dev;
+    t.armed.store(1);
+    rtl_device_test_set_stop_latched_hook(note_clear_stop_latched, &t);
+    rtl_device_test_set_start_clear_hook(stop_between_check_and_clear, &t);
+    const int freq_calls = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    rtl_device_test_set_start_clear_hook(nullptr, nullptr);
+    assert(t.latched.load() == 1);
+    /* During the Stop (it may still wait for the start's lock, or be stopping the reader) and after it. */
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
+    t.stopper.join();
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] == freq_calls);
+    assert(swap_state(r).stop_requested == 1 && swap_state(r).reader_running == 0);
+    assert(dsd_input_failure_receiver_ended() == 0 && errors_take().empty());
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == 0);
+    rig_close(r);
+}
+
 struct latch_in_op {
     rtl_device* dev = nullptr;
     std::atomic<int> latched{0};
@@ -1052,6 +1108,7 @@ main(void) {
     test_reader_applies_the_usb_role();
     test_stop_latch_closes_controls();
     test_start_inside_a_stop_keeps_its_latch();
+    test_stop_inside_a_starts_clear_keeps_its_latch();
     test_retry_loop_stops_at_the_latch();
     test_latch_in_the_last_gain_attempt_rolls_nothing_back();
     test_latch_inside_the_gain_change_stops_its_steps();

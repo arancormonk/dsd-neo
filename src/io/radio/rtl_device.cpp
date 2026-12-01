@@ -631,13 +631,13 @@ struct rtl_device {
     /* Set (under usb_ctrl_lock) while a swap runs: setters return RTL_DEVICE_EBUSY and change nothing. */
     std::atomic<int> recovering{0};
     /* Latched by stop and destroy before anything else: the swap gives up, the reader never restarts and no USB control
-     * is admitted (rtl_usb_control_begin()). It belongs to the session it stopped: a start clears it, under
-     * usb_lifecycle_lock, once no stop is in progress (stops_in_progress). */
+     * is admitted (rtl_usb_control_begin()); any nonzero value is the latch. On a USB device one word holds the latch
+     * (bit 0) and the stops and destroys still in progress (the rest, in steps of kRtlUsbStopInProgress), so a stop's
+     * latch and a start's clear are each one compare-and-swap (#963 D3): a stop raises the count and latches at once
+     * (rtl_usb_stop_begin()) and lowers the count once it stopped the reader (rtl_usb_stop_end()); a start clears the
+     * latch only of a stop that completed (rtl_usb_stop_latch_clear()). A count above zero always comes with the latch.
+     */
     std::atomic<int> stop_requested{0};
-    /* Stops and destroys still in progress: raised before the latch, lowered by the stop itself once it stopped the
-     * reader, under usb_lifecycle_lock. A start clears only the latch of a stop that completed: one still waiting for
-     * the lock keeps the controls closed from its latch on (#963 D3). */
-    std::atomic<int> stops_in_progress{0};
     /* librtlsdr retired the handle for good (#963 D5): its bulk transfers or a synchronous control missed their
      * deadline, and it keeps the handle for the life of the process. Set once (rtl_usb_note_wedge()), by whichever
      * thread saw it first; never cleared. */
@@ -754,6 +754,50 @@ static int rtl_usb_session_ending(const struct rtl_device* dev);
 static int rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle);
 static int rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when);
 static void rtl_usb_control_note_wedge(struct rtl_device* dev);
+
+/* One stop or destroy in progress, in rtl_device::stop_requested above the latch bit. */
+static constexpr int kRtlUsbStopInProgress = 2;
+
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+/* rtl_device_test_set_start_clear_hook(): called by a start that found a completed stop's latch, before it clears it. */
+static RtlTestHook<struct rtl_device*> g_test_start_clear_hook;
+
+extern "C" void
+rtl_device_test_set_start_clear_hook(void (*hook)(struct rtl_device*, void*), void* ctx) {
+    g_test_start_clear_hook.set(hook, ctx);
+}
+#endif
+
+/* A stop or destroy begins: one more in progress, and the latch set, in one step (#963 D3). */
+static void
+rtl_usb_stop_begin(struct rtl_device* dev) {
+    int word = dev->stop_requested.load(std::memory_order_acquire);
+    while (!dev->stop_requested.compare_exchange_weak(word, (word | 1) + kRtlUsbStopInProgress,
+                                                      std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+
+/* A stop that stopped the reader is no longer in progress; its latch stays until a start clears it. */
+static void
+rtl_usb_stop_end(struct rtl_device* dev) {
+    (void)dev->stop_requested.fetch_sub(kRtlUsbStopInProgress, std::memory_order_acq_rel);
+}
+
+/* A start's clear: only the latch of a stop that completed (the word is exactly the latch). One a stop in progress
+ * holds, or one a stop sets between the read and the clear, stays: the compare-and-swap fails and the word read again
+ * shows the stop in progress. */
+static void
+rtl_usb_stop_latch_clear(struct rtl_device* dev) {
+    int word = dev->stop_requested.load(std::memory_order_acquire);
+    while (word == 1) {
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+        g_test_start_clear_hook.invoke(dev);
+#endif
+        if (dev->stop_requested.compare_exchange_strong(word, 0, std::memory_order_acq_rel,
+                                                        std::memory_order_acquire)) {
+            return;
+        }
+    }
+}
 
 /* Begin a USB control: usb_ctrl_lock held and 0 returned; else the lock released and nothing changes: -ECANCELED once
  * a stop latched (#963 D3: no new USB control from the stop's latch until a start begins another session, so a
@@ -11143,8 +11187,7 @@ rtl_device_destroy(struct rtl_device* dev) {
     if (dev->backend == RTL_BACKEND_USB) {
         /* Latched first, whatever runs: a recovery in progress gives up at its next step, and it is waited for. A
          * destroy is a stop that never completes: no start clears its latch. */
-        dev->stops_in_progress.fetch_add(1, std::memory_order_seq_cst);
-        dev->stop_requested.store(1, std::memory_order_seq_cst);
+        rtl_usb_stop_begin(dev);
         rtl_usb_lifecycle_lock(dev);
         rtl_usb_reader_stop(dev);
         rtl_usb_close_retired(dev, rtl_usb_retire_handle(dev));
@@ -12779,9 +12822,7 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
             /* A new session: a completed stop's latch was the previous session's (#963 D3). A stop still in progress
              * (latched, waiting for this lock) is this session's: its latch stays, and it stops the reader started
              * here once it holds the lock. */
-            if (dev->stops_in_progress.load(std::memory_order_seq_cst) == 0) {
-                dev->stop_requested.store(0, std::memory_order_seq_cst);
-            }
+            rtl_usb_stop_latch_clear(dev);
             dev->thread_started = 1;
             r = rtl_usb_start_reader(dev);
             if (r != 0) {
@@ -12810,8 +12851,7 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
  * and no reader restarts after it (rtl_device_usb_resume_reader()); the lock waits for it. */
 static int
 rtl_usb_stop_async(struct rtl_device* dev) {
-    dev->stops_in_progress.fetch_add(1, std::memory_order_seq_cst);
-    dev->stop_requested.store(1, std::memory_order_seq_cst);
+    rtl_usb_stop_begin(dev);
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
     g_test_stop_latched_hook.invoke(dev);
 #endif
@@ -12819,7 +12859,7 @@ rtl_usb_stop_async(struct rtl_device* dev) {
     const int stopped = (dev->thread_started || dev->progress_monitor_started) ? 1 : 0;
     rtl_usb_reader_stop(dev);
     /* Done: a start from here on begins a session this stop no longer belongs to. */
-    dev->stops_in_progress.fetch_sub(1, std::memory_order_seq_cst);
+    rtl_usb_stop_end(dev);
     rtl_usb_lifecycle_unlock(dev);
     if (!stopped) {
         return -1;
@@ -13657,7 +13697,7 @@ rtl_device_test_tcp_state_get(struct rtl_device* dev, rtl_device_test_tcp_state*
     out->digital_agc = dev->digital_agc_wanted;
     out->gain_unknown = dev->tcp_took.gain_unknown;
     rtl_tcp_unlock(dev);
-    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire);
+    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire) != 0 ? 1 : 0;
     rtl_tcp_metrics_lock(dev);
     out->watchdog_grace_from_ns = dev->tcp_metrics.connection_established_ns;
     rtl_tcp_metrics_unlock(dev);
@@ -13701,7 +13741,7 @@ rtl_device_test_usb_swap_state_get(struct rtl_device* dev, rtl_device_test_usb_s
     out->thread_started = dev->thread_started;
     out->reader_running =
         dev->reader_entered.load(std::memory_order_acquire) && !dev->reader_exited.load(std::memory_order_acquire);
-    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire);
+    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire) != 0 ? 1 : 0;
     out->recovery_on = rtl_device_usb_recovery_eligible(dev);
     out->progress_baseline = dev->progress_baseline.load(std::memory_order_relaxed);
     out->watch_rearm_seq = dev->watch_rearm_seq.load(std::memory_order_acquire);
