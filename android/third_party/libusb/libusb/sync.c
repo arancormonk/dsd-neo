@@ -39,10 +39,13 @@
  * through another context, which never wakes this one, notices soon. */
 #define SYNC_CONTROL_POLL_MS 100
 
-/* At its deadline a control waiter first handles events that are already
- * ready, in at most this many passes that do not wait: its thread may have
- * been held past the deadline while the completion sat ready. */
-#define SYNC_CONTROL_DRAIN_PASSES 4
+/* At its deadline a control waiter first takes what is already ready, in
+ * passes that do not wait, for as long as the backend reaps something (its
+ * thread may have been held past the deadline while its completion sat
+ * ready behind a backlog), and at most this many: it gives up after two
+ * passes in a row that reaped nothing (one may only have handled the
+ * expired timeouts). */
+#define SYNC_CONTROL_DRAIN_PASSES 4096
 
 enum sync_control_state {
 	SYNC_CONTROL_PENDING = 0,
@@ -50,23 +53,24 @@ enum sync_control_state {
 	SYNC_CONTROL_ABANDONED,
 };
 
-/* A synchronous transfer's completion state (control, bulk and interrupt).
- * It lives on the heap with the transfer, not on the waiter's stack, so a
- * callback that comes after the waiter left writes into memory that is still
- * there. The state moves once, from PENDING to COMPLETED (the callback) or to
- * ABANDONED (the waiter, at a control's deadline or once another thread
- * retired the handle), under the context's event waiters lock, which libusb
- * holds around every transfer callback. */
+/* A synchronous control transfer's completion state. It lives on the heap
+ * with the transfer, not on the waiter's stack, so a callback that comes
+ * after the waiter left writes into memory that is still there. The state
+ * moves once, from PENDING to COMPLETED (the callback) or to ABANDONED (the
+ * waiter, at its deadline or once another thread retired the handle), under
+ * the context's event waiters lock, which libusb holds around every transfer
+ * callback. Synchronous bulk and interrupt transfers keep upstream's wait: a
+ * retirement leaves one in flight waiting, and neither librtlsdr's nor
+ * libairspy's streaming paths use one. */
 struct sync_control {
 	enum sync_control_state state;
 	struct libusb_transfer *transfer;
 	struct list_head abandoned_list;
 };
 
-/* Every abandoned synchronous transfer, with its state (and a control's
- * buffer), for the life of the process: a late callback may still write into
- * them, and this keeps them reachable after it takes the transfer off the
- * in-flight list. */
+/* Every abandoned control transfer, with its buffer and state, for the life
+ * of the process: a late callback may still write into them, and this keeps
+ * them reachable after it takes the transfer off the in-flight list. */
 static usbi_mutex_static_t abandoned_controls_lock = USBI_MUTEX_INITIALIZER;
 static struct list_head abandoned_controls = { &abandoned_controls, &abandoned_controls };
 
@@ -77,6 +81,19 @@ static struct list_head abandoned_controls = { &abandoned_controls, &abandoned_c
  * This interface is easy to use but has some limitations. More advanced users
  * may wish to consider using the \ref libusb_asyncio "asynchronous I/O API" instead.
  */
+
+static void LIBUSB_CALL sync_transfer_cb(struct libusb_transfer *transfer)
+{
+	usbi_dbg(TRANSFER_CTX(transfer), "actual_length=%d", transfer->actual_length);
+
+	int *completed = transfer->user_data;
+	*completed = 1;
+	/*
+	 * Right after setting 'completed', another thread might free the transfer, so don't
+	 * access it beyond this point. The instantiating thread (not necessarily the
+	 * current one) interprets the result and frees the transfer.
+	 */
+}
 
 static void LIBUSB_CALL sync_control_cb(struct libusb_transfer *transfer)
 {
@@ -175,7 +192,8 @@ static int sync_handle_retired(struct libusb_context *ctx,
 	return retired;
 }
 
-/* Keep an abandoned transfer and its state for the life of the process. */
+/* Keep an abandoned control transfer, its buffer and state for the life of
+ * the process. */
 static void sync_keep(struct sync_control *sc)
 {
 	usbi_mutex_static_lock(&abandoned_controls_lock);
@@ -183,23 +201,43 @@ static void sync_keep(struct sync_control *sc)
 	usbi_mutex_static_unlock(&abandoned_controls_lock);
 }
 
-/* Wait for a synchronous transfer submitted at *submitted. Returns 0 once its
- * callback ran. Another thread retiring the handle meanwhile abandons the
- * transfer (kept, with its state) and returns LIBUSB_ERROR_IO. A control
- * (lose_bounded) that missed its deadline is abandoned the same way, retires
- * the handle and returns LIBUSB_ERROR_TIMEOUT. */
+/* Past the deadline: take what is already ready, without waiting, while the
+ * backend reaps something. */
+static void sync_control_drain(struct libusb_context *ctx,
+	struct sync_control *sc)
+{
+	struct timeval tv;
+	long reaped, before;
+	int pass, idle = 0;
+
+	reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
+	for (pass = 0; pass < SYNC_CONTROL_DRAIN_PASSES && idle < 2 &&
+	     sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING; pass++) {
+		before = reaped;
+		tv.tv_sec = 0;
+		tv.tv_usec = 0;
+		(void)sync_control_poll(ctx, sc, &tv);
+		reaped = (long)usbi_atomic_load(&ctx->reaped_urbs);
+		idle = reaped == before ? idle + 1 : 0;
+	}
+}
+
+/* Wait for a synchronous control transfer submitted at *submitted. Returns 0
+ * once its callback ran. Another thread retiring the handle meanwhile
+ * abandons the transfer (kept, with its buffer and state) and returns
+ * LIBUSB_ERROR_IO. One that missed its deadline is abandoned the same way,
+ * retires the handle and returns LIBUSB_ERROR_TIMEOUT. */
 static int sync_control_wait(struct libusb_transfer *transfer,
-	struct sync_control *sc, const struct timespec *submitted,
-	int lose_bounded)
+	struct sync_control *sc, const struct timespec *submitted)
 {
 	struct libusb_context *ctx = HANDLE_CTX(transfer->dev_handle);
 	struct libusb_device_handle *dev_handle = transfer->dev_handle;
 	struct timespec deadline, now;
 	struct timeval tv;
-	int bounded = lose_bounded && transfer->timeout != 0;
+	int bounded = transfer->timeout != 0;
 	int retired = 0;
 	int64_t remaining_ms;
-	int r, pass;
+	int r;
 
 	if (bounded) {
 		int64_t ms = (int64_t)transfer->timeout + LIBUSB_SYNC_CONTROL_GRACE_MS;
@@ -260,20 +298,13 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	if (retired) {
 		if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
 			return 0;
-		usbi_warn(ctx, "synchronous transfer %p abandoned: device handle %p was retired",
+		usbi_warn(ctx, "control transfer %p abandoned: device handle %p was retired",
 			  (void *) transfer, (void *) dev_handle);
 		sync_keep(sc);
 		return LIBUSB_ERROR_IO;
 	}
 
-	/* Past the deadline: first take what is already ready, without
-	 * waiting. */
-	for (pass = 0; pass < SYNC_CONTROL_DRAIN_PASSES &&
-	     sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING; pass++) {
-		tv.tv_sec = 0;
-		tv.tv_usec = 0;
-		(void)sync_control_poll(ctx, sc, &tv);
-	}
+	sync_control_drain(ctx, sc);
 	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
 		return 0;
 
@@ -290,6 +321,29 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	sync_keep(sc);
 	libusb_retire_device_handle(dev_handle);
 	return LIBUSB_ERROR_TIMEOUT;
+}
+
+static void sync_transfer_wait_for_completion(struct libusb_transfer *transfer)
+{
+	int r, *completed = transfer->user_data;
+	struct libusb_context *ctx = HANDLE_CTX(transfer->dev_handle);
+
+	while (!*completed) {
+		r = libusb_handle_events_completed(ctx, completed);
+		if (r < 0) {
+			if (r == LIBUSB_ERROR_INTERRUPTED)
+				continue;
+			usbi_err(ctx, "libusb_handle_events failed: %s, cancelling transfer and retrying",
+				 libusb_error_name(r));
+			libusb_cancel_transfer(transfer);
+			continue;
+		}
+		if (NULL == transfer->dev_handle) {
+			/* transfer completion after libusb_close() */
+			transfer->status = LIBUSB_TRANSFER_NO_DEVICE;
+			*completed = 1;
+		}
+	}
 }
 
 /** \ingroup libusb_syncio
@@ -375,7 +429,7 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 		return r;
 	}
 
-	r = sync_control_wait(transfer, sc, &submitted, 1);
+	r = sync_control_wait(transfer, sc, &submitted);
 	if (r < 0)
 		return r;	/* abandoned: the transfer, its buffer and sc are kept */
 
@@ -420,8 +474,7 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
 	int *transferred, unsigned int timeout, unsigned char type)
 {
 	struct libusb_transfer *transfer;
-	struct sync_control *sc;
-	struct timespec submitted;
+	int completed = 0;
 	int r;
 
 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
@@ -434,36 +487,17 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
 	if (!transfer)
 		return LIBUSB_ERROR_NO_MEM;
 
-	sc = calloc(1, sizeof(*sc));
-	if (!sc) {
-		libusb_free_transfer(transfer);
-		return LIBUSB_ERROR_NO_MEM;
-	}
-	sc->state = SYNC_CONTROL_PENDING;
-	sc->transfer = transfer;
-
 	libusb_fill_bulk_transfer(transfer, dev_handle, endpoint, buffer, length,
-		sync_control_cb, sc, timeout);
+		sync_transfer_cb, &completed, timeout);
 	transfer->type = type;
 
-	usbi_get_monotonic_time(&submitted);
 	r = libusb_submit_transfer(transfer);
 	if (r < 0) {
 		libusb_free_transfer(transfer);
-		free(sc);
 		return r;
 	}
 
-	/* Unbounded as upstream (libusb's own timeout cancels it), except
-	 * that another thread retiring the handle abandons the transfer: it
-	 * and sc are kept, and nothing reaps into the caller's buffer once the
-	 * handle's event source is out. */
-	r = sync_control_wait(transfer, sc, &submitted, 0);
-	if (r < 0) {
-		if (transferred)
-			*transferred = 0;
-		return r;
-	}
+	sync_transfer_wait_for_completion(transfer);
 
 	if (transferred) {
 		assert(transfer->actual_length >= 0);
@@ -497,7 +531,6 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
 	}
 
 	libusb_free_transfer(transfer);
-	free(sc);
 	return r;
 }
 

@@ -17,6 +17,7 @@
 #ifndef DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
 #define DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
 
+#include <libusb.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -107,6 +108,8 @@ int tb_control_count(int b_request, int w_value, int w_index, int direction_in);
 /* Held transfers (TB_HOLD, tb_hold_next_bulk_cancels()) complete now. */
 void tb_release_held(void);
 int tb_held_count(void);
+/* One bulk transfer waiting for its completion (the device not streaming) completes now: 1, or 0 when none waits. */
+int tb_complete_one_bulk(void);
 
 /* The next submission (bulk or control, as asked) pauses inside the backend, holding libusb's lock on that
  * transfer, until tb_resume_submit(). */
@@ -117,6 +120,16 @@ void tb_resume_submit(void);
 /* At most this many completed transfers per file in one event pass (25 by default, as linux_usbfs.c reaps), so a
  * backlog takes several passes. */
 void tb_set_reap_limit(int per_pass);
+
+/* The URB model: from now on a bulk completion takes one reap per this many bytes of it (16384, usbfs's URB without
+ * scatter-gather), each counted against the per-pass reap limit, and the transfer completes with its last one; 0 (the
+ * default): one reap. */
+void tb_set_bulk_urb_bytes(int bytes);
+/* The next bulk cancellation arms a delay: the event pass that follows waits this long before it reaps, as a thread
+ * descheduled there would. */
+void tb_delay_events_after_next_bulk_cancel(int ms);
+/* Marks the handle's device unplugged, as libusb does when it learns the device is gone. */
+void tb_mark_detached(libusb_device_handle* handle);
 
 /* The next retirement pauses inside the backend, with libusb's event handling lock held, until tb_resume_retire(). */
 void tb_pause_next_retire(void);

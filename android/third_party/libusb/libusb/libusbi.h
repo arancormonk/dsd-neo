@@ -409,6 +409,11 @@ struct libusb_context {
 	 * event_waiters_lock, so every access is atomic */
 	usbi_atomic_t event_handler_active;
 
+	/* URBs (or the backend's unit of completion) its event handling has
+	 * reaped, ever: a control waiter past its deadline polls without
+	 * waiting while this advances */
+	usbi_atomic_t reaped_urbs;
+
 	/* A thread-local storage key to track which thread is performing event
 	 * handling */
 	usbi_tls_key_t event_handling_key;
@@ -547,10 +552,6 @@ struct libusb_device_handle {
 	/* Set once the backend took the retired handle's event source out of
 	 * the poll set, under the event handling lock; read atomically. */
 	usbi_atomic_t retire_complete;
-
-	/* Set by libusb_close() under the flying_transfers_lock once it
-	 * decided to free the handle: a retirement then refuses it. */
-	usbi_atomic_t closing;
 };
 
 static inline int usbi_handle_retired(struct libusb_device_handle *dev_handle)

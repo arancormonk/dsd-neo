@@ -16,6 +16,7 @@
 #include <assert.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <libusb.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -42,7 +43,7 @@ expect(const char* name, int ok, const char* what) {
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 /* Contexts and handles a case retired: kept, as the contract says, and reachable for the leak checker. */
@@ -562,42 +563,21 @@ poll_after_retirement_returns_at_once(void) {
     keep_context(ctx);
 }
 
-/* ---- synchronous transfers in flight when another thread retires the handle ---- */
-
-enum sync_kind { SYNC_BULK, SYNC_INTERRUPT, SYNC_CONTROL };
+/* ---- a synchronous control in flight when another thread retires the handle ---- */
 
 struct sync_call {
     libusb_device_handle* handle;
-    enum sync_kind kind;
     int result;
-    int transferred;
     int done;
-    long long took_ms;
     pthread_mutex_t mu;
 };
-
-/* The buffers of the calls below: a call abandoned at a retirement leaves its transfer kept, and nothing reaps into its
- * buffer any more, but the test keeps the buffers anyway. */
-static unsigned char g_sync_buffers[3][512];
 
 static void*
 sync_main(void* arg) {
     struct sync_call* call = arg;
-    const long long start = now_ms();
-    int r;
-    int transferred = -1;
-    switch (call->kind) {
-        case SYNC_BULK: r = libusb_bulk_transfer(call->handle, 0x81, g_sync_buffers[0], 512, &transferred, 0); break;
-        case SYNC_INTERRUPT:
-            r = libusb_interrupt_transfer(call->handle, 0x81, g_sync_buffers[1], 512, &transferred, 0);
-            break;
-        case SYNC_CONTROL:
-        default: r = vendor_write(call->handle, 0x1234, 5000); break;
-    }
+    const int r = vendor_write(call->handle, 0x1234, 5000);
     pthread_mutex_lock(&call->mu);
     call->result = r;
-    call->transferred = transferred;
-    call->took_ms = now_ms() - start;
     call->done = 1;
     pthread_mutex_unlock(&call->mu);
     return NULL;
@@ -611,49 +591,40 @@ sync_done(struct sync_call* call) {
     return done;
 }
 
-/* A synchronous bulk, interrupt or control transfer is in flight, with no completion to come, when another thread
- * retires the handle: the call must return LIBUSB_ERROR_IO soon after, not wait for a callback that the retirement
- * keeps from ever coming (a control would otherwise wait out its 5 s timeout plus the grace). */
+/* A synchronous control is in flight, with no completion to come, when another thread retires the handle: the call must
+ * return LIBUSB_ERROR_IO soon after rather than wait out its 5 s timeout plus the grace. (A synchronous bulk or
+ * interrupt transfer keeps upstream's wait, a documented limit.) The watchdog ends the whole run rather than leave a
+ * thread behind that still points into this frame. */
 static void
-sync_transfer_in_flight_when_retired(enum sync_kind kind) {
-    const char* name = kind == SYNC_BULK        ? "sync_transfer_in_flight_when_retired (bulk)"
-                       : kind == SYNC_INTERRUPT ? "sync_transfer_in_flight_when_retired (interrupt)"
-                                                : "sync_transfer_in_flight_when_retired (control)";
+sync_control_in_flight_when_retired(void) {
+    const char* name = "sync_control_in_flight_when_retired";
     libusb_context* ctx = NULL;
-    libusb_device_handle* handle = open_rtl(&ctx); /* bulk transfers held: none completes */
-    if (kind == SYNC_CONTROL) {
-        tb_control_rule(0, 0x1234, -1, 0, TB_HOLD, 0);
-    }
-    struct sync_call call = {handle, kind, 1, -1, 0, 0, PTHREAD_MUTEX_INITIALIZER};
+    libusb_device_handle* handle = open_rtl(&ctx);
+    tb_control_rule(0, 0x1234, -1, 0, TB_HOLD, 0);
+    struct sync_call call = {handle, 1, 0, PTHREAD_MUTEX_INITIALIZER};
     pthread_t thread;
     if (pthread_create(&thread, NULL, sync_main, &call) != 0) {
         abort();
     }
     long long deadline = now_ms() + 2000;
-    while ((kind == SYNC_CONTROL ? !tb_control_rule_matched() : tb_get_counts().bulk_submits < 1)
-           && now_ms() < deadline) {
+    while (!tb_control_rule_matched() && now_ms() < deadline) {
         dsd_sleep_us(500);
     }
     dsd_sleep_us(50000);
     expect(name, !sync_done(&call), "the call waits for its completion");
     const long long retired = now_ms();
     expect(name, libusb_retire_device_handle(handle) == 0, "another thread retires the handle");
-    deadline = now_ms() + 2000;
+    deadline = now_ms() + 3000;
     while (!sync_done(&call) && now_ms() < deadline) {
         dsd_sleep_us(1000);
     }
-    expect(name, sync_done(&call), "the call returned");
     if (!sync_done(&call)) {
-        (void)pthread_detach(thread);
-        keep_context(ctx);
-        return;
+        DSD_FPRINTF(stderr, "FAIL %s: the call did not return after the retirement; ending the run\n", name);
+        abort();
     }
     (void)pthread_join(thread, NULL);
     expect(name, call.result == LIBUSB_ERROR_IO, "with LIBUSB_ERROR_IO");
     expect(name, now_ms() - retired < 1000, "soon after the retirement");
-    if (kind != SYNC_CONTROL) {
-        expect(name, call.transferred == 0, "nothing transferred");
-    }
     keep_context(ctx);
 }
 
@@ -665,13 +636,18 @@ slow_callback(struct libusb_transfer* transfer) {
     dsd_sleep_us(700000); /* past the control's deadline: 100 ms + the grace */
 }
 
+enum { kBacklogTransfers = 10, kBacklogBytes = 16 * 16384 }; /* 160 URBs, more than six passes of 26 */
+
 static struct libusb_transfer* g_slow_transfer;
 static unsigned char g_slow_buffer[512];
+static struct libusb_transfer* g_backlog_transfers[kBacklogTransfers];
+static unsigned char g_backlog_buffers[kBacklogTransfers][kBacklogBytes];
 
 /* The control waiter is the only thread handling events. A bulk transfer on another handle of the context completes
  * first, and its callback holds that thread past the control's deadline, while the control's own completion, 50 ms after
- * its submission, waits ready on its file. Before taking the completion as lost, the waiter must take what is already
- * ready: the control ends with its own timeout, and the handle stays in service. */
+ * its submission, waits ready on its file behind a backlog of bulk transfers: 160 URBs, which usbfs hands back 26 per
+ * pass. Before taking the completion as lost, the waiter must take what is already ready, for as long as the backend
+ * reaps something: the control ends with its own timeout, and the handle stays in service. */
 static void
 control_completion_ready_at_deadline(void) {
     const char* name = "control_completion_ready_at_deadline";
@@ -685,7 +661,15 @@ control_completion_ready_at_deadline(void) {
     g_slow_transfer = libusb_alloc_transfer(0);
     libusb_fill_bulk_transfer(g_slow_transfer, other, 0x81, g_slow_buffer, sizeof(g_slow_buffer), slow_callback, NULL,
                               0);
+    tb_set_bulk_urb_bytes(16384);
+    tb_set_reap_limit(26);
     tb_set_bulk_streaming(1);
+    for (int i = 0; i < kBacklogTransfers; ++i) {
+        g_backlog_transfers[i] = libusb_alloc_transfer(0);
+        libusb_fill_bulk_transfer(g_backlog_transfers[i], handle, 0x81, g_backlog_buffers[i], kBacklogBytes,
+                                  ignore_callback, NULL, 0);
+        expect(name, libusb_submit_transfer(g_backlog_transfers[i]) == 0, "a bulk transfer queued ahead");
+    }
     expect(name, libusb_submit_transfer(g_slow_transfer) == 0, "a bulk transfer on the second handle");
     tb_control_rule(0, 0x1234, -1, 0, TB_DELAY, 50);
     const long long start = now_ms();
@@ -697,100 +681,33 @@ control_completion_ready_at_deadline(void) {
     expect(name, vendor_write(handle, 0x1235, 1000) == 1, "the next control succeeds");
     libusb_free_transfer(g_slow_transfer);
     g_slow_transfer = NULL;
+    for (int i = 0; i < kBacklogTransfers; ++i) {
+        libusb_free_transfer(g_backlog_transfers[i]);
+        g_backlog_transfers[i] = NULL;
+    }
     libusb_close(other);
     close_healthy(ctx, handle);
 }
 
-/* ---- close against a retirement from a callback ---- */
-
-struct close_race {
-    libusb_device_handle* handle;
-    int in_callback;
-    int close_started;
-    int retire_result;
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-};
-
-static struct close_race g_close_race = {NULL, 0, 0, 1, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER};
-
-static void LIBUSB_CALL
-retire_after_close_starts(struct libusb_transfer* transfer) {
-    struct close_race* race = transfer->user_data;
-    pthread_mutex_lock(&race->mu);
-    race->in_callback = 1;
-    pthread_cond_broadcast(&race->cv);
-    while (!race->close_started) {
-        pthread_cond_wait(&race->cv, &race->mu);
-    }
-    pthread_mutex_unlock(&race->mu);
-    dsd_sleep_us(100000); /* the close now waits for the event handling lock this thread holds */
-    const int r = libusb_retire_device_handle(race->handle);
-    pthread_mutex_lock(&race->mu);
-    race->retire_result = r;
-    pthread_mutex_unlock(&race->mu);
-}
-
-/* Waits until the callback runs on the event thread, then closes the handle from here. */
-static void*
-close_wait_main(void* arg) {
-    struct close_race* race = arg;
-    pthread_mutex_lock(&race->mu);
-    while (!race->in_callback) {
-        pthread_cond_wait(&race->cv, &race->mu);
-    }
-    race->close_started = 1;
-    pthread_cond_broadcast(&race->cv);
-    pthread_mutex_unlock(&race->mu);
-    libusb_close(race->handle);
-    return NULL;
-}
-
-static struct libusb_transfer* g_race_transfer;
-static unsigned char g_race_buffer[512];
-static pthread_t g_closer;
-
-/* A transfer callback retires the handle while libusb_close() on another thread waits for the event handling lock the
- * callback's thread holds: the close must find the handle retired once it has the lock, keep it (no backend close, no
- * free) and still balance its close notification, so the context's events go on. */
+/* A retired handle whose device is then unplugged is still refused as retired, by every direct backend call. */
 static void
-close_while_callback_retires(void) {
-    const char* name = "close_while_callback_retires";
+retired_then_unplugged(void) {
+    const char* name = "retired_then_unplugged";
     libusb_context* ctx = NULL;
     libusb_device_handle* handle = open_rtl(&ctx);
-    g_close_race.handle = handle;
-    g_race_transfer = libusb_alloc_transfer(0);
-    libusb_fill_bulk_transfer(g_race_transfer, handle, 0x81, g_race_buffer, sizeof(g_race_buffer),
-                              retire_after_close_starts, &g_close_race, 0);
-    tb_set_bulk_streaming(1);
-    expect(name, libusb_submit_transfer(g_race_transfer) == 0, "a bulk transfer in flight");
-    if (pthread_create(&g_closer, NULL, close_wait_main, &g_close_race) != 0) {
-        abort();
-    }
-    /* This thread handles events: the transfer's callback runs here, holding the event handling lock. */
-    long long deadline = now_ms() + 2000;
-    for (;;) {
-        pthread_mutex_lock(&g_close_race.mu);
-        const int retired = g_close_race.retire_result != 1;
-        pthread_mutex_unlock(&g_close_race.mu);
-        if (retired || now_ms() > deadline) {
-            break;
-        }
-        struct timeval tv = {0, 50000};
-        (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
-    }
-    (void)pthread_join(g_closer, NULL);
-    expect(name, g_close_race.retire_result == 0, "the callback retired the handle");
-    expect(name, libusb_device_handle_retired(handle) == 1, "the handle is retired and still there");
-    expect(name, tb_get_counts().closes == 0, "the close made no backend close");
-    for (int i = 0; i < 3; ++i) { /* take the retirement's own wake */
-        struct timeval zero = {0, 0};
-        (void)libusb_handle_events_timeout_completed(ctx, &zero, NULL);
-    }
-    struct timeval tv = {0, 100000};
-    const long long start = now_ms();
-    (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
-    expect(name, now_ms() - start >= 80, "the close notification was cleared: a poll waits again");
+    expect(name, libusb_retire_device_handle(handle) == 0, "retire");
+    tb_mark_detached(handle);
+    expect(name, libusb_claim_interface(handle, 0) == LIBUSB_ERROR_IO, "claim refused as retired");
+    expect(name, libusb_set_interface_alt_setting(handle, 0, 0) == LIBUSB_ERROR_IO, "alt setting refused as retired");
+    expect(name, libusb_clear_halt(handle, 0x81) == LIBUSB_ERROR_IO, "clear halt refused as retired");
+    expect(name, libusb_reset_device(handle) == LIBUSB_ERROR_IO, "reset refused as retired");
+    unsigned char endpoint = 0x81;
+    expect(name, libusb_alloc_streams(handle, 1, &endpoint, 1) == LIBUSB_ERROR_IO, "streams refused as retired");
+    expect(name, libusb_free_streams(handle, &endpoint, 1) == LIBUSB_ERROR_IO, "stream release refused as retired");
+    expect(name, libusb_kernel_driver_active(handle, 0) == LIBUSB_ERROR_IO, "kernel driver query refused as retired");
+    expect(name, libusb_detach_kernel_driver(handle, 0) == LIBUSB_ERROR_IO, "kernel driver detach refused as retired");
+    expect(name, libusb_attach_kernel_driver(handle, 0) == LIBUSB_ERROR_IO, "kernel driver attach refused as retired");
+    expect(name, libusb_dev_mem_alloc(handle, 64) == NULL, "device memory refused");
     keep_context(ctx);
 }
 
@@ -808,11 +725,9 @@ main(void) {
     concurrent_retire_waits_for_removal();
     retire_from_callback_while_another_retires();
     poll_after_retirement_returns_at_once();
-    sync_transfer_in_flight_when_retired(SYNC_BULK);
-    sync_transfer_in_flight_when_retired(SYNC_INTERRUPT);
-    sync_transfer_in_flight_when_retired(SYNC_CONTROL);
+    sync_control_in_flight_when_retired();
+    retired_then_unplugged();
     control_completion_ready_at_deadline();
-    close_while_callback_retires();
     tb_stop();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d expectation(s) failed\n", g_failures);

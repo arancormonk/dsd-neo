@@ -13,6 +13,7 @@
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <fcntl.h>
 #include <libusb.h>
 #include <poll.h>
@@ -51,6 +52,7 @@ struct tb_transfer_priv {
     int ignore_cancel; /* TB_HOLD, TB_DELAY, a held cancellation */
     int held;
     int fail_reap;
+    int urbs_reaped;  /* URBs of this completion handed back so far (the URB model) */
     long long due_ms; /* completes then (a streaming bulk transfer, TB_DELAY); 0: no time set */
     enum libusb_transfer_status status;
     int length;
@@ -103,7 +105,10 @@ static int g_pause_bulk = -1; /* the kind of the next submission to pause; -1: n
 static int g_paused;
 static int g_resume;
 
-static int g_reap_limit = 25; /* transfers one event pass reaps per file, as linux_usbfs.c's loop does */
+static int g_reap_limit = 25;       /* reaps one event pass makes per file (linux_usbfs.c's loop makes 26) */
+static int g_bulk_urb_bytes;        /* the URB model: a bulk completion takes one reap per this many bytes; 0: one */
+static int g_delay_after_cancel_ms; /* armed by the next bulk cancel: the next event pass waits this long first */
+static int g_delay_armed;
 
 static int g_pause_retire; /* the next retirement pauses inside the backend */
 static int g_retire_paused;
@@ -115,7 +120,7 @@ static int g_thread_quit;
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 /* ---- models ---- */
@@ -395,6 +400,9 @@ tb_reset(void) {
     g_retire_paused = 0;
     g_retire_resume = 0;
     g_reap_limit = 25;
+    g_bulk_urb_bytes = 0;
+    g_delay_after_cancel_ms = 0;
+    g_delay_armed = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -517,6 +525,28 @@ tb_release_held(void) {
 }
 
 int
+tb_complete_one_bulk(void) {
+    int done = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < kMaxFiles && !done; ++i) {
+        struct tb_file* file = g_files[i];
+        if (!file) {
+            continue;
+        }
+        struct tb_transfer_priv* tpriv;
+        list_for_each_entry(tpriv, &file->pending, node, struct tb_transfer_priv) {
+            if (tpriv->bulk && tpriv->state == TB_PENDING && !tpriv->held && !tpriv->ignore_cancel) {
+                complete_locked(tpriv);
+                done = 1;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return done;
+}
+
+int
 tb_held_count(void) {
     int held = 0;
     pthread_mutex_lock(&g_mu);
@@ -568,6 +598,26 @@ tb_set_reap_limit(int per_pass) {
     pthread_mutex_lock(&g_mu);
     g_reap_limit = per_pass > 0 ? per_pass : 1;
     pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_set_bulk_urb_bytes(int bytes) {
+    pthread_mutex_lock(&g_mu);
+    g_bulk_urb_bytes = bytes > 0 ? bytes : 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_delay_events_after_next_bulk_cancel(int ms) {
+    pthread_mutex_lock(&g_mu);
+    g_delay_after_cancel_ms = ms;
+    g_delay_armed = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+void
+tb_mark_detached(libusb_device_handle* handle) {
+    usbi_atomic_store(&libusb_get_device(handle)->attached, 0);
 }
 
 void
@@ -1000,6 +1050,9 @@ op_cancel_transfer(struct usbi_transfer* itransfer) {
     g_counts.cancels++;
     switch (tpriv->state) {
         case TB_PENDING:
+            if (tpriv->bulk && g_delay_after_cancel_ms > 0 && !g_delay_armed) {
+                g_delay_armed = 1;
+            }
             if (tpriv->ignore_cancel) {
                 break;
             }
@@ -1045,6 +1098,17 @@ reap_one(struct tb_file* file) {
         return 1;
     }
     struct tb_transfer_priv* tpriv = list_first_entry(&file->completed, struct tb_transfer_priv, node);
+    if (tpriv->bulk && g_bulk_urb_bytes > 0 && !tpriv->fail_reap) {
+        /* The URB model: one reap per URB of the transfer, completed or cancelled, and the transfer completes with
+         * its last one. */
+        const int length = USBI_TRANSFER_TO_LIBUSB_TRANSFER(TRANSFER_PRIV_TO_USBI_TRANSFER(tpriv))->length;
+        const int urbs = length > g_bulk_urb_bytes ? (length + g_bulk_urb_bytes - 1) / g_bulk_urb_bytes : 1;
+        if (++tpriv->urbs_reaped < urbs) {
+            pthread_mutex_unlock(&g_mu);
+            return 0;
+        }
+    }
+    tpriv->urbs_reaped = 0;
     list_del(&tpriv->node);
     list_init(&tpriv->node);
     const int failed = tpriv->fail_reap;
@@ -1091,7 +1155,17 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
 
     pthread_mutex_lock(&g_mu);
     const int reap_limit = g_reap_limit;
+    int delay_ms = 0;
+    if (g_delay_armed) {
+        /* this pass's thread is held (descheduled, say) before it reaps */
+        delay_ms = g_delay_after_cancel_ms;
+        g_delay_armed = 0;
+        g_delay_after_cancel_ms = 0;
+    }
     pthread_mutex_unlock(&g_mu);
+    if (delay_ms > 0) {
+        dsd_sleep_us((uint64_t)delay_ms * 1000U);
+    }
     usbi_mutex_lock(&ctx->open_devs_lock);
     for (unsigned int n = 0; n < count && num_ready > 0 && r == LIBUSB_SUCCESS; ++n) {
         if (!fds[n].revents) {
@@ -1116,6 +1190,7 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
             if (one == 1) {
                 break;
             }
+            (void)usbi_atomic_inc(&ctx->reaped_urbs);
             if (one < 0) {
                 r = one;
                 break;

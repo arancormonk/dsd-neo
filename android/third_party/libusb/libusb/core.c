@@ -1620,7 +1620,6 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 	struct libusb_context *ctx;
 	unsigned int event_flags;
 	int handling_events;
-	int retired;
 
 	if (!dev_handle)
 		return;
@@ -1660,22 +1659,8 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 		libusb_lock_events(ctx);
 	}
 
-	/* A transfer callback may have retired the handle while this waited
-	 * for the event handling lock: decide again, under the lock that
-	 * retirement decides under, so a retirement either came first and
-	 * keeps the handle or finds it closing and leaves it. */
-	usbi_mutex_lock(&ctx->flying_transfers_lock);
-	retired = usbi_handle_retired(dev_handle);
-	if (!retired)
-		usbi_atomic_store(&dev_handle->closing, 1);
-	usbi_mutex_unlock(&ctx->flying_transfers_lock);
-
 	/* Close the device */
-	if (retired)
-		usbi_warn(ctx, "not closing device handle %p: it was retired while the close waited; it is kept for the life of the process",
-			  (void *) dev_handle);
-	else
-		do_close(ctx, dev_handle);
+	do_close(ctx, dev_handle);
 
 	if (!handling_events) {
 		/* We're done with closing this device.
@@ -1720,10 +1705,16 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * context at a time, and that a retired handle's descriptor is never wrapped
  * by another context: such a context could still reap the handle's
  * transfers. (linux_usbfs drops a retired handle's URB that another handle
- * reaps, as a safety net.)
+ * reaps, as a safety net.) A libusb_close() of the handle concurrent with its
+ * retirement or with a transfer on it is a caller error, as a close
+ * concurrent with any use of a handle is; closing a handle already retired
+ * is a no-op.
+ *
+ * A synchronous control transfer in flight on the handle returns
+ * LIBUSB_ERROR_IO and is kept. A synchronous bulk or interrupt transfer in
+ * flight when its handle is retired waits as upstream does.
  *
  * \returns 0, also when the handle was retired already
- * \returns \ref LIBUSB_ERROR_NOT_FOUND if libusb_close() is closing the handle
  * \returns \ref LIBUSB_ERROR_INVALID_PARAM if dev_handle is NULL
  */
 int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
@@ -1741,11 +1732,6 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	/* Admission is decided under the lock libusb_submit_transfer() holds
 	 * while it puts a transfer on the in-flight list. */
 	usbi_mutex_lock(&ctx->flying_transfers_lock);
-	if (usbi_atomic_load(&dev_handle->closing)) {
-		/* libusb_close() decided first and is freeing the handle */
-		usbi_mutex_unlock(&ctx->flying_transfers_lock);
-		return LIBUSB_ERROR_NOT_FOUND;
-	}
 	first = !usbi_handle_retired(dev_handle);
 	if (first)
 		usbi_atomic_store(&dev_handle->retired, 1);
@@ -1996,11 +1982,12 @@ int API_EXPORTED libusb_claim_interface(libusb_device_handle *dev_handle,
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	usbi_mutex_lock(&dev_handle->lock);
 	if (dev_handle->claimed_interfaces & (1U << interface_number))
@@ -2092,12 +2079,13 @@ int API_EXPORTED libusb_set_interface_alt_setting(libusb_device_handle *dev_hand
 	if (alternate_setting < 0 || alternate_setting > (int)UINT8_MAX)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached)) {
 		return LIBUSB_ERROR_NO_DEVICE;
 	}
-
-	if (usbi_handle_retired(dev_handle))
-		return LIBUSB_ERROR_IO;
 
 	usbi_mutex_lock(&dev_handle->lock);
 	if (!(dev_handle->claimed_interfaces & (1U << interface_number))) {
@@ -2130,11 +2118,12 @@ int API_EXPORTED libusb_clear_halt(libusb_device_handle *dev_handle,
 	unsigned char endpoint)
 {
 	usbi_dbg(HANDLE_CTX(dev_handle), "endpoint 0x%x", endpoint);
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	return usbi_backend.clear_halt(dev_handle, endpoint);
 }
@@ -2161,11 +2150,12 @@ int API_EXPORTED libusb_clear_halt(libusb_device_handle *dev_handle,
 int API_EXPORTED libusb_reset_device(libusb_device_handle *dev_handle)
 {
 	usbi_dbg(HANDLE_CTX(dev_handle), " ");
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.reset_device)
 		return usbi_backend.reset_device(dev_handle);
@@ -2202,11 +2192,12 @@ int API_EXPORTED libusb_alloc_streams(libusb_device_handle *dev_handle,
 	if (!num_streams || !endpoints || num_endpoints <= 0)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.alloc_streams)
 		return usbi_backend.alloc_streams(dev_handle, num_streams, endpoints,
@@ -2235,11 +2226,12 @@ int API_EXPORTED libusb_free_streams(libusb_device_handle *dev_handle,
 	if (!endpoints || num_endpoints <= 0)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.free_streams)
 		return usbi_backend.free_streams(dev_handle, endpoints,
@@ -2276,10 +2268,11 @@ DEFAULT_VISIBILITY
 unsigned char * LIBUSB_CALL libusb_dev_mem_alloc(libusb_device_handle *dev_handle,
         size_t length)
 {
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
 		return NULL;
 
-	if (usbi_handle_retired(dev_handle))
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return NULL;
 
 	if (usbi_backend.dev_mem_alloc)
@@ -2334,11 +2327,12 @@ int API_EXPORTED libusb_kernel_driver_active(libusb_device_handle *dev_handle,
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.kernel_driver_active)
 		return usbi_backend.kernel_driver_active(dev_handle, (uint8_t)interface_number);
@@ -2375,11 +2369,12 @@ int API_EXPORTED libusb_detach_kernel_driver(libusb_device_handle *dev_handle,
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.detach_kernel_driver)
 		return usbi_backend.detach_kernel_driver(dev_handle, (uint8_t)interface_number);
@@ -2414,11 +2409,12 @@ int API_EXPORTED libusb_attach_kernel_driver(libusb_device_handle *dev_handle,
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
-	if (!usbi_atomic_load(&dev_handle->dev->attached))
-		return LIBUSB_ERROR_NO_DEVICE;
-
+	/* retired first, unplugged or not */
 	if (usbi_handle_retired(dev_handle))
 		return LIBUSB_ERROR_IO;
+
+	if (!usbi_atomic_load(&dev_handle->dev->attached))
+		return LIBUSB_ERROR_NO_DEVICE;
 
 	if (usbi_backend.attach_kernel_driver)
 		return usbi_backend.attach_kernel_driver(dev_handle, (uint8_t)interface_number);
