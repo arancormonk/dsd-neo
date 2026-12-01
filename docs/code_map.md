@@ -12310,35 +12310,44 @@ Key public headers:
     Host side: `nativeRetiredUsbFds()` in "USB broker" below. Controls end at a stop's latch (#963 D3):
     `rtl_usb_control_begin()` refuses every USB control with `-ECANCELED` from `stop_requested` (latched first by
     `rtl_device_stop_async()` and destroy) until a start begins another session (`rtl_device_start_async()` clears it
-    under `usb_lifecycle_lock`, and only for a stop that completed: `stops_in_progress` is raised before a stop's latch
-    and lowered by the stop itself once it stopped the reader, so a start that takes the lock while a latched stop waits
-    for it leaves the latch set, and that stop is the new session's), so a controller still running between the stop and
-    its join writes nothing and a retune's later setters are refused too; setters between a stop and a start are refused
-    (no caller restarts a stopped USB device: production stops only to destroy). A control already admitted finishes its
-    USB operation; its retry loop (`rtl_usb_apply_with_retry()`) asks `rtl_usb_admitted_control_cancelled()` (the
-    thread's admitted device, `t_rtl_usb_admitted`) before every attempt, once more after a failed last one, and between
-    the SDK calls of a compound write (the gain record: register 0x19, the tuner's gain mode, its gain;
-    `rtl_usb_write_tuner_gain()`), and gives up with `-ECANCELED`, with no warning, gain rollback write
-    (`rtl_usb_change_gain()` marks the gain unknown) or controller error line (`program_capture_frequency_and_rate()`).
-    A retune the stop cancels after its frequency write is not read back, refused or rolled back
-    (`capture_rate_write_failed()`); a capture correction or a refused retune's restore the stop cancels sets no refusal
-    and no device failure (`apply_actual_capture_rate()`, `controller_roll_back_refused_retune()`); in the restore a
-    cancelled step wins over any step that failed before it and ends the restore there
-    (`controller_restore_cancelled()`). A stall recovery's replay onto the reopened handle runs marked
-    (`t_rtl_usb_replaying`), so a stop that latches inside one of its controls ends that control's retries and compound
-    steps too, and the replay returns `-ECANCELED`. The descriptor contract (the vendored libusb patch): libusb wraps a
-    usbfs descriptor in one context at a time and never wraps a retired handle's descriptor in another, which the app
-    relies on and enforces. Every wrap goes through a take of the published slot (`rtl_preopened_fd_take()`,
-    `take_fd()`), which refuses a retired publish, or through the stall recovery's reopen, which never runs for a wedged
-    receiver; the host publishes a new connection instead (`replaceRetired()`). The USB reader applies its scheduling
-    roles on its own thread (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then just before
-    `rtlsdr_read_async()`, inside which librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` /
-    `DSD_NEO_CPU_USB` configure (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test
-    seams: the fake dongle's wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`),
-    `rtl_device_test_set_reader_role_hook()`, the Airspy SDK double's `wedge_at` / `wedged` and the host fd build
-    (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests: `IO_RTL_USB_WEDGE`, `IO_AIRSPY_SOURCE_WEDGE_SERIAL`,
-    `IO_AIRSPY_SOURCE_WEDGE_FD` (both with `test_retired_descriptor_is_never_wrapped_again`), `IO_RTL_CAPTURE_WRITES`
-    (`hop_after_stop_latch`, `stop_between_frequency_and_rate`, `stop_inside_the_rollback`), `RUNTIME_RT_SCHED`.
+    under `usb_lifecycle_lock`, and only for a stop that completed: the word holds the latch bit and the stops still in
+    progress, so a stop raises the count and latches in one compare-and-swap (`rtl_usb_stop_begin()`), lowers the count
+    once it stopped the reader (`rtl_usb_stop_end()`), and a start clears it only from exactly the latch
+    (`rtl_usb_stop_latch_clear()`); a stop that lands between a start's read and its clear makes the clear fail, and a
+    start that takes the lock while a latched stop waits for it leaves the latch set, that stop being the new
+    session's), so a controller still running between the stop and its join writes nothing and a retune's later setters
+    are refused too; setters between a stop and a start are refused (no caller restarts a stopped USB device: production
+    stops only to destroy). A control already admitted finishes its USB operation; its retry loop
+    (`rtl_usb_apply_with_retry()`) asks `rtl_usb_admitted_control_cancelled()` (the thread's admitted device,
+    `t_rtl_usb_admitted`) before every attempt, once more after a failed last one, and between the SDK calls of a
+    compound write (the gain record: register 0x19, the tuner's gain mode, its gain; `rtl_usb_write_tuner_gain()`), and
+    gives up: `-ECANCELED` for a latched stop, `-ETIMEDOUT` for a handle librtlsdr retired (no Stop asked for it;
+    `rtl_usb_admitted_control_ended()`), with no warning, gain rollback write (`rtl_usb_change_gain()` marks the gain
+    unknown, also when the restore of the previous gain ends that way) or controller error line
+    (`program_capture_frequency_and_rate()`). A retune the stop cancels after its frequency write is not read back,
+    refused or rolled back (`capture_rate_write_failed()`); a capture correction or a refused retune's restore the stop
+    cancels sets no refusal and no device failure (`apply_actual_capture_rate()`,
+    `controller_roll_back_refused_retune()`); the controller treats both ends alike (`capture_control_ended()`: a stop,
+    or a retired receiver): in the restore an ended step, the last tuner-bandwidth write included, wins over any step
+    that failed before it and ends the restore there (`controller_restore_ended()`), and the bandwidth helpers pass an
+    ended write on instead of reading it as success. A start that fails after the open, before any reader or monitor
+    runs, on a receiver that retired reports the input failure itself (`stream_report_wedged_receiver()`,
+    `rtl_device_receiver_wedged()`), and so does an Airspy start that, or whose cleanup stop, finds the device retired
+    (`airspy_source_start()`). A stall recovery's replay onto the reopened handle runs marked (`t_rtl_usb_replaying`),
+    so a stop that latches inside one of its controls ends that control's retries and compound steps too, and the replay
+    returns `-ECANCELED`. The descriptor contract (the vendored libusb patch): libusb wraps a usbfs descriptor in one
+    context at a time and never wraps a retired handle's descriptor in another, which the app relies on and enforces.
+    Every wrap goes through a take of the published slot (`rtl_preopened_fd_take()`, `take_fd()`), which refuses a
+    retired publish, or through the stall recovery's reopen, which never runs for a wedged receiver; the host publishes
+    a new connection instead (`replaceRetired()`). The USB reader applies its scheduling roles on its own thread
+    (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then just before `rtlsdr_read_async()`, inside which
+    librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` / `DSD_NEO_CPU_USB` configure
+    (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test seams: the fake dongle's
+    wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`), `rtl_device_test_set_reader_role_hook()`, the Airspy
+    SDK double's `wedge_at` / `wedged` and the host fd build (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests: `IO_RTL_USB_WEDGE`,
+    `IO_AIRSPY_SOURCE_WEDGE_SERIAL`, `IO_AIRSPY_SOURCE_WEDGE_FD` (both with
+    `test_retired_descriptor_is_never_wrapped_again`), `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`,
+    `stop_between_frequency_and_rate`, `stop_inside_the_rollback`), `RUNTIME_RT_SCHED`.
   - A retune writes only the capture settings that changed (#782 D3; `rtl_sdr_fm.cpp` `CaptureWriteRecord`). The
     stream records, per open device, the sample rate it asked for and the one it read back, the tuner bandwidth it
     asked for, and the gain mode and manual gain it asked for (the gain that took is `dongle.gain`). The comparison is
