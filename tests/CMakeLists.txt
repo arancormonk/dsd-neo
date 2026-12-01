@@ -3483,6 +3483,7 @@ add_executable(
     test_support/scan_group_stubs.c
     ui/test_ui_menu_services.c
     ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_frequency.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     # p25_update_system_identity() hands a system change to the patch table's owner rule.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
     ${PROJECT_SOURCE_DIR}/src/core/util/dsd_state_p25_bandplan.c
@@ -8924,6 +8925,8 @@ add_test(NAME CORE_CSV_VALIDATE COMMAND dsd-neo_test_core_csv_validate)
 add_executable(
     dsd-neo_test_core_p25_bandplan_seed
     core/test_core_p25_bandplan_seed.c
+    # The checked block's phase, which the IDEN lookup reads first.
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_frequency.c
     # p25_update_system_identity() hands a system change to the patch table's owner rule.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
@@ -13123,6 +13126,7 @@ add_test(NAME P25_MBT_DECODE COMMAND dsd-neo_test_p25_mbt_decode)
 add_executable(
     dsd-neo_test_p25_p1_tsbk_handlers
     protocol/p25/test_p25_p1_tsbk_handlers.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     # The network status names the patch table's owner; a validated control block advances its listening clock.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
@@ -13740,6 +13744,7 @@ add_test(
 add_executable(
     dsd-neo_test_p25_p2_xcch_helpers
     protocol/p25/test_p25_p2_xcch_helpers.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     # An LCCH whose CRC passed advances the patch table's listening clock.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
     test_support/call_state_stubs.c
@@ -13909,6 +13914,7 @@ add_test(NAME P25_P1_TSBK_CLAMP COMMAND dsd-neo_test_p25_p1_tsbk_clamp)
 add_executable(
     dsd-neo_test_p25_p1_tsbk_sequence
     protocol/p25/test_p25_p1_tsbk_sequence.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     ${PROJECT_SOURCE_DIR}/src/core/util/received_identity.c
     # The real patch table, so MFID90 regroup TSBKs reach it through processTSBK().
     ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_patch.c
@@ -18318,6 +18324,7 @@ add_test(NAME P25_INDIV_GATING COMMAND dsd-neo_test_p25_indiv_gating)
 add_executable(
     dsd-neo_test_p25_p1_pdu_private_allowlist
     protocol/p25/test_p25_p1_pdu_private_allowlist.c
+    ${PROJECT_SOURCE_DIR}/src/protocol/p25/p25_block_phase.c
     # The network status names the patch table's owner; a validated control block advances its listening clock.
     ${PROJECT_SOURCE_DIR}/src/core/util/p25_patch_state.c
     # The real patch table: an MFID90 regroup grant names its supergroup there.

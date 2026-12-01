@@ -13,11 +13,13 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -851,7 +853,11 @@ p25_pending_try_resolve(const dsd_opts* opts, dsd_state* state, const p25_pendin
         return 1;
     }
 
+    /* A deferred lookup resolves with the stored type, whatever checked block is being dispatched now (an MBT's
+       IDEN-to-MAC bridge resolves inside its FDMA dispatch): the announcement's own phase is not kept. */
+    const int outer_block_phase = p25_block_phase_enter(DSD_P25_CC_PHASE_NONE);
     long freq = process_channel_to_freq(opts, state, pending->channel);
+    p25_block_phase_leave(outer_block_phase);
     if (freq <= 0) {
         return 0;
     }

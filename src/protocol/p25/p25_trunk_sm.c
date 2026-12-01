@@ -21,6 +21,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_cc_activity.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
@@ -629,6 +630,11 @@ is_tdma_channel(const dsd_state* state, int channel) {
         int explicit_hint = state->p25_chan_tdma_explicit[iden];
 
         if (explicit_hint == 0x03) {
+            /* The phase of the checked block naming the channel first, then the sync, then the stored type. */
+            const int block_phase = p25_block_phase();
+            if (block_phase != DSD_P25_CC_PHASE_NONE) {
+                return block_phase == DSD_P25_CC_PHASE_TDMA ? 1 : 0;
+            }
             return (DSD_SYNC_IS_P25P2(state->synctype) || state->p25_cc_is_tdma == 1) ? 1 : 0;
         }
         // If bit1 is set (TDMA entry exists), this is a TDMA channel.

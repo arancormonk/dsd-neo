@@ -16,6 +16,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lfsr.h>
@@ -34,6 +35,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/runtime/trunk_tuning_hooks.h"
 #include "p25p2_frame_internal.h"
 #include "p25p2_voice_home.h"
 
@@ -486,10 +488,6 @@ p25p2_xcch_validate_sacch_crc(dsd_opts* opts, dsd_state* state, const int payloa
             state->p2_is_lcch = 0;
             *abort_processing = 1;
         }
-
-        if (err == 0) {
-            p25_sm_note_validated_cc(opts, state);
-        }
     }
 
     return err;
@@ -778,6 +776,27 @@ p25p2_xcch_handle_facch_mac_hangtime(dsd_opts* opts, dsd_state* state, unsigned 
     DSD_FPRINTF(stderr, "%s", KNRM);
 }
 
+static void
+p25p2_xcch_dispatch_sacch(dsd_opts* opts, dsd_state* state, unsigned long long int smac[24], int opcode, int slot,
+                          int mac_offset, int res, int err) {
+    if (opcode == 0x0) {
+        p25p2_xcch_handle_sacch_mac_signal(opts, state, smac, err);
+        return;
+    }
+    if (err != 0) {
+        return;
+    }
+
+    switch (opcode) {
+        case 0x1: p25p2_xcch_handle_sacch_mac_ptt(opts, state, slot, mac_offset, res, smac); break;
+        case 0x2: p25p2_xcch_handle_sacch_mac_end(opts, state, slot, smac); break;
+        case 0x3: p25p2_xcch_handle_sacch_mac_idle(opts, state, slot, smac); break;
+        case 0x4: p25p2_xcch_handle_sacch_mac_active(opts, state, slot, smac); break;
+        case 0x6: p25p2_xcch_handle_sacch_mac_hangtime(opts, state, smac); break;
+        default: break;
+    }
+}
+
 void
 process_SACCH_MAC_PDU(dsd_opts* opts, dsd_state* state, int payload[180]) {
     if (!opts || !state || !payload) {
@@ -805,22 +824,16 @@ process_SACCH_MAC_PDU(dsd_opts* opts, dsd_state* state, int payload[180]) {
         return;
     }
 
-    if (opcode == 0x0) {
-        p25p2_xcch_handle_sacch_mac_signal(opts, state, smac, err);
-        return;
+    /* An LCCH burst whose RS and CRC-16 passed is Phase 2 control: noted as validated control, and dispatched with an
+       identifier that has both IDEN tables resolving to its TDMA entry, whatever the stored control-channel type says.
+       A SACCH (and a failed burst) names no phase. */
+    const int checked_lcch = state->p2_is_lcch == 1 && err == 0;
+    const int outer_block_phase = checked_lcch ? p25_block_phase_enter(DSD_P25_CC_PHASE_TDMA) : p25_block_phase();
+    if (checked_lcch) {
+        p25_sm_note_validated_cc(opts, state);
     }
-    if (err != 0) {
-        return;
-    }
-
-    switch (opcode) {
-        case 0x1: p25p2_xcch_handle_sacch_mac_ptt(opts, state, slot, mac_offset, res, smac); break;
-        case 0x2: p25p2_xcch_handle_sacch_mac_end(opts, state, slot, smac); break;
-        case 0x3: p25p2_xcch_handle_sacch_mac_idle(opts, state, slot, smac); break;
-        case 0x4: p25p2_xcch_handle_sacch_mac_active(opts, state, slot, smac); break;
-        case 0x6: p25p2_xcch_handle_sacch_mac_hangtime(opts, state, smac); break;
-        default: break;
-    }
+    p25p2_xcch_dispatch_sacch(opts, state, smac, opcode, slot, mac_offset, res, err);
+    p25_block_phase_leave(outer_block_phase);
 }
 
 void
