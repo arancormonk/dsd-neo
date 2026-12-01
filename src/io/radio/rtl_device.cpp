@@ -6223,8 +6223,11 @@ airspy_monitor(void* context) {
         const int running = airspy_source_running(dev->airspy);
         watch.sampled_ms = dsd_realtime_mono_ms();
         if (!running) {
-            /* The SDK lost the stream, or a failed change left it stopped. */
-            if (rtl_device_end_for_receiver(dev, -1, progress, "Airspy stream stopped unexpectedly.")) {
+            /* The SDK lost the stream, or a failed change left it stopped. A retired device's line was logged where
+             * it was seen (#963 D5). */
+            const char* cause = airspy_source_wedged(dev->airspy) ? nullptr : "Airspy stream stopped unexpectedly.";
+            if (rtl_device_end_for_receiver(dev, airspy_source_wedged(dev->airspy) ? -ETIMEDOUT : -1, progress,
+                                            cause)) {
                 break;
             }
             continue;
@@ -10497,6 +10500,11 @@ rtl_device_airspy_preopened_fd_in_use(void) {
 int
 rtl_device_airspy_preopened_fd_held(void) {
     return airspy_source_fd_held();
+}
+
+int
+rtl_device_airspy_preopened_fd_retired(void) {
+    return airspy_source_fd_retired();
 }
 
 int

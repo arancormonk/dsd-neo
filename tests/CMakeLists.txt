@@ -30009,6 +30009,14 @@ string(
     _AIRSPY_TEST_HEADER
     "${_AIRSPY_TEST_HEADER}"
 )
+# The double answers libairspy's wedge query (#963); a vendored header without it gets the declaration.
+string(
+    APPEND _AIRSPY_TEST_HEADER
+    "\n#ifndef AIRSPY_HAS_WEDGE_QUERY\n#define AIRSPY_HAS_WEDGE_QUERY 1\n"
+    "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+    "int airspy_is_wedged(struct airspy_device* device);\n"
+    "#ifdef __cplusplus\n}\n#endif\n#endif\n"
+)
 file(WRITE "${_AIRSPY_TEST_SDK}/airspy.h" "${_AIRSPY_TEST_HEADER}")
 configure_file(
     "${PROJECT_SOURCE_DIR}/android/third_party/libairspy/airspy_commands.h"
@@ -30058,6 +30066,41 @@ add_test(
     NAME IO_AIRSPY_SOURCE_PREFER_LOWEST
     COMMAND dsd-neo_test_io_airspy_source_prefer_lowest
 )
+
+# #963: an Airspy whose USB transfers stop completing, over the SDK double's wedge: recorded once wherever the adapter
+# sees it first (stop, close, a change and its restart, controls, the monitor's poll), no USB write after it, and the
+# stream stopped. The _FD build opens from a published descriptor, as Android does, and retires that connection.
+foreach(_airspy_wedge_kind SERIAL FD)
+    string(TOLOWER "${_airspy_wedge_kind}" _airspy_wedge_lower)
+    set(_airspy_wedge_target
+        dsd-neo_test_io_airspy_source_wedge_${_airspy_wedge_lower}
+    )
+    add_executable(
+        ${_airspy_wedge_target}
+        io/test_io_airspy_source_wedge.cpp
+        io/airspy_sdk_double.cpp
+        ${PROJECT_SOURCE_DIR}/src/io/radio/airspy_source.cpp
+    )
+    target_include_directories(
+        ${_airspy_wedge_target}
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio ${_AIRSPY_TEST_SDK}
+    )
+    target_compile_definitions(${_airspy_wedge_target} PRIVATE USE_AIRSPY)
+    if(_airspy_wedge_kind STREQUAL "FD")
+        target_compile_definitions(
+            ${_airspy_wedge_target}
+            PRIVATE AIRSPY_SOURCE_TEST_OPEN_FD
+        )
+    endif()
+    target_link_libraries(
+        ${_airspy_wedge_target}
+        PRIVATE dsd-neo_runtime dsd-neo_io_iq dsd-neo_platform
+    )
+    add_test(
+        NAME IO_AIRSPY_SOURCE_WEDGE_${_airspy_wedge_kind}
+        COMMAND ${_airspy_wedge_target}
+    )
+endforeach()
 
 # A terminal menu callback named like a libairspy call shadows the SDK in the desktop CLI (#806).
 # The compile-time unit runs wherever the terminal UI and libairspy build. The runtime check builds

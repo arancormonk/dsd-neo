@@ -75,6 +75,20 @@ extern int start_delay_ms;
 /* How long airspy_set_rf_bias() takes (a slow control change, which holds the adapter's lock). */
 extern int control_delay_ms;
 
+/* #963: the SDK call at which the device stops completing USB transfers, as libairspy retires a device whose
+   transfer or control missed its deadline (0: never). That call and every later one fail with AIRSPY_ERROR_LIBUSB
+   (a stop still ends the stream and joins the consumer, as the SDK's first stop on a retired device does; a close
+   still closes), and airspy_is_wedged() reports it. A test may also set wedged itself. */
+enum Wedge { WEDGE_NONE = 0, WEDGE_STOP, WEDGE_START, WEDGE_FREQ, WEDGE_RATE, WEDGE_BIAS };
+
+extern int wedge_at;
+extern std::atomic<bool> wedged;
+/* Calls that reached the device after it was retired, close and airspy_is_wedged() aside. */
+extern int calls_while_wedged;
+/* The descriptor the last airspy_open_fd() opened, and how many it opened. */
+extern int opened_fd;
+extern int fd_opens;
+
 /* One transfer of @p pairs complex samples into the receive callback, if the stream is up; returns
    whether it was delivered. */
 bool deliver(const float* samples, int pairs);

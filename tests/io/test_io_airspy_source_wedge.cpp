@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * #963: the native Airspy adapter over the SDK double (airspy_sdk_double.h) when the device stops completing USB
+ * transfers, as libairspy retires a device whose transfer or control missed its deadline. No USB access.
+ *
+ * The wedge is recorded once, with one error line, wherever the adapter sees it first: a stop, the close, a change's
+ * write or its restart, a control change, or the stream monitor's poll. From then on the stream reads as stopped and
+ * no USB write reaches the device: no rollback, no restart, no bias tee at the close; only the SDK's stop, which joins
+ * its consumer. Built with AIRSPY_SOURCE_TEST_OPEN_FD the adapter opens from a published descriptor, as on Android:
+ * the close retires the connection it took (never opened again; a fresh publish of the same number is), while the
+ * host still publishes it.
+ */
+
+#include <atomic>
+#include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
+#include <mutex>
+#include <stdint.h>
+#include <stdio.h>
+#include <string>
+#include <vector>
+#include "airspy_sdk_double.h"
+#include "airspy_source.h"
+
+using namespace airspy_double;
+
+struct airspy_source;
+
+namespace {
+
+/* ---- Log tap: the error lines ---- */
+
+std::mutex g_log_lock;
+std::vector<std::string> g_errors;
+
+void
+capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (level != LOG_LEVEL_ERROR) {
+        return;
+    }
+    const std::lock_guard<std::mutex> guard(g_log_lock);
+    g_errors.emplace_back(text != nullptr ? text : "");
+}
+
+std::vector<std::string>
+errors_take() {
+    const std::lock_guard<std::mutex> guard(g_log_lock);
+    std::vector<std::string> out;
+    out.swap(g_errors);
+    return out;
+}
+
+/* Exactly one error line, the wedge's, naming @p when. */
+void
+expect_one_wedge_line(const char* when) {
+    const std::vector<std::string> errors = errors_take();
+    const bool one = errors.size() == 1U && errors[0].find("stopped completing USB transfers") != std::string::npos
+                     && errors[0].find(when) != std::string::npos;
+    if (!one) {
+        DSD_FPRINTF(stderr, "expected one wedge line (%s), got %zu:\n", when, errors.size());
+        for (const std::string& e : errors) {
+            DSD_FPRINTF(stderr, "  %s", e.c_str());
+        }
+    }
+    CHECK(one);
+}
+
+void
+discard(void* context, const float* samples, size_t count, uint64_t dropped) {
+    (void)context;
+    (void)samples;
+    (void)count;
+    (void)dropped;
+}
+
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+constexpr int kFd = 52;
+#endif
+
+/* A clean double, the device published (the FD build), and the adapter opened and started on it. */
+airspy_source*
+open_started() {
+    wedge_at = WEDGE_NONE;
+    wedged = false;
+    calls_while_wedged = 0;
+    failure = 0;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_set_fd(kFd) == 0);
+#endif
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    cfg.bias_tee = 1;
+    airspy_source* s = airspy_source_open(&cfg, discard, nullptr);
+    CHECK(s != nullptr && bias == 1);
+    CHECK(airspy_source_frequency(s, 851375000) == 0);
+    CHECK(airspy_source_start(s) == 0 && airspy_source_running(s));
+    (void)errors_take();
+    return s;
+}
+
+/* The close after a wedge: no USB write, only the SDK's close and, for a stream still started, its stop (@p joins: 1),
+ * which joins the consumer; the connection retired (the FD build). */
+void
+close_retired(airspy_source* s, int joins = 0) {
+    const int closed = closes;
+    const int refused = calls_while_wedged;
+    airspy_source_close(s);
+    CHECK(closes == closed + 1 && calls_while_wedged == refused + joins && bias == 1);
+    CHECK(errors_take().empty());
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == kFd);
+#endif
+}
+
+/* A stop that finds the device retired (the user's Stop, the reported case): one line, the stream stopped. */
+void
+test_stop_finds_a_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_STOP;
+    CHECK(airspy_source_stop(s) != 0 && !streaming);
+    expect_one_wedge_line("stop");
+    CHECK(airspy_source_wedged(s) && !airspy_source_running(s) && airspy_source_start(s) != 0);
+    CHECK(calls_while_wedged == 0 && errors_take().empty());
+    close_retired(s);
+}
+
+/* The close itself discovers the wedge, in its stop: recorded there, before the device is closed. */
+void
+test_close_finds_a_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_STOP;
+    const int closed = closes;
+    airspy_source_close(s);
+    expect_one_wedge_line("stop");
+    CHECK(closes == closed + 1 && calls_while_wedged == 0 && bias == 1);
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == kFd);
+#endif
+}
+
+/* A frequency change whose write retires the device: no rollback write and no restart, the stream left stopped. */
+void
+test_change_write_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_FREQ;
+    const int started = starts;
+    CHECK(airspy_source_frequency(s, 852000000) != 0);
+    expect_one_wedge_line("frequency");
+    CHECK(calls_while_wedged == 0 && starts == started && !streaming && !airspy_source_running(s));
+    close_retired(s);
+}
+
+/* A rate change whose restart retires the device: the SDK's stop joins what the start left, the stream stays
+ * stopped, one line. */
+void
+test_change_restart_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_START;
+    CHECK(airspy_source_rate(s, 2500000) != 0);
+    expect_one_wedge_line("restart");
+    CHECK(calls_while_wedged == 1 && !streaming && !airspy_source_running(s));
+    close_retired(s);
+}
+
+/* A control change that retires the device: the old controls are not written back; the stream is stopped. */
+void
+test_controls_wedge() {
+    airspy_source* s = open_started();
+    wedge_at = WEDGE_BIAS;
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    cfg.bias_tee = 0;
+    CHECK(airspy_source_controls(s, &cfg) != 0);
+    expect_one_wedge_line("controls");
+    CHECK(calls_while_wedged == 1 && !streaming && !airspy_source_running(s));
+    close_retired(s);
+}
+
+/* A bulk drain that missed its deadline while streaming shows only through the query: the monitor's poll records it,
+ * once however often it polls, and the stream reads as stopped. */
+void
+test_monitor_poll_finds_a_wedge() {
+    airspy_source* s = open_started();
+    wedged = true;
+    CHECK(!airspy_source_running(s) && !airspy_source_running(s));
+    expect_one_wedge_line("it was streaming");
+    close_retired(s, 1);
+}
+
+/* A healthy close writes the bias tee off and retires nothing. */
+void
+test_healthy_close() {
+    airspy_source* s = open_started();
+    airspy_source_close(s);
+    CHECK(bias == 0 && errors_take().empty());
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == -1);
+#endif
+}
+
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+/* The retired connection is never opened again; a fresh publish, of the same number too, is. A wedge after the host
+ * replaced the connection retires nothing: the published one is the host's new one. */
+void
+test_retired_connection() {
+    airspy_source* s = open_started();
+    CHECK(opened_fd == kFd && airspy_source_fd_held() == kFd);
+    wedge_at = WEDGE_STOP;
+    airspy_source_close(s);
+    expect_one_wedge_line("stop");
+    CHECK(airspy_source_fd_retired() == kFd);
+
+    wedge_at = WEDGE_NONE;
+    wedged = false;
+    const int opened = fd_opens;
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    dsd_input_failure_clear();
+    CHECK(airspy_source_open(&cfg, discard, nullptr) == nullptr && fd_opens == opened);
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_last_open_error() != 0);
+    dsd_input_failure failure_seen{};
+    dsd_input_failure_get(&failure_seen);
+    CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE);
+    const std::vector<std::string> errors = errors_take();
+    CHECK(!errors.empty() && errors[0].find("is not opened again") != std::string::npos);
+
+    CHECK(airspy_source_set_fd(kFd) == 0 && airspy_source_fd_retired() == -1);
+    s = airspy_source_open(&cfg, discard, nullptr);
+    CHECK(s != nullptr && fd_opens == opened + 1 && airspy_source_fd_held() == kFd);
+    CHECK(airspy_source_start(s) == 0);
+    CHECK(airspy_source_set_fd(kFd + 1) == 0);
+    wedge_at = WEDGE_STOP;
+    airspy_source_close(s);
+    expect_one_wedge_line("stop");
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == -1);
+    CHECK(airspy_source_set_fd(-1) == 0 && airspy_source_fd_retired() == -1);
+}
+#endif
+
+} // namespace
+
+int
+main() {
+    dsd_neo_log_set_tap(capture_log, nullptr);
+    test_stop_finds_a_wedge();
+    test_close_finds_a_wedge();
+    test_change_write_wedge();
+    test_change_restart_wedge();
+    test_controls_wedge();
+    test_monitor_poll_finds_a_wedge();
+    test_healthy_close();
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    test_retired_connection();
+#else
+    CHECK(airspy_source_fd_retired() == -1);
+#endif
+    dsd_neo_log_set_tap(nullptr, nullptr);
+    return 0;
+}

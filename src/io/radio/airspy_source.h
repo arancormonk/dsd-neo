@@ -29,6 +29,12 @@ int airspy_source_set_fd(int fd);
 int airspy_source_fd_in_use(void);
 /* The descriptor the open path holds, or -1 (#782). */
 int airspy_source_fd_held(void);
+/* The published descriptor when its connection is retired, or -1 (#963): an Airspy that stopped completing USB
+ * transfers retires the connection it took, while the host still publishes it, and nothing opens it again. A fresh
+ * publish, of the same descriptor number too, is not retired. */
+int airspy_source_fd_retired(void);
+/* Whether libairspy retired @p s's device for good (#963): the stream is stopped, and its one error line logged. */
+int airspy_source_wedged(const airspy_source* s);
 /* The last open/claim error (0: none), latched by a failed airspy_source_open(); the host clears it per session. */
 int airspy_source_last_open_error(void);
 void airspy_source_clear_open_error(void);
