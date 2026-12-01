@@ -369,6 +369,31 @@ typedef struct {
     int cc_reacquire_attempted;  // 1 after the one-shot soft recovery check for this acquisition
     p25_sm_cc_acquisition_origin_e cc_acquisition_origin; // Origin of pending decoded-CC acquisition
 
+    // The machine's last control-channel tune that landed (p25_sm_bind_cc_tune_rate()): its request, its frequency (the
+    // receiver's carrier while p25_sm_cc_rate_landed_hz() holds) and the rate picked for it (DSD_P25_CC_PHASE_*).
+    // Promoted to completed once the tune landed; an acquisition timeout charges the pair once
+    // (p25_cc_rate_note_failure()) and drops the phase, the carrier kept; a checked block decoded on it clears the bit
+    // of its phase. Zero phase: nothing to charge (a profile-neutral tune, or charged already).
+    uint64_t cc_rate_request_id;
+    long cc_rate_freq_hz;
+    int cc_rate_phase;
+    int cc_rate_completed;
+    // The newest correlated request when the tune was bound (its own request, or the last one before a tune that has
+    // none): any request begun after it may have moved the receiver off the bound carrier.
+    uint64_t cc_rate_after_request;
+    // The carrier checked blocks were last heard on (the bound landing, else where the receiver is otherwise known to
+    // be) and the decoded phases (bit0 FDMA, bit1 TDMA) whose failure bit it has had cleared: each is cleared once per
+    // carrier or binding, not at every checked block.
+    long cc_rate_cleared_freq_hz;
+    int cc_rate_cleared_phases;
+    uint64_t cc_rate_cleared_generation; // p25_cc_rate_failure_generation() the cleared phases were cached at
+    // The rigctl peer is asked where it is to seed an unknown control channel
+    // (p25_sm_seed_cc_from_current_tuner_if_unknown()) only from cc_seed_query_after_s on (dsd_realtime_mono_s()), never
+    // at every checked block; cc_seed_query_hold_s is the hold after the last query, doubled by each failure. Zero:
+    // ask now (a new carrier or connection).
+    double cc_seed_query_after_s;
+    double cc_seed_query_hold_s;
+
     // Startup control-channel hunt (issue #703): a single-system session whose start frequency yields no validated
     // control within the grace window walks its channel map with the ordinary hunt. Decoder thread only
     // (p25_sm_cold_start_tick_locked()); the watchdog never ticks a machine whose cold_start_hunt is set.
@@ -389,6 +414,14 @@ typedef struct {
     // NAC in the SM because state->p2_cc can be refreshed by each decoded P1 NID.
     int expected_cc_nac;
     int nac_mismatch_count;
+
+    // The last suppressed LCCH TDMA write that was logged (receiving carrier, advertised control channel, voice
+    // tuned): Network Status Broadcasts repeat, and an unchanged suppression is logged once.
+    long cc_mod_suppressed_rx_hz;
+    long cc_mod_suppressed_adv_hz;
+    int cc_mod_suppressed_voice;
+    int cc_mod_suppressed_logged;
+    unsigned int cc_mod_suppressed_log_generation; // the log open it was written to (dsd_p25_sm_log_generation())
 
     // Initialized flag
     int initialized;
@@ -427,11 +460,13 @@ void p25_sm_event(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25
  * Control-channel grant decoders call this before gating on state->p25_cc_freq
  * so the first live grant can establish the CC frequency for return-to-CC
  * behavior. The generic trunk-owner CC is preferred when it is already known.
- * Otherwise the tuner is sampled only while P25-specific tune state indicates the
- * decoder is parked on the control channel; voice-channel tunes are ignored.
- * Live P25 Phase 2 LCCH context seeds a TDMA CC modulation hint; ordinary
- * Phase 2 traffic sync leaves the hint unchanged. Live P25 Phase 1 sync clears
- * any stale TDMA CC hint.
+ * Otherwise, only while P25-specific tune state indicates the decoder is parked on the
+ * control channel (voice-channel tunes are ignored), the current tuner seeds it: on
+ * rigctl the peer read back, held off for a while after each query and longer after
+ * each failure (never at every block); elsewhere the carrier the block is
+ * attributable to (p25_sm_receiving_carrier_hz()). Live P25 Phase 2 LCCH context
+ * seeds a TDMA CC modulation hint; ordinary Phase 2 traffic sync leaves the hint
+ * unchanged; live P25 Phase 1 sync clears any stale TDMA CC hint.
  *
  * @param opts Decoder options.
  * @param state Decoder state.
@@ -569,6 +604,102 @@ int p25_sm_await_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* s
  */
 int p25_sm_on_external_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, dsd_trunk_tune_result tune_result,
                                uint64_t request_id, const char* source);
+
+/* ============================================================================
+ * Control-channel rate: failure rows, the per-tune pick and the learned type
+ * ============================================================================ */
+
+/**
+ * @brief Pick the rate of a control-channel tune to @p freq_hz (DSD_P25_CC_PHASE_FDMA or _TDMA).
+ *
+ * Restricted to the phases the session decodes first (-f1 FDMA only, -f2 TDMA only). The base is the stored type
+ * (dsd_state::p25_cc_is_tdma 1 TDMA, else FDMA); where the base rate failed at this frequency and the other has not,
+ * the other; where both failed, the row is cleared and the base is used. Each non-base pick is logged
+ * (`event=cc_rate_pick`). Never writes the stored type. Call once per real tune entry, for its destination. With -m3
+ * or DSD_NEO_CQPSK set it returns DSD_P25_CC_PHASE_NONE: control-channel tunes use the stored type as before; there is
+ * no alternate-rate trial. Only the
+ * machine's own control-channel tunes pick (its release return, its hunt and startup probes): a trunk-scan park, the
+ * engine's no-carrier return and the manual commands tune the stored type, and if it is wrong there, the machine's next
+ * acquisition timeout and hunt recover through this pick.
+ */
+int p25_cc_rate_pick(const dsd_opts* opts, dsd_state* state, long freq_hz);
+
+/** @brief Record that a rate-bearing tune to @p freq_hz at @p phase decoded no control block (`event=cc_rate_fail`). */
+void p25_cc_rate_note_failure(const dsd_opts* opts, dsd_state* state, long freq_hz, int phase, const char* origin);
+
+/** @brief Clear the failure bit of @p phase at @p freq_hz: a checked block decoded there in that phase. */
+void p25_cc_rate_note_success(dsd_state* state, long freq_hz, int phase);
+
+/** @brief The failure bits at @p freq_hz: bit0 FDMA, bit1 TDMA; 0 for none. */
+int p25_cc_rate_failed_phases(const dsd_state* state, long freq_hz);
+
+/** @brief How many failure bits have been set in the session's shared rows (by any context): a cache of phases cleared
+ *  is stale once this moves. */
+uint64_t p25_cc_rate_failure_generation(const dsd_state* state);
+
+/** @brief How many frequencies hold a failure bit. */
+size_t p25_cc_rate_row_count(const dsd_state* state);
+
+/**
+ * @brief Bind the rate-bearing control-channel tune the machine's acquisition is for: @p result and @p request_id of
+ * the tune to @p freq_hz at @p phase (the pick it was made with).
+ *
+ * A completed tune is bound landed; one in flight is promoted when it completes (also when the tuning layer completed
+ * it before the machine polled). Every landed tune is bound as the receiver's carrier; only one at a picked rate (FDMA or
+ * TDMA) can be charged, once. A profile-neutral tune (phase none: an override, no pick) is bound with nothing to
+ * charge. A deferred or failed tune binds nothing and leaves the earlier landing to its own check, with nothing left to
+ * charge. Call after the
+ * acquisition handoff (p25_sm_restart_pending_cc_acquisition(), p25_sm_await_pending_cc_tune(),
+ * p25_sm_on_external_cc_tune()), which forget the tune bound before.
+ */
+void p25_sm_bind_cc_tune_rate(p25_sm_ctx_t* ctx, dsd_trunk_tune_result result, uint64_t request_id, long freq_hz,
+                              int phase);
+
+/** @brief The frequency the bound control-channel tune (rate-bearing or not) landed on, charged or not, while no correlated tune begun since may have moved the
+ *  receiver and a tunable receiver is still observed there (@p opts: the frequency last sent on a rigctl connection, the
+ *  RTL centre applied or, on a fixed-tuning input, the replay batch's or the I/Q stream's declared carrier); 0
+ *  otherwise. Limits: an untracked retune that comes back to the same frequency inside one acquisition window can
+ *  charge that frequency once; at worst the next probe there uses the other rate. A UDP retune that lands between a
+ *  block's read and its dispatch can attribute that block to the new carrier. */
+long p25_sm_cc_rate_landed_hz(const p25_sm_ctx_t* ctx, const dsd_opts* opts);
+
+/**
+ * @brief Forget the bound rate-bearing tune: the receiver moved outside the correlated tunes (an operator's frequency
+ * entry, a scan step, another source), so it may no longer be on the bound carrier, or the rigctl connection it went out
+ * on was replaced. A carrier boundary and a rigctl reconnect (dsd_engine_rigctl_landing_forget()) call it.
+ */
+void p25_sm_forget_cc_rate_binding(p25_sm_ctx_t* ctx);
+
+/** @brief The carrier a control block heard now is attributed to: on a fixed-tuning input, a rigctl peer beside it
+ *  notwithstanding, an I/Q replay's decoded batch centre or the receiver frequency an I/Q stream declares, unknown when
+ *  none; else on rigctl only the landed frequency of the state machine's bound, confirmed control-channel tune
+ *  (p25_sm_cc_rate_landed_hz()), 0 with none. Limit: on rigctl, a rig moved with its own controls is not seen: blocks
+ *  are attributed only to the state machine's last confirmed control-channel tune, and with none they are attributed
+ *  to no carrier. Else on RTL input the centre the RTL controller applied,
+ *  dsd_rtl_stream_metrics_hook_applied_center_freq(), never a centre only asked for (the requested one with no radio
+ *  backend); else the landed frequency of the bound tune; 0 when none says. Reads no peer: it runs for every checked
+ *  control block. */
+long p25_sm_receiving_carrier_hz(const dsd_opts* opts);
+
+/**
+ * @brief Write the learned control-channel type (0 FDMA, 1 TDMA) for every writer that learns it, logging a change
+ * (`event=cc_modulation old= new= reason= rx_hz= advertised_hz=`). Lifecycle restores write the field directly.
+ */
+void p25_sm_set_cc_modulation(const dsd_opts* opts, dsd_state* state, int is_tdma, const char* reason,
+                              long advertised_hz);
+
+/**
+ * @brief The LCCH Network Status Broadcast's TDMA write: only when the receiver follows no voice channel and the
+ * advertised control channel @p advertised_hz is the receiving carrier (p25_sm_receiving_carrier_hz()). A tunable
+ * input with no attributable carrier writes nothing; a file or raw stream writes as before. A suppressed write is
+ * logged (`event=cc_modulation_suppressed ... voice_tuned=`) once, while the log is open, until its carrier,
+ * advertised channel or voice state changes. When the broadcast moved the control channel from @p previous_cc_hz to
+ * another frequency and the write is suppressed, the type (FDMA or TDMA) learned for the frequency left is not carried
+ * to the new one: it becomes unknown.
+ * @return 1 when the type was written.
+ */
+int p25_sm_note_lcch_cc_tdma(const dsd_opts* opts, dsd_state* state, long advertised_hz, long previous_cc_hz,
+                             const char* reason);
 
 /**
  * @brief Periodic tick for timeout-based transitions.

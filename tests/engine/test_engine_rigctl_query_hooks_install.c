@@ -11,6 +11,7 @@
 #include <dsd-neo/runtime/rigctl_query_hooks.h>
 #include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "dsd-neo/core/opts_fwd.h"
 #include "src/engine/engine_hooks_install.h"
@@ -41,6 +42,17 @@ CachedModulation(dsd_socket_t sockfd) {
     return m;
 }
 
+/* The client's confirmed frequency (RigctlConfirmedFreq()). */
+static uint32_t g_confirmed_hz = 0U;
+static int g_confirmed_calls = 0;
+
+uint32_t
+RigctlConfirmedFreq(dsd_socket_t sockfd) {
+    ++g_confirmed_calls;
+    g_last_sockfd = sockfd;
+    return g_confirmed_hz;
+}
+
 int
 p25_sm_in_tick(void) {
     return g_in_tick;
@@ -60,6 +72,14 @@ p25_sm_tick_guard_leave(void) {
     g_guard_held--;
 }
 
+/* This thread holds the guard already (frame dispatch, a cold-start tick), outside a tick. */
+static int g_guard_held_by_caller = 0;
+
+int
+p25_sm_tick_guard_held_by_caller(void) {
+    return g_guard_held_by_caller;
+}
+
 static void
 reset_stub(void) {
     g_get_freq_calls = 0;
@@ -70,6 +90,9 @@ reset_stub(void) {
     g_in_tick = 0;
     g_guard_busy = 0;
     g_guard_held = 0;
+    g_confirmed_hz = 0U;
+    g_confirmed_calls = 0;
+    g_guard_held_by_caller = 0;
 }
 
 int
@@ -125,6 +148,38 @@ main(void) {
     assert(dsd_rigctl_query_hook_get_passband_hz(&opts) == DSD_RIGCTL_PASSBAND_BUSY && g_cached_calls == 0);
     g_in_tick = 1;
     assert(dsd_rigctl_query_hook_get_passband_hz(&opts) == 6000 && g_cached_calls == 1 && g_guard_held == 0);
+
+    /* The frequency last sent is unconfirmed once the client no longer confirms it (a contradicting readback), and
+       while the client's record cannot be read; nothing sent, no socket or no rigctl reads 0. */
+    reset_stub();
+    opts.use_rigctl = 1;
+    opts.rigctl_sockfd = 88;
+    opts.rigctl_sent_freq_hz = 851012500U;
+    g_confirmed_hz = 851012500U;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 0 && g_confirmed_calls == 1 && g_guard_held == 0);
+    g_confirmed_hz = 0U;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 1);
+    g_confirmed_hz = 851012500U;
+    g_guard_busy = 1;
+    g_confirmed_calls = 0;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == DSD_RIGCTL_CONFIRMATION_BUSY
+           && g_confirmed_calls == 0);
+    g_in_tick = 1;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 0 && g_confirmed_calls == 1);
+    /* Frame dispatch and a cold-start tick hold the guard on this thread outside a tick: read as is, not "busy". */
+    g_in_tick = 0;
+    g_guard_held_by_caller = 1;
+    g_confirmed_calls = 0;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 0 && g_confirmed_calls == 1 && g_guard_held == 0);
+    g_cached_bandwidth = 6000;
+    g_cached_calls = 0;
+    assert(dsd_rigctl_query_hook_get_passband_hz(&opts) == 6000 && g_cached_calls == 1 && g_guard_held == 0);
+    g_guard_held_by_caller = 0;
+    opts.rigctl_sent_freq_hz = 0U;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 0);
+    opts.rigctl_sent_freq_hz = 851012500U;
+    opts.use_rigctl = 0;
+    assert(dsd_rigctl_query_hook_sent_freq_unconfirmed(&opts) == 0);
 
     dsd_rigctl_query_hooks_set((dsd_rigctl_query_hooks){0});
     return 0;

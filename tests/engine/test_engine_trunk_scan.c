@@ -454,6 +454,16 @@ p25_sm_await_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state
     return 1;
 }
 
+/* From engine/trunk_tuning.c: the picked rate of the control-channel tune being made, else the stored type. */
+int
+dsd_engine_cc_tune_is_tdma(const dsd_state* state) {
+    const int phase = dsd_trunk_tuning_p25_cc_phase();
+    if (phase != DSD_P25_CC_PHASE_NONE) {
+        return phase == DSD_P25_CC_PHASE_TDMA;
+    }
+    return state && state->p25_cc_is_tdma == 1;
+}
+
 int
 p25_sm_tick_guard_try_enter(void) {
     g_p25_tick_guard_enter_calls++;
@@ -8963,6 +8973,15 @@ test_active_p25_cqpsk_request_tracks_target_modulation(void) {
         DSD_FPRINTF(stderr, "active auto P25 target did not request TDMA default enable=%d\n", cqpsk_enable);
         test_rc = 1;
     }
+    /* The target's own machine probing in place at 4800 (its rate pick where 6000 failed): the request follows the
+       probe's rate, not the stored TDMA type. */
+    const int outer_phase = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    cqpsk_enable = -1;
+    if (!dsd_engine_trunk_scan_active_p25_cqpsk_request(&state, &cqpsk_enable) || cqpsk_enable != 0) {
+        DSD_FPRINTF(stderr, "active auto P25 target did not follow the probe's 4800 pick enable=%d\n", cqpsk_enable);
+        test_rc = 1;
+    }
+    dsd_trunk_tuning_p25_cc_phase_pop(outer_phase);
     /* Issue #423: an FDMA target that has decoded a P25p1 NID through the CQPSK chain keeps it
      * across the scan rotation instead of falling back to the C4FM default. */
     state.p25_cc_is_tdma = 0;

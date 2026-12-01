@@ -8143,7 +8143,9 @@ dsd_engine_trunk_scan_active_p25_cqpsk_request(const dsd_state* state, int* out_
         return 1;
     }
     if (target->modulation == DSD_TRUNK_SCAN_MODULATION_AUTO) {
-        *out_enable = (state->p25_cc_is_tdma == 1 || state->p25_p1_validated_rf_mod == 1) ? 1 : 0;
+        /* The rate of the control-channel tune being made: the parked target's own machine's pick while it probes in
+           place (dsd_engine_cc_tune_is_tdma()), else the stored type. */
+        *out_enable = (dsd_engine_cc_tune_is_tdma(state) || state->p25_p1_validated_rf_mod == 1) ? 1 : 0;
         return 1;
     }
     return 0;

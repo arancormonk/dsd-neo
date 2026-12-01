@@ -227,6 +227,17 @@ p25_sm_note_validated_cc(const dsd_opts* opts, dsd_state* state) {
     p25_sm_note_cc_activity(state);
 }
 
+/* The learned control-channel type's setter, as the real one writes it (its change log aside). */
+void
+p25_sm_set_cc_modulation(const dsd_opts* opts, dsd_state* state, int is_tdma, const char* reason, long advertised_hz) {
+    (void)opts;
+    (void)reason;
+    (void)advertised_hz;
+    if (state) {
+        state->p25_cc_is_tdma = is_tdma ? 1 : 0;
+    }
+}
+
 static p25_sm_ctx_t g_sm_ctx;
 
 p25_sm_ctx_t*

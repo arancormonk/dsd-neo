@@ -656,6 +656,12 @@ dmr_cc_current_frequency(const dsd_opts* opts, dmr_sm_ctx_t* ctx) {
    Read before a follow's tune, it says whether the follow leaves that carrier. */
 static long
 dmr_sm_ctx_receiver_frequency(dmr_sm_ctx_t* ctx, const dsd_opts* opts) {
+    /* A rigctl readback contradicted the frequency last sent (the rig was moved with its own controls): wherever the
+       machine last put the receiver, it is unknown now, which every judge counts as a leave. A client that cannot say
+       just now (busy) leaves the attribution as it was. */
+    if (opts->use_rigctl == 1 && dsd_rigctl_query_hook_sent_freq_unconfirmed(opts) == 1) {
+        return 0;
+    }
     if (ctx->state == DMR_SM_TUNED && ctx->vc_freq_hz > 0) {
         return ctx->vc_freq_hz;
     }

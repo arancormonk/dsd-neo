@@ -65,6 +65,9 @@ stub_tune_to_cc(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, ui
     if (g_script == DSD_TRUNK_TUNE_RESULT_OK || g_script == DSD_TRUNK_TUNE_RESULT_PENDING) {
         // The real CC tune stages the decoder's tuner frequency and the shared alias on issue.
         opts->rtlsdr_center_freq = (uint32_t)freq;
+        if (opts->use_rigctl == 1 && g_script == DSD_TRUNK_TUNE_RESULT_OK) {
+            opts->rigctl_sent_freq_hz = (uint32_t)freq; /* the peer confirmed it */
+        }
         state->trunk_cc_freq = freq;
         state->last_cc_sync_time = dsd_decode_time();
         state->last_cc_sync_time_m = dsd_decode_now_mono_s();
@@ -219,6 +222,22 @@ test_validated_control_ends_the_hunt_in_place(void) {
     watchdog_tick(7500);
     startup_tick(7500);
     assert(g_tunes == 1);
+}
+
+/* On rigctl the hunt parked in place keeps the probe's confirmed landing as the receiver's carrier: a self-naming LCCH
+   heard there afterwards is attributed to it. */
+static void
+test_named_hunt_keeps_the_landing(void) {
+    setup_ft();
+    g_o->use_rigctl = 1;
+    hunt_first_probe();
+    assert(p25_sm_receiving_carrier_hz(g_o) == ROW0_HZ);
+    at_ms(5600);
+    p25_sm_note_validated_cc(g_o, g_s);
+    startup_tick(5700);
+    assert(sm()->cold_start_hunt == 0 && sm()->state == P25_SM_IDLE);
+    assert(p25_sm_receiving_carrier_hz(g_o) == ROW0_HZ);
+    g_o->use_rigctl = 0;
 }
 
 /* Even once validated control has named the owner, the watchdog leaves a startup hunt to the decoder thread, whose next
@@ -601,6 +620,7 @@ main(void) {
     test_hunts_the_map_after_the_grace();
     test_watchdog_never_runs_the_startup_hunt();
     test_validated_control_ends_the_hunt_in_place();
+    test_named_hunt_keeps_the_landing();
     test_watchdog_leaves_a_named_hunt_to_the_decoder();
     test_failed_tuner_query_uses_the_probe();
     test_followed_grant_stands();

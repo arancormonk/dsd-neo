@@ -3989,15 +3989,18 @@ p25p2_vpdu_note_nsb_system_tdma(dsd_state* state) {
 }
 
 static void
-p25p2_vpdu_accept_nsb_cc(const dsd_opts* opts, dsd_state* state, int lwacn, int lsysid, int lcolorcode, int seed_lcn0) {
+p25p2_vpdu_accept_nsb_cc(const dsd_opts* opts, dsd_state* state, int lwacn, int lsysid, int lcolorcode, int seed_lcn0,
+                         long previous_cc_hz, const char* reason) {
     const long neigh[1] = {state->p25_cc_freq};
     p25_cc_record_neighbor_frequencies(opts, state, neigh, 1);
     p25p2_vpdu_note_nsb_system_tdma(state);
     /* The broadcast names the control channel, not its access method: one heard on a TDMA voice channel's SACCH or
        FACCH may name an FDMA control channel (a site with an FDMA control channel may carry TDMA traffic channels,
-       TIA-102.BBAC-A §2). Only an LCCH, a TDMA control channel itself, proves it (as p25_trunk_sm.c's CC seed). */
+       TIA-102.BBAC-A §2). Only an LCCH, a TDMA control channel itself, proves it (as p25_trunk_sm.c's CC seed), and
+       only of the carrier it is heard on: one naming another carrier, or heard while a voice channel is followed,
+       writes nothing (p25_sm_note_lcch_cc_tdma()). */
     if (state->p2_is_lcch == 1) {
-        state->p25_cc_is_tdma = 1; // TDMA control channel (QPSK, 6000 sym/s)
+        (void)p25_sm_note_lcch_cc_tdma(opts, state, state->p25_cc_freq, previous_cc_hz, reason);
     }
 
     // Only update system identity and potentially reset IDEN tables when values
@@ -4051,6 +4054,7 @@ p25p2_vpdu_iter_block_47(p25p2_vpdu_ctx* ctx) {
                below. */
             (void)dsd_p25_patch_note_system(state, (uint32_t)lwacn, (uint16_t)lsysid);
             p25p2_vpdu_note_nsb_system_tdma(state);
+            const long previous_cc_hz = state->p25_cc_freq;
             int accepted_cc = p25_cc_update_primary_from_network_status(opts, state, cc_freq);
             const int cc_metadata_allowed = accepted_cc || !p25_cc_update_is_voice_tuned(opts);
             if (cc_metadata_allowed) {
@@ -4058,7 +4062,7 @@ p25p2_vpdu_iter_block_47(p25p2_vpdu_ctx* ctx) {
                 p25_store_site_lra(state, (uint8_t)lra);
             }
             if (accepted_cc) {
-                p25p2_vpdu_accept_nsb_cc(opts, state, lwacn, lsysid, lcolorcode, 1);
+                p25p2_vpdu_accept_nsb_cc(opts, state, lwacn, lsysid, lcolorcode, 1, previous_cc_hz, "lcch-nsb");
             } else {
                 p25p2_vpdu_log_rejected_nsb_cc("P25 NSB", cc_freq, channel);
             }
@@ -4115,6 +4119,7 @@ p25p2_vpdu_iter_block_48(p25p2_vpdu_ctx* ctx) {
                below. */
             (void)dsd_p25_patch_note_system(state, (uint32_t)lwacn, (uint16_t)lsysid);
             p25p2_vpdu_note_nsb_system_tdma(state);
+            const long previous_cc_hz = state->p25_cc_freq;
             int accepted_cc = p25_cc_update_primary_from_network_status(opts, state, nf1);
             const int cc_metadata_allowed = accepted_cc || !p25_cc_update_is_voice_tuned(opts);
             if (cc_metadata_allowed) {
@@ -4122,7 +4127,7 @@ p25p2_vpdu_iter_block_48(p25p2_vpdu_ctx* ctx) {
                 p25_store_site_lra(state, (uint8_t)lra);
             }
             if (accepted_cc) {
-                p25p2_vpdu_accept_nsb_cc(opts, state, lwacn, lsysid, lcolorcode, 0);
+                p25p2_vpdu_accept_nsb_cc(opts, state, lwacn, lsysid, lcolorcode, 0, previous_cc_hz, "lcch-nsb-ext");
             } else {
                 p25p2_vpdu_log_rejected_nsb_cc("P25 NSB-EXT", nf1, channelt);
             }

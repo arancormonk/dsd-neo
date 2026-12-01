@@ -14,6 +14,7 @@
 
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/io/rigctl_client.h>
@@ -327,10 +328,35 @@ rigctl_recv_line(dsd_socket_t sockfd, char* buf, size_t* len) {
     return 1;
 }
 
+/* The frequency the peer last confirmed, and the socket it went out on (RigctlRebindPeer() forgets it); 0 is none, as
+   no request sends it. */
+static dsd_socket_t s_last_sockfd = DSD_INVALID_SOCKET;
+static uint32_t s_last_freq = 0U;
+
+/* Whether a frequency reading's line (its newline already cut) is a whole decimal frequency and nothing else, a CR
+   before the newline allowed: only such a reading says the peer moved. "852oops" is no reading. */
+static int
+rigctl_freq_reading_is_whole(const char* token) {
+    char digits[32];
+    size_t n = strlen(token);
+    if (n > 0U && token[n - 1U] == '\r') {
+        n--;
+    }
+    if (n == 0U || n >= sizeof digits) {
+        return 0;
+    }
+    DSD_MEMCPY(digits, token, n);
+    digits[n] = '\0';
+    long value = 0;
+    return dsd_parse_long_strict(digits, 10, 1L, LONG_MAX, &value) == 0;
+}
+
 /**
  * @brief Query current tuned frequency via RIGCTL.
  *
- * Issues the "f" command and parses the returned frequency in Hz.
+ * Issues the "f" command and parses the returned frequency in Hz. A reading other than the frequency the peer last
+ * confirmed on @p sockfd says the peer moved (its own controls retuned it): that confirmation is forgotten, so the next
+ * request for it goes out (RigctlConfirmedFreq()).
  *
  * @param sockfd Connected RIGCTL socket.
  * @return Current frequency in Hz; 0 on error/unknown.
@@ -365,6 +391,11 @@ GetCurrentFreq(dsd_socket_t sockfd) {
     if (ptr == token || errno != 0 || freq < 0) {
         return 0;
     }
+    if (freq > 0 && sockfd == s_last_sockfd && (unsigned long)freq != (unsigned long)s_last_freq
+        && rigctl_freq_reading_is_whole(token)) {
+        s_last_sockfd = DSD_INVALID_SOCKET;
+        s_last_freq = 0U;
+    }
     return freq;
 }
 
@@ -378,10 +409,6 @@ rigctl_response_ok(const char* response) {
     return end != response + 5 && code == 0;
 }
 
-/* The frequency the peer last confirmed, and the socket it went out on (RigctlRebindPeer() forgets it); 0 is none, as
-   no request sends it. */
-static dsd_socket_t s_last_sockfd = DSD_INVALID_SOCKET;
-static uint32_t s_last_freq = 0U;
 /* Frequency requests that went out and were not refused (RigctlFrequencyMoves()): each may have moved the peer. */
 static dsd_atomic_u64 s_freq_moves;
 

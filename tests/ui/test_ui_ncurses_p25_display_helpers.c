@@ -967,9 +967,35 @@ run_site_status_lra_cases(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* The control-channel type line: FDMA (0), TDMA (1), and "?" for an unknown type (2: none proved yet, or forgotten
+   when a broadcast moved the control channel), never TDMA. No line with no control channel known. */
+static int
+run_cc_mode_cases(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    reset_printw_capture();
+    assert(ui_print_p25_sm_cc_mode(state) == 0);
+    state->p25_cc_freq = 851125000L;
+    state->p25_cc_is_tdma = 0;
+    reset_printw_capture();
+    assert(ui_print_p25_sm_cc_mode(state) == 1);
+    assert(strstr(g_printw_capture, "| CC: FDMA") != NULL);
+    state->p25_cc_is_tdma = 1;
+    reset_printw_capture();
+    assert(ui_print_p25_sm_cc_mode(state) == 1);
+    assert(strstr(g_printw_capture, "| CC: TDMA") != NULL);
+    state->p25_cc_is_tdma = 2;
+    reset_printw_capture();
+    assert(ui_print_p25_sm_cc_mode(state) == 1);
+    assert(strstr(g_printw_capture, "| CC: ?") != NULL && strstr(g_printw_capture, "TDMA") == NULL);
+    free(state);
+    return 0;
+}
+
 int
 main(void) {
     run_iden_match_cases();
+    run_cc_mode_cases();
     run_active_vc_cases();
     run_voice_average_cases();
     run_voice_quality_labels();

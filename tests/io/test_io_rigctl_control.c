@@ -1666,6 +1666,35 @@ test_get_current_freq_reads_a_split_reply_whole(void) {
     return 0;
 }
 
+/* A reading other than the frequency the peer confirmed says it moved by itself: the confirmation goes, and a request
+ * for that frequency is sent again. A reading that matches keeps it. */
+static int
+test_get_current_freq_forgets_a_contradicted_confirmation(void) {
+    reset_stubs();
+    push_response("RPRT 0\n");
+    assert(SetFreq(105, 851012500L));
+    push_response("851012500\n");
+    assert(GetCurrentFreq(105) == 851012500L);
+    assert(RigctlConfirmedFreq(105) == 851012500U);
+    assert(SetFreq(105, 851012500L));
+    assert(g_command_count == 2);
+    push_response("852000000\n");
+    assert(GetCurrentFreq(105) == 852000000L);
+    assert(RigctlConfirmedFreq(105) == 0U);
+    push_response("RPRT 0\n");
+    assert(SetFreq(105, 851012500L));
+    assert(g_command_count == 4 && strcmp(g_commands[3], "F 851012500\n") == 0);
+    assert(RigctlConfirmedFreq(105) == 851012500U);
+    /* A malformed reading is no evidence of a move: the confirmation stands, and a CR before the newline is a reading. */
+    push_response("852oops\n");
+    (void)GetCurrentFreq(105);
+    assert(RigctlConfirmedFreq(105) == 851012500U);
+    push_response("852000000\r\n");
+    assert(GetCurrentFreq(105) == 852000000L);
+    assert(RigctlConfirmedFreq(105) == 0U);
+    return 0;
+}
+
 static int
 test_io_control_set_freq_validation_and_rigctl_dispatch(void) {
     reset_stubs();
@@ -3390,6 +3419,7 @@ main(void) {
     rc |= test_set_freq_bounds_a_slow_split_reply_by_one_timeout();
     rc |= test_get_current_freq_parses_first_line_and_errors();
     rc |= test_get_current_freq_reads_a_split_reply_whole();
+    rc |= test_get_current_freq_forgets_a_contradicted_confirmation();
     rc |= test_io_control_set_freq_validation_and_rigctl_dispatch();
     rc |= test_io_control_set_freq_asks_the_fm_monitor_passband();
     rc |= test_scan_restore_keeps_the_record_of_a_session_passband();

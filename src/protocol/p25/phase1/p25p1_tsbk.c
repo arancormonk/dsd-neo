@@ -1068,7 +1068,7 @@ tsbk_handle_network_status(const dsd_opts* opts, dsd_state* state, const uint8_t
         }
 
         p25_store_site_lra(state, (uint8_t)lra);
-        state->p25_cc_is_tdma = 0;
+        p25_sm_set_cc_modulation(opts, state, 0, "tsbk-net-sts", cc_freq);
     }
     if (accepted_cc) {
         const long neigh[1] = {state->p25_cc_freq};

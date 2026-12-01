@@ -821,7 +821,15 @@ ui_print_p25_sm_cc_mode(const dsd_state* state) {
     if (state->p25_cc_freq == 0 && state->trunk_cc_freq == 0) {
         return 0;
     }
-    printw("| CC: %s\n", state->p25_cc_is_tdma ? "TDMA" : "FDMA");
+    /* The type is unknown (2) until a checked block proves it, and after a broadcast moved the control channel to a
+       frequency whose type nothing proved. */
+    const char* mode = "?";
+    if (state->p25_cc_is_tdma == 1) {
+        mode = "TDMA";
+    } else if (state->p25_cc_is_tdma == 0) {
+        mode = "FDMA";
+    }
+    printw("| CC: %s\n", mode);
     return 1;
 }
 

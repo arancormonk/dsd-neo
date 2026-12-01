@@ -169,6 +169,14 @@ dsd_rtl_stream_metrics_hook_receive_requests_pending(void) {
 }
 
 int
+dsd_rtl_stream_metrics_hook_applied_center_freq(uint32_t* out_freq_hz) {
+    if (!out_freq_hz || !g_rtl_stream_metrics_hooks.applied_center_freq) {
+        return -1;
+    }
+    return g_rtl_stream_metrics_hooks.applied_center_freq(out_freq_hz) == 0 ? 0 : -1;
+}
+
+int
 dsd_rtl_stream_metrics_hook_apply_analog_profile(int family, int kind, int width_hz) {
     if (g_rtl_stream_metrics_hooks.apply_analog_profile) {
         return g_rtl_stream_metrics_hooks.apply_analog_profile(family, kind, width_hz);

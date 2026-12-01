@@ -195,6 +195,11 @@ dsd_engine_rigctl_tune_cache_forget(void) {
 void
 dsd_engine_rigctl_landing_forget(dsd_state* state) {
     dsd_engine_scan_landing_forget(state);
+    /* So is the control channel the P25 machine's last rate-bearing tune landed on: a reconnect begins no correlated
+       tune that would retire it. */
+    if (state) {
+        p25_sm_forget_cc_rate_binding(p25_sm_get_ctx());
+    }
 }
 
 void
@@ -1597,7 +1602,7 @@ no_carrier_tune_rigctl_if_needed(dsd_opts* opts, dsd_state* state, long int freq
        read. */
     if (freq != s_last_rigctl_freq || freq <= 0
         || (unsigned long)freq != (unsigned long)RigctlConfirmedFreq(opts->rigctl_sockfd)) {
-        const uint32_t sent_before_hz = opts->rigctl_sent_freq_hz;
+        const uint32_t sent_before_hz = dsd_engine_rigctl_peer_before_tune(opts);
         /* Immediately before the frequency is sent: the peer may move and send new audio before it answers, and was on
            the old frequency while it answered the passband request above. */
         dsd_input_cut mark;
@@ -4062,6 +4067,9 @@ dsd_engine_carrier_boundary(dsd_opts* opts, dsd_state* state, dsd_carrier_bounda
        above, which a stream gap runs too: that is the same carrier, whose transmissions decide. */
     dsd_voice_level_reset(state, -1);
     dsd_engine_forget_untrunked_carrier_state(opts, state);
+    /* The receiver moved outside the correlated tunes: the P25 machine's landed control-channel tune no longer names
+       the carrier blocks are heard on (its rate attribution and the LCCH write's carrier check read it). */
+    p25_sm_forget_cc_rate_binding(p25_sm_get_ctx());
     if (kind == DSD_CARRIER_BOUNDARY_TUNE) {
         /* The user's tune moved the receiver without the legacy legs: what they last sent no longer says where it is
            (issue #671). */

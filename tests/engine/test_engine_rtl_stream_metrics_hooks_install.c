@@ -387,6 +387,18 @@ rtl_stream_discontinuity_seq(void) {
     return 0xABCDEF012ULL;
 }
 
+static int g_applied_freq_calls;
+
+int
+rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz) {
+    ++g_applied_freq_calls;
+    if (!out_freq_hz) {
+        return -1;
+    }
+    *out_freq_hz = 851037500U;
+    return 0;
+}
+
 /* The replay batch the decoder's last read took its samples from reaches DSP with the fields it labels a symbol cache
  * with, the media span it runs the decode clock on, the centre it was captured on (issue #575) and the stream gaps
  * recorded before it (issue #518); no replay batch is none. Called with the engine's table installed. */
@@ -423,6 +435,9 @@ main(void) {
     dsd_rtl_stream_metrics_hook_note_p25_proven(7U);
     dsd_rtl_stream_metrics_hook_forget_p25_proof();
     assert(g_p25_timing_proof_calls == 0);
+    /* Nor is there an applied centre to read: the caller is told so, and its value is left alone. */
+    uint32_t applied_hz = 5U;
+    assert(dsd_rtl_stream_metrics_hook_applied_center_freq(&applied_hz) == -1 && applied_hz == 5U);
     dsd_engine_rtl_stream_metrics_hooks_install();
 
     assert(dsd_rtl_stream_metrics_hook_output_rate_hz() == 48000U);
@@ -597,6 +612,10 @@ main(void) {
     assert(dsd_rtl_stream_metrics_hook_discontinuity_seq() == 0xABCDEF012ULL && g_discontinuity_calls == 1);
     /* So does the monitor audio's de-emphasis gain (issue #518). */
     assert(fabs(dsd_rtl_stream_metrics_hook_monitor_deemph_gain() - 1.25) < 1e-12 && g_deemph_gain_calls == 1);
+    /* The centre the controller last applied reaches the decoder through the table too. */
+    assert(dsd_rtl_stream_metrics_hook_applied_center_freq(&applied_hz) == 0 && applied_hz == 851037500U
+           && g_applied_freq_calls == 1);
+    assert(dsd_rtl_stream_metrics_hook_applied_center_freq(NULL) == -1 && g_applied_freq_calls == 1);
 
     dsd_rtl_stream_metrics_hooks_set(NULL);
     return 0;
