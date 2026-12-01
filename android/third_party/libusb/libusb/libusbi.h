@@ -404,8 +404,10 @@ struct libusb_context {
 	/* ensures that only one thread is handling events at any one time */
 	usbi_mutex_t events_lock;
 
-	/* used to see if there is an active thread doing event handling */
-	int event_handler_active;
+	/* used to see if there is an active thread doing event handling;
+	 * written under events_lock, read by event waiters under
+	 * event_waiters_lock, so every access is atomic */
+	usbi_atomic_t event_handler_active;
 
 	/* A thread-local storage key to track which thread is performing event
 	 * handling */
@@ -535,7 +537,18 @@ struct libusb_device_handle {
 	struct list_head list;
 	struct libusb_device *dev;
 	int auto_detach_kernel_driver;
+
+	/* Set once by libusb_retire_device_handle() and never cleared. Written
+	 * under the context's flying_transfers_lock, which is what
+	 * libusb_submit_transfer() reads it under before it admits a transfer;
+	 * everything else reads it atomically. */
+	usbi_atomic_t retired;
 };
+
+static inline int usbi_handle_retired(struct libusb_device_handle *dev_handle)
+{
+	return usbi_atomic_load(&dev_handle->retired) != 0;
+}
 
 /* Function called by backend during device initialization to convert
  * multi-byte fields in the device descriptor to host-endian format.
@@ -1522,6 +1535,17 @@ struct usbi_os_backend {
 	 * Return 0 on success, or a LIBUSB_ERROR code on failure.
 	 */
 	int (*handle_transfer_completion)(struct usbi_transfer *itransfer);
+
+	/* Stop handling events for a device handle that libusb_retire_device_handle()
+	 * retired: take its event source out of the context's poll set, so no
+	 * thread reaps on it again. Optional.
+	 *
+	 * Called with the context's event handling lock held (or on the thread
+	 * that is handling events), and at most once per handle. The handle is
+	 * never closed afterwards, so the backend must not release anything the
+	 * handle's transfers still refer to.
+	 */
+	void (*retire_device_handle)(struct libusb_device_handle *dev_handle);
 
 	/* Number of bytes to reserve for per-context private backend data.
 	 * This private data area is accessible by calling

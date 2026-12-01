@@ -2786,6 +2786,11 @@ static int op_handle_events(struct libusb_context *ctx,
 			continue;
 		}
 
+		/* retired: never reaped again (its event source is gone
+		 * from the next poll on) */
+		if (usbi_handle_retired(handle))
+			continue;
+
 		if (pollfd->revents & POLLERR) {
 			/* remove the fd from the pollfd set so that it doesn't continuously
 			 * trigger an event, and flag that it has been removed so op_close()
@@ -2814,7 +2819,7 @@ static int op_handle_events(struct libusb_context *ctx,
 		reap_count = 0;
 		do {
 			r = reap_for_handle(handle);
-		} while (r == 0 && ++reap_count <= 25);
+		} while (r == 0 && ++reap_count <= 25 && !usbi_handle_retired(handle));
 
 		if (r == 1 || r == LIBUSB_ERROR_NO_DEVICE)
 			continue;
@@ -2826,6 +2831,18 @@ static int op_handle_events(struct libusb_context *ctx,
 out:
 	usbi_mutex_unlock(&ctx->open_devs_lock);
 	return r;
+}
+
+static void op_retire_device_handle(struct libusb_device_handle *dev_handle)
+{
+	struct linux_device_handle_priv *hpriv = usbi_get_device_handle_priv(dev_handle);
+
+	/* The descriptor stays open (the handle is never closed), but no thread
+	 * of this context polls or reaps on it again. */
+	if (!hpriv->fd_removed) {
+		usbi_remove_event_source(HANDLE_CTX(dev_handle), hpriv->fd);
+		hpriv->fd_removed = 1;
+	}
 }
 
 const struct usbi_os_backend usbi_backend = {
@@ -2869,6 +2886,7 @@ const struct usbi_os_backend usbi_backend = {
 	.clear_transfer_priv = op_clear_transfer_priv,
 
 	.handle_events = op_handle_events,
+	.retire_device_handle = op_retire_device_handle,
 
 	.context_priv_size = sizeof(struct linux_context_priv),
 	.device_priv_size = sizeof(struct linux_device_priv),

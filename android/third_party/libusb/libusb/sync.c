@@ -25,6 +25,44 @@
 #include <assert.h>
 #include <string.h>
 
+/* How long a synchronous control transfer may outlast its own timeout before
+ * the waiter gives up on its completion. libusb cancels a transfer when its
+ * timeout expires, and a cancelled transfer normally comes back within
+ * milliseconds; the margin is longer than a host controller's own command
+ * timeout (5 s on xHCI). A completion that has not come back by then is taken
+ * as lost (usbfs drops a completion whose copy to user memory faults). */
+#ifndef LIBUSB_SYNC_CONTROL_GRACE_MS
+#define LIBUSB_SYNC_CONTROL_GRACE_MS 6000
+#endif
+
+/* One poll waits at most this long, so a waiter whose transfer completes
+ * through another context, which never wakes this one, notices soon. */
+#define SYNC_CONTROL_POLL_MS 100
+
+enum sync_control_state {
+	SYNC_CONTROL_PENDING = 0,
+	SYNC_CONTROL_COMPLETED,
+	SYNC_CONTROL_ABANDONED,
+};
+
+/* A synchronous control transfer's completion state. It lives on the heap
+ * with the transfer, not on the waiter's stack, so a callback that comes
+ * after the waiter left writes into memory that is still there. The state
+ * moves once, from PENDING to COMPLETED (the callback) or to ABANDONED (the
+ * waiter at its deadline), under the context's event waiters lock, which
+ * libusb holds around every transfer callback. */
+struct sync_control {
+	enum sync_control_state state;
+	struct libusb_transfer *transfer;
+	struct list_head abandoned_list;
+};
+
+/* Every abandoned control transfer, with its buffer and state, for the life
+ * of the process: a late callback may still write into them, and this keeps
+ * them reachable after it takes the transfer off the in-flight list. */
+static usbi_mutex_static_t abandoned_controls_lock = USBI_MUTEX_INITIALIZER;
+static struct list_head abandoned_controls = { &abandoned_controls, &abandoned_controls };
+
 /**
  * @defgroup libusb_syncio Synchronous device I/O
  *
@@ -44,6 +82,148 @@ static void LIBUSB_CALL sync_transfer_cb(struct libusb_transfer *transfer)
 	 * access it beyond this point. The instantiating thread (not necessarily the
 	 * current one) interprets the result and frees the transfer.
 	 */
+}
+
+static void LIBUSB_CALL sync_control_cb(struct libusb_transfer *transfer)
+{
+	struct sync_control *sc = transfer->user_data;
+
+	usbi_dbg(TRANSFER_CTX(transfer), "actual_length=%d", transfer->actual_length);
+
+	/* Called with the event waiters lock held. After an abandonment the
+	 * waiter is gone and everything here is kept: nothing more to do. */
+	if (sc->state == SYNC_CONTROL_PENDING)
+		sc->state = SYNC_CONTROL_COMPLETED;
+}
+
+static enum sync_control_state sync_control_get(struct libusb_context *ctx,
+	struct sync_control *sc)
+{
+	enum sync_control_state state;
+
+	usbi_mutex_lock(&ctx->event_waiters_lock);
+	state = sc->state;
+	usbi_mutex_unlock(&ctx->event_waiters_lock);
+	return state;
+}
+
+/* The single decision: returns the state that won. */
+static enum sync_control_state sync_control_decide(struct libusb_context *ctx,
+	struct sync_control *sc, enum sync_control_state to)
+{
+	enum sync_control_state state;
+
+	usbi_mutex_lock(&ctx->event_waiters_lock);
+	if (sc->state == SYNC_CONTROL_PENDING)
+		sc->state = to;
+	state = sc->state;
+	usbi_mutex_unlock(&ctx->event_waiters_lock);
+	return state;
+}
+
+/* Handle events for at most *tv, unless the transfer is already decided.
+ * The state is checked with the event lock held, so a completion on this
+ * context cannot slip in between the check and the poll. */
+static int sync_control_poll(struct libusb_context *ctx, struct sync_control *sc,
+	struct timeval *tv)
+{
+	int r = 0;
+
+	if (libusb_try_lock_events(ctx) == 0) {
+		if (sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING)
+			r = libusb_handle_events_locked(ctx, tv);
+		libusb_unlock_events(ctx);
+		return r;
+	}
+
+	/* another thread is handling events: wait for it to finish a pass */
+	libusb_lock_event_waiters(ctx);
+	if (sc->state == SYNC_CONTROL_PENDING && libusb_event_handler_active(ctx))
+		r = libusb_wait_for_event(ctx, tv);
+	libusb_unlock_event_waiters(ctx);
+	return r < 0 ? r : 0;
+}
+
+/* Wait for a synchronous control transfer submitted at *submitted. Returns 0
+ * once its callback ran, or LIBUSB_ERROR_TIMEOUT when it missed its deadline:
+ * the transfer is then abandoned and kept, and the handle retired. */
+static int sync_control_wait(struct libusb_transfer *transfer,
+	struct sync_control *sc, const struct timespec *submitted)
+{
+	struct libusb_context *ctx = HANDLE_CTX(transfer->dev_handle);
+	struct libusb_device_handle *dev_handle = transfer->dev_handle;
+	struct timespec deadline, now;
+	struct timeval tv;
+	int bounded = transfer->timeout != 0;
+	int64_t remaining_ms;
+	int r;
+
+	if (bounded) {
+		int64_t ms = (int64_t)transfer->timeout + LIBUSB_SYNC_CONTROL_GRACE_MS;
+
+		deadline = *submitted;
+		deadline.tv_sec += (time_t)(ms / 1000);
+		deadline.tv_nsec += (long)(ms % 1000) * 1000000L;
+		if (deadline.tv_nsec >= NSEC_PER_SEC) {
+			deadline.tv_nsec -= NSEC_PER_SEC;
+			deadline.tv_sec++;
+		}
+	}
+
+	while (sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING) {
+		remaining_ms = SYNC_CONTROL_POLL_MS;
+		if (bounded) {
+			usbi_get_monotonic_time(&now);
+			remaining_ms = ((int64_t)deadline.tv_sec - (int64_t)now.tv_sec) * 1000
+				+ (deadline.tv_nsec - now.tv_nsec) / 1000000L;
+			if (remaining_ms <= 0)
+				break;
+			if (remaining_ms > SYNC_CONTROL_POLL_MS)
+				remaining_ms = SYNC_CONTROL_POLL_MS;
+		}
+		tv.tv_sec = 0;
+		tv.tv_usec = (long)remaining_ms * 1000L;
+
+		r = sync_control_poll(ctx, sc, &tv);
+		if (r < 0) {
+			if (r == LIBUSB_ERROR_INTERRUPTED)
+				continue;
+			usbi_err(ctx, "libusb_handle_events failed: %s, cancelling transfer and retrying",
+				 libusb_error_name(r));
+			libusb_cancel_transfer(transfer);
+			continue;
+		}
+
+		usbi_mutex_lock(&ctx->flying_transfers_lock);
+		if (NULL == transfer->dev_handle) {
+			/* transfer completion after libusb_close() */
+			usbi_mutex_unlock(&ctx->flying_transfers_lock);
+			if (sync_control_decide(ctx, sc, SYNC_CONTROL_COMPLETED) == SYNC_CONTROL_COMPLETED)
+				transfer->status = LIBUSB_TRANSFER_NO_DEVICE;
+			continue;
+		}
+		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+	}
+
+	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
+		return 0;
+
+	/* Past the deadline: cancel once more, then decide. A callback that
+	 * runs from here on finds the transfer abandoned and leaves it. */
+	libusb_cancel_transfer(transfer);
+	if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
+		return 0;
+
+	usbi_err(ctx, "control transfer %p got no completion within %u ms of its %u ms timeout: abandoning it and retiring device handle %p",
+		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS, transfer->timeout,
+		 (void *) dev_handle);
+
+	usbi_mutex_static_lock(&abandoned_controls_lock);
+	list_add_tail(&sc->abandoned_list, &abandoned_controls);
+	usbi_mutex_static_unlock(&abandoned_controls_lock);
+
+	libusb_retire_device_handle(dev_handle);
+	return LIBUSB_ERROR_TIMEOUT;
 }
 
 static void sync_transfer_wait_for_completion(struct libusb_transfer *transfer)
@@ -105,12 +285,16 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 	unsigned char *data, uint16_t wLength, unsigned int timeout)
 {
 	struct libusb_transfer *transfer;
+	struct sync_control *sc;
+	struct timespec submitted;
 	unsigned char *buffer;
-	int completed = 0;
 	int r;
 
 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
 		return LIBUSB_ERROR_BUSY;
+
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	transfer = libusb_alloc_transfer(0);
 	if (!transfer)
@@ -122,23 +306,38 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 		return LIBUSB_ERROR_NO_MEM;
 	}
 
+	sc = calloc(1, sizeof(*sc));
+	if (!sc) {
+		free(buffer);
+		libusb_free_transfer(transfer);
+		return LIBUSB_ERROR_NO_MEM;
+	}
+	sc->state = SYNC_CONTROL_PENDING;
+	sc->transfer = transfer;
+
 	libusb_fill_control_setup(buffer, bmRequestType, bRequest, wValue, wIndex,
 		wLength);
-	if ((bmRequestType & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_OUT)
+	/* a request with no data stage may pass data as NULL */
+	if ((bmRequestType & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_OUT && wLength)
 		memcpy(buffer + LIBUSB_CONTROL_SETUP_SIZE, data, wLength);
 
 	libusb_fill_control_transfer(transfer, dev_handle, buffer,
-		sync_transfer_cb, &completed, timeout);
+		sync_control_cb, sc, timeout);
 	transfer->flags = LIBUSB_TRANSFER_FREE_BUFFER;
+	usbi_get_monotonic_time(&submitted);
 	r = libusb_submit_transfer(transfer);
 	if (r < 0) {
 		libusb_free_transfer(transfer);
+		free(sc);
 		return r;
 	}
 
-	sync_transfer_wait_for_completion(transfer);
+	r = sync_control_wait(transfer, sc, &submitted);
+	if (r < 0)
+		return r;	/* abandoned: the transfer, its buffer and sc are kept */
 
-	if ((bmRequestType & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN)
+	if ((bmRequestType & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN &&
+	    transfer->actual_length)
 		memcpy(data, libusb_control_transfer_get_data(transfer),
 			(size_t)transfer->actual_length);
 
@@ -169,6 +368,7 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 	}
 
 	libusb_free_transfer(transfer);
+	free(sc);
 	return r;
 }
 
@@ -182,6 +382,9 @@ static int do_sync_bulk_transfer(struct libusb_device_handle *dev_handle,
 
 	if (usbi_handling_events(HANDLE_CTX(dev_handle)))
 		return LIBUSB_ERROR_BUSY;
+
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	transfer = libusb_alloc_transfer(0);
 	if (!transfer)

@@ -1540,6 +1540,14 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
 		usbi_mutex_unlock(&itransfer->lock);
 		return LIBUSB_ERROR_BUSY;
 	}
+	/* libusb_retire_device_handle() sets this under the
+	 * flying_transfers_lock: a transfer is either admitted to the
+	 * in-flight list before the handle retires, or refused here. */
+	if (usbi_handle_retired(transfer->dev_handle)) {
+		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+		usbi_mutex_unlock(&itransfer->lock);
+		return LIBUSB_ERROR_IO;
+	}
 	itransfer->transferred = 0;
 	itransfer->state_flags = 0;
 	itransfer->timeout_flags = 0;
@@ -1618,6 +1626,11 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
 	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
 			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
 		r = LIBUSB_ERROR_NOT_FOUND;
+		goto out;
+	}
+	/* no backend call on a retired handle; its transfers stay listed */
+	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
+		r = LIBUSB_ERROR_IO;
 		goto out;
 	}
 	r = usbi_backend.cancel_transfer(itransfer);
@@ -1818,7 +1831,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
 	if (!r)
 		return 1;
 
-	ctx->event_handler_active = 1;
+	usbi_atomic_store(&ctx->event_handler_active, 1);
 	return 0;
 }
 
@@ -1844,7 +1857,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
 {
 	ctx = usbi_get_context(ctx);
 	usbi_mutex_lock(&ctx->events_lock);
-	ctx->event_handler_active = 1;
+	usbi_atomic_store(&ctx->event_handler_active, 1);
 }
 
 /** \ingroup libusb_poll
@@ -1858,7 +1871,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
 void API_EXPORTED libusb_unlock_events(libusb_context *ctx)
 {
 	ctx = usbi_get_context(ctx);
-	ctx->event_handler_active = 0;
+	usbi_atomic_store(&ctx->event_handler_active, 0);
 	usbi_mutex_unlock(&ctx->events_lock);
 
 	/* FIXME: perhaps we should be a bit more efficient by not broadcasting
@@ -1935,7 +1948,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
 		return 1;
 	}
 
-	return ctx->event_handler_active;
+	return (int)usbi_atomic_load(&ctx->event_handler_active);
 }
 
 /** \ingroup libusb_poll

@@ -38,6 +38,11 @@
 /* Define to 1 if you have the `pipe2' function. */
 #define HAVE_PIPE2 1
 
+/* Define to 1 if you have the `pthread_condattr_setclock' function.
+   Bionic has it from API level 21, so a timed wait on libusb's event waiters
+   condition follows the monotonic clock, not the wall clock. */
+#define HAVE_PTHREAD_CONDATTR_SETCLOCK 1
+
 /* Define to 1 if you have the <sys/time.h> header file. */
 #define HAVE_SYS_TIME_H 1
 

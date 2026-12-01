@@ -1812,6 +1812,22 @@ void LIBUSB_CALL libusb_free_interface_association_descriptors(
 int LIBUSB_CALL libusb_wrap_sys_device(libusb_context *ctx, intptr_t sys_dev, libusb_device_handle **dev_handle);
 int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **dev_handle);
 void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
+
+/** \def LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+ * \ingroup libusb_dev
+ * Defined when libusb_retire_device_handle() and
+ * libusb_device_handle_retired() are available (a patched build).
+ */
+#define LIBUSB_HAS_RETIRE_DEVICE_HANDLE 1
+
+/* Retire a handle for good: every later submission, synchronous transfer and
+ * backend call on it fails with LIBUSB_ERROR_IO without reaching the backend,
+ * and its event source leaves the context's poll set, so no thread reaps on
+ * its descriptor again. Transfers already in flight stay listed and are never
+ * completed. Never close a retired handle; the caller keeps it, its transfers
+ * and its context for the life of the process. Idempotent. */
+int LIBUSB_CALL libusb_retire_device_handle(libusb_device_handle *dev_handle);
+int LIBUSB_CALL libusb_device_handle_retired(libusb_device_handle *dev_handle);
 libusb_device * LIBUSB_CALL libusb_get_device(libusb_device_handle *dev_handle);
 
 int LIBUSB_CALL libusb_set_configuration(libusb_device_handle *dev_handle,
