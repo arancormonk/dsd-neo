@@ -2616,6 +2616,10 @@ apply_tuner_bandwidth_hz(uint32_t bw_hz, const dsd_opts* opts, int fail_explicit
         return 0;
     }
     g_capture_writes.bw_valid = 0;
+    /* A device that takes no more writes (#963): passed on, whatever the backend, for the caller to end on. */
+    if (capture_control_ended(rc)) {
+        return rc;
+    }
     if (radio_source_is_soapy(opts) && soapy_bandwidth_request_is_explicit(opts)) {
         if (fail_explicit_soapy) {
             LOG_ERROR("Failed to apply explicit SoapySDR bandwidth request (rc=%d).\n", rc);
@@ -2635,13 +2639,15 @@ apply_capture_tuner_bandwidth(uint32_t capture_rate_hz, const dsd_opts* opts, in
     return apply_tuner_bandwidth_hz(capture_tuner_bandwidth_hz(capture_rate_hz), opts, fail_explicit_soapy);
 }
 
-/* On a retune that left the rate as it was: the tuner bandwidth only when it is not the one the device took last. */
-static void
+/* On a retune that left the rate as it was: the tuner bandwidth only when it is not the one the device took last.
+ * Returns 0, or the write's code when the device takes no more writes (capture_control_ended()). */
+static int
 apply_changed_capture_tuner_bandwidth(uint32_t capture_rate_hz, const dsd_opts* opts) {
     const uint32_t bw_hz = capture_tuner_bandwidth_hz(capture_rate_hz);
     if (!capture_writes_kept_bandwidth(bw_hz)) {
-        (void)apply_tuner_bandwidth_hz(bw_hz, opts, 0);
+        return apply_tuner_bandwidth_hz(bw_hz, opts, 0);
     }
+    return 0;
 }
 
 /* Forward declarations for visualization ring clears (defined later in file) */
@@ -6267,8 +6273,12 @@ capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uin
                                     rtl ? capture_rate_hz : (uint32_t)actual, (uint32_t)actual};
         uint32_t running_rate_hz = capture_rate_hz;
         if (apply_actual_capture_rate(&rb, &running_rate_hz, out_refusal) == 0) {
-            /* The chain runs the rate the device moved to, so its filter follows, as after a write that took. */
-            (void)apply_capture_tuner_bandwidth(running_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+            /* The chain runs the rate the device moved to, so its filter follows, as after a write that took. A
+               device that takes no more writes ends the retune there (#963). */
+            const int bw_rc = apply_capture_tuner_bandwidth(running_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+            if (capture_control_ended(bw_rc)) {
+                rc = bw_rc;
+            }
         }
         capture_refusal_restore_chain(*out_refusal, previous);
     } else {
@@ -6298,10 +6308,11 @@ capture_rate_write_took(const CaptureReadback* programmed, int cacheable, uint32
         capture_refusal_restore_chain(*out_refusal, previous);
         return rc;
     }
-    /* Use driver auto hardware bandwidth by default, or override via env */
-    (void)apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+    /* Use driver auto hardware bandwidth by default, or override via env. A device that takes no more writes ends the
+       retune there (#963). */
+    const int bw_rc = apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
     stream_refresh_watermark_for_current_rate();
-    return 0;
+    return capture_control_ended(bw_rc) ? bw_rc : 0;
 }
 
 /* A hop that keeps the rate the device was last set to (@p kept_rate_hz, CaptureWriteRecord) in place of the
@@ -6342,9 +6353,9 @@ capture_kept_rate_programmed(uint32_t capture_rate_hz, const CaptureSettingsSnap
         capture_refusal_restore_chain(*out_refusal, previous);
         return kCaptureRateChainRefused;
     }
-    apply_changed_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL);
+    const int bw_rc = apply_changed_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL);
     stream_refresh_watermark_for_current_rate();
-    return 0;
+    return capture_control_ended(bw_rc) ? bw_rc : 0;
 }
 
 /**
@@ -6956,8 +6967,12 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
     }
     const int step_rc =
         controller_restore_refused_step(refusal == kCaptureRefusalCorrection ? kCaptureRefusalNone : refusal);
-    (void)apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+    const int bw_rc = apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
     stream_refresh_watermark_for_current_rate();
+    /* A stop or a retirement that ended the restore at its last write wins over an earlier step's failure (#963). */
+    if (capture_control_ended(bw_rc)) {
+        return bw_rc;
+    }
     if (frequency_rc != 0) {
         return frequency_rc;
     }
@@ -7959,8 +7974,9 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
         return kCaptureFrequencyOutOfRange;
     }
     store_dongle_frequency(capture_freq_hz);
-    if (apply_capture_tuner_bandwidth(capture_rate_hz, opts, 1) != 0) {
-        return -1;
+    rc = apply_capture_tuner_bandwidth(capture_rate_hz, opts, 1);
+    if (rc != 0) {
+        return rc;
     }
     if (capture_freq_hz != planned_freq_hz) {
         rc = controller_set_initial_frequency(capture_freq_hz);

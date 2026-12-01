@@ -1093,6 +1093,70 @@ test_stop_inside_the_rollback_is_the_stops(void) {
     rig_close(r);
 }
 
+/* A retune refused for its read-back whose restore cannot put the frequency back (an ordinary refusal), takes the rate
+ * back, and has the Stop latch before its last write, the tuner bandwidth: the bandwidth is refused, and the restore
+ * ends as the Stop's, not as a device that could not be put back. Latched inside the restore's rate write: the first
+ * rate write after the restore's frequency writes. */
+struct stop_before_restore_bandwidth {
+    stop_in_frequency_write latch;
+    int freq_ops = 0;
+    int bandwidth_calls_at_latch = -1;
+};
+
+void
+stop_on_restore_rate_write(void* ctx, int op) {
+    auto* l = static_cast<stop_before_restore_bandwidth*>(ctx);
+    if (op == RTL_TEST_DONGLE_FREQ) {
+        ++l->freq_ops;
+        return;
+    }
+    if (op != RTL_TEST_DONGLE_RATE || l->freq_ops < 2 || l->latch.stopper.joinable()) {
+        return;
+    }
+    l->bandwidth_calls_at_latch = l->latch.dongle->calls[RTL_TEST_DONGLE_BANDWIDTH];
+    stop_in_frequency_write* latch = &l->latch;
+    latch->stopper = std::thread([latch] { (void)rtl_device_stop_async(latch->dev); });
+    for (int waited = 0; waited < 5000 && latch->latched.load() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(latch->latched.load() == 1);
+}
+
+void
+test_stop_before_the_restore_bandwidth_is_the_stops(void) {
+    rig r;
+    rig_open(r, kTunerR820T);
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 1;
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value = (int)kCapture960kHz;
+    r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 1;
+    r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value = (int)r.start.capture_freq_hz;
+    stop_before_restore_bandwidth l;
+    l.latch.dev = r.dev;
+    l.latch.dongle = r.dongle.get();
+    rtl_device_test_set_stop_latched_hook(note_stop_in_write, &l.latch);
+    r.dongle->on_op = stop_on_restore_rate_write;
+    r.dongle->on_op_ctx = &l;
+    dsd_input_failure_clear();
+    const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
+    if (l.latch.stopper.joinable()) {
+        l.latch.stopper.join();
+    }
+    r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 0;
+    r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 0;
+    assert(got.rc != 0);
+    assert(l.bandwidth_calls_at_latch >= 0);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_BANDWIDTH] == l.bandwidth_calls_at_latch);
+    assert(r.dongle->tuner.rate == r.start.capture_rate_hz);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE);
+    rig_close(r);
+}
+
 /* #963 D5: the receiver stops completing transfers in the start's first frequency write, or in its sample-rate write,
  * after the open and before any reader or monitor runs: the start fails with the receiver's timeout (not a cancel, as
  * no Stop was asked for), with the one wedge line, and reports the input failure itself, as nothing else would. */
@@ -1813,6 +1877,7 @@ main(int argc, char** argv) {
         {"failed_rate_write_refused", test_failed_rate_write_out_of_tolerance_refused},
         {"stop_between_frequency_and_rate", test_stop_between_frequency_and_rate_is_the_stops},
         {"stop_inside_the_rollback", test_stop_inside_the_rollback_is_the_stops},
+        {"stop_before_the_restore_bandwidth", test_stop_before_the_restore_bandwidth_is_the_stops},
         {"wedge_in_the_start", test_wedge_in_the_start_reports_the_device},
         {"failed_rollback", test_failed_rollback_stops_stream},
         {"start_readback_refused", test_start_readback_out_of_tolerance_refused},
