@@ -1316,6 +1316,15 @@ capture_legacy_demod_rate_hz(uint32_t capture_rate_hz) {
  * or nothing to move), else the device's return code or kCaptureFrequencyOutOfRange: the device then still runs
  * @p requested_capture_freq_hz while the rate chain runs @p actual_capture_rate_hz, so the caller gives the capture up
  * (issue #670 B16). */
+/* Whether @p rc is a control the device refused because it takes no more USB writes this session (#963): its stop
+ * latched (-ECANCELED), or the receiver stopped completing transfers (-ETIMEDOUT from a retired receiver, whose one
+ * error line said why). Nothing is reported, judged or rolled back after one: the session ends as the Stop's, or as
+ * the receiver's. */
+static int
+capture_control_ended(int rc) {
+    return (rc == -ECANCELED || (rc == -ETIMEDOUT && rtl_device_receiver_wedged(rtl_device_handle))) ? 1 : 0;
+}
+
 static int
 retune_capture_frequency_for_actual_rate(uint32_t center_freq_hz, uint32_t requested_capture_freq_hz,
                                          uint32_t actual_capture_rate_hz) {
@@ -1336,8 +1345,12 @@ retune_capture_frequency_for_actual_rate(uint32_t center_freq_hz, uint32_t reque
                  actual_capture_freq_hz);
     } else {
         capture_writes_forget_tuning();
-        LOG_ERROR("Failed to adjust fs/4 capture center for actual device rate: center=%u, capture=%u Hz (rc=%d).\n",
-                  center_freq_hz, actual_capture_freq_hz, rc);
+        /* Refused after the session's stop latched, or the receiver retired (#963): no failure to report. */
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to adjust fs/4 capture center for actual device rate: center=%u, capture=%u Hz "
+                      "(rc=%d).\n",
+                      center_freq_hz, actual_capture_freq_hz, rc);
+        }
     }
     return rc;
 }
@@ -1431,7 +1444,9 @@ apply_actual_capture_rate(const CaptureReadback* rb, uint32_t* out_rate_hz, int*
        the rate asked for, sits on the centre until the rate delivered places it, or refuses it. A capture already
        placed for the rate is left as it is (retune_capture_frequency_for_actual_rate() writes nothing then). */
     const int rc = retune_capture_frequency_for_actual_rate(rb->center_freq_hz, rb->capture_freq_hz, rate_hz);
-    if (rc != 0) {
+    /* A correction the session's stop or the receiver's retirement refused (#963) is no refusal: nothing is rolled
+       back after it. */
+    if (rc != 0 && !capture_control_ended(rc)) {
         *out_refusal = kCaptureRefusalCorrection;
     }
     return rc;
@@ -2495,8 +2510,15 @@ rollback_requested_ppm_if_latest(dsd_opts* opts, int applied_ppm, uint32_t faile
     return 1;
 }
 
+/* A PPM correction request the device refused (@p rc): published as rejected, which rolls the requested value back to
+ * the applied one (sync_requested_ppm_after_failed_apply()). Not for a write a stop or a retired receiver ended
+ * (#963): the session stopped, the user's correction was not refused, and nothing is published. Every path that
+ * applies a correction (a manual retune, a correction alone, the stream's open) reports through here. */
 static void
 note_failed_ppm_request(int requested_ppm, uint32_t request_id, int applied_ppm, int rc) {
+    if (capture_control_ended(rc)) {
+        return;
+    }
     controller.failed_ppm_error.store(requested_ppm, std::memory_order_release);
     controller.failed_ppm_request_seq.store(request_id, std::memory_order_release);
     controller.ppm_apply_failure_pending.store(1, std::memory_order_release);
@@ -2601,6 +2623,10 @@ apply_tuner_bandwidth_hz(uint32_t bw_hz, const dsd_opts* opts, int fail_explicit
         return 0;
     }
     g_capture_writes.bw_valid = 0;
+    /* A device that takes no more writes (#963): passed on, whatever the backend, for the caller to end on. */
+    if (capture_control_ended(rc)) {
+        return rc;
+    }
     if (radio_source_is_soapy(opts) && soapy_bandwidth_request_is_explicit(opts)) {
         if (fail_explicit_soapy) {
             LOG_ERROR("Failed to apply explicit SoapySDR bandwidth request (rc=%d).\n", rc);
@@ -2620,13 +2646,15 @@ apply_capture_tuner_bandwidth(uint32_t capture_rate_hz, const dsd_opts* opts, in
     return apply_tuner_bandwidth_hz(capture_tuner_bandwidth_hz(capture_rate_hz), opts, fail_explicit_soapy);
 }
 
-/* On a retune that left the rate as it was: the tuner bandwidth only when it is not the one the device took last. */
-static void
+/* On a retune that left the rate as it was: the tuner bandwidth only when it is not the one the device took last.
+ * Returns 0, or the write's code when the device takes no more writes (capture_control_ended()). */
+static int
 apply_changed_capture_tuner_bandwidth(uint32_t capture_rate_hz, const dsd_opts* opts) {
     const uint32_t bw_hz = capture_tuner_bandwidth_hz(capture_rate_hz);
     if (!capture_writes_kept_bandwidth(bw_hz)) {
-        (void)apply_tuner_bandwidth_hz(bw_hz, opts, 0);
+        return apply_tuner_bandwidth_hz(bw_hz, opts, 0);
     }
+    return 0;
 }
 
 /* Forward declarations for visualization ring clears (defined later in file) */
@@ -6235,6 +6263,14 @@ static int
 capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uint32_t capture_rate_hz,
                           const CaptureSettingsSnapshot* previous, int rc, int* out_refusal) {
     capture_writes_forget_tuning();
+    if (capture_control_ended(rc)) {
+        /* The session's stop latched, or the receiver retired, between the frequency and the rate (#963): no failure
+         * to report, and none to judge or roll back, as nothing more reaches the device and the session ends as the
+         * Stop's or the receiver's. The chain goes back on @p previous. */
+        restore_capture_rate_settings(previous);
+        stream_refresh_watermark_for_current_rate();
+        return rc;
+    }
     LOG_ERROR("Failed to apply the device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
     int actual = rtl_device_get_sample_rate(rtl_device_handle);
     if (actual > 0) {
@@ -6243,9 +6279,18 @@ capture_rate_write_failed(uint32_t center_freq_hz, uint32_t capture_freq_hz, uin
         const CaptureReadback rb = {center_freq_hz, capture_freq_hz, capture_rate_hz,
                                     rtl ? capture_rate_hz : (uint32_t)actual, (uint32_t)actual};
         uint32_t running_rate_hz = capture_rate_hz;
-        if (apply_actual_capture_rate(&rb, &running_rate_hz, out_refusal) == 0) {
-            /* The chain runs the rate the device moved to, so its filter follows, as after a write that took. */
-            (void)apply_capture_tuner_bandwidth(running_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+        const int correction_rc = apply_actual_capture_rate(&rb, &running_rate_hz, out_refusal);
+        if (capture_control_ended(correction_rc)) {
+            /* The read-back's correction write was ended by a stop or a retirement (#963): terminal, over the rate
+               write's own failure. */
+            rc = correction_rc;
+        } else if (correction_rc == 0) {
+            /* The chain runs the rate the device moved to, so its filter follows, as after a write that took. A
+               device that takes no more writes ends the retune there (#963). */
+            const int bw_rc = apply_capture_tuner_bandwidth(running_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+            if (capture_control_ended(bw_rc)) {
+                rc = bw_rc;
+            }
         }
         capture_refusal_restore_chain(*out_refusal, previous);
     } else {
@@ -6275,10 +6320,11 @@ capture_rate_write_took(const CaptureReadback* programmed, int cacheable, uint32
         capture_refusal_restore_chain(*out_refusal, previous);
         return rc;
     }
-    /* Use driver auto hardware bandwidth by default, or override via env */
-    (void)apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+    /* Use driver auto hardware bandwidth by default, or override via env. A device that takes no more writes ends the
+       retune there (#963). */
+    const int bw_rc = apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
     stream_refresh_watermark_for_current_rate();
-    return 0;
+    return capture_control_ended(bw_rc) ? bw_rc : 0;
 }
 
 /* A hop that keeps the rate the device was last set to (@p kept_rate_hz, CaptureWriteRecord) in place of the
@@ -6319,9 +6365,9 @@ capture_kept_rate_programmed(uint32_t capture_rate_hz, const CaptureSettingsSnap
         capture_refusal_restore_chain(*out_refusal, previous);
         return kCaptureRateChainRefused;
     }
-    apply_changed_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL);
+    const int bw_rc = apply_changed_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL);
     stream_refresh_watermark_for_current_rate();
-    return 0;
+    return capture_control_ended(bw_rc) ? bw_rc : 0;
 }
 
 /**
@@ -6375,7 +6421,11 @@ program_capture_frequency_and_rate(uint32_t center_freq_hz, const CaptureSetting
     if (rc != 0) {
         capture_writes_forget_tuning();
         restore_capture_settings(&previous);
-        LOG_ERROR("Failed to apply the device center frequency %u Hz (rc=%d).\n", programmed.capture_freq_hz, rc);
+        /* A USB control refused after the session's stop latched, or by a retired receiver, is no failure to report
+           (#963). */
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to apply the device center frequency %u Hz (rc=%d).\n", programmed.capture_freq_hz, rc);
+        }
         return rc;
     }
     capture_writes_note_frequency();
@@ -6412,6 +6462,17 @@ apply_capture_settings(uint32_t center_freq_hz, int ppm_error,
     int ppm_rc = apply_ppm_setting(ppm_error);
     if (out_ppm_rc) {
         *out_ppm_rc = ppm_rc;
+    }
+    /* A correction a stop or a retired receiver ended is terminal for the retune (#963): returned before the mute is
+       armed or the capture planned and programmed. */
+    if (capture_control_ended(ppm_rc)) {
+        if (out_hardware_changed) {
+            *out_hardware_changed = 0;
+        }
+        if (out_refusal) {
+            *out_refusal = kCaptureRefusalNone;
+        }
+        return ppm_rc;
     }
     controller_arm_retune_mute("program", 0);
     return program_capture_frequency_and_rate(center_freq_hz, restore_on_frequency_failure, out_hardware_changed,
@@ -6832,6 +6893,11 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
     const uint32_t ask_hz = capture_snapshot_restore_rate_hz(snapshot);
     *out_written_hz = ask_hz;
     int rc = device->set_sample_rate(rtl_device_handle, ask_hz, out_written_hz);
+    if (capture_control_ended(rc)) {
+        /* The session's stop or the receiver's retirement refused it (#963): nothing more is written or read back. */
+        *out_actual = 0;
+        return rc;
+    }
     *out_actual = device->get_sample_rate(rtl_device_handle);
     const bool restored = rc == 0 && *out_actual > 0 && (uint32_t)*out_actual == snapshot->dongle_rate_hz;
     const uint32_t programmed_hz = capture_snapshot_programmed_rate_hz(snapshot);
@@ -6840,7 +6906,7 @@ capture_write_restore_rate(const RefusedCaptureDeviceOps* device, const CaptureS
         rc = device->set_sample_rate(rtl_device_handle, programmed_hz, out_written_hz);
         *out_actual = device->get_sample_rate(rtl_device_handle);
     }
-    if (rc != 0) {
+    if (rc != 0 && !capture_control_ended(rc)) {
         LOG_ERROR("Failed to return the device to sample rate %u Hz (rc=%d).\n", ask_hz, rc);
     }
     return rc;
@@ -6860,6 +6926,20 @@ controller_restore_refused_step(int replan_refusal) {
     return kCaptureRateChainRefused;
 }
 
+/* A refused retune's restore whose device takes no more writes (@p rc, capture_control_ended()): the session's stop
+ * latched, or the receiver stopped completing transfers. The rate chain stays on the capture
+ * restore_capture_settings() put back, the I/Q rate step follows it (turned off, silently, when it cannot), and nothing
+ * more is written, read back or judged. Returns @p rc, which wins over any other step's failure, so the stop or the
+ * receiver's own ending, not a failure to put the capture back, ends the session. */
+static int
+controller_restore_ended(int rc) {
+    if (rate_chain_sync_step() != 0) {
+        dsd_live_iq_step_disable(&demod.live_iq_step);
+    }
+    stream_refresh_watermark_for_current_rate();
+    return rc;
+}
+
 /* Put the device back on the capture a refused retune moved it from: the rate chain restore_capture_settings() keeps,
  * then that capture frequency and rate on the device, synced to the rate the device then reports as any programming
  * is (apply_actual_capture_rate(), which plans that read-back again, issue #806), and the I/Q rate step for the plan
@@ -6877,6 +6957,9 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         return controller_restore_refused_step(kCaptureRefusalNone);
     }
     const int frequency_rc = device->set_frequency(rtl_device_handle, previous->dongle_frequency_hz);
+    if (capture_control_ended(frequency_rc)) {
+        return controller_restore_ended(frequency_rc);
+    }
     if (frequency_rc != 0) {
         LOG_ERROR("Failed to return the device to center frequency %u Hz (rc=%d).\n", previous->dongle_frequency_hz,
                   frequency_rc);
@@ -6887,6 +6970,9 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
     uint32_t programmed_hz = 0U;
     int actual = 0;
     const int rate_rc = capture_write_restore_rate(device, previous, &programmed_hz, &actual);
+    if (capture_control_ended(rate_rc)) {
+        return controller_restore_ended(rate_rc);
+    }
     uint32_t capture_rate_hz = previous->dongle_rate_hz;
     int correction_rc = 0;
     int refusal = kCaptureRefusalNone;
@@ -6898,11 +6984,18 @@ controller_restore_refused_capture(const CaptureSettingsSnapshot* previous, uint
         const CaptureReadback rb = {center_freq_hz, previous->dongle_frequency_hz, capture_rate_hz, programmed_hz,
                                     (uint32_t)actual};
         correction_rc = apply_actual_capture_rate(&rb, &capture_rate_hz, &refusal);
+        if (capture_control_ended(correction_rc)) {
+            return controller_restore_ended(correction_rc);
+        }
     }
     const int step_rc =
         controller_restore_refused_step(refusal == kCaptureRefusalCorrection ? kCaptureRefusalNone : refusal);
-    (void)apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
+    const int bw_rc = apply_capture_tuner_bandwidth(capture_rate_hz, g_stream ? g_stream->opts : NULL, 0);
     stream_refresh_watermark_for_current_rate();
+    /* A stop or a retirement that ended the restore at its last write wins over an earlier step's failure (#963). */
+    if (capture_control_ended(bw_rc)) {
+        return bw_rc;
+    }
     if (frequency_rc != 0) {
         return frequency_rc;
     }
@@ -6929,23 +7022,29 @@ controller_stop_for_unrestored_capture(uint32_t kept_center_hz, int device_rc) {
  * applied yet) without its profile, which the caller reports as a failed retune. A device that refuses to go back
  * stops the stream (controller_stop_for_unrestored_capture()). @p center_freq_hz and @p profile are updated to what
  * the retune then finalizes on. */
-static void
+static int
 controller_roll_back_refused_retune(const CaptureSettingsSnapshot* previous_capture, uint32_t previous_center_freq_hz,
                                     uint32_t* center_freq_hz, const RtlRetuneProfile** profile) {
     const uint32_t kept_center_hz = previous_center_freq_hz != 0U ? previous_center_freq_hz : *center_freq_hz;
     const int restore_rc = controller_restore_refused_capture(previous_capture, kept_center_hz);
+    *center_freq_hz = kept_center_hz;
+    *profile = NULL;
+    /* A restore the session's stop or the receiver's retirement ended (#963) leaves the session's end to the Stop or
+       the receiver's own: no device failure, and the caller ends the whole retune on it. */
+    if (capture_control_ended(restore_rc)) {
+        return restore_rc;
+    }
     if (restore_rc != 0) {
         controller_stop_for_unrestored_capture(kept_center_hz, restore_rc);
     }
-    *center_freq_hz = kept_center_hz;
-    *profile = NULL;
+    return 0;
 }
 
 /* A retune whose device took the frequency but not the capture correction for the rate it read back
  * (program_capture_frequency_and_rate()'s out_refusal, issue #670 B16), or whose read-back the rate chain cannot run
  * (issue #806), runs a capture neither the stream nor its rate chain asked for: it is refused and rolled back like one
  * refused for its analog width. */
-static void
+static int
 controller_refuse_retune_for_capture(int refusal, const CaptureSettingsSnapshot* previous_capture,
                                      uint32_t previous_center_freq_hz, uint32_t* center_freq_hz,
                                      const RtlRetuneProfile** profile) {
@@ -6958,7 +7057,7 @@ controller_refuse_retune_for_capture(int refusal, const CaptureSettingsSnapshot*
         LOG_ERROR("The retune to %u Hz is refused: %s; the front end stays on %u Hz.\n", *center_freq_hz,
                   g_rate_chain_refusal, kept_center_hz);
     }
-    controller_roll_back_refused_retune(previous_capture, previous_center_freq_hz, center_freq_hz, profile);
+    return controller_roll_back_refused_retune(previous_capture, previous_center_freq_hz, center_freq_hz, profile);
 }
 
 /* The return code of a retune refused for its analog width (controller_refuse_retune_for_analog_width()). */
@@ -6979,7 +7078,7 @@ static std::atomic<uint64_t> g_retune_width_refusal_logged{0};
 static int
 controller_refuse_retune_for_analog_width(const CaptureSettingsSnapshot* previous_capture, int previous_complex_rate_hz,
                                           uint32_t previous_center_freq_hz, uint32_t* center_freq_hz,
-                                          const RtlRetuneProfile** profile) {
+                                          const RtlRetuneProfile** profile, int* out_ended_rc) {
     char err[DSD_ANALOG_ERROR_TEXT_MAX];
     if (controller_retune_keeps_analog_width(previous_complex_rate_hz, *profile, *center_freq_hz, err, sizeof err)) {
         g_retune_width_refusal_logged.store(0, std::memory_order_relaxed);
@@ -6992,7 +7091,11 @@ controller_refuse_retune_for_analog_width(const CaptureSettingsSnapshot* previou
         LOG_ERROR("%s. The retune to %u Hz is refused; the front end stays on %u Hz at the %d Hz DSP rate.\n", err,
                   *center_freq_hz, kept_center_hz, previous_complex_rate_hz);
     }
-    controller_roll_back_refused_retune(previous_capture, previous_center_freq_hz, center_freq_hz, profile);
+    const int ended_rc =
+        controller_roll_back_refused_retune(previous_capture, previous_center_freq_hz, center_freq_hz, profile);
+    if (out_ended_rc) {
+        *out_ended_rc = ended_rc;
+    }
     return 1;
 }
 
@@ -7007,13 +7110,17 @@ controller_refuse_programmed_retune(int refusal, const CaptureSettingsSnapshot* 
                                     int previous_complex_rate_hz, uint32_t previous_center_freq_hz,
                                     uint32_t* center_freq_hz, const RtlRetuneProfile** profile, int* rc) {
     if (refusal != kCaptureRefusalNone) {
-        controller_refuse_retune_for_capture(refusal, previous_capture, previous_center_freq_hz, center_freq_hz,
-                                             profile);
+        const int ended_rc = controller_refuse_retune_for_capture(refusal, previous_capture, previous_center_freq_hz,
+                                                                  center_freq_hz, profile);
+        if (ended_rc != 0) {
+            *rc = ended_rc;
+        }
         return 1;
     }
+    int ended_rc = 0;
     if (controller_refuse_retune_for_analog_width(previous_capture, previous_complex_rate_hz, previous_center_freq_hz,
-                                                  center_freq_hz, profile)) {
-        *rc = kRetuneRefusedForAnalogWidth;
+                                                  center_freq_hz, profile, &ended_rc)) {
+        *rc = ended_rc != 0 ? ended_rc : kRetuneRefusedForAnalogWidth;
         return 1;
     }
     return 0;
@@ -7238,6 +7345,17 @@ controller_end_reconfigure(struct controller_state* s) {
     reconfigure_gate_give();
 }
 
+/* controller_apply_reconfigure()'s exit with nothing finalized: the PPM correction kept when the device took it, the
+ * capture transaction and the reconfigure ended. Returns @p apply_rc. */
+static int
+controller_reconfigure_cleanup(struct controller_state* s, int ppm_rc, int ppm_error, int apply_rc) {
+    store_dongle_ppm_error_if_applied(ppm_rc, ppm_error);
+    dsd_live_iq_step_finish(&demod.live_iq_step);
+    rtl_device_end_capture_reconfigure(rtl_device_handle);
+    controller_end_reconfigure(s);
+    return apply_rc;
+}
+
 static int
 controller_reconfigure_requires_finalize(int apply_rc, int hardware_changed, int ppm_changed) {
     return apply_rc == 0 || hardware_changed || ppm_changed;
@@ -7275,7 +7393,9 @@ controller_reconfigure_active_stream_locked(struct controller_state* s, uint32_t
     int refusal = kCaptureRefusalNone;
     int rc = program_capture_frequency_and_rate(center_freq_hz, &previous_capture, &hardware_changed, &refusal);
     int ppm_changed = (reset_reason == DemodRetuneResetReason::PpmCorrection);
-    if (!controller_reconfigure_requires_finalize(rc, hardware_changed, ppm_changed)) {
+    /* A write a stop or a retired receiver ended is terminal for the whole retune (#963): the cleanup alone, even when
+       an earlier write took. */
+    if (capture_control_ended(rc) || !controller_reconfigure_requires_finalize(rc, hardware_changed, ppm_changed)) {
         dsd_live_iq_step_finish(&demod.live_iq_step);
         rtl_device_end_capture_reconfigure(rtl_device_handle);
         return rc;
@@ -7287,6 +7407,11 @@ controller_reconfigure_active_stream_locked(struct controller_state* s, uint32_t
     (void)controller_refuse_programmed_retune(refusal, &previous_capture, previous_complex_rate_hz,
                                               previous_center_freq_hz, &finalized_center_freq_hz, &finalized_profile,
                                               &rc);
+    if (capture_control_ended(rc)) {
+        dsd_live_iq_step_finish(&demod.live_iq_step);
+        rtl_device_end_capture_reconfigure(rtl_device_handle);
+        return rc;
+    }
     stream_record_capture_retune(finalized_center_freq_hz, retune_reset_reason_name(reset_reason));
     controller_finalize_reconfigure(s, g_stream ? g_stream->opts : NULL, finalized_center_freq_hz, reset_reason,
                                     previous_center_freq_hz, previous_complex_rate_hz, finalized_profile);
@@ -7298,6 +7423,14 @@ controller_reconfigure_active_stream_locked(struct controller_state* s, uint32_t
     return rc;
 }
 
+/* *@p out = @p value, when @p out is given. */
+static void
+store_out(int* out, int value) {
+    if (out) {
+        *out = value;
+    }
+}
+
 /* @p out_refused is set to 1 when the retune was refused once the device was programmed: for the analog monitor's width
  * (controller_refuse_retune_for_analog_width(), reporting kRetuneRefusedForAnalogWidth) or for a capture correction the
  * device did not take (controller_refuse_retune_for_rate_correction(), reporting the correction's code). It then
@@ -7306,12 +7439,8 @@ static int
 controller_apply_reconfigure(struct controller_state* s, uint32_t center_freq_hz, int ppm_error,
                              const RtlRetuneProfile* retune_profile, int* out_ppm_rc, int* out_reconfigured,
                              int* out_refused) {
-    if (out_reconfigured) {
-        *out_reconfigured = 0;
-    }
-    if (out_refused) {
-        *out_refused = 0;
-    }
+    store_out(out_reconfigured, 0);
+    store_out(out_refused, 0);
     if (!s || center_freq_hz == 0) {
         return -1;
     }
@@ -7325,16 +7454,13 @@ controller_apply_reconfigure(struct controller_state* s, uint32_t center_freq_hz
     int refusal = kCaptureRefusalNone;
     int apply_rc =
         apply_capture_settings(center_freq_hz, ppm_error, &previous_capture, &ppm_rc, &hardware_changed, &refusal);
-    if (out_ppm_rc) {
-        *out_ppm_rc = ppm_rc;
-    }
+    store_out(out_ppm_rc, ppm_rc);
     int ppm_changed = (ppm_rc == 0 && ppm_error != prev_ppm);
-    if (!controller_reconfigure_requires_finalize(apply_rc, hardware_changed, ppm_changed)) {
-        store_dongle_ppm_error_if_applied(ppm_rc, ppm_error);
-        dsd_live_iq_step_finish(&demod.live_iq_step);
-        rtl_device_end_capture_reconfigure(rtl_device_handle);
-        controller_end_reconfigure(s);
-        return apply_rc;
+    /* A write a stop or a retired receiver ended is terminal for the whole retune (#963): the cleanup alone, even when
+       an earlier write took. */
+    if (capture_control_ended(apply_rc)
+        || !controller_reconfigure_requires_finalize(apply_rc, hardware_changed, ppm_changed)) {
+        return controller_reconfigure_cleanup(s, ppm_rc, ppm_error, apply_rc);
     }
     uint32_t finalized_center_freq_hz =
         controller_reconfigure_finalized_center(center_freq_hz, previous_center_freq_hz, apply_rc, hardware_changed);
@@ -7345,8 +7471,9 @@ controller_apply_reconfigure(struct controller_state* s, uint32_t center_freq_hz
     const int refused = controller_refuse_programmed_retune(refusal, &previous_capture, previous_complex_rate_hz,
                                                             previous_center_freq_hz, &finalized_center_freq_hz,
                                                             &finalized_profile, &apply_rc);
-    if (out_refused) {
-        *out_refused = refused;
+    store_out(out_refused, refused);
+    if (capture_control_ended(apply_rc)) {
+        return controller_reconfigure_cleanup(s, ppm_rc, ppm_error, apply_rc);
     }
     DemodRetuneResetReason reset_reason =
         ppm_changed ? DemodRetuneResetReason::PpmCorrection : DemodRetuneResetReason::FrequencyRetune;
@@ -7357,16 +7484,12 @@ controller_apply_reconfigure(struct controller_state* s, uint32_t center_freq_hz
            #526): the front end kept the receive profile it had, so the row is not received as asked, and a scanner
            must not commit it. */
         apply_rc = kRetuneRefusedForAnalogWidth;
-        if (out_refused) {
-            *out_refused = 1;
-        }
+        store_out(out_refused, 1);
     }
     controller_arm_retune_mute("post-reset", 1);
     rtl_device_end_capture_reconfigure(rtl_device_handle);
     controller_end_reconfigure(s);
-    if (out_reconfigured) {
-        *out_reconfigured = 1;
-    }
+    store_out(out_reconfigured, 1);
     return apply_rc;
 }
 
@@ -7853,7 +7976,10 @@ static int
 controller_set_initial_frequency(uint32_t capture_freq_hz) {
     int rc = rtl_device_set_frequency(rtl_device_handle, capture_freq_hz);
     if (rc != 0) {
-        LOG_ERROR("Failed to apply the initial device center frequency %u Hz (rc=%d).\n", capture_freq_hz, rc);
+        /* A receiver that retired logged why (#963); the start's failure reports it (controller_program_initial_device()). */
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to apply the initial device center frequency %u Hz (rc=%d).\n", capture_freq_hz, rc);
+        }
     } else {
         capture_writes_note_frequency();
     }
@@ -7881,7 +8007,9 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
     uint32_t written_rate_hz = capture_rate_hz;
     rc = rtl_device_set_sample_rate_written(rtl_device_handle, capture_rate_hz, &written_rate_hz);
     if (rc != 0) {
-        LOG_ERROR("Failed to apply the initial device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+        if (!capture_control_ended(rc)) {
+            LOG_ERROR("Failed to apply the initial device sample rate %u Hz (rc=%d).\n", capture_rate_hz, rc);
+        }
         return rc;
     }
     uint32_t actual_rate_hz = 0U;
@@ -7897,8 +8025,9 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
         return kCaptureFrequencyOutOfRange;
     }
     store_dongle_frequency(capture_freq_hz);
-    if (apply_capture_tuner_bandwidth(capture_rate_hz, opts, 1) != 0) {
-        return -1;
+    rc = apply_capture_tuner_bandwidth(capture_rate_hz, opts, 1);
+    if (rc != 0) {
+        return rc;
     }
     if (capture_freq_hz != planned_freq_hz) {
         rc = controller_set_initial_frequency(capture_freq_hz);
@@ -7911,6 +8040,21 @@ controller_program_initial_capture_settings(const struct controller_state* s, co
     capture_writes_note_rate(cacheable, generation, requested_rate_hz, actual_rate_hz);
     LOG_INFO("Demod output at %u Hz.\n", (unsigned int)demod.rate_out);
     return 0;
+}
+
+/* A start that failed after its device opened, before any reader or monitor runs to report the receiver's ending: a
+ * receiver that stopped completing USB transfers meanwhile (#963 D5; its one line logged) fails the session as a device
+ * that timed out, unless a failure was reported already. */
+static void
+stream_report_wedged_receiver(void) {
+    if (!rtl_device_handle || !rtl_device_receiver_wedged(rtl_device_handle)) {
+        return;
+    }
+    dsd_input_failure failure = {};
+    dsd_input_failure_get(&failure);
+    if (failure.kind == DSD_INPUT_FAILURE_NONE) {
+        dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
+    }
 }
 
 static int
@@ -7929,7 +8073,11 @@ controller_program_initial_device(const struct controller_state* s, const dsd_op
     if (dongle.direct_sampling) {
         (void)rtl_device_set_direct_sampling(rtl_device_handle, dongle.direct_sampling);
     }
-    return controller_program_initial_capture_settings(s, opts);
+    const int programmed = controller_program_initial_capture_settings(s, opts);
+    if (programmed != 0) {
+        stream_report_wedged_receiver();
+    }
+    return programmed;
 }
 
 static int
@@ -8306,7 +8454,8 @@ controller_gate_tune_timeout(struct controller_state* s, uint32_t request_id) {
 static int
 controller_manual_retune_completion_result(int retune_rc, int reconfigured, int refused, uint32_t target_hz,
                                            uint32_t applied_freq_hz) {
-    if (refused) {
+    /* A retune a stop or a retired receiver ended never completes as tuned (#963). */
+    if (refused || capture_control_ended(retune_rc)) {
         return RTL_STREAM_TUNE_FAILED;
     }
     if (retune_rc == 0) {
@@ -11044,7 +11193,12 @@ stream_open_start_io_pipeline(const dsd_opts* opts, RadioSourceKind source_kind)
     /* A fixed source has no buffer to reset and records no capture (stream_open_validate_source_selection()). */
     const int capture = !radio_source_has_fixed_tuning(source_kind);
     if (capture) {
-        (void)rtl_device_reset_buffer(rtl_device_handle);
+        /* A device that takes no more writes (#963: a stop latched, or the receiver retired) fails the start here,
+           before the capture writer opens; any other reset failure is the device's to recover from. */
+        const int reset_rc = rtl_device_reset_buffer(rtl_device_handle);
+        if (capture_control_ended(reset_rc)) {
+            return reset_rc;
+        }
         if (stream_open_capture_writer(opts, source_kind) != 0) {
             stream_abort_capture_writer();
             return -1;
@@ -11150,6 +11304,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
         // failure (device open, ring resize, initial tuner programming) leaves rings,
         // primitives and possibly an open device behind. Tear them down here; the
         // orchestrator never marks a failed open as started and will not do it.
+        stream_report_wedged_receiver();
         if (g_stream) {
             (void)dsd_rtl_stream_soft_stop();
         }
@@ -11170,6 +11325,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
     if (stream_open_start_io_pipeline(opts, source_kind) != 0) {
         // Pipeline initialization succeeded, so all teardown primitives exist.
         // Release the backend too: the orchestrator does not own a failed open.
+        stream_report_wedged_receiver();
         (void)dsd_rtl_stream_soft_stop();
         return -1;
     }
@@ -14761,11 +14917,22 @@ test_capture_session_manual_retune(uint32_t center_hz, int ppm_error, int* out_c
     int ppm_rc = 0;
     int reconfigured = 0;
     int refused = 0;
+    const int applied_ppm = load_dongle_ppm_error();
     const int rc =
         controller_apply_reconfigure(&controller, center_hz, ppm_error, NULL, &ppm_rc, &reconfigured, &refused);
     *out_completion = controller_manual_retune_completion_result(
         rc, reconfigured, refused, center_hz, controller.last_applied_freq_hz.load(std::memory_order_acquire));
+    /* As controller_process_manual_retune() publishes a correction the retune carried and the device refused. */
+    if (ppm_error != applied_ppm && ppm_rc != 0) {
+        note_failed_ppm_request(ppm_error, 1U, applied_ppm, ppm_rc);
+    }
     return rc;
+}
+
+/* Whether a rejected PPM correction request was published since the last call (note_failed_ppm_request()); takes it. */
+extern "C" int
+rtl_stream_test_take_rejected_ppm_request(void) {
+    return controller.ppm_apply_failure_pending.exchange(0, std::memory_order_acq_rel);
 }
 
 extern "C" int
@@ -19638,7 +19805,7 @@ family_test_land_retune_between(const dsd_opts* opts, uint32_t running_center_hz
     demod.rate_out = landed_rate_hz;
     demod.complex_rate = landed_rate_hz;
     const int refused = controller_refuse_retune_for_analog_width(&previous_capture, rate_before_hz, running_center_hz,
-                                                                  &center_hz, &profile);
+                                                                  &center_hz, &profile, nullptr);
     if (refused && reported_rate_hz != rate_before_hz) {
         demod.rate_out = reported_rate_hz; /* the device did not return to the rate the capture was put back to */
         demod.complex_rate = reported_rate_hz;

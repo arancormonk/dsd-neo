@@ -51,6 +51,10 @@ import org.json.JSONObject
  * [resetObligations], read back from the engine ([reconcileResetOwed]) and handed to it with each new descriptor
  * ([publish]); it survives a process restart in app-private storage.
  *
+ * A receiver that stopped completing USB transfers retires its connection (#963): the engine never opens it again
+ * ([DsdNative.nativeRetiredUsbFds]). The connection is replaced, closed and the same attachment opened again, once
+ * the session ended ([noteSessionEnded]) and before any session takes it ([takeForSession]).
+ *
  * One serialized owner (#782): changes to this state run on the main thread, where
  * the USB broadcasts and the service's start arrive; the Qt thread's access requests
  * are posted there ([onMain]). Two reads of the Qt thread's poll also change state,
@@ -731,11 +735,51 @@ object UsbSourceManager {
 
     /**
      * After a session ended, from its worker: records what it left its RTL-SDR owing (#782), on the main thread, so a
-     * process that dies before the next start still keeps it. A start reads it again on its own before it reopens.
+     * process that dies before the next start still keeps it, and replaces the connection when the session retired it
+     * (#963). A start reads both again on its own before it takes the connection.
      */
     @JvmStatic
     fun noteSessionEnded() {
-        onMain { reconcileResetOwed() }
+        onMain {
+            reconcileResetOwed()
+            replaceRetired()
+        }
+    }
+
+    /**
+     * Whether the engine retired descriptor [fd] of a receiver of kind [source] (#963): its receiver stopped completing
+     * USB transfers, and the engine never opens that connection again. The answer is bound to the publish, so a fresh
+     * connection that reuses the number is not retired. An unreadable answer counts as not retired: the engine refuses a
+     * retired connection itself, and the start then fails as an open that failed.
+     */
+    private fun isRetired(source: String, fd: Int): Boolean {
+        val retired = DsdNative.nativeRetiredUsbFds() ?: return false
+        val slot = if (source == UsbReceiverKind.AIRSPY) 1 else 0
+        return fd >= 0 && retired.size > slot && retired[slot] == fd
+    }
+
+    /** The connection, read in one locked step for a take or a replacement; null when there is none of kind [source]. */
+    private fun heldOf(source: String): Held? = synchronized(lock) {
+        val open = connection
+        if (open == null || connectedSource != source) {
+            null
+        } else {
+            Held(attachedName.orEmpty(), connectedSerial, connectedLabel, connectedEpoch, connectionId, sessionsTaken, open.fileDescriptor)
+        }
+    }
+
+    /**
+     * After a session ended: a connection it retired is replaced now, so the receiver reads as ready on a usable
+     * connection (#963). Left for the next take while a session still owns the receiver; main thread.
+     */
+    private fun replaceRetired() {
+        val source = synchronized(lock) { if (connection != null) connectedSource else "" }
+        val held = heldOf(source) ?: return
+        if (!isRetired(source, held.fd)) return
+        if (DsdNative.nativeSessionUsesLocalReceiver() || DsdNative.nativeIsUsbFdInUse()) return
+        val context = synchronized(lock) { attachmentContext } ?: return
+        logStatus("${held.label} stopped completing USB transfers; replacing its connection")
+        reopen(context, source, held, forSession = false)
     }
 
     /**
@@ -835,6 +879,7 @@ object UsbSourceManager {
         val epoch: Long,
         val id: Long,
         val sessions: Int,
+        val fd: Int,
     )
 
     /**
@@ -845,12 +890,13 @@ object UsbSourceManager {
      * - No connection of that kind: nothing to take, and the start goes on as before.
      * - The previous session still owns a receiver (configured, or the descriptor still wrapped): refused, as
      *   "previous session still stopping".
-     * - A connection no session took yet: this session takes it.
-     * - One a session already took: one transaction closes it and opens the same UsbDevice again (no prompt while
-     *   permission holds), then publishes the new descriptor. A descriptor the last session left unusable is never
-     *   reused (the reporter's "Failed to open rtlsdr device from descriptor"). If the device is gone, permission was
-     *   revoked or the open fails, the start fails before configure with that kind, and the broker reads not ready:
-     *   Connect or Retry takes the normal request path.
+     * - A connection no session took yet, and not retired: this session takes it.
+     * - One a session already took, or one the engine retired (#963; a session configured from the saved settings
+     *   alone can take and retire it without a take here): one transaction closes it and opens the same UsbDevice
+     *   again (no prompt while permission holds), then publishes the new descriptor. A descriptor the last session
+     *   left unusable is never reused (the reporter's "Failed to open rtlsdr device from descriptor"). If the device
+     *   is gone, permission was revoked or the open fails, the start fails before configure with that kind, and the
+     *   broker reads not ready: Connect or Retry takes the normal request path.
      *
      * [serial] is the RTL-SDR serial the start's own arguments name (UsbReceiverKind.rtlSerialOf(), "" for none), so an
      * "-i rtl:serial=B" among the Advanced options is honoured whatever the saved system asked for. A connection to
@@ -863,25 +909,23 @@ object UsbSourceManager {
         if (source == UsbReceiverKind.RTL && serial.isNotEmpty()) {
             takeBySerial(context, source, serial)?.let { return it }
         }
-        val held = synchronized(lock) {
-            if (connection == null || connectedSource != source) {
-                null
-            } else {
-                Held(attachedName.orEmpty(), connectedSerial, connectedLabel, connectedEpoch, connectionId, sessionsTaken)
-            }
-        } ?: return UsbSessionTake()
+        val held = heldOf(source) ?: return UsbSessionTake()
         if (DsdNative.nativeSessionUsesLocalReceiver() || DsdNative.nativeIsUsbFdInUse()) {
             return UsbSessionTake.failed(
                 UsbSessionTake.PREVIOUS_STOPPING,
                 "usb: ${held.label} is still held by the previous session; not reopened"
             )
         }
-        if (held.sessions == 0) {
+        val retired = isRetired(source, held.fd)
+        if (held.sessions == 0 && !retired) {
             synchronized(lock) { sessionsTaken = 1 }
             DsdNative.nativeHostDiagnostic("usb: the session takes ${held.label} (connection ${held.id})")
             return UsbSessionTake(device = held.name, epoch = held.epoch, connection = held.id)
         }
-        return reopen((synchronized(lock) { attachmentContext } ?: context.applicationContext), source, held)
+        if (retired) {
+            logStatus("${held.label} stopped completing USB transfers; replacing its connection")
+        }
+        return reopen((synchronized(lock) { attachmentContext } ?: context.applicationContext), source, held, forSession = true)
     }
 
     /**
@@ -943,16 +987,20 @@ object UsbSourceManager {
      * connection's close and the new one's publish as a receiver that is not ready; a failed reopen then publishes its
      * own record.
      */
-    private fun reopen(context: Context, source: String, held: Held): UsbSessionTake {
+    private fun reopen(context: Context, source: String, held: Held, forSession: Boolean): UsbSessionTake {
         synchronized(lock) { reopening = recordLocked() }
         try {
-            return reopenHeld(context, source, held)
+            return reopenHeld(context, source, held, forSession)
         } finally {
             synchronized(lock) { reopening = null }
         }
     }
 
-    private fun reopenHeld(context: Context, source: String, held: Held): UsbSessionTake {
+    /**
+     * Body of [reopen]. [forSession]: a start's take, which the new connection is then taken by; otherwise a retired
+     * connection's replacement after its session ([replaceRetired]), which no session has taken yet.
+     */
+    private fun reopenHeld(context: Context, source: String, held: Held, forSession: Boolean): UsbSessionTake {
         val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         // Binder calls, all before the state changes below and none under the lock.
         val listed = manager.deviceList[held.name]?.takeIf { isKnown(it) && sourceOf(it) == source }
@@ -1012,7 +1060,7 @@ object UsbSourceManager {
                 connections += 1
                 connectionId = connections
                 connectedEpoch = held.epoch
-                sessionsTaken = 1
+                sessionsTaken = if (forSession) 1 else 0
                 connectedResetKnown = resetObligationsLoaded || reset.owes
             }
             rc == DsdNative.STATUS_OK
@@ -1024,7 +1072,9 @@ object UsbSourceManager {
         }
         val id = synchronized(lock) { connectionId }
         noteResetCheck(reset, held.label)
-        DsdNative.nativeHostDiagnostic("usb: the session takes $label (connection $id, reopened)")
+        DsdNative.nativeHostDiagnostic(
+            if (forSession) "usb: the session takes $label (connection $id, reopened)" else "usb: $label reopened (connection $id)"
+        )
         return UsbSessionTake(device = device.deviceName, epoch = held.epoch, connection = id)
     }
 

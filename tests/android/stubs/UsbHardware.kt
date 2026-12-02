@@ -56,9 +56,14 @@ class UsbManager {
     fun hasPermission(device: UsbDevice) = device.deviceName in granted
     /** Runs inside every openDevice(), which is a binder call on Android; a test reads the broker from here. */
     @Volatile var openHook: (() -> Unit)? = null
+    /** When set, the next openDevice() hands out this descriptor number, as the kernel reuses a closed one. */
+    @Volatile var reuseFd: Int? = null
     fun openDevice(device: UsbDevice): UsbDeviceConnection? {
         openHook?.invoke()
-        return if (refuseOpen) null else UsbDeviceConnection(nextFd++).also { opened += it }
+        if (refuseOpen) return null
+        val fd = reuseFd ?: nextFd++
+        reuseFd = null
+        return UsbDeviceConnection(fd).also { opened += it }
     }
     fun requestPermission(device: UsbDevice, intent: PendingIntent) { prompts += device to intent }
 }

@@ -630,8 +630,18 @@ struct rtl_device {
     int usb_locks_inited = 0;
     /* Set (under usb_ctrl_lock) while a swap runs: setters return RTL_DEVICE_EBUSY and change nothing. */
     std::atomic<int> recovering{0};
-    /* Latched by stop and destroy before anything else: the swap gives up and the reader never restarts. */
+    /* Latched by stop and destroy before anything else: the swap gives up, the reader never restarts and no USB control
+     * is admitted (rtl_usb_control_begin()); any nonzero value is the latch. On a USB device one word holds the latch
+     * (bit 0) and the stops and destroys still in progress (the rest, in steps of kRtlUsbStopInProgress), so a stop's
+     * latch and a start's clear are each one compare-and-swap (#963 D3): a stop raises the count and latches at once
+     * (rtl_usb_stop_begin()) and lowers the count once it stopped the reader (rtl_usb_stop_end()); a start clears the
+     * latch only of a stop that completed (rtl_usb_stop_latch_clear()). A count above zero always comes with the latch.
+     */
     std::atomic<int> stop_requested{0};
+    /* librtlsdr retired the handle for good (#963 D5): its bulk transfers or a synchronous control missed their
+     * deadline, and it keeps the handle for the life of the process. Set once (rtl_usb_note_wedge()), by whichever
+     * thread saw it first; never cleared. */
+    std::atomic<int> usb_wedged{0};
     /* The USB device the dongle was opened on, and whether it can be reset and reopened: set at open, never cleared;
      * the reason when not. The identity is re-resolved after a reopen that found the dongle on another port. */
     struct rtl_usb_identity identity{};
@@ -730,11 +740,82 @@ rtl_usb_ctrl_unlock(const struct rtl_device* dev) {
     }
 }
 
-/* Begin a USB control: usb_ctrl_lock held and 0 returned, or the lock released and RTL_DEVICE_EBUSY while a recovery
- * swaps the handle (nothing changes), -1 without a handle. rtl_usb_control_end() ends it. */
+/* The device whose USB control this thread was admitted for (rtl_usb_control_begin() to rtl_usb_control_end()), so
+ * that control's retries and the steps of a compound write can see its session end
+ * (rtl_usb_admitted_control_ended()). */
+static thread_local const struct rtl_device* t_rtl_usb_admitted = nullptr;
+/* The device whose stall recovery this thread replays onto its reopened handle (rtl_usb_replay_effective()): its
+ * steps see the session end the same way, a stop or an exit request (the handle is unpublished, so no control is
+ * admitted for it). */
+static thread_local const struct rtl_device* t_rtl_usb_replaying = nullptr;
+
+static int rtl_usb_session_ending(const struct rtl_device* dev);
+
+static int rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle);
+static int rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when);
+static void rtl_usb_control_note_wedge(struct rtl_device* dev);
+
+/* One stop or destroy in progress, in rtl_device::stop_requested above the latch bit. */
+static constexpr int kRtlUsbStopInProgress = 2;
+
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+/* rtl_device_test_set_start_clear_hook(): called by a start that found a completed stop's latch, before it clears it. */
+static RtlTestHook<struct rtl_device*> g_test_start_clear_hook;
+
+extern "C" void
+rtl_device_test_set_start_clear_hook(void (*hook)(struct rtl_device*, void*), void* ctx) {
+    g_test_start_clear_hook.set(hook, ctx);
+}
+#endif
+
+/* A stop or destroy begins: one more in progress, and the latch set, in one step (#963 D3). */
+static void
+rtl_usb_stop_begin(struct rtl_device* dev) {
+    int word = dev->stop_requested.load(std::memory_order_acquire);
+    while (!dev->stop_requested.compare_exchange_weak(word, (word | 1) + kRtlUsbStopInProgress,
+                                                      std::memory_order_acq_rel, std::memory_order_acquire)) {}
+}
+
+/* A stop that stopped the reader is no longer in progress; its latch stays until a start clears it. */
+static void
+rtl_usb_stop_end(struct rtl_device* dev) {
+    (void)dev->stop_requested.fetch_sub(kRtlUsbStopInProgress, std::memory_order_acq_rel);
+}
+
+/* A start's clear: only the latch of a stop that completed (the word is exactly the latch). One a stop in progress
+ * holds, or one a stop sets between the read and the clear, stays: the compare-and-swap fails and the word read again
+ * shows the stop in progress. */
+static void
+rtl_usb_stop_latch_clear(struct rtl_device* dev) {
+    int word = dev->stop_requested.load(std::memory_order_acquire);
+    while (word == 1) {
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+        g_test_start_clear_hook.invoke(dev);
+#endif
+        if (dev->stop_requested.compare_exchange_strong(word, 0, std::memory_order_acq_rel,
+                                                        std::memory_order_acquire)) {
+            return;
+        }
+    }
+}
+
+/* Begin a USB control: usb_ctrl_lock held and 0 returned; else the lock released and nothing changes: -ECANCELED once
+ * a stop latched (#963 D3: no new USB control from the stop's latch until a start begins another session, so a
+ * controller that runs on until its join sends nothing), -ETIMEDOUT once the receiver's wedge is recorded (D5),
+ * RTL_DEVICE_EBUSY while a recovery swaps the handle, -1 without a handle. rtl_usb_control_end() ends it. */
 static int
 rtl_usb_control_begin(struct rtl_device* dev) {
     rtl_usb_ctrl_lock(dev);
+    if (dev->stop_requested.load(std::memory_order_acquire)) {
+        rtl_usb_ctrl_unlock(dev);
+        return -ECANCELED;
+    }
+    /* A receiver whose wedge is recorded takes no more controls (#963 D5): the receiver's timeout, before any cached
+     * value could answer. */
+    if (dev->usb_wedged.load(std::memory_order_acquire)) {
+        rtl_usb_ctrl_unlock(dev);
+        return -ETIMEDOUT;
+    }
     if (dev->recovering.load(std::memory_order_acquire)) {
         rtl_usb_ctrl_unlock(dev);
         return RTL_DEVICE_EBUSY;
@@ -743,12 +824,26 @@ rtl_usb_control_begin(struct rtl_device* dev) {
         rtl_usb_ctrl_unlock(dev);
         return -1;
     }
+    t_rtl_usb_admitted = dev;
     return 0;
 }
 
-static void
-rtl_usb_control_end(const struct rtl_device* dev) {
+/* End a control rtl_usb_control_begin() admitted, whose own result was @p rc. A handle librtlsdr retired meanwhile is
+ * recorded first (#963 D5), then the stop latch is read again. Returns the control's result: -ECANCELED for a stop that
+ * latched during it, even when its last write took (the effective record may keep that write; the caller ends its
+ * operation on the stop), -ETIMEDOUT when its handle is retired (its own call met the wedge: never success or a generic
+ * error), else @p rc. */
+static int
+rtl_usb_control_end(struct rtl_device* dev, int rc) {
+    t_rtl_usb_admitted = nullptr;
+    rtl_usb_control_note_wedge(dev);
+    const int wedged = dev->usb_wedged.load(std::memory_order_acquire);
+    const int stopped = dev->stop_requested.load(std::memory_order_acquire);
     rtl_usb_ctrl_unlock(dev);
+    if (rc == -ECANCELED || stopped) {
+        return -ECANCELED;
+    }
+    return wedged ? -ETIMEDOUT : rc;
 }
 
 static void
@@ -3554,15 +3649,6 @@ rtlsdr_callback(unsigned char* buf, uint32_t len, void* ctx) {
         s->progress.fetch_add(1U, std::memory_order_relaxed);
     }
 
-    /* One-time: ensure the USB callback thread gets RT scheduling/affinity if enabled */
-    {
-        static std::atomic<int> usb_sched_applied{0};
-        int expected = 0;
-        if (usb_sched_applied.compare_exchange_strong(expected, 1)) {
-            maybe_set_thread_realtime_and_affinity("USB");
-        }
-    }
-
     if (dsd_exitflag_load()) {
         return;
     }
@@ -3814,6 +3900,102 @@ rtl_usb_preopened_fd_moved(const struct rtl_device* dev) {
            && g_preopened_usb_fd_generation.load(std::memory_order_acquire) != dev->preopened_generation;
 }
 
+/* The publish whose connection stopped completing USB transfers, 0 when none (#963 D5): the engine never wraps that
+ * connection again (rtl_preopened_fd_take()), and the host replaces it (rtl_device_preopened_fd_retired()). Only the
+ * connection the host publishes can be taken, so only its retirement needs keeping: the next publish, a replacement
+ * or a release, moves the generation past it. Under g_preopened_usb_fd_lock. */
+static uint32_t g_preopened_usb_fd_retired_generation = 0U;
+
+/* The connection the host published at @p generation, descriptor @p fd, stopped completing USB transfers: retired, and
+ * its dongle owes a USB reset before its next open (#782), both only while the host still publishes it (a connection
+ * it released or replaced since is closed or closing). A @p generation of 0 took no descriptor: nothing to do. */
+static void
+rtl_usb_conn_retire(int fd, uint32_t generation) {
+    if (generation == 0U || fd < 0) {
+        return;
+    }
+    const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
+    if (g_preopened_usb_fd_generation.load(std::memory_order_acquire) == generation) {
+        g_preopened_usb_fd_retired_generation = generation;
+        g_preopened_usb_fd_reset_owed.store(fd, std::memory_order_release);
+    }
+}
+
+/* The progress monitor's clear of @p dev's obligation (rtl_usb_owed_on_progress()): never once the connection the
+ * device took is retired (#963 D5). The check and the clear are one step under the slot's lock, the one
+ * rtl_usb_conn_retire() sets both under, so a control that retires the connection after the monitor checked for a
+ * wedge keeps the reset it set, whoever owns the reader's return. Whether this cleared it. */
+static int
+rtl_usb_reset_owed_clear_unretired(const struct rtl_device* dev) {
+    const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
+    if (dev->preopened_generation != 0U && g_preopened_usb_fd_retired_generation == dev->preopened_generation) {
+        return 0;
+    }
+    return rtl_usb_reset_owed_clear(dev->preopened_fd);
+}
+
+/* @p dev's receiver stopped completing USB transfers (#963 D5), as seen @p when: librtlsdr retired its handle and keeps
+ * it, its transfers and its libusb context for the life of the process. Recorded once, by whichever thread sees it
+ * first, against the descriptor and publish the device took (before the held marker clears): one error line, the
+ * connection retired and its dongle owing a reset. From here the session ends (the reader's return, which the
+ * progress monitor forces), silently, as the line said why; no stall recovery resets and reopens the dongle in place
+ * (rtl_usb_swap_handle()). Returns 1 when this call recorded it. */
+static int
+rtl_usb_note_wedge(struct rtl_device* dev, const char* when) {
+    if (dev->usb_wedged.exchange(1, std::memory_order_acq_rel) != 0) {
+        return 0;
+    }
+    LOG_ERROR("RTL-SDR: the receiver stopped completing USB transfers (%s); its USB connection is retired, and nothing "
+              "more is read from it\n",
+              when);
+    rtl_usb_conn_retire(dev->preopened_fd, dev->preopened_generation);
+    return 1;
+}
+
+/* After a USB operation on @p handle, @p dev's: recorded when librtlsdr retired the handle meanwhile. Whether it is
+ * retired. */
+static int
+rtl_usb_check_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when) {
+    if (!rtl_usb_ctl_is_wedged(dev, handle)) {
+        return 0;
+    }
+    (void)rtl_usb_note_wedge(dev, when);
+    return 1;
+}
+
+/* rtl_usb_control_end()'s check, usb_ctrl_lock held. */
+static void
+rtl_usb_control_note_wedge(struct rtl_device* dev) {
+    (void)rtl_usb_check_wedge(dev, dev->dev, "a control did not complete");
+}
+
+/* Whether the control this thread was admitted for should stop retrying, or stop before the next SDK call of a
+ * compound write, and why: -ECANCELED once its session's stop latched (#963 D3), -ETIMEDOUT once librtlsdr retired the
+ * handle (D5: no Stop asked for it, and the session ends as the receiver's); 0 to go on. For a recovery's replay,
+ * -ECANCELED once its session is ending (a wedge there fails the replay as before). The USB operation in progress
+ * finishes; no other starts. */
+static int
+rtl_usb_admitted_control_ended(void) {
+    if (const struct rtl_device* replaying = t_rtl_usb_replaying) {
+        return rtl_usb_session_ending(replaying) ? -ECANCELED : 0;
+    }
+    const struct rtl_device* dev = t_rtl_usb_admitted;
+    if (!dev) {
+        return 0;
+    }
+    if (dev->stop_requested.load(std::memory_order_acquire)) {
+        return -ECANCELED;
+    }
+    return (dev->usb_wedged.load(std::memory_order_acquire) || rtl_usb_ctl_is_wedged(dev, dev->dev)) ? -ETIMEDOUT : 0;
+}
+
+/* Whether @p rc is a control's end by rtl_usb_admitted_control_ended(): its stop latched, or its handle was retired.
+ * Nothing is rolled back, retried or warned about after one (the wedge logged its own line). */
+static int
+rtl_usb_control_ended(int rc) {
+    return (rc == -ECANCELED || rc == -ETIMEDOUT) ? 1 : 0;
+}
+
 /* rtl_device_set_unplug_owner_grace_ms(): set once by the Android host at startup, read whenever a failure is
  * raised. */
 static std::atomic<uint32_t> g_unplug_owner_grace_ms{0U};
@@ -4036,7 +4218,10 @@ rtl_device_end_for_receiver(struct rtl_device* s, int native_code, uint64_t verd
     if (s->receiver_end_claimed.exchange(1, std::memory_order_acq_rel) != 0) {
         return 0;
     }
-    LOG_ERROR("%s\n", cause);
+    /* A NULL cause was logged already, where it was seen (rtl_usb_note_wedge()). */
+    if (cause != nullptr) {
+        LOG_ERROR("%s\n", cause);
+    }
     dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, native_code);
     dsd_input_failure_commit_receiver_end();
     dsd_exitflag_store(1);
@@ -4058,6 +4243,11 @@ rtl_usb_reader_end_session(struct rtl_device* s, int rc) {
      * does (#782): the Listen notice promises Reconnect resets it, and the worst it costs is one reset that was not
      * needed. An unplug's detach drops it again on the host. */
     rtl_usb_reset_owed_set(s);
+    if (s->usb_wedged.load(std::memory_order_acquire)) {
+        /* Its line was logged where the wedge was seen (#963 D5). */
+        (void)rtl_device_end_for_receiver(s, -ETIMEDOUT, rtl_device_sample_progress(s), nullptr);
+        return;
+    }
     char cause[96];
     DSD_SNPRINTF(cause, sizeof cause, "RTL-SDR: the USB %s; the stream stops (rc=%d)",
                  rc == -1 ? "device was lost" : "reader stopped unexpectedly", rc);
@@ -4126,6 +4316,31 @@ rtl_usb_reader_finished(struct rtl_device* s, int rc, uint32_t incarnation) {
     rtl_usb_reader_end_session(s, rc);
 }
 
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+/* rtl_device_test_set_reader_role_hook(): called on the USB reader thread with each scheduling role it applied. */
+static RtlTestHook<const char*> g_test_reader_role_hook;
+
+extern "C" void
+rtl_device_test_set_reader_role_hook(void (*hook)(const char* role, void* ctx), void* ctx) {
+    g_test_reader_role_hook.set(hook, ctx);
+}
+#endif
+
+/* The USB reader thread's scheduling role @p role: in full (DONGLE, at the thread's start), or only the parts the
+ * environment configures for it (@p overrides_only: USB, applied over DONGLE just before rtlsdr_read_async(), inside
+ * which librtlsdr runs its callbacks on this thread, #963 B7). Every reader thread applies both, a restarted one too. */
+static void
+rtl_usb_reader_apply_role(const char* role, int overrides_only) {
+    if (overrides_only) {
+        maybe_apply_thread_role_overrides(role);
+    } else {
+        maybe_set_thread_realtime_and_affinity(role);
+    }
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    g_test_reader_role_hook.invoke(role);
+#endif
+}
+
 /**
  * @brief RTL-SDR USB thread entry: reads samples asynchronously into the input ring.
  * Applies optional realtime scheduling/affinity if configured.
@@ -4137,7 +4352,7 @@ static DSD_THREAD_RETURN_TYPE DSD_RTL_THREAD_CALL
 dongle_thread_fn(void* arg) {
     dsd_runtime_fp_mode_apply_thread("rtl_usb");
     struct rtl_device* s = static_cast<rtl_device*>(arg);
-    maybe_set_thread_realtime_and_affinity("DONGLE");
+    rtl_usb_reader_apply_role("DONGLE", 0);
     /* No other reader starts before this one is joined, so the value is this reader's. */
     const uint32_t incarnation = s->reader_incarnation.load(std::memory_order_acquire);
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -4148,6 +4363,7 @@ dongle_thread_fn(void* arg) {
     /* A stop that cleared run before this point found nothing to cancel (librtlsdr refuses until the reader streams);
      * the reader must not start streaming for it. A stop after the check keeps cancelling until the reader exits. */
     if (s->run.load(std::memory_order_acquire)) {
+        rtl_usb_reader_apply_role("USB", 1);
 #if defined(_MSC_VER) && DSD_PLATFORM_WIN_NATIVE
         __try {
             rc = rtl_usb_read_async(s);
@@ -4161,6 +4377,12 @@ dongle_thread_fn(void* arg) {
 #else
         rc = rtl_usb_read_async(s);
 #endif
+    }
+    /* librtlsdr returns -ETIMEDOUT for transfers that never came back (#963 D5); a control may have retired the
+     * handle under the reader too. Recorded before the exit is published, so a stop, a destroy or a recovery that
+     * joins this reader finds it, and before rtl_usb_reader_finished() leaves a stop's return alone. */
+    if (rc == -ETIMEDOUT || rtl_usb_ctl_is_wedged(s, s->dev)) {
+        (void)rtl_usb_note_wedge(s, "its transfers did not come back");
     }
     s->reader_exited.store(1, std::memory_order_release);
     rtl_usb_reader_finished(s, rc, incarnation);
@@ -4384,12 +4606,13 @@ rtl_usb_owed_on_verdict(const struct rtl_device* s, rtl_usb_owed_watch* w, uint6
  * worst that costs, for a reader a stop or a recovery cancelled, is one reset that was not needed. */
 static void
 rtl_usb_owed_on_progress(const struct rtl_device* s, rtl_usb_owed_watch* w, uint64_t progress, int streaming) {
-    if (w->set && streaming && progress != w->progress) {
+    /* A dongle that stopped completing transfers keeps it whatever it delivered before (#963 D5). */
+    if (w->set && streaming && progress != w->progress && !s->usb_wedged.load(std::memory_order_acquire)) {
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
         g_test_owed_clear_hook.invoke(s);
 #endif
         w->set = 0;
-        if (rtl_usb_reset_owed_clear(s->preopened_fd) && s->reader_exited.load(std::memory_order_acquire)) {
+        if (rtl_usb_reset_owed_clear_unretired(s) && s->reader_exited.load(std::memory_order_acquire)) {
             rtl_usb_reset_owed_set(s);
         }
     }
@@ -4577,16 +4800,22 @@ rtl_usb_monitor_on_silence(rtl_usb_monitor* m) {
     return 0;
 }
 
-/* One period of the monitor. Whether it stops (it ended the session). */
+/* One period of the monitor. Whether it stops (it ended the session, or the reader's return will). */
 static int
 rtl_usb_monitor_step(rtl_usb_monitor* m) {
-    const struct rtl_device* s = m->s;
+    struct rtl_device* s = m->s;
     const int request = s->recovery_request.load(std::memory_order_acquire);
     if (request == RTL_USB_RECOVERY_REQUESTED) {
         return rtl_usb_monitor_withdraw_request(m);
     }
     if (request == RTL_USB_RECOVERY_TAKEN) {
         return 0;
+    }
+    if (s->usb_wedged.load(std::memory_order_acquire)) {
+        /* A control retired the handle (#963 D5): the first cancel on it makes the reader return, and its return
+         * ends the session (rtl_usb_reader_end_session()). Nothing is left to watch. */
+        (void)rtl_usb_cancel_async(s);
+        return 1;
     }
     rtl_usb_monitor_follow_rearm(m);
     const int streaming =
@@ -6094,8 +6323,11 @@ airspy_monitor(void* context) {
         const int running = airspy_source_running(dev->airspy);
         watch.sampled_ms = dsd_realtime_mono_ms();
         if (!running) {
-            /* The SDK lost the stream, or a failed change left it stopped. */
-            if (rtl_device_end_for_receiver(dev, -1, progress, "Airspy stream stopped unexpectedly.")) {
+            /* The SDK lost the stream, or a failed change left it stopped. A retired device's line was logged where
+             * it was seen (#963 D5). */
+            const char* cause = airspy_source_wedged(dev->airspy) ? nullptr : "Airspy stream stopped unexpectedly.";
+            if (rtl_device_end_for_receiver(dev, airspy_source_wedged(dev->airspy) ? -ETIMEDOUT : -1, progress,
+                                            cause)) {
                 break;
             }
             continue;
@@ -7936,9 +8168,28 @@ static rtl_device_test_usb_dongle* g_test_usb_dongle = nullptr;
 static unsigned char g_test_usb_dongle_tokens[64];
 static unsigned int g_test_usb_dongle_opens = 0U;
 static rtlsdr_dev_t* g_test_usb_dongle_handle = nullptr;
+/* The fake dongle stopped completing USB transfers, as librtlsdr's wedged device (rtl_device_test_usb_dongle_wedge()
+ * or the dongle's wedge_on_op): every op from then on is refused, and rtl_usb_ctl_is_wedged() says so. Read by any
+ * thread, the USB reader's included. */
+static std::atomic<int> g_test_usb_dongle_wedged{0};
+
+/* The fake dongle's wedge at @p op (its wedge_on_op), and whether @p op is refused for it: every op but the close is,
+ * once the dongle is wedged, and counted in calls_while_wedged. */
+static int
+rtl_usb_test_dongle_refuses_wedged(rtl_device_test_usb_dongle* d, int op) {
+    if (d->wedge_on_op == op + 1 && d->wedge_after_calls-- <= 0) {
+        g_test_usb_dongle_wedged.store(1, std::memory_order_release);
+    }
+    if (!g_test_usb_dongle_wedged.load(std::memory_order_acquire) || op == RTL_TEST_DONGLE_CLOSE) {
+        return 0;
+    }
+    d->calls_while_wedged++;
+    return 1;
+}
 
 /* One op on the fake dongle through @p handle: noted, checked against the open handle and the streaming reader, and
- * refused when its fault says so (the gain fake's three ops keep their own faults). Returns 1 when refused. */
+ * refused when the dongle is wedged or its fault says so (the gain fake's three ops keep their own faults). Returns 1
+ * when refused. */
 static int
 rtl_usb_test_dongle_op(const rtlsdr_dev_t* handle, int op, int value) {
     rtl_device_test_usb_dongle* d = g_test_usb_dongle;
@@ -7953,6 +8204,9 @@ rtl_usb_test_dongle_op(const rtlsdr_dev_t* handle, int op, int value) {
     }
     if (d->op_count < (int)(sizeof d->ops / sizeof d->ops[0])) {
         d->ops[d->op_count++] = op;
+    }
+    if (rtl_usb_test_dongle_refuses_wedged(d, op)) {
+        return 1;
     }
     if (op == RTL_TEST_DONGLE_REG19 || op == RTL_TEST_DONGLE_GAIN_MODE || op == RTL_TEST_DONGLE_GAIN) {
         return 0;
@@ -8359,13 +8613,51 @@ rtl_usb_ctl_close(rtlsdr_dev_t* dev) {
             g_test_usb_dongle_handle = nullptr;
             d->open_handles--;
         }
-        return 0;
+        /* As librtlsdr: a wedged device, its close's own steps included (wedge_on_op), is kept and reported. */
+        return g_test_usb_dongle_wedged.load(std::memory_order_acquire) ? -ETIMEDOUT : 0;
     }
     if (g_test_usb_gain_fake || g_test_usb_tuner_fake) {
         return DSD_ERR_NOT_SUPPORTED;
     }
 #endif
     return rtlsdr_close(dev);
+}
+
+/* Close @p handle, @p dev's, recording a retirement the close itself reports (#963 D5): librtlsdr returns -ETIMEDOUT
+ * when it kept the handle instead of freeing it, a wedge first seen during its power-down included. Called before the
+ * held marker clears. Returns the close's result. */
+static int
+rtl_usb_close_noting_wedge(struct rtl_device* dev, rtlsdr_dev_t* handle, const char* when) {
+    const int rc = rtl_usb_ctl_close(handle);
+    if (rc == -ETIMEDOUT) {
+        (void)rtl_usb_note_wedge(dev, when);
+    }
+    return rc;
+}
+
+/* Whether librtlsdr retired @p handle, @p dev's, for good (rtlsdr_is_wedged(), #963 D5): its bulk drain or a
+ * synchronous control missed its deadline, so it keeps the handle, its transfers and its libusb context for the life of
+ * the process and refuses every USB operation on it. 0 for NULL. A librtlsdr without the query never retires a handle
+ * by itself (its waits are unbounded); there the answer is the retirement @p dev recorded from a close or an open that
+ * reported one, whichever of its handles is asked about. */
+static int
+rtl_usb_ctl_is_wedged(const struct rtl_device* dev, rtlsdr_dev_t* handle) {
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (g_test_usb_dongle) {
+        return (handle != nullptr && g_test_usb_dongle_wedged.load(std::memory_order_acquire)) ? 1 : 0;
+    }
+    /* The gain and tuning test doubles stand in for a handle librtlsdr never saw: never ask it about one. */
+    if (g_test_usb_gain_fake || g_test_usb_tuner_fake) {
+        return 0;
+    }
+#endif
+#if defined(RTLSDR_HAS_WEDGE_QUERY)
+    (void)dev;
+    return (handle != nullptr && rtlsdr_is_wedged(handle) != 0) ? 1 : 0;
+#else
+    (void)handle;
+    return dev->usb_wedged.load(std::memory_order_acquire) ? 1 : 0;
+#endif
 }
 
 static int
@@ -8472,9 +8764,20 @@ rtl_usb_ctl_set_bias_tee(rtlsdr_dev_t* dev, int on) {
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 extern "C" void
+rtl_device_test_usb_dongle_wedge(int wedged) {
+    g_test_usb_dongle_wedged.store(wedged ? 1 : 0, std::memory_order_release);
+}
+
+extern "C" int
+rtl_device_test_usb_dongle_wedged(void) {
+    return g_test_usb_dongle_wedged.load(std::memory_order_acquire);
+}
+
+extern "C" void
 rtl_device_test_usb_dongle_install(rtl_device_test_usb_dongle* fake) {
     g_test_usb_dongle = fake;
     g_test_usb_dongle_handle = nullptr;
+    g_test_usb_dongle_wedged.store(0, std::memory_order_release);
     g_test_usb_gain_fake = fake ? &fake->gain : nullptr;
     g_test_usb_tuner_fake = fake ? &fake->tuner : nullptr;
 }
@@ -8549,13 +8852,9 @@ rtl_usb_apply_policy_from_runtime(void) {
     return policy;
 }
 
-template <typename Ctx>
+/* The attempts @p policy allows: 1 to 10, and 1 without verification. */
 static int
-rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl_usb_apply_ops<Ctx>::apply_fn apply,
-                         typename rtl_usb_apply_ops<Ctx>::verify_fn verify, Ctx* ctx, int* out_attempts) {
-    if (!policy || !apply) {
-        return -1;
-    }
+rtl_usb_apply_attempts(const struct rtl_usb_apply_policy* policy) {
     int attempts = policy->attempts;
     if (attempts < 1) {
         attempts = 1;
@@ -8566,10 +8865,26 @@ rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl
     if (!policy->verify_enabled) {
         attempts = 1;
     }
+    return attempts;
+}
+
+template <typename Ctx>
+static int
+rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl_usb_apply_ops<Ctx>::apply_fn apply,
+                         typename rtl_usb_apply_ops<Ctx>::verify_fn verify, Ctx* ctx, int* out_attempts) {
+    if (!policy || !apply) {
+        return -1;
+    }
+    const int attempts = rtl_usb_apply_attempts(policy);
 
     int last_rc = -1;
     int used_attempts = 0;
     for (int i = 0; i < attempts; i++) {
+        /* A stop latched, or the handle was retired, before this attempt (#963 D3): no write, and no warning. */
+        if (const int ended = rtl_usb_admitted_control_ended()) {
+            last_rc = ended;
+            break;
+        }
         used_attempts = i + 1;
         last_rc = apply(ctx);
         if (last_rc != 0) {
@@ -8586,6 +8901,10 @@ rtl_usb_apply_with_retry(const struct rtl_usb_apply_policy* policy, typename rtl
 
     if (out_attempts) {
         *out_attempts = used_attempts;
+    }
+    /* One that latched during the last attempt ends the control the same way: its caller starts no rollback. */
+    if (const int ended = rtl_usb_admitted_control_ended()) {
+        return ended;
     }
     return (last_rc < 0) ? last_rc : -1;
 }
@@ -8691,7 +9010,12 @@ rtl_usb_write_tuner_gain(rtlsdr_dev_t* handle, int gain) {
         return rtl_usb_ctl_set_tuner_gain_mode(handle, 0);
     }
     const int r = rtl_usb_ctl_set_tuner_gain_mode(handle, 1);
-    return (r != 0) ? r : rtl_usb_ctl_set_tuner_gain(handle, gain);
+    if (r != 0) {
+        return r;
+    }
+    /* A stop latched during the mode write: the gain write does not start (#963 D3). */
+    const int ended = rtl_usb_admitted_control_ended();
+    return ended != 0 ? ended : rtl_usb_ctl_set_tuner_gain(handle, gain);
 }
 
 /* Whether the tuner on @p handle reads back the manual @p gain (automatic gain has nothing to read back). */
@@ -8712,12 +9036,21 @@ rtl_usb_apply_gain_record(struct rtl_device* dev) {
         return -1;
     }
     int r = 0;
+    /* Each step after the first starts only while the control is not cancelled (#963 D3). */
     if (dev->gain == RTL_AUTO_GAIN) {
         r = rtl_usb_write_tuner_gain(dev->dev, RTL_AUTO_GAIN);
-        return (r != 0) ? r : rtl_usb_apply_register19(dev);
+        if (r != 0) {
+            return r;
+        }
+        const int ended = rtl_usb_admitted_control_ended();
+        return ended != 0 ? ended : rtl_usb_apply_register19(dev);
     }
     r = rtl_usb_apply_register19(dev);
-    return (r != 0) ? r : rtl_usb_write_tuner_gain(dev->dev, dev->gain);
+    if (r != 0) {
+        return r;
+    }
+    const int ended = rtl_usb_admitted_control_ended();
+    return ended != 0 ? ended : rtl_usb_write_tuner_gain(dev->dev, dev->gain);
 }
 
 static int
@@ -8759,10 +9092,23 @@ rtl_usb_change_gain(struct rtl_device* dev, int gain, int digital_agc, int* out_
     }
     dev->gain = previous_gain;
     dev->digital_agc_wanted = previous_digital_agc;
+    if (rtl_usb_control_ended(rc)) {
+        /* The session's stop latched, or the handle was retired, during the change, its last attempt included
+         * (#963 D3, D5): no USB write to roll back with, and what the attempts left is unknown. */
+        dev->gain_state_unknown = 1;
+        rtl_usb_effective_note_gain(dev);
+        return rc;
+    }
     int attempts = 0;
     const int restored = dev->gain_took ? rtl_usb_apply_with_runtime_retry(rtl_usb_apply_gain_record,
                                                                            rtl_usb_verify_gain_record, dev, &attempts)
                                         : -1;
+    if (rtl_usb_control_ended(restored)) {
+        /* Ended while the previous gain was put back: as a change that ended, unknown, with no warning. */
+        dev->gain_state_unknown = 1;
+        rtl_usb_effective_note_gain(dev);
+        return restored;
+    }
     if (restored == 0) {
         dev->gain_state_unknown = 0;
         rtl_usb_effective_note_gain(dev);
@@ -8950,6 +9296,9 @@ verbose_set_frequency(rtlsdr_dev_t* dev, uint32_t frequency) {
     rtl_usb_frequency_apply_ctx ctx{dev, frequency};
     int attempts = 0;
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_center_freq, rtl_usb_verify_center_freq, &ctx, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r < 0) {
         DSD_FPRINTF(stderr, " (WARNING: Failed to set Center Frequency). \n");
     } else {
@@ -8971,6 +9320,9 @@ verbose_set_sample_rate(rtlsdr_dev_t* dev, uint32_t samp_rate, uint32_t* out_act
     rtl_usb_sample_rate_apply_ctx ctx{dev, samp_rate, 0U};
     int attempts = 0;
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_sample_rate, rtl_usb_verify_sample_rate, &ctx, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r < 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set sample rate.\n");
     } else {
@@ -9002,7 +9354,9 @@ verbose_direct_sampling(rtlsdr_dev_t* dev, int on) {
     int attempts = 0;
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_direct_sampling, NULL, &ctx, &attempts);
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set direct sampling mode.\n");
+        if (!rtl_usb_control_ended(r)) {
+            DSD_FPRINTF(stderr, "WARNING: Failed to set direct sampling mode.\n");
+        }
         return r;
     }
     rtl_usb_log_retry_attempts("direct sampling apply", attempts);
@@ -9072,6 +9426,9 @@ verbose_set_tuner_bandwidth(rtlsdr_dev_t* dev, uint32_t bw_hz) {
     rtl_usb_u32_apply_ctx ctx{dev, bw_hz};
     int attempts = 0;
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_tuner_bandwidth, NULL, &ctx, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set tuner bandwidth to %u Hz.\n", bw_hz);
     } else {
@@ -9097,6 +9454,9 @@ verbose_auto_gain(struct rtl_device* dev) {
     int want = env_agc_want();
     int attempts = 0;
     int r = rtl_usb_change_gain(dev, RTL_AUTO_GAIN, want, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set automatic tuner gain.\n");
     } else {
@@ -9119,6 +9479,9 @@ static int
 verbose_gain_set(struct rtl_device* dev, int gain) {
     int attempts = 0;
     int r = rtl_usb_change_gain(dev, gain, 0, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set tuner gain.\n");
     } else {
@@ -9140,6 +9503,9 @@ verbose_ppm_set(rtlsdr_dev_t* dev, int ppm_error) {
     rtl_usb_int_apply_ctx ctx{dev, ppm_error};
     int attempts = 0;
     int r = rtl_usb_apply_with_runtime_retry(rtl_usb_apply_ppm, NULL, &ctx, &attempts);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r < 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set ppm error.\n");
     } else {
@@ -9380,6 +9746,37 @@ rtl_device_preopened_fd_reset_owed(void) {
     return g_preopened_usb_fd_reset_owed.load(std::memory_order_acquire);
 }
 
+int
+rtl_device_receiver_wedged(const struct rtl_device* dev) {
+    if (!dev) {
+        return 0;
+    }
+    if (dev->backend == RTL_BACKEND_USB) {
+        return dev->usb_wedged.load(std::memory_order_acquire) ? 1 : 0;
+    }
+    return dev->backend == RTL_BACKEND_AIRSPY ? airspy_source_wedged(dev->airspy) : 0;
+}
+
+/* A public control's answer for a retired receiver, either backend (#963 D5), checked first, before any cached value
+ * or "unsupported" return could answer: -ECANCELED for a USB session whose stop latched (its precedence), -ETIMEDOUT
+ * once the receiver is retired; 0 to go on. */
+static int
+rtl_device_control_refused_retired(const struct rtl_device* dev) {
+    if (!rtl_device_receiver_wedged(dev)) {
+        return 0;
+    }
+    return (dev->backend == RTL_BACKEND_USB && dev->stop_requested.load(std::memory_order_acquire)) ? -ECANCELED
+                                                                                                    : -ETIMEDOUT;
+}
+
+int
+rtl_device_preopened_fd_retired(void) {
+    const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
+    const int fd = g_preopened_usb_fd.load(std::memory_order_acquire);
+    const uint32_t generation = g_preopened_usb_fd_generation.load(std::memory_order_acquire);
+    return (fd >= 0 && generation == g_preopened_usb_fd_retired_generation) ? fd : -1;
+}
+
 #if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
     || defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 /* What a device takes from the slot (rtl_preopened_fd_take()). */
@@ -9388,20 +9785,26 @@ struct rtl_preopened_take {
     int fd = -1;
     int reset_first = 0;      /* the dongle owes a reset before this open */
     uint32_t generation = 0U; /* the publish it was taken at */
+    int retired_fd = -1;      /* the published descriptor, not taken: its connection is retired (#963 D5) */
 };
 } // namespace
 
 /* The slot's descriptor, now marked held, whether it owes a reset, and the publish it came with; fd -1 when none is
- * set. One step with rtl_device_publish_preopened_fd(). */
+ * set, or when its connection was retired (retired_fd names it then, and nothing is held). One step with
+ * rtl_device_publish_preopened_fd(). */
 static rtl_preopened_take
 rtl_preopened_fd_take(void) {
     const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
     rtl_preopened_take take;
-    take.fd = g_preopened_usb_fd.load(std::memory_order_acquire);
-    if (take.fd >= 0) {
-        g_preopened_usb_fd_held.store(take.fd, std::memory_order_release);
-        take.reset_first = g_preopened_usb_fd_reset_owed.load(std::memory_order_acquire) == take.fd;
-        take.generation = g_preopened_usb_fd_generation.load(std::memory_order_acquire);
+    const int fd = g_preopened_usb_fd.load(std::memory_order_acquire);
+    const uint32_t generation = g_preopened_usb_fd_generation.load(std::memory_order_acquire);
+    if (fd >= 0 && generation == g_preopened_usb_fd_retired_generation) {
+        take.retired_fd = fd;
+    } else if (fd >= 0) {
+        g_preopened_usb_fd_held.store(fd, std::memory_order_release);
+        take.fd = fd;
+        take.reset_first = g_preopened_usb_fd_reset_owed.load(std::memory_order_acquire) == fd;
+        take.generation = generation;
     }
     return take;
 }
@@ -9638,6 +10041,46 @@ rtl_usb_fd_identity_same(const struct rtl_usb_identity* a, const struct rtl_usb_
 }
 #endif
 
+/* A USB open that failed with @p r: latched and reported as the session's failure. Returns @p r. */
+static int
+rtl_usb_open_failed(int r) {
+    g_last_usb_open_error.store(r, std::memory_order_release);
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
+    return r;
+}
+
+/* An open whose handle librtlsdr retired while it was opened (#963 D5: a control in the open, or a string read on the
+ * handle after it, missed its deadline): recorded, the handle closed as it is (librtlsdr keeps it), the descriptor
+ * handed back and the session's failure reported. -ETIMEDOUT then; 0 when the handle is usable. */
+static int
+rtl_usb_open_refuse_wedged(struct rtl_device* dev) {
+    if (!rtl_usb_check_wedge(dev, dev->dev, "while it was opened")) {
+        return 0;
+    }
+    (void)rtl_usb_ctl_close(dev->dev);
+    dev->dev = nullptr;
+    if (dev->preopened_generation != 0U) {
+        dev->owns_preopened_fd = 0;
+        g_preopened_usb_fd_held.store(-1, std::memory_order_release);
+    }
+    return rtl_usb_open_failed(-ETIMEDOUT);
+}
+
+#if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
+    || defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+/* The descriptor the host published is retired (#963 D5): nothing opens it, and the session fails as a device that
+ * could not be opened until the host publishes a fresh connection. Returns the error. */
+static int
+rtl_usb_open_refuse_retired(int fd) {
+    g_last_usb_open_error.store(-ETIMEDOUT, std::memory_order_release);
+    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, -ETIMEDOUT);
+    LOG_ERROR("RTL-SDR: the USB connection handed over (descriptor %d) stopped completing transfers before; it is not "
+              "opened again.\n",
+              fd);
+    return -ETIMEDOUT;
+}
+#endif
+
 int
 rtl_device_preopened_fd_supported(void) {
     /* Must match the guard on the open path in rtl_device_create() exactly: a build
@@ -9793,6 +10236,9 @@ rtl_device_preopened_check_serial(int fd, const char* serial) {
 static int
 rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* taken, const char* serial) {
     const int preopened_fd = taken->fd;
+    /* The connection this device took, from the take on: a wedge seen while it opens is recorded against it (#963 D5). */
+    dev->preopened_fd = preopened_fd;
+    dev->preopened_generation = taken->generation;
     /* Claimed (held) before the wrap, not after: the owner must not be told the
      * descriptor is free while libusb is part way through taking it. libusb's own
      * error text reaches the diagnostics from here on (#782). */
@@ -9808,6 +10254,11 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     }
     const int r = rtl_usb_open_preopened_fd(&dev->dev, preopened_fd);
     if (r < 0) {
+        /* librtlsdr kept a device a control wedged while it opened, and says so with -ETIMEDOUT (#963 D5): the
+         * connection is retired before the held marker clears. */
+        if (r == -ETIMEDOUT) {
+            (void)rtl_usb_note_wedge(dev, "while it was opened");
+        }
         g_last_usb_open_error.store(r, std::memory_order_release);
         g_preopened_usb_fd_held.store(-1, std::memory_order_release);
         /* The session's failure, as Airspy's open reports its own: the UI words a device failure from it (#782). */
@@ -9818,8 +10269,20 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     if (serial[0] != '\0') {
         char got[RTL_DEVICE_STRING_SIZE];
         if (rtl_select_handle_serial(dev->dev, got) != 0 || strcmp(got, serial) != 0) {
-            const int refused = rtl_device_refuse_preopened(dev->dev, preopened_fd, serial, got);
+            if (rtl_usb_open_refuse_wedged(dev) != 0) {
+                return -ETIMEDOUT;
+            }
+            /* Closed here, not in the refusal, so a wedge its power-down meets is recorded before the held marker
+             * clears (#963 D5). */
+            (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
             dev->dev = nullptr;
+            if (dev->usb_wedged.load(std::memory_order_acquire)) {
+                /* The power-down wedged it: the open fails as the wedge's, as the open by serial does, the held
+                 * marker cleared only after the retirement was recorded. */
+                g_preopened_usb_fd_held.store(-1, std::memory_order_release);
+                return rtl_usb_open_failed(-ETIMEDOUT);
+            }
+            const int refused = rtl_device_refuse_preopened(nullptr, preopened_fd, serial, got);
             return refused;
         }
         DSD_SNPRINTF(dev->opened_serial, sizeof dev->opened_serial, "%s", serial);
@@ -9827,8 +10290,6 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     /* Opened: an earlier open's failure is not this session's, as Airspy's open clears it. */
     dsd_input_failure_clear();
     dev->owns_preopened_fd = 1;
-    dev->preopened_fd = preopened_fd;
-    dev->preopened_generation = taken->generation;
     /* The descriptor is the identity (#782): its VID:PID and the strings on the handle, checked again after a
      * stall recovery reopened it. */
     const int id_rc = rtl_usb_fd_identity_read(preopened_fd, dev->dev, &dev->identity);
@@ -9846,14 +10307,6 @@ rtl_device_open_preopened(struct rtl_device* dev, const rtl_preopened_take* take
     return 0;
 }
 #endif
-
-/* A USB open that failed with @p r: latched and reported as the session's failure. Returns @p r. */
-static int
-rtl_usb_open_failed(int r) {
-    g_last_usb_open_error.store(r, std::memory_order_release);
-    dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, r);
-    return r;
-}
 
 /* The opened handle's USB identity, @p identified before the open, checked on it: stall recovery is on only for a
  * dongle that is the device identified (D3). */
@@ -9935,14 +10388,52 @@ rtl_device_open_by_serial(struct rtl_device* dev, const char* serial, int* out_i
             *out_index = rep.index;
             return 0;
         }
+        if (rtl_usb_open_refuse_wedged(dev) != 0) {
+            return -ETIMEDOUT;
+        }
         char shown[RTL_DEVICE_SHOWN_SIZE];
         rtl_device_string_shown(got, shown, sizeof shown);
         LOG_WARN("RTL-SDR: device %d reports serial \"%s\", not \"%s\"; looking the serial up again.\n", rep.index,
                  shown, serial);
-        (void)rtl_usb_ctl_close(dev->dev);
+        (void)rtl_usb_close_noting_wedge(dev, dev->dev, "its handle was closed");
         dev->dev = nullptr;
+        if (dev->usb_wedged.load(std::memory_order_acquire)) {
+            /* A failed open like any other: latched and reported as the session's failure. */
+            return rtl_usb_open_failed(-ETIMEDOUT);
+        }
     }
     return rtl_usb_serial_open_refused(serial, found, &rep);
+}
+
+/* Open @p dev's dongle into *@p out_index: from the descriptor the host published, when this build opens from one and
+ * one is published (device 0), else by @p want's serial, or by @p dev_index when @p want is empty. A handle librtlsdr
+ * retired while it was opened fails the open (#963 D5). 0, or a negative error reported as the session's failure (the
+ * caller frees @p dev). */
+static int
+rtl_device_open_usb(struct rtl_device* dev, int dev_index, const char* want, int* out_index) {
+#if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
+    || defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+    /* An injected descriptor means the app already picked and opened the device and
+     * libusb discovery is off, so opening by index cannot work. rtlsdr_open_fd() is a
+     * project patch on the vendored tree; the configure step proves it is there. */
+    const rtl_preopened_take taken = rtl_preopened_fd_take_supported();
+    if (taken.retired_fd >= 0) {
+        return rtl_usb_open_refuse_retired(taken.retired_fd);
+    }
+    if (taken.fd >= 0) {
+        const int rc = rtl_device_open_preopened(dev, &taken, want);
+        if (rc < 0) {
+            return rc;
+        }
+        /* The descriptor is the one device there is, device 0, whatever index the options held (a serial chose it). */
+        dev->dev_index = 0;
+        *out_index = 0;
+        return rtl_usb_open_refuse_wedged(dev);
+    }
+#endif
+    const int rc =
+        want[0] != '\0' ? rtl_device_open_by_serial(dev, want, out_index) : rtl_device_open_by_index(dev, dev_index);
+    return (rc < 0) ? rc : rtl_usb_open_refuse_wedged(dev);
 }
 
 /**
@@ -9979,30 +10470,7 @@ rtl_device_create_selected(int dev_index, const char* serial, struct input_ring_
     rtl_device_init_usb_fields(dev, dev_index, input_ring);
     DSD_SNPRINTF(dev->select_serial, sizeof dev->select_serial, "%s", want);
     int opened_index = dev_index;
-
-#if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
-    || defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
-    /* An injected descriptor means the app already picked and opened the device and
-     * libusb discovery is off, so opening by index cannot work. rtlsdr_open_fd() is a
-     * project patch on the vendored tree; the configure step proves it is there. */
-    const rtl_preopened_take taken = rtl_preopened_fd_take_supported();
-    if (taken.fd >= 0) {
-        if (rtl_device_open_preopened(dev, &taken, want) < 0) {
-            rtl_device_cleanup_common_state(dev);
-            free(dev);
-            return NULL;
-        }
-        /* The descriptor is the one device there is, device 0, whatever index the options held (a serial chose it). */
-        dev->dev_index = 0;
-        if (out_dev_index) {
-            *out_dev_index = 0;
-        }
-        return dev;
-    }
-#endif
-    const int rc = want[0] != '\0' ? rtl_device_open_by_serial(dev, want, &opened_index)
-                                   : rtl_device_open_by_index(dev, dev_index);
-    if (rc < 0) {
+    if (rtl_device_open_usb(dev, dev_index, want, &opened_index) < 0) {
         rtl_device_cleanup_common_state(dev);
         free(dev);
         return NULL;
@@ -10190,6 +10658,9 @@ rtl_device_airspy_info(struct rtl_device* dev, dsd_airspy_info* info) {
 
 int
 rtl_device_airspy_controls(struct rtl_device* dev, const dsd_airspy_config* config) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     return dev ? airspy_source_controls(dev->airspy, config) : -1;
 }
 
@@ -10211,6 +10682,11 @@ rtl_device_airspy_preopened_fd_in_use(void) {
 int
 rtl_device_airspy_preopened_fd_held(void) {
     return airspy_source_fd_held();
+}
+
+int
+rtl_device_airspy_preopened_fd_retired(void) {
+    return airspy_source_fd_retired();
 }
 
 int
@@ -10375,6 +10851,9 @@ rtl_device_apply_soapy_configuration_locked(struct rtl_device* dev) {
 
 int
 rtl_device_configure_soapy(struct rtl_device* dev, const struct rtl_soapy_config* config) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev || dev->backend != RTL_BACKEND_SOAPY) {
         return DSD_ERR_NOT_SUPPORTED;
     }
@@ -10688,11 +11167,16 @@ rtl_usb_retire_handle(struct rtl_device* dev) {
 static void
 rtl_usb_close_retired(struct rtl_device* dev, rtlsdr_dev_t* handle) {
     if (handle) {
+        /* A retired handle takes no more USB writes (librtlsdr would refuse them): it is closed as it is (#963 D5). */
+        if (!dev->usb_wedged.load(std::memory_order_acquire)) {
 #ifdef USE_RTLSDR_BIAS_TEE
-        (void)rtl_usb_ctl_set_bias_tee(handle, 0);
+            (void)rtl_usb_ctl_set_bias_tee(handle, 0);
 #endif
-        (void)rtl_usb_ctl_reset_buffer(handle);
-        (void)rtl_usb_ctl_close(handle);
+            (void)rtl_usb_ctl_reset_buffer(handle);
+            /* Recorded while the handle is still there to ask, and before the held marker below clears. */
+            (void)rtl_usb_check_wedge(dev, handle, "its handle was closed");
+        }
+        (void)rtl_usb_close_noting_wedge(dev, handle, "its handle was closed");
     }
     if (dev->owns_preopened_fd) {
         /* Released only now that libusb is done with it: the owner polls this to
@@ -10766,8 +11250,9 @@ rtl_device_destroy(struct rtl_device* dev) {
         return;
     }
     if (dev->backend == RTL_BACKEND_USB) {
-        /* Latched first, whatever runs: a recovery in progress gives up at its next step, and it is waited for. */
-        dev->stop_requested.store(1, std::memory_order_release);
+        /* Latched first, whatever runs: a recovery in progress gives up at its next step, and it is waited for. A
+         * destroy is a stop that never completes: no start clears its latch. */
+        rtl_usb_stop_begin(dev);
         rtl_usb_lifecycle_lock(dev);
         rtl_usb_reader_stop(dev);
         rtl_usb_close_retired(dev, rtl_usb_retire_handle(dev));
@@ -10828,7 +11313,7 @@ rtl_usb_set_frequency(struct rtl_device* dev, uint32_t frequency) {
         dev->usb_eff.freq = frequency;
         dev->usb_eff.freq_took = 1;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     if (rc == 0) {
         rtl_reset_capture_state_on_stream_boundary(dev);
     }
@@ -10848,7 +11333,7 @@ rtl_usb_set_sample_rate(struct rtl_device* dev, uint32_t samp_rate) {
         dev->usb_eff.rate = samp_rate;
         dev->usb_eff.rate_took = 1;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -10878,7 +11363,7 @@ rtl_usb_set_gain(struct rtl_device* dev, int gain) {
     }
     int applied_gain = gain;
     rc = rtl_device_set_gain_usb(dev, gain, &applied_gain);
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -10889,7 +11374,7 @@ rtl_usb_set_gain_nearest(struct rtl_device* dev, int target_tenth_db, int* out_s
         return rc;
     }
     rc = rtl_device_set_gain_nearest_usb(dev, target_tenth_db, out_selected_tenth_db);
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -10922,7 +11407,7 @@ rtl_usb_set_ppm(struct rtl_device* dev, int ppm_error) {
             dev->usb_eff.ppm_took = 1;
         }
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -10938,7 +11423,7 @@ rtl_usb_set_direct_sampling(struct rtl_device* dev, int on) {
         dev->usb_eff.direct_sampling = on;
         dev->usb_eff.direct_sampling_took = 1;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -10974,12 +11459,12 @@ rtl_usb_set_offset_tuning(struct rtl_device* dev, int on) {
             DSD_FPRINTF(stderr, "Offset tuning mode disabled.\n");
         }
         dev->usb_eff.offset_requested = on ? 1 : 0;
-    } else {
+    } else if (!rtl_usb_control_ended(r)) {
         const int tuner_type = rtl_usb_ctl_get_tuner_type(dev->dev);
         DSD_FPRINTF(stderr, "WARNING: Failed to set offset tuning (%d) for tuner %s.\n", r,
                     rtl_tuner_type_name(tuner_type));
     }
-    rtl_usb_control_end(dev);
+    r = rtl_usb_control_end(dev, r);
     return r;
 }
 
@@ -10995,7 +11480,7 @@ rtl_usb_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
         dev->usb_eff.tuner_bw = bw_hz;
         dev->usb_eff.tuner_bw_took = 1;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -11006,7 +11491,7 @@ rtl_usb_reset_buffer(struct rtl_device* dev) {
         return rc;
     }
     rc = verbose_reset_buffer(dev->dev);
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
 
@@ -11025,7 +11510,10 @@ rtl_usb_set_bias_tee(struct rtl_device* dev, int requested) {
         dev->usb_eff.bias_tee = requested;
         dev->usb_eff.bias_tee_took = 1;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
+    if (rtl_usb_control_ended(rc)) {
+        return rc;
+    }
     if (rc != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to %sable RTL-SDR bias tee.\n", requested ? "en" : "dis");
         return -1;
@@ -11059,7 +11547,10 @@ rtl_usb_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t tun
         dev->usb_eff.tuner_xtal = dev->tuner_xtal_hz;
         dev->usb_eff.xtal_took = 1;
     }
-    rtl_usb_control_end(dev);
+    r = rtl_usb_control_end(dev, r);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set xtal freq (rtl=%u, tuner=%u).\n", rtl_xtal_hz, tuner_xtal_hz);
         return -1;
@@ -11087,7 +11578,10 @@ rtl_usb_set_testmode(struct rtl_device* dev, int requested) {
     } else {
         dev->testmode_on = previous;
     }
-    rtl_usb_control_end(dev);
+    rc = rtl_usb_control_end(dev, rc);
+    if (rtl_usb_control_ended(rc)) {
+        return rc;
+    }
     if (rc != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to %s RTL-SDR test mode.\n", requested ? "enable" : "disable");
         return -1;
@@ -11108,7 +11602,10 @@ rtl_usb_set_if_gain(struct rtl_device* dev, int stage, int gain_tenth_db) {
         rtl_if_gain_upsert(dev->if_gains, &dev->if_gain_count, stage, gain_tenth_db);
         rtl_if_gain_upsert(dev->usb_eff.if_gains, &dev->usb_eff.if_gain_count, stage, gain_tenth_db);
     }
-    rtl_usb_control_end(dev);
+    r = rtl_usb_control_end(dev, r);
+    if (rtl_usb_control_ended(r)) {
+        return r;
+    }
     if (r != 0) {
         DSD_FPRINTF(stderr, "WARNING: Failed to set IF gain: stage=%d, gain=%d (0.1 dB).\n", stage, gain_tenth_db);
         return -1;
@@ -11191,6 +11688,9 @@ rtl_device_discard_staged_input(struct rtl_device* dev) {
  */
 int
 rtl_device_set_frequency(struct rtl_device* dev, uint32_t frequency) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -11315,6 +11815,9 @@ rtl_device_set_sample_rate_impl(struct rtl_device* dev, uint32_t samp_rate, uint
 
 int
 rtl_device_set_sample_rate_written(struct rtl_device* dev, uint32_t samp_rate, uint32_t* out_written_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     uint32_t written_hz = 0U;
     const int rc = rtl_device_set_sample_rate_impl(dev, samp_rate, &written_hz);
     if (rc == 0 && out_written_hz) {
@@ -11709,6 +12212,9 @@ rtl_device_set_gain_soapy(struct rtl_device* dev, int gain, bool nearest, int* o
  */
 int
 rtl_device_set_gain(struct rtl_device* dev, int gain) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
         (void)gain;
         return DSD_ERR_NOT_SUPPORTED; /* Airspy controls use native indices. */
@@ -11751,7 +12257,9 @@ rtl_device_set_gain_nearest_usb(struct rtl_device* dev, int target_tenth_db, int
     }
     r = verbose_gain_set(dev, g);
     if (r != 0) {
-        DSD_FPRINTF(stderr, "WARNING: Failed to set tuner gain (nearest).\n");
+        if (!rtl_usb_control_ended(r)) {
+            DSD_FPRINTF(stderr, "WARNING: Failed to set tuner gain (nearest).\n");
+        }
         return r;
     }
     *out_selected_tenth_db = g;
@@ -11776,6 +12284,9 @@ rtl_device_set_gain_nearest_soapy(struct rtl_device* dev, int target_tenth_db, i
 
 int
 rtl_device_set_gain_nearest(struct rtl_device* dev, int target_tenth_db, int* out_selected_tenth_db) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
         (void)target_tenth_db;
         return DSD_ERR_NOT_SUPPORTED;
@@ -11899,6 +12410,9 @@ rtl_device_is_auto_gain(const struct rtl_device* dev) {
  */
 int
 rtl_device_set_ppm(struct rtl_device* dev, int ppm_error) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -11976,6 +12490,9 @@ rtl_device_supports_ppm(struct rtl_device* dev) {
  */
 int
 rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12002,6 +12519,9 @@ rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
  */
 int
 rtl_device_set_offset_tuning_enabled(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12209,6 +12729,9 @@ rtl_device_apply_soapy_bandwidth_locked(struct rtl_device* dev, const dsdneo::So
 
 int
 rtl_device_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12241,6 +12764,9 @@ rtl_device_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
  */
 int
 rtl_device_reset_buffer(struct rtl_device* dev) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
         return 0;
     }
@@ -12387,10 +12913,20 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
     if (dev && dev->backend == RTL_BACKEND_USB) {
         /* thread_started changes only under the lifecycle lock, which a recovery holds while it swaps the reader. */
         rtl_usb_lifecycle_lock(dev);
+        /* A receiver whose wedge is recorded (a Stop found it, say) starts no session (#963 D5): before the stop's latch
+         * is cleared or any thread starts, as librtlsdr would only refuse its read later. */
+        if (dev->usb_wedged.load(std::memory_order_acquire)) {
+            rtl_usb_lifecycle_unlock(dev);
+            return -ETIMEDOUT;
+        }
         int r = -1;
         if (!dev->thread_started) {
             dev->buf_len = buf_len;
             rtl_reset_capture_state_on_stream_boundary(dev);
+            /* A new session: a completed stop's latch was the previous session's (#963 D3). A stop still in progress
+             * (latched, waiting for this lock) is this session's: its latch stays, and it stops the reader started
+             * here once it holds the lock. */
+            rtl_usb_stop_latch_clear(dev);
             dev->thread_started = 1;
             r = rtl_usb_start_reader(dev);
             if (r != 0) {
@@ -12403,6 +12939,10 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
     }
     if (!dev || dev->thread_started) {
         return -1;
+    }
+    /* A retired Airspy starts no session either (#963 D5). */
+    if (rtl_device_receiver_wedged(dev)) {
+        return -ETIMEDOUT;
     }
     dev->buf_len = buf_len;
     rtl_reset_capture_state_on_stream_boundary(dev);
@@ -12419,13 +12959,15 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
  * and no reader restarts after it (rtl_device_usb_resume_reader()); the lock waits for it. */
 static int
 rtl_usb_stop_async(struct rtl_device* dev) {
-    dev->stop_requested.store(1, std::memory_order_release);
+    rtl_usb_stop_begin(dev);
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
     g_test_stop_latched_hook.invoke(dev);
 #endif
     rtl_usb_lifecycle_lock(dev);
     const int stopped = (dev->thread_started || dev->progress_monitor_started) ? 1 : 0;
     rtl_usb_reader_stop(dev);
+    /* Done: a start from here on begins a session this stop no longer belongs to. */
+    rtl_usb_stop_end(dev);
     rtl_usb_lifecycle_unlock(dev);
     if (!stopped) {
         return -1;
@@ -12529,15 +13071,15 @@ rtl_usb_set_recovering(struct rtl_device* dev, int on) {
  * not power the dongle down, so its LNA would stay powered after a stopped or failed recovery ends the session. A swap
  * that succeeds turns it back on in its replay. */
 static void
-rtl_usb_close_swapped(const struct rtl_device* dev, rtlsdr_dev_t* handle) {
+rtl_usb_close_swapped(struct rtl_device* dev, rtlsdr_dev_t* handle) {
 #ifdef USE_RTLSDR_BIAS_TEE
-    if (dev->usb_eff.bias_tee_took && dev->usb_eff.bias_tee) {
+    if (dev->usb_eff.bias_tee_took && dev->usb_eff.bias_tee && !rtl_usb_ctl_is_wedged(dev, handle)) {
         (void)rtl_usb_ctl_set_bias_tee(handle, 0);
     }
-#else
-    (void)dev;
 #endif
-    (void)rtl_usb_ctl_close(handle);
+    /* Checked before the close, whose power-down follows (a retired handle librtlsdr keeps, a usable one it frees). */
+    (void)rtl_usb_check_wedge(dev, handle, "its handle was closed");
+    (void)rtl_usb_close_noting_wedge(dev, handle, "its handle was closed");
 }
 
 /* One replay step: nothing when the control is not @p wanted, else apply (and verify) it, naming it in @p failed when
@@ -12553,7 +13095,11 @@ rtl_usb_replay_step(const struct rtl_device* dev, int wanted, const char* name,
     if (rtl_usb_session_ending(dev)) {
         return -ECANCELED;
     }
-    if (rtl_usb_apply_with_runtime_retry<Ctx>(apply, verify, ctx, NULL) != 0) {
+    const int rc = rtl_usb_apply_with_runtime_retry<Ctx>(apply, verify, ctx, NULL);
+    if (rc == -ECANCELED) {
+        return rc;
+    }
+    if (rc != 0) {
         *failed = name;
         return -EIO;
     }
@@ -12643,8 +13189,8 @@ rtl_usb_replay_gain_and_frontend(const struct rtl_device* dev, rtlsdr_dev_t* han
  * reset. A control that never took is skipped (the fresh dongle keeps its default); one that took and does not take
  * again fails the replay, naming it in @p failed. Returns 0, -ECANCELED once a stop latched, or -EIO. */
 static int
-rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
-                         const char** failed) {
+rtl_usb_replay_effective_steps(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
+                               const char** failed) {
     rtl_usb_frequency_apply_ctx freq{handle, e->freq};
     rtl_usb_int_apply_ctx ppm{handle, e->ppm};
     int rc = rtl_usb_replay_tuning(dev, handle, e, failed);
@@ -12663,6 +13209,18 @@ rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, con
     if (rc == 0) {
         rc = rtl_usb_replay_gain_and_frontend(dev, handle, e, failed);
     }
+    return rc;
+}
+
+/* rtl_usb_replay_effective_steps() with this thread marked as replaying @p dev's recovery, so a stop that latches
+ * inside one of its controls also ends the control's retries and the rest of a compound write (#963 D3). */
+static int
+rtl_usb_replay_effective(const struct rtl_device* dev, rtlsdr_dev_t* handle, const struct rtl_usb_effective* e,
+                         const char** failed) {
+    const struct rtl_device* const outer = t_rtl_usb_replaying;
+    t_rtl_usb_replaying = dev;
+    const int rc = rtl_usb_replay_effective_steps(dev, handle, e, failed);
+    t_rtl_usb_replaying = outer;
     return rc;
 }
 
@@ -12805,6 +13363,10 @@ rtl_usb_fd_reset_and_reopen(struct rtl_device* dev, rtlsdr_dev_t** out, char* wh
         return -ECANCELED;
     }
     const int rc = rtl_usb_open_preopened_fd(out, fd);
+    if (rc == -ETIMEDOUT) {
+        /* Reopened into a wedge (#963 D5): librtlsdr kept that device; the connection is retired. */
+        (void)rtl_usb_note_wedge(dev, "while it was reopened");
+    }
     if (rc < 0 || !*out) {
         DSD_SNPRINTF(why, why_size, "could not reopen the receiver's descriptor after the USB reset (rc=%d)", rc);
         return (rc < 0) ? rc : -EIO;
@@ -12853,6 +13415,40 @@ rtl_usb_port_reset_and_reopen(struct rtl_device* dev, rtlsdr_dev_t** out, struct
     return 0;
 }
 
+/* The swap's step after the reader: the old handle retired and closed. 0, or -ETIMEDOUT with @p why when the receiver
+ * stopped completing USB transfers, which is never reset and reopened in place (#963 D5): librtlsdr keeps its libusb
+ * objects on this device, so the recovery fails and the session ends; the host replaces the connection. */
+static int
+rtl_usb_swap_close_old(struct rtl_device* dev, char* why, size_t why_size) {
+    rtlsdr_dev_t* retired = rtl_usb_retire_handle(dev);
+    if (retired) {
+        /* Release the endpoint FIFO before the USB reset, as normal destruction does. Leaving it held in reset can
+         * make an RTL2832U repeat stale samples after reopening. A stalled handle may refuse; still reset the device.
+         * One librtlsdr retired takes no more writes. */
+        if (!rtl_usb_ctl_is_wedged(dev, retired)) {
+            (void)rtl_usb_ctl_reset_buffer(retired);
+        }
+        rtl_usb_close_swapped(dev, retired);
+    }
+    if (dev->usb_wedged.load(std::memory_order_acquire)) {
+        DSD_SNPRINTF(why, why_size, "%s", "the receiver stopped completing USB transfers");
+        return -ETIMEDOUT;
+    }
+    return 0;
+}
+
+/* A swap step that failed with @p rc, its reopened handle closed: the receiver's timeout once its wedge is recorded
+ * (that close records one the identity read or the replay met, #963 D5), so the session ends as the wedge's and not
+ * as a generic failure; a stop's -ECANCELED stays. */
+static int
+rtl_usb_swap_failure(const struct rtl_device* dev, int rc, char* why, size_t why_size) {
+    if (rc == 0 || rc == -ECANCELED || !dev->usb_wedged.load(std::memory_order_acquire)) {
+        return rc;
+    }
+    DSD_SNPRINTF(why, why_size, "%s", "the receiver stopped completing USB transfers");
+    return -ETIMEDOUT;
+}
+
 /* The swap itself, under usb_lifecycle_lock with recovering set. */
 static int
 rtl_usb_swap_handle(struct rtl_device* dev, char* why, size_t why_size) {
@@ -12863,15 +13459,11 @@ rtl_usb_swap_handle(struct rtl_device* dev, char* why, size_t why_size) {
     if (dev->thread_started) {
         rtl_usb_reader_cancel_and_join(dev);
     }
-    rtlsdr_dev_t* retired = rtl_usb_retire_handle(dev);
-    if (retired) {
-        /* Release the endpoint FIFO before the USB reset, as normal destruction does. Leaving it held in reset can
-         * make an RTL2832U repeat stale samples after reopening. A wedged handle may refuse; still reset the device. */
-        (void)rtl_usb_ctl_reset_buffer(retired);
-        rtl_usb_close_swapped(dev, retired);
+    int rc = rtl_usb_swap_close_old(dev, why, why_size);
+    if (rc != 0) {
+        return rc;
     }
     rtlsdr_dev_t* handle = nullptr;
-    int rc = 0;
 #if (defined(__ANDROID__) && defined(USE_RTLSDR) && defined(USE_RTLSDR_OPEN_FD))                                       \
     || defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
     if (dev->owns_preopened_fd) {
@@ -12885,6 +13477,7 @@ rtl_usb_swap_handle(struct rtl_device* dev, char* why, size_t why_size) {
         if (rc != 0 && handle) {
             rtl_usb_close_swapped(dev, handle);
         }
+        rc = rtl_usb_swap_failure(dev, rc, why, why_size);
         /* A reset that went through cleared the obligation, but what followed it failed: the session ends as a failed
          * recovery, whose notice promises that Reconnect resets the dongle (#782). */
         if (rc != 0 && rc != -ECANCELED) {
@@ -12908,7 +13501,7 @@ rtl_usb_swap_handle(struct rtl_device* dev, char* why, size_t why_size) {
     if (rc != 0) {
         rtl_usb_close_swapped(dev, handle);
     }
-    return rc;
+    return rtl_usb_swap_failure(dev, rc, why, why_size);
 }
 
 int
@@ -13051,6 +13644,11 @@ static void
 rtl_usb_recovery_failed(struct rtl_device* dev, int rc, const char* why) {
     /* Whatever failed ends the session the same way, so the descriptor owes its reset here too (#782). */
     rtl_usb_reset_owed_set(dev);
+    if (dev->usb_wedged.load(std::memory_order_acquire)) {
+        /* Its line was logged where the wedge was seen (#963 D5); the receiver's timeout, whatever step failed. */
+        (void)rtl_device_end_for_receiver(dev, -ETIMEDOUT, rtl_device_sample_progress(dev), nullptr);
+        return;
+    }
     char cause[320];
     DSD_SNPRINTF(cause, sizeof cause,
                  "RTL-SDR: the receiver sent no samples and resetting it failed: %s; the stream stops",
@@ -13220,7 +13818,7 @@ rtl_device_test_tcp_state_get(struct rtl_device* dev, rtl_device_test_tcp_state*
     out->digital_agc = dev->digital_agc_wanted;
     out->gain_unknown = dev->tcp_took.gain_unknown;
     rtl_tcp_unlock(dev);
-    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire);
+    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire) != 0 ? 1 : 0;
     rtl_tcp_metrics_lock(dev);
     out->watchdog_grace_from_ns = dev->tcp_metrics.connection_established_ns;
     rtl_tcp_metrics_unlock(dev);
@@ -13264,13 +13862,14 @@ rtl_device_test_usb_swap_state_get(struct rtl_device* dev, rtl_device_test_usb_s
     out->thread_started = dev->thread_started;
     out->reader_running =
         dev->reader_entered.load(std::memory_order_acquire) && !dev->reader_exited.load(std::memory_order_acquire);
-    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire);
+    out->stop_requested = dev->stop_requested.load(std::memory_order_acquire) != 0 ? 1 : 0;
     out->recovery_on = rtl_device_usb_recovery_eligible(dev);
     out->progress_baseline = dev->progress_baseline.load(std::memory_order_relaxed);
     out->watch_rearm_seq = dev->watch_rearm_seq.load(std::memory_order_acquire);
     out->identity_bus = dev->identity.bus;
     DSD_MEMCPY(out->identity_ports, dev->identity.ports, sizeof out->identity_ports);
     out->identity_port_depth = dev->identity.port_depth;
+    out->running = dev->run.load(std::memory_order_acquire);
 }
 #endif
 
@@ -13974,6 +14573,9 @@ rtl_device_mute(struct rtl_device* dev, int bytes) {
 
 int
 rtl_device_set_bias_tee(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -13996,6 +14598,9 @@ rtl_device_set_bias_tee(struct rtl_device* dev, int on) {
 
 int
 rtl_device_set_tcp_autotune(struct rtl_device* dev, int onoff) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14008,6 +14613,9 @@ rtl_device_set_tcp_autotune(struct rtl_device* dev, int onoff) {
 
 int
 rtl_device_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t tuner_xtal_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14050,6 +14658,9 @@ rtl_device_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t 
 
 int
 rtl_device_set_testmode(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14084,6 +14695,9 @@ rtl_device_set_testmode(struct rtl_device* dev, int on) {
 
 int
 rtl_device_set_if_gain(struct rtl_device* dev, int stage, int gain_tenth_db) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }

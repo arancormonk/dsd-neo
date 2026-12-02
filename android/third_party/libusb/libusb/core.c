@@ -1626,6 +1626,14 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 	ctx = HANDLE_CTX(dev_handle);
 	usbi_dbg(ctx, " ");
 
+	/* A retired handle's transfers may still complete into it, through
+	 * another handle on the same descriptor: it is kept, never closed. */
+	if (usbi_handle_retired(dev_handle)) {
+		usbi_warn(ctx, "not closing retired device handle %p: it is kept for the life of the process",
+			  (void *) dev_handle);
+		return;
+	}
+
 	handling_events = usbi_handling_events(ctx);
 
 	/* Similarly to libusb_open(), we want to interrupt all event handlers
@@ -1670,6 +1678,205 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
 }
 
 /** \ingroup libusb_dev
+ * Retire a device handle for good, because a transfer on it never came back
+ * (see LIBUSB_HAS_RETIRE_DEVICE_HANDLE).
+ *
+ * From the moment this function decides, libusb_submit_transfer() and the
+ * synchronous transfer functions refuse the handle with LIBUSB_ERROR_IO, and
+ * so do libusb_cancel_transfer() and the functions that call the backend
+ * directly (configuration, interface, halt, reset, stream, device memory and
+ * kernel driver calls). A submission admitted before that moment, already on
+ * the in-flight list, stays there and is accounted for by its owner. Then the
+ * handle's event source leaves the context's poll set: the function takes the
+ * event handling lock as libusb_close() does, so when it returns no thread is
+ * reaping on the handle and none will again.
+ *
+ * Transfers still in flight are never completed through this handle. The
+ * caller must keep the handle, those transfers, their buffers and the context
+ * for the life of the process: libusb_close() keeps a retired handle open and
+ * libusb_exit() keeps a context that holds one.
+ *
+ * \param dev_handle the handle to retire
+ * A repeated call, also one made while another thread's call is still
+ * taking the event source out, returns only once it is out; one made from a
+ * transfer callback, on the thread that handles events, takes it out itself.
+ *
+ * The caller guarantees that the handle's usbfs descriptor is wrapped by one
+ * handle at a time, in one context or across contexts, and that a retired
+ * handle's descriptor is never wrapped again: another handle on it could
+ * still reap the retired handle's transfers, and in the same context the
+ * retired handle would be found first for that descriptor. (linux_usbfs drops a retired handle's URB that another handle
+ * reaps, as a safety net.) A libusb_close() of the handle concurrent with its
+ * retirement or with a transfer on it is a caller error, as a close
+ * concurrent with any use of a handle is; closing a handle already retired
+ * is a no-op. A pollfd removal notifier runs with the event handling lock
+ * held while the descriptor leaves the poll set, as it does for
+ * libusb_close(): it must not call libusb on the retiring handle.
+ *
+ * A synchronous control transfer in flight on the handle returns
+ * LIBUSB_ERROR_IO and is kept. A synchronous bulk or interrupt transfer in
+ * flight when its handle is retired waits as upstream does.
+ *
+ * \returns 0, also when the handle was retired already
+ * \returns \ref LIBUSB_ERROR_INVALID_PARAM if dev_handle is NULL
+ */
+int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
+{
+	return usbi_retire_device_handle(dev_handle, NULL, 0);
+}
+
+/* Take the event sources of retired handles out of the poll set where a
+ * retirement could not wait for the event handling lock. Called by the
+ * event handler, with that lock held, at the start of a pass. */
+void usbi_retire_pending(struct libusb_context *ctx)
+{
+	struct libusb_device_handle *dev_handle, *found;
+
+	usbi_atomic_store(&ctx->retire_pending, 0);
+	/* One at a time, each source taken out with no other lock held: a
+	 * retired handle is never freed, so it stays valid once found. */
+	for (;;) {
+		found = NULL;
+		usbi_mutex_lock(&ctx->open_devs_lock);
+		for_each_open_device(ctx, dev_handle) {
+			if (usbi_handle_retired(dev_handle) &&
+			    !usbi_atomic_load(&dev_handle->retire_complete)) {
+				found = dev_handle;
+				break;
+			}
+		}
+		usbi_mutex_unlock(&ctx->open_devs_lock);
+		if (!found)
+			return;
+		usbi_backend.retire_device_handle(found);
+		usbi_atomic_store(&found->retire_complete, 1);
+	}
+}
+
+/* libusb_retire_device_handle(), and *first set to whether this call was
+ * the one that retired the handle (decided under the flying_transfers_lock,
+ * so of concurrent calls exactly one is first). With nowait, a call that
+ * finds the event handling lock taken (a handler held in an application
+ * callback, say) does not wait for it: admission is closed at once, and
+ * the next event handling pass takes the event source out. A control
+ * waiter retires this way; its deadline bound still excludes time spent in
+ * transfer callbacks that do not return, on its own thread or on another
+ * event handling thread that holds the event locks (libusb already requires
+ * callbacks not to block, and neither librtlsdr's nor libairspy's callbacks,
+ * nor dsd-neo's, block). */
+int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out,
+	int nowait)
+{
+	struct libusb_context *ctx;
+	unsigned int event_flags;
+	int handling_events;
+	int first;
+	int removed = 0;
+
+	if (!dev_handle)
+		return LIBUSB_ERROR_INVALID_PARAM;
+	ctx = HANDLE_CTX(dev_handle);
+
+	/* Admission is decided under the lock libusb_submit_transfer() holds
+	 * while it puts a transfer on the in-flight list. */
+	usbi_mutex_lock(&ctx->flying_transfers_lock);
+	first = !usbi_handle_retired(dev_handle);
+	if (first)
+		usbi_atomic_store(&dev_handle->retired, 1);
+	usbi_mutex_unlock(&ctx->flying_transfers_lock);
+	if (first_out)
+		*first_out = first;
+
+	if (first)
+		usbi_warn(ctx, "device handle %p retired: no further I/O, kept for the life of the process",
+			  (void *) dev_handle);
+
+	/* Admission is closed; the retirement is complete once the event
+	 * source is out of the poll set. Every call, a repeated one too,
+	 * returns only then. */
+	if (!usbi_backend.retire_device_handle) {
+		/* nothing to take out: complete at once */
+		usbi_atomic_store(&dev_handle->retire_complete, 1);
+		return LIBUSB_SUCCESS;
+	}
+	if (usbi_atomic_load(&dev_handle->retire_complete))
+		return LIBUSB_SUCCESS;
+
+	/* Remove the event source with the event handling lock held, as
+	 * libusb_close() does, interrupting a handler that is waiting. A call
+	 * made while handling events (from a transfer callback) holds that
+	 * lock already: it removes the source itself if no other call has,
+	 * rather than wait for a lock its own thread holds. */
+	handling_events = usbi_handling_events(ctx);
+	if (!handling_events && nowait) {
+		if (libusb_try_lock_events(ctx) != 0) {
+			usbi_atomic_store(&ctx->retire_pending, 1);
+			libusb_interrupt_event_handler(ctx);
+			return LIBUSB_SUCCESS;
+		}
+		if (!usbi_atomic_load(&dev_handle->retire_complete)) {
+			usbi_backend.retire_device_handle(dev_handle);
+			usbi_atomic_store(&dev_handle->retire_complete, 1);
+			removed = 1;
+		}
+		libusb_unlock_events(ctx);
+		if (removed)
+			libusb_interrupt_event_handler(ctx);
+		return LIBUSB_SUCCESS;
+	}
+	if (!handling_events) {
+		usbi_mutex_lock(&ctx->event_data_lock);
+		event_flags = ctx->event_flags;
+		if (!ctx->device_close++)
+			ctx->event_flags |= USBI_EVENT_DEVICE_CLOSE;
+		if (!event_flags)
+			usbi_signal_event(&ctx->event);
+		usbi_mutex_unlock(&ctx->event_data_lock);
+
+		libusb_lock_events(ctx);
+	}
+
+	if (!usbi_atomic_load(&dev_handle->retire_complete)) {
+		usbi_backend.retire_device_handle(dev_handle);
+		usbi_atomic_store(&dev_handle->retire_complete, 1);
+		removed = 1;
+	}
+
+	if (!handling_events) {
+		usbi_mutex_lock(&ctx->event_data_lock);
+		if (!--ctx->device_close)
+			ctx->event_flags &= ~USBI_EVENT_DEVICE_CLOSE;
+		if (!ctx->event_flags)
+			usbi_clear_event(&ctx->event);
+		usbi_mutex_unlock(&ctx->event_data_lock);
+
+		libusb_unlock_events(ctx);
+	}
+
+	/* The next event handling pass returns at once. It takes the source
+	 * change in before it polls, which clears that wake, so a thread that
+	 * looked at the handle before the retirement and polls after it would
+	 * otherwise sleep out its whole timeout. */
+	if (removed)
+		libusb_interrupt_event_handler(ctx);
+
+	return LIBUSB_SUCCESS;
+}
+
+/** \ingroup libusb_dev
+ * Whether libusb_retire_device_handle() retired a handle.
+ *
+ * \param dev_handle a device handle, or NULL
+ * \returns 1 if the handle is retired, 0 otherwise or for NULL
+ */
+int API_EXPORTED libusb_device_handle_retired(libusb_device_handle *dev_handle)
+{
+	if (!dev_handle)
+		return 0;
+	return usbi_handle_retired(dev_handle);
+}
+
+/** \ingroup libusb_dev
  * Get the underlying device for a device handle. This function does not modify
  * the reference count of the returned device, so do not feel compelled to
  * unreference it when you are done.
@@ -1710,6 +1917,9 @@ int API_EXPORTED libusb_get_configuration(libusb_device_handle *dev_handle,
 	struct libusb_context *ctx = HANDLE_CTX(dev_handle);
 
 	usbi_dbg(ctx, " ");
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (usbi_backend.get_configuration)
 		r = usbi_backend.get_configuration(dev_handle, &tmp);
 
@@ -1795,6 +2005,9 @@ int API_EXPORTED libusb_set_configuration(libusb_device_handle *dev_handle,
 	usbi_dbg(HANDLE_CTX(dev_handle), "configuration %d", configuration);
 	if (configuration < -1 || configuration > (int)UINT8_MAX)
 		return LIBUSB_ERROR_INVALID_PARAM;
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	return usbi_backend.set_configuration(dev_handle, configuration);
 }
 
@@ -1834,6 +2047,10 @@ int API_EXPORTED libusb_claim_interface(libusb_device_handle *dev_handle,
 	usbi_dbg(HANDLE_CTX(dev_handle), "interface %d", interface_number);
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
+
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
@@ -1878,6 +2095,9 @@ int API_EXPORTED libusb_release_interface(libusb_device_handle *dev_handle,
 	usbi_dbg(HANDLE_CTX(dev_handle), "interface %d", interface_number);
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
+
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	usbi_mutex_lock(&dev_handle->lock);
 	if (!(dev_handle->claimed_interfaces & (1U << interface_number))) {
@@ -1925,6 +2145,10 @@ int API_EXPORTED libusb_set_interface_alt_setting(libusb_device_handle *dev_hand
 	if (alternate_setting < 0 || alternate_setting > (int)UINT8_MAX)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached)) {
 		return LIBUSB_ERROR_NO_DEVICE;
 	}
@@ -1960,6 +2184,10 @@ int API_EXPORTED libusb_clear_halt(libusb_device_handle *dev_handle,
 	unsigned char endpoint)
 {
 	usbi_dbg(HANDLE_CTX(dev_handle), "endpoint 0x%x", endpoint);
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
 
@@ -1988,6 +2216,10 @@ int API_EXPORTED libusb_clear_halt(libusb_device_handle *dev_handle,
 int API_EXPORTED libusb_reset_device(libusb_device_handle *dev_handle)
 {
 	usbi_dbg(HANDLE_CTX(dev_handle), " ");
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
 
@@ -2026,6 +2258,10 @@ int API_EXPORTED libusb_alloc_streams(libusb_device_handle *dev_handle,
 	if (!num_streams || !endpoints || num_endpoints <= 0)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
 
@@ -2055,6 +2291,10 @@ int API_EXPORTED libusb_free_streams(libusb_device_handle *dev_handle,
 
 	if (!endpoints || num_endpoints <= 0)
 		return LIBUSB_ERROR_INVALID_PARAM;
+
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
@@ -2094,6 +2334,10 @@ DEFAULT_VISIBILITY
 unsigned char * LIBUSB_CALL libusb_dev_mem_alloc(libusb_device_handle *dev_handle,
         size_t length)
 {
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return NULL;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return NULL;
 
@@ -2114,6 +2358,10 @@ unsigned char * LIBUSB_CALL libusb_dev_mem_alloc(libusb_device_handle *dev_handl
 int API_EXPORTED libusb_dev_mem_free(libusb_device_handle *dev_handle,
 	unsigned char *buffer, size_t length)
 {
+	/* the memory may still back a transfer of a retired handle */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (usbi_backend.dev_mem_free)
 		return usbi_backend.dev_mem_free(dev_handle, buffer, length);
 	else
@@ -2144,6 +2392,10 @@ int API_EXPORTED libusb_kernel_driver_active(libusb_device_handle *dev_handle,
 
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
+
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
@@ -2183,6 +2435,10 @@ int API_EXPORTED libusb_detach_kernel_driver(libusb_device_handle *dev_handle,
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
 
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
+
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
 
@@ -2218,6 +2474,10 @@ int API_EXPORTED libusb_attach_kernel_driver(libusb_device_handle *dev_handle,
 
 	if (interface_number < 0 || interface_number >= USB_MAXINTERFACES)
 		return LIBUSB_ERROR_INVALID_PARAM;
+
+	/* retired first, unplugged or not */
+	if (usbi_handle_retired(dev_handle))
+		return LIBUSB_ERROR_IO;
 
 	if (!usbi_atomic_load(&dev_handle->dev->attached))
 		return LIBUSB_ERROR_NO_DEVICE;
@@ -2737,6 +2997,8 @@ void API_EXPORTED libusb_exit(libusb_context *ctx)
 {
 	struct libusb_context *_ctx;
 	struct libusb_device *dev;
+	struct libusb_device_handle *dev_handle;
+	int retired_handles = 0;
 
 	usbi_mutex_static_lock(&default_context_lock);
 
@@ -2760,6 +3022,21 @@ void API_EXPORTED libusb_exit(libusb_context *ctx)
 	} else {
 		usbi_dbg(ctx, " ");
 		_ctx = ctx;
+	}
+
+	/* A retired handle's transfers may still complete into this context,
+	 * through another handle on the same descriptor: keep it. */
+	usbi_mutex_lock(&_ctx->open_devs_lock);
+	for_each_open_device(_ctx, dev_handle) {
+		if (usbi_handle_retired(dev_handle))
+			retired_handles++;
+	}
+	usbi_mutex_unlock(&_ctx->open_devs_lock);
+	if (retired_handles) {
+		usbi_mutex_static_unlock(&default_context_lock);
+		usbi_warn(_ctx, "not destroying a context with %d retired device handle(s): it is kept for the life of the process",
+			  retired_handles);
+		return;
 	}
 
 	usbi_mutex_static_lock(&active_contexts_lock);

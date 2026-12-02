@@ -198,6 +198,29 @@ void rtl_device_publish_preopened_fd(int sys_fd, int reset_first);
 int rtl_device_preopened_fd_reset_owed(void);
 
 /**
+ * @brief The published descriptor when its connection is retired, or -1 (#963).
+ *
+ * A dongle that stopped completing USB transfers (librtlsdr retired its handle: a bulk drain or a synchronous control
+ * missed its deadline) retires the connection the host published at the descriptor's take, while the host still
+ * publishes it. The engine never opens a retired connection again, and its dongle owes a USB reset
+ * (rtl_device_preopened_fd_reset_owed()). Bound to that publish, not to the descriptor's number: a fresh connection
+ * published with the same number is not retired. The Android host replaces a retired connection before the next
+ * session takes it. Takes the slot's short lock.
+ *
+ * @return The descriptor, or -1.
+ */
+int rtl_device_preopened_fd_retired(void);
+
+/**
+ * @brief Whether @p dev's receiver stopped completing USB transfers (#963): an RTL-SDR whose handle librtlsdr retired,
+ * or an Airspy libairspy retired, recorded with its one error line. A start that fails on such a receiver before its
+ * reader or monitor runs reports the input failure from this (nothing else would).
+ *
+ * @return 1 when wedged, else 0 (any other backend, or NULL).
+ */
+int rtl_device_receiver_wedged(const struct rtl_device* dev);
+
+/**
  * @brief Whether this build can open a device from a pre-opened descriptor.
  *
  * Requires Android and a librtlsdr providing `rtlsdr_open_fd()`. Where this is 0,
@@ -262,6 +285,9 @@ int rtl_device_airspy_set_preopened_fd(int fd);
 int rtl_device_airspy_preopened_fd_in_use(void);
 /** The descriptor the Airspy holds, or -1; as rtl_device_preopened_fd_held() is for the RTL-SDR (#782). */
 int rtl_device_airspy_preopened_fd_held(void);
+/** The Airspy's published descriptor when its connection is retired, or -1; as rtl_device_preopened_fd_retired() is
+ * for the RTL-SDR (#963). An Airspy owes no USB reset: the host replaces the connection. */
+int rtl_device_airspy_preopened_fd_retired(void);
 /** The Airspy's last open/claim error, as rtl_device_last_open_error() is the RTL-SDR's: 0 once an open succeeds, and
  * cleared at session start. */
 int rtl_device_airspy_last_open_error(void);
@@ -659,7 +685,8 @@ int rtl_device_reset_buffer(struct rtl_device* dev);
  *
  * @param dev RTL-SDR device handle.
  * @param buf_len Buffer length for async read.
- * @return 0 on success, negative on failure.
+ * @return 0 on success, -ETIMEDOUT for a receiver that stopped completing USB transfers (#963; nothing starts and an
+ * earlier stop's latch stays), other negative values on failure.
  */
 int rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len);
 

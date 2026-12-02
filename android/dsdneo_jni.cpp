@@ -805,6 +805,36 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeHeldUsbFds(JNIEnv* env, jclass
     return out;
 }
 
+/**
+ * @brief The published descriptors whose connections are retired: { RTL-SDR, Airspy }, each -1 when not (#963).
+ *
+ * A receiver that stopped completing USB transfers retires the connection it took; the engine never opens it again.
+ * Bound to that connection's publish: a fresh connection published with the same descriptor number is not retired.
+ * UsbSourceManager replaces a retired connection (close, reopen the same attachment) after the session and before
+ * the next one takes it. Each slot's short lock, never held across an open.
+ */
+JNIEXPORT jintArray JNICALL
+Java_io_github_arancormonk_dsdneo_DsdNative_nativeRetiredUsbFds(JNIEnv* env, jclass clazz) {
+    (void)clazz;
+#ifdef USE_RADIO
+    const jint fields[] = {rtl_device_preopened_fd_retired(), rtl_device_airspy_preopened_fd_retired()};
+#else
+    const jint fields[] = {-1, -1};
+#endif
+    constexpr jsize kFieldCount = static_cast<jsize>(sizeof(fields) / sizeof(fields[0]));
+    jintArray out = env->NewIntArray(kFieldCount);
+    if (!out) {
+        clear_pending_exception(env);
+        return nullptr;
+    }
+    env->SetIntArrayRegion(out, 0, kFieldCount, fields);
+    if (clear_pending_exception(env)) {
+        env->DeleteLocalRef(out);
+        return nullptr;
+    }
+    return out;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_io_github_arancormonk_dsdneo_DsdNative_nativeIsRunning(JNIEnv* env, jclass clazz) {
     (void)env;

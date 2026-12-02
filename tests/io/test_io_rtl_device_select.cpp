@@ -29,6 +29,8 @@
 #include <dsd-neo/io/rtl_device_select.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
+#include <dsd-neo/platform/file_compat.h>
+#include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/log.h>
@@ -878,6 +880,69 @@ stream_start(const char* dir, const char* spec, const char* cached_serial, int c
     return started;
 }
 
+/* #963 D5: the start's FIFO reset meets the wedge (the first USB write after the open, programming aside): the reset's
+ * timeout is terminal for the start, before the capture writer opens or any stream thread starts, and the session
+ * fails as the receiver's timeout. */
+int g_thread_creates = 0;
+
+int
+counting_thread_create(dsd_thread_t* thread, dsd_thread_fn entry, void* context) {
+    ++g_thread_creates;
+    return dsd_thread_create(thread, entry, context);
+}
+
+void
+test_stream_start_ends_at_a_wedged_reset(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    assert(dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_rtl_wedged_reset") != nullptr);
+    char data_path[DSD_TEST_PATH_MAX];
+    assert(dsd_test_path_join(data_path, sizeof data_path, dir, "capture.iq") == 0);
+    auto caller = std::make_unique<dsd_opts>();
+    DSD_MEMSET(caller.get(), 0, sizeof *caller);
+    caller->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(caller->audio_in_dev, sizeof caller->audio_in_dev, "%s", "rtl:0:851.0125M");
+    caller->rtlsdr_center_freq = 851012500U;
+    caller->rtl_dsp_bw_khz = 48;
+    caller->rtl_gain_value = 24;
+    caller->frame_dmr = 1;
+    caller->iq_capture_requested = 1;
+    caller->iq_capture_format = DSD_IQ_FORMAT_CU8;
+    DSD_SNPRINTF(caller->iq_capture_path, sizeof caller->iq_capture_path, "%s", data_path);
+    set_devs({"00000001"});
+
+    rig r;
+    r.dongle->wedge_on_op = RTL_TEST_DONGLE_RESET_BUFFER + 1;
+    rtl_device_test_usb_stream_attach();
+    g_thread_creates = 0;
+    rtl_stream_test_set_thread_create(counting_thread_create);
+    dsd_input_failure_clear();
+    RtlSdrContext* ctx = nullptr;
+    assert(rtl_stream_create(caller.get(), &ctx) == 0 && ctx != nullptr);
+    const bool started = rtl_stream_start(ctx) == 0;
+    FILE* written = dsd_fopen_private(data_path, "rb");
+    const bool capture_opened = written != nullptr;
+    if (written) {
+        (void)fclose(written);
+    }
+    (void)rtl_stream_stop(ctx);
+    (void)rtl_stream_destroy(ctx);
+    rtl_stream_test_set_thread_create(nullptr);
+    rtl_device_test_usb_stream_detach();
+    assert(!started && !capture_opened && g_thread_creates == 0);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_RESET_BUFFER] == 0 && r.dongle->calls_while_wedged >= 1);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_DEVICE && failure.native_code == -ETIMEDOUT);
+    dsd_input_failure_clear();
+    assert(r.dongle->open_handles == 0);
+    for (const char* leaf : {"capture.iq", "capture.iq.json"}) {
+        char path[DSD_TEST_PATH_MAX];
+        assert(dsd_test_path_join(path, sizeof path, dir, leaf) == 0);
+        (void)remove(path);
+    }
+    assert(dsd_test_rmdir(dir) == 0);
+}
+
 /* One stream start on the dongle with serial 00000002: the index it was found at reaches the caller's options, and the
    capture's sidecar names the dongle by index and serial. */
 int
@@ -1211,6 +1276,7 @@ main(void) {
     test_stream_selects_from_its_spec();
     test_stream_descriptor_index_is_zero();
     test_stream_opens_a_dongle_only_from_an_rtl_spec();
+    test_stream_start_ends_at_a_wedged_reset();
 
     rtl_usb_identity_set_driver_ops(nullptr);
     rtl_device_select_set_driver_ops(nullptr);

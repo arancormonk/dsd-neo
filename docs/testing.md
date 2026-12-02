@@ -467,7 +467,13 @@ recorded wins over the store), then through the manager (the `reset_owed_*` case
 with the next descriptor of that attachment, the swap reads the engine's answer itself, a refused reset is asked again
 until a session streams, a detach drops it from storage, a second class-loader "process" sharing the storage resets
 what is still attached on its first open, and with a real storage thread the first open waits for the stored record
-and no read or write runs on the main thread. A source check first reads
+and no read or write runs on the main thread. The `retired_*` cases (#963) stand the engine's `nativeRetiredUsbFds()`
+in with the stub's `retired` slots, which every publish to a slot clears as the engine's binding to the publish does: a
+connection the session retired is replaced when the session ends, with the reset it owes, and the next session takes
+the replacement as it is; one a session configured from settings alone retired is replaced at the next take; a fresh
+connection the stub hands the same descriptor number (`UsbManager.reuseFd`) is taken as it is; nothing is replaced while
+the engine still holds the descriptor, nor on an unreadable answer; and an Airspy's retired connection is replaced with
+no reset. A source check first reads
 `UsbSourceManager.kt` for the same wiring (the generation as every permission `PendingIntent`'s request code, no
 `FLAG_UPDATE_CURRENT`, the detach's ownership test, the poll's expiry, the ready rewrite), and checks that every failure
 kind the broker writes is one `android/local_device_state.h` maps (`refused` to no device failure).
@@ -5060,7 +5066,18 @@ that flag literally.
 The USB stall recovery and the rtl_tcp reconnect run against fakes in CTest (`IO_RTL_USB_IDENTITY`, `IO_RTL_USB_SWAP`,
 `IO_RTL_USB_RECOVERY`, `IO_RTL_TCP_RECONNECT`, `DSP_SYMBOL_STREAM_GAP`, `ENGINE_STREAM_GAP`, and for the Android
 descriptor path `IO_RTL_USB_FD_RECOVERY`, whose reset and identity reads are test hooks), which never open a real
-dongle. To check one on hardware, use a spare RTL-SDR that nothing else needs: the emulation stalls it until it is
+dongle. A receiver that stops completing USB transfers (#963) runs against the same fakes: `IO_RTL_USB_WEDGE` wedges
+the fake dongle (`rtl_device_test_usb_dongle_wedge()`, or `wedge_on_op` at a chosen op: that op and every later one
+but the close is refused, and the wedge query reports it on every thread) or has the reader seam return `-ETIMEDOUT`,
+and checks the one log line, the retired connection and its reset obligation, the session's end, the recovery that
+never resets in place, the open and close points, the stop latch closing controls (a stop latched from inside a
+control's first write, `on_op`, stops its retry loop) and the reader's scheduling roles
+(`rtl_device_test_set_reader_role_hook()`). `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and `_FD` run the Airspy adapter over the
+SDK double's wedge (`wedge_at`, `wedged`, `calls_while_wedged`), the `_FD` build (`AIRSPY_SOURCE_TEST_OPEN_FD`) through
+the double's `airspy_open_fd()` as Android opens it; the test SDK header gains the wedge query's declaration when the
+vendored `airspy.h` lacks it. `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`) checks that a retune after the stop
+writes nothing and logs no failure, and `RUNTIME_RT_SCHED` the USB role's overrides with DONGLE only, USB only and
+both configured. To check one on hardware, use a spare RTL-SDR that nothing else needs: the emulation stalls it until it is
 reset or replugged.
 
 The field stall left every bulk transfer pending in the kernel with no error, while the control endpoint still

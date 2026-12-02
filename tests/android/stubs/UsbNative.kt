@@ -21,6 +21,13 @@ object DsdNative {
     val publishedResetFirst = CopyOnWriteArrayList<Boolean>()
     /** What nativeHeldUsbFds() answers: { RTL-SDR, Airspy }, -1 for none. */
     @Volatile var held = intArrayOf(-1, -1)
+    /**
+     * What nativeRetiredUsbFds() answers, { RTL-SDR, Airspy }, -1 for none: as the engine binds a retirement to the
+     * publish it was taken at, every publish to a slot clears that slot's entry; a test retires one by setting it.
+     */
+    @Volatile var retired = intArrayOf(-1, -1)
+    /** When set, nativeRetiredUsbFds() fails (null), as a failed JNI call does. */
+    @Volatile var retiredQueryFails = false
     /** How many times nativeHeldUsbFds() was asked: a test waits for the deferred close to ask again, not for time. */
     val heldQueries = AtomicInteger()
     /** Every descriptor published to a slot, in order (clears included). */
@@ -31,11 +38,18 @@ object DsdNative {
         usbFd = fd
         resetFirst = reset
         resetOwed = if (reset && fd >= 0) fd else -1
+        retired = intArrayOf(-1, retired[1])
         published += fd
         if (fd >= 0) publishedResetFirst += reset
         return STATUS_OK
     }
-    fun nativeSetAirspyUsbFd(fd: Int): Int { airspyFd = fd; published += fd; return STATUS_OK }
+    fun nativeSetAirspyUsbFd(fd: Int): Int {
+        airspyFd = fd
+        retired = intArrayOf(retired[0], -1)
+        published += fd
+        return STATUS_OK
+    }
+    fun nativeRetiredUsbFds(): IntArray? = if (retiredQueryFails) null else retired.copyOf()
     fun nativeUsbResetOwed() = resetOwed
     fun nativeHeldUsbFds(): IntArray? {
         heldQueries.incrementAndGet()

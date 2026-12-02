@@ -8,6 +8,8 @@
  * transfer polling on another thread does. A reader with no transfer left must return -1 instead of waiting forever,
  * and whatever ends it, it must keep handling events until every transfer it submitted has been called back: libusb
  * owns a transfer from its submission to its callback, so freeing it or its buffer before then is undefined behaviour.
+ * After a wedge the transfers still out are called back late, as a stock libusb may: nothing may come of it. The _STOCK
+ * build sees libusb.h without the retirement extension (tests/io/stock_libusb), as the desktop releases do.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -22,7 +24,10 @@
 #include <assert.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/decode_clock.h>
+#include <errno.h>
 #include <libusb.h>
+#include <limits.h>
 #include <pthread.h>
 #include <rtl-sdr.h>
 #include <signal.h> // IWYU pragma: keep
@@ -38,6 +43,10 @@
 #else
 #include <sys/time.h> // IWYU pragma: keep
 #include <unistd.h>   // IWYU pragma: keep
+#endif
+
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
 #endif
 
 enum { kMaxQueued = 64, kMaxLive = 128, kMaxQuarantined = 128 };
@@ -70,7 +79,7 @@ static int g_quarantined_count;
 
 static long long
 now_ms(void) {
-    return (long long)dsd_time_monotonic_ms();
+    return (long long)dsd_realtime_mono_ms();
 }
 
 static void
@@ -174,10 +183,14 @@ test_free(void* p) {
 /* The library source, with its heap calls routed through the accounting above and its zero-copy buffers enabled
  * (libusb_dev_mem_alloc() below hands them out or refuses, per case). It keeps upstream style, so only the warnings
  * it raises under the project's flags are silenced, and only for it. */
-#define ENABLE_ZEROCOPY 1
-#define malloc          test_malloc
-#define calloc          test_calloc
-#define free            test_free
+#define ENABLE_ZEROCOPY         1
+/* The drain's deadline, kept short so a lost completion ends a case in about a second. */
+#define RTLSDR_DRAIN_TIMEOUT_MS 1000
+/* and the late window past it, kept short too */
+#define RTLSDR_DRAIN_LATE_MS    100
+#define malloc                  test_malloc
+#define calloc                  test_calloc
+#define free                    test_free
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -229,6 +242,11 @@ struct scenario {
     int cancel_after_samples;      /* the sample callback calls rtlsdr_cancel_async() at this count; 0: never */
     int zerocopy;                  /* libusb_dev_mem_alloc() hands out buffers; otherwise it refuses */
     int cancelled_as_no_device;    /* a cancelled transfer comes back NO_DEVICE, as on a device unplugged meanwhile */
+    int lose_first_cancelled;      /* the first transfer cancelled never comes back: its completion was lost */
+    int no_device_resubmit_after;  /* once n completions are in, resubmissions are refused NO_DEVICE; -1: none */
+    int retire_after_samples;      /* the handle is retired at this sample count, as a control timeout does; 0: never */
+    int cancel_from_signal;        /* that cancel comes from a signal handler, as rtl_sdr and rtl_tcp make it (POSIX) */
+    int second_reader_at_cancel;   /* that cancel starts a second reader, held between its wedge check and its claim */
 };
 
 enum { kBufLen = 512, kEventsErrorAfterSamples = 20 };
@@ -246,6 +264,7 @@ static const struct scenario g_idle = {
     .refuse_resubmit_after = -1,
     .refuse_submit_index = -1,
     .no_device_at = -1,
+    .no_device_resubmit_after = -1,
 };
 /* The running case's scenario, copied in: a caller's scenario lives on its stack. */
 static struct scenario g_case;
@@ -269,7 +288,14 @@ static int g_forced_cancel;
 /* Transfers come back only when cancelled: from the start when the case holds them, and once a stop or an event error
  * ends the stream, so that the reader's drain has cancellations to wait for. */
 static int g_holding;
+static int g_lost;           /* transfers whose completion was lost: never called back */
+static int g_handle_retired; /* libusb retired the handle */
+static int g_retire_calls;
+static int g_teardown_calls;    /* control requests, interface releases, closes and exits */
+static long long g_cancel_ms;   /* when the reader was cancelled (rtlsdr_cancel_async() from the sample callback) */
 static int g_submits_at_cancel; /* submissions when the sample callback cancelled; -1: it did not */
+static int g_interrupt_calls;   /* libusb_interrupt_event_handler() calls: it takes a libusb lock */
+static volatile sig_atomic_t g_signal_cancel_rc = 1;
 
 /* The status of the next completion that is not a cancellation. */
 static enum libusb_transfer_status
@@ -331,7 +357,8 @@ completer_main(void* arg) {
             return NULL;
         }
         /* Outside an event poll, only the first transfer's failure while the reader is still submitting. */
-        const int may_deliver = g_active && (g_window_open || (g_sc->first_fails_during_submit && !g_first_failed));
+        const int may_deliver =
+            g_active && !g_handle_retired && (g_window_open || (g_sc->first_fails_during_submit && !g_first_failed));
         const int pick = may_deliver ? next_delivery_locked() : -1;
         if (pick < 0) {
             pthread_mutex_unlock(&g_mu);
@@ -369,6 +396,13 @@ completer_main(void* arg) {
 }
 
 /* ---- libusb stubs ---- */
+
+static void
+count_teardown(void) {
+    pthread_mutex_lock(&g_mu);
+    g_teardown_calls++;
+    pthread_mutex_unlock(&g_mu);
+}
 
 struct libusb_transfer* LIBUSB_CALL
 libusb_alloc_transfer(int iso_packets) {
@@ -410,6 +444,13 @@ libusb_submit_transfer(struct libusb_transfer* transfer) {
         pthread_mutex_unlock(&g_mu);
         return LIBUSB_ERROR_IO;
     }
+    if (resubmit && g_sc->no_device_resubmit_after >= 0 && g_completions >= g_sc->no_device_resubmit_after) {
+        /* Unplugged: what is still out comes back only through its cancel. */
+        g_refused_resubmits++;
+        g_holding = 1;
+        pthread_mutex_unlock(&g_mu);
+        return LIBUSB_ERROR_NO_DEVICE;
+    }
     /* Hold the second submission until the first transfer has failed on the completing thread. */
     while (g_sc->first_fails_during_submit && index == 1 && !g_first_failed) {
         pthread_mutex_unlock(&g_mu);
@@ -436,7 +477,10 @@ libusb_cancel_transfer(struct libusb_transfer* transfer) {
     for (int i = 0; i < g_queued; ++i) {
         if (g_queue[i].transfer == transfer && !g_queue[i].cancel_requested) {
             g_queue[i].cancel_requested = 1;
-            g_queue[i].cancel_due_ms = now_ms() + g_sc->cancel_delay_ms;
+            /* A lost completion: the cancel is accepted, and no callback ever comes. */
+            g_queue[i].cancel_due_ms =
+                g_sc->lose_first_cancelled && g_lost == 0 ? LLONG_MAX : now_ms() + g_sc->cancel_delay_ms;
+            g_lost += g_queue[i].cancel_due_ms == LLONG_MAX;
             r = 0;
             break;
         }
@@ -444,6 +488,56 @@ libusb_cancel_transfer(struct libusb_transfer* transfer) {
     pthread_mutex_unlock(&g_mu);
     return r;
 }
+
+void LIBUSB_CALL
+libusb_interrupt_event_handler(libusb_context* ctx) {
+    (void)ctx;
+    pthread_mutex_lock(&g_mu);
+    g_interrupt_calls++;
+    pthread_mutex_unlock(&g_mu);
+}
+
+/* A second reader started while the first drains (second_reader_at_cancel): it is held inside its first wedge check,
+ * which asks libusb whether the handle is retired, until the case lets it go after the first reader returned. */
+static pthread_t g_second_reader;
+static int g_second_started;
+static int g_second_go;
+static int g_second_held; /* 1 while held in its wedge check, 2 once the case lets it go */
+static int g_second_rc = 1;
+
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* With a stock libusb (the _STOCK build) these do not exist: the library must not reach them. */
+int LIBUSB_CALL
+libusb_device_handle_retired(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    pthread_mutex_lock(&g_mu);
+    /* read first, so the held second reader goes on with the answer from before the first reader's wedge */
+    const int retired = g_handle_retired;
+    if (g_second_go && !g_second_held && pthread_equal(pthread_self(), g_second_reader)) {
+        g_second_held = 1;
+        while (g_second_held == 1) {
+            pthread_mutex_unlock(&g_mu);
+            sleep_us(200);
+            pthread_mutex_lock(&g_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return retired;
+}
+
+/* libusb's contract: from here on nothing of this handle is called back through its context, and transfers in flight
+ * stay listed. */
+int LIBUSB_CALL
+libusb_retire_device_handle(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    pthread_mutex_lock(&g_mu);
+    g_retire_calls++;
+    g_handle_retired = 1;
+    g_holding = 1;
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+}
+#endif
 
 /* The reader's event poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for
  * a callback under way, so the reader goes on only once that callback has returned, as it would from a real poll. */
@@ -534,6 +628,7 @@ libusb_control_transfer(libusb_device_handle* dev_handle, uint8_t bmRequestType,
     (void)data;
     (void)wLength;
     (void)timeout;
+    count_teardown();
     return LIBUSB_ERROR_NOT_SUPPORTED;
 }
 
@@ -548,12 +643,14 @@ int LIBUSB_CALL
 libusb_release_interface(libusb_device_handle* dev_handle, int interface_number) {
     (void)dev_handle;
     (void)interface_number;
+    count_teardown();
     return LIBUSB_ERROR_NOT_SUPPORTED;
 }
 
 void LIBUSB_CALL
 libusb_close(libusb_device_handle* dev_handle) {
     (void)dev_handle;
+    count_teardown();
 }
 
 libusb_device* LIBUSB_CALL
@@ -562,11 +659,15 @@ libusb_get_device(libusb_device_handle* dev_handle) {
     return NULL;
 }
 
+/* The open receiver's string descriptors (string_reads_case): indexes 1, 2 and 3. */
 int LIBUSB_CALL
 libusb_get_device_descriptor(libusb_device* dev, struct libusb_device_descriptor* desc) {
     (void)dev;
-    (void)desc;
-    return LIBUSB_ERROR_NOT_SUPPORTED;
+    DSD_MEMSET(desc, 0, sizeof(*desc));
+    desc->iManufacturer = 1;
+    desc->iProduct = 2;
+    desc->iSerialNumber = 3;
+    return 0;
 }
 
 ssize_t LIBUSB_CALL
@@ -582,6 +683,9 @@ libusb_free_device_list(libusb_device** list, int unref_devices) {
     (void)unref_devices;
 }
 
+static int g_string_reads;
+static int g_wedge_at_first_string; /* the first string read wedges the device, as a drain on another thread may */
+
 int LIBUSB_CALL
 libusb_get_string_descriptor_ascii(libusb_device_handle* dev_handle, uint8_t desc_index, unsigned char* data,
                                    int length) {
@@ -589,6 +693,13 @@ libusb_get_string_descriptor_ascii(libusb_device_handle* dev_handle, uint8_t des
     (void)desc_index;
     (void)data;
     (void)length;
+    pthread_mutex_lock(&g_mu);
+    const int first = g_string_reads++ == 0;
+    const int wedge = first && g_wedge_at_first_string;
+    pthread_mutex_unlock(&g_mu);
+    if (wedge) {
+        shared_store(&g_dev->wedged, 1);
+    }
     return LIBUSB_ERROR_NOT_SUPPORTED;
 }
 
@@ -601,6 +712,7 @@ libusb_init(libusb_context** ctx) {
 void LIBUSB_CALL
 libusb_exit(libusb_context* ctx) {
     (void)ctx;
+    count_teardown();
 }
 
 int LIBUSB_CALL
@@ -654,6 +766,16 @@ libusb_set_option(libusb_context* ctx, enum libusb_option option, ...) {
 
 /* ---- harness ---- */
 
+static int
+read_counter(const int* counter) {
+    pthread_mutex_lock(&g_mu);
+    const int value = *counter;
+    pthread_mutex_unlock(&g_mu);
+    return value;
+}
+
+static void* second_reader_main(void* arg);
+
 static void
 on_samples(unsigned char* buf, uint32_t len, void* ctx) {
     (void)buf;
@@ -665,12 +787,65 @@ on_samples(unsigned char* buf, uint32_t len, void* ctx) {
     if (cancel) {
         g_holding = 1;
         g_submits_at_cancel = g_submits;
+        g_cancel_ms = now_ms();
+    }
+    if (g_sc->retire_after_samples > 0 && samples == g_sc->retire_after_samples) {
+        /* A control transfer on another thread missed its deadline: libusb retired the handle, so nothing of this
+         * stream is called back any more. */
+        g_handle_retired = 1;
+        g_holding = 1;
     }
     pthread_mutex_unlock(&g_mu);
+    if (cancel && g_sc->second_reader_at_cancel) {
+        pthread_mutex_lock(&g_mu);
+        if (pthread_create(&g_second_reader, NULL, second_reader_main, NULL) != 0) {
+            abort();
+        }
+        g_second_started = 1;
+        g_second_go = 1;
+        pthread_mutex_unlock(&g_mu);
+        const long long deadline = now_ms() + 5000;
+        while (!read_counter(&g_second_held) && now_ms() < deadline) {
+            sleep_us(200);
+        }
+    }
     if (cancel) {
+#ifndef _WIN32
+        if (g_sc->cancel_from_signal) {
+            (void)raise(SIGUSR1);
+            return;
+        }
+#endif
         (void)rtlsdr_cancel_async(g_dev);
     }
 }
+
+static void*
+second_reader_main(void* arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_mu);
+    while (!g_second_go) {
+        pthread_mutex_unlock(&g_mu);
+        sleep_us(200);
+        pthread_mutex_lock(&g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    /* another buffer count than the first reader's */
+    const int rc = rtlsdr_read_async(g_dev, on_samples, NULL, 3, kBufLen);
+    pthread_mutex_lock(&g_mu);
+    g_second_rc = rc;
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+#ifndef _WIN32
+/* rtl_sdr's and rtl_tcp's SIGINT handler: it may only make async-signal-safe calls. */
+static void
+on_cancel_signal(int sig) {
+    (void)sig;
+    g_signal_cancel_rc = rtlsdr_cancel_async(g_dev);
+}
+#endif
 
 struct outcome {
     int rc;
@@ -689,6 +864,18 @@ struct outcome {
     int cancelled_callbacks;
     int samples;
     int use_zerocopy;
+    int no_xfer_left;
+    int wedged;
+    int retire_calls;
+    long long ms_after_cancel; /* from the sample callback's cancel to the reader's return */
+    int second_rc;             /* a wedged device: a second rtlsdr_read_async() */
+    int cancel_rc;             /* then rtlsdr_cancel_async() */
+    int io_after_wedge;        /* submissions, control requests and libusb teardown calls those made */
+    int interrupt_calls;
+    int second_reader_held;
+    int second_reader_rc;
+    int late_samples; /* a wedged device: samples and submissions from callbacks after the reader returned */
+    int late_submits;
 };
 
 static struct outcome
@@ -723,6 +910,12 @@ run_case(const struct scenario* sc) {
     g_window_open = 0;
     g_early_transfer_frees = 0;
     g_early_buffer_frees = 0;
+    g_lost = 0;
+    g_handle_retired = 0;
+    g_retire_calls = 0;
+    g_teardown_calls = 0;
+    g_cancel_ms = 0;
+    g_interrupt_calls = 0;
     g_active = 1;
     pthread_mutex_unlock(&g_mu);
     pthread_mutex_unlock(&g_deliver_mu);
@@ -730,14 +923,65 @@ run_case(const struct scenario* sc) {
     struct outcome out;
     DSD_MEMSET(&out, 0, sizeof(out));
     out.rc = rtlsdr_read_async(&dev, on_samples, NULL, sc->buf_num, kBufLen);
+    const long long returned_ms = now_ms();
+    if (read_counter(&g_second_started)) {
+        /* the first reader let go of the device: the second one goes on from its wedge check */
+        out.second_reader_held = read_counter(&g_second_held);
+        pthread_mutex_lock(&g_mu);
+        g_second_held = 2;
+        pthread_mutex_unlock(&g_mu);
+        (void)pthread_join(g_second_reader, NULL);
+        out.second_reader_rc = read_counter(&g_second_rc);
+        pthread_mutex_lock(&g_mu);
+        g_second_started = 0;
+        g_second_go = 0;
+        g_second_held = 0;
+        g_second_rc = 1;
+        pthread_mutex_unlock(&g_mu);
+    }
+    out.wedged = rtlsdr_is_wedged(&dev);
+    /* A wedged device takes no further USB I/O: a second run refuses at once, without a submission or a control
+     * request. (Close, which keeps such a device, is VENDORED_LIBRTLSDR_REAL_LIBUSB's: the device is static here.) */
+    if (rtlsdr_is_wedged(&dev)) {
+        const int submits = read_counter(&g_submits);
+        const int teardown = read_counter(&g_teardown_calls);
+        out.second_rc = rtlsdr_read_async(&dev, on_samples, NULL, sc->buf_num, kBufLen);
+        out.cancel_rc = rtlsdr_cancel_async(&dev);
+        out.io_after_wedge = read_counter(&g_submits) - submits + read_counter(&g_teardown_calls) - teardown;
+    }
 
-    /* Stop delivering; whatever is still queued was in flight when the reader returned, and goes without a callback. */
+    /* Stop delivering; whatever is still queued was in flight when the reader returned. */
+    struct libusb_transfer* late[kMaxQueued];
+    int late_count = 0;
     pthread_mutex_lock(&g_deliver_mu);
     pthread_mutex_lock(&g_mu);
     g_active = 0;
     g_sc = &g_idle;
     out.left_in_flight = g_queued;
+    for (int i = 0; i < g_queued; ++i) {
+        late[late_count++] = g_queue[i].transfer;
+    }
     g_queued = 0;
+    const int samples_before_late = g_samples;
+    const int submits_before_late = g_submits;
+    pthread_mutex_unlock(&g_mu);
+    pthread_mutex_unlock(&g_deliver_mu);
+
+    /* A wedged device's transfers are kept, and libusb may still call one back after the reader returned (a stock
+     * libusb, with no retirement, keeps polling its descriptor): the callback must deliver nothing and resubmit
+     * nothing. */
+    if (out.wedged) {
+        for (int i = 0; i < late_count; ++i) {
+            late[i]->status = LIBUSB_TRANSFER_COMPLETED;
+            late[i]->actual_length = late[i]->length;
+            late[i]->callback(late[i]);
+        }
+    }
+
+    pthread_mutex_lock(&g_deliver_mu);
+    pthread_mutex_lock(&g_mu);
+    out.late_samples = g_samples - samples_before_late;
+    out.late_submits = g_submits - submits_before_late;
     out.dev_lost = dev.dev_lost;
     out.status = (int)dev.async_status;
     out.arrays_freed = dev.xfer == NULL && dev.xfer_buf == NULL;
@@ -752,6 +996,10 @@ run_case(const struct scenario* sc) {
     out.cancelled_callbacks = g_cancelled_callbacks;
     out.samples = g_samples;
     out.use_zerocopy = dev.use_zerocopy;
+    out.no_xfer_left = dev.no_xfer_left;
+    out.retire_calls = g_retire_calls;
+    out.interrupt_calls = g_interrupt_calls;
+    out.ms_after_cancel = g_cancel_ms ? returned_ms - g_cancel_ms : -1;
     for (int i = 0; i < g_quarantined_count; ++i) {
         free(g_quarantined[i]);
     }
@@ -794,6 +1042,7 @@ expect_clean_exit(const char* name, const struct outcome* out) {
     expect(name, out->live == 0, "every block released", out);
     expect(name, out->arrays_freed, "transfer and buffer arrays released", out);
     expect(name, out->status == RTLSDR_INACTIVE, "back to inactive", out);
+    expect(name, out->interrupt_calls == 0, "no libusb wake from the cancel, which takes no lock", out);
 }
 
 static struct scenario
@@ -806,19 +1055,27 @@ base_scenario(const char* name, uint32_t buf_num) {
     sc.refuse_resubmit_after = -1;
     sc.refuse_submit_index = -1;
     sc.no_device_at = -1;
+    sc.no_device_resubmit_after = -1;
     return sc;
 }
 
 /* One bad completion in seven (STALL, ERROR, OVERFLOW in turn), none of which the reader resubmits: all 16 transfers
- * are gone after 112 completions, and with nothing left to complete the reader reports a lost device. ERROR alone
- * never reaches the 16 consecutive errors that upstream's own check counts. */
+ * are gone after 112 completions, and with nothing left to complete the reader returns -1. ERROR alone never reaches
+ * the 16 consecutive errors that upstream's own check counts, so the device is not marked lost (on Windows, where
+ * upstream counts no errors, the first ERROR marks it lost). */
 static void
 depletes_to_minus_one(void) {
     struct scenario sc = base_scenario("depletes_to_minus_one", 16);
     sc.fail_every = 7;
     const struct outcome out = run_case(&sc);
     expect(sc.name, out.rc == -1, "rc == -1", &out);
+#ifdef _WIN32
     expect(sc.name, out.dev_lost == 1, "device lost", &out);
+#else
+    /* No transfer left is not a lost device: the dongle is still there, and close must still power it down. */
+    expect(sc.name, out.dev_lost == 0, "device not marked lost", &out);
+    expect(sc.name, out.no_xfer_left == 1, "no transfer left", &out);
+#endif
 #ifndef _WIN32
     /* Upstream's Windows build has no error count: its first failed completion marks the device lost, and how many
      * completions come in before the reader sees that depends on timing. */
@@ -848,7 +1105,8 @@ failed_resubmit_counts(void) {
     sc.refuse_resubmit_after = 30;
     const struct outcome out = run_case(&sc);
     expect(sc.name, out.rc == -1, "rc == -1", &out);
-    expect(sc.name, out.dev_lost == 1, "device lost", &out);
+    expect(sc.name, out.dev_lost == 0, "device not marked lost", &out);
+    expect(sc.name, out.no_xfer_left == 1, "no transfer left", &out);
     expect(sc.name, out.refused_resubmits == 16, "each transfer's resubmission refused once", &out);
     expect_clean_exit(sc.name, &out);
 }
@@ -954,6 +1212,167 @@ error_during_initial_submission_on_other_thread(void) {
     expect_clean_exit(sc.name, &out);
 }
 
+/* A resubmission refused with NO_DEVICE: the dongle is gone, so the device is marked lost (not merely out of
+ * transfers), and the reader drains what is still out. */
+static void
+no_device_resubmit_marks_lost(void) {
+    struct scenario sc = base_scenario("no_device_resubmit_marks_lost", 8);
+    sc.no_device_resubmit_after = 30;
+    sc.cancel_delay_ms = 20;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.rc == -1, "rc == -1", &out);
+    expect(sc.name, out.dev_lost == 1, "device lost", &out);
+    expect(sc.name, out.no_xfer_left == 0, "not taken for an empty pool", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* What a wedged reader leaves: -ETIMEDOUT, the device marked wedged and its handle retired, nothing freed (the lost
+ * transfer is still libusb's), inactive again, and no further USB I/O: a second run refuses at once and a cancel finds
+ * nothing running. */
+static void
+expect_wedged_exit(const char* name, const struct outcome* out) {
+    expect(name, out->rc == -ETIMEDOUT, "rc == -ETIMEDOUT", out);
+    expect(name, !out->forced_cancel, "the reader returned by itself", out);
+    expect(name, out->wedged == 1, "device wedged", out);
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    expect(name, out->retire_calls >= 1, "libusb handle retired", out);
+#else
+    expect(name, out->retire_calls == 0, "no retirement asked of a stock libusb", out);
+#endif
+    expect(name, out->late_samples == 0 && out->late_submits == 0,
+           "a late callback after the wedge delivers and resubmits nothing", out);
+    expect(name, out->early_transfer_frees == 0, "no transfer freed before its callback", out);
+    expect(name, out->early_buffer_frees == 0, "no buffer freed before its transfer's callback", out);
+    expect(name, !out->arrays_freed && out->live > 0, "transfers and buffers kept", out);
+    expect(name, out->status == RTLSDR_INACTIVE, "back to inactive", out);
+    expect(name, out->second_rc == -ETIMEDOUT, "a second run refused at once", out);
+    expect(name, out->cancel_rc == -2, "nothing to cancel", out);
+    expect(name, out->io_after_wedge == 0, "no USB I/O once wedged", out);
+    expect(name, out->interrupt_calls == 0, "no libusb wake from the cancel, which takes no lock", out);
+}
+
+/* A stop while streaming, and one cancelled transfer never comes back (usbfs dropped its completion). The drain gives
+ * up RTLSDR_DRAIN_TIMEOUT_MS after the stop instead of waiting forever. */
+static void
+lost_completion_on_stop_wedges(void) {
+    struct scenario sc = base_scenario("lost_completion_on_stop_wedges", 8);
+    sc.cancel_after_samples = 20;
+    sc.cancel_delay_ms = 20;
+    sc.lose_first_cancelled = 1;
+    const struct outcome out = run_case(&sc);
+    expect_wedged_exit(sc.name, &out);
+    expect(sc.name, out.left_in_flight == 1, "the lost transfer is still in flight", &out);
+    expect(sc.name, out.ms_after_cancel >= RTLSDR_DRAIN_TIMEOUT_MS - 50, "the drain waited out its deadline", &out);
+    expect(sc.name, out.ms_after_cancel < RTLSDR_DRAIN_TIMEOUT_MS + 2000, "the drain ended near its deadline", &out);
+}
+
+/* A second reader passes its wedge check while the first one drains, and claims the device only after the first one
+ * wedged it and let go: the wedge must hold at the claim. The second reader returns -ETIMEDOUT without touching the
+ * kept transfers and buffers (another buffer count would walk past them), and nothing is freed. */
+static void
+second_reader_after_wedge(void) {
+    struct scenario sc = base_scenario("second_reader_after_wedge", 8);
+    sc.cancel_after_samples = 20;
+    sc.cancel_delay_ms = 20;
+    sc.lose_first_cancelled = 1;
+    sc.second_reader_at_cancel = 1;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.second_reader_held, "the second reader was held between its wedge check and its claim", &out);
+    expect(sc.name, out.second_reader_rc == -ETIMEDOUT, "the second reader returns -ETIMEDOUT", &out);
+    expect_wedged_exit(sc.name, &out);
+    expect(sc.name, out.left_in_flight == 1, "the lost transfer is still in flight", &out);
+}
+
+/* An event poll fails while streaming, then a cancelled transfer never comes back: the wedge takes precedence over the
+ * stream's first error. */
+static void
+events_error_then_lost_completion(void) {
+    struct scenario sc = base_scenario("events_error_then_lost_completion", 8);
+    sc.events_error = LIBUSB_ERROR_PIPE;
+    sc.cancel_delay_ms = 20;
+    sc.lose_first_cancelled = 1;
+    const struct outcome out = run_case(&sc);
+    expect_wedged_exit(sc.name, &out);
+}
+
+/* A control transfer on another thread missed its deadline while streaming, and libusb retired the handle: no bulk
+ * completion comes back any more, and the reader must leave its loop by itself and keep everything. */
+static void
+retired_handle_ends_stream(void) {
+    struct scenario sc = base_scenario("retired_handle_ends_stream", 8);
+    sc.retire_after_samples = 20;
+    const struct outcome out = run_case(&sc);
+    expect_wedged_exit(sc.name, &out);
+    expect(sc.name, out.left_in_flight == 8, "every transfer still in flight", &out);
+}
+
+/* The open receiver's string descriptors: a healthy device gets all three requests; one that a drain wedges during
+ * the manufacturer request (on another thread) gets no product or serial request, and the call reports the wedge. */
+static void
+string_reads_case(void) {
+    const char* name = "string_reads_case";
+    static rtlsdr_dev_t dev;
+    static char fake_ctx;
+    static char fake_handle;
+    for (int wedge = 0; wedge < 2; ++wedge) {
+        DSD_MEMSET(&dev, 0, sizeof(dev));
+        dev.ctx = (libusb_context*)(void*)&fake_ctx;
+        dev.devh = (libusb_device_handle*)(void*)&fake_handle;
+        g_dev = &dev;
+        pthread_mutex_lock(&g_mu);
+        g_string_reads = 0;
+        g_wedge_at_first_string = wedge;
+        pthread_mutex_unlock(&g_mu);
+        char manufact[256];
+        char product[256];
+        char serial[256];
+        const int rc = rtlsdr_get_usb_strings(&dev, manufact, product, serial);
+        const int reads = read_counter(&g_string_reads);
+        if (wedge) {
+            if (rc != -ETIMEDOUT || reads != 1) {
+                g_failures++;
+                DSD_FPRINTF(stderr,
+                            "FAIL %s: a wedge met at the first request: rc=%d, %d requests (want -ETIMEDOUT, 1)\n",
+                            name, rc, reads);
+            }
+        } else if (rc != 0 || reads != 3) {
+            g_failures++;
+            DSD_FPRINTF(stderr, "FAIL %s: a healthy device: rc=%d, %d requests (want 0, 3)\n", name, rc, reads);
+        }
+    }
+    pthread_mutex_lock(&g_mu);
+    g_wedge_at_first_string = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+#ifndef _WIN32
+/* The stop comes from a signal handler on the reader's own thread, inside the sample callback: the cancel must work
+ * there, with no lock and no libusb call (a signal that lands while the thread holds a libusb lock would otherwise
+ * deadlock it). */
+static void
+cancel_from_signal_handler(void) {
+    struct sigaction sa;
+    struct sigaction old;
+    DSD_MEMSET(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_cancel_signal;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGUSR1, &sa, &old) != 0) {
+        abort();
+    }
+    struct scenario sc = base_scenario("cancel_from_signal_handler", 8);
+    sc.cancel_after_samples = 20;
+    sc.cancel_delay_ms = 20;
+    sc.cancel_from_signal = 1;
+    g_signal_cancel_rc = 1;
+    const struct outcome out = run_case(&sc);
+    (void)sigaction(SIGUSR1, &old, NULL);
+    expect(sc.name, g_signal_cancel_rc == 0, "the handler's cancel took", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect(sc.name, out.submits == out.submits_at_cancel, "no submission after the stop", &out);
+    expect_clean_exit(sc.name, &out);
+}
+#endif
+
 int
 main(void) {
 #ifdef _WIN32
@@ -979,6 +1398,23 @@ main(void) {
     events_error_keeps_first_error(LIBUSB_ERROR_IO);
     events_error_keeps_first_error(LIBUSB_ERROR_PIPE);
     error_during_initial_submission_on_other_thread();
+    no_device_resubmit_marks_lost();
+    lost_completion_on_stop_wedges();
+    events_error_then_lost_completion();
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    const int retiring_libusb = 1;
+#else
+    const int retiring_libusb = 0;
+#endif
+    if (retiring_libusb) { /* with a stock libusb nothing retires a handle */
+        retired_handle_ends_stream();
+        /* the wedge check asks libusb, where the second reader is held */
+        second_reader_after_wedge();
+    }
+#ifndef _WIN32
+    cancel_from_signal_handler();
+#endif
+    string_reads_case();
 
     pthread_mutex_lock(&g_mu);
     g_quit = 1;

@@ -24,9 +24,10 @@
 set(DSD_NEO_PATCH_SERIES
     0002-librtlsdr-check-async-buffer-allocation.patch
     0003-librtlsdr-account-for-every-transfer.patch
+    0004-librtlsdr-bound-the-transfer-drain.patch
 )
 set(DSD_NEO_PATCH_SERIES_SHA256
-    421834f26123a101d5722461b1ea482bf5ef4ae316b75c8cbea1139a02df5d3d
+    4326ea8cb60a20daee6d993bcd3fcac8dec594c5494e928c24ed6077f6505852
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

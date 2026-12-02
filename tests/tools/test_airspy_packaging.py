@@ -32,6 +32,31 @@ UPSTREAM_HASHES = {
     "iqconverter_int16.c": "2c8b60fee70c5817338971ad6ffdb2a4eb61a2f272816dfc55459d4da6f4195a",
     "iqconverter_int16.h": "7fabb42ce4a40c2cf6df589a146029fd591c5de97ba595d45c54e909546296a5",
 }
+# SHA256 of the libusb v1.0.30 files the vendored android/third_party/libusb tree holds (its config.h is upstream's
+# android/config.h). The vendored tree is that snapshot with the android/third_party/patches/*-libusb-*.patch series
+# applied (paths from the libusb root).
+LIBUSB_UPSTREAM_HASHES = {
+    "AUTHORS": "27fd82b016838197d5276ba98d2187ed5a1ad0e171767322f356f0a9f6395941",
+    "android/config.h": "3ecaf0bf1970b4ff2e67e60cb604529666800785038f3630d102fff927d9ca46",
+    "COPYING": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a",
+    "libusb/core.c": "33db091fdf75b690f9c5daf65ca8e3124978e897c2824d97fbc97567afea1d7b",
+    "libusb/descriptor.c": "4e80077f28a033ba07befceac0347a64ea0e23c34c93b96cfaf8b188d69e401d",
+    "libusb/hotplug.c": "7cf1e723dbae5427dd93fe8419d8efa3f3502d6def30a763b8c210e9780529fb",
+    "libusb/io.c": "c83a9e14b9ff8b9566e42d23d1e90c919e223fd1e04721c5ca1a3aff13239a3d",
+    "libusb/libusb.h": "a61260ab145b051b86df2b0575956f01810190abe2c7df6aca831c33bdc8082c",
+    "libusb/libusbi.h": "cc234f9532988e492459b877cfd2e5e90704555a2a0a5310ee4add39627c7ed9",
+    "libusb/os/events_posix.c": "aabddcc6ca86faba726ca87862eef9fc5d3b3168faef99c5be22827ac5b66ec0",
+    "libusb/os/events_posix.h": "f93e407eddc235375aace26fd17065e297cd963e60602002a6c100214a300b1b",
+    "libusb/os/linux_netlink.c": "6ad9b928501ad36dd9fffdbe713a9cdd9d4533b8324190bd060001528d8374f0",
+    "libusb/os/linux_usbfs.c": "ac4401cec575cc2f12b71377cced5e5943e72366eedeffbe42e951134b26bd54",
+    "libusb/os/linux_usbfs.h": "a5deb9f3d62c1ec8fdeb9fa95717cb9d0717fdf1758aa2dad629e82906a3738e",
+    "libusb/os/threads_posix.c": "779daa724575cd82c607563c9fe396b53d6f20c6a512444661e29ac30b82210a",
+    "libusb/os/threads_posix.h": "a85fbf402195885a8b0484b881b27ad56e22059655e86cf101d67b40fe1ff261",
+    "libusb/strerror.c": "17ee9b6cf5b07b39adce9806339799a5085fde8c5f17ed86af324b856ca7d1ec",
+    "libusb/sync.c": "3bf6e788084956a3226933580f2cb2957c2de9e0a2ebeeec1a26e6c7529bfa68",
+    "libusb/version.h": "8ef05de838404213f63f3a27a073aee0e2bc072dc4415734772e756d34def7f8",
+    "libusb/version_nano.h": "243da8ad18f946e4ee896b296ac56834bf6b50c6211af1b62603483b60f58d50",
+}
 # SHA256 of upstream libairspy/LICENSE.md, which the vendored LICENSE ends with verbatim.
 UPSTREAM_LICENSE_MD = "dc49b4210fb03af14b881f8f6fdea053446c28181854ed3712e2e5e73fb0f10c"
 COPYRIGHT_HOLDERS = ("Michael Ossmann", "Jared Boone", "Youssef Touil", "Benjamin Vernoux", "Ian Gilmour")
@@ -75,6 +100,24 @@ class AirspyPackaging(unittest.TestCase):
         """Makes @p path the top of a Git work tree, as tools/fetch-pinned-git.sh leaves a checkout."""
         self.assert_success(run(["git", "init", "-q", str(path)]))
 
+    def test_t15_vendored_libusb_is_upstream_with_its_series(self):
+        """Reverting the libusb series from the vendored tree gives the v1.0.30 files back, byte for byte."""
+        vendor = ROOT / "android/third_party/libusb"
+        upstream = self.work / "libusb"
+        for name in LIBUSB_UPSTREAM_HASHES:
+            source = vendor / ("config.h" if name == "android/config.h" else name)
+            (upstream / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, upstream / name)
+        self.assertEqual(sorted(str(path.relative_to(vendor)) for path in vendor.rglob("*") if path.is_file()),
+                         sorted("config.h" if name == "android/config.h" else name for name in LIBUSB_UPSTREAM_HASHES))
+        series = sorted(PATCHES.glob("*-libusb-*.patch"))
+        self.assertEqual([path.name for path in series], ["0001-libusb-bound-the-synchronous-control-wait.patch"])
+        for path in reversed(series):
+            self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(path)], cwd=upstream))
+        for name, digest in LIBUSB_UPSTREAM_HASHES.items():
+            with self.subTest(file=name):
+                self.assertEqual(hashlib.sha256((upstream / name).read_bytes()).hexdigest(), digest)
+
     def upstream_librtlsdr_from_vendored(self):
         """Rebuild upstream librtlsdr's reader and header by reverting the Android series from the vendored tree."""
         vendor = ROOT / "android/third_party/librtlsdr"
@@ -95,7 +138,7 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual((airspy_src / "airspy.c").read_bytes(),
                          (ROOT / "android/third_party/libairspy/airspy.c").read_bytes())
 
-        # The desktop librtlsdr is the vendored one without 0001's Android-only open path.
+        # The desktop librtlsdr is the vendored one without the Android-only open path: 0005, then 0001, reverted.
         rtlsdr = self.upstream_librtlsdr_from_vendored()
         self.git_tree(rtlsdr)
         self.assert_success(run([str(USB_PATCHES), "apply", "librtlsdr", str(rtlsdr)]))
@@ -103,22 +146,29 @@ class AirspyPackaging(unittest.TestCase):
         for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
             (expected / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "android/third_party/librtlsdr" / name, expected / name)
-        self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i",
-                                 str(PATCHES / "0001-librtlsdr-add-rtlsdr_open_fd.patch")], cwd=expected))
-        self.assertEqual((rtlsdr / "src/librtlsdr.c").read_bytes(), (expected / "src/librtlsdr.c").read_bytes())
+        for android_only in ("0005-librtlsdr-report-a-wedge-while-opening.patch",
+                             "0001-librtlsdr-add-rtlsdr_open_fd.patch"):
+            self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(PATCHES / android_only)],
+                                    cwd=expected))
+        for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
+            self.assertEqual((rtlsdr / name).read_bytes(), (expected / name).read_bytes(), name)
 
         series = run([str(USB_PATCHES), "series", "librtlsdr"])
         self.assert_success(series)
         self.assertEqual(series.stdout.split(), ["0002-librtlsdr-check-async-buffer-allocation.patch",
-                                                 "0003-librtlsdr-account-for-every-transfer.patch"])
+                                                 "0003-librtlsdr-account-for-every-transfer.patch",
+                                                 "0004-librtlsdr-bound-the-transfer-drain.patch"])
         digest = run([str(USB_PATCHES), "digest", "librtlsdr"])
         self.assert_success(digest)
         joined = b"".join((PATCHES / name).read_bytes() for name in series.stdout.split())
         self.assertEqual(digest.stdout.strip(), hashlib.sha256(joined).hexdigest())
 
     def test_t15_patches_are_portable_and_keep_their_notices(self):
-        for name in ("0001-libairspy-wait-for-cancelled-transfers.patch",
-                     "0003-librtlsdr-account-for-every-transfer.patch"):
+        # The first patch of each series brings the atomics shim; the next ones extend both of its branches.
+        for name, brings_shim in (("0001-libairspy-wait-for-cancelled-transfers.patch", True),
+                                  ("0002-libairspy-bound-the-transfer-drain.patch", False),
+                                  ("0003-librtlsdr-account-for-every-transfer.patch", True),
+                                  ("0004-librtlsdr-bound-the-transfer-drain.patch", False)):
             with self.subTest(patch=name):
                 added = "\n".join(line for line in (PATCHES / name).read_text().splitlines()
                                   if line.startswith("+"))
@@ -127,10 +177,14 @@ class AirspyPackaging(unittest.TestCase):
                 self.assertNotIn("_Atomic", added)
                 self.assertIn("#if defined(_MSC_VER)", added)
                 self.assertIn("Interlocked", added)
-                self.assertIn("#include <stdatomic.h>", added)
+                self.assertEqual("#include <stdatomic.h>" in added, brings_shim)
         # Only additions: the upstream licence headers stay as they are.
         for name, notice in (("0001-libairspy-wait-for-cancelled-transfers.patch", "All rights reserved."),
-                             ("0003-librtlsdr-account-for-every-transfer.patch", "GNU General Public License")):
+                             ("0002-libairspy-bound-the-transfer-drain.patch", "All rights reserved."),
+                             ("0003-librtlsdr-account-for-every-transfer.patch", "GNU General Public License"),
+                             ("0004-librtlsdr-bound-the-transfer-drain.patch", "GNU General Public License"),
+                             ("0005-librtlsdr-report-a-wedge-while-opening.patch", "GNU General Public License"),
+                             ("0001-libusb-bound-the-synchronous-control-wait.patch", "GNU")):
             removed = [line for line in (PATCHES / name).read_text().splitlines()
                        if line.startswith("-") and not line.startswith("---")]
             self.assertFalse(any(notice in line for line in removed), name)
@@ -483,8 +537,11 @@ class AirspyPackaging(unittest.TestCase):
                 self.assert_success(run(command, cwd=self.work))
         # A port that stops applying the series is a hard failure that --fix leaves alone.
         portfile = self.work / "vcpkg-ports/airspy/portfile.cmake"
-        portfile.write_text(portfile.read_text().replace("set(DSD_NEO_PATCH_SERIES 0001-",
-                                                         "set(DSD_NEO_PATCH_SERIES 0009-"))
+        port_text = portfile.read_text()
+        broken = port_text.replace("    0001-libairspy-wait-for-cancelled-transfers.patch\n",
+                                   "    0009-libairspy-wait-for-cancelled-transfers.patch\n")
+        self.assertNotEqual(broken, port_text)
+        portfile.write_text(broken)
         for args in ([], ["--fix"]):
             rejected = run(command + args, cwd=self.work)
             self.assertEqual(rejected.returncode, 1, rejected.stdout)

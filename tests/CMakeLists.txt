@@ -22027,6 +22027,26 @@ if(DSD_HAS_RADIO)
     )
     set_tests_properties(IO_RTL_USB_FD_RECOVERY PROPERTIES TIMEOUT 120)
 
+    # #963: an RTL-SDR whose USB transfers stop completing, over the fake dongle, its reader seam and the descriptor
+    # seams: controls closed from a stop's latch and a retry loop that stops there, the stop latch tied to its session,
+    # the wedge recorded once wherever it is seen first, the connection retired and owing a reset, the session ending,
+    # no in-place recovery, and the USB scheduling role on the reader thread.
+    add_executable(dsd-neo_test_io_rtl_usb_wedge io/test_io_rtl_usb_wedge.cpp)
+    target_include_directories(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+    )
+    target_compile_definitions(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    )
+    target_link_libraries(
+        dsd-neo_test_io_rtl_usb_wedge
+        PRIVATE dsd-neo_io_radio_private_test_support dsd-neo_core ${LIBS}
+    )
+    add_test(NAME IO_RTL_USB_WEDGE COMMAND dsd-neo_test_io_rtl_usb_wedge)
+    set_tests_properties(IO_RTL_USB_WEDGE PROPERTIES TIMEOUT 120)
+
     # Issue #782 D3: a retune writes only the capture settings that changed. The stream's
     # programming on a whole fake dongle: same-rate hops write the frequency alone and run the
     # rate read back, a quantized rate or a nearest gain is never rewritten, a changed rate is
@@ -22265,11 +22285,21 @@ set(DSD_TEST_DESKTOP_USB_SOURCES
     "Patched desktop libairspy and librtlsdr sources (tools/usb_dependency_patches.sh fetch-all)"
 )
 
+# The optional fifth argument, STOCK, builds the sources against io/stock_libusb first: the vendored libusb header
+# without the retirement extension, as a desktop release's vcpkg or system libusb has it.
 function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
     string(TOUPPER "${kind}" _kind_upper)
     set(_libusb_include
         "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
     )
+    set(_stock_definitions "")
+    if(ARGC GREATER 4 AND "${ARGV4}" STREQUAL "STOCK")
+        list(
+            PREPEND _libusb_include
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb"
+        )
+        set(_stock_definitions DSD_TEST_STOCK_LIBUSB)
+    endif()
 
     # The tuner drivers stay in upstream style, built without the project
     # warnings as android/third_party/CMakeLists.txt builds them.
@@ -22300,11 +22330,13 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
             PRIVATE
                 rtlsdr_STATIC
                 "DSD_TEST_LIBRTLSDR_SOURCE=\"${rtlsdr_root}/src/librtlsdr.c\""
+                ${_stock_definitions}
         )
         target_link_libraries(
             ${_target}
             PRIVATE
                 ${_tuners}
+                dsd-neo_runtime
                 dsd-neo_platform
                 ${threads}
                 ${DSD_NEO_TEST_MATH_LIB}
@@ -22329,15 +22361,270 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
     )
     target_compile_definitions(
         ${_target}
-        PRIVATE "DSD_TEST_LIBAIRSPY_SOURCE=\"${airspy_src}\""
+        PRIVATE
+            "DSD_TEST_LIBAIRSPY_SOURCE=\"${airspy_src}\""
+            ${_stock_definitions}
     )
-    target_link_libraries(${_target} PRIVATE dsd-neo_platform ${threads})
+    target_link_libraries(
+        ${_target}
+        PRIVATE dsd-neo_runtime dsd-neo_platform ${threads}
+    )
     add_test(NAME ${_kind_upper}_LIBAIRSPY_TRANSFERS COMMAND ${_target})
     set_tests_properties(
         ${_kind_upper}_LIBAIRSPY_TRANSFERS
         PROPERTIES TIMEOUT 120
     )
+
+    if(NOT TARGET dsd-neo_test_host_libusb)
+        return()
+    endif()
+
+    # The same sources as libraries on the real libusb core (see dsd-neo_test_host_libusb below), kept in upstream
+    # style and built without the project warnings, as android/third_party/CMakeLists.txt builds them.
+    set(_rtlsdr_lib dsd-neo_test_${kind}_rtlsdr_on_libusb)
+    add_library(${_rtlsdr_lib} STATIC ${rtlsdr_root}/src/librtlsdr.c)
+    # link_libraries() above sets both of these, and the interface would carry the warnings to whatever links it.
+    set_target_properties(
+        ${_rtlsdr_lib}
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        ${_rtlsdr_lib}
+        SYSTEM
+        PUBLIC ${rtlsdr_root}/include ${_libusb_include}
+    )
+    target_compile_definitions(
+        ${_rtlsdr_lib}
+        PUBLIC rtlsdr_STATIC ${_dsd_neo_usb_wedge_timing}
+    )
+    target_link_libraries(
+        ${_rtlsdr_lib}
+        PUBLIC dsd-neo_test_host_libusb
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    set(_airspy_lib dsd-neo_test_${kind}_airspy_on_libusb)
+    add_library(
+        ${_airspy_lib}
+        STATIC
+        ${airspy_src}
+        ${_airspy_dir}/iqconverter_float.c
+        ${_airspy_dir}/iqconverter_int16.c
+    )
+    set_target_properties(
+        ${_airspy_lib}
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        ${_airspy_lib}
+        SYSTEM
+        PUBLIC ${_airspy_dir} ${_libusb_include}
+    )
+    target_compile_definitions(
+        ${_airspy_lib}
+        PUBLIC ${_dsd_neo_usb_wedge_timing}
+    )
+    target_link_libraries(
+        ${_airspy_lib}
+        PUBLIC dsd-neo_test_host_libusb ${threads} m
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    foreach(_lib librtlsdr libairspy)
+        string(TOUPPER "${_lib}" _lib_upper)
+        set(_target dsd-neo_test_${kind}_${_lib}_real_libusb)
+        add_executable(${_target} io/test_vendored_${_lib}_real_libusb.c)
+        if(_lib STREQUAL "librtlsdr")
+            # The tuner drivers here, not on the library: their interface carries the project warnings.
+            target_link_libraries(${_target} PRIVATE ${_rtlsdr_lib} ${_tuners})
+        else()
+            target_link_libraries(${_target} PRIVATE ${_airspy_lib})
+        endif()
+        target_compile_definitions(${_target} PRIVATE ${_stock_definitions})
+        target_link_libraries(
+            ${_target}
+            PRIVATE
+                dsd-neo_test_host_libusb
+                dsd-neo_runtime
+                dsd-neo_platform
+                ${threads}
+        )
+        add_test(
+            NAME ${_kind_upper}_${_lib_upper}_REAL_LIBUSB
+            COMMAND ${_target}
+        )
+        set_tests_properties(
+            ${_kind_upper}_${_lib_upper}_REAL_LIBUSB
+            PROPERTIES TIMEOUT 180
+        )
+    endforeach()
 endfunction()
+
+# The vendored libusb core (android/third_party/libusb, with its retirement patch) for the host, with the test OS
+# backend io/usb_test_backend.c in place of linux_usbfs.c: it lists an RTL2832U and an Airspy and lets a case lose,
+# hold or delay a transfer's completion. The core runs on the POSIX event and thread shims, as on Android, so this is
+# Linux only. The deadlines are shortened so a lost completion ends a case in about a second.
+set(_dsd_neo_usb_wedge_timing
+    LIBUSB_SYNC_CONTROL_GRACE_MS=400
+    LIBUSB_SYNC_CONTROL_LATE_MS=300
+    RTLSDR_DRAIN_TIMEOUT_MS=1500
+    RTLSDR_DRAIN_LATE_MS=300
+    AIRSPY_DRAIN_TIMEOUT_MS=1500
+    AIRSPY_DRAIN_LATE_MS=300
+)
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND NOT ANDROID
+    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+)
+    set(_libusb_src "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb")
+
+    # The backend is project code, built with the project warnings; libusb's own headers come in as system headers.
+    add_library(dsd-neo_test_usb_backend OBJECT io/usb_test_backend.c)
+    target_include_directories(
+        dsd-neo_test_usb_backend
+        SYSTEM
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_link_libraries(
+        dsd-neo_test_usb_backend
+        PRIVATE dsd-neo_runtime dsd-neo_platform
+    )
+
+    add_library(
+        dsd-neo_test_host_libusb
+        STATIC
+        ${_libusb_src}/core.c
+        ${_libusb_src}/descriptor.c
+        ${_libusb_src}/hotplug.c
+        ${_libusb_src}/io.c
+        ${_libusb_src}/strerror.c
+        ${_libusb_src}/sync.c
+        ${_libusb_src}/os/events_posix.c
+        ${_libusb_src}/os/threads_posix.c
+        $<TARGET_OBJECTS:dsd-neo_test_usb_backend>
+    )
+    # link_libraries() above sets both of these, and the interface would carry the warnings to whatever links it.
+    set_target_properties(
+        dsd-neo_test_host_libusb
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb
+        SYSTEM
+        INTERFACE "${_libusb_src}"
+    )
+    target_compile_definitions(
+        dsd-neo_test_host_libusb
+        PUBLIC ${_dsd_neo_usb_wedge_timing}
+    )
+    # The backend's objects call the runtime clock and dsd-neo_platform; every executable links both after this library
+    # (linked here, they would bring the project warnings to the upstream sources that build on this one).
+    target_link_libraries(
+        dsd-neo_test_host_libusb
+        PUBLIC Threads::Threads
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    add_executable(
+        dsd-neo_test_vendored_libusb_retire
+        io/test_vendored_libusb_retire.c
+    )
+    target_link_libraries(
+        dsd-neo_test_vendored_libusb_retire
+        PRIVATE dsd-neo_test_host_libusb dsd-neo_runtime dsd-neo_platform
+    )
+    add_test(
+        NAME VENDORED_LIBUSB_RETIRE
+        COMMAND dsd-neo_test_vendored_libusb_retire
+    )
+    set_tests_properties(VENDORED_LIBUSB_RETIRE PROPERTIES TIMEOUT 120)
+
+    # The vendored core again, with its real Linux usbfs backend: linux_usbfs.c's ioctl() calls go to the scripted
+    # usbfs in the test, over a memfd that holds the device's descriptors, so a URB of a retired handle can be reaped
+    # through another handle on the same file.
+    add_library(
+        dsd-neo_test_usbfs_backend
+        OBJECT
+        ${_libusb_src}/os/linux_usbfs.c
+        ${_libusb_src}/os/linux_netlink.c
+    )
+    set_target_properties(
+        dsd-neo_test_usbfs_backend
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_usbfs_backend
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_compile_definitions(
+        dsd-neo_test_usbfs_backend
+        PRIVATE ioctl=dsd_test_usbfs_ioctl
+    )
+    target_link_libraries(dsd-neo_test_usbfs_backend PRIVATE dsd-neo_sanitizers)
+
+    add_library(
+        dsd-neo_test_host_libusb_usbfs
+        STATIC
+        ${_libusb_src}/core.c
+        ${_libusb_src}/descriptor.c
+        ${_libusb_src}/hotplug.c
+        ${_libusb_src}/io.c
+        ${_libusb_src}/strerror.c
+        ${_libusb_src}/sync.c
+        ${_libusb_src}/os/events_posix.c
+        ${_libusb_src}/os/threads_posix.c
+        $<TARGET_OBJECTS:dsd-neo_test_usbfs_backend>
+    )
+    set_target_properties(
+        dsd-neo_test_host_libusb_usbfs
+        PROPERTIES LINK_LIBRARIES "" INTERFACE_LINK_LIBRARIES ""
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb_usbfs
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/io/host_libusb"
+            "${_libusb_src}"
+            "${_libusb_src}/os"
+    )
+    target_include_directories(
+        dsd-neo_test_host_libusb_usbfs
+        SYSTEM
+        INTERFACE "${_libusb_src}"
+    )
+    target_link_libraries(
+        dsd-neo_test_host_libusb_usbfs
+        PUBLIC Threads::Threads
+        PRIVATE dsd-neo_sanitizers
+    )
+
+    add_executable(
+        dsd-neo_test_vendored_libusb_usbfs_retired
+        io/test_vendored_libusb_usbfs_retired.c
+    )
+    target_link_libraries(
+        dsd-neo_test_vendored_libusb_usbfs_retired
+        PRIVATE dsd-neo_test_host_libusb_usbfs dsd-neo_platform
+    )
+    add_test(
+        NAME VENDORED_LIBUSB_USBFS_RETIRED
+        COMMAND dsd-neo_test_vendored_libusb_usbfs_retired
+    )
+    set_tests_properties(VENDORED_LIBUSB_USBFS_RETIRED PROPERTIES TIMEOUT 60)
+endif()
 
 set(_dsd_neo_usb_test_threads "")
 if(NOT ANDROID AND NOT CYGWIN)
@@ -22357,6 +22644,35 @@ if(NOT ANDROID AND NOT CYGWIN)
     endif()
 endif()
 if(_dsd_neo_usb_test_threads)
+    # The stock libusb header of the _STOCK builds: the probe builds against it, and the same probe with an unguarded
+    # reference to a retirement function does not. The test compiles that second form directly (not as a target, so no
+    # analyzer sees a source meant to fail) and expects the poisoned identifier.
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(
+            dsd-neo_test_stock_libusb_probe
+            io/test_stock_libusb_probe.c
+        )
+        target_include_directories(
+            dsd-neo_test_stock_libusb_probe
+            SYSTEM
+            PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb"
+                "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
+        )
+        add_test(
+            NAME STOCK_LIBUSB_HIDES_RETIREMENT
+            COMMAND
+                ${CMAKE_C_COMPILER} -fsyntax-only
+                -DDSD_TEST_STOCK_PROBE_UNGUARDED -isystem
+                "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb" -isystem
+                "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
+                "${CMAKE_CURRENT_SOURCE_DIR}/io/test_stock_libusb_probe.c"
+        )
+        set_tests_properties(
+            STOCK_LIBUSB_HIDES_RETIREMENT
+            PROPERTIES PASS_REGULAR_EXPRESSION "poisoned"
+        )
+    endif()
     dsd_neo_add_usb_library_tests(
         vendored
         "${PROJECT_SOURCE_DIR}/android/third_party/libairspy/airspy.c"
@@ -22385,6 +22701,17 @@ if(_dsd_neo_usb_test_threads)
             "${_desktop_rtlsdr}"
             "${_dsd_neo_usb_test_threads}"
         )
+        # The same desktop sources as a release builds them: against a libusb header without the retirement
+        # extension (the shim needs #include_next).
+        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            dsd_neo_add_usb_library_tests(
+                desktop_stock
+                "${_desktop_airspy}"
+                "${_desktop_rtlsdr}"
+                "${_dsd_neo_usb_test_threads}"
+                STOCK
+            )
+        endif()
     endif()
 elseif(DSD_TEST_DESKTOP_USB_SOURCES)
     message(
@@ -29874,6 +30201,41 @@ add_test(
     NAME IO_AIRSPY_SOURCE_PREFER_LOWEST
     COMMAND dsd-neo_test_io_airspy_source_prefer_lowest
 )
+
+# #963: an Airspy whose USB transfers stop completing, over the SDK double's wedge: recorded once wherever the adapter
+# sees it first (stop, close, a change and its restart, controls, the monitor's poll), no USB write after it, and the
+# stream stopped. The _FD build opens from a published descriptor, as Android does, and retires that connection.
+foreach(_airspy_wedge_kind SERIAL FD)
+    string(TOLOWER "${_airspy_wedge_kind}" _airspy_wedge_lower)
+    set(_airspy_wedge_target
+        dsd-neo_test_io_airspy_source_wedge_${_airspy_wedge_lower}
+    )
+    add_executable(
+        ${_airspy_wedge_target}
+        io/test_io_airspy_source_wedge.cpp
+        io/airspy_sdk_double.cpp
+        ${PROJECT_SOURCE_DIR}/src/io/radio/airspy_source.cpp
+    )
+    target_include_directories(
+        ${_airspy_wedge_target}
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio ${_AIRSPY_TEST_SDK}
+    )
+    target_compile_definitions(${_airspy_wedge_target} PRIVATE USE_AIRSPY)
+    if(_airspy_wedge_kind STREQUAL "FD")
+        target_compile_definitions(
+            ${_airspy_wedge_target}
+            PRIVATE AIRSPY_SOURCE_TEST_OPEN_FD
+        )
+    endif()
+    target_link_libraries(
+        ${_airspy_wedge_target}
+        PRIVATE dsd-neo_runtime dsd-neo_io_iq dsd-neo_platform
+    )
+    add_test(
+        NAME IO_AIRSPY_SOURCE_WEDGE_${_airspy_wedge_kind}
+        COMMAND ${_airspy_wedge_target}
+    )
+endforeach()
 
 # A terminal menu callback named like a libairspy call shadows the SDK in the desktop CLI (#806).
 # The compile-time unit runs wherever the terminal UI and libairspy build. The runtime check builds

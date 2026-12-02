@@ -1231,6 +1231,108 @@ private fun theTakeAsksForADongleNotReadableYet() {
     }
 }
 
+// #963: a session whose receiver stopped completing USB transfers retires its connection. When the session ends the
+// broker replaces it: closes it and opens the same attachment again, with the reset the engine says it owes; the next
+// session then takes the new connection without another reopen.
+private fun aRetiredConnectionIsReplacedWhenTheSessionEnds() {
+    val rig = Rig()
+    rig.connect(rtl())
+    rig.take()
+    val first = rig.usb.opened.single()
+    DsdNative.retired = intArrayOf(first.fileDescriptor, -1)
+    DsdNative.resetOwed = first.fileDescriptor
+    UsbSourceManager.noteSessionEnded()
+    check(rig.usb.opened.size == 2 && first.closed) { "the retired connection is closed and the attachment reopened" }
+    val second = rig.usb.opened.last()
+    check(!second.closed && DsdNative.usbFd == second.fileDescriptor && DsdNative.publishedResetFirst.last()) {
+        "the new descriptor goes to the engine with the reset: ${DsdNative.publishedResetFirst}"
+    }
+    check("usb: RTL2838UHIDIR stopped completing USB transfers; replacing its connection" in DsdNative.diagnostics) {
+        "${DsdNative.diagnostics}"
+    }
+    check(rig.record().optBoolean("ready") && rig.record().optLong("connection") == 2L) { "${rig.record()}" }
+    val taken = rig.take()
+    check(taken.failureKind == "" && taken.connection == 2L && rig.usb.opened.size == 2) {
+        "the next session takes the replacement as it is: $taken"
+    }
+    // Ending a session whose connection is not retired replaces nothing.
+    UsbSourceManager.noteSessionEnded()
+    check(rig.usb.opened.size == 2) { "a usable connection stays" }
+}
+
+// #963: a session configured from the saved settings alone takes the descriptor in the engine without a take here, so
+// sessionsTaken never moved. Its retirement is still found before the next take, which replaces the connection.
+private fun aConfigOnlySessionsRetirementIsReplacedAtTheTake() {
+    val rig = Rig()
+    rig.connect(rtl())
+    val first = rig.usb.opened.single()
+    DsdNative.retired = intArrayOf(first.fileDescriptor, -1)
+    val taken = rig.take()
+    check(taken.failureKind == "" && taken.connection == 2L && first.closed) { "the retired connection is replaced: $taken" }
+    check(DsdNative.usbFd == rig.usb.opened.last().fileDescriptor) { "and the new descriptor published" }
+    check(rig.take().connection == 3L) { "a later session reopens as before" }
+}
+
+// #963: the engine binds a retirement to the connection's publish, not to its number, so a fresh connection the kernel
+// hands the same descriptor number is usable, and the next session takes it without another reopen.
+private fun aFreshConnectionReusingTheNumberIsAccepted() {
+    val rig = Rig()
+    rig.connect(rtl())
+    rig.take()
+    val first = rig.usb.opened.single()
+    DsdNative.retired = intArrayOf(first.fileDescriptor, -1)
+    rig.usb.reuseFd = first.fileDescriptor
+    UsbSourceManager.noteSessionEnded()
+    val second = rig.usb.opened.last()
+    check(rig.usb.opened.size == 2 && second.fileDescriptor == first.fileDescriptor && !second.closed) {
+        "the replacement reuses the number"
+    }
+    val taken = rig.take()
+    check(taken.failureKind == "" && taken.connection == 2L && rig.usb.opened.size == 2) {
+        "the fresh connection is taken as it is: $taken"
+    }
+}
+
+// #963: while the engine still holds the receiver when the session's end is reported, the replacement waits for the
+// next take, which replaces it once the engine let go.
+private fun aRetiredConnectionWaitsForTheEngine() {
+    val rig = Rig()
+    rig.connect(rtl())
+    rig.take()
+    val first = rig.usb.opened.single()
+    DsdNative.retired = intArrayOf(first.fileDescriptor, -1)
+    DsdNative.fdInUse = true
+    UsbSourceManager.noteSessionEnded()
+    check(rig.usb.opened.size == 1 && !first.closed) { "nothing closes under a descriptor the engine holds" }
+    DsdNative.fdInUse = false
+    check(rig.take().connection == 2L && first.closed) { "the take replaces it once the engine let go" }
+}
+
+// #963: an unreadable answer counts as no retirement (the engine refuses a retired connection itself).
+private fun anUnreadableRetirementIsNone() {
+    val rig = Rig()
+    rig.connect(rtl())
+    DsdNative.retired = intArrayOf(rig.usb.opened.single().fileDescriptor, -1)
+    DsdNative.retiredQueryFails = true
+    check(rig.take().connection == 1L && rig.usb.opened.size == 1) { "the first session takes the connection as it is" }
+}
+
+// #963: an Airspy's retired connection is replaced too, with no reset asked (the broker keeps none for an Airspy),
+// and the RTL-SDR slot's answer says nothing about it.
+private fun aRetiredAirspyConnectionIsReplaced() {
+    val rig = Rig()
+    rig.connect(airspy())
+    rig.take("airspy")
+    val first = rig.usb.opened.single()
+    DsdNative.retired = intArrayOf(-1, first.fileDescriptor)
+    UsbSourceManager.noteSessionEnded()
+    check(rig.usb.opened.size == 2 && first.closed) { "the Airspy's retired connection is replaced" }
+    check(DsdNative.airspyFd == rig.usb.opened.last().fileDescriptor) { "and its new descriptor published" }
+    check(DsdNative.publishedResetFirst.isEmpty()) { "an Airspy owes no reset: nothing goes to the RTL-SDR slot" }
+    DsdNative.retired = intArrayOf(rig.usb.opened.last().fileDescriptor, -1)
+    check(rig.take("airspy").connection == 2L) { "the Airspy connection is taken as it is" }
+}
+
 private val CASES = linkedMapOf<String, () -> Unit>(
     "identity" to ::eachPromptHasItsOwnIdentity,
     "expiry" to ::anUnansweredPromptExpiresOnThePoll,
@@ -1290,6 +1392,12 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "reset_owed_late_load" to ::aLateLoadedObligationWaitsForTheEngine,
     "reset_owed_before_load" to ::anObligationBeforeTheLoadIsStored,
     "reset_owed_cleared_before_load" to ::aClearBeforeTheLoadWins,
+    "retired_session_end" to ::aRetiredConnectionIsReplacedWhenTheSessionEnds,
+    "retired_config_only" to ::aConfigOnlySessionsRetirementIsReplacedAtTheTake,
+    "retired_fd_reused" to ::aFreshConnectionReusingTheNumberIsAccepted,
+    "retired_engine_holds" to ::aRetiredConnectionWaitsForTheEngine,
+    "retired_query_fails" to ::anUnreadableRetirementIsNone,
+    "retired_airspy" to ::aRetiredAirspyConnectionIsReplaced,
 )
 
 // Run only inside reset_owed_process, each as its own process.
