@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Licensing review for DSD-neo 2.14.0
+# Licensing review for DSD-neo 2.14.1
 
-Version 2.14.0 carries forward the 2.11.1 findings below. It pins mbelib-neo
+Version 2.14.1 carries forward the 2.11.1 findings below. It pins mbelib-neo
 **2.6.13**, commit `6664f37ee2b405c2af4cb24a0b700dc936eabfd9`, and pffft-neo
 `fd97fd6368c3fbf392b27671140aee0c95d9f587`, also embedded by that mbelib release.
 pffft-neo replaces the PFFFT fork: its contributions are GPL-2.0-or-later and
