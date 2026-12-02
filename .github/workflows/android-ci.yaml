@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y ninja-build ccache
 
       - name: Install the pinned NDK
@@ -213,7 +213,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y \
             build-essential cmake ninja-build ccache pkg-config git \
             libsndfile1-dev libpulse-dev libncurses-dev \
@@ -515,7 +515,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y ninja-build ccache
 
       - name: Set up JDK

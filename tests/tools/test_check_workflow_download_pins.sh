@@ -7,7 +7,8 @@
 # in the image name it inline (a container image cannot read the env file), and
 # the copies drifted from the pin once. It also keeps a job that pulls its
 # container with credentials off pull requests, where Dependabot and forks have
-# no secrets and GitHub rejects the empty ones. The script runs inside a throwaway
+# no secrets and GitHub rejects the empty ones, and it keeps every workflow's
+# apt-get update behind tools/ci_apt_update.sh. The script runs inside a throwaway
 # repository holding the real pins file and one workflow, so each case edits only
 # the workflow.
 set -euo pipefail
@@ -802,6 +803,41 @@ jobs:
           persist-credentials: false
 EOF
 expect_credentials_verdict persist_credentials_only pass
+
+# apt-get update goes through tools/ci_apt_update.sh, which retries a mirror
+# caught part way through a sync; a bare call in any workflow fails the check.
+for bare in "sudo apt-get update" "apt-get  update -q" "sudo apt-get -qq update" \
+  "sudo apt-get -o Acquire::Retries=3 update" "sudo apt update" \
+  "sudo apt-get update && sudo apt-get install -y ripgrep" \
+  $'sudo apt-get -o Acquire::Retries=3 \\\n            update' $'sudo apt-get\\\n            update'; do
+  run_credentials_case bare_apt_update << EOF
+on:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          $bare
+EOF
+  if [[ $rc -eq 0 ]]; then
+    fail "bare apt-get update ('$bare') passed the check"
+  elif ! grep -qF "Bare apt-get update in a workflow" "$WORK/bare_apt_update.out"; then
+    fail "bare apt-get update ('$bare') was not reported"
+    cat "$WORK/bare_apt_update.out" >&2
+  fi
+done
+
+run_credentials_case wrapped_apt_update << EOF
+on:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: tools/ci_apt_update.sh && sudo apt-get install -y ripgrep
+EOF
+expect_credentials_verdict wrapped_apt_update pass
 
 if [[ $failures -ne 0 ]]; then
   echo "TOOLS_CHECK_WORKFLOW_DOWNLOAD_PINS: $failures failure(s)" >&2
