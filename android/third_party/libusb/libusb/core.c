@@ -1722,13 +1722,45 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  */
 int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 {
-	return usbi_retire_device_handle(dev_handle, NULL);
+	return usbi_retire_device_handle(dev_handle, NULL, 0);
+}
+
+/* Take the event sources of retired handles out of the poll set where a
+ * retirement could not wait for the event handling lock. Called by the
+ * event handler, with that lock held, at the start of a pass. */
+void usbi_retire_pending(struct libusb_context *ctx)
+{
+	struct libusb_device_handle *dev_handle, *found;
+
+	usbi_atomic_store(&ctx->retire_pending, 0);
+	/* One at a time, each source taken out with no other lock held: a
+	 * retired handle is never freed, so it stays valid once found. */
+	for (;;) {
+		found = NULL;
+		usbi_mutex_lock(&ctx->open_devs_lock);
+		for_each_open_device(ctx, dev_handle) {
+			if (usbi_handle_retired(dev_handle) &&
+			    !usbi_atomic_load(&dev_handle->retire_complete)) {
+				found = dev_handle;
+				break;
+			}
+		}
+		usbi_mutex_unlock(&ctx->open_devs_lock);
+		if (!found)
+			return;
+		usbi_backend.retire_device_handle(found);
+		usbi_atomic_store(&found->retire_complete, 1);
+	}
 }
 
 /* libusb_retire_device_handle(), and *first set to whether this call was
  * the one that retired the handle (decided under the flying_transfers_lock,
- * so of concurrent calls exactly one is first). */
-int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out)
+ * so of concurrent calls exactly one is first). With nowait, a call that
+ * finds the event handling lock taken (a handler held in an application
+ * callback, say) does not wait for it: admission is closed at once, and
+ * the next event handling pass takes the event source out. */
+int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out,
+	int nowait)
 {
 	struct libusb_context *ctx;
 	unsigned int event_flags;
@@ -1771,6 +1803,22 @@ int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out)
 	 * lock already: it removes the source itself if no other call has,
 	 * rather than wait for a lock its own thread holds. */
 	handling_events = usbi_handling_events(ctx);
+	if (!handling_events && nowait) {
+		if (libusb_try_lock_events(ctx) != 0) {
+			usbi_atomic_store(&ctx->retire_pending, 1);
+			libusb_interrupt_event_handler(ctx);
+			return LIBUSB_SUCCESS;
+		}
+		if (!usbi_atomic_load(&dev_handle->retire_complete)) {
+			usbi_backend.retire_device_handle(dev_handle);
+			usbi_atomic_store(&dev_handle->retire_complete, 1);
+			removed = 1;
+		}
+		libusb_unlock_events(ctx);
+		if (removed)
+			libusb_interrupt_event_handler(ctx);
+		return LIBUSB_SUCCESS;
+	}
 	if (!handling_events) {
 		usbi_mutex_lock(&ctx->event_data_lock);
 		event_flags = ctx->event_flags;

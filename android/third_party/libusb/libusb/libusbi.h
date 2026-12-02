@@ -409,6 +409,10 @@ struct libusb_context {
 	 * event_waiters_lock, so every access is atomic */
 	usbi_atomic_t event_handler_active;
 
+	/* a retirement left its event source for the next event handling pass
+	 * to take out */
+	usbi_atomic_t retire_pending;
+
 	/* A thread-local storage key to track which thread is performing event
 	 * handling */
 	usbi_tls_key_t event_handling_key;
@@ -838,7 +842,9 @@ int usbi_handle_transfer_completion(struct usbi_transfer *itransfer,
 	enum libusb_transfer_status status);
 int usbi_handle_transfer_cancellation(struct usbi_transfer *itransfer);
 void usbi_handle_timeouts(struct libusb_context *ctx);
-int usbi_retire_device_handle(struct libusb_device_handle *dev_handle, int *first);
+int usbi_retire_device_handle(struct libusb_device_handle *dev_handle, int *first,
+	int nowait);
+void usbi_retire_pending(struct libusb_context *ctx);
 void usbi_signal_transfer_completion(struct usbi_transfer *itransfer);
 
 void usbi_attach_device(struct libusb_device *dev);

@@ -2246,6 +2246,11 @@ static int handle_events(struct libusb_context *ctx, struct timeval *tv)
 	if (usbi_handling_events(ctx))
 		return LIBUSB_ERROR_BUSY;
 
+	/* a retirement that could not wait for the event lock left its event
+	 * source to be taken out here */
+	if (usbi_atomic_load(&ctx->retire_pending))
+		usbi_retire_pending(ctx);
+
 	/* only reallocate the event source data when the list of event sources has
 	 * been modified since the last handle_events(), otherwise reuse them to
 	 * save the additional overhead */

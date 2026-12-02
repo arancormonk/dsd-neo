@@ -827,6 +827,93 @@ event_lock_owner_across_deadline(void) {
     close_healthy(ctx, handle);
 }
 
+/* An application callback that blocks until a release, past any deadline. */
+static pthread_mutex_t g_blocked_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_blocked_cv = PTHREAD_COND_INITIALIZER;
+static int g_blocked_entered;
+static int g_blocked_released;
+
+static void LIBUSB_CALL
+blocked_callback(struct libusb_transfer* transfer) {
+    (void)transfer;
+    pthread_mutex_lock(&g_blocked_mu);
+    g_blocked_entered = 1;
+    pthread_cond_broadcast(&g_blocked_cv);
+    while (!g_blocked_released) {
+        pthread_cond_wait(&g_blocked_cv, &g_blocked_mu);
+    }
+    pthread_mutex_unlock(&g_blocked_mu);
+}
+
+static int
+blocked_flag(const int* flag) {
+    pthread_mutex_lock(&g_blocked_mu);
+    const int value = *flag;
+    pthread_mutex_unlock(&g_blocked_mu);
+    return value;
+}
+
+/* The event thread is held in an application callback on another handle, which never returns on its own, while a
+ * control on this handle loses its completion. libusb holds its event waiters lock around that callback, so the
+ * control's wait must not depend on it: the control returns LIBUSB_ERROR_TIMEOUT at its deadline and late window,
+ * with the callback still held, and its handle is retired. Once the callback is released, the next event handling
+ * pass takes the retired handle's event source out of the poll set. */
+static void
+lost_control_while_a_callback_is_held(void) {
+    const char* name = "lost_control_while_a_callback_is_held";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    libusb_device_handle* other = NULL;
+    expect(name, libusb_wrap_sys_device(ctx, tb_open_file(TB_RTL2832U), &other) == 0, "a second handle");
+    if (!other) {
+        return;
+    }
+    pthread_mutex_lock(&g_blocked_mu);
+    g_blocked_entered = 0;
+    g_blocked_released = 0;
+    pthread_mutex_unlock(&g_blocked_mu);
+    struct events_call events = {ctx, 0, PTHREAD_MUTEX_INITIALIZER, 1};
+    pthread_t owner;
+    if (pthread_create(&owner, NULL, events_main, &events) != 0) {
+        abort();
+    }
+    static unsigned char buffer[512];
+    struct libusb_transfer* blocked = libusb_alloc_transfer(0);
+    libusb_fill_bulk_transfer(blocked, other, 0x81, buffer, sizeof(buffer), blocked_callback, NULL, 0);
+    tb_set_bulk_streaming(1);
+    expect(name, libusb_submit_transfer(blocked) == 0, "a bulk transfer on the other handle");
+    const long long entered_by = now_ms() + 2000;
+    while (!blocked_flag(&g_blocked_entered) && now_ms() < entered_by) {
+        dsd_sleep_us(1000);
+    }
+    expect(name, blocked_flag(&g_blocked_entered), "the event thread is held in the callback");
+    tb_control_rule(0, 0x1234, -1, 0, TB_LOSE, 0);
+    const long long start = now_ms();
+    const int r = vendor_write(handle, 0x1234, 100);
+    const long long took = now_ms() - start;
+    expect(name, r == LIBUSB_ERROR_TIMEOUT, "the lost control times out");
+    expect(name, took < 100 + kGraceMs + kLateMs + 250, "at its deadline and late window");
+    expect(name, !blocked_flag(&g_blocked_released), "while the callback was still held");
+    expect(name, libusb_device_handle_retired(handle) == 1, "the handle is retired");
+    expect(name, vendor_write(handle, 0x1235, 100) == LIBUSB_ERROR_IO, "and refuses the next control");
+    const int retires_held = tb_get_counts().retires;
+    pthread_mutex_lock(&g_blocked_mu);
+    g_blocked_released = 1;
+    pthread_cond_broadcast(&g_blocked_cv);
+    pthread_mutex_unlock(&g_blocked_mu);
+    tb_set_bulk_streaming(0);
+    const long long removed_by = now_ms() + 2000;
+    while (tb_get_counts().retires == 0 && now_ms() < removed_by) {
+        dsd_sleep_us(1000);
+    }
+    expect(name, retires_held == 0, "the event source stayed while the event thread was held");
+    expect(name, tb_get_counts().retires == 1, "and was taken out by the next event handling pass");
+    events_stop(&events, owner);
+    libusb_free_transfer(blocked);
+    libusb_close(other);
+    keep_context(ctx);
+}
+
 /* ---- a retired handle answers LIBUSB_ERROR_IO before any transient state ---- */
 
 static struct libusb_transfer* g_cancelling_transfer;
@@ -986,6 +1073,7 @@ main(void) {
     retired_then_unplugged();
     lost_control_under_live_traffic();
     event_lock_owner_across_deadline();
+    lost_control_while_a_callback_is_held();
     retired_handle_answers_io_first();
     cancel_after_complete_and_close();
     retired_during_late_window();

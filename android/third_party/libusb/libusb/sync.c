@@ -39,6 +39,10 @@
  * through another context, which never wakes this one, notices soon. */
 #define SYNC_CONTROL_POLL_MS 100
 
+/* The longest a synchronous control waits for another thread's event
+ * handling before it looks again whether it can handle events itself. */
+#define SYNC_CONTROL_HANDOVER_MS 10
+
 /* Past its deadline a control waiter keeps polling, for this much longer and
  * no longer, before it takes the completion as lost: its own thread, or the
  * thread that owns the event lock, may have been held past the deadline
@@ -61,11 +65,16 @@ enum sync_control_state {
  * after the waiter left writes into memory that is still there. The state
  * moves once, from PENDING to COMPLETED (the callback) or to ABANDONED (the
  * waiter, at its deadline or once another thread retired the handle), under
- * the context's event waiters lock, which libusb holds around every transfer
- * callback. Synchronous bulk and interrupt transfers keep upstream's wait: a
- * retirement leaves one in flight waiting, and neither librtlsdr's nor
- * libairspy's streaming paths use one. */
+ * a lock of its own, and the callback wakes the waiter through a condition
+ * of its own: never the context's event waiters lock, which libusb holds
+ * around every transfer callback, so an application callback blocked on
+ * another handle cannot hold the waiter past its deadline. Synchronous
+ * bulk and interrupt transfers keep upstream's wait: a retirement leaves one
+ * in flight waiting, and neither librtlsdr's nor libairspy's streaming paths
+ * use one. */
 struct sync_control {
+	usbi_mutex_t lock;
+	usbi_cond_t cond;
 	enum sync_control_state state;
 	struct libusb_transfer *transfer;
 	struct list_head abandoned_list;
@@ -104,10 +113,13 @@ static void LIBUSB_CALL sync_control_cb(struct libusb_transfer *transfer)
 
 	usbi_dbg(TRANSFER_CTX(transfer), "actual_length=%d", transfer->actual_length);
 
-	/* Called with the event waiters lock held. After an abandonment the
-	 * waiter is gone and everything here is kept: nothing more to do. */
+	/* After an abandonment the waiter is gone and everything here is
+	 * kept: nothing more to do. */
+	usbi_mutex_lock(&sc->lock);
 	if (sc->state == SYNC_CONTROL_PENDING)
 		sc->state = SYNC_CONTROL_COMPLETED;
+	usbi_cond_broadcast(&sc->cond);
+	usbi_mutex_unlock(&sc->lock);
 }
 
 static enum sync_control_state sync_control_get(struct libusb_context *ctx,
@@ -115,9 +127,10 @@ static enum sync_control_state sync_control_get(struct libusb_context *ctx,
 {
 	enum sync_control_state state;
 
-	usbi_mutex_lock(&ctx->event_waiters_lock);
+	(void)ctx;
+	usbi_mutex_lock(&sc->lock);
 	state = sc->state;
-	usbi_mutex_unlock(&ctx->event_waiters_lock);
+	usbi_mutex_unlock(&sc->lock);
 	return state;
 }
 
@@ -127,11 +140,12 @@ static enum sync_control_state sync_control_decide(struct libusb_context *ctx,
 {
 	enum sync_control_state state;
 
-	usbi_mutex_lock(&ctx->event_waiters_lock);
+	(void)ctx;
+	usbi_mutex_lock(&sc->lock);
 	if (sc->state == SYNC_CONTROL_PENDING)
 		sc->state = to;
 	state = sc->state;
-	usbi_mutex_unlock(&ctx->event_waiters_lock);
+	usbi_mutex_unlock(&sc->lock);
 	return state;
 }
 
@@ -145,6 +159,7 @@ static int sync_control_poll(struct libusb_context *ctx, struct sync_control *sc
 	struct timeval *tv)
 {
 	struct timeval next;
+	struct timeval handover = { 0, SYNC_CONTROL_HANDOVER_MS * 1000L };
 	int r = 0;
 
 	if (libusb_try_lock_events(ctx) == 0) {
@@ -168,13 +183,21 @@ static int sync_control_poll(struct libusb_context *ctx, struct sync_control *sc
 			*tv = next;
 	}
 
-	libusb_lock_event_waiters(ctx);
-	if (sc->state == SYNC_CONTROL_PENDING && libusb_event_handler_active(ctx))
-		r = libusb_wait_for_event(ctx, tv);
-	libusb_unlock_event_waiters(ctx);
-	if (r < 0)
-		return r;
-	if (r == 1)
+	/* The wait is on this transfer's own condition, not libusb's event
+	 * waiters lock and condition: libusb holds that lock around every
+	 * transfer callback, an application's included, and a waiter that
+	 * needed it back could not leave at its deadline. A handler that
+	 * stops handling events does not wake this wait, so it is short,
+	 * after which this thread may take the events over. */
+	if (timercmp(tv, &handover, >))
+		*tv = handover;
+	if (!libusb_event_handler_active(ctx))
+		return 0;
+	usbi_mutex_lock(&sc->lock);
+	if (sc->state == SYNC_CONTROL_PENDING)
+		r = usbi_cond_timedwait(&sc->cond, &sc->lock, tv);
+	usbi_mutex_unlock(&sc->lock);
+	if (r == LIBUSB_ERROR_TIMEOUT)
 		usbi_handle_timeouts(ctx);
 	return 0;
 }
@@ -340,7 +363,7 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	 * thread may have retired it since the check above (another control
 	 * at its own deadline, say), and this control then had its handle
 	 * retired while in flight. */
-	if (usbi_retire_device_handle(dev_handle, &first) == 0 && !first) {
+	if (usbi_retire_device_handle(dev_handle, &first, 1) == 0 && !first) {
 		usbi_warn(ctx, "control transfer %p abandoned: device handle %p was retired",
 			  (void *) transfer, (void *) dev_handle);
 		return LIBUSB_ERROR_IO;
@@ -440,6 +463,8 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 		libusb_free_transfer(transfer);
 		return LIBUSB_ERROR_NO_MEM;
 	}
+	usbi_mutex_init(&sc->lock);
+	usbi_cond_init(&sc->cond);
 	sc->state = SYNC_CONTROL_PENDING;
 	sc->transfer = transfer;
 
@@ -456,6 +481,8 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 	r = libusb_submit_transfer(transfer);
 	if (r < 0) {
 		libusb_free_transfer(transfer);
+		usbi_cond_destroy(&sc->cond);
+		usbi_mutex_destroy(&sc->lock);
 		free(sc);
 		return r;
 	}
@@ -496,6 +523,8 @@ int API_EXPORTED libusb_control_transfer(libusb_device_handle *dev_handle,
 	}
 
 	libusb_free_transfer(transfer);
+	usbi_cond_destroy(&sc->cond);
+	usbi_mutex_destroy(&sc->lock);
 	free(sc);
 	return r;
 }

@@ -1820,7 +1820,12 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
  * a build a synchronous control transfer with a timeout waits at most that
  * timeout, a grace and a late window for its completion, then is abandoned
  * and its handle retired; an event handling thread held for longer than all
- * of that can make a healthy control read as lost.
+ * of that can make a healthy control read as lost. The waiter never waits
+ * for another thread's transfer callback to return: one held off by such a
+ * callback still leaves at its deadline, and the retirement it makes then
+ * closes the handle to new I/O at once and leaves the taking of its event
+ * source out of the poll set to the next event handling pass, rather than
+ * wait for the event lock.
  */
 #define LIBUSB_HAS_RETIRE_DEVICE_HANDLE 1
 
