@@ -1565,7 +1565,8 @@ must decode its `P25p2 SACCH` lines alike; MIN_CQPSK 11,900 and MIN_TOTAL 95,000
 `tools/build_iq_fixtures.py`) is a version 2 sidecar alone: its `data_file` names `ysf.iq` (replay resolves it beside
 the sidecar), and it adds one 12 s `MUTE` (a `driver_overflow` gap) 4 s in, so the capture spans 18 s. `ysf` sits near
 full scale, RF HOT in every block a replay hands the demod (its peak reaches -1 dBFS in all 1,125 of its 512-byte
-blocks): every leg warns as the replay starts and again 16 s in, right after the gap, the cooldown having run out at
+blocks; a replay's level reads as a fixed gain, so it warns from its samples whatever gain the capture ran, issue
+#963): every leg warns as the replay starts and again 16 s in, right after the gap, the cooldown having run out at
 10 s, and decodes the repeater's frames between the two (EXPECTED `RF Level HOT.*Repeater CC.*RF Level HOT`). Each leg
 measured `fsk_samples=287933 cqpsk_symbols=0 media_ms=18000`; MIN_FSK and MIN_TOTAL 287,000 sit just under it. With the
 cooldown on real time, before the fix, the fast and jitter legs finished before it ran out and printed only the first
@@ -5060,6 +5061,23 @@ stay portable: they pass `-DDSD_ENABLE_NATIVE=OFF` (and
 default tuning and hashes the CPU target that GCC resolves `-march=native` to
 into its ccache keys (`CCACHE_EXTRAFILES`), because ccache before 4.12 hashes
 that flag literally.
+
+### RF level warnings under automatic gain (issue #963)
+
+A HOT or CLIP reading warns only as `dsd_input_level_warns()` says: HOT with a fixed gain, CLIP unless the RTL2832U
+digital AGC is in effect. `CORE_INPUT_LEVEL` pins the rule for every `gain_control`, the advice and both advisory
+formatters with no advice (a defined line, no `: advice`), the unchanged classification, and the toast and console
+warning (none for a reading that does not warn). `IO_RTL_RETUNE_PREPARE` (`test_usb_level_gain_control`) drives the
+USB gain fake through automatic gain with and without the digital AGC, test mode, manual and nearest gains, a refused
+gain whose rollback took (the old value stays), a refused test-mode write, a failed rollback and a fresh device's
+failed first change (each a fixed gain). `IO_RTL_USB_SWAP` covers direct sampling with the tuner's automatic gain and
+with the digital AGC, a refused direct-sampling change, the value a stall recovery publishes, and each measured
+block's stamp through the stream's published record. `IO_RTL_TCP_RECONNECT` (`level_gain_control_follows_commands`)
+covers what was sent on the current connection, each failed command (fixed until the reconnect's replay), and a
+reconnect with no gain ever sent. `IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level is a fixed gain;
+`APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`, `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML
+tests cover the readers. Each red run (the publication removed, the known-inputs rule removed, the readers back on the
+status alone) fails them.
 
 ### RTL-SDR stall emulation (hardware)
 

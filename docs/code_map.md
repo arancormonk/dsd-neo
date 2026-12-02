@@ -12006,6 +12006,20 @@ Key public headers:
     more publish on the same cadence and from the same pairs as before; in a run of them only the first copies its tail
     into the history (for a shorter block that may follow), the rest leave it empty (`wb_history_take()`). Test:
     `IO_RTL_WIDEBAND_SPECTRUM`.
+  - Input level gain control (issue #963): `dsd_input_level_snapshot::gain_control` says how the gain was controlled
+    when the block was measured (`DSD_INPUT_LEVEL_GAIN_FIXED`, `_TUNER_AUTO`, `_DIGITAL_AGC`); classification ignores
+    it, and `dsd_input_level_warns()` (`runtime/input_level.c`) is the one rule every reader asks (advice, both advisory
+    formatters, the toast and console warning, app-control's recent-warning observer, Qt, the terminal row): HOT warns
+    only with a fixed gain, CLIP unless the digital AGC is in effect. `input_level_fill()` sets FIXED, so replays and
+    every non-RTL source keep warning from their samples. The RTL device publishes one atomic `level_gain_control`
+    (`rtl_level_gain_control_of()`: the digital AGC while wanted and test mode does not hold register 0x19, else the
+    tuner's automatic gain while automatic and not in direct sampling, else FIXED), stored by
+    `rtl_level_gain_control_note()` under the backend's control lock after each gain, test mode and direct sampling
+    change, a stall recovery's `rtl_usb_publish_restored()`, and an rtl_tcp handoff publish; `level_inputs_known`
+    keeps it FIXED while a failed change or rollback leaves an input unknown, and while no gain change took. The
+    sample path loads it once per block in `rtl_publish_cu8_input_level_moments()`; the stream's seqlock record
+    carries it. Over rtl_tcp it describes what was sent on the current connection. Tests: `CORE_INPUT_LEVEL`,
+    `IO_RTL_RETUNE_PREPARE`, `IO_RTL_USB_SWAP`, `IO_RTL_TCP_RECONNECT`, `APP_CONTROL_INPUT_LEVEL_VIEW`.
   - Input level freshness (B6): the producer stamps every level it measures on the real-time monotonic clock
     (`updated_ms`, in place of the wall read moments finalization used to take, so no new clock read on the sample
     path). `dsd_input_level_is_stale()` (`runtime/input_level.c`, `DSD_INPUT_LEVEL_STALE_MS` = 2 s) is the one rule:
@@ -22293,6 +22307,10 @@ Qt Quick frontend (`src/ui/qt`):
   and CLIP (`monitorInputLevel`) once the run has had a reading, and the advice (`monitorInputLevelAdvice`, a recent
   warning's as `Recent: …`); the Radio sheet shows the live level under the gain controls (`radioInputLevel`). The engine's toast is unchanged. Tests:
   `UI_QT_METRICS_MODEL`, `tst_monitor_input_level.qml`, `tst_radio_input_level.qml`, `tst_a11y_paced_names.qml`.
+  Issue #963: the live alert, the measured warning ahead of the speech decision and the held warning all ask
+  `dsd_app_input_level_radio_warns()` (the snapshot's `dsd_input_level_warns()`), so a HOT or CLIP reading the gain
+  loop set shows as measured with no alert, advice or line, moves no speech, and a warning that ages out under
+  automatic gain is followed by no "RF level OK" (the reading is not OK).
 - Monitor layout (issue #718, `qml/MonitorScreen.qml`): calls first. Top to bottom: header, hero, live strip
   (`monitorLiveStrip`: the second-slot strip, the scan controls, then Listen with its settings, each only when the
   session has them), one

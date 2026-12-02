@@ -686,6 +686,22 @@ The input section shows a persistent advisory line when recent input-level metri
 samples measured before demodulation. The line is advisory only; DSD-neo never changes input volume, RF gain, AGC, or
 filtering automatically.
 
+The line always shows the status the readings give, but on an RTL-SDR (USB or rtl_tcp) a `HOT` or `CLIP` reading the
+gain loop set is not a warning (issue #963). Under automatic gain the app also turns on the RTL2832U's digital AGC
+(unless `DSD_NEO_RTL_AGC=0`), which holds the samples near -12 dBFS RMS whatever the band carries, so noise alone
+reaches full scale. The rule:
+
+- with a fixed gain, `HOT` and `CLIP` warn as before;
+- under the tuner's automatic gain alone (the digital AGC off, or test mode holding its register), `CLIP` warns and
+  `HOT` does not;
+- while the digital AGC is on, neither warns.
+
+A reading that does not warn prints its status and readings with no advice after them, and raises no console
+`WARNING:` line or toast. Limits: while the digital AGC is on, an overloaded front end is not warned about at all; an
+I/Q replay warns from its samples as before, whatever gain the capture ran; SoapySDR (an RTL-SDR through SoapySDR
+included), Airspy and I/Q stream levels are unchanged. When a change, or its rollback, leaves the dongle's gain state
+unknown, the level counts as a fixed gain until a later change takes.
+
 On a radio input the line follows the receiver's samples, not the decoder: when no samples have arrived for 2 seconds
 (a stalled dongle, an rtl_tcp server that went quiet) or none have arrived yet, it reads `| RF Level: No input` with no
 readings instead of the last level. A live receiver's stale level prints no warning either; an I/Q replay prints the
