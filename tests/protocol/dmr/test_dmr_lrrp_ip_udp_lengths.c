@@ -41,6 +41,7 @@ static uint32_t g_datacall_dst;
 static uint8_t g_datacall_slot;
 static dsd_event_category g_datacall_category;
 static char g_datacall_text[512];
+static char g_datacall_first_text[512]; // the first notice since reset_spies()
 static char g_datacall_gps[256];
 
 static void
@@ -52,6 +53,7 @@ reset_spies(void) {
     g_datacall_slot = 0;
     g_datacall_category = DSD_EVENT_CATEGORY_UNKNOWN;
     DSD_MEMSET(g_datacall_text, 0, sizeof(g_datacall_text));
+    DSD_MEMSET(g_datacall_first_text, 0, sizeof(g_datacall_first_text));
     DSD_MEMSET(g_datacall_gps, 0, sizeof(g_datacall_gps));
 }
 
@@ -103,6 +105,9 @@ dsd_event_emit_data_notice_classified(dsd_opts* opts, dsd_state* state, uint8_t 
     g_datacall_slot = slot;
     g_datacall_category = category;
     DSD_SNPRINTF(g_datacall_text, sizeof(g_datacall_text), "%s", notice ? notice : "");
+    if (g_datacall_calls == 1U) {
+        DSD_SNPRINTF(g_datacall_first_text, sizeof(g_datacall_first_text), "%s", notice ? notice : "");
+    }
     // The consuming notice takes the staged GPS (an admitted LIP report is staged by its decoder) and consumes it;
     // the staged text stays readable for the cases that check it.
     if (dsd_event_staged_gps(state, slot)[0] != '\0') {
@@ -791,14 +796,17 @@ main(void) {
         }
     }
 
-    // Case 16: ICMP destination-unreachable with an attached IPv4 message recursively decodes the attachment.
+    // Case 16: ICMP destination-unreachable with an attached IPv4 message recursively decodes the attachment: the
+    // quoted datagram's notice comes first, then the ICMP message's own, which repeats none of the quoted one's text.
     {
         reset_spies();
         size_t plen = build_ipv4_icmp_attached_udp_service(pkt, sizeof pkt, 4008U);
         st.dmr_lrrp_gps[0][0] = '\0';
         decode_ip_pdu(&opts, &st, (uint16_t)plen, pkt);
-        rc |= expect_has_substr(st.dmr_lrrp_gps[0], "Telemetry SRC:", "icmp attached telemetry label");
-        rc |= expect_has_substr(g_datacall_text, "Telemetry SRC:", "icmp attached telemetry datacall");
+        rc |= expect_has_substr(g_datacall_first_text, "Telemetry SRC:", "icmp attached telemetry datacall");
+        rc |= expect_has_substr(g_datacall_text, "ICMP Type: 3; Code: 3;", "icmp own summary");
+        rc |= expect_lacks_substr(g_datacall_text, "Telemetry", "icmp summary borrows no quoted text");
+        rc |= expect_has_substr(st.dmr_lrrp_gps[0], "ICMP Type: 3;", "icmp slot string");
         if (g_datacall_calls != 2U) {
             DSD_FPRINTF(stderr, "icmp attached datacall count mismatch: %u\n", g_datacall_calls);
             rc |= 1;

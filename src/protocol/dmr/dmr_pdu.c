@@ -580,10 +580,28 @@ decode_ip_pdu_icmp_quotes_datagram(uint8_t icmp_type) {
     return icmp_type == 3U || icmp_type == 4U || icmp_type == 5U || icmp_type == 11U || icmp_type == 12U;
 }
 
+/* The ICMP message's own summary in the slot string its notice is built from (decode_ip_pdu_emit_notice()): the
+ * wrapper never reuses the text a quoted datagram or an earlier packet left there, which would repeat that packet's
+ * report, coordinates included, under the ICMP sender's IDs. @p icmp_type < 0: too short to hold the 8-octet ICMP header
+ * every message type starts with (RFC 792). */
+static void
+decode_ip_pdu_note_icmp(dsd_state* state, uint8_t slot, const uint8_t* input, int icmp_type, int icmp_code) {
+    char tail[48];
+    if (icmp_type < 0) {
+        DSD_SNPRINTF(tail, sizeof tail, "ICMP; Truncated;");
+    } else {
+        DSD_SNPRINTF(tail, sizeof tail, "ICMP Type: %d; Code: %d;", icmp_type, icmp_code);
+    }
+    DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]),
+                 "IP SRC: %d.%d.%d.%d; DST: %d.%d.%d.%d; %s", input[12], input[13], input[14], input[15], input[16],
+                 input[17], input[18], input[19], tail);
+}
+
 static void DSD_ATTR_USED
-decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, size_t effective_len, size_t ip_header_len,
+decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, uint8_t slot, size_t effective_len, size_t ip_header_len,
                           uint8_t* input) {
     if (effective_len < ip_header_len + 4u) {
+        decode_ip_pdu_note_icmp(state, slot, input, -1, 0);
         return;
     }
     uint8_t icmp_type = input[ip_header_len + 0];
@@ -603,6 +621,8 @@ decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, size_t effective_len
         }
         DSD_FPRINTF(stderr, " Unreachable;");
     }
+    // Every ICMP message type has an 8-octet header (RFC 792): one cut inside it is truncated whatever its type.
+    const int truncated = effective_len < ip_header_len + 8u;
     size_t attached_off = ip_header_len + 8u;
     if (decode_ip_pdu_icmp_quotes_datagram(icmp_type) && effective_len > attached_off && input[attached_off] == 0x45) {
         DSD_FPRINTF(stderr, "\n ------------Attached Message-------------");
@@ -614,6 +634,7 @@ decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, size_t effective_len
            (decode_ip_pdu_whole()). */
         decode_ip_pdu(opts, state, (uint16_t)rem, input + attached_off);
     }
+    decode_ip_pdu_note_icmp(state, slot, input, truncated ? -1 : (int)icmp_type, icmp_code);
 }
 
 static void DSD_ATTR_USED
@@ -1082,7 +1103,7 @@ static void DSD_ATTR_USED
 decode_ip_pdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t prot, uint32_t src24, uint32_t dst24,
                        size_t effective_len, size_t ip_header_len, uint8_t* input) {
     if (prot == 0x01) {
-        decode_ip_pdu_handle_icmp(opts, state, effective_len, ip_header_len, input);
+        decode_ip_pdu_handle_icmp(opts, state, slot, effective_len, ip_header_len, input);
         return;
     }
     if (prot == 0x11) {

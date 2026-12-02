@@ -3,6 +3,7 @@
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/safe_api.h>
@@ -511,9 +512,36 @@ test_compressed_mixed_ports(dsd_opts* opts, dsd_state* state) {
     return failed;
 }
 
+/* 1 when a line of the log at @p path holds @p needle, and no line holding it holds @p banned_a or @p banned_b. */
+static int
+log_lines_hold(const char* path, const char* needle, const char* banned_a, const char* banned_b) {
+    FILE* file = dsd_fopen_private(path, "rb");
+    if (file == NULL) {
+        return 0;
+    }
+    char line[4096];
+    int seen = 0;
+    int banned = 0;
+    while (fgets(line, sizeof line, file) != NULL) {
+        if (strstr(line, needle) == NULL) {
+            continue;
+        }
+        seen = 1;
+        banned |= (banned_a != NULL && strstr(line, banned_a) != NULL)
+                  || (banned_b != NULL && strstr(line, banned_b) != NULL);
+    }
+    return fclose(file) == 0 && seen && !banned;
+}
+
 static int
 test_icmp_enclosed_report(dsd_opts* opts, dsd_state* state, const char* path) {
     int failed = 0;
+    char event_path[DSD_TEST_PATH_MAX];
+    char frame_path[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(event_path, sizeof event_path, "lip_icmp_events");
+    CHECK(fd >= 0 && dsd_close(fd) == 0);
+    fd = dsd_test_mkstemp(frame_path, sizeof frame_path, "lip_icmp_frames");
+    CHECK(fd >= 0 && dsd_close(fd) == 0);
     reset_carrier_state(state);
     CHECK(seed_active_call(opts, state));
     CHECK(truncate_output(path));
@@ -536,7 +564,19 @@ test_icmp_enclosed_report(dsd_opts* opts, dsd_state* state, const char* path) {
     packet[20] = 3;
     packet[21] = 3; // Destination unreachable, port unreachable; eight-byte ICMP header.
     build_packet(packet + 28);
+    // The -J and frame logs format the notice and its observation apart from the history row: both are checked too.
+    DSD_SNPRINTF(opts->event_out_file, sizeof opts->event_out_file, "%s", event_path);
+    DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", frame_path);
     CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+    dsd_frame_log_close(opts);
+    opts->event_out_file[0] = '\0';
+    opts->frame_log_file[0] = '\0';
+    CHECK(log_lines_hold(event_path, "ICMP Type: 3; Code: 3;", "LIP", "22.5"));
+    CHECK(log_lines_hold(frame_path, "ICMP Type: 3; Code: 3;", "LIP", "22.5"));
+    CHECK(log_lines_hold(frame_path, "src=999 ", "LIP", "22.5"));
+    CHECK(log_lines_hold(event_path, "LIP SRC: 111;", "ICMP", NULL));
+    CHECK(log_lines_hold(frame_path, "LIP SRC: 111;", "ICMP", "src=999 "));
+    CHECK(dsd_remove_file(event_path) == 0 && dsd_remove_file(frame_path) == 0);
     CHECK(expect_rows(path, 2, "00000111", "-22.500000", "-45.000000", 20, 0, "X2 ICMP enclosure"));
     const Event_History* outer = &state->event_history_s[0].Event_History_Items[1];
     const Event_History* inner = &state->event_history_s[0].Event_History_Items[2];
@@ -546,9 +586,64 @@ test_icmp_enclosed_report(dsd_opts* opts, dsd_state* state, const char* path) {
     DSD_FPRINTF(stderr, "\nX2 ICMP: inner source=%u GPS='%s'; outer source=%u GPS='%s'\n", inner->source_id,
                 inner->gps_s, outer->source_id, outer->gps_s);
     CHECK(outer->gps_s[0] == '\0' && outer->pos.valid == 0U);
+    // The ICMP message's notice is its own: it repeats none of the quoted report's text or coordinates.
+    CHECK(strstr(outer->event_string, "ICMP Type: 3; Code: 3;") != NULL);
+    CHECK(strstr(outer->event_string, "LIP") == NULL && strstr(outer->event_string, "22.5") == NULL);
     CHECK(strcmp(active->gps_s, saved) == 0);
     CHECK(strstr(state->dmr_embedded_gps[0], "LIP:") != NULL);
     CHECK(strcmp(state->dmr_embedded_gps[0], inner->gps_s) == 0);
+    return failed;
+}
+
+/* An ICMP message's notice never carries an earlier packet's summary: after radio 111's report, an echo, an error
+   message whose quotation was cut before its datagram, and an ICMP header cut short (before or after its checksum) each
+   give a notice of their own under radio 999, naming neither 111 nor its coordinates. */
+static int
+test_icmp_summary_is_its_own(dsd_opts* opts, dsd_state* state, const char* path) {
+    int failed = 0;
+    for (int kind = 0; kind < 4; kind++) {
+        reset_carrier_state(state);
+        CHECK(truncate_output(path));
+        send_carrier_report(opts, state, 1, 111, 0);
+        CHECK(notice_has_position(&state->event_history_s[0].Event_History_Items[1], 111U));
+        uint8_t packet[66] = {0};
+        packet[0] = 0x45;
+        packet[8] = 64;
+        packet[9] = 1;
+        packet[12] = 10;
+        packet[14] = 3;
+        packet[15] = 231; // 10.0.3.231: src24 = 999.
+        packet[16] = 10;
+        packet[19] = 222;
+        size_t len = sizeof packet;
+        const char* own = "ICMP Type: 8; Code: 0;";
+        if (kind == 0) {
+            packet[20] = 8; // Echo Request, its data a copy of 111's report
+            build_packet(packet + 28);
+        } else if (kind == 1) {
+            packet[20] = 3; // Destination unreachable, its quotation cut after the ICMP header
+            packet[21] = 3;
+            len = 28U;
+            own = "ICMP Type: 3; Code: 3;";
+        } else if (kind == 2) {
+            len = 22U; // two octets of ICMP header
+            own = "ICMP; Truncated;";
+        } else {
+            packet[20] = 8; // an Echo Request cut after its checksum, inside its 8-octet header
+            len = 26U;
+            own = "ICMP; Truncated;";
+        }
+        packet[3] = (uint8_t)len;
+        const uint64_t before = state->event_history_s[0].push_seq;
+        CHECK(decode_ip_pdu(opts, state, (uint16_t)len, packet) == 1);
+        CHECK(state->event_history_s[0].push_seq == before + 1U);
+        const Event_History* row = &state->event_history_s[0].Event_History_Items[1];
+        DSD_FPRINTF(stderr, "\nICMP own summary %d: '%s'\n", kind, row->event_string);
+        CHECK(row->source_id == 999U && row->pos.valid == 0U && row->gps_s[0] == '\0');
+        CHECK(strstr(row->event_string, own) != NULL);
+        CHECK(strstr(row->event_string, "LIP") == NULL && strstr(row->event_string, "22.5") == NULL);
+        CHECK(expect_rows(path, 1, "00000111", "-22.500000", "-45.000000", 20, 0, "ICMP own summary"));
+    }
     return failed;
 }
 
@@ -890,6 +985,7 @@ main(void) {
     state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
     failed |= test_icmp_enclosed_report(&opts, &state, path);
     failed |= test_icmp_echo_not_decoded(&opts, &state, path);
+    failed |= test_icmp_summary_is_its_own(&opts, &state, path);
     failed |= test_udp_mixed_ports(&opts, &state);
     failed |= test_compressed_mixed_ports(&opts, &state);
     failed |= test_udt_nmea_dispatch(&opts, &state, path);

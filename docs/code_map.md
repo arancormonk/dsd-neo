@@ -2986,7 +2986,10 @@ suite runs under this compiler.
   service decoder or gives a position, and its notice says `IP Fragment; not decoded;`, `Incomplete Datagram; not
   decoded;` or `Truncated UDP;`. An ICMP message's data is decoded as a datagram only for the error types that quote
   the invoking datagram (`decode_ip_pdu_icmp_quotes_datagram()`: 3, 4, 5, 11, 12); an Echo Request or Reply (or any
-  other type) carries opaque data, so a report copied into it is never one (test `DMR_LIP_CARRIERS`). The compressed
+  other type) carries opaque data, so a report copied into it is never one (test `DMR_LIP_CARRIERS`). An ICMP message's
+  own notice carries its own summary (`ICMP Type: N; Code: N;`, `ICMP; Truncated;` for a header cut short;
+  `decode_ip_pdu_note_icmp()`), written after any quoted datagram's notice: it never repeats the text a quoted datagram
+  or an earlier packet left in the slot string, which would put that report under the ICMP sender's IDs. The compressed
   path passes the data header's LLIDs as the radios and a NULL IPv4 header (9361/49198 then print the LLIDs), and
   appends the decoder's slot string to its notice. TS 102 361-3
   leaves SPID/DPID 95-127 to the manufacturer with a per-radio linkage (table 7.17 note 2), so no index is mapped by
