@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install guardrail dependencies
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        run: tools/ci_apt_update.sh && sudo apt-get install -y ripgrep
 
       - name: Check security guardrails
         run: |
@@ -344,7 +344,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y \
             build-essential cmake ninja-build pkg-config git \
             libsndfile1-dev libpulse-dev libncurses-dev \
@@ -401,7 +401,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y \
             build-essential clang cmake ninja-build pkg-config git \
             libsndfile1-dev libpulse-dev libncurses-dev \
@@ -460,7 +460,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
+          tools/ci_apt_update.sh
           sudo apt-get install -y \
             build-essential clang cmake ninja-build pkg-config git \
             libsndfile1-dev libpulse-dev libncurses-dev \

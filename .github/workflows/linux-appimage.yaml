@@ -254,7 +254,7 @@ jobs:
             bash -lc '
               set -euo pipefail
               source /work/tools/ci-dependency-pins.env
-              apt-get update
+              /work/tools/ci_apt_update.sh
               apt-get install -y --no-install-recommends \
                 ca-certificates wget git build-essential cmake ninja-build pkg-config ccache perl \
                 libsndfile1-dev libpulse-dev libusb-1.0-0-dev libfftw3-dev libblas-dev liblapack-dev gfortran \
