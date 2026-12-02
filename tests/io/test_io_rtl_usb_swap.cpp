@@ -740,6 +740,13 @@ delivered_digital_agc(const rig& r, uint32_t pairs) {
     return (int)level.digital_agc;
 }
 
+/* Resume the reader a recovery left stopped, and wait until it runs. */
+void
+resume_reader(const rig& r) {
+    assert(rtl_device_usb_resume_reader(r.dev) == 0);
+    wait_reader_running(r);
+}
+
 /* librtlsdr's direct-sampling code never writes register 0x19: a direct-sampling change in either direction, and a
  * refused one, leave the flag as it was. Each measured block carries the flag in effect when it was measured; the
  * tuner's automatic gain alone never sets it. */
@@ -807,12 +814,16 @@ test_level_digital_agc_after_recovery(void) {
     assert(recover(r) == 0);
     assert(r.dongle->gain.reg19 == 0x25);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    /* The first block of the reader the recovery resumes carries the replay's flag. */
+    resume_reader(r);
     assert(delivered_digital_agc(r, 1100U) == 1);
     /* Test mode on, then recovered: test mode holds the register. */
     assert(rtl_device_set_testmode(r.dev, 1) == 0);
     assert(recover(r) == 0);
     assert(r.dongle->gain.reg19 == 0x03);
     assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    resume_reader(r);
+    assert(delivered_digital_agc(r, 1103U) == 0);
     /* Test mode off, direct sampling on, recovered: the digital AGC again. */
     assert(rtl_device_set_testmode(r.dev, 0) == 0);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
@@ -820,6 +831,7 @@ test_level_digital_agc_after_recovery(void) {
     assert(recover(r) == 0);
     assert(r.dongle->gain.reg19 == 0x25);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    resume_reader(r);
     assert(delivered_digital_agc(r, 1101U) == 1);
     rig_close(r);
 
@@ -835,7 +847,28 @@ test_level_digital_agc_after_recovery(void) {
     assert(rtl_device_test_level_digital_agc(r.dev) == 0);
     assert(recover(r) == 0);
     assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    resume_reader(r);
     assert(delivered_digital_agc(r, 1102U) == 0);
+    rig_close(r);
+}
+
+/* A reader stopped and started again on the same handle, with no gain applied in between, finds register 0x19 as it
+ * was last written: its first block carries the flag it had. */
+void
+test_level_digital_agc_kept_across_restart(void) {
+    set_digital_agc(1);
+    rig r;
+    rig_open(r, 1);
+    settings s;
+    rig_configure(r, s);
+    rig_start(r);
+    assert(delivered_digital_agc(r, 1200U) == 1);
+    const int writes = r.dongle->gain.reg19_calls;
+    assert(rtl_device_stop_async(r.dev) == 0);
+    assert(!swap_state(r).reader_running);
+    rig_start(r);
+    assert(r.dongle->gain.reg19_calls == writes && r.dongle->gain.reg19 == 0x25);
+    assert(delivered_digital_agc(r, 1201U) == 1);
     rig_close(r);
 }
 
@@ -1855,6 +1888,7 @@ main(void) {
         test_serial_choice_rechecked_at_recovery();
         test_level_digital_agc_ignores_direct_sampling();
         test_level_digital_agc_after_recovery();
+        test_level_digital_agc_kept_across_restart();
         test_level_digital_agc_after_failed_recovery();
         test_testmode_without_attempt_writes_nothing();
     }
