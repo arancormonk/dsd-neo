@@ -3675,14 +3675,16 @@ test_input_level_readout_digital_agc() {
            v.speechSeq == clipSaid + 1U && v.speech.startsWith(QStringLiteral("RF level near full scale")));
     const quint32 hotSaid = v.speechSeq;
 
-    /* The digital AGC comes on: the fixed gain's warning stays recent, then expires, and nothing is said. */
+    /* The digital AGC comes on: the fixed gain's warning stays recent, then expires on a fresh CLIP reading under the
+       digital AGC, and nothing is said. */
     raw = level(-0.5, 0.0, t1 + 500U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t1 + 500U);
     expect("the held HOT stays while recent, with no live alert",
            v.warning == QStringLiteral("HOT") && !v.alert && v.advice.isEmpty() && v.speechSeq == hotSaid);
-    raw = level(-0.5, 0.0, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U, 1U);
+    raw = level(0.0, 0.3, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U);
-    expect("the fixed gain's warning expires under the digital AGC", v.warning.isEmpty());
+    expect("the fixed gain's warning expires on a CLIP under the digital AGC",
+           v.warning.isEmpty() && v.status == QStringLiteral("CLIP") && !v.alert && v.advice.isEmpty());
     expect("with no RF level OK", v.speechSeq == hotSaid);
 
     /* A fixed gain's warning, then the digital AGC's HOT readings, and the hold runs out on an OK reading under the
