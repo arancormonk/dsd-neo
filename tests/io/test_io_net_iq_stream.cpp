@@ -626,6 +626,11 @@ test_level_waits_for_a_block(void) {
     assert(level.sample_count == (uint64_t)kBlockFloats);
     assert(fabs(level.peak_dbfs) < 0.01);
     assert(level.clip_pct > 0.0 && level.clip_pct < 1.0);
+    /* Issue #963: a stream's level carries no digital AGC flag, so the sender's full-scale samples warn. */
+    assert(level.digital_agc == 0U);
+    dsd_input_level_classify(&level, -40.0);
+    assert(level.status == DSD_INPUT_LEVEL_HOT || level.status == DSD_INPUT_LEVEL_CLIPPING);
+    assert(dsd_input_level_warns(&level) == 1);
     tcp_close(t);
 }
 

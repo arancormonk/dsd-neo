@@ -20,7 +20,9 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_device_select.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_ring.h>
@@ -37,6 +39,7 @@
 #include "rtl_select_driver.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
+#include "test_env.h"
 
 struct rtl_device;
 
@@ -569,6 +572,75 @@ test_retry_loop_stops_at_the_latch(void) {
     l.stopper.join();
     r.dongle->on_op = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(r.posted.count.load() == 0 && errors_take().empty());
+    rig_close(r);
+}
+
+/* Issue #963: a control that a stop's latch ends before it reaches register 0x19 wrote nothing there, so the digital
+ * AGC flag stays as the last write left it, on a handle that is still valid. Automatic gain with the digital AGC sets
+ * it; another automatic request has the stop latch inside its tuner-mode write, and its register step never runs; a
+ * test-mode setter after it is refused before any write. */
+const int kAutoGain = -100; /* RTL_AUTO_GAIN */
+
+/* The runtime config's digital AGC under automatic gain set to @p on for one test, whatever the caller exported, and
+ * the caller's DSD_NEO_RTL_AGC put back (and the config read again) when it ends. */
+struct scoped_digital_agc {
+    dsd_env_value saved{"DSD_NEO_RTL_AGC"};
+
+    explicit scoped_digital_agc(int on) {
+        assert(dsd_test_setenv("DSD_NEO_RTL_AGC", on ? "1" : "0", 1) == 0);
+        dsd_neo_config_init();
+    }
+
+    ~scoped_digital_agc() {
+        if (saved.c_str() != nullptr) {
+            (void)dsd_test_setenv("DSD_NEO_RTL_AGC", saved.c_str(), 1);
+        } else {
+            (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
+        }
+        dsd_neo_config_init();
+    }
+
+    scoped_digital_agc(const scoped_digital_agc&) = delete;
+    scoped_digital_agc& operator=(const scoped_digital_agc&) = delete;
+};
+
+void
+latch_on_first_gain_mode(void* ctx, int op) {
+    auto* l = static_cast<latch_in_op*>(ctx);
+    if (op != RTL_TEST_DONGLE_GAIN_MODE || l->stopper.joinable()) {
+        return;
+    }
+    l->stopper = std::thread([l] { (void)rtl_device_stop_async(l->dev); });
+    wait_until([l] { return l->latched.load() != 0; });
+}
+
+void
+test_latch_before_the_register_write_keeps_the_agc_flag(void) {
+    const scoped_digital_agc agc(1);
+    rig r;
+    rig_open(r);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(r.dongle->gain.reg19 == 0x25);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    const int writes = r.dongle->gain.reg19_calls;
+    /* The hooks' state outlives every call that reaches it: on the heap, and unhooked before it is freed. */
+    const auto l = std::make_unique<latch_in_op>();
+    l->dev = r.dev;
+    rtl_device_test_set_stop_latched_hook(note_latched, l.get());
+    r.dongle->on_op = latch_on_first_gain_mode;
+    r.dongle->on_op_ctx = l.get();
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == -ECANCELED);
+    l->stopper.join();
+    r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
+    rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
+    assert(r.dongle->gain.reg19_calls == writes && r.dongle->gain.reg19 == 0x25);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    /* A test-mode setter under the stop's latch is refused at admission: no write, the flag as it was. */
+    assert(rtl_device_set_testmode(r.dev, 1) == -ECANCELED);
+    assert(r.dongle->gain.reg19_calls == writes && r.dongle->gain.reg19 == 0x25);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
 }
@@ -1235,6 +1307,7 @@ main(void) {
     test_start_inside_a_stop_keeps_its_latch();
     test_stop_inside_a_starts_clear_keeps_its_latch();
     test_retry_loop_stops_at_the_latch();
+    test_latch_before_the_register_write_keeps_the_agc_flag();
     test_latch_in_the_last_gain_attempt_rolls_nothing_back();
     test_latch_in_the_gain_restore_ends_it();
     test_latch_inside_the_gain_change_stops_its_steps();

@@ -579,7 +579,8 @@ The stream carries the one channel the sending program picked. dsd-neo cannot re
   `An I/Q stream has no tuner controls: adjust the radio in the sending program.` Turning trunking or a scan off, and
   the DSP bandwidth, still work. The API's status reports `tunable: false` (see `docs/api.md`).
 - The input level meter works as on any radio input; its advice says `raise the gain in the sending program` or
-  `lower the gain in the sending program`.
+  `lower the gain in the sending program`. Its HOT and CLIP warn from the samples, as an I/Q replay's do: the rule
+  that leaves out a live RTL-SDR's warnings under its digital AGC (issue #963) knows nothing of the sender's gain.
 - The terminal names the input (`Source: I/Q stream 127.0.0.1:1234 (cs16, 48 kHz)`; over UDP `I/Q stream UDP :7355
   (...)` when it binds every address, `0.0.0.0`, else `I/Q stream UDP 127.0.0.1:7355 (...)`) and shows its state on
   the I/O pane: `| I/Q stream: 127.0.0.1:1234; cs16, 48 kHz; connected`, or `| I/Q stream: UDP 127.0.0.1:7355; ...`

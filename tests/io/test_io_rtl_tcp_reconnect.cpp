@@ -22,6 +22,7 @@
 
 #include <assert.h>
 #include <atomic>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_capture.h>
@@ -548,7 +549,9 @@ server_params(size_t idx, uint8_t id) {
 struct dev_rig {
     input_ring_state ring{};
     rtl_device* dev = nullptr;
-    /* The controller: takes, publishes and releases every hand-off, unless held. */
+    /* The controller: takes, publishes and releases every hand-off, unless held. It reads the hold and takes a hand-off
+       under hold_lock, so once rig_hold() returns it takes none until the hold is released. */
+    dsd_mutex_t hold_lock{};
     std::atomic<int> hold{0};
     std::atomic<int> quit{0};
     std::atomic<int> taken{0};
@@ -584,7 +587,10 @@ __stdcall
 rig_controller(void* arg) {
     auto* r = static_cast<dev_rig*>(arg);
     while (r->quit.load() == 0) {
-        if (r->hold.load() == 0 && rtl_device_tcp_handoff_take(r->dev) != 0) {
+        dsd_mutex_lock(&r->hold_lock);
+        const int took = (r->hold.load() == 0 && rtl_device_tcp_handoff_take(r->dev) != 0) ? 1 : 0;
+        dsd_mutex_unlock(&r->hold_lock);
+        if (took != 0) {
             r->taken.fetch_add(1);
             char why[128] = {};
             if (rtl_device_tcp_publish_handoff(r->dev, why, sizeof why) == 0) {
@@ -599,6 +605,14 @@ rig_controller(void* arg) {
         dsd_sleep_ms(1U);
     }
     DSD_THREAD_RETURN;
+}
+
+/* Hold (@p on 1) or release the controller's hand-offs. */
+void
+rig_hold(dev_rig& r, int on) {
+    dsd_mutex_lock(&r.hold_lock);
+    r.hold.store(on);
+    dsd_mutex_unlock(&r.hold_lock);
 }
 
 int
@@ -685,6 +699,7 @@ void
 rig_open(dev_rig& r, int capture, int offset, const char* host = "127.0.0.1") {
     assert(input_ring_init(&r.ring, 1U << 20) == 0);
     assert(dsd_mutex_init(&r.phases_lock) == 0);
+    assert(dsd_mutex_init(&r.hold_lock) == 0);
     r.dev = rtl_device_create_tcp(host, g_srv.port, &r.ring, 0);
     assert(r.dev != nullptr);
     rtl_device_set_recovery_callback(r.dev, rig_post, &r);
@@ -725,6 +740,7 @@ rig_close(dev_rig& r, uint64_t bound_ms = 2000U) {
     }
     input_ring_destroy(&r.ring);
     dsd_mutex_destroy(&r.phases_lock);
+    dsd_mutex_destroy(&r.hold_lock);
 }
 
 std::vector<unsigned char>
@@ -1074,7 +1090,7 @@ test_setting_change_while_disconnected_fails(void) {
     rig_open(r, 0, 0);
     configure(r.dev);
     rig_start(r);
-    r.hold.store(1);
+    rig_hold(r, 1);
     lose_connection(r);
     assert(rtl_device_has_stream(r.dev) == 0);
     assert(rtl_device_set_frequency(r.dev, 852000000U) == RTL_DEVICE_ENOTCONN);
@@ -1083,7 +1099,7 @@ test_setting_change_while_disconnected_fails(void) {
     assert(rtl_device_set_gain(r.dev, 280) == RTL_DEVICE_ENOTCONN);
     assert(rtl_device_is_auto_gain(r.dev) == 1);
     assert(rtl_device_set_bias_tee(r.dev, 1) == RTL_DEVICE_ENOTCONN);
-    r.hold.store(0);
+    rig_hold(r, 0);
     wait_generation(r, 2U);
     (void)wait_model(1, [](const server_model& m) {
         return m.freq == 851012500U && m.rate == 960000U && m.gain_manual == 0 && m.reg19 == 0x25 && m.bias == 0;
@@ -1687,7 +1703,7 @@ test_stop_cancels_queued_handoff(void) {
     g_queued_rig = &r;
     g_discard_entered.store(0);
     rig_open(r, 0, 0);
-    r.hold.store(1);
+    rig_hold(r, 1);
     rtl_device_test_tcp_set_discard_hook(hold_while_queued, nullptr);
     rig_start(r);
     lose_connection(r);
@@ -1733,7 +1749,7 @@ test_lost_connection_bytes_never_reach_ring(void) {
     const uint64_t sent_at_hold = server_conn_get(0).sent;
     assert(wait_until([&] { return server_conn_get(0).sent >= sent_at_hold + 65536U; }, kWaitMs));
     g_srv.paused.store(1);
-    r.hold.store(1);
+    rig_hold(r, 1);
     wait_drained(r);
     const uint64_t floats_at_loss = r.floats.load();
     rtl_device_test_tcp_fail_command(0x05);
@@ -1776,7 +1792,7 @@ release_during_receive(void* ctx) {
     }
     g_release_in_receive.store(2);
     /* The controller (the rig's thread) takes, publishes and releases while this receive is on its way. */
-    g_discard_rig->hold.store(0);
+    rig_hold(*g_discard_rig, 0);
     assert(wait_until([] { return handoff_released(*g_discard_rig); }, kWaitMs));
 }
 
@@ -1798,7 +1814,7 @@ test_discard_release_keeps_pair_alignment(void) {
     assert(wait_until([&] { return r.floats.load() >= 32768U; }, kWaitMs));
     const uint64_t drops_before = rtl_device_test_tcp_odd_drops();
     const uint64_t discarded_before = rtl_device_test_tcp_discard_bytes();
-    r.hold.store(1);
+    rig_hold(r, 1);
     g_release_in_receive.store(1);
     rtl_device_test_tcp_set_discard_hook(release_during_receive, nullptr);
     lose_connection(r);
@@ -2015,6 +2031,251 @@ test_each_gain_command_failure_propagates(void) {
     wait_generation(r, gen);
     assert(rtl_device_is_auto_gain(r.dev) == 0);
     rig_close(r);
+}
+
+/* ---- The digital AGC flag a measured level carries (issue #963) ---- */
+
+/* The runtime config's RTL digital AGC under automatic gain (main() sets 1 for the whole binary). */
+void
+set_digital_agc(int on) {
+    assert(dsd_test_setenv("DSD_NEO_RTL_AGC", on ? "1" : "0", 1) == 0);
+    dsd_neo_config_init();
+}
+
+/* The device publishes @p want once the server parsed every command sent so far on connection @p idx, and the next
+ * block the reader measures carries it: one measured after the change's commit, by its measurement time (the real-time
+ * clock the producer stamps with), never one from before. The server agrees: it received a register-0x19 command
+ * (0x07 or 0x08) on that connection and holds @p reg19 (0x25 digital AGC, 0x03 test mode, 0x05 neither), or, with
+ * @p reg19 -1, received none there. */
+void
+expect_level_digital_agc(rtl_device* dev, size_t idx, int want, int reg19) {
+    const server_model model = sync_server(dev, idx);
+    const size_t register_cmds = server_params(idx, 0x07).size() + server_params(idx, 0x08).size();
+    if (reg19 < 0) {
+        assert(register_cmds == 0U);
+    } else {
+        assert(register_cmds > 0U && model.reg19 == reg19);
+    }
+    assert(want == 0 || reg19 == 0x25);
+    assert(rtl_device_test_level_digital_agc(dev) == want);
+    const uint64_t committed_ms = dsd_realtime_mono_ms();
+    dsd_input_level_snapshot level{};
+    assert(wait_until(
+        [&] {
+            return rtl_stream_test_input_level_read(&level) == 1 && level.source == DSD_INPUT_LEVEL_SOURCE_RTL_TCP_CU8
+                   && level.updated_ms > committed_ms;
+        },
+        kWaitMs));
+    assert((int)level.digital_agc == want);
+}
+
+/* A unit failing on the published connection (the connection breaking there) retires it: 0 while the hand-off of the
+ * replacement is held, then what the reconnect's replay wrote to register 0x19. */
+void
+level_digital_agc_failure(dev_rig& r, int fail_cmd, uint64_t* gen) {
+    rig_hold(r, 1);
+    rtl_device_test_tcp_fail_command(fail_cmd);
+    int rc = 0;
+    if (fail_cmd == 0x07) {
+        rc = rtl_device_set_testmode(r.dev, 1);
+    } else if (fail_cmd == 0x09) {
+        rc = rtl_device_set_direct_sampling(r.dev, 1);
+    } else {
+        rc = rtl_device_set_gain(r.dev, 280);
+    }
+    rtl_device_test_tcp_fail_command(-1);
+    assert(rc == RTL_DEVICE_ENOTCONN);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    /* The replacement is connected and waits for the held hand-off: still 0. */
+    assert(wait_until(
+        [&] {
+            rtl_device_test_tcp_state st{};
+            rtl_device_test_tcp_state_get(r.dev, &st);
+            return st.handoff == RTL_TEST_TCP_HANDOFF_QUEUED;
+        },
+        kWaitMs));
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    rig_hold(r, 0);
+    *gen += 1U;
+    wait_generation(r, *gen);
+    expect_level_digital_agc(r.dev, (size_t)(*gen - 1U), 1, 0x25);
+}
+
+/* level_digital_agc_follows_commands: what was sent on the current connection decides the published flag (the server
+ * acknowledges nothing), and a reconnect's replay publishes it again from what the replay unit wrote. */
+void
+test_level_digital_agc_follows_commands(void) {
+    set_digital_agc(1);
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    /* Nothing sent yet: the server's register is its own. */
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    configure(r.dev);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    rig_start(r);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    assert(rtl_device_set_testmode(r.dev, 1) == 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x03);
+    assert(rtl_device_set_testmode(r.dev, 0) == 0);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    assert(rtl_device_set_gain(r.dev, 280) == 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x05);
+    /* The tuner's automatic gain alone (DSD_NEO_RTL_AGC=0) is not looked at. */
+    set_digital_agc(0);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x05);
+    set_digital_agc(1);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    /* A direct-sampling command leaves the flag as it was, on and off. */
+    assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    /* Reconnected: the replay writes the register again. */
+    lose_connection(r);
+    wait_generation(r, 2U);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
+    assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
+    assert(rtl_device_set_gain(r.dev, 280) == 0);
+    assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
+    expect_level_digital_agc(r.dev, 1, 0, 0x05);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
+    uint64_t gen = 2U;
+    level_digital_agc_failure(r, 0x04, &gen);
+    level_digital_agc_failure(r, 0x07, &gen);
+    level_digital_agc_failure(r, 0x09, &gen);
+    rig_close(r);
+
+    /* No register command ever went out: a reconnect sends none, and the new server's register is its own. Test mode
+     * off then writes it, the digital AGC as wanted, with no gain ever sent. */
+    server_reset(default_script());
+    const auto fresh_owner = std::make_unique<dev_rig>();
+    dev_rig& fresh = *fresh_owner;
+    rig_open(fresh, 0, 0);
+    rig_start(fresh);
+    lose_connection(fresh);
+    wait_generation(fresh, 2U);
+    expect_level_digital_agc(fresh.dev, 1, 0, -1);
+    assert(rtl_device_set_testmode(fresh.dev, 0) == 0);
+    expect_level_digital_agc(fresh.dev, 1, 1, 0x25);
+    /* A test-mode-only replay writes the register too. */
+    lose_connection(fresh);
+    wait_generation(fresh, 3U);
+    expect_level_digital_agc(fresh.dev, 2, 1, 0x25);
+    rig_close(fresh);
+    set_digital_agc(1); /* back to the binary's setting */
+}
+
+/* level_digital_agc_under_testmode: while test mode holds register 0x19, an automatic gain request with the digital AGC
+ * wanted sends test mode (0x07) in its unit, not the digital AGC: its blocks carry 0, and so do a reconnect's in that
+ * state. */
+void
+test_level_digital_agc_under_testmode(void) {
+    set_digital_agc(1);
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    configure(r.dev);
+    rig_start(r);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    assert(rtl_device_set_testmode(r.dev, 1) == 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x03);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x03);
+    lose_connection(r);
+    wait_generation(r, 2U);
+    expect_level_digital_agc(r.dev, 1, 0, 0x03);
+    rig_close(r);
+}
+
+/* level_digital_agc_retired_sender: a gain setter whose connection is replaced while it is in flight fails on it, and
+ * leaves the replacement's flag (from its replay) alone. */
+void
+test_level_digital_agc_retired_sender(void) {
+    set_digital_agc(1);
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    configure(r.dev);
+    rig_start(r);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
+    g_old.rig = &r;
+    g_old.held.store(0);
+    g_old.armed.store(1);
+    rtl_device_test_tcp_set_commit_hook(hold_first_generation, nullptr);
+    const int rc = rtl_device_set_gain(r.dev, 280);
+    rtl_device_test_tcp_set_commit_hook(nullptr, nullptr);
+    assert(rc == RTL_DEVICE_ENOTCONN && g_old.held.load() == 1);
+    assert(rig_generation(r) == 2U);
+    g_old.rig = nullptr;
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
+    rig_close(r);
+    set_digital_agc(1); /* back to the binary's setting */
+}
+
+/* The replay-snapshot case: the replacement's replay unit is built with no register command (none ever took), and a
+ * gain setter still in flight on the retired connection fails while the unit is being sent, marking the gain for the
+ * next replay. The flag comes from the unit that was sent: 0. */
+struct replay_race {
+    dev_rig* rig = nullptr;
+    std::atomic<int> armed{0};
+    std::atomic<int> replay_sending{0};
+    std::atomic<int> old_done{0};
+};
+
+replay_race g_replay_race;
+
+void
+replay_race_old_commit(uint64_t generation, void* ctx) {
+    (void)ctx;
+    if (generation != 1U || g_replay_race.armed.load() != 1) {
+        return;
+    }
+    lose_connection(*g_replay_race.rig);
+    assert(wait_until([] { return g_replay_race.replay_sending.load() == 1; }, kWaitMs));
+}
+
+void
+replay_race_replay_send(uint64_t generation, void* ctx) {
+    (void)ctx;
+    if (generation != 2U || g_replay_race.armed.load() != 1) {
+        return;
+    }
+    g_replay_race.replay_sending.store(1);
+    assert(wait_until([] { return g_replay_race.old_done.load() == 1; }, kWaitMs));
+}
+
+void
+test_level_digital_agc_replay_snapshot(void) {
+    set_digital_agc(1);
+    server_reset(default_script());
+    const auto r_owner = std::make_unique<dev_rig>();
+    dev_rig& r = *r_owner;
+    rig_open(r, 0, 0);
+    rig_start(r);
+    g_replay_race.rig = &r;
+    g_replay_race.armed.store(1);
+    rtl_device_test_tcp_set_commit_hook(replay_race_old_commit, nullptr);
+    rtl_device_test_tcp_set_send_hook(replay_race_replay_send, nullptr);
+    const int rc = rtl_device_set_gain(r.dev, 280);
+    g_replay_race.old_done.store(1);
+    wait_generation(r, 2U);
+    g_replay_race.armed.store(0);
+    rtl_device_test_tcp_set_send_hook(nullptr, nullptr);
+    rtl_device_test_tcp_set_commit_hook(nullptr, nullptr);
+    g_replay_race.rig = nullptr;
+    assert(rc == RTL_DEVICE_ENOTCONN);
+    rtl_device_test_tcp_state st{};
+    rtl_device_test_tcp_state_get(r.dev, &st);
+    assert(st.gain_unknown == 1 && st.gain_took == 0);
+    expect_level_digital_agc(r.dev, 1, 0, -1);
+    rig_close(r);
+    set_digital_agc(1); /* back to the binary's setting */
 }
 
 /* ---- Manual gain on the server tuner's steps (B6) ---- */
@@ -2239,7 +2500,7 @@ test_tcp_gain_reconnect_changed_tuner(void) {
 
     /* The E4000 again, its replay failing at the gain: nothing published, the record keeps 38.6 dB. */
     server_queue(tuner_script(1U, 14U));
-    r.hold.store(1);
+    rig_hold(r, 1);
     lose_connection(r);
     assert(wait_until([&] { return rtl_device_tcp_handoff_take(r.dev) != 0; }, kWaitMs));
     rtl_device_test_tcp_fail_command(0x04);
@@ -2247,7 +2508,7 @@ test_tcp_gain_reconnect_changed_tuner(void) {
     rtl_device_test_tcp_fail_command(-1);
     assert(recorded_manual_gain(r.dev) == 386);
     assert(server_params(3, 0x04).empty());
-    r.hold.store(0);
+    rig_hold(r, 0);
     wait_generation(r, 5U);
     m = sync_server(r.dev, 4);
     assert(m.gain_manual == 1 && m.gain == 386 && m.reg19 == 0x05);
@@ -2999,6 +3260,10 @@ const named_test kTests[] = {
     },
     {"testmode_wins_over_gain_over_tcp", test_testmode_wins_over_gain_over_tcp},
     {"each_gain_command_failure_propagates", test_each_gain_command_failure_propagates},
+    {"level_digital_agc_follows_commands", test_level_digital_agc_follows_commands},
+    {"level_digital_agc_under_testmode", test_level_digital_agc_under_testmode},
+    {"level_digital_agc_retired_sender", test_level_digital_agc_retired_sender},
+    {"level_digital_agc_replay_snapshot", test_level_digital_agc_replay_snapshot},
     {"partial_gain_unit_reasserted_on_reconnect", test_partial_gain_unit_reasserted_on_reconnect},
     {"tcp_gain_snapped_r820t", test_tcp_gain_snapped_r820t},
     {"tcp_gain_raw_fallback", test_tcp_gain_raw_fallback},
@@ -3038,6 +3303,9 @@ main(int argc, char** argv) {
     assert(dsd_test_setenv("DSD_NEO_TCP_RCVTIMEO", "200", 1) == 0);
     assert(dsd_test_setenv("DSD_NEO_TCP_MAX_TIMEOUTS", "2", 1) == 0);
     assert(dsd_test_setenv("DSD_NEO_TCP_PREBUF_MS", "5", 1) == 0);
+    /* The digital AGC under automatic gain, as configured by default, whatever the caller exported: the replayed
+       register expectations (0x25) and the digital AGC flag cases assume it. */
+    assert(dsd_test_setenv("DSD_NEO_RTL_AGC", "1", 1) == 0);
     dsd_neo_config_init();
     server_start();
 

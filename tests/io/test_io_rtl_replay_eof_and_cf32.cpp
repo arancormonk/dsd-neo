@@ -444,8 +444,11 @@ make_replay_fixture(char* out_metadata_path, size_t out_metadata_path_size, dsd_
                                          fs4_shift_enabled, payload_bytes, 270);
 }
 
+/* A cu8 capture of @p payload_bytes: midrange samples under a manual gain, or, with @p clipping_auto, samples at both
+ * rails under the tuner's automatic gain ("tuner_gain_auto": true). */
 static int
-make_midrange_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_path_size, size_t payload_bytes) {
+make_level_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_path_size, size_t payload_bytes,
+                              int clipping_auto) {
     if (!out_metadata_path || out_metadata_path_size == 0U) {
         return 1;
     }
@@ -469,6 +472,7 @@ make_midrange_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_pa
 
     dsd_iq_capture_config cfg;
     fill_capture_cfg(&cfg, data_path, metadata_path, DSD_IQ_FORMAT_CU8, "post_mute_pre_widen", 1);
+    cfg.tuner_gain_auto = clipping_auto ? 1 : 0;
 
     dsd_iq_capture_writer* writer = NULL;
     char err_buf[256] = {0};
@@ -480,7 +484,8 @@ make_midrange_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_pa
 
     std::vector<uint8_t> payload(payload_bytes);
     for (size_t i = 0; i < payload.size(); i++) {
-        payload[i] = static_cast<uint8_t>(96U + ((i * 17U) % 65U));
+        payload[i] = clipping_auto ? static_cast<uint8_t>((i & 1U) != 0U ? 0U : 255U)
+                                   : static_cast<uint8_t>(96U + ((i * 17U) % 65U));
     }
     if (dsd_iq_capture_submit(writer, payload.data(), payload.size()) != DSD_IQ_OK) {
         dsd_iq_capture_abort(writer);
@@ -495,6 +500,11 @@ make_midrange_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_pa
         return 1;
     }
     return 0;
+}
+
+static int
+make_midrange_cu8_replay_fixture(char* out_metadata_path, size_t out_metadata_path_size, size_t payload_bytes) {
+    return make_level_cu8_replay_fixture(out_metadata_path, out_metadata_path_size, payload_bytes, 0);
 }
 
 static int
@@ -1023,9 +1033,56 @@ test_cu8_replay_publishes_raw_input_level(void) {
         rc |= expect_true("cu8 replay input level is unclipped", level.clip_pct == 0.0);
         /* Issue #936: the level says it is the capture's through the stream's published copy. */
         rc |= expect_int_eq("cu8 replay input level is the recording's", (int)level.replay, 1);
+        /* Issue #963: a replay warns from its samples, whatever gain the capture ran: its level has no digital AGC. */
+        rc |= expect_int_eq("cu8 replay input level has no digital AGC", (int)level.digital_agc, 0);
     }
 
     rc |= finish_level_replay("cu8 replay input level", ctx, &first);
+    return rc;
+}
+
+/* Issue #963: a capture recorded under automatic gain, whose samples clip, replays with no digital AGC flag on its
+ * level, so the reading warns from its samples. */
+static int
+test_cu8_replay_under_automatic_gain_warns(void) {
+    int rc = 0;
+    char metadata_path[DSD_TEST_PATH_MAX];
+    rc |= make_level_cu8_replay_fixture(metadata_path, sizeof(metadata_path), 131072U, 1);
+    if (rc != 0) {
+        return 1;
+    }
+    std::unique_ptr<dsd_opts> opts;
+    RtlSdrContext* ctx = NULL;
+    FirstBlockLevel& first = fresh_hook_context<FirstBlockLevel>();
+    rc |= start_level_replay(metadata_path, &first, &opts, &ctx);
+    if (rc != 0) {
+        stop_and_destroy_stream(ctx);
+        return 1;
+    }
+    dsd_input_level_snapshot level;
+    DSD_MEMSET(&level, 0, sizeof(level));
+    int saw_level = 0;
+    const uint64_t start_ns = dsd_realtime_mono_ns();
+    while (dsd_realtime_mono_ns() - start_ns < 3000ULL * 1000000ULL) {
+        rc |= expect_int_eq("automatic-gain replay input level snapshot", rtl_stream_get_input_level(&level), 0);
+        if (rc != 0) {
+            break;
+        }
+        if (level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8 && level.sample_count > 0U) {
+            saw_level = 1;
+            break;
+        }
+        dsd_sleep_ms(1U);
+    }
+    rc |= expect_true("automatic-gain replay input level published", saw_level);
+    if (saw_level) {
+        rc |= expect_int_eq("automatic-gain replay level is the recording's", (int)level.replay, 1);
+        rc |= expect_int_eq("automatic-gain replay level has no digital AGC", (int)level.digital_agc, 0);
+        dsd_input_level_classify(&level, -40.0);
+        rc |= expect_int_eq("automatic-gain replay level clips", (int)level.status, (int)DSD_INPUT_LEVEL_CLIPPING);
+        rc |= expect_int_eq("automatic-gain replay level warns", dsd_input_level_warns(&level), 1);
+    }
+    rc |= finish_level_replay("automatic-gain replay input level", ctx, &first);
     return rc;
 }
 
@@ -4287,6 +4344,7 @@ main(void) {
     rc |= test_loop_pass_that_submits_nothing_ends();
     rc |= test_replay_of_a_data_file_cut_short();
     rc |= test_cu8_replay_publishes_raw_input_level();
+    rc |= test_cu8_replay_under_automatic_gain_warns();
     rc |= test_cu8_replay_legacy_fs4_level_uses_raw_block();
     rc |= test_cf32_replay_fs4_level_uses_raw_block();
     rc |= test_replay_eof_partial_block_drains_before_exit();

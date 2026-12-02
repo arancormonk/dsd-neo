@@ -65,5 +65,19 @@ Item {
             testContext.setMetric("radioInput", false);
             tryCompare(block, "visible", false);
         }
+
+        // Issue #963: a HOT reading the digital AGC set keeps its reading, with no
+        // advice and not in the alert colour.
+        function test_a_reading_the_digital_agc_set_has_no_advice() {
+            var block = findChild(sheet, "radioInputLevel");
+            testContext.setMetrics({inputLevelState: "reading", inputLevelLabel: "RF Level", inputLevelStatus: "HOT",
+                inputLevelPeak: "-0.5", inputLevelClip: "0.0", inputLevelAlert: false, inputLevelAdvice: "",
+                inputLevelSeen: true});
+            tryCompare(block, "visible", true);
+            var text = findChild(sheet, "radioInputLevelText");
+            tryCompare(text, "text", "RF Level HOT · peak -0.5 dBFS · clip 0.0%");
+            compare(text.color, Ui.Theme.textSecondary);
+            verify(!findChild(sheet, "radioInputLevelAdvice").visible);
+        }
     }
 }

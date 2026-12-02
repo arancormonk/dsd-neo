@@ -686,6 +686,30 @@ The input section shows a persistent advisory line when recent input-level metri
 samples measured before demodulation. The line is advisory only; DSD-neo never changes input volume, RF gain, AGC, or
 filtering automatically.
 
+The line always shows the status the readings give, but on an RTL-SDR (USB or rtl_tcp) a `HOT` or `CLIP` reading
+measured while the RTL2832U's digital AGC is on is not a warning (issue #963). Under automatic gain the app turns that
+AGC on (unless `DSD_NEO_RTL_AGC=0`), and it holds the samples near -12 dBFS RMS whatever the band carries, so noise
+alone reaches full scale. The rule: while the digital AGC is on, neither `HOT` nor `CLIP` warns; otherwise both warn
+as before. Such a reading prints its status and readings with no advice after them, and raises no console `WARNING:`
+line or toast.
+
+Limits:
+
+- While the digital AGC is on, an overloaded front end is not warned about, and the line can read `HOT` or `CLIP` with
+  no advice.
+- The tuner's automatic gain alone (`DSD_NEO_RTL_AGC=0`) is not looked at: it warns as a fixed gain does, so `HOT` can
+  still show on a quiet band there.
+- Direct sampling is not looked at: the rule goes by the AGC's bit in the demodulator's register alone.
+- Blocks in flight, or measured while a gain change is still being applied, can carry the other setting, so one
+  warning can still show right after leaving automatic gain, mostly over rtl_tcp. This line follows the next reading
+  and the toast lasts four seconds; the Qt Monitor can hold such a warning for its usual ten seconds within the same
+  stream.
+- Over rtl_tcp the rule goes by what this client sent on the current connection. The server acknowledges nothing, and
+  one left in another mode by an earlier client is taken to be at its defaults.
+- After a write of the AGC's register failed, the level warns as with a fixed gain until a later write takes.
+- An I/Q replay (whatever gain the capture ran), SoapySDR (an RTL-SDR through SoapySDR included), Airspy and network
+  I/Q warn from their samples as before.
+
 On a radio input the line follows the receiver's samples, not the decoder: when no samples have arrived for 2 seconds
 (a stalled dongle, an rtl_tcp server that went quiet) or none have arrived yet, it reads `| RF Level: No input` with no
 readings instead of the last level. A live receiver's stale level prints no warning either; an I/Q replay prints the

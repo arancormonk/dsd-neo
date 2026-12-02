@@ -519,6 +519,9 @@ struct rtl_device* rtl_device_test_usb_gain_device(rtl_device_test_usb_gain_fake
 void rtl_device_test_usb_gain_device_free(struct rtl_device* dev);
 /* Whether a gain change on @p dev failed and could not be rolled back, so the dongle holds neither gain state. */
 int rtl_device_test_usb_gain_unknown(const struct rtl_device* dev);
+/* The digital AGC flag (dsd_input_level_snapshot::digital_agc) @p dev stamps on the level of the blocks it measures
+ * (issue #963); -1 for no device. */
+int rtl_device_test_level_digital_agc(const struct rtl_device* dev);
 
 /* An RTL-SDR's tuning controls as librtlsdr keeps them, in place of librtlsdr's. */
 typedef struct {

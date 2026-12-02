@@ -123,6 +123,7 @@ input_level_fill(dsd_input_level_snapshot* out, dsd_input_level_source source, d
     out->status = DSD_INPUT_LEVEL_UNKNOWN;
     out->source = source;
     out->replay = 0U;
+    out->digital_agc = 0U;
     out->input_generation = 0U;
     out->rms_dbfs = input_level_pwr_to_db(mean_power);
     out->peak_dbfs = input_level_peak_to_dbfs(peak);
@@ -539,13 +540,31 @@ input_level_should_suppress_tcp_pcm_toast(const dsd_opts* opts, const dsd_state*
     return state->carrier == 0 || (snapshot->status == DSD_INPUT_LEVEL_LOW && input_level_is_digital_silence(snapshot));
 }
 
+int
+dsd_input_level_warns(const dsd_input_level_snapshot* snapshot) {
+    if (!snapshot) {
+        return 0;
+    }
+    /* Issue #963: under the RTL2832U digital AGC the samples' level is the AGC's, not the band's: it holds them near
+       its target whatever the band carries, so noise alone reaches full scale and a share of it clips. */
+    switch (snapshot->status) {
+        case DSD_INPUT_LEVEL_HOT:
+        case DSD_INPUT_LEVEL_CLIPPING: return snapshot->digital_agc == 0U;
+        case DSD_INPUT_LEVEL_UNKNOWN:
+        case DSD_INPUT_LEVEL_OK:
+        case DSD_INPUT_LEVEL_LOW:
+        default: return 0;
+    }
+}
+
 const char*
 dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay) {
     if (!snapshot) {
         return NULL;
     }
     const int low = snapshot->status == DSD_INPUT_LEVEL_LOW;
-    if (!low && snapshot->status != DSD_INPUT_LEVEL_HOT && snapshot->status != DSD_INPUT_LEVEL_CLIPPING) {
+    /* A HOT or CLIP reading the digital AGC set is no warning: nothing to do about it. */
+    if (!low && !dsd_input_level_warns(snapshot)) {
         return NULL;
     }
     /* Short enough that the advisory line keeps to 80 columns (issue #743). */
@@ -568,6 +587,26 @@ dsd_input_level_format_advisory(const dsd_input_level_snapshot* snapshot, char* 
     return dsd_input_level_format_advisory_for(snapshot, 0, out, out_size);
 }
 
+/* The reading a warning line names for @p snapshot's status, with its leading space; "" for a status that has none. */
+static void
+input_level_reading_text(const dsd_input_level_snapshot* snapshot, char* out, size_t out_size) {
+    char number[32];
+    switch (snapshot->status) {
+        case DSD_INPUT_LEVEL_LOW:
+            (void)dsd_number_text(number, sizeof number, snapshot->rms_dbfs, 0, 1, 0);
+            DSD_SNPRINTF(out, out_size, " %s dBFS", number);
+            return;
+        case DSD_INPUT_LEVEL_HOT:
+            (void)dsd_number_text(number, sizeof number, snapshot->peak_dbfs, 0, 1, 0);
+            DSD_SNPRINTF(out, out_size, " peak %s dBFS", number);
+            return;
+        case DSD_INPUT_LEVEL_CLIPPING: DSD_SNPRINTF(out, out_size, " %.1f%%", snapshot->clip_pct); return;
+        case DSD_INPUT_LEVEL_UNKNOWN:
+        case DSD_INPUT_LEVEL_OK:
+        default: out[0] = '\0'; return;
+    }
+}
+
 int
 dsd_input_level_format_advisory_for(const dsd_input_level_snapshot* snapshot, int replay, char* out, size_t out_size) {
     if (!snapshot || !out || out_size == 0U) {
@@ -575,24 +614,11 @@ dsd_input_level_format_advisory_for(const dsd_input_level_snapshot* snapshot, in
     }
     const char* label = dsd_input_level_display_label(snapshot->source);
     const char* status = dsd_input_level_status_label(snapshot->status);
+    char reading[48];
+    input_level_reading_text(snapshot, reading, sizeof reading);
+    /* A reading with no advice (one the digital AGC set, issue #963) is named without the ": advice" part. */
     const char* advice = dsd_input_level_advice(snapshot, replay);
-    if (snapshot->status == DSD_INPUT_LEVEL_LOW) {
-        char rms[32];
-        (void)dsd_number_text(rms, sizeof rms, snapshot->rms_dbfs, 0, 1, 0);
-        DSD_SNPRINTF(out, out_size, "%s %s %s dBFS: %s", label, status, rms, advice);
-        return 0;
-    }
-    if (snapshot->status == DSD_INPUT_LEVEL_HOT) {
-        char peak[32];
-        (void)dsd_number_text(peak, sizeof peak, snapshot->peak_dbfs, 0, 1, 0);
-        DSD_SNPRINTF(out, out_size, "%s %s peak %s dBFS: %s", label, status, peak, advice);
-        return 0;
-    }
-    if (snapshot->status == DSD_INPUT_LEVEL_CLIPPING) {
-        DSD_SNPRINTF(out, out_size, "%s %s %.1f%%: %s", label, status, snapshot->clip_pct, advice);
-        return 0;
-    }
-    DSD_SNPRINTF(out, out_size, "%s %s", label, status);
+    DSD_SNPRINTF(out, out_size, "%s %s%s%s%s", label, status, reading, advice ? ": " : "", advice ? advice : "");
     return 0;
 }
 
@@ -603,7 +629,9 @@ input_level_should_notify(const dsd_opts* opts, const dsd_state* state, const ds
         return 0;
     }
     unsigned int bit = input_level_notify_bit(snapshot->status);
-    if (bit == 0U || (notify_mask & bit) == 0U) {
+    /* LOW keeps its own rules; a HOT or CLIP reading notifies only when it is a warning (issue #963). */
+    if (bit == 0U || (notify_mask & bit) == 0U
+        || (snapshot->status != DSD_INPUT_LEVEL_LOW && !dsd_input_level_warns(snapshot))) {
         return 0;
     }
     int cooldown = opts ? opts->input_warn_cooldown_sec : 10;

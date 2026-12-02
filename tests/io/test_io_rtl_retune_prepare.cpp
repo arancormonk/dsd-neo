@@ -2650,6 +2650,131 @@ test_usb_rollback_failure_marks_unknown(void) {
     return failed;
 }
 
+/* Issue #963: the digital AGC flag a USB device stamps on its levels is what this process last wrote to register 0x19:
+ * 1 after a write of it took with the digital AGC on, 0 after one with it off or one that failed; a control that never
+ * reached the write leaves it as it was. The tuner's automatic gain alone does not set it. */
+static int
+expect_level_digital_agc(const char* label, const struct rtl_device* dev, int want) {
+    char what[192];
+    DSD_SNPRINTF(what, sizeof what, "%s: published digital AGC flag", label);
+    return expect_int_eq(what, rtl_device_test_level_digital_agc(dev), want);
+}
+
+static int
+usb_level_digital_agc_failures(rtl_device_test_usb_gain_fake& fake, struct rtl_device* dev) {
+    /* A refused manual gain whose rollback took: the automatic gain from before stays in effect. */
+    int failed = expect_int_eq("level: auto gain rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    fake.gain_fault.fail_value_set = 1;
+    fake.gain_fault.fail_value = 280;
+    failed |= expect_int_eq("level: refused gain fails", rtl_device_set_gain(dev, 270) < 0, 1);
+    failed |= expect_dongle("level: refused gain rolled back", &fake, kReg19DigitalAgc, 0, 0);
+    failed |= expect_level_digital_agc("refused gain rolled back", dev, 1);
+    fake.gain_fault.fail_value_set = 0;
+
+    /* A refused test-mode write: the last write failed, so 0 until a write of it takes. */
+    fake.reg19_fault.fail_value_set = 1;
+    fake.reg19_fault.fail_value = kReg19TestMode;
+    failed |= expect_int_eq("level: refused testmode fails", rtl_device_set_testmode(dev, 1) < 0, 1);
+    failed |= expect_int_eq("level: refused testmode left the AGC on", fake.reg19, kReg19DigitalAgc);
+    failed |= expect_level_digital_agc("refused testmode", dev, 0);
+    fake.reg19_fault.fail_value_set = 0;
+    failed |= expect_int_eq("level: testmode off after refused testmode rc", rtl_device_set_testmode(dev, 0), 0);
+    failed |= expect_level_digital_agc("testmode off after refused testmode", dev, 1);
+    fake.reg19_fault.fail_value_set = 1;
+    fake.reg19_fault.fail_value = kReg19TestMode;
+    failed |= expect_int_eq("level: refused testmode again fails", rtl_device_set_testmode(dev, 1) < 0, 1);
+    failed |= expect_level_digital_agc("refused testmode again", dev, 0);
+    fake.reg19_fault.fail_value_set = 0;
+    failed |= expect_int_eq("level: auto gain after refused testmode rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    failed |= expect_level_digital_agc("auto gain after refused testmode", dev, 1);
+
+    /* A refused manual gain whose rollback to automatic is refused too. */
+    fake.gain_fault.fail_value_set = 1;
+    fake.gain_fault.fail_value = 280;
+    fake.mode_fault.fail_value_set = 1;
+    fake.mode_fault.fail_value = 0;
+    failed |= expect_int_eq("level: refused gain and rollback fails", rtl_device_set_gain(dev, 270) < 0, 1);
+    failed |= expect_int_eq("level: failed rollback marks the gain unknown", rtl_device_test_usb_gain_unknown(dev), 1);
+    /* The request wrote the digital AGC off before its tuner gain was refused; the rollback was refused at the tuner,
+       before its register step: the flag is what was last written. */
+    failed |= expect_int_eq("level: failed rollback leaves the AGC off", fake.reg19, kReg19Plain);
+    failed |= expect_level_digital_agc("failed rollback", dev, 0);
+    fake.gain_fault.fail_value_set = 0;
+    fake.mode_fault.fail_value_set = 0;
+    /* A test-mode write that takes puts register 0x19 as the record says, whatever the tuner's gain state: the digital
+       AGC wanted, so 1, and the tuner's gain stays unknown. */
+    failed |= expect_int_eq("level: testmode off while unknown rc", rtl_device_set_testmode(dev, 0), 0);
+    failed |= expect_int_eq("level: testmode off while unknown writes the AGC", fake.reg19, kReg19DigitalAgc);
+    failed |= expect_level_digital_agc("testmode off while the gain is unknown", dev, 1);
+    failed |= expect_int_eq("level: the gain stays unknown", rtl_device_test_usb_gain_unknown(dev), 1);
+    failed |= expect_int_eq("level: auto gain after unknown rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    failed |= expect_level_digital_agc("auto gain after unknown", dev, 1);
+
+    /* Automatic gain with the digital AGC on, then another automatic request whose tuner write and rollback are both
+       refused: neither reached register 0x19, which still holds the digital AGC, and the flag stays 1. */
+    fake.mode_fault.fail_value_set = 1;
+    fake.mode_fault.fail_value = 0;
+    failed |= expect_int_eq("level: refused auto gain fails", rtl_device_set_gain(dev, kAutoGain) < 0, 1);
+    failed |=
+        expect_int_eq("level: refused auto gain leaves the gain unknown", rtl_device_test_usb_gain_unknown(dev), 1);
+    failed |= expect_int_eq("level: refused auto gain leaves the AGC on", fake.reg19, kReg19DigitalAgc);
+    failed |= expect_level_digital_agc("refused auto gain and rollback", dev, 1);
+    fake.mode_fault.fail_value_set = 0;
+    return failed;
+}
+
+static int
+test_usb_level_digital_agc(void) {
+    usb_gain_set_digital_agc(1);
+    const auto fake_owner = std::make_unique<rtl_device_test_usb_gain_fake>();
+    rtl_device_test_usb_gain_fake& fake = *fake_owner;
+    usb_gain_fake_init(&fake, kR82xxGains, sizeof kR82xxGains / sizeof kR82xxGains[0]);
+    struct rtl_device* dev = rtl_device_test_usb_gain_device(&fake);
+    if (!dev) {
+        return expect_int_eq("level digital AGC: device", 0, 1);
+    }
+    /* Nothing wrote register 0x19 yet: the dongle's state is its own. */
+    int failed = expect_level_digital_agc("fresh device", dev, 0);
+    failed |= expect_int_eq("level: auto gain rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    failed |= expect_level_digital_agc("automatic gain, digital AGC", dev, 1);
+    /* Test mode holds register 0x19. */
+    failed |= expect_int_eq("level: testmode on rc", rtl_device_set_testmode(dev, 1), 0);
+    failed |= expect_level_digital_agc("test mode on", dev, 0);
+    failed |= expect_int_eq("level: manual gain under testmode rc", rtl_device_set_gain(dev, 197), 0);
+    failed |= expect_level_digital_agc("manual gain under test mode", dev, 0);
+    failed |= expect_int_eq("level: auto gain under testmode rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    failed |= expect_level_digital_agc("auto gain under test mode", dev, 0);
+    failed |= expect_int_eq("level: testmode off rc", rtl_device_set_testmode(dev, 0), 0);
+    failed |= expect_level_digital_agc("test mode off", dev, 1);
+    int selected = 0;
+    failed |= expect_int_eq("level: nearest gain rc", rtl_device_set_gain_nearest(dev, 200, &selected), 0);
+    failed |= expect_level_digital_agc("nearest manual gain", dev, 0);
+    /* The tuner's automatic gain alone (DSD_NEO_RTL_AGC=0) is not looked at. */
+    usb_gain_set_digital_agc(0);
+    failed |= expect_int_eq("level: auto gain, digital AGC off rc", rtl_device_set_gain(dev, kAutoGain), 0);
+    failed |= expect_level_digital_agc("automatic gain, digital AGC off", dev, 0);
+    failed |= expect_int_eq("level: testmode off, digital AGC off rc", rtl_device_set_testmode(dev, 0), 0);
+    failed |= expect_level_digital_agc("test mode off, digital AGC off", dev, 0);
+    failed |= expect_int_eq("level: manual gain again rc", rtl_device_set_gain(dev, 197), 0);
+    failed |= expect_level_digital_agc("manual gain again", dev, 0);
+    usb_gain_set_digital_agc(1);
+    failed |= usb_level_digital_agc_failures(fake, dev);
+    rtl_device_test_usb_gain_device_free(dev);
+
+    /* A fresh device's failed first change: nothing was written, so the flag stays at its initial 0. */
+    usb_gain_fake_init(&fake, kR82xxGains, sizeof kR82xxGains / sizeof kR82xxGains[0]);
+    dev = rtl_device_test_usb_gain_device(&fake);
+    if (!dev) {
+        return failed | expect_int_eq("level: fresh device", 0, 1);
+    }
+    fake.mode_fault.fail_value_set = 1;
+    fake.mode_fault.fail_value = 0;
+    failed |= expect_int_eq("level: fresh device refused auto gain fails", rtl_device_set_gain(dev, kAutoGain) < 0, 1);
+    failed |= expect_level_digital_agc("fresh device refused change", dev, 0);
+    rtl_device_test_usb_gain_device_free(dev);
+    return failed;
+}
+
 static int
 test_autogain_target_commits_applied_gain(void) {
     usb_gain_set_digital_agc(1);
@@ -3551,6 +3676,7 @@ main(void) {
     failed |= test_usb_nearest_gain_lookup_failure_is_error();
     failed |= test_usb_manual_gain_partial_failure_rolls_back();
     failed |= test_usb_rollback_failure_marks_unknown();
+    failed |= test_usb_level_digital_agc();
     (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
     dsd_neo_config_init();
 

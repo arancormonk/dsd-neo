@@ -297,6 +297,7 @@ rtl_stream_get_input_level(dsd_input_level_snapshot* out) {
         out->status = DSD_INPUT_LEVEL_OK;
         out->source = DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
         out->sample_count = 1024U;
+        out->digital_agc = 1U;
     }
     return -9;
 }
@@ -582,6 +583,7 @@ main(void) {
     assert(level.status == DSD_INPUT_LEVEL_OK);
     assert(level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8);
     assert(level.sample_count == 1024U);
+    assert(level.digital_agc == 1U); /* issue #963 */
 
     /* Scan rows' squelch (issue #521) and whole settings (issue #518 follow-up) reach the demod's setters only through
        the engine's gate writes below (issue #899): the engine installs no bare setter, so nothing reaches the demod

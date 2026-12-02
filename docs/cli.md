@@ -248,7 +248,10 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   `--input-level-warn-db`; `HOT` means peak at or above `-1.0 dBFS`; `CLIP` means at least `0.1%` clipped or near-rail
   samples. TCP PCM idle/search level advisories are status-only to avoid console spam. These advisories never adjust
   gain automatically. A radio input whose receiver has delivered no samples for 2 s reads `RF Level: No input`, and
-  its last level warns about nothing.
+  its last level warns about nothing. On an RTL-SDR (USB or rtl_tcp) a `HOT` or `CLIP` reading measured while the
+  RTL2832U digital AGC is on (the default with automatic gain) shows with no advice and no warning, so an overloaded
+  front end is not warned about then. A fixed gain, the tuner's automatic gain alone (`DSD_NEO_RTL_AGC=0`), an I/Q
+  replay, SoapySDR and Airspy warn as before. See `docs/ui-terminal.md` "Input Level Health".
 - For RTL-family inputs, the optional DSP panel shows post-channel-filter `Squelch` power against the SQL threshold.
   This is separate from the raw receiver `RF Level` health line.
 - UI hotkeys and menu navigation: `docs/ui-terminal.md`

@@ -30,7 +30,10 @@ namespace dsd_qt {
  * starting (none held when it was measured) or getting worse (HOT held when CLIP was measured), and the level coming
  * back ("RF level OK") only when a held warning ends on a fresh OK reading of the same run and stream. A warning ending
  * on no input, a LOW reading, another input or a stopped session says nothing, nor does a warning turning from current
- * to recent or a lesser one outlasting it. A frontend speaks an event when it arrives, or not at all.
+ * to recent or a lesser one outlasting it. A HOT or CLIP reading the digital AGC set (dsd_input_level_warns(), issue
+ * #963) is no warning: it says nothing, and a warning that ages out on one is not followed by "RF level OK" either,
+ * since the reading is not OK; one that ages out on a fresh OK reading is, whatever the gain. A frontend speaks an
+ * event when it arrives, or not at all.
  */
 class InputLevelReadout {
   public:
@@ -44,7 +47,8 @@ class InputLevelReadout {
         QString rms;
         QString peak;
         QString clip;
-        /* The live status needs attention: HOT or CLIP on a radio input; CLIP, HOT or LOW as measured on another. */
+        /* The live status needs attention: HOT or CLIP that warns (dsd_input_level_warns()) on a radio input; CLIP,
+           HOT or LOW as measured on another. */
         bool alert = false;
         /* The live advice (dsd_input_level_advice()), and what it is about: "rf" (the receiver's gain), "sender" (a
            raw I/Q stream's sending program), "recording" (an I/Q replay) or "source" (an audio input's volume). */
@@ -87,8 +91,8 @@ class InputLevelReadout {
     static void fillLive(Value& out, const dsd_opts* opts, dsd_app_input_level_presence presence,
                          const dsd_input_level_snapshot& level);
     static void fillWarning(Value& out, const dsd_app_input_level_warning& warning);
-    /* A warning @p level measured (HOT or CLIP, not observed yet) into *@p measured, and what was held at its
-       measurement time into *@p before; both left as they are otherwise. */
+    /* A warning @p level measured (HOT or CLIP that warns, not observed yet) into *@p measured, and what was held at
+       its measurement time into *@p before; both left as they are otherwise. */
     void measuredWarning(const dsd_input_level_snapshot& level, dsd_input_level_status* measured,
                          dsd_input_level_status* before) const;
     /* The observer started over: forget what was said, and keep the rows when this run already had a radio reading. */
