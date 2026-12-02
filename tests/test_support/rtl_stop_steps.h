@@ -67,8 +67,10 @@ lines(const std::string& log) {
 /* The step lines of @p log, in order, each in its shape(). */
 inline std::vector<std::string>
 shapes(const std::string& log) {
+    const std::vector<std::string> steps = lines(log);
     std::vector<std::string> out;
-    for (const std::string& line : lines(log)) {
+    out.reserve(steps.size());
+    for (const std::string& line : steps) {
         out.push_back(shape(line));
     }
     return out;

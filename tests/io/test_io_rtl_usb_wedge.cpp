@@ -1052,10 +1052,7 @@ test_control_meeting_the_wedge_times_out(void) {
 void
 expect_failed_recovery_steps(const std::string& infos, const char* what) {
     const std::vector<std::string> steps = rtl_stop_steps::lines(infos);
-    std::vector<std::string> shapes;
-    for (const std::string& line : steps) {
-        shapes.push_back(rtl_stop_steps::shape(line));
-    }
+    const std::vector<std::string> shapes = rtl_stop_steps::shapes(infos);
     std::vector<std::string> want = rtl_stop_steps::whole_stop();
     want.emplace_back("RTL-SDR: closing the receiver");
     want.emplace_back("RTL-SDR: receiver kept after N ms (close rc=-N)");

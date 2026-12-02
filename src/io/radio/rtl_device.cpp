@@ -4910,10 +4910,12 @@ rtl_progress_monitor_stop(struct rtl_device* dev) {
  * Each step is logged by the helper that does it (the stream's stop in rtl_usb_reader_cancel_and_join(), the handle's
  * close in rtl_usb_close_retired() and rtl_usb_close_swapped()), so a stop, a destroy and a stall recovery a Stop
  * overlaps log each step they take once. */
+namespace {
 struct rtl_usb_step {
     int logged;
     uint64_t started_ms;
 };
+} // namespace
 
 /* Log @p line, a step's start, when @p dev was opened from the descriptor, and time the step from here. */
 static struct rtl_usb_step
