@@ -709,7 +709,8 @@ private fun aDeferredCloseWaitsOnlyOnItsOwnDescriptor() {
 }
 
 // The connection closes in the engine stub's event list and the records written around them, in order; nothing else.
-private val CLOSE_EVENT = Regex("^close \\d+$|^record usb: closing connection \\d+$|^record usb: connection \\d+ closed$")
+// A close of an unusable descriptor shows as "close -1".
+private val CLOSE_EVENT = Regex("^close -?\\d+$|^record usb: closing connection \\d+$|^record usb: connection \\d+ closed$")
 
 private fun closeEvents(): List<String> = DsdNative.events.filter { CLOSE_EVENT.matches(it) }
 
@@ -729,8 +730,8 @@ private fun awaitEvent(event: String, what: String) {
 
 // #963: the release worker records the close of the connection it was handed, by that connection's number, although
 // the broker forgot the connection when it released it: one record right before the close and one right after, with the
-// diagnostics' window armed again first, since the close can come after the stop's window has run out. The detach's own
-// record comes from the main thread and may land anywhere among them.
+// diagnostics' window armed before each, since the close can come after the stop's window has run out and has no bound
+// of its own. The detach's own record comes from the main thread and may land anywhere among them.
 private fun theReleaseWorkerRecordsTheClose() {
     val rig = Rig()
     val device = rtl()
@@ -743,7 +744,7 @@ private fun theReleaseWorkerRecordsTheClose() {
     check(rig.record().optLong("connection") == 0L) { "the broker forgot the connection: ${rig.record()}" }
     awaitEvent("record usb: connection 2 closed", "the release worker records the close")
     val close = "close ${reopened.fileDescriptor}"
-    val expected = listOf("arm", "record usb: closing connection 2", close, "record usb: connection 2 closed")
+    val expected = listOf("arm", "record usb: closing connection 2", close, "arm", "record usb: connection 2 closed")
     check(outcomeEvents() == expected) { "${DsdNative.events}" }
 }
 
@@ -763,12 +764,13 @@ private fun aReopenRecordsTheOldConnectionsClose(case: String) {
     val failure = mapOf("ready" to "", "gone" to UsbSessionTake.USB_GONE, "permission" to UsbSessionTake.USB_PERMISSION)
     check(taken.failureKind == failure.getValue(case)) { "$case: $taken" }
     check(old.closed) { "$case: the old connection is closed" }
-    // Up to the old connection's close: one arm, then its records around the close. The reopen's open arms again later.
-    val expected = listOf("arm", "record usb: closing connection 1", "close ${old.fileDescriptor}", "record usb: connection 1 closed")
+    // Up to the old connection's close: its records around the close, each armed for. The reopen's open arms again later.
+    val close = "close ${old.fileDescriptor}"
+    val expected = listOf("arm", "record usb: closing connection 1", close, "arm", "record usb: connection 1 closed")
     val all = DsdNative.events.toList()
     val closed = all.indexOf(expected.last())
     check(closed >= 0 && outcomeEvents(all.subList(0, closed + 1)) == expected) { "$case: $all" }
-    check(closeEvents() == expected.drop(1)) { "$case: only the old connection closes: $all" }
+    check(closeEvents() == expected.filter { it != "arm" }) { "$case: only the old connection closes: $all" }
 }
 
 // #963: a release worker that gives up waiting for the engine records it, with the connection's number and the bound
@@ -787,8 +789,51 @@ private fun aReleaseThatGivesUpRecordsIt() {
     rig.unplug(device)
     val record = "record usb: connection 1 stays open: the engine still holds the receiver after 200 ms"
     awaitEvent(record, "the give-up is recorded")
+    // The worker's return, not its record, ends what it does: a close written after the record would come before it.
+    val worker = checkNotNull(UsbSourceManager.releaseWorker) { "the release ran on a worker" }
+    worker.join(TimeUnit.SECONDS.toMillis(10))
+    check(!worker.isAlive) { "the release worker returned" }
     check(outcomeEvents() == listOf("arm", record)) { "${DsdNative.events}" }
     check(!connection.closed && closeEvents().isEmpty()) { "nothing closes after the give-up: ${DsdNative.events}" }
+}
+
+// #963: a connection an open never installed (here its descriptor is unusable) has no number: it is closed directly,
+// with no closing or closed record around it. [case] "open" is the first open, "reopen" a session's reopen, which
+// still records the installed connection it replaces.
+private fun anUninstalledConnectionClosesUnrecorded(case: String) {
+    val rig = Rig()
+    val device = rtl()
+    val all: List<String>
+    val unusable: UsbDeviceConnection
+    if (case == "open") {
+        rig.plug(device)
+        rig.usb.granted += device.deviceName
+        rig.usb.reuseFd = -1
+        DsdNative.events.clear()
+        UsbSourceManager.requestAccessForSource(rig.context, UsbReceiverKind.sourceOf(device.vendorId, device.productId), "")
+        check(rig.kind() == "open_failed") { "the unusable descriptor is refused: ${rig.record()}" }
+        unusable = rig.usb.opened.single()
+        all = DsdNative.events.toList()
+        check(closeEvents() == listOf("close -1")) { "only the unusable connection closes, unrecorded: $all" }
+    } else {
+        rig.connect(device)
+        rig.take()
+        val old = rig.usb.opened.single()
+        rig.usb.reuseFd = -1
+        DsdNative.events.clear()
+        val taken = rig.take()
+        check(taken.failureKind == UsbSessionTake.USB_OPEN_FAILED) { "the unusable descriptor is refused: $taken" }
+        unusable = rig.usb.opened.last()
+        all = DsdNative.events.toList()
+        val expected = listOf(
+            "record usb: closing connection 1", "close ${old.fileDescriptor}", "record usb: connection 1 closed", "close -1",
+        )
+        check(closeEvents() == expected) { "the old connection's close is recorded, the unusable one's is not: $all" }
+    }
+    check(unusable.fileDescriptor == -1 && unusable.closed) { "$case: the unusable connection is closed" }
+    check(all.none { it.startsWith("record usb: closing connection") && it != "record usb: closing connection 1" }) {
+        "$case: no number for the unusable connection: $all"
+    }
 }
 
 // #782 WP4: the Qt thread's attachment poll lists the bus outside the lock. A listing older than an attach applied
@@ -1466,6 +1511,8 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "close_records_reopen_gone" to { aReopenRecordsTheOldConnectionsClose("gone") },
     "close_records_reopen_permission" to { aReopenRecordsTheOldConnectionsClose("permission") },
     "close_records_give_up" to ::aReleaseThatGivesUpRecordsIt,
+    "close_unrecorded_open" to { anUninstalledConnectionClosesUnrecorded("open") },
+    "close_unrecorded_reopen" to { anUninstalledConnectionClosesUnrecorded("reopen") },
     "stale_attach" to ::aStaleListingNeverClearsANewerAttach,
     "stale_replug" to ::aStaleListingAcrossAReplug,
     "stale_detach" to ::aStaleListingAcrossADetach,

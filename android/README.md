@@ -2873,8 +2873,8 @@ either side (`usb: closing connection 3`, `usb: connection 3 closed`), whether t
 connection is closed once the engine has let go of it or by a new session's
 reopen; a close given up after 10 s records
 `usb: connection 3 stays open: the engine still holds the receiver after 10000 ms`.
-Each of these opens the window again first, since the close can come after the
-stop's window has run out. A connection an open failed to set up (no usable
+Each of these records opens the window again first, since the close can come
+after the stop's window has run out and can itself take long. A connection an open failed to set up (no usable
 descriptor, the device gone meanwhile, the engine refusing it) is closed with no
 such records. They stay best effort: nothing waits for them to reach flash, so a record queued
 just before the phone goes down can still be lost.

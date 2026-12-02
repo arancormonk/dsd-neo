@@ -25659,9 +25659,10 @@ the number it had (`connectionId`, taken in the same locked step that forgets it
 that connection's own descriptor is not in `nativeHeldUsbFds()` (`rtl_device_preopened_fd_held()`,
 `rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every 50 ms, and leaks it after 10 s
 (`releaseTimeoutMs`). An installed connection that a release or a reopen closes goes through `closeRecorded()` (#963),
-which arms the diagnostics' startup window (`nativeArmStartupDiagnostics()`, non-blocking: the release worker's close
-can come after the stop's window has run out) and writes `usb: closing connection N` and `usb: connection N closed`
-around the close through `nativeHostDiagnostic`. A give-up closes nothing: it arms the window and writes
+which writes `usb: closing connection N` and `usb: connection N closed` around the close through
+`nativeHostDiagnostic` and arms the diagnostics' startup window (`nativeArmStartupDiagnostics()`, non-blocking) before
+each: the release worker's close can come after the stop's window has run out, and the close has no bound of its own.
+A give-up closes nothing: it arms the window and writes
 `usb: connection N stays open: the engine still holds the receiver after 10000 ms`. `reopen()` closes the old
 connection this way whatever follows (a device gone or a permission lost still closes it). A connection an open never
 installed (no usable descriptor, the device gone during the open, a publish the engine refused) is closed directly,

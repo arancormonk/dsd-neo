@@ -464,6 +464,10 @@ object UsbSourceManager {
         manager.requestPermission(device, PendingIntent.getBroadcast(appContext, generation, intent, flags))
     }
 
+    /** The last release's worker, kept so a test can wait for it to return. */
+    @Volatile
+    internal var releaseWorker: Thread? = null
+
     /**
      * Drop the descriptor and close the connection.
      *
@@ -481,7 +485,9 @@ object UsbSourceManager {
     @JvmStatic
     fun release() {
         val detached = detachConnection() ?: return
-        Thread({ closeWhenReleased(detached) }, "dsd-neo-usb-release").start()
+        val worker = Thread({ closeWhenReleased(detached) }, "dsd-neo-usb-release")
+        releaseWorker = worker
+        worker.start()
     }
 
     /** A connection the broker has let go of, with its number ([connectionId] then), for whoever closes it (#963). */
@@ -560,14 +566,15 @@ object UsbSourceManager {
 
     /**
      * Closes [detached], recorded by its number on either side (#963): a phone that restarts right after a Stop still
-     * shows whether the close began and whether it returned. The diagnostics' window is armed first, so both records
-     * are synced as they are written however long after the stop the close comes (the release worker waits for the
-     * engine first). The arm does not block.
+     * shows whether the close began and whether it returned. The diagnostics' window is armed before each record, so
+     * both are synced as they are written however long after the stop the close comes (the release worker waits for
+     * the engine first) and however long the close itself takes. The arm does not block.
      */
     private fun closeRecorded(detached: Detached) {
         DsdNative.nativeArmStartupDiagnostics()
         DsdNative.nativeHostDiagnostic("usb: closing connection ${detached.id}")
         detached.connection.close()
+        DsdNative.nativeArmStartupDiagnostics()
         DsdNative.nativeHostDiagnostic("usb: connection ${detached.id} closed")
     }
 

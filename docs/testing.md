@@ -475,11 +475,13 @@ connection the stub hands the same descriptor number (`UsbManager.reuseFd`) is t
 the engine still holds the descriptor, nor on an unreadable answer; and an Airspy's retired connection is replaced with
 no reset. The `close_records*` cases (#963) read one ordered list of the stubs' diagnostics records, startup-window
 arms and connection closes, leaving out other records (the detach's own comes from the main thread and can land
-anywhere among the release worker's): the release worker arms the window, writes `usb: closing connection N`, closes
-and writes `usb: connection N closed` with the number of the connection it was handed after the broker forgot it; a
-reopen arms the window once, then writes the same pair around the old connection's close, also when the device is gone
-or permission was lost; and a release that gives up (its bound shortened through `releaseTimeoutMs`) arms the window
-and writes that the connection stays open, with its number and the bound, and closes nothing. A source check first reads
+anywhere among the release worker's): the release worker arms the window, writes `usb: closing connection N`, closes,
+arms it again and writes `usb: connection N closed` with the number of the connection it was handed after the broker
+forgot it; a reopen writes the same pair, each armed for, around the old connection's close, also when the device is
+gone or permission was lost; a release that gives up (its bound shortened through `releaseTimeoutMs`) arms the window
+and writes that the connection stays open, with its number and the bound, and closes nothing, checked once its worker
+(`releaseWorker`) has returned; and a connection an open or a reopen never installed (an unusable descriptor, the USB
+stub's `reuseFd = -1`) is closed as `close -1` with no record around it. A source check first reads
 `UsbSourceManager.kt` for the same wiring (the generation as every permission `PendingIntent`'s request code, no
 `FLAG_UPDATE_CURRENT`, the detach's ownership test, the poll's expiry, the ready rewrite), and checks that every failure
 kind the broker writes is one `android/local_device_state.h` maps (`refused` to no device failure).
