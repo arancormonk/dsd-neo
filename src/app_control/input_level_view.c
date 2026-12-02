@@ -82,10 +82,10 @@ dsd_app_input_level_recent_is_new(const dsd_app_input_level_recent* recent, cons
         return 0;
     }
     /* The same millisecond: new only when the measurement differs (one block read again gives the same values). The
-       status is not compared: it is derived from the readings and the user's threshold, not measured. The gain control
-       is: the same numbers under another one are another block (issue #963). */
+       status is not compared: it is derived from the readings and the user's threshold, not measured. The digital AGC
+       flag is: the same numbers under the other value are another block (issue #963). */
     const dsd_input_level_snapshot* last = &recent->last;
-    return level->sample_count != last->sample_count || level->gain_control != last->gain_control
+    return level->sample_count != last->sample_count || level->digital_agc != last->digital_agc
            || fabs(level->rms_dbfs - last->rms_dbfs) > INPUT_LEVEL_SAME_EPSILON
            || fabs(level->peak_dbfs - last->peak_dbfs) > INPUT_LEVEL_SAME_EPSILON
            || fabs(level->clip_pct - last->clip_pct) > INPUT_LEVEL_SAME_EPSILON;
@@ -118,7 +118,7 @@ dsd_app_input_level_recent_observe(dsd_app_input_level_recent* recent, const dsd
     recent->have_measurement = 1U;
     recent->last = *level;
     /* The warning is the receiver's: an audio input's reading is never held, whatever its status. Only a HOT or CLIP
-       reading that warns is held: one the gain loop set neither raises nor renews a warning (issue #963). */
+       reading that warns is held: one the digital AGC set neither raises nor renews a warning (issue #963). */
     if (!identity->radio || !dsd_input_level_warns(level)) {
         return 0;
     }

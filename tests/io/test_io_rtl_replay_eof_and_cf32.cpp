@@ -1023,9 +1023,8 @@ test_cu8_replay_publishes_raw_input_level(void) {
         rc |= expect_true("cu8 replay input level is unclipped", level.clip_pct == 0.0);
         /* Issue #936: the level says it is the capture's through the stream's published copy. */
         rc |= expect_int_eq("cu8 replay input level is the recording's", (int)level.replay, 1);
-        /* Issue #963: a replay warns from its samples, whatever gain the capture ran: its level says fixed gain. */
-        rc |= expect_int_eq("cu8 replay input level has a fixed gain", (int)level.gain_control,
-                            (int)DSD_INPUT_LEVEL_GAIN_FIXED);
+        /* Issue #963: a replay warns from its samples, whatever gain the capture ran: its level has no digital AGC. */
+        rc |= expect_int_eq("cu8 replay input level has no digital AGC", (int)level.digital_agc, 0);
     }
 
     rc |= finish_level_replay("cu8 replay input level", ctx, &first);

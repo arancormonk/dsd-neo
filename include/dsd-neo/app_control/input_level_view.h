@@ -12,8 +12,8 @@
  * decoder's classifier and "No input" once it is older than DSD_INPUT_LEVEL_STALE_MS; any other input shows the
  * decoder's last measurement (`state->input_level`).
  *
- * The recent warning is for radio inputs, whose warnings the engine decides on the classification and the gain control
- * the level was measured under (HOT and CLIP, DSD_INPUT_LEVEL_NOTIFY_RF, from a fresh level that dsd_input_level_warns()
+ * The recent warning is for radio inputs, whose warnings the engine decides on the classification and whether the digital
+ * AGC set the level (HOT and CLIP, DSD_INPUT_LEVEL_NOTIFY_RF, from a fresh level that dsd_input_level_warns()
  * accepts, issue #963): a frontend observes each fresh reading once, by the time it was measured, and keeps, per warning
  * status, the last reading that had it and warned. The warning it shows is the most severe one
  * measured within DSD_APP_INPUT_LEVEL_RECENT_MS, so clipping seen only on a voice channel or one scan target stays up
@@ -68,8 +68,8 @@ dsd_app_input_level_presence dsd_app_input_level_present(const dsd_opts* opts, c
                                                          dsd_input_level_snapshot* out);
 
 /**
- * @brief Whether @p level on a radio input is one the engine warns about: a HOT or CLIP reading that warns under the
- * gain control it was measured with (dsd_input_level_warns(), issue #963); 0 for NULL.
+ * @brief Whether @p level on a radio input is one the engine warns about: a HOT or CLIP reading not measured under the
+ * RTL2832U digital AGC (dsd_input_level_warns(), issue #963); 0 for NULL.
  */
 int dsd_app_input_level_radio_warns(const dsd_input_level_snapshot* level);
 
@@ -111,7 +111,7 @@ typedef struct dsd_app_input_level_warning {
 
 /**
  * @brief Whether @p level is a measurement @p recent has not observed: measured later than the last one, or at the same
- * millisecond with other readings or another gain control (two blocks a bursty sender delivered within one millisecond).
+ * millisecond with other readings or the other digital AGC flag (two blocks a bursty sender delivered within one millisecond).
  * The same block read again is not new, whatever status it was classified with.
  */
 int dsd_app_input_level_recent_is_new(const dsd_app_input_level_recent* recent, const dsd_input_level_snapshot* level);

@@ -3383,8 +3383,8 @@ static std::atomic<int> g_input_level_status{DSD_INPUT_LEVEL_UNKNOWN};
 static std::atomic<int> g_input_level_source{DSD_INPUT_LEVEL_SOURCE_UNKNOWN};
 /* The level's dsd_input_level_snapshot::replay (issue #936): a replay reader's level names the recording. */
 static std::atomic<int> g_input_level_replay{0};
-/* The level's dsd_input_level_snapshot::gain_control (issue #963): how an RTL-SDR's gain was controlled for the block. */
-static std::atomic<int> g_input_level_gain_control{DSD_INPUT_LEVEL_GAIN_FIXED};
+/* The level's dsd_input_level_snapshot::digital_agc (issue #963): an RTL-SDR's block measured under its digital AGC. */
+static std::atomic<int> g_input_level_digital_agc{0};
 static std::atomic<double> g_input_level_rms_dbfs{-120.0};
 static std::atomic<double> g_input_level_peak_dbfs{-120.0};
 static std::atomic<double> g_input_level_clip_pct{0.0};
@@ -3431,7 +3431,7 @@ input_level_store_fields(int valid, const dsd_input_level_snapshot* snapshot) {
     g_input_level_status.store((int)snapshot->status, std::memory_order_relaxed);
     g_input_level_source.store((int)snapshot->source, std::memory_order_relaxed);
     g_input_level_replay.store((int)snapshot->replay, std::memory_order_relaxed);
-    g_input_level_gain_control.store((int)snapshot->gain_control, std::memory_order_relaxed);
+    g_input_level_digital_agc.store((int)snapshot->digital_agc, std::memory_order_relaxed);
     g_input_level_rms_dbfs.store(snapshot->rms_dbfs, std::memory_order_relaxed);
     g_input_level_peak_dbfs.store(snapshot->peak_dbfs, std::memory_order_relaxed);
     g_input_level_clip_pct.store(snapshot->clip_pct, std::memory_order_relaxed);
@@ -3476,7 +3476,7 @@ rtl_stream_input_level_read(dsd_input_level_snapshot* out) {
         copy.status = (dsd_input_level_status)g_input_level_status.load(std::memory_order_relaxed);
         copy.source = (dsd_input_level_source)g_input_level_source.load(std::memory_order_relaxed);
         copy.replay = (uint8_t)(g_input_level_replay.load(std::memory_order_relaxed) != 0 ? 1U : 0U);
-        copy.gain_control = (dsd_input_level_gain_control)g_input_level_gain_control.load(std::memory_order_relaxed);
+        copy.digital_agc = (uint8_t)(g_input_level_digital_agc.load(std::memory_order_relaxed) != 0 ? 1U : 0U);
         copy.rms_dbfs = g_input_level_rms_dbfs.load(std::memory_order_relaxed);
         copy.peak_dbfs = g_input_level_peak_dbfs.load(std::memory_order_relaxed);
         copy.clip_pct = g_input_level_clip_pct.load(std::memory_order_relaxed);

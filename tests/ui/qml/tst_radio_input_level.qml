@@ -66,9 +66,9 @@ Item {
             tryCompare(block, "visible", false);
         }
 
-        // Issue #963: a HOT reading the gain loop set keeps its reading, with no
+        // Issue #963: a HOT reading the digital AGC set keeps its reading, with no
         // advice and not in the alert colour.
-        function test_a_reading_the_gain_loop_set_has_no_advice() {
+        function test_a_reading_the_digital_agc_set_has_no_advice() {
             var block = findChild(sheet, "radioInputLevel");
             testContext.setMetrics({inputLevelState: "reading", inputLevelLabel: "RF Level", inputLevelStatus: "HOT",
                 inputLevelPeak: "-0.5", inputLevelClip: "0.0", inputLevelAlert: false, inputLevelAdvice: "",

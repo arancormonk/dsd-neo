@@ -513,7 +513,7 @@ dsd_input_level_source_is_rf(dsd_input_level_source source) { // NOLINT(misc-use
 }
 
 /* The advice the row prints, named by what it was asked (runtime/input_level.c owns the words, CORE_INPUT_LEVEL pins
-   them): none for a status that needs none or for a HOT or CLIP reading measured under automatic gain (the real rule,
+   them): none for a status that needs none or for a HOT or CLIP reading measured under the digital AGC (the real rule,
    dsd_input_level_warns(), is pinned there too; issue #963), else a token saying whether the row asked for a replay's
    (B8). */
 const char*
@@ -522,7 +522,7 @@ dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay) { /
         && snapshot->status != DSD_INPUT_LEVEL_CLIPPING) {
         return NULL;
     }
-    if (snapshot->status != DSD_INPUT_LEVEL_LOW && snapshot->gain_control != DSD_INPUT_LEVEL_GAIN_FIXED) {
+    if (snapshot->status != DSD_INPUT_LEVEL_LOW && snapshot->digital_agc != 0U) {
         return NULL;
     }
     return replay ? "advice(replay=1)" : "advice(replay=0)";
@@ -1940,16 +1940,26 @@ test_input_level_row_fixed_width(void) {
     ui_render_input_level_status(opts, &state);
     assert_capture_equals("| RF Level: CLIP    rms   -3.0 dBFS peak    0.0 dBFS clip 100.0% advice(replay=0)\n");
     opts->audio_in_dev[0] = '\0';
-    /* Issue #963: a reading the gain loop set has no advice: the row shows the status and the readings, in the CLIP
-       row's columns, and stops there. */
+    /* Issue #963: a reading the digital AGC set has no advice: the row shows the status and the readings, in the CLIP
+       row's columns, and stops there. Without the flag the same reading has its advice. */
     g_presented_level.status = DSD_INPUT_LEVEL_HOT;
     g_presented_level.rms_dbfs = -11.7;
     g_presented_level.peak_dbfs = -0.5;
     g_presented_level.clip_pct = 0.0;
-    g_presented_level.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    g_presented_level.digital_agc = 1U;
     reset_printw_capture();
     ui_render_input_level_status(opts, &state);
     assert_capture_equals("| RF Level: HOT     rms  -11.7 dBFS peak   -0.5 dBFS clip   0.0%\n");
+    g_presented_level.status = DSD_INPUT_LEVEL_CLIPPING;
+    g_presented_level.peak_dbfs = 0.0;
+    g_presented_level.clip_pct = 0.3;
+    reset_printw_capture();
+    ui_render_input_level_status(opts, &state);
+    assert_capture_equals("| RF Level: CLIP    rms  -11.7 dBFS peak    0.0 dBFS clip   0.3%\n");
+    g_presented_level.digital_agc = 0U;
+    reset_printw_capture();
+    ui_render_input_level_status(opts, &state);
+    assert_capture_equals("| RF Level: CLIP    rms  -11.7 dBFS peak    0.0 dBFS clip   0.3% advice(replay=0)\n");
     g_presented_level_result = 0;
     g_stub_max_x = 80;
     free(opts);

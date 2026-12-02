@@ -485,11 +485,11 @@ test_levels_stamped_on_realtime_monotonic_ms(void) {
     assert(snapshot.updated_ms >= before && snapshot.updated_ms <= after);
 }
 
-/* Issue #963: every measurement starts as a fixed gain's (DSD_INPUT_LEVEL_GAIN_FIXED), whatever the output held, so a
-   replay's level and every source but an RTL-SDR's own reader warn from their samples as before. Only that reader
-   stamps another gain control on its level. */
+/* Issue #963: every measurement starts with no digital AGC (digital_agc 0), whatever the output held, so a replay's
+   level and every source but an RTL-SDR's own reader warn from their samples as before. Only that reader stamps the
+   flag on its level. */
 static void
-test_measurements_start_as_fixed_gain(void) {
+test_measurements_start_without_digital_agc(void) {
     const uint8_t cu8[] = {0U, 255U, 120U, 135U};
     const int16_t pcm[] = {32767, -32768, 100, -100};
     const int16_t cs16[] = {2047, -2048, 100, -100};
@@ -517,7 +517,7 @@ test_measurements_start_as_fixed_gain(void) {
                 break;
         }
         assert(rc == 0);
-        assert(snapshot.gain_control == DSD_INPUT_LEVEL_GAIN_FIXED);
+        assert(snapshot.digital_agc == 0U);
         classify(&snapshot);
         assert(snapshot.status == DSD_INPUT_LEVEL_CLIPPING);
         assert(dsd_input_level_warns(&snapshot) == 1);
@@ -649,7 +649,7 @@ main(void) {
     test_cf32_metrics();
     test_cf32_reduction_exact();
     test_levels_stamped_on_realtime_monotonic_ms();
-    test_measurements_start_as_fixed_gain();
+    test_measurements_start_without_digital_agc();
     test_stale_predicate();
     test_stale_live_warning_suppressed();
     test_replay_paused_over_2s_keeps_advisories();

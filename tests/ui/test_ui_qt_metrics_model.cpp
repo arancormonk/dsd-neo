@@ -3604,12 +3604,12 @@ test_input_level_readout() {
 }
 
 /*
- * Issue #963: a HOT or CLIP reading the gain loop set reads as measured, with no alert, no advice, no Monitor warning
- * and no speech. A warning held from a fixed gain ages out after the gain goes automatic with no "RF level OK" (the
- * reading is not OK); a return to a fixed gain warns again. The tuner's automatic gain alone still warns on CLIP.
+ * Issue #963: a HOT or CLIP reading the digital AGC set reads as measured, with no alert, no advice, no Monitor warning
+ * and no speech. A warning held from a fixed gain ages out under the digital AGC's HOT readings with no "RF level OK"
+ * (the reading is not OK), and with "RF level OK" when the reading it ends on is OK; a fixed gain warns again.
  */
 static void
-test_input_level_readout_gain_control() {
+test_input_level_readout_digital_agc() {
     auto opts_owner = std::make_unique<dsd_opts>();
     auto state_owner = std::make_unique<dsd_state>();
     dsd_opts& opts = *opts_owner;
@@ -3620,20 +3620,20 @@ test_input_level_readout_gain_control() {
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "rtl:0");
     dsd_qt::InputLevelReadout readout;
     const uint64_t t0 = 700000U;
-    auto level = [](double peak, double clip, uint64_t measured_ms, dsd_input_level_gain_control gain_control) {
+    auto level = [](double peak, double clip, uint64_t measured_ms, uint8_t digital_agc) {
         dsd_input_level_snapshot raw = stream_level(-11.7, peak, clip, measured_ms);
-        raw.gain_control = gain_control;
+        raw.digital_agc = digital_agc;
         return raw;
     };
 
-    dsd_input_level_snapshot raw = level(-6.0, 0.0, t0, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    dsd_input_level_snapshot raw = level(-6.0, 0.0, t0, 1U);
     dsd_qt::InputLevelReadout::Value v = readout.update(&opts, &state, &raw, 3U, 1U, t0);
-    expect("gain control: the first poll only takes the identity", v.state == QStringLiteral("none"));
+    expect("digital AGC: the first poll only takes the identity", v.state == QStringLiteral("none"));
     v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 250U);
     const quint32 quiet = v.speechSeq;
 
     /* The digital AGC: HOT and CLIP read as measured, and warn about nothing. */
-    raw = level(-0.5, 0.0, t0 + 500U, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    raw = level(-0.5, 0.0, t0 + 500U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 500U);
     expect("a HOT reading under the digital AGC reads as measured", v.state == QStringLiteral("reading")
                                                                         && v.status == QStringLiteral("HOT")
@@ -3641,20 +3641,16 @@ test_input_level_readout_gain_control() {
     expect("with no alert, advice or warning",
            !v.alert && v.advice.isEmpty() && v.adviceKind.isEmpty() && v.warning.isEmpty() && v.warningText.isEmpty());
     expect("and nothing said", v.speechSeq == quiet && v.speech.isEmpty());
-    raw = level(0.0, 0.3, t0 + 750U, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    raw = level(0.0, 0.3, t0 + 750U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 750U);
     expect("a CLIP reading under the digital AGC warns about nothing", v.status == QStringLiteral("CLIP") && !v.alert
                                                                            && v.advice.isEmpty() && v.warning.isEmpty()
                                                                            && v.speechSeq == quiet);
 
-    /* The tuner's automatic gain alone: HOT stays quiet, CLIP warns. */
-    raw = level(-0.5, 0.0, t0 + 1000U, DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
-    v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 1000U);
-    expect("HOT under the tuner's automatic gain warns about nothing",
-           v.status == QStringLiteral("HOT") && !v.alert && v.warning.isEmpty() && v.speechSeq == quiet);
-    raw = level(0.0, 1.9, t0 + 1250U, DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    /* Without the digital AGC (a fixed gain, or the tuner's automatic gain alone), CLIP warns. */
+    raw = level(0.0, 1.9, t0 + 1250U, 0U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t0 + 1250U);
-    expect("CLIP under the tuner's automatic gain warns",
+    expect("CLIP without the digital AGC warns",
            v.warning == QStringLiteral("CLIP") && v.alert
                && v.advice == QStringLiteral("lower RF gain or add filtering/attenuation")
                && v.speechSeq == quiet + 1U);
@@ -3662,7 +3658,7 @@ test_input_level_readout_gain_control() {
 
     /* That warning ages out under the digital AGC's HOT readings: nothing said, no "RF level OK". */
     for (uint64_t t = t0 + 1500U; t <= t0 + 1250U + DSD_APP_INPUT_LEVEL_RECENT_MS + 1000U; t += 500U) {
-        raw = level(-0.5, 0.0, t, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+        raw = level(-0.5, 0.0, t, 1U);
         v = readout.update(&opts, &state, &raw, 3U, 1U, t);
     }
     expect("the held warning expired", v.warning.isEmpty() && v.status == QStringLiteral("HOT") && !v.alert);
@@ -3670,7 +3666,7 @@ test_input_level_readout_gain_control() {
 
     /* A fixed gain again: its HOT reading warns and is said. */
     const uint64_t t1 = t0 + 20000U;
-    raw = level(-0.5, 0.0, t1, DSD_INPUT_LEVEL_GAIN_FIXED);
+    raw = level(-0.5, 0.0, t1, 0U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t1);
     expect("a fixed gain's HOT warns again",
            v.warning == QStringLiteral("HOT") && v.alert
@@ -3679,21 +3675,39 @@ test_input_level_readout_gain_control() {
            v.speechSeq == clipSaid + 1U && v.speech.startsWith(QStringLiteral("RF level near full scale")));
     const quint32 hotSaid = v.speechSeq;
 
-    /* The gain goes automatic: the fixed gain's warning stays recent, then expires, and nothing is said. */
-    raw = level(-0.5, 0.0, t1 + 500U, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    /* The digital AGC comes on: the fixed gain's warning stays recent, then expires, and nothing is said. */
+    raw = level(-0.5, 0.0, t1 + 500U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t1 + 500U);
     expect("the held HOT stays while recent, with no live alert",
            v.warning == QStringLiteral("HOT") && !v.alert && v.advice.isEmpty() && v.speechSeq == hotSaid);
-    raw = level(-0.5, 0.0, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U, DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    raw = level(-0.5, 0.0, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U, 1U);
     v = readout.update(&opts, &state, &raw, 3U, 1U, t1 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U);
-    expect("the fixed gain's warning expires under automatic gain", v.warning.isEmpty());
+    expect("the fixed gain's warning expires under the digital AGC", v.warning.isEmpty());
     expect("with no RF level OK", v.speechSeq == hotSaid);
+
+    /* A fixed gain's warning, then the digital AGC's HOT readings, and the hold runs out on an OK reading under the
+       digital AGC: the reading is OK, so "RF level OK" is said. */
+    const uint64_t t2 = t1 + 40000U;
+    raw = level(-0.5, 0.0, t2, 0U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t2);
+    expect("a fixed gain's HOT warns once more", v.warning == QStringLiteral("HOT") && v.speechSeq == hotSaid + 1U);
+    const quint32 hotAgain = v.speechSeq;
+    for (uint64_t t = t2 + 500U; t <= t2 + DSD_APP_INPUT_LEVEL_RECENT_MS; t += 500U) {
+        raw = level(-0.5, 0.0, t, 1U);
+        v = readout.update(&opts, &state, &raw, 3U, 1U, t);
+    }
+    expect("the warning is still held under the digital AGC's HOT readings",
+           v.warning == QStringLiteral("HOT") && v.speechSeq == hotAgain);
+    raw = level(-6.0, 0.0, t2 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U, 1U);
+    v = readout.update(&opts, &state, &raw, 3U, 1U, t2 + DSD_APP_INPUT_LEVEL_RECENT_MS + 500U);
+    expect("the hold runs out on an OK reading", v.warning.isEmpty() && v.status == QStringLiteral("OK"));
+    expect("and RF level OK is said", v.speechSeq == hotAgain + 1U && v.speech == QStringLiteral("RF level OK"));
     freeState(&state);
 }
 
-/* Issue #963: the model shows a reading the gain loop set as measured, with no alert, advice or warning. */
+/* Issue #963: the model shows a reading the digital AGC set as measured, with no alert, advice or warning. */
 static void
-test_input_level_metrics_gain_control() {
+test_input_level_metrics_digital_agc() {
     auto opts_owner = std::make_unique<dsd_opts>();
     auto state_owner = std::make_unique<dsd_state>();
     dsd_opts& opts = *opts_owner;
@@ -3705,12 +3719,12 @@ test_input_level_metrics_gain_control() {
     dsd_qt::MetricsModel model;
     g_stub_stream_session = 0U;
     g_stub_input_level = stream_level(-11.7, -0.5, 0.0, dsd_realtime_mono_ms());
-    g_stub_input_level.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    g_stub_input_level.digital_agc = 1U;
     model.refresh(&opts, &state, false, 4U);
     model.refresh(&opts, &state, false, 4U);
-    expect("the model shows the reading the gain loop set", model.inputLevelState() == QStringLiteral("reading")
-                                                                && model.inputLevelStatus() == QStringLiteral("HOT")
-                                                                && model.inputLevelPeak() == QStringLiteral("-0.5"));
+    expect("the model shows the reading the digital AGC set", model.inputLevelState() == QStringLiteral("reading")
+                                                                  && model.inputLevelStatus() == QStringLiteral("HOT")
+                                                                  && model.inputLevelPeak() == QStringLiteral("-0.5"));
     expect("with no alert, advice or warning", !model.inputLevelAlert() && model.inputLevelAdvice().isEmpty()
                                                    && model.inputLevelWarning().isEmpty()
                                                    && model.inputLevelSpeech().isEmpty());
@@ -3785,8 +3799,8 @@ main(int argc, char** argv) {
     test_replay_input();
     test_input_level_readout();
     test_input_level_metrics();
-    test_input_level_readout_gain_control();
-    test_input_level_metrics_gain_control();
+    test_input_level_readout_digital_agc();
+    test_input_level_metrics_digital_agc();
     test_tunable();
     test_radio_source();
     test_decode_clock_readings();

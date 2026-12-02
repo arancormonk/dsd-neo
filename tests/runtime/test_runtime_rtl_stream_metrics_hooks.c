@@ -206,7 +206,7 @@ fake_input_level(dsd_input_level_snapshot* out) {
         out->clip_pct = 0.0;
         out->sample_count = 4096U;
         out->updated_ms = 12345U;
-        out->gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
+        out->digital_agc = 1U;
     }
     return -9;
 }
@@ -601,13 +601,13 @@ main(void) {
         .clip_pct = 50.0,
         .sample_count = 99U,
         .updated_ms = 77U,
-        .gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC,
+        .digital_agc = 1U,
     };
     assert(dsd_rtl_stream_metrics_hook_input_level(&input_level) == 0);
     assert(input_level.status == DSD_INPUT_LEVEL_UNKNOWN);
     assert(input_level.source == DSD_INPUT_LEVEL_SOURCE_UNKNOWN);
     assert(input_level.sample_count == 0U);
-    assert(input_level.gain_control == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(input_level.digital_agc == 0U);
     assert(dsd_rtl_stream_metrics_hook_apply_demod_profile(1, 0, 6000, 4, 5, 8) == -1);
     /* A scan row's squelch has nowhere to go without an installed demodulator (issue #521). */
     assert(dsd_rtl_stream_metrics_hook_set_channel_squelch(1e-6) == -1);
@@ -716,8 +716,8 @@ main(void) {
     assert(input_level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8);
     assert(input_level.sample_count == 4096U);
     assert(input_level.updated_ms == 12345U);
-    /* Issue #963: how the gain was controlled passes through with the reading. */
-    assert(input_level.gain_control == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    /* Issue #963: the digital AGC flag passes through with the reading. */
+    assert(input_level.digital_agc == 1U);
 
     assert(dsd_rtl_stream_metrics_hook_apply_demod_profile(1, 0, 6000, 4, 5, 8) == 8);
     assert(g_apply_demod_profile_calls == 1);

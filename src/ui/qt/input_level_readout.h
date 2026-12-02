@@ -30,9 +30,10 @@ namespace dsd_qt {
  * starting (none held when it was measured) or getting worse (HOT held when CLIP was measured), and the level coming
  * back ("RF level OK") only when a held warning ends on a fresh OK reading of the same run and stream. A warning ending
  * on no input, a LOW reading, another input or a stopped session says nothing, nor does a warning turning from current
- * to recent or a lesser one outlasting it. A HOT or CLIP reading the gain loop set (dsd_input_level_warns(), issue #963)
- * is no warning: it says nothing, and a warning that ages out under it is not followed by "RF level OK" either, since
- * the reading is not OK. A frontend speaks an event when it arrives, or not at all.
+ * to recent or a lesser one outlasting it. A HOT or CLIP reading the digital AGC set (dsd_input_level_warns(), issue
+ * #963) is no warning: it says nothing, and a warning that ages out on one is not followed by "RF level OK" either,
+ * since the reading is not OK; one that ages out on a fresh OK reading is, whatever the gain. A frontend speaks an
+ * event when it arrives, or not at all.
  */
 class InputLevelReadout {
   public:

@@ -113,7 +113,7 @@ InputLevelReadout::fillLive(Value& out, const dsd_opts* opts, dsd_app_input_leve
     out.rms = numberText(level.rms_dbfs);
     out.peak = numberText(level.peak_dbfs);
     out.clip = numberText(level.clip_pct);
-    /* A HOT or CLIP reading the gain loop set reads as measured, with no alert and no advice (issue #963). */
+    /* A HOT or CLIP reading the digital AGC set reads as measured, with no alert and no advice (issue #963). */
     out.alert = radio ? dsd_app_input_level_radio_warns(&level) != 0
                       : (level.status == DSD_INPUT_LEVEL_LOW || dsd_app_input_level_radio_warns(&level) != 0);
     out.advice = adviceText(level, replay);
@@ -163,7 +163,7 @@ InputLevelReadout::fillSpeech(Value& out, const dsd_app_input_level_warning& war
 void
 InputLevelReadout::measuredWarning(const dsd_input_level_snapshot& level, dsd_input_level_status* measured,
                                    dsd_input_level_status* before) const {
-    /* Only a reading that warns moves the speech: one the gain loop set says nothing (issue #963). */
+    /* Only a reading that warns moves the speech: one the digital AGC set says nothing (issue #963). */
     if (!dsd_app_input_level_radio_warns(&level) || !dsd_app_input_level_recent_is_new(&m_recent, &level)) {
         return;
     }

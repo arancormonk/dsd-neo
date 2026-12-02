@@ -43,19 +43,6 @@ typedef enum DSD_ATTR_PACKED dsd_input_level_source {
     DSD_INPUT_LEVEL_SOURCE_NET_IQ = 7,
 } dsd_input_level_source;
 
-/**
- * How the receiver's gain was controlled when a level was measured (issue #963): what says whether a HOT or CLIP
- * reading is a warning (dsd_input_level_warns()). The reading itself is classified from its numbers alone.
- */
-typedef enum DSD_ATTR_PACKED dsd_input_level_gain_control {
-    /** A fixed gain, or not known: the default, and every source that does not say. */
-    DSD_INPUT_LEVEL_GAIN_FIXED = 0,
-    /** The tuner's automatic gain. */
-    DSD_INPUT_LEVEL_GAIN_TUNER_AUTO = 1,
-    /** The RTL2832U digital AGC is in effect: it holds the samples near its target whatever the band carries. */
-    DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC = 2,
-} dsd_input_level_gain_control;
-
 typedef struct dsd_input_level_snapshot {
     dsd_input_level_status status;
     dsd_input_level_source source;
@@ -63,9 +50,11 @@ typedef struct dsd_input_level_snapshot {
        recorded. It travels with the level, so a frontend names the recording in its advice for exactly the samples that
        came from one, whatever options snapshot it reads them with. 0 for a live receiver's and every other level. */
     uint8_t replay;
-    /* How the gain was controlled when the level was measured (issue #963): an RTL-SDR's reader (USB or rtl_tcp) stamps
-       what its controls last left in effect. GAIN_FIXED for a replay and every other source. */
-    dsd_input_level_gain_control gain_control;
+    /* 1 when the level was measured while the RTL2832U digital AGC was known to be on (issue #963): its samples then
+       follow the AGC's target, not the RF level. An RTL-SDR's reader (USB or rtl_tcp) stamps what its controls last
+       wrote to the demodulator's register 0x19. 0 when the AGC is off or not known, and for a replay and every other
+       source. */
+    uint8_t digital_agc;
     /* The decoder's measurement of an audio input carries the input it measured (dsd_opts::pcm_input_generation when
        dsd_input_level_publish() took it), so a frontend that reads options and state from separate publications never
        shows one input's level for the next (issue #936). 0 for the stream's own levels. */
@@ -191,10 +180,9 @@ int dsd_input_level_metrics_from_cf32(const float* samples, size_t count, dsd_in
 /**
  * @brief Whether @p snapshot's HOT or CLIP reading is a warning (issue #963); 0 for any other status and for NULL.
  *
- * HOT warns only under a fixed gain (DSD_INPUT_LEVEL_GAIN_FIXED): under either automatic gain the loop runs the level
- * to its target, and lowering the gain is not something the user can do. CLIP warns unless the RTL2832U digital AGC is
- * in effect (DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC), where the clipped share follows the AGC's target and the signal's crest
- * factor. The status stays as measured; only the warning, its advice and its notification follow this.
+ * A HOT or CLIP reading warns unless it was measured under the RTL2832U digital AGC (`digital_agc`), which holds the
+ * samples near its target whatever the band carries, so the peak and the clipped share follow the AGC, not the RF
+ * level. The status stays as measured; only the warning, its advice and its notification follow this.
  */
 int dsd_input_level_warns(const dsd_input_level_snapshot* snapshot);
 /**

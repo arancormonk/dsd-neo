@@ -245,11 +245,11 @@ test_recent_warning(dsd_opts* opts) {
     assert(dsd_app_input_level_radio_warns(&hot) == 1);
 }
 
-/* Issue #963: a HOT or CLIP reading the gain loop set is shown as measured but is no warning: it is not held, so it
-   neither raises nor renews one. Under the tuner's automatic gain alone CLIP still warns; a fixed gain's readings warn
-   as before. */
+/* Issue #963: a HOT or CLIP reading the digital AGC set is shown as measured but is no warning: it is not held, so it
+   neither raises nor renews one. Without the digital AGC (a fixed gain, or the tuner's automatic gain alone) the
+   readings warn as before. */
 static void
-test_recent_warning_follows_gain_control(dsd_opts* opts) {
+test_recent_warning_follows_digital_agc(dsd_opts* opts) {
     dsd_app_input_level_recent recent;
     dsd_app_input_level_recent_reset(&recent);
     const dsd_app_input_level_identity id = identity(4U, 11U);
@@ -260,52 +260,47 @@ test_recent_warning_follows_gain_control(dsd_opts* opts) {
 
     /* The digital AGC: neither HOT nor CLIP is held, though both read as measured. */
     dsd_input_level_snapshot hot = raw_level(-11.7, -0.5, 0.0, T0 + 100U);
-    hot.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    hot.digital_agc = 1U;
     presence = dsd_app_input_level_present(opts, NULL, &hot, T0 + 100U, &level);
     assert(presence == DSD_APP_INPUT_LEVEL_READING && level.status == DSD_INPUT_LEVEL_HOT);
-    assert(level.gain_control == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(level.digital_agc == 1U);
     assert(dsd_app_input_level_radio_warns(&level) == 0);
     poll(&recent, opts, &id, &hot, T0 + 100U);
     dsd_input_level_snapshot clip = raw_level(-11.7, 0.0, 0.3, T0 + 200U);
-    clip.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    clip.digital_agc = 1U;
     poll(&recent, opts, &id, &clip, T0 + 200U);
     expect_warning(&recent, T0 + 200U, DSD_INPUT_LEVEL_UNKNOWN, 0);
 
-    /* The tuner's automatic gain alone: HOT is not held, CLIP is. */
-    hot.gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
-    hot.updated_ms = T0 + 300U;
-    poll(&recent, opts, &id, &hot, T0 + 300U);
-    expect_warning(&recent, T0 + 300U, DSD_INPUT_LEVEL_UNKNOWN, 0);
-    clip.gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
-    clip.updated_ms = T0 + 400U;
-    poll(&recent, opts, &id, &clip, T0 + 400U);
-    expect_warning(&recent, T0 + 400U, DSD_INPUT_LEVEL_CLIPPING, 1);
-
-    /* The same numbers in the same millisecond under another gain control are another measurement: a fixed gain's HOT
-       measured just after the automatic one is held. */
-    dsd_input_level_snapshot auto_hot = raw_level(-11.7, -0.5, 0.0, T0 + 20000U);
-    auto_hot.gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
-    dsd_input_level_snapshot fixed_hot = auto_hot;
-    fixed_hot.gain_control = DSD_INPUT_LEVEL_GAIN_FIXED;
-    poll(&recent, opts, &id, &auto_hot, T0 + 20000U);
-    dsd_input_level_classify(&auto_hot, opts->input_warn_db);
+    /* The same numbers in the same millisecond with the other flag are another measurement: a HOT measured without the
+       digital AGC just after one with it is held. */
+    dsd_input_level_snapshot agc_hot = raw_level(-11.7, -0.5, 0.0, T0 + 20000U);
+    agc_hot.digital_agc = 1U;
+    dsd_input_level_snapshot fixed_hot = agc_hot;
+    fixed_hot.digital_agc = 0U;
+    poll(&recent, opts, &id, &agc_hot, T0 + 20000U);
+    dsd_input_level_classify(&agc_hot, opts->input_warn_db);
     dsd_input_level_classify(&fixed_hot, opts->input_warn_db);
-    assert(dsd_app_input_level_recent_is_new(&recent, &auto_hot) == 0);
+    assert(dsd_app_input_level_recent_is_new(&recent, &agc_hot) == 0);
     assert(dsd_app_input_level_recent_is_new(&recent, &fixed_hot) == 1);
     poll(&recent, opts, &id, &fixed_hot, T0 + 20000U);
     expect_warning(&recent, T0 + 20000U, DSD_INPUT_LEVEL_HOT, 1);
     dsd_app_input_level_warning warning;
     assert(dsd_app_input_level_recent_get(&recent, T0 + 20000U, &warning) == 1);
     assert(strcmp(warning.advice, "lower RF gain or add filtering/attenuation") == 0);
+    clip.digital_agc = 0U;
+    clip.updated_ms = T0 + 20100U;
+    poll(&recent, opts, &id, &clip, T0 + 20100U);
+    expect_warning(&recent, T0 + 20100U, DSD_INPUT_LEVEL_CLIPPING, 1);
 
-    /* The gain goes automatic: its HOT readings renew nothing, and the fixed gain's warning ages out on time. */
-    for (uint64_t t = T0 + 20250U; t <= T0 + 20000U + DSD_APP_INPUT_LEVEL_RECENT_MS + 1000U; t += 250U) {
-        dsd_input_level_snapshot under_auto = raw_level(-11.7, -0.5, 0.0, t);
-        under_auto.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
-        poll(&recent, opts, &id, &under_auto, t);
+    /* The digital AGC comes on: its HOT and CLIP readings renew nothing, and the warnings age out on time. */
+    for (uint64_t t = T0 + 20250U; t <= T0 + 20100U + DSD_APP_INPUT_LEVEL_RECENT_MS + 1000U; t += 250U) {
+        dsd_input_level_snapshot under_agc =
+            ((t / 250U) % 2U) ? raw_level(-11.7, -0.5, 0.0, t) : raw_level(-11.7, 0.0, 0.3, t);
+        under_agc.digital_agc = 1U;
+        poll(&recent, opts, &id, &under_agc, t);
     }
-    expect_warning(&recent, T0 + 20000U + DSD_APP_INPUT_LEVEL_RECENT_MS, DSD_INPUT_LEVEL_HOT, 0);
-    expect_warning(&recent, T0 + 20000U + DSD_APP_INPUT_LEVEL_RECENT_MS + 1U, DSD_INPUT_LEVEL_UNKNOWN, 0);
+    expect_warning(&recent, T0 + 20100U + DSD_APP_INPUT_LEVEL_RECENT_MS, DSD_INPUT_LEVEL_CLIPPING, 0);
+    expect_warning(&recent, T0 + 20100U + DSD_APP_INPUT_LEVEL_RECENT_MS + 1U, DSD_INPUT_LEVEL_UNKNOWN, 0);
 }
 
 int
@@ -316,7 +311,7 @@ main(void) {
     opts->input_warn_db = -40.0;
     test_live_reading(opts, state);
     test_recent_warning(opts);
-    test_recent_warning_follows_gain_control(opts);
+    test_recent_warning_follows_digital_agc(opts);
     free(state);
     free(opts);
     return 0;

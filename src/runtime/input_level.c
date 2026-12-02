@@ -123,7 +123,7 @@ input_level_fill(dsd_input_level_snapshot* out, dsd_input_level_source source, d
     out->status = DSD_INPUT_LEVEL_UNKNOWN;
     out->source = source;
     out->replay = 0U;
-    out->gain_control = DSD_INPUT_LEVEL_GAIN_FIXED;
+    out->digital_agc = 0U;
     out->input_generation = 0U;
     out->rms_dbfs = input_level_pwr_to_db(mean_power);
     out->peak_dbfs = input_level_peak_to_dbfs(peak);
@@ -545,12 +545,11 @@ dsd_input_level_warns(const dsd_input_level_snapshot* snapshot) {
     if (!snapshot) {
         return 0;
     }
-    /* Issue #963: under automatic gain the samples' level is the gain loop's, not the band's. The RTL2832U digital
-       AGC holds them near its target whatever the band carries, so noise alone reaches full scale and a share of it
-       clips; the tuner's automatic gain alone runs the peak near full scale too, but a strong signal still clips. */
+    /* Issue #963: under the RTL2832U digital AGC the samples' level is the AGC's, not the band's: it holds them near
+       its target whatever the band carries, so noise alone reaches full scale and a share of it clips. */
     switch (snapshot->status) {
-        case DSD_INPUT_LEVEL_HOT: return snapshot->gain_control == DSD_INPUT_LEVEL_GAIN_FIXED;
-        case DSD_INPUT_LEVEL_CLIPPING: return snapshot->gain_control != DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+        case DSD_INPUT_LEVEL_HOT:
+        case DSD_INPUT_LEVEL_CLIPPING: return snapshot->digital_agc == 0U;
         case DSD_INPUT_LEVEL_UNKNOWN:
         case DSD_INPUT_LEVEL_OK:
         case DSD_INPUT_LEVEL_LOW:
@@ -564,7 +563,7 @@ dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay) {
         return NULL;
     }
     const int low = snapshot->status == DSD_INPUT_LEVEL_LOW;
-    /* A HOT or CLIP reading the gain loop set is no warning: nothing to do about it. */
+    /* A HOT or CLIP reading the digital AGC set is no warning: nothing to do about it. */
     if (!low && !dsd_input_level_warns(snapshot)) {
         return NULL;
     }
@@ -617,7 +616,7 @@ dsd_input_level_format_advisory_for(const dsd_input_level_snapshot* snapshot, in
     const char* status = dsd_input_level_status_label(snapshot->status);
     char reading[48];
     input_level_reading_text(snapshot, reading, sizeof reading);
-    /* A reading with no advice (one the gain loop set, issue #963) is named without the ": advice" part. */
+    /* A reading with no advice (one the digital AGC set, issue #963) is named without the ": advice" part. */
     const char* advice = dsd_input_level_advice(snapshot, replay);
     DSD_SNPRINTF(out, out_size, "%s %s%s%s%s", label, status, reading, advice ? ": " : "", advice ? advice : "");
     return 0;
