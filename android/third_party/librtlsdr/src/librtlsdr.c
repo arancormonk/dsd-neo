@@ -2456,6 +2456,8 @@ static void async_let_finish(rtlsdr_dev_t *dev)
 		left = RTLSDR_FINISH_MS - (rtlsdr_now_ms() - start);
 	}
 
+	/* read again: a poll that failed may still have taken some */
+	out = shared_load(&dev->xfer_outstanding);
 	if (out > 0 && !r) {
 		if (async_dev_gone(dev))
 			return;

@@ -224,6 +224,7 @@ struct bulk_ops {
     int reaps;
     int cancels;
     int reaps_before_cancel; /* reaps before the first cancellation */
+    long long first_reap_ms;
     long long first_cancel_ms;
 };
 
@@ -236,6 +237,9 @@ bulk_ops(void) {
     const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
     for (int i = 0; i < count && i < TB_MAX_BULK_OPS; ++i) {
         if (ops[i].kind == TB_OP_REAP) {
+            if (sum.reaps == 0) {
+                sum.first_reap_ms = ops[i].ms;
+            }
             sum.reaps++;
             sum.reaps_before_cancel += sum.cancels == 0;
         } else {
@@ -1021,8 +1025,10 @@ silent_device_cancelled_after_period(void) {
     expect(name, rtlsdr_close(dev) == 0, "close");
 }
 
-/* A device that stops sending part-way through the period: four transfers come back, one every 60 ms, and the rest is
- * cancelled when the period that began with the wait is over: the completions that trickled in did not extend it. */
+/* A device that stops sending part-way through the period: from the reader's taking of the wake completion, one
+ * transfer completes every 100 ms, and the period ends between the third and the next attempt, 100 ms from either. The
+ * three that came back are taken and the four still out are cancelled; completions do not extend the period, so the
+ * attempts after it find nothing left to complete. */
 static void
 device_stops_part_way(void) {
     const char* name = "device_stops_part_way";
@@ -1035,12 +1041,16 @@ device_stops_part_way(void) {
     struct stop_log log;
     stop_log_begin(name, &log);
     stop_parked_stream(name, dev);
-    const long long woke = now_ms();
-    for (int k = 1; k <= 4; ++k) {
-        while (now_ms() < woke + 60LL * k) {
+    const long long woke = bulk_ops().first_reap_ms;
+    int completed = 0;
+    for (int k = 1; k <= 6; ++k) {
+        if (k == 4) {
+            continue; /* the period ends here */
+        }
+        while (now_ms() < woke + 100LL * k) {
             dsd_sleep_us(1000);
         }
-        expect(name, tb_complete_one_bulk(), "a transfer completes");
+        completed += tb_complete_one_bulk();
     }
     const int rc = reader_join(&r);
     stop_log_end(&log);
@@ -1048,18 +1058,19 @@ device_stops_part_way(void) {
     long m = 0;
     long t = 0;
     expect(name, finish_line(&log, "period over", &n, &m, &t), "the period-over line");
-    expect(name, n == kBufNum - 5 && m >= n + 4, "the four that came back are not counted");
+    expect(name, n == kBufNum - 4, "the four not back counted");
     const struct bulk_ops ops = bulk_ops();
-    expect(name, ops.cancels == n, "only the rest cancelled");
-    expect(name, ops.first_cancel_ms - woke >= kFinishMs - 50 && ops.first_cancel_ms - woke < kFinishMs + 150,
-           "once the fixed period was over");
+    expect(name, completed == 3, "three came back in the period, none after it");
+    expect(name, ops.reaps_before_cancel == 4, "the wake completion and those three taken before any cancellation");
+    expect(name, ops.cancels == kBufNum - 4, "only the rest cancelled");
+    expect(name, ops.first_cancel_ms - woke < kFinishMs + 200, "once the period that began with the wait was over");
     expect(name, rc == 0, "the stop ends with 0");
     reader_destroy(&r);
     expect(name, rtlsdr_close(dev) == 0, "close");
 }
 
-/* The transfers complete while the reader's thread is held in its last blocking poll of the period, which then reaps
- * nothing: the reader's last pass, which does not block, takes them, and nothing is cancelled. */
+/* The transfers complete at once, and the reader's blocking poll that wakes for them is held past the end of the
+ * period and reaps nothing: the reader's last pass, which does not block, takes them, and nothing is cancelled. */
 static void
 completions_after_last_poll(void) {
     const char* name = "completions_after_last_poll";
@@ -1072,11 +1083,7 @@ completions_after_last_poll(void) {
     struct stop_log log;
     stop_log_begin(name, &log);
     stop_parked_stream(name, dev);
-    const long long woke = now_ms();
-    while (now_ms() < woke + kFinishMs - 150) {
-        dsd_sleep_us(1000);
-    }
-    tb_hold_back_next_passes(1, 300);
+    tb_hold_back_next_passes(1, kFinishMs + 100);
     int completed = 0;
     while (tb_complete_one_bulk()) {
         completed++;
@@ -1168,8 +1175,9 @@ event_error_during_finish(void) {
     expect(name, rtlsdr_close(dev) == 0, "close");
 }
 
-/* A reap inside the wait consumes a completion and fails (usbfs could not copy it out): the reader cancels what is out,
- * the consumed transfer never comes back, and the drain ends in the wedge; the device is kept. */
+/* A reap inside the wait consumes a completion and fails (usbfs could not copy it out), in the pass that has just taken
+ * three others: the reader counts those three as back, cancels what is out, the consumed transfer never comes back,
+ * and the drain ends in the wedge; the device is kept. */
 static void
 failed_reap_during_finish(void) {
     const char* name = "failed_reap_during_finish";
@@ -1181,14 +1189,20 @@ failed_reap_during_finish(void) {
     struct stop_log log;
     stop_log_begin(name, &log);
     stop_parked_stream(name, dev);
+    /* the pass that wakes for them reaps nothing, so the next one meets all four */
+    tb_hold_back_next_passes(1, 50);
+    for (int i = 0; i < 3; ++i) {
+        expect(name, tb_complete_one_bulk(), "a transfer completes");
+    }
     tb_fail_next_bulk_reap();
-    expect(name, tb_complete_one_bulk(), "one transfer completes");
+    expect(name, tb_complete_one_bulk(), "one transfer completes, to a failed reap");
     const int rc = reader_join(&r);
     stop_log_end(&log);
     long n = 0;
     long m = 0;
     long t = 0;
     expect(name, finish_line(&log, "event rc=-1", &n, &m, &t), "the event-error line");
+    expect(name, n == kBufNum - 4, "the three taken by the failed pass are not counted");
     expect(name, rc == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
     expect(name, tb_get_counts().failed_reap == 1, "one reap failed");
     expect_no_late_samples(name, &r);
@@ -1198,6 +1212,33 @@ failed_reap_during_finish(void) {
     } else {
         (void)rtlsdr_close(dev);
     }
+}
+
+/* The device is unplugged while the stopped stream finishes: a transfer comes back NO_DEVICE, and the reader leaves the
+ * wait at once, says nothing of its own (the lost device reports itself), cancels the rest and returns -1, well before
+ * the period is over. */
+static void
+lost_device_during_finish(void) {
+    const char* name = "lost_device_during_finish";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct reader r;
+    reader_start(&r, dev, 0);
+    expect(name, reader_wait_samples(&r, 50), "samples");
+    transfers_out();
+    tb_clear_bulk_ops();
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    stop_parked_stream(name, dev);
+    const long long lost = now_ms();
+    expect(name, tb_complete_one_bulk_as(LIBUSB_TRANSFER_NO_DEVICE), "a transfer comes back NO_DEVICE");
+    const int rc = reader_join(&r);
+    stop_log_end(&log);
+    expect(name, rc == -1, "the reader reports the lost device");
+    expect(name, r.returned_ms - lost < kFinishMs / 2, "at once, well before the period is over");
+    expect(name, bulk_ops().cancels == kBufNum - 2, "the rest cancelled");
+    expect(name, !any_finish_line(&log), "no line of the wait's own");
+    reader_destroy(&r);
+    expect(name, rtlsdr_close(dev) == 0, "close");
 }
 
 /* While the stopped stream finishes, a second stop finds nothing to cancel and a close from another thread waits for
@@ -1324,6 +1365,7 @@ main(void) {
     signal_during_finish();
     event_error_during_finish();
     failed_reap_during_finish();
+    lost_device_during_finish();
     second_stop_and_close_during_finish();
 #endif
     if (kRetiringLibusb) {

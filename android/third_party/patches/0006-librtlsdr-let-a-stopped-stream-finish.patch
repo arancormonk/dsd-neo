@@ -29,7 +29,7 @@ which takes milliseconds instead of up to the period.
 Applies on top of 0005-librtlsdr-report-a-wedge-while-opening.patch.
 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 67a4b50a7..94b31a2e0 100644
+index 67a4b50a7..9caf31446 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -109,7 +109,7 @@ static long long shared_ll_add(shared_ll *value, long long delta)
@@ -60,7 +60,7 @@ index 67a4b50a7..94b31a2e0 100644
  /* milliseconds on a monotonic clock */
  #ifdef _WIN32
  static long long rtlsdr_now_ms(void)
-@@ -2403,6 +2415,67 @@ static void async_end_stream(rtlsdr_dev_t *dev)
+@@ -2403,6 +2415,69 @@ static void async_end_stream(rtlsdr_dev_t *dev)
  	shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
  }
  
@@ -105,6 +105,8 @@ index 67a4b50a7..94b31a2e0 100644
 +		left = RTLSDR_FINISH_MS - (rtlsdr_now_ms() - start);
 +	}
 +
++	/* read again: a poll that failed may still have taken some */
++	out = shared_load(&dev->xfer_outstanding);
 +	if (out > 0 && !r) {
 +		if (async_dev_gone(dev))
 +			return;
@@ -128,7 +130,7 @@ index 67a4b50a7..94b31a2e0 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2528,6 +2601,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2528,6 +2603,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  
  	async_end_stream(dev);
  
