@@ -11,7 +11,10 @@
  * After a wedge the transfers still out are called back late, as a stock libusb may: nothing may come of it. The _STOCK
  * build sees libusb.h without the retirement extension (tests/io/stock_libusb), as the desktop releases do. The
  * vendored copy lets the transfers of a stopped stream finish for up to RTLSDR_FINISH_MS before it cancels what is left
- * (DSD_TEST_RTLSDR_STOP_FINISHES); the desktop series cancels them at once.
+ * (DSD_TEST_RTLSDR_STOP_FINISHES); the desktop series cancels them at once. The rules of that wait are checked with
+ * scripted polls: each poll of the wait runs on the reader's own thread, takes the time the case gives it, calls back
+ * the transfers the case names and returns what the case says, and the timeout each one asked for, every cancellation
+ * and every line the library printed are recorded, so no second thread decides the outcome.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -33,6 +36,7 @@
 #include <pthread.h>
 #include <rtl-sdr.h>
 #include <signal.h> // IWYU pragma: keep
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -182,12 +186,21 @@ test_free(void* p) {
     free(p);
 }
 
+/* The library's stderr lines, routed through test_fprintf() so that a case can count what the library printed. */
+#if defined(__GNUC__)
+static int test_fprintf(FILE* stream, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
+#else
+static int test_fprintf(FILE* stream, const char* fmt, ...);
+#endif
+
 /* The library source, with its heap calls routed through the accounting above and its zero-copy buffers enabled
  * (libusb_dev_mem_alloc() below hands them out or refuses, per case). It keeps upstream style, so only the warnings
  * it raises under the project's flags are silenced, and only for it. */
 #define ENABLE_ZEROCOPY         1
 /* The period a stopped stream has to finish (the vendored copy), kept short too. */
 #define RTLSDR_FINISH_MS        200
+/* and each of its polls, under the library's 50 ms, so the slice the polls keep to is this file's */
+#define RTLSDR_FINISH_POLL_MS   40
 /* The drain's deadline, kept short so a lost completion ends a case in about a second. */
 #define RTLSDR_DRAIN_TIMEOUT_MS 1000
 /* and the late window past it, kept short too */
@@ -195,6 +208,7 @@ test_free(void* p) {
 #define malloc                  test_malloc
 #define calloc                  test_calloc
 #define free                    test_free
+#define fprintf                 test_fprintf
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -228,6 +242,30 @@ test_free(void* p) {
 #undef malloc
 #undef calloc
 #undef free
+#undef fprintf
+
+/* What the library printed in the case running now. */
+static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_log[8192];
+static size_t g_log_len;
+
+static int
+test_fprintf(FILE* stream, const char* fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = DSD_VSNPRINTF(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    const size_t len = strlen(line);
+    pthread_mutex_lock(&g_log_mu);
+    if (g_log_len + len < sizeof(g_log)) {
+        DSD_MEMCPY(g_log + g_log_len, line, len + 1);
+        g_log_len += len;
+    }
+    pthread_mutex_unlock(&g_log_mu);
+    DSD_FPRINTF(stream, "%s", line);
+    return n;
+}
 
 /* How long a stopped stream may take to finish before the reader cancels what is left: nothing in the desktop series. */
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
@@ -237,6 +275,18 @@ enum { kFinishMs = 0 };
 #endif
 
 /* ---- the case running now ---- */
+
+/* One poll of the wait (scenario.scripted_wait), run on the reader's thread. */
+struct poll_step {
+    int before;   /* transfers called back as the poll starts, as another thread's event handling takes them just
+                     before the reader's poll: the poll itself then finds nothing */
+    int sleep_ms; /* how long the poll takes (a real sleep); -1: the timeout the reader asked for */
+    int complete; /* transfers called back in the poll, after that sleep, oldest first */
+    enum libusb_transfer_status status; /* the status of those callbacks (LIBUSB_TRANSFER_COMPLETED by default) */
+    int ret;                            /* what the poll returns */
+    int retire;                         /* the handle is retired as the poll returns, as a control timing out on
+                                           another thread retires it */
+};
 
 struct scenario {
     const char* name;
@@ -250,19 +300,23 @@ struct scenario {
     int events_error;              /* one event poll fails with this code, the next with LIBUSB_ERROR_OTHER; 0: none */
     int no_device_at;              /* this completion (0-based) is NO_DEVICE, and the rest are held; -1: none */
     int first_fails_during_submit; /* transfer 0 completes with ERROR before the second submission */
-    int cancel_after_samples;      /* the sample callback calls rtlsdr_cancel_async() at this count; 0: never */
-    int finish_after_cancel;       /* after that cancel the transfers still complete (from kFinishAfterCancelMs on);
-                                      otherwise they come back only when cancelled */
-    int zerocopy;                  /* libusb_dev_mem_alloc() hands out buffers; otherwise it refuses */
-    int cancelled_as_no_device;    /* a cancelled transfer comes back NO_DEVICE, as on a device unplugged meanwhile */
-    int lose_first_cancelled;      /* the first transfer cancelled never comes back: its completion was lost */
-    int no_device_resubmit_after;  /* once n completions are in, resubmissions are refused NO_DEVICE; -1: none */
-    int retire_after_samples;      /* the handle is retired at this sample count, as a control timeout does; 0: never */
-    int cancel_from_signal;        /* that cancel comes from a signal handler, as rtl_sdr and rtl_tcp make it (POSIX) */
-    int second_reader_at_cancel;   /* that cancel starts a second reader, held between its wedge check and its claim */
+    int cancel_after_samples;      /* the sample callback calls rtlsdr_cancel_async() at this count; 0: never;
+                                      after it the transfers come back only when cancelled or scripted */
+    int scripted_wait;             /* the polls of the wait follow wait_script, then take their whole timeout and
+                                      call nothing back; the non-blocking one follows final_step */
+    const struct poll_step* wait_script;
+    int wait_script_len;
+    struct poll_step final_step;
+    int zerocopy;                 /* libusb_dev_mem_alloc() hands out buffers; otherwise it refuses */
+    int cancelled_as_no_device;   /* a cancelled transfer comes back NO_DEVICE, as on a device unplugged meanwhile */
+    int lose_first_cancelled;     /* the first transfer cancelled never comes back: its completion was lost */
+    int no_device_resubmit_after; /* once n completions are in, resubmissions are refused NO_DEVICE; -1: none */
+    int retire_after_samples;     /* the handle is retired at this sample count, as a control timeout does; 0: never */
+    int cancel_from_signal;       /* that cancel comes from a signal handler, as rtl_sdr and rtl_tcp make it (POSIX) */
+    int second_reader_at_cancel;  /* that cancel starts a second reader, held between its wedge check and its claim */
 };
 
-enum { kBufLen = 512, kEventsErrorAfterSamples = 20, kFinishAfterCancelMs = 50 };
+enum { kBufLen = 512, kEventsErrorAfterSamples = 20 };
 
 /* With nothing delivered for this many event polls (about 1 ms each) the reader is waiting on transfers that will
  * never come back: the harness cancels it once, as a stop would, so the case reports instead of hanging; much longer
@@ -301,9 +355,8 @@ static int g_forced_cancel;
 /* Transfers come back only when cancelled: from the start when the case holds them, and once a stop or an event error
  * ends the stream, so that the reader's drain has cancellations to wait for. */
 static int g_holding;
-static long long g_unhold_ms; /* the transfers complete again from then on (finish_after_cancel); 0: no time set */
-static int g_lost;            /* transfers whose completion was lost: never called back */
-static int g_handle_retired;  /* libusb retired the handle */
+static int g_lost;           /* transfers whose completion was lost: never called back */
+static int g_handle_retired; /* libusb retired the handle */
 static int g_retire_calls;
 static int g_teardown_calls;    /* control requests, interface releases, closes and exits */
 static long long g_cancel_ms;   /* when the reader was cancelled (rtlsdr_cancel_async() from the sample callback) */
@@ -311,6 +364,20 @@ static int g_submits_at_cancel; /* submissions when the sample callback cancelle
 static int g_interrupt_calls;   /* libusb_interrupt_event_handler() calls: it takes a libusb lock */
 static int g_cancels;           /* cancellations accepted (a transfer in flight) */
 static volatile sig_atomic_t g_signal_cancel_rc = 1;
+
+/* The polls of the wait: those the reader made with the stream stopped and before its first cancellation. Only the
+ * reader's thread touches them. */
+struct wait_poll {
+    long long entry_ms;
+    long long exit_ms;
+    int timeout_ms; /* the timeout the reader asked for */
+    int ret;
+};
+
+enum { kMaxWaitPolls = 64 };
+static struct wait_poll g_wait_polls[kMaxWaitPolls];
+static int g_wait_poll_count; /* every poll of the wait; the first kMaxWaitPolls are kept */
+static int g_wait_step;       /* the next step of wait_script */
 
 /* The status of the next completion that is not a cancellation. */
 static enum libusb_transfer_status
@@ -349,10 +416,6 @@ next_delivery_locked(void) {
             return i;
         }
     }
-    if (g_holding && g_unhold_ms != 0 && now >= g_unhold_ms) {
-        g_holding = 0;
-        g_unhold_ms = 0;
-    }
     if (g_holding) {
         return -1;
     }
@@ -362,6 +425,17 @@ next_delivery_locked(void) {
         }
     }
     return -1;
+}
+
+/* Takes this entry out of the queue: libusb hands its transfer back. */
+static struct libusb_transfer*
+take_queued_locked(int pick) {
+    struct libusb_transfer* transfer = g_queue[pick].transfer;
+    for (int i = pick; i + 1 < g_queued; ++i) {
+        g_queue[i] = g_queue[i + 1];
+    }
+    g_queued--;
+    return transfer;
 }
 
 static void*
@@ -385,12 +459,8 @@ completer_main(void* arg) {
             sleep_us(200);
             continue;
         }
-        struct libusb_transfer* transfer = g_queue[pick].transfer;
         const int cancelled = g_queue[pick].cancel_requested;
-        for (int i = pick; i + 1 < g_queued; ++i) {
-            g_queue[i] = g_queue[i + 1];
-        }
-        g_queued--;
+        struct libusb_transfer* transfer = take_queued_locked(pick);
         const enum libusb_transfer_status status =
             cancelled ? (g_sc->cancelled_as_no_device ? LIBUSB_TRANSFER_NO_DEVICE : LIBUSB_TRANSFER_CANCELLED)
                       : completion_status_locked();
@@ -559,13 +629,93 @@ libusb_retire_device_handle(libusb_device_handle* dev_handle) {
 }
 #endif
 
-/* The reader's event poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for
- * a callback under way, so the reader goes on only once that callback has returned, as it would from a real poll. */
+/* Calls back up to n transfers in flight and not cancelled, oldest first, on the calling thread (the reader's, inside
+ * its poll), as libusb runs callbacks inside an event poll. */
+static void
+complete_on_reader(int n, enum libusb_transfer_status status) {
+    for (int k = 0; k < n; ++k) {
+        pthread_mutex_lock(&g_deliver_mu);
+        pthread_mutex_lock(&g_mu);
+        int pick = -1;
+        for (int i = 0; i < g_queued && pick < 0; ++i) {
+            if (!g_queue[i].cancel_requested) {
+                pick = i;
+            }
+        }
+        if (pick < 0) {
+            pthread_mutex_unlock(&g_mu);
+            pthread_mutex_unlock(&g_deliver_mu);
+            return;
+        }
+        struct libusb_transfer* transfer = take_queued_locked(pick);
+        g_completions++;
+        g_deliveries++;
+        pthread_mutex_unlock(&g_mu);
+        transfer->status = status;
+        transfer->actual_length = status == LIBUSB_TRANSFER_COMPLETED ? transfer->length : 0;
+        transfer->callback(transfer);
+        pthread_mutex_unlock(&g_deliver_mu);
+    }
+}
+
+/* A poll of the wait in a scripted case: the next step of the script for a blocking poll (once it is used up, a poll
+ * that takes its whole timeout and calls nothing back), final_step for the non-blocking pass. */
+static int
+scripted_wait_poll(int timeout_ms) {
+    static const struct poll_step kSilent = {.sleep_ms = -1};
+    const struct poll_step* step = &kSilent;
+    if (timeout_ms == 0) {
+        step = &g_sc->final_step;
+    } else if (g_wait_step < g_sc->wait_script_len) {
+        step = &g_sc->wait_script[g_wait_step++];
+    }
+    complete_on_reader(step->before, step->status);
+    const int sleep_ms = step->sleep_ms < 0 ? timeout_ms : step->sleep_ms;
+    if (sleep_ms > 0) {
+        sleep_us((long)sleep_ms * 1000L);
+    }
+    complete_on_reader(step->complete, step->status);
+    if (step->retire) {
+        pthread_mutex_lock(&g_mu);
+        g_handle_retired = 1;
+        g_holding = 1;
+        pthread_mutex_unlock(&g_mu);
+    }
+    return step->ret;
+}
+
+static int stream_poll(void);
+
+/* The reader's event poll. One the reader makes with the stream stopped and before its first cancellation is a poll of
+ * the wait: it is recorded, and in a scripted case it follows the script; any other runs callbacks on the completing
+ * thread while it waits a little. */
 int LIBUSB_CALL
 libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, int* completed) {
     (void)ctx;
-    (void)tv;
     (void)completed;
+    const int timeout_ms = tv ? (int)(tv->tv_sec * 1000 + tv->tv_usec / 1000) : -1;
+    pthread_mutex_lock(&g_mu);
+    const int waiting = async_state(g_dev) != RTLSDR_RUNNING && g_cancels == 0;
+    pthread_mutex_unlock(&g_mu);
+    if (!waiting) {
+        return stream_poll();
+    }
+    struct wait_poll rec;
+    rec.entry_ms = now_ms();
+    rec.timeout_ms = timeout_ms;
+    rec.ret = g_sc->scripted_wait ? scripted_wait_poll(timeout_ms) : stream_poll();
+    rec.exit_ms = now_ms();
+    if (g_wait_poll_count < kMaxWaitPolls) {
+        g_wait_polls[g_wait_poll_count] = rec;
+    }
+    g_wait_poll_count++;
+    return rec.ret;
+}
+
+/* An unscripted poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for a
+ * callback under way, so the reader goes on only once that callback has returned, as it would from a real poll. */
+static int
+stream_poll(void) {
     int r = 0;
     pthread_mutex_lock(&g_mu);
     if (g_sc->events_error && g_samples >= kEventsErrorAfterSamples && g_events_errors_sent < 2) {
@@ -806,7 +956,6 @@ on_samples(unsigned char* buf, uint32_t len, void* ctx) {
     const int cancel = g_sc->cancel_after_samples > 0 && samples == g_sc->cancel_after_samples;
     if (cancel) {
         g_holding = 1;
-        g_unhold_ms = g_sc->finish_after_cancel ? now_ms() + kFinishAfterCancelMs : 0;
         g_submits_at_cancel = g_submits;
         g_cancel_ms = now_ms();
     }
@@ -894,6 +1043,7 @@ struct outcome {
     int io_after_wedge;        /* submissions, control requests and libusb teardown calls those made */
     int interrupt_calls;
     int cancels;
+    int wait_polls; /* polls with the stream stopped and before the first cancellation */
     int second_reader_held;
     int second_reader_rc;
     int late_samples; /* a wedged device: samples and submissions from callbacks after the reader returned */
@@ -929,7 +1079,8 @@ run_case(const struct scenario* sc) {
     g_last_deliveries = 0;
     g_forced_cancel = 0;
     g_holding = sc->hold_completions;
-    g_unhold_ms = 0;
+    g_wait_poll_count = 0;
+    g_wait_step = 0;
     g_window_open = 0;
     g_early_transfer_frees = 0;
     g_early_buffer_frees = 0;
@@ -943,6 +1094,10 @@ run_case(const struct scenario* sc) {
     g_active = 1;
     pthread_mutex_unlock(&g_mu);
     pthread_mutex_unlock(&g_deliver_mu);
+    pthread_mutex_lock(&g_log_mu);
+    g_log[0] = '\0';
+    g_log_len = 0;
+    pthread_mutex_unlock(&g_log_mu);
 
     struct outcome out;
     DSD_MEMSET(&out, 0, sizeof(out));
@@ -1024,6 +1179,7 @@ run_case(const struct scenario* sc) {
     out.retire_calls = g_retire_calls;
     out.interrupt_calls = g_interrupt_calls;
     out.cancels = g_cancels;
+    out.wait_polls = g_wait_poll_count;
     out.ms_after_cancel = g_cancel_ms ? returned_ms - g_cancel_ms : -1;
     for (int i = 0; i < g_quarantined_count; ++i) {
         free(g_quarantined[i]);
@@ -1084,6 +1240,143 @@ base_scenario(const char* name, uint32_t buf_num) {
     return sc;
 }
 
+/* A stop at the 20th sample: the transfer whose callback stopped the stream is not resubmitted, so seven of the eight
+ * are out when the wait begins, and its polls follow these steps. */
+enum { kStopAt = 20 };
+
+static struct scenario
+stopped_scenario(const char* name, const struct poll_step* steps, int count) {
+    struct scenario sc = base_scenario(name, 8);
+    sc.cancel_after_samples = kStopAt;
+    sc.scripted_wait = 1;
+    sc.wait_script = steps;
+    sc.wait_script_len = count;
+    return sc;
+}
+
+/* The wait's lines in what the library printed, "rtlsdr: N of M transfers not back after T ms (<why>); cancelling
+ * them": how many, and the last one's numbers. A line that does not parse counts, with why "malformed". */
+struct finish_line_info {
+    int count;
+    long n;
+    long m;
+    long t;
+    char why[32];
+};
+
+static int
+take_text(const char** p, const char* text) {
+    const size_t len = strlen(text);
+    if (strncmp(*p, text, len) != 0) {
+        return 0;
+    }
+    *p += len;
+    return 1;
+}
+
+static int
+take_long(const char** p, long* value) {
+    char* end = NULL;
+    *value = strtol(*p, &end, 10);
+    if (end == *p) {
+        return 0;
+    }
+    *p = end;
+    return 1;
+}
+
+static void
+parse_finish_line(const char* line, struct finish_line_info* info) {
+    const char* p = line;
+    DSD_SNPRINTF(info->why, sizeof(info->why), "%s", "malformed");
+    if (!(take_text(&p, "rtlsdr: ") && take_long(&p, &info->n) && take_text(&p, " of ") && take_long(&p, &info->m)
+          && take_text(&p, " transfers not back after ") && take_long(&p, &info->t) && take_text(&p, " ms ("))) {
+        return;
+    }
+    const char* close = strstr(p, "); cancelling them");
+    if (!close || strcmp(close, "); cancelling them") != 0 || close - p >= (long)sizeof(info->why)) {
+        return;
+    }
+    DSD_SNPRINTF(info->why, sizeof(info->why), "%.*s", (int)(close - p), p);
+}
+
+static struct finish_line_info
+finish_lines(void) {
+    struct finish_line_info info;
+    DSD_MEMSET(&info, 0, sizeof(info));
+    pthread_mutex_lock(&g_log_mu);
+    for (const char* line = g_log; *line != '\0';) {
+        const char* eol = strchr(line, '\n');
+        const size_t len = eol ? (size_t)(eol - line) : strlen(line);
+        char buf[256];
+        const size_t keep = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+        DSD_MEMCPY(buf, line, keep);
+        buf[keep] = '\0';
+        if (strstr(buf, "transfers not back after")) {
+            info.count++;
+            parse_finish_line(buf, &info);
+        }
+        line += len + (eol ? 1 : 0);
+    }
+    pthread_mutex_unlock(&g_log_mu);
+    return info;
+}
+
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+/* The two clocks (the library's and the harness's) may differ by a timer tick, as on Windows. */
+enum { kClockSlackMs = 32 };
+
+/* The wait's polls kept to the period that began with the wait: each blocking poll asked for at most
+ * RTLSDR_FINISH_POLL_MS and for no more than was left of the period when the poll before it returned, and a single
+ * non-blocking pass, when there is one, came last. The reader starts its period before its first poll and reads its
+ * clock after the poll before has returned, so these bounds hold however its thread is scheduled. */
+static void
+expect_polls_within_period(const char* name, int final_passes, const struct outcome* out) {
+    const int count = g_wait_poll_count < kMaxWaitPolls ? g_wait_poll_count : kMaxWaitPolls;
+    expect(name, g_wait_poll_count <= kMaxWaitPolls, "every poll of the wait recorded", out);
+    expect(name, count > 0, "the wait polled", out);
+    if (count == 0) {
+        return;
+    }
+    const long long end = g_wait_polls[0].entry_ms + kFinishMs + kClockSlackMs;
+    int zero = 0;
+    for (int i = 0; i < count; ++i) {
+        const struct wait_poll* p = &g_wait_polls[i];
+        if (p->timeout_ms == 0) {
+            zero++;
+            expect(name, i == count - 1, "the non-blocking pass came last", out);
+            continue;
+        }
+        expect(name, p->timeout_ms > 0 && p->timeout_ms <= RTLSDR_FINISH_POLL_MS,
+               "each blocking poll asked for at most RTLSDR_FINISH_POLL_MS", out);
+        const long long left = i == 0 ? kFinishMs : end - g_wait_polls[i - 1].exit_ms;
+        expect(name, p->timeout_ms <= left, "no poll asked for more than was left of the period", out);
+    }
+    expect(name, zero == final_passes, final_passes ? "one non-blocking pass" : "no non-blocking pass", out);
+}
+
+/* How many polls of the wait returned this. */
+static int
+wait_polls_returning(int ret) {
+    const int count = g_wait_poll_count < kMaxWaitPolls ? g_wait_poll_count : kMaxWaitPolls;
+    int n = 0;
+    for (int i = 0; i < count; ++i) {
+        n += g_wait_polls[i].ret == ret;
+    }
+    return n;
+}
+
+/* Exactly one line of the wait's, for this reason, with these counts still out and out when the wait began. */
+static void
+expect_one_finish_line(const char* name, const char* why, long n, long m, const struct outcome* out) {
+    const struct finish_line_info info = finish_lines();
+    expect(name, info.count == 1, "exactly one line of the wait's", out);
+    expect(name, strcmp(info.why, why) == 0, why, out);
+    expect(name, info.n == n, "N: the transfers still out", out);
+    expect(name, info.m == m, "M: the transfers out when the wait began", out);
+}
+#endif
+
 /* One bad completion in seven (STALL, ERROR, OVERFLOW in turn), none of which the reader resubmits: all 16 transfers
  * are gone after 112 completions, and with nothing left to complete the reader returns -1. ERROR alone never reaches
  * the 16 consecutive errors that upstream's own check counts, so the device is not marked lost (on Windows, where
@@ -1106,6 +1399,7 @@ depletes_to_minus_one(void) {
      * completions come in before the reader sees that depends on timing. */
     expect(sc.name, out.completions == 16 * 7, "every transfer gone after 112 completions", &out);
 #endif
+    expect(sc.name, out.wait_polls == 0, "no poll after the stream ended", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1133,6 +1427,7 @@ failed_resubmit_counts(void) {
     expect(sc.name, out.dev_lost == 0, "device not marked lost", &out);
     expect(sc.name, out.no_xfer_left == 1, "no transfer left", &out);
     expect(sc.name, out.refused_resubmits == 16, "each transfer's resubmission refused once", &out);
+    expect(sc.name, out.wait_polls == 0, "no poll after the stream ended", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1149,6 +1444,7 @@ partial_initial_submit(void) {
     expect(sc.name, out.dev_lost == 0, "device not lost", &out);
     expect(sc.name, out.submits == 3, "submission stopped at the refused one", &out);
     expect(sc.name, out.cancelled_callbacks == 2, "both submitted transfers called back as cancelled", &out);
+    expect(sc.name, out.cancels == 2 && out.wait_polls == 0, "both cancelled before any poll", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1166,6 +1462,7 @@ partial_initial_submit_then_unplug(void) {
     expect(sc.name, out.dev_lost == 1, "device lost while draining", &out);
     expect(sc.name, out.submits == 3, "submission stopped at the refused one", &out);
     expect(sc.name, out.cancelled_callbacks == 2, "both submitted transfers called back", &out);
+    expect(sc.name, out.cancels == 2 && out.wait_polls == 0, "both cancelled before any poll", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1188,27 +1485,191 @@ deferred_cancellation(int zerocopy) {
     expect_clean_exit(sc.name, &out);
 }
 
-/* A stop while streaming, and the device goes on sending: the transfers still out complete on their own, from 50 ms
- * after the stop. The vendored copy waits for them and cancels nothing; the desktop series has cancelled them by then.
- * Either way nothing is delivered or submitted after the stop. */
+/* A stop while streaming, and the device goes on sending: the seven transfers still out complete in the polls after
+ * the stop, three, three and one. The vendored copy waits for them and cancels nothing; the desktop series has
+ * cancelled them before it polls. Either way nothing is delivered or submitted after the stop. */
 static void
 healthy_finish_on_stop(void) {
-    struct scenario sc = base_scenario("healthy_finish_on_stop", 8);
-    sc.cancel_after_samples = 20;
-    sc.finish_after_cancel = 1;
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 3},
+        {.sleep_ms = 10, .complete = 3},
+        {.sleep_ms = 10, .complete = 1},
+    };
+    struct scenario sc = stopped_scenario("healthy_finish_on_stop", kSteps, 3);
     const struct outcome out = run_case(&sc);
     expect(sc.name, out.rc == 0, "rc == 0", &out);
     expect(sc.name, out.dev_lost == 0, "device not lost", &out);
-    expect(sc.name, out.samples == 20, "nothing delivered after the stop", &out);
+    expect(sc.name, out.samples == kStopAt, "nothing delivered after the stop", &out);
     expect(sc.name, out.submits == out.submits_at_cancel, "no submission after the stop", &out);
+    expect(sc.name, finish_lines().count == 0, "no line of the wait's", &out);
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+    expect(sc.name, out.wait_polls == 3, "the wait ended with the poll that took the last one", &out);
+    expect_polls_within_period(sc.name, 0, &out);
     expect(sc.name, out.cancels == 0 && out.cancelled_callbacks == 0, "every transfer finished, none cancelled", &out);
-    expect(sc.name, out.completions == 20 + 7, "the seven still out completed", &out);
+    expect(sc.name, out.completions == kStopAt + 7, "the seven still out completed", &out);
 #else
+    expect(sc.name, out.wait_polls == 0, "no poll before the first cancellation", &out);
     expect(sc.name, out.cancels == 7 && out.cancelled_callbacks == 7, "the seven still out cancelled at once", &out);
 #endif
     expect_clean_exit(sc.name, &out);
 }
+
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+static void expect_wedged_exit(const char* name, const struct outcome* out);
+
+/* Progress does not extend the period: three transfers come back in the first three polls, 40 ms each, and the device
+ * is then silent. The polls stay within the period that began with the wait, the non-blocking pass comes once at its
+ * end, one line reports the four still out of the seven, and those four are cancelled. */
+static void
+finish_progress_keeps_deadline(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 40, .complete = 1},
+        {.sleep_ms = 40, .complete = 1},
+        {.sleep_ms = 40, .complete = 1},
+    };
+    struct scenario sc = stopped_scenario("finish_progress_keeps_deadline", kSteps, 3);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_polls_within_period(sc.name, 1, &out);
+    expect_one_finish_line(sc.name, "period over", 4, 7, &out);
+    expect(sc.name, finish_lines().t >= kFinishMs, "once the period was over", &out);
+    expect(sc.name, out.completions == kStopAt + 3, "three came back in the period", &out);
+    expect(sc.name, out.cancels == 4 && out.cancelled_callbacks == 4, "the four still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* Two polls are interrupted (a stray signal), late in the period: neither is an error nor starts the period again, so
+ * the polls still end with the period that began with the wait; an interrupted non-blocking pass is no error either. */
+static void
+finish_interrupted_keeps_deadline(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 50, .ret = LIBUSB_ERROR_INTERRUPTED},
+        {.sleep_ms = 50, .ret = LIBUSB_ERROR_INTERRUPTED},
+        {.sleep_ms = 10, .complete = 1},
+    };
+    struct scenario sc = stopped_scenario("finish_interrupted_keeps_deadline", kSteps, 3);
+    sc.final_step.ret = LIBUSB_ERROR_INTERRUPTED;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect(sc.name, wait_polls_returning(LIBUSB_ERROR_INTERRUPTED) == 3, "the wait went on after each interruption",
+           &out);
+    expect_polls_within_period(sc.name, 1, &out);
+    expect_one_finish_line(sc.name, "period over", 6, 7, &out);
+    expect(sc.name, out.cancels == 6, "the six still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* A blocking poll of the wait fails, after taking one transfer: the wait ends there, its line gives the error and the
+ * five still out, and once those come back through their cancellations the reader returns 0, not the error. */
+static void
+finish_event_error_ends_wait(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 1},
+        {.sleep_ms = 10, .complete = 1, .ret = LIBUSB_ERROR_PIPE},
+    };
+    struct scenario sc = stopped_scenario("finish_event_error_ends_wait", kSteps, 2);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 2, "no poll of the wait after the failed one", &out);
+    expect_polls_within_period(sc.name, 0, &out);
+    expect_one_finish_line(sc.name, "event rc=-9", 5, 7, &out);
+    expect(sc.name, out.rc == 0, "the wait's error is not the reader's result", &out);
+    expect(sc.name, out.cancels == 5 && out.cancelled_callbacks == 5, "the five still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* The period ends with transfers out, and the non-blocking pass takes one and fails: the line gives that pass's error
+ * and the four still out, and the reader still returns 0. */
+static void
+finish_final_pass_error(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 2},
+    };
+    struct scenario sc = stopped_scenario("finish_final_pass_error", kSteps, 1);
+    sc.final_step.complete = 1;
+    sc.final_step.ret = LIBUSB_ERROR_IO;
+    const struct outcome out = run_case(&sc);
+    expect_polls_within_period(sc.name, 1, &out);
+    expect_one_finish_line(sc.name, "event rc=-1", 4, 7, &out);
+    expect(sc.name, finish_lines().t >= kFinishMs, "once the period was over", &out);
+    expect(sc.name, out.rc == 0, "the pass's error is not the reader's result", &out);
+    expect(sc.name, out.cancels == 4, "the four still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* The non-blocking pass at the end of the period takes every transfer still out, which came back while the reader's
+ * last poll held its thread: nothing is cancelled and nothing reported. */
+static void
+finish_final_pass_takes_the_rest(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = kFinishMs + 50},
+    };
+    struct scenario sc = stopped_scenario("finish_final_pass_takes_the_rest", kSteps, 1);
+    sc.final_step.complete = 7;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 2, "one held poll, then the non-blocking pass", &out);
+    expect(sc.name, g_wait_polls[1].timeout_ms == 0, "the second was the non-blocking pass", &out);
+    expect(sc.name, finish_lines().count == 0, "nothing to report", &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* A transfer comes back NO_DEVICE in a poll of the wait: the device is lost, so the wait makes no further poll and
+ * prints no line of its own, the five still out are cancelled, and the reader returns -1. */
+static void
+finish_device_lost(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 1},
+        {.sleep_ms = 10, .complete = 1, .status = LIBUSB_TRANSFER_NO_DEVICE},
+    };
+    struct scenario sc = stopped_scenario("finish_device_lost", kSteps, 2);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 2, "no poll of the wait after the loss", &out);
+    expect(sc.name, finish_lines().count == 0, "no line of the wait's own", &out);
+    expect(sc.name, out.rc == -1, "rc == -1", &out);
+    expect(sc.name, out.dev_lost == 1, "device lost", &out);
+    expect(sc.name, out.cancels == 5, "the five still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* The handle is retired as a poll of the wait returns, with six transfers still out: the device is wedged, so the
+ * wait makes no further poll and prints no line, nothing is cancelled, and the reader returns -ETIMEDOUT. */
+static void
+finish_wedge(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 1, .retire = 1},
+    };
+    struct scenario sc = stopped_scenario("finish_wedge", kSteps, 1);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 1, "no poll of the wait after the wedge", &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, finish_lines().count == 0, "no line of the wait's own", &out);
+    expect_wedged_exit(sc.name, &out);
+    expect(sc.name, out.left_in_flight == 6, "the six still out kept", &out);
+}
+#endif
+
+/* Another thread's event handling (a control's synchronous wait) takes the last four transfers just as the reader
+ * starts a poll, which then finds nothing and takes its whole timeout: that poll is one slice, so the reader sees them
+ * back as it returns, and cancels nothing. */
+static void
+finish_completion_taken_elsewhere(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 3},
+        {.before = 4, .sleep_ms = -1},
+    };
+    struct scenario sc = stopped_scenario("finish_completion_taken_elsewhere", kSteps, 2);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 2, "the wait ended with that poll", &out);
+    expect_polls_within_period(sc.name, 0, &out);
+    expect(sc.name, finish_lines().count == 0, "nothing to report", &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, out.completions == kStopAt + 7, "the seven still out completed", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_clean_exit(sc.name, &out);
+}
+#endif
 
 /* An unplug while streaming: one transfer completes with NO_DEVICE, which marks the device lost, and the other seven
  * come back only as cancelled, 50 ms after their cancels. The reader must wait for them before it frees anything. */
@@ -1221,6 +1682,7 @@ unplug_drains(void) {
     expect(sc.name, out.rc == -1, "rc == -1", &out);
     expect(sc.name, out.dev_lost == 1, "device lost", &out);
     expect(sc.name, out.cancelled_callbacks == 7, "the seven transfers still out called back as cancelled", &out);
+    expect(sc.name, out.wait_polls == 0, "cancelled before any further poll", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1236,6 +1698,7 @@ events_error_keeps_first_error(int error) {
     expect(sc.name, out.rc == error, "rc == the first event error", &out);
     expect(sc.name, out.dev_lost == 0, "device not lost", &out);
     expect(sc.name, out.cancelled_callbacks > 0, "transfers called back as cancelled", &out);
+    expect(sc.name, out.wait_polls == 0, "cancelled before any further poll", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1270,6 +1733,7 @@ no_device_resubmit_marks_lost(void) {
     expect(sc.name, out.rc == -1, "rc == -1", &out);
     expect(sc.name, out.dev_lost == 1, "device lost", &out);
     expect(sc.name, out.no_xfer_left == 0, "not taken for an empty pool", &out);
+    expect(sc.name, out.wait_polls == 0, "cancelled before any further poll", &out);
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1354,6 +1818,7 @@ retired_handle_ends_stream(void) {
     const struct outcome out = run_case(&sc);
     expect_wedged_exit(sc.name, &out);
     expect(sc.name, out.left_in_flight == 8, "every transfer still in flight", &out);
+    expect(sc.name, out.wait_polls == 0, "no poll after the wedge", &out);
 }
 
 /* The open receiver's string descriptors: a healthy device gets all three requests; one that a drain wedges during
@@ -1448,6 +1913,15 @@ main(void) {
     deferred_cancellation(1);
 #endif
     healthy_finish_on_stop();
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+    finish_progress_keeps_deadline();
+    finish_interrupted_keeps_deadline();
+    finish_event_error_ends_wait();
+    finish_final_pass_error();
+    finish_final_pass_takes_the_rest();
+    finish_device_lost();
+    finish_completion_taken_elsewhere();
+#endif
     unplug_drains();
     events_error_keeps_first_error(LIBUSB_ERROR_IO);
     events_error_keeps_first_error(LIBUSB_ERROR_PIPE);
@@ -1464,6 +1938,9 @@ main(void) {
         retired_handle_ends_stream();
         /* the wedge check asks libusb, where the second reader is held */
         second_reader_after_wedge();
+#if defined(DSD_TEST_RTLSDR_STOP_FINISHES) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+        finish_wedge();
+#endif
     }
 #ifndef _WIN32
     cancel_from_signal_handler();

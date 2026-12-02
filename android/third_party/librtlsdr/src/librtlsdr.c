@@ -145,6 +145,16 @@ static long long shared_ll_add(shared_ll *value, long long delta)
 #define RTLSDR_FINISH_MS 500
 #endif
 
+/* Each poll of that wait blocks for at most this long. The reader counts its
+ * transfers and then polls, and another thread's event handling (a control's
+ * synchronous wait) can take the last completion in between; the poll then
+ * waits on nothing. Slices bound that to one slice, without a completion flag
+ * for libusb, which reads its flag as a plain int and this one would be
+ * shared between threads. */
+#ifndef RTLSDR_FINISH_POLL_MS
+#define RTLSDR_FINISH_POLL_MS 50
+#endif
+
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
 static long long rtlsdr_now_ms(void)
@@ -2421,6 +2431,21 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
 	return shared_load(&dev->dev_lost) || rtlsdr_is_wedged(dev);
 }
 
+/* One poll of that wait, of at most ms and at most RTLSDR_FINISH_POLL_MS; an
+ * interrupted poll (a stray signal) is no error. */
+static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
+{
+	struct timeval tv;
+	int r;
+
+	if (ms > RTLSDR_FINISH_POLL_MS)
+		ms = RTLSDR_FINISH_POLL_MS;
+	tv.tv_sec = (long)(ms / 1000);
+	tv.tv_usec = (long)(ms % 1000) * 1000;
+	r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
+	return r == LIBUSB_ERROR_INTERRUPTED ? 0 : r;
+}
+
 /* A stream that a cancel ended lets its transfers finish before the drain
  * cancels anything: nothing is resubmitted once the state left RUNNING, so
  * each transfer still out completes as the device fills it, and its callback
@@ -2428,12 +2453,12 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
  * cancelling nothing, until no transfer is out, the device is lost or wedged,
  * an event poll fails, or RTLSDR_FINISH_MS from here is over; at the end of
  * the period it first takes, without blocking, what came back while its
- * thread was held. What is still out then is reported once on stderr and
- * left to the drain. A failed poll here is the drain's kind of error, not the
- * stream's: it is reported, not returned. */
+ * thread was held. What is still out then is reported once on stderr, with
+ * the error of the poll or of that last pass if one failed, and left to the
+ * drain. A failed poll here is the drain's kind of error, not the stream's:
+ * it is reported, not returned. */
 static void async_let_finish(rtlsdr_dev_t *dev)
 {
-	struct timeval zero_tv = { 0, 0 };
 	long long start = rtlsdr_now_ms();
 	long long left = RTLSDR_FINISH_MS;
 	int begun = shared_load(&dev->xfer_outstanding);
@@ -2441,15 +2466,9 @@ static void async_let_finish(rtlsdr_dev_t *dev)
 	int r = 0;
 
 	while (out > 0 && left > 0) {
-		struct timeval tv;
-
 		if (async_dev_gone(dev))
 			return;
-		tv.tv_sec = (long)(left / 1000);
-		tv.tv_usec = (long)(left % 1000) * 1000;
-		r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
-		if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal: poll again */
-			r = 0;
+		r = async_finish_poll(dev, left);
 		if (r < 0)
 			break;
 		out = shared_load(&dev->xfer_outstanding);
@@ -2461,8 +2480,7 @@ static void async_let_finish(rtlsdr_dev_t *dev)
 	if (out > 0 && !r) {
 		if (async_dev_gone(dev))
 			return;
-		(void)libusb_handle_events_timeout_completed(dev->ctx, &zero_tv,
-							     NULL);
+		r = async_finish_poll(dev, 0);
 		out = shared_load(&dev->xfer_outstanding);
 	}
 	if (out <= 0 || async_dev_gone(dev))

@@ -11715,8 +11715,8 @@ Key public headers:
     and the Windows, AppImage and macOS release builds carry both patches, the same way as libairspy's above; a build
     against a system librtlsdr keeps upstream's teardown, so it gets this exit rule, the handshake and the progress
     monitor but not the safe teardown. The vendored Android copy alone (0006, issue #963) first lets the transfers of
-    a stream that a stop ended complete on their own, for up to 500 ms, and only then cancels what is left: some
-    phones' USB host drivers mishandle the cancellation of a transfer that is still receiving. A stop that
+    a stream that a stop ended complete on their own, for up to 500 ms in polls of 50 ms at most, then cancels what
+    is left: some phones' USB host drivers mishandle cancelling a transfer that is still receiving. A stop that
     lands between a verdict's last check and its report is still reported and committed; on Android the stop's cause,
     latched first, decides what the UI shows. A receiver opened from an Android descriptor (`owns_preopened_fd`, read
     before the close clears it) logs a stop's steps at info level (#963), so the app's diagnostics show how far a stop
