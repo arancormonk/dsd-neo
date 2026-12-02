@@ -97,6 +97,15 @@ The 46 received octets end in CRC `0FE81D14`; the two extra zero octets in that 
 fill. The former CRC span computes `FF38D9C7`, while the corrected span matches the transmitted value.
 A one-bit payload mutation must not publish in strict mode. With `-F` and `-L`, the clean captured MNIS
 packet must append exactly one location row, while the CRC32-failed packet must append none.
+The same vector behind a RAS-accepted standard header, extension or both must append one row with source
+`00000000` and an anonymous notice (discussion #980); the cases that change any one condition of that
+exception (header sequence, another burst on the slot between the packet's bursts or one the decoder missed,
+opcode, confirmed or decrypted packet, outer scope, document layout or length) must append none. Each case that
+reaches payload dispatch must still complete its packet and give its notice with the position withheld, so it fails on
+the condition it names: a packet built to reach the decoder another way (a ciphertext that decrypts to the report,
+blocks that look like an MNIS packet behind another MFID's extension) gives a position with clean headers. The one
+case that assembles nothing, an encryption header after the extension (which drops the extension's stored octets),
+must give no notice.
 
 `DMR_RAS_SIGNATURE` pins the RAS signature (`dmr_ras_signature()`) per burst layout (eligible types, any nonzero
 reserved value, the distance gate of 4, a failed standard check, the Hytera 0x68 exclusion only where byte 1 is a
@@ -165,8 +174,12 @@ requirement for passive-receiver user interfaces. A failed standard CRC can also
 [Motorola's private-CRC patent](https://patents.google.com/patent/US8914699B2/en) and
 [independent RAS documentation](https://cwh050.mywikis.wiki/wiki/Restricted_Access_to_System) explain why
 suspected RAS is marked `[RAS]` -- unverified, neither asserted to be corrupted nor authenticated -- rather
-than as a failed check. On a RAS system every header fails the standard check, so marking them as
-failures would leave the marker no signal (discussion #602).
+than as a failed check. On a RAS system the bursts whose check RAS keys (CSBK, MBC and data headers, link control)
+fail the standard check, so marking them as failures would leave the marker no signal (discussion #602). A data
+packet's own CRC32 behind such headers can still match, as it does in the captured MNIS packet; the decoder recomputes
+it for every packet. `DMR_EVENT_CRC` pins the one position taken from a packet whose CRC32 matched, an MNIS LRRP report
+admitted anonymous under a strict header sequence and document layout, and every case around it that stays withheld
+(discussion #980).
 
 ### Known-key MBE playback
 

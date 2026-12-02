@@ -162,9 +162,11 @@ void nmea_iec_61162_1(const dsd_opts* opts, dsd_state* state, const uint8_t* inp
  * @brief Whether a position report's own content (its text, time, motion, accuracy and the like, not only its
  * coordinates) may print on the console: always for a report whose check passed (@p checked 1), and for one whose
  * check failed or that -F accepted as RAS only with the payload option (-Z, @p payload_option dsd_opts::payload 1), as
- * every raw payload dump (issue #800, fail closed). By default a failed report prints only that its position was
- * suppressed, and why. Inline, so every producer (and a test that compiles one from its sources) has it without the GPS
- * module.
+ * every raw payload dump (issue #800, fail closed). An MNIS LRRP report behind RAS-accepted data headers
+ * (dmr_lrrp_checked(), discussion #980) counts as checked once its position was admitted: its own CRC32 covered it, but
+ * its radio is unknown, so a refused one prints as a failed one. By default a failed report prints
+ * only that its position was suppressed, and why. Inline, so every producer (and a test that compiles one from its
+ * sources) has it without the GPS module.
  */
 static inline int
 dsd_gps_report_content_printable(int checked, int payload_option) {
