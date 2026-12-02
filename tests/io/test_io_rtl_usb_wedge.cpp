@@ -20,6 +20,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_device_select.h>
+#include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/exitflag.h>
@@ -38,6 +39,7 @@
 #include "rtl_select_driver.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
+#include "test_env.h"
 
 struct rtl_device;
 
@@ -580,6 +582,29 @@ test_retry_loop_stops_at_the_latch(void) {
  * test-mode setter after it is refused before any write. */
 const int kAutoGain = -100; /* RTL_AUTO_GAIN */
 
+/* The runtime config's digital AGC under automatic gain set to @p on for one test, whatever the caller exported, and
+ * the caller's DSD_NEO_RTL_AGC put back (and the config read again) when it ends. */
+struct scoped_digital_agc {
+    dsd_env_value saved{"DSD_NEO_RTL_AGC"};
+
+    explicit scoped_digital_agc(int on) {
+        assert(dsd_test_setenv("DSD_NEO_RTL_AGC", on ? "1" : "0", 1) == 0);
+        dsd_neo_config_init();
+    }
+
+    ~scoped_digital_agc() {
+        if (saved.c_str() != nullptr) {
+            (void)dsd_test_setenv("DSD_NEO_RTL_AGC", saved.c_str(), 1);
+        } else {
+            (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
+        }
+        dsd_neo_config_init();
+    }
+
+    scoped_digital_agc(const scoped_digital_agc&) = delete;
+    scoped_digital_agc& operator=(const scoped_digital_agc&) = delete;
+};
+
 void
 latch_on_first_gain_mode(void* ctx, int op) {
     auto* l = static_cast<latch_in_op*>(ctx);
@@ -592,7 +617,7 @@ latch_on_first_gain_mode(void* ctx, int op) {
 
 void
 test_latch_before_the_register_write_keeps_the_agc_flag(void) {
-    dsd_neo_config_init(); /* the digital AGC under automatic gain, as configured by default */
+    const scoped_digital_agc agc(1);
     rig r;
     rig_open(r);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
