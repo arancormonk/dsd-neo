@@ -708,7 +708,7 @@ private fun aDeferredCloseWaitsOnlyOnItsOwnDescriptor() {
     check(!replacement.closed) { "the replacement stays open" }
 }
 
-// The connection closes and their records in the engine stub's event list, in order; nothing else.
+// The connection closes in the engine stub's event list and the records written around them, in order; nothing else.
 private val CLOSE_EVENT = Regex("^close \\d+$|^record usb: closing connection \\d+$|^record usb: connection \\d+ closed$")
 
 private fun closeEvents(): List<String> = DsdNative.events.filter { CLOSE_EVENT.matches(it) }
