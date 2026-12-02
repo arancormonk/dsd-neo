@@ -485,6 +485,45 @@ test_levels_stamped_on_realtime_monotonic_ms(void) {
     assert(snapshot.updated_ms >= before && snapshot.updated_ms <= after);
 }
 
+/* Issue #963: every measurement starts as a fixed gain's (DSD_INPUT_LEVEL_GAIN_FIXED), whatever the output held, so a
+   replay's level and every source but an RTL-SDR's own reader warn from their samples as before. Only that reader
+   stamps another gain control on its level. */
+static void
+test_measurements_start_as_fixed_gain(void) {
+    const uint8_t cu8[] = {0U, 255U, 120U, 135U};
+    const int16_t pcm[] = {32767, -32768, 100, -100};
+    const int16_t cs16[] = {2047, -2048, 100, -100};
+    const float cf32[] = {1.0f, -1.0f, 0.1f, -0.1f};
+    dsd_input_level_snapshot snapshot;
+    dsd_input_level_cu8_moments moments;
+    dsd_input_level_cu8_moments_reset(&moments);
+    assert(dsd_input_level_cu8_moments_accumulate(&moments, cu8, sizeof cu8) == 0);
+    for (int which = 0; which < 5; which++) {
+        DSD_MEMSET(&snapshot, 0xA5, sizeof snapshot);
+        int rc = -1;
+        switch (which) {
+            case 0: rc = dsd_input_level_metrics_from_cu8(cu8, 4U, DSD_INPUT_LEVEL_SOURCE_RTL_CU8, &snapshot); break;
+            case 1:
+                rc = dsd_input_level_cu8_moments_finalize(&moments, DSD_INPUT_LEVEL_SOURCE_RTL_CU8, &snapshot);
+                break;
+            case 2:
+                rc = dsd_input_level_metrics_from_pcm_i16(pcm, 4U, 1U, DSD_INPUT_LEVEL_SOURCE_PCM, &snapshot);
+                break;
+            case 3:
+                rc = dsd_input_level_metrics_from_cs16(cs16, 4U, 2048.0, DSD_INPUT_LEVEL_SOURCE_SOAPY_CS16, &snapshot);
+                break;
+            default:
+                rc = dsd_input_level_metrics_from_cf32(cf32, 4U, DSD_INPUT_LEVEL_SOURCE_AIRSPY_CF32, &snapshot);
+                break;
+        }
+        assert(rc == 0);
+        assert(snapshot.gain_control == DSD_INPUT_LEVEL_GAIN_FIXED);
+        classify(&snapshot);
+        assert(snapshot.status == DSD_INPUT_LEVEL_CLIPPING);
+        assert(dsd_input_level_warns(&snapshot) == 1);
+    }
+}
+
 static void
 test_stale_predicate(void) {
     dsd_input_level_snapshot snapshot;
@@ -610,6 +649,7 @@ main(void) {
     test_cf32_metrics();
     test_cf32_reduction_exact();
     test_levels_stamped_on_realtime_monotonic_ms();
+    test_measurements_start_as_fixed_gain();
     test_stale_predicate();
     test_stale_live_warning_suppressed();
     test_replay_paused_over_2s_keeps_advisories();

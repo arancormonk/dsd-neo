@@ -629,6 +629,143 @@ test_replay_and_stream_advice(void) {
     free(opts);
 }
 
+/* Issue #963: a HOT or CLIP reading keeps its status whatever gain control it was measured under; whether it warns
+   follows the gain control. HOT warns only under a fixed gain, CLIP unless the RTL2832U digital AGC is in effect, and
+   no other status is a warning here (LOW keeps its own rules). */
+static const dsd_input_level_gain_control k_gain_controls[] = {
+    DSD_INPUT_LEVEL_GAIN_FIXED,
+    DSD_INPUT_LEVEL_GAIN_TUNER_AUTO,
+    DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC,
+};
+
+static timed_level
+classified_rf(double rms_dbfs, double peak_dbfs, double clip_pct, dsd_input_level_gain_control gain_control) {
+    timed_level level = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RTL_CU8, rms_dbfs, peak_dbfs, clip_pct, 1);
+    level.level.gain_control = gain_control;
+    dsd_input_level_classify(&level.level, -40.0);
+    return level;
+}
+
+static void
+test_warning_follows_gain_control(void) {
+    assert(dsd_input_level_warns(NULL) == 0);
+    for (size_t i = 0U; i < sizeof k_gain_controls / sizeof k_gain_controls[0]; i++) {
+        const dsd_input_level_gain_control gc = k_gain_controls[i];
+        const timed_level hot = classified_rf(-11.7, -0.5, 0.0, gc);
+        const timed_level clip = classified_rf(-11.7, 0.0, 0.2, gc);
+        const timed_level low = classified_rf(-60.0, -30.0, 0.0, gc);
+        const timed_level ok = classified_rf(-25.0, -3.0, 0.0, gc);
+        /* The reading is not reclassified. */
+        assert(hot.level.status == DSD_INPUT_LEVEL_HOT);
+        assert(clip.level.status == DSD_INPUT_LEVEL_CLIPPING);
+        assert(low.level.status == DSD_INPUT_LEVEL_LOW);
+        assert(ok.level.status == DSD_INPUT_LEVEL_OK);
+        assert(dsd_input_level_warns(&hot.level) == (gc == DSD_INPUT_LEVEL_GAIN_FIXED));
+        assert(dsd_input_level_warns(&clip.level) == (gc != DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC));
+        assert(dsd_input_level_warns(&low.level) == 0);
+        assert(dsd_input_level_warns(&ok.level) == 0);
+    }
+}
+
+/* The advice is the warning's: none for a HOT or CLIP reading that does not warn, the usual one for one that does, and
+   LOW's whatever the gain control. Both formatters still give a defined line with no advice: the label, the status and
+   the reading. */
+static void
+test_advice_and_advisory_follow_the_warning(void) {
+    char msg[160];
+    for (size_t i = 0U; i < sizeof k_gain_controls / sizeof k_gain_controls[0]; i++) {
+        const dsd_input_level_gain_control gc = k_gain_controls[i];
+        const timed_level hot = classified_rf(-11.7, -0.5, 0.0, gc);
+        const timed_level clip = classified_rf(-11.7, 0.0, 0.3, gc);
+        const timed_level low = classified_rf(-60.0, -30.0, 0.0, gc);
+        const char* hot_advice = dsd_input_level_advice(&hot.level, 0);
+        const char* clip_advice = dsd_input_level_advice(&clip.level, 0);
+        if (gc == DSD_INPUT_LEVEL_GAIN_FIXED) {
+            assert(hot_advice && strcmp(hot_advice, "lower RF gain or add filtering/attenuation") == 0);
+        } else {
+            assert(hot_advice == NULL);
+        }
+        if (gc == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC) {
+            assert(clip_advice == NULL);
+        } else {
+            assert(clip_advice && strcmp(clip_advice, "lower RF gain or add filtering/attenuation") == 0);
+        }
+        assert(strcmp(dsd_input_level_advice(&low.level, 0), "raise RF gain if signal is present") == 0);
+
+        DSD_MEMSET(msg, 'x', sizeof msg);
+        assert(dsd_input_level_format_advisory(&hot.level, msg, sizeof msg) == 0);
+        assert(strcmp(msg, gc == DSD_INPUT_LEVEL_GAIN_FIXED
+                               ? "RF Level HOT peak -0.5 dBFS: lower RF gain or add filtering/attenuation"
+                               : "RF Level HOT peak -0.5 dBFS")
+               == 0);
+        DSD_MEMSET(msg, 'x', sizeof msg);
+        assert(dsd_input_level_format_advisory_for(&clip.level, 0, msg, sizeof msg) == 0);
+        assert(strcmp(msg, gc == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC
+                               ? "RF Level CLIP 0.3%"
+                               : "RF Level CLIP 0.3%: lower RF gain or add filtering/attenuation")
+               == 0);
+        /* A replay's own advice follows the same rule. */
+        DSD_MEMSET(msg, 'x', sizeof msg);
+        assert(dsd_input_level_format_advisory_for(&hot.level, 1, msg, sizeof msg) == 0);
+        assert(strcmp(msg, gc == DSD_INPUT_LEVEL_GAIN_FIXED
+                               ? "RF Level HOT peak -0.5 dBFS: recorded too strong; use less gain next time"
+                               : "RF Level HOT peak -0.5 dBFS")
+               == 0);
+        DSD_MEMSET(msg, 'x', sizeof msg);
+        assert(dsd_input_level_format_advisory(&low.level, msg, sizeof msg) == 0);
+        assert(strcmp(msg, "RF Level LOW -60.0 dBFS: raise RF gain if signal is present") == 0);
+    }
+}
+
+/* The toast and the console warning are the warning's: a HOT or CLIP reading that does not warn raises neither, though
+   the decoder still records the reading as measured; one that warns raises both, as before. */
+static void
+test_notification_follows_the_warning(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL);
+    assert(state != NULL);
+    opts->input_warn_db = -40.0;
+    opts->input_warn_cooldown_sec = 10;
+
+    timed_level hot = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RTL_CU8, -11.7, -0.5, 0.0, 500);
+    timed_level clip = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RTL_CU8, -11.7, 0.0, 0.3, 501);
+    hot.level.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    clip.level.gain_control = DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    DSD_SNPRINTF(state->ui_msg, sizeof(state->ui_msg), "%s", "sentinel");
+    publish(opts, state, &hot, DSD_INPUT_LEVEL_NOTIFY_RF);
+    assert(state->input_level.status == DSD_INPUT_LEVEL_HOT);
+    assert(state->input_level.gain_control == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    publish(opts, state, &clip, DSD_INPUT_LEVEL_NOTIFY_RF);
+    assert(state->input_level.status == DSD_INPUT_LEVEL_CLIPPING);
+    assert(strcmp(state->ui_msg, "sentinel") == 0);
+    assert(state->input_level_last_toast_time == 0);
+    assert(opts->last_input_warn_time == 0);
+
+    /* The tuner's automatic gain alone: HOT stays quiet, CLIP warns. */
+    hot.level.gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
+    hot.decode_s = 502;
+    publish(opts, state, &hot, DSD_INPUT_LEVEL_NOTIFY_RF);
+    assert(strcmp(state->ui_msg, "sentinel") == 0);
+    assert(state->input_level_last_toast_time == 0);
+    clip.level.gain_control = DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
+    clip.decode_s = 503;
+    publish(opts, state, &clip, DSD_INPUT_LEVEL_NOTIFY_RF);
+    assert(strcmp(state->ui_msg, "RF Level CLIP 0.3%: lower RF gain or add filtering/attenuation") == 0);
+    assert(state->input_level_last_toast_time == 503);
+    assert(state->input_level_last_toast_status == DSD_INPUT_LEVEL_CLIPPING);
+
+    /* A fixed gain warns about HOT once the cooldown ran out, as before. */
+    hot.level.gain_control = DSD_INPUT_LEVEL_GAIN_FIXED;
+    hot.decode_s = 514;
+    publish(opts, state, &hot, DSD_INPUT_LEVEL_NOTIFY_RF);
+    assert(strstr(state->ui_msg, "RF Level HOT peak -0.5 dBFS: lower RF gain") == state->ui_msg);
+    assert(state->input_level_last_toast_time == 514);
+
+    free(state);
+    free(opts);
+}
+
 /* Moments taken one sample at a time give the level the block measurement gives for the same samples: RMS, peak and
    clipping, both rails counted, a DC offset left out of the RMS. With no sample there is no level. */
 static void
@@ -685,5 +822,8 @@ main(void) {
     test_publish_without_state_and_default_cooldown_paths();
     test_replay_and_stream_advice();
     test_pcm16_moments_match_the_block_measurement();
+    test_warning_follows_gain_control();
+    test_advice_and_advisory_follow_the_warning();
+    test_notification_follows_the_warning();
     return 0;
 }

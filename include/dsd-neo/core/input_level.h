@@ -43,6 +43,19 @@ typedef enum DSD_ATTR_PACKED dsd_input_level_source {
     DSD_INPUT_LEVEL_SOURCE_NET_IQ = 7,
 } dsd_input_level_source;
 
+/**
+ * How the receiver's gain was controlled when a level was measured (issue #963): what says whether a HOT or CLIP
+ * reading is a warning (dsd_input_level_warns()). The reading itself is classified from its numbers alone.
+ */
+typedef enum DSD_ATTR_PACKED dsd_input_level_gain_control {
+    /** A fixed gain, or not known: the default, and every source that does not say. */
+    DSD_INPUT_LEVEL_GAIN_FIXED = 0,
+    /** The tuner's automatic gain. */
+    DSD_INPUT_LEVEL_GAIN_TUNER_AUTO = 1,
+    /** The RTL2832U digital AGC is in effect: it holds the samples near its target whatever the band carries. */
+    DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC = 2,
+} dsd_input_level_gain_control;
+
 typedef struct dsd_input_level_snapshot {
     dsd_input_level_status status;
     dsd_input_level_source source;
@@ -50,6 +63,9 @@ typedef struct dsd_input_level_snapshot {
        recorded. It travels with the level, so a frontend names the recording in its advice for exactly the samples that
        came from one, whatever options snapshot it reads them with. 0 for a live receiver's and every other level. */
     uint8_t replay;
+    /* How the gain was controlled when the level was measured (issue #963): an RTL-SDR's reader (USB or rtl_tcp) stamps
+       what its controls last left in effect. GAIN_FIXED for a replay and every other source. */
+    dsd_input_level_gain_control gain_control;
     /* The decoder's measurement of an audio input carries the input it measured (dsd_opts::pcm_input_generation when
        dsd_input_level_publish() took it), so a frontend that reads options and state from separate publications never
        shows one input's level for the next (issue #936). 0 for the stream's own levels. */
@@ -173,7 +189,17 @@ int dsd_input_level_metrics_from_cs16(const int16_t* samples, size_t count, doub
 int dsd_input_level_metrics_from_cf32(const float* samples, size_t count, dsd_input_level_source source,
                                       dsd_input_level_snapshot* out);
 /**
- * @brief What to do about @p snapshot's level, or NULL for a status that needs nothing (OK, unknown).
+ * @brief Whether @p snapshot's HOT or CLIP reading is a warning (issue #963); 0 for any other status and for NULL.
+ *
+ * HOT warns only under a fixed gain (DSD_INPUT_LEVEL_GAIN_FIXED): under either automatic gain the loop runs the level
+ * to its target, and lowering the gain is not something the user can do. CLIP warns unless the RTL2832U digital AGC is
+ * in effect (DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC), where the clipped share follows the AGC's target and the signal's crest
+ * factor. The status stays as measured; only the warning, its advice and its notification follow this.
+ */
+int dsd_input_level_warns(const dsd_input_level_snapshot* snapshot);
+/**
+ * @brief What to do about @p snapshot's level, or NULL for a status that needs nothing (OK, unknown) and for a HOT or
+ * CLIP reading that is no warning (dsd_input_level_warns()).
  *
  * The one text the warning (dsd_input_level_format_advisory_for()) and the terminal's level row both show. An I/Q
  * replay (@p replay nonzero) says the level was fixed when the capture was recorded; a raw I/Q stream names the program
@@ -182,11 +208,16 @@ int dsd_input_level_metrics_from_cf32(const float* samples, size_t count, dsd_in
 const char* dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay);
 /** @brief dsd_input_level_format_advisory_for() for a live input (@p replay 0). */
 int dsd_input_level_format_advisory(const dsd_input_level_snapshot* snapshot, char* out, size_t out_size);
-/** @brief The warning line for @p snapshot: its label, status and reading, then dsd_input_level_advice(). */
+/**
+ * @brief The warning line for @p snapshot: its label, status and reading, then ": " and dsd_input_level_advice(); with
+ * no advice (a status that needs none, or a reading that is no warning), the label, status and reading alone.
+ */
 int dsd_input_level_format_advisory_for(const dsd_input_level_snapshot* snapshot, int replay, char* out,
                                         size_t out_size);
 /**
- * @brief Classify @p snapshot into @p state, and print and toast an advisory when @p notify_mask allows its status.
+ * @brief Classify @p snapshot into @p state, and print and toast an advisory when @p notify_mask allows its status and,
+ * for HOT and CLIP, the reading is a warning (dsd_input_level_warns(): issue #963). `state->input_level` keeps the
+ * reading either way.
  *
  * A repeat of a warning waits out `opts->input_warn_cooldown_sec` of decode time, measured from the decode time of the
  * last one (`state->input_level_last_toast_time`), unless the status worsens. The decoder prints it, so a replay
