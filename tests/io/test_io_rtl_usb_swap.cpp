@@ -801,7 +801,7 @@ test_level_digital_agc_after_recovery(void) {
     set_digital_agc(1);
     rig r;
     rig_open(r, 1);
-    settings s;
+    const settings s;
     rig_configure(r, s);
     rig_start(r);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
@@ -850,6 +850,22 @@ test_level_digital_agc_after_recovery(void) {
     resume_reader(r);
     assert(delivered_digital_agc(r, 1102U) == 0);
     rig_close(r);
+
+    /* Automatic gain with the digital AGC off (DSD_NEO_RTL_AGC=0): the replay writes register 0x19 with it off. */
+    set_digital_agc(0);
+    rig_open(r, 1);
+    rig_configure(r, s);
+    rig_start(r);
+    assert(r.dongle->gain.reg19 == 0x05);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    const int writes = r.dongle->gain.reg19_calls;
+    assert(recover(r) == 0);
+    assert(r.dongle->gain.reg19_calls > writes && r.dongle->gain.reg19 == 0x05);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    resume_reader(r);
+    assert(delivered_digital_agc(r, 1104U) == 0);
+    rig_close(r);
+    set_digital_agc(1);
 }
 
 /* A reader stopped and started again on the same handle, with no gain applied in between, finds register 0x19 as it
@@ -859,7 +875,7 @@ test_level_digital_agc_kept_across_restart(void) {
     set_digital_agc(1);
     rig r;
     rig_open(r, 1);
-    settings s;
+    const settings s;
     rig_configure(r, s);
     rig_start(r);
     assert(delivered_digital_agc(r, 1200U) == 1);
@@ -880,7 +896,7 @@ test_level_digital_agc_after_failed_recovery(void) {
     usb_world_reset(0);
     rig r;
     rig_open(r, 1);
-    settings s;
+    const settings s;
     rig_configure(r, s);
     rig_start(r);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
@@ -916,7 +932,7 @@ test_testmode_without_attempt_writes_nothing(void) {
     set_digital_agc(1);
     rig r;
     rig_open(r, 1);
-    settings s;
+    const settings s;
     rig_configure(r, s);
     rig_start(r);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);

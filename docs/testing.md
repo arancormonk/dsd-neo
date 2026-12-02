@@ -5083,7 +5083,8 @@ which still holds the digital AGC, and the flag stays 1). `IO_RTL_USB_WEDGE`
 (`test_latch_before_the_register_write_keeps_the_agc_flag`) latches a stop inside a gain change's tuner write on a
 handle that stays valid: its register step never runs and the flag stays 1, as it does for a test-mode setter the latch
 refuses. `IO_RTL_USB_SWAP` covers direct sampling on, off and refused (the flag stays as it was), the value a stall
-recovery sets from what its replay wrote (each checked on the first block of the reader the recovery resumes), a
+recovery sets from what its replay wrote (each checked on the first block of the reader the recovery resumes; one
+replay writes the digital AGC off under `DSD_NEO_RTL_AGC=0`, register 0x05 and a 0 stamp), a
 reader stopped and started on the same handle (its first block keeps the flag), a failed recovery (0), a test-mode setter ended before its first attempt (no
 register write), and each measured block's stamp through the stream's published record, told apart by its sample count
 (the block published before a gain change keeps its flag until the next one). `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
