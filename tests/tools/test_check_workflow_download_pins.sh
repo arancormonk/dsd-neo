@@ -806,7 +806,9 @@ expect_credentials_verdict persist_credentials_only pass
 
 # apt-get update goes through tools/ci_apt_update.sh, which retries a mirror
 # caught part way through a sync; a bare call in any workflow fails the check.
-for bare in "sudo apt-get update" "apt-get  update -q" "sudo apt-get update && sudo apt-get install -y ripgrep"; do
+for bare in "sudo apt-get update" "apt-get  update -q" "sudo apt-get -qq update" \
+  "sudo apt-get -o Acquire::Retries=3 update" "sudo apt update" \
+  "sudo apt-get update && sudo apt-get install -y ripgrep"; do
   run_credentials_case bare_apt_update << EOF
 on:
   push:

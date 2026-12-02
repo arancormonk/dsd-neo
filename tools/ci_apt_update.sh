@@ -25,27 +25,44 @@ fi
 # match its Release file ("File has unexpected size ... Mirror sync in progress?").
 # apt-get update then exits 100 and fails the job, and a manual re-run minutes later
 # passes. A flake now costs a short wait; a mirror that stays broken still fails,
-# after the attempt budget, with apt's own message on stderr.
+# after the attempt budget, with apt's own message on stderr and its exit status.
+#
+# A source that cannot be reached at all is only a warning to apt-get update, which
+# exits 0 with the old or missing index, so a later install fails instead. Every
+# attempt but the last sets APT::Update::Error-Mode=any (apt 2.0 and later), which
+# turns that warning into a failure and so into a retry. The last attempt runs with
+# apt's default mode, so a job never fails here where plain apt-get update passed.
 attempts="${CI_APT_UPDATE_ATTEMPTS:-5}"
 delay="${CI_APT_UPDATE_BACKOFF_S:-15}"
 if [[ ! "$attempts" =~ ^[1-9][0-9]*$ || ! "$delay" =~ ^[0-9]+$ ]]; then
   echo "CI_APT_UPDATE_ATTEMPTS must be a positive integer and CI_APT_UPDATE_BACKOFF_S a non-negative one." >&2
   exit 2
 fi
+# Read a zero-padded value such as 08 as decimal, not octal.
+delay=$((10#$delay))
 
 apt_update() {
   if [[ "$(id -u)" -eq 0 ]]; then
-    apt-get update
+    apt-get "$@" update
   else
-    sudo apt-get update
+    sudo apt-get "$@" update
   fi
 }
 
 attempt=1
-while ! apt_update; do
+while true; do
+  status=0
+  if ((attempt < attempts)); then
+    apt_update -o APT::Update::Error-Mode=any || status=$?
+  else
+    apt_update || status=$?
+  fi
+  if ((status == 0)); then
+    exit 0
+  fi
   if ((attempt >= attempts)); then
     echo "apt-get update failed after $attempt attempts." >&2
-    exit 1
+    exit "$status"
   fi
   echo "apt-get update failed (attempt $attempt/$attempts); retrying in ${delay}s." >&2
   sleep "$delay"

@@ -63,7 +63,9 @@ floating_install_images=$(
 report_violation "Digestless Linux install-matrix container image reference detected:" "$floating_install_images"
 
 # A mirror part way through a sync fails a bare apt-get update; the wrapper retries it.
-bare_apt_updates=$(rg -n 'apt-get[[:space:]]+update' .github/workflows || true)
+# Fail closed: any line naming apt or apt-get with the word update later on it counts,
+# options before the subcommand included, and so does a step name or comment saying it.
+bare_apt_updates=$(rg -n '\bapt(-get)?[[:space:]].*\bupdate\b' .github/workflows || true)
 report_violation "Bare apt-get update in a workflow; run tools/ci_apt_update.sh, which retries a mirror sync race:" \
   "$bare_apt_updates"
 

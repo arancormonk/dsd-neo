@@ -203,6 +203,10 @@ class ClassifierDependenciesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = pathlib.Path(tmp)
             log = directory / "apt.log"
+            # The block runs tools/ci_apt_update.sh from the checkout. That
+            # wrapper needs bash and id on PATH; one attempt keeps the failure
+            # case free of retry waits.
+            os.symlink(shutil.which("bash"), directory / "bash")
             env = {
                 **os.environ,
                 "PATH": tmp,
@@ -210,9 +214,11 @@ class ClassifierDependenciesTests(unittest.TestCase):
                 "CI_TEST_APT_LOG": str(log),
                 "CI_TEST_CHMOD": shutil.which("chmod"),
                 "CI_TEST_APT_FAIL": "0",
+                "CI_APT_UPDATE_ATTEMPTS": "1",
             }
             commands = {
                 "sudo": '#!/bin/sh\nexec "$@"\n',
+                "id": "#!/bin/sh\necho 1000\n",
                 "apt-get": """#!/bin/sh
 [ "$CI_TEST_APT_FAIL" = 0 ] || exit 42
 printf '%s\\n' "$*" >> "$CI_TEST_APT_LOG"
@@ -228,9 +234,9 @@ fi
                 path.chmod(0o755)
             # PATH contains no rg, matching the hosted image that failed. A
             # second invocation must reuse the tool instead of installing again.
-            subprocess.run(command, env=env, check=True, capture_output=True)
+            subprocess.run(command, env=env, cwd=ROOT, check=True, capture_output=True)
             self.assertTrue(os.access(directory / "rg", os.X_OK))
-            subprocess.run(command, env=env, check=True, capture_output=True)
+            subprocess.run(command, env=env, cwd=ROOT, check=True, capture_output=True)
             self.assertEqual(
                 log.read_text().splitlines(),
                 ["update", "install -y --no-install-recommends ripgrep"],
@@ -239,6 +245,7 @@ fi
             result = subprocess.run(
                 command,
                 env={**env, "CI_TEST_APT_FAIL": "1"},
+                cwd=ROOT,
                 capture_output=True,
                 check=False,
             )
