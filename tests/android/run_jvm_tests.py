@@ -585,6 +585,19 @@ def native_lifecycle_contract():
         return "android/dsdneo_jni.cpp: nativeConfigure must clear g_stop_requested before begin() under g_lifecycle_lock"
     if not re.search(lock + r"[^}]*note_stop_cause\([^}]*g_stop_requested\.store\(true\);", jni):
         return "android/dsdneo_jni.cpp: nativeStop must latch its cause and raise g_stop_requested under g_lifecycle_lock"
+    # #963: every engine stop (the service's, the USB detach's and the Activity teardown's) opens the diagnostics'
+    # per-append sync window once, after the engine is known to be initialised and before the stop is latched and
+    # raised, so the records the stop writes are synced as they are written.
+    stop = re.search(r"DsdNative_nativeStop\(.*?\n\}", jni, re.S)
+    body = stop.group(0) if stop else ""
+    arm = "dsd_qt::DiagnosticsLog::armStartupDiagnostics();"
+    order = ("if (!g_initialized.load())", arm, "dsd_android::note_stop_cause(", "dsd_request_shutdown(nullptr, nullptr);")
+    steps = [body.find(step) for step in order]
+    if body.count("armStartupDiagnostics(") != 1 or not 0 <= steps[0] < steps[1] < steps[2] < steps[3]:
+        return (
+            "android/dsdneo_jni.cpp: nativeStop must call DiagnosticsLog::armStartupDiagnostics() once, after its "
+            "g_initialized check and before it latches the cause and raises the stop"
+        )
     # Android owns an unplug through the detach broadcast for the grace (#647); without it the reader's -1 races it.
     init = re.search(r"DsdNative_nativeInit\(.*?\n\}", jni, re.S)
     if not init or "dsd_android::install_receiver_policy();" not in init.group(0):

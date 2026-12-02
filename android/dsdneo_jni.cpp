@@ -666,6 +666,12 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeStop(JNIEnv* env, jclass clazz
     if (!g_initialized.load()) {
         return kStatusBadState;
     }
+    /* #963: every stop (the service's, a USB detach's, the Activity teardown's) opens the diagnostics' per-append sync
+     * window before it is latched and raised, so the stop's records, from the receiver's steps to the run's end, are
+     * synced as they are written and a restart right after a Stop still finds them. No I/O and no long lock: the call
+     * only moves the window's deadline and wakes the log's writer thread (or, before the log is published, leaves the
+     * request for the publish), and nothing waits for a flush. */
+    dsd_qt::DiagnosticsLog::armStartupDiagnostics();
     /* #647: the session's first accepted ending is latched before the exit flag rises, so a user Stop that crosses a
      * receiver report reads as the user's, and an unplug followed by Stop now stays an unplug. g_lifecycle_lock is
      * only ever held for a copy or a latch, never across a device open. */

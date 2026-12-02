@@ -23916,7 +23916,11 @@ Qt Quick frontend (`src/ui/qt`):
     be durable (best effort, never blocking listening).
   - `UiController`'s Starting transition calls it with no context. It records the plain marker only when no start note
     just described the attempt.
-  - Android re-arms the window at `UsbManager.openDevice` and the service's `startDecoding` (`armStartupWindow()`).
+  - Android re-arms the window at `UsbManager.openDevice` and the service's `startDecoding` (`armStartupWindow()`),
+    and at every engine stop: `nativeStop` arms it once it knows the engine is initialised, before it latches and
+    raises the stop, so the service's Stop, the USB detach's and the Activity teardown's records are synced as they
+    are written (#963). The arm only moves the deadline and wakes the writer; nothing waits for a flush, so a record
+    queued just before the phone goes down can still be lost.
   - `aboutToQuit` makes the tail durable with a bounded flush (`flushAtQuit()`). On Android, whose `main()` flushes
     once more after its teardown (`setFinalFlushAfterQuit()`), the quit's flush and the Activity teardown's
     (`nativeFlushDiagnostics`) only start one (`quitFlushBoundMs()` is 0), so the teardown holds a single bounded

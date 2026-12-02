@@ -2854,6 +2854,13 @@ yet on flash. So a start records itself before it touches the device:
 - **Leaving:** quitting and the Activity's teardown flush the tail, with a bounded
   wait.
 
+**Durable stop.** A phone can also restart within seconds of a Stop (#963), so
+every stop opens the same 10 s window: the native stop opens it before it raises
+the stop, whichever asked for it (Stop listening, the notification's Stop, a USB
+detach, the Activity's teardown). The stop's records are then written at once and
+synced as they come. They stay best effort: nothing waits for them to reach
+flash, so a record queued just before the phone goes down can still be lost.
+
 **How the previous run ended.** Each run starts with a `process:` line: pid,
 Android version, boot count (`Settings.Global.BOOT_COUNT`), manufacturer and
 model, app version. Android 11 and later add up to three `exit:` lines from
