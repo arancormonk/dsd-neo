@@ -8,8 +8,8 @@ package io.github.arancormonk.dsdneo
 import java.util.Locale
 
 /**
- * Text rules for host diagnostics written from Kotlin (#782): the main-looper watchdog's incidents, the screen trace
- * and the teardown markers. Plain Kotlin, so it runs on the JVM.
+ * Text rules for host diagnostics written from Kotlin (#782): the main-looper watchdog's incidents, the screen trace,
+ * the teardown markers and the uptime on the decoder service's Stop record (#963). Plain Kotlin, so it runs on the JVM.
  *
  * Native diagnostics store each record as `[host] [info] <text>`, cut at [RECORD_BYTES] bytes, and drop the whole
  * record when its text could carry a key (src/ui/qt/diagnostics_log.cpp, `DiagnosticsLog::redact`). A stack trace
