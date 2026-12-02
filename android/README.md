@@ -2513,7 +2513,14 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
 - `0005-librtlsdr-report-a-wedge-while-opening.patch` (Android only, like `0001`)
   makes `rtlsdr_open()` and `rtlsdr_open_fd()` return `-ETIMEDOUT`, keeping the
   device, when a control of the open never came back.
-  `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004` and `0005` on the real libusb core.
+- `0006-librtlsdr-let-a-stopped-stream-finish.patch` (Android only) stops cancelling
+  transfers that are still receiving: host controller drivers of the MUSB family,
+  on some phones, mishandle that (issue #963). A stream that a stop ended keeps
+  handling events for up to `RTLSDR_FINISH_MS` (500 ms) while its transfers
+  complete on their own, then reports what is still out on stderr and leaves it to
+  the `0004` drain, unchanged. A stream that an error, a lost device or an empty
+  pool ended is cancelled at once, as before.
+  `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004`, `0005` and `0006` on the real libusb core.
 
 To move to a newer librtlsdr:
 
@@ -2577,7 +2584,7 @@ cd /tmp/airspy && for p in <repo>/android/third_party/patches/*-libairspy-*.patc
 The Windows ZIP, the Linux AppImage and the macOS DMG build libairspy and
 librtlsdr from the pinned upstream sources with the same patch files:
 libairspy's `0001` and `0002` and librtlsdr's `0002`, `0003` and `0004` (`0001` and
-`0005` change the Android-only open path), against vcpkg's or the system libusb,
+`0005` change the Android-only open path, `0006` the Android-only stop), against vcpkg's or the system libusb,
 without the vendored libusb patch. `tools/usb_dependency_patches.sh` names that series and
 applies it; the vcpkg overlays in `vcpkg-ports/airspy` and `vcpkg-ports/rtlsdr`
 list it with its SHA-256, and the AppImage and macOS jobs key their dependency

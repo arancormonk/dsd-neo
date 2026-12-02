@@ -9,7 +9,9 @@
  * and whatever ends it, it must keep handling events until every transfer it submitted has been called back: libusb
  * owns a transfer from its submission to its callback, so freeing it or its buffer before then is undefined behaviour.
  * After a wedge the transfers still out are called back late, as a stock libusb may: nothing may come of it. The _STOCK
- * build sees libusb.h without the retirement extension (tests/io/stock_libusb), as the desktop releases do.
+ * build sees libusb.h without the retirement extension (tests/io/stock_libusb), as the desktop releases do. The
+ * vendored copy lets the transfers of a stopped stream finish for up to RTLSDR_FINISH_MS before it cancels what is left
+ * (DSD_TEST_RTLSDR_STOP_FINISHES); the desktop series cancels them at once.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -184,6 +186,8 @@ test_free(void* p) {
  * (libusb_dev_mem_alloc() below hands them out or refuses, per case). It keeps upstream style, so only the warnings
  * it raises under the project's flags are silenced, and only for it. */
 #define ENABLE_ZEROCOPY         1
+/* The period a stopped stream has to finish (the vendored copy), kept short too. */
+#define RTLSDR_FINISH_MS        200
 /* The drain's deadline, kept short so a lost completion ends a case in about a second. */
 #define RTLSDR_DRAIN_TIMEOUT_MS 1000
 /* and the late window past it, kept short too */
@@ -225,6 +229,13 @@ test_free(void* p) {
 #undef calloc
 #undef free
 
+/* How long a stopped stream may take to finish before the reader cancels what is left: nothing in the desktop series. */
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+enum { kFinishMs = RTLSDR_FINISH_MS };
+#else
+enum { kFinishMs = 0 };
+#endif
+
 /* ---- the case running now ---- */
 
 struct scenario {
@@ -240,6 +251,8 @@ struct scenario {
     int no_device_at;              /* this completion (0-based) is NO_DEVICE, and the rest are held; -1: none */
     int first_fails_during_submit; /* transfer 0 completes with ERROR before the second submission */
     int cancel_after_samples;      /* the sample callback calls rtlsdr_cancel_async() at this count; 0: never */
+    int finish_after_cancel;       /* after that cancel the transfers still complete (from kFinishAfterCancelMs on);
+                                      otherwise they come back only when cancelled */
     int zerocopy;                  /* libusb_dev_mem_alloc() hands out buffers; otherwise it refuses */
     int cancelled_as_no_device;    /* a cancelled transfer comes back NO_DEVICE, as on a device unplugged meanwhile */
     int lose_first_cancelled;      /* the first transfer cancelled never comes back: its completion was lost */
@@ -249,7 +262,7 @@ struct scenario {
     int second_reader_at_cancel;   /* that cancel starts a second reader, held between its wedge check and its claim */
 };
 
-enum { kBufLen = 512, kEventsErrorAfterSamples = 20 };
+enum { kBufLen = 512, kEventsErrorAfterSamples = 20, kFinishAfterCancelMs = 50 };
 
 /* With nothing delivered for this many event polls (about 1 ms each) the reader is waiting on transfers that will
  * never come back: the harness cancels it once, as a stop would, so the case reports instead of hanging; much longer
@@ -288,13 +301,15 @@ static int g_forced_cancel;
 /* Transfers come back only when cancelled: from the start when the case holds them, and once a stop or an event error
  * ends the stream, so that the reader's drain has cancellations to wait for. */
 static int g_holding;
-static int g_lost;           /* transfers whose completion was lost: never called back */
-static int g_handle_retired; /* libusb retired the handle */
+static long long g_unhold_ms; /* the transfers complete again from then on (finish_after_cancel); 0: no time set */
+static int g_lost;            /* transfers whose completion was lost: never called back */
+static int g_handle_retired;  /* libusb retired the handle */
 static int g_retire_calls;
 static int g_teardown_calls;    /* control requests, interface releases, closes and exits */
 static long long g_cancel_ms;   /* when the reader was cancelled (rtlsdr_cancel_async() from the sample callback) */
 static int g_submits_at_cancel; /* submissions when the sample callback cancelled; -1: it did not */
 static int g_interrupt_calls;   /* libusb_interrupt_event_handler() calls: it takes a libusb lock */
+static int g_cancels;           /* cancellations accepted (a transfer in flight) */
 static volatile sig_atomic_t g_signal_cancel_rc = 1;
 
 /* The status of the next completion that is not a cancellation. */
@@ -333,6 +348,10 @@ next_delivery_locked(void) {
         if (g_queue[i].cancel_requested && g_queue[i].cancel_due_ms <= now) {
             return i;
         }
+    }
+    if (g_holding && g_unhold_ms != 0 && now >= g_unhold_ms) {
+        g_holding = 0;
+        g_unhold_ms = 0;
     }
     if (g_holding) {
         return -1;
@@ -481,6 +500,7 @@ libusb_cancel_transfer(struct libusb_transfer* transfer) {
             g_queue[i].cancel_due_ms =
                 g_sc->lose_first_cancelled && g_lost == 0 ? LLONG_MAX : now_ms() + g_sc->cancel_delay_ms;
             g_lost += g_queue[i].cancel_due_ms == LLONG_MAX;
+            g_cancels++;
             r = 0;
             break;
         }
@@ -786,6 +806,7 @@ on_samples(unsigned char* buf, uint32_t len, void* ctx) {
     const int cancel = g_sc->cancel_after_samples > 0 && samples == g_sc->cancel_after_samples;
     if (cancel) {
         g_holding = 1;
+        g_unhold_ms = g_sc->finish_after_cancel ? now_ms() + kFinishAfterCancelMs : 0;
         g_submits_at_cancel = g_submits;
         g_cancel_ms = now_ms();
     }
@@ -872,6 +893,7 @@ struct outcome {
     int cancel_rc;             /* then rtlsdr_cancel_async() */
     int io_after_wedge;        /* submissions, control requests and libusb teardown calls those made */
     int interrupt_calls;
+    int cancels;
     int second_reader_held;
     int second_reader_rc;
     int late_samples; /* a wedged device: samples and submissions from callbacks after the reader returned */
@@ -907,6 +929,7 @@ run_case(const struct scenario* sc) {
     g_last_deliveries = 0;
     g_forced_cancel = 0;
     g_holding = sc->hold_completions;
+    g_unhold_ms = 0;
     g_window_open = 0;
     g_early_transfer_frees = 0;
     g_early_buffer_frees = 0;
@@ -916,6 +939,7 @@ run_case(const struct scenario* sc) {
     g_teardown_calls = 0;
     g_cancel_ms = 0;
     g_interrupt_calls = 0;
+    g_cancels = 0;
     g_active = 1;
     pthread_mutex_unlock(&g_mu);
     pthread_mutex_unlock(&g_deliver_mu);
@@ -999,6 +1023,7 @@ run_case(const struct scenario* sc) {
     out.no_xfer_left = dev.no_xfer_left;
     out.retire_calls = g_retire_calls;
     out.interrupt_calls = g_interrupt_calls;
+    out.cancels = g_cancels;
     out.ms_after_cancel = g_cancel_ms ? returned_ms - g_cancel_ms : -1;
     for (int i = 0; i < g_quarantined_count; ++i) {
         free(g_quarantined[i]);
@@ -1145,7 +1170,7 @@ partial_initial_submit_then_unplug(void) {
 }
 
 /* A stop while streaming: the stream stops with it, so each transfer still out comes back only as cancelled, 50 ms
- * after its cancel. */
+ * after its cancel (in the vendored copy, once the period they had to finish is over). */
 static void
 deferred_cancellation(int zerocopy) {
     struct scenario sc =
@@ -1160,6 +1185,28 @@ deferred_cancellation(int zerocopy) {
     expect(sc.name, out.cancelled_callbacks > 0, "transfers called back as cancelled", &out);
     /* The transfer whose callback stopped the stream is not resubmitted, nor is any after it. */
     expect(sc.name, out.submits == out.submits_at_cancel, "no submission after the stop", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* A stop while streaming, and the device goes on sending: the transfers still out complete on their own, from 50 ms
+ * after the stop. The vendored copy waits for them and cancels nothing; the desktop series has cancelled them by then.
+ * Either way nothing is delivered or submitted after the stop. */
+static void
+healthy_finish_on_stop(void) {
+    struct scenario sc = base_scenario("healthy_finish_on_stop", 8);
+    sc.cancel_after_samples = 20;
+    sc.finish_after_cancel = 1;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect(sc.name, out.dev_lost == 0, "device not lost", &out);
+    expect(sc.name, out.samples == 20, "nothing delivered after the stop", &out);
+    expect(sc.name, out.submits == out.submits_at_cancel, "no submission after the stop", &out);
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+    expect(sc.name, out.cancels == 0 && out.cancelled_callbacks == 0, "every transfer finished, none cancelled", &out);
+    expect(sc.name, out.completions == 20 + 7, "the seven still out completed", &out);
+#else
+    expect(sc.name, out.cancels == 7 && out.cancelled_callbacks == 7, "the seven still out cancelled at once", &out);
+#endif
     expect_clean_exit(sc.name, &out);
 }
 
@@ -1252,7 +1299,8 @@ expect_wedged_exit(const char* name, const struct outcome* out) {
 }
 
 /* A stop while streaming, and one cancelled transfer never comes back (usbfs dropped its completion). The drain gives
- * up RTLSDR_DRAIN_TIMEOUT_MS after the stop instead of waiting forever. */
+ * up RTLSDR_DRAIN_TIMEOUT_MS after its first cancellation (in the vendored copy that follows the period the transfers
+ * had to finish) instead of waiting forever. */
 static void
 lost_completion_on_stop_wedges(void) {
     struct scenario sc = base_scenario("lost_completion_on_stop_wedges", 8);
@@ -1262,8 +1310,10 @@ lost_completion_on_stop_wedges(void) {
     const struct outcome out = run_case(&sc);
     expect_wedged_exit(sc.name, &out);
     expect(sc.name, out.left_in_flight == 1, "the lost transfer is still in flight", &out);
-    expect(sc.name, out.ms_after_cancel >= RTLSDR_DRAIN_TIMEOUT_MS - 50, "the drain waited out its deadline", &out);
-    expect(sc.name, out.ms_after_cancel < RTLSDR_DRAIN_TIMEOUT_MS + 2000, "the drain ended near its deadline", &out);
+    expect(sc.name, out.ms_after_cancel >= kFinishMs + RTLSDR_DRAIN_TIMEOUT_MS - 50,
+           "the drain waited out its deadline", &out);
+    expect(sc.name, out.ms_after_cancel < kFinishMs + RTLSDR_DRAIN_TIMEOUT_MS + 2000,
+           "the drain ended near its deadline", &out);
 }
 
 /* A second reader passes its wedge check while the first one drains, and claims the device only after the first one
@@ -1397,6 +1447,7 @@ main(void) {
     /* librtlsdr has zero-copy buffers on Linux only. */
     deferred_cancellation(1);
 #endif
+    healthy_finish_on_stop();
     unplug_drains();
     events_error_keeps_first_error(LIBUSB_ERROR_IO);
     events_error_keeps_first_error(LIBUSB_ERROR_PIPE);

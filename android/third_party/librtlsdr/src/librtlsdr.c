@@ -109,7 +109,7 @@ static long long shared_ll_add(shared_ll *value, long long delta)
 #endif
 
 /*
- * How long the async reader waits, from the moment its stream ends, for
+ * How long the async reader waits, from its first cancellation, for
  * libusb to call back every transfer before it gives up on them. A cancelled
  * transfer normally comes back within milliseconds; the margin is longer than
  * a host controller's own command timeout (5 s on xHCI). A transfer that has
@@ -131,6 +131,18 @@ static long long shared_ll_add(shared_ll *value, long long delta)
  * a healthy device read as wedged: the limit of this bound. */
 #ifndef RTLSDR_DRAIN_LATE_MS
 #define RTLSDR_DRAIN_LATE_MS 500
+#endif
+
+/* Before that drain cancels anything, a stream that a cancel ended gets this
+ * long, from the reader's entry into the wait, for its transfers to finish on
+ * their own: nothing is resubmitted once the stream left RUNNING, and some
+ * host controller drivers mishandle the cancellation of a bulk transfer that
+ * is still receiving. Those still out fill in 16 x length / (2 x rate),
+ * 52 to 134 ms at 16 x 16384 and the capture rates in use. One fixed period,
+ * not an idle timeout that completions renew, so the reader's phases stay a
+ * sum of fixed budgets. */
+#ifndef RTLSDR_FINISH_MS
+#define RTLSDR_FINISH_MS 500
 #endif
 
 /* milliseconds on a monotonic clock */
@@ -2403,6 +2415,67 @@ static void async_end_stream(rtlsdr_dev_t *dev)
 	shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
 }
 
+/* the device is lost or wedged, either of which reports itself */
+static int async_dev_gone(rtlsdr_dev_t *dev)
+{
+	return shared_load(&dev->dev_lost) || rtlsdr_is_wedged(dev);
+}
+
+/* A stream that a cancel ended lets its transfers finish before the drain
+ * cancels anything: nothing is resubmitted once the state left RUNNING, so
+ * each transfer still out completes as the device fills it, and its callback
+ * delivers nothing, since it did not see RUNNING. The reader handles events,
+ * cancelling nothing, until no transfer is out, the device is lost or wedged,
+ * an event poll fails, or RTLSDR_FINISH_MS from here is over; at the end of
+ * the period it first takes, without blocking, what came back while its
+ * thread was held. What is still out then is reported once on stderr and
+ * left to the drain. A failed poll here is the drain's kind of error, not the
+ * stream's: it is reported, not returned. */
+static void async_let_finish(rtlsdr_dev_t *dev)
+{
+	struct timeval zero_tv = { 0, 0 };
+	long long start = rtlsdr_now_ms();
+	long long left = RTLSDR_FINISH_MS;
+	int begun = shared_load(&dev->xfer_outstanding);
+	int out = begun;
+	int r = 0;
+
+	while (out > 0 && left > 0) {
+		struct timeval tv;
+
+		if (async_dev_gone(dev))
+			return;
+		tv.tv_sec = (long)(left / 1000);
+		tv.tv_usec = (long)(left % 1000) * 1000;
+		r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
+		if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal: poll again */
+			r = 0;
+		if (r < 0)
+			break;
+		out = shared_load(&dev->xfer_outstanding);
+		left = RTLSDR_FINISH_MS - (rtlsdr_now_ms() - start);
+	}
+
+	if (out > 0 && !r) {
+		if (async_dev_gone(dev))
+			return;
+		(void)libusb_handle_events_timeout_completed(dev->ctx, &zero_tv,
+							     NULL);
+		out = shared_load(&dev->xfer_outstanding);
+	}
+	if (out <= 0 || async_dev_gone(dev))
+		return;
+
+	if (r)
+		fprintf(stderr, "rtlsdr: %d of %d transfers not back after %lld ms "
+			"(event rc=%d); cancelling them\n", out, begun,
+			rtlsdr_now_ms() - start, r);
+	else
+		fprintf(stderr, "rtlsdr: %d of %d transfers not back after %lld ms "
+			"(period over); cancelling them\n", out, begun,
+			rtlsdr_now_ms() - start);
+}
+
 int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 			  uint32_t buf_num, uint32_t buf_len)
 {
@@ -2527,6 +2600,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 	}
 
 	async_end_stream(dev);
+
+	/* Only a stream that a cancel ended lets its transfers finish: one that
+	 * a submission or event error, a lost device, an empty pool or a wedge
+	 * ended goes straight to the drain. */
+	if (!ret && !shared_load(&dev->no_xfer_left) && !async_dev_gone(dev))
+		async_let_finish(dev);
 
 	/* The drain's deadline runs from here, where the reader issues its
 	 * first cancellation: rtlsdr_cancel_async() only changes the state, so

@@ -11714,11 +11714,14 @@ Key public headers:
     teardown (0003, on top of 0002) frees transfers only once libusb has called each back. The vendored Android copy
     and the Windows, AppImage and macOS release builds carry both patches, the same way as libairspy's above; a build
     against a system librtlsdr keeps upstream's teardown, so it gets this exit rule, the handshake and the progress
-    monitor but not the safe teardown. A stop that
+    monitor but not the safe teardown. The vendored Android copy alone (0006, issue #963) first lets the transfers of
+    a stream that a stop ended complete on their own, for up to 500 ms, and only then cancels what is left: some
+    phones' USB host drivers mishandle the cancellation of a transfer that is still receiving. A stop that
     lands between a verdict's last check and its report is still reported and committed; on Android the stop's cause,
     latched first, decides what the UI shows. Tests:
     `IO_RTL_READER_EXIT`, and `VENDORED_LIBRTLSDR_ASYNC_ALLOC` and `VENDORED_LIBRTLSDR_TRANSFERS` (with their
-    `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting.
+    `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting,
+    `VENDORED_LIBRTLSDR_REAL_LIBUSB` for the stop, the drain and the wedge on the real libusb core.
   - USB sample-progress monitor (RTL-SDR and Airspy; SoapySDR's is below; replay and rtl_tcp have none): a receiver can
     stay enumerated and stop delivering with nothing returning (system librtlsdr drops a transfer for good on each error
     status and waits forever once none is left, where the patched copy returns -1; a device that stops completing

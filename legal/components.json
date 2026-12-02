@@ -678,6 +678,7 @@
         "android/third_party/patches/0003-librtlsdr-account-for-every-transfer.patch",
         "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
         "android/third_party/patches/0005-librtlsdr-report-a-wedge-while-opening.patch",
+        "android/third_party/patches/0006-librtlsdr-let-a-stopped-stream-finish.patch",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
       "distribution": [

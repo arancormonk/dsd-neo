@@ -138,7 +138,8 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual((airspy_src / "airspy.c").read_bytes(),
                          (ROOT / "android/third_party/libairspy/airspy.c").read_bytes())
 
-        # The desktop librtlsdr is the vendored one without the Android-only open path: 0005, then 0001, reverted.
+        # The desktop librtlsdr is the vendored one without the Android-only stop and open path: 0006, 0005, then 0001,
+        # reverted.
         rtlsdr = self.upstream_librtlsdr_from_vendored()
         self.git_tree(rtlsdr)
         self.assert_success(run([str(USB_PATCHES), "apply", "librtlsdr", str(rtlsdr)]))
@@ -146,7 +147,8 @@ class AirspyPackaging(unittest.TestCase):
         for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
             (expected / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "android/third_party/librtlsdr" / name, expected / name)
-        for android_only in ("0005-librtlsdr-report-a-wedge-while-opening.patch",
+        for android_only in ("0006-librtlsdr-let-a-stopped-stream-finish.patch",
+                             "0005-librtlsdr-report-a-wedge-while-opening.patch",
                              "0001-librtlsdr-add-rtlsdr_open_fd.patch"):
             self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(PATCHES / android_only)],
                                     cwd=expected))
@@ -184,6 +186,7 @@ class AirspyPackaging(unittest.TestCase):
                              ("0003-librtlsdr-account-for-every-transfer.patch", "GNU General Public License"),
                              ("0004-librtlsdr-bound-the-transfer-drain.patch", "GNU General Public License"),
                              ("0005-librtlsdr-report-a-wedge-while-opening.patch", "GNU General Public License"),
+                             ("0006-librtlsdr-let-a-stopped-stream-finish.patch", "GNU General Public License"),
                              ("0001-libusb-bound-the-synchronous-control-wait.patch", "GNU")):
             removed = [line for line in (PATCHES / name).read_text().splitlines()
                        if line.startswith("-") and not line.startswith("---")]

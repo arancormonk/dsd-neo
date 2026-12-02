@@ -30,7 +30,7 @@ not a finding that every component is cleared for redistribution.
 - **Tiny AES** (`src/crypto/crypt-aes.c`) - Unlicense/public domain; original upstream https://github.com/kokke/tiny-AES-c.
 - **librtlsdr** (`android/third_party/librtlsdr`; osmocom, https://gitea.osmocom.org/sdr/rtl-sdr) - GPL-2.0-or-later;
   license text `android/third_party/librtlsdr/COPYING`. Trimmed v2.0.3 snapshot (library sources only) built into the
-  Android app; carries five project patches, kept in `android/third_party/patches/`:
+  Android app; carries six project patches, kept in `android/third_party/patches/`:
   `0001-librtlsdr-add-rtlsdr_open_fd.patch` adds `rtlsdr_open_fd()` for USB-OTG descriptor injection,
   `0002-librtlsdr-check-async-buffer-allocation.patch` makes the async reader check its transfer allocations and
   return `-ENOMEM` instead of submitting NULL transfers, and `0003-librtlsdr-account-for-every-transfer.patch` makes
@@ -38,8 +38,10 @@ not a finding that every component is cleared for redistribution.
   called back, `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that wait at six seconds from the reader's first
   cancellation after a stop and keeps a device whose transfer never came back for the life of the process, with no
   further USB I/O (`rtlsdr_is_wedged()`;
-  the reader and close return `-ETIMEDOUT`), and the Android-only `0005-librtlsdr-report-a-wedge-while-opening.patch`
-  makes both open paths report a device that wedged while opening the same way. The snapshot is not part of any
+  the reader and close return `-ETIMEDOUT`), the Android-only `0005-librtlsdr-report-a-wedge-while-opening.patch`
+  makes both open paths report a device that wedged while opening the same way, and the Android-only
+  `0006-librtlsdr-let-a-stopped-stream-finish.patch` lets a stopped stream's transfers complete for up to 500 ms
+  before the reader cancels what is left. The snapshot is not part of any
   non-Android build, but the Windows, AppImage and macOS release packages build librtlsdr from the same pinned
   upstream revision with `0002`, `0003` and `0004` applied (`tools/usb_dependency_patches.sh`). The license text names no holder, so every package that carries librtlsdr
   also carries `LICENSES/librtlsdr-NOTICES.txt`, the holder lines of every library source and header it compiles

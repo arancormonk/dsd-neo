@@ -22320,6 +22320,12 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
         )
         set(_stock_definitions DSD_TEST_STOCK_LIBUSB)
     endif()
+    # The vendored Android librtlsdr lets a stopped stream's transfers finish before it cancels any
+    # (0006-librtlsdr-let-a-stopped-stream-finish.patch); the desktop series cancels them at once.
+    set(_finish_definitions "")
+    if(kind STREQUAL "vendored")
+        set(_finish_definitions DSD_TEST_RTLSDR_STOP_FINISHES=1)
+    endif()
 
     # The tuner drivers stay in upstream style, built without the project
     # warnings as android/third_party/CMakeLists.txt builds them.
@@ -22351,6 +22357,7 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
                 rtlsdr_STATIC
                 "DSD_TEST_LIBRTLSDR_SOURCE=\"${rtlsdr_root}/src/librtlsdr.c\""
                 ${_stock_definitions}
+                ${_finish_definitions}
         )
         target_link_libraries(
             ${_target}
@@ -22460,7 +22467,10 @@ function(dsd_neo_add_usb_library_tests kind airspy_src rtlsdr_root threads)
         else()
             target_link_libraries(${_target} PRIVATE ${_airspy_lib})
         endif()
-        target_compile_definitions(${_target} PRIVATE ${_stock_definitions})
+        target_compile_definitions(
+            ${_target}
+            PRIVATE ${_stock_definitions} ${_finish_definitions}
+        )
         target_link_libraries(
             ${_target}
             PRIVATE
@@ -22483,10 +22493,12 @@ endfunction()
 # The vendored libusb core (android/third_party/libusb, with its retirement patch) for the host, with the test OS
 # backend io/usb_test_backend.c in place of linux_usbfs.c: it lists an RTL2832U and an Airspy and lets a case lose,
 # hold or delay a transfer's completion. The core runs on the POSIX event and thread shims, as on Android, so this is
-# Linux only. The deadlines are shortened so a lost completion ends a case in about a second.
+# Linux only. The deadlines are shortened so a lost completion ends a case in about a second, and so is the period a
+# stopped stream has to finish in the vendored librtlsdr.
 set(_dsd_neo_usb_wedge_timing
     LIBUSB_SYNC_CONTROL_GRACE_MS=400
     LIBUSB_SYNC_CONTROL_LATE_MS=300
+    RTLSDR_FINISH_MS=400
     RTLSDR_DRAIN_TIMEOUT_MS=1500
     RTLSDR_DRAIN_LATE_MS=300
     AIRSPY_DRAIN_TIMEOUT_MS=1500
