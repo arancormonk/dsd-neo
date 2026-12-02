@@ -459,11 +459,13 @@ test_undecoded(void) {
         assert(strstr(notice_row(&s)->event_string, want) != NULL && notice_row(&s)->pos.valid == 0U);
     }
 
+    /* A reserved calling party type (table 14.43) has no address of known length: nothing after it, the report
+     * included, is read. */
     const ttb_block anon = sds_lip(0, 0, 0, 0, &whole);
     send_sds(&s, &anon, 0, 0);
-    assert(strstr(s.log, "short location report; Position: (calling party type reserved)") != NULL
-           && strstr(s.log, "22.5") == NULL);
-    assert(notice_row(&s)->pos.valid == 0U);
+    assert(strstr(s.log, "[TETRA SDS LIP]") == NULL && strstr(s.log, "22.5") == NULL);
+    assert(strstr(notice_row(&s)->event_string, "CALLING PARTY TYPE: 0 (reserved, not decoded);") != NULL
+           && notice_row(&s)->pos.valid == 0U);
     char lfile[512];
     read_lfile(&s, lfile, sizeof lfile);
     assert(lfile[0] == '\0');
@@ -524,8 +526,8 @@ test_concatenated(void) {
 
 /* A concatenated message's parts go from one sender to one party: part 2 of a report to ADDRESSED + 1 and part 1 of
  * another report to ADDRESSED, with the same sender and reference, assemble into nothing; the message completes from
- * its own parts to one party. Parts addressed by an event label alone name no party: their message's position is
- * refused (the notice still goes in). */
+ * its own parts to one party. Parts addressed by an event label alone name no party: two such messages cannot be told
+ * apart, so they are not assembled and nothing of them, position or notice, is published. */
 static void
 test_concatenated_one_recipient(void) {
     const ttb_block lip = lip_short(LAT_22_5, LON_45_0, 1, 10, 4);
@@ -553,8 +555,9 @@ test_concatenated_one_recipient(void) {
     send_sds_to(&s, TETRA_MAC_ADDR_EVENT_LABEL, 9u, &c, 0, 0);
     c = sds_concat_part(SENDER_SSI, 0, 6, 1, lip.bits, 40);
     send_sds_to(&s, TETRA_MAC_ADDR_EVENT_LABEL, 9u, &c, 0, 0);
-    assert(strstr(s.log, "short location report; Position: (recipient unknown)") != NULL);
-    assert(notice_row(&s)->pos.valid == 0U && feed_since(&s, 0, rec, 2) == 0);
+    assert(strstr(s.log, "ref=6 part=1/2 recipient unknown; not assembled\n") != NULL
+           && strstr(s.log, "TETRA SDS LIP") == NULL && strstr(s.log, "D-SDS-DATA") == NULL);
+    assert(feed_since(&s, 0, rec, 2) == 0);
     read_lfile(&s, lfile, sizeof lfile);
     assert(lfile[0] == '\0');
     session_close(&s);

@@ -106,7 +106,7 @@ test_d_sds_data_too_short(void) {
     CHECK(!tetra_sds_decode(mle, mle_nbits, &pdu), "D-SDS-DATA short: incomplete");
 }
 
-/* CPTI=0 has no calling-party address. */
+/* CPTI=0 is reserved (table 14.43): its address has no known length, so nothing after the type is read. */
 static void
 test_d_sds_data_no_calling_party(void) {
     printf("[test_d_sds_data_no_calling_party]\n");
@@ -120,9 +120,10 @@ test_d_sds_data_no_calling_party(void) {
     int mle_nbits;
     wrap_mle_cmce(cmce, 26, mle, &mle_nbits);
     tetra_sds_pdu pdu;
-    CHECK(tetra_sds_decode(mle, mle_nbits, &pdu) && !pdu.data.calling.ssi_valid && pdu.data.calling.ssi == 0,
-          "D-SDS-DATA CPTI=0: no SSI");
-    CHECK(pdu.data.short_data == 0x1234, "D-SDS-DATA CPTI=0 payload");
+    CHECK(tetra_sds_decode(mle, mle_nbits, &pdu) && !pdu.data.calling.ssi_valid && pdu.data.calling.reserved_type,
+          "D-SDS-DATA CPTI=0: reserved, no SSI");
+    CHECK(pdu.data.sdti == 0 && pdu.data.short_data == 0 && pdu.data.data_bits == 0,
+          "D-SDS-DATA CPTI=0: nothing after the type read");
 }
 
 /* 7-bit encoding for text "Hi!" */
@@ -145,7 +146,7 @@ test_d_sds_data_without_protocol_identifier(void) {
     tetra_sds_pdu pdu;
     CHECK(tetra_sds_decode(mle, mle_nbits, &pdu) && pdu.data.calling.ssi == 55555u, "D-SDS-DATA SDTI3: SSI parsed");
     CHECK(pdu.data.sdti == 3 && pdu.data.data_bits == 21, "D-SDS-DATA SDTI3 selected");
-    CHECK(pdu.data.text.len == 0, "CMCE does not invent SDS-TL text encoding");
+    CHECK(pdu.data.app.text.len == 0, "CMCE does not invent SDS-TL text encoding");
 }
 
 /* D-SDS-DATA SDTI=0 type 0 with 16-bit status */

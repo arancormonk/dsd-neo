@@ -17350,7 +17350,8 @@ All are module-private: `tetra_mac_resource_decode()` and `tetra_mac_broadcast_d
 its address, SYSINFO with its D-MLE-SYSINFO, ACCESS-DEFINE; `src/protocol/tetra/tetra_mac_pdu.h`, with
 `tetra_access_assign_dl_usage()`, the downlink usage an AACH's ACCESS-ASSIGN gives its slot), `tetra_mle_decode()`
 (the MLE protocol PDUs, the D-CALL RESTORE of a D-RESTORE-ACK included), `tetra_sds_decode()` (D-STATUS and D-SDS-DATA:
-the SDS-TL header, the text, a concatenation part's control fields but not its reassembly) and `tetra_sndcp_decode()`
+the PID and its extension, the SDS-TL header, the type-3 elements, the application SDU of a whole message, a
+concatenation part's control fields but not its reassembly) and `tetra_sndcp_decode()`
 (the SN-PDU header; all three in `tetra_mle_pdu.h`), and `tetra_mm_decode()` (the MM PDUs of EN 300 392-2 clause 16 and
 EN 300 392-7 annex A; `tetra_mm_pdu.h`). The dispatchers (`tetra_mac_parse_schd()`, `tetra_mle_dispatch()`,
 `tetra_mm_dispatch()`) decode through the same readers and act only on a complete PDU: the summary line, the call event,
@@ -17417,7 +17418,8 @@ after N.203, four slots of its timeslot without a fragment, counted on the TDMA 
 the timeslot that went by undecoded count too (`catch_up_fragment()` in `tetra_mac.c`), so a late continuation cannot
 join an expired prefix. Tests: `TETRA_MAC_PDUS`, `TETRA_MLE_PDUS`, `TETRA_SDS_PDUS`, `TETRA_CMCE_PDUS`,
 `TETRA_MM_DISPATCH`, `TETRA_MLE_CMCE` (the SDS-TL, text and reassembly cases, the sender's identity, the reassembly
-a network change drops),
+a network change drops), `TETRA_SDS_APP` (PID extension, SDS-TL types, type-3 elements, every text coding scheme,
+location system coding, user data headers and their reassembly, the notice forms, the text bound),
 `TETRA_MAC_STATE`, `TETRA_MAC_FRAGMENTS` (the TM-SDU a network change drops, none without a timeslot), `TETRA_LIP`
 (a LIP report in a TM-SDU whose fragments straddle a retune or identity change gives nothing),
 `TETRA_TDMA_CLOCK`, `TETRA_CALLS` (the
@@ -18234,15 +18236,46 @@ single "current call".
   reception its first part arrived on (a reassembly begun on another reception is dropped before a new part is taken,
   so a message sent again whole completes), its parts addressed to one party, by value and identity space
   (`tetra_calls_addressed_party()`: an SSI, an SMI and a USSI of one value are three parties, so their parts never
-  join; parts addressed by an event label alone name no party, so their message's position is refused as `recipient
-  unknown`). A repeated part 1 is a duplicate only with
+  join; parts addressed by an event label alone name no party and are not assembled). A repeated part 1 is a duplicate
+  only with
   the same bits and the same payload PID; under another PID it is another message's part 1 and discards the one held. Its notice reads `SDS SRC: <ssi>; TGT: <ssi>; LIP: <what>;` and carries the
-  position of an admitted short report (Core, position producers); a long report, another PDU type, a truncated one,
-  one after a reserved calling party type and one on an unproven carrier give no position. The track is the calling
+  position of an admitted short report (Core, position producers); a long report, another PDU type, a truncated one
+  and one on an unproven carrier give no position; after a reserved calling party type nothing is read. The track is the calling
   party's own network (MCC/MNC) when it is sent, else the decoded one; a foreign sender is named only by a label
   learned for its network. The destination's group or individual kind is not known (the MAC address does not say),
   so the record names no target (`target_id` 0, never `TARGET_GROUP`; the notice still shows the address). Test:
   `TETRA_LIP`.
+
+- SDS user data (`tetra_mle.c`, EN 300 392-2 clause 29, issue #968). `sds_decode_user_data()` reads the PID (127 and
+  255 escape to a 16-bit PID, table 29.21 note 7) and, for PIDs 128 to 255, the SDS-TL header; an SDS-REPORT or
+  SDS-ACK is a report under every SDS-TL PID (an ACK ends at its reference), and types 3 to 15 keep their type and
+  read nothing more. A TRANSFER, or user data without SDS-TL, goes to `sds_decode_application()`, which a complete
+  PID 12/140 message also goes through under the payload PID its part 1 named: text (PIDs 2, 9, 130, 137) in every
+  alphabet of table 29.29 (GSM 7-bit, UCS-2, and the 8-bit tables of `tetra_sds_charsets.c`, printed by
+  `tools/gen_sds_charsets.py`; schemes 28 to 127 are named), a LIP PDU (10), location system data (3, 131: its coding
+  scheme, table 29.44, is named; no position is read) and a message with a user data header (138). Its header is
+  walked whole and decided once: a header that overruns or leaves an octet over, or holds any element besides the
+  two concatenation ones (TS 123 040 9.2.3.24.1 and .8, whose total 0, sequence 0 or sequence above the total make a
+  single message), is named, since such an element can make the payload something other than text; GSM 7-bit text
+  after a header is read only when the header with its length octet is a whole number of septets (TS 123 040's fill
+  bits and a text from the next octet then agree) and named otherwise. Anything else is named by its PID, a
+  user-defined one with its registered assignee (ETSI's PID registry, 2026-12-02: who holds the value, not which
+  application sent the message). A reserved calling party type (table 14.43) has an address of no known length, so
+  nothing after it is read. The notice of a message without text names what it is: `SDS SRC: <ssi>; [EXT: <digits>;]
+  TGT: <ssi>; [DM-MS: <ssi>;] PID: <pid> (<name>); [PAYLOAD PID: ..;] [TL: <type>; REF: <n>; [STATUS: 0x.. (<table
+  29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] <content>; DATA: <n> bits;` (the forward address is the original
+  source of a TRANSFER and the original destination of a REPORT, clause 29.3.1); a text notice stays `SDS SRC: ..;
+  TGT: ..;` with the text as its message (and the original source when forwarded). Text keeps up to 1999 bytes (the
+  event history's text field), single or assembled, ending between characters. Messages in parts (PIDs 12 and 140,
+  and a header's concatenation element with 8- or 16-bit reference) share one store, keyed by the sender, the
+  addressed party, the external subscriber number, the DM-MS address, the SDS-TL forward address, the scheme and the
+  reference: every address enters as received, so one originator through two relays is split (the safe side); parts
+  addressed by no party are reported on the `[TETRA SDS CONCAT]` line only and never assembled. A message with a
+  user data header completes by decoding each segment on its own into one text; a segment that cannot be shown names
+  the whole message, with no partial text. A header asking for concatenation inside a PID 12/140 message is named,
+  never assembled again. Limit: a reference reused soon after completion lets a late repeat of an old part seed the
+  next message; only the conflict rule (another part under the same number discards) guards it. D-STATUS names an
+  SDS-SHORT REPORT (table 29.23) with its reference. Test: `TETRA_SDS_APP`.
 
 Tests: `TETRA_CALLS` (records, attachment, policy, hold, preemption, lockout, renaming, the followed call's in the
 first block on its carrier included, identifier reuse, another calling party or its network included, a released,

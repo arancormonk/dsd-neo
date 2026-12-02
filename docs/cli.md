@@ -241,6 +241,10 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 - Under `-fT` the terminal frontend (`-N`) shows the TETRA working mode, network, call following,
   control and traffic channels, MM status and codec health in Call Info, as the Qt/Android monitor does.
   TETRA calls, short data and status messages go to the call and event history like every protocol's.
+  Text messages are decoded in every character set TETRA defines, and long ones sent in parts are joined. Short data
+  that is not shown as text names what it is: its protocol identifier (PID), with the registered holder of a
+  user-defined one, its transport layer message type, reference and delivery status, and its text or location coding,
+  e.g. `SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 672 bits;`.
   Per-frame diagnostics remain on stderr and can be captured with `2> tetra.log`.
 - `--p25-sm-log <file>` Append one-line P25 state-machine decision diagnostics (separate from stdout/stderr, event log, and frame log)
 - `-O` List PulseAudio input sources and output sinks
