@@ -416,6 +416,8 @@ void rtl_device_test_usb_stream_return(int rc);
 /* While @p hold is set, the streaming reader a cancel reached waits (5 s at most) before it returns, so a test sees a
  * stop between its cancel and the reader's exit; 0 lets it return. */
 void rtl_device_test_usb_stream_hold_exit(int hold);
+/* Whether the reader is inside its stand-in for rtlsdr_read_async(), streaming (a cancel then reaches it). */
+int rtl_device_test_usb_stream_streaming(void);
 /* Whether a cancel has reached the streaming reader since it last started streaming. */
 int rtl_device_test_usb_stream_cancelled(void);
 /* Whether the device's reader has returned: a cancel reached it, or it returned by itself. */

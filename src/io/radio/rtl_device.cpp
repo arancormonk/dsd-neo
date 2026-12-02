@@ -14134,6 +14134,11 @@ rtl_device_test_usb_stream_hold_exit(int hold) {
 }
 
 extern "C" int
+rtl_device_test_usb_stream_streaming(void) {
+    return g_test_usb_reader_streaming.load(std::memory_order_acquire);
+}
+
+extern "C" int
 rtl_device_test_usb_stream_cancelled(void) {
     return g_test_usb_reader_cancelled.load(std::memory_order_acquire);
 }

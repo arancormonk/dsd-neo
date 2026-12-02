@@ -1235,6 +1235,12 @@ test_stream_steps_bracket_the_cancel_and_the_exit(void) {
     g_stopped_after_exit.store(-1);
     g_bracket_dev.store(r.dev);
     rtl_device_test_usb_stream_hold_exit(1);
+    /* The reader thread runs once rig_open() returns, but streams only once it reaches its read: a stop before that
+     * clears run first, the reader skips the read, and no cancel ever reaches it. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
     const int created = dsd_thread_create(&g_stopper, stop_device, r.dev);
     assert(created == 0);
     for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_cancelled() == 0; ++waited) {
