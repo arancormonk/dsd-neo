@@ -554,6 +554,11 @@ tb_release_held(void) {
 
 int
 tb_complete_one_bulk(void) {
+    return tb_complete_one_bulk_as(LIBUSB_TRANSFER_COMPLETED);
+}
+
+int
+tb_complete_one_bulk_as(enum libusb_transfer_status status) {
     int done = 0;
     pthread_mutex_lock(&g_mu);
     for (int i = 0; i < kMaxFiles && !done; ++i) {
@@ -567,6 +572,10 @@ tb_complete_one_bulk(void) {
                 if (g_fail_bulk_reap) {
                     g_fail_bulk_reap = 0;
                     tpriv->fail_reap = 1;
+                }
+                tpriv->status = status;
+                if (status != LIBUSB_TRANSFER_COMPLETED) {
+                    tpriv->length = 0;
                 }
                 complete_locked(tpriv);
                 done = 1;

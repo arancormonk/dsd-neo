@@ -114,6 +114,8 @@ void tb_release_held(void);
 int tb_held_count(void);
 /* One bulk transfer waiting for its completion (the device not streaming) completes now: 1, or 0 when none waits. */
 int tb_complete_one_bulk(void);
+/* The same, with this status: LIBUSB_TRANSFER_NO_DEVICE, say, as a transfer comes back from a device unplugged. */
+int tb_complete_one_bulk_as(enum libusb_transfer_status status);
 
 /* The next submission (bulk or control, as asked) pauses inside the backend, holding libusb's lock on that
  * transfer, until tb_resume_submit(). */
