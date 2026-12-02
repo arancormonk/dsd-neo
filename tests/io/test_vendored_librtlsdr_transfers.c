@@ -14,7 +14,9 @@
  * (DSD_TEST_RTLSDR_STOP_FINISHES); the desktop series cancels them at once. The rules of that wait are checked with
  * scripted polls: each poll of the wait runs on the reader's own thread, takes the time the case gives it, calls back
  * the transfers the case names and returns what the case says, and the timeout each one asked for, every cancellation
- * and every line the library printed are recorded, so no second thread decides the outcome.
+ * and every line the library printed are recorded, so no second thread decides the outcome. In those cases the
+ * library's clock is the test's own, which only the scripted polls advance, so no thread schedule changes what the
+ * library sees of time.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -42,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h> // IWYU pragma: keep
 #include <sys/types.h>
+#include <time.h> // IWYU pragma: keep
 #ifdef _WIN32
 #include <windows.h> // IWYU pragma: keep
 /* timeBeginPeriod() */
@@ -186,8 +189,16 @@ test_free(void* p) {
     free(p);
 }
 
+/* The library's clock, routed through the test's: the real one, or in a scripted case one that only the script
+ * advances. */
+#ifdef _WIN32
+static ULONGLONG test_tick_count64(void);
+#else
+static int test_clock_gettime(clockid_t clock, struct timespec* ts);
+#endif
+
 /* The library's stderr lines, routed through test_fprintf() so that a case can count what the library printed. */
-#if defined(__GNUC__)
+#ifdef __GNUC__
 static int test_fprintf(FILE* stream, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 #else
 static int test_fprintf(FILE* stream, const char* fmt, ...);
@@ -209,6 +220,11 @@ static int test_fprintf(FILE* stream, const char* fmt, ...);
 #define calloc                  test_calloc
 #define free                    test_free
 #define fprintf                 test_fprintf
+#ifdef _WIN32
+#define GetTickCount64 test_tick_count64
+#else
+#define clock_gettime test_clock_gettime
+#endif
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
@@ -243,6 +259,54 @@ static int test_fprintf(FILE* stream, const char* fmt, ...);
 #undef calloc
 #undef free
 #undef fprintf
+#ifdef _WIN32
+#undef GetTickCount64
+#else
+#undef clock_gettime
+#endif
+
+/* The scripted clock: while g_scripted_clock is set the library reads g_clock_ms. */
+static pthread_mutex_t g_clock_mu = PTHREAD_MUTEX_INITIALIZER;
+
+enum { kScriptedClockStartMs = 1000000 };
+
+static int g_scripted_clock;
+static long long g_clock_ms;
+
+static int
+scripted_clock(long long* ms) {
+    pthread_mutex_lock(&g_clock_mu);
+    const int scripted = g_scripted_clock;
+    *ms = g_clock_ms;
+    pthread_mutex_unlock(&g_clock_mu);
+    return scripted;
+}
+
+static void
+advance_clock(long long ms) {
+    pthread_mutex_lock(&g_clock_mu);
+    g_clock_ms += ms;
+    pthread_mutex_unlock(&g_clock_mu);
+}
+
+#ifdef _WIN32
+static ULONGLONG
+test_tick_count64(void) {
+    long long ms = 0;
+    return scripted_clock(&ms) ? (ULONGLONG)ms : GetTickCount64();
+}
+#else
+static int
+test_clock_gettime(clockid_t clock, struct timespec* ts) {
+    long long ms = 0;
+    if (!scripted_clock(&ms)) {
+        return clock_gettime(clock, ts);
+    }
+    ts->tv_sec = (time_t)(ms / 1000);
+    ts->tv_nsec = (long)(ms % 1000) * 1000000L;
+    return 0;
+}
+#endif
 
 /* What the library printed in the case running now. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -280,8 +344,9 @@ enum { kFinishMs = 0 };
 struct poll_step {
     int before;   /* transfers called back as the poll starts, as another thread's event handling takes them just
                      before the reader's poll: the poll itself then finds nothing */
-    int sleep_ms; /* how long the poll takes (a real sleep); -1: the timeout the reader asked for */
-    int complete; /* transfers called back in the poll, after that sleep, oldest first */
+    int sleep_ms; /* how long the poll takes on the scripted clock (no real sleep); -1: the timeout the reader asked
+                     for */
+    int complete; /* transfers called back in the poll, after that time, oldest first */
     enum libusb_transfer_status status; /* the status of those callbacks (LIBUSB_TRANSFER_COMPLETED by default) */
     int ret;                            /* what the poll returns */
     int retire;                         /* the handle is retired as the poll returns, as a control timing out on
@@ -368,7 +433,7 @@ static volatile sig_atomic_t g_signal_cancel_rc = 1;
 /* The polls of the wait: those the reader made with the stream stopped and before its first cancellation. Only the
  * reader's thread touches them. */
 struct wait_poll {
-    long long entry_ms;
+    long long entry_ms; /* on the library's clock */
     long long exit_ms;
     int timeout_ms; /* the timeout the reader asked for */
     int ret;
@@ -670,9 +735,9 @@ scripted_wait_poll(int timeout_ms) {
         step = &g_sc->wait_script[g_wait_step++];
     }
     complete_on_reader(step->before, step->status);
-    const int sleep_ms = step->sleep_ms < 0 ? timeout_ms : step->sleep_ms;
-    if (sleep_ms > 0) {
-        sleep_us((long)sleep_ms * 1000L);
+    const int took_ms = step->sleep_ms < 0 ? timeout_ms : step->sleep_ms;
+    if (took_ms > 0) {
+        advance_clock(took_ms);
     }
     complete_on_reader(step->complete, step->status);
     if (step->retire) {
@@ -685,6 +750,13 @@ scripted_wait_poll(int timeout_ms) {
 }
 
 static int stream_poll(void);
+
+/* What the library reads as the time now. */
+static long long
+library_now_ms(void) {
+    long long ms = 0;
+    return scripted_clock(&ms) ? ms : now_ms();
+}
 
 /* The reader's event poll. One the reader makes with the stream stopped and before its first cancellation is a poll of
  * the wait: it is recorded, and in a scripted case it follows the script; any other runs callbacks on the completing
@@ -701,10 +773,10 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
         return stream_poll();
     }
     struct wait_poll rec;
-    rec.entry_ms = now_ms();
+    rec.entry_ms = library_now_ms();
     rec.timeout_ms = timeout_ms;
     rec.ret = g_sc->scripted_wait ? scripted_wait_poll(timeout_ms) : stream_poll();
-    rec.exit_ms = now_ms();
+    rec.exit_ms = library_now_ms();
     if (g_wait_poll_count < kMaxWaitPolls) {
         g_wait_polls[g_wait_poll_count] = rec;
     }
@@ -741,6 +813,7 @@ stream_poll(void) {
     if (cancel) {
         (void)rtlsdr_cancel_async(g_dev);
     }
+    advance_clock(1); /* the scripted clock, if it runs, moves on with each poll after the wait */
     if (r == 0) {
         pthread_mutex_lock(&g_mu);
         g_window_open = 1;
@@ -1098,11 +1171,18 @@ run_case(const struct scenario* sc) {
     g_log[0] = '\0';
     g_log_len = 0;
     pthread_mutex_unlock(&g_log_mu);
+    pthread_mutex_lock(&g_clock_mu);
+    g_scripted_clock = sc->scripted_wait;
+    g_clock_ms = kScriptedClockStartMs;
+    pthread_mutex_unlock(&g_clock_mu);
 
     struct outcome out;
     DSD_MEMSET(&out, 0, sizeof(out));
     out.rc = rtlsdr_read_async(&dev, on_samples, NULL, sc->buf_num, kBufLen);
     const long long returned_ms = now_ms();
+    pthread_mutex_lock(&g_clock_mu);
+    g_scripted_clock = 0;
+    pthread_mutex_unlock(&g_clock_mu);
     if (read_counter(&g_second_started)) {
         /* the first reader let go of the device: the second one goes on from its wedge check */
         out.second_reader_held = read_counter(&g_second_held);
@@ -1323,13 +1403,10 @@ finish_lines(void) {
 }
 
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
-/* The two clocks (the library's and the harness's) may differ by a timer tick, as on Windows. */
-enum { kClockSlackMs = 32 };
-
-/* The wait's polls kept to the period that began with the wait: each blocking poll asked for at most
- * RTLSDR_FINISH_POLL_MS and for no more than was left of the period when the poll before it returned, and a single
- * non-blocking pass, when there is one, came last. The reader starts its period before its first poll and reads its
- * clock after the poll before has returned, so these bounds hold however its thread is scheduled. */
+/* The wait's polls kept to the period that began with the wait, on the scripted clock, which only the polls move:
+ * each blocking poll began where the one before it returned and asked for exactly the smaller of
+ * RTLSDR_FINISH_POLL_MS and what was left of the period then, and the non-blocking pass, when there is one, came last
+ * and only once the period was over. */
 static void
 expect_polls_within_period(const char* name, int final_passes, const struct outcome* out) {
     const int count = g_wait_poll_count < kMaxWaitPolls ? g_wait_poll_count : kMaxWaitPolls;
@@ -1338,19 +1415,26 @@ expect_polls_within_period(const char* name, int final_passes, const struct outc
     if (count == 0) {
         return;
     }
-    const long long end = g_wait_polls[0].entry_ms + kFinishMs + kClockSlackMs;
+    const long long start = g_wait_polls[0].entry_ms;
     int zero = 0;
     for (int i = 0; i < count; ++i) {
         const struct wait_poll* p = &g_wait_polls[i];
+        const long long used = p->entry_ms - start;
+        if (i > 0) {
+            expect(name, p->entry_ms == g_wait_polls[i - 1].exit_ms, "each poll began where the one before returned",
+                   out);
+        }
         if (p->timeout_ms == 0) {
             zero++;
             expect(name, i == count - 1, "the non-blocking pass came last", out);
+            expect(name, used >= kFinishMs, "the non-blocking pass only once the period was over", out);
             continue;
         }
-        expect(name, p->timeout_ms > 0 && p->timeout_ms <= RTLSDR_FINISH_POLL_MS,
-               "each blocking poll asked for at most RTLSDR_FINISH_POLL_MS", out);
-        const long long left = i == 0 ? kFinishMs : end - g_wait_polls[i - 1].exit_ms;
-        expect(name, p->timeout_ms <= left, "no poll asked for more than was left of the period", out);
+        const long long left = kFinishMs - used;
+        const long long want = left < RTLSDR_FINISH_POLL_MS ? left : RTLSDR_FINISH_POLL_MS;
+        expect(name, left > 0, "no blocking poll once the period was over", out);
+        expect(name, p->timeout_ms == want, "each blocking poll asked for the slice or what was left of the period",
+               out);
     }
     expect(name, zero == final_passes, final_passes ? "one non-blocking pass" : "no non-blocking pass", out);
 }
@@ -1530,9 +1614,10 @@ finish_progress_keeps_deadline(void) {
     struct scenario sc = stopped_scenario("finish_progress_keeps_deadline", kSteps, 3);
     const struct outcome out = run_case(&sc);
     expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect(sc.name, out.wait_polls == 6, "three polls that took one, two silent ones, the non-blocking pass", &out);
     expect_polls_within_period(sc.name, 1, &out);
     expect_one_finish_line(sc.name, "period over", 4, 7, &out);
-    expect(sc.name, finish_lines().t >= kFinishMs, "once the period was over", &out);
+    expect(sc.name, finish_lines().t == kFinishMs, "once the period was over", &out);
     expect(sc.name, out.completions == kStopAt + 3, "three came back in the period", &out);
     expect(sc.name, out.cancels == 4 && out.cancelled_callbacks == 4, "the four still out cancelled", &out);
     expect_clean_exit(sc.name, &out);
@@ -1553,8 +1638,10 @@ finish_interrupted_keeps_deadline(void) {
     expect(sc.name, out.rc == 0, "rc == 0", &out);
     expect(sc.name, wait_polls_returning(LIBUSB_ERROR_INTERRUPTED) == 3, "the wait went on after each interruption",
            &out);
+    expect(sc.name, out.wait_polls == 7, "the script, three silent polls to the end, the non-blocking pass", &out);
     expect_polls_within_period(sc.name, 1, &out);
     expect_one_finish_line(sc.name, "period over", 6, 7, &out);
+    expect(sc.name, finish_lines().t == kFinishMs, "once the period was over", &out);
     expect(sc.name, out.cancels == 6, "the six still out cancelled", &out);
     expect_clean_exit(sc.name, &out);
 }
@@ -1572,6 +1659,7 @@ finish_event_error_ends_wait(void) {
     expect(sc.name, out.wait_polls == 2, "no poll of the wait after the failed one", &out);
     expect_polls_within_period(sc.name, 0, &out);
     expect_one_finish_line(sc.name, "event rc=-9", 5, 7, &out);
+    expect(sc.name, finish_lines().t == 20, "as the failed poll returned", &out);
     expect(sc.name, out.rc == 0, "the wait's error is not the reader's result", &out);
     expect(sc.name, out.cancels == 5 && out.cancelled_callbacks == 5, "the five still out cancelled", &out);
     expect_clean_exit(sc.name, &out);
@@ -1588,9 +1676,10 @@ finish_final_pass_error(void) {
     sc.final_step.complete = 1;
     sc.final_step.ret = LIBUSB_ERROR_IO;
     const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 7, "the script, five silent polls to the end, the non-blocking pass", &out);
     expect_polls_within_period(sc.name, 1, &out);
     expect_one_finish_line(sc.name, "event rc=-1", 4, 7, &out);
-    expect(sc.name, finish_lines().t >= kFinishMs, "once the period was over", &out);
+    expect(sc.name, finish_lines().t == kFinishMs, "once the period was over", &out);
     expect(sc.name, out.rc == 0, "the pass's error is not the reader's result", &out);
     expect(sc.name, out.cancels == 4, "the four still out cancelled", &out);
     expect_clean_exit(sc.name, &out);
@@ -1648,7 +1737,52 @@ finish_wedge(void) {
     expect_wedged_exit(sc.name, &out);
     expect(sc.name, out.left_in_flight == 6, "the six still out kept", &out);
 }
+
+/* As finish_wedge, but the poll that brings the retirement returns past the end of the period: the reader goes
+ * straight to the drain, with no non-blocking pass and no line of the wait's own. */
+static void
+finish_wedge_at_deadline(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = RTLSDR_FINISH_POLL_MS + 20, .complete = 1, .retire = 1},
+    };
+    struct scenario sc = stopped_scenario("finish_wedge_at_deadline", kSteps, 5);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 5, "no non-blocking pass after the wedge", &out);
+    expect_polls_within_period(sc.name, 0, &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, finish_lines().count == 0, "no line of the wait's own", &out);
+    expect_wedged_exit(sc.name, &out);
+    expect(sc.name, out.left_in_flight == 6, "the six still out kept", &out);
+}
 #endif
+
+/* As finish_device_lost, but the poll that brings the loss returns just as the period ends: the reader goes straight
+ * to the drain, with no non-blocking pass and no line of the wait's own. */
+static void
+finish_device_lost_at_deadline(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = -1},
+        {.sleep_ms = -1, .complete = 1, .status = LIBUSB_TRANSFER_NO_DEVICE},
+    };
+    struct scenario sc = stopped_scenario("finish_device_lost_at_deadline", kSteps, 5);
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.wait_polls == 5, "no non-blocking pass after the loss", &out);
+    expect_polls_within_period(sc.name, 0, &out);
+    expect(sc.name, g_wait_polls[4].exit_ms - g_wait_polls[0].entry_ms == kFinishMs,
+           "the loss came as the period ended", &out);
+    expect(sc.name, finish_lines().count == 0, "no line of the wait's own", &out);
+    expect(sc.name, out.rc == -1, "rc == -1", &out);
+    expect(sc.name, out.dev_lost == 1, "device lost", &out);
+    expect(sc.name, out.cancels == 6, "the six still out cancelled", &out);
+    expect_clean_exit(sc.name, &out);
+}
 
 /* Another thread's event handling (a control's synchronous wait) takes the last four transfers just as the reader
  * starts a poll, which then finds nothing and takes its whole timeout: that poll is one slice, so the reader sees them
@@ -1920,6 +2054,7 @@ main(void) {
     finish_final_pass_error();
     finish_final_pass_takes_the_rest();
     finish_device_lost();
+    finish_device_lost_at_deadline();
     finish_completion_taken_elsewhere();
 #endif
     unplug_drains();
@@ -1940,6 +2075,7 @@ main(void) {
         second_reader_after_wedge();
 #if defined(DSD_TEST_RTLSDR_STOP_FINISHES) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
         finish_wedge();
+        finish_wedge_at_deadline();
 #endif
     }
 #ifndef _WIN32
