@@ -689,8 +689,8 @@ test_cach_dropped_when_the_dispatch_moved_the_receiver(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
     dsd_state* state = calloc(1, sizeof(*state));
     assert(opts != NULL && state != NULL);
-    int payload[90];
-    dsd_dibit_soft_t reliab[90];
+    static int payload[90];
+    static dsd_dibit_soft_t reliab[90];
     /* {moves the carrier, moves the receiver (g_handler_moves_receiver), CACH dropped} */
     static const int cases[4][3] = {{1, 0, 1}, {0, 1, 1}, {0, 2, 0}, {0, 0, 0}};
     for (size_t c = 0; c < 4U; c++) {

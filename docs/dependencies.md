@@ -288,12 +288,12 @@ their FFT, and moves a recipe written for the PFFFT fork to pffft-neo's archive.
 Both AUR CI jobs use it; recipe-only updates increment `pkgrel`.
 Neither DSD nor mbelib needs a separate PFFFT dependency package.
 
-The mbelib vcpkg overlay pins release 2.6.12, which embeds pffft-neo. It acquires
+The mbelib vcpkg overlay pins release 2.6.13, which embeds pffft-neo. It acquires
 mbelib's FFT through vcpkg's verified download/cache mechanism and passes an
 offline override. Its independent `MBELIB_PFFFT_*` pins are mirrored in
 `vcpkg-ports/mbe-neo/pffft.cmake` by `tools/check_vcpkg_overlay_pins.sh --fix`.
 When changing the mbelib revision, align these with that revision's PFFFT pin.
-mbelib 2.6.12 installs pffft-neo's notices under `share/doc/mbelib-neo/pffft-neo/`;
+From 2.6.12, mbelib installs pffft-neo's notices under `share/doc/mbelib-neo/pffft-neo/`;
 earlier 2.6 releases install the PFFFT fork's under `pffft/`. DSD requires the set
 that the installed `legal/components.json` names (component `pffft-neo` or `pffft`),
 so desktop installs accept either release. Release packages build the pinned mbelib,

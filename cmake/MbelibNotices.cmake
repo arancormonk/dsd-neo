@@ -29,7 +29,7 @@ set(_mbe_required_notices
     legal/status.md
     legal/patents.md
 )
-# mbelib 2.6.12 embeds pffft-neo and installs its notices under pffft-neo/;
+# From 2.6.12, mbelib embeds pffft-neo and installs its notices under pffft-neo/;
 # earlier 2.6 releases install the PFFFT fork's notices under pffft/. The
 # installed component inventory says which one this mbelib embeds, so a stale
 # subtree an in-place upgrade left behind cannot stand in for the other.

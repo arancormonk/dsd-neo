@@ -2969,7 +2969,7 @@ into the decoded output; a digital output holds only the voice that played.
 | `tetra_call_real_air_72k` | `-fT` | 2.06 | 0.0-1.10 (first talker), 2.0-2.96 (the next, 10.8 dB louder) | -28.53 | -20.93 | `DECODE_IQ_SPEECH_LEVEL_TETRA` |
 | `nxdn96` | `-fn` | 1.25 | 0.20-1.45 | -40.91 | -18.57 | `DECODE_IQ_SPEECH_LEVEL_NXDN96` |
 | `provoice` | `-fp` | 1.27 | 0.0-0.17, 1.32-1.82, 2.02-2.62 | -39.34 | -21.24 | `DECODE_IQ_SPEECH_LEVEL_PROVOICE` |
-| `p25p1_c4fm_vc` | `-f1` | 0.8 | 0.96-1.78 | -32.02 | -22.57 | `DECODE_IQ_SPEECH_LEVEL_P25P1_C4FM` |
+| `p25p1_c4fm_vc` | `-f1` | 0.8 | 0.96-1.78 | -31.82 | -18.96 | `DECODE_IQ_SPEECH_LEVEL_P25P1_C4FM` |
 | `p25p1_cqpsk_vc` | `-f1 -mq` | 0.3 | 0.70-1.00 | -22.44 | -15.47 | `DECODE_IQ_SPEECH_LEVEL_P25P1_CQPSK` |
 | `am_airband_real` | `-fM` | 6.55 | 0.05-0.25, 0.55-2.3, 2.6-5.0, 5.5-6.5, 6.78-7.98 | -18.12 (`-n 50`) | -18.42 | `DECODE_IQ_ANALOG_AM_REAL`, `DECODE_IQ_ANALOG_PARITY_AM_REAL` |
 | `nfm_ctcss_real` | `-fA` | 5.2 | 0.0-3.6, 4.4-5.98 | -31.90 | -19.01 | `DECODE_IQ_ANALOG_NFM_REAL_CTCSS_SMOKE`, `DECODE_IQ_ANALOG_PARITY_NFM_REAL` |
@@ -2983,9 +2983,11 @@ two more SACCH fragments): 0.03 dB quieter at `-g 1`, 0.04 dB at auto.
 
 What the auto gain does on each digital excerpt, frame by frame against `-g 1`:
 
-- `p25p1_c4fm_vc`'s talker is 12 dB under the target. Its speech holds voiced runs of five, five and four frames, never
-  the six in a row a commit needs, so nothing commits: the reception opens at +8 dB and the burst fallback alone takes
-  the gain to about +10.4 dB. The excerpt reads 2.57 dB under the target, still nearer it than at `-g 1`.
+- `p25p1_c4fm_vc`'s talker is 12 dB under the target. The reception opens at +8 dB, and the burst fallback takes the
+  gain to about +10.3 dB after the first syllable. The next holds one run of ten voiced frames: the sixth commits the
+  run and each later one commits itself, taking the gain to +16.4 dB, and a loud frame of the last syllable brings it to
+  +16.05 dB. The excerpt reads 1.04 dB over the target. With mbelib-neo 2.6.12 the run's sixth frame did not pass the
+  pitch cue, so its runs were five, five and four frames, nothing committed, and the excerpt read -22.57 dBFS.
 - `tetra_call_real_air_72k` opens at +8 dB. Its first talker's speech is low and bursty: the burst fallback takes the
   gain to +18 dB a frame at a time before voiced commits settle it at +15. The second talker is loud: that reception
   opens at +8 dB again, and the loud-frame guard takes it to +2 to +3 dB within four frames. It settles near +3.7 dB
