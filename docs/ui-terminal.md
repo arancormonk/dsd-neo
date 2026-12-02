@@ -686,24 +686,27 @@ The input section shows a persistent advisory line when recent input-level metri
 samples measured before demodulation. The line is advisory only; DSD-neo never changes input volume, RF gain, AGC, or
 filtering automatically.
 
-The line always shows the status the readings give, but on an RTL-SDR (USB or rtl_tcp) a `HOT` or `CLIP` reading the
-gain loop set is not a warning (issue #963). Under automatic gain the app also turns on the RTL2832U's digital AGC
-(unless `DSD_NEO_RTL_AGC=0`), which holds the samples near -12 dBFS RMS whatever the band carries, so noise alone
-reaches full scale. The rule:
+The line always shows the status the readings give, but on an RTL-SDR (USB or rtl_tcp) a `HOT` or `CLIP` reading
+measured while the RTL2832U's digital AGC is on is not a warning (issue #963). Under automatic gain the app turns that
+AGC on (unless `DSD_NEO_RTL_AGC=0`), and it holds the samples near -12 dBFS RMS whatever the band carries, so noise
+alone reaches full scale. The rule: while the digital AGC is on, neither `HOT` nor `CLIP` warns; otherwise both warn
+as before. Such a reading prints its status and readings with no advice after them, and raises no console `WARNING:`
+line or toast.
 
-- with a fixed gain, `HOT` and `CLIP` warn as before;
-- under the tuner's automatic gain alone (the digital AGC off, or test mode holding its register), `CLIP` warns and
-  `HOT` does not;
-- while the digital AGC is on, neither warns.
+Limits:
 
-A reading that does not warn prints its status and readings with no advice after them, and raises no console
-`WARNING:` line or toast. Limits: while the digital AGC is on, an overloaded front end is not warned about at all; an
-I/Q replay warns from its samples as before, whatever gain the capture ran; SoapySDR (an RTL-SDR through SoapySDR
-included), Airspy and I/Q stream levels are unchanged. When a change, or its rollback, leaves the dongle's gain state
-unknown, the level counts as a fixed gain until a later change takes; so does a direct-sampling change, since librtlsdr
-shuts the tuner down or initialises it again, until the next gain change. Over rtl_tcp the rule goes by what this
-client sent on the current connection: a server left in test mode or direct sampling by an earlier client is taken to
-be at its defaults.
+- While the digital AGC is on, an overloaded front end is not warned about, and the line can read `HOT` or `CLIP` with
+  no advice.
+- The tuner's automatic gain alone (`DSD_NEO_RTL_AGC=0`) is not looked at: it warns as a fixed gain does, so `HOT` can
+  still show on a quiet band there.
+- Direct sampling is not looked at: the rule goes by the AGC's bit in the demodulator's register alone.
+- Blocks already in flight when the gain changes can carry the other setting, so one warning can still show (and stay
+  for the usual ten seconds) right after leaving automatic gain, mostly over rtl_tcp.
+- Over rtl_tcp the rule goes by what this client sent on the current connection. The server acknowledges nothing, and
+  one left in another mode by an earlier client is taken to be at its defaults.
+- After a write of the AGC's register failed, the level warns as with a fixed gain until a later write takes.
+- An I/Q replay (whatever gain the capture ran), SoapySDR (an RTL-SDR through SoapySDR included), Airspy and network
+  I/Q warn from their samples as before.
 
 On a radio input the line follows the receiver's samples, not the decoder: when no samples have arrived for 2 seconds
 (a stalled dongle, an rtl_tcp server that went quiet) or none have arrived yet, it reads `| RF Level: No input` with no

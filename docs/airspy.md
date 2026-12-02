@@ -212,7 +212,7 @@ continues to report invalid values.
   the Airspy's limits arrive near half scale and never reach a clipping threshold.
   Neither [Signal search](signal-search.md) nor the input level meter shows Airspy
   clipping. If strong signals are near, lower the gain. The rule that leaves out an
-  RTL-SDR's HOT and CLIP warnings under automatic gain (issue #963) does not apply:
+  RTL-SDR's HOT and CLIP warnings under its digital AGC (issue #963) does not apply:
   an Airspy level warns from its samples as before.
 
 Device and rate changes reopen the receiver. Gain, AGC, and bias changes are

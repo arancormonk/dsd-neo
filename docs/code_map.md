@@ -12006,23 +12006,31 @@ Key public headers:
     more publish on the same cadence and from the same pairs as before; in a run of them only the first copies its tail
     into the history (for a shorter block that may follow), the rest leave it empty (`wb_history_take()`). Test:
     `IO_RTL_WIDEBAND_SPECTRUM`.
-  - Input level gain control (issue #963): `dsd_input_level_snapshot::gain_control` says how the gain was controlled
-    when the block was measured (`DSD_INPUT_LEVEL_GAIN_FIXED`, `_TUNER_AUTO`, `_DIGITAL_AGC`); classification ignores
-    it, and `dsd_input_level_warns()` (`runtime/input_level.c`) is the one rule every reader asks (advice, both advisory
-    formatters, the toast and console warning, app-control's recent-warning observer, Qt, the terminal row): HOT warns
-    only with a fixed gain, CLIP unless the digital AGC is in effect. `input_level_fill()` sets FIXED, so replays and
-    every non-RTL source keep warning from their samples. The RTL device publishes one atomic `level_gain_control`
-    (`rtl_level_gain_control_of()`: the digital AGC while wanted and test mode does not hold register 0x19, else the
-    tuner's automatic gain while automatic and not in direct sampling, else FIXED), stored by
-    `rtl_level_gain_control_note()` under the backend's control lock after each gain, test mode and direct sampling
-    change, a stall recovery's `rtl_usb_publish_restored()`, and an rtl_tcp handoff publish; `level_inputs_known`
-    keeps it FIXED while a failed change or rollback leaves an input unknown, while no gain change took, and after a
-    direct-sampling change until the next gain change (`rtl_level_note_direct_sampling()`: librtlsdr shuts the tuner
-    down or initialises it again, so it holds its own gain state; a stream open, a recovery and a reconnect apply gain
-    after direct sampling). The
-    sample path loads it once per block in `rtl_publish_cu8_input_level_moments()`; the stream's seqlock record
-    carries it. Over rtl_tcp it describes what was sent on the current connection. Tests: `CORE_INPUT_LEVEL`,
-    `IO_RTL_RETUNE_PREPARE`, `IO_RTL_USB_SWAP`, `IO_RTL_TCP_RECONNECT`, `APP_CONTROL_INPUT_LEVEL_VIEW`.
+  - Input level digital AGC flag (issue #963): `dsd_input_level_snapshot::digital_agc` is 1 when the block was
+    measured while the RTL2832U digital AGC was known to be on; classification ignores it, and
+    `dsd_input_level_warns()` (`runtime/input_level.c`) is the one rule every reader asks (advice, both advisory
+    formatters, the toast and console warning, app-control's recent-warning observer, Qt, the terminal row): HOT and
+    CLIP warn unless the flag is set. `input_level_fill()` sets 0, so replays and every non-RTL source keep warning from
+    their samples. The RTL device publishes one atomic `level_digital_agc`, stored by `rtl_level_note_register19()`
+    under the backend's control lock as `known && digital_agc_wanted && !testmode_on`, where `level_register19_known`
+    says whether demodulator register 0x19 on the current handle or connection holds what the record says: only after
+    a write of it by this process took there. USB: a gain change (`rtl_usb_effective_note_gain()`, known while
+    `gain_took && !gain_state_unknown`), a test-mode write that took (not while the gain state is unknown), a stall
+    recovery whose replay wrote the register (`rtl_usb_publish_restored()`). rtl_tcp: a gain or test-mode unit (each
+    carries `0x08` or `0x07`) committed on the published connection; a reconnect's replay notes what its unit carried
+    as it was built (`rtl_tcp_send_replay()`), never a reread of the record; `rtl_tcp_unpublish_locked()` clears the
+    flag, so a unit failing on the published connection reads 0 until the replay, and a setter whose connection was
+    already replaced leaves the replacement's flag alone. The reader starts on a recovered handle, or is released
+    onto a replacement connection, only after the flag for it is stored. Direct sampling and the tuner's automatic
+    gain alone are not inputs (librtlsdr's direct-sampling code never writes register 0x19). The sample path loads
+    the flag once per block in `rtl_publish_cu8_input_level_moments()`, so blocks in flight when it changes can carry
+    the other value; the stream's seqlock record carries it. Limits (user-facing in `docs/ui-terminal.md` "Input Level
+    Health"): an overloaded front end is not warned about while the digital AGC is on, and a level can read HOT or
+    CLIP with no advice; `DSD_NEO_RTL_AGC=0` warns as a fixed gain does; over rtl_tcp the flag describes what this
+    client sent on the current connection (the server acknowledges nothing, and one left in another mode by an earlier
+    client is taken to be at its defaults); after a failed write of the register it reads 0 until a later write takes.
+    Tests: `CORE_INPUT_LEVEL`, `IO_RTL_RETUNE_PREPARE`, `IO_RTL_USB_SWAP`, `IO_RTL_TCP_RECONNECT`,
+    `APP_CONTROL_INPUT_LEVEL_VIEW`.
   - Input level freshness (B6): the producer stamps every level it measures on the real-time monotonic clock
     (`updated_ms`, in place of the wall read moments finalization used to take, so no new clock read on the sample
     path). `dsd_input_level_is_stale()` (`runtime/input_level.c`, `DSD_INPUT_LEVEL_STALE_MS` = 2 s) is the one rule:
@@ -22310,10 +22318,12 @@ Qt Quick frontend (`src/ui/qt`):
   and CLIP (`monitorInputLevel`) once the run has had a reading, and the advice (`monitorInputLevelAdvice`, a recent
   warning's as `Recent: …`); the Radio sheet shows the live level under the gain controls (`radioInputLevel`). The engine's toast is unchanged. Tests:
   `UI_QT_METRICS_MODEL`, `tst_monitor_input_level.qml`, `tst_radio_input_level.qml`, `tst_a11y_paced_names.qml`.
-  Issue #963: the live alert, the measured warning ahead of the speech decision and the held warning all ask
-  `dsd_app_input_level_radio_warns()` (the snapshot's `dsd_input_level_warns()`), so a HOT or CLIP reading the gain
-  loop set shows as measured with no alert, advice or line, moves no speech, and a warning that ages out under
-  automatic gain is followed by no "RF level OK" (the reading is not OK).
+  Issue #963: the held warning is filtered in app-control (`dsd_app_input_level_recent_observe()` asks
+  `dsd_input_level_warns()` before it holds a reading), and Qt renders the slot; in the Qt readout only the live alert
+  and the measured warning ahead of the speech decision ask `dsd_app_input_level_radio_warns()`. A HOT or CLIP reading
+  the digital AGC set so shows as measured with no alert, advice or line and moves no speech. A held warning that ages
+  out on such a reading is followed by no "RF level OK" (the reading is not OK); one that ages out on a fresh OK
+  reading is, whatever the flag.
 - Monitor layout (issue #718, `qml/MonitorScreen.qml`): calls first. Top to bottom: header, hero, live strip
   (`monitorLiveStrip`: the second-slot strip, the scan controls, then Listen with its settings, each only when the
   session has them), one

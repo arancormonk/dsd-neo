@@ -303,7 +303,7 @@ shows it as `Native format: CS16 [full-scale=2048]`, and DSD-neo logs it at star
 - The input level meter counts a `CS16` sample as clipping once it reaches 99% of full scale. That catches both
   limits of every radio, also the ones whose top value sits a little below the bottom one.
 - A SoapySDR level's HOT and CLIP warn as they always have, whatever gain mode the radio runs: only the native RTL-SDR
-  and rtl_tcp inputs leave out the warnings their gain loop causes (issue #963, `docs/ui-terminal.md` "Input Level
+  and rtl_tcp inputs leave out the warnings their digital AGC causes (issue #963, `docs/ui-terminal.md` "Input Level
   Health").
 
 PlutoSDR and bladeRF send 12-bit samples with a full scale of 2048. DSD-neo used to divide them by 32768, so on
