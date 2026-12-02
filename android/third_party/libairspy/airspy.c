@@ -900,19 +900,29 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
 /* While a consumer slow to leave the application's callback finishes, the
  * stop drains the cancelled transfers on its own thread, within the same
  * deadline and late window, so what comes back meanwhile is taken however
- * long the consumer takes; the consumer is still joined afterwards. */
-static void drain_while_consumer_runs(airspy_device_t* device, long long deadline)
+ * long the consumer takes; the consumer is still joined afterwards. If the
+ * window ends with a transfer still out, the drain is decided there: the
+ * device is wedged and kept, and nothing that completes after the window
+ * reopens that. Returns AIRSPY_ERROR_WEDGED when it decided so. */
+static int drain_while_consumer_runs(airspy_device_t* device, long long deadline)
 {
 	struct timeval timeout;
 	long long left, now;
 	long long late_end = deadline + AIRSPY_DRAIN_LATE_MS;
+	int result = AIRSPY_SUCCESS;
 
 	while (!shared_load(&device->consumer_done))
 	{
-		now = airspy_now_ms();
-		if ((shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0) &&
-			!device_wedged(device) && now < late_end)
+		if (result == AIRSPY_SUCCESS &&
+			(shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0))
 		{
+			now = airspy_now_ms();
+			if (device_wedged(device) || now >= late_end)
+			{
+				airspy_keep(device, "the transfer drain");
+				result = AIRSPY_ERROR_WEDGED;
+				continue;
+			}
 			left = deadline - now;
 			if (left < 1)
 			{
@@ -937,6 +947,7 @@ static void drain_while_consumer_runs(airspy_device_t* device, long long deadlin
 			airspy_sleep_ms();
 		}
 	}
+	return result;
 }
 
 static int kill_io_threads(airspy_device_t* device)
@@ -964,12 +975,23 @@ static int kill_io_threads(airspy_device_t* device)
 		        device->transfer_thread_running = false;
 		}
 		if (device->consumer_thread_running && io_consumer_device != device) {
-		    drain_while_consumer_runs(device, deadline);
+		    result = drain_while_consumer_runs(device, deadline);
 		    if (pthread_join(device->consumer_thread, NULL) == 0)
 		        device->consumer_thread_running = false;
 		}
 
-		result = wait_for_transfers(device, deadline);
+		/* a drain decided while the consumer ran is not reopened */
+		if (result == AIRSPY_ERROR_WEDGED)
+		{
+			while (shared_load(&device->callbacks_active) > 0)
+			{
+				airspy_sleep_ms();
+			}
+		}
+		else
+		{
+			result = wait_for_transfers(device, deadline);
+		}
 	}
 
 	return result;
@@ -1761,6 +1783,20 @@ int airspy_list_devices(uint64_t *serials, int count)
 	int ADDCALL airspy_stop_rx(airspy_device_t* device)
 	{
 		int result1, result2;
+
+		/* From the stream's own threads (a sample callback) a stop only
+		 * asks the stream to end, as a callback returning nonzero does:
+		 * no joins and no change of ownership. Teardown belongs to a stop
+		 * or close from another thread, which joins both threads and
+		 * returns only once the consumer has exited. */
+		if (on_io_thread(device))
+		{
+			shared_store(&device->streaming, false);
+			pthread_mutex_lock(&device->consumer_mp);
+			pthread_cond_signal(&device->consumer_cv);
+			pthread_mutex_unlock(&device->consumer_mp);
+			return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_SUCCESS;
+		}
 
 		shared_store(&device->stop_requested, true);
 		result1 = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);

@@ -158,7 +158,9 @@ extern ADDAPI int ADDCALL airspy_is_streaming(struct airspy_device* device);
  * AIRSPY_ERROR_WEDGED in preference to any other error. Called from the
  * stream's own threads (a sample callback), airspy_start_rx(),
  * airspy_set_packing(), the conversion filter setters and airspy_close()
- * return AIRSPY_ERROR_BUSY instead of reaping the stream they run in. Its memory, libusb
+ * return AIRSPY_ERROR_BUSY instead of reaping the stream they run in, and
+ * airspy_stop_rx() only asks the stream to end; a stop or close from another
+ * thread then tears it down, returning once the consumer has exited. Its memory, libusb
  * handle and context are kept for the life of the process: airspy_close()
  * returns AIRSPY_ERROR_WEDGED without freeing it (the pointer stays valid for
  * this query), and so does an open that wedged, keeping the device it never

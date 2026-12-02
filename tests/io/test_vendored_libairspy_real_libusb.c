@@ -90,7 +90,10 @@ static int g_samples;
 static int g_pause_at; /* the callback blocks at this count until released; 0: never */
 static int g_paused;
 static int g_release;
-static int g_calls_from_callback; /* the paused callback, once released, calls the library itself */
+static int g_calls_from_callback; /* the paused callback, once released, calls the library itself (2: a stop only) */
+static int g_callback_stop_rc = 1;
+static long long g_callback_stop_ms;
+static int g_callback_finished;
 static int g_callback_rc[6];
 static int g_callback_done;
 
@@ -113,7 +116,16 @@ on_samples(airspy_transfer* transfer) {
         from_callback = g_calls_from_callback;
     }
     pthread_mutex_unlock(&g_mu);
-    if (from_callback) {
+    if (from_callback == 2) {
+        /* the application stops the stream from its own sample callback */
+        const long long start = now_ms();
+        const int rc = airspy_stop_rx(transfer->device);
+        const long long took = now_ms() - start;
+        pthread_mutex_lock(&g_mu);
+        g_callback_stop_rc = rc;
+        g_callback_stop_ms = took;
+        pthread_mutex_unlock(&g_mu);
+    } else if (from_callback) {
         /* the application calls the library from its own sample callback, on the consumer thread */
         int rc[6];
         rc[0] = airspy_set_conversion_filter_float32(transfer->device, kFilterFloat, 3);
@@ -126,6 +138,11 @@ on_samples(airspy_transfer* transfer) {
         DSD_MEMCPY(g_callback_rc, rc, sizeof(rc));
         g_callback_done = 1;
         pthread_cond_broadcast(&g_cv);
+        pthread_mutex_unlock(&g_mu);
+    }
+    if (from_callback) {
+        pthread_mutex_lock(&g_mu);
+        g_callback_finished = 1; /* the callback's last step */
         pthread_mutex_unlock(&g_mu);
     }
     return 0;
@@ -179,6 +196,9 @@ open_case(const char* name) {
     g_release = 0;
     g_calls_from_callback = 0;
     g_callback_done = 0;
+    g_callback_stop_rc = 1;
+    g_callback_stop_ms = 0;
+    g_callback_finished = 0;
     pthread_mutex_unlock(&g_mu);
     struct airspy_device* dev = NULL;
     const int rc = airspy_open_sn(&dev, kSerial);
@@ -305,6 +325,7 @@ struct call {
     int rc;
     int done;
     long long took_ms;
+    int callback_finished_at_return; /* a stop: whether the sample callback had finished when it returned */
 };
 
 static void*
@@ -323,6 +344,7 @@ stop_main(void* arg) {
     pthread_mutex_lock(&g_mu);
     call->rc = rc;
     call->done = 1;
+    call->callback_finished_at_return = g_callback_finished;
     pthread_mutex_unlock(&g_mu);
     return NULL;
 }
@@ -345,7 +367,7 @@ lost_control_with_paused_consumer(void) {
     pthread_mutex_unlock(&g_mu);
 
     tb_control_rule(AIRSPY_SET_FREQ, -1, -1, 0, TB_LOSE, 0);
-    struct call control = {dev, 0, 0, 0};
+    struct call control = {dev, 0, 0, 0, 0};
     pthread_t controller;
     if (pthread_create(&controller, NULL, set_freq_main, &control) != 0) {
         abort();
@@ -355,7 +377,7 @@ lost_control_with_paused_consumer(void) {
     expect(name, control.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
     expect(name, airspy_is_wedged(dev) == 1, "the device is wedged");
 
-    struct call stop = {dev, 0, 0, 0};
+    struct call stop = {dev, 0, 0, 0, 0};
     pthread_t stopper;
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
@@ -388,7 +410,7 @@ slow_consumer_lost_completion(void) {
     pthread_mutex_unlock(&g_mu);
     transfers_out();
     tb_lose_next_bulk_cancels(1);
-    struct call stop = {dev, 0, 0, 0};
+    struct call stop = {dev, 0, 0, 0, 0};
     const long long start = now_ms();
     pthread_t stopper;
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
@@ -423,7 +445,7 @@ slow_consumer_past_deadline(int past_window) {
         pthread_cond_wait(&g_cv, &g_mu);
     }
     pthread_mutex_unlock(&g_mu);
-    struct call stop = {dev, 0, 0, 0};
+    struct call stop = {dev, 0, 0, 0, 0};
     pthread_t stopper;
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
@@ -561,6 +583,96 @@ calls_from_the_sample_callback(void) {
     expect(name, counts.releases == 1 && counts.closes == 1, "interface released and handle closed");
 }
 
+/* A stop from the sample callback, and a stop from another thread, in both orders. A stop from the stream's own thread
+ * only asks the stream to end and returns at once; the other thread's stop owns the teardown and returns only once
+ * the consumer has left the callback and exited. In the second order the other stop is still joining the transfer
+ * thread (held in an event pass) when the callback stops. */
+static void
+stop_from_callback_and_another_thread(int external_first) {
+    const char* name = external_first ? "stop_from_callback_and_another_thread (other thread first)"
+                                      : "stop_from_callback_and_another_thread (callback first)";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    g_calls_from_callback = 2;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    struct call stop = {dev, 1, 0, 0, 0};
+    pthread_t stopper;
+    if (external_first) {
+        tb_delay_events_after_next_bulk_cancel(400); /* the transfer thread's next pass, which the stop joins */
+        if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+            abort();
+        }
+        dsd_sleep_us(100000);
+        release_consumer();
+    } else {
+        release_consumer();
+        const long long deadline = now_ms() + kWaitMs;
+        for (;;) {
+            pthread_mutex_lock(&g_mu);
+            const int finished = g_callback_finished;
+            pthread_mutex_unlock(&g_mu);
+            if (finished || now_ms() > deadline) {
+                break;
+            }
+            dsd_sleep_us(1000);
+        }
+        if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+            abort();
+        }
+    }
+    (void)pthread_join(stopper, NULL);
+    pthread_mutex_lock(&g_mu);
+    const int callback_rc = g_callback_stop_rc;
+    const long long callback_ms = g_callback_stop_ms;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, callback_rc == AIRSPY_SUCCESS, "the callback's stop succeeds");
+    expect(name, callback_ms < 200, "and returns at once: it joins nothing");
+    expect(name, stop.rc == AIRSPY_SUCCESS, "the other thread's stop succeeds");
+    expect(name, stop.callback_finished_at_return, "and returns only once the callback has finished");
+    const int count = samples();
+    dsd_sleep_us(100000);
+    expect(name, samples() == count, "no sample callback after the stop");
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
+}
+
+/* The consumer is held past the drain's deadline and late window with one cancelled transfer still out; it comes back
+ * only after the window, before the consumer returns. The drain was decided at the end of the window: the stop
+ * returns the wedge, and the late completion does not reopen it. */
+static void
+completion_after_window_stays_wedged(void) {
+    const char* name = "completion_after_window_stays_wedged";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    transfers_out();
+    tb_hold_next_bulk_cancels(1);
+    struct call stop = {dev, 1, 0, 0, 0};
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+        abort();
+    }
+    dsd_sleep_us((uint64_t)(kDrainMs + kLateMs + 300) * 1000U);
+    tb_release_held(); /* the held cancellation comes back now, after the window */
+    dsd_sleep_us(100000);
+    release_consumer();
+    (void)pthread_join(stopper, NULL);
+    expect_wedged(name, dev, stop.rc, "the stop returns the wedge decided at the window");
+}
+
 /* A control of the open is lost: the firmware's sample rate read, or (by serial) the serial string read. The open
  * returns AIRSPY_ERROR_WEDGED, leaves the device pointer NULL and keeps the device: no interface release or handle
  * close. */
@@ -601,6 +713,9 @@ main(void) {
     slow_consumer_past_deadline(0);
     slow_consumer_past_deadline(1);
     calls_from_the_sample_callback();
+    stop_from_callback_and_another_thread(0);
+    stop_from_callback_and_another_thread(1);
+    completion_after_window_stays_wedged();
     filter_change_joins_ended_stream(0);
     filter_change_joins_ended_stream(1);
     urb_backlog_past_deadline(0);
