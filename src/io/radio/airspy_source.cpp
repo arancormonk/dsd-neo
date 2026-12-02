@@ -144,6 +144,10 @@ checked(int result, const char* operation) {
     return result;
 }
 
+/* The source whose sample callback this thread runs (receive()): libairspy's own stream thread. A close from there is
+ * refused (airspy_source_close()), as the SDK's is. */
+static thread_local const airspy_source* t_callback_source = nullptr;
+
 static int
 receive(airspy_transfer* transfer) {
     if (!transfer || !transfer->ctx) {
@@ -156,8 +160,11 @@ receive(airspy_transfer* transfer) {
     // Only a payload of samples is progress, counted before anything downstream may discard it (#782).
     s->progress.fetch_add(1, std::memory_order_relaxed);
     s->drops.fetch_add(transfer->dropped_samples, std::memory_order_relaxed);
+    const airspy_source* const outer = t_callback_source;
+    t_callback_source = s;
     s->callback(s->context, static_cast<const float*>(transfer->samples), (size_t)transfer->sample_count,
                 transfer->dropped_samples);
+    t_callback_source = outer;
     return 0;
 }
 
@@ -418,6 +425,13 @@ airspy_source_close(airspy_source* s) {
     if (!s) {
         return;
     }
+    /* From the source's own sample callback, libairspy's stream thread: its close would neither join nor free the
+     * device there (AIRSPY_ERROR_BUSY), so nothing is stopped, closed or released, the descriptor included. No caller
+     * closes from there (the callback only fills the input ring); the owner closes from its own thread. */
+    if (t_callback_source == s) {
+        LOG_ERROR("Airspy: a close from the stream's own sample callback is refused; the source stays open\n");
+        return;
+    }
     if (s->device) {
         (void)airspy_source_stop(s);
         /* A retired device takes no more USB writes: libairspy keeps it as it is, bias tee included. */
@@ -425,13 +439,18 @@ airspy_source_close(airspy_source* s) {
             (void)airspy_set_rf_bias(s->device, 0);
             (void)note_wedge(s, "its bias tee was turned off");
         }
+        const int close_rc = airspy_close(s->device);
+        /* A close libairspy refused as one from its own stream thread kept the device as it is: the source keeps it
+         * and its descriptor, never released while the SDK still wraps it. */
+        if (close_rc == AIRSPY_ERROR_BUSY) {
+            LOG_ERROR("Airspy: the device could not be closed (busy); the source keeps it\n");
+            return;
+        }
 #ifdef AIRSPY_HAS_WEDGE_QUERY
         /* libairspy keeps a device it finds wedged while it closes, and says so (#963 D5): the pointer stays valid. */
-        if (airspy_close(s->device) == AIRSPY_ERROR_WEDGED) {
+        if (close_rc == AIRSPY_ERROR_WEDGED) {
             (void)note_wedge(s, "it was closed");
         }
-#else
-        (void)airspy_close(s->device);
 #endif
     }
 #ifdef AIRSPY_SOURCE_OPENS_FD

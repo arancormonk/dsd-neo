@@ -24,6 +24,7 @@ int stops;
 int closes;
 int opens;
 int failure;
+int close_busy;
 uint32_t frequency;
 uint32_t rate;
 uint64_t selected;
@@ -129,6 +130,9 @@ airspy_is_wedged(airspy_device*) {
 int
 airspy_close(airspy_device*) {
     ++closes;
+    if (close_busy) {
+        return AIRSPY_ERROR_BUSY;
+    }
     device_open = false;
     streaming = false;
     if (wedge_at == WEDGE_CLOSE) {

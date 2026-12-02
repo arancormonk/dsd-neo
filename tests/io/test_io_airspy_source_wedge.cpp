@@ -310,6 +310,62 @@ test_configure_wedge_reports_the_timeout() {
     dsd_input_failure_clear();
 }
 
+/* A close from the source's own sample callback (libairspy's stream thread) is refused before anything is released:
+ * nothing stopped or closed, the descriptor still held, the source still streaming; the owner then closes it from its
+ * own thread. A close the SDK answers busy keeps the device and the descriptor too. */
+airspy_source* g_closing_source = nullptr;
+
+void
+close_from_callback(void* context, const float* samples, size_t count, uint64_t dropped) {
+    (void)context;
+    (void)samples;
+    (void)count;
+    (void)dropped;
+    airspy_source_close(g_closing_source);
+}
+
+void
+test_close_from_the_callback_is_refused() {
+    wedge_at = WEDGE_NONE;
+    wedged = false;
+    failure = 0;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_set_fd(kFd) == 0);
+#endif
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    airspy_source* s = airspy_source_open(&cfg, close_from_callback, nullptr);
+    CHECK(s != nullptr);
+    g_closing_source = s;
+    CHECK(airspy_source_start(s) == 0);
+    (void)errors_take();
+    const int closed = closes;
+    const int stopped = stops;
+    const float samples[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+    CHECK(deliver(samples, 2));
+    CHECK(closes == closed && stops == stopped && streaming && airspy_source_running(s));
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == kFd);
+#endif
+    std::vector<std::string> errors = errors_take();
+    CHECK(errors.size() == 1U && errors[0].find("sample callback") != std::string::npos);
+    /* The SDK answers busy: the source keeps the device and its descriptor. */
+    close_busy = 1;
+    airspy_source_close(s);
+    close_busy = 0;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == kFd);
+#endif
+    errors = errors_take();
+    CHECK(errors.size() == 1U && errors[0].find("busy") != std::string::npos);
+    g_closing_source = nullptr;
+    airspy_source_close(s);
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == -1);
+#endif
+    CHECK(errors_take().empty());
+}
+
 /* A wedge libairspy first meets inside its close: the close reports it and keeps the device; the adapter records it
  * once, after the healthy bias-tee write, and retires the connection before the held marker clears. */
 void
@@ -452,6 +508,7 @@ main() {
     test_controls_cleanup_stop_finds_a_wedge();
     test_failed_start_reports_a_wedge();
     test_configure_wedge_reports_the_timeout();
+    test_close_from_the_callback_is_refused();
     test_healthy_close();
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
     test_open_reports_wedge();
