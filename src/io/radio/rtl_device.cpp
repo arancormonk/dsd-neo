@@ -12913,6 +12913,12 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
     if (dev && dev->backend == RTL_BACKEND_USB) {
         /* thread_started changes only under the lifecycle lock, which a recovery holds while it swaps the reader. */
         rtl_usb_lifecycle_lock(dev);
+        /* A receiver whose wedge is recorded (a Stop found it, say) starts no session (#963 D5): before the stop's latch
+         * is cleared or any thread starts, as librtlsdr would only refuse its read later. */
+        if (dev->usb_wedged.load(std::memory_order_acquire)) {
+            rtl_usb_lifecycle_unlock(dev);
+            return -ETIMEDOUT;
+        }
         int r = -1;
         if (!dev->thread_started) {
             dev->buf_len = buf_len;
@@ -12933,6 +12939,10 @@ rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len) {
     }
     if (!dev || dev->thread_started) {
         return -1;
+    }
+    /* A retired Airspy starts no session either (#963 D5). */
+    if (rtl_device_receiver_wedged(dev)) {
+        return -ETIMEDOUT;
     }
     dev->buf_len = buf_len;
     rtl_reset_capture_state_on_stream_boundary(dev);

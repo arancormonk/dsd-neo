@@ -685,7 +685,8 @@ int rtl_device_reset_buffer(struct rtl_device* dev);
  *
  * @param dev RTL-SDR device handle.
  * @param buf_len Buffer length for async read.
- * @return 0 on success, negative on failure.
+ * @return 0 on success, -ETIMEDOUT for a receiver that stopped completing USB transfers (#963; nothing starts and an
+ * earlier stop's latch stays), other negative values on failure.
  */
 int rtl_device_start_async(struct rtl_device* dev, uint32_t buf_len);
 

@@ -748,6 +748,27 @@ test_restart_then_wedge_is_the_receivers(void) {
 
 /* ---- D5 ---- */
 
+/* A start after a Stop found the receiver wedged: refused with the receiver's timeout, before the Stop's latch is
+ * cleared or any thread starts (librtlsdr would only refuse its read later). */
+void
+test_start_after_a_stop_found_the_wedge(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    rtl_device_test_usb_dongle_wedge(1);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    expect_one_wedge_line("its transfers did not come back");
+    const unsigned int returns = rtl_device_test_usb_reader_returns();
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == -ETIMEDOUT);
+    const rtl_device_test_usb_swap_state st = swap_state(r);
+    assert(st.stop_requested == 1 && st.thread_started == 0 && st.reader_running == 0 && st.running == 0);
+    assert(rtl_device_test_usb_reader_returns() == returns);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
+    assert(errors_take().empty());
+    rig_close(r);
+}
+
 /* The reported case: the user's Stop finds the receiver wedged. The wedge is recorded before the reader's return is
  * left alone as a stop's: one line, the connection retired and owing a reset, the session ended by the Stop (not as
  * the receiver's). The close makes no USB write to the retired handle, and only then hands the descriptor back. The
@@ -1220,6 +1241,7 @@ main(void) {
     test_latch_inside_the_replay_stops_its_steps();
     test_restart_then_wedge_is_the_receivers();
     test_user_stop_finds_a_wedge();
+    test_start_after_a_stop_found_the_wedge();
     test_bulk_wedge_ends_the_session();
     test_control_wedge_ends_the_session();
     test_wedged_receiver_takes_no_control();

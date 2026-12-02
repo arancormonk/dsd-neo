@@ -11175,7 +11175,12 @@ stream_open_start_io_pipeline(const dsd_opts* opts, RadioSourceKind source_kind)
     /* A fixed source has no buffer to reset and records no capture (stream_open_validate_source_selection()). */
     const int capture = !radio_source_has_fixed_tuning(source_kind);
     if (capture) {
-        (void)rtl_device_reset_buffer(rtl_device_handle);
+        /* A device that takes no more writes (#963: a stop latched, or the receiver retired) fails the start here,
+           before the capture writer opens; any other reset failure is the device's to recover from. */
+        const int reset_rc = rtl_device_reset_buffer(rtl_device_handle);
+        if (capture_control_ended(reset_rc)) {
+            return reset_rc;
+        }
         if (stream_open_capture_writer(opts, source_kind) != 0) {
             stream_abort_capture_writer();
             return -1;
