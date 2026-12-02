@@ -1182,8 +1182,11 @@ sds_read_udh(tetra_bit_reader* r, sds_udh* h) {
  * not guessed at. */
 static int
 sds_decode_udh_text(tetra_bit_reader* r, const sds_udh* h, tetra_sds_app* app) {
-    app->udh_octets = (uint8_t)(1u + h->length);
+    app->udh_octets = (uint16_t)(1u + h->length);
     if (h->coding == SDS_CODING_GSM7 && (1u + h->length) % 7u != 0u) {
+        if (tetra_bits_left(r) % 8 != 0) {
+            return 0; /* either reading packs the septets into whole octets */
+        }
         app->coding = h->coding;
         app->content = TETRA_SDS_CONTENT_UDH_7BIT;
         return 1;
@@ -1191,44 +1194,61 @@ sds_decode_udh_text(tetra_bit_reader* r, const sds_udh* h, tetra_sds_app* app) {
     return sds_decode_text_body(r, h->coding, app);
 }
 
+/* Whether the text after a user data header fills whole characters of coding scheme @p coding: 16-bit units of
+ * UCS-2, octets of an 8-bit alphabet and of 7-bit text (clause 29.5.4.2 packs its septets into octets). A scheme with
+ * no decoder here is not checked. */
+static int
+sds_udh_text_fits(const tetra_bit_reader* r, unsigned coding) {
+    const int left = tetra_bits_left(r);
+    if (coding == SDS_CODING_UTF16) {
+        return left % 16 == 0;
+    }
+    if (coding == SDS_CODING_GSM7 || tetra_sds_charset_known(coding)) {
+        return left % 8 == 0;
+    }
+    return 1;
+}
+
 /* A message with a user data header (PID 138). The header is walked whole and decided once: one that overruns or
- * leaves an octet over is malformed, and one holding any element besides the concatenation ones is not decoded (such an
- * element can make the payload something other than text: an application port, WCMP, compression, a national language
- * table); both are named. A valid concatenation element of more than one part makes the message a part, whose text is
- * read only once every part is there (@p nested: inside a message concatenated with PID 12 or 140, where it is named,
- * never reassembled again). A total of 0, or a sequence number of 0 or above the total, makes the element ignored (TS
- * 123 040 9.2.3.24.1, clause 29.5.11.8): a single message, like 1 of 1. */
+ * leaves an octet over is malformed and named. A valid concatenation element of more than one part makes the message a
+ * part, whatever else the header holds: its text is checked to fill whole characters now and decoded only once every
+ * part is there, and a segment that differs from one already held under its number discards the message
+ * (sds_concat_store_part()). Inside a message concatenated with PID 12 or 140 (@p nested) such a part is named, never
+ * reassembled again. A header holding any element besides the concatenation ones is not decoded (such an element can
+ * make the payload something other than text: an application port, WCMP, compression, a national language table) and
+ * names the message. A total of 0, or a sequence number of 0 or above the total, makes the element ignored (TS 123 040
+ * 9.2.3.24.1, clause 29.5.11.8): a single message, like 1 of 1. */
 static int
 sds_decode_udh(tetra_bit_reader* r, int nested, tetra_sds_app* app) {
     sds_udh h;
     if (!sds_read_udh(r, &h)) {
         return 0;
     }
-    app->udh_octets = (uint8_t)(1u + h.length);
+    app->udh_octets = (uint16_t)(1u + h.length);
     app->coding = h.coding;
     if (h.malformed) {
         app->content = TETRA_SDS_CONTENT_UDH_MALFORMED;
         return 1;
+    }
+    const int part = h.concat && h.total >= 2u && h.sequence != 0u && h.sequence <= h.total;
+    if (part && !nested) {
+        app->content = TETRA_SDS_CONTENT_UDH_PART;
+        app->udh_reference = h.reference;
+        app->udh_wide = h.wide;
+        app->udh_total = h.total;
+        app->udh_sequence = h.sequence;
+        return h.other_ie_seen || sds_udh_text_fits(r, h.coding);
     }
     if (h.other_ie_seen) {
         app->content = TETRA_SDS_CONTENT_UDH_IE;
         app->udh_ie = h.other_ie;
         return 1;
     }
-    if (!h.concat || h.total < 2u || h.sequence == 0u || h.sequence > h.total) {
-        return sds_decode_udh_text(r, &h, app);
-    }
-    if (nested) {
+    if (part) {
         app->content = TETRA_SDS_CONTENT_UDH_NESTED;
         return 1;
     }
-    const int ok = sds_decode_udh_text(r, &h, app); /* the part's own text, to find a malformed one now */
-    app->content = TETRA_SDS_CONTENT_UDH_PART;
-    app->udh_reference = h.reference;
-    app->udh_wide = h.wide;
-    app->udh_total = h.total;
-    app->udh_sequence = h.sequence;
-    return ok;
+    return sds_decode_udh_text(r, &h, app);
 }
 
 /* The application SDU under protocol identifier @p pid, from @p r to its end: text (PIDs 2, 9, 130, 137), a LIP PDU
@@ -1271,6 +1291,7 @@ typedef struct {
     uint16_t part_bits[255];    /* each part's length, in sequence order, when complete (the user data header
                                    segments are decoded one by one) */
     uint16_t assembled_pid;     /* the payload PID part 1 named (16 bits when extended); 138 for a user data header */
+    uint8_t pid_known;          /* ...once part 1 has arrived */
     uint16_t reference;         /* this part's concatenation reference, total and number, as received (the decoded */
     uint8_t total;              /* message replaces the part's own fields when it completes) */
     uint8_t sequence;
@@ -1561,6 +1582,8 @@ sds_concat_submit(const mle_ctx* ctx, const sds_concat_part* part, sds_concat_st
     c->updated_ms = now_ms;
     const int result = sds_concat_store_part(c, part);
     status->received = c->received_count;
+    status->assembled_pid = c->payload_pid;
+    status->pid_known = c->payload_pid_known;
     if (result != SDS_CONCAT_PENDING || c->received_count != c->total || !c->payload_pid_known) {
         return result;
     }
@@ -1734,9 +1757,11 @@ sds_decode_user_data(tetra_bit_reader* ud, tetra_sds_data* d) {
 #define SDS_T3_DM_MS_ADDRESS   6u
 
 /* The CMCE external subscriber number (clause 14.8.20), which amends the calling party: as many digits of table 14.59
- * as the element's length over four, with no count octet and no dummy digit (unlike sds_read_external_number()). */
+ * as the element's length over four, with no count octet and no dummy digit (unlike sds_read_external_number()). An
+ * element that occurs again must name the same number: two numbers leave the calling party unknown. */
 static void
 sds_read_cmce_external_number(tetra_bit_reader* r, uint32_t length, tetra_sds_data* d) {
+    char number[sizeof d->external];
     const uint32_t digits = length / 4u;
     if (length % 4u != 0u || digits > 24u) {
         bits_reject(r);
@@ -1748,30 +1773,41 @@ sds_read_cmce_external_number(tetra_bit_reader* r, uint32_t length, tetra_sds_da
             bits_reject(r);
             return;
         }
-        d->external[i] = k_sds_digits[value];
+        number[i] = k_sds_digits[value];
     }
-    d->external[digits] = '\0';
+    number[digits] = '\0';
+    if (!tetra_bits_ok(r) || (d->external_valid && strcmp(d->external, number) != 0)) {
+        bits_reject(r);
+        return;
+    }
+    DSD_MEMCPY(d->external, number, digits + 1u);
     d->external_valid = 1;
 }
 
 /* The DM-MS address (EN 300 396-5 tables B.19 and B.20), the destination behind a DM gateway: its type bit, the SSI
- * and, for a TSI, the extension; 25 or 49 bits. */
+ * and, for a TSI, the extension; 25 or 49 bits. An element that occurs again must name the same address. */
 static void
 sds_read_dmms_address(tetra_bit_reader* r, uint32_t length, tetra_sds_data* d) {
-    d->dmms_tsi = (uint8_t)tetra_bits_read(r, 1);
-    if (length != (d->dmms_tsi ? 49u : 25u)) {
+    const uint8_t tsi = (uint8_t)tetra_bits_read(r, 1);
+    if (length != (tsi ? 49u : 25u)) {
         bits_reject(r);
         return;
     }
-    d->dmms_ssi = tetra_bits_read(r, 24);
-    if (d->dmms_tsi) {
-        d->dmms_extension = tetra_bits_read(r, 24);
+    const uint32_t ssi = tetra_bits_read(r, 24);
+    const uint32_t extension = tsi ? tetra_bits_read(r, 24) : 0u;
+    if (!tetra_bits_ok(r)
+        || (d->dmms_valid && (d->dmms_tsi != tsi || d->dmms_ssi != ssi || d->dmms_extension != extension))) {
+        bits_reject(r);
+        return;
     }
+    d->dmms_tsi = tsi;
+    d->dmms_ssi = ssi;
+    d->dmms_extension = extension;
     d->dmms_valid = 1;
 }
 
 /* The type-3 elements after the user data (Annex E.1.1: an M-bit, the identifier, an 11-bit length, the element): the
- * external subscriber number and the DM-MS address are read (the first of each), the others skipped. An element
+ * external subscriber number and the DM-MS address are read, every time they occur, the others skipped. An element
  * whose content does not fill its length exactly is malformed. */
 static void
 sds_read_type3(tetra_bit_reader* r, tetra_sds_data* d) {
@@ -1783,9 +1819,9 @@ sds_read_type3(tetra_bit_reader* r, tetra_sds_data* d) {
             return;
         }
         const int end = r->pos + (int)length;
-        if (id == SDS_T3_EXTERNAL_NUMBER && !d->external_valid) {
+        if (id == SDS_T3_EXTERNAL_NUMBER) {
             sds_read_cmce_external_number(r, length, d);
-        } else if (id == SDS_T3_DM_MS_ADDRESS && !d->dmms_valid) {
+        } else if (id == SDS_T3_DM_MS_ADDRESS) {
             sds_read_dmms_address(r, length, d);
         } else {
             (void)tetra_bits_skip(r, (int)length);
@@ -1835,11 +1871,21 @@ sds_decode_data(tetra_bit_reader* r, tetra_sds_data* d) {
     return 1;
 }
 
-/* D-STATUS (table 14.14): calling party and pre-coded status. */
+/* What every D-STATUS holds after its calling party address: the pre-coded status and the O-bit (table 14.14). */
+#define SDS_STATUS_MIN_REST_BITS (16 + 1)
+
+/* D-STATUS (table 14.14): calling party and pre-coded status. A reserved calling party type leaves the status at an
+ * unknown place: the PDU decodes as far as that type, as a D-SDS-DATA does (sds_decode_data()). */
 static int
 sds_decode_status(tetra_bit_reader* r, tetra_cmce_status* st) {
     st->calling.type = (uint8_t)tetra_bits_read(r, 2);
+    if (!tetra_bits_ok(r)) {
+        return 0;
+    }
     cmce_read_party_address(r, &st->calling);
+    if (st->calling.reserved_type) {
+        return tetra_bits_left(r) >= SDS_STATUS_MIN_REST_BITS;
+    }
     st->status = (uint16_t)tetra_bits_read(r, 16);
     if (tetra_bits_present(r)) { /* no type-2 elements: type-3 elements follow at once */
         (void)tetra_bits_skip_type34(r);
@@ -1935,8 +1981,8 @@ sds_concat_part_of(const mle_ctx* ctx, const tetra_sds_data* d, sds_concat_part*
 
 /* The text of a complete message concatenated by its user data header: each segment decoded on its own (its own
  * coding scheme, its own padding) and the texts joined in sequence order into one budget. A segment that cannot be
- * shown (a coding scheme with no decoder, 7-bit text after an ambiguous header) names the whole message and no partial
- * text is kept. 0 when a segment is malformed. */
+ * shown (another header element, a coding scheme with no decoder, 7-bit text after an ambiguous header) names the
+ * whole message and no partial text is kept. 0 when a segment is malformed. */
 static int
 sds_decode_udh_assembled(const sds_concat_status* concat, tetra_sds_app* app) {
     int pos = 0;
@@ -1946,7 +1992,18 @@ sds_decode_udh_assembled(const sds_concat_status* concat, tetra_sds_app* app) {
         tetra_bit_reader seg = tetra_bits_reader(concat->assembled, pos + concat->part_bits[i], pos);
         pos += concat->part_bits[i];
         sds_udh h;
-        if (!sds_read_udh(&seg, &h) || !sds_decode_udh_text(&seg, &h, app)) {
+        if (!sds_read_udh(&seg, &h)) {
+            return 0;
+        }
+        if (h.other_ie_seen) {
+            DSD_MEMSET(&app->text, 0, sizeof app->text);
+            app->coding = h.coding;
+            app->udh_octets = (uint16_t)(1u + h.length);
+            app->udh_ie = h.other_ie;
+            app->content = TETRA_SDS_CONTENT_UDH_IE;
+            return 1;
+        }
+        if (!sds_decode_udh_text(&seg, &h, app)) {
             return 0;
         }
         if (app->content != TETRA_SDS_CONTENT_TEXT) {
@@ -2018,7 +2075,7 @@ sds_line_add(sds_line* l, const char* fmt, ...) {
     }
 }
 
-/* The progress of a concatenation part. */
+/* The progress of a concatenation part, with the payload PID once part 1 has named it. */
 static void
 sds_report_concat(const mle_ctx* ctx, const tetra_sds_data* d, const sds_concat_status* concat) {
     char line[256];
@@ -2027,9 +2084,9 @@ sds_report_concat(const mle_ctx* ctx, const tetra_sds_data* d, const sds_concat_
     sds_line_add(&l, "[TETRA SDS CONCAT] CC=%d src_SSI=%u PID=%u", ctx->cc, d->calling.ssi, (unsigned)d->pid);
     if (concat->scheme == SDS_SCHEME_UDH8 || concat->scheme == SDS_SCHEME_UDH16) {
         sds_line_add(&l, " UDH=%s", concat->scheme == SDS_SCHEME_UDH16 ? "16-bit" : "8-bit");
-    } else if (d->concat.payload_pid >= 0) {
-        sds_line_add(&l, d->concat.payload_pid > 0xFF ? " payload_PID=0x%04X" : " payload_PID=%u",
-                     (unsigned)d->concat.payload_pid);
+    } else if (concat->pid_known || d->concat.payload_pid >= 0) {
+        const unsigned pid = concat->pid_known ? concat->assembled_pid : (unsigned)d->concat.payload_pid;
+        sds_line_add(&l, pid > 0xFFu ? " payload_PID=0x%04X" : " payload_PID=%u", pid);
     }
     sds_line_add(&l, " ref=%u part=%u/%u", (unsigned)concat->reference, (unsigned)concat->sequence,
                  (unsigned)concat->total);
@@ -2153,6 +2210,9 @@ sds_lip_decode(const mle_ctx* ctx, const tetra_sds_data* d, const uint8_t* bits,
     }
 }
 
+static void sds_notice_parties(sds_line* l, const tetra_sds_data* d, uint32_t dst);
+static void sds_notice_forward(sds_line* l, const tetra_sds_tl* tl);
+
 /* A LIP message: printed, with its position only when admitted; the admitted record goes with the message's data
  * notice into the event history (staged right before it), and to the location file. */
 static void
@@ -2179,9 +2239,12 @@ sds_lip_report(const mle_ctx* ctx, const tetra_sds_data* d, const uint8_t* bits,
         DSD_FPRINTF(stderr, "[TETRA SDS LIP] CC=%d src_SSI=%u dst_SSI=%u %s\n", ctx->cc, d->calling.ssi, (unsigned)dst,
                     lip.what);
     }
-    char notice[128];
-    DSD_SNPRINTF(notice, sizeof notice, "SDS SRC: %u; TGT: %u; LIP: %s;", (unsigned)d->calling.ssi, (unsigned)dst,
-                 lip.what);
+    char notice[SDS_NOTICE_MAX];
+    sds_line l = {notice, sizeof notice, 0};
+    notice[0] = '\0';
+    sds_notice_parties(&l, d, dst);
+    sds_line_add(&l, " LIP: %s;", lip.what);
+    sds_notice_forward(&l, &d->tl);
     if (lip.admitted) {
         (void)dsd_event_stage_position(ctx->state, 0U, &lip.fix, lip.text);
     }
@@ -2211,23 +2274,23 @@ sds_notice_parties(sds_line* l, const tetra_sds_data* d, uint32_t dst) {
         sds_line_add(l, " EXT: %s;", d->external);
     }
     sds_line_add(l, " TGT: %u;", (unsigned)dst);
-    if (d->dmms_valid) {
+    if (d->dmms_valid && d->dmms_tsi) {
+        sds_line_add(l, " DM-MS: %u (MNI 0x%06X);", (unsigned)d->dmms_ssi, (unsigned)d->dmms_extension);
+    } else if (d->dmms_valid) {
         sds_line_add(l, " DM-MS: %u;", (unsigned)d->dmms_ssi);
     }
 }
 
-static void sds_notice_forward(sds_line* l, const tetra_sds_tl* tl);
-
-/* The SDS-TL fields: type, reference, delivery status and the forward address. */
+/* The SDS-TL fields: type, reference (unless @p show_ref is 0), delivery status and the forward address. */
 static void
-sds_notice_tl(sds_line* l, const tetra_sds_tl* tl) {
+sds_notice_tl(sds_line* l, const tetra_sds_tl* tl, int show_ref) {
     if (tl->message_type == TETRA_SDS_TL_NONE) {
         return;
     }
     sds_line_add(l, " TL: ");
     sds_tl_type_add(l, tl->message_type);
     sds_line_add(l, ";");
-    if (tl->reference_valid) {
+    if (show_ref && tl->reference_valid) {
         sds_line_add(l, " REF: %u;", (unsigned)tl->reference);
     }
     if (tl->message_type == TETRA_SDS_TL_REPORT || tl->message_type == TETRA_SDS_TL_ACK) {
@@ -2237,7 +2300,8 @@ sds_notice_tl(sds_line* l, const tetra_sds_tl* tl) {
 }
 
 /* The SDS-TL forward address: the original source of a TRANSFER, the original destination of a REPORT (clause
- * 29.3.1); type 0 is a service centre, never a party. */
+ * 29.3.1). A short number address is defined only from an MS to the SwMI (table 29.18 note 1), so on the downlink it
+ * names no original party and is shown as received. */
 static void
 sds_notice_forward(sds_line* l, const tetra_sds_tl* tl) {
     if (!tl->forward_valid) {
@@ -2245,7 +2309,7 @@ sds_notice_forward(sds_line* l, const tetra_sds_tl* tl) {
     }
     const char* const role = tl->message_type == TETRA_SDS_TL_REPORT ? "ORIG DST" : "ORIG SRC";
     switch (tl->forward_type) {
-        case TETRA_SDS_FORWARD_SNA: sds_line_add(l, " %s: SNA %u;", role, (unsigned)tl->forward_sna); break;
+        case TETRA_SDS_FORWARD_SNA: sds_line_add(l, " FWD ADDR: SNA %u;", (unsigned)tl->forward_sna); break;
         case TETRA_SDS_FORWARD_SSI: sds_line_add(l, " %s: %u;", role, (unsigned)tl->forward_ssi); break;
         case TETRA_SDS_FORWARD_TSI:
             sds_line_add(l, " %s: %u (MNI 0x%06X);", role, (unsigned)tl->forward_ssi, (unsigned)tl->forward_extension);
@@ -2300,7 +2364,8 @@ sds_notice_content(sds_line* l, const tetra_sds_app* app, int data_bits) {
 }
 
 /* The user defined data-4 part of a notice: the PID (and a concatenated message's payload PID), the SDS-TL fields,
- * then what the application held. */
+ * then what the application held. A complete concatenated message shows its concatenation reference: each part has an
+ * SDS-TL reference of its own, and the one of the part that happened to arrive last says nothing of the message. */
 static void
 sds_notice_data4(sds_line* l, const tetra_sds_data* d, const sds_concat_status* concat) {
     char pid[96];
@@ -2310,7 +2375,10 @@ sds_notice_data4(sds_line* l, const tetra_sds_data* d, const sds_concat_status* 
         sds_pid_describe(concat->assembled_pid, concat->assembled_pid > 0xFFu, pid, sizeof pid);
         sds_line_add(l, " PAYLOAD PID: %s;", pid);
     }
-    sds_notice_tl(l, &d->tl);
+    sds_notice_tl(l, &d->tl, !concat->complete);
+    if (concat->complete) {
+        sds_line_add(l, " CONCAT REF: %u;", (unsigned)concat->reference);
+    }
     if (d->tl.message_type != TETRA_SDS_TL_NONE && d->tl.message_type != TETRA_SDS_TL_TRANSFER) {
         if (d->payload_bits > 0) {
             sds_line_add(l, " DATA: %d bits;", d->payload_bits);
@@ -2350,8 +2418,13 @@ sds_report(const mle_ctx* ctx, const tetra_sds_data* d, const sds_concat_status*
     char line[192];
     sds_line l = {line, sizeof line, 0};
     line[0] = '\0';
-    sds_line_add(&l, "[TETRA CMCE D-SDS-DATA] CC=%d src_SSI=%u CPTI=%u SDTI=%u data_bits=%d", ctx->cc, d->calling.ssi,
-                 d->calling.type, d->sdti, d->data_bits);
+    if (d->calling.reserved_type) {
+        sds_line_add(&l, "[TETRA CMCE D-SDS-DATA] CC=%d CPTI=%u(reserved; rest not read)", ctx->cc,
+                     (unsigned)d->calling.type);
+    } else {
+        sds_line_add(&l, "[TETRA CMCE D-SDS-DATA] CC=%d src_SSI=%u CPTI=%u SDTI=%u data_bits=%d", ctx->cc,
+                     d->calling.ssi, d->calling.type, d->sdti, d->data_bits);
+    }
     if (d->pid_present) {
         sds_line_add(&l, d->pid_extended ? " PID=0x%04X" : " PID=%u", (unsigned)d->pid);
     }
@@ -2412,7 +2485,7 @@ static const char* const k_sds_short_report[4] = {
 };
 
 /* D-STATUS, table 14.14: a control notice with the status; a pre-coded status that is an SDS-SHORT REPORT (table
- * 29.13) is named as one. */
+ * 29.13) is named as one. After a reserved calling party type the notice says only that. */
 static int
 parse_cmce_d_status(tetra_bit_reader* r, const mle_ctx* ctx) {
     tetra_cmce_status st;
@@ -2424,6 +2497,14 @@ parse_cmce_d_status(tetra_bit_reader* r, const mle_ctx* ctx) {
     char notice[128];
     sds_line l = {notice, sizeof notice, 0};
     notice[0] = '\0';
+    if (st.calling.reserved_type) {
+        sds_line_add(&l, "STATUS SRC: 0; TGT: %u; CALLING PARTY TYPE: %u (reserved, not decoded);", (unsigned)dst,
+                     (unsigned)st.calling.type);
+        DSD_FPRINTF(stderr, "[TETRA CMCE D-STATUS] CC=%d CPTI=%u(reserved; rest not read)\n", ctx->cc,
+                    (unsigned)st.calling.type);
+        tetra_calls_notice(ctx->opts, ctx->state, 1, 0, dst, notice, NULL);
+        return 1;
+    }
     sds_line_add(&l, "STATUS SRC: %u; TGT: %u; STATUS: 0x%04X;", (unsigned)st.calling.ssi, (unsigned)dst,
                  (unsigned)st.status);
     if (st.short_report) {

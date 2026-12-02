@@ -297,7 +297,7 @@ typedef struct {
     uint8_t content;        /**< tetra_sds_content */
     uint8_t coding;         /**< text coding scheme (table 29.29), or location system coding scheme (table 29.44) */
     uint8_t udh_ie;         /**< TETRA_SDS_CONTENT_UDH_IE: the first element identifier not decoded */
-    uint8_t udh_octets;     /**< the user data header with its length octet, in octets */
+    uint16_t udh_octets;    /**< the user data header with its length octet, in octets (up to 256) */
     uint8_t udh_wide;       /**< TETRA_SDS_CONTENT_UDH_PART: a 16-bit reference (element 8) rather than 8-bit (0) */
     uint8_t udh_total;      /**< TETRA_SDS_CONTENT_UDH_PART: parts in the message */
     uint8_t udh_sequence;   /**< TETRA_SDS_CONTENT_UDH_PART: this part's number */

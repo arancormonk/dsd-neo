@@ -18238,7 +18238,7 @@ single "current call".
   (`tetra_calls_addressed_party()`: an SSI, an SMI and a USSI of one value are three parties, so their parts never
   join; parts addressed by an event label alone name no party and are not assembled). A repeated part 1 is a duplicate
   only with
-  the same bits and the same payload PID; under another PID it is another message's part 1 and discards the one held. Its notice reads `SDS SRC: <ssi>; TGT: <ssi>; LIP: <what>;` and carries the
+  the same bits and the same payload PID; under another PID it is another message's part 1 and discards the one held. Its notice reads `SDS SRC: <ssi>; [EXT: <digits>;] TGT: <ssi>; [DM-MS: ..;] LIP: <what>; [ORIG SRC: ..;]` and carries the
   position of an admitted short report (Core, position producers); a long report, another PDU type, a truncated one
   and one on an unproven carrier give no position; after a reserved calling party type nothing is read. The track is the calling
   party's own network (MCC/MNC) when it is sent, else the decoded one; a foreign sender is named only by a label
@@ -18254,17 +18254,22 @@ single "current call".
   alphabet of table 29.29 (GSM 7-bit, UCS-2, and the 8-bit tables of `tetra_sds_charsets.c`, printed by
   `tools/gen_sds_charsets.py`; schemes 28 to 127 are named), a LIP PDU (10), location system data (3, 131: its coding
   scheme, table 29.44, is named; no position is read) and a message with a user data header (138). Its header is
-  walked whole and decided once: a header that overruns or leaves an octet over, or holds any element besides the
-  two concatenation ones (TS 123 040 9.2.3.24.1 and .8, whose total 0, sequence 0 or sequence above the total make a
-  single message), is named, since such an element can make the payload something other than text; GSM 7-bit text
+  walked whole and decided once: a header that overruns or leaves an octet over is named; a valid concatenation
+  element of more than one part (TS 123 040 9.2.3.24.1 and .8, whose total 0, sequence 0 or sequence above the total
+  make a single message) makes the message a part whatever else the header holds, its text checked to fill whole
+  characters and decoded only at completion; otherwise a header holding any element besides the two concatenation ones
+  is named, since such an element can make the payload something other than text; GSM 7-bit text
   after a header is read only when the header with its length octet is a whole number of septets (TS 123 040's fill
   bits and a text from the next octet then agree) and named otherwise. Anything else is named by its PID, a
   user-defined one with its registered assignee (ETSI's PID registry, 2026-12-02: who holds the value, not which
   application sent the message). A reserved calling party type (table 14.43) has an address of no known length, so
   nothing after it is read. The notice of a message without text names what it is: `SDS SRC: <ssi>; [EXT: <digits>;]
-  TGT: <ssi>; [DM-MS: <ssi>;] PID: <pid> (<name>); [PAYLOAD PID: ..;] [TL: <type>; REF: <n>; [STATUS: 0x.. (<table
-  29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] <content>; DATA: <n> bits;` (the forward address is the original
-  source of a TRANSFER and the original destination of a REPORT, clause 29.3.1); a text notice stays `SDS SRC: ..;
+  TGT: <ssi>; [DM-MS: <ssi>[ (MNI 0x..)];] PID: <pid> (<name>); [PAYLOAD PID: ..;] [TL: <type>; REF: <n>; [STATUS: 0x..
+  (<table 29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] [CONCAT REF: <n>;] <content>; DATA: <n> bits;` (the forward
+  address is the original source of a TRANSFER and the original destination of a REPORT, clause 29.3.1; a short number
+  address, defined only from an MS to the SwMI by table 29.18 note 1, shows as `FWD ADDR: SNA <n>;`; a complete
+  concatenated message shows its concatenation reference instead of the SDS-TL reference of the part that arrived
+  last); a text notice stays `SDS SRC: ..;
   TGT: ..;` with the text as its message (and the original source when forwarded). Text keeps up to 1999 bytes (the
   event history's text field), single or assembled, ending between characters. Messages in parts (PIDs 12 and 140,
   and a header's concatenation element with 8- or 16-bit reference) share one store, keyed by the sender, the
@@ -18274,8 +18279,10 @@ single "current call".
   user data header completes by decoding each segment on its own into one text; a segment that cannot be shown names
   the whole message, with no partial text. A header asking for concatenation inside a PID 12/140 message is named,
   never assembled again. Limit: a reference reused soon after completion lets a late repeat of an old part seed the
-  next message; only the conflict rule (another part under the same number discards) guards it. D-STATUS names an
-  SDS-SHORT REPORT (table 29.23) with its reference. Test: `TETRA_SDS_APP`.
+  next message; only the conflict rule (another part under the same number discards) guards it. The type-3 external
+  subscriber number and DM-MS address are read each time they occur, and a repeat naming another address is malformed.
+  D-STATUS names an SDS-SHORT REPORT (table 29.23) with its reference; after a reserved calling party type it reads
+  nothing more, as D-SDS-DATA does. Test: `TETRA_SDS_APP`.
 
 Tests: `TETRA_CALLS` (records, attachment, policy, hold, preemption, lockout, renaming, the followed call's in the
 first block on its carrier included, identifier reuse, another calling party or its network included, a released,

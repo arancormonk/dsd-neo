@@ -365,11 +365,11 @@ tetra_sds_charset_scalar(unsigned scheme, uint8_t byte) {
     if (scheme == VISCII_SCHEME) {
         return k_viscii[byte];
     }
+    if (!tetra_sds_charset_known(scheme)) {
+        return 0xFFFDu;
+    }
     if (byte < 0x80u || scheme == 1u) {
         return byte; /* ASCII, and ISO/IEC 8859-1, whose bytes are the scalar values 0 to 255 */
-    }
-    if (scheme < FIRST_TABLED_SCHEME || scheme > LAST_TABLED_SCHEME) {
-        return 0xFFFDu;
     }
     return k_upper_halves[scheme - FIRST_TABLED_SCHEME][byte - 0x80u];
 }
