@@ -23899,7 +23899,10 @@ Qt Quick frontend (`src/ui/qt`):
   watchdog, the screen trace, the teardown markers; "Android host diagnostics" under "Android foundation integration
   contracts") arrive through `nativeHostDiagnostic` as `[host] [info]` records: they are written to pass `redact()`
   (`HostRecordText.kt`), and `UI_QT_DIAGNOSTICS_LOG` (`androidHostRecordsSurvive()`) checks golden copies of them,
-  byte-identical to the Kotlin tests' (`run_jvm_tests.py` compares the two).
+  byte-identical to the Kotlin tests' (`run_jvm_tests.py` compares the two). A stop's records (#963: the service's
+  Stop record with its uptime, the USB broker's connection close, the receiver's steps through the runtime log and the
+  patched librtlsdr's stop lines through the stderr pump) are written to pass it as they are, with any negative number
+  as `name=value`; `stopRecordsSurvive()` holds one of each.
 
   `installTap()` records the run's `process:` line (pid, OS, app version, plus Android's boot count, device and recent
   `exit:` lines from the platform facts provider). Those following lines are reported to the platform

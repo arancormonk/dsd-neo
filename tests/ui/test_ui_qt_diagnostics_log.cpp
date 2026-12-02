@@ -1544,6 +1544,62 @@ producerErrorLinesSurvive() {
     check(counts.first == 32 && counts.second == counts.first, "a producer line was left out or the list changed");
 }
 
+/* #963: a stop's records, as each producer writes them, reach the log unchanged, live and as stored: the service's Stop
+ * record with its uptime and its native result (negative for a refused stop), the receiver's steps through the runtime
+ * log, the USB broker's connection close, and the patched librtlsdr's stop lines through the stderr pump. The pull
+ * request's notes quote these texts. */
+static void
+stopRecordsSurvive() {
+    auto& log = DiagnosticsLog::instance();
+    const QStringList hostLines = {
+        QStringLiteral("Stop session 3 cause=user state=RUNNING nativeStop=0 at uptime 512.345 s"),
+        QStringLiteral("Stop session 3 cause=detached state=STOPPING nativeStop=-2 at uptime 99385.552 s"),
+        QStringLiteral("usb: closing connection 3"),
+        QStringLiteral("usb: connection 3 closed"),
+        QStringLiteral("usb: connection 3 stays open: the engine still holds the receiver after 10000 ms"),
+    };
+    for (const auto& line : hostLines) {
+        DiagnosticsLog::submitHostDiagnostic(line);
+        const auto ring = log.snapshot();
+        const QString expected = QStringLiteral("[host] [info] ") + line;
+        checkLabelled(!ring.isEmpty() && ring.last() == expected, "stop host record not verbatim: " + line.toUtf8());
+        checkLabelled(DiagnosticsLog::redact(expected) == expected,
+                      "stored stop host record changed: " + line.toUtf8());
+    }
+    const QByteArray decoderLines[] = {
+        "RTL-SDR: stopping the stream",
+        "RTL-SDR: stream stopped in 87 ms",
+        "RTL-SDR: closing the receiver",
+        "RTL-SDR: receiver closed in 12 ms",
+        "RTL-SDR: receiver kept after 6503 ms (close rc=-110)",
+    };
+    for (const auto& line : decoderLines) {
+        dsd_neo_log_write(LOG_LEVEL_INFO, "%s\n", line.constData());
+        const auto ring = log.snapshot();
+        // The runtime log ends each record with its newline, which every record keeps as a space.
+        const QString expected = QStringLiteral("[decoder] [info] ") + QString::fromUtf8(line) + ' ';
+        checkLabelled(!ring.isEmpty() && ring.last() == expected, "receiver stop step not verbatim: " + line);
+        checkLabelled(DiagnosticsLog::redact(expected) == expected, "stored receiver stop step changed: " + line);
+    }
+    const QStringList stderrLines = {
+        QStringLiteral("rtlsdr: 3 of 16 transfers not back after 500 ms (period over); cancelling them"),
+        QStringLiteral("rtlsdr: 3 of 16 transfers not back after 500 ms (event rc=-1); cancelling them"),
+    };
+    QTemporaryDir dir;
+    QByteArray bytes;
+    for (const auto& line : stderrLines) {
+        bytes += line.toUtf8() + '\n';
+    }
+    const auto records = streamRecords(bytes, dir.path());
+    check(records.size() == stderrLines.size(), "librtlsdr stop records lost or split");
+    for (qsizetype i = 0; i < std::min(records.size(), stderrLines.size()); ++i) {
+        const QString expected = QStringLiteral("[stderr] [info] ") + stderrLines.at(i);
+        checkLabelled(records.at(i) == expected, "librtlsdr stop record not verbatim: " + stderrLines.at(i).toUtf8());
+        checkLabelled(DiagnosticsLog::redact(expected) == expected,
+                      "stored librtlsdr stop record changed: " + stderrLines.at(i).toUtf8());
+    }
+}
+
 /* A decimal is no option cluster (getopt stops at the '.'), so measurements keep their negative values; a digit cluster
  * that getopt would read as options still drops. */
 static void
@@ -3486,6 +3542,7 @@ main(int argc, char** argv) {
     realKeySources();
     producerErrorLinesSurvive();
     producerErrorLinesDoNotCarryKeys();
+    stopRecordsSurvive();
     negativeDecimalsSurvive();
     negativeMeasurementsSurvive();
     negativeMeasurementsDoNotCarryKeys();
