@@ -1624,15 +1624,20 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
 
 	usbi_dbg(ctx, "transfer %p", (void *) transfer );
 	usbi_mutex_lock(&itransfer->lock);
-	/* no backend call on a retired handle; its transfers stay listed.
-	 * Checked first, so a retired handle answers LIBUSB_ERROR_IO whatever
-	 * the transfer's state. */
+	/* A transfer not in flight is answered from its own state, without
+	 * its handle, which a close may already have freed. */
+	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)) {
+		r = LIBUSB_ERROR_NOT_FOUND;
+		goto out;
+	}
+	/* No backend call on a retired handle; its transfers stay listed.
+	 * Checked before a cancellation under way, so a retired handle
+	 * answers LIBUSB_ERROR_IO for any transfer still in flight. */
 	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
 		r = LIBUSB_ERROR_IO;
 		goto out;
 	}
-	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
-			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
+	if (itransfer->state_flags & USBI_TRANSFER_CANCELLING) {
 		r = LIBUSB_ERROR_NOT_FOUND;
 		goto out;
 	}

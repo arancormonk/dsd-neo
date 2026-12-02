@@ -54,7 +54,9 @@ on, and every later one fails with LIBUSB_ERROR_IO without reaching the
 backend, as do the synchronous transfers, libusb_cancel_transfer() and the
 calls that reach the backend directly, before any transient answer (a
 cancel already under way, a resubmission of a transfer in flight, a
-synchronous call from an event callback) (configuration, interface, alternate
+synchronous call from an event callback); a cancel of a transfer not in
+flight is answered from the transfer's own state, without its handle,
+which a close may have freed (configuration, interface, alternate
 setting, halt, reset, streams, device memory, kernel driver), a retired
 handle that was also unplugged included. The handle's
 event source then leaves the context's poll set, under the event handling
@@ -460,7 +462,7 @@ index 507066af1..66205cc5e 100644
  	list_del(&_ctx->list);
  	usbi_mutex_static_unlock(&active_contexts_lock);
 diff --git a/libusb/io.c b/libusb/io.c
-index 3dfc6c64b..8c95cf499 100644
+index 3dfc6c64b..51c6b52b7 100644
 --- a/libusb/io.c
 +++ b/libusb/io.c
 @@ -1535,6 +1535,15 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
@@ -479,21 +481,30 @@ index 3dfc6c64b..8c95cf499 100644
  	if (itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT) {
  		usbi_mutex_unlock(&ctx->flying_transfers_lock);
  		usbi_mutex_unlock(&itransfer->lock);
-@@ -1615,6 +1624,13 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
+@@ -1615,8 +1624,20 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
  
  	usbi_dbg(ctx, "transfer %p", (void *) transfer );
  	usbi_mutex_lock(&itransfer->lock);
-+	/* no backend call on a retired handle; its transfers stay listed.
-+	 * Checked first, so a retired handle answers LIBUSB_ERROR_IO whatever
-+	 * the transfer's state. */
+-	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
+-			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
++	/* A transfer not in flight is answered from its own state, without
++	 * its handle, which a close may already have freed. */
++	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)) {
++		r = LIBUSB_ERROR_NOT_FOUND;
++		goto out;
++	}
++	/* No backend call on a retired handle; its transfers stay listed.
++	 * Checked before a cancellation under way, so a retired handle
++	 * answers LIBUSB_ERROR_IO for any transfer still in flight. */
 +	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
 +		r = LIBUSB_ERROR_IO;
 +		goto out;
 +	}
- 	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
- 			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
++	if (itransfer->state_flags & USBI_TRANSFER_CANCELLING) {
  		r = LIBUSB_ERROR_NOT_FOUND;
-@@ -1818,7 +1834,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
+ 		goto out;
+ 	}
+@@ -1818,7 +1839,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
  	if (!r)
  		return 1;
  
@@ -502,7 +513,7 @@ index 3dfc6c64b..8c95cf499 100644
  	return 0;
  }
  
-@@ -1844,7 +1860,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
+@@ -1844,7 +1865,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
  {
  	ctx = usbi_get_context(ctx);
  	usbi_mutex_lock(&ctx->events_lock);
@@ -511,7 +522,7 @@ index 3dfc6c64b..8c95cf499 100644
  }
  
  /** \ingroup libusb_poll
-@@ -1858,7 +1874,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
+@@ -1858,7 +1879,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
  void API_EXPORTED libusb_unlock_events(libusb_context *ctx)
  {
  	ctx = usbi_get_context(ctx);
@@ -520,7 +531,7 @@ index 3dfc6c64b..8c95cf499 100644
  	usbi_mutex_unlock(&ctx->events_lock);
  
  	/* FIXME: perhaps we should be a bit more efficient by not broadcasting
-@@ -1935,7 +1951,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
+@@ -1935,7 +1956,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
  		return 1;
  	}
  
@@ -529,7 +540,7 @@ index 3dfc6c64b..8c95cf499 100644
  }
  
  /** \ingroup libusb_poll
-@@ -2106,6 +2122,13 @@ static void handle_timeouts(struct libusb_context *ctx)
+@@ -2106,6 +2127,13 @@ static void handle_timeouts(struct libusb_context *ctx)
  	usbi_mutex_unlock(&ctx->flying_transfers_lock);
  }
  
@@ -543,7 +554,7 @@ index 3dfc6c64b..8c95cf499 100644
  static int handle_event_trigger(struct libusb_context *ctx)
  {
  	struct list_head hotplug_msgs;
-@@ -2836,6 +2859,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
+@@ -2836,6 +2864,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
  	 */
  
  	while (1) {

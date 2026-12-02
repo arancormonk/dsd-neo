@@ -880,6 +880,40 @@ retired_handle_answers_io_first(void) {
     keep_context(ctx);
 }
 
+static int g_completed_callbacks;
+
+static void LIBUSB_CALL
+count_callback(struct libusb_transfer* transfer) {
+    (void)transfer;
+    g_completed_callbacks++;
+}
+
+/* A transfer completes, its handle is closed (healthy, so the close leaves the transfer's handle pointer as it is),
+ * then the transfer is cancelled: the cancel must answer from the transfer's own state, without reading the freed
+ * handle (an address sanitizer build reports such a read). */
+static void
+cancel_after_complete_and_close(void) {
+    const char* name = "cancel_after_complete_and_close";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    struct libusb_transfer* transfer = libusb_alloc_transfer(0);
+    static unsigned char buffer[512];
+    libusb_fill_bulk_transfer(transfer, handle, 0x81, buffer, sizeof(buffer), count_callback, NULL, 0);
+    g_completed_callbacks = 0;
+    tb_set_bulk_streaming(1);
+    expect(name, libusb_submit_transfer(transfer) == 0, "a bulk transfer");
+    const long long deadline = now_ms() + 2000;
+    while (g_completed_callbacks == 0 && now_ms() < deadline) {
+        struct timeval tv = {0, 10000};
+        (void)libusb_handle_events_timeout_completed(ctx, &tv, NULL);
+    }
+    expect(name, g_completed_callbacks == 1, "it completed");
+    libusb_close(handle);
+    expect(name, libusb_cancel_transfer(transfer) == LIBUSB_ERROR_NOT_FOUND, "a cancel finds nothing in flight");
+    libusb_free_transfer(transfer);
+    libusb_exit(ctx);
+}
+
 int
 main(void) {
     tb_start();
@@ -899,6 +933,7 @@ main(void) {
     lost_control_under_live_traffic();
     event_lock_owner_across_deadline();
     retired_handle_answers_io_first();
+    cancel_after_complete_and_close();
     control_completion_ready_at_deadline();
     tb_stop();
     if (g_failures != 0) {
