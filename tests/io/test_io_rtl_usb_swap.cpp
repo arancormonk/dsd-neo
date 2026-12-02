@@ -728,7 +728,7 @@ set_digital_agc(int on) {
 int
 delivered_digital_agc(const rig& r, uint32_t pairs) {
     static unsigned char block[2U * 4096U];
-    assert(pairs > 0U && 2U * pairs <= sizeof block);
+    assert(pairs > 0U && pairs <= sizeof block / 2U);
     for (uint32_t i = 0U; i < 2U * pairs; ++i) {
         block[i] = (unsigned char)((i & 1U) != 0U ? 0x60 : 0xA0);
     }
@@ -763,8 +763,12 @@ test_level_digital_agc_ignores_direct_sampling(void) {
     assert(delivered_digital_agc(r, 1003U) == 1);
     r.dongle->faults[RTL_TEST_DONGLE_DIRECT_SAMPLING] = {};
 
-    /* A manual gain: 0, through direct sampling on and off, until automatic gain with the digital AGC again. */
+    /* A manual gain: 0, through direct sampling on and off, until automatic gain with the digital AGC again. The block
+     * published before the change keeps its own flag until the next one is measured. */
     assert(rtl_device_set_gain(r.dev, 190) == 0);
+    dsd_input_level_snapshot published{};
+    assert(rtl_stream_test_input_level_read(&published) == 1);
+    assert(published.sample_count == 2U * 1003U && published.digital_agc == 1U);
     assert(delivered_digital_agc(r, 1004U) == 0);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
     assert(delivered_digital_agc(r, 1005U) == 0);
@@ -833,6 +837,64 @@ test_level_digital_agc_after_recovery(void) {
     assert(recover(r) == 0);
     assert(rtl_device_test_level_digital_agc(r.dev) == 0);
     assert(delivered_digital_agc(r, 1102U) == 0);
+    rig_close(r);
+}
+
+/* A recovery that fails leaves no handle and no register written: the flag reads 0, whether the dongle never came back
+ * or the replay's write of register 0x19 was refused. */
+void
+test_level_digital_agc_after_failed_recovery(void) {
+    set_digital_agc(1);
+    usb_world_reset(0);
+    rig r;
+    rig_open(r, 1);
+    settings s;
+    rig_configure(r, s);
+    rig_start(r);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    g_usb.devs[0].gone_on_reset = 1;
+    g_usb.devs[0].never_back = 1;
+    int rc = recover(r);
+    assert(rc < 0 && rc != -ECANCELED);
+    assert(!swap_state(r).has_handle);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    (void)log_take();
+    rig_close(r);
+    usb_world_reset(0);
+
+    rig_open(r, 1);
+    rig_configure(r, s);
+    rig_start(r);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    r.dongle->gain.reg19_fault.fail_value_set = 1;
+    r.dongle->gain.reg19_fault.fail_value = 0x25;
+    rc = recover(r);
+    r.dongle->gain.reg19_fault.fail_value_set = 0;
+    assert(rc < 0 && rc != -ECANCELED);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 0);
+    (void)log_take();
+    rig_close(r);
+    usb_world_reset(0);
+}
+
+/* A test-mode setter that ended before its first attempt (here the handle was retired after the control was admitted)
+ * wrote nothing: register 0x19 holds what it held, and a known-on flag stays 1. */
+void
+test_level_digital_agc_kept_by_testmode_without_attempt(void) {
+    set_digital_agc(1);
+    rig r;
+    rig_open(r, 1);
+    settings s;
+    rig_configure(r, s);
+    rig_start(r);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    const int writes = r.dongle->gain.reg19_calls;
+    rtl_device_test_usb_dongle_wedge(1);
+    assert(rtl_device_set_testmode(r.dev, 1) == -ETIMEDOUT);
+    assert(r.dongle->gain.reg19_calls == writes);
+    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    rtl_device_test_usb_dongle_wedge(0);
+    (void)log_take();
     rig_close(r);
 }
 
@@ -1795,6 +1857,8 @@ main(void) {
         test_serial_choice_rechecked_at_recovery();
         test_level_digital_agc_ignores_direct_sampling();
         test_level_digital_agc_after_recovery();
+        test_level_digital_agc_after_failed_recovery();
+        test_level_digital_agc_kept_by_testmode_without_attempt();
     }
 
     rtl_device_test_set_progress_limit_ms(0U);

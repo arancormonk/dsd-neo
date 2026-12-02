@@ -2697,9 +2697,12 @@ usb_level_digital_agc_failures(rtl_device_test_usb_gain_fake& fake, struct rtl_d
     failed |= expect_level_digital_agc("failed rollback", dev, 0);
     fake.gain_fault.fail_value_set = 0;
     fake.mode_fault.fail_value_set = 0;
-    /* A test-mode write while the gain state is unknown does not make it known. */
+    /* A test-mode write that takes puts register 0x19 as the record says, whatever the tuner's gain state: the digital
+       AGC wanted, so 1, and the tuner's gain stays unknown. */
     failed |= expect_int_eq("level: testmode off while unknown rc", rtl_device_set_testmode(dev, 0), 0);
-    failed |= expect_level_digital_agc("testmode off while the gain is unknown", dev, 0);
+    failed |= expect_int_eq("level: testmode off while unknown writes the AGC", fake.reg19, kReg19DigitalAgc);
+    failed |= expect_level_digital_agc("testmode off while the gain is unknown", dev, 1);
+    failed |= expect_int_eq("level: the gain stays unknown", rtl_device_test_usb_gain_unknown(dev), 1);
     failed |= expect_int_eq("level: auto gain after unknown rc", rtl_device_set_gain(dev, kAutoGain), 0);
     failed |= expect_level_digital_agc("auto gain after unknown", dev, 1);
     return failed;

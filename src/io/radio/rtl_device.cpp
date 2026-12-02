@@ -9112,7 +9112,9 @@ rtl_usb_effective_note_gain(struct rtl_device* dev) {
     e->digital_agc = dev->digital_agc_wanted;
     e->gain_took = dev->gain_took;
     e->gain_unknown = dev->gain_state_unknown;
-    /* A gain change writes register 0x19 too: it is known once one took and none since left it unknown (issue #963). */
+    /* A gain change writes register 0x19 too: it is known once one took and none since left it unknown (issue #963).
+     * The change writes the register before or after the tuner and the flag moves only once the whole change is done,
+     * so a block measured meanwhile can carry either value. */
     rtl_level_note_register19(dev, dev->gain_took && !dev->gain_state_unknown);
 }
 
@@ -11206,6 +11208,8 @@ rtl_usb_retire_handle(struct rtl_device* dev) {
     rtl_usb_ctrl_lock(dev);
     rtlsdr_dev_t* handle = dev->dev;
     dev->dev = nullptr;
+    /* No handle holds register 0x19 as written any more; a recovered one is noted when published (issue #963). */
+    rtl_level_note_register19(dev, 0);
     rtl_usb_ctrl_unlock(dev);
     return handle;
 }
@@ -11627,9 +11631,11 @@ rtl_usb_set_testmode(struct rtl_device* dev, int requested) {
     } else {
         dev->testmode_on = previous;
     }
-    /* The write puts register 0x19 as the record says; a failed one leaves it unknown, as an unknown gain state does
-       (issue #963). */
-    rtl_level_note_register19(dev, rc == 0 && !dev->gain_state_unknown);
+    /* The write puts register 0x19 as the record says, whatever the tuner's gain state; a failed one leaves it unknown.
+       With no attempt made (a stop latched first), nothing touched the register (issue #963). */
+    if (attempts > 0) {
+        rtl_level_note_register19(dev, rc == 0);
+    }
     rc = rtl_usb_control_end(dev, rc);
     if (rtl_usb_control_ended(rc)) {
         return rc;
