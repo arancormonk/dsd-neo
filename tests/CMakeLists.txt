@@ -295,6 +295,13 @@ if(NOT WIN32)
                 ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_apt_update_retry.sh
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         )
+        add_test(
+            NAME TOOLS_CI_SDKMANAGER_INSTALL_RETRY
+            COMMAND
+                ${DSD_NEO_BASH_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/tools/test_ci_sdkmanager_install_retry.sh
+            WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        )
         # The after-ctest check of the per-test temp folders (cmake/TestTmpdir.cmake):
         # it names each test that left something, follows no link, deletes nothing.
         add_test(
