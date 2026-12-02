@@ -1820,9 +1820,16 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
  * a build a synchronous control transfer with a timeout waits at most that
  * timeout, a grace and a late window for its completion, then is abandoned
  * and its handle retired; an event handling thread held for longer than all
- * of that can make a healthy control read as lost. The waiter never waits
- * for another thread's transfer callback to return: one held off by such a
- * callback still leaves at its deadline, and the retirement it makes then
+ * of that can make a healthy control read as lost. The bound excludes time
+ * spent in transfer callbacks that do not return: one the waiter's own thread
+ * runs while it handles events (an unrelated callback that waits for this
+ * very control, say), or one another event handling thread runs while it
+ * holds the event locks (the waiter takes the event waiters lock briefly as
+ * it gives the event lock back). libusb already requires transfer callbacks
+ * not to block, and neither librtlsdr's nor libairspy's callbacks (nor
+ * dsd-neo's) block. While it waits for its own completion the waiter does
+ * not wait for another thread's transfer callback to return: one held off by
+ * such a callback still leaves at its deadline, and the retirement it makes then
  * closes the handle to new I/O at once and leaves the taking of its event
  * source out of the poll set to the next event handling pass, rather than
  * wait for the event lock.

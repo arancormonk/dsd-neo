@@ -1758,7 +1758,12 @@ void usbi_retire_pending(struct libusb_context *ctx)
  * so of concurrent calls exactly one is first). With nowait, a call that
  * finds the event handling lock taken (a handler held in an application
  * callback, say) does not wait for it: admission is closed at once, and
- * the next event handling pass takes the event source out. */
+ * the next event handling pass takes the event source out. A control
+ * waiter retires this way; its deadline bound still excludes time spent in
+ * transfer callbacks that do not return, on its own thread or on another
+ * event handling thread that holds the event locks (libusb already requires
+ * callbacks not to block, and neither librtlsdr's nor libairspy's callbacks,
+ * nor dsd-neo's, block). */
 int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out,
 	int nowait)
 {

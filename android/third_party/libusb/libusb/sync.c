@@ -49,7 +49,14 @@
  * while the completion sat ready, behind a backlog maybe. The window is
  * time, not passes, so traffic that keeps completing cannot stretch it. A
  * thread held for longer than the deadline plus this window can still make
- * a healthy control read as lost: the limit of this bound. */
+ * a healthy control read as lost: the limit of this bound. The bound also
+ * excludes time spent in transfer callbacks that do not return, on the
+ * waiter's own thread while it handles events (an unrelated callback that
+ * waits for this control, say) or on another event handling thread that
+ * holds the event locks (libusb_unlock_events() takes the event waiters
+ * lock, which that thread holds around its callbacks). libusb already
+ * requires callbacks not to block, and neither librtlsdr's nor libairspy's
+ * callbacks (nor dsd-neo's) block. */
 #ifndef LIBUSB_SYNC_CONTROL_LATE_MS
 #define LIBUSB_SYNC_CONTROL_LATE_MS 500
 #endif
