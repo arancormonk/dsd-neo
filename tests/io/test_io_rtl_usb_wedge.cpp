@@ -624,14 +624,16 @@ test_latch_before_the_register_write_keeps_the_agc_flag(void) {
     assert(r.dongle->gain.reg19 == 0x25);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
     const int writes = r.dongle->gain.reg19_calls;
-    latch_in_op l;
-    l.dev = r.dev;
-    rtl_device_test_set_stop_latched_hook(note_latched, &l);
+    /* The hooks' state outlives every call that reaches it: on the heap, and unhooked before it is freed. */
+    const auto l = std::make_unique<latch_in_op>();
+    l->dev = r.dev;
+    rtl_device_test_set_stop_latched_hook(note_latched, l.get());
     r.dongle->on_op = latch_on_first_gain_mode;
-    r.dongle->on_op_ctx = &l;
+    r.dongle->on_op_ctx = l.get();
     assert(rtl_device_set_gain(r.dev, kAutoGain) == -ECANCELED);
-    l.stopper.join();
+    l->stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(r.dongle->gain.reg19_calls == writes && r.dongle->gain.reg19 == 0x25);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);

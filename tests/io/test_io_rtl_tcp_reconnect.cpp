@@ -2212,6 +2212,7 @@ test_level_digital_agc_retired_sender(void) {
     rtl_device_test_tcp_set_commit_hook(nullptr, nullptr);
     assert(rc == RTL_DEVICE_ENOTCONN && g_old.held.load() == 1);
     assert(rig_generation(r) == 2U);
+    g_old.rig = nullptr;
     expect_level_digital_agc(r.dev, 1, 1, 0x25);
     rig_close(r);
     set_digital_agc(1); /* back to the binary's setting */
@@ -2267,6 +2268,7 @@ test_level_digital_agc_replay_snapshot(void) {
     g_replay_race.armed.store(0);
     rtl_device_test_tcp_set_send_hook(nullptr, nullptr);
     rtl_device_test_tcp_set_commit_hook(nullptr, nullptr);
+    g_replay_race.rig = nullptr;
     assert(rc == RTL_DEVICE_ENOTCONN);
     rtl_device_test_tcp_state st{};
     rtl_device_test_tcp_state_get(r.dev, &st);
