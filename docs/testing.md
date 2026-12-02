@@ -490,16 +490,19 @@ their cause: the notification's Stop action says `USER`, and the Qt host's one s
 (`stopDecoder()` `USER`, `stopDecoderForSwitch()` `SWITCH`, #786). A second source check reads `DsdNative.kt` against
 `android/*.cpp` (the binding never compiles on the JVM): every `external fun` has its JNI definition, `nativeStop` takes
 the cause's wire value and latches it with its stop flag under the lifecycle-status lock, `nativeConfigure` clears that
-flag in the same block as the new run record (so a stop it discards leaves no cause), and `nativeInit` installs the
-unplug-owner grace (`dsd_android::install_receiver_policy()`).
+flag in the same block as the new run record (so a stop it discards leaves no cause), `nativeStop` arms the
+diagnostics' startup window once, after its initialised check and before it latches and raises the stop (#963), and
+`nativeInit` installs the unplug-owner grace (`dsd_android::install_receiver_policy()`).
 The same suite also runs `DecoderService.kt` itself with controlled native-run and intent-delivery boundaries:
 cancellation before callbacks, rejected dispatch and missing Activity context, notification cancellation before
 notification work, task removal without Activity destruction, a user Stop during a lifecycle drain (each stop passing
 its own cause), the lifecycle record carrying its own session's ending and receiver, a refused native
-stop remaining retryable, a delayed stop after a subsequent start, and ordered cancellation during configure or before
-start delivery. Worker completion cases hold the old run's end on the main queue while the next run starts, and finish
-the old run while an arriving START is promoting its notification; both check the old id stays attached to the
-completed run. A platform stub models the shade and `ActiveServices`: `stopSelf()` for the newest start takes the
+stop remaining retryable, the Stop record written after `nativeStop` ending with the uptime in
+`HostRecordText.uptime()`'s form (#963; a refused stop's too, and no other stop record), a delayed stop after a
+subsequent start, and ordered cancellation during configure or before start delivery. Worker completion cases hold the
+old run's end on the main queue while the next run starts, and finish the old run while an arriving START is promoting
+its notification; both check the old id stays attached to the completed run. A platform stub models the shade and
+`ActiveServices`: `stopSelf()` for the newest start takes the
 foreground notification down at once and `onDestroy()` comes later. The #782 cases replay that with a status tick
 already queued for a normal end and a failed open; for failed and refused starts (a configure failure, a one-shot
 configuration exit, a `nativeInit` failure, a Stop with nothing running, an unrecognised action), a service destroyed
@@ -5123,10 +5126,11 @@ from the captured log: `IO_RTL_USB_FD_RECOVERY` checks that a stop then a destro
 recovery each log the stream's two steps and the close's two once, in order, with the close's first line before its
 first USB operation (the log tap's lines go into the dongle's op list) and its last after the close; `IO_RTL_USB_WEDGE`
 that a wedged close logs the handle kept with the close's code; and `IO_RTL_USB_SWAP` that a device opened by index
-logs none of them, for a stop and a destroy and, with libusb, a stall recovery. `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and `_FD` run the Airspy adapter over the
-SDK double's wedge (`wedge_at`, `wedged`, `calls_while_wedged`), the `_FD` build (`AIRSPY_SOURCE_TEST_OPEN_FD`) through
-the double's `airspy_open_fd()` as Android opens it; the test SDK header gains the wedge query's declaration when the
-vendored `airspy.h` lacks it. `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`) checks that a retune after the stop
+logs none of them, for a stop and a destroy and, with libusb, a stall recovery. `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and
+`_FD` run the Airspy adapter over the SDK double's wedge (`wedge_at`, `wedged`, `calls_while_wedged`), the `_FD` build
+(`AIRSPY_SOURCE_TEST_OPEN_FD`) through the double's `airspy_open_fd()` as Android opens it; the test SDK header gains
+the wedge query's declaration when the vendored `airspy.h` lacks it. `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`)
+checks that a retune after the stop
 writes nothing and logs no failure, and `RUNTIME_RT_SCHED` the USB role's overrides with DONGLE only, USB only and
 both configured. To check one on hardware, use a spare RTL-SDR that nothing else needs: the emulation stalls it until it is
 reset or replugged.
