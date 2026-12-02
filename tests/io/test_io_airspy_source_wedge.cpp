@@ -16,6 +16,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
+#include <errno.h>
 #include <mutex>
 #include <stdint.h>
 #include <stdio.h>
@@ -147,7 +148,7 @@ test_change_write_wedge() {
     airspy_source* s = open_started();
     wedge_at = WEDGE_FREQ;
     const int started = starts;
-    CHECK(airspy_source_frequency(s, 852000000) != 0);
+    CHECK(airspy_source_frequency(s, 852000000) == -ETIMEDOUT);
     expect_one_wedge_line("frequency");
     CHECK(calls_while_wedged == 0 && starts == started && !streaming && !airspy_source_running(s));
     close_retired(s);
@@ -159,9 +160,31 @@ void
 test_change_restart_wedge() {
     airspy_source* s = open_started();
     wedge_at = WEDGE_START;
-    CHECK(airspy_source_rate(s, 2500000) != 0);
+    CHECK(airspy_source_rate(s, 2500000) == -ETIMEDOUT);
     expect_one_wedge_line("restart");
     CHECK(calls_while_wedged == 1 && !streaming && !airspy_source_running(s));
+    close_retired(s);
+}
+
+/* Once the wedge is recorded, every control is refused at admission with the receiver's timeout, before the same-value
+ * shortcut could answer success (the frequency and rate it holds, the controls it runs), and nothing reaches the SDK. */
+void
+test_wedged_source_takes_no_control() {
+    airspy_source* s = open_started();
+    dsd_airspy_info info{};
+    CHECK(airspy_source_info(s, &info) == 0);
+    wedge_at = WEDGE_FREQ;
+    CHECK(airspy_source_frequency(s, 852000000) == -ETIMEDOUT);
+    expect_one_wedge_line("frequency");
+    const int refused = calls_while_wedged;
+    CHECK(airspy_source_frequency(s, 851375000) == -ETIMEDOUT);
+    CHECK(airspy_source_rate(s, info.sample_rate) == -ETIMEDOUT);
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    cfg.bias_tee = 1;
+    CHECK(airspy_source_controls(s, &cfg) == -ETIMEDOUT);
+    CHECK(airspy_source_start(s) == -ETIMEDOUT);
+    CHECK(calls_while_wedged == refused && errors_take().empty());
     close_retired(s);
 }
 
@@ -173,7 +196,7 @@ test_controls_wedge() {
     dsd_airspy_config cfg;
     dsd_airspy_config_defaults(&cfg);
     cfg.bias_tee = 0;
-    CHECK(airspy_source_controls(s, &cfg) != 0);
+    CHECK(airspy_source_controls(s, &cfg) == -ETIMEDOUT);
     expect_one_wedge_line("controls");
     CHECK(calls_while_wedged == 1 && !streaming && !airspy_source_running(s));
     close_retired(s);
@@ -393,6 +416,7 @@ main() {
     test_change_write_wedge();
     test_change_restart_wedge();
     test_controls_wedge();
+    test_wedged_source_takes_no_control();
     test_monitor_poll_finds_a_wedge();
     test_close_reports_wedge();
     test_controls_cleanup_stop_finds_a_wedge();

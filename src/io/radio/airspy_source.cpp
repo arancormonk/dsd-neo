@@ -28,6 +28,7 @@ airspy_pick_default_rate(const uint32_t* rates, size_t n, int prefer_lowest) {
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <errno.h>
 #include <new>
 struct airspy_device;
 
@@ -368,7 +369,10 @@ airspy_source_start(airspy_source* s) {
         return -1;
     }
     AirspyLock guard(&s->lock);
-    if (s->started || s->wedged.load(std::memory_order_acquire)) {
+    if (s->wedged.load(std::memory_order_acquire)) {
+        return -ETIMEDOUT;
+    }
+    if (s->started) {
         return -1;
     }
     int rc = checked_on(s, airspy_start_rx(s->device, receive, s), "start");
@@ -496,12 +500,17 @@ restart_stream(airspy_source* s, int rc) {
     return rc;
 }
 
-/* libairspy queues raw USB transfers internally. Stop joins its consumer before
- * programming a new frequency, and start resets those queues and its IQ filter. */
+/* A control's result once @p s may be retired (#963 D5): the receiver's timeout when it is, whatever the SDK
+ * returned (its AIRSPY_ERROR_WEDGED or AIRSPY_ERROR_LIBUSB, or a success before the wedge was seen), else @p rc. */
 static int
-reconfigure(airspy_source* s, uint32_t value, bool rate) {
-    AirspyLock guard(&s->lock);
-    Reconfiguring marked(&s->reconfiguring);
+control_result(const airspy_source* s, int rc) {
+    return s->wedged.load(std::memory_order_acquire) ? -ETIMEDOUT : rc;
+}
+
+/* libairspy queues raw USB transfers internally. Stop joins its consumer before
+ * programming a new frequency, and start resets those queues and its IQ filter. Under the source's lock. */
+static int
+reconfigure_locked(airspy_source* s, uint32_t value, bool rate) {
     const char* what = rate ? "sample rate" : "frequency";
     uint32_t previous = rate ? s->info.sample_rate : s->frequency;
     if (value == previous) {
@@ -541,6 +550,18 @@ reconfigure(airspy_source* s, uint32_t value, bool rate) {
     return checked_on(s, rc, what);
 }
 
+/* A frequency or rate change: a retired receiver takes none (#963 D5), before the same-value shortcut, and one the
+ * change itself finds retired answers its timeout. */
+static int
+reconfigure(airspy_source* s, uint32_t value, bool rate) {
+    AirspyLock guard(&s->lock);
+    if (s->wedged.load(std::memory_order_acquire)) {
+        return -ETIMEDOUT;
+    }
+    Reconfiguring marked(&s->reconfiguring);
+    return control_result(s, reconfigure_locked(s, value, rate));
+}
+
 int
 airspy_source_frequency(airspy_source* s, uint32_t frequency) {
     if (!s || frequency < 24000000U || frequency > 1700000000U) {
@@ -564,6 +585,10 @@ airspy_source_controls(airspy_source* s, const dsd_airspy_config* config) {
         return -1;
     }
     AirspyLock guard(&s->lock);
+    /* A retired receiver takes no control (#963 D5). */
+    if (s->wedged.load(std::memory_order_acquire)) {
+        return -ETIMEDOUT;
+    }
     int rc = controls(s, config);
     if (rc == 0) {
         s->config = *config;
@@ -573,7 +598,7 @@ airspy_source_controls(airspy_source* s, const dsd_airspy_config* config) {
         (void)checked_on(s, airspy_stop_rx(s->device), "stop after failed controls");
         s->started = false;
     }
-    return rc;
+    return control_result(s, rc);
 }
 
 int
