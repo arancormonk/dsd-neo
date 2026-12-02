@@ -659,9 +659,9 @@ FAKE_DIGITAL_HOST = """#!/usr/bin/env bash
 # Stands in for dsd-neo in a digital replay: the startup notices a ProVoice or EDACS preset prints, then either
 # four ProVoice frames (--fake-provoice), one of them conventional ProVoice as a PVCONVENTIONAL build prints it,
 # three D-STAR superframes (--fake-dstar), one behind a header decoded from noise, whose callsigns print as raw
-# bytes that are not UTF-8, with some of their -Z AMBE lines, DMR voice bursts of both slots among an idle burst and a
-# Connect Plus activity update that names a "Group Voice" (--fake-dmr), or two frames of a protocol that labels voice
-# as "Voice".
+# bytes that are not UTF-8, with some of their -Z AMBE lines, DMR voice bursts of both slots among an idle burst, a
+# Connect Plus activity update that names a "Group Voice" and the -Z lines of bursts the voice gate held (--fake-dmr),
+# or two frames of a protocol that labels voice as "Voice".
 echo "NOTICE: Decoding only ProVoice frames."
 echo "NOTICE: EDACS Analog Voice Channels are Experimental."
 case "$*" in
@@ -685,10 +685,14 @@ case "$*" in
   *--fake-dmr*)
     printf '\033[33m Activity Update TS1: Group Voice; Hash: 7; TS2: Idle; Hash: 0;\033[0m\n'
     echo "12:00:00 Sync: +DMR   slot1  [slot2] | Color Code=04 | IDLE "
+    echo "12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=04 | VC1* (held)"
+    echo " AMBE B15125B7843680 err = [0] [0] "
+    echo "12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=04 | VC2 (held)"
     echo "12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=04 | VC1* "
     echo "12:00:00 Sync: +DMR  [SLOT1]  slot2  | Color Code=04 | VC2 "
     echo "12:00:00 Sync: +DMR   slot1  [SLOT2] | Color Code=04 | VC6 "
-    echo "12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC* "
+    echo "12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC* (held, frame 3) "
+    echo "12:00:00 Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC2 (held)"
     echo "NOTICE: Total audio errors: 7"
     ;;
   *)
@@ -745,9 +749,12 @@ class ReplayAbDigitalMetric(unittest.TestCase):
 
     def test_dmr_voice_bursts_are_counted_and_activity_updates_are_not(self):
         # DMR labels a voice burst "| VCn" (VC1* bootstrapped, VC* in MS mode) and never "Voice"; the CSBK activity
-        # update that names a "Group Voice" on a timeslot is signalling, not a frame (issue #729).
+        # update that names a "Group Voice" on a timeslot is signalling, not a frame (issue #729). Under -Z a burst the
+        # voice gate held prints a line marked "(held)": neither a voice burst nor a sync to count, as a run without -Z
+        # prints none; the MS bootstrap's line, which it marks, still counts as it did (discussion #958).
         rows = self.rows("--fake-dmr")
         self.assertEqual(rows["host.variant"]["voice"], "4")
+        self.assertEqual(rows["host.variant"]["sync"], "5")
         self.assertEqual(rows["host.variant"]["errs"], "7")
 
     def test_voice_lines_of_other_protocols_are_still_counted(self):

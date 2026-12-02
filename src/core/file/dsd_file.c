@@ -286,20 +286,38 @@ PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d) // For
                    state->errs2);
 }
 
+/* The 49 AMBE bits as -Z and the frame log print them: MSB first, shifted to fill 56 bits. unsigned long long, not
+   uint64_t, so %llX fits on 32- and 64-bit builds alike. */
+static unsigned long long int
+ambe_payload_value(const char* ambe_d) {
+    unsigned long long int ambe = convert_bits_into_output((const uint8_t*)ambe_d, 49);
+    return ambe << 7;
+}
+
+/* One AMBE frame's -Z text, without line breaks: PrintAMBEData() and dsd_print_held_ambe_data() share it. */
+static void
+print_ambe_payload_body(unsigned long long int ambe, int errs, int errs2) {
+    DSD_FPRINTF(stderr, " AMBE %014llX err = [%X] [%X] ", ambe, errs, errs2);
+}
+
+void
+dsd_print_held_ambe_data(const dsd_opts* opts, const char* ambe_d, int errs, int errs2) {
+    if (!opts || !ambe_d || opts->payload != 1) {
+        return;
+    }
+    print_ambe_payload_body(ambe_payload_value(ambe_d), errs, errs2);
+    DSD_FPRINTF(stderr, "\n");
+}
+
 void
 PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d) {
     if (!opts || !state || !ambe_d) {
         return;
     }
 
-    //cast as unsigned long long int and not uint64_t
-    //to avoid the %lx vs %llx warning on 32 or 64 bit
-    unsigned long long int ambe = 0;
+    const unsigned long long int ambe = ambe_payload_value(ambe_d);
     int errs = 0;
     int errs2 = 0;
-
-    ambe = convert_bits_into_output((uint8_t*)ambe_d, 49);
-    ambe = ambe << 7; //shift to final position
 
     if (state->currentslot == 0) {
         errs = state->errs;
@@ -317,7 +335,7 @@ PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d) {
             DSD_FPRINTF(stderr, "\n");
         }
 
-        DSD_FPRINTF(stderr, " AMBE %014llX err = [%X] [%X] ", ambe, errs, errs2);
+        print_ambe_payload_body(ambe, errs, errs2);
 
         //trailing line break, if required
         if (opts->dmr_stereo == 1 || dmr_mono_active) {

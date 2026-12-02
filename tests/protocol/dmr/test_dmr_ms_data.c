@@ -31,10 +31,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include "dmr_confidence.h"
 #include "dmr_vcrypt.h"
+#include "test_support.h"
 
 static int g_stream[4096];
 static size_t g_stream_index;
@@ -48,7 +50,6 @@ static int g_data_sync_payload[144];
 static uint8_t g_data_sync_reliability[144];
 static dsd_dibit_soft_t g_cached_soft[90];
 static int g_mark_vc_sync_calls;
-static int g_fopen_private_calls;
 static int g_process_mbe_calls;
 static int g_play_ss3_calls;
 static int g_ui_calls;
@@ -63,6 +64,10 @@ static int g_alg_refresh_calls;
 static int g_hytera_refresh_calls;
 static int g_late_entry_calls;
 static int g_sbrc_calls;
+static uint8_t g_sbrc_last_power;
+static int g_held_frame_calls;
+/* The frames held bursts logged, in order (the first 16). */
+static char g_held_frames[16][4][24];
 static int g_voice_sync_calls;
 static int g_sm_tick_calls;
 static int g_qr_ok = 1;
@@ -95,7 +100,6 @@ reset_fixture(void) {
     g_data_sync_ms_mode = 0;
     g_data_sync_directmode = 0;
     g_mark_vc_sync_calls = 0;
-    g_fopen_private_calls = 0;
     g_process_mbe_calls = 0;
     g_play_ss3_calls = 0;
     g_ui_calls = 0;
@@ -110,6 +114,8 @@ reset_fixture(void) {
     g_hytera_refresh_calls = 0;
     g_late_entry_calls = 0;
     g_sbrc_calls = 0;
+    g_held_frame_calls = 0;
+    DSD_MEMSET(g_held_frames, 0, sizeof(g_held_frames));
     g_voice_sync_calls = 0;
     g_sm_tick_calls = 0;
     g_qr_ok = 1;
@@ -133,6 +139,9 @@ int
 get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
     (void)opts;
     (void)out_analog_signal;
+    if (state != NULL) {
+        state->symbol_clock++; /* as the reader does: a read-back's invalid count lasts until the next symbol */
+    }
     if (g_stream_index == g_boundary_at && state != NULL) {
         state->carrier_seq++;
     }
@@ -243,6 +252,7 @@ QR_16_7_6_decode(unsigned char* rx_bits) {
         for (int i = 0; i < 4; i++) {
             rx_bits[i] = (unsigned char)((cc >> (3 - i)) & 1U);
         }
+        rx_bits[4] = 1U; /* the PI/power bit */
         return true;
     }
     return g_qr_ok != 0;
@@ -264,15 +274,6 @@ void
 dsd_mark_vc_sync(dsd_state* state) {
     (void)state;
     g_mark_vc_sync_calls++;
-}
-
-FILE*
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-dsd_fopen_private(const char* path, const char* mode) {
-    (void)path;
-    (void)mode;
-    g_fopen_private_calls++;
-    return NULL;
 }
 
 /* The voice crypto continuity is dmr_vcrypt.c's business (issue #729); MS data never decodes voice. */
@@ -313,6 +314,15 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
     (void)ambe_fr;
     (void)imbe7100_fr;
     g_process_mbe_calls++;
+}
+
+void
+dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]) {
+    (void)opts;
+    if (g_held_frame_calls < 16) {
+        DSD_MEMCPY(g_held_frames[g_held_frame_calls], ambe_fr, sizeof(g_held_frames[0]));
+    }
+    g_held_frame_calls++;
 }
 
 void
@@ -379,8 +389,10 @@ dmr_data_burst_handler(dsd_opts* opts, dsd_state* state, uint8_t info[196], uint
     (void)opts;
     (void)state;
     (void)info;
-    (void)databurst;
     (void)reliab98;
+    if (databurst == 0xEBU) {
+        DSD_FPRINTF(stderr, "<EB>"); /* stands for the embedded LC's prints, which leave their line open */
+    }
     g_data_burst_calls++;
 }
 
@@ -440,10 +452,14 @@ dmr_late_entry_mi_fragment(dsd_opts* opts, dsd_state* state, uint8_t vc, uint8_t
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dmr_sbrc(dsd_opts* opts, dsd_state* state, uint8_t power) {
-    (void)opts;
     (void)state;
-    (void)power;
+    /* Every SB/RC print ends its line under -Z; without it the burst's caller ends it. With no power value (9: burst
+       F's EMB gave none) dmr_sbrc() prints nothing. */
+    if (power != 9U) {
+        DSD_FPRINTF(stderr, opts->payload == 1 ? "<SBRC>\n" : "<SBRC>");
+    }
     g_sbrc_calls++;
+    g_sbrc_last_power = power;
 }
 
 void
@@ -490,6 +506,32 @@ script_embs(const uint8_t* ccs, size_t count) {
     g_qr_script = ccs;
     g_qr_script_len = count;
     g_qr_script_next = 0U;
+}
+
+/* The DSP output file (-Q) the bursts write to: dmr_ms_dump_dsp_output() appends one line per burst. */
+static char g_dsp_out_path[DSD_TEST_PATH_MAX];
+
+static void
+use_dsp_output(dsd_opts* opts) {
+    const int fd = dsd_test_mkstemp(g_dsp_out_path, sizeof(g_dsp_out_path), "dmr_ms_dsp_out");
+    assert(fd >= 0);
+    (void)dsd_close(fd);
+    opts->use_dsp_output = 1;
+    DSD_SNPRINTF(opts->dsp_out_file, sizeof(opts->dsp_out_file), "%s", g_dsp_out_path);
+}
+
+/* The lines the bursts wrote to the DSP output file; the file is removed. */
+static int
+dsp_output_lines(void) {
+    FILE* f = dsd_fopen_private(g_dsp_out_path, "rb");
+    assert(f != NULL);
+    int lines = 0;
+    for (int c = fgetc(f); c != EOF; c = fgetc(f)) {
+        lines += c == '\n';
+    }
+    (void)fclose(f);
+    (void)dsd_remove_file(g_dsp_out_path);
+    return lines;
 }
 
 static void
@@ -691,7 +733,7 @@ test_ms_bootstrap_uses_cached_payload_then_enters_voice_cycle(void) {
 
     opts.floating_point = 0;
     opts.pulse_digi_out_channels = 2;
-    opts.use_dsp_output = 1;
+    use_dsp_output(&opts);
     opts.dmr_debug_burst = 1;
     state.dmr_color_code = 5;
     open_voice_gate(&state, 1U);
@@ -705,7 +747,7 @@ test_ms_bootstrap_uses_cached_payload_then_enters_voice_cycle(void) {
     // (issue #657), so the MS path no longer reads a session-wide setting for it.
     assert(g_late_entry_calls == 6);
     assert(g_debug_format_calls == 1);
-    assert(g_fopen_private_calls == 6);
+    assert(dsp_output_lines() == 6);
     assert(g_skip_calls == 6);
     assert(g_skip_total == 864);
     assert(g_stream_index == 1704U);
@@ -750,7 +792,7 @@ test_ms_bootstrap_decodes_no_frame_it_did_not_read_back(void) {
     load_voice_stream();
     opts.floating_point = 0;
     opts.pulse_digi_out_channels = 2;
-    opts.use_dsp_output = 1;
+    use_dsp_output(&opts);
     opts.dmr_debug_burst = 1;
     state.dmr_color_code = 5;
     open_voice_gate(&state, 1U);
@@ -763,7 +805,7 @@ test_ms_bootstrap_decodes_no_frame_it_did_not_read_back(void) {
     assert(g_play_ss3_calls == 6);
     assert(g_late_entry_calls == 5);
     assert(g_debug_format_calls == 0);
-    assert(g_fopen_private_calls == 5);
+    assert(dsp_output_lines() == 5);
     assert(g_stream_index == 1704U);
 
     reset_fixture();
@@ -772,13 +814,14 @@ test_ms_bootstrap_decodes_no_frame_it_did_not_read_back(void) {
     state.dmr_color_code = 5;
     open_voice_gate(&state, 1U);
     dsd_state_note_sync_readback(&state, 12);
+    use_dsp_output(&opts);
 
     dmrMSBootstrap(&opts, &state);
 
     assert(g_process_mbe_calls == 18);
     assert(g_late_entry_calls == 6);
     assert(g_debug_format_calls == 0);
-    assert(g_fopen_private_calls == 5);
+    assert(dsp_output_lines() == 5);
     assert(g_stream_index == 1704U);
 }
 
@@ -1143,11 +1186,14 @@ test_ms_noise_sync_plays_and_names_nothing(void) {
         prepare_state(&state, payload);
         load_voice_stream();
         opts.pulse_digi_out_channels = 1;
+        opts.payload =
+            (int)k; /* -Z on the undecodable run: only burst A is held, never the burst that ends the cycle */
         script_embs(scripts[k], 5U);
 
         dmrMSBootstrap(&opts, &state);
 
         assert(g_voice_sync_calls == bursts_read[k]);
+        assert(g_held_frame_calls == (k == 1U ? 3 : 0));
         assert(g_process_mbe_calls == 0);
         assert(g_play_ss3_calls == 0);
         assert(g_late_entry_calls == 0);
@@ -1302,6 +1348,187 @@ test_ms_call_plays_from_its_second_agreeing_emb(void) {
     assert(g_stream_index == 1704U);
 }
 
+/* Runs the bootstrap on a fresh stream whose gate is not open, with -Z set by @p payload and stderr in @p out. */
+static void
+run_held_bootstrap(int payload, int headers, unsigned int invalid, char* out, size_t out_size) {
+    static int burst[90];
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    reset_fixture();
+    prepare_state(state, burst);
+    /* Burst A's read-back without a period, so its three frames differ. */
+    for (size_t i = 0; i < 90U; i++) {
+        burst[i] = (int)((i * 7U + i / 5U) & 3U);
+    }
+    load_voice_stream();
+    opts->pulse_digi_out_channels = 1;
+    opts->payload = payload;
+    for (int h = 0; h < headers; h++) {
+        (void)dmr_confidence_note_data_burst(NULL, state, 1U);
+    }
+    if (invalid != 0U) {
+        dsd_state_note_sync_readback(state, (int)invalid);
+    }
+
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dmr_ms_held") == 0);
+    dmrMSBootstrap(opts, state);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    free(state);
+    free(opts);
+}
+
+static size_t
+count_text(const char* haystack, const char* needle) {
+    size_t n = 0;
+    for (const char* p = strstr(haystack, needle); p != NULL; p = strstr(p + 1, needle)) {
+        n++;
+    }
+    return n;
+}
+
+/* Discussion #958: under -Z, the bursts the voice gate holds at a call's start print as held, with their AMBE frames as
+   received: burst A on the bootstrap's line, a held B on a line of its own. After one header only A is held; after two,
+   A and B (test_ms_headers_open_the_gate()). Without -Z nothing more is printed, and what decodes is the same. */
+static void
+test_ms_held_bursts_log_their_frames_under_payload(void) {
+    static char out[16384];
+    static const int decoded[2] = {15, 12};
+    for (int headers = 1; headers <= 2; headers++) {
+        run_held_bootstrap(0, headers, 0U, out, sizeof(out));
+        assert(g_process_mbe_calls == decoded[headers - 1]);
+        assert(g_held_frame_calls == 0);
+        assert(strstr(out, "held") == NULL);
+        assert(strstr(out, " Sync: +DMR MS/DM MODE/MONO | Color Code=") != NULL);
+        assert(strstr(out, " | VC* \n") != NULL);
+
+        run_held_bootstrap(1, headers, 0U, out, sizeof(out));
+        assert(g_process_mbe_calls == decoded[headers - 1]);
+        assert(g_held_frame_calls == 3 * headers);
+        assert(strstr(out, " | VC* (held) \n") != NULL);
+        assert(count_text(out, "(held") == (size_t)headers);
+        if (headers == 2) {
+            assert(strstr(out, " Sync: +DMR MS/DM MODE/MONO | Color Code=01 | VC2 (held)\n") != NULL);
+        }
+    }
+}
+
+/* A held burst A whose read-back was not all the stream's: only the frames it holds are logged, and its line says
+   which (dmr_ms_process_audio_frames_after()'s boundaries: 12, 48 and 90 dibits). Burst B, held too (no header), logs
+   its three. */
+static void
+test_ms_held_bootstrap_logs_only_the_frames_read_back(void) {
+    static char out[16384];
+
+    static const struct {
+        unsigned int invalid;
+        int frames;
+        const char* mark;
+    } cases[] = {
+        {12U, 3, "| VC* (held) \n"},
+        {13U, 2, "| VC* (held, frames 2-3) \n"},
+        {48U, 2, "| VC* (held, frames 2-3) \n"},
+        {49U, 1, "| VC* (held, frame 3) \n"},
+        {60U, 1, "| VC* (held, frame 3) \n"},
+    };
+
+    /* Burst A's three frames, all read back: the ones a partial read-back logs are its last ones, in order. */
+    static char whole[3][4][24];
+    run_held_bootstrap(1, 0, 0U, out, sizeof(out));
+    assert(g_held_frame_calls == 6);
+    DSD_MEMCPY(whole, g_held_frames, sizeof(whole));
+    assert(memcmp(whole[0], whole[1], sizeof(whole[0])) != 0 && memcmp(whole[1], whole[2], sizeof(whole[0])) != 0
+           && memcmp(whole[0], whole[2], sizeof(whole[0])) != 0);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        run_held_bootstrap(1, 0, cases[i].invalid, out, sizeof(out));
+        assert(strstr(out, cases[i].mark) != NULL);
+        assert(g_held_frame_calls == cases[i].frames + 3);
+        const int first = 3 - cases[i].frames;
+        assert(memcmp(g_held_frames, whole[first], (size_t)cases[i].frames * sizeof(whole[0])) == 0);
+        assert(strstr(out, "| VC2 (held)\n") != NULL);
+    }
+}
+
+/* Burst F's line under -Z: the embedded LC's prints leave the line open and the SB/RC's end their own, so the line is
+   ended between the two; without -Z it is ended once, after both, as before. */
+static void
+test_ms_burst_f_line_ends_between_the_embedded_lc_and_the_sbrc(void) {
+    static char out[16384];
+    /* Burst F's EMB decodes (B to F all name colour code 11), or fails (a single miss: F still decodes, and its SB/RC,
+       with no power value, prints nothing). */
+    static const uint8_t f_fails[5] = {11U, 11U, 11U, 11U, 16U};
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (int run = 0; run < 4; run++) {
+        const int payload = run & 1;
+        const int f_failed = run >> 1;
+        reset_fixture();
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        load_voice_stream();
+        opts->pulse_digi_out_channels = 1;
+        opts->payload = payload;
+        open_voice_gate(state, 11U);
+        if (f_failed) {
+            script_embs(f_fails, 5U);
+        }
+
+        dsd_test_capture_stderr cap;
+        assert(dsd_test_capture_stderr_begin(&cap, "dmr_ms_vc6") == 0);
+        dmrMS(opts, state);
+        assert(dsd_test_capture_stderr_end(&cap) == 0);
+        assert(dsd_test_capture_stderr_read(&cap, out, sizeof(out)) == 0);
+
+        assert(g_sbrc_calls >= 1);
+        if (f_failed) {
+            assert(strstr(out, "<SBRC>") == NULL);
+            assert(strstr(out, "<EB>\n") != NULL && count_text(out, "<EB>") == count_text(out, "<EB>\n"));
+        } else {
+            assert(strstr(out, payload ? "<EB>\n<SBRC>\n" : "<EB><SBRC>\n") != NULL);
+        }
+        assert(strstr(out, "\n\n") == NULL);
+    }
+    free(state);
+    free(opts);
+}
+
+/* Burst F's SB/RC takes its EMB's power bit only from an EMB the colour-code check accepts: one naming another colour
+   code is a miss (F still decodes on the open gate) and gives it none (9), as BS does. */
+static void
+test_ms_burst_f_with_a_rejected_colour_code_hands_sbrc_no_power(void) {
+    static const uint8_t f_accepted[5] = {11U, 11U, 11U, 11U, 11U};
+    static const uint8_t f_rejected[5] = {11U, 11U, 11U, 11U, 4U};
+    static const uint8_t* const scripts[2] = {f_accepted, f_rejected};
+    static const uint8_t want_power[2] = {1U, 9U};
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    for (size_t k = 0; k < 2U; k++) {
+        reset_fixture();
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        load_voice_stream();
+        opts->pulse_digi_out_channels = 1;
+        open_voice_gate(state, 11U);
+        script_embs(scripts[k], 5U);
+        g_sbrc_last_power = 0xFFU;
+
+        dsd_test_quiet_stderr quiet;
+        assert(dsd_test_quiet_stderr_begin(&quiet) == 0);
+        dmrMS(opts, state);
+        assert(dsd_test_quiet_stderr_end(&quiet) == 0);
+
+        assert(g_sbrc_calls == 1);
+        assert(g_sbrc_last_power == want_power[k]);
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     test_ms_data_collects_payload_and_cleans_state();
@@ -1329,6 +1556,10 @@ main(void) {
     test_ms_noise_sync_after_the_gate_closed_plays_nothing();
     test_ms_headers_open_the_gate();
     test_ms_call_plays_from_its_second_agreeing_emb();
+    test_ms_held_bursts_log_their_frames_under_payload();
+    test_ms_held_bootstrap_logs_only_the_frames_read_back();
+    test_ms_burst_f_line_ends_between_the_embedded_lc_and_the_sbrc();
+    test_ms_burst_f_with_a_rejected_colour_code_hands_sbrc_no_power();
     DSD_FPRINTF(stdout, "DMR_MS_DATA: OK\n");
     return 0;
 }

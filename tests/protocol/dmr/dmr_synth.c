@@ -15,8 +15,10 @@
  * come from the project.
  *
  * The expectation file lists, per transmitted voice frame, the 49 AMBE parameter bits a correct decoder prints after
- * decryption, formatted like dsd-neo's "AMBE <hex> err" / "FRAME AMBE ... data=" (49 bits << 7, 14 hex digits):
- *   slot superframe vc frame hex14
+ * decryption, then the 49 bits transmitted (the ciphertext of an encrypted call, which is what a decoder without the
+ * key, or one printing a burst it holds undecoded, shows), each formatted like dsd-neo's "AMBE <hex> err" /
+ * "FRAME AMBE ... data=" (49 bits << 7, 14 hex digits):
+ *   slot superframe vc frame plaintext_hex14 transmitted_hex14
  * preceded by '#' metadata lines: "# alg HH", "# superframes N", "# voice_slot S", "# fault S SF VC MODE",
  * "# le_corrupt S SF_FIRST SF_LAST MODE", "# lost S SF".
  *
@@ -970,9 +972,10 @@ superframe_le(slot_call* c, int slot, int sf) {
 }
 
 /* One voice frame: plaintext from the voice source, ciphertext with the late-entry nibble forced into its row-3 bits,
- * the AMBE frame, and the plaintext a correct decoder recovers from it (returned in @p expect49). */
+ * the AMBE frame, the plaintext a correct decoder recovers from it (returned in @p expect49) and the 49 bits the frame
+ * carries (@p sent49: the ciphertext, the plaintext of a clear call). */
 static void
-make_voice_frame(slot_call* c, int vc, int f, char fr[4][24], char* expect49) {
+make_voice_frame(slot_call* c, int vc, int f, char fr[4][24], char* expect49, char* sent49) {
     const int encrypted = cfg.alg != ALG_NONE;
     const int k = 3 * (vc - 1) + f;
     char plain[49];
@@ -1023,6 +1026,7 @@ make_voice_frame(slot_call* c, int vc, int f, char fr[4][24], char* expect49) {
             die("transmitted AMBE frame does not decode to its ciphertext");
         }
         expect49[b] = (char)((ct[b] & 1) ^ (encrypted ? ks_bit(c, k, b) : 0));
+        sent49[b] = (char)(ct[b] & 1);
     }
 }
 
@@ -1102,7 +1106,7 @@ write_expect_header(FILE* ef, int nsf) {
             DSD_FPRINTF(ef, "# lost %d %d\n", s + 1, sf);
         }
     }
-    DSD_FPRINTF(ef, "# slot superframe vc frame expected_hex14\n");
+    DSD_FPRINTF(ef, "# slot superframe vc frame expected_hex14 transmitted_hex14\n");
 }
 
 /* Corrupts the voice burst at @p out (CACH first); the previous period's burst sits just before it. */
@@ -1149,13 +1153,16 @@ emit_voice_burst(slot_call* c, int slot, burst_desc bd, int period, FILE* ef, in
     char fr[3][4][24];
     for (int f = 0; f < 3; f++) {
         char expect49[49];
-        make_voice_frame(c, bd.vc, f, fr[f], expect49);
+        char sent49[49];
+        make_voice_frame(c, bd.vc, f, fr[f], expect49, sent49);
         if (ef) {
             unsigned long long v = 0;
+            unsigned long long t = 0;
             for (int b = 0; b < 49; b++) {
                 v = (v << 1) | (unsigned long long)(expect49[b] & 1);
+                t = (t << 1) | (unsigned long long)(sent49[b] & 1);
             }
-            DSD_FPRINTF(ef, "%d %d %d %d %014llX\n", slot + 1, bd.sf, bd.vc, f, v << 7);
+            DSD_FPRINTF(ef, "%d %d %d %d %014llX %014llX\n", slot + 1, bd.sf, bd.vc, f, v << 7, t << 7);
         }
     }
     const uint8_t* frag = (bd.vc >= 2 && bd.vc <= 5) ? &c->emb128[(size_t)32 * (bd.vc - 2)] : NULL;

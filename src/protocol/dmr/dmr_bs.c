@@ -456,9 +456,59 @@ note_dmr_bs_emb_miss(dsd_state* state, uint8_t slot) {
     return *miss;
 }
 
+/* Starts @p slot's EMB miss streak afresh. */
+static void
+clear_dmr_bs_emb_miss(dsd_state* state, uint8_t slot) {
+    if (slot < (uint8_t)(sizeof state->dmr_emb_err / sizeof state->dmr_emb_err[0])) {
+        state->dmr_emb_err[slot] = 0;
+    }
+}
+
+/* The slot lights and polarity sign a voice burst's line prints, with no other effect. */
+static void
+prepare_dmr_bs_bootstrap_slot_output(const dsd_opts* opts, uint8_t internalslot, char light[18], char polarity[3]) {
+    if (internalslot == 0) {
+        DSD_SNPRINTF(light, 18, "%s", " [SLOT1]  slot2  ");
+    } else {
+        DSD_SNPRINTF(light, 18, "%s", "  slot1  [SLOT2] ");
+    }
+
+    if (opts->inverted_dmr == 0) {
+        DSD_SNPRINTF(polarity, 3, "%s", "+");
+    } else {
+        DSD_SNPRINTF(polarity, 3, "%s", "-");
+    }
+}
+
+/* Under -Z, a voice burst the slot's voice gate holds (dmr_confidence.c: the slot has not qualified yet, usually
+   bursts A and B of a call's first superframe): its line, marked "(held)", and its three AMBE frames as received.
+   Nothing of it is decoded, decrypted, played or published, and nothing here changes decoder state; the gate's
+   handling of the burst is the same with -Z off (discussion #958). @p bootstrap marks the bootstrap's burst A ("VC1*"
+   as its decoded line prints it). */
+static void
+log_dmr_bs_held_burst(const dsd_opts* opts, const dsd_state* state, const char timestr[9], uint8_t slot, uint8_t vc,
+                      int bootstrap, char ambe_fr[4][24], char ambe_fr2[4][24], char ambe_fr3[4][24]) {
+    if (opts->payload != 1) {
+        return;
+    }
+    char polarity[3];
+    char light[18];
+    prepare_dmr_bs_bootstrap_slot_output(opts, slot, light, polarity);
+    DSD_FPRINTF(stderr, "%s Sync: %sDMR %s| Color Code=", timestr, polarity, light);
+    if (state->dmr_color_code != 16) {
+        DSD_FPRINTF(stderr, "%02d", state->dmr_color_code);
+    } else {
+        DSD_FPRINTF(stderr, "XX");
+    }
+    DSD_FPRINTF(stderr, " | VC%d%s (held)\n", vc, bootstrap ? "*" : "");
+    dsd_mbe_log_held_ambe_frame(opts, ambe_fr);
+    dsd_mbe_log_held_ambe_frame(opts, ambe_fr2);
+    dsd_mbe_log_held_ambe_frame(opts, ambe_fr3);
+}
+
 /* A burst on a slot whose voice gate is still closed: not decoded, and the loop ends without a usable EMB or sync. */
 static dmr_bs_action
-skip_dmr_bs_closed_gate_burst(dsd_state* state, dmr_bs_ctx* ctx) {
+skip_dmr_bs_closed_gate_burst(const dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
     if (ctx->emb_ok != 1 && strcmp(ctx->sync, DMR_BS_VOICE_SYNC) != 0) {
         dmr_confidence_reset_slot(state, ctx->internalslot);
         return DMR_BS_ACTION_END;
@@ -469,23 +519,35 @@ skip_dmr_bs_closed_gate_burst(dsd_state* state, dmr_bs_ctx* ctx) {
     if (ctx->vc1 > 14 || ctx->vc2 > 14) {
         return DMR_BS_ACTION_END;
     }
+    if (opts->payload == 1) {
+        /* the burst just skipped: the slot's counter before the increment */
+        const uint8_t vc = (uint8_t)(current_dmr_bs_vc(ctx) - 1U);
+        log_dmr_bs_held_burst(opts, state, ctx->timestr, ctx->internalslot, vc, 0, ctx->ambe_fr, ctx->ambe_fr2,
+                              ctx->ambe_fr3);
+    }
     return DMR_BS_ACTION_SKIP;
 }
 
 static dmr_bs_action
 check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
-    ctx->emb_ok = QR_16_7_6_decode(ctx->emb_pdu) ? 1 : 0;
+    /* Burst A carries the voice sync where bursts B to F carry their EMB (TS 102 361-1 clause 5.1.2.1): it has no EMB
+       to decode. The loop takes a burst for A by the sign of each sync dibit alone, so an A with inner/outer symbol
+       errors there still is one, and the EMB positions of its sync field then decode to some colour code about one
+       time in three; read as an EMB, that ended the loop on a slot still qualifying, and counted a miss on an open
+       one. A starts the slot's miss streak afresh instead, and its gate's state alone decides it. */
+    const int burst_a = strcmp(ctx->sync, DMR_BS_VOICE_SYNC) == 0;
+    ctx->emb_ok = (!burst_a && QR_16_7_6_decode(ctx->emb_pdu)) ? 1 : 0;
 
     if (ctx->emb_ok == 1) {
         ctx->cc = (uint8_t)((ctx->emb_pdu[0] << 3) + (ctx->emb_pdu[1] << 2) + (ctx->emb_pdu[2] << 1) + ctx->emb_pdu[3]);
         ctx->power = ctx->emb_pdu[4];
         state->color_code = ctx->cc;
-    } else if (strcmp(ctx->sync, DMR_BS_VOICE_SYNC) != 0) {
+    } else if (!burst_a) {
         if (note_dmr_bs_emb_miss(state, ctx->internalslot) >= 2) {
             return DMR_BS_ACTION_END;
         }
     } else {
-        state->dmr_emb_err[ctx->internalslot] = 0;
+        clear_dmr_bs_emb_miss(state, ctx->internalslot);
     }
 
     int voice_gate_open = dmr_confidence_voice_slot_open(state, ctx->internalslot);
@@ -508,7 +570,7 @@ check_dmr_bs_emb_and_confidence(const dsd_opts* opts, dsd_state* state, dmr_bs_c
         voice_gate_open = dmr_confidence_voice_slot_open(state, ctx->internalslot);
     }
 
-    return voice_gate_open == 0 ? skip_dmr_bs_closed_gate_burst(state, ctx) : DMR_BS_ACTION_CONTINUE;
+    return voice_gate_open == 0 ? skip_dmr_bs_closed_gate_burst(opts, state, ctx) : DMR_BS_ACTION_CONTINUE;
 }
 
 static uint8_t
@@ -631,10 +693,13 @@ reset_dmr_bs_slot_keystream_counters(dsd_state* state, uint8_t internalslot) {
     state->vertex_ks_warned[internalslot] = 0;
 }
 
+/* The SB/RC of burst F is read by the power and pre-emption indicator of F's own EMB. A burst F whose EMB did not
+   decode, or named another colour code, still decodes on an open slot (one EMB miss), but ctx->power then holds an
+   earlier burst's, perhaps the other slot's: it passes 9, the EMB gave nothing, as MS does. */
 static void
 run_dmr_bs_slot_vc6_sbrc(dsd_opts* opts, dsd_state* state, const dmr_bs_ctx* ctx) {
     if (is_dmr_bs_slot_vc6(ctx)) {
-        dmr_sbrc(opts, state, ctx->power);
+        dmr_sbrc(opts, state, ctx->emb_ok == 1 ? ctx->power : 9U);
     }
 }
 
@@ -762,8 +827,8 @@ finalize_dmr_bs(dsd_opts* opts, dsd_state* state, const dmr_bs_ctx* ctx) {
     state->dmr_stereo = 0;
     state->errs = 0;
     state->errs2 = 0;
+    state->errsR = 0;
     state->errs2R = 0;
-    state->errs2 = 0;
 
     dsd_mbe_out_close_protocol(opts, state, DSD_MBE_OUT_BOTH, DSD_SYNC_DMR_BS_DATA_POS);
 
@@ -865,25 +930,14 @@ collect_dmr_bs_bootstrap_prefetched_voice(const dsd_state* state, dmr_bs_bootstr
 }
 
 static void
-prepare_dmr_bs_bootstrap_slot_output(const dsd_opts* opts, uint8_t internalslot, char light[18], char polarity[3]) {
-    if (internalslot == 0) {
-        DSD_SNPRINTF(light, 18, "%s", " [SLOT1]  slot2  ");
-    } else {
-        DSD_SNPRINTF(light, 18, "%s", "  slot1  [SLOT2] ");
-    }
-
-    if (opts->inverted_dmr == 0) {
-        DSD_SNPRINTF(polarity, 3, "%s", "+");
-    } else {
-        DSD_SNPRINTF(polarity, 3, "%s", "-");
-    }
-}
-
-static void
 process_dmr_bs_bootstrap_voice_if_open(dsd_opts* opts, dsd_state* state, dmr_bs_bootstrap_ctx* ctx) {
     const dmr_cach_receiver before = dmr_cach_receiver_now(state);
     dmr_alg_reset(opts, state);
     if (!dmr_confidence_voice_slot_open(state, ctx->internalslot)) {
+        if (opts->payload == 1) {
+            log_dmr_bs_held_burst(opts, state, ctx->timestr, ctx->internalslot, 1U, 1, ctx->ambe_fr, ctx->ambe_fr2,
+                                  ctx->ambe_fr3);
+        }
         return;
     }
 

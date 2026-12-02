@@ -15604,7 +15604,11 @@ Private per-protocol modules worth knowing about:
   (`opts->inverted_dmr`, as `-xr` and the menu toggle set it). On a slot whose voice gate is open, one EMB naming
   another colour code counts as an EMB miss (the burst's voice still decodes) rather than ending the loop: it is far
   likelier a QR(16,7,6) miscorrection; a second miss in a row ends it as before, and only an EMB the colour-code check
-  accepted ends a miss streak. Tests: `DMR_SYNTH_SLOT_FLIP`,
+  accepted ends a miss streak. Burst A carries the voice sync where B to F carry their EMB (TS 102 361-1 clause
+  5.1.2.1), so the loop decodes no EMB on a burst it took for A: A starts the slot's miss streak afresh and its gate's
+  state alone decides it (the sync field's EMB positions once decoded to some colour code about one time in three).
+  Burst F's SB/RC (`dmr_sbrc()`) is read with F's own EMB power and pre-emption bit, or 9 (none) when F's EMB missed
+  (it did not decode, or the colour-code check rejected it); MS does the same (`dmr_ms_decode_embedded_color_code()`). Tests: `DMR_SYNTH_SLOT_FLIP`,
   `DMR_SYNTH_INVERTED_*`, `DMR_BS_SYNC_TIMES`, `DECODE_IQ_DMR_T3_CC`, `DECODE_IQ_DMR_POLARITY_AUTO`.
 - Tier III channel provenance (`dmr_t3_channels.c`, `dmr_t3_chan_learn.c`, `<dsd-neo/protocol/dmr/dmr_t3_channels.h>`,
   discussion #900 F2). The aggregate lives in the DMR module's one state extension (slot 25,
@@ -16634,7 +16638,12 @@ Private per-protocol modules worth knowing about:
   EMB, so it is always held at a call's start. After exactly one decoded data burst (a voice LC header: an MS data
   burst feeds the lock without being held by it) B's agreeing EMB locks the code and opens the gate; with no decoded
   header, or after two or more data bursts (PI header and voice LC header, as every encrypted call sends, or a repeated
-  header), the code is locked by B and the gate opens at C, so B is held too: at most two bursts, as on BS. Once
+  header), the code is locked by B and the gate opens at C, so B is held too: at most two bursts, as on BS. Under
+  `-Z` a held burst prints on a line of its own marked `(held)`, with its frames as received
+  (`dsd_mbe_log_held_ambe_frame()`, to stderr only, never the frame log), from `dmr_bs.c` (`log_dmr_bs_held_burst()`,
+  bootstrap and loop) and `dmr_ms.c` (`dmr_ms_log_held_burst()`, and `dmr_ms_log_held_bootstrap_frames()` for the
+  frames of burst A the MS bootstrap could read back, `dmr_ms_first_read_back_frame()`); nothing about it is decoded,
+  and decoder state is the same with `-Z` off (discussion #958). Once
   open, an EMB that does not decode or names another code is an EMB miss whose burst still decodes; a second in a row
   ends the voice cycle and closes the slot's gate (as BS, issue #729), so the noise after a carrier drop plays at most
   one burst into the call and a noise voice sync after it finds the gate closed. Four EMBs in a row naming another

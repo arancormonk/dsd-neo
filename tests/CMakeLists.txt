@@ -16843,6 +16843,7 @@ target_include_directories(
     dsd-neo_test_dmr_ms_data
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
+target_link_libraries(dsd-neo_test_dmr_ms_data PRIVATE dsd-neo_test_support)
 add_test(NAME DMR_MS_DATA COMMAND dsd-neo_test_dmr_ms_data)
 
 add_executable(
@@ -19702,7 +19703,7 @@ function(dsd_neo_add_dmr_synth_test test_name)
     cmake_parse_arguments(
         _ds
         ""
-        "GEN;DEC;MATCH;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX"
+        "GEN;DEC;MATCH;HELD;HELD_FORM;BEFORE_HELD_REGEX;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX"
         ""
         ${ARGN}
     )
@@ -19710,6 +19711,9 @@ function(dsd_neo_add_dmr_synth_test test_name)
     foreach(
         _k
         MATCH
+        HELD
+        HELD_FORM
+        BEFORE_HELD_REGEX
         MAX_MISSING
         MIN_PERCENT
         RECOVER
@@ -19723,6 +19727,10 @@ function(dsd_neo_add_dmr_synth_test test_name)
     endforeach()
     if(DEFINED _ds_DEC)
         list(APPEND _defs "-DDEC_ARGS=${_ds_DEC}")
+    endif()
+    # HELD "" (no burst held) arrives as a keyword with no value
+    if("HELD" IN_LIST _ds_KEYWORDS_MISSING_VALUES)
+        list(APPEND _defs "-DHELD=")
     endif()
     add_test(
         NAME ${test_name}
@@ -19768,6 +19776,14 @@ dsd_neo_add_dmr_synth_test(
     MIN_PERCENT 80
     REQUIRE_REGEX "decoding inverted polarity"
 )
+# Both slots in voice at the other polarity: under -Z the bursts held before the polarity is proven are noise, which
+# matches no transmitted burst and does not move either slot's placement (discussion #958).
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_INVERTED_BOTH_SLOTS
+    GEN "-t 12 --alg none --invert --s2 voice"
+    MIN_PERCENT 80
+    REQUIRE_REGEX "decoding inverted polarity"
+)
 # AES-256 call start: superframe 0 decrypts at the right keystream positions.
 dsd_neo_add_dmr_synth_test(
     DMR_SYNTH_AES256_CALL_START
@@ -19803,6 +19819,8 @@ dsd_neo_add_dmr_synth_test(
     GEN "-t 12 --alg aes128 --s2 voice"
     DEC "-H '${_DSD_SYNTH_K128}'"
     MAX_MISSING 6
+    HELD "1:0:1 2:0:1 1:0:2 2:0:2"
+    HELD_FORM bs
 )
 # A CACH TACT miscorrected to the other slot costs at most the flipped burst.
 dsd_neo_add_dmr_synth_test(
@@ -19839,6 +19857,50 @@ dsd_neo_add_dmr_synth_test(
     MIN_PERCENT 85
     REQUIRE_REGEX "DMR PI H- ALG ID: 25"
 )
+# Discussion #958: under -Z the bursts the voice gate holds at a call's start
+# print as received, after a "(held)" line. An RC4 call with a PI header holds
+# slot 1's VC1 and VC2 of its first superframe, and only those: three frames
+# each, equal to the ciphertext sent, after the PI line with the call's MI.
+# With the key the frames decoded from VC3 on are the plaintext; without it
+# they are the ciphertext. The same on an MS transmission.
+foreach(_ms "" "_MS")
+    set(_ms_arg "")
+    set(_form bs)
+    if(_ms)
+        set(_ms_arg " --ms")
+        set(_form ms)
+    endif()
+    dsd_neo_add_dmr_synth_test(
+        DMR_SYNTH_RC4${_ms}_HELD_PAYLOAD
+        GEN "-t 6 --alg rc4${_ms_arg}"
+        DEC "-1 0123456789"
+        HELD "1:0:1 1:0:2"
+        HELD_FORM ${_form}
+        MAX_MISSING 6
+        BEFORE_HELD_REGEX "Slot 1 DMR PI H- ALG ID: 21, KEY ID: 01, MI.32.: 12345678,"
+    )
+    dsd_neo_add_dmr_synth_test(
+        DMR_SYNTH_RC4${_ms}_HELD_PAYLOAD_NO_KEY
+        GEN "-t 6 --alg rc4${_ms_arg}"
+        MATCH transmitted
+        HELD "1:0:1 1:0:2"
+        HELD_FORM ${_form}
+        MAX_MISSING 6
+        BEFORE_HELD_REGEX "Slot 1 DMR PI H- ALG ID: 21, KEY ID: 01, MI.32.: 12345678,"
+    )
+endforeach()
+# The checker's reading of a held MS burst A read back in part (discussion
+# #958), on decoder text the script writes.
+add_test(
+    NAME DMR_SYNTH_CHECK_PARSER
+    COMMAND
+        ${CMAKE_COMMAND}
+        "-DCHECK_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/protocol/dmr/dmr_synth_check.cmake"
+        "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/dmr_synth/DMR_SYNTH_CHECK_PARSER"
+        -P
+        "${CMAKE_CURRENT_SOURCE_DIR}/protocol/dmr/dmr_synth_check_parser.cmake"
+)
+set_tests_properties(DMR_SYNTH_CHECK_PARSER PROPERTIES LABELS "dmr-synth")
 
 # P25P2 frame reset and soft-decision reliability test
 add_executable(
@@ -23736,6 +23798,23 @@ if(DSD_HAS_RADIO)
         dmr_voice_synth
         -fs
         "Color Code=02 \\| VC6"
+    )
+    # Discussion #958: under -Z the call's first two bursts, which the voice gate holds, print as held (the
+    # bootstrap's VC1* and the loop's VC2), once each, and no other burst does. A short LC that follows a voice burst's
+    # AMBE lines ends its own line: no sync line runs on after another line's text (a printable character before the
+    # time; a colour reset ends in one too).
+    add_test(
+        NAME DECODE_IQ_DMR_VOICE_HELD
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>" "-DMODE=-fs -Z"
+            "-DFIXTURE=${_DSD_NEO_IQ_FIXTURE_DIR}/dmr_voice_synth.iq.json"
+            "-DEXPECTED=VC1\\* \\(held\\)" "-DEXPECTED2=VC2 \\(held\\)"
+            "-DNOT_EXPECTED=[ -~][0-9][0-9]:[0-9][0-9]:[0-9][0-9] Sync:|\\(held\\)[^~]*\\(held\\)[^~]*\\(held\\)"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+    )
+    set_tests_properties(
+        DECODE_IQ_DMR_VOICE_HELD
+        PROPERTIES LABELS "iq-decode" TIMEOUT 120
     )
     # Issue #834: DMR's matched filter is the receive half of its root-raised-cosine pulse (roll-off 0.2). The same
     # generator's call, 5 s of it, at the standard's pulse in noise at 8 dB S/N in 12.5 kHz (dmr_bs_weak in

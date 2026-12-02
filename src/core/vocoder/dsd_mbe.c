@@ -266,6 +266,22 @@ dsd_mbe_log_imbe_soft_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_b
 }
 
 void
+dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]) {
+    if (!opts || !ambe_fr || opts->payload != 1) {
+        return;
+    }
+
+    int errs = 0;
+    int errs2 = 0;
+    char ambe_d[49] = {0};
+    mbe_process_result result;
+    DSD_MEMSET(&result, 0, sizeof(result));
+    if (decode_ambe2450_frame(&errs, &errs2, ambe_fr, NULL, ambe_d, &result)) {
+        dsd_print_held_ambe_data(opts, ambe_d, errs, errs2);
+    }
+}
+
+void
 dsd_mbe_log_ambe_soft_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit ambe_fr[4][24]) {
     if (!state || !ambe_fr || !dsd_frame_detail_enabled(opts)) {
         return;
