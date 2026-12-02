@@ -10,9 +10,10 @@
  * The case controls what the device does with the transfers that follow: a bulk transfer or a control transfer that
  * never completes (usbfs dropped its completion), one that completes only when the test releases it, or after a
  * delay whatever its cancellation, a reap that fails as one whose copy to user memory faulted, a submission or a
- * handle's retirement that pauses inside the backend, and a refused resubmission. A transfer of a retired handle that
- * another handle on its file reaps is dropped, never completed, as linux_usbfs.c drops it. Every backend operation is
- * counted.
+ * handle's retirement that pauses inside the backend, and a refused resubmission, and what the event passes do: hold
+ * their thread and reap nothing, or fail with the completions left queued. A transfer of a retired handle that another
+ * handle on its file reaps is dropped, never completed, as linux_usbfs.c drops it. Every backend operation is counted,
+ * and the bulk reaps and cancellations are recorded in order.
  */
 #ifndef DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
 #define DSD_NEO_TESTS_IO_USB_TEST_BACKEND_H
@@ -89,8 +90,9 @@ void tb_set_bulk_streaming(int streaming);
 void tb_lose_next_bulk_cancels(int n);
 /* The next bulk cancellations complete only when the test calls tb_release_held(). */
 void tb_hold_next_bulk_cancels(int n);
-/* The next bulk completion is consumed by a reap that fails (LIBUSB_ERROR_IO from the event poll), as usbfs does
- * when its copy of the completion to user memory faults; that transfer never completes. */
+/* The next bulk completion (the streaming device's or tb_complete_one_bulk()'s) is consumed by a reap that fails
+ * (LIBUSB_ERROR_IO from the event poll), as usbfs does when its copy of the completion to user memory faults; that
+ * transfer never completes. */
 void tb_fail_next_bulk_reap(void);
 /* Once this many more bulk transfers have completed, resubmissions fail with this libusb error; after a refusal with
  * LIBUSB_ERROR_NO_DEVICE (an unplug) the device stops streaming. */
@@ -135,6 +137,28 @@ void tb_set_urb_interleave(int interleave);
 void tb_delay_events_after_next_bulk_cancel(int ms);
 /* Marks the handle's device unplugged, as libusb does when it learns the device is gone. */
 void tb_mark_detached(libusb_device_handle* handle);
+
+/* The next n event passes that find a completion ready reap nothing, each after holding its thread for hold_ms (as a
+ * thread descheduled there would): what completed meanwhile stays ready for the pass after them. */
+void tb_hold_back_next_passes(int n, int hold_ms);
+/* The next event pass fails with this libusb error before it reaps anything, and the completions ready stay queued for
+ * the pass after it (tb_fail_next_bulk_reap() instead consumes one). */
+void tb_fail_next_event_pass(int libusb_error);
+
+/* The bulk reaps (a transfer handed back to libusb, a failed reap not included) and bulk cancellations that reached the
+ * backend, in their order, from the last tb_reset() or tb_clear_bulk_ops(). */
+enum tb_bulk_op_kind { TB_OP_REAP = 1, TB_OP_CANCEL = 2 };
+
+struct tb_bulk_op {
+    enum tb_bulk_op_kind kind;
+    long long ms; /* when, on dsd_realtime_mono_ms() */
+};
+
+void tb_clear_bulk_ops(void);
+/* Copies at most max of them, oldest first, and returns how many were recorded (at most TB_MAX_BULK_OPS). */
+int tb_get_bulk_ops(struct tb_bulk_op* out, int max);
+
+enum { TB_MAX_BULK_OPS = 1024 };
 
 /* The next retirement pauses inside the backend, with libusb's event handling lock held, until tb_resume_retire(). */
 void tb_pause_next_retire(void);
