@@ -648,6 +648,9 @@ test_warning_follows_digital_agc(void) {
         const timed_level clip = classified_rf(-11.7, 0.0, 0.2, agc);
         const timed_level low = classified_rf(-60.0, -30.0, 0.0, agc);
         const timed_level ok = classified_rf(-25.0, -3.0, 0.0, agc);
+        timed_level unknown = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RTL_CU8, -11.7, 0.0, 0.3, 1);
+        unknown.level.digital_agc = agc;
+        unknown.level.status = DSD_INPUT_LEVEL_UNKNOWN;
         /* The reading is not reclassified. */
         assert(hot.level.status == DSD_INPUT_LEVEL_HOT);
         assert(clip.level.status == DSD_INPUT_LEVEL_CLIPPING);
@@ -657,6 +660,7 @@ test_warning_follows_digital_agc(void) {
         assert(dsd_input_level_warns(&clip.level) == (agc == 0U));
         assert(dsd_input_level_warns(&low.level) == 0);
         assert(dsd_input_level_warns(&ok.level) == 0);
+        assert(dsd_input_level_warns(&unknown.level) == 0);
     }
 }
 

@@ -2029,10 +2029,19 @@ set_digital_agc(int on) {
 
 /* The device publishes @p want once the server parsed every command sent so far on connection @p idx, and the next
  * block the reader measures carries it: one measured after the change's commit, by its measurement time (the real-time
- * clock the producer stamps with), never one from before. */
+ * clock the producer stamps with), never one from before. The server agrees: it received a register-0x19 command
+ * (0x07 or 0x08) on that connection and holds @p reg19 (0x25 digital AGC, 0x03 test mode, 0x05 neither), or, with
+ * @p reg19 -1, received none there. */
 void
-expect_level_digital_agc(rtl_device* dev, size_t idx, int want) {
-    (void)sync_server(dev, idx);
+expect_level_digital_agc(rtl_device* dev, size_t idx, int want, int reg19) {
+    const server_model model = sync_server(dev, idx);
+    const size_t register_cmds = server_params(idx, 0x07).size() + server_params(idx, 0x08).size();
+    if (reg19 < 0) {
+        assert(register_cmds == 0U);
+    } else {
+        assert(register_cmds > 0U && model.reg19 == reg19);
+    }
+    assert(want == 0 || reg19 == 0x25);
     assert(rtl_device_test_level_digital_agc(dev) == want);
     const uint64_t committed_ms = dsd_realtime_mono_ms();
     dsd_input_level_snapshot level{};
@@ -2074,7 +2083,7 @@ level_digital_agc_failure(dev_rig& r, int fail_cmd, uint64_t* gen) {
     r.hold.store(0);
     *gen += 1U;
     wait_generation(r, *gen);
-    expect_level_digital_agc(r.dev, (size_t)(*gen - 1U), 1);
+    expect_level_digital_agc(r.dev, (size_t)(*gen - 1U), 1, 0x25);
 }
 
 /* level_digital_agc_follows_commands: what was sent on the current connection decides the published flag (the server
@@ -2091,34 +2100,34 @@ test_level_digital_agc_follows_commands(void) {
     configure(r.dev);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
     rig_start(r);
-    expect_level_digital_agc(r.dev, 0, 1);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
     assert(rtl_device_set_testmode(r.dev, 1) == 0);
-    expect_level_digital_agc(r.dev, 0, 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x03);
     assert(rtl_device_set_testmode(r.dev, 0) == 0);
-    expect_level_digital_agc(r.dev, 0, 1);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
     assert(rtl_device_set_gain(r.dev, 280) == 0);
-    expect_level_digital_agc(r.dev, 0, 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x05);
     /* The tuner's automatic gain alone (DSD_NEO_RTL_AGC=0) is not looked at. */
     set_digital_agc(0);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
-    expect_level_digital_agc(r.dev, 0, 0);
+    expect_level_digital_agc(r.dev, 0, 0, 0x05);
     set_digital_agc(1);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
-    expect_level_digital_agc(r.dev, 0, 1);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
     /* A direct-sampling command leaves the flag as it was, on and off. */
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
-    expect_level_digital_agc(r.dev, 0, 1);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
     /* Reconnected: the replay writes the register again. */
     lose_connection(r);
     wait_generation(r, 2U);
-    expect_level_digital_agc(r.dev, 1, 1);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
     assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
-    expect_level_digital_agc(r.dev, 1, 1);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
     assert(rtl_device_set_gain(r.dev, 280) == 0);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
-    expect_level_digital_agc(r.dev, 1, 0);
+    expect_level_digital_agc(r.dev, 1, 0, 0x05);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
-    expect_level_digital_agc(r.dev, 1, 1);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
     uint64_t gen = 2U;
     level_digital_agc_failure(r, 0x04, &gen);
     level_digital_agc_failure(r, 0x07, &gen);
@@ -2134,13 +2143,13 @@ test_level_digital_agc_follows_commands(void) {
     rig_start(fresh);
     lose_connection(fresh);
     wait_generation(fresh, 2U);
-    expect_level_digital_agc(fresh.dev, 1, 0);
+    expect_level_digital_agc(fresh.dev, 1, 0, -1);
     assert(rtl_device_set_testmode(fresh.dev, 0) == 0);
-    expect_level_digital_agc(fresh.dev, 1, 1);
+    expect_level_digital_agc(fresh.dev, 1, 1, 0x25);
     /* A test-mode-only replay writes the register too. */
     lose_connection(fresh);
     wait_generation(fresh, 3U);
-    expect_level_digital_agc(fresh.dev, 2, 1);
+    expect_level_digital_agc(fresh.dev, 2, 1, 0x25);
     rig_close(fresh);
     (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
     dsd_neo_config_init();
@@ -2157,7 +2166,7 @@ test_level_digital_agc_retired_sender(void) {
     rig_open(r, 0, 0);
     configure(r.dev);
     rig_start(r);
-    expect_level_digital_agc(r.dev, 0, 1);
+    expect_level_digital_agc(r.dev, 0, 1, 0x25);
     g_old.rig = &r;
     g_old.held.store(0);
     g_old.armed.store(1);
@@ -2166,7 +2175,7 @@ test_level_digital_agc_retired_sender(void) {
     rtl_device_test_tcp_set_commit_hook(nullptr, nullptr);
     assert(rc == RTL_DEVICE_ENOTCONN && g_old.held.load() == 1);
     assert(rig_generation(r) == 2U);
-    expect_level_digital_agc(r.dev, 1, 1);
+    expect_level_digital_agc(r.dev, 1, 1, 0x25);
     rig_close(r);
     (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
     dsd_neo_config_init();
@@ -2226,7 +2235,7 @@ test_level_digital_agc_replay_snapshot(void) {
     rtl_device_test_tcp_state st{};
     rtl_device_test_tcp_state_get(r.dev, &st);
     assert(st.gain_unknown == 1 && st.gain_took == 0);
-    expect_level_digital_agc(r.dev, 1, 0);
+    expect_level_digital_agc(r.dev, 1, 0, -1);
     rig_close(r);
     (void)dsd_test_unsetenv("DSD_NEO_RTL_AGC");
     dsd_neo_config_init();
