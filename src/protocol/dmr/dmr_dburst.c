@@ -938,6 +938,7 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             // Its scan activity evidence waits for the MBC it heads (dmr_block_type2_dispatch()).
             ctx->state->dmr_mbc_header_proven[ctx->slot] = (uint8_t)dmr_dburst_proves_content(ctx);
             ctx->state->data_header_crc_invalid[ctx->slot] = ctx->crc_flags;
+            ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0U; // it is no MNIS packet's header
             // An MBC header begins no data packet: a data block after it binds to no data header (issue #800).
             DSD_MEMSET(&ctx->state->dmr_data_origin[ctx->slot & 1U], 0, sizeof(ctx->state->dmr_data_origin[0]));
             dmr_block_assembler(ctx->opts, ctx->state, ctx->dmr_pdu, ctx->pdu_len, ctx->databurst, 2);

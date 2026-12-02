@@ -1573,19 +1573,21 @@ dmr_lrrp_parse_token(const uint8_t* p, size_t avail, dmr_lrrp_parse_result* r) {
     return dmr_lrrp_parse_value_token(p, avail, r);
 }
 
-// Parse the tokens in pdu[start, start + len) in order until the end or a token that ends the parse.
-static void
+// Parse the tokens in pdu[start, start + len) in order until the end or a token that ends the parse. Returns 1 when
+// every token of the range parsed, 0 when one ended the parse first.
+static int
 dmr_lrrp_parse_tokens(const uint8_t* pdu, size_t start, size_t len, dmr_lrrp_parse_result* r) {
     size_t idx = start;
     size_t remaining = len;
     while (remaining > 0U) {
         const size_t need = dmr_lrrp_parse_token(pdu + idx, remaining, r);
         if (need == 0U || need > remaining) {
-            return;
+            return 0;
         }
         idx += need;
         remaining -= need;
     }
+    return 1;
 }
 
 // Whether a reading that skips one to DMR_LRRP_RESYNC_MAX_SKIP leading bytes finds a position the document's own
@@ -1595,7 +1597,7 @@ dmr_lrrp_resync_finds_position(const uint8_t* pdu, size_t start, size_t len) {
     for (size_t skip = 1U; skip <= DMR_LRRP_RESYNC_MAX_SKIP && skip < len; skip++) {
         dmr_lrrp_parse_result guess;
         dmr_lrrp_parse_result_init(&guess);
-        dmr_lrrp_parse_tokens(pdu, start + skip, len - skip, &guess);
+        (void)dmr_lrrp_parse_tokens(pdu, start + skip, len - skip, &guess);
         if (guess.have_pos) {
             return 1;
         }
@@ -1671,6 +1673,7 @@ typedef struct {
     uint8_t is_response;
     uint8_t lrrp_type;
     uint8_t pos_verified;         // the packet's own checks passed (not RAS) and it holds the whole document
+    uint8_t source_verified;      // a check covered the source, target and group qualifier (else anonymous)
     uint8_t guessed;              // only a resync guess found a position
     const char* suppressed_label; // why a decoded position is withheld
 } dmr_lrrp_emit_context;
@@ -1788,8 +1791,10 @@ dmr_lrrp_print_details(const dsd_opts* opts, const dmr_lrrp_parse_result* best, 
                        int admitted, const dmr_lrrp_emit_context* ctx) {
     /* Each line is a part of the report, so each carries the producer's label (issue #800, D10): the diagnostics log
        removes them. A report whose packet failed its checks prints only that its position was suppressed; the rest of
-       it only with -Z (dsd_gps_report_content_printable()). */
-    if (!dsd_gps_report_content_printable(ctx->pos_verified, opts->payload)) {
+       it only with -Z (dsd_gps_report_content_printable()). A report whose radio no check covered (the RAS-header
+       exception, discussion #980) prints its details only once its position was admitted. */
+    const int content_checked = ctx->pos_verified && (ctx->source_verified || admitted);
+    if (!dsd_gps_report_content_printable(content_checked, opts->payload)) {
         if (best->have_pos || ctx->guessed) {
             DSD_FPRINTF(stderr, "\n Position: (suppressed; %s)", ctx->suppressed_label);
         }
@@ -1829,7 +1834,11 @@ dmr_lrrp_build_summary(char* out, size_t out_sz, const dmr_lrrp_parse_result* be
                        int admitted, const dmr_lrrp_emit_context* ctx) {
     const unsigned source = ctx->source;
     const unsigned dest = ctx->dest;
-    if (admitted) {
+    if (admitted && (fix->flags & (uint16_t)DSD_POS_FLAG_SOURCE_UNVERIFIED) != 0U) {
+        // An anonymous report names no radio anywhere its position goes (events.h, the notice anonymity rule).
+        DSD_SNPRINTF(out, out_sz, "LRRP: (%lf, %lf)", (double)fix->lat_e7 / 10000000.0,
+                     (double)fix->lon_e7 / 10000000.0);
+    } else if (admitted) {
         DSD_SNPRINTF(out, out_sz, "LRRP SRC: %u; (%lf, %lf)", source, (double)fix->lat_e7 / 10000000.0,
                      (double)fix->lon_e7 / 10000000.0);
     } else if (best->have_pos || ctx->guessed) {
@@ -1850,17 +1859,17 @@ dmr_lrrp_build_summary(char* out, size_t out_sz, const dmr_lrrp_parse_result* be
 // The position goes on only when the packet's checks passed and the document's own token order gave it: admitted, it
 // is staged for the packet's data notice (the row's GPS) and written to `-L`; otherwise the summary says it was
 // withheld and why.
-static void
+static dsd_position_admit_result
 dmr_lrrp_emit_payload(const dsd_opts* opts, dsd_state* state, const dmr_lrrp_parse_result* best,
-                      dmr_lrrp_emit_context* ctx) {
+                      dmr_lrrp_emit_context* ctx, dsd_position_fix* admitted_fix) {
     const uint8_t slot = ctx->slot;
     dsd_position_fix fix;
     dsd_position_fix_init(&fix);
     dsd_position_admit_result admitted = DSD_POSITION_REFUSED;
     if (best->have_pos && ctx->pos_verified) {
         dmr_lrrp_fill_fix(state, best, ctx, &fix);
-        // The same checked packet names the source and the target.
-        admitted = dsd_position_admit(opts, state, &fix, 1, 1, dmr_pdu_position_origin(state, slot));
+        // The same checked packet names the source and the target, unless the caller says no check covered them.
+        admitted = dsd_position_admit(opts, state, &fix, 1, ctx->source_verified, dmr_pdu_position_origin(state, slot));
         if (admitted == DSD_POSITION_REFUSED) {
             ctx->suppressed_label = "not usable";
         }
@@ -1887,10 +1896,14 @@ dmr_lrrp_emit_payload(const dsd_opts* opts, dsd_state* state, const dmr_lrrp_par
     DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "%s%s%s", lrrpstr, velstr, degstr);
     if (admitted == DSD_POSITION_REFUSED) {
         DSD_FPRINTF(stderr, "\n %s", state->dmr_lrrp_gps[slot]);
-        return;
+        return admitted;
     }
     (void)dsd_event_stage_position(state, slot, &fix, state->dmr_lrrp_gps[slot]);
     dmr_pdu_write_location_row(opts, &fix);
+    if (admitted_fix != NULL) {
+        *admitted_fix = fix;
+    }
+    return admitted;
 }
 
 // Why a position is withheld before admission: the packet's checks (a RAS-accepted header alone is not a failed
@@ -1921,24 +1934,54 @@ dmr_lrrp_document_tokens(const uint8_t* pdu, uint16_t len, size_t* start, uint8_
 void
 dmr_lrrp(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, uint32_t dest, const uint8_t* DMR_PDU,
          uint8_t pdu_crc_ok) {
-    if (!DMR_PDU || len < 2) {
-        return;
+    const dmr_lrrp_checks checks = {
+        .position_ok = (uint8_t)(pdu_crc_ok == 1U),
+        .source_ok = (uint8_t)(pdu_crc_ok == 1U),
+        .strict_layout = 0U,
+    };
+    (void)dmr_lrrp_checked(opts, state, len, source, dest, DMR_PDU, &checks, NULL);
+}
+
+// The layout a position the packet's checks do not fully cover must have (discussion #980): a report or response
+// type from the payload's first octet (no wrapped-document search, no position-token fallback for another type), the
+// whole declared document in the payload, and every token of it parsed in order, so no part of the reading depends on
+// where the payload was cut.
+static int
+dmr_lrrp_strict_layout_ok(uint8_t outer_is_response, size_t wrapped_off, uint8_t complete, int all_tokens_parsed) {
+    return outer_is_response && wrapped_off == 0U && complete && all_tokens_parsed;
+}
+
+/* A document of neither a request nor a response type may wrap one (dmr_lrrp_wrapped_document_offset()): step
+   @p pdu and @p len past the prefix and reclassify. Returns the prefix length, 0 when nothing was unwrapped. */
+static size_t
+dmr_lrrp_unwrap(const uint8_t** pdu, uint16_t* len, uint8_t* lrrp_type, uint8_t* is_request, uint8_t* is_response) {
+    if (*is_request || *is_response) {
+        return 0U;
+    }
+    const size_t off = dmr_lrrp_wrapped_document_offset(*pdu, (size_t)*len);
+    if (off > 0u) {
+        DSD_FPRINTF(stderr, "\n Wrapped LRRP: outer type %02X, %u byte prefix;", *lrrp_type, (unsigned)off);
+        *pdu += off;
+        *len = (uint16_t)(*len - off);
+        *lrrp_type = (*pdu)[0];
+        dmr_lrrp_classify_type(*lrrp_type, is_request, is_response);
+    }
+    return off;
+}
+
+int
+dmr_lrrp_checked(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, uint32_t dest,
+                 const uint8_t* DMR_PDU, const dmr_lrrp_checks* checks, dsd_position_fix* admitted_fix) {
+    if (!DMR_PDU || len < 2 || checks == NULL) {
+        return 0;
     }
     const uint8_t slot = (uint8_t)(state->currentslot & 1);
     uint8_t lrrp_type = DMR_PDU[0];
     uint8_t is_request = 0;
     uint8_t is_response = 0;
     dmr_lrrp_classify_type(lrrp_type, &is_request, &is_response);
-    if (!is_request && !is_response) {
-        size_t off = dmr_lrrp_wrapped_document_offset(DMR_PDU, (size_t)len);
-        if (off > 0u) {
-            DSD_FPRINTF(stderr, "\n Wrapped LRRP: outer type %02X, %u byte prefix;", lrrp_type, (unsigned)off);
-            DMR_PDU += off;
-            len = (uint16_t)(len - off);
-            lrrp_type = DMR_PDU[0];
-            dmr_lrrp_classify_type(lrrp_type, &is_request, &is_response);
-        }
-    }
+    const uint8_t outer_is_response = is_response;
+    const size_t off = dmr_lrrp_unwrap(&DMR_PDU, &len, &lrrp_type, &is_request, &is_response);
 
     size_t start = 0U;
     uint8_t complete = 0U;
@@ -1951,13 +1994,19 @@ dmr_lrrp(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, 
         want_response_parse = dmr_lrrp_has_position_token(DMR_PDU, start, token_len);
     }
     uint8_t guessed = 0U;
+    int all_tokens_parsed = 0;
     if (want_response_parse) {
-        dmr_lrrp_parse_tokens(DMR_PDU, start, token_len, &best);
+        all_tokens_parsed = dmr_lrrp_parse_tokens(DMR_PDU, start, token_len, &best);
         guessed = (uint8_t)(!best.have_pos && dmr_lrrp_resync_finds_position(DMR_PDU, start, token_len));
+    }
+    uint8_t position_ok = checks->position_ok;
+    if (position_ok && checks->strict_layout
+        && !dmr_lrrp_strict_layout_ok(outer_is_response, off, complete, all_tokens_parsed)) {
+        position_ok = 0U;
     }
     // The source is the caller's: every caller passes the source its notice observation names (IPv4 source address,
     // MNIS or compressed-header data header source), so the record and its notice agree even when it is 0.
-    const uint8_t pos_verified = (uint8_t)(pdu_crc_ok == 1U && complete);
+    const uint8_t pos_verified = (uint8_t)(position_ok && complete);
     dmr_lrrp_emit_context emit_ctx = {
         .source = source,
         .dest = dest,
@@ -1966,11 +2015,13 @@ dmr_lrrp(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, 
         .is_response = is_response,
         .lrrp_type = lrrp_type,
         .pos_verified = pos_verified,
+        .source_verified = checks->source_ok,
         .guessed = guessed,
-        .suppressed_label = dmr_lrrp_suppressed_label(state, slot, (uint8_t)(pdu_crc_ok == 1U), complete),
+        .suppressed_label = dmr_lrrp_suppressed_label(state, slot, position_ok, complete),
     };
-    dmr_lrrp_emit_payload(opts, state, &best, &emit_ctx);
+    const dsd_position_admit_result admitted = dmr_lrrp_emit_payload(opts, state, &best, &emit_ctx, admitted_fix);
     DSD_FPRINTF(stderr, "%s", KNRM);
+    return admitted != DSD_POSITION_REFUSED;
 }
 
 // DMR "LOCN": a text location report reached through MNIS type 0x01 and defined short data. No specification
