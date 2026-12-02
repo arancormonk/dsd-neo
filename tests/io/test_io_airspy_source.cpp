@@ -238,6 +238,7 @@ main() {
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/input_ring.h>
+#include <errno.h>
 #include <initializer_list>
 #include <stdint.h>
 #include <stdio.h>
@@ -560,6 +561,37 @@ main() {
     CHECK(open.capture_freq_hz == 851375000U);
     CHECK(open.input_ring_capacity_floats == 8388608U);
     rtl_device_destroy(airspy);
+
+    // #963: a retired Airspy answers every rtl_device control with its timeout, before any cached value (the PPM
+    // correction it holds already) or "unsupported" return could answer.
+    struct rtl_device* retired = rtl_device_create_airspy(&opts->airspy, ring.get());
+    CHECK(retired != nullptr);
+    wedge_at = WEDGE_FREQ;
+    CHECK(rtl_device_set_frequency(retired, 852000000U) == -ETIMEDOUT);
+    wedge_at = WEDGE_NONE;
+    CHECK(rtl_device_receiver_wedged(retired) == 1);
+    const int refused = calls_while_wedged;
+    dsd_airspy_config controls = opts->airspy;
+    CHECK(rtl_device_set_ppm(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_frequency(retired, 851375000U) == -ETIMEDOUT);
+    CHECK(rtl_device_set_sample_rate(retired, 10000000U) == -ETIMEDOUT);
+    CHECK(rtl_device_set_direct_sampling(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_offset_tuning_enabled(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_gain(retired, 240) == -ETIMEDOUT);
+    int selected = 0;
+    CHECK(rtl_device_set_gain_nearest(retired, 240, &selected) == -ETIMEDOUT);
+    CHECK(rtl_device_set_tuner_bandwidth(retired, 0U) == -ETIMEDOUT);
+    CHECK(rtl_device_reset_buffer(retired) == -ETIMEDOUT);
+    CHECK(rtl_device_set_bias_tee(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_tcp_autotune(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_xtal_freq(retired, 28800000U, 0U) == -ETIMEDOUT);
+    CHECK(rtl_device_set_testmode(retired, 0) == -ETIMEDOUT);
+    CHECK(rtl_device_set_if_gain(retired, 1, 60) == -ETIMEDOUT);
+    CHECK(rtl_device_airspy_controls(retired, &controls) == -ETIMEDOUT);
+    CHECK(calls_while_wedged == refused);
+    rtl_device_destroy(retired);
+    wedged = false;
+    dsd_input_failure_clear();
     return 0;
 }
 #endif

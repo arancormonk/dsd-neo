@@ -11,6 +11,8 @@
 #   pinned upstream source to fail this probe).
 # - librtlsdr: the reader reports "no transfer left" when it has run out of
 #   transfers.
+# - libairspy 0002 and librtlsdr 0004: each logs "<library>: receiver wedged"
+#   when it keeps a device whose transfer never came back.
 set -euo pipefail
 
 usage() {
@@ -63,11 +65,27 @@ else
   failed=1
 fi
 
+if LC_ALL=C grep -aq 'airspy: receiver wedged' "$airspy"; then
+  echo "$airspy: built with the libairspy drain bound"
+else
+  echo "ERROR: $airspy lacks the \"airspy: receiver wedged\" message: it was not built with" \
+    "0002-libairspy-bound-the-transfer-drain.patch" >&2
+  failed=1
+fi
+
 if LC_ALL=C grep -aq 'no transfer left, canceling' "$rtlsdr"; then
   echo "$rtlsdr: built with the librtlsdr transfer patches"
 else
   echo "ERROR: $rtlsdr lacks the reader's \"no transfer left\" message: it was not built with" \
     "0003-librtlsdr-account-for-every-transfer.patch" >&2
+  failed=1
+fi
+
+if LC_ALL=C grep -aq 'rtlsdr: receiver wedged' "$rtlsdr"; then
+  echo "$rtlsdr: built with the librtlsdr drain bound"
+else
+  echo "ERROR: $rtlsdr lacks the \"rtlsdr: receiver wedged\" message: it was not built with" \
+    "0004-librtlsdr-bound-the-transfer-drain.patch" >&2
   failed=1
 fi
 

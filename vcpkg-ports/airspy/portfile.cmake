@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 vcpkg_check_linkage(ONLY_DYNAMIC_LIBRARY)
 
-# dsd-neo's libairspy patch, the file the Android app's vendored copy carries
+# dsd-neo's libairspy patches, the files the Android app's vendored copy carries
 # (tools/usb_dependency_patches.sh). vcpkg keys its binary cache on this port's
 # own files, so the series digest is recorded here, which makes a patch change a
 # new cache key. tools/check_vcpkg_overlay_pins.sh (guardrails CI and pre-push)
 # fails while the digest is stale and --fix records the new one; the check below
 # only runs when the cache misses, since a hit reuses the old build.
-set(DSD_NEO_PATCH_SERIES 0001-libairspy-wait-for-cancelled-transfers.patch)
+set(DSD_NEO_PATCH_SERIES
+    0001-libairspy-wait-for-cancelled-transfers.patch
+    0002-libairspy-bound-the-transfer-drain.patch
+)
 set(DSD_NEO_PATCH_SERIES_SHA256
-    cf295e541ddd5d8f42192658cbeaa3e1e94b47394704cdb87e0d247b774db63d
+    29b44a52759f579367b723fb210f444979c176379950bdf5aa0a8af03b250b21
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

@@ -55,8 +55,11 @@ extern int stops;
 extern int closes;
 extern int opens;
 /* Injected failure: 1 the open, 2 the receive start (after it submitted transfers), 3 every frequency
-   change, 4 a frequency change to a new value. */
+   change, 4 a frequency change to a new value, 5 every bias tee write (an ordinary control failure, no wedge). */
 extern int failure;
+/* Set: airspy_close() answers AIRSPY_ERROR_BUSY and keeps the device open, as the SDK does for a close from one of
+   its own stream threads. */
+extern int close_busy;
 extern uint32_t frequency;
 extern uint32_t rate;
 extern uint64_t selected;
@@ -74,6 +77,22 @@ extern uint32_t rates[2];
 extern int start_delay_ms;
 /* How long airspy_set_rf_bias() takes (a slow control change, which holds the adapter's lock). */
 extern int control_delay_ms;
+
+/* #963: the SDK call at which the device stops completing USB transfers, as libairspy retires a device whose
+   transfer or control missed its deadline (0: never). That call and every later one fail with AIRSPY_ERROR_LIBUSB
+   (a stop still ends the stream and joins the consumer, as the SDK's first stop on a retired device does; a close
+   still closes), and airspy_is_wedged() reports it. A test may also set wedged itself.
+   WEDGE_CLOSE is a wedge first met inside airspy_close() (it reports AIRSPY_ERROR_WEDGED and keeps the device);
+   WEDGE_OPEN one inside airspy_open_fd(), which reports AIRSPY_ERROR_WEDGED and leaves no device. */
+enum Wedge { WEDGE_NONE = 0, WEDGE_STOP, WEDGE_START, WEDGE_FREQ, WEDGE_RATE, WEDGE_BIAS, WEDGE_CLOSE, WEDGE_OPEN };
+
+extern int wedge_at;
+extern std::atomic<bool> wedged;
+/* Calls that reached the device after it was retired, close and airspy_is_wedged() aside. */
+extern int calls_while_wedged;
+/* The descriptor the last airspy_open_fd() opened, and how many it opened. */
+extern int opened_fd;
+extern int fd_opens;
 
 /* One transfer of @p pairs complex samples into the receive callback, if the stream is up; returns
    whether it was delivered. */

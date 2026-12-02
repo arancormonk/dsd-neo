@@ -118,6 +118,17 @@ object DsdNative {
     external fun nativeHeldUsbFds(): IntArray?
 
     /**
+     * The published descriptors whose connections are retired, as { RTL-SDR, Airspy }, each -1 when not; null when the
+     * call failed (#963).
+     *
+     * A receiver that stopped completing USB transfers retires the connection it took: the engine never opens it again,
+     * and an RTL-SDR's attachment owes a USB reset ([nativeUsbResetOwed]). Bound to that connection's publish, so a
+     * fresh connection that reuses the descriptor number is not retired. [UsbSourceManager] replaces a retired
+     * connection after the session and before the next one takes it.
+     */
+    external fun nativeRetiredUsbFds(): IntArray?
+
+    /**
      * Whether the engine currently has the descriptor wrapped in libusb.
      *
      * The window this reports is narrower than a run: the engine takes the

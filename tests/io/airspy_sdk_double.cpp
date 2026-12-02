@@ -24,6 +24,7 @@ int stops;
 int closes;
 int opens;
 int failure;
+int close_busy;
 uint32_t frequency;
 uint32_t rate;
 uint64_t selected;
@@ -38,6 +39,25 @@ int bias;
 uint32_t rates[2] = {10000000, 2500000};
 int start_delay_ms;
 int control_delay_ms;
+int wedge_at;
+std::atomic<bool> wedged{false};
+int calls_while_wedged;
+int opened_fd = -1;
+int fd_opens;
+
+/* Whether the call @p at fails as a retired device's: it is the one that retires it, or one after. */
+static bool
+refused_by_wedge(int at) {
+    if (wedged) {
+        ++calls_while_wedged;
+        return true;
+    }
+    if (wedge_at != WEDGE_NONE && wedge_at == at) {
+        wedged = true;
+        return true;
+    }
+    return false;
+}
 
 /* Held by a delivery and by start/stop, as libairspy's consumer thread is joined by its stop. */
 static std::mutex consumer;
@@ -86,11 +106,39 @@ airspy_open_sn(airspy_device** out, uint64_t serial) {
 }
 
 int
+airspy_open_fd(airspy_device** out, int fd) {
+    ++opens;
+    ++fd_opens;
+    if (failure == 1) {
+        return AIRSPY_ERROR_NOT_FOUND;
+    }
+    if (wedge_at == WEDGE_OPEN) {
+        return AIRSPY_ERROR_WEDGED;
+    }
+    CHECK(!device_open);
+    device_open = true;
+    opened_fd = fd;
+    *out = &device;
+    return 0;
+}
+
+int
+airspy_is_wedged(airspy_device*) {
+    return wedged ? 1 : 0;
+}
+
+int
 airspy_close(airspy_device*) {
     ++closes;
+    if (close_busy) {
+        return AIRSPY_ERROR_BUSY;
+    }
     device_open = false;
     streaming = false;
-    return 0;
+    if (wedge_at == WEDGE_CLOSE) {
+        wedged = true;
+    }
+    return wedged ? AIRSPY_ERROR_WEDGED : 0;
 }
 
 int
@@ -122,6 +170,9 @@ airspy_set_sample_type(airspy_device*, airspy_sample_type type) {
 int
 airspy_set_samplerate(airspy_device*, uint32_t value) {
     CHECK(!streaming);
+    if (refused_by_wedge(WEDGE_RATE)) {
+        return AIRSPY_ERROR_LIBUSB;
+    }
     rate = value;
     return 0;
 }
@@ -129,6 +180,9 @@ airspy_set_samplerate(airspy_device*, uint32_t value) {
 int
 airspy_set_freq(airspy_device*, uint32_t value) {
     CHECK(!streaming);
+    if (refused_by_wedge(WEDGE_FREQ)) {
+        return AIRSPY_ERROR_LIBUSB;
+    }
     if (failure == 3 || (failure == 4 && value != frequency)) {
         return AIRSPY_ERROR_LIBUSB;
     }
@@ -145,6 +199,9 @@ airspy_start_rx(airspy_device*, airspy_sample_block_cb_fn cb, void* context) {
     if (streaming) {
         return AIRSPY_ERROR_BUSY;
     }
+    if (refused_by_wedge(WEDGE_START)) {
+        return AIRSPY_ERROR_LIBUSB;
+    }
     rx = cb;
     rx_context = context;
     streaming = true;
@@ -158,7 +215,7 @@ airspy_stop_rx(airspy_device*) {
     std::lock_guard<std::mutex> hold(consumer);
     streaming = false;
     ++stops;
-    return 0;
+    return refused_by_wedge(WEDGE_STOP) ? AIRSPY_ERROR_LIBUSB : 0;
 }
 
 int
@@ -214,6 +271,12 @@ int
 airspy_set_rf_bias(airspy_device*, uint8_t value) {
     if (control_delay_ms > 0) {
         dsd_sleep_ms((unsigned int)control_delay_ms);
+    }
+    if (refused_by_wedge(WEDGE_BIAS)) {
+        return AIRSPY_ERROR_LIBUSB;
+    }
+    if (failure == 5) {
+        return AIRSPY_ERROR_LIBUSB;
     }
     bias = value;
     return 0;

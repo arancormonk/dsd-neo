@@ -12,7 +12,11 @@
 # --- libusb ------------------------------------------------------------------
 # The source list is upstream's own Android build (android/jni/libusb.mk): the
 # linux_usbfs backend plus the POSIX event/thread shims. config.h is upstream's
-# android/config.h verbatim.
+# android/config.h. The tree carries patches/0001-libusb-*.patch (already
+# applied; a diff against the v1.0.30 tag, android/config.h included): a
+# synchronous control transfer waits at most its timeout plus six seconds, and
+# a handle whose transfer never came back is retired for good. The desktop
+# builds use vcpkg's or the system libusb, without it.
 add_library(
     dsd-neo_vendor_libusb
     STATIC

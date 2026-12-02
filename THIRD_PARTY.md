@@ -30,20 +30,29 @@ not a finding that every component is cleared for redistribution.
 - **Tiny AES** (`src/crypto/crypt-aes.c`) - Unlicense/public domain; original upstream https://github.com/kokke/tiny-AES-c.
 - **librtlsdr** (`android/third_party/librtlsdr`; osmocom, https://gitea.osmocom.org/sdr/rtl-sdr) - GPL-2.0-or-later;
   license text `android/third_party/librtlsdr/COPYING`. Trimmed v2.0.3 snapshot (library sources only) built into the
-  Android app; carries three project patches, kept in `android/third_party/patches/`:
+  Android app; carries five project patches, kept in `android/third_party/patches/`:
   `0001-librtlsdr-add-rtlsdr_open_fd.patch` adds `rtlsdr_open_fd()` for USB-OTG descriptor injection,
   `0002-librtlsdr-check-async-buffer-allocation.patch` makes the async reader check its transfer allocations and
   return `-ENOMEM` instead of submitting NULL transfers, and `0003-librtlsdr-account-for-every-transfer.patch` makes
   it count the transfers libusb owns, return `-1` once none is left, and free nothing until every transfer has been
-  called back. The snapshot is not part of any non-Android build, but the Windows, AppImage and macOS release
-  packages build librtlsdr from the same pinned upstream revision with `0002` and `0003` applied
-  (`tools/usb_dependency_patches.sh`). The license text names no holder, so every package that carries librtlsdr
+  called back, `0004-librtlsdr-bound-the-transfer-drain.patch` bounds that wait at six seconds from the reader's first
+  cancellation after a stop and keeps a device whose transfer never came back for the life of the process, with no
+  further USB I/O (`rtlsdr_is_wedged()`;
+  the reader and close return `-ETIMEDOUT`), and the Android-only `0005-librtlsdr-report-a-wedge-while-opening.patch`
+  makes both open paths report a device that wedged while opening the same way. The snapshot is not part of any
+  non-Android build, but the Windows, AppImage and macOS release packages build librtlsdr from the same pinned
+  upstream revision with `0002`, `0003` and `0004` applied (`tools/usb_dependency_patches.sh`). The license text names no holder, so every package that carries librtlsdr
   also carries `LICENSES/librtlsdr-NOTICES.txt`, the holder lines of every library source and header it compiles
   (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower
   Integrated Technology Inc and Mauro Carvalho Chehab), as `licenses/librtlsdr-NOTICES.txt`.
 - **libusb** (`android/third_party/libusb`; https://github.com/libusb/libusb) - LGPL-2.1-or-later; license text
   `android/third_party/libusb/COPYING`. Trimmed v1.0.30 snapshot (the `linux_usbfs` backend and POSIX shims upstream's
-  own Android build uses) built into the Android app. Not part of any non-Android build. The APK also carries
+  own Android build uses) built into the Android app. Not part of any non-Android build. It carries one project
+  patch, `android/third_party/patches/0001-libusb-bound-the-synchronous-control-wait.patch` (diffed against the
+  v1.0.30 tag, where the vendored `config.h` is upstream's `android/config.h`): a synchronous control transfer waits
+  at most its timeout plus six seconds, then is abandoned and kept, and its device handle retired
+  (`libusb_retire_device_handle()`): no further transfer or backend call on it, out of the poll set, kept by
+  `libusb_close()` and `libusb_exit()`. The APK also carries
   `LICENSES/libusb-android-NOTICES.txt`, the header of every compiled file up to its license text and the upstream
   AUTHORS file, as `licenses/libusb-android-NOTICES.txt`.
 
@@ -218,7 +227,7 @@ and the selected mbelib installation's documentation under `licenses/mbelib-neo/
 This does not close the separate complete-runtime-notice or corresponding-source
 findings in `legal/status.md`.
 
-Native Airspy support links libairspy (BSD-3-Clause for `airspy.c`, `airspy.h`, and `airspy_commands.h`; MIT for `filters.h` and `iqconverter_*`), from https://github.com/airspy/airspyone_host. Android library sources, Windows overlay builds, AppImage builds and macOS DMG builds are pinned to `bd15be38e91ebaa3e0bebb1e320255bde4ccf059`; the upstream notice, prefixed with the copyright lines from the source headers, is retained in `android/third_party/libairspy/LICENSE` and distributed as `licenses/libairspy-LICENSE.txt`. The Android copy (`android/third_party/libairspy`) carries one project patch, kept in `android/third_party/patches/`: `0001-libairspy-wait-for-cancelled-transfers.patch` makes stop, close, restart and a packing change wait until libusb has called back every cancelled transfer before freeing or resubmitting any. Windows overlay, AppImage and macOS DMG builds apply the same patch (`tools/usb_dependency_patches.sh`); builds against a system libairspy use it unpatched.
+Native Airspy support links libairspy (BSD-3-Clause for `airspy.c`, `airspy.h`, and `airspy_commands.h`; MIT for `filters.h` and `iqconverter_*`), from https://github.com/airspy/airspyone_host. Android library sources, Windows overlay builds, AppImage builds and macOS DMG builds are pinned to `bd15be38e91ebaa3e0bebb1e320255bde4ccf059`; the upstream notice, prefixed with the copyright lines from the source headers, is retained in `android/third_party/libairspy/LICENSE` and distributed as `licenses/libairspy-LICENSE.txt`. The Android copy (`android/third_party/libairspy`) carries two project patches, kept in `android/third_party/patches/`: `0001-libairspy-wait-for-cancelled-transfers.patch` makes stop, close, restart and a packing change wait until libusb has called back every cancelled transfer before freeing or resubmitting any, and `0002-libairspy-bound-the-transfer-drain.patch` bounds that wait at six seconds and keeps a device whose transfer never came back for the life of the process, with no further USB I/O (`airspy_is_wedged()`, `AIRSPY_ERROR_WEDGED`). Windows overlay, AppImage and macOS DMG builds apply the same patches (`tools/usb_dependency_patches.sh`); builds against a system libairspy use it unpatched.
 
 ## Windows SoapySDR Load Path
 

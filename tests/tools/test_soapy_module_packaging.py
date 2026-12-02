@@ -1548,7 +1548,8 @@ class SoapyReleaseScripts(unittest.TestCase):
         for name in INSTALLED_BIN + RUNTIME_DLLS:
             if name != "unused.dll":
                 (bin_dir / name).write_bytes(b"MZ " + name.encode())
-        (bin_dir / "rtlsdr.dll").write_bytes(b"MZ ... no transfer left, canceling ...")
+        (bin_dir / "rtlsdr.dll").write_bytes(b"MZ ... no transfer left, canceling ... rtlsdr: receiver wedged ...")
+        (bin_dir / "airspy.dll").write_bytes(b"MZ ... airspy: receiver wedged ...")
         for name in ("SoapySDRUtil.exe", "dsd-neo.exe"):
             (bin_dir / name).write_text(FAKE_SOAPY_PROGRAM.format(python=sys.executable), encoding="utf-8")
             (bin_dir / name).chmod(0o755)
@@ -1652,6 +1653,7 @@ class SoapyReleaseScripts(unittest.TestCase):
         self.assertEqual(rc, 0, output)
         self.assertIn(f"Release tree verified: {root}", output)
         self.assertIn("OK: rtlsdr.dll is built with the librtlsdr transfer patches", output)
+        self.assertIn("OK: airspy.dll is built with the libairspy transfer patches", output)
 
     def test_verify_release_tree_refusals(self):
         tools, root, windows = self.release_tree()
@@ -1660,12 +1662,19 @@ class SoapyReleaseScripts(unittest.TestCase):
             ("a missing module", root / "lib/SoapySDR/modules0.8/HackRFSupport.dll",
              "modules0.8; found airspySupport.dll"),
             ("an unpatched librtlsdr", root / "bin/rtlsdr.dll", "lacks the reader's 'no transfer left' message"),
+            ("a librtlsdr without 0004", root / "bin/rtlsdr.dll", "lacks the 'rtlsdr: receiver wedged' message"),
+            ("an unpatched libairspy", root / "bin/airspy.dll", "lacks the 'airspy: receiver wedged' message"),
         )
+        replacements = {
+            "an unpatched librtlsdr": b"MZ rtlsdr",
+            "a librtlsdr without 0004": b"MZ ... no transfer left, canceling ...",
+            "an unpatched libairspy": b"MZ airspy",
+        }
         for label, path, message in cases:
             with self.subTest(case=label):
                 saved = path.read_bytes()
-                if label == "an unpatched librtlsdr":
-                    path.write_bytes(b"MZ rtlsdr")
+                if label in replacements:
+                    path.write_bytes(replacements[label])
                 else:
                     path.unlink()
                 try:

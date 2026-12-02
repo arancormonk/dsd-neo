@@ -215,15 +215,34 @@ function Test-PatchedRtlsdr {
     )
 
     # The overlay applies the patches; this checks the DLL the tree ships came out of
-    # that build. Only librtlsdr has a probe: the libairspy patch adds no mark to a
-    # Windows build (tools/check_patched_usb_libs.sh probes it on Linux and macOS).
+    # that build, by a message each patch alone puts in the library.
     $dlls = @(Get-ChildItem -LiteralPath $Bin -File -Force -Filter '*rtlsdr*.dll')
     if ($dlls.Count -ne 1) { throw "Expected exactly one staged librtlsdr DLL, found $($dlls.Count)" }
     $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dlls[0].FullName))
     if (-not $text.Contains('no transfer left, canceling')) {
         throw "$($dlls[0].Name) lacks the reader's 'no transfer left' message: it was not built with 0003-librtlsdr-account-for-every-transfer.patch"
     }
+    if (-not $text.Contains('rtlsdr: receiver wedged')) {
+        throw "$($dlls[0].Name) lacks the 'rtlsdr: receiver wedged' message: it was not built with 0004-librtlsdr-bound-the-transfer-drain.patch"
+    }
     Write-Host "OK: $($dlls[0].Name) is built with the librtlsdr transfer patches"
+}
+
+function Test-PatchedAirspy {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Bin
+    )
+
+    # 0001-libairspy adds no mark to a Windows build (tools/check_patched_usb_libs.sh
+    # probes it on Linux and macOS); 0002, which builds on it, adds this message.
+    $dll = Join-Path $Bin 'airspy.dll'
+    if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Expected a staged airspy.dll in $Bin" }
+    $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll))
+    if (-not $text.Contains('airspy: receiver wedged')) {
+        throw "airspy.dll lacks the 'airspy: receiver wedged' message: it was not built with 0002-libairspy-bound-the-transfer-drain.patch"
+    }
+    Write-Host "OK: airspy.dll is built with the libairspy transfer patches"
 }
 
 # Every binary Test-LoadPath found: each must pass check_release_hardening.ps1, given the
@@ -458,6 +477,7 @@ try {
     Write-Host "OK: every release notice is in $(Join-Path $treeRoot 'share/doc/dsd-neo')"
     $recordedRuntime = Get-RecordedRuntimeFiles -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Test-PatchedRtlsdr -Bin (Join-Path $treeRoot 'bin')
+    Test-PatchedAirspy -Bin (Join-Path $treeRoot 'bin')
     $images = Test-LoadPath -TreeRoot $treeRoot -RecordedRuntime $recordedRuntime
     Assert-ReleaseBinaryRecords -TreeRoot $treeRoot -ComponentsPath (Join-Path $treeRoot 'share/doc/dsd-neo/legal/components.json')
     Write-Host 'OK: every file in bin\ and lib\ has a component record, and the tree carries its notices'

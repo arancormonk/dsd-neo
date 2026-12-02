@@ -28,6 +28,10 @@
 #include <unistd.h>   // IWYU pragma: keep
 #endif
 
+#if defined(DSD_TEST_STOCK_LIBUSB) && defined(LIBUSB_HAS_RETIRE_DEVICE_HANDLE)
+#error "the _STOCK build must see libusb.h through tests/io/stock_libusb, without the retirement extension"
+#endif
+
 /* Allocation accounting: every live block the reader holds, and a countdown to the allocation that fails. */
 enum { kMaxLive = 64 };
 
@@ -183,6 +187,34 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
     (void)completed;
     return 0;
 }
+
+void LIBUSB_CALL
+libusb_interrupt_event_handler(libusb_context* ctx) {
+    (void)ctx;
+}
+
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* Whether the case has libusb retire the handle, as a control transfer that missed its deadline does. */
+static int g_handle_retired;
+#endif
+/* Whether the reader starts on a device already wedged (a stock libusb's way: an earlier drain missed its deadline). */
+static int g_start_wedged;
+
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* With a stock libusb (the _STOCK build) these do not exist: the library must not reach them. */
+int LIBUSB_CALL
+libusb_device_handle_retired(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    return g_handle_retired;
+}
+
+int LIBUSB_CALL
+libusb_retire_device_handle(libusb_device_handle* dev_handle) {
+    (void)dev_handle;
+    g_handle_retired = 1;
+    return 0;
+}
+#endif
 
 /* Entry points the rest of the source links against; the reader under test never reaches them. */
 int LIBUSB_CALL
@@ -354,6 +386,7 @@ run_reader(int fail_at, rtlsdr_dev_t* dev) {
     dev->ctx = (libusb_context*)(void*)&fake_ctx;
     dev->devh = (libusb_device_handle*)(void*)&fake_handle;
     dev->async_status = RTLSDR_INACTIVE;
+    dev->wedged = g_start_wedged;
     g_alloc_calls = 0;
     g_fail_at = fail_at;
     g_submit_calls = 0;
@@ -396,5 +429,26 @@ main(void) {
     assert(g_submit_calls == 1);
     assert(g_live_count == 0);
     assert(dev.async_status == RTLSDR_INACTIVE);
+
+    /* A wedged device (its handle retired after a control transfer missed its deadline; with a stock libusb, which
+     * retires nothing, a drain that missed its deadline) sees no further USB I/O: the reader refuses at once, with
+     * nothing allocated or submitted, and stays inactive. */
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    g_handle_retired = 1;
+#else
+    g_start_wedged = 1;
+#endif
+    const int wedged_rc = run_reader(-1, &dev);
+    assert(wedged_rc == -ETIMEDOUT);
+    assert(g_alloc_calls == 0);
+    assert(g_submit_calls == 0);
+    assert(g_live_count == 0);
+    assert(dev.async_status == RTLSDR_INACTIVE);
+    assert(rtlsdr_is_wedged(&dev) == 1);
+    assert(rtlsdr_is_wedged(NULL) == 0);
+    assert(rtlsdr_cancel_async(&dev) == -2);
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+    g_handle_retired = 0;
+#endif
     return 0;
 }

@@ -1535,6 +1535,15 @@ int API_EXPORTED libusb_submit_transfer(struct libusb_transfer *transfer)
 	 */
 	usbi_mutex_lock(&ctx->flying_transfers_lock);
 	usbi_mutex_lock(&itransfer->lock);
+	/* libusb_retire_device_handle() sets this under the
+	 * flying_transfers_lock: a transfer is either admitted to the
+	 * in-flight list before the handle retires, or refused here, before
+	 * any other answer (a transfer still in flight included). */
+	if (usbi_handle_retired(transfer->dev_handle)) {
+		usbi_mutex_unlock(&ctx->flying_transfers_lock);
+		usbi_mutex_unlock(&itransfer->lock);
+		return LIBUSB_ERROR_IO;
+	}
 	if (itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT) {
 		usbi_mutex_unlock(&ctx->flying_transfers_lock);
 		usbi_mutex_unlock(&itransfer->lock);
@@ -1615,8 +1624,20 @@ int API_EXPORTED libusb_cancel_transfer(struct libusb_transfer *transfer)
 
 	usbi_dbg(ctx, "transfer %p", (void *) transfer );
 	usbi_mutex_lock(&itransfer->lock);
-	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)
-			|| (itransfer->state_flags & USBI_TRANSFER_CANCELLING)) {
+	/* A transfer not in flight is answered from its own state, without
+	 * its handle, which a close may already have freed. */
+	if (!(itransfer->state_flags & USBI_TRANSFER_IN_FLIGHT)) {
+		r = LIBUSB_ERROR_NOT_FOUND;
+		goto out;
+	}
+	/* No backend call on a retired handle; its transfers stay listed.
+	 * Checked before a cancellation under way, so a retired handle
+	 * answers LIBUSB_ERROR_IO for any transfer still in flight. */
+	if (transfer->dev_handle && usbi_handle_retired(transfer->dev_handle)) {
+		r = LIBUSB_ERROR_IO;
+		goto out;
+	}
+	if (itransfer->state_flags & USBI_TRANSFER_CANCELLING) {
 		r = LIBUSB_ERROR_NOT_FOUND;
 		goto out;
 	}
@@ -1818,7 +1839,7 @@ int API_EXPORTED libusb_try_lock_events(libusb_context *ctx)
 	if (!r)
 		return 1;
 
-	ctx->event_handler_active = 1;
+	usbi_atomic_store(&ctx->event_handler_active, 1);
 	return 0;
 }
 
@@ -1844,7 +1865,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
 {
 	ctx = usbi_get_context(ctx);
 	usbi_mutex_lock(&ctx->events_lock);
-	ctx->event_handler_active = 1;
+	usbi_atomic_store(&ctx->event_handler_active, 1);
 }
 
 /** \ingroup libusb_poll
@@ -1858,7 +1879,7 @@ void API_EXPORTED libusb_lock_events(libusb_context *ctx)
 void API_EXPORTED libusb_unlock_events(libusb_context *ctx)
 {
 	ctx = usbi_get_context(ctx);
-	ctx->event_handler_active = 0;
+	usbi_atomic_store(&ctx->event_handler_active, 0);
 	usbi_mutex_unlock(&ctx->events_lock);
 
 	/* FIXME: perhaps we should be a bit more efficient by not broadcasting
@@ -1935,7 +1956,7 @@ int API_EXPORTED libusb_event_handler_active(libusb_context *ctx)
 		return 1;
 	}
 
-	return ctx->event_handler_active;
+	return (int)usbi_atomic_load(&ctx->event_handler_active);
 }
 
 /** \ingroup libusb_poll
@@ -2106,6 +2127,13 @@ static void handle_timeouts(struct libusb_context *ctx)
 	usbi_mutex_unlock(&ctx->flying_transfers_lock);
 }
 
+/* Handle expired transfer timeouts without the event handling lock, as an
+ * event waiter whose wait timed out does (sync.c). */
+void usbi_handle_timeouts(struct libusb_context *ctx)
+{
+	handle_timeouts(ctx);
+}
+
 static int handle_event_trigger(struct libusb_context *ctx)
 {
 	struct list_head hotplug_msgs;
@@ -2217,6 +2245,11 @@ static int handle_events(struct libusb_context *ctx, struct timeval *tv)
 	 * libusb_handle_events() from within a hotplug or transfer callback) */
 	if (usbi_handling_events(ctx))
 		return LIBUSB_ERROR_BUSY;
+
+	/* a retirement that could not wait for the event lock left its event
+	 * source to be taken out here */
+	if (usbi_atomic_load(&ctx->retire_pending))
+		usbi_retire_pending(ctx);
 
 	/* only reallocate the event source data when the list of event sources has
 	 * been modified since the last handle_events(), otherwise reuse them to
@@ -2836,6 +2869,11 @@ void usbi_handle_disconnect(struct libusb_context *ctx, struct libusb_device_han
 	 */
 
 	while (1) {
+		/* a callback below retired the handle: its remaining transfers
+		 * are kept as they are, never completed */
+		if (usbi_handle_retired(dev_handle))
+			break;
+
 		to_cancel = NULL;
 		usbi_mutex_lock(&ctx->flying_transfers_lock);
 		for_each_transfer(ctx, cur) {

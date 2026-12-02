@@ -192,11 +192,84 @@ test_public_call_success_and_failure_paths(void) {
     assert(g_affinity_calls == 0);
 }
 
+/* The USB reader's sequence: its DONGLE role, then only what the USB role configures on top. */
+static void
+apply_reader_roles(void) {
+    maybe_set_thread_realtime_and_affinity("DONGLE");
+    maybe_apply_thread_role_overrides("USB");
+}
+
+/* Realtime on, with the DONGLE role set (@p dongle) and the USB role set (@p usb), nothing else. */
+static void
+reader_role_config(int dongle, int usb) {
+    reset_state();
+    g_config.rt_sched_enable = 1;
+    g_config.rt_prio_dongle_is_set = dongle;
+    g_config.rt_prio_dongle = dongle ? 81 : 0;
+    g_config.cpu_dongle_is_set = dongle;
+    g_config.cpu_dongle = dongle ? 2 : 0;
+    g_config.rt_prio_usb_is_set = usb;
+    g_config.rt_prio_usb = usb ? 80 : 0;
+    g_config.cpu_usb_is_set = usb;
+    g_config.cpu_usb = usb ? 1 : 0;
+}
+
+/* #963 B7: the USB role, applied on the reader thread after DONGLE, changes only what it configures. */
+static void
+test_usb_role_overrides_only_its_configured_parts(void) {
+    /* DONGLE only: the USB role leaves the DONGLE priority and CPU in place. */
+    reader_role_config(1, 0);
+    apply_reader_roles();
+    assert(g_rt_calls == 1 && g_last_priority == 81);
+    assert(g_affinity_calls == 1 && g_last_cpu == 2);
+
+    /* USB only: DONGLE takes the default priority and no CPU, then USB sets both. */
+    reader_role_config(0, 1);
+    apply_reader_roles();
+    assert(g_rt_calls == 2 && g_last_priority == 80);
+    assert(g_affinity_calls == 1 && g_last_cpu == 1);
+
+    /* Both: USB's settings land last. */
+    reader_role_config(1, 1);
+    apply_reader_roles();
+    assert(g_rt_calls == 2 && g_last_priority == 80);
+    assert(g_affinity_calls == 2 && g_last_cpu == 1);
+
+    /* The priority alone, or the CPU alone, is applied alone. */
+    reader_role_config(1, 0);
+    g_config.rt_prio_usb_is_set = 1;
+    g_config.rt_prio_usb = 70;
+    apply_reader_roles();
+    assert(g_rt_calls == 2 && g_last_priority == 70);
+    assert(g_affinity_calls == 1 && g_last_cpu == 2);
+    reader_role_config(1, 0);
+    g_config.cpu_usb_is_set = 1;
+    g_config.cpu_usb = 5;
+    apply_reader_roles();
+    assert(g_rt_calls == 1 && g_last_priority == 81);
+    assert(g_affinity_calls == 2 && g_last_cpu == 5);
+
+    /* Realtime off, or no role: nothing. */
+    reader_role_config(1, 1);
+    g_config.rt_sched_enable = 0;
+    maybe_apply_thread_role_overrides("USB");
+    assert(g_rt_calls == 0 && g_affinity_calls == 0);
+    reader_role_config(1, 1);
+    maybe_apply_thread_role_overrides(nullptr);
+    assert(g_rt_calls == 0 && g_affinity_calls == 0);
+    /* A missing config is initialised first, as for the full role. */
+    reset_state();
+    g_config_ptr = nullptr;
+    maybe_apply_thread_role_overrides("USB");
+    assert(g_config_init_calls == 1 && g_rt_calls == 0);
+}
+
 int
 main(void) {
     test_role_resolvers();
     test_disabled_and_missing_config_paths();
     test_public_call_success_and_failure_paths();
+    test_usb_role_overrides_only_its_configured_parts();
     return 0;
 }
 

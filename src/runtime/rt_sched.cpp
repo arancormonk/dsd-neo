@@ -84,6 +84,31 @@ dsd_neo_rt_sched_test_resolve_role_cpu_affinity(const dsdneoRuntimeConfig* cfg, 
 }
 #endif
 
+/* Switch the calling thread to realtime priority @p priority (0: the platform's default), logged as @p label. */
+static void
+apply_rt_priority(const char* label, int priority) {
+    /* The wrappers return their errno value, as pthread calls do; they do not set errno. */
+    int err = dsd_thread_set_realtime_priority(priority);
+    if (err != 0) {
+        LOG_WARN("WARNING: Failed to set %s thread to realtime priority (needs elevated privileges). errno=%d (%s)\n",
+                 label, err, strerror(err));
+    } else {
+        LOG_INFO("%s thread realtime priority set to %d.\n", label, priority);
+    }
+}
+
+/* Pin the calling thread to CPU @p cpu, logged as @p label. */
+static void
+apply_cpu_affinity(const char* label, int cpu) {
+    int err = dsd_thread_set_affinity(cpu);
+    if (err != 0) {
+        LOG_WARN("WARNING: Failed to set CPU affinity for %s thread to CPU %d. errno=%d (%s)\n", label, cpu, err,
+                 strerror(err));
+    } else {
+        LOG_INFO("%s thread pinned to CPU %d.\n", label, cpu);
+    }
+}
+
 /**
  * @brief Optionally enable realtime scheduling and set CPU affinity for the current thread.
  *
@@ -102,25 +127,27 @@ maybe_set_thread_realtime_and_affinity(const char* role) {
         return;
     }
 
-    int priority = resolve_role_rt_priority(cfg, role);
-
-    /* The wrappers return their errno value, as pthread calls do; they do not set errno. */
-    int err = dsd_thread_set_realtime_priority(priority);
-    if (err != 0) {
-        LOG_WARN("WARNING: Failed to set %s thread to realtime priority (needs elevated privileges). errno=%d (%s)\n",
-                 label, err, strerror(err));
-    } else {
-        LOG_INFO("%s thread realtime priority set to %d.\n", label, priority);
-    }
+    apply_rt_priority(label, resolve_role_rt_priority(cfg, role));
 
     int cpu = resolve_role_cpu_affinity(cfg, role);
     if (cpu >= 0) {
-        err = dsd_thread_set_affinity(cpu);
-        if (err != 0) {
-            LOG_WARN("WARNING: Failed to set CPU affinity for %s thread to CPU %d. errno=%d (%s)\n", label, cpu, err,
-                     strerror(err));
-        } else {
-            LOG_INFO("%s thread pinned to CPU %d.\n", label, cpu);
-        }
+        apply_cpu_affinity(label, cpu);
+    }
+}
+
+void
+maybe_apply_thread_role_overrides(const char* role) {
+    const dsdneoRuntimeConfig* cfg = runtime_config_ready();
+    if (!cfg || !cfg->rt_sched_enable || !role) {
+        return;
+    }
+    /* A configured priority is 1..99; 0 means the role names none, and the thread keeps the one it has. */
+    const int priority = resolve_role_rt_priority(cfg, role);
+    if (priority > 0) {
+        apply_rt_priority(role, priority);
+    }
+    const int cpu = resolve_role_cpu_affinity(cfg, role);
+    if (cpu >= 0) {
+        apply_cpu_affinity(role, cpu);
     }
 }

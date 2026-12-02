@@ -419,6 +419,9 @@ int rtl_device_test_usb_stream_reader_exited(struct rtl_device* dev);
 unsigned int rtl_device_test_usb_reader_returns(void);
 /* Stop the device (rtl_device_stop_async()) and destroy it. */
 void rtl_device_test_usb_stream_stop(struct rtl_device* dev);
+/* Call @p hook(role, @p ctx) on the USB reader thread after it applied each scheduling role: "DONGLE" as it starts,
+ * then "USB" (only what the environment configures for it) just before it reads. NULL removes it. */
+void rtl_device_test_set_reader_role_hook(void (*hook)(const char* role, void* ctx), void* ctx);
 
 /* SoapySDR's readStream() results the seam below returns, as SoapySDR/Errors.h numbers them. */
 enum {
@@ -590,11 +593,23 @@ typedef struct rtl_device_test_usb_dongle {
     /* Called first by every op, from the thread making it, before its fault is checked. */
     void (*on_op)(void* ctx, int op);
     void* on_op_ctx;
+    /* RTL_TEST_DONGLE_* + 1 (0: never): the dongle stops completing USB transfers at that op, once it was made
+     * wedge_after_calls times before, as librtlsdr retires a device whose transfer missed its deadline: that op and
+     * every one after it but the close is refused, and counted in calls_while_wedged
+     * (rtl_device_test_usb_dongle_wedge()). */
+    int wedge_on_op;
+    int wedge_after_calls;
+    int calls_while_wedged;
 } rtl_device_test_usb_dongle;
 
 /* Route rtlsdr_open() and every librtlsdr control to @p fake (NULL restores librtlsdr). Install while no device is
- * open. */
+ * open; installing clears the wedge below. */
 void rtl_device_test_usb_dongle_install(rtl_device_test_usb_dongle* fake);
+/* The installed fake dongle stops (@p wedged 1) completing USB transfers, as librtlsdr's wedged device: every op but
+ * the close is refused from now on, and rtlsdr_is_wedged() reports it, on every thread; or resumes (0). Whether it is
+ * wedged now. */
+void rtl_device_test_usb_dongle_wedge(int wedged);
+int rtl_device_test_usb_dongle_wedged(void);
 /* Arm the USB reader seam for the next rtl_device_start_async(): the reader streams, delivering nothing, until a cancel
  * reaches it, as rtl_device_test_usb_stream_start()'s does, and a reader restarted by a recovery streams again. Detach
  * after the device is destroyed. */
@@ -614,6 +629,7 @@ typedef struct {
     uint8_t identity_bus;
     uint8_t identity_ports[8];
     int identity_port_depth;
+    int running; /* the session runs: a stop clears it before it joins the progress monitor */
 } rtl_device_test_usb_swap_state;
 
 void rtl_device_test_usb_swap_state_get(struct rtl_device* dev, rtl_device_test_usb_swap_state* out);
@@ -717,6 +733,10 @@ void rtl_stream_test_demod_took_input(size_t floats);
 
 /* Run one step; @p out (optional) holds the capture after it, with its rc. Returns -1 with no session, else 0. */
 int rtl_stream_test_capture_session_step(int step, uint32_t center_hz, int value, rtl_stream_test_capture_result* out);
+/* Whether a rejected PPM correction request was published (the controller's failed-apply notice, which rolls the
+ * requested value back) since the last call; takes it. A session's RTL_STREAM_TEST_CAPTURE_MANUAL_RETUNE_PPM publishes
+ * a refused correction as the controller's manual retune does. */
+int rtl_stream_test_take_rejected_ppm_request(void);
 /* Open the session's I/Q capture as a stream start does (stream_open_capture_writer(), @p opts naming it), attached to
  * the session's device; returns the writer, NULL when it did not open. A producer's samples are the caller's to submit
  * (dsd_iq_capture_submit()); the session's retunes record their events as the stream's do (issue #806 X9). */
@@ -891,6 +911,9 @@ void rtl_device_test_set_recovery_finish_hook(void (*hook)(struct rtl_device*, v
 /* Call @p hook(dev, @p ctx) inside a USB rtl_device_stop_async() once its stop latched, before it takes the lifecycle
  * lock and clears run (on the stopping thread); NULL removes it. */
 void rtl_device_test_set_stop_latched_hook(void (*hook)(struct rtl_device*, void*), void* ctx);
+/* Call @p hook(dev, @p ctx) in a USB start that found a completed stop's latch, between reading it and clearing it
+ * (#963 D3); NULL removes it. */
+void rtl_device_test_set_start_clear_hook(void (*hook)(struct rtl_device*, void*), void* ctx);
 void rtl_device_test_set_reader_restart_hook(void (*hook)(struct rtl_device*, void*), void* ctx);
 /* Call @p hook(dev, @p ctx) on the progress monitor's thread once samples decided it clears the reset obligation its
  * watch holds (#782), before it clears it; NULL removes it. */

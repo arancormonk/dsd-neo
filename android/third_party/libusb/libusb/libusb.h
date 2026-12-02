@@ -1812,6 +1812,54 @@ void LIBUSB_CALL libusb_free_interface_association_descriptors(
 int LIBUSB_CALL libusb_wrap_sys_device(libusb_context *ctx, intptr_t sys_dev, libusb_device_handle **dev_handle);
 int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **dev_handle);
 void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
+
+/** \def LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+ * \ingroup libusb_dev
+ * Defined when libusb_retire_device_handle() and
+ * libusb_device_handle_retired() are available (a patched build). In such
+ * a build a synchronous control transfer with a timeout waits at most that
+ * timeout, a grace and a late window for its completion, then is abandoned
+ * and its handle retired; an event handling thread held for longer than all
+ * of that can make a healthy control read as lost. The bound excludes time
+ * spent in transfer callbacks that do not return: one the waiter's own thread
+ * runs while it handles events (an unrelated callback that waits for this
+ * very control, say), or one another event handling thread runs while it
+ * holds the event locks (the waiter takes the event waiters lock briefly as
+ * it gives the event lock back). libusb already requires transfer callbacks
+ * not to block, and neither librtlsdr's nor libairspy's callbacks (nor
+ * dsd-neo's) block. While it waits for its own completion the waiter does
+ * not wait for another thread's transfer callback to return: one held off by
+ * such a callback still leaves at its deadline, and the retirement it makes then
+ * closes the handle to new I/O at once and leaves the taking of its event
+ * source out of the poll set to the next event handling pass, rather than
+ * wait for the event lock.
+ */
+#define LIBUSB_HAS_RETIRE_DEVICE_HANDLE 1
+
+/* Retire a handle for good: every later submission, synchronous transfer and
+ * backend call on it fails with LIBUSB_ERROR_IO without reaching the backend,
+ * and its event source leaves the context's poll set, so no thread reaps on
+ * its descriptor again. Transfers already in flight stay listed and are never
+ * completed. Never close a retired handle; the caller keeps it, its transfers
+ * and its context for the life of the process. Idempotent: every call returns
+ * once the event source is out of the poll set. A synchronous control
+ * transfer in flight on the handle returns LIBUSB_ERROR_IO and is kept; a
+ * synchronous bulk or interrupt transfer in flight when its handle is
+ * retired waits as upstream does (neither librtlsdr's nor libairspy's
+ * streaming paths use one).
+ * Contract, which the caller guarantees: a usbfs descriptor is wrapped by
+ * one handle at a time (in one context or across contexts), and a retired
+ * handle's descriptor is never wrapped again, since another handle on it
+ * could still reap the retired handle's transfers (and in the same context
+ * the retired handle would be found first for that descriptor). libusb_close() concurrent with the handle's
+ * retirement or with a transfer on it is a caller error, as a close
+ * concurrent with any use of a handle is; closing a retired handle is a
+ * no-op. A pollfd removal notifier (libusb_set_pollfd_notifiers()) is called
+ * with the event handling lock held while the handle's descriptor leaves
+ * the poll set, as libusb_close() calls it: it must not call libusb on the
+ * retiring handle or take the event lock. */
+int LIBUSB_CALL libusb_retire_device_handle(libusb_device_handle *dev_handle);
+int LIBUSB_CALL libusb_device_handle_retired(libusb_device_handle *dev_handle);
 libusb_device * LIBUSB_CALL libusb_get_device(libusb_device_handle *dev_handle);
 
 int LIBUSB_CALL libusb_set_configuration(libusb_device_handle *dev_handle,

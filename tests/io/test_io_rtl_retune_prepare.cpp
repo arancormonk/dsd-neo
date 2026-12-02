@@ -26,6 +26,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/scan_mode.h>
+#include <errno.h>
 #include <memory>
 #include <vector>
 #include "dsd-neo/core/opts_fwd.h"
@@ -558,8 +559,14 @@ expect_refused_restore(const char* label, int frequency_rc, int rate_rc, int wan
     failed |= expect_int_eq(what, r.program_calls, 1);
     DSD_SNPRINTF(what, sizeof what, "%s: capture frequency put back", label);
     failed |= expect_int_eq(what, r.program_freq_hz == r.capture_freq_before_hz, 1);
-    DSD_SNPRINTF(what, sizeof what, "%s: capture rate put back", label);
-    failed |= expect_int_eq(what, r.program_rate_hz == r.capture_rate_before_hz && r.program_rate_hz > 0U, 1);
+    if (frequency_rc == -ECANCELED) {
+        /* The stop refused the frequency: the restore writes nothing after it. */
+        DSD_SNPRINTF(what, sizeof what, "%s: no rate written after the cancelled frequency", label);
+        failed |= expect_int_eq(what, (int)r.program_rate_hz, 0);
+    } else {
+        DSD_SNPRINTF(what, sizeof what, "%s: capture rate put back", label);
+        failed |= expect_int_eq(what, r.program_rate_hz == r.capture_rate_before_hz && r.program_rate_hz > 0U, 1);
+    }
     DSD_SNPRINTF(what, sizeof what, "%s: the rate the width runs at is back", label);
     failed |= expect_int_eq(what, r.rate_out_after, 48000);
     DSD_SNPRINTF(what, sizeof what, "%s: stream stop", label);
@@ -589,7 +596,8 @@ expect_refused_restore(const char* label, int frequency_rc, int rate_rc, int wan
  * ran back. When the device refuses either call, it may still be on the retune's capture while the stream finalizes on
  * the centre and rate it kept, and nothing then holds the monitor's width to what the device delivers: the stream
  * stops, logged and reported as a device failure of the input with the device's return code. A device that takes both
- * back keeps the stream running on the capture it had.
+ * back keeps the stream running on the capture it had. A restore the session's stop cancels, whatever failed before
+ * it, ends as the stop's: no stream stop and no device failure.
  */
 static int
 test_audio_monitor_refused_restore_failure_stops(void) {
@@ -598,6 +606,9 @@ test_audio_monitor_refused_restore_failure_stops(void) {
     failed |= expect_refused_restore("device refuses the frequency", -5, 0, 1, -5);
     failed |= expect_refused_restore("device refuses the rate", 0, -7, 1, -7);
     failed |= expect_refused_restore("device refuses both", -5, -7, 1, -5);
+    /* #963 D3: a user Stop that latched during the restore wins over a step that failed before it: no device failure. */
+    failed |= expect_refused_restore("the frequency fails, then the stop refuses the rate", -5, -ECANCELED, 0, 0);
+    failed |= expect_refused_restore("the stop refuses the frequency", -ECANCELED, 0, 0, 0);
     return failed;
 }
 
