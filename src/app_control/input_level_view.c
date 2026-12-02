@@ -56,8 +56,8 @@ dsd_app_input_level_present(const dsd_opts* opts, const dsd_state* state, const 
 }
 
 int
-dsd_app_input_level_radio_warns(dsd_input_level_status status) {
-    return status == DSD_INPUT_LEVEL_HOT || status == DSD_INPUT_LEVEL_CLIPPING;
+dsd_app_input_level_radio_warns(const dsd_input_level_snapshot* level) {
+    return dsd_input_level_warns(level);
 }
 
 void
@@ -82,9 +82,10 @@ dsd_app_input_level_recent_is_new(const dsd_app_input_level_recent* recent, cons
         return 0;
     }
     /* The same millisecond: new only when the measurement differs (one block read again gives the same values). The
-       status is not compared: it is derived from the readings and the user's threshold, not measured. */
+       status is not compared: it is derived from the readings and the user's threshold, not measured. The gain control
+       is: the same numbers under another one are another block (issue #963). */
     const dsd_input_level_snapshot* last = &recent->last;
-    return level->sample_count != last->sample_count
+    return level->sample_count != last->sample_count || level->gain_control != last->gain_control
            || fabs(level->rms_dbfs - last->rms_dbfs) > INPUT_LEVEL_SAME_EPSILON
            || fabs(level->peak_dbfs - last->peak_dbfs) > INPUT_LEVEL_SAME_EPSILON
            || fabs(level->clip_pct - last->clip_pct) > INPUT_LEVEL_SAME_EPSILON;
@@ -116,20 +117,14 @@ dsd_app_input_level_recent_observe(dsd_app_input_level_recent* recent, const dsd
     }
     recent->have_measurement = 1U;
     recent->last = *level;
-    /* The warning is the receiver's: an audio input's reading is never held, whatever its status. */
-    if (!identity->radio) {
+    /* The warning is the receiver's: an audio input's reading is never held, whatever its status. Only a HOT or CLIP
+       reading that warns is held: one the gain loop set neither raises nor renews a warning (issue #963). */
+    if (!identity->radio || !dsd_input_level_warns(level)) {
         return 0;
     }
-    dsd_app_input_level_slot* slot = NULL;
-    if (level->status == DSD_INPUT_LEVEL_CLIPPING) {
-        slot = &recent->clipping;
-    } else if (level->status == DSD_INPUT_LEVEL_HOT) {
-        slot = &recent->hot;
-    }
-    if (slot) {
-        slot->level = *level;
-        slot->held = 1U;
-    }
+    dsd_app_input_level_slot* slot = level->status == DSD_INPUT_LEVEL_CLIPPING ? &recent->clipping : &recent->hot;
+    slot->level = *level;
+    slot->held = 1U;
     return 0;
 }
 

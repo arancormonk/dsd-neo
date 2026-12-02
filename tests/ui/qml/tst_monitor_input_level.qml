@@ -176,6 +176,25 @@ Item {
             tryCompare(item("monitorInputLevelStatus"), "text", "No recent samples");
             verify(!advice.visible);
         }
+        // Issue #963: a HOT reading the gain loop set reads as measured, with no
+        // warning line, no alert colour and no advice.
+        function test_a_reading_the_gain_loop_set_warns_nothing() {
+            root.width = 1100;
+            var line = item("scanTargetHeader");
+            var before = line.text;
+            testContext.setMetrics({
+                inputLevelState: "reading", inputLevelLabel: "RF Level", inputLevelStatus: "HOT",
+                inputLevelRms: "-11.7", inputLevelPeak: "-0.5", inputLevelClip: "0.0", inputLevelAlert: false,
+                inputLevelAdvice: "", inputLevelAdviceKind: "", inputLevelSeen: true
+            });
+            tryCompare(item("monitorInputLevel"), "visible", true);
+            compare(item("monitorInputLevelStatus").text, "HOT");
+            compare(item("monitorInputLevelStatus").color, Ui.Theme.textSubdued);
+            verify(!item("monitorInputLevelAdvice").visible, "no advice");
+            verify(!monitor.rfWarningShown, "no RF warning");
+            compare(line.text, before, "the header line keeps its own words");
+            compare(line.textFormat, Text.PlainText);
+        }
         function test_audio_input_readings() {
             testContext.setMetric("radioInput", false);
             testContext.setMetrics({

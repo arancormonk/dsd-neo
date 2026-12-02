@@ -12,9 +12,10 @@
  * decoder's classifier and "No input" once it is older than DSD_INPUT_LEVEL_STALE_MS; any other input shows the
  * decoder's last measurement (`state->input_level`).
  *
- * The recent warning is for radio inputs, whose warnings the engine decides on the classification alone (HOT and
- * CLIP, DSD_INPUT_LEVEL_NOTIFY_RF, from a fresh level): a frontend observes each fresh reading once, by the time it was
- * measured, and keeps, per warning status, the last reading that had it. The warning it shows is the most severe one
+ * The recent warning is for radio inputs, whose warnings the engine decides on the classification and the gain control
+ * the level was measured under (HOT and CLIP, DSD_INPUT_LEVEL_NOTIFY_RF, from a fresh level that dsd_input_level_warns()
+ * accepts, issue #963): a frontend observes each fresh reading once, by the time it was measured, and keeps, per warning
+ * status, the last reading that had it and warned. The warning it shows is the most severe one
  * measured within DSD_APP_INPUT_LEVEL_RECENT_MS, so clipping seen only on a voice channel or one scan target stays up
  * after the receiver moves on. Readings age by measurement time, so a source that stopped renews nothing. A new
  * decoder run, a new stream (a stream opening or stopping, which a change between live and replayed input does,
@@ -66,8 +67,11 @@ dsd_app_input_level_presence dsd_app_input_level_present(const dsd_opts* opts, c
                                                          const dsd_input_level_snapshot* raw, uint64_t now_ms,
                                                          dsd_input_level_snapshot* out);
 
-/** @brief Whether @p status on a radio input is one the engine warns about (HOT, CLIP). */
-int dsd_app_input_level_radio_warns(dsd_input_level_status status);
+/**
+ * @brief Whether @p level on a radio input is one the engine warns about: a HOT or CLIP reading that warns under the
+ * gain control it was measured with (dsd_input_level_warns(), issue #963); 0 for NULL.
+ */
+int dsd_app_input_level_radio_warns(const dsd_input_level_snapshot* level);
 
 /** What a recent warning belongs to. */
 typedef struct dsd_app_input_level_identity {
@@ -107,8 +111,8 @@ typedef struct dsd_app_input_level_warning {
 
 /**
  * @brief Whether @p level is a measurement @p recent has not observed: measured later than the last one, or at the same
- * millisecond with other readings (two blocks a bursty sender delivered within one millisecond). The same block read
- * again is not new, whatever status it was classified with.
+ * millisecond with other readings or another gain control (two blocks a bursty sender delivered within one millisecond).
+ * The same block read again is not new, whatever status it was classified with.
  */
 int dsd_app_input_level_recent_is_new(const dsd_app_input_level_recent* recent, const dsd_input_level_snapshot* level);
 
@@ -120,7 +124,7 @@ void dsd_app_input_level_recent_reset(dsd_app_input_level_recent* recent);
  *
  * A changed identity (or the first one) starts the observer over and drops this poll's reading. Otherwise a READING
  * it has not observed (dsd_app_input_level_recent_is_new()) is taken once; on a radio input (@p identity's `radio`) a
- * HOT or CLIP one becomes that status's last reading.
+ * HOT or CLIP one that warns (dsd_input_level_warns()) becomes that status's last reading.
  *
  * @return 1 when the identity changed and the observer started over, 0 otherwise, -1 for NULL arguments.
  */
