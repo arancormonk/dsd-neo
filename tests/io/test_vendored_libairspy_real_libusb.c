@@ -539,6 +539,71 @@ filter_change_joins_ended_stream(int int16) {
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
 }
 
+/* A stop from another thread drains a healthy stream while the consumer is held inside the application's sample
+ * callback, so the stop has already cleared its stop request and the streaming flag and waits for the consumer. Every
+ * other call that tears the stream down or replaces what the consumer uses (both filter setters, a packing change, a
+ * start, a second stop and close) must answer AIRSPY_ERROR_BUSY at once rather than join the same threads a second
+ * time; once the stop returns they work as usual. */
+static void
+calls_during_a_stop(void) {
+    const char* name = "calls_during_a_stop";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    struct call stop = {dev, 0, 0, 0, 0};
+    pthread_t stopper;
+    if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
+        abort();
+    }
+    const long long stopping_by = now_ms() + kWaitMs;
+    while (airspy_is_streaming(dev) && now_ms() < stopping_by) {
+        dsd_sleep_us(1000);
+    }
+    dsd_sleep_us(100000);
+    pthread_mutex_lock(&g_mu);
+    const int stopped_early = stop.done;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, !stopped_early, "the stop waits for the consumer");
+    const long long start = now_ms();
+    int rc[6];
+    rc[0] = airspy_set_conversion_filter_float32(dev, kFilterFloat, 3);
+    rc[1] = airspy_set_conversion_filter_int16(dev, kFilterInt16, 3);
+    rc[2] = airspy_set_packing(dev, 1);
+    rc[3] = airspy_start_rx(dev, on_samples, NULL);
+    rc[4] = airspy_stop_rx(dev);
+    rc[5] = airspy_close(dev);
+    const long long took = now_ms() - start;
+    for (int i = 0; i < 6; ++i) {
+        if (rc[i] != AIRSPY_ERROR_BUSY) {
+            g_failures++;
+            DSD_FPRINTF(stderr, "FAIL %s: call %d during the stop returned %d, not AIRSPY_ERROR_BUSY\n", name, i,
+                        rc[i]);
+        }
+    }
+    expect(name, took < 500, "at once");
+    pthread_mutex_lock(&g_mu);
+    const int stopped_meanwhile = stop.done;
+    pthread_mutex_unlock(&g_mu);
+    expect(name, !stopped_meanwhile, "the stop was still waiting for the consumer");
+    release_consumer();
+    (void)pthread_join(stopper, NULL);
+    expect(name, stop.rc == AIRSPY_SUCCESS, "the stop succeeds");
+    expect(name, !airspy_is_wedged(dev), "the device is not wedged");
+    expect(name, airspy_set_conversion_filter_float32(dev, kFilterFloat, 3) == AIRSPY_SUCCESS,
+           "a float filter change after the stop");
+    expect(name, airspy_set_conversion_filter_int16(dev, kFilterInt16, 3) == AIRSPY_SUCCESS,
+           "an int16 filter change after the stop");
+    stream(name, dev);
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
+}
+
 /* The stream ends by itself (a resubmission refused) while the consumer is inside the application's sample callback,
  * and that callback then calls the library on the consumer thread: the filter setters, a packing change, a start and
  * close must answer AIRSPY_ERROR_BUSY rather than reap the stream they run in (which joins the calling thread itself).
@@ -713,6 +778,7 @@ main(void) {
     slow_consumer_past_deadline(0);
     slow_consumer_past_deadline(1);
     calls_from_the_sample_callback();
+    calls_during_a_stop();
     stop_from_callback_and_another_thread(0);
     stop_from_callback_and_another_thread(1);
     completion_after_window_stays_wedged();

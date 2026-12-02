@@ -659,11 +659,15 @@ libusb_get_device(libusb_device_handle* dev_handle) {
     return NULL;
 }
 
+/* The open receiver's string descriptors (string_reads_case): indexes 1, 2 and 3. */
 int LIBUSB_CALL
 libusb_get_device_descriptor(libusb_device* dev, struct libusb_device_descriptor* desc) {
     (void)dev;
-    (void)desc;
-    return LIBUSB_ERROR_NOT_SUPPORTED;
+    DSD_MEMSET(desc, 0, sizeof(*desc));
+    desc->iManufacturer = 1;
+    desc->iProduct = 2;
+    desc->iSerialNumber = 3;
+    return 0;
 }
 
 ssize_t LIBUSB_CALL
@@ -679,6 +683,9 @@ libusb_free_device_list(libusb_device** list, int unref_devices) {
     (void)unref_devices;
 }
 
+static int g_string_reads;
+static int g_wedge_at_first_string; /* the first string read wedges the device, as a drain on another thread may */
+
 int LIBUSB_CALL
 libusb_get_string_descriptor_ascii(libusb_device_handle* dev_handle, uint8_t desc_index, unsigned char* data,
                                    int length) {
@@ -686,6 +693,13 @@ libusb_get_string_descriptor_ascii(libusb_device_handle* dev_handle, uint8_t des
     (void)desc_index;
     (void)data;
     (void)length;
+    pthread_mutex_lock(&g_mu);
+    const int first = g_string_reads++ == 0;
+    const int wedge = first && g_wedge_at_first_string;
+    pthread_mutex_unlock(&g_mu);
+    if (wedge) {
+        shared_store(&g_dev->wedged, 1);
+    }
     return LIBUSB_ERROR_NOT_SUPPORTED;
 }
 
@@ -1292,6 +1306,45 @@ retired_handle_ends_stream(void) {
     expect(sc.name, out.left_in_flight == 8, "every transfer still in flight", &out);
 }
 
+/* The open receiver's string descriptors: a healthy device gets all three requests; one that a drain wedges during
+ * the manufacturer request (on another thread) gets no product or serial request, and the call reports the wedge. */
+static void
+string_reads_case(void) {
+    const char* name = "string_reads_case";
+    static rtlsdr_dev_t dev;
+    static char fake_ctx;
+    static char fake_handle;
+    for (int wedge = 0; wedge < 2; ++wedge) {
+        DSD_MEMSET(&dev, 0, sizeof(dev));
+        dev.ctx = (libusb_context*)(void*)&fake_ctx;
+        dev.devh = (libusb_device_handle*)(void*)&fake_handle;
+        g_dev = &dev;
+        pthread_mutex_lock(&g_mu);
+        g_string_reads = 0;
+        g_wedge_at_first_string = wedge;
+        pthread_mutex_unlock(&g_mu);
+        char manufact[256];
+        char product[256];
+        char serial[256];
+        const int rc = rtlsdr_get_usb_strings(&dev, manufact, product, serial);
+        const int reads = read_counter(&g_string_reads);
+        if (wedge) {
+            if (rc != -ETIMEDOUT || reads != 1) {
+                g_failures++;
+                DSD_FPRINTF(stderr,
+                            "FAIL %s: a wedge met at the first request: rc=%d, %d requests (want -ETIMEDOUT, 1)\n",
+                            name, rc, reads);
+            }
+        } else if (rc != 0 || reads != 3) {
+            g_failures++;
+            DSD_FPRINTF(stderr, "FAIL %s: a healthy device: rc=%d, %d requests (want 0, 3)\n", name, rc, reads);
+        }
+    }
+    pthread_mutex_lock(&g_mu);
+    g_wedge_at_first_string = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
 #ifndef _WIN32
 /* The stop comes from a signal handler on the reader's own thread, inside the sample callback: the cancel must work
  * there, with no lock and no libusb call (a signal that lands while the thread holds a libusb lock would otherwise
@@ -1361,6 +1414,7 @@ main(void) {
 #ifndef _WIN32
     cancel_from_signal_handler();
 #endif
+    string_reads_case();
 
     pthread_mutex_lock(&g_mu);
     g_quit = 1;

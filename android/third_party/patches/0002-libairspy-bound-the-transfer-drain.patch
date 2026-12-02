@@ -55,7 +55,12 @@ stream's own threads only asks the stream to end, as a callback returning
 nonzero does: no joins and no change of ownership. Teardown belongs to a
 stop or close from another thread, which joins both threads and returns
 only once the consumer has exited; a thread is let go only once its join
-succeeded. While a consumer slow to leave its callback finishes, the stop
+succeeded. A stop, close, start, packing change and the two filter changes
+from outside the stream's threads take one ownership flag for their whole
+run: one called while another runs returns AIRSPY_ERROR_BUSY (the wedge,
+once there is one) at once, so a filter change during a stop that is still
+joining the threads or waiting for a slow consumer cannot reap the same
+stream and join the same thread a second time. While a consumer slow to leave its callback finishes, the stop
 drains the cancelled transfers on its own thread within the same deadline
 and late window, then joins it, so what came back meanwhile is taken
 however long the consumer takes; if the window ends with a transfer still
@@ -78,7 +83,7 @@ transfer is out and no callback runs, then frees as before.
 Applies on top of 0001-libairspy-wait-for-cancelled-transfers.patch.
 
 diff --git a/libairspy/src/airspy.c b/libairspy/src/airspy.c
-index 3865fb630..da62d9c83 100644
+index 3865fb630..8691aa2a1 100644
 --- a/libairspy/src/airspy.c
 +++ b/libairspy/src/airspy.c
 @@ -60,6 +60,18 @@ static void shared_add(shared_int* value, int delta)
@@ -170,7 +175,7 @@ index 3865fb630..da62d9c83 100644
  
  #include "airspy.h"
  #include "iqconverter_float.h"
-@@ -143,6 +217,17 @@ typedef struct airspy_device
+@@ -143,6 +217,21 @@ typedef struct airspy_device
  	/* transfers libusb still owns (submitted, not called back for good);
  	 * a callback runs on whichever thread handles events */
  	shared_int transfers_outstanding;
@@ -185,10 +190,14 @@ index 3865fb630..da62d9c83 100644
 +	struct airspy_device* kept_next;
 +	/* the consumer thread has finished (set by it, last) */
 +	shared_int consumer_done;
++	/* a stop, close, start, packing change or filter change from outside
++	 * the stream's threads owns the threads' teardown and the transfers
++	 * now: another one meanwhile answers AIRSPY_ERROR_BUSY */
++	shared_int teardown_owner;
  	uint32_t dropped_buffers;
  	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
  	uint16_t *received_samples_queue[RAW_BUFFER_COUNT];
-@@ -174,10 +259,127 @@ uint8_t airspy_sensitivity_vga_gains[GAIN_COUNT] = { 13, 12, 11, 10, 9, 8, 7, 6,
+@@ -174,10 +263,127 @@ uint8_t airspy_sensitivity_vga_gains[GAIN_COUNT] = { 13, 12, 11, 10, 9, 8, 7, 6,
  uint8_t airspy_sensitivity_mixer_gains[GAIN_COUNT] = { 12, 12, 12, 12, 11, 10, 10, 9, 9, 8, 7, 4, 4, 4, 3, 2, 2, 1, 0, 0, 0, 0 };
  uint8_t airspy_sensitivity_lna_gains[GAIN_COUNT] = { 14, 14, 14, 14, 14, 14, 14, 14, 14, 13, 12, 12, 9, 9, 8, 7, 6, 5, 3, 2, 1, 0 };
  
@@ -316,7 +325,7 @@ index 3865fb630..da62d9c83 100644
  	if (device->transfers != NULL)
  	{
  		for (transfer_index = 0; transfer_index<device->transfer_count; transfer_index++)
-@@ -393,6 +595,22 @@ static inline void unpack_samples(uint32_t *input, uint16_t *output, int length)
+@@ -393,6 +599,44 @@ static inline void unpack_samples(uint32_t *input, uint16_t *output, int length)
  	}
  }
  
@@ -336,10 +345,32 @@ index 3865fb630..da62d9c83 100644
 +	return io_consumer_device == device || io_transfer_device == device;
 +}
 +
++static int device_wedged(airspy_device_t* device);
++
++/* Take the teardown for this call, or the answer for a caller that cannot
++ * have it, the wedge in preference, else busy: another caller owns it, or
++ * this call runs on the stream's own threads, which never own it (a reap
++ * there would join the calling thread). */
++static int take_teardown(airspy_device_t* device)
++{
++	if (!on_io_thread(device) && shared_cas(&device->teardown_owner, 0, 1))
++	{
++		return AIRSPY_SUCCESS;
++	}
++	return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_ERROR_BUSY;
++}
++
++static void give_teardown(airspy_device_t* device)
++{
++	shared_store(&device->teardown_owner, 0);
++}
++
++static int stop_rx_owned(airspy_device_t* device);
++
  static void* consumer_threadproc(void *arg)
  {
  	int sample_count;
-@@ -401,6 +619,8 @@ static void* consumer_threadproc(void *arg)
+@@ -401,6 +645,8 @@ static void* consumer_threadproc(void *arg)
  	airspy_device_t* device = (airspy_device_t*)arg;
  	airspy_transfer_t transfer;
  
@@ -348,7 +379,7 @@ index 3865fb630..da62d9c83 100644
  #ifdef _WIN32
  
  	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-@@ -497,23 +717,40 @@ static void* consumer_threadproc(void *arg)
+@@ -497,23 +743,40 @@ static void* consumer_threadproc(void *arg)
  
  	pthread_mutex_unlock(&device->consumer_mp);
  
@@ -394,7 +425,7 @@ index 3865fb630..da62d9c83 100644
  	{
  		transfer_returned(device);
  		return;
-@@ -563,6 +800,8 @@ static void* transfer_threadproc(void* arg)
+@@ -563,6 +826,8 @@ static void* transfer_threadproc(void* arg)
  	int error;
  	struct timeval timeout = { 0, 500000 };
  
@@ -403,7 +434,7 @@ index 3865fb630..da62d9c83 100644
  #ifdef _WIN32
  
  	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-@@ -571,6 +810,12 @@ static void* transfer_threadproc(void* arg)
+@@ -571,6 +836,12 @@ static void* transfer_threadproc(void* arg)
  
  	while (shared_load(&device->streaming) && !shared_load(&device->stop_requested))
  	{
@@ -416,7 +447,7 @@ index 3865fb630..da62d9c83 100644
  		error = libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL);
  		if (error < 0)
  		{
-@@ -585,34 +830,134 @@ static void* transfer_threadproc(void* arg)
+@@ -585,34 +856,134 @@ static void* transfer_threadproc(void* arg)
  }
  
  /* libusb calls a cancelled transfer back later, and owns it and its buffer
@@ -477,9 +508,9 @@ index 3865fb630..da62d9c83 100644
 -			usleep(1000);
 -#endif
 +			airspy_sleep_ms();
- 		}
++		}
 +		polled = 1;
- 	}
++	}
 +
 +	if (shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0 || device_wedged(device))
 +	{
@@ -489,9 +520,9 @@ index 3865fb630..da62d9c83 100644
 +		while (shared_load(&device->callbacks_active) > 0)
 +		{
 +			airspy_sleep_ms();
-+		}
+ 		}
 +		return AIRSPY_ERROR_WEDGED;
-+	}
+ 	}
 +	return AIRSPY_SUCCESS;
 +}
 +
@@ -564,7 +595,7 @@ index 3865fb630..da62d9c83 100644
  		shared_store(&device->stop_requested, false);
  		shared_store(&device->streaming, false);
  		cancel_transfers(device);
-@@ -621,28 +966,45 @@ static int kill_io_threads(airspy_device_t* device)
+@@ -621,28 +992,45 @@ static int kill_io_threads(airspy_device_t* device)
  		pthread_cond_signal(&device->consumer_cv);
  		pthread_mutex_unlock(&device->consumer_mp);
  
@@ -621,7 +652,7 @@ index 3865fb630..da62d9c83 100644
  }
  
  static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn callback)
-@@ -660,7 +1022,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
+@@ -660,7 +1048,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
  		{
  			/* the transfers already submitted are in flight: take them
  			 * back, so the failed start leaves the device idle */
@@ -633,7 +664,7 @@ index 3865fb630..da62d9c83 100644
  			return result;
  		}
  
-@@ -671,11 +1036,15 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
+@@ -671,11 +1062,15 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
  		pthread_attr_init(&attr);
  		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
  
@@ -650,7 +681,7 @@ index 3865fb630..da62d9c83 100644
  			return AIRSPY_ERROR_THREAD;
  		}
  		device->consumer_thread_running = true;
-@@ -684,7 +1053,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
+@@ -684,7 +1079,10 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn
  		if (result != 0)
  		{
  			pthread_attr_destroy(&attr);
@@ -662,7 +693,7 @@ index 3865fb630..da62d9c83 100644
  			return AIRSPY_ERROR_THREAD;
  		}
  		device->transfer_thread_running = true;
-@@ -762,6 +1134,17 @@ static void airspy_open_device(airspy_device_t* device,
+@@ -762,6 +1160,17 @@ static void airspy_open_device(airspy_device_t* device,
  						serial_descriptor_index,
  						serial_number,
  						sizeof(serial_number));
@@ -680,7 +711,7 @@ index 3865fb630..da62d9c83 100644
  					if (serial_number_len == SERIAL_AIRSPY_EXPECTED_SIZE)
  					{
  						uint64_t serial = 0;
-@@ -919,8 +1302,8 @@ static int airspy_read_samplerates_from_fw(struct airspy_device* device, uint32_
+@@ -919,8 +1328,8 @@ static int airspy_read_samplerates_from_fw(struct airspy_device* device, uint32_
  {
  	int result;
  
@@ -691,7 +722,7 @@ index 3865fb630..da62d9c83 100644
  		LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  		AIRSPY_GET_SAMPLERATES,
  		0,
-@@ -978,6 +1361,12 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
+@@ -978,6 +1387,12 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
  
  	if (lib_device->usb_device == NULL)
  	{
@@ -704,7 +735,15 @@ index 3865fb630..da62d9c83 100644
  		libusb_exit(lib_device->usb_context);
  		free(lib_device);
  		return result;
-@@ -1013,6 +1402,14 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
+@@ -990,6 +1405,7 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
+ 	lib_device->packing_enabled = false;
+ 	shared_store(&lib_device->streaming, false);
+ 	shared_store(&lib_device->stop_requested, false);
++	shared_store(&lib_device->teardown_owner, 0);
+ 	lib_device->sample_type = AIRSPY_SAMPLE_FLOAT32_IQ;
+ 
+ 	result = airspy_read_samplerates_from_fw(lib_device, &lib_device->supported_samplerate_count, 0);
+@@ -1013,6 +1429,14 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
  
  	airspy_set_packing(lib_device, 0);
  
@@ -719,10 +758,11 @@ index 3865fb630..da62d9c83 100644
  	result = allocate_transfers(lib_device);
  	if (result != 0)
  	{
-@@ -1177,8 +1574,25 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1177,7 +1601,31 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		if (device != NULL)
  		{
+-			result = airspy_stop_rx(device);
 +			/* not from the stream's own threads: close frees what they
 +			 * run on */
 +			if (on_io_thread(device))
@@ -730,8 +770,14 @@ index 3865fb630..da62d9c83 100644
 +				return AIRSPY_ERROR_BUSY;
 +			}
 +
- 			result = airspy_stop_rx(device);
- 
++			result = take_teardown(device);
++			if (result != AIRSPY_SUCCESS)
++			{
++				return result;
++			}
++
++			result = stop_rx_owned(device);
++
 +			/* Decided after the nested stop, before the first step that
 +			 * frees: a wedged device is kept, never closed, since a
 +			 * transfer of it that never came back may still complete
@@ -739,13 +785,13 @@ index 3865fb630..da62d9c83 100644
 +			if (device_wedged(device))
 +			{
 +				airspy_keep(device, "close");
++				give_teardown(device);
 +				return AIRSPY_ERROR_WEDGED;
 +			}
-+
+ 
  			iqconverter_float_free(device->cnv_f);
  			iqconverter_int16_free(device->cnv_i);
- 
-@@ -1250,12 +1664,15 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1250,12 +1698,15 @@ int airspy_list_devices(uint64_t *serials, int count)
  			}
  		}
  
@@ -764,7 +810,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_SAMPLERATE,
  			0,
-@@ -1276,8 +1693,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1276,8 +1727,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	int ADDCALL airspy_set_receiver_mode(airspy_device_t* device, receiver_mode_t value)
  	{
  		int result;
@@ -775,7 +821,12 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_RECEIVER_MODE,
  			value,
-@@ -1299,12 +1716,29 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1295,16 +1746,33 @@ int airspy_list_devices(uint64_t *serials, int count)
+ 		}
+ 	}
+ 
+-	int ADDCALL airspy_start_rx(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
++	static int start_rx_owned(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
  	{
  		int result;
  
@@ -806,7 +857,7 @@ index 3865fb630..da62d9c83 100644
  		}
  
  		iqconverter_float_reset(device->cnv_f);
-@@ -1316,10 +1750,13 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1316,10 +1784,13 @@ int airspy_list_devices(uint64_t *serials, int count)
  		result = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);
  		if (result != AIRSPY_SUCCESS)
  		{
@@ -822,7 +873,7 @@ index 3865fb630..da62d9c83 100644
  
  		result = airspy_set_receiver_mode(device, RECEIVER_MODE_RX);
  		if (result == AIRSPY_SUCCESS)
-@@ -1336,6 +1773,10 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1336,10 +1807,55 @@ int airspy_list_devices(uint64_t *serials, int count)
  			}
  		}
  
@@ -830,13 +881,26 @@ index 3865fb630..da62d9c83 100644
 +		{
 +			return prefer_wedge(device, result);
 +		}
++		return result;
++	}
++
++	int ADDCALL airspy_start_rx(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
++	{
++		int result = take_teardown(device);
++
++		if (result != AIRSPY_SUCCESS)
++		{
++			return result;
++		}
++		result = start_rx_owned(device, callback, ctx);
++		give_teardown(device);
  		return result;
  	}
  
-@@ -1343,10 +1784,29 @@ int airspy_list_devices(uint64_t *serials, int count)
- 	{
- 		int result1, result2;
- 
+ 	int ADDCALL airspy_stop_rx(airspy_device_t* device)
++	{
++		int result;
++
 +		/* From the stream's own threads (a sample callback) a stop only
 +		 * asks the stream to end, as a callback returning nonzero does:
 +		 * no joins and no change of ownership. Teardown belongs to a stop
@@ -851,7 +915,21 @@ index 3865fb630..da62d9c83 100644
 +			return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_SUCCESS;
 +		}
 +
- 		shared_store(&device->stop_requested, true);
++		result = take_teardown(device);
++		if (result != AIRSPY_SUCCESS)
++		{
++			return result;
++		}
++		result = stop_rx_owned(device);
++		give_teardown(device);
++		return result;
++	}
++
++	static int stop_rx_owned(airspy_device_t* device)
+ 	{
+ 		int result1, result2;
+ 
+@@ -1347,6 +1863,11 @@ int airspy_list_devices(uint64_t *serials, int count)
  		result1 = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);
  		result2 = kill_io_threads(device);
  
@@ -863,7 +941,7 @@ index 3865fb630..da62d9c83 100644
  		if (result1 != AIRSPY_SUCCESS)
  		{
  			return result1;
-@@ -1360,8 +1820,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1360,8 +1881,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		int result;
  
  		temp_value = 0;
@@ -874,7 +952,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SI5351C_READ,
  			0,
-@@ -1384,8 +1844,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1384,8 +1905,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	{
  		int result;
  
@@ -885,7 +963,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SI5351C_WRITE,
  			value,
-@@ -1407,8 +1867,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1407,8 +1928,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	{
  		int result;
  
@@ -896,7 +974,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_R820T_READ,
  			0,
-@@ -1430,8 +1890,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1430,8 +1951,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	{
  		int result;
  
@@ -907,7 +985,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_R820T_WRITE,
  			value,
-@@ -1457,8 +1917,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1457,8 +1978,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		port_pin = ((uint8_t)port) << 5;
  		port_pin = port_pin | pin;
  
@@ -918,7 +996,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_GPIO_READ,
  			0,
-@@ -1484,8 +1944,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1484,8 +2005,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		port_pin = ((uint8_t)port) << 5;
  		port_pin = port_pin | pin;
  
@@ -929,7 +1007,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_GPIO_WRITE,
  			value,
-@@ -1512,8 +1972,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1512,8 +2033,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		port_pin = ((uint8_t)port) << 5;
  		port_pin = port_pin | pin;
  
@@ -940,7 +1018,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_GPIODIR_READ,
  			0,
-@@ -1539,8 +1999,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1539,8 +2060,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		port_pin = ((uint8_t)port) << 5;
  		port_pin = port_pin | pin;
  
@@ -951,7 +1029,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_GPIODIR_WRITE,
  			value,
-@@ -1561,8 +2021,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1561,8 +2082,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	int ADDCALL airspy_spiflash_erase(airspy_device_t* device)
  	{
  		int result;
@@ -962,7 +1040,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SPIFLASH_ERASE,
  			0,
-@@ -1583,8 +2043,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1583,8 +2104,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	int ADDCALL airspy_spiflash_erase_sector(airspy_device_t* device, const uint16_t sector_num)
  	{
  		int result;
@@ -973,7 +1051,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SPIFLASH_ERASE_SECTOR,
  			sector_num,
-@@ -1611,8 +2071,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1611,8 +2132,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  			return AIRSPY_ERROR_INVALID_PARAM;
  		}
  
@@ -984,7 +1062,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SPIFLASH_WRITE,
  			address >> 16,
-@@ -1634,8 +2094,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1634,8 +2155,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	{
  		int result;
  
@@ -995,7 +1073,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SPIFLASH_READ,
  			address >> 16,
-@@ -1656,8 +2116,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1656,8 +2177,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  	int ADDCALL airspy_board_id_read(airspy_device_t* device, uint8_t* value)
  	{
  		int result;
@@ -1006,7 +1084,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_BOARD_ID_READ,
  			0,
-@@ -1681,8 +2141,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1681,8 +2202,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		int result;
  		char version_local[VERSION_LOCAL_SIZE] = "";
  
@@ -1017,7 +1095,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_VERSION_STRING_READ,
  			0,
-@@ -1717,8 +2177,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1717,8 +2238,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		int result;
  
  		length = sizeof(airspy_read_partid_serialno_t);
@@ -1028,7 +1106,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_BOARD_PARTID_SERIALNO_READ,
  			0,
-@@ -1746,6 +2206,12 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1746,6 +2267,12 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  	int ADDCALL airspy_set_sample_type(struct airspy_device* device, enum airspy_sample_type sample_type)
  	{
@@ -1041,7 +1119,7 @@ index 3865fb630..da62d9c83 100644
  		device->sample_type = sample_type;
  		return AIRSPY_SUCCESS;
  	}
-@@ -1759,8 +2225,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1759,8 +2286,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  		set_freq_params.freq_hz = TO_LE(freq_hz);
  		length = sizeof(set_freq_params_t);
  
@@ -1052,9 +1130,12 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_FREQ,
  			0,
-@@ -1780,11 +2246,39 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1778,32 +2305,114 @@ int airspy_list_devices(uint64_t *serials, int count)
+ 		}
+ 	}
  
- 	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
+-	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
++	static int set_filter_float32_owned(struct airspy_device* device, const float *kernel, const uint32_t len)
  	{
 +		int result;
 +
@@ -1092,10 +1173,25 @@ index 3865fb630..da62d9c83 100644
  		iqconverter_float_free(device->cnv_f);
  		device->cnv_f = iqconverter_float_create(kernel, len);
  
-@@ -1793,11 +2287,39 @@ int airspy_list_devices(uint64_t *serials, int count)
+ 		return AIRSPY_SUCCESS;
+ 	}
  
- 	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
+-	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
++	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
  	{
++		int result = take_teardown(device);
++
++		if (result != AIRSPY_SUCCESS)
++		{
++			return result;
++		}
++		result = set_filter_float32_owned(device, kernel, len);
++		give_teardown(device);
++		return result;
++	}
++
++	static int set_filter_int16_owned(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
++	{
 +		int result;
 +
 +		/* a wedge first: a stream that a control wedge ended has not
@@ -1132,7 +1228,26 @@ index 3865fb630..da62d9c83 100644
  		iqconverter_int16_free(device->cnv_i);
  		device->cnv_i = iqconverter_int16_create(kernel, len);
  
-@@ -1815,8 +2337,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+ 		return AIRSPY_SUCCESS;
+ 	}
+ 
++	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
++	{
++		int result = take_teardown(device);
++
++		if (result != AIRSPY_SUCCESS)
++		{
++			return result;
++		}
++		result = set_filter_int16_owned(device, kernel, len);
++		give_teardown(device);
++		return result;
++	}
++
+ 	int ADDCALL airspy_set_lna_gain(airspy_device_t* device, uint8_t value)
+ 	{
+ 		int result;
+@@ -1815,8 +2424,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		length = 1;
  
@@ -1143,7 +1258,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_LNA_GAIN,
  			0,
-@@ -1845,8 +2367,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1845,8 +2454,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		length = 1;
  
@@ -1154,7 +1269,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_MIXER_GAIN,
  			0,
-@@ -1875,8 +2397,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1875,8 +2484,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		length = 1;
  
@@ -1165,7 +1280,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_VGA_GAIN,
  			0,
-@@ -1902,8 +2424,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1902,8 +2511,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		length = 1;
  
@@ -1176,7 +1291,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_LNA_AGC,
  			0,
-@@ -1929,8 +2451,8 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -1929,8 +2538,8 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		length = 1;
  
@@ -1187,7 +1302,14 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_MIXER_AGC,
  			0,
-@@ -2027,13 +2549,27 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -2021,19 +2630,33 @@ int airspy_list_devices(uint64_t *serials, int count)
+ 		return airspy_gpio_write(device, GPIO_PORT1, GPIO_PIN13, value);
+ 	}
+ 
+-	int ADDCALL airspy_set_packing(airspy_device_t* device, uint8_t value)
++	static int set_packing_owned(airspy_device_t* device, uint8_t value)
+ 	{
+ 		int result;
  		uint8_t retval;
  		bool packing_enabled;
  
@@ -1217,7 +1339,7 @@ index 3865fb630..da62d9c83 100644
  			LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
  			AIRSPY_SET_PACKING,
  			0,
-@@ -2044,13 +2580,18 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -2044,13 +2667,18 @@ int airspy_list_devices(uint64_t *serials, int count)
  
  		if (result < 1)
  		{
@@ -1238,10 +1360,23 @@ index 3865fb630..da62d9c83 100644
  			free_transfers(device);
  
  			device->packing_enabled = packing_enabled;
-@@ -2066,6 +2607,15 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -2066,6 +2694,28 @@ int airspy_list_devices(uint64_t *serials, int count)
  		return AIRSPY_SUCCESS;
  	}
  
++	int ADDCALL airspy_set_packing(airspy_device_t* device, uint8_t value)
++	{
++		int result = take_teardown(device);
++
++		if (result != AIRSPY_SUCCESS)
++		{
++			return result;
++		}
++		result = set_packing_owned(device, value);
++		give_teardown(device);
++		return result;
++	}
++
 +	int ADDCALL airspy_is_wedged(airspy_device_t* device)
 +	{
 +		if (device == NULL)
@@ -1254,7 +1389,7 @@ index 3865fb630..da62d9c83 100644
  	int ADDCALL airspy_is_streaming(airspy_device_t* device)
  	{
  		return (shared_load(&device->streaming) == true && shared_load(&device->stop_requested) == false);
-@@ -2105,6 +2655,9 @@ int airspy_list_devices(uint64_t *serials, int count)
+@@ -2105,6 +2755,9 @@ int airspy_list_devices(uint64_t *serials, int count)
  		case AIRSPY_ERROR_STREAMING_STOPPED:
  			return "AIRSPY_ERROR_STREAMING_STOPPED";
  
@@ -1265,7 +1400,7 @@ index 3865fb630..da62d9c83 100644
  			return "AIRSPY_ERROR_OTHER";
  
 diff --git a/libairspy/src/airspy.h b/libairspy/src/airspy.h
-index 573298b10..dd8e5d96a 100644
+index 573298b10..32a48e06e 100644
 --- a/libairspy/src/airspy.h
 +++ b/libairspy/src/airspy.h
 @@ -72,6 +72,8 @@ enum airspy_error
@@ -1277,7 +1412,18 @@ index 573298b10..dd8e5d96a 100644
  	AIRSPY_ERROR_OTHER = -9999,
  };
  
-@@ -146,6 +148,33 @@ extern ADDAPI int ADDCALL airspy_stop_rx(struct airspy_device* device);
+@@ -140,12 +142,44 @@ extern ADDAPI int ADDCALL airspy_set_samplerate(struct airspy_device* device, ui
+ extern ADDAPI int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len);
+ extern ADDAPI int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len);
+ 
++/* airspy_start_rx(), airspy_stop_rx(), airspy_set_packing(), the two
++ * conversion filter setters and airspy_close() own the stream's threads and
++ * transfers while they run: one of them called while another is still running
++ * returns AIRSPY_ERROR_BUSY at once (AIRSPY_ERROR_WEDGED once the device is
++ * wedged) rather than wait for it or tear the stream down a second time. */
+ extern ADDAPI int ADDCALL airspy_start_rx(struct airspy_device* device, airspy_sample_block_cb_fn callback, void* rx_ctx);
+ extern ADDAPI int ADDCALL airspy_stop_rx(struct airspy_device* device);
+ 
  /* return AIRSPY_TRUE if success */
  extern ADDAPI int ADDCALL airspy_is_streaming(struct airspy_device* device);
  

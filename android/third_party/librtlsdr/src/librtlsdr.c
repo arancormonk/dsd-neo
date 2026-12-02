@@ -1034,9 +1034,11 @@ int rtlsdr_get_xtal_freq(rtlsdr_dev_t *dev, uint32_t *rtl_freq, uint32_t *tuner_
 }
 
 /* The string descriptors of an open libusb handle. Enumeration reads them
- * through a handle of its own; an open receiver goes through
- * rtlsdr_get_usb_strings(), which refuses a wedged one. */
-static int rtlsdr_read_usb_strings(libusb_device_handle *devh, char *manufact,
+ * through a handle of its own (dev NULL); an open receiver goes through
+ * rtlsdr_get_usb_strings(), which refuses a wedged one, and here dev is
+ * checked again before each request, since a drain may wedge it meanwhile. */
+static int rtlsdr_read_usb_strings(rtlsdr_dev_t *dev,
+				   libusb_device_handle *devh, char *manufact,
 				   char *product, char *serial)
 {
 	struct libusb_device_descriptor dd;
@@ -1052,6 +1054,10 @@ static int rtlsdr_read_usb_strings(libusb_device_handle *devh, char *manufact,
 
 	if (manufact) {
 		memset(manufact, 0, buf_max);
+		/* an open receiver that wedged meanwhile sees no further
+		 * request */
+		if (dev && rtlsdr_is_wedged(dev))
+			return -1;
 		libusb_get_string_descriptor_ascii(devh, dd.iManufacturer,
 						   (unsigned char *)manufact,
 						   buf_max);
@@ -1059,6 +1065,10 @@ static int rtlsdr_read_usb_strings(libusb_device_handle *devh, char *manufact,
 
 	if (product) {
 		memset(product, 0, buf_max);
+		/* an open receiver that wedged meanwhile sees no further
+		 * request */
+		if (dev && rtlsdr_is_wedged(dev))
+			return -1;
 		libusb_get_string_descriptor_ascii(devh, dd.iProduct,
 						   (unsigned char *)product,
 						   buf_max);
@@ -1066,6 +1076,10 @@ static int rtlsdr_read_usb_strings(libusb_device_handle *devh, char *manufact,
 
 	if (serial) {
 		memset(serial, 0, buf_max);
+		/* an open receiver that wedged meanwhile sees no further
+		 * request */
+		if (dev && rtlsdr_is_wedged(dev))
+			return -1;
 		libusb_get_string_descriptor_ascii(devh, dd.iSerialNumber,
 						   (unsigned char *)serial,
 						   buf_max);
@@ -1084,7 +1098,8 @@ int rtlsdr_get_usb_strings(rtlsdr_dev_t *dev, char *manufact, char *product,
 		return -ETIMEDOUT;
 
 	return rtlsdr_control_result(dev,
-		rtlsdr_read_usb_strings(dev->devh, manufact, product, serial));
+		rtlsdr_read_usb_strings(dev, dev->devh, manufact, product,
+					serial));
 }
 
 int rtlsdr_write_eeprom(rtlsdr_dev_t *dev, uint8_t *data, uint8_t offset, uint16_t len)
@@ -1733,7 +1748,7 @@ int rtlsdr_get_device_usb_strings(uint32_t index, char *manufact,
 			if (index == device_count - 1) {
 				r = libusb_open(list[i], &devh);
 				if (!r) {
-					r = rtlsdr_read_usb_strings(devh,
+					r = rtlsdr_read_usb_strings(NULL, devh,
 								    manufact,
 								    product,
 								    serial);

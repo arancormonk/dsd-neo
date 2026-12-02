@@ -142,6 +142,11 @@ extern ADDAPI int ADDCALL airspy_set_samplerate(struct airspy_device* device, ui
 extern ADDAPI int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len);
 extern ADDAPI int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len);
 
+/* airspy_start_rx(), airspy_stop_rx(), airspy_set_packing(), the two
+ * conversion filter setters and airspy_close() own the stream's threads and
+ * transfers while they run: one of them called while another is still running
+ * returns AIRSPY_ERROR_BUSY at once (AIRSPY_ERROR_WEDGED once the device is
+ * wedged) rather than wait for it or tear the stream down a second time. */
 extern ADDAPI int ADDCALL airspy_start_rx(struct airspy_device* device, airspy_sample_block_cb_fn callback, void* rx_ctx);
 extern ADDAPI int ADDCALL airspy_stop_rx(struct airspy_device* device);
 

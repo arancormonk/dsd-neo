@@ -228,6 +228,10 @@ typedef struct airspy_device
 	struct airspy_device* kept_next;
 	/* the consumer thread has finished (set by it, last) */
 	shared_int consumer_done;
+	/* a stop, close, start, packing change or filter change from outside
+	 * the stream's threads owns the threads' teardown and the transfers
+	 * now: another one meanwhile answers AIRSPY_ERROR_BUSY */
+	shared_int teardown_owner;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
 	uint16_t *received_samples_queue[RAW_BUFFER_COUNT];
@@ -610,6 +614,28 @@ static int on_io_thread(airspy_device_t* device)
 {
 	return io_consumer_device == device || io_transfer_device == device;
 }
+
+static int device_wedged(airspy_device_t* device);
+
+/* Take the teardown for this call, or the answer for a caller that cannot
+ * have it, the wedge in preference, else busy: another caller owns it, or
+ * this call runs on the stream's own threads, which never own it (a reap
+ * there would join the calling thread). */
+static int take_teardown(airspy_device_t* device)
+{
+	if (!on_io_thread(device) && shared_cas(&device->teardown_owner, 0, 1))
+	{
+		return AIRSPY_SUCCESS;
+	}
+	return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_ERROR_BUSY;
+}
+
+static void give_teardown(airspy_device_t* device)
+{
+	shared_store(&device->teardown_owner, 0);
+}
+
+static int stop_rx_owned(airspy_device_t* device);
 
 static void* consumer_threadproc(void *arg)
 {
@@ -1379,6 +1405,7 @@ static int airspy_open_init(airspy_device_t** device, uint64_t serial_number, in
 	lib_device->packing_enabled = false;
 	shared_store(&lib_device->streaming, false);
 	shared_store(&lib_device->stop_requested, false);
+	shared_store(&lib_device->teardown_owner, 0);
 	lib_device->sample_type = AIRSPY_SAMPLE_FLOAT32_IQ;
 
 	result = airspy_read_samplerates_from_fw(lib_device, &lib_device->supported_samplerate_count, 0);
@@ -1581,7 +1608,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 				return AIRSPY_ERROR_BUSY;
 			}
 
-			result = airspy_stop_rx(device);
+			result = take_teardown(device);
+			if (result != AIRSPY_SUCCESS)
+			{
+				return result;
+			}
+
+			result = stop_rx_owned(device);
 
 			/* Decided after the nested stop, before the first step that
 			 * frees: a wedged device is kept, never closed, since a
@@ -1590,6 +1623,7 @@ int airspy_list_devices(uint64_t *serials, int count)
 			if (device_wedged(device))
 			{
 				airspy_keep(device, "close");
+				give_teardown(device);
 				return AIRSPY_ERROR_WEDGED;
 			}
 
@@ -1712,7 +1746,7 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 	}
 
-	int ADDCALL airspy_start_rx(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
+	static int start_rx_owned(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
 	{
 		int result;
 
@@ -1780,9 +1814,22 @@ int airspy_list_devices(uint64_t *serials, int count)
 		return result;
 	}
 
+	int ADDCALL airspy_start_rx(airspy_device_t* device, airspy_sample_block_cb_fn callback, void* ctx)
+	{
+		int result = take_teardown(device);
+
+		if (result != AIRSPY_SUCCESS)
+		{
+			return result;
+		}
+		result = start_rx_owned(device, callback, ctx);
+		give_teardown(device);
+		return result;
+	}
+
 	int ADDCALL airspy_stop_rx(airspy_device_t* device)
 	{
-		int result1, result2;
+		int result;
 
 		/* From the stream's own threads (a sample callback) a stop only
 		 * asks the stream to end, as a callback returning nonzero does:
@@ -1797,6 +1844,20 @@ int airspy_list_devices(uint64_t *serials, int count)
 			pthread_mutex_unlock(&device->consumer_mp);
 			return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_SUCCESS;
 		}
+
+		result = take_teardown(device);
+		if (result != AIRSPY_SUCCESS)
+		{
+			return result;
+		}
+		result = stop_rx_owned(device);
+		give_teardown(device);
+		return result;
+	}
+
+	static int stop_rx_owned(airspy_device_t* device)
+	{
+		int result1, result2;
 
 		shared_store(&device->stop_requested, true);
 		result1 = airspy_set_receiver_mode(device, RECEIVER_MODE_OFF);
@@ -2244,7 +2305,7 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 	}
 
-	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
+	static int set_filter_float32_owned(struct airspy_device* device, const float *kernel, const uint32_t len)
 	{
 		int result;
 
@@ -2285,7 +2346,20 @@ int airspy_list_devices(uint64_t *serials, int count)
 		return AIRSPY_SUCCESS;
 	}
 
-	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
+	int ADDCALL airspy_set_conversion_filter_float32(struct airspy_device* device, const float *kernel, const uint32_t len)
+	{
+		int result = take_teardown(device);
+
+		if (result != AIRSPY_SUCCESS)
+		{
+			return result;
+		}
+		result = set_filter_float32_owned(device, kernel, len);
+		give_teardown(device);
+		return result;
+	}
+
+	static int set_filter_int16_owned(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
 	{
 		int result;
 
@@ -2324,6 +2398,19 @@ int airspy_list_devices(uint64_t *serials, int count)
 		device->cnv_i = iqconverter_int16_create(kernel, len);
 
 		return AIRSPY_SUCCESS;
+	}
+
+	int ADDCALL airspy_set_conversion_filter_int16(struct airspy_device* device, const int16_t *kernel, const uint32_t len)
+	{
+		int result = take_teardown(device);
+
+		if (result != AIRSPY_SUCCESS)
+		{
+			return result;
+		}
+		result = set_filter_int16_owned(device, kernel, len);
+		give_teardown(device);
+		return result;
 	}
 
 	int ADDCALL airspy_set_lna_gain(airspy_device_t* device, uint8_t value)
@@ -2543,7 +2630,7 @@ int airspy_list_devices(uint64_t *serials, int count)
 		return airspy_gpio_write(device, GPIO_PORT1, GPIO_PIN13, value);
 	}
 
-	int ADDCALL airspy_set_packing(airspy_device_t* device, uint8_t value)
+	static int set_packing_owned(airspy_device_t* device, uint8_t value)
 	{
 		int result;
 		uint8_t retval;
@@ -2605,6 +2692,19 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 
 		return AIRSPY_SUCCESS;
+	}
+
+	int ADDCALL airspy_set_packing(airspy_device_t* device, uint8_t value)
+	{
+		int result = take_teardown(device);
+
+		if (result != AIRSPY_SUCCESS)
+		{
+			return result;
+		}
+		result = set_packing_owned(device, value);
+		give_teardown(device);
+		return result;
 	}
 
 	int ADDCALL airspy_is_wedged(airspy_device_t* device)
