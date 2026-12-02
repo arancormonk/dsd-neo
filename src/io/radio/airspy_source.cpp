@@ -129,6 +129,13 @@ checked_on(airspy_source* s, int result, const char* operation) {
     return result;
 }
 
+/* A control's result once @p s may be retired (#963 D5): the receiver's timeout when it is, whatever the SDK
+ * returned (its AIRSPY_ERROR_WEDGED or AIRSPY_ERROR_LIBUSB, or a success before the wedge was seen), else @p rc. */
+static int
+control_result(const airspy_source* s, int rc) {
+    return s->wedged.load(std::memory_order_acquire) ? -ETIMEDOUT : rc;
+}
+
 static int
 checked(int result, const char* operation) {
     if (result != AIRSPY_SUCCESS) {
@@ -351,7 +358,9 @@ airspy_source_open(const dsd_airspy_config* config, airspy_source_callback callb
        a reconfigure that failed to open and then reopened the previous stream reports no open/claim error. */
     last_open_error.store(rc, std::memory_order_release);
     if (rc == 0) {
-        rc = checked_on(s, configure_device(s, serial), "configure");
+        /* A configuration that met the wedge (#963 D5; its line logged) fails as the receiver's timeout, whatever SDK
+           code it returned; the open's latch above keeps the open's own result. */
+        rc = control_result(s, checked_on(s, configure_device(s, serial), "configure"));
     }
     if (rc != 0) {
         dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, rc);
@@ -500,13 +509,6 @@ restart_stream(airspy_source* s, int rc) {
     }
     s->generation.fetch_add(1, std::memory_order_relaxed);
     return rc;
-}
-
-/* A control's result once @p s may be retired (#963 D5): the receiver's timeout when it is, whatever the SDK
- * returned (its AIRSPY_ERROR_WEDGED or AIRSPY_ERROR_LIBUSB, or a success before the wedge was seen), else @p rc. */
-static int
-control_result(const airspy_source* s, int rc) {
-    return s->wedged.load(std::memory_order_acquire) ? -ETIMEDOUT : rc;
 }
 
 /* libairspy queues raw USB transfers internally. Stop joins its consumer before

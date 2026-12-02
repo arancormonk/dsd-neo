@@ -280,6 +280,36 @@ test_failed_start_reports_a_wedge() {
     }
 }
 
+/* The configuration after a good open meets the wedge (the bias-tee write of the controls fails, retired): the open
+ * fails as the receiver's timeout, not the SDK's generic code, with the one wedge line; the open's own latch keeps
+ * the open's success, and the connection is retired. */
+void
+test_configure_wedge_reports_the_timeout() {
+    wedge_at = WEDGE_BIAS;
+    wedged = false;
+    calls_while_wedged = 0;
+    failure = 0;
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_set_fd(kFd) == 0);
+#endif
+    dsd_airspy_config cfg;
+    dsd_airspy_config_defaults(&cfg);
+    cfg.bias_tee = 1;
+    dsd_input_failure_clear();
+    CHECK(airspy_source_open(&cfg, discard, nullptr) == nullptr);
+    expect_one_wedge_line("controls");
+    dsd_input_failure failure_seen{};
+    dsd_input_failure_get(&failure_seen);
+    CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE && failure_seen.native_code == -ETIMEDOUT);
+    CHECK(airspy_source_last_open_error() == 0);
+#ifdef AIRSPY_SOURCE_TEST_OPEN_FD
+    CHECK(airspy_source_fd_held() == -1 && airspy_source_fd_retired() == kFd);
+#endif
+    wedge_at = WEDGE_NONE;
+    wedged = false;
+    dsd_input_failure_clear();
+}
+
 /* A wedge libairspy first meets inside its close: the close reports it and keeps the device; the adapter records it
  * once, after the healthy bias-tee write, and retires the connection before the held marker clears. */
 void
@@ -421,6 +451,7 @@ main() {
     test_close_reports_wedge();
     test_controls_cleanup_stop_finds_a_wedge();
     test_failed_start_reports_a_wedge();
+    test_configure_wedge_reports_the_timeout();
     test_healthy_close();
 #ifdef AIRSPY_SOURCE_TEST_OPEN_FD
     test_open_reports_wedge();
