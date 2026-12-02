@@ -4054,6 +4054,8 @@ static std::atomic<int> g_test_usb_reader_streamed{0};
 static std::atomic<int> g_test_usb_reader_cancelled{0};
 static std::atomic<int> g_test_usb_reader_stream{0};
 static std::atomic<int> g_test_usb_reader_stream_return{0};
+/* rtl_device_test_usb_stream_hold_exit(): the streaming reader a cancel reached waits before it returns. */
+static std::atomic<int> g_test_usb_reader_hold_exit{0};
 /* USB reader returns rtl_usb_reader_finished() has handled. */
 static std::atomic<unsigned int> g_test_usb_reader_returns{0U};
 /* The callbacks a test delivers stand for the streaming reader's (rtl_device_test_usb_stream_deliver()), but run on the
@@ -4092,6 +4094,13 @@ rtl_usb_test_hold_reader(int point) {
     g_test_usb_reader_held.store(1, std::memory_order_release);
     rtl_test_wait_while([] { return g_test_usb_reader_cancels.load(std::memory_order_acquire) == 0; }, 2000U);
 }
+
+/* The streaming reader a cancel reached waits here while a test holds its exit; bounded, so a test that never lets go
+ * fails rather than hangs. */
+static void
+rtl_usb_test_hold_stream_exit(void) {
+    rtl_test_wait_while([] { return g_test_usb_reader_hold_exit.load(std::memory_order_acquire) != 0; }, 5000U);
+}
 #endif
 
 /* Whether a USB reader can start: the device is open, or a test stands in for the reader. */
@@ -4120,6 +4129,7 @@ rtl_usb_read_async(struct rtl_device* s) {
                    && !g_test_usb_reader_stream_return.load(std::memory_order_acquire)) {
                 dsd_sleep_ms(1);
             }
+            rtl_usb_test_hold_stream_exit();
             g_test_usb_reader_streaming.store(0, std::memory_order_release);
             { const std::lock_guard<std::mutex> delivered(g_test_usb_deliver_lock); }
             return g_test_usb_reader_cancelled.load(std::memory_order_acquire)
@@ -13956,6 +13966,7 @@ rtl_device_test_usb_stream_attach(void) {
     g_test_usb_reader_cancelled.store(0, std::memory_order_relaxed);
     g_test_usb_reader_stream.store(1, std::memory_order_relaxed);
     g_test_usb_reader_stream_return.store(0, std::memory_order_relaxed);
+    g_test_usb_reader_hold_exit.store(0, std::memory_order_relaxed);
     g_test_usb_reader_active.store(1, std::memory_order_release);
 }
 
@@ -14115,6 +14126,16 @@ extern "C" void
 rtl_device_test_usb_stream_return(int rc) {
     g_test_usb_reader_rc.store(rc, std::memory_order_relaxed);
     g_test_usb_reader_stream_return.store(1, std::memory_order_release);
+}
+
+extern "C" void
+rtl_device_test_usb_stream_hold_exit(int hold) {
+    g_test_usb_reader_hold_exit.store(hold != 0 ? 1 : 0, std::memory_order_release);
+}
+
+extern "C" int
+rtl_device_test_usb_stream_cancelled(void) {
+    return g_test_usb_reader_cancelled.load(std::memory_order_acquire);
 }
 
 extern "C" int

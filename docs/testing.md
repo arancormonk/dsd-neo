@@ -5127,8 +5127,11 @@ control's first write, `on_op`, stops its retry loop) and the reader's schedulin
 (`rtl_device_test_set_reader_role_hook()`). A stop's step lines (#963, `tests/test_support/rtl_stop_steps.h`) are read
 from the captured log: `IO_RTL_USB_FD_RECOVERY` checks that a stop then a destroy, a destroy alone and a stall
 recovery each log the stream's two steps and the close's two once, in order, with the close's first line before its
-first USB operation (the log tap's lines go into the dongle's op list) and its last after the close; `IO_RTL_USB_WEDGE`
-that a wedged close logs the handle kept with the close's code; and `IO_RTL_USB_SWAP` that a device opened by index
+first USB operation (the log tap's lines go into the dongle's op list) and its last after the close, and, with the
+streaming reader held after the cancel reached it (`rtl_device_test_usb_stream_hold_exit()`), that "stopping the
+stream" is logged and "stream stopped" is not until the reader has returned; `IO_RTL_USB_WEDGE` that a wedged close
+logs the handle kept with the close's code, and that a failed recovery logs the old handle's close and the reopened
+handle's kept close; and `IO_RTL_USB_SWAP` that a device opened by index
 logs none of them, for a stop and a destroy and, with libusb, a stall recovery. `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and
 `_FD` run the Airspy adapter over the SDK double's wedge (`wedge_at`, `wedged`, `calls_while_wedged`), the `_FD` build
 (`AIRSPY_SOURCE_TEST_OPEN_FD`) through the double's `airspy_open_fd()` as Android opens it; the test SDK header gains
