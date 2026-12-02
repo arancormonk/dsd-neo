@@ -22,5 +22,5 @@ dsd_test_stock_probe_unguarded(libusb_device_handle* handle) {
 
 int
 main(void) {
-    return 0;
+    return LIBUSB_SUCCESS; /* the rest of the header stays usable */
 }
