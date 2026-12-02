@@ -111,9 +111,6 @@ static int g_urb_interleave;        /* the URB model hands back one URB of each 
 static int g_delay_after_cancel_ms; /* armed by the next bulk cancel: the next event pass waits this long first */
 static int g_delay_armed;
 
-static int g_hold_back_passes; /* event passes left that reap nothing */
-static int g_hold_back_ms;     /* and hold their thread this long first */
-static int g_fail_pass_error;  /* the next event pass fails with this, reaping nothing; 0: none */
 static int g_passes_under_way; /* event passes running now */
 static int g_stop_reaping;     /* the passes under way reap nothing more */
 static struct tb_bulk_op g_ops[TB_MAX_BULK_OPS];
@@ -315,7 +312,6 @@ static void
 record_op_locked(enum tb_bulk_op_kind kind) {
     if (g_ops_count < TB_MAX_BULK_OPS) {
         g_ops[g_ops_count].kind = kind;
-        g_ops[g_ops_count].ms = now_ms();
         g_ops_count++;
     }
 }
@@ -422,9 +418,6 @@ tb_reset(void) {
     g_urb_interleave = 0;
     g_delay_after_cancel_ms = 0;
     g_delay_armed = 0;
-    g_hold_back_passes = 0;
-    g_hold_back_ms = 0;
-    g_fail_pass_error = 0;
     g_stop_reaping = 0;
     g_ops_count = 0;
     pthread_mutex_unlock(&g_mu);
@@ -557,11 +550,6 @@ tb_release_held(void) {
 
 int
 tb_complete_one_bulk(void) {
-    return tb_complete_one_bulk_as(LIBUSB_TRANSFER_COMPLETED);
-}
-
-int
-tb_complete_one_bulk_as(enum libusb_transfer_status status) {
     int done = 0;
     pthread_mutex_lock(&g_mu);
     for (int i = 0; i < kMaxFiles && !done; ++i) {
@@ -575,10 +563,6 @@ tb_complete_one_bulk_as(enum libusb_transfer_status status) {
                 if (g_fail_bulk_reap) {
                     g_fail_bulk_reap = 0;
                     tpriv->fail_reap = 1;
-                }
-                tpriv->status = status;
-                if (status != LIBUSB_TRANSFER_COMPLETED) {
-                    tpriv->length = 0;
                 }
                 complete_locked(tpriv);
                 done = 1;
@@ -682,29 +666,6 @@ tb_delay_events_after_next_bulk_cancel(int ms) {
     g_delay_after_cancel_ms = ms;
     g_delay_armed = 0;
     pthread_mutex_unlock(&g_mu);
-}
-
-void
-tb_hold_back_next_passes(int n, int hold_ms) {
-    pthread_mutex_lock(&g_mu);
-    g_hold_back_passes = n > 0 ? n : 0;
-    g_hold_back_ms = hold_ms > 0 ? hold_ms : 0;
-    pthread_mutex_unlock(&g_mu);
-}
-
-void
-tb_fail_next_event_pass(int libusb_error) {
-    pthread_mutex_lock(&g_mu);
-    g_fail_pass_error = libusb_error;
-    pthread_mutex_unlock(&g_mu);
-}
-
-int
-tb_passes_under_way(void) {
-    pthread_mutex_lock(&g_mu);
-    const int passes = g_passes_under_way;
-    pthread_mutex_unlock(&g_mu);
-    return passes;
 }
 
 int
@@ -1300,24 +1261,9 @@ handle_events_pass(struct libusb_context* ctx, void* event_data, unsigned int co
         g_delay_armed = 0;
         g_delay_after_cancel_ms = 0;
     }
-    const int fail_error = g_fail_pass_error;
-    g_fail_pass_error = 0;
-    const int hold_back = fail_error == 0 && g_hold_back_passes > 0;
-    if (hold_back) {
-        g_hold_back_passes--;
-        delay_ms += g_hold_back_ms;
-    }
     pthread_mutex_unlock(&g_mu);
-    if (fail_error != 0) {
-        /* the queue stays as it is, for the next pass */
-        return fail_error;
-    }
     if (delay_ms > 0) {
         dsd_sleep_us((uint64_t)delay_ms * 1000U);
-    }
-    if (hold_back) {
-        /* this pass reaps nothing: what is ready waits for the next one */
-        return LIBUSB_SUCCESS;
     }
     usbi_mutex_lock(&ctx->open_devs_lock);
     for (unsigned int n = 0; n < count && num_ready > 0 && r == LIBUSB_SUCCESS; ++n) {
