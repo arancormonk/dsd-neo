@@ -226,6 +226,8 @@ typedef struct airspy_device
 	shared_int wedged;
 	shared_int kept;
 	struct airspy_device* kept_next;
+	/* the consumer thread has finished (set by it, last) */
+	shared_int consumer_done;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
 	uint16_t *received_samples_queue[RAW_BUFFER_COUNT];
@@ -601,11 +603,12 @@ static inline void unpack_samples(uint32_t *input, uint16_t *output, int length)
 #else
 #define AIRSPY_THREAD_LOCAL _Thread_local
 #endif
-static AIRSPY_THREAD_LOCAL airspy_device_t* io_thread_device;
+static AIRSPY_THREAD_LOCAL airspy_device_t* io_consumer_device;
+static AIRSPY_THREAD_LOCAL airspy_device_t* io_transfer_device;
 
 static int on_io_thread(airspy_device_t* device)
 {
-	return io_thread_device == device;
+	return io_consumer_device == device || io_transfer_device == device;
 }
 
 static void* consumer_threadproc(void *arg)
@@ -616,7 +619,7 @@ static void* consumer_threadproc(void *arg)
 	airspy_device_t* device = (airspy_device_t*)arg;
 	airspy_transfer_t transfer;
 
-	io_thread_device = device;
+	io_consumer_device = device;
 
 #ifdef _WIN32
 
@@ -714,6 +717,10 @@ static void* consumer_threadproc(void *arg)
 
 	pthread_mutex_unlock(&device->consumer_mp);
 
+	/* the consumer's last touch of the device: a stop waiting for it to
+	 * leave the application's callback may join it now */
+	shared_store(&device->consumer_done, 1);
+
 	return NULL;
 }
 
@@ -793,7 +800,7 @@ static void* transfer_threadproc(void* arg)
 	int error;
 	struct timeval timeout = { 0, 500000 };
 
-	io_thread_device = device;
+	io_transfer_device = device;
 
 #ifdef _WIN32
 
@@ -890,6 +897,48 @@ static int wait_for_transfers(airspy_device_t* device, long long deadline)
  * sample callback runs once it returns. The drain's deadline runs from the
  * first cancellation here, through the joins: a consumer slow to return
  * delays the stop's return, not its deadline. */
+/* While a consumer slow to leave the application's callback finishes, the
+ * stop drains the cancelled transfers on its own thread, within the same
+ * deadline and late window, so what comes back meanwhile is taken however
+ * long the consumer takes; the consumer is still joined afterwards. */
+static void drain_while_consumer_runs(airspy_device_t* device, long long deadline)
+{
+	struct timeval timeout;
+	long long left, now;
+	long long late_end = deadline + AIRSPY_DRAIN_LATE_MS;
+
+	while (!shared_load(&device->consumer_done))
+	{
+		now = airspy_now_ms();
+		if ((shared_load(&device->transfers_outstanding) > 0 || shared_load(&device->callbacks_active) > 0) &&
+			!device_wedged(device) && now < late_end)
+		{
+			left = deadline - now;
+			if (left < 1)
+			{
+				left = 1;
+			}
+			if (left > 10)
+			{
+				left = 10;
+			}
+			timeout.tv_sec = 0;
+			timeout.tv_usec = (long)left * 1000;
+
+			cancel_transfers(device);
+			if (libusb_handle_events_timeout_completed(device->usb_context, &timeout, NULL) < 0)
+			{
+				/* a poll that keeps failing must not spin */
+				airspy_sleep_ms();
+			}
+		}
+		else
+		{
+			airspy_sleep_ms();
+		}
+	}
+}
+
 static int kill_io_threads(airspy_device_t* device)
 {
 	int result = AIRSPY_SUCCESS;
@@ -906,14 +955,16 @@ static int kill_io_threads(airspy_device_t* device)
 		pthread_cond_signal(&device->consumer_cv);
 		pthread_mutex_unlock(&device->consumer_mp);
 
-		/* A thread is let go only once it is joined: a join that fails
-		 * (the calling thread itself, say) leaves it owned, so a later
-		 * stop or close still joins it before anything is freed. */
-		if (device->transfer_thread_running) {
+		/* A thread is let go only once it is joined. A stop from the
+		 * stream's own thread (a sample callback stopping its stream)
+		 * never joins that thread: it stays owned, and a later stop or
+		 * close from another thread joins it before anything is freed. */
+		if (device->transfer_thread_running && io_transfer_device != device) {
 		    if (pthread_join(device->transfer_thread, NULL) == 0)
 		        device->transfer_thread_running = false;
 		}
-		if (device->consumer_thread_running) {
+		if (device->consumer_thread_running && io_consumer_device != device) {
+		    drain_while_consumer_runs(device, deadline);
 		    if (pthread_join(device->consumer_thread, NULL) == 0)
 		        device->consumer_thread_running = false;
 		}
@@ -963,6 +1014,7 @@ static int create_io_threads(airspy_device_t* device, airspy_sample_block_cb_fn 
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_JOINABLE);
 
+		shared_store(&device->consumer_done, 0);
 		result = pthread_create(&device->consumer_thread, &attr, consumer_threadproc, device);
 		if (result != 0)
 		{

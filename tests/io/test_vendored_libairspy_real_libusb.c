@@ -91,7 +91,7 @@ static int g_pause_at; /* the callback blocks at this count until released; 0: n
 static int g_paused;
 static int g_release;
 static int g_calls_from_callback; /* the paused callback, once released, calls the library itself */
-static int g_callback_rc[5];
+static int g_callback_rc[6];
 static int g_callback_done;
 
 /* Conversion filters for the setters that replace a converter */
@@ -115,12 +115,13 @@ on_samples(airspy_transfer* transfer) {
     pthread_mutex_unlock(&g_mu);
     if (from_callback) {
         /* the application calls the library from its own sample callback, on the consumer thread */
-        int rc[5];
+        int rc[6];
         rc[0] = airspy_set_conversion_filter_float32(transfer->device, kFilterFloat, 3);
         rc[1] = airspy_set_conversion_filter_int16(transfer->device, kFilterInt16, 3);
         rc[2] = airspy_set_packing(transfer->device, 1);
         rc[3] = airspy_start_rx(transfer->device, on_samples, NULL);
         rc[4] = airspy_close(transfer->device);
+        rc[5] = airspy_stop_rx(transfer->device); /* never joins the calling consumer */
         pthread_mutex_lock(&g_mu);
         DSD_MEMCPY(g_callback_rc, rc, sizeof(rc));
         g_callback_done = 1;
@@ -407,8 +408,9 @@ slow_consumer_lost_completion(void) {
  * meanwhile, more of them than one event pass reaps: the stop's polls in the late window take them all, and the device
  * is healthy. */
 static void
-slow_consumer_past_deadline(void) {
-    const char* name = "slow_consumer_past_deadline";
+slow_consumer_past_deadline(int past_window) {
+    const char* name =
+        past_window ? "slow_consumer_past_deadline (past the late window)" : "slow_consumer_past_deadline";
     struct airspy_device* dev = open_case(name);
     /* more completions than one event pass takes (two per pass here) */
     tb_set_reap_limit(2);
@@ -426,7 +428,9 @@ slow_consumer_past_deadline(void) {
     if (pthread_create(&stopper, NULL, stop_main, &stop) != 0) {
         abort();
     }
-    dsd_sleep_us((uint64_t)(kDrainMs + kLateMs / 3) * 1000U); /* past the deadline, within the late window */
+    /* past the deadline, within the late window; or past the window too, when the stop has drained the transfers
+     * while it waited for the consumer */
+    dsd_sleep_us((uint64_t)(past_window ? kDrainMs + kLateMs + 500 : kDrainMs + kLateMs / 3) * 1000U);
     release_consumer();
     (void)pthread_join(stopper, NULL);
     expect(name, stop.rc == AIRSPY_SUCCESS, "the stop succeeds");
@@ -542,7 +546,7 @@ calls_from_the_sample_callback(void) {
     while (!g_callback_done) {
         pthread_cond_wait(&g_cv, &g_mu);
     }
-    int rc[5];
+    int rc[6];
     DSD_MEMCPY(rc, g_callback_rc, sizeof(rc));
     pthread_mutex_unlock(&g_mu);
     expect(name, rc[0] == AIRSPY_ERROR_BUSY, "a float filter change from the callback is refused");
@@ -550,6 +554,7 @@ calls_from_the_sample_callback(void) {
     expect(name, rc[2] == AIRSPY_ERROR_BUSY, "a packing change from the callback is refused");
     expect(name, rc[3] == AIRSPY_ERROR_BUSY, "a start from the callback is refused");
     expect(name, rc[4] == AIRSPY_ERROR_BUSY, "a close from the callback is refused");
+    expect(name, rc[5] == AIRSPY_SUCCESS, "a stop from the callback returns, leaving its own thread to a later close");
     tb_allow_bulk_submits();
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close from another thread");
     const struct tb_counts counts = tb_get_counts();
@@ -593,7 +598,8 @@ main(void) {
         lost_control_with_paused_consumer();
     }
     slow_consumer_lost_completion();
-    slow_consumer_past_deadline();
+    slow_consumer_past_deadline(0);
+    slow_consumer_past_deadline(1);
     calls_from_the_sample_callback();
     filter_change_joins_ended_stream(0);
     filter_change_joins_ended_stream(1);

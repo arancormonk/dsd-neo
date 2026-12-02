@@ -41,7 +41,7 @@ index b0bfbab..cf497d8 100644
   * Enable or disable the bias tee on GPIO PIN 0.
   *
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 4f41ca3..642ce04 100644
+index 4752673..10dbf68 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -1821,6 +1821,10 @@ static int rtlsdr_init_opened_device(rtlsdr_dev_t *dev)

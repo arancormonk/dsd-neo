@@ -2247,6 +2247,10 @@ static int _rtlsdr_alloc_async_buffers(rtlsdr_dev_t *dev)
 	if (!dev)
 		return -1;
 
+	/* a wedged device's arrays are kept as they are */
+	if (shared_load(&dev->wedged))
+		return -ETIMEDOUT;
+
 	/* Both arrays start zeroed, so that after a failed allocation
 	 * _rtlsdr_free_async_buffers() releases exactly what was obtained
 	 * and leaves dev->xfer and dev->xfer_buf NULL. */
@@ -2339,6 +2343,11 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
 	if (!dev)
 		return -1;
 
+	/* a wedged device's transfers and buffers are kept for good: libusb
+	 * may still own one of them */
+	if (shared_load(&dev->wedged))
+		return 0;
+
 	if (dev->xfer) {
 		for(i = 0; i < dev->xfer_buf_num; ++i) {
 			if (dev->xfer[i]) {
@@ -2397,6 +2406,14 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
 
 	if (!shared_cas(&dev->async_status, RTLSDR_INACTIVE, RTLSDR_RUNNING))
 		return -2;
+
+	/* Checked again now that this reader owns the device: an earlier
+	 * reader may have wedged it, kept its arrays and let go of it after
+	 * the check above. Nothing of the reader's state is touched then. */
+	if (rtlsdr_is_wedged(dev)) {
+		shared_store(&dev->async_status, RTLSDR_INACTIVE);
+		return -ETIMEDOUT;
+	}
 
 	shared_store(&dev->no_xfer_left, 0);
 

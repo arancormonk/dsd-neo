@@ -31,7 +31,11 @@ keeps and the running total, from the actual counts and sizes.
 
 A wedged device sees no further USB I/O. The register, demodulator and I2C
 funnels, the string descriptors of an open device, rtlsdr_read_sync() and
-rtlsdr_read_async() fail at once; rtlsdr_cancel_async() still moves a
+rtlsdr_read_async() fail at once. The reader checks the wedge again once it
+has claimed the device, before it touches any of its state, since an
+earlier reader may have wedged it and let go after the first check; the
+kept transfers and buffers are never freed or reallocated, whatever buffer
+count a later call asks for. rtlsdr_cancel_async() still moves a
 running reader out of RUNNING, since it does no I/O. Every public control
 that does USB I/O returns -ETIMEDOUT once the device is wedged: checked at
 entry, before any same-value, invalid-argument or tuner-specific early
@@ -145,7 +149,7 @@ index 6f75802..b0bfbab 100644
  RTLSDR_API int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on);
  
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 5aa1bae..4f41ca3 100644
+index 5aa1bae..4752673 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -64,6 +64,18 @@ static void shared_add(shared_int *value, int delta)
@@ -882,13 +886,13 @@ index 5aa1bae..4f41ca3 100644
 +	 * its last touch of it. */
 +	while (RTLSDR_INACTIVE != async_state(dev))
 +		rtlsdr_sleep_ms();
- 
++
 +	/* A wedged device is kept, never closed: a transfer of it that never
 +	 * came back may still complete into its memory. Checked again after
 +	 * every step that does USB I/O, before the first that frees. */
 +	if (rtlsdr_is_wedged(dev))
 +		return rtlsdr_keep(dev, "close");
-+
+ 
 +	if (!shared_load(&dev->dev_lost))
  		rtlsdr_deinit_baseband(dev);
 -	}
@@ -985,7 +989,30 @@ index 5aa1bae..4f41ca3 100644
  }
  
  int rtlsdr_wait_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx)
-@@ -2028,6 +2354,13 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
+@@ -1903,6 +2229,10 @@ static int _rtlsdr_alloc_async_buffers(rtlsdr_dev_t *dev)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedged device's arrays are kept as they are */
++	if (shared_load(&dev->wedged))
++		return -ETIMEDOUT;
++
+ 	/* Both arrays start zeroed, so that after a failed allocation
+ 	 * _rtlsdr_free_async_buffers() releases exactly what was obtained
+ 	 * and leaves dev->xfer and dev->xfer_buf NULL. */
+@@ -1995,6 +2325,11 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
+ 	if (!dev)
+ 		return -1;
+ 
++	/* a wedged device's transfers and buffers are kept for good: libusb
++	 * may still own one of them */
++	if (shared_load(&dev->wedged))
++		return 0;
++
+ 	if (dev->xfer) {
+ 		for(i = 0; i < dev->xfer_buf_num; ++i) {
+ 			if (dev->xfer[i]) {
+@@ -2028,6 +2363,13 @@ static int _rtlsdr_free_async_buffers(rtlsdr_dev_t *dev)
  	return 0;
  }
  
@@ -999,7 +1026,7 @@ index 5aa1bae..4f41ca3 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2035,15 +2368,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2035,15 +2377,27 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  	int r = 0;
  	int ret = 0;
  	struct timeval tv = { 1, 0 };
@@ -1018,11 +1045,19 @@ index 5aa1bae..4f41ca3 100644
  
 -	dev->async_status = RTLSDR_RUNNING;
 -	dev->async_cancel = 0;
++	/* Checked again now that this reader owns the device: an earlier
++	 * reader may have wedged it, kept its arrays and let go of it after
++	 * the check above. Nothing of the reader's state is touched then. */
++	if (rtlsdr_is_wedged(dev)) {
++		shared_store(&dev->async_status, RTLSDR_INACTIVE);
++		return -ETIMEDOUT;
++	}
++
 +	shared_store(&dev->no_xfer_left, 0);
  
  	dev->cb = cb;
  	dev->cb_ctx = ctx;
-@@ -2063,7 +2400,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2063,7 +2417,7 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		/* nothing was submitted: release what was allocated and
  		 * report the failure instead of filling NULL transfers */
  		_rtlsdr_free_async_buffers(dev);
@@ -1031,7 +1066,7 @@ index 5aa1bae..4f41ca3 100644
  		return r;
  	}
  
-@@ -2096,16 +2433,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2096,16 +2450,19 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			shared_add(&dev->xfer_outstanding,
  				   -(int)(dev->xfer_buf_num - i));
  			ret = r;
@@ -1055,7 +1090,7 @@ index 5aa1bae..4f41ca3 100644
  		if (r < 0) {
  			/*fprintf(stderr, "handle_events returned: %d\n", r);*/
  			if (r == LIBUSB_ERROR_INTERRUPTED) /* stray signal */
-@@ -2120,55 +2460,97 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2120,55 +2477,97 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  		 * resubmit once CANCELING) is seen with that cancel. */
  		if (!shared_load(&dev->xfer_submitting) &&
  		    !shared_load(&dev->xfer_outstanding) &&
@@ -1180,7 +1215,7 @@ index 5aa1bae..4f41ca3 100644
  }
  
  int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
-@@ -2176,12 +2558,14 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
+@@ -2176,12 +2575,14 @@ int rtlsdr_cancel_async(rtlsdr_dev_t *dev)
  	if (!dev)
  		return -1;
  
@@ -1200,7 +1235,7 @@ index 5aa1bae..4f41ca3 100644
  
  	/* if called while in pending state, change the state forcefully */
  #if 0
-@@ -2228,10 +2612,15 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
+@@ -2228,10 +2629,15 @@ int rtlsdr_set_bias_tee_gpio(rtlsdr_dev_t *dev, int gpio, int on)
  	if (!dev)
  		return -1;
  
