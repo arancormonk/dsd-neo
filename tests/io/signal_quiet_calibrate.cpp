@@ -1611,8 +1611,7 @@ struct Worker {
     dsd_io::FftSetupCache fft;
     qs::TransformCache shapes; /* the shaped records' transforms */
     dsd_signal_quiet_detector* detectors[2] = {nullptr, nullptr};
-    RecordBins bins; /* the response's bins for bins_for's record (the snr phase) */
-    const Condition* bins_for = nullptr;
+    RecordBins bins; /* the response's bins for the condition measured_snr_db() renders (the snr phase) */
 
     Worker() {
         detectors[0] = dsd_signal_quiet_detector_create();
@@ -1791,16 +1790,6 @@ record_bins(const Condition& c, const qs::Response& response, RecordBins* out) {
     qs::response_bins(response, placement(c), c.record, c.floor == WHITE ? nullptr : &colour, &out->bins);
     out->carriers_unshaped = std::all_of(c.carriers.begin(), c.carriers.end(),
                                          [&](const Carrier& k) { return carrier_unshaped(c, k, out->bins); });
-}
-
-/* The response's bins for @p c's record, kept by the worker while its renders run (the snr phase). */
-const RecordBins&
-condition_bins(const Condition& c, const qs::Response& response, Worker& w) {
-    if (w.bins_for != &c) {
-        record_bins(c, response, &w.bins);
-        w.bins_for = &c;
-    }
-    return w.bins;
 }
 
 /* Add @p c's transmitters (all but neighbours when @p wanted_only) to @p out; the first one's start, or -1. */
@@ -2533,12 +2522,16 @@ SnrMeasure
 measured_snr_db(Condition c, const Options& o, const Scene& s, Worker& w) {
     c.span = transform_points(c.rate);
     c.record = c.record ? record_points(c) : 0;
-    w.bins_for = nullptr; /* c is this call's copy: its record differs from the trials' */
     const Placed& p = s.placed[(size_t)s.sources[(size_t)c.carriers[0].source].wave];
     const double centre = channel_hz(c) + c.snr_offset_hz;
     double signal = 0, noise = 0, total = 0;
     dsd_io::FftSetupCache fft;
-    const RecordBins* rb = c.record ? &condition_bins(c, s.response, w) : nullptr;
+    /* c is this call's copy, whose record differs from the trials': its bins are its own, in the worker's storage. */
+    const RecordBins* rb = nullptr;
+    if (c.record) {
+        record_bins(c, s.response, &w.bins);
+        rb = &w.bins;
+    }
     const uint64_t phase = 3U + 16U * (uint64_t)o.seed_salt;
     const float scale = (float)c.scale;
     const auto scaled = [scale](cf v) { return v * scale; };
@@ -2576,7 +2569,6 @@ measured_snr_db(Condition c, const Options& o, const Scene& s, Worker& w) {
         noise += in_width_power(fft, w.trial, c.rate, centre, c.snr_width, &total);
     }
     fft.release();
-    w.bins_for = nullptr;
     out.db = 10 * std::log10(signal / noise);
     return out;
 }
