@@ -251,6 +251,7 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	struct timeval tv;
 	int bounded = transfer->timeout != 0;
 	int retired = 0;
+	int first = 0;
 	int64_t remaining_ms;
 	int r;
 
@@ -333,14 +334,22 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	libusb_cancel_transfer(transfer);
 	if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
 		return 0;
+	sync_keep(sc);
 
-	usbi_err(ctx, "control transfer %p got no completion within %u ms (and a %u ms late window) of its %u ms timeout: abandoning it and retiring device handle %p",
+	/* Only the call that retires the handle reports the timeout; another
+	 * thread may have retired it since the check above (another control
+	 * at its own deadline, say), and this control then had its handle
+	 * retired while in flight. */
+	if (usbi_retire_device_handle(dev_handle, &first) == 0 && !first) {
+		usbi_warn(ctx, "control transfer %p abandoned: device handle %p was retired",
+			  (void *) transfer, (void *) dev_handle);
+		return LIBUSB_ERROR_IO;
+	}
+
+	usbi_err(ctx, "control transfer %p got no completion within %u ms (and a %u ms late window) of its %u ms timeout: abandoned it and retired device handle %p",
 		 (void *) transfer, (unsigned)LIBUSB_SYNC_CONTROL_GRACE_MS,
 		 (unsigned)LIBUSB_SYNC_CONTROL_LATE_MS, transfer->timeout,
 		 (void *) dev_handle);
-
-	sync_keep(sc);
-	libusb_retire_device_handle(dev_handle);
 	return LIBUSB_ERROR_TIMEOUT;
 }
 

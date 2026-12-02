@@ -838,6 +838,7 @@ int usbi_handle_transfer_completion(struct usbi_transfer *itransfer,
 	enum libusb_transfer_status status);
 int usbi_handle_transfer_cancellation(struct usbi_transfer *itransfer);
 void usbi_handle_timeouts(struct libusb_context *ctx);
+int usbi_retire_device_handle(struct libusb_device_handle *dev_handle, int *first);
 void usbi_signal_transfer_completion(struct usbi_transfer *itransfer);
 
 void usbi_attach_device(struct libusb_device *dev);

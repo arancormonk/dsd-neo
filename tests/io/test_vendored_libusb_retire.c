@@ -938,6 +938,36 @@ retired_during_late_window(void) {
     keep_context(ctx);
 }
 
+/* Two controls on one handle lose their completions and reach their deadlines together: only the one whose retirement
+ * retires the handle reports the timeout; the other one's handle was retired while it was in flight, and it answers
+ * LIBUSB_ERROR_IO. */
+static void
+two_controls_at_one_deadline(void) {
+    const char* name = "two_controls_at_one_deadline";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    struct control_call calls[2] = {{handle, 100, 0, 0}, {handle, 100, 0, 0}};
+    pthread_t threads[2];
+    for (int i = 0; i < 2; ++i) {
+        tb_control_rule(0, 0x1234, -1, 0, TB_LOSE, 0);
+        if (pthread_create(&threads[i], NULL, control_main, &calls[i]) != 0) {
+            abort();
+        }
+        while (!tb_control_rule_matched()) {
+            dsd_sleep_us(200);
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        (void)pthread_join(threads[i], NULL);
+    }
+    const int timeouts = (calls[0].result == LIBUSB_ERROR_TIMEOUT) + (calls[1].result == LIBUSB_ERROR_TIMEOUT);
+    const int ios = (calls[0].result == LIBUSB_ERROR_IO) + (calls[1].result == LIBUSB_ERROR_IO);
+    expect(name, timeouts == 1, "one control reports the timeout that retired the handle");
+    expect(name, ios == 1, "the other answers IO, its handle retired while it was in flight");
+    expect(name, libusb_device_handle_retired(handle) == 1, "the handle is retired");
+    keep_context(ctx);
+}
+
 int
 main(void) {
     tb_start();
@@ -959,6 +989,7 @@ main(void) {
     retired_handle_answers_io_first();
     cancel_after_complete_and_close();
     retired_during_late_window();
+    two_controls_at_one_deadline();
     control_completion_ready_at_deadline();
     tb_stop();
     if (g_failures != 0) {

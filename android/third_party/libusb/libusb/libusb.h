@@ -1842,7 +1842,10 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
  * the retired handle would be found first for that descriptor). libusb_close() concurrent with the handle's
  * retirement or with a transfer on it is a caller error, as a close
  * concurrent with any use of a handle is; closing a retired handle is a
- * no-op. */
+ * no-op. A pollfd removal notifier (libusb_set_pollfd_notifiers()) is called
+ * with the event handling lock held while the handle's descriptor leaves
+ * the poll set, as libusb_close() calls it: it must not call libusb on the
+ * retiring handle or take the event lock. */
 int LIBUSB_CALL libusb_retire_device_handle(libusb_device_handle *dev_handle);
 int LIBUSB_CALL libusb_device_handle_retired(libusb_device_handle *dev_handle);
 libusb_device * LIBUSB_CALL libusb_get_device(libusb_device_handle *dev_handle);

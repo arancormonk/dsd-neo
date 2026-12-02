@@ -1709,7 +1709,9 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * reaps, as a safety net.) A libusb_close() of the handle concurrent with its
  * retirement or with a transfer on it is a caller error, as a close
  * concurrent with any use of a handle is; closing a handle already retired
- * is a no-op.
+ * is a no-op. A pollfd removal notifier runs with the event handling lock
+ * held while the descriptor leaves the poll set, as it does for
+ * libusb_close(): it must not call libusb on the retiring handle.
  *
  * A synchronous control transfer in flight on the handle returns
  * LIBUSB_ERROR_IO and is kept. A synchronous bulk or interrupt transfer in
@@ -1719,6 +1721,14 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * \returns \ref LIBUSB_ERROR_INVALID_PARAM if dev_handle is NULL
  */
 int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
+{
+	return usbi_retire_device_handle(dev_handle, NULL);
+}
+
+/* libusb_retire_device_handle(), and *first set to whether this call was
+ * the one that retired the handle (decided under the flying_transfers_lock,
+ * so of concurrent calls exactly one is first). */
+int usbi_retire_device_handle(libusb_device_handle *dev_handle, int *first_out)
 {
 	struct libusb_context *ctx;
 	unsigned int event_flags;
@@ -1737,6 +1747,8 @@ int API_EXPORTED libusb_retire_device_handle(libusb_device_handle *dev_handle)
 	if (first)
 		usbi_atomic_store(&dev_handle->retired, 1);
 	usbi_mutex_unlock(&ctx->flying_transfers_lock);
+	if (first_out)
+		*first_out = first;
 
 	if (first)
 		usbi_warn(ctx, "device handle %p retired: no further I/O, kept for the life of the process",
