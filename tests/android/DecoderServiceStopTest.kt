@@ -264,6 +264,29 @@ private fun aRefusedNativeStopRemainsRetryable() = withRunningService { service 
     check(DecoderService.stateName() == "STOPPING")
 }
 
+// #963: the record a stop writes once it has asked the engine to stop says when, on the uptime clock the other host
+// records use, so the diagnostics place it against a restart. The refused stop's says when too; no other stop record
+// carries a time.
+private fun theStopRecordCarriesTheUptime() = withRunningService { service ->
+    val session = JSONObject(DecoderService.lifecycleStatus()).optLong("sessionId")
+    DsdNative.diagnostics.clear()
+    Handler.nowMs += 345
+    DecoderService.stopDecoder(service)
+    val stamped = DsdNative.diagnostics.filter { " at uptime " in it }
+    val expected = "Stop session $session cause=user state=RUNNING nativeStop=0 at uptime ${HostRecordText.uptime(Handler.nowMs)}"
+    check(stamped == listOf(expected)) { "${DsdNative.diagnostics}" }
+    check(Regex(" at uptime \\d+\\.\\d{3} s$").containsMatchIn(stamped.single())) { stamped.single() }
+    // The refused stop's record is stamped the same way, and the stop intent's delivery writes another.
+    DsdNative.nativeStopCode = -2
+    DsdNative.diagnostics.clear()
+    deliver(service, service.intents.remove())
+    check(DsdNative.diagnostics.filter { " at uptime " in it } ==
+        listOf("Stop session $session cause=user state=STOPPING nativeStop=-2 at uptime ${HostRecordText.uptime(Handler.nowMs)}")) {
+        "${DsdNative.diagnostics}"
+    }
+    DsdNative.nativeStopCode = DsdNative.STATUS_OK
+}
+
 private fun aLateStopCannotCancelTheNextRun() {
     val first = newService()
     start(first)
@@ -594,6 +617,7 @@ fun main(args: Array<String>) {
         "stop_generation" to ::everyUserStopMovesTheGeneration,
         "receiver_ending" to ::theLifecycleRecordCarriesTheReceiverEnding,
         "native_failure" to ::aRefusedNativeStopRemainsRetryable,
+        "stop_record_uptime" to ::theStopRecordCarriesTheUptime,
         "stale" to ::aLateStopCannotCancelTheNextRun,
         "configure" to ::stopDuringConfigureUsesOrderedDelivery,
         "pending_start" to ::stopBeforeStartDeliveryStillStopsThatStart,

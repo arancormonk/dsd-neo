@@ -1842,6 +1842,7 @@ SUITES = {
                     "UsbReceiverKind.kt",
                     "UsbSessionTake.kt",
                     "ForegroundEpoch.kt",
+                    "HostRecordText.kt",
                 ),
                 tests=("DecoderServiceStopTest.kt", "DecoderServiceAttemptTest.kt", "DecoderServiceUsbTest.kt"),
                 stubs=("Service.kt", "ServiceContext.kt", "ServicePackageManager.kt", "ServiceNative.kt",

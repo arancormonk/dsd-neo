@@ -501,7 +501,10 @@ rejected intent do not prevent that cancellation request. The deferred intent ca
 session id so it cannot stop a later run; a start still being configured is stopped
 through ordered intent delivery, after configuration has reset the native flags.
 Notification Stop also signals cancellation before updating notifications. Diagnostics
-record the session, stop cause and native result, and any dispatch failure.
+record the session, stop cause and native result, and any dispatch failure. The record a
+stop writes once it has asked the engine to stop also says when, on the uptime clock of
+the other host records (`Stop session 3 cause=user state=RUNNING nativeStop=0 at uptime
+512.345 s`), so it can be placed against a restart (#963).
 Any stop or restart you start from the app does not wait for rdio-scanner uploads
 still pending: Stop listening (in the app or the notification), switching
 systems, retrying after a failure, leaving Signal search or its Stop, Back or
