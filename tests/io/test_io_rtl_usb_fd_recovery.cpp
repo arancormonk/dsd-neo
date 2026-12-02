@@ -1209,29 +1209,38 @@ test_stop_then_destroy_logs_each_step_once(void) {
     rig_close(r);
 }
 
-/* The log tap's view of a stream's stop: whether the reader of g_bracket_dev had returned when "stream stopped" was
- * logged (-1: not logged yet). */
+/* The log tap's view of a stream's stop, each -1 until its line is logged: whether a cancel had reached the streaming
+ * reader when "stopping the stream" was logged, and whether the reader of g_bracket_dev had returned when "stream
+ * stopped" was. */
 std::atomic<rtl_device*> g_bracket_dev{nullptr};
+std::atomic<int> g_stopping_after_cancel{-1};
 std::atomic<int> g_stopped_after_exit{-1};
 
 void
 note_bracket_line(const char* text) {
     rtl_device* dev = g_bracket_dev.load();
+    if (dev == nullptr || text == nullptr) {
+        return;
+    }
+    static const char kStopping[] = "RTL-SDR: stopping the stream";
     static const char kStopped[] = "RTL-SDR: stream stopped in ";
-    if (dev != nullptr && text != nullptr && strncmp(text, kStopped, sizeof kStopped - 1U) == 0) {
+    if (strncmp(text, kStopping, sizeof kStopping - 1U) == 0) {
+        g_stopping_after_cancel.store(rtl_device_test_usb_stream_cancelled());
+    } else if (strncmp(text, kStopped, sizeof kStopped - 1U) == 0) {
         g_stopped_after_exit.store(rtl_device_test_usb_stream_reader_exited(dev));
     }
 }
 
-/* The stream's two lines bracket the stop's cancel and the reader's exit: with the reader held after the cancel
- * reached it, "stopping the stream" is there and "stream stopped" is not; once the reader returns, "stream stopped"
- * comes, logged after the reader's exit. */
+/* The stream's two lines bracket the stop's cancel and the reader's exit: "stopping the stream" is logged before any
+ * cancel reaches the reader; with the reader held after the cancel reached it, "stopping the stream" is there and
+ * "stream stopped" is not; once the reader returns, "stream stopped" comes, logged after the reader's exit. */
 void
 test_stream_steps_bracket_the_cancel_and_the_exit(void) {
     seams_reset();
     rig r;
     rig_open(r);
     (void)log_take();
+    g_stopping_after_cancel.store(-1);
     g_stopped_after_exit.store(-1);
     g_bracket_dev.store(r.dev);
     rtl_device_test_usb_stream_hold_exit(1);
@@ -1248,6 +1257,7 @@ test_stream_steps_bracket_the_cancel_and_the_exit(void) {
     }
     assert(rtl_device_test_usb_stream_cancelled() == 1);
     assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 0);
+    assert(g_stopping_after_cancel.load() == 0);
     const std::vector<std::string> held = rtl_stop_steps::shapes(log_take());
     if (held != std::vector<std::string>{"RTL-SDR: stopping the stream"}) {
         DSD_FPRINTF(stderr, "held after the cancel: expected only the stream's first step, got %zu:\n", held.size());
