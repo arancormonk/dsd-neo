@@ -12007,31 +12007,35 @@ Key public headers:
     into the history (for a shorter block that may follow), the rest leave it empty (`wb_history_take()`). Test:
     `IO_RTL_WIDEBAND_SPECTRUM`.
   - Input level digital AGC flag (issue #963): `dsd_input_level_snapshot::digital_agc` is 1 when the block was
-    measured while the RTL2832U digital AGC was known to be on; classification ignores it, and
+    measured while the RTL2832U digital AGC was on as this process last wrote it; classification ignores it, and
     `dsd_input_level_warns()` (`runtime/input_level.c`) is the one rule every reader asks (advice, both advisory
     formatters, the toast and console warning, app-control's recent-warning observer, Qt, the terminal row): HOT and
     CLIP warn unless the flag is set. `input_level_fill()` sets 0, so replays and every non-RTL source keep warning from
-    their samples. The RTL device publishes one atomic `level_digital_agc`, stored by `rtl_level_note_register19()`
-    under the backend's control lock as `known && digital_agc_wanted && !testmode_on`, where `level_register19_known`
-    says whether demodulator register 0x19 on the current handle or connection holds what the record says: only after
-    a write of it by this process took there. USB: a gain change (`rtl_usb_effective_note_gain()`, known while
-    `gain_took && !gain_state_unknown`), a test-mode write that was attempted (known when it took, whatever the
-    tuner's gain state; one a stop or a wedge ended before its first attempt leaves the flag as it was), a stall
-    recovery whose replay wrote the register (`rtl_usb_publish_restored()`); `rtl_usb_retire_handle()` clears it. rtl_tcp: a gain or test-mode unit (each
-    carries `0x08` or `0x07`) committed on the published connection; a reconnect's replay notes what its unit carried
-    as it was built (`rtl_tcp_send_replay()`), never a reread of the record; `rtl_tcp_unpublish_locked()` clears the
-    flag, so a unit failing on the published connection reads 0 until the replay, and a setter whose connection was
-    already replaced leaves the replacement's flag alone. The reader starts on a recovered handle, or is released
-    onto a replacement connection, only after the flag for it is stored. Direct sampling and the tuner's automatic
-    gain alone are not inputs (librtlsdr's direct-sampling code never writes register 0x19). The sample path loads
-    the flag once per block in `rtl_publish_cu8_input_level_moments()`, so blocks in flight, or measured while a gain
-    change is still being applied (the flag moves when the whole change is done), can carry the other value; the stream's seqlock record carries it. Limits (user-facing in `docs/ui-terminal.md` "Input Level
-    Health"): an overloaded front end is not warned about while the digital AGC is on, and a level can read HOT or
-    CLIP with no advice; `DSD_NEO_RTL_AGC=0` warns as a fixed gain does; over rtl_tcp the flag describes what this
-    client sent on the current connection (the server acknowledges nothing, and one left in another mode by an earlier
-    client is taken to be at its defaults); after a failed write of the register it reads 0 until a later write takes.
-    Tests: `CORE_INPUT_LEVEL`, `IO_RTL_RETUNE_PREPARE`, `IO_RTL_USB_SWAP`, `IO_RTL_TCP_RECONNECT`,
-    `APP_CONTROL_INPUT_LEVEL_VIEW`.
+    their samples. The RTL device publishes one atomic `level_digital_agc` (`rtl_level_set_digital_agc()`, under the
+    backend's control lock): the digital AGC state this process last wrote to demodulator register 0x19 on the current
+    handle or connection, set where the write happens, from what was written. No "known" state is kept and nothing is
+    derived from a control's result. USB: `rtl_usb_apply_register19()`, the one write on the published handle (the gain
+    transaction, its rollback, test mode), sets 1 when the write took with the digital AGC on and test mode off, else
+    0; a control that never reaches the write (a refused tuner write, a stop latched first, no attempt made) leaves
+    the flag as it was. `rtl_usb_publish_restored()` sets it from what a recovery's replay wrote on the new handle
+    (from the effective record, only when a gain or test mode change had taken), and `rtl_usb_retire_handle()` sets 0.
+    rtl_tcp: `rtl_tcp_unit_register19()` says what a unit wrote (the last `0x07` or `0x08` decides: `0x08` with 1 is
+    on; `0x08` with 0, or any `0x07`, is off; neither is none); a gain or test-mode unit committed on the published
+    connection sets the flag from the unit sent, a reconnect's replay from its unit as built (`rtl_tcp_send_replay()`,
+    none being 0), and `rtl_tcp_unpublish_locked()` sets 0, so a setter whose connection was already replaced leaves
+    the replacement's flag alone. The reader starts on a recovered handle, or is released onto a replacement
+    connection, only after the flag for it is set. Direct sampling and the tuner's automatic gain alone are not inputs
+    (librtlsdr's direct-sampling code never writes register 0x19). The flag is only read for blocks a running reader
+    measures: the sample path loads it once per block in `rtl_publish_cu8_input_level_moments()`, so blocks in flight,
+    or measured while a gain change is still being applied (the tuner's part of a change takes its own time), can carry
+    the other value; the stream's seqlock record carries it. What the test hook reads while no reader runs (after a
+    wedge, or after an rtl_tcp stop before the next connection's hand-off) is not part of the contract. Limits
+    (user-facing in `docs/ui-terminal.md` "Input Level Health"): an overloaded front end is not warned about while the
+    digital AGC is on, and a level can read HOT or CLIP with no advice; `DSD_NEO_RTL_AGC=0` warns as a fixed gain does;
+    over rtl_tcp the flag describes what this client sent on the current connection (the server acknowledges nothing,
+    and one left in another mode by an earlier client is taken to be at its defaults); after a failed write of the
+    register it reads 0 until a later write takes. Tests: `CORE_INPUT_LEVEL`, `IO_RTL_RETUNE_PREPARE`,
+    `IO_RTL_USB_SWAP`, `IO_RTL_USB_WEDGE`, `IO_RTL_TCP_RECONNECT`, `APP_CONTROL_INPUT_LEVEL_VIEW`.
   - Input level freshness (B6): the producer stamps every level it measures on the real-time monotonic clock
     (`updated_ms`, in place of the wall read moments finalization used to take, so no new clock read on the sample
     path). `dsd_input_level_is_stale()` (`runtime/input_level.c`, `DSD_INPUT_LEVEL_STALE_MS` = 2 s) is the one rule:

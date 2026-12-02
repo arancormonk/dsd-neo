@@ -5068,15 +5068,20 @@ A HOT or CLIP reading warns only as `dsd_input_level_warns()` says: unless `digi
 set it. `CORE_INPUT_LEVEL` pins the rule for both values of the flag, the advice and both advisory formatters with no
 advice (a defined line, no `: advice`), the unchanged classification, and the toast and the console warning, the latter
 through the runtime log tap (no `RF Level` line for a reading that does not warn, the expected one for one that does).
-`IO_RTL_RETUNE_PREPARE` (`test_usb_level_digital_agc`) drives the USB gain fake through a fresh device, automatic gain
-with the digital AGC (1) and with `DSD_NEO_RTL_AGC=0` (0), manual and nearest gains, test mode on and off, a refused
-gain whose rollback took (the value stays), a refused test-mode write (0 until a write takes), a failed rollback, a
-test-mode write while the gain state is unknown (1, the fake's register holding the digital AGC) and a fresh device's
-failed first change. `IO_RTL_USB_SWAP`
-covers direct sampling on, off and refused (the flag stays as it was), the value a stall recovery publishes from what
-its replay wrote, a failed recovery (0), a test-mode setter ended before its first attempt (the flag stays 1), and each
-measured block's stamp through the stream's published record, told apart by its sample count (the block published
-before a gain change keeps its flag until the next one). `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
+The device's flag is what this process last wrote to register 0x19 on the current handle or connection, so each case
+is checked against the fake's register or the server's commands. `IO_RTL_RETUNE_PREPARE` (`test_usb_level_digital_agc`)
+drives the USB gain fake through a fresh device, automatic gain with the digital AGC (1) and with `DSD_NEO_RTL_AGC=0`
+(0), manual and nearest gains, test mode on and off, a refused gain whose rollback took (the value stays), a refused
+test-mode write (0 until a write takes), a failed rollback (what the last attempted write wrote), a test-mode write
+while the gain state is unknown (1, the fake's register holding the digital AGC), a fresh device's failed first change,
+and an automatic request whose tuner write and rollback are both refused (`mode_fault`: neither reaches the register,
+which still holds the digital AGC, and the flag stays 1). `IO_RTL_USB_WEDGE`
+(`test_latch_before_the_register_write_keeps_the_agc_flag`) latches a stop inside a gain change's tuner write on a
+handle that stays valid: its register step never runs and the flag stays 1, as it does for a test-mode setter the latch
+refuses. `IO_RTL_USB_SWAP` covers direct sampling on, off and refused (the flag stays as it was), the value a stall
+recovery sets from what its replay wrote, a failed recovery (0), a test-mode setter ended before its first attempt (no
+register write), and each measured block's stamp through the stream's published record, told apart by its sample count
+(the block published before a gain change keeps its flag until the next one). `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
 test mode off with no gain ever sent publishes 1, a direct-sampling command changes nothing, each failed unit reads 0
 while the rig holds the replacement's hand-off and the replay's value after, a replay with no register command reads
 0), a setter whose connection was replaced while it was in flight (`level_digital_agc_retired_sender`, the commit hook
@@ -5086,8 +5091,8 @@ was measured after the change's commit (`updated_ms` against the real-time clock
 reads what the server received: a register command and the register it leaves, or none.
 `IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level has no flag, also for a clipping capture recorded under
 automatic gain, which warns; `IO_NET_IQ_STREAM` checks a stream's published level has none and warns; `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`
-(a held warning that ages out on a HOT reading under the digital AGC says nothing, one that ages out on an OK reading
-says "RF level OK"), `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML tests cover the readers.
+(a held warning that ages out on a HOT or a CLIP reading under the digital AGC says nothing, one that ages out on an OK
+reading says "RF level OK"), `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML tests cover the readers.
 
 ### RTL-SDR stall emulation (hardware)
 

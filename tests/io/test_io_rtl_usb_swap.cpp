@@ -787,9 +787,8 @@ test_level_digital_agc_ignores_direct_sampling(void) {
     rig_close(r);
 }
 
-/* A recovery publishes the flag only from what its replay wrote to register 0x19 on the new handle: a register left
- * unknown before it is known after it when a gain or test mode change had taken, and a dongle whose gain state stayed
- * unknown reads 0. */
+/* A recovery sets the flag from what its replay wrote to register 0x19 on the new handle: a failed write before it is
+ * replaced by the replay's when a gain or test mode change had taken, and a dongle no change ever took on reads 0. */
 void
 test_level_digital_agc_after_recovery(void) {
     set_digital_agc(1);
@@ -799,7 +798,7 @@ test_level_digital_agc_after_recovery(void) {
     rig_configure(r, s);
     rig_start(r);
     assert(rtl_device_test_level_digital_agc(r.dev) == 1);
-    /* Test mode refused: register 0x19 unknown. */
+    /* Test mode refused: the failed write reads 0. */
     r.dongle->gain.reg19_fault.fail_value_set = 1;
     r.dongle->gain.reg19_fault.fail_value = 0x03;
     assert(rtl_device_set_testmode(r.dev, 1) != 0);
@@ -878,9 +877,9 @@ test_level_digital_agc_after_failed_recovery(void) {
 }
 
 /* A test-mode setter that ended before its first attempt (here the handle was retired after the control was admitted)
- * wrote nothing: register 0x19 holds what it held, and a known-on flag stays 1. */
+ * writes nothing to register 0x19. */
 void
-test_level_digital_agc_kept_by_testmode_without_attempt(void) {
+test_testmode_without_attempt_writes_nothing(void) {
     set_digital_agc(1);
     rig r;
     rig_open(r, 1);
@@ -891,8 +890,7 @@ test_level_digital_agc_kept_by_testmode_without_attempt(void) {
     const int writes = r.dongle->gain.reg19_calls;
     rtl_device_test_usb_dongle_wedge(1);
     assert(rtl_device_set_testmode(r.dev, 1) == -ETIMEDOUT);
-    assert(r.dongle->gain.reg19_calls == writes);
-    assert(rtl_device_test_level_digital_agc(r.dev) == 1);
+    assert(r.dongle->gain.reg19_calls == writes && r.dongle->gain.reg19 == 0x25);
     rtl_device_test_usb_dongle_wedge(0);
     (void)log_take();
     rig_close(r);
@@ -1858,7 +1856,7 @@ main(void) {
         test_level_digital_agc_ignores_direct_sampling();
         test_level_digital_agc_after_recovery();
         test_level_digital_agc_after_failed_recovery();
-        test_level_digital_agc_kept_by_testmode_without_attempt();
+        test_testmode_without_attempt_writes_nothing();
     }
 
     rtl_device_test_set_progress_limit_ms(0U);
