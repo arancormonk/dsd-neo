@@ -29,15 +29,15 @@ starts(void) {
 inline std::string
 shape(const std::string& line) {
     std::string out;
-    for (size_t i = 0; i < line.size(); ++i) {
-        if (isdigit((unsigned char)line[i]) == 0) {
-            out += line[i];
-            continue;
+    bool in_digits = false;
+    for (const char c : line) {
+        const bool digit = isdigit((unsigned char)c) != 0;
+        if (!digit) {
+            out += c;
+        } else if (!in_digits) {
+            out += 'N';
         }
-        out += 'N';
-        while (i + 1U < line.size() && isdigit((unsigned char)line[i + 1U]) != 0) {
-            ++i;
-        }
+        in_digits = digit;
     }
     return out;
 }
