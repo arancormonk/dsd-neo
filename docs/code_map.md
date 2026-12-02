@@ -3872,8 +3872,9 @@ suite runs under this compiler.
   - DMR USBD LIP (`dmr_dburst.c`): the burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
     `dmr_data_burst_handler_origin()`): a BS-sourced burst is a Poll Request (no position), a direct-mode or unknown
     one is not decoded. The source is an 8-bit hash (`SOURCE_HASHED`): its own anonymous notice
-    `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. `lip_parse_short_report()` and its text and `-L` helpers are
-    shared with TETRA.
+    `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. The console's raw payload bytes after the `USBD - Service`
+    banner print only with `-Z` (`dmr_dburst_handle_usbd()` prints them before the CRC gate). `lip_parse_short_report()`
+    and its text and `-L` helpers are shared with TETRA.
   - DMR embedded GPS (`dmr_embedded_gps()`): the embedded LC checksum (`WEAK_CHECK`) / a checked, non-RAS full LC of
     the same transmission named the call's source (`dmr_lc_attribution[slot]`, learned in `dmr_flco.c` bound to the
     transmission and the reception, cleared at every voice LC header and carrier change), else unverified; the
@@ -23820,8 +23821,8 @@ Qt Quick frontend (`src/ui/qt`):
   `LRRP Radius:`, `LRRP Alt Accuracy:`, `LRRP Speed:`, `LRRP Track:`), `LOCN` with the MNIS `LOCN Text:` report text,
   `NMEA` with the checked sentences' `NMEA:` line, LIP, `Location Service` with the P25 SAP 48 plain text
   (`P25 Location Service Text:`), `Position`, APRS and D-PRS, Cellocator, D-STAR `_UNK:` blocks, and every USBD
-  payload line (`USBD - Service`), printed without `-Z`: fail closed, a reserved or manufacturer-specific service's
-  bytes are not known to hold no position). As a backstop, a line no label covers still goes when it matches
+  payload line (`USBD - Service`; its raw bytes print only with `-Z`, but older logs hold them without it): fail
+  closed, a reserved or manufacturer-specific service's bytes are not known to hold no position). As a backstop, a line no label covers still goes when it matches
   `kPositionShapes` (raw RMC/GGA/GLL/GNS/VTG sentences, `$$CRC`, the LOCN hemisphere form, the D-PRS
   `ddmm.hhN?dddmm.hhE` form), holds a pair of decimal degrees with at least four places (not followed by a unit), or a
   degrees-and-minutes pair (the minutes' fraction optional, as the NMEA parser reads it); no shape exempts anything.

@@ -22,6 +22,7 @@
 #include <dsd-neo/runtime/scan_mode.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dmr_abs_params.h"
 #include "dmr_crc_provenance.h"
@@ -899,6 +900,37 @@ test_console_dumps_use_real_newlines(void) {
     return rc;
 }
 
+/* A USBD's raw payload can hold a LIP position and is printed before its CRC gate: like every raw dump it prints only
+   with -Z (opts->payload); the service banner prints either way. */
+static int
+test_usbd_payload_needs_payload_option(void) {
+    int rc = 0;
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    uint8_t info[196];
+    char out[4096];
+    for (int payload = 0; payload <= 1 && rc == 0; ++payload) {
+        prepare_handler_state(opts, state, info, 0x0BU, 0U, 1U, 0);
+        opts->payload = payload;
+        if (capture_handler_stderr(opts, state, info, 0x0BU, out, sizeof(out)) != 0) {
+            DSD_FPRINTF(stderr, "USBD capture failed\n");
+            rc = 1;
+            break;
+        }
+        rc |= expect_true("usbd-banner-printed", strstr(out, " USBD - Service: ") != NULL);
+        rc |= expect_true(payload ? "usbd-payload-with-Z" : "usbd-payload-not-without-Z",
+                          (strstr(out, " - Payload: ") != NULL) == (payload == 1));
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* Structured DSP output is line oriented; every record must begin its own line so downstream
    parsers can split it, and so it stays consistent with the voice/SBRC writers. */
 static int
@@ -1011,6 +1043,7 @@ main(void) {
     rc |= test_console_dumps_use_real_newlines();
     rc |= test_dsp_structured_output_records_are_line_separated();
     rc |= test_usbd_direction();
+    rc |= test_usbd_payload_needs_payload_option();
     if (rc == 0) {
         printf("DMR_DBURST_PROFILE: OK\n");
     }
