@@ -477,8 +477,10 @@ dmr_debug_dump_burst(const dsd_opts* opts, const dsd_state* state, uint8_t slot_
     g_debug_dump_last_type = burst_type;
 }
 
+/* The burst readers hand a voice burst's CACH over as a voice burst's (dmr_cach_voice()): its short LC follows the
+   burst's -Z frame lines. The data path's dmr_cach() is not linked here, so a reader that used it would not link. */
 uint8_t
-dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
+dmr_cach_voice(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     (void)opts;
     (void)cach_bits;
     g_cach_calls++;

@@ -280,14 +280,22 @@ dmr_ms_play_voice(dsd_opts* opts, dsd_state* state) {
     playSynthesizedVoiceSS3(opts, state);
 }
 
+/* Burst F's embedded LC, then its SB/RC. Under -Z the embedded LC's "DMR PDU Payload" print leaves its line open and
+   every SB/RC print ends its own (a burst F whose EMB gave no power prints none), so the line is ended between the
+   two; without -Z this ends the burst's line after both, as before. */
 static void
 dmr_ms_handle_vc6_ops(dsd_opts* opts, dsd_state* state, uint8_t power, uint8_t dummy_bits[196]) {
     if (state->payload_algid == 0x02) {
         hytera_enhanced_alg_refresh(state);
     }
     dmr_data_burst_handler(opts, state, dummy_bits, 0xEB, NULL);
+    if (opts->payload == 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
     dmr_sbrc(opts, state, power);
-    DSD_FPRINTF(stderr, "\n");
+    if (opts->payload != 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
     dmr_alg_refresh(opts, state);
 }
 

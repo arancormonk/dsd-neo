@@ -219,6 +219,13 @@ cach_burst(dsd_opts* opts, dsd_state* state, uint8_t cach[25]) {
     return dmr_cach(opts, state, cach);
 }
 
+/* The same for a voice burst's CACH (dmr_cach_voice()), whose short LC follows the burst's -Z frame lines. */
+static uint8_t
+cach_voice_burst(dsd_opts* opts, dsd_state* state, uint8_t cach[25]) {
+    state->symbol_clock += 144U;
+    return dmr_cach_voice(opts, state, cach);
+}
+
 static void
 run_completed_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[36]) {
     uint8_t cach[4][25];
@@ -2935,10 +2942,10 @@ test_cach_completed_fragment_crc_error_reports_voice_payload_context(void) {
 
     dsd_test_capture_stderr cap;
     assert(dsd_test_capture_stderr_begin(&cap, "dmr_cach_crc_error") == 0);
-    assert(cach_burst(&opts, &state, cach[0]) == 0U);
-    assert(cach_burst(&opts, &state, cach[1]) == 0U);
-    assert(cach_burst(&opts, &state, cach[2]) == 0U);
-    assert(cach_burst(&opts, &state, cach[3]) == 0U);
+    assert(cach_voice_burst(&opts, &state, cach[0]) == 0U);
+    assert(cach_voice_burst(&opts, &state, cach[1]) == 0U);
+    assert(cach_voice_burst(&opts, &state, cach[2]) == 0U);
+    assert(cach_voice_burst(&opts, &state, cach[3]) == 0U);
     assert(dsd_test_capture_stderr_end(&cap) == 0);
     assert(read_file_to_buffer(cap.path, out, sizeof(out)) == 0);
     (void)remove(cap.path);
@@ -4430,6 +4437,99 @@ test_repeated_voice_lc_headers_commit_one_history_row(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* @p text with its colour escapes taken out, in place. */
+static void
+strip_colour_escapes(char* text) {
+    char* w = text;
+    for (const char* r = text; *r != '\0'; r++) {
+        if (*r == '\x1b') {
+            while (*r != '\0' && *r != 'm') {
+                r++;
+            }
+            if (*r == '\0') {
+                break;
+            }
+            continue;
+        }
+        *w++ = *r;
+    }
+    *w = '\0';
+}
+
+enum { SHORT_LC_SINGLE, SHORT_LC_NULL, SHORT_LC_ACTIVITY, SHORT_LC_CRC_ERROR, SHORT_LC_KINDS };
+
+/* One short LC, handed over in a voice burst's CACH (@p voice) or a data burst's, with -Z set by @p payload; stderr in
+   @p out with its colour escapes taken out. The burst type left in dmrburstL is the other context's, as one left
+   from an earlier burst can be: the context is the caller's to say. */
+static void
+run_short_lc(int kind, int voice, int payload, char* out, size_t out_size) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    uint8_t cach[4][25];
+    uint8_t slco[36];
+    uint8_t slc[17];
+    DSD_MEMSET(slco, 0, sizeof(slco));
+    opts->payload = payload;
+    state->currentslot = 0;
+    state->dmrburstL = voice ? 6 : 16;
+    int fragments = 4;
+    if (kind == SHORT_LC_SINGLE) {
+        build_slc17(slc, 0x0U, 0x8U, 0xDU);
+        build_cach_fragment(cach[0], 0U, slc);
+        fragments = 1;
+    } else if (kind == SHORT_LC_CRC_ERROR) {
+        write_bits_u64(slco, 0U, 0x1U, 4U);
+        write_bits_u64(slco, 4U, 0xCU, 4U);
+        build_completed_slco_cach_without_crc_fixup(cach, slco);
+    } else {
+        if (kind == SHORT_LC_ACTIVITY) {
+            write_bits_u64(slco, 0U, 0x1U, 4U);
+            write_bits_u64(slco, 4U, 0x8U, 4U);
+        }
+        build_completed_slco_cach(cach, slco);
+    }
+
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dmr_short_lc_line") == 0);
+    for (int i = 0; i < fragments; i++) {
+        assert((voice ? cach_voice_burst(opts, state, cach[i]) : cach_burst(opts, state, cach[i])) == 0U);
+    }
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    strip_colour_escapes(out);
+    free(state);
+    free(opts);
+}
+
+/* Discussion #958: under -Z a voice burst's AMBE frames each end their own line, so its short LC starts where they left
+   off and ends its own line. Otherwise (a data burst's CACH, or no -Z) it opens a line after the burst's and leaves it
+   open for the burst reader to end, as before; under -Z a completed short LC's bytes go on a line of their own within
+   it. None leaves a blank line: the bytes' line once ended itself before a data burst's reader ended it too. */
+static void
+test_cach_short_lc_lines_follow_the_burst_context(void) {
+    static char out[4096];
+    static const char* const labels[SHORT_LC_KINDS] = {"SLCO NULL (single)", "SLCO NULL", "Activity Update",
+                                                       "SLCO CRC ERR"};
+    for (int kind = 0; kind < SHORT_LC_KINDS; kind++) {
+        for (int voice = 0; voice < 2; voice++) {
+            for (int payload = 0; payload < 2; payload++) {
+                run_short_lc(kind, voice, payload, out, sizeof(out));
+                const size_t len = strlen(out);
+                assert(strstr(out, labels[kind]) != NULL);
+                assert(len > 1U && strstr(out, "\n\n") == NULL);
+                if (voice && payload) {
+                    assert(out[0] != '\n' && out[len - 1U] == '\n');
+                } else {
+                    assert(out[0] == '\n' && out[len - 1U] != '\n');
+                }
+                const int block = payload && kind == SHORT_LC_ACTIVITY;
+                assert((strstr(out, "\n SLCO Completed Block [") != NULL) == block);
+            }
+        }
+    }
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -4494,6 +4594,7 @@ main(void) {
     test_cach_single_fragment_throttle_runs_on_the_decode_clock();
     test_header_repeat_window_runs_on_the_decode_clock();
     test_cach_completed_fragment_crc_error_reports_voice_payload_context();
+    test_cach_short_lc_lines_follow_the_burst_context();
     test_cach_fragment_counter_overflow_resets_fragments();
     test_encrypted_flco_lockout_inserts_policy_and_event_history();
     test_encrypted_flco_lockout_return_keeps_canonical_calls_ended();

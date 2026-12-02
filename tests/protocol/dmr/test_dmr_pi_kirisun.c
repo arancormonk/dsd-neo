@@ -24,6 +24,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_support.h"
 
 /* Strong stub: dmr_le.o references the RC notice emitter via dmr_rc_notify.o;
  * satisfying it here keeps the real dsd_events.o (and its call-state
@@ -779,6 +780,102 @@ test_hytera_refresh_advances_feedback_branch(void) {
 
 // The Kirisun SB identifier is read only for a slot whose call verified Kirisun encryption (issue #657: the mode is
 // the slot's call's, set by its Kirisun PI or LC, never a session-wide opts->dmr_le).
+
+/* One SB/RC case for test_sbrc_payload_lines_end_themselves(): the slot's state and the burst F value it decodes. */
+static void
+run_sbrc_case(int which, int payload, char* out, size_t out_size) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    opts->dmr_le = 1;
+    uint8_t power = 0U;
+    if (which == 0 || which == 1) { /* an identifier, then one a CRC-checked PI header's identifier keeps out */
+        state->currentslot = 0;
+        state->dmr_so = 0x40U;
+        state->dmr_crypto_pi_verified[0] = (uint8_t)which;
+        state->payload_algid = which ? 0x21 : 0;
+        load_single_burst_value(state, 0, (uint16_t)((0x44U << 3U) | 5U));
+    } else if (which == 2) {
+        state->currentslot = 1;
+        state->dmr_soR = 0x40U;
+        state->dmr_crypto_pi_verified[1] = 1U;
+        state->payload_algidR = 0x21;
+        load_single_burst_value(state, 1, (uint16_t)((0x44U << 3U) | 5U));
+    } else if (which == 3) { /* Kirisun's own identifier, after its PI header */
+        opts->dmr_le = 0;
+        state->currentslot = 1;
+        uint8_t pi[10] = {0x36, 0x0A, 0x40, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x01};
+        dsd_test_quiet_stderr quiet;
+        assert(dsd_test_quiet_stderr_begin(&quiet) == 0);
+        dmr_pi(opts, state, pi, 1, 0);
+        assert(dsd_test_quiet_stderr_end(&quiet) == 0);
+        state->payload_algidR = 0;
+        load_single_burst_value(state, 1, 0x008U);
+    } else if (which == 4) {
+        state->currentslot = 0;
+        load_single_burst_value(state, 0, build_txi_value(3U, 4U));
+    } else {
+        state->currentslot = 0;
+        load_reverse_channel_value(state, 0, build_rc_command_value(5U));
+        power = 1U;
+    }
+    opts->payload = payload;
+
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "dmr_sbrc_lines") == 0);
+    dmr_sbrc(opts, state, power);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    assert(dsd_test_capture_stderr_read(&cap, out, out_size) == 0);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
+/* @p text with its colour escapes taken out, in place. */
+static void
+strip_colours(char* text) {
+    char* w = text;
+    for (const char* r = text; *r != '\0'; r++) {
+        if (*r == '\x1b') {
+            while (*r != '\0' && *r != 'm') {
+                r++;
+            }
+            if (*r == '\0') {
+                break;
+            }
+            continue;
+        }
+        *w++ = *r;
+    }
+    *w = '\0';
+}
+
+/* Under -Z every SB/RC print ends its own console line, as burst F's AMBE frames and the SB/RC bits' line before it
+   do, so the next sync line starts a line of its own and none is left blank (discussion #958). Without -Z each opens
+   a line after the burst's and leaves it for the burst reader to end: the RC command's ended it too, so a blank line
+   followed. Cases: an SB identifier, one a PI header's identifier keeps out (each slot), Kirisun's identifier, a TXI
+   and an RC command. */
+static void
+test_sbrc_payload_lines_end_themselves(void) {
+    static char out[4096];
+    for (int which = 0; which < 6; which++) {
+        run_sbrc_case(which, 1, out, sizeof(out));
+        strip_colours(out);
+        const size_t len = strlen(out);
+        assert(len > 1U && out[0] == ' ' && out[len - 1U] == '\n');
+        assert(strstr(out, "\n\n") == NULL);
+        if (which == 1) {
+            assert(strstr(out, "\n Slot 1 DMR LE SB ALG ID: 25; KEY ID: 44; AES256; (PI identifier kept) \n") != NULL);
+        }
+
+        run_sbrc_case(which, 0, out, sizeof(out));
+        strip_colours(out);
+        const size_t plain_len = strlen(out);
+        assert(plain_len > 1U && out[0] == '\n' && out[plain_len - 1U] != '\n');
+        assert(strchr(out + 1, '\n') == NULL);
+    }
+}
+
 static void
 test_sbrc_kirisun_gate_rejects_non_kirisun_calls(void) {
     static dsd_opts opts;
@@ -1159,6 +1256,7 @@ main(void) {
     test_sbrc_standard_slot1_encryption_identifier_guards();
     test_sbrc_reverse_channel_commands();
     test_sbrc_txi_commands();
+    test_sbrc_payload_lines_end_themselves();
     test_le_kirisun_leaves_user_setting_off();
     test_le_hytera_is_per_slot();
     test_le_dmra_pi_replaces_stale_vendor_mode();

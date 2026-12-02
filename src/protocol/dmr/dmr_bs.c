@@ -710,7 +710,7 @@ process_dmr_bs_voice_burst(dsd_opts* opts, dsd_state* state, dmr_bs_ctx* ctx) {
 
     run_dmr_bs_slot_vc6_sbrc(opts, state, ctx);
     if (dmr_cach_dispatch_kept_receiver(state, &before)) {
-        (void)dmr_cach(opts, state, ctx->cachdata);
+        (void)dmr_cach_voice(opts, state, ctx->cachdata);
     }
 
     if (opts->payload == 0) {
@@ -910,7 +910,7 @@ process_dmr_bs_bootstrap_voice_if_open(dsd_opts* opts, dsd_state* state, dmr_bs_
     dmr_late_entry_mi_fragment(opts, state, 1, ctx->m1, ctx->m2, ctx->m3);
 
     if (dmr_cach_dispatch_kept_receiver(state, &before)) {
-        (void)dmr_cach(opts, state, ctx->cachdata);
+        (void)dmr_cach_voice(opts, state, ctx->cachdata);
     }
     if (opts->payload == 0) {
         DSD_FPRINTF(stderr, "\n");

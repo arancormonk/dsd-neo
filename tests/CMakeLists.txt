@@ -16908,7 +16908,10 @@ target_include_directories(
     dsd-neo_test_dmr_pi_kirisun
     PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
-target_link_libraries(dsd-neo_test_dmr_pi_kirisun PRIVATE dsd-neo_proto_dmr)
+target_link_libraries(
+    dsd-neo_test_dmr_pi_kirisun
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
 add_test(NAME DMR_PI_KIRISUN COMMAND dsd-neo_test_dmr_pi_kirisun)
 
 add_executable(dsd-neo_test_dmr_enc_class protocol/dmr/test_dmr_enc_class.c)

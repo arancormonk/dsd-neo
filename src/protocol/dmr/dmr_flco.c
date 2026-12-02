@@ -60,7 +60,7 @@
 #include "dsd-neo/core/secret_redaction.h"
 #include "dsd-neo/core/state_fwd.h"
 
-static void dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[]);
+static void dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[], int voice_payload);
 static inline int dmr_slot_is_known(const dsd_state* state);
 static inline void dmr_print_slot_tag(const dsd_state* state);
 
@@ -2195,18 +2195,29 @@ dmr_model_label(uint8_t model) {
     }
 }
 
-static int
-dmr_is_voice_payload_active(const dsd_opts* opts, const dsd_state* state) {
-    return opts->payload == 1
-           && ((state->dmrburstL == 16 && state->currentslot == 0)
-               || (state->dmrburstR == 16 && state->currentslot == 1));
+/* A short LC's console line. A voice burst's CACH (dmr_cach_voice()) under -Z comes after the burst's AMBE frames,
+   each of which ends its own line (@p voice_payload): the short LC's line starts where they left off and ends itself.
+   Otherwise it follows the burst's own line, which its caller ends: it opens a line of its own and leaves it open. */
+static void
+dmr_short_lc_line_open(int voice_payload) {
+    if (!voice_payload) {
+        DSD_FPRINTF(stderr, "\n");
+    }
 }
 
 static void
-dmr_cach_print_single_fragment(const dsd_state* state, uint8_t slco_bits[68]) {
+dmr_short_lc_line_close(int voice_payload) {
+    if (voice_payload) {
+        DSD_FPRINTF(stderr, "\n");
+    }
+}
+
+static void
+dmr_cach_print_single_fragment(const dsd_state* state, uint8_t slco_bits[68], int voice_payload) {
     uint8_t slco = (uint8_t)convert_bits_into_output(&slco_bits[0], 4);
 
-    DSD_FPRINTF(stderr, "\n%s", KYEL);
+    dmr_short_lc_line_open(voice_payload);
+    DSD_FPRINTF(stderr, "%s", KYEL);
     dmr_print_slot_tag(state);
     if (slco == 0x0) {
         DSD_FPRINTF(stderr, " SLCO NULL (single) ");
@@ -2235,10 +2246,12 @@ dmr_cach_print_single_fragment(const dsd_state* state, uint8_t slco_bits[68]) {
         DSD_FPRINTF(stderr, " SLC (single) OPC=0x%X ", slco);
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
+    dmr_short_lc_line_close(voice_payload);
 }
 
 static uint8_t
-dmr_cach_handle_single_fragment(dsd_state* state, uint8_t cach_bits[25], uint8_t slco_bits[68], uint8_t err) {
+dmr_cach_handle_single_fragment(dsd_state* state, uint8_t cach_bits[25], uint8_t slco_bits[68], uint8_t err,
+                                int voice_payload) {
     for (int i = 0; i < 17; i++) {
         slco_bits[i] = cach_bits[i + 7];
     }
@@ -2254,7 +2267,7 @@ dmr_cach_handle_single_fragment(dsd_state* state, uint8_t cach_bits[25], uint8_t
     }
     state->slco_sfrag_last[slot] = now;
 
-    dmr_cach_print_single_fragment(state, slco_bits);
+    dmr_cach_print_single_fragment(state, slco_bits, voice_payload);
     return err;
 }
 
@@ -2290,20 +2303,16 @@ dmr_cach_store_fragment(dsd_state* state, const uint8_t cach_bits[25]) {
 }
 
 static void
-dmr_cach_log_crc_error(const dsd_opts* opts, const dsd_state* state) {
-    if (!dmr_is_voice_payload_active(opts, state)) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+dmr_cach_log_crc_error(int voice_payload) {
+    dmr_short_lc_line_open(voice_payload);
     DSD_FPRINTF(stderr, "%s", KRED);
     DSD_FPRINTF(stderr, " SLCO CRC ERR");
     DSD_FPRINTF(stderr, "%s", KNRM);
-    if (dmr_is_voice_payload_active(opts, state)) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+    dmr_short_lc_line_close(voice_payload);
 }
 
 static void
-dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state) {
+dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state, int voice_payload) {
     uint8_t slco_raw_bits[68];
     uint8_t slco_bits[68];
 
@@ -2335,9 +2344,9 @@ dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state) {
     }
 
     if (h1 && h2 && h3 && crc8_ok(slco_bits, 36)) {
-        dmr_slco(opts, state, slco_bits);
+        dmr_slco(opts, state, slco_bits, voice_payload);
     } else {
-        dmr_cach_log_crc_error(opts, state);
+        dmr_cach_log_crc_error(voice_payload);
     }
 }
 
@@ -2353,9 +2362,11 @@ dmr_cach_process_final_fragment(dsd_opts* opts, dsd_state* state) {
    timeline is dropped with the fragments held, fail-closed, and the ones after it assemble as before; at most one short
    LC is lost per move (dmr_cach_epoch remembers the timeline).
 
-   Returns 1 for a dropped CACH, an undecodable TACT or a fragment that joins nothing, else 0. */
-uint8_t
-dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
+   Returns 1 for a dropped CACH, an undecodable TACT or a fragment that joins nothing, else 0. @p voice: the CACH came
+   with a voice burst, whose console lines it follows (dmr_short_lc_line_open()). */
+static uint8_t
+dmr_cach_dispatch(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25], int voice) {
+    const int voice_payload = voice && opts->payload == 1;
     uint8_t tact_bits[7];
 
     if (state->dmr_cach_epoch != state->symbol_clock_epoch) {
@@ -2377,7 +2388,7 @@ dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     if (lcss == 0U) {
         uint8_t slco_bits[68];
         dmr_cach_assembler_reset(state);
-        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, 0);
+        return dmr_cach_handle_single_fragment(state, cach_bits, slco_bits, 0, voice_payload);
     }
     if (lcss == 1U) {
         dmr_cach_assembler_reset(state);
@@ -2394,10 +2405,20 @@ dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     }
     dmr_cach_store_fragment(state, cach_bits);
     if (lcss == 2U) {
-        dmr_cach_process_final_fragment(opts, state);
+        dmr_cach_process_final_fragment(opts, state, voice_payload);
         dmr_cach_assembler_reset(state);
     }
     return 0;
+}
+
+uint8_t
+dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
+    return dmr_cach_dispatch(opts, state, cach_bits, 0);
+}
+
+uint8_t
+dmr_cach_voice(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
+    return dmr_cach_dispatch(opts, state, cach_bits, 1);
 }
 
 typedef struct {
@@ -2679,6 +2700,8 @@ dmr_slco_handle_con_plus_control(dsd_opts* opts, dsd_state* state, const dmr_slc
     }
 }
 
+/* Under -Z, a short LC's bytes on a line of their own, which the short LC's line end ends: a data burst's reader ends
+   it, as it does the burst's line, and after a voice burst dmr_short_lc_line_close() does. */
 static void
 dmr_slco_print_completed_block(const dsd_opts* opts, uint8_t slco, const uint8_t slco_bytes[6]) {
     if (opts->payload == 1 && slco != 0) {
@@ -2686,12 +2709,11 @@ dmr_slco_print_completed_block(const dsd_opts* opts, uint8_t slco, const uint8_t
         for (int i = 0; i < 5; i++) {
             DSD_FPRINTF(stderr, "[%02X]", slco_bytes[i]);
         }
-        DSD_FPRINTF(stderr, "\n");
     }
 }
 
 static void
-dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[]) {
+dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[], int voice_payload) {
     uint8_t slco_bytes[6];
     dmr_slco_data data;
 
@@ -2702,7 +2724,7 @@ dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[]) {
 
     dmr_slco_decode(slco_bits, opts, &data);
 
-    DSD_FPRINTF(stderr, "\n");
+    dmr_short_lc_line_open(voice_payload);
     DSD_FPRINTF(stderr, "%s", KYEL);
 
     if (data.slco == 0x2) {
@@ -2732,4 +2754,5 @@ dmr_slco(dsd_opts* opts, dsd_state* state, uint8_t slco_bits[]) {
 
     dmr_slco_print_completed_block(opts, data.slco, slco_bytes);
     DSD_FPRINTF(stderr, "%s", KNRM);
+    dmr_short_lc_line_close(voice_payload);
 }
