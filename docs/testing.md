@@ -5064,6 +5064,10 @@ that flag literally.
 
 ### RF level warnings under the digital AGC (issue #963)
 
+Every case below that relies on the digital AGC being wanted sets `DSD_NEO_RTL_AGC` itself (`IO_RTL_RETUNE_PREPARE` and
+`IO_RTL_USB_SWAP` per case, `IO_RTL_TCP_RECONNECT` for the whole binary, `IO_RTL_USB_WEDGE` for its one case, restoring
+the caller's value), so each passes whatever the caller exported.
+
 A HOT or CLIP reading warns only as `dsd_input_level_warns()` says: unless `digital_agc` says the RTL2832U digital AGC
 set it. `CORE_INPUT_LEVEL` pins the rule for both values of the flag, the advice and both advisory formatters with no
 advice (a defined line, no `: advice`), the unchanged classification, and the toast and the console warning, the latter
@@ -5079,12 +5083,15 @@ which still holds the digital AGC, and the flag stays 1). `IO_RTL_USB_WEDGE`
 (`test_latch_before_the_register_write_keeps_the_agc_flag`) latches a stop inside a gain change's tuner write on a
 handle that stays valid: its register step never runs and the flag stays 1, as it does for a test-mode setter the latch
 refuses. `IO_RTL_USB_SWAP` covers direct sampling on, off and refused (the flag stays as it was), the value a stall
-recovery sets from what its replay wrote, a failed recovery (0), a test-mode setter ended before its first attempt (no
+recovery sets from what its replay wrote (each checked on the first block of the reader the recovery resumes), a
+reader stopped and started on the same handle (its first block keeps the flag), a failed recovery (0), a test-mode setter ended before its first attempt (no
 register write), and each measured block's stamp through the stream's published record, told apart by its sample count
 (the block published before a gain change keeps its flag until the next one). `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
 test mode off with no gain ever sent publishes 1, a direct-sampling command changes nothing, each failed unit reads 0
 while the rig holds the replacement's hand-off and the replay's value after, a replay with no register command reads
-0), a setter whose connection was replaced while it was in flight (`level_digital_agc_retired_sender`, the commit hook
+0), automatic gain requested while test mode holds the register (`level_digital_agc_under_testmode`: 0 against the
+server's 0x03, before and after a reconnect), a setter whose connection was replaced while it was in flight
+(`level_digital_agc_retired_sender`, the commit hook
 ordering it: the replacement keeps 1), and a replay built with no register command while a retired connection's gain
 setter fails during its send (`level_digital_agc_replay_snapshot`, the send hook ordering it: 0). Each block it checks
 was measured after the change's commit (`updated_ms` against the real-time clock read after it), and each check also

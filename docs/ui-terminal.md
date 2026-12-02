@@ -701,7 +701,9 @@ Limits:
   still show on a quiet band there.
 - Direct sampling is not looked at: the rule goes by the AGC's bit in the demodulator's register alone.
 - Blocks in flight, or measured while a gain change is still being applied, can carry the other setting, so one
-  warning can still show (and stay for the usual ten seconds) right after leaving automatic gain, mostly over rtl_tcp.
+  warning can still show right after leaving automatic gain, mostly over rtl_tcp. This line follows the next reading
+  and the toast lasts four seconds; the Qt Monitor can hold such a warning for its usual ten seconds within the same
+  stream.
 - Over rtl_tcp the rule goes by what this client sent on the current connection. The server acknowledges nothing, and
   one left in another mode by an earlier client is taken to be at its defaults.
 - After a write of the AGC's register failed, the level warns as with a fixed gain until a later write takes.
