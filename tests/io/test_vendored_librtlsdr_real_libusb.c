@@ -208,6 +208,14 @@ expect_no_late_samples(const char* name, struct reader* r) {
 
 /* ---- cases ---- */
 
+/* The device stops streaming and every transfer is out (each comes back only through its cancellation), so a rule for
+ * the next cancellations meets transfers however the threads were scheduled. */
+static void
+transfers_out(void) {
+    tb_set_bulk_streaming(0);
+    dsd_sleep_us(100000);
+}
+
 static rtlsdr_dev_t*
 open_case(const char* name) {
     tb_reset();
@@ -305,6 +313,7 @@ lost_bulk_completion_on_stop(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
+    transfers_out();
     tb_lose_next_bulk_cancels(1);
     const long long stop = now_ms();
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
@@ -551,8 +560,10 @@ close_during_no_device_resubmit(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
+    transfers_out(); /* so the drain below has transfers to wait for */
     tb_hold_next_bulk_cancels(kBufNum);
-    tb_refuse_bulk_submits_after(1, LIBUSB_ERROR_NO_DEVICE);
+    tb_refuse_bulk_submits_after(0, LIBUSB_ERROR_NO_DEVICE); /* the next resubmission is refused */
+    expect(name, tb_complete_one_bulk(), "one transfer completes, and its resubmission meets the unplug");
     const long long deadline = now_ms() + kWaitMs;
     while (tb_refused_bulk_submits() == 0 && now_ms() < deadline) {
         dsd_sleep_us(500);
@@ -614,6 +625,7 @@ late_completion_through_other_context(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
+    transfers_out();
     tb_hold_next_bulk_cancels(1);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");

@@ -51,10 +51,6 @@ static const int kRetiringLibusb = 1;
 static const int kRetiringLibusb = 0;
 #endif
 
-/* Conversion filters for the setters that replace a converter */
-static const float kFilterFloat[3] = {0.25f, 0.5f, 0.25f};
-static const int16_t kFilterInt16[3] = {8192, 16384, 8192};
-
 static int g_failures;
 
 static void
@@ -94,12 +90,19 @@ static int g_samples;
 static int g_pause_at; /* the callback blocks at this count until released; 0: never */
 static int g_paused;
 static int g_release;
+static int g_calls_from_callback; /* the paused callback, once released, calls the library itself */
+static int g_callback_rc[5];
+static int g_callback_done;
+
+/* Conversion filters for the setters that replace a converter */
+static const float kFilterFloat[3] = {0.25f, 0.5f, 0.25f};
+static const int16_t kFilterInt16[3] = {8192, 16384, 8192};
 
 static int
 on_samples(airspy_transfer* transfer) {
-    (void)transfer;
     pthread_mutex_lock(&g_mu);
     g_samples++;
+    int from_callback = 0;
     if (g_pause_at > 0 && g_samples == g_pause_at) {
         g_paused = 1;
         pthread_cond_broadcast(&g_cv);
@@ -107,8 +110,23 @@ on_samples(airspy_transfer* transfer) {
             pthread_cond_wait(&g_cv, &g_mu);
         }
         g_paused = 0;
+        from_callback = g_calls_from_callback;
     }
     pthread_mutex_unlock(&g_mu);
+    if (from_callback) {
+        /* the application calls the library from its own sample callback, on the consumer thread */
+        int rc[5];
+        rc[0] = airspy_set_conversion_filter_float32(transfer->device, kFilterFloat, 3);
+        rc[1] = airspy_set_conversion_filter_int16(transfer->device, kFilterInt16, 3);
+        rc[2] = airspy_set_packing(transfer->device, 1);
+        rc[3] = airspy_start_rx(transfer->device, on_samples, NULL);
+        rc[4] = airspy_close(transfer->device);
+        pthread_mutex_lock(&g_mu);
+        DSD_MEMCPY(g_callback_rc, rc, sizeof(rc));
+        g_callback_done = 1;
+        pthread_cond_broadcast(&g_cv);
+        pthread_mutex_unlock(&g_mu);
+    }
     return 0;
 }
 
@@ -142,6 +160,14 @@ release_consumer(void) {
 
 /* ---- cases ---- */
 
+/* The device stops streaming and every transfer is out (each comes back only through its cancellation), so a rule for
+ * the next cancellations meets transfers however the threads were scheduled. */
+static void
+transfers_out(void) {
+    tb_set_bulk_streaming(0);
+    dsd_sleep_us(100000);
+}
+
 static struct airspy_device*
 open_case(const char* name) {
     tb_reset();
@@ -150,6 +176,8 @@ open_case(const char* name) {
     g_pause_at = 0;
     g_paused = 0;
     g_release = 0;
+    g_calls_from_callback = 0;
+    g_callback_done = 0;
     pthread_mutex_unlock(&g_mu);
     struct airspy_device* dev = NULL;
     const int rc = airspy_open_sn(&dev, kSerial);
@@ -184,6 +212,8 @@ expect_wedged(const char* name, struct airspy_device* dev, int rc, const char* w
     expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
     expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
     expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    expect(name, airspy_set_sample_type(dev, AIRSPY_SAMPLE_INT16_IQ) == AIRSPY_ERROR_WEDGED,
+           "a sample type change returns the wedge");
     expect(name, airspy_set_conversion_filter_float32(dev, kFilterFloat, 3) == AIRSPY_ERROR_WEDGED,
            "a float filter change returns the wedge");
     expect(name, airspy_set_conversion_filter_int16(dev, kFilterInt16, 3) == AIRSPY_ERROR_WEDGED,
@@ -224,6 +254,7 @@ lost_completion_on_stop(int receiver_off_fails) {
     if (receiver_off_fails) {
         tb_control_rule(AIRSPY_RECEIVER_MODE, RECEIVER_MODE_OFF, -1, 0, TB_STALL, 0);
     }
+    transfers_out();
     tb_lose_next_bulk_cancels(1);
     const long long start = now_ms();
     const int rc = airspy_stop_rx(dev);
@@ -239,6 +270,7 @@ close_discovers_wedge(void) {
     const char* name = "close_discovers_wedge";
     struct airspy_device* dev = open_case(name);
     stream(name, dev);
+    transfers_out();
     tb_lose_next_bulk_cancels(1);
     const int rc = airspy_close(dev);
     const struct tb_counts counts = tb_get_counts();
@@ -254,8 +286,10 @@ ended_stream_with_lost_completion(int restart) {
         restart ? "ended_stream_with_lost_completion (restart)" : "ended_stream_with_lost_completion (packing change)";
     struct airspy_device* dev = open_case(name);
     stream(name, dev);
+    transfers_out();
     tb_lose_next_bulk_cancels(1);
-    tb_refuse_bulk_submits_after(3, LIBUSB_ERROR_IO);
+    tb_refuse_bulk_submits_after(0, LIBUSB_ERROR_IO); /* the next resubmission is refused */
+    expect(name, tb_complete_one_bulk(), "one transfer completes, and its resubmission is refused");
     const long long deadline = now_ms() + kWaitMs;
     while (airspy_is_streaming(dev) && now_ms() < deadline) {
         dsd_sleep_us(1000);
@@ -351,6 +385,7 @@ slow_consumer_lost_completion(void) {
         pthread_cond_wait(&g_cv, &g_mu);
     }
     pthread_mutex_unlock(&g_mu);
+    transfers_out();
     tb_lose_next_bulk_cancels(1);
     struct call stop = {dev, 0, 0, 0};
     const long long start = now_ms();
@@ -478,6 +513,49 @@ filter_change_joins_ended_stream(int int16) {
     expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close");
 }
 
+/* The stream ends by itself (a resubmission refused) while the consumer is inside the application's sample callback,
+ * and that callback then calls the library on the consumer thread: the filter setters, a packing change, a start and
+ * close must answer AIRSPY_ERROR_BUSY rather than reap the stream they run in (which joins the calling thread itself).
+ * A close from another thread afterwards joins the consumer and closes as usual. */
+static void
+calls_from_the_sample_callback(void) {
+    const char* name = "calls_from_the_sample_callback";
+    struct airspy_device* dev = open_case(name);
+    pthread_mutex_lock(&g_mu);
+    g_pause_at = 30;
+    g_calls_from_callback = 1;
+    pthread_mutex_unlock(&g_mu);
+    stream(name, dev);
+    pthread_mutex_lock(&g_mu);
+    while (!g_paused) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    pthread_mutex_unlock(&g_mu);
+    tb_refuse_bulk_submits_after(1, LIBUSB_ERROR_IO);
+    const long long deadline = now_ms() + kWaitMs;
+    while (airspy_is_streaming(dev) && now_ms() < deadline) {
+        dsd_sleep_us(1000);
+    }
+    expect(name, !airspy_is_streaming(dev), "the stream ended by itself");
+    release_consumer();
+    pthread_mutex_lock(&g_mu);
+    while (!g_callback_done) {
+        pthread_cond_wait(&g_cv, &g_mu);
+    }
+    int rc[5];
+    DSD_MEMCPY(rc, g_callback_rc, sizeof(rc));
+    pthread_mutex_unlock(&g_mu);
+    expect(name, rc[0] == AIRSPY_ERROR_BUSY, "a float filter change from the callback is refused");
+    expect(name, rc[1] == AIRSPY_ERROR_BUSY, "an int16 filter change from the callback is refused");
+    expect(name, rc[2] == AIRSPY_ERROR_BUSY, "a packing change from the callback is refused");
+    expect(name, rc[3] == AIRSPY_ERROR_BUSY, "a start from the callback is refused");
+    expect(name, rc[4] == AIRSPY_ERROR_BUSY, "a close from the callback is refused");
+    tb_allow_bulk_submits();
+    expect(name, airspy_close(dev) == AIRSPY_SUCCESS, "close from another thread");
+    const struct tb_counts counts = tb_get_counts();
+    expect(name, counts.releases == 1 && counts.closes == 1, "interface released and handle closed");
+}
+
 /* A control of the open is lost: the firmware's sample rate read, or (by serial) the serial string read. The open
  * returns AIRSPY_ERROR_WEDGED, leaves the device pointer NULL and keeps the device: no interface release or handle
  * close. */
@@ -516,6 +594,7 @@ main(void) {
     }
     slow_consumer_lost_completion();
     slow_consumer_past_deadline();
+    calls_from_the_sample_callback();
     filter_change_joins_ended_stream(0);
     filter_change_joins_ended_stream(1);
     urb_backlog_past_deadline(0);

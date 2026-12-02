@@ -337,14 +337,6 @@ count_usb_call(void) {
     pthread_mutex_unlock(&g_mu);
 }
 
-static int
-read_locked(const int* counter) {
-    pthread_mutex_lock(&g_mu);
-    const int value = *counter;
-    pthread_mutex_unlock(&g_mu);
-    return value;
-}
-
 static char g_fake_context;
 static char g_fake_handle;
 static char g_fake_device;
@@ -541,10 +533,15 @@ libusb_clear_halt(libusb_device_handle* dev_handle, unsigned char endpoint) {
     return 0;
 }
 
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* With a stock libusb (the _STOCK build) these do not exist: the library must not reach them. */
 int LIBUSB_CALL
 libusb_device_handle_retired(libusb_device_handle* dev_handle) {
     (void)dev_handle;
-    return read_locked(&g_handle_retired);
+    pthread_mutex_lock(&g_mu);
+    const int retired = g_handle_retired;
+    pthread_mutex_unlock(&g_mu);
+    return retired;
 }
 
 /* libusb's contract: from here on nothing of this handle is called back, and transfers in flight stay listed. */
@@ -557,6 +554,7 @@ libusb_retire_device_handle(libusb_device_handle* dev_handle) {
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
+#endif
 
 int LIBUSB_CALL
 libusb_init(libusb_context** ctx) {
@@ -1161,6 +1159,8 @@ expect_wedged(const char* name, airspy_device_t* dev, int rc, const char* what) 
     expect(name, airspy_stop_rx(dev) == AIRSPY_ERROR_WEDGED, "a second stop returns the wedge");
     expect(name, airspy_start_rx(dev, on_samples, NULL) == AIRSPY_ERROR_WEDGED, "a start returns the wedge");
     expect(name, airspy_set_packing(dev, 1) == AIRSPY_ERROR_WEDGED, "a packing change returns the wedge");
+    expect(name, airspy_set_sample_type(dev, AIRSPY_SAMPLE_INT16_IQ) == AIRSPY_ERROR_WEDGED,
+           "a sample type change returns the wedge");
     static const float kFilterFloat[3] = {0.25f, 0.5f, 0.25f};
     static const int16_t kFilterInt16[3] = {8192, 16384, 8192};
     expect(name, airspy_set_conversion_filter_float32(dev, kFilterFloat, 3) == AIRSPY_ERROR_WEDGED,

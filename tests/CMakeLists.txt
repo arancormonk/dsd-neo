@@ -22644,6 +22644,43 @@ if(NOT ANDROID AND NOT CYGWIN)
     endif()
 endif()
 if(_dsd_neo_usb_test_threads)
+    # The stock libusb header of the _STOCK builds: it builds, and an unguarded reference to a retirement function does
+    # not (the test builds the second probe and expects the poisoned identifier).
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        foreach(_probe ok unguarded)
+            set(_probe_target dsd-neo_test_stock_libusb_probe_${_probe})
+            if(_probe STREQUAL "ok")
+                add_executable(${_probe_target} io/test_stock_libusb_probe.c)
+            else()
+                add_executable(
+                    ${_probe_target}
+                    EXCLUDE_FROM_ALL
+                    io/test_stock_libusb_probe.c
+                )
+                target_compile_definitions(
+                    ${_probe_target}
+                    PRIVATE DSD_TEST_STOCK_PROBE_UNGUARDED
+                )
+            endif()
+            target_include_directories(
+                ${_probe_target}
+                SYSTEM
+                PRIVATE
+                    "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb"
+                    "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
+            )
+        endforeach()
+        add_test(
+            NAME STOCK_LIBUSB_HIDES_RETIREMENT
+            COMMAND
+                ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG>
+                --target dsd-neo_test_stock_libusb_probe_unguarded
+        )
+        set_tests_properties(
+            STOCK_LIBUSB_HIDES_RETIREMENT
+            PROPERTIES PASS_REGULAR_EXPRESSION "poisoned" TIMEOUT 300
+        )
+    endif()
     dsd_neo_add_usb_library_tests(
         vendored
         "${PROJECT_SOURCE_DIR}/android/third_party/libairspy/airspy.c"

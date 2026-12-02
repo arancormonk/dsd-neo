@@ -193,11 +193,15 @@ libusb_interrupt_event_handler(libusb_context* ctx) {
     (void)ctx;
 }
 
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
 /* Whether the case has libusb retire the handle, as a control transfer that missed its deadline does. */
 static int g_handle_retired;
+#endif
 /* Whether the reader starts on a device already wedged (a stock libusb's way: an earlier drain missed its deadline). */
 static int g_start_wedged;
 
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* With a stock libusb (the _STOCK build) these do not exist: the library must not reach them. */
 int LIBUSB_CALL
 libusb_device_handle_retired(libusb_device_handle* dev_handle) {
     (void)dev_handle;
@@ -210,6 +214,7 @@ libusb_retire_device_handle(libusb_device_handle* dev_handle) {
     g_handle_retired = 1;
     return 0;
 }
+#endif
 
 /* Entry points the rest of the source links against; the reader under test never reaches them. */
 int LIBUSB_CALL
@@ -442,6 +447,8 @@ main(void) {
     assert(rtlsdr_is_wedged(&dev) == 1);
     assert(rtlsdr_is_wedged(NULL) == 0);
     assert(rtlsdr_cancel_async(&dev) == -2);
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     g_handle_retired = 0;
+#endif
     return 0;
 }

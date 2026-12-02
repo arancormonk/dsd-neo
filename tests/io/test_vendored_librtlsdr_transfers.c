@@ -496,6 +496,8 @@ libusb_interrupt_event_handler(libusb_context* ctx) {
     pthread_mutex_unlock(&g_mu);
 }
 
+#ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
+/* With a stock libusb (the _STOCK build) these do not exist: the library must not reach them. */
 int LIBUSB_CALL
 libusb_device_handle_retired(libusb_device_handle* dev_handle) {
     (void)dev_handle;
@@ -517,6 +519,7 @@ libusb_retire_device_handle(libusb_device_handle* dev_handle) {
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
+#endif
 
 /* The reader's event poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for
  * a callback under way, so the reader goes on only once that callback has returned, as it would from a real poll. */

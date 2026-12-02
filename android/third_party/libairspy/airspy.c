@@ -593,6 +593,21 @@ static inline void unpack_samples(uint32_t *input, uint16_t *output, int length)
 	}
 }
 
+/* The device whose consumer or transfer thread this is, if any: a call from
+ * one of them (a sample callback, say) must not reap the stream it runs in,
+ * since that would join the calling thread itself. */
+#if defined(_MSC_VER)
+#define AIRSPY_THREAD_LOCAL __declspec(thread)
+#else
+#define AIRSPY_THREAD_LOCAL _Thread_local
+#endif
+static AIRSPY_THREAD_LOCAL airspy_device_t* io_thread_device;
+
+static int on_io_thread(airspy_device_t* device)
+{
+	return io_thread_device == device;
+}
+
 static void* consumer_threadproc(void *arg)
 {
 	int sample_count;
@@ -600,6 +615,8 @@ static void* consumer_threadproc(void *arg)
 	uint32_t dropped_buffers;
 	airspy_device_t* device = (airspy_device_t*)arg;
 	airspy_transfer_t transfer;
+
+	io_thread_device = device;
 
 #ifdef _WIN32
 
@@ -776,6 +793,8 @@ static void* transfer_threadproc(void* arg)
 	int error;
 	struct timeval timeout = { 0, 500000 };
 
+	io_thread_device = device;
+
 #ifdef _WIN32
 
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -887,13 +906,16 @@ static int kill_io_threads(airspy_device_t* device)
 		pthread_cond_signal(&device->consumer_cv);
 		pthread_mutex_unlock(&device->consumer_mp);
 
+		/* A thread is let go only once it is joined: a join that fails
+		 * (the calling thread itself, say) leaves it owned, so a later
+		 * stop or close still joins it before anything is freed. */
 		if (device->transfer_thread_running) {
-		    pthread_join(device->transfer_thread, NULL);
-		    device->transfer_thread_running = false;
+		    if (pthread_join(device->transfer_thread, NULL) == 0)
+		        device->transfer_thread_running = false;
 		}
 		if (device->consumer_thread_running) {
-		    pthread_join(device->consumer_thread, NULL);
-		    device->consumer_thread_running = false;
+		    if (pthread_join(device->consumer_thread, NULL) == 0)
+		        device->consumer_thread_running = false;
 		}
 
 		result = wait_for_transfers(device, deadline);
@@ -1478,6 +1500,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 		if (device != NULL)
 		{
+			/* not from the stream's own threads: close frees what they
+			 * run on */
+			if (on_io_thread(device))
+			{
+				return AIRSPY_ERROR_BUSY;
+			}
+
 			result = airspy_stop_rx(device);
 
 			/* Decided after the nested stop, before the first step that
@@ -1617,6 +1646,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 		if (device_wedged(device))
 		{
 			return AIRSPY_ERROR_WEDGED;
+		}
+
+		/* not from the stream's own threads: the reap below would
+		 * join the calling thread */
+		if (on_io_thread(device))
+		{
+			return AIRSPY_ERROR_BUSY;
 		}
 
 		/* A stream that ended by itself is reaped first: its consumer may
@@ -2082,6 +2118,12 @@ int airspy_list_devices(uint64_t *serials, int count)
 
 	int ADDCALL airspy_set_sample_type(struct airspy_device* device, enum airspy_sample_type sample_type)
 	{
+		/* a wedge first, as every other setter answers it */
+		if (device_wedged(device))
+		{
+			return AIRSPY_ERROR_WEDGED;
+		}
+
 		device->sample_type = sample_type;
 		return AIRSPY_SUCCESS;
 	}
@@ -2130,6 +2172,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 			return AIRSPY_ERROR_BUSY;
 		}
 
+		/* not from the stream's own threads: the reap below would
+		 * join the calling thread */
+		if (on_io_thread(device))
+		{
+			return AIRSPY_ERROR_BUSY;
+		}
+
 		/* A stream that ended by itself is reaped first, as
 		 * airspy_start_rx() does: its consumer may still use the
 		 * converter replaced below. */
@@ -2160,6 +2209,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 
 		if (shared_load(&device->streaming))
+		{
+			return AIRSPY_ERROR_BUSY;
+		}
+
+		/* not from the stream's own threads: the reap below would
+		 * join the calling thread */
+		if (on_io_thread(device))
 		{
 			return AIRSPY_ERROR_BUSY;
 		}
@@ -2413,6 +2469,13 @@ int airspy_list_devices(uint64_t *serials, int count)
 		}
 
 		if (shared_load(&device->streaming))
+		{
+			return AIRSPY_ERROR_BUSY;
+		}
+
+		/* not from the stream's own threads: the reap below would
+		 * join the calling thread */
+		if (on_io_thread(device))
 		{
 			return AIRSPY_ERROR_BUSY;
 		}

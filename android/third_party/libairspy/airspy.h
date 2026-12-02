@@ -152,9 +152,13 @@ extern ADDAPI int ADDCALL airspy_is_streaming(struct airspy_device* device);
  * drain missed its deadline, or libusb retired the device's handle after a
  * control transfer missed its own). A wedged device sees no further USB I/O:
  * every control fails at once, and airspy_start_rx(), airspy_stop_rx(),
- * airspy_set_packing(), airspy_set_conversion_filter_float32(),
+ * airspy_set_packing(), airspy_set_sample_type(),
+ * airspy_set_conversion_filter_float32(),
  * airspy_set_conversion_filter_int16() and airspy_close() return
- * AIRSPY_ERROR_WEDGED in preference to any other error. Its memory, libusb
+ * AIRSPY_ERROR_WEDGED in preference to any other error. Called from the
+ * stream's own threads (a sample callback), airspy_start_rx(),
+ * airspy_set_packing(), the conversion filter setters and airspy_close()
+ * return AIRSPY_ERROR_BUSY instead of reaping the stream they run in. Its memory, libusb
  * handle and context are kept for the life of the process: airspy_close()
  * returns AIRSPY_ERROR_WEDGED without freeing it (the pointer stays valid for
  * this query), and so does an open that wedged, keeping the device it never
