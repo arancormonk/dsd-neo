@@ -1047,8 +1047,33 @@ test_control_meeting_the_wedge_times_out(void) {
     }
 }
 
+/* #963: a failed recovery's steps: the reader's stop, the old handle's close, then the reopened handle's close, which
+ * librtlsdr kept (the wedge), each once and in that order. */
+void
+expect_failed_recovery_steps(const std::string& infos, const char* what) {
+    const std::vector<std::string> steps = rtl_stop_steps::lines(infos);
+    std::vector<std::string> shapes;
+    for (const std::string& line : steps) {
+        shapes.push_back(rtl_stop_steps::shape(line));
+    }
+    std::vector<std::string> want = rtl_stop_steps::whole_stop();
+    want.emplace_back("RTL-SDR: closing the receiver");
+    want.emplace_back("RTL-SDR: receiver kept after N ms (close rc=-N)");
+    const std::string code = "(close rc=" + std::to_string(-ETIMEDOUT) + ")";
+    const bool ok = shapes == want && steps.back().size() > code.size()
+                    && steps.back().compare(steps.back().size() - code.size(), code.size(), code) == 0;
+    if (!ok) {
+        DSD_FPRINTF(stderr, "%s: expected the reader's stop and both handles' closes, got %zu:\n", what, steps.size());
+        for (const std::string& line : steps) {
+            DSD_FPRINTF(stderr, "  %s\n", line.c_str());
+        }
+        assert(false);
+    }
+}
+
 /* A stall recovery whose reopened handle meets the wedge in its replay (the frequency it writes back) or in its identity
- * read: the recovery fails with the receiver's timeout, not a generic -EIO, and the session ends as the wedge's. */
+ * read: the recovery fails with the receiver's timeout, not a generic -EIO, and the session ends as the wedge's. The
+ * old handle's close and the reopened handle's are both logged (#963). */
 void
 test_recovery_meeting_the_wedge_times_out(void) {
     rtl_device_test_set_progress_limit_ms(kStallLimitMs);
@@ -1062,9 +1087,11 @@ test_recovery_meeting_the_wedge_times_out(void) {
         } else {
             r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
         }
+        (void)infos_take();
         char why[256] = "";
         const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
         assert(rc == -ETIMEDOUT && strstr(why, kWedgeLine) != nullptr);
+        expect_failed_recovery_steps(infos_take(), in_identity ? "identity read" : "replay");
         rtl_device_usb_recovery_finish(r.dev, rc, why);
         expect_receiver_ending(-ETIMEDOUT);
         expect_one_wedge_line("its handle was closed");
