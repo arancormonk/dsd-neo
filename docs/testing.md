@@ -5118,7 +5118,12 @@ but the close is refused, and the wedge query reports it on every thread) or has
 and checks the one log line, the retired connection and its reset obligation, the session's end, the recovery that
 never resets in place, the open and close points, the stop latch closing controls (a stop latched from inside a
 control's first write, `on_op`, stops its retry loop) and the reader's scheduling roles
-(`rtl_device_test_set_reader_role_hook()`). `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and `_FD` run the Airspy adapter over the
+(`rtl_device_test_set_reader_role_hook()`). A stop's step lines (#963, `tests/test_support/rtl_stop_steps.h`) are read
+from the captured log: `IO_RTL_USB_FD_RECOVERY` checks that a stop then a destroy, a destroy alone and a stall
+recovery each log the stream's two steps and the close's two once, in order, with the close's first line before its
+first USB operation (the log tap's lines go into the dongle's op list) and its last after the close; `IO_RTL_USB_WEDGE`
+that a wedged close logs the handle kept with the close's code; and `IO_RTL_USB_SWAP` that a device opened by index
+logs none of them, for a stop and a destroy and, with libusb, a stall recovery. `IO_AIRSPY_SOURCE_WEDGE_SERIAL` and `_FD` run the Airspy adapter over the
 SDK double's wedge (`wedge_at`, `wedged`, `calls_while_wedged`), the `_FD` build (`AIRSPY_SOURCE_TEST_OPEN_FD`) through
 the double's `airspy_open_fd()` as Android opens it; the test SDK header gains the wedge query's declaration when the
 vendored `airspy.h` lacks it. `IO_RTL_CAPTURE_WRITES` (`hop_after_stop_latch`) checks that a retune after the stop

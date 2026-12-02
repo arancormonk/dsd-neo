@@ -36,6 +36,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../test_support/rtl_stop_steps.h"
 #include "rtl_select_driver.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
@@ -172,23 +173,51 @@ unreadable_handle_strings(rtlsdr_dev_t* dev, char* manufacturer, char* product, 
 
 const rtl_select_driver_ops k_unreadable_serial_ops = {one_device_count, listed_usb_strings, unreadable_handle_strings};
 
-/* ---- Log tap: the error lines, apart ---- */
+/* ---- Log tap: the error lines, apart, and the info lines (#963: a stop's steps) ---- */
 
 struct log_capture {
     std::mutex lock;
     std::vector<std::string> errors;
+    std::string infos;
 };
 
 log_capture g_log;
 
 void
 capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
-    if (level != LOG_LEVEL_ERROR) {
-        return;
-    }
     auto* log = static_cast<log_capture*>(ctx);
     const std::lock_guard<std::mutex> guard(log->lock);
-    log->errors.emplace_back(text != nullptr ? text : "");
+    if (level == LOG_LEVEL_INFO) {
+        log->infos += (text != nullptr) ? text : "";
+    } else if (level == LOG_LEVEL_ERROR) {
+        log->errors.emplace_back(text != nullptr ? text : "");
+    }
+}
+
+std::string
+infos_take(void) {
+    const std::lock_guard<std::mutex> guard(g_log.lock);
+    std::string out;
+    out.swap(g_log.infos);
+    return out;
+}
+
+/* #963: the close of a handle librtlsdr kept logs that it was kept, with the close's code, and never that it closed. */
+void
+expect_kept_close(const std::string& infos) {
+    const std::vector<std::string> steps = rtl_stop_steps::lines(infos);
+    const std::string code = "(close rc=" + std::to_string(-ETIMEDOUT) + ")";
+    const bool kept = steps.size() == 2U && steps[0] == "RTL-SDR: closing the receiver"
+                      && rtl_stop_steps::shape(steps[1]) == "RTL-SDR: receiver kept after N ms (close rc=-N)"
+                      && steps[1].size() > code.size()
+                      && steps[1].compare(steps[1].size() - code.size(), code.size(), code) == 0;
+    if (!kept) {
+        DSD_FPRINTF(stderr, "expected the close to log the handle kept %s, got %zu:\n", code.c_str(), steps.size());
+        for (const std::string& line : steps) {
+            DSD_FPRINTF(stderr, "  %s\n", line.c_str());
+        }
+        assert(false);
+    }
 }
 
 std::vector<std::string>
@@ -297,6 +326,7 @@ rig_open(rig& r, int start = 1, int reset_first = 0) {
     rtl_device_test_usb_stream_attach();
     reset_session();
     (void)errors_take();
+    (void)infos_take();
     if (start) {
         assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
     }
@@ -317,6 +347,7 @@ rig_close(rig& r) {
     rtl_device_set_preopened_fd(-1);
     reset_session();
     (void)errors_take();
+    (void)infos_take();
 }
 
 rtl_device_test_usb_swap_state
@@ -1166,6 +1197,7 @@ test_close_wedge(void) {
     rtl_device_destroy(r.dev);
     r.dev = nullptr;
     expect_one_wedge_line("its handle was closed");
+    expect_kept_close(infos_take());
     expect_connection_retired();
     rig_close(r);
 }
@@ -1180,6 +1212,7 @@ test_close_reports_wedge(void) {
     rtl_device_destroy(r.dev);
     r.dev = nullptr;
     expect_one_wedge_line("its handle was closed");
+    expect_kept_close(infos_take());
     expect_connection_retired();
     rig_close(r);
 }

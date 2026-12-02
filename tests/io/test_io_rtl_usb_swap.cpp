@@ -30,6 +30,7 @@
 #include <string.h>
 #include <string>
 #include <vector>
+#include "../test_support/rtl_stop_steps.h"
 #include "rtl_select_driver.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
@@ -597,6 +598,30 @@ test_retired_fifo_released_before_usb_reset(void) {
         r.dongle->on_op_ctx = nullptr;
         rig_close(r);
     }
+}
+
+/* #963: only a receiver opened from an Android descriptor logs a stop's steps. One opened by index logs none, for a
+ * stop and a destroy, and (@p recover, which needs libusb) for a stall recovery's reader stop and handle close. */
+void
+test_index_device_logs_no_stop_steps(int recover_first) {
+    usb_world_reset(0);
+    rig r;
+    rig_open(r, 1);
+    rig_configure(r, settings{});
+    rig_start(r);
+    (void)log_take();
+    if (recover_first != 0) {
+        assert(recover(r) == 0);
+        assert(rtl_device_usb_resume_reader(r.dev) == 0);
+        wait_reader_running(r);
+    }
+    assert(rtl_device_stop_async(r.dev) == 0);
+    rig_close(r);
+    const std::vector<std::string> steps = rtl_stop_steps::lines(log_take());
+    for (const std::string& line : steps) {
+        DSD_FPRINTF(stderr, "a device opened by index logged: %s\n", line.c_str());
+    }
+    assert(steps.empty());
 }
 
 /* The swap touches the dongle only once the reader returned, and the reader restarts only on request. */
@@ -1881,12 +1906,14 @@ main(void) {
     test_required_synchronization_failure_refuses_open();
     test_ineligible_recovery_off_reason_logged();
     test_android_recovery_off_logged_as_warning();
+    test_index_device_logs_no_stop_steps(0);
     rtl_usb_identity identity{};
     const auto capability = rtl_usb_identity_resolve(0, &identity);
     assert(capability == RTL_USB_ID_OK || capability == RTL_USB_ID_NO_LIBUSB);
     /* Without libusb no receiver is eligible; the report above is all there is. */
     if (capability == RTL_USB_ID_OK) {
         test_retired_fifo_released_before_usb_reset();
+        test_index_device_logs_no_stop_steps(1);
         test_swap_configures_before_reader_runs();
         test_replay_restores_effective_not_initial();
         test_replay_direct_sampling_r820t();

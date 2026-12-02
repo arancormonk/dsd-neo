@@ -31,8 +31,10 @@
 #include <mutex>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <string>
 #include <vector>
+#include "../test_support/rtl_stop_steps.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
 
@@ -56,6 +58,11 @@ constexpr int kFd = 31;
 enum : int {
     EV_RESET = -1,   /* USBDEVFS_RESET on the descriptor */
     EV_OPEN_FD = -2, /* rtlsdr_open_fd() on the descriptor */
+    /* #963: a stop's step lines, from the log tap while steps is set */
+    EV_STOPPING = -3, /* "RTL-SDR: stopping the stream" */
+    EV_STOPPED = -4,  /* "RTL-SDR: stream stopped in N ms" */
+    EV_CLOSING = -5,  /* "RTL-SDR: closing the receiver" */
+    EV_CLOSED = -6,   /* "RTL-SDR: receiver closed in N ms" or "kept after" */
 };
 
 struct events {
@@ -63,6 +70,7 @@ struct events {
     std::vector<int> seen;
     std::vector<int> reset_fds;
     std::atomic<int> recording{0};
+    std::atomic<int> steps{0};
 };
 
 events g_events;
@@ -161,6 +169,7 @@ seams_reset(void) {
     g_identity_other_from.store(0);
     g_on_reset = nullptr;
     g_events.recording.store(0);
+    g_events.steps.store(0);
     (void)events_take();
     (void)reset_fds_take();
     rtl_device_test_hold_recovery_grace(0);
@@ -175,9 +184,26 @@ struct log_capture {
 
 log_capture g_log;
 
+/* #963: a stop's step line in @p text, as its event, while a test asks for them among the dongle's ops. */
+void
+note_step_line(const char* text) {
+    if (g_events.steps.load() == 0 || text == nullptr) {
+        return;
+    }
+    const std::vector<std::string>& starts = rtl_stop_steps::starts();
+    const int evs[] = {EV_STOPPING, EV_STOPPED, EV_CLOSING, EV_CLOSED, EV_CLOSED};
+    for (size_t i = 0; i < starts.size(); ++i) {
+        if (strncmp(text, starts[i].c_str(), starts[i].size()) == 0) {
+            note_event(evs[i]);
+            return;
+        }
+    }
+}
+
 void
 capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)level;
+    note_step_line(text);
     auto* log = static_cast<log_capture*>(ctx);
     const std::lock_guard<std::mutex> guard(log->lock);
     log->text += (text != nullptr) ? text : "";
@@ -1118,6 +1144,106 @@ test_refused_reset_cleared_by_restarted_samples_in_grace(void) {
     rig_close(r);
 }
 
+/* ---- #963: a stop's steps, logged for a receiver opened from the descriptor ---- */
+
+/* The step lines of @p log are a whole stop's, each once and in order (rtl_stop_steps::whole_stop()). */
+void
+expect_whole_stop(const std::string& log, const char* what) {
+    const std::vector<std::string> seen = rtl_stop_steps::shapes(log);
+    if (seen != rtl_stop_steps::whole_stop()) {
+        DSD_FPRINTF(stderr, "%s: expected a whole stop's steps, got %zu:\n", what, seen.size());
+        for (const std::string& line : seen) {
+            DSD_FPRINTF(stderr, "  %s\n", line.c_str());
+        }
+        assert(false);
+    }
+}
+
+/* No dongle op in @p seen between positions @p from and @p to (exclusive): the close's first line comes before its
+ * first USB operation. */
+bool
+no_op_between(const std::vector<int>& seen, int from, int to) {
+    for (int i = from + 1; i < to; ++i) {
+        if (seen[(size_t)i] >= 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The close's two lines, in @p seen, around the close's USB operations: nothing reaches the dongle between the stream's
+ * last line and the close's first, and the close's last comes after the handle's close. */
+void
+expect_close_steps_around_the_close(const std::vector<int>& seen) {
+    const int stopped_at = first_at(seen, EV_STOPPED);
+    const int closing_at = first_at(seen, EV_CLOSING);
+    const int close_at = first_at(seen, RTL_TEST_DONGLE_CLOSE);
+    const int closed_at = first_at(seen, EV_CLOSED);
+    assert(first_at(seen, EV_STOPPING) >= 0 && first_at(seen, EV_STOPPING) < stopped_at);
+    assert(stopped_at < closing_at && no_op_between(seen, stopped_at, closing_at));
+    assert(first_at(seen, RTL_TEST_DONGLE_RESET_BUFFER) > closing_at);
+    assert(closing_at < close_at && close_at < closed_at);
+}
+
+/* A stop, then a destroy: the stop logs the stream's two steps, the destroy the close's two, and each appears once. */
+void
+test_stop_then_destroy_logs_each_step_once(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    (void)log_take();
+    g_events.steps.store(1);
+    g_events.recording.store(1);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    const std::string stopped = log_take();
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    g_events.recording.store(0);
+    const std::string destroyed = log_take();
+    assert(rtl_stop_steps::shapes(stopped).size() == 2U);
+    expect_whole_stop(stopped + destroyed, "stop then destroy");
+    expect_close_steps_around_the_close(events_take());
+    rig_close(r);
+}
+
+/* A destroy with no stop before it logs the whole stop once. */
+void
+test_destroy_logs_each_step_once(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    (void)log_take();
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_whole_stop(log_take(), "destroy");
+    rig_close(r);
+}
+
+/* A stall recovery stops its reader and closes the old handle: the whole stop's lines, once, with the close's first
+ * line before the old handle's FIFO reset. The restarted reader and the new handle log theirs at the destroy. */
+void
+test_recovery_logs_the_old_handles_steps(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    deliver(r, 5, 10U);
+    (void)wait_posted(r, 1);
+    (void)log_take();
+    g_events.steps.store(1);
+    g_events.recording.store(1);
+    char why[256] = {};
+    assert(play_controller(r, why, sizeof why) == 0);
+    g_events.recording.store(0);
+    expect_whole_stop(log_take(), "recovery");
+    const std::vector<int> seen = events_take();
+    expect_close_steps_around_the_close(seen);
+    assert(first_at(seen, EV_CLOSED) < first_at(seen, EV_RESET));
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_whole_stop(log_take(), "destroy after the recovery");
+    rig_close(r);
+}
+
 } // namespace
 
 int
@@ -1149,6 +1275,9 @@ main(void) {
     test_reader_return_after_stop_latch_is_silent();
     test_dead_reset_after_replacement_keeps_its_obligation();
     test_old_descriptor_never_rearms_after_replacement();
+    test_stop_then_destroy_logs_each_step_once();
+    test_destroy_logs_each_step_once();
+    test_recovery_logs_the_old_handles_steps();
 
     rtl_device_set_unplug_owner_grace_ms(kGraceMs);
     test_grace_then_recovery();

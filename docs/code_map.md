@@ -11718,7 +11718,15 @@ Key public headers:
     a stream that a stop ended complete on their own, for up to 500 ms, and only then cancels what is left: some
     phones' USB host drivers mishandle the cancellation of a transfer that is still receiving. A stop that
     lands between a verdict's last check and its report is still reported and committed; on Android the stop's cause,
-    latched first, decides what the UI shows. Tests:
+    latched first, decides what the UI shows. A receiver opened from an Android descriptor (`owns_preopened_fd`, read
+    before the close clears it) logs a stop's steps at info level (#963), so the app's diagnostics show how far a stop
+    got when the phone restarts during it: `rtl_usb_reader_cancel_and_join()` logs `RTL-SDR: stopping the stream`
+    before its first cancel and `RTL-SDR: stream stopped in N ms` after the join, and `rtl_usb_close_retired()` and
+    `rtl_usb_close_swapped()` (which also release a retired handle's FIFO first) log `RTL-SDR: closing the receiver`
+    before the close's first USB operation and then `RTL-SDR: receiver closed in N ms`, or
+    `RTL-SDR: receiver kept after N ms (close rc=-110)` when the close reports that librtlsdr kept the handle.
+    Durations are on `dsd_realtime_mono_ms()`. The helpers that do the work log, so a stop, a destroy and a stall
+    recovery a Stop overlaps log each step they take once; a device opened by index logs none. Tests:
     `IO_RTL_READER_EXIT`, and `VENDORED_LIBRTLSDR_ASYNC_ALLOC` and `VENDORED_LIBRTLSDR_TRANSFERS` (with their
     `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting,
     `VENDORED_LIBRTLSDR_REAL_LIBUSB` for the stop, the drain and the wedge on the real libusb core.
