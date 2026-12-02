@@ -1062,8 +1062,8 @@ test_cu8_replay_under_automatic_gain_warns(void) {
     dsd_input_level_snapshot level;
     DSD_MEMSET(&level, 0, sizeof(level));
     int saw_level = 0;
-    const uint64_t start_ns = dsd_time_monotonic_ns();
-    while (dsd_time_monotonic_ns() - start_ns < 3000ULL * 1000000ULL) {
+    const uint64_t start_ns = dsd_realtime_mono_ns();
+    while (dsd_realtime_mono_ns() - start_ns < 3000ULL * 1000000ULL) {
         rc |= expect_int_eq("automatic-gain replay input level snapshot", rtl_stream_get_input_level(&level), 0);
         if (rc != 0) {
             break;
