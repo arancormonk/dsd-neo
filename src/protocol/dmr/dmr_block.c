@@ -728,7 +728,9 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
         state->dmr_lrrp_source[slot] = f.source;
         state->dmr_lrrp_target[slot] = f.target;
         state->dmr_data_target_is_group[slot] = (uint8_t)(f.gi == 1);
-        state->dmr_data_checked_group[slot] = (uint8_t)(f.gi == 1);
+        // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
+        // says nothing a position may rely on).
+        state->dmr_data_checked_group[slot] = (uint8_t)(crc_flags == 0U && f.gi == 1);
         // The assembly's first fragment: where a position report it carries was heard (spec 2.3 step 3), and the
         // burst its blocks must share (dmr_data_header_binds()).
         dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);

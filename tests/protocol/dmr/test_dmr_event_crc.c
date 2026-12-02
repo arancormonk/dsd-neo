@@ -1638,6 +1638,40 @@ test_mnis_lrrp_ras_header_anonymous(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
+/* A data header's group qualifier counts as checked only when the header's own check passed: under -F a RAS-accepted
+   or failed group header leaves none, and a clean proprietary extension keeps the one its standard header set. */
+static int
+test_checked_group_needs_checked_header(dsd_opts* opts, dsd_state* state) {
+    const uint8_t group_hdr[12] = {0x82, 0x90, 0, 0, 0x64, 0, 0x04, 0x42, 0x82, 0, 0, 0};
+    const uint8_t ext[12] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0, 0, 0, 0, 0};
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 1;
+    state->currentslot = 0;
+    int rc = 0;
+    for (int how = 0; how < 3; ++how) {
+        send_header_as(opts, state, group_hdr, HDR_CHECKED);
+        const uint8_t clean = state->dmr_data_checked_group[0];
+        send_header_as(opts, state, ext, HDR_CHECKED);
+        const uint8_t after_ext = state->dmr_data_checked_group[0];
+        if (how == 0) {
+            if (clean != 1U || after_ext != 1U) {
+                DSD_FPRINTF(stderr, "\nchecked group: clean header %u, after its extension %u\n", clean, after_ext);
+                rc = 1;
+            }
+            continue;
+        }
+        send_header_as(opts, state, group_hdr, how == 1 ? HDR_RAS : HDR_FAILED);
+        if (state->dmr_data_target_is_group[0] != 1U || state->dmr_data_checked_group[0] != 0U) {
+            DSD_FPRINTF(stderr, "\nchecked group after a %s group header: %u (G/I %u)\n", how == 1 ? "RAS" : "failed",
+                        state->dmr_data_checked_group[0], state->dmr_data_target_is_group[0]);
+            rc = 1;
+        }
+    }
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    return rc;
+}
+
 int
 main(void) {
     dsd_opts* opts = calloc(1, sizeof(*opts));
@@ -1793,6 +1827,7 @@ main(void) {
     rc |= test_impossible_padding_gives_no_position(opts, state);
     rc |= test_lrrp_summary_motion(opts, state);
     rc |= test_mnis_lrrp_ras_header_anonymous(opts, state);
+    rc |= test_checked_group_needs_checked_header(opts, state);
     rc |= test_confirmed_127_blocks(opts, state);
     rc |= test_t3_mbc_grant_channel_provenance(opts, state);
     rc |= test_t3_cmove_appended_block(opts, state);
