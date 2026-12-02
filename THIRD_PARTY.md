@@ -10,13 +10,13 @@ not a finding that every component is cleared for redistribution.
 
 ## Vendored Libraries
 
-- **mbelib-neo** (linked vocoder; pinned release 2.6.12, GPL-2.0-or-later project
+- **mbelib-neo** (linked vocoder; pinned release 2.6.13, GPL-2.0-or-later project
   contributions with ISC/pffft-neo components and unresolved ETSI table terms) —
   <https://github.com/arancormonk/mbelib-neo>. Its full installed notices and
   legal records accompany packages in `licenses/mbelib-neo/`. TETRA table
   permission/GPL compatibility and patent questions remain open; do not label
   the entire dependency as cleared GPL code. See its pinned
-  [status](https://github.com/arancormonk/mbelib-neo/blob/v2.6.12/legal/status.md).
+  [status](https://github.com/arancormonk/mbelib-neo/blob/v2.6.13/legal/status.md).
 
 - **ezpwd Reed-Solomon** (`src/third_party/ezpwd`, target `dsd-neo_ezpwd`; Hard Consulting Corporation; vendored from https://github.com/arancormonk/ezpwd-reed-solomon) - GPL-3.0-or-later; `rs_base` is LGPL-2.1-or-later (per upstream notice). LGPL text: `src/third_party/ezpwd/lesser.txt` (installed as `share/doc/dsd-neo/licenses/ezpwd-LGPL-2.1-or-later.txt`).
 - **pffft-neo** (target `dsd-neo_pffft`; arancormonk, derived from PFFFT by Julien Pommier and contributors, based on FFTPACKv4 by Dr Paul Swarztrauber/NCAR) — downloaded from <https://github.com/arancormonk/pffft-neo> at the immutable revision and SHA-256 in `tools/ci-dependency-pins.env`. GPL-2.0-or-later for pffft-neo's contributions, with the inherited BSD-like PFFFT/FFTPACK notices retained. Its README (copyright notice and license grant), GPL text and the inherited PFFFT license are installed as `share/doc/dsd-neo/licenses/pffft-neo-README.md`, `pffft-neo-LICENSE.txt` and `pffft-LICENSE.txt`; its record of every retained notice is `LICENSES/LicenseRef-PFFFT.txt` (installed as `licenses/LicenseRef-PFFFT.txt`), checked at configure time against the pinned source. See `docs/dependencies.md` for offline builds and updates.
