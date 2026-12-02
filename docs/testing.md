@@ -5070,11 +5070,14 @@ formatters with no advice (a defined line, no `: advice`), the unchanged classif
 warning (none for a reading that does not warn). `IO_RTL_RETUNE_PREPARE` (`test_usb_level_gain_control`) drives the
 USB gain fake through automatic gain with and without the digital AGC, test mode, manual and nearest gains, a refused
 gain whose rollback took (the old value stays), a refused test-mode write, a failed rollback and a fresh device's
-failed first change (each a fixed gain). `IO_RTL_USB_SWAP` covers direct sampling with the tuner's automatic gain and
-with the digital AGC, a refused direct-sampling change, the value a stall recovery publishes, and each measured
-block's stamp through the stream's published record. `IO_RTL_TCP_RECONNECT` (`level_gain_control_follows_commands`)
-covers what was sent on the current connection, each failed command (fixed until the reconnect's replay), and a
-reconnect with no gain ever sent. `IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level is a fixed gain;
+failed first change (each a fixed gain). `IO_RTL_USB_SWAP` covers direct sampling on and off with the tuner's
+automatic gain and with the digital AGC (a fixed gain after each change, the expected value again after the next gain
+change), a refused direct-sampling change, the value a stall recovery publishes (direct sampling turned on after the
+gain, then the recovery's replay), and each measured block's stamp through the stream's published record, told apart
+by its sample count. `IO_RTL_TCP_RECONNECT` (`level_gain_control_follows_commands`) covers what was sent on the
+current connection, direct sampling as on USB, each failed command (fixed until the reconnect's replay), and a
+reconnect with no gain ever sent; each block it checks was measured after the change's commit (`updated_ms` against
+the real-time clock read after it). `IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level is a fixed gain;
 `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`, `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML
 tests cover the readers. Each red run (the publication removed, the known-inputs rule removed, the readers back on the
 status alone) fails them.

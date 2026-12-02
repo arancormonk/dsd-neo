@@ -12016,7 +12016,10 @@ Key public headers:
     tuner's automatic gain while automatic and not in direct sampling, else FIXED), stored by
     `rtl_level_gain_control_note()` under the backend's control lock after each gain, test mode and direct sampling
     change, a stall recovery's `rtl_usb_publish_restored()`, and an rtl_tcp handoff publish; `level_inputs_known`
-    keeps it FIXED while a failed change or rollback leaves an input unknown, and while no gain change took. The
+    keeps it FIXED while a failed change or rollback leaves an input unknown, while no gain change took, and after a
+    direct-sampling change until the next gain change (`rtl_level_note_direct_sampling()`: librtlsdr shuts the tuner
+    down or initialises it again, so it holds its own gain state; a stream open, a recovery and a reconnect apply gain
+    after direct sampling). The
     sample path loads it once per block in `rtl_publish_cu8_input_level_moments()`; the stream's seqlock record
     carries it. Over rtl_tcp it describes what was sent on the current connection. Tests: `CORE_INPUT_LEVEL`,
     `IO_RTL_RETUNE_PREPARE`, `IO_RTL_USB_SWAP`, `IO_RTL_TCP_RECONNECT`, `APP_CONTROL_INPUT_LEVEL_VIEW`.

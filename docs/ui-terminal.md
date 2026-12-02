@@ -700,7 +700,10 @@ A reading that does not warn prints its status and readings with no advice after
 `WARNING:` line or toast. Limits: while the digital AGC is on, an overloaded front end is not warned about at all; an
 I/Q replay warns from its samples as before, whatever gain the capture ran; SoapySDR (an RTL-SDR through SoapySDR
 included), Airspy and I/Q stream levels are unchanged. When a change, or its rollback, leaves the dongle's gain state
-unknown, the level counts as a fixed gain until a later change takes.
+unknown, the level counts as a fixed gain until a later change takes; so does a direct-sampling change, since librtlsdr
+shuts the tuner down or initialises it again, until the next gain change. Over rtl_tcp the rule goes by what this
+client sent on the current connection: a server left in test mode or direct sampling by an earlier client is taken to
+be at its defaults.
 
 On a radio input the line follows the receiver's samples, not the decoder: when no samples have arrived for 2 seconds
 (a stalled dongle, an rtl_tcp server that went quiet) or none have arrived yet, it reads `| RF Level: No input` with no
