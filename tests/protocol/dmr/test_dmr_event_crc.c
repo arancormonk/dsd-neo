@@ -121,7 +121,7 @@ send_unknown(dsd_opts* opts, dsd_state* state, int header_ok, int payload_ok, in
 
 static int
 count_location_rows(const char* path) {
-    FILE* file = fopen(path, "rb");
+    FILE* file = dsd_fopen_private(path, "rb");
     if (file == NULL) {
         return -1;
     }
@@ -145,7 +145,7 @@ test_mnis_location_file(dsd_opts* opts, dsd_state* state) {
         return 1;
     }
     if (dsd_close(fd) != 0) {
-        remove(path);
+        dsd_remove_file(path);
         return 1;
     }
     DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", path);
@@ -167,7 +167,7 @@ test_mnis_location_file(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -880,7 +880,7 @@ test_sap3_lrrp_location_rows(dsd_opts* opts, dsd_state* state) {
     opts->lrrp_extra_port_count = 0;
     opts->lrrp_extra_ports[0] = 0;
     opts->dmr_crc_relaxed_default = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1089,7 +1089,7 @@ test_position_origin_across_retune(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1310,7 +1310,7 @@ test_impossible_padding_gives_no_position(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1622,7 +1622,7 @@ mnis_ras_case_default(void) {
 /* Whether a line of a file holds @p needle and, when @p also is not NULL, that too. -1 when it cannot be read. */
 static int
 file_has_line(const char* path, const char* needle, const char* also) {
-    FILE* f = fopen(path, "rb");
+    FILE* f = dsd_fopen_private(path, "rb");
     if (f == NULL) {
         return -1;
     }
@@ -1895,7 +1895,7 @@ test_mnis_lrrp_ras_header_anonymous(dsd_opts* opts, dsd_state* state) {
     opts->dmr_crc_relaxed_default = 0;
     dsd_frame_log_close(opts);
     opts->frame_log_file[0] = '\0';
-    if (remove(loc_path) != 0 || remove(log_path) != 0 || remove(frame_path) != 0) {
+    if (dsd_remove_file(loc_path) != 0 || dsd_remove_file(log_path) != 0 || dsd_remove_file(frame_path) != 0) {
         rc = 1;
     }
     return rc;
@@ -2175,7 +2175,7 @@ main(void) {
     send_udt(opts, state, 1, 0);
     expect_event(state, 1, 1, 1, 1, "HELLO");
 
-    FILE* log = fopen(path, "rb");
+    FILE* log = dsd_fopen_private(path, "rb");
     assert(log);
     char line[4096];
     unsigned marked = 0;
@@ -2197,7 +2197,7 @@ main(void) {
     // its admitted position, so it adds its GPS line (issue #800).
     assert(marked + ras + clean > 0U);
     assert(marked == 11 && ras == 1 && clean == 10 && marked_text == 3);
-    assert(remove(path) == 0);
+    assert(dsd_remove_file(path) == 0);
     opts->event_out_file[0] = '\0';
     test_ras_data_provenance(opts, state);
     test_ras_voice_row();
