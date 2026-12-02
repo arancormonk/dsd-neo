@@ -12,6 +12,8 @@ set -euo pipefail
 ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+# Each case sets the retry budget it asserts; a caller's own settings stay out.
+unset CI_APT_UPDATE_ATTEMPTS CI_APT_UPDATE_BACKOFF_S
 
 cat > "$WORK/apt-get" << 'FAKE'
 #!/usr/bin/env bash

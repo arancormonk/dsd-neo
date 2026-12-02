@@ -808,7 +808,8 @@ expect_credentials_verdict persist_credentials_only pass
 # caught part way through a sync; a bare call in any workflow fails the check.
 for bare in "sudo apt-get update" "apt-get  update -q" "sudo apt-get -qq update" \
   "sudo apt-get -o Acquire::Retries=3 update" "sudo apt update" \
-  "sudo apt-get update && sudo apt-get install -y ripgrep"; do
+  "sudo apt-get update && sudo apt-get install -y ripgrep" \
+  $'sudo apt-get -o Acquire::Retries=3 \\\n            update'; do
   run_credentials_case bare_apt_update << EOF
 on:
   push:

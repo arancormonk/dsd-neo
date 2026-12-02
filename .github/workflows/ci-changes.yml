@@ -59,6 +59,11 @@ jobs:
             tools/ci_apt_update.sh
             sudo apt-get install -y --no-install-recommends ripgrep
           fi
+        # This job has five minutes, so the retries wait 10 s and 20 s at most
+        # instead of the wrapper's default 225 s.
+        env:
+          CI_APT_UPDATE_ATTEMPTS: "3"
+          CI_APT_UPDATE_BACKOFF_S: "10"
       - name: Classify changes
         id: changes
         env:
