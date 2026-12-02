@@ -82,9 +82,17 @@ fake_open_fd(int fd) {
     return g_open_fd_rc.load();
 }
 
+/* Set: the next identity read through the descriptor (the recovery's, on its reopened handle) wedges the dongle and
+ * fails, as a string read that missed its deadline. */
+std::atomic<int> g_identity_wedges{0};
+
 int
 fake_fd_identity(int fd, rtl_usb_identity* out) {
     (void)fd;
+    if (g_identity_wedges.exchange(0) != 0) {
+        rtl_device_test_usb_dongle_wedge(1);
+        return -EIO;
+    }
     out->vid = 0x0bda;
     out->pid = 0x2838;
     DSD_SNPRINTF(out->manufacturer, sizeof out->manufacturer, "%s", "Realtek");
@@ -872,6 +880,76 @@ test_retirement_inside_the_owed_clear_keeps_the_reset(void) {
     rig_close(r);
 }
 
+/* Once the wedge is recorded, every control is refused at admission with the receiver's timeout, before a cached value
+ * could answer (the PPM correction it holds already) and before anything reaches the dongle. */
+void
+test_wedged_receiver_takes_no_control(void) {
+    rig r;
+    rig_open(r);
+    wait_until([&] { return swap_state(r).reader_running != 0; });
+    r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
+    assert(rtl_device_set_frequency(r.dev, 852000000U) == -ETIMEDOUT);
+    expect_receiver_ending(-ETIMEDOUT);
+    const int ops = r.dongle->op_count;
+    const int refused = r.dongle->calls_while_wedged;
+    assert(rtl_device_set_ppm(r.dev, 0) == -ETIMEDOUT);
+    assert(rtl_device_set_frequency(r.dev, 853000000U) == -ETIMEDOUT);
+    assert(rtl_device_set_sample_rate(r.dev, 2048000U) == -ETIMEDOUT);
+    assert(rtl_device_set_gain(r.dev, 240) == -ETIMEDOUT);
+    assert(rtl_device_set_tuner_bandwidth(r.dev, 0U) == -ETIMEDOUT);
+    assert(rtl_device_set_xtal_freq(r.dev, 28800000U, 0U) == -ETIMEDOUT);
+    assert(rtl_device_set_if_gain(r.dev, 1, 60) == -ETIMEDOUT);
+    assert(rtl_device_set_testmode(r.dev, 0) == -ETIMEDOUT);
+    assert(rtl_device_reset_buffer(r.dev) == -ETIMEDOUT);
+    assert(r.dongle->op_count == ops && r.dongle->calls_while_wedged == refused);
+    expect_one_wedge_line("a control did not complete");
+    rig_close(r);
+}
+
+/* A control whose own SDK call meets the wedge answers the receiver's timeout, not a warning and -1: the crystal and
+ * the IF gain, which write once with no retry loop. */
+void
+test_control_meeting_the_wedge_times_out(void) {
+    const int ops[] = {RTL_TEST_DONGLE_XTAL, RTL_TEST_DONGLE_IF_GAIN};
+    for (const int op : ops) {
+        rig r;
+        rig_open(r, 0);
+        r.dongle->wedge_on_op = op + 1;
+        const int rc = op == RTL_TEST_DONGLE_XTAL ? rtl_device_set_xtal_freq(r.dev, 28800000U, 0U)
+                                                  : rtl_device_set_if_gain(r.dev, 1, 60);
+        assert(rc == -ETIMEDOUT);
+        expect_one_wedge_line("a control did not complete");
+        rig_close(r);
+    }
+}
+
+/* A stall recovery whose reopened handle meets the wedge in its replay (the frequency it writes back) or in its identity
+ * read: the recovery fails with the receiver's timeout, not a generic -EIO, and the session ends as the wedge's. */
+void
+test_recovery_meeting_the_wedge_times_out(void) {
+    rtl_device_test_set_progress_limit_ms(kStallLimitMs);
+    for (int in_identity = 0; in_identity < 2; ++in_identity) {
+        rig r;
+        rig_open(r);
+        wait_until([&] { return r.posted.count.load() >= 1; });
+        assert(rtl_device_usb_recovery_take(r.dev) == 1);
+        if (in_identity) {
+            g_identity_wedges.store(1);
+        } else {
+            r.dongle->wedge_on_op = RTL_TEST_DONGLE_FREQ + 1;
+        }
+        char why[256] = "";
+        const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
+        assert(rc == -ETIMEDOUT && strstr(why, kWedgeLine) != nullptr);
+        rtl_device_usb_recovery_finish(r.dev, rc, why);
+        expect_receiver_ending(-ETIMEDOUT);
+        expect_one_wedge_line("its handle was closed");
+        g_identity_wedges.store(0);
+        rig_close(r);
+    }
+    rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
+}
+
 /* A stall whose recovery finds the receiver wedged: the old handle is closed as it is, and the dongle is neither reset
  * nor reopened in place; the recovery fails and the session ends, with the one wedge line only. */
 void
@@ -1144,8 +1222,11 @@ main(void) {
     test_user_stop_finds_a_wedge();
     test_bulk_wedge_ends_the_session();
     test_control_wedge_ends_the_session();
+    test_wedged_receiver_takes_no_control();
+    test_control_meeting_the_wedge_times_out();
     test_retirement_inside_the_owed_clear_keeps_the_reset();
     test_wedge_is_never_recovered_in_place();
+    test_recovery_meeting_the_wedge_times_out();
     test_open_serial_check_wedge();
     test_serial_mismatch_close_wedge();
     test_preopened_serial_refusal_close_wedge();
