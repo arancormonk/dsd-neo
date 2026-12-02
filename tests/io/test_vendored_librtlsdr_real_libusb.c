@@ -356,12 +356,16 @@ stop_parked_stream(const char* name, rtlsdr_dev_t* dev) {
     const int reaped = tb_get_counts().reaped;
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, tb_complete_one_bulk(), "one transfer completes");
+    /* The reader may start its next pass at once, so the two are seen together, once. */
     const long long deadline = now_ms() + kWaitMs;
-    while ((tb_get_counts().reaped == reaped || tb_passes_under_way() > 0) && now_ms() < deadline) {
-        dsd_sleep_us(500);
+    int returned = 0;
+    while (!returned && now_ms() < deadline) {
+        returned = tb_get_counts().reaped > reaped && tb_passes_under_way() == 0;
+        if (!returned) {
+            dsd_sleep_us(500);
+        }
     }
-    expect(name, tb_get_counts().reaped > reaped, "the reader took that completion");
-    expect(name, tb_passes_under_way() == 0, "and its event pass returned");
+    expect(name, returned, "the reader took that completion, and its event pass returned");
 }
 
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
