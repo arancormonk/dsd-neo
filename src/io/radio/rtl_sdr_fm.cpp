@@ -2510,8 +2510,15 @@ rollback_requested_ppm_if_latest(dsd_opts* opts, int applied_ppm, uint32_t faile
     return 1;
 }
 
+/* A PPM correction request the device refused (@p rc): published as rejected, which rolls the requested value back to
+ * the applied one (sync_requested_ppm_after_failed_apply()). Not for a write a stop or a retired receiver ended
+ * (#963): the session stopped, the user's correction was not refused, and nothing is published. Every path that
+ * applies a correction (a manual retune, a correction alone, the stream's open) reports through here. */
 static void
 note_failed_ppm_request(int requested_ppm, uint32_t request_id, int applied_ppm, int rc) {
+    if (capture_control_ended(rc)) {
+        return;
+    }
     controller.failed_ppm_error.store(requested_ppm, std::memory_order_release);
     controller.failed_ppm_request_seq.store(request_id, std::memory_order_release);
     controller.ppm_apply_failure_pending.store(1, std::memory_order_release);
@@ -6455,6 +6462,17 @@ apply_capture_settings(uint32_t center_freq_hz, int ppm_error,
     int ppm_rc = apply_ppm_setting(ppm_error);
     if (out_ppm_rc) {
         *out_ppm_rc = ppm_rc;
+    }
+    /* A correction a stop or a retired receiver ended is terminal for the retune (#963): returned before the mute is
+       armed or the capture planned and programmed. */
+    if (capture_control_ended(ppm_rc)) {
+        if (out_hardware_changed) {
+            *out_hardware_changed = 0;
+        }
+        if (out_refusal) {
+            *out_refusal = kCaptureRefusalNone;
+        }
+        return ppm_rc;
     }
     controller_arm_retune_mute("program", 0);
     return program_capture_frequency_and_rate(center_freq_hz, restore_on_frequency_failure, out_hardware_changed,
@@ -14899,11 +14917,22 @@ test_capture_session_manual_retune(uint32_t center_hz, int ppm_error, int* out_c
     int ppm_rc = 0;
     int reconfigured = 0;
     int refused = 0;
+    const int applied_ppm = load_dongle_ppm_error();
     const int rc =
         controller_apply_reconfigure(&controller, center_hz, ppm_error, NULL, &ppm_rc, &reconfigured, &refused);
     *out_completion = controller_manual_retune_completion_result(
         rc, reconfigured, refused, center_hz, controller.last_applied_freq_hz.load(std::memory_order_acquire));
+    /* As controller_process_manual_retune() publishes a correction the retune carried and the device refused. */
+    if (ppm_error != applied_ppm && ppm_rc != 0) {
+        note_failed_ppm_request(ppm_error, 1U, applied_ppm, ppm_rc);
+    }
     return rc;
+}
+
+/* Whether a rejected PPM correction request was published since the last call (note_failed_ppm_request()); takes it. */
+extern "C" int
+rtl_stream_test_take_rejected_ppm_request(void) {
+    return controller.ppm_apply_failure_pending.exchange(0, std::memory_order_acq_rel);
 }
 
 extern "C" int

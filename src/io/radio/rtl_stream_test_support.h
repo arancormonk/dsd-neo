@@ -733,6 +733,10 @@ void rtl_stream_test_demod_took_input(size_t floats);
 
 /* Run one step; @p out (optional) holds the capture after it, with its rc. Returns -1 with no session, else 0. */
 int rtl_stream_test_capture_session_step(int step, uint32_t center_hz, int value, rtl_stream_test_capture_result* out);
+/* Whether a rejected PPM correction request was published (the controller's failed-apply notice, which rolls the
+ * requested value back) since the last call; takes it. A session's RTL_STREAM_TEST_CAPTURE_MANUAL_RETUNE_PPM publishes
+ * a refused correction as the controller's manual retune does. */
+int rtl_stream_test_take_rejected_ppm_request(void);
 /* Open the session's I/Q capture as a stream start does (stream_open_capture_writer(), @p opts naming it), attached to
  * the session's device; returns the writer, NULL when it did not open. A producer's samples are the caller's to submit
  * (dsd_iq_capture_submit()); the session's retunes record their events as the stream's do (issue #806 X9). */
