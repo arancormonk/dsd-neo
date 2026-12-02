@@ -809,7 +809,7 @@ expect_credentials_verdict persist_credentials_only pass
 for bare in "sudo apt-get update" "apt-get  update -q" "sudo apt-get -qq update" \
   "sudo apt-get -o Acquire::Retries=3 update" "sudo apt update" \
   "sudo apt-get update && sudo apt-get install -y ripgrep" \
-  $'sudo apt-get -o Acquire::Retries=3 \\\n            update'; do
+  $'sudo apt-get -o Acquire::Retries=3 \\\n            update' $'sudo apt-get\\\n            update'; do
   run_credentials_case bare_apt_update << EOF
 on:
   push:
