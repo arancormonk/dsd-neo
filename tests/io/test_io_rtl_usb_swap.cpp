@@ -768,7 +768,7 @@ test_level_digital_agc_ignores_direct_sampling(void) {
     assert(rtl_device_set_gain(r.dev, 190) == 0);
     dsd_input_level_snapshot published{};
     assert(rtl_stream_test_input_level_read(&published) == 1);
-    assert(published.sample_count == 2U * 1003U && published.digital_agc == 1U);
+    assert(published.sample_count == 2006U && published.digital_agc == 1U); /* block 1003's I and Q values */
     assert(delivered_digital_agc(r, 1004U) == 0);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
     assert(delivered_digital_agc(r, 1005U) == 0);
