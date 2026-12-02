@@ -66,6 +66,12 @@ static int shared_cas(shared_int* value, int expected, int desired)
 	return InterlockedCompareExchange(value, desired, expected) == expected;
 }
 
+/* The value found: expected when the swap happened. */
+static int shared_cas_seen(shared_int* value, int expected, int desired)
+{
+	return (int)InterlockedCompareExchange(value, desired, expected);
+}
+
 typedef volatile LONGLONG shared_ll;
 
 static long long shared_ll_add(shared_ll* value, long long delta)
@@ -94,6 +100,13 @@ static void shared_add(shared_int* value, int delta)
 static int shared_cas(shared_int* value, int expected, int desired)
 {
 	return atomic_compare_exchange_strong(value, &expected, desired);
+}
+
+/* The value found: expected when the swap happened. */
+static int shared_cas_seen(shared_int* value, int expected, int desired)
+{
+	(void)atomic_compare_exchange_strong(value, &expected, desired);
+	return expected;
 }
 
 typedef atomic_llong shared_ll;
@@ -126,6 +139,12 @@ static long long shared_ll_add(shared_ll* value, long long delta)
  * as wedged: the limit of this bound. */
 #ifndef AIRSPY_DRAIN_LATE_MS
 #define AIRSPY_DRAIN_LATE_MS 500
+#endif
+
+/* Runs where a call was refused the teardown, before it returns; empty
+ * unless a test holds the call there. */
+#ifndef AIRSPY_TEARDOWN_REFUSED
+#define AIRSPY_TEARDOWN_REFUSED()
 #endif
 
 /* milliseconds on a monotonic clock */
@@ -228,9 +247,10 @@ typedef struct airspy_device
 	struct airspy_device* kept_next;
 	/* the consumer thread has finished (set by it, last) */
 	shared_int consumer_done;
-	/* a stop, close, start, packing change or filter change from outside
-	 * the stream's threads owns the threads' teardown and the transfers
-	 * now: another one meanwhile answers AIRSPY_ERROR_BUSY */
+	/* TEARDOWN_OWNED: a stop, close, start, packing change or filter
+	 * change from outside the stream's threads owns the threads' teardown
+	 * and the transfers now, and another one meanwhile answers
+	 * AIRSPY_ERROR_BUSY; TEARDOWN_WEDGED: the device is known wedged */
 	shared_int teardown_owner;
 	uint32_t dropped_buffers;
 	uint32_t dropped_buffers_queue[RAW_BUFFER_COUNT];
@@ -263,6 +283,28 @@ uint8_t airspy_sensitivity_vga_gains[GAIN_COUNT] = { 13, 12, 11, 10, 9, 8, 7, 6,
 uint8_t airspy_sensitivity_mixer_gains[GAIN_COUNT] = { 12, 12, 12, 12, 11, 10, 10, 9, 9, 8, 7, 4, 4, 4, 3, 2, 2, 1, 0, 0, 0, 0 };
 uint8_t airspy_sensitivity_lna_gains[GAIN_COUNT] = { 14, 14, 14, 14, 14, 14, 14, 14, 14, 13, 12, 12, 9, 9, 8, 7, 6, 5, 3, 2, 1, 0 };
 
+#define TEARDOWN_OWNED 1
+#define TEARDOWN_WEDGED 2
+
+/* Mark the device wedged, in the teardown word too, where a call refused
+ * the teardown reads it without touching the device again. */
+static void mark_wedged(airspy_device_t* device)
+{
+	int seen = shared_load(&device->teardown_owner);
+	int found;
+
+	shared_store(&device->wedged, 1);
+	while ((seen & TEARDOWN_WEDGED) == 0)
+	{
+		found = shared_cas_seen(&device->teardown_owner, seen, seen | TEARDOWN_WEDGED);
+		if (found == seen)
+		{
+			break;
+		}
+		seen = found;
+	}
+}
+
 static int device_wedged(airspy_device_t* device)
 {
 	if (shared_load(&device->wedged))
@@ -273,7 +315,7 @@ static int device_wedged(airspy_device_t* device)
 	/* a control transfer that missed its deadline retired the handle */
 	if (device->usb_device != NULL && libusb_device_handle_retired(device->usb_device))
 	{
-		shared_store(&device->wedged, 1);
+		mark_wedged(device);
 		return 1;
 	}
 #endif
@@ -327,7 +369,7 @@ static void airspy_keep(airspy_device_t* device, const char* where)
 	unsigned long long bytes;
 	size_t sample_count;
 
-	shared_store(&device->wedged, 1);
+	mark_wedged(device);
 #ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
 	if (device->usb_device != NULL)
 	{
@@ -618,21 +660,50 @@ static int on_io_thread(airspy_device_t* device)
 static int device_wedged(airspy_device_t* device);
 
 /* Take the teardown for this call, or the answer for a caller that cannot
- * have it, the wedge in preference, else busy: another caller owns it, or
- * this call runs on the stream's own threads, which never own it (a reap
- * there would join the calling thread). */
+ * have it, the wedge in preference, else busy. On the stream's own threads,
+ * which never own it (a reap there would join the calling thread), the
+ * device is still there: a teardown from another thread joins them before
+ * it frees anything. A call refused because another caller owns it answers
+ * from the word it found alone and touches the device no more, since that
+ * owner may be a close that frees it; the wedge is then the one the word
+ * holds. */
 static int take_teardown(airspy_device_t* device)
 {
-	if (!on_io_thread(device) && shared_cas(&device->teardown_owner, 0, 1))
+	int seen;
+	int found;
+
+	if (on_io_thread(device))
 	{
-		return AIRSPY_SUCCESS;
+		return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_ERROR_BUSY;
 	}
-	return device_wedged(device) ? AIRSPY_ERROR_WEDGED : AIRSPY_ERROR_BUSY;
+	seen = shared_load(&device->teardown_owner);
+	while ((seen & TEARDOWN_OWNED) == 0)
+	{
+		found = shared_cas_seen(&device->teardown_owner, seen, seen | TEARDOWN_OWNED);
+		if (found == seen)
+		{
+			return AIRSPY_SUCCESS;
+		}
+		seen = found;
+	}
+	AIRSPY_TEARDOWN_REFUSED();
+	return (seen & TEARDOWN_WEDGED) ? AIRSPY_ERROR_WEDGED : AIRSPY_ERROR_BUSY;
 }
 
 static void give_teardown(airspy_device_t* device)
 {
-	shared_store(&device->teardown_owner, 0);
+	int seen = shared_load(&device->teardown_owner);
+	int found;
+
+	for (;;)
+	{
+		found = shared_cas_seen(&device->teardown_owner, seen, seen & ~TEARDOWN_OWNED);
+		if (found == seen)
+		{
+			return;
+		}
+		seen = found;
+	}
 }
 
 static int stop_rx_owned(airspy_device_t* device);

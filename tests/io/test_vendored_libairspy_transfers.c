@@ -216,6 +216,34 @@ test_pthread_attr_destroy(pthread_attr_t* attr) {
     return pthread_attr_destroy(attr);
 }
 
+/* Holds for the close-wins case (close_wins_teardown): a request to switch the receiver off waits while
+ * g_hold_receiver_off is set, and a call refused the teardown waits at AIRSPY_TEARDOWN_REFUSED() while
+ * g_hold_refused is set, each until released. */
+static pthread_mutex_t g_hold_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_hold_cv = PTHREAD_COND_INITIALIZER;
+static int g_hold_receiver_off;
+static int g_receiver_off_held;
+static int g_hold_refused;
+static int g_refused_held;
+
+static void
+hold_here(const int* hold, int* held) {
+    pthread_mutex_lock(&g_hold_mu);
+    if (*hold) {
+        *held = 1;
+        pthread_cond_broadcast(&g_hold_cv);
+        while (*hold) {
+            pthread_cond_wait(&g_hold_cv, &g_hold_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_hold_mu);
+}
+
+static void
+test_teardown_refused(void) {
+    hold_here(&g_hold_refused, &g_refused_held);
+}
+
 /* The library source, with its heap calls and thread starts routed through the accounting above. It keeps upstream
  * style, so only the warnings it raises under the project's flags are silenced, and only for it. */
 /* The drain's deadline, kept short so a lost completion ends a case in about a second and a half. It counts from the
@@ -224,6 +252,7 @@ test_pthread_attr_destroy(pthread_attr_t* attr) {
 #define AIRSPY_DRAIN_TIMEOUT_MS 1500
 /* and the late window past it, kept short too */
 #define AIRSPY_DRAIN_LATE_MS    100
+#define AIRSPY_TEARDOWN_REFUSED test_teardown_refused
 #define malloc                  test_malloc
 #define calloc                  test_calloc
 #define free                    test_free
@@ -506,6 +535,9 @@ libusb_control_transfer(libusb_device_handle* dev_handle, uint8_t bmRequestType,
     count_usb_call();
     if ((bmRequestType & LIBUSB_ENDPOINT_IN) == 0) {
         if (bRequest == AIRSPY_RECEIVER_MODE) {
+            if (wValue == RECEIVER_MODE_OFF) {
+                hold_here(&g_hold_receiver_off, &g_receiver_off_held);
+            }
             pthread_mutex_lock(&g_mu);
             const int fail = g_fail_receiver_off && wValue == RECEIVER_MODE_OFF;
             if (!fail) {
@@ -852,9 +884,16 @@ stream_run(const char* name, airspy_device_t* dev, const char* what) {
 
 /* Closes the device and checks what every case needs: nothing freed while libusb owned it, nothing left in flight, no
  * busy resubmission, and every block released. Then drops whatever the case left, so the next one starts clean. */
+static void finish_case(const char* name);
+
 static void
 close_case(const char* name, airspy_device_t* dev) {
     (void)airspy_close(dev);
+    finish_case(name);
+}
+
+static void
+finish_case(const char* name) {
     expect(name, read_counter(&g_queued) == 0, "no transfer in flight after close");
     expect(name, read_counter(&g_early_transfer_frees) == 0, "no transfer freed before its callback");
     expect(name, read_counter(&g_early_buffer_frees) == 0, "no buffer freed before its transfer's callback");
@@ -872,6 +911,96 @@ close_case(const char* name, airspy_device_t* dev) {
     }
     g_live_count = 0;
     pthread_mutex_unlock(&g_mu);
+}
+
+/* ---- a close that wins the teardown ---- */
+
+static const float kRefusedFloatKernel[3] = {0.25f, 0.5f, 0.25f};
+static const int16_t kRefusedInt16Kernel[3] = {8192, 16384, 8192};
+
+enum refused_call { kRefusedStop, kRefusedStart, kRefusedPacking, kRefusedFloat, kRefusedInt16, kRefusedCalls };
+
+struct teardown_call {
+    airspy_device_t* dev;
+    int which; /* enum refused_call; -1: close */
+    int rc;
+};
+
+static void*
+teardown_call_main(void* arg) {
+    struct teardown_call* call = arg;
+    switch (call->which) {
+        case kRefusedStop: call->rc = airspy_stop_rx(call->dev); break;
+        case kRefusedStart: call->rc = airspy_start_rx(call->dev, on_samples, NULL); break;
+        case kRefusedPacking: call->rc = airspy_set_packing(call->dev, 1); break;
+        case kRefusedFloat: call->rc = airspy_set_conversion_filter_float32(call->dev, kRefusedFloatKernel, 3); break;
+        case kRefusedInt16: call->rc = airspy_set_conversion_filter_int16(call->dev, kRefusedInt16Kernel, 3); break;
+        default: call->rc = airspy_close(call->dev); break;
+    }
+    return NULL;
+}
+
+/* Waits until *flag is set; 0 after kWaitMs. */
+static int
+wait_held(const int* flag) {
+    const long long deadline = now_ms() + kWaitMs;
+    pthread_mutex_lock(&g_hold_mu);
+    int held = *flag;
+    pthread_mutex_unlock(&g_hold_mu);
+    while (!held && now_ms() < deadline) {
+        sleep_us(1000);
+        pthread_mutex_lock(&g_hold_mu);
+        held = *flag;
+        pthread_mutex_unlock(&g_hold_mu);
+    }
+    return held;
+}
+
+static void
+release_hold(int* hold) {
+    pthread_mutex_lock(&g_hold_mu);
+    *hold = 0;
+    pthread_cond_broadcast(&g_hold_cv);
+    pthread_mutex_unlock(&g_hold_mu);
+}
+
+/* A close of a healthy device owns the teardown (held in its receiver-off request) when a stop, a start, a packing
+ * change or a filter change is refused it; that call is held right after the refusal while the close finishes and
+ * frees the device. The refused call must then answer AIRSPY_ERROR_BUSY from its admission alone, without touching the
+ * freed device (the address sanitizer reports any read). */
+static void
+close_wins_teardown(int which) {
+    static const char* const kNames[kRefusedCalls] = {
+        "close_wins_teardown (stop)",         "close_wins_teardown (start)",        "close_wins_teardown (packing)",
+        "close_wins_teardown (float filter)", "close_wins_teardown (int16 filter)",
+    };
+    const char* name = kNames[which];
+    airspy_device_t* dev = open_case(name);
+    pthread_mutex_lock(&g_hold_mu);
+    g_hold_receiver_off = 1;
+    g_receiver_off_held = 0;
+    g_hold_refused = 1;
+    g_refused_held = 0;
+    pthread_mutex_unlock(&g_hold_mu);
+    struct teardown_call close_call = {dev, -1, 1};
+    pthread_t closer;
+    if (pthread_create(&closer, NULL, teardown_call_main, &close_call) != 0) {
+        abort();
+    }
+    expect(name, wait_held(&g_receiver_off_held), "the close owns the teardown, held in its receiver-off request");
+    struct teardown_call refused = {dev, which, 1};
+    pthread_t caller;
+    if (pthread_create(&caller, NULL, teardown_call_main, &refused) != 0) {
+        abort();
+    }
+    expect(name, wait_held(&g_refused_held), "the other call is refused the teardown and held there");
+    release_hold(&g_hold_receiver_off);
+    (void)pthread_join(closer, NULL);
+    expect(name, close_call.rc == AIRSPY_SUCCESS, "the close frees the device");
+    release_hold(&g_hold_refused);
+    (void)pthread_join(caller, NULL);
+    expect(name, refused.rc == AIRSPY_ERROR_BUSY, "the refused call answers AIRSPY_ERROR_BUSY");
+    finish_case(name);
 }
 
 /* A stop while streaming: every transfer is in flight, and each comes back only as cancelled, 50 ms after its cancel.
@@ -1328,6 +1457,9 @@ main(void) {
     ended_stream_with_lost_completion(0);
     ended_stream_with_lost_completion(1);
     partial_start_with_lost_completion();
+    for (int which = 0; which < kRefusedCalls; ++which) {
+        close_wins_teardown(which);
+    }
 #ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
     const int retiring_libusb = 1;
 #else
