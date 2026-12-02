@@ -12348,17 +12348,25 @@ Key public headers:
     failure (`capture_rate_write_failed()`). A start that fails after the open, before any reader or monitor runs, on a
     receiver that retired reports the input failure itself (`stream_report_wedged_receiver()`,
     `rtl_device_receiver_wedged()`), and so does an Airspy start that, or whose cleanup stop, finds the device retired
-    (`airspy_source_start()`, which then reports and returns `-ETIMEDOUT`, the start's own error left in the log). A
-    stall recovery's replay onto the reopened handle runs marked (`t_rtl_usb_replaying`), so a stop that latches inside
-    one of its controls ends that control's retries and compound steps too, and the replay returns `-ECANCELED`. The
-    descriptor contract (the vendored libusb patch): libusb wraps a usbfs descriptor in one context at a time and never
-    wraps a retired handle's descriptor in another, which the app relies on and enforces. Every wrap goes through a take
-    of the published slot (`rtl_preopened_fd_take()`, `take_fd()`), which refuses a retired publish, or through the
-    stall recovery's reopen, which never runs for a wedged receiver; the host publishes a new connection instead
-    (`replaceRetired()`). The USB reader applies its scheduling roles on its own thread (`rtl_usb_reader_apply_role()`):
-    `DONGLE` at its start, then just before `rtlsdr_read_async()`, inside which librtlsdr runs its callbacks, only what
-    `DSD_NEO_RT_PRIO_USB` / `DSD_NEO_CPU_USB` configure (`maybe_apply_thread_role_overrides()`), every reader thread, a
-    restarted one too. Test seams: the fake dongle's wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`),
+    (`airspy_source_start()`, which then reports and returns `-ETIMEDOUT`, the start's own error left in the log), and
+    an Airspy configuration after a good open that met the wedge (`airspy_source_open()`: the open's own latch keeps the
+    open's result). `rtl_device_start_async()` refuses a receiver whose wedge is recorded with `-ETIMEDOUT`, under the
+    lifecycle lock, before an earlier stop's latch is cleared or any thread starts; the stream open's FIFO reset that
+    ends that way fails the start before the capture writer opens (`stream_open_start_io_pipeline()`). A PPM correction
+    that a stop or a retirement ends is terminal before the capture is programmed (`apply_capture_settings()`) and never
+    published as a rejected request (`note_failed_ppm_request()`, every path). `airspy_source_close()` refuses a close
+    from the source's own sample callback before it releases anything, and keeps the device and its descriptor when
+    libairspy's close answers `AIRSPY_ERROR_BUSY`; no caller closes from there. A stall recovery's replay onto the
+    reopened handle runs marked (`t_rtl_usb_replaying`), so a stop that latches inside one of its controls ends that
+    control's retries and compound steps too, and the replay returns `-ECANCELED`. The descriptor contract (the vendored
+    libusb patch): libusb wraps a usbfs descriptor in one context at a time and never wraps a retired handle's
+    descriptor in another, which the app relies on and enforces. Every wrap goes through a take of the published slot
+    (`rtl_preopened_fd_take()`, `take_fd()`), which refuses a retired publish, or through the stall recovery's reopen,
+    which never runs for a wedged receiver; the host publishes a new connection instead (`replaceRetired()`). The USB
+    reader applies its scheduling roles on its own thread (`rtl_usb_reader_apply_role()`): `DONGLE` at its start, then
+    just before `rtlsdr_read_async()`, inside which librtlsdr runs its callbacks, only what `DSD_NEO_RT_PRIO_USB` /
+    `DSD_NEO_CPU_USB` configure (`maybe_apply_thread_role_overrides()`), every reader thread, a restarted one too. Test
+    seams: the fake dongle's wedge (`rtl_device_test_usb_dongle_wedge()`, `wedge_on_op`),
     `rtl_device_test_set_reader_role_hook()`, the Airspy SDK double's `wedge_at` / `wedged` and the host fd build
     (`AIRSPY_SOURCE_TEST_OPEN_FD`). Tests: `IO_RTL_USB_WEDGE`, `IO_AIRSPY_SOURCE_WEDGE_SERIAL`,
     `IO_AIRSPY_SOURCE_WEDGE_FD` (both with `test_retired_descriptor_is_never_wrapped_again`), `IO_RTL_CAPTURE_WRITES`
