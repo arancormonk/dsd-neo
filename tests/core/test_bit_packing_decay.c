@@ -9,8 +9,9 @@
  * The array convenience macros take both capacities from sizeof(), which is only
  * meaningful for an array operand. If a pointer slipped through, sizeof() would
  * silently yield the pointer width and the clamp would be wrong in the dangerous
- * direction, so DSD_MUST_BE_ARRAY() turns that into a compile error. CTest builds
- * this target with WILL_FAIL set; a successful build means the guard regressed.
+ * direction, so DSD_MUST_BE_ARRAY() turns that into a compile error. CTest runs the
+ * compiler on this file and passes only on that error's diagnostic (the guard's
+ * bit-field name); anything else, a successful build included, fails the test.
  */
 
 #include <dsd-neo/core/bit_packing.h>

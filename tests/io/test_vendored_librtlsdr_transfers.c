@@ -1320,6 +1320,9 @@ string_reads_case(void) {
         dev.devh = (libusb_device_handle*)(void*)&fake_handle;
         g_dev = &dev;
         pthread_mutex_lock(&g_mu);
+        /* This case runs no run_case(), which resets the libusb stand-ins: an earlier case's retired handle
+         * (second_reader_after_wedge(), whose libusb answer the wedge query reads) must not carry over. */
+        g_handle_retired = 0;
         g_string_reads = 0;
         g_wedge_at_first_string = wedge;
         pthread_mutex_unlock(&g_mu);

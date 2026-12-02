@@ -10069,8 +10069,21 @@ target_link_libraries(
 )
 add_test(NAME BIT_PACKING_BOUNDS COMMAND dsd-neo_test_bit_packing_bounds)
 
+# The C compiler as a command for tests that run it directly. With CC="ccache clang" (the macOS and Linux CI
+# jobs), CMake records the wrapper as CMAKE_C_COMPILER and the real compiler in CMAKE_C_COMPILER_ARG1; the
+# wrapper alone takes a compiler option for its own and stops before anything is compiled.
+set(_dsd_test_c_compiler "${CMAKE_C_COMPILER}")
+if(CMAKE_C_COMPILER_ARG1)
+    separate_arguments(
+        _dsd_test_c_compiler_arg1
+        NATIVE_COMMAND
+        "${CMAKE_C_COMPILER_ARG1}"
+    )
+    list(APPEND _dsd_test_c_compiler ${_dsd_test_c_compiler_arg1})
+endif()
+
 # Negative compile test: the array macros must reject a decayed pointer. The
-# target is excluded from the default build and CTest asserts the build fails.
+# test passes only on the guard's own diagnostic, so a compiler that never ran cannot pass it.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     # Invoked as a bare compiler command rather than a CMake target: a target would put
     # a deliberately uncompilable file into compile_commands.json, where clang-tidy and
@@ -10078,13 +10091,13 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     add_test(
         NAME BIT_PACKING_ARRAY_MACRO_REJECTS_POINTER
         COMMAND
-            ${CMAKE_C_COMPILER} -std=c11 -I${PROJECT_SOURCE_DIR}/include -c
+            ${_dsd_test_c_compiler} -std=c11 -I${PROJECT_SOURCE_DIR}/include -c
             ${CMAKE_CURRENT_SOURCE_DIR}/core/test_bit_packing_decay.c -o
             ${CMAKE_CURRENT_BINARY_DIR}/bit_packing_decay.o
     )
     set_tests_properties(
         BIT_PACKING_ARRAY_MACRO_REJECTS_POINTER
-        PROPERTIES WILL_FAIL TRUE
+        PROPERTIES PASS_REGULAR_EXPRESSION "dsd_argument_is_not_an_array"
     )
 endif()
 
@@ -22662,7 +22675,7 @@ if(_dsd_neo_usb_test_threads)
         add_test(
             NAME STOCK_LIBUSB_HIDES_RETIREMENT
             COMMAND
-                ${CMAKE_C_COMPILER} -fsyntax-only
+                ${_dsd_test_c_compiler} -fsyntax-only
                 -DDSD_TEST_STOCK_PROBE_UNGUARDED -isystem
                 "${CMAKE_CURRENT_SOURCE_DIR}/io/stock_libusb" -isystem
                 "${PROJECT_SOURCE_DIR}/android/third_party/libusb/libusb"
