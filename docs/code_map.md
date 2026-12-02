@@ -12015,16 +12015,17 @@ Key public headers:
     under the backend's control lock as `known && digital_agc_wanted && !testmode_on`, where `level_register19_known`
     says whether demodulator register 0x19 on the current handle or connection holds what the record says: only after
     a write of it by this process took there. USB: a gain change (`rtl_usb_effective_note_gain()`, known while
-    `gain_took && !gain_state_unknown`), a test-mode write that took (not while the gain state is unknown), a stall
-    recovery whose replay wrote the register (`rtl_usb_publish_restored()`). rtl_tcp: a gain or test-mode unit (each
+    `gain_took && !gain_state_unknown`), a test-mode write that was attempted (known when it took, whatever the
+    tuner's gain state; one a stop or a wedge ended before its first attempt leaves the flag as it was), a stall
+    recovery whose replay wrote the register (`rtl_usb_publish_restored()`); `rtl_usb_retire_handle()` clears it. rtl_tcp: a gain or test-mode unit (each
     carries `0x08` or `0x07`) committed on the published connection; a reconnect's replay notes what its unit carried
     as it was built (`rtl_tcp_send_replay()`), never a reread of the record; `rtl_tcp_unpublish_locked()` clears the
     flag, so a unit failing on the published connection reads 0 until the replay, and a setter whose connection was
     already replaced leaves the replacement's flag alone. The reader starts on a recovered handle, or is released
     onto a replacement connection, only after the flag for it is stored. Direct sampling and the tuner's automatic
     gain alone are not inputs (librtlsdr's direct-sampling code never writes register 0x19). The sample path loads
-    the flag once per block in `rtl_publish_cu8_input_level_moments()`, so blocks in flight when it changes can carry
-    the other value; the stream's seqlock record carries it. Limits (user-facing in `docs/ui-terminal.md` "Input Level
+    the flag once per block in `rtl_publish_cu8_input_level_moments()`, so blocks in flight, or measured while a gain
+    change is still being applied (the flag moves when the whole change is done), can carry the other value; the stream's seqlock record carries it. Limits (user-facing in `docs/ui-terminal.md` "Input Level
     Health"): an overloaded front end is not warned about while the digital AGC is on, and a level can read HOT or
     CLIP with no advice; `DSD_NEO_RTL_AGC=0` warns as a fixed gain does; over rtl_tcp the flag describes what this
     client sent on the current connection (the server acknowledges nothing, and one left in another mode by an earlier

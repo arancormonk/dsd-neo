@@ -5071,17 +5071,21 @@ through the runtime log tap (no `RF Level` line for a reading that does not warn
 `IO_RTL_RETUNE_PREPARE` (`test_usb_level_digital_agc`) drives the USB gain fake through a fresh device, automatic gain
 with the digital AGC (1) and with `DSD_NEO_RTL_AGC=0` (0), manual and nearest gains, test mode on and off, a refused
 gain whose rollback took (the value stays), a refused test-mode write (0 until a write takes), a failed rollback, a
-test-mode write while the gain state is unknown (still 0) and a fresh device's failed first change. `IO_RTL_USB_SWAP`
+test-mode write while the gain state is unknown (1, the fake's register holding the digital AGC) and a fresh device's
+failed first change. `IO_RTL_USB_SWAP`
 covers direct sampling on, off and refused (the flag stays as it was), the value a stall recovery publishes from what
-its replay wrote, and each measured block's stamp through the stream's published record, told apart by its sample
-count. `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
+its replay wrote, a failed recovery (0), a test-mode setter ended before its first attempt (the flag stays 1), and each
+measured block's stamp through the stream's published record, told apart by its sample count (the block published
+before a gain change keeps its flag until the next one). `IO_RTL_TCP_RECONNECT` covers what was sent on the current connection (`level_digital_agc_follows_commands`:
 test mode off with no gain ever sent publishes 1, a direct-sampling command changes nothing, each failed unit reads 0
 while the rig holds the replacement's hand-off and the replay's value after, a replay with no register command reads
 0), a setter whose connection was replaced while it was in flight (`level_digital_agc_retired_sender`, the commit hook
 ordering it: the replacement keeps 1), and a replay built with no register command while a retired connection's gain
 setter fails during its send (`level_digital_agc_replay_snapshot`, the send hook ordering it: 0). Each block it checks
-was measured after the change's commit (`updated_ms` against the real-time clock read after it).
-`IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level has no flag; `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`
+was measured after the change's commit (`updated_ms` against the real-time clock read after it), and each check also
+reads what the server received: a register command and the register it leaves, or none.
+`IO_RTL_REPLAY_EOF_AND_CF32` checks a replay's level has no flag, also for a clipping capture recorded under
+automatic gain, which warns; `IO_NET_IQ_STREAM` checks a stream's published level has none and warns; `APP_CONTROL_INPUT_LEVEL_VIEW`, `UI_QT_METRICS_MODEL`
 (a held warning that ages out on a HOT reading under the digital AGC says nothing, one that ages out on an OK reading
 says "RF level OK"), `UI_NCURSES_PRINTER_HELPERS` and the Monitor and Radio sheet QML tests cover the readers.
 
