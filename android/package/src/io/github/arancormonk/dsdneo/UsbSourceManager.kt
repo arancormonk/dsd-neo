@@ -74,6 +74,10 @@ object UsbSourceManager {
     private const val RELEASE_TIMEOUT_MS = 10000L
     private const val RELEASE_POLL_MS = 50L
 
+    /** The release's bound, [RELEASE_TIMEOUT_MS]; a test of the give-up shortens it. */
+    @Volatile
+    internal var releaseTimeoutMs = RELEASE_TIMEOUT_MS
+
     private const val NO_ANSWER = "No answer to the permission request"
 
     /** Where the attachments that owe a USB reset are kept across processes, in app-private storage (#782). */
@@ -476,22 +480,25 @@ object UsbSourceManager {
      */
     @JvmStatic
     fun release() {
-        val open = detachConnection() ?: return
-        val fd = open.fileDescriptor
-        Thread({ closeWhenReleased(open, fd) }, "dsd-neo-usb-release").start()
+        val detached = detachConnection() ?: return
+        Thread({ closeWhenReleased(detached) }, "dsd-neo-usb-release").start()
     }
 
+    /** A connection the broker has let go of, with its number ([connectionId] then), for whoever closes it (#963). */
+    private class Detached(val connection: UsbDeviceConnection, val id: Long)
+
     /**
-     * Forgets the connection and clears both native slots; returns it, or null when there was none. The slots are
-     * cleared before anything closes it: once they are, the engine either holds the descriptor (and the held query
-     * says so) or can no longer take it.
+     * Forgets the connection and clears both native slots; returns it with its number, or null when there was none.
+     * The slots are cleared before anything closes it: once they are, the engine either holds the descriptor (and the
+     * held query says so) or can no longer take it.
      */
-    private fun detachConnection(): UsbDeviceConnection? {
+    private fun detachConnection(): Detached? {
         // What the last session left the attachment owing is read while the engine still names this descriptor: the
         // clears below drop it from the engine (#782).
         reconcileResetOwed()
-        val open = synchronized(lock) {
-            val current = connection
+        val detached = synchronized(lock) {
+            // The number is taken with the connection, in this step: the clears below forget it.
+            val current = connection?.let { Detached(it, connectionId) }
             connection = null
             attachedName = null
             connectedSource = ""
@@ -507,11 +514,11 @@ object UsbSourceManager {
         } ?: return null
         DsdNative.nativeSetUsbFd(-1, false)
         DsdNative.nativeSetAirspyUsbFd(-1)
-        return open
+        return detached
     }
 
     /**
-     * Waits for the engine to let go of [fd], the released connection's own descriptor, then closes the connection.
+     * Waits for the engine to let go of the released connection's own descriptor, then closes the connection.
      *
      * Bound to that descriptor (#782): [DsdNative.nativeHeldUsbFds] names the descriptor libusb has wrapped, from
      * just before the wrap until the device is closed, and the slot was cleared first, so a session that has not
@@ -524,11 +531,16 @@ object UsbSourceManager {
      * held for the rest of the process's life is a far better outcome than pulling it
      * out from under an in-flight USB transfer.
      */
-    private fun closeWhenReleased(open: UsbDeviceConnection, fd: Int) {
+    private fun closeWhenReleased(detached: Detached) {
+        val fd = detached.connection.fileDescriptor
         var waited = 0L
         while (isHeld(fd)) {
-            if (waited >= RELEASE_TIMEOUT_MS) {
-                Log.e(TAG, "engine still using the receiver after ${RELEASE_TIMEOUT_MS}ms; leaking the USB connection")
+            if (waited >= releaseTimeoutMs) {
+                Log.e(TAG, "engine still using the receiver after ${releaseTimeoutMs}ms; leaking the USB connection")
+                DsdNative.nativeHostDiagnostic(
+                    "usb: connection ${detached.id} stays open: " +
+                        "the engine still holds the receiver after $releaseTimeoutMs ms"
+                )
                 return
             }
             try {
@@ -540,8 +552,18 @@ object UsbSourceManager {
             }
             waited += RELEASE_POLL_MS
         }
-        open.close()
+        closeRecorded(detached)
         Log.i(TAG, "usb: connection closed")
+    }
+
+    /**
+     * Closes [detached], recorded by its number on either side (#963): a phone that restarts right after a Stop still
+     * shows whether the close began and whether it returned.
+     */
+    private fun closeRecorded(detached: Detached) {
+        DsdNative.nativeHostDiagnostic("usb: closing connection ${detached.id}")
+        detached.connection.close()
+        DsdNative.nativeHostDiagnostic("usb: connection ${detached.id} closed")
     }
 
     /** Whether the engine holds [fd]; an unreadable answer counts as held, so nothing closes under a transfer. */
@@ -1008,7 +1030,11 @@ object UsbSourceManager {
         // The serial, readable only with permission, tells a device that took over the name since from this one.
         val device = listed?.takeIf { !permitted || held.serial.isEmpty() || matchesSerial(it, held.serial) }
         // The old connection goes first whatever comes next: the engine is idle (checked above), so nothing holds it.
-        detachConnection()?.close()
+        // The diagnostics' window opens before its close (#963), so the close's records are synced as they come.
+        detachConnection()?.let { old ->
+            DsdNative.nativeArmStartupDiagnostics()
+            closeRecorded(old)
+        }
         if (device == null) {
             setStatus("Device detached: ${held.label}", "detached")
             return UsbSessionTake.failed(UsbSessionTake.USB_GONE, "usb: ${held.label} is no longer attached; not reopened")

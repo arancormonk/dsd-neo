@@ -708,6 +708,81 @@ private fun aDeferredCloseWaitsOnlyOnItsOwnDescriptor() {
     check(!replacement.closed) { "the replacement stays open" }
 }
 
+// The connection closes and their records in the engine stub's event list, in order; nothing else.
+private val CLOSE_EVENT = Regex("^close \\d+$|^record usb: closing connection \\d+$|^record usb: connection \\d+ closed$")
+
+private fun closeEvents(): List<String> = DsdNative.events.filter { CLOSE_EVENT.matches(it) }
+
+/** Waits until [event] is in the engine stub's event list: the release worker writes on a thread of its own. */
+private fun awaitEvent(event: String, what: String) {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (event !in DsdNative.events && System.nanoTime() < deadline) Thread.sleep(10)
+    check(event in DsdNative.events) { "$what: ${DsdNative.events}" }
+}
+
+// #963: the release worker records the close of the connection it was handed, by that connection's number, although
+// the broker forgot the connection when it released it: one record right before the close and one right after.
+private fun theReleaseWorkerRecordsTheClose() {
+    val rig = Rig()
+    val device = rtl()
+    rig.connect(device)
+    rig.take()
+    check(rig.take().connection == 2L) { "the second session reopened the receiver" }
+    val reopened = rig.usb.opened.last()
+    DsdNative.events.clear()
+    rig.unplug(device)
+    check(rig.record().optLong("connection") == 0L) { "the broker forgot the connection: ${rig.record()}" }
+    awaitEvent("record usb: connection 2 closed", "the release worker records the close")
+    val expected = listOf("record usb: closing connection 2", "close ${reopened.fileDescriptor}", "record usb: connection 2 closed")
+    check(closeEvents() == expected) { "${DsdNative.events}" }
+    val all = DsdNative.events.toList()
+    val at = all.indexOf(expected.first())
+    check(all.subList(at, minOf(all.size, at + 3)) == expected) { "the close and its records are not adjacent: $all" }
+}
+
+// #963: a session's reopen arms the diagnostics' window before it closes the old connection, and records that close
+// by the old connection's number, also when the device is gone or permission was lost: the close is unconditional.
+private fun aReopenRecordsTheOldConnectionsClose(case: String) {
+    val rig = Rig()
+    rig.connect(rtl())
+    rig.take()
+    val old = rig.usb.opened.single()
+    when (case) {
+        "gone" -> rig.usb.unplug(RTL_A)
+        "permission" -> rig.usb.granted.remove(RTL_A)
+    }
+    DsdNative.events.clear()
+    val taken = rig.take()
+    val failure = mapOf("ready" to "", "gone" to UsbSessionTake.USB_GONE, "permission" to UsbSessionTake.USB_PERMISSION)
+    check(taken.failureKind == failure.getValue(case)) { "$case: $taken" }
+    check(old.closed) { "$case: the old connection is closed" }
+    val expected = listOf("arm", "record usb: closing connection 1", "close ${old.fileDescriptor}", "record usb: connection 1 closed")
+    val all = DsdNative.events.toList()
+    val at = all.indexOf("arm")
+    check(at >= 0 && all.subList(at, minOf(all.size, at + 4)) == expected) { "$case: $all" }
+    check(closeEvents() == expected.drop(1)) { "$case: only the old connection closes: $all" }
+}
+
+// #963: a release worker that gives up waiting for the engine records it, with the connection's number and the bound
+// it waited, and neither closes the connection nor records a close.
+private fun aReleaseThatGivesUpRecordsIt() {
+    check(UsbSourceManager.releaseTimeoutMs == 10000L) { "the release waits 10 s for the engine" }
+    UsbSourceManager.releaseTimeoutMs = 200L
+    val rig = Rig()
+    val device = rtl()
+    rig.connect(device)
+    val connection = rig.usb.opened.single()
+    DsdNative.sessionUsesLocalReceiver = true
+    DsdNative.held = intArrayOf(connection.fileDescriptor, -1)
+    DsdNative.events.clear()
+    rig.unplug(device)
+    awaitEvent(
+        "record usb: connection 1 stays open: the engine still holds the receiver after 200 ms",
+        "the give-up is recorded",
+    )
+    check(!connection.closed && closeEvents().isEmpty()) { "nothing closes after the give-up: ${DsdNative.events}" }
+}
+
 // #782 WP4: the Qt thread's attachment poll lists the bus outside the lock. A listing older than an attach applied
 // meanwhile is dropped, so it never clears the newer pending edge, and the broadcast never waits on the poll.
 private fun aStaleListingNeverClearsANewerAttach() {
@@ -1378,6 +1453,11 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "switch_descriptor" to { aConfiguredSessionRefusesASwitch("descriptor") },
     "switch_concurrent" to ::concurrentSwitchesAreSerialized,
     "close_own_descriptor" to ::aDeferredCloseWaitsOnlyOnItsOwnDescriptor,
+    "close_records" to ::theReleaseWorkerRecordsTheClose,
+    "close_records_reopen" to { aReopenRecordsTheOldConnectionsClose("ready") },
+    "close_records_reopen_gone" to { aReopenRecordsTheOldConnectionsClose("gone") },
+    "close_records_reopen_permission" to { aReopenRecordsTheOldConnectionsClose("permission") },
+    "close_records_give_up" to ::aReleaseThatGivesUpRecordsIt,
     "stale_attach" to ::aStaleListingNeverClearsANewerAttach,
     "stale_replug" to ::aStaleListingAcrossAReplug,
     "stale_detach" to ::aStaleListingAcrossADetach,

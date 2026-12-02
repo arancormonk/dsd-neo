@@ -34,6 +34,11 @@ object DsdNative {
     val published = CopyOnWriteArrayList<Int>()
     val stopCauses = CopyOnWriteArrayList<String>()
     val diagnostics = CopyOnWriteArrayList<String>()
+    /**
+     * Diagnostics records ("record <text>"), startup-window arms ("arm") and connection closes ("close <fd>", from the
+     * connection stub), in the order they happened, on whichever thread.
+     */
+    val events = CopyOnWriteArrayList<String>()
     fun nativeSetUsbFd(fd: Int, reset: Boolean): Int {
         usbFd = fd
         resetFirst = reset
@@ -59,6 +64,9 @@ object DsdNative {
     fun nativeIsUsbFdInUse() = fdInUse
     fun nativeSessionUsesLocalReceiver() = sessionUsesLocalReceiver
     fun nativeStop(userRequested: Boolean, cause: String): Int { stopCauses += cause; return STATUS_OK }
-    fun nativeHostDiagnostic(line: String) { diagnostics += line }
-    fun nativeArmStartupDiagnostics() {}
+    fun nativeHostDiagnostic(line: String) {
+        diagnostics += line
+        events += "record $line"
+    }
+    fun nativeArmStartupDiagnostics() { events += "arm" }
 }

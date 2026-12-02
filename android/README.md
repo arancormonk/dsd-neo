@@ -2861,8 +2861,13 @@ yet on flash. So a start records itself before it touches the device:
 every stop opens the same 10 s window: the native stop opens it before it raises
 the stop, whichever asked for it (Stop listening, the notification's Stop, a USB
 detach, the Activity's teardown). The stop's records are then written at once and
-synced as they come. They stay best effort: nothing waits for them to reach
-flash, so a record queued just before the phone goes down can still be lost.
+synced as they come. The USB connection's close is recorded on either side
+(`usb: closing connection 3`, `usb: connection 3 closed`), whether the connection
+is closed once the engine has let go of it or by a new session's reopen (which
+opens the window again first); a close given up after 10 s records
+`usb: connection 3 stays open: the engine still holds the receiver after 10000 ms`.
+They stay best effort: nothing waits for them to reach flash, so a record queued
+just before the phone goes down can still be lost.
 
 **How the previous run ended.** Each run starts with a `process:` line: pid,
 Android version, boot count (`Settings.Global.BOOT_COUNT`), manufacturer and

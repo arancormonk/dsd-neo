@@ -25643,10 +25643,15 @@ record as `usbDevice`, `usbEpoch`, `usbConnection`). It fails, before configure,
 ready. A retirement of the attempt is checked before and after the take (`cancelledBeforeConfigure()`). A switch to
 another receiver is refused while a session runs, is configured on a local receiver, or holds a descriptor. Every
 release goes through `detachConnection()`: it reconciles the reset obligation (below), clears the record, then both
-native slots (`nativeSetUsbFd(-1, false)`, `nativeSetAirspyUsbFd(-1)`), and only then hands the connection back.
-`closeWhenReleased()` closes it once that connection's own descriptor is not in `nativeHeldUsbFds()`
-(`rtl_device_preopened_fd_held()`, `rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every
-50 ms, and leaks it after 10 s. A connection the engine retired (#963: its receiver stopped completing USB
+native slots (`nativeSetUsbFd(-1, false)`, `nativeSetAirspyUsbFd(-1)`), and only then hands the connection back, with
+the number it had (`connectionId`, taken in the same locked step that forgets it). `closeWhenReleased()` closes it once
+that connection's own descriptor is not in `nativeHeldUsbFds()` (`rtl_device_preopened_fd_held()`,
+`rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every 50 ms, and leaks it after 10 s
+(`releaseTimeoutMs`). Every close goes through `closeRecorded()`, which writes `usb: closing connection N` and
+`usb: connection N closed` around it through `nativeHostDiagnostic` (#963); a give-up closes nothing and writes
+`usb: connection N stays open: the engine still holds the receiver after 10000 ms`. `reopen()` arms the diagnostics'
+startup window before it closes the old connection, whatever follows (a device gone or a permission lost still closes
+it). A connection the engine retired (#963: its receiver stopped completing USB
 transfers; IO, "A receiver that stops completing USB transfers") is never handed to another session:
 `nativeRetiredUsbFds()` (`rtl_device_preopened_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`; bound to the
 publish, so a fresh connection that reuses the number is not retired; a failed call counts as not retired, since the
