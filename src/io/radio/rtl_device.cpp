@@ -9757,6 +9757,18 @@ rtl_device_receiver_wedged(const struct rtl_device* dev) {
     return dev->backend == RTL_BACKEND_AIRSPY ? airspy_source_wedged(dev->airspy) : 0;
 }
 
+/* A public control's answer for a retired receiver, either backend (#963 D5), checked first, before any cached value
+ * or "unsupported" return could answer: -ECANCELED for a USB session whose stop latched (its precedence), -ETIMEDOUT
+ * once the receiver is retired; 0 to go on. */
+static int
+rtl_device_control_refused_retired(const struct rtl_device* dev) {
+    if (!rtl_device_receiver_wedged(dev)) {
+        return 0;
+    }
+    return (dev->backend == RTL_BACKEND_USB && dev->stop_requested.load(std::memory_order_acquire)) ? -ECANCELED
+                                                                                                    : -ETIMEDOUT;
+}
+
 int
 rtl_device_preopened_fd_retired(void) {
     const std::lock_guard<std::mutex> guard(g_preopened_usb_fd_lock);
@@ -10646,6 +10658,9 @@ rtl_device_airspy_info(struct rtl_device* dev, dsd_airspy_info* info) {
 
 int
 rtl_device_airspy_controls(struct rtl_device* dev, const dsd_airspy_config* config) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     return dev ? airspy_source_controls(dev->airspy, config) : -1;
 }
 
@@ -10836,6 +10851,9 @@ rtl_device_apply_soapy_configuration_locked(struct rtl_device* dev) {
 
 int
 rtl_device_configure_soapy(struct rtl_device* dev, const struct rtl_soapy_config* config) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev || dev->backend != RTL_BACKEND_SOAPY) {
         return DSD_ERR_NOT_SUPPORTED;
     }
@@ -11670,6 +11688,9 @@ rtl_device_discard_staged_input(struct rtl_device* dev) {
  */
 int
 rtl_device_set_frequency(struct rtl_device* dev, uint32_t frequency) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -11794,6 +11815,9 @@ rtl_device_set_sample_rate_impl(struct rtl_device* dev, uint32_t samp_rate, uint
 
 int
 rtl_device_set_sample_rate_written(struct rtl_device* dev, uint32_t samp_rate, uint32_t* out_written_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     uint32_t written_hz = 0U;
     const int rc = rtl_device_set_sample_rate_impl(dev, samp_rate, &written_hz);
     if (rc == 0 && out_written_hz) {
@@ -12188,6 +12212,9 @@ rtl_device_set_gain_soapy(struct rtl_device* dev, int gain, bool nearest, int* o
  */
 int
 rtl_device_set_gain(struct rtl_device* dev, int gain) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
         (void)gain;
         return DSD_ERR_NOT_SUPPORTED; /* Airspy controls use native indices. */
@@ -12257,6 +12284,9 @@ rtl_device_set_gain_nearest_soapy(struct rtl_device* dev, int target_tenth_db, i
 
 int
 rtl_device_set_gain_nearest(struct rtl_device* dev, int target_tenth_db, int* out_selected_tenth_db) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
         (void)target_tenth_db;
         return DSD_ERR_NOT_SUPPORTED;
@@ -12380,6 +12410,9 @@ rtl_device_is_auto_gain(const struct rtl_device* dev) {
  */
 int
 rtl_device_set_ppm(struct rtl_device* dev, int ppm_error) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12457,6 +12490,9 @@ rtl_device_supports_ppm(struct rtl_device* dev) {
  */
 int
 rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12483,6 +12519,9 @@ rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
  */
 int
 rtl_device_set_offset_tuning_enabled(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12690,6 +12729,9 @@ rtl_device_apply_soapy_bandwidth_locked(struct rtl_device* dev, const dsdneo::So
 
 int
 rtl_device_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -12711,10 +12753,6 @@ rtl_device_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
                                  [&]() -> int { return rtl_device_apply_soapy_bandwidth_locked(dev, choice); });
     }
 #endif
-    /* An Airspy has no tuner bandwidth control; a retired one answers every control with its timeout (#963 D5). */
-    if (dev->backend == RTL_BACKEND_AIRSPY && airspy_source_wedged(dev->airspy)) {
-        return -ETIMEDOUT;
-    }
     return -1;
 }
 
@@ -12726,9 +12764,11 @@ rtl_device_set_tuner_bandwidth(struct rtl_device* dev, uint32_t bw_hz) {
  */
 int
 rtl_device_reset_buffer(struct rtl_device* dev) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (dev && dev->backend == RTL_BACKEND_AIRSPY) {
-        /* Nothing to write, but a retired receiver answers every control with its timeout (#963 D5). */
-        return airspy_source_wedged(dev->airspy) ? -ETIMEDOUT : 0;
+        return 0;
     }
     if (!dev) {
         return -1;
@@ -14523,6 +14563,9 @@ rtl_device_mute(struct rtl_device* dev, int bytes) {
 
 int
 rtl_device_set_bias_tee(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14545,6 +14588,9 @@ rtl_device_set_bias_tee(struct rtl_device* dev, int on) {
 
 int
 rtl_device_set_tcp_autotune(struct rtl_device* dev, int onoff) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14557,6 +14603,9 @@ rtl_device_set_tcp_autotune(struct rtl_device* dev, int onoff) {
 
 int
 rtl_device_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t tuner_xtal_hz) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14599,6 +14648,9 @@ rtl_device_set_xtal_freq(struct rtl_device* dev, uint32_t rtl_xtal_hz, uint32_t 
 
 int
 rtl_device_set_testmode(struct rtl_device* dev, int on) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
@@ -14633,6 +14685,9 @@ rtl_device_set_testmode(struct rtl_device* dev, int on) {
 
 int
 rtl_device_set_if_gain(struct rtl_device* dev, int stage, int gain_tenth_db) {
+    if (const int refused = rtl_device_control_refused_retired(dev)) {
+        return refused;
+    }
     if (!dev) {
         return -1;
     }
