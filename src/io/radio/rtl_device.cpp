@@ -829,16 +829,19 @@ rtl_usb_control_begin(struct rtl_device* dev) {
 }
 
 /* End a control rtl_usb_control_begin() admitted, whose own result was @p rc. A handle librtlsdr retired meanwhile is
- * recorded first (#963 D5). Returns the control's result: -ECANCELED for a stop that latched during it, -ETIMEDOUT when
- * its handle is retired (its own call met the wedge: never success or a generic error), else @p rc. */
+ * recorded first (#963 D5), then the stop latch is read again. Returns the control's result: -ECANCELED for a stop that
+ * latched during it, even when its last write took (the effective record may keep that write; the caller ends its
+ * operation on the stop), -ETIMEDOUT when its handle is retired (its own call met the wedge: never success or a generic
+ * error), else @p rc. */
 static int
 rtl_usb_control_end(struct rtl_device* dev, int rc) {
     t_rtl_usb_admitted = nullptr;
     rtl_usb_control_note_wedge(dev);
     const int wedged = dev->usb_wedged.load(std::memory_order_acquire);
+    const int stopped = dev->stop_requested.load(std::memory_order_acquire);
     rtl_usb_ctrl_unlock(dev);
-    if (rc == -ECANCELED) {
-        return rc;
+    if (rc == -ECANCELED || stopped) {
+        return -ECANCELED;
     }
     return wedged ? -ETIMEDOUT : rc;
 }

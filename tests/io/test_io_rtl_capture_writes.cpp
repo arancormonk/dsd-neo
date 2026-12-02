@@ -1096,6 +1096,32 @@ test_stop_inside_the_rollback_is_the_stops(void) {
     rig_close(r);
 }
 
+/* A hop at the rate the device was last set to writes the frequency alone (rate and bandwidth kept). A Stop that latches
+ * while that one write is in flight, the write then taking: the control ends as the Stop's, so the retune is not
+ * finalized or recorded and does not complete as tuned, though the dongle took the frequency. */
+void
+test_stop_during_the_last_write_that_takes(void) {
+    rig r;
+    rig_open(r, kTunerR820T);
+    stop_in_frequency_write l;
+    arm_stop_in_frequency_write(r, &l, 1);
+    const writes mark = writes_now(r);
+    dsd_input_failure_clear();
+    const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn);
+    disarm_stop_in_frequency_write(r, &l);
+    assert(l.latched.load() == 1);
+    const writes w = writes_since(r, mark);
+    assert(w.freq == 1 && w.rate == 0 && w.bandwidth == 0);
+    assert(r.dongle->tuner.freq == kHopsHz[0] + r.start.capture_rate_hz / 4U);
+    assert(got.rc == -ECANCELED);
+    assert(got.completion == RTL_STREAM_TUNE_FAILED && got.applied_hz == kCenterHz);
+    assert(dsd_exitflag_load() == 0);
+    dsd_input_failure failure{};
+    dsd_input_failure_get(&failure);
+    assert(failure.kind == DSD_INPUT_FAILURE_NONE);
+    rig_close(r);
+}
+
 /* A retune refused for its read-back whose restore cannot put the frequency back (an ordinary refusal), takes the rate
  * back, and has the Stop latch before its last write, the tuner bandwidth: the bandwidth is refused, and the restore
  * ends as the Stop's, not as a device that could not be put back. Latched inside the restore's rate write: the first
@@ -1914,6 +1940,7 @@ main(int argc, char** argv) {
         {"stop_before_the_restore_bandwidth", test_stop_before_the_restore_bandwidth_is_the_stops},
         {"wedge_in_the_start", test_wedge_in_the_start_reports_the_device},
         {"stop_in_the_readback_correction", test_stop_in_the_readback_correction_is_terminal},
+        {"stop_during_the_last_write", test_stop_during_the_last_write_that_takes},
         {"failed_rollback", test_failed_rollback_stops_stream},
         {"start_readback_refused", test_start_readback_out_of_tolerance_refused},
         {"retune_readback_refused", test_retune_readback_out_of_tolerance_refused},
