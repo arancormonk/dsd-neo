@@ -740,8 +740,10 @@ delivered_gain_control(const rig& r, uint32_t pairs) {
     return (int)level.gain_control;
 }
 
-/* Direct sampling bypasses the tuner and its automatic gain, never the RTL2832U's digital AGC; each measured block
- * carries the value in effect when it was measured. */
+/* Direct sampling bypasses the tuner and its automatic gain, never the RTL2832U's digital AGC. Either change leaves the
+ * tuner's gain state its own (librtlsdr shuts the tuner down turning direct sampling on and initialises it again turning
+ * it off): a fixed gain until the next gain change takes. Each measured block carries the value in effect when it was
+ * measured. */
 void
 test_level_gain_control_follows_direct_sampling(void) {
     set_digital_agc(0);
@@ -751,31 +753,47 @@ test_level_gain_control_follows_direct_sampling(void) {
     s.tuner_type = 5;
     rig_configure(r, s);
     rig_start(r);
+    /* The tuner's automatic gain alone. */
     assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
     assert(delivered_gain_control(r, 1000U) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
     assert(delivered_gain_control(r, 1001U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0); /* the tuner is bypassed */
+    assert(delivered_gain_control(r, 1002U) == DSD_INPUT_LEVEL_GAIN_FIXED);
     assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
-    assert(delivered_gain_control(r, 1002U) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    assert(delivered_gain_control(r, 1003U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1004U) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
 
+    /* With the digital AGC. */
     set_digital_agc(1);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
-    assert(delivered_gain_control(r, 1003U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(delivered_gain_control(r, 1005U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
     assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
-    assert(delivered_gain_control(r, 1004U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
-    assert(rtl_device_set_gain(r.dev, 190) == 0);
-    assert(delivered_gain_control(r, 1005U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(delivered_gain_control(r, 1006U) == DSD_INPUT_LEVEL_GAIN_FIXED);
     assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1007U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(rtl_device_set_gain(r.dev, 190) == 0);
+    assert(delivered_gain_control(r, 1008U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1009U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
     assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
-    assert(delivered_gain_control(r, 1006U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(delivered_gain_control(r, 1010U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1011U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
 
-    /* A refused direct-sampling change leaves the dongle's mode unknown: a fixed gain, until one takes. */
+    /* A refused direct-sampling change leaves the dongle's mode unknown: a fixed gain, until a change of the mode and
+     * then a gain change take. */
     r.dongle->faults[RTL_TEST_DONGLE_DIRECT_SAMPLING].fail_from_call = 1;
     assert(rtl_device_set_direct_sampling(r.dev, 2) != 0);
-    assert(delivered_gain_control(r, 1007U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(delivered_gain_control(r, 1012U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1013U) == DSD_INPUT_LEVEL_GAIN_FIXED);
     r.dongle->faults[RTL_TEST_DONGLE_DIRECT_SAMPLING] = {};
     assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
-    assert(delivered_gain_control(r, 1008U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(delivered_gain_control(r, 1014U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1015U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
     rig_close(r);
 }
 
@@ -804,6 +822,12 @@ test_level_gain_control_after_recovery(void) {
     assert(recover(r) == 0);
     assert(r.dongle->gain.reg19 == 0x03);
     assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    /* Direct sampling turned on after the gain: fixed, until the recovery replays the gain after direct sampling. */
+    assert(rtl_device_set_testmode(r.dev, 0) == 0);
+    assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(recover(r) == 0);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
     rig_close(r);
 
     /* No gain change ever took (the first one was refused): the reopened dongle's gain state is its own. */

@@ -1537,7 +1537,9 @@ rtl_submit_capture_bytes_as_of(struct rtl_device* s, const void* data, size_t by
 
 /* The inputs of the published gain control a device is known to hold as recorded (issue #963). A new device, or a new
  * rtl_tcp connection, is taken to hold test mode and direct sampling at their defaults, as the record does; its gain
- * state is known only once a gain change (or a replay of one) took. */
+ * state is known only once a gain change (or a replay of one) took, and again only after the next one once direct
+ * sampling changed: librtlsdr shuts the tuner down turning it on and initialises it again turning it off, so the tuner
+ * then holds its own gain state, not the recorded one (rtlsdr_set_direct_sampling()). */
 enum : unsigned {
     RTL_LEVEL_KNOWN_GAIN = 1U,            /* tuner gain mode and the digital AGC, as one gain change writes them */
     RTL_LEVEL_KNOWN_TESTMODE = 2U,        /* demodulator register 0x19 as test mode and the digital AGC say */
@@ -1568,6 +1570,14 @@ static void
 rtl_level_gain_control_note(struct rtl_device* dev, unsigned inputs, int known) {
     dev->level_inputs_known = known ? (dev->level_inputs_known | inputs) : (dev->level_inputs_known & ~inputs);
     dev->level_gain_control.store((int)rtl_level_gain_control_of(dev), std::memory_order_relaxed);
+}
+
+/* After a direct-sampling change (@p took, or failed): the tuner was shut down or initialised again, or may have been,
+ * so its gain state is unknown until the next gain change takes; the mode is known only when the change took. */
+static void
+rtl_level_note_direct_sampling(struct rtl_device* dev, int took) {
+    dev->level_inputs_known &= ~RTL_LEVEL_KNOWN_GAIN;
+    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, took);
 }
 
 static inline dsd_input_level_source
@@ -11489,7 +11499,7 @@ rtl_usb_set_direct_sampling(struct rtl_device* dev, int on) {
         dev->usb_eff.direct_sampling = on;
         dev->usb_eff.direct_sampling_took = 1;
     }
-    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, rc == 0);
+    rtl_level_note_direct_sampling(dev, rc == 0);
     rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
@@ -12581,9 +12591,9 @@ rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
             [&]() {
                 dev->direct_sampling = on;
                 dev->tcp_took.direct_sampling = 1;
-                rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, 1);
+                rtl_level_note_direct_sampling(dev, 1);
             },
-            [&]() { rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, 0); });
+            [&]() { rtl_level_note_direct_sampling(dev, 0); });
     }
     return dev->backend == RTL_BACKEND_SOAPY ? DSD_ERR_NOT_SUPPORTED : -1;
 }
