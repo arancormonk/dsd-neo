@@ -1702,9 +1702,10 @@ void API_EXPORTED libusb_close(libusb_device_handle *dev_handle)
  * transfer callback, on the thread that handles events, takes it out itself.
  *
  * The caller guarantees that the handle's usbfs descriptor is wrapped by one
- * context at a time, and that a retired handle's descriptor is never wrapped
- * by another context: such a context could still reap the handle's
- * transfers. (linux_usbfs drops a retired handle's URB that another handle
+ * handle at a time, in one context or across contexts, and that a retired
+ * handle's descriptor is never wrapped again: another handle on it could
+ * still reap the retired handle's transfers, and in the same context the
+ * retired handle would be found first for that descriptor. (linux_usbfs drops a retired handle's URB that another handle
  * reaps, as a safety net.) A libusb_close() of the handle concurrent with its
  * retirement or with a transfer on it is a caller error, as a close
  * concurrent with any use of a handle is; closing a handle already retired

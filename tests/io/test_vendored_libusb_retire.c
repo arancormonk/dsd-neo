@@ -914,6 +914,30 @@ cancel_after_complete_and_close(void) {
     libusb_exit(ctx);
 }
 
+/* A lost control is in its late window when another thread retires its handle: the control must take the outcome of a
+ * control in flight at a retirement, LIBUSB_ERROR_IO, at once, not wait the window out and report a timeout. */
+static void
+retired_during_late_window(void) {
+    const char* name = "retired_during_late_window";
+    libusb_context* ctx = NULL;
+    libusb_device_handle* handle = open_rtl(&ctx);
+    tb_control_rule(0, 0x1234, -1, 0, TB_LOSE, 0);
+    struct control_call call = {handle, 100, 0, 0};
+    pthread_t controller;
+    if (pthread_create(&controller, NULL, control_main, &call) != 0) {
+        abort();
+    }
+    while (!tb_control_rule_matched()) {
+        dsd_sleep_us(500);
+    }
+    dsd_sleep_us((uint64_t)(100 + kGraceMs + kLateMs / 3) * 1000U); /* into the late window */
+    expect(name, libusb_retire_device_handle(handle) == 0, "another thread retires the handle");
+    (void)pthread_join(controller, NULL);
+    expect(name, call.result == LIBUSB_ERROR_IO, "the control in flight at the retirement answers IO");
+    expect(name, call.took_ms < 100 + kGraceMs + kLateMs, "before its late window ended");
+    keep_context(ctx);
+}
+
 int
 main(void) {
     tb_start();
@@ -934,6 +958,7 @@ main(void) {
     event_lock_owner_across_deadline();
     retired_handle_answers_io_first();
     cancel_after_complete_and_close();
+    retired_during_late_window();
     control_completion_ready_at_deadline();
     tb_stop();
     if (g_failures != 0) {

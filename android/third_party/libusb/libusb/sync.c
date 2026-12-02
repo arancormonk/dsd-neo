@@ -207,8 +207,9 @@ static void sync_keep(struct sync_control *sc)
 /* Past the deadline: take what is already ready, without waiting, while the
  * backend reaps something. */
 /* Past the deadline: keep polling, each poll waiting at most 1 ms, until
- * the transfer is decided or the late window, counted from the deadline
- * and not stretched by anything that completes meanwhile, is over. */
+ * the transfer is decided, another thread retired its handle, or the late
+ * window, counted from the deadline and not stretched by anything that
+ * completes meanwhile, is over. */
 static void sync_control_late_window(struct libusb_context *ctx,
 	struct sync_control *sc, const struct timespec *deadline)
 {
@@ -223,6 +224,9 @@ static void sync_control_late_window(struct libusb_context *ctx,
 	}
 
 	while (sync_control_get(ctx, sc) == SYNC_CONTROL_PENDING) {
+		/* another thread retired the handle: no completion comes */
+		if (sync_handle_retired(ctx, sc->transfer))
+			return;
 		usbi_get_monotonic_time(&now);
 		if (now.tv_sec > end.tv_sec ||
 		    (now.tv_sec == end.tv_sec && now.tv_nsec >= end.tv_nsec))
@@ -306,6 +310,15 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
 		return 0;
 
+	if (!retired) {
+		sync_control_late_window(ctx, sc, &deadline);
+		if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
+			return 0;
+		/* retired by another thread in the window, or right now: the
+		 * outcome of a control in flight at a retirement */
+		retired = sync_handle_retired(ctx, transfer);
+	}
+
 	if (retired) {
 		if (sync_control_decide(ctx, sc, SYNC_CONTROL_ABANDONED) != SYNC_CONTROL_ABANDONED)
 			return 0;
@@ -314,10 +327,6 @@ static int sync_control_wait(struct libusb_transfer *transfer,
 		sync_keep(sc);
 		return LIBUSB_ERROR_IO;
 	}
-
-	sync_control_late_window(ctx, sc, &deadline);
-	if (sync_control_get(ctx, sc) != SYNC_CONTROL_PENDING)
-		return 0;
 
 	/* Cancel once more, then decide. A callback that runs from here on
 	 * finds the transfer abandoned and leaves it. */

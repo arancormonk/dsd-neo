@@ -1836,9 +1836,10 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *dev_handle);
  * retired waits as upstream does (neither librtlsdr's nor libairspy's
  * streaming paths use one).
  * Contract, which the caller guarantees: a usbfs descriptor is wrapped by
- * one context at a time, and a retired handle's descriptor is never wrapped
- * by another context, since such a context could still reap the retired
- * handle's transfers. libusb_close() concurrent with the handle's
+ * one handle at a time (in one context or across contexts), and a retired
+ * handle's descriptor is never wrapped again, since another handle on it
+ * could still reap the retired handle's transfers (and in the same context
+ * the retired handle would be found first for that descriptor). libusb_close() concurrent with the handle's
  * retirement or with a transfer on it is a caller error, as a close
  * concurrent with any use of a handle is; closing a retired handle is a
  * no-op. */
