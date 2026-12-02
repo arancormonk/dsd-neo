@@ -537,6 +537,8 @@ object UsbSourceManager {
         while (isHeld(fd)) {
             if (waited >= releaseTimeoutMs) {
                 Log.e(TAG, "engine still using the receiver after ${releaseTimeoutMs}ms; leaking the USB connection")
+                // Written after the wait, when the stop's diagnostics window has run out: armed again first (#963).
+                DsdNative.nativeArmStartupDiagnostics()
                 DsdNative.nativeHostDiagnostic(
                     "usb: connection ${detached.id} stays open: " +
                         "the engine still holds the receiver after $releaseTimeoutMs ms"
@@ -558,9 +560,12 @@ object UsbSourceManager {
 
     /**
      * Closes [detached], recorded by its number on either side (#963): a phone that restarts right after a Stop still
-     * shows whether the close began and whether it returned.
+     * shows whether the close began and whether it returned. The diagnostics' window is armed first, so both records
+     * are synced as they are written however long after the stop the close comes (the release worker waits for the
+     * engine first). The arm does not block.
      */
     private fun closeRecorded(detached: Detached) {
+        DsdNative.nativeArmStartupDiagnostics()
         DsdNative.nativeHostDiagnostic("usb: closing connection ${detached.id}")
         detached.connection.close()
         DsdNative.nativeHostDiagnostic("usb: connection ${detached.id} closed")
@@ -1030,11 +1035,8 @@ object UsbSourceManager {
         // The serial, readable only with permission, tells a device that took over the name since from this one.
         val device = listed?.takeIf { !permitted || held.serial.isEmpty() || matchesSerial(it, held.serial) }
         // The old connection goes first whatever comes next: the engine is idle (checked above), so nothing holds it.
-        // The diagnostics' window opens before its close (#963), so the close's records are synced as they come.
-        detachConnection()?.let { old ->
-            DsdNative.nativeArmStartupDiagnostics()
-            closeRecorded(old)
-        }
+        // closeRecorded() arms the diagnostics' window before its close (#963), so the close's records are synced.
+        detachConnection()?.let(::closeRecorded)
         if (device == null) {
             setStatus("Device detached: ${held.label}", "detached")
             return UsbSessionTake.failed(UsbSessionTake.USB_GONE, "usb: ${held.label} is no longer attached; not reopened")

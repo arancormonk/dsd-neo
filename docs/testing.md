@@ -474,11 +474,12 @@ the replacement as it is; one a session configured from settings alone retired i
 connection the stub hands the same descriptor number (`UsbManager.reuseFd`) is taken as it is; nothing is replaced while
 the engine still holds the descriptor, nor on an unreadable answer; and an Airspy's retired connection is replaced with
 no reset. The `close_records*` cases (#963) read one ordered list of the stubs' diagnostics records, startup-window
-arms and connection closes: the release worker writes `usb: closing connection N`, closes and writes
-`usb: connection N closed` with the number of the connection it was handed after the broker forgot it; a reopen arms
-the window, then writes the same pair around the old connection's close, also when the device is gone or permission
-was lost; and a release that gives up (its bound shortened through `releaseTimeoutMs`) writes that the connection stays
-open, with its number and the bound, and closes nothing. A source check first reads
+arms and connection closes, leaving out other records (the detach's own comes from the main thread and can land
+anywhere among the release worker's): the release worker arms the window, writes `usb: closing connection N`, closes
+and writes `usb: connection N closed` with the number of the connection it was handed after the broker forgot it; a
+reopen arms the window once, then writes the same pair around the old connection's close, also when the device is gone
+or permission was lost; and a release that gives up (its bound shortened through `releaseTimeoutMs`) arms the window
+and writes that the connection stays open, with its number and the bound, and closes nothing. A source check first reads
 `UsbSourceManager.kt` for the same wiring (the generation as every permission `PendingIntent`'s request code, no
 `FLAG_UPDATE_CURRENT`, the detach's ownership test, the poll's expiry, the ready rewrite), and checks that every failure
 kind the broker writes is one `android/local_device_state.h` maps (`refused` to no device failure).

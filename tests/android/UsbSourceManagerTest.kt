@@ -713,6 +713,13 @@ private val CLOSE_EVENT = Regex("^close \\d+$|^record usb: closing connection \\
 
 private fun closeEvents(): List<String> = DsdNative.events.filter { CLOSE_EVENT.matches(it) }
 
+// What a release or a reopen does to a connection, in order: the diagnostics arms, the closes and their records, and a
+// give-up's record. Other records (the detach's own, from the main thread) can land between them and are left out.
+private val OUTCOME_EVENT = Regex("^arm$|${CLOSE_EVENT.pattern}|^record usb: connection \\d+ stays open: .*$")
+
+private fun outcomeEvents(events: List<String> = DsdNative.events.toList()): List<String> =
+    events.filter { OUTCOME_EVENT.matches(it) }
+
 /** Waits until [event] is in the engine stub's event list: the release worker writes on a thread of its own. */
 private fun awaitEvent(event: String, what: String) {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
@@ -721,7 +728,9 @@ private fun awaitEvent(event: String, what: String) {
 }
 
 // #963: the release worker records the close of the connection it was handed, by that connection's number, although
-// the broker forgot the connection when it released it: one record right before the close and one right after.
+// the broker forgot the connection when it released it: one record right before the close and one right after, with the
+// diagnostics' window armed again first, since the close can come after the stop's window has run out. The detach's own
+// record comes from the main thread and may land anywhere among them.
 private fun theReleaseWorkerRecordsTheClose() {
     val rig = Rig()
     val device = rtl()
@@ -733,11 +742,9 @@ private fun theReleaseWorkerRecordsTheClose() {
     rig.unplug(device)
     check(rig.record().optLong("connection") == 0L) { "the broker forgot the connection: ${rig.record()}" }
     awaitEvent("record usb: connection 2 closed", "the release worker records the close")
-    val expected = listOf("record usb: closing connection 2", "close ${reopened.fileDescriptor}", "record usb: connection 2 closed")
-    check(closeEvents() == expected) { "${DsdNative.events}" }
-    val all = DsdNative.events.toList()
-    val at = all.indexOf(expected.first())
-    check(all.subList(at, minOf(all.size, at + 3)) == expected) { "the close and its records are not adjacent: $all" }
+    val close = "close ${reopened.fileDescriptor}"
+    val expected = listOf("arm", "record usb: closing connection 2", close, "record usb: connection 2 closed")
+    check(outcomeEvents() == expected) { "${DsdNative.events}" }
 }
 
 // #963: a session's reopen arms the diagnostics' window before it closes the old connection, and records that close
@@ -756,15 +763,17 @@ private fun aReopenRecordsTheOldConnectionsClose(case: String) {
     val failure = mapOf("ready" to "", "gone" to UsbSessionTake.USB_GONE, "permission" to UsbSessionTake.USB_PERMISSION)
     check(taken.failureKind == failure.getValue(case)) { "$case: $taken" }
     check(old.closed) { "$case: the old connection is closed" }
+    // Up to the old connection's close: one arm, then its records around the close. The reopen's open arms again later.
     val expected = listOf("arm", "record usb: closing connection 1", "close ${old.fileDescriptor}", "record usb: connection 1 closed")
     val all = DsdNative.events.toList()
-    val at = all.indexOf("arm")
-    check(at >= 0 && all.subList(at, minOf(all.size, at + 4)) == expected) { "$case: $all" }
+    val closed = all.indexOf(expected.last())
+    check(closed >= 0 && outcomeEvents(all.subList(0, closed + 1)) == expected) { "$case: $all" }
     check(closeEvents() == expected.drop(1)) { "$case: only the old connection closes: $all" }
 }
 
 // #963: a release worker that gives up waiting for the engine records it, with the connection's number and the bound
-// it waited, and neither closes the connection nor records a close.
+// it waited, the diagnostics' window armed again first (the stop's has run out by then), and neither closes the
+// connection nor records a close.
 private fun aReleaseThatGivesUpRecordsIt() {
     check(UsbSourceManager.releaseTimeoutMs == 10000L) { "the release waits 10 s for the engine" }
     UsbSourceManager.releaseTimeoutMs = 200L
@@ -776,10 +785,9 @@ private fun aReleaseThatGivesUpRecordsIt() {
     DsdNative.held = intArrayOf(connection.fileDescriptor, -1)
     DsdNative.events.clear()
     rig.unplug(device)
-    awaitEvent(
-        "record usb: connection 1 stays open: the engine still holds the receiver after 200 ms",
-        "the give-up is recorded",
-    )
+    val record = "record usb: connection 1 stays open: the engine still holds the receiver after 200 ms"
+    awaitEvent(record, "the give-up is recorded")
+    check(outcomeEvents() == listOf("arm", record)) { "${DsdNative.events}" }
     check(!connection.closed && closeEvents().isEmpty()) { "nothing closes after the give-up: ${DsdNative.events}" }
 }
 
