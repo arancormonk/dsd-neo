@@ -13679,6 +13679,77 @@ do, also when the request completed inside the call. A learned CC type identifie
 (`DSD_STATE_EXT_PROTO_P25_CC_SELECTION`) retains the site-specific cache requirement across no-carrier resets,
 while network band plans and user settings survive.
 
+P25 control-channel rate. `dsd_state::p25_cc_is_tdma` is the learned type (Phase 1 network status writers 0, an LCCH
+network status 1, 2 unknown); a control channel tuned at the wrong symbol rate decodes nothing, and with `-mq` frame
+sync never tries the other rate, so recovery sits beside it.
+- Failure rows (`src/protocol/p25/p25_cc_rate.c`, in the extension-26 object, allocated on first use and freed with
+  it): per frequency, bit0 FDMA and bit1 TDMA failed there. `p25_cc_rate_pick()` keeps to the phases the session
+  decodes (`-f1`, `-f2`), starts from the stored type, takes the other rate where the stored one failed at that
+  frequency, and clears the row when both did. A checked block clears only the bit of the phase it was decoded in at the
+  carrier it is heard on (the bound landing, else where the receiver is otherwise known to be, a manual return or a
+  scan park included), once per carrier or binding, with trunk following off as well (the rows outlive it). That cache
+  holds only while no failure bit was set since (`p25_cc_rate_failure_generation()`), by this machine or another
+  sharing the rows (a trunk-scan target's own). Rows never write the stored type, and are kept for at least a whole
+  walk of the channel map.
+- Picks: only the P25 state machine's own control-channel tunes pick, once each, for their destination: the release
+  return (`release_cc_attempt` logs `cc_pick=`), and the hunt and startup probes (frequency first, then rate). The pick
+  reaches the engine through `dsd_trunk_tuning_p25_cc_phase_push()` (a thread-local scope; zero is none) and is read
+  there through `dsd_engine_cc_tune_is_tdma()` (none: the stored type). A picked tune times the decoder in
+  `engine_trunk_tune_to_cc_request_once()`, a control channel known or not (a parked trunk-scan target's own machine
+  hunting in place included); a return with a picked rate to an alias-only control channel carries that rate too. A
+  release that will tune no control channel (none known, or trunking off) picks nothing, so the carrier it stays on
+  keeps its timing. A TDMA pick against a stored non-TDMA type changes the rate only: under an explicit `-m` lock the
+  front end and `rf_mod` keep the operator's demodulator (`dsd_engine_p25_cc_wants_cqpsk()`). A picked probe sets the
+  decoder's `rf_mod` from the same answer as the RTL chain (`dsd_engine_p25_cc_tune_cqpsk()`, a parked trunk-scan
+  target's own modulation first) on every input, a picked return's own timing included (a non-CQPSK landing under `-mg`
+  keeps the GFSK slicer, `dsd_engine_p25_cc_decoder_rf_mod()`); an unpicked return sets `rf_mod` from the stored type
+  as before. An RTL probe or return still in flight is timed for the output rate it will land on
+  (`dsd_engine_p25_cc_landing_rate()`, in the nested tune and in the return's own timing alike).
+  Fail-closed: with `-m3`, `-m2` (its pinned 6000 profile) or `DSD_NEO_CQPSK` set, control-channel tunes use the
+  stored type as before; there is no alternate-rate trial (`p25_cc_rate_pick()` names no rate, so nothing is charged;
+  the landing is still the carrier).
+- Landing and charging (`p25_sm_ctx_t::cc_rate_*`, `p25_sm_bind_cc_tune_rate()` after each of those tunes'
+  acquisition handoff): every one of those tunes that landed (completed, or completed in the tuning layer before the SM
+  polled) is bound as the receiver's carrier, picked or not; only a rate-bearing one that no later correlated tune may
+  have moved (`dsd_trunk_tuning_retuned_since()`) is charged, once, by `cc_lost reason=acquire-timeout`, and the
+  landing stays the carrier after it (a refused probe after it moves nothing), as it does when the startup hunt parks
+  in place. A release that tunes no control channel (trunking off) binds no landing. The binding counts only while a tunable receiver is observed on the landing
+  (`p25_sm_cc_rate_landed_hz()`: on a fixed-tuning input, a rigctl peer beside it notwithstanding, an I/Q replay's
+  decoded batch centre or the receiver frequency an `iqtcp:`/`iqudp:` stream declares (unknown when none); else the
+  frequency last sent on a rigctl connection, which an ambiguous reply clears and which counts only while the rigctl
+  client still confirms it (`dsd_rigctl_query_hook_sent_freq_unconfirmed()`: a contradicting readback ends that), used
+  there only to retire a landing it no longer matches; else on RTL input the centre the controller applied), so an untracked move (a UDP
+  control retune, an operator's io_control tune, a rigctl reply that could not be read) retires it. A carrier boundary
+  (an operator's tune, a scan step) and a rigctl reconnect (`dsd_engine_rigctl_landing_forget()`) also forget it
+  (`p25_sm_forget_cc_rate_binding()`). Deferred and failed tunes bind nothing and leave nothing to charge. Limit: an untracked
+  retune that comes back to the same frequency inside one acquisition window can charge that frequency once; at worst
+  the next probe there uses the other rate. Limit: a UDP retune that lands between a block's read and its dispatch can
+  attribute that block to the new carrier.
+- Limits: a trunk-scan park, the engine's no-carrier return and its direct fallback, and the manual commands (Return to
+  CC, candidate cycle, Skip, Lockout, a control channel selected by frequency) pick nothing, bind nothing and charge
+  nothing: they tune the stored type as before. If it is wrong there, the state machine's next acquisition timeout and
+  hunt recover through the rate pick. Signal Search neither picks nor charges.
+- Logging (`--p25-sm-log`): every learned write goes through `p25_sm_set_cc_modulation()` or, for a seed or a type
+  made unknown, the same logged writer (`event=cc_modulation old= new= reason= rx_hz= advertised_hz=`, plus `seed_hz=`
+  for a seed); `event=cc_modulation_suppressed` (with `voice_tuned=`), `event=cc_rate_fail`
+  and `event=cc_rate_pick` (non-base picks). Lifecycle restores are not logged. The terminal display shows an unknown
+  type as `CC: ?`.
+- Tests: `P25_CC_RATE_RECOVERY`, `P25_CC_BLOCK_PHASE`, `ENGINE_TRUNK_RETUNE_REGRESSION`, `ENGINE_NO_CARRIER_RESET`,
+  `ENGINE_TRUNK_SCAN`, `UI_NCURSES_P25_DISPLAY_HELPERS`.
+
+P25 checked-block phase. `p25_block_phase()` (<dsd-neo/protocol/p25/p25_block_phase.h>; 0 none, 1 FDMA, 2 TDMA, per
+thread, so the P25 watchdog's ticks see none) is named by the caller around one checked dispatch
+(`p25_block_phase_enter()`) and restored after it (`p25_block_phase_leave()`): a CRC-good TSBK (`processTSBK()`, its
+validated-control note included), an outbound MBT (`p25_decode_pdu_trunking()`: the note now runs ahead of the IDEN-to-MAC bridge, and the bridge and the
+rest of the dispatch run inside), and an RS- and CRC-16-good LCCH burst (`process_SACCH_MAC_PDU()`): the block phase
+covers TSBK, outbound MBT and LCCH only. A Phase 1 LCW sets none (it proves the phase of the voice carrier it rides on,
+not of the control channel it advertises, so it resolves by the sync and the stored type as before); `-F` failed
+blocks, SACCH and FACCH set none either. `p25_auto_prefers_tdma()` and
+`is_tdma_channel()` read it first for an identifier with both IDEN tables, then the sync, then the stored type, so a
+NET_STS or grant resolves by the phase it was decoded in. Limit: an announcement resolved after its IDEN arrives later
+resolves with the stored type, as before (`p25_resolve_pending_announcements()` names no phase, even inside an MBT's
+dispatch). Tests: `P25_CC_BLOCK_PHASE`, `P25_P1_TSBK_SEQUENCE`, `P25_P2_XCCH_HELPERS`.
+
 Startup control-channel hunt (issue #703). A single-system trunked session whose start frequency yields no validated
 control within the CC grace walks its channel map with the ordinary hunts.
 - Eligibility: `dsd_state_trunk_cold_start_eligible()` (core): trunking on outside `-Y` and `--trunk-scan`, not on a
@@ -14002,8 +14073,32 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   (`p25_sys_is_tdma`) wherever it is heard, but marks the control channel TDMA (`p25_cc_is_tdma`) only when heard on
   an LCCH (`p2_is_lcch`): on a voice channel's SACCH or FACCH it names the control channel, which may be FDMA (a site
   with an FDMA control channel may carry TDMA traffic channels, TIA-102.BBAC-A §2), as
-  `p25_sm_seed_cc_modulation_from_current_sync()` already rules. Test:
-  `P25_P2_VPDU_GRANTS` (`test_nsb_on_voice_channel_keeps_fdma_cc`).
+  `p25_sm_seed_cc_modulation_from_current_sync()` already rules. Even an LCCH writes only through
+  `p25_sm_note_lcch_cc_tdma()`: not while a voice channel is followed, and only when the advertised control channel is
+  the receiving carrier (`p25_sm_receiving_carrier_hz()`: on a fixed-tuning input its declared carrier or, during an I/Q
+  replay, the decoded batch's centre; on rigctl only the state machine's landing bound to a confirmed tune; else the
+  centre the RTL controller applied, never one only asked for, else the landed tune). Limit: on rigctl, a rig moved
+  with its own controls is not seen: blocks are attributed only to the state machine's last confirmed control-channel
+  tune (picked or not), and with none they are attributed to no carrier. A
+  tunable input with no
+  carrier to attribute writes nothing, a file or raw stream writes as before. A secondary naming its primary, or a
+  traffic visit naming the control channel, is suppressed and logged (once per repeat while the log is open); a known
+  type (FDMA or TDMA) learned for the frequency such a broadcast moves the control channel off becomes unknown rather
+  than following it, and the rejected write is logged too. The seed from the trunk alias takes no type while
+  `trunk_is_tuned`, nor from a burst on another carrier. The seed of an unknown control channel on rigctl reads the
+  peer back, as before, and seeds its answer with the sync's type, but held off after each query and longer after each
+  failure (never a peer query per block, never beside an I/Q replay or stream); off rigctl it takes the receiving
+  carrier with the sync's type. A seed's type change logs the seeded frequency as `seed_hz=` (rx_hz is the attributed
+  carrier, 0 for none). The rigctl client forgets its confirmation of a frequency any readback contradicts
+  (`GetCurrentFreq()`), so the next tune there is sent to the rig and counts as a move for the PCM input
+  (`dsd_engine_rigctl_peer_before_tune()`, also the engine's reading of the receiver before a tune: the epoch moves,
+  the backlog queued meanwhile is dropped, and the tune leaves the carrier for orphan recordings and patch listening).
+  Only a whole decimal reading (a CR before the newline allowed) counts as a contradiction. The DMR machine's reading of
+  the receiver (`dmr_sm_receiver_frequency()`, its manual-move and follow judges) is unknown while the client reports
+  the contradiction (`dsd_rigctl_query_hook_sent_freq_unconfirmed()` 1; busy keeps what it knew), and a manual tune
+  whose reply was lost marks DMR's receiver unknown whenever a frequency had been sent (`svc_io_control_tune()`). An accepted LCCH ends a run of suppressed repeats, so a later rejection is logged anew; a suppression
+  is remembered per log open (`dsd_p25_sm_log_generation()`), so a reopened or moved log gets it again. Tests:
+  `P25_P2_VPDU_GRANTS` (`test_nsb_on_voice_channel_keeps_fdma_cc`), `P25_CC_BLOCK_PHASE`.
 - Scrambling code recovery (`p25p2_seed_recover.c`, issue #804). On a carrier whose code is not proven
   (`p2_cc_verified == 0`), not hand-set (`p2_hardset == 0`) and not trunked (`trunk_enable == 0`), `processP2()` hands
   each window to `p25p2_seed_recover_window()` after `p25p2_window_position()` and before the descrambler, with

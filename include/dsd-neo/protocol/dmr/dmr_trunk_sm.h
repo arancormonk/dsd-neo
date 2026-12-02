@@ -356,7 +356,8 @@ void dmr_sm_note_receiver_unknown(dmr_sm_ctx_t* ctx);
 int dmr_sm_receiver_on(const dsd_opts* opts, long freq_hz);
 
 /** @brief Where the receiver is now as the machine knows it: the carrier it follows, else the one it listens on (as
- *  dmr_sm_receiver_on() reads it); 0 when nothing names it. Read before a follow's tune, it says whether the follow
+ *  dmr_sm_receiver_on() reads it); 0 when nothing names it, and on rigctl while a readback contradicted the frequency
+ *  last sent (dsd_rigctl_query_hook_sent_freq_unconfirmed()). Read before a follow's tune, it says whether the follow
  *  leaves that carrier. */
 long dmr_sm_receiver_frequency(const dsd_opts* opts);
 

@@ -19,6 +19,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
@@ -34,6 +35,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/platform.h"
+#include "dsd-neo/runtime/trunk_tuning_hooks.h"
 
 static inline int
 p25_signed_offset_units(int sign_bit, int raw_offset) {
@@ -361,7 +363,7 @@ p25_handle_mbt_net_sts_broadcast(const dsd_opts* opts, dsd_state* state, const u
         }
 
         p25_store_site_lra(state, (uint8_t)lra);
-        state->p25_cc_is_tdma = 0;
+        p25_sm_set_cc_modulation(opts, state, 0, "mbt-net-sts", ct_freq);
     }
 
     if (accepted_cc) {
@@ -1313,6 +1315,12 @@ p25_handle_mbt_standard_opcode(dsd_opts* opts, dsd_state* state, const uint8_t* 
     return p25_handle_mbt_affiliation_roaming_opcode(opts, state, mpdu_byte, mpdu_len, fields);
 }
 
+static void p25_decode_outbound_mbt(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_byte, size_t mpdu_len,
+                                    const p25p1_mbt_fields* fields_in);
+
+/* The MDPU layer passes only an MBT whose header CRC-16 and payload CRC-32 passed. An outbound one is Phase 1 control:
+   its validated-control note comes first, ahead of the IDEN-to-MAC bridge, and the bridge and the rest of its dispatch
+   resolve an identifier with both IDEN tables to its FDMA entry, whatever the stored control-channel type says. */
 int
 p25_decode_pdu_trunking(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_byte, size_t mpdu_len) {
     p25p1_mbt_fields fields;
@@ -1322,28 +1330,37 @@ p25_decode_pdu_trunking(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_by
     }
 
     p25_print_mbt_header(&fields);
-    p25_mbt_try_bridge_iden_updates(opts, state, mpdu_byte, mpdu_len, &fields);
 
     if (!fields.is_outbound) {
         (void)p25_handle_mbt_inbound_opcode(mpdu_byte, mpdu_len, &fields);
         return 0;
     }
 
+    const int outer_block_phase = p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA);
     p25_sm_note_validated_cc(opts, state);
+    p25_mbt_try_bridge_iden_updates(opts, state, mpdu_byte, mpdu_len, &fields);
+    p25_decode_outbound_mbt(opts, state, mpdu_byte, mpdu_len, &fields);
+    p25_block_phase_leave(outer_block_phase);
+    return 0;
+}
 
+static void
+p25_decode_outbound_mbt(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_byte, size_t mpdu_len,
+                        const p25p1_mbt_fields* fields_in) {
+    const p25p1_mbt_fields fields = *fields_in;
     if (p25_mbt_has_unsupported_survey_format(&fields)) {
         DSD_FPRINTF(stderr, " - broadcast format %02X not handled", fields.fmt);
-        return 0;
+        return;
     }
 
     if (p25_mbt_mfid_is_standard(fields.mfid)
         && p25_handle_mbt_standard_opcode(opts, state, mpdu_byte, mpdu_len, &fields)) {
-        return 0;
+        return;
     }
 
     if (!p25_mbt_is_ambtc(&fields) && p25_mbt_mfid_is_standard(fields.mfid)) {
         DSD_FPRINTF(stderr, " - UMBTC standard opcode %02X not handled as AMBTC", fields.opcode);
-        return 0;
+        return;
     }
 
     if (fields.mfid == 0xA4) {
@@ -1351,7 +1368,7 @@ p25_decode_pdu_trunking(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_by
     } else if (fields.mfid == 0x90) {
         if (p25_mbt_is_ambtc(&fields) && fields.opcode == 0x02) {
             if (!p25_mbt_require_len(&fields, mpdu_len, 18U, "MFID90 Group Regroup Channel Grant")) {
-                return 0;
+                return;
             }
             p25_handle_mbt_mfid90_group_regroup(opts, state, mpdu_byte);
         } else {
@@ -1360,5 +1377,4 @@ p25_decode_pdu_trunking(dsd_opts* opts, dsd_state* state, const uint8_t* mpdu_by
     } else {
         p25_handle_mbt_unknown_mfid(mpdu_byte, fields.blks, fields.mfid, fields.opcode, mpdu_len);
     }
-    return 0;
 }

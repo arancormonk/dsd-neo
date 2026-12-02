@@ -15,6 +15,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_cc_activity.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
@@ -23,6 +24,7 @@
 #include <dsd-neo/protocol/p25/p25_vpdu.h>
 #include <dsd-neo/protocol/p25/p25p2_mac_parse.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
@@ -65,6 +67,8 @@ static int g_active_source_absent[2];
 static int g_voice_start_unchecked; /* voice starts the decoder emitted without all three identity verdicts */
 static int g_voice_identity_result;
 static int g_vpdu_saw_lcch; /* p2_is_lcch as the last VPDU pass found it, which the real pass clears when it ends */
+static int g_vpdu_phase;    /* p25_block_phase() the last VPDU pass ran in, -1 for none since the reset */
+static int g_note_phase;    /* p25_block_phase() the last validated-control note ran in, -1 for none */
 static int g_voice_identity_span; /* the span the last voice identity parse was given */
 static struct p25p2_mac_voice_identity g_voice_identity;
 static int g_end_count[2];
@@ -159,6 +163,7 @@ process_MAC_VPDU_crc(dsd_opts* opts, dsd_state* state, int type, p25_mac_pdu_typ
     g_vpdu_count++;
     g_vpdu_crc_ok = crc_ok;
     g_vpdu_saw_lcch = state ? state->p2_is_lcch : -1;
+    g_vpdu_phase = state ? p25_block_phase() : -1;
     if (state) {
         state->p2_is_lcch = 0; /* as process_MAC_VPDU_crc() leaves it */
     }
@@ -614,6 +619,7 @@ void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 p25_sm_note_validated_cc(const dsd_opts* opts, dsd_state* state) {
     (void)opts;
+    g_note_phase = state ? p25_block_phase() : -1;
     p25_sm_note_cc_activity(state);
 }
 
@@ -644,6 +650,8 @@ p25p2_retune_token_changed(const p25p2_retune_token* since) {
 
 static void
 reset_stubs(void) {
+    g_vpdu_phase = -1;
+    g_note_phase = -1;
     g_audio_allow = 1;
     g_vpdu_retunes = 0;
     g_retune_epoch = 0U;
@@ -1146,6 +1154,11 @@ test_sacch_dispatch_and_lcch_crc_abort(void) {
     rc |= expect_int("validated lcch claims P25 recovery", state.trunk_recovery_protocol, DSD_TRUNK_RECOVERY_P25);
     rc |= expect_int("validated lcch signal reaches the vpdu", g_vpdu_count, 1);
     rc |= expect_int("validated lcch signal passes its crc", g_vpdu_crc_ok, 1);
+    /* An LCCH whose RS and CRC-16 passed is Phase 2 control: noted and dispatched in the TDMA phase, which the burst
+       leaves as it found it. */
+    rc |= expect_int("validated lcch is noted in the tdma phase", g_note_phase, DSD_P25_CC_PHASE_TDMA);
+    rc |= expect_int("validated lcch dispatches in the tdma phase", g_vpdu_phase, DSD_P25_CC_PHASE_TDMA);
+    rc |= expect_int("validated lcch leaves no phase", p25_block_phase(), DSD_P25_CC_PHASE_NONE);
 
     /* Issue #575: under -F a MAC_SIGNAL whose CRC failed still reaches the VPDU decoder, with that verdict, so the
        system broadcasts in it change no system tables and prove no NAC (process_MAC_VPDU_crc()). */
@@ -1158,6 +1171,8 @@ test_sacch_dispatch_and_lcch_crc_abort(void) {
     process_SACCH_MAC_PDU(&opts, &state, payload);
     rc |= expect_int("-F lcch signal with a failed crc reaches the vpdu", g_vpdu_count, 1);
     rc |= expect_int("-F lcch signal carries its failed crc", g_vpdu_crc_ok, 0);
+    rc |= expect_int("-F lcch signal names no phase", g_vpdu_phase, DSD_P25_CC_PHASE_NONE);
+    rc |= expect_int("-F lcch signal is not noted", g_note_phase, -1);
 
     reset_stubs();
     DSD_MEMSET(&state, 0, sizeof(state));
@@ -1168,6 +1183,7 @@ test_sacch_dispatch_and_lcch_crc_abort(void) {
     process_SACCH_MAC_PDU(&opts, &state, payload);
     rc |= expect_int("empty sacch signal with a failed crc reaches the vpdu", g_vpdu_count, 1);
     rc |= expect_int("empty sacch signal carries its failed crc", g_vpdu_crc_ok, 0);
+    rc |= expect_int("a sacch names no phase", g_vpdu_phase, DSD_P25_CC_PHASE_NONE);
     opts.aggressive_framesync = 1;
 
     return rc;

@@ -490,7 +490,7 @@ p25_lcw_update_primary_control_channel(p25_lcw_ctx* ctx, uint32_t wacn, uint16_t
         if (ctx->state->p2_hardset == 0) {
             (void)p25_update_system_identity(ctx->state, (unsigned long long)wacn, (unsigned long long)sysid);
         }
-        ctx->state->p25_cc_is_tdma = 0;
+        p25_sm_set_cc_modulation(ctx->opts, ctx->state, 0, "lcw-net-sts", cc_freq);
     }
     if (accepted_cc) {
         const long neigh[1] = {ctx->state->p25_cc_freq};

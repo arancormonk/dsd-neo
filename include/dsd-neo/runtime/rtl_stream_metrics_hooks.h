@@ -112,6 +112,9 @@ typedef struct {
     /* The gain that makes up for the monitor audio's de-emphasis at 1 kHz
        (dsd_rtl_stream_metrics_hook_monitor_deemph_gain()). */
     double (*monitor_deemph_gain)(void);
+    /* The RF centre frequency the controller last applied (rtl_stream_get_last_applied_freq()): where the samples come
+       from, not where a retune still in flight or a timed-out one asked for. 0 on success. */
+    int (*applied_center_freq)(uint32_t* out_freq_hz);
 } dsd_rtl_stream_metrics_hooks;
 
 typedef enum DSD_ATTR_PACKED dsd_rtl_stream_channel_profile {
@@ -193,6 +196,14 @@ int dsd_rtl_stream_metrics_hook_gate_closed_start(void);
 /** @brief 1 while a receive request the decoder made is unsettled (the demod thread has not applied it); 0 with none or
  * no radio backend. */
 int dsd_rtl_stream_metrics_hook_receive_requests_pending(void);
+/**
+ * @brief The RF centre frequency the RTL controller last applied, in @p out_freq_hz (0 before the first).
+ *
+ * Unlike dsd_opts::rtlsdr_center_freq, which a retune sets when it is asked for, this moves only once the controller
+ * has tuned: a retune still in flight, or one that timed out with the receiver left where it was, does not move it.
+ * Lock-free. 0 on success, -1 with no radio backend installed (@p out_freq_hz untouched).
+ */
+int dsd_rtl_stream_metrics_hook_applied_center_freq(uint32_t* out_freq_hz);
 /**
  * @brief Ask the RTL front end for a receive family and, for analog, a demodulator kind and channel width.
  *

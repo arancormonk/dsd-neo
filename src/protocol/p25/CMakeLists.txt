@@ -14,6 +14,8 @@ target_sources(
         p25_trunk_sm.c
         p25_cc_candidates.c
         p25_cc_selection.c
+        p25_block_phase.c
+        p25_cc_rate.c
         p25_extended_function.c
         p25_mfid90_utils.c
         p25_unit_activity.c

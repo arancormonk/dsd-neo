@@ -73,12 +73,29 @@ dsd_engine_resolve_cc_freq(const dsd_state* state) {
     return (state->p25_cc_freq != 0) ? state->p25_cc_freq : state->trunk_cc_freq;
 }
 
+int
+dsd_engine_cc_tune_is_tdma(const dsd_state* state) {
+    const int phase = dsd_trunk_tuning_p25_cc_phase();
+    if (phase != DSD_P25_CC_PHASE_NONE) {
+        return phase == DSD_P25_CC_PHASE_TDMA;
+    }
+    return state && state->p25_cc_is_tdma == 1;
+}
+
+/* Whether the control channel being returned to carries a P25 rate: a P25 control channel is known, or the caller
+   picked a P25 rate for the control channel the alias names (the P25 machine's return before its control channel is
+   established). A generic alias-only return stays profile-neutral. */
+static int
+dsd_engine_cc_return_has_p25_rate(const dsd_state* state) {
+    return state->p25_cc_freq != 0 || dsd_trunk_tuning_p25_cc_phase() != DSD_P25_CC_PHASE_NONE;
+}
+
 static int DSD_ATTR_USED
 dsd_engine_compute_cc_sps(const dsd_opts* opts, const dsd_state* state) {
-    if (!opts || !state || state->p25_cc_freq == 0) {
+    if (!opts || !state || !dsd_engine_cc_return_has_p25_rate(state)) {
         return 0;
     }
-    const int sym_rate = (state->p25_cc_is_tdma == 1) ? 6000 : 4800;
+    const int sym_rate = dsd_engine_cc_tune_is_tdma(state) ? 6000 : 4800;
     return dsd_opts_compute_sps_rate(opts, sym_rate, dsd_engine_current_demod_rate(opts, state));
 }
 
@@ -186,6 +203,14 @@ dsd_engine_set_decoder_thread(int is_decoder) {
     s_decoder_thread = is_decoder ? 1 : 0;
 }
 
+uint32_t
+dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts) {
+    if (!opts || opts->rigctl_sent_freq_hz == 0U) {
+        return 0U;
+    }
+    return RigctlConfirmedFreq(opts->rigctl_sockfd) == opts->rigctl_sent_freq_hz ? opts->rigctl_sent_freq_hz : 0U;
+}
+
 void
 dsd_engine_note_rigctl_retune(const dsd_opts* opts, dsd_state* state, uint32_t sent_before_hz, long int freq_hz,
                               const dsd_input_cut* mark) {
@@ -261,23 +286,96 @@ dsd_engine_p25_fdma_cc_wants_cqpsk(const dsd_opts* opts, const dsd_state* state)
     return (!opts->mod_cli_lock && learned == 1) ? 1 : 0;
 }
 
+/* The demodulator of a P25 control-channel tune at @p is_tdma's rate: CQPSK for the TDMA control channel the stored type
+   names, else the FDMA rule (the -m lock, or the learned modulation). A TDMA rate picked against the stored type (the
+   other rate, tried where the stored one failed) changes the symbol rate only: under an explicit -m lock it keeps the
+   operator's demodulator, in the front end and the decoder alike. */
+static int
+dsd_engine_p25_cc_wants_cqpsk(const dsd_opts* opts, const dsd_state* state, int is_tdma) {
+    if (is_tdma && (state->p25_cc_is_tdma == 1 || !opts->mod_cli_lock)) {
+        return 1;
+    }
+    return dsd_engine_p25_fdma_cc_wants_cqpsk(opts, state);
+}
+
+/* The demodulator a P25 control-channel tune at @p is_tdma's rate lands: a parked trunk-scan target's own modulation
+   where it names one (@p out_scan_request set), else dsd_engine_p25_cc_wants_cqpsk(). The RTL chain and the decoder's
+   rf_mod on every input take this one answer. */
+static int
+dsd_engine_p25_cc_tune_cqpsk(const dsd_opts* opts, const dsd_state* state, int is_tdma, int* out_scan_request) {
+    int trunk_scan_cqpsk_request = 0;
+    *out_scan_request = dsd_engine_trunk_scan_active_p25_cqpsk_request(state, &trunk_scan_cqpsk_request);
+    if (*out_scan_request) {
+        return trunk_scan_cqpsk_request ? 1 : 0;
+    }
+    return dsd_engine_p25_cc_wants_cqpsk(opts, state, is_tdma);
+}
+
+/* The decoder's rf_mod for a P25 control-channel landing whose chain is CQPSK or not (@p cqpsk): a non-CQPSK landing
+   under an explicit -mg lock keeps the GFSK slicer the operator chose (2); the boolean picks the RTL chain only. */
+static int
+dsd_engine_p25_cc_decoder_rf_mod(const dsd_opts* opts, int cqpsk) {
+    if (!cqpsk && opts->mod_cli_lock && opts->mod_gfsk && !opts->mod_c4fm && !opts->mod_qpsk) {
+        return 2;
+    }
+    return cqpsk ? 1 : 0;
+}
+
+/* The output rate a picked P25 control-channel tune's decoder timing is for. An RTL retune still in flight (PENDING)
+   lands later on the demod thread, and its output rate with it (the CQPSK chain and the FSK discriminator can run
+   different rates): the rate the digital family lands at for the chain this tune asks (@p cqpsk) is the one, not the
+   rate the previous chain runs now. A completed tune, and other inputs, run the rate in force. */
+static int
+dsd_engine_p25_cc_landing_rate(const dsd_opts* opts, const dsd_state* state, dsd_trunk_tune_result result, int sym_rate,
+                               int cqpsk, int cqpsk_explicit) {
+#ifdef USE_RADIO
+    if (result == DSD_TRUNK_TUNE_RESULT_PENDING && opts->audio_in_type == AUDIO_IN_RTL) {
+        const unsigned int landing_hz =
+            rtl_stream_output_rate_for_family(DSD_RX_FAMILY_DIGITAL, cqpsk ? 1 : 0, sym_rate, cqpsk_explicit ? 1 : 0);
+        if (landing_hz > 0U) {
+            return (int)landing_hz;
+        }
+    }
+#else
+    (void)result;
+    (void)sym_rate;
+    (void)cqpsk;
+    (void)cqpsk_explicit;
+#endif
+    return dsd_engine_current_demod_rate(opts, state);
+}
+
 static void DSD_ATTR_USED
-dsd_engine_apply_cc_symbol_timing(const dsd_opts* opts, dsd_state* state) {
+dsd_engine_apply_cc_symbol_timing(const dsd_opts* opts, dsd_state* state, dsd_trunk_tune_result tune_result) {
     // Skipping is safe for the other protocols rather than merely harmless: DMR and NXDN96 are
     // already parked at 4800 sym/s with the four-level profile, and NXDN48/EDACS carry rates
     // this function cannot express at all. The nxdn48-conventional and nxdn48-trunk scan targets
     // rely on that skip: the coordinator seeds their 2400 sym/s timing, and the front end gets the matching
     // 6.25 kHz chain from dsd_engine_gfsk_cc_symbol_rate().
-    if (!opts || !state || state->p25_cc_freq == 0 || !dsd_engine_cc_is_p25(opts, state)) {
+    if (!opts || !state || !dsd_engine_cc_return_has_p25_rate(state) || !dsd_engine_cc_is_p25(opts, state)) {
         return;
     }
-    const int sym_rate = (state->p25_cc_is_tdma == 1) ? 6000 : 4800;
+    const int is_tdma = dsd_engine_cc_tune_is_tdma(state);
+    const int sym_rate = is_tdma ? 6000 : 4800;
     /* A return that retuned nothing keeps the carrier, and only a chain this moves withdraws its P25 proof. */
     const dsd_frame_sync_chain before = {state->rf_mod, state->sps_hunt_idx, -1};
-    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, sym_rate, dsd_engine_current_demod_rate(opts, state));
+    /* A return at a picked rate is timed and demodulated as its nested tune was: for the output rate an RTL retune
+       still in flight lands on (not the voice channel's chain still running), and with the chain that tune asked (a
+       parked trunk-scan target's own modulation, -mg's slicer kept), so the decoder and the RTL chain agree. An
+       unpicked return keeps the stored type's demodulator as before. */
+    int demod_rate = dsd_engine_current_demod_rate(opts, state);
+    int rf_mod = dsd_engine_p25_cc_wants_cqpsk(opts, state, is_tdma);
+    if (dsd_trunk_tuning_p25_cc_phase() != DSD_P25_CC_PHASE_NONE) {
+        int has_scan_request = 0;
+        const int landing_cqpsk = dsd_engine_p25_cc_tune_cqpsk(opts, state, is_tdma, &has_scan_request);
+        demod_rate =
+            dsd_engine_p25_cc_landing_rate(opts, state, tune_result, sym_rate, landing_cqpsk, has_scan_request);
+        rf_mod = dsd_engine_p25_cc_decoder_rf_mod(opts, landing_cqpsk);
+    }
+    state->samplesPerSymbol = dsd_opts_compute_sps_rate(opts, sym_rate, demod_rate);
     state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
-    state->rf_mod = (state->p25_cc_is_tdma == 1) ? 1 : dsd_engine_p25_fdma_cc_wants_cqpsk(opts, state);
-    dsd_engine_select_p25_sps_profile(state, state->p25_cc_is_tdma == 1);
+    state->rf_mod = rf_mod;
+    dsd_engine_select_p25_sps_profile(state, is_tdma);
     const dsd_frame_sync_chain after = {state->rf_mod, state->sps_hunt_idx, -1};
     dsd_frame_sync_note_chain_change(before, after);
 }
@@ -525,14 +623,12 @@ dsd_engine_prepare_p25_cc_rtl_chain(const dsd_opts* opts, dsd_state* state, long
         cfg = dsd_neo_get_config();
     }
 
-    const int default_cqpsk = (state->p25_cc_is_tdma == 1 || dsd_engine_p25_fdma_cc_wants_cqpsk(opts, state)) ? 1 : 0;
-    int trunk_scan_cqpsk_request = 0;
-    const int has_trunk_scan_cqpsk_request =
-        dsd_engine_trunk_scan_active_p25_cqpsk_request(state, &trunk_scan_cqpsk_request);
-    const int want_cqpsk = has_trunk_scan_cqpsk_request ? trunk_scan_cqpsk_request : default_cqpsk;
+    const int is_tdma = dsd_engine_cc_tune_is_tdma(state);
+    int has_trunk_scan_cqpsk_request = 0;
+    const int want_cqpsk = dsd_engine_p25_cc_tune_cqpsk(opts, state, is_tdma, &has_trunk_scan_cqpsk_request);
     state->rf_mod = want_cqpsk ? 1 : 0;
     const int cqpsk_request = (has_trunk_scan_cqpsk_request || !cfg || !cfg->cqpsk_is_set) ? want_cqpsk : -1;
-    const int sym_rate = (state->p25_cc_is_tdma == 1) ? 6000 : 4800;
+    const int sym_rate = is_tdma ? 6000 : 4800;
     const int profile = want_cqpsk ? RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK : RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
     dsd_engine_prepare_retune_profile_for_target(opts, state, (uint32_t)target_freq_hz, cqpsk_request, sym_rate, 4,
                                                  profile, ted_sps, 0);
@@ -1076,7 +1172,7 @@ dsd_engine_tune_with_backend(dsd_opts* opts, dsd_state* state, long int freq, ui
 #endif
     const int conventional_scan = dsd_engine_conventional_scan_active(opts);
     if (opts->use_rigctl == 1) {
-        const uint32_t sent_before_hz = opts->rigctl_sent_freq_hz;
+        const uint32_t sent_before_hz = dsd_engine_rigctl_peer_before_tune(opts);
         dsd_input_cut mark;
         if (!dsd_engine_tune_rigctl(opts, state, freq, &mark)) {
             /* Unknown (0) when the peer may have moved: the next tune counts as a move. */
@@ -1249,8 +1345,9 @@ dsd_engine_log_queued_ted_override(const dsd_opts* opts, const dsd_state* state,
 #endif
 
 /* Where the receiver is before a tune (issue #809 B4), with no rigctl round trip. On a rigctl peer, the frequency it
-   last confirmed on this connection (opts->rigctl_sent_freq_hz, which every rigctl tune leg sets on success); 0,
-   unknown, after a connect or reconnect before anything was sent, which every judge counts as a leave. Never the
+   last confirmed on this connection (opts->rigctl_sent_freq_hz, which every rigctl tune leg sets on success, while the
+   client still confirms it: dsd_engine_rigctl_peer_before_tune()); 0, unknown, after a connect or reconnect before
+   anything was sent, or after a readback contradicted it, which every judge counts as a leave. Never the
    decoder's tuner frequency there: a reconnect keeps it at what the old peer was last sent, and the untyped -Y step's
    rigctl leg does not set it. On an RTL stream tuned directly, the frequency the stream last applied, since a timed-out
    tune names its target in opts->rtlsdr_center_freq before it lands and a later failure leaves the radio where it was;
@@ -1258,7 +1355,8 @@ dsd_engine_log_queued_ted_override(const dsd_opts* opts, const dsd_state* state,
 static uint32_t
 dsd_engine_receiver_hz(const dsd_opts* opts, const dsd_state* state) {
     if (opts->use_rigctl == 1) {
-        return opts->rigctl_sent_freq_hz;
+        /* Unknown (0) once a readback contradicted it: the tune back to it then leaves the carrier the rig was on. */
+        return dsd_engine_rigctl_peer_before_tune(opts);
     }
 #ifdef USE_RADIO
     uint32_t applied = 0U;
@@ -1366,7 +1464,7 @@ engine_return_to_cc_request_once(dsd_opts* opts, dsd_state* state, uint64_t requ
        channel's timing would set rf_mod without the front end and restart the dwell the comparison refunds. */
     const int comparing = s_decoder_thread ? state->p25_p1_mod_compare.phase != 0 : dsd_engine_tune_decision()->running;
     if (retunes || !comparing) {
-        dsd_engine_apply_cc_symbol_timing(opts, state);
+        dsd_engine_apply_cc_symbol_timing(opts, state, tune_result);
     }
     return tune_result;
 }
@@ -1582,7 +1680,23 @@ engine_trunk_tune_to_cc_request_once(dsd_opts* opts, dsd_state* state, long int 
     }
     // Reset modulation auto-detect state for fresh acquisition after a confirmed tune.
     if (dsd_engine_is_p25_profile_retune(opts, state, ted_sps)) {
-        dsd_engine_select_p25_sps_profile(state, state->p25_cc_is_tdma == 1);
+        const int is_tdma = dsd_engine_cc_tune_is_tdma(state);
+        dsd_engine_select_p25_sps_profile(state, is_tdma);
+        /* A tune at a rate the P25 machine picked (a hunt or startup probe, a parked trunk-scan target's own machine
+           hunting in place included) times the decoder for it here, and gives it the demodulator that rate lands (the
+           RTL chain's own answer, an explicit -m lock kept), a control channel known or not (a startup probe has none
+           yet): on rigctl or PCM input nothing else would, and frame sync would enter the next search with the samples
+           per symbol and the modulation the voice channel or the previous probe left. A trunk-scan park picks nothing
+           and times its landing itself (trunk_scan_apply_target_demod()). */
+        if (dsd_trunk_tuning_p25_cc_phase() != DSD_P25_CC_PHASE_NONE) {
+            int has_scan_request = 0;
+            const int cqpsk = dsd_engine_p25_cc_tune_cqpsk(opts, state, is_tdma, &has_scan_request);
+            state->rf_mod = dsd_engine_p25_cc_decoder_rf_mod(opts, cqpsk);
+            const int sym_rate = is_tdma ? 6000 : 4800;
+            state->samplesPerSymbol = dsd_opts_compute_sps_rate(
+                opts, sym_rate, dsd_engine_p25_cc_landing_rate(opts, state, result, sym_rate, cqpsk, has_scan_request));
+            state->symbolCenter = dsd_opts_symbol_center(state->samplesPerSymbol);
+        }
     }
     dsd_frame_sync_reset_mod_state();
     // Do not set trunk_is_tuned here; this is a CC hunt action.

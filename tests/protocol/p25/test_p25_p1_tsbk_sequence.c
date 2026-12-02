@@ -13,6 +13,7 @@
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/fec/trellis34.h>
 #include <dsd-neo/protocol/p25/p25.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_callsign.h>
 #include <dsd-neo/protocol/p25/p25_cc_activity.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
@@ -25,10 +26,12 @@
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
+#include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -282,11 +285,15 @@ process_MAC_VPDU_bridged_p1(dsd_opts* opts, dsd_state* state, unsigned long long
     g_mac_count++;
 }
 
+/* The block phase each lookup and validated-control note ran under (p25_block_phase()), last first. */
+static int g_lookup_phase = -1;
+static int g_note_phase = -1;
+
 long int
 process_channel_to_freq(const dsd_opts* opts, dsd_state* state, int channel) {
     (void)opts;
-    (void)state;
     (void)channel;
+    g_lookup_phase = state ? p25_block_phase() : -1;
     return g_channel_freq;
 }
 
@@ -317,7 +324,19 @@ void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 p25_sm_note_validated_cc(const dsd_opts* opts, dsd_state* state) {
     (void)opts;
+    g_note_phase = state ? p25_block_phase() : -1;
     p25_sm_note_cc_activity(state);
+}
+
+/* The learned control-channel type's setter, as the real one writes it (its change log aside). */
+void
+p25_sm_set_cc_modulation(const dsd_opts* opts, dsd_state* state, int is_tdma, const char* reason, long advertised_hz) {
+    (void)opts;
+    (void)reason;
+    (void)advertised_hz;
+    if (state) {
+        state->p25_cc_is_tdma = is_tdma ? 1 : 0;
+    }
 }
 
 static p25_sm_ctx_t g_sm_ctx;
@@ -974,6 +993,43 @@ test_cc_tsbk_advances_listening(void) {
     return rc;
 }
 
+/* A CRC-good TSBK is Phase 1 control: its validated-control note and its dispatch run in the FDMA phase, so a channel
+   it names resolves to an identifier's FDMA entry whatever the stored type; the phase in force before the TSDU is put
+   back after it. A block whose CRC failed is noted and dispatched in no phase. */
+static int
+test_tsbk_runs_in_the_fdma_phase(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    int rc = 0;
+    state->p25_cc_is_tdma = 1;
+    (void)p25_block_phase_enter(DSD_P25_CC_PHASE_TDMA); /* an outer dispatch's */
+    g_lookup_phase = g_note_phase = -1;
+    rc |= expect_eq_int("phase tsbk passes its crc", run_network_status_tsbk(opts, state, 0xA1001U, 0x101U), 1);
+    rc |= expect_eq_int("the note runs in the fdma phase", g_note_phase, DSD_P25_CC_PHASE_FDMA);
+    rc |= expect_eq_int("the lookup runs in the fdma phase", g_lookup_phase, DSD_P25_CC_PHASE_FDMA);
+    rc |= expect_eq_int("the outer phase is put back", p25_block_phase(), DSD_P25_CC_PHASE_TDMA);
+    rc |= expect_eq_int("the network status writes fdma", state->p25_cc_is_tdma, 0);
+
+    (void)p25_block_phase_enter(DSD_P25_CC_PHASE_NONE);
+    build_network_status_stream();
+    for (int i = 20; i < 80; i++) {
+        g_stream[i] = (uint8_t)(3 - g_stream[i]);
+    }
+    reset_decode_counters();
+    g_lookup_phase = g_note_phase = -1;
+    rc |= expect_eq_int("phase: broken tsbk fails its crc", processTSBK(opts, state), 0);
+    rc |= expect_eq_int("phase: a failed block is not noted", g_note_phase, -1);
+    rc |= expect_eq_int("phase: a failed block names no phase", p25_block_phase(), DSD_P25_CC_PHASE_NONE);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 /* The patch table belongs to the system whose network status names it: an unknown owner adopts the first one and
    keeps the table, the same system keeps it, another system empties it. Whatever the descrambler seed: a hand-set one
    (p2_hardset), which keeps the network status from changing the decoder's WACN/SYSID, does not keep another system's
@@ -1247,6 +1303,7 @@ main(void) {
     rc |= test_failed_block_trailing_nulls();
     rc |= test_network_status_code();
     rc |= test_cc_tsbk_advances_listening();
+    rc |= test_tsbk_runs_in_the_fdma_phase();
     rc |= test_network_status_owns_patches(0);
     rc |= test_network_status_owns_patches(1);
     dsd_signal_search_site_set(NULL);

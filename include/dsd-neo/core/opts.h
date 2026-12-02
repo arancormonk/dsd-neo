@@ -154,6 +154,7 @@ struct dsd_opts {
     FILE* symbol_out_f;
     FILE* frame_log_f;                    // optional frame-trace sink
     FILE* p25_sm_log_f;                   // optional P25 state-machine diagnostic sink
+    unsigned int p25_sm_log_generation;   // the open of p25_sm_log_f (dsd_p25_sm_log_generation())
     time_t symbol_out_file_creation_time; //time the symbol out file was created
     SNDFILE* wav_out_f;
     SNDFILE* wav_out_fR;

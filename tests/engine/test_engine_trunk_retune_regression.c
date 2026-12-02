@@ -400,6 +400,27 @@ dsd_trunk_tuning_new_channel(void) {
     return g_new_channel_depth > 0;
 }
 
+/* From runtime/trunk_tuning_hooks.c: the P25 control-channel phase a tune is for (dsd_trunk_tuning_p25_cc_phase_push()),
+   as the real one holds it on this thread. */
+static int g_p25_cc_phase = DSD_P25_CC_PHASE_NONE;
+
+int
+dsd_trunk_tuning_p25_cc_phase_push(int phase) {
+    const int previous = g_p25_cc_phase;
+    g_p25_cc_phase = (phase == DSD_P25_CC_PHASE_FDMA || phase == DSD_P25_CC_PHASE_TDMA) ? phase : DSD_P25_CC_PHASE_NONE;
+    return previous;
+}
+
+void
+dsd_trunk_tuning_p25_cc_phase_pop(int previous) {
+    g_p25_cc_phase = previous;
+}
+
+int
+dsd_trunk_tuning_p25_cc_phase(void) {
+    return g_p25_cc_phase;
+}
+
 void
 // NOLINTNEXTLINE(misc-use-internal-linkage)
 dsd_trunk_tuning_generation_advance(void) {
@@ -3335,6 +3356,296 @@ test_p25_probe_chain_from_validated_evidence(dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(state, 0, sizeof(*state));
 }
 
+/*
+ * A control-channel tune carries the rate its caller picked for its destination (dsd_trunk_tuning_p25_cc_phase_push()),
+ * whatever the stored type says: the SPS profile, the decoder's samples per symbol and the RTL chain all follow it. On
+ * rigctl or PCM input a picked probe times the decoder itself, also before any control channel is known, so frame sync
+ * enters its next search at the picked rate rather than the voice channel's. Without a pick the stored type decides.
+ */
+static void
+test_picked_cc_tune_carries_its_rate(dsd_opts* opts, dsd_state* state) {
+    // A probe at 4800 with the stored type TDMA and no control channel known yet, on a rigctl peer feeding PCM.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 0;
+    state->samplesPerSymbol = 4; // what the 6000 sym/s voice channel left
+    state->symbolCenter = 1;
+    const int sps_4800 = dsd_opts_compute_sps_rate(opts, 4800, dsd_opts_current_input_timing_rate(opts));
+    int outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_cc_tune_is_tdma(state) == 0);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_4800, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    assert(state->samplesPerSymbol == sps_4800);
+    assert(state->symbolCenter == dsd_opts_symbol_center(sps_4800));
+    assert(state->p25_cc_freq == 0);
+    assert(dsd_engine_cc_tune_is_tdma(state) == 1); // outside the tune the stored type again
+
+    // The return after a call carries its pick through the nested tune and the return's own timing.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 452000000;
+    opts->trunk_is_tuned = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    assert(state->samplesPerSymbol == sps_4800);
+
+    // No pick: the stored TDMA type decides, as before.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 452000000;
+    opts->trunk_is_tuned = 1;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+    assert(state->samplesPerSymbol == dsd_opts_compute_sps_rate(opts, 6000, dsd_opts_current_input_timing_rate(opts)));
+
+    // A parked trunk-scan target's own machine hunting in place is timed for its pick like any probe.
+    auto_probe_session(opts, state);
+    opts->trunk_scan_enabled = 1;
+    g_trunk_scan_target_count = 1;
+    g_trunk_scan_active_p25_class = 1; // a parked P25 trunk target
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 1;
+    state->samplesPerSymbol = 4;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_4800, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == sps_4800);
+    opts->trunk_scan_enabled = 0;
+    g_trunk_scan_target_count = 0;
+    g_trunk_scan_active_p25_class = 0;
+
+    // A return before any P25 control channel is established goes to the alias at the rate picked for it: the nested
+    // tune carries its samples per symbol and the decoder is timed for it. Without a pick the alias-only return stays
+    // profile-neutral.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 0;
+    state->trunk_cc_freq = 452000000;
+    state->samplesPerSymbol = 4;
+    opts->trunk_is_tuned = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == sps_4800);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_freq = 0;
+    state->trunk_cc_freq = 452000000;
+    state->samplesPerSymbol = 4;
+    opts->trunk_is_tuned = 1;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->samplesPerSymbol == 4);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_2400_4);
+
+#ifdef USE_RADIO
+    // On an RTL front end the chain the probe queues runs the picked rate.
+    auto_probe_session(opts, state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->use_rigctl = 0;
+    opts->mod_qpsk = 1; // -mq
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 1;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_rtl_symbol_rate_hz = 6000;
+    g_rtl_symbol_levels = 4;
+    g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK;
+    g_rtl_pending_active = 0;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 455000000, 10, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(g_rtl_symbol_rate_hz == 4800);
+    assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_CQPSK); // -mq keeps CQPSK at 4800
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+#endif
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+}
+
+/*
+ * A rate picked against the stored type (the other rate, tried where the stored one failed) changes the symbol rate
+ * only: under an explicit -mc lock a 6000 sym/s trial at a stored FDMA control channel keeps the C4FM demodulator, in
+ * the RTL chain and the decoder's rf_mod alike, on the tune and on the return. A stored TDMA type runs CQPSK as
+ * before.
+ */
+static void
+test_rate_trial_keeps_the_operator_demodulator(dsd_opts* opts, dsd_state* state) {
+    // The return after a call, a TDMA trial at a stored FDMA control channel under -mc.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P1_POS;
+    state->p25_cc_is_tdma = 0;
+    state->p25_cc_freq = 452000000;
+    state->rf_mod = 0;
+    opts->mod_c4fm = 1;
+    opts->mod_cli_lock = 1;
+    opts->trunk_is_tuned = 1;
+    int outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_6000_4);
+    assert(state->rf_mod == 0); // -mc: C4FM at 6000
+    // The stored TDMA type under the same lock runs CQPSK, as before.
+    state->p25_cc_is_tdma = 1;
+    opts->trunk_is_tuned = 1;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->rf_mod == 1);
+    // Without a lock a TDMA trial runs CQPSK.
+    state->p25_cc_is_tdma = 0;
+    opts->mod_cli_lock = 0;
+    opts->trunk_is_tuned = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->rf_mod == 1);
+
+    // A hunt probe on unlocked rigctl/PCM input picked at 6000 after the previous 4800 probe left C4FM: the decoder gets
+    // the CQPSK demodulator that rate lands, as an RTL probe's chain and a return do, along with the 6000 timing.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 0;
+    state->rf_mod = 0;
+    const int sps_6000 = dsd_opts_compute_sps_rate(opts, 6000, dsd_opts_current_input_timing_rate(opts));
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_6000, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == sps_6000);
+    assert(state->rf_mod == 1);
+    // Under -mc the same probe keeps C4FM.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 0;
+    state->rf_mod = 0;
+    opts->mod_c4fm = 1;
+    opts->mod_cli_lock = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_6000, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == sps_6000);
+    assert(state->rf_mod == 0);
+    // Under -mg a non-CQPSK landing keeps the GFSK slicer, on a picked probe and on a return alike.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 0;
+    state->rf_mod = 2;
+    opts->mod_c4fm = 0;
+    opts->mod_qpsk = 0;
+    opts->mod_gfsk = 1;
+    opts->mod_cli_lock = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 452000000, sps_6000, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == sps_6000);
+    assert(state->rf_mod == 2);
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P1_POS;
+    state->p25_cc_freq = 452000000;
+    opts->trunk_is_tuned = 1;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->rf_mod == 2);
+    opts->mod_gfsk = 0;
+
+    // A picked return on a parked trunk-scan target asking for C4FM, the stored type TDMA: the decoder takes the
+    // target's C4FM, as the nested tune asked of the chain. An unpicked return there keeps the stored type's CQPSK.
+    auto_probe_session(opts, state);
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 452000000;
+    state->rf_mod = 1;
+    opts->trunk_is_tuned = 1;
+    g_trunk_scan_active_p25_cqpsk_is_set = 1;
+    g_trunk_scan_active_p25_cqpsk_enable = 0;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->rf_mod == 0);
+    opts->trunk_is_tuned = 1;
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    assert(state->rf_mod == 1);
+    g_trunk_scan_active_p25_cqpsk_is_set = 0;
+
+#ifdef USE_RADIO
+    // On an RTL front end the trial's chain is the C4FM one, at 6000.
+    auto_probe_session(opts, state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->use_rigctl = 0;
+    opts->mod_c4fm = 1;
+    opts->mod_cli_lock = 1;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 0;
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_rtl_symbol_rate_hz = 4800;
+    g_rtl_symbol_levels = 4;
+    g_rtl_channel_profile = RTL_STREAM_CHANNEL_PROFILE_P25_C4FM;
+    g_rtl_pending_active = 0;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_TDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 455000000, 8, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(g_rtl_symbol_rate_hz == 6000);
+    assert(g_rtl_channel_profile == RTL_STREAM_CHANNEL_PROFILE_P25_C4FM);
+    assert(state->rf_mod == 0);
+
+    // A picked RTL probe still in flight (the stream answers TIMEOUT: PENDING) times the decoder for the output rate it
+    // will land on, not the rate the previous chain runs now: 4800 sym/s off a 48 kHz chain onto a 28.8 kHz one is 6
+    // samples per symbol, not 10.
+    auto_probe_session(opts, state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->use_rigctl = 0;
+    opts->mod_qpsk = 1; // -mq
+    opts->mod_cli_lock = 1;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->p25_cc_is_tdma = 1;
+    g_rtl_tune_result = RTL_STREAM_TUNE_TIMEOUT;
+    g_rtl_digital_family_rate_hz = 28800;
+    g_rtl_pending_active = 0;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_trunk_tune_to_cc_request(opts, state, 455000000, 6, 0U) == DSD_TRUNK_TUNE_RESULT_PENDING);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == dsd_opts_compute_sps_rate(opts, 4800, 28800));
+    assert(state->samplesPerSymbol == 6);
+
+    // The same through the release's return: the return's own timing keeps the landing rate the nested tune used.
+    auto_probe_session(opts, state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->use_rigctl = 0;
+    opts->mod_qpsk = 1; // -mq
+    opts->mod_cli_lock = 1;
+    state->rtl_ctx = (RtlSdrContext*)state;
+    state->trunk_recovery_protocol = DSD_TRUNK_RECOVERY_P25;
+    state->synctype = state->lastsynctype = DSD_SYNC_P25P2_POS;
+    state->p25_cc_is_tdma = 1;
+    state->p25_cc_freq = 455000000;
+    opts->trunk_is_tuned = 1;
+    g_rtl_tune_result = RTL_STREAM_TUNE_TIMEOUT;
+    g_rtl_digital_family_rate_hz = 28800;
+    g_rtl_pending_active = 0;
+    outer = dsd_trunk_tuning_p25_cc_phase_push(DSD_P25_CC_PHASE_FDMA);
+    assert(dsd_engine_return_to_cc_request(opts, state, 0U) == DSD_TRUNK_TUNE_RESULT_PENDING);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer);
+    assert(state->samplesPerSymbol == 6);
+    assert(state->sps_hunt_idx == DSD_FRAME_SYNC_SPS_PROFILE_4800_4);
+    g_rtl_tune_result = RTL_STREAM_TUNE_OK;
+    g_rtl_digital_family_rate_hz = 48000;
+#endif
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+}
+
 int
 main(void) {
     /* This thread decodes, as the engine's tunes assume; the cases that stand for the P25 watchdog's say so. */
@@ -3368,6 +3679,8 @@ main(void) {
     test_rigctl_on_rtl_input_follows_the_frequency_only();
 #endif
     test_p25_probe_chain_from_validated_evidence(opts, state);
+    test_picked_cc_tune_carries_its_rate(opts, state);
+    test_rate_trial_keeps_the_operator_demodulator(opts, state);
 
     /* DMR trunking active via protocol-agnostic flag only. */
     opts->trunk_enable = 1;

@@ -49,6 +49,10 @@ dsd_socket_t ConnectBounded(const char* hostname, int portno, int resolve, dsd_s
  * that failed, a rigctl connection) leaves the address the running input's reconnect uses alone. Decoder thread only.
  */
 void ConnectKeepTcpAudioAddress(const char* hostname, int portno);
+/**
+ * @brief The frequency the peer on @p sockfd reads back ("f"), 0 when unknown. A reading other than the one the peer
+ * last confirmed on that socket forgets that confirmation (the peer moved), so the next request for it is sent.
+ */
 long int GetCurrentFreq(dsd_socket_t sockfd);
 bool SetFreq(dsd_socket_t sockfd, long int freq);
 /**

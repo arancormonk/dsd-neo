@@ -2998,7 +2998,9 @@ svc_io_control_tune(dsd_opts* opts, dsd_state* state, uint32_t hz, uint64_t* out
     if (!opts) {
         return -1;
     }
-    const uint32_t sent_before_hz = opts->rigctl_sent_freq_hz;
+    const uint32_t sent_before_hz = dsd_engine_rigctl_peer_before_tune(opts);
+    /* The frequency last sent, confirmed or not: a reply lost after it leaves where the receiver is uncertain. */
+    const uint32_t sent_last_hz = opts->rigctl_sent_freq_hz;
     /* Marked by the leg immediately before it sends the frequency: the peer may move and send new audio before it
        answers, and is on the old frequency while it answers a passband request before that. */
     dsd_input_cut mark;
@@ -3009,7 +3011,7 @@ svc_io_control_tune(dsd_opts* opts, dsd_state* state, uint32_t hz, uint64_t* out
     /* With rigctl in use io_control tunes the peer alone (no RTL leg), and 0 is its RPRT 0. */
     if (rc == 0 && opts->use_rigctl == 1) {
         dsd_engine_note_rigctl_retune(opts, state, sent_before_hz, (long int)hz, &mark);
-    } else if (opts->use_rigctl == 1 && sent_before_hz != 0U && opts->rigctl_sent_freq_hz == 0U) {
+    } else if (opts->use_rigctl == 1 && sent_last_hz != 0U && opts->rigctl_sent_freq_hz == 0U) {
         /* A request whose reply could not be read may have moved the peer, where it was known: DMR no longer takes the
            receiver to be where it last put it (a control channel it parked on), so its hunt sends that channel again
            rather than listening on. A complete refusal left the peer, and DMR's attribution, where they were. */

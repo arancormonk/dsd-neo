@@ -274,6 +274,32 @@ void dsd_trunk_tuning_new_channel_end(void);
 /** @brief Whether a tune this thread is making goes to a new channel (dsd_trunk_tuning_new_channel_begin()). */
 int dsd_trunk_tuning_new_channel(void);
 
+/**
+ * @brief The phase of a P25 control channel: the rate a control-channel tune is for, or the phase a checked block was
+ * decoded in (p25_block_phase()). Zero is none, so a zeroed field reads as nothing picked.
+ */
+enum {
+    DSD_P25_CC_PHASE_NONE = 0,
+    DSD_P25_CC_PHASE_FDMA = 1, /* Phase 1: 4800 sym/s (C4FM or CQPSK) */
+    DSD_P25_CC_PHASE_TDMA = 2, /* Phase 2 LCCH: 6000 sym/s */
+};
+
+/**
+ * @brief Name the P25 control-channel phase the tunes this thread makes are for, until the matching pop.
+ *
+ * The P25 state machine's control-channel tunes pick their rate once for their destination (p25_cc_rate_pick()) and
+ * carry it through every layer the tune reaches: the engine reads it (dsd_engine_cc_tune_is_tdma()) for the samples per
+ * symbol, the RTL symbol profile and the decoder timing, and falls back to the stored control-channel type when none is
+ * named. Nested pushes restore what they found.
+ *
+ * @param phase DSD_P25_CC_PHASE_FDMA or DSD_P25_CC_PHASE_TDMA; anything else names none.
+ * @return The phase named before, for dsd_trunk_tuning_p25_cc_phase_pop().
+ */
+int dsd_trunk_tuning_p25_cc_phase_push(int phase);
+void dsd_trunk_tuning_p25_cc_phase_pop(int previous);
+/** @brief The phase this thread's control-channel tune is for; DSD_P25_CC_PHASE_NONE outside a push. */
+int dsd_trunk_tuning_p25_cc_phase(void);
+
 /** @brief The installed tuner_free_for_protocol() answer; 1 (free) when no hook is installed (headless and test builds). */
 int dsd_trunk_tuning_hook_tuner_free(const dsd_opts* opts, const dsd_state* state);
 

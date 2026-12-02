@@ -21,6 +21,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_cc_activity.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
@@ -263,6 +264,32 @@ p25_sm_valid_nac_ull(unsigned long long nac) {
     return nac > 0 && nac != 0xFFFULL && nac <= 0xFFFULL;
 }
 
+/* The RTL receiver's carrier. During an I/Q replay, the centre the batch being decoded was captured on
+   (iq_replay_center_freq): the controller may already have applied the capture's next recorded retune while cached
+   symbols of the previous centre are still decoded. Live, the centre the controller applied, not the one asked for (a
+   manual retune that timed out with the receiver still on the old carrier leaves its request in rtlsdr_center_freq).
+   Without a radio backend to ask (headless and test builds), the requested centre stands. 0 off RTL input, or with
+   nothing applied yet. */
+static long
+p25_sm_rtl_carrier_hz(const dsd_opts* opts) {
+    if (opts->audio_in_type != AUDIO_IN_RTL) {
+        return 0;
+    }
+    if (opts->iq_replay_center_freq != 0U) {
+        return (long)opts->iq_replay_center_freq;
+    }
+    if (opts->rtlsdr_center_freq == 0U) {
+        return 0;
+    }
+    uint32_t applied_hz = 0U;
+    if (dsd_rtl_stream_metrics_hook_applied_center_freq(&applied_hz) != 0) {
+        return (long)opts->rtlsdr_center_freq;
+    }
+    return (long)applied_hz;
+}
+
+/* The frequency the tuner options name, the rigctl peer asked for it: what a startup settle tune makes the radio agree
+   with. A blocking round trip on rigctl, so never read per control block. */
 static long
 p25_sm_current_tuner_freq_hz(const dsd_opts* opts) {
     if (!opts) {
@@ -278,41 +305,247 @@ p25_sm_current_tuner_freq_hz(const dsd_opts* opts) {
     return 0;
 }
 
+/* Where a tunable receiver is observed to be, never by a peer query (this runs for checked control blocks, which
+   repeat, and a rigctl readback is a blocking round trip on the decoder thread): on a rigctl connection the frequency
+   the session last sent, which an ambiguous reply clears to 0 (only ever used to retire a landing that no longer
+   matches it, never to attribute a block: p25_sm_receiving_carrier_hz()); on RTL input p25_sm_rtl_carrier_hz().
+   Returns 0 with *out_observable 0 on an input with no tuner to observe. */
+static long
+p25_sm_observed_carrier_hz(const dsd_opts* opts, int* out_observable) {
+    *out_observable = 0;
+    if (!opts) {
+        return 0;
+    }
+    /* A fixed-tuning input's samples come from its capture or its sender, not from a rigctl peer connected beside it
+       (-U): an I/Q replay's carrier is the decoded batch's centre, an I/Q stream's the receiver frequency its spec
+       declares (put in rtlsdr_center_freq when it starts), 0 (unknown) when it declares none. */
+    if (dsd_opts_input_has_fixed_tuning(opts)) {
+        *out_observable = 1;
+        return dsd_opts_input_is_iq_replay(opts) ? p25_sm_rtl_carrier_hz(opts) : (long)opts->rtlsdr_center_freq;
+    }
+    if (opts->use_rigctl == 1) {
+        *out_observable = 1;
+        /* Not where the receiver is once the client no longer confirms it (a readback contradicted it), nor while the
+           client cannot say (busy: attribute nothing). */
+        return dsd_rigctl_query_hook_sent_freq_unconfirmed(opts) != 0 ? 0 : (long)opts->rigctl_sent_freq_hz;
+    }
+    if (opts->audio_in_type == AUDIO_IN_RTL) {
+        *out_observable = 1;
+        return p25_sm_rtl_carrier_hz(opts);
+    }
+    return 0;
+}
+
+/* The carrier the receiver is on, for attributing a control block heard there: where a tunable receiver is observed
+   (p25_sm_observed_carrier_hz()), else the frequency the current control channel acquisition's rate-bearing tune
+   landed on. 0 when none says. */
+long
+p25_sm_receiving_carrier_hz(const dsd_opts* opts) {
+    /* A tunable receiver's observation decides at once: a current landing is observed there anyway, so the tune
+       history (a lock and a scan) is left to charging and to receivers nothing observes. */
+    /* On rigctl the frequency last sent is no measurement (the rig may have been moved with its own controls), and a
+       readback is never taken per block: only the state machine's landing bound to a confirmed tune attributes a
+       block there, and with none the block is attributed to no carrier. */
+    if (opts && opts->use_rigctl == 1 && !dsd_opts_input_has_fixed_tuning(opts)) {
+        return p25_sm_cc_rate_landed_hz(p25_sm_get_ctx(), opts);
+    }
+    int observable = 0;
+    const long observed_hz = p25_sm_observed_carrier_hz(opts, &observable);
+    if (observable) {
+        return observed_hz;
+    }
+    return p25_sm_cc_rate_landed_hz(p25_sm_get_ctx(), opts);
+}
+
+/* Write the control channel's type (0 FDMA, 1 TDMA, 2 unknown), logging a change: rx_hz is the carrier the block is
+   attributed to (0 for none), advertised_hz a frequency the broadcast names, and seed_hz, when set, the frequency a seed
+   put the control channel on (named apart: a seed is no attribution). */
 static void
-p25_sm_seed_cc_modulation_from_current_sync(dsd_state* state) {
+p25_sm_write_cc_type(const dsd_opts* opts, dsd_state* state, int value, const char* reason, long advertised_hz,
+                     long seed_hz) {
+    const int old_value = state->p25_cc_is_tdma;
+    state->p25_cc_is_tdma = value;
+    if (old_value == value || !dsd_p25_sm_log_enabled(opts)) {
+        return;
+    }
+    const long rx_hz = p25_sm_receiving_carrier_hz(opts);
+    if (seed_hz > 0) {
+        p25_sm_diag_event(opts, state, "cc_modulation",
+                          "old=%d new=%d reason=%s rx_hz=%ld advertised_hz=%ld seed_hz=%ld", old_value, value,
+                          reason ? reason : "unknown", rx_hz, advertised_hz, seed_hz);
+        return;
+    }
+    p25_sm_diag_event(opts, state, "cc_modulation", "old=%d new=%d reason=%s rx_hz=%ld advertised_hz=%ld", old_value,
+                      value, reason ? reason : "unknown", rx_hz, advertised_hz);
+}
+
+void
+p25_sm_set_cc_modulation(const dsd_opts* opts, dsd_state* state, int is_tdma, const char* reason, long advertised_hz) {
+    if (!state) {
+        return;
+    }
+    p25_sm_write_cc_type(opts, state, is_tdma ? 1 : 0, reason, advertised_hz, 0);
+}
+
+/* A suppressed LCCH TDMA write, logged once until its carrier, advertised channel or voice state changes: the
+   broadcast repeats every few bursts. */
+static void
+p25_sm_log_cc_modulation_suppressed(const dsd_opts* opts, dsd_state* state, const char* reason, long rx_hz,
+                                    long advertised_hz, int voice_tuned) {
+    /* Nothing logged, nothing to repeat: a log the operator opens later records the suppression on its next repeat. */
+    if (!dsd_p25_sm_log_enabled(opts)) {
+        return;
+    }
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    if (ctx->cc_mod_suppressed_logged && ctx->cc_mod_suppressed_log_generation == dsd_p25_sm_log_generation(opts)
+        && ctx->cc_mod_suppressed_rx_hz == rx_hz && ctx->cc_mod_suppressed_adv_hz == advertised_hz
+        && ctx->cc_mod_suppressed_voice == voice_tuned) {
+        return;
+    }
+    p25_sm_diag_event(opts, state, "cc_modulation_suppressed",
+                      "old=%d new=1 reason=%s rx_hz=%ld advertised_hz=%ld voice_tuned=%d", state->p25_cc_is_tdma,
+                      reason ? reason : "unknown", rx_hz, advertised_hz, voice_tuned);
+    /* Remembered only once it reached the log now open: a log that could not be opened or written (closed on the
+       failure) gets the next repeat. */
+    const unsigned int generation = dsd_p25_sm_log_generation(opts);
+    if (generation == 0U) {
+        return;
+    }
+    ctx->cc_mod_suppressed_log_generation = generation;
+    ctx->cc_mod_suppressed_rx_hz = rx_hz;
+    ctx->cc_mod_suppressed_adv_hz = advertised_hz;
+    ctx->cc_mod_suppressed_voice = voice_tuned;
+    ctx->cc_mod_suppressed_logged = 1;
+}
+
+/* Whether a burst heard now is attributable to @p freq_hz: on a tunable input (RTL, rigctl) the receiving carrier must
+   be that frequency; a file or a raw stream, where the type drives no tune, attributes every burst as it always has. */
+static int
+p25_sm_burst_is_on_carrier(const dsd_opts* opts, long freq_hz, long* out_rx_hz) {
+    const long rx_hz = p25_sm_receiving_carrier_hz(opts);
+    if (out_rx_hz) {
+        *out_rx_hz = rx_hz;
+    }
+    const int matches = rx_hz > 0 && freq_hz > 0 && rx_hz == freq_hz;
+    /* A fixed-tuning input tunes nothing, but a replay batch's capture centre, or the receiver frequency an I/Q stream
+       declares, names the carrier: that decides when known. */
+    if (opts && dsd_opts_input_has_fixed_tuning(opts) && rx_hz > 0) {
+        return matches;
+    }
+    const int tunable = opts && dsd_opts_session_can_tune(opts, opts->use_rigctl == 1);
+    return !tunable || matches;
+}
+
+/* The type stays with the frequency it was learned for: a control channel a broadcast moved to another frequency,
+   whose type nothing proved on the receiving carrier, has an unknown type rather than the one left behind. */
+static void
+p25_sm_forget_cc_modulation(const dsd_opts* opts, dsd_state* state, const char* reason, long advertised_hz) {
+    char moved[64];
+    DSD_SNPRINTF(moved, sizeof moved, "%s-moved", reason ? reason : "unknown");
+    p25_sm_write_cc_type(opts, state, 2, moved, advertised_hz, 0);
+}
+
+int
+p25_sm_note_lcch_cc_tdma(const dsd_opts* opts, dsd_state* state, long advertised_hz, long previous_cc_hz,
+                         const char* reason) {
+    if (!state) {
+        return 0;
+    }
+    /* An LCCH names the control channel it is heard on as TDMA only when it names its own carrier: one on a followed
+       voice channel, or one naming another carrier (a secondary naming its primary, a traffic visit naming the control
+       channel), says nothing of that channel's access method. A tunable input with no carrier to attribute the burst
+       to writes nothing; a file or a raw stream, where the type drives no tune, writes as it always has. The receiving
+       carrier is read in every case (no peer query): a suppression on a followed voice channel names it too. */
+    const int voice_tuned = opts && opts->trunk_is_tuned == 1;
+    long rx_hz = 0;
+    const int on_carrier = p25_sm_burst_is_on_carrier(opts, advertised_hz, &rx_hz);
+    const int allowed = !voice_tuned && on_carrier;
+    if (allowed) {
+        /* An accepted observation ends the run of repeats: a later rejection, even the same one, is a new one. */
+        p25_sm_get_ctx()->cc_mod_suppressed_logged = 0;
+        if (state->p25_cc_is_tdma == 1) {
+            return 0;
+        }
+        p25_sm_set_cc_modulation(opts, state, 1, reason, advertised_hz);
+        return 1;
+    }
+    /* A type learned for the frequency the broadcast moved the control channel off (a secondary's own LCCH seeded TDMA
+       there, a TSBK proved FDMA there) is not the advertised channel's, whichever it is. */
+    if ((state->p25_cc_is_tdma == 0 || state->p25_cc_is_tdma == 1) && previous_cc_hz != advertised_hz) {
+        /* The rejected TDMA write is logged as any suppression is, then the type left behind is forgotten. */
+        p25_sm_log_cc_modulation_suppressed(opts, state, reason, rx_hz, advertised_hz, voice_tuned);
+        p25_sm_forget_cc_modulation(opts, state, reason, advertised_hz);
+        return 0;
+    }
+    /* A rejected write is logged whatever the stored type (a stale TDMA type included), once per repeat. */
+    p25_sm_log_cc_modulation_suppressed(opts, state, reason, rx_hz, advertised_hz, voice_tuned);
+    return 0;
+}
+
+static void
+p25_sm_seed_cc_modulation_from_current_sync(const dsd_opts* opts, dsd_state* state, long freq) {
     if (!state) {
         return;
     }
     // Ordinary P25P2 sync is often a traffic-channel MAC on mixed FDMA-CC/P2-VC
     // systems. Only LCCH context proves that the seeded CC uses TDMA timing.
     if (state->p2_is_lcch == 1) {
-        state->p25_cc_is_tdma = 1;
+        p25_sm_write_cc_type(opts, state, 1, "seed-lcch", 0, freq);
     } else if (DSD_SYNC_IS_P25P1(state->synctype)) {
-        state->p25_cc_is_tdma = 0;
+        p25_sm_write_cc_type(opts, state, 0, "seed-p1", 0, freq);
     }
 }
 
 /* The control channel validated control was decoded on, with its type from the sync it came on. */
 static void
-p25_sm_seed_cc_at(dsd_state* state, long freq) {
+p25_sm_seed_cc_at(const dsd_opts* opts, dsd_state* state, long freq) {
     state->p25_cc_freq = freq;
     state->trunk_cc_freq = freq;
-    p25_sm_seed_cc_modulation_from_current_sync(state);
+    p25_sm_seed_cc_modulation_from_current_sync(opts, state, freq);
     if (state->trunk_lcn_freq[0] == 0) {
         (void)dsd_state_trunk_lcn_freq_write(state, 0, freq);
     }
 }
 
 static void
-p25_sm_seed_cc_from_known_trunk_alias_if_unknown(dsd_state* state) {
+p25_sm_seed_cc_from_known_trunk_alias_if_unknown(const dsd_opts* opts, dsd_state* state) {
     if (!state || state->p25_cc_freq != 0 || state->trunk_cc_freq <= 0) {
         return;
     }
     state->p25_cc_freq = state->trunk_cc_freq;
-    p25_sm_seed_cc_modulation_from_current_sync(state);
+    /* The alias names the return control channel; the burst at hand says something of its type only when it is heard
+       on that carrier: not on a followed voice channel, and not on another carrier the receiver visits (a secondary,
+       a traffic channel) while the alias names the primary. */
+    if ((!opts || opts->trunk_is_tuned != 1) && p25_sm_burst_is_on_carrier(opts, state->trunk_cc_freq, NULL)) {
+        p25_sm_seed_cc_modulation_from_current_sync(opts, state, state->trunk_cc_freq);
+    }
     if (state->trunk_lcn_freq[0] == 0) {
         (void)dsd_state_trunk_lcn_freq_write(state, 0, state->trunk_cc_freq);
     }
+}
+
+/* The rigctl peer's frequency for a seed, asked when the hold after the last query has run out (real time: the wait is
+   for the peer). A failure doubles the hold, up to P25_SM_SEED_QUERY_HOLD_MAX_S; an answer resets it. 0 when held off
+   or unanswered. */
+#define P25_SM_SEED_QUERY_HOLD_MIN_S 1.0
+#define P25_SM_SEED_QUERY_HOLD_MAX_S 32.0
+
+static long
+p25_sm_seed_query_peer(p25_sm_ctx_t* ctx, const dsd_opts* opts) {
+    if (dsd_realtime_mono_s() < ctx->cc_seed_query_after_s) {
+        return 0;
+    }
+    const long freq = p25_sm_current_tuner_freq_hz(opts);
+    /* The first hold, and the one after an answer, is the shortest; each failure after the first doubles it. */
+    const int doubles = freq <= 0 && ctx->cc_seed_query_hold_s >= P25_SM_SEED_QUERY_HOLD_MIN_S;
+    if (!doubles) {
+        ctx->cc_seed_query_hold_s = P25_SM_SEED_QUERY_HOLD_MIN_S;
+    } else if (ctx->cc_seed_query_hold_s < P25_SM_SEED_QUERY_HOLD_MAX_S) {
+        ctx->cc_seed_query_hold_s *= 2.0;
+    }
+    /* From when the blocking query returned (a timeout can outlast the hold), so the hold is time the decoder runs. */
+    ctx->cc_seed_query_after_s = dsd_realtime_mono_s() + ctx->cc_seed_query_hold_s;
+    return freq;
 }
 
 void
@@ -320,7 +553,7 @@ p25_sm_seed_cc_from_current_tuner_if_unknown(const dsd_opts* opts, dsd_state* st
     if (!state || state->p25_cc_freq != 0) {
         return;
     }
-    p25_sm_seed_cc_from_known_trunk_alias_if_unknown(state);
+    p25_sm_seed_cc_from_known_trunk_alias_if_unknown(opts, state);
     if (state->p25_cc_freq != 0) {
         p25_sm_diagf((dsd_opts*)opts, state, NULL, "cc_seed", "source=trunk-alias freq=%ld", state->p25_cc_freq);
         return;
@@ -328,21 +561,60 @@ p25_sm_seed_cc_from_current_tuner_if_unknown(const dsd_opts* opts, dsd_state* st
     if (!opts || opts->trunk_is_tuned == 1) {
         return;
     }
-    long freq = p25_sm_current_tuner_freq_hz(opts);
+    /* A rigctl peer is read back where it is, as before, and the control channel seeded there with the type the sync
+       names; but not at every checked block (a blocking round trip): a query is held off for a while after each one,
+       longer after each failure, so a peer that did not answer is asked again once it may have recovered. Off rigctl
+       the receiving carrier (the RTL centre applied, a fixed-tuning input's carrier, else the landed tune) seeds it. A
+       fixed-tuning input (an I/Q replay or stream) never asks a peer beside it: the peer does not feed the samples. */
+    const long freq = (opts->use_rigctl == 1 && !dsd_opts_input_has_fixed_tuning(opts))
+                          ? p25_sm_seed_query_peer(p25_sm_get_ctx(), opts)
+                          : p25_sm_receiving_carrier_hz(opts);
     if (freq <= 0) {
         return;
     }
-    p25_sm_seed_cc_at(state, freq);
+    p25_sm_seed_cc_at(opts, state, freq);
     p25_sm_diagf((dsd_opts*)opts, state, NULL, "cc_seed", "source=current-tuner freq=%ld", freq);
 }
 
 /* When the tuner cannot say where it is (a rigctl peer that did not answer), the probe a startup hunt's tuner completed
    is the control channel: nothing but that hunt has moved the tuner while cold_start_probe_hz is set (issue #703). */
 static void
-p25_sm_cold_start_establish_probe_cc(const p25_sm_ctx_t* ctx, dsd_state* state) {
+p25_sm_cold_start_establish_probe_cc(const p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state) {
     if (ctx->cold_start_hunt && ctx->cold_start_probe_hz > 0 && !ctx->cc_tune_pending && state->p25_cc_freq == 0) {
-        p25_sm_seed_cc_at(state, ctx->cold_start_probe_hz);
+        p25_sm_seed_cc_at(opts, state, ctx->cold_start_probe_hz);
     }
+}
+
+/* A checked block on the carrier the acquisition's rate-bearing tune landed on proves the phase it was decoded in works
+   there: only that phase's failure bit goes, whatever rate the tune asked for (unlocked frame sync may have found the
+   block at the other rate). Once per phase per binding: control blocks repeat, and the rows are looked up only then. */
+static void
+p25_sm_note_cc_rate_decoded(const dsd_opts* opts, dsd_state* state) {
+    const int phase = p25_block_phase();
+    const int bit = phase == DSD_P25_CC_PHASE_TDMA ? 0x02 : (phase == DSD_P25_CC_PHASE_FDMA ? 0x01 : 0);
+    /* No failure rows at all: nothing to clear, and no carrier to work out at every block. */
+    if (bit == 0 || opts->trunk_is_tuned == 1 || p25_cc_rate_row_count(state) == 0U) {
+        return;
+    }
+    /* The carrier the block is heard on: the bound landing, else where the receiver is otherwise known to be (a manual
+       return, a scan park, any tune without a rate binding). Charging stays with bound tunes; clearing does not. */
+    const long freq_hz = p25_sm_receiving_carrier_hz(opts);
+    if (freq_hz <= 0) {
+        return;
+    }
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    /* The cache holds only while no failure bit was set since, by this context or another sharing the rows. */
+    const uint64_t generation = p25_cc_rate_failure_generation(state);
+    if (ctx->cc_rate_cleared_freq_hz != freq_hz || ctx->cc_rate_cleared_generation != generation) {
+        ctx->cc_rate_cleared_freq_hz = freq_hz;
+        ctx->cc_rate_cleared_generation = generation;
+        ctx->cc_rate_cleared_phases = 0;
+    }
+    if ((ctx->cc_rate_cleared_phases & bit) != 0) {
+        return;
+    }
+    p25_cc_rate_note_success(state, freq_hz, phase);
+    ctx->cc_rate_cleared_phases |= bit;
 }
 
 void
@@ -359,7 +631,12 @@ p25_sm_note_validated_cc(const dsd_opts* opts, dsd_state* state) {
     if (opts && opts->trunk_enable == 1) {
         p25_sm_seed_cc_from_current_tuner_if_unknown(opts, state);
         // Here, before any handler of the same block (a grant) can end the probe's acquisition.
-        p25_sm_cold_start_establish_probe_cc(p25_sm_get_ctx(), state);
+        p25_sm_cold_start_establish_probe_cc(p25_sm_get_ctx(), opts, state);
+    }
+    /* The rate rows outlive following: a block proven on its carrier with following off still clears its phase there,
+       so a hunt after following resumes does not avoid a rate the carrier was just heard at. */
+    if (opts) {
+        p25_sm_note_cc_rate_decoded(opts, state);
     }
 }
 
@@ -601,6 +878,123 @@ p25_sm_refresh_cc_sync_from_state(p25_sm_ctx_t* ctx, dsd_opts* opts, const dsd_s
     return 0;
 }
 
+/* ----------------------------------------------------------------------------
+ * The rate-bearing control-channel tune an acquisition is for
+ * ---------------------------------------------------------------------------- */
+
+static void
+p25_sm_clear_cc_rate(p25_sm_ctx_t* ctx) {
+    ctx->cc_rate_request_id = 0U;
+    ctx->cc_rate_freq_hz = 0;
+    ctx->cc_rate_phase = DSD_P25_CC_PHASE_NONE;
+    ctx->cc_rate_completed = 0;
+    ctx->cc_rate_after_request = 0U;
+    ctx->cc_rate_cleared_freq_hz = 0;
+    ctx->cc_rate_cleared_phases = 0;
+    ctx->cc_rate_cleared_generation = 0U;
+}
+
+void
+p25_sm_forget_cc_rate_binding(p25_sm_ctx_t* ctx) {
+    if (ctx) {
+        p25_sm_clear_cc_rate(ctx);
+        /* Another carrier, or another connection: the peer may be asked again at once. */
+        ctx->cc_seed_query_after_s = 0.0;
+        ctx->cc_seed_query_hold_s = 0.0;
+    }
+}
+
+void
+p25_sm_bind_cc_tune_rate(p25_sm_ctx_t* ctx, dsd_trunk_tune_result result, uint64_t request_id, long freq_hz,
+                         int phase) {
+    if (!ctx) {
+        return;
+    }
+    /* A tune that did not land charges nothing for the earlier landing; whether it moved the receiver off that landing
+       is the landing's own check (a refused or deferred one did not: p25_sm_cc_rate_landed_hz()). */
+    if (!dsd_trunk_tune_result_is_ok(result)) {
+        ctx->cc_rate_phase = DSD_P25_CC_PHASE_NONE;
+        return;
+    }
+    p25_sm_clear_cc_rate(ctx);
+    if (freq_hz <= 0) {
+        return;
+    }
+    /* Every landed control-channel tune of the machine is its carrier; only one at a picked rate (FDMA or TDMA) can be
+       charged. A profile-neutral one (an override, no pick) lands with no rate to charge. */
+    ctx->cc_rate_request_id = request_id;
+    ctx->cc_rate_freq_hz = freq_hz;
+    ctx->cc_rate_phase =
+        (phase == DSD_P25_CC_PHASE_FDMA || phase == DSD_P25_CC_PHASE_TDMA) ? phase : DSD_P25_CC_PHASE_NONE;
+    ctx->cc_rate_completed = result == DSD_TRUNK_TUNE_RESULT_OK;
+    /* A tune with no correlated request (a direct rigctl leg) is current until any correlated request begins. */
+    ctx->cc_rate_after_request = request_id != 0U ? request_id : dsd_trunk_tuning_last_request();
+}
+
+/* Whether the bound tune landed: promoted at completion, or completed in the tuning layer before the machine polled it.
+   A request in flight or failed has not. */
+static int
+p25_sm_cc_rate_landed(const p25_sm_ctx_t* ctx) {
+    if (ctx->cc_rate_freq_hz <= 0) {
+        return 0;
+    }
+    if (ctx->cc_rate_completed) {
+        return 1;
+    }
+    return ctx->cc_rate_request_id != 0U
+           && dsd_trunk_tuning_request_status(ctx->cc_rate_request_id, NULL) == DSD_TRUNK_TUNE_RESULT_OK;
+}
+
+long
+p25_sm_cc_rate_landed_hz(const p25_sm_ctx_t* ctx, const dsd_opts* opts) {
+    if (!ctx || !p25_sm_cc_rate_landed(ctx)) {
+        return 0;
+    }
+    /* Still where the receiver is: no correlated tune begun since may have moved it, and a tunable receiver is observed
+       on the landing. Any move outside the correlated tunes changes that observation, whatever made it (a UDP control
+       retune, an operator's tune, a rigctl reply that could not be read): the binding is then absent. (A carrier
+       boundary also forgets it: p25_sm_forget_cc_rate_binding().) */
+    if (dsd_trunk_tuning_retuned_since(ctx->cc_rate_after_request)) {
+        return 0;
+    }
+    int observable = 0;
+    const long observed_hz = p25_sm_observed_carrier_hz(opts, &observable);
+    if (observable && observed_hz != ctx->cc_rate_freq_hz) {
+        return 0;
+    }
+    return ctx->cc_rate_freq_hz;
+}
+
+/* Charge the bound tune's rate at its frequency, once: an acquisition that landed it and decoded no control block. The
+   landing stays the carrier until a tune or a boundary moves it: a checked block heard there later still clears. */
+static int
+p25_sm_charge_cc_rate(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_state* state, const char* origin) {
+    const long freq_hz = p25_sm_cc_rate_landed_hz(ctx, opts);
+    const int phase = ctx->cc_rate_phase;
+    ctx->cc_rate_phase = DSD_P25_CC_PHASE_NONE;
+    if (freq_hz <= 0 || phase == DSD_P25_CC_PHASE_NONE) {
+        return 0;
+    }
+    p25_cc_rate_note_failure(opts, state, freq_hz, phase, origin);
+    return 1;
+}
+
+void
+p25_sm_diag_event(const dsd_opts* opts, const dsd_state* state, const char* event, const char* format, ...) {
+    if (!dsd_p25_sm_log_enabled(opts) || !event) {
+        return;
+    }
+    char extra[1024] = {0};
+    if (format && format[0] != '\0') {
+        va_list args;
+        va_start(args, format);
+        DSD_VSNPRINTF(extra, sizeof extra, format, args);
+        va_end(args);
+        extra[sizeof extra - 1] = '\0';
+    }
+    p25_sm_diagf((dsd_opts*)opts, state, p25_sm_get_ctx(), event, "%s", extra);
+}
+
 static void
 p25_sm_cancel_pending_cc_acquisition(p25_sm_ctx_t* ctx) {
     if (!ctx) {
@@ -612,6 +1006,9 @@ p25_sm_cancel_pending_cc_acquisition(p25_sm_ctx_t* ctx) {
     ctx->cc_sync_pending = 0;
     ctx->cc_acquisition_origin = P25_SM_CC_ACQUISITION_NONE;
     p25_sm_reset_cc_reacquire_tracking(ctx);
+    /* No acquisition is left to charge; the landing stays the carrier for its own checks to retire (a grant's tune moves
+       it, a hunt parked in place keeps it). */
+    ctx->cc_rate_phase = DSD_P25_CC_PHASE_NONE;
 }
 
 // Determine if channel is TDMA based on IDEN hints.
@@ -629,6 +1026,11 @@ is_tdma_channel(const dsd_state* state, int channel) {
         int explicit_hint = state->p25_chan_tdma_explicit[iden];
 
         if (explicit_hint == 0x03) {
+            /* The phase of the checked block naming the channel first, then the sync, then the stored type. */
+            const int block_phase = p25_block_phase();
+            if (block_phase != DSD_P25_CC_PHASE_NONE) {
+                return block_phase == DSD_P25_CC_PHASE_TDMA ? 1 : 0;
+            }
             return (DSD_SYNC_IS_P25P2(state->synctype) || state->p25_cc_is_tdma == 1) ? 1 : 0;
         }
         // If bit1 is set (TDMA entry exists), this is a TDMA channel.
@@ -672,11 +1074,14 @@ p25_ted_sps_for_bw(const dsd_opts* opts, int sym_rate_hz) {
     return dsd_opts_compute_sps_rate(opts, sym_rate_hz, demod_rate);
 }
 
-// Compute TED SPS for control channel based on CC type.
+// Compute TED SPS for a control channel at the rate picked for it (DSD_P25_CC_PHASE_*).
 static inline int
-cc_ted_sps(const dsd_opts* opts, const dsd_state* state) {
-    int sym_rate = (state && state->p25_cc_is_tdma == 1) ? 6000 : 4800;
-    return p25_ted_sps_for_bw(opts, sym_rate);
+cc_ted_sps_for_phase(const dsd_opts* opts, const dsd_state* state, int phase) {
+    /* No rate named (p25_cc_rate_pick() under an explicit override): the stored type, as before. */
+    if (phase == DSD_P25_CC_PHASE_NONE) {
+        return p25_ted_sps_for_bw(opts, (state && state->p25_cc_is_tdma == 1) ? 6000 : 4800);
+    }
+    return p25_ted_sps_for_bw(opts, phase == DSD_P25_CC_PHASE_TDMA ? 6000 : 4800);
 }
 
 // Log status tag for debugging
@@ -766,6 +1171,14 @@ p25_sm_resolve_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* sta
     const p25_sm_cc_acquisition_origin_e origin = ctx->cc_acquisition_origin;
     ctx->cc_tune_request_id = 0U;
     ctx->cc_tune_pending = 0;
+    if (ctx->cc_rate_request_id == request_id && ctx->cc_rate_freq_hz > 0) {
+        /* The bound tune landed (promoted) or failed (no carrier, nothing tried, nothing to charge). */
+        if (result == DSD_TRUNK_TUNE_RESULT_OK) {
+            ctx->cc_rate_completed = 1;
+        } else {
+            p25_sm_clear_cc_rate(ctx);
+        }
+    }
     if (result == DSD_TRUNK_TUNE_RESULT_OK) {
         if (completed_m <= 0.0) {
             completed_m = dsd_decode_now_mono_s();
@@ -812,6 +1225,7 @@ p25_sm_restart_pending_cc_acquisition(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_sta
         state->p25_cc_eval_start_m = ctx->t_cc_tune_m;
     }
     ctx->t_hunt_try_m = 0.0;
+    p25_sm_clear_cc_rate(ctx);    // a caller that tuned at a picked rate binds it after (p25_sm_bind_cc_tune_rate())
     p25_sm_cold_start_clear(ctx); // an external control-channel acquisition supersedes a startup hunt (issue #703)
     set_state(ctx, opts, state, P25_SM_ON_CC, reason);
     return 1;
@@ -826,6 +1240,7 @@ p25_sm_await_pending_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state
     const char* reason = source ? source : "external-retune";
     p25_sm_wait_for_cc_tune_completion(ctx, opts, state, request_id, reason, P25_SM_CC_ACQUISITION_RETURN);
     ctx->t_hunt_try_m = 0.0;
+    p25_sm_clear_cc_rate(ctx);    // a caller that tuned at a picked rate binds it after (p25_sm_bind_cc_tune_rate())
     p25_sm_cold_start_clear(ctx); // an external control-channel acquisition supersedes a startup hunt (issue #703)
     set_state(ctx, opts, state, P25_SM_ON_CC, reason);
     return 1;
@@ -861,6 +1276,7 @@ p25_sm_on_external_cc_tune(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, 
     p25_sm_start_cc_acquisition_for_result(ctx, opts, state, tune_result, request_id, dsd_decode_now_mono_s(), reason,
                                            P25_SM_CC_ACQUISITION_RETURN);
     ctx->t_hunt_try_m = 0.0;
+    p25_sm_clear_cc_rate(ctx); // a caller that tuned at a picked rate binds it after (p25_sm_bind_cc_tune_rate())
     set_state(ctx, opts, state, P25_SM_ON_CC, reason);
     return 1;
 }
@@ -3057,7 +3473,7 @@ p25_grant_seed_cc_before_vc_tune(p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_st
         return;
     }
     if (state->p25_cc_freq == 0) {
-        p25_sm_seed_cc_from_known_trunk_alias_if_unknown(state);
+        p25_sm_seed_cc_from_known_trunk_alias_if_unknown(opts, state);
         if (state->p25_cc_freq != 0) {
             p25_sm_diagf((dsd_opts*)opts, state, ctx, "cc_seed", "source=trunk-alias-before-grant freq=%ld",
                          state->p25_cc_freq);
@@ -5828,22 +6244,53 @@ p25_release_ctx_is_stale(const p25_sm_ctx_t* ctx, const dsd_opts* opts, const ds
     return (ctx && ctx->state == P25_SM_TUNED && !opts_tuned && !state_has_vc) ? 1 : 0;
 }
 
+/* The rate a release's return picks for @p cc_freq: none when it will tune no control channel (none known, or trunking
+   off: the engine retunes nothing), so the timing on the carrier it stays on is left as it is. */
+/* Whether a release's return tunes a control channel (one known, trunking on): it is timed then, picked or not. */
+static int
+p25_release_cc_retunes(const dsd_opts* opts, long cc_freq) {
+    return cc_freq > 0 && opts && opts->trunk_enable == 1;
+}
+
+static int
+p25_release_cc_pick(const dsd_opts* opts, dsd_state* state, long cc_freq) {
+    if (!p25_release_cc_retunes(opts, cc_freq)) {
+        return DSD_P25_CC_PHASE_NONE;
+    }
+    return p25_cc_rate_pick(opts, state, cc_freq);
+}
+
+static const char*
+p25_release_cc_pick_name(int phase) {
+    if (phase == DSD_P25_CC_PHASE_TDMA) {
+        return "tdma";
+    }
+    return phase == DSD_P25_CC_PHASE_FDMA ? "fdma" : "none";
+}
+
 static int
 p25_release_return_to_cc_accepted(const p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, int had_force_release,
                                   double* out_tune_start_m, dsd_trunk_tune_result* out_tune_result,
-                                  uint64_t* out_request_id) {
+                                  uint64_t* out_request_id, long* out_cc_freq, int* out_cc_phase) {
     *out_tune_start_m = dsd_decode_now_mono_s();
+    /* One pick for the control channel the return goes to, carried through the engine's return and its nested tune. */
+    const long cc_freq = state ? ((state->p25_cc_freq != 0) ? state->p25_cc_freq : state->trunk_cc_freq) : 0;
+    const int cc_phase = p25_release_cc_pick(opts, state, cc_freq);
+    *out_cc_freq = cc_freq;
+    *out_cc_phase = cc_phase;
     p25_sm_diagf(opts, state, ctx, "release_cc_attempt",
-                 "freq=%ld ch=0x%04X tg=%d force=%d tdma=%d data=%d cc_tdma=%d cc_sps=%d",
-                 state ? ((state->p25_cc_freq != 0) ? state->p25_cc_freq : state->trunk_cc_freq) : 0,
+                 "freq=%ld ch=0x%04X tg=%d force=%d tdma=%d data=%d cc_tdma=%d cc_pick=%s cc_sps=%d", cc_freq,
                  ctx->vc_channel & 0xFFFF, ctx->vc_tg, had_force_release, ctx->vc_is_tdma, ctx->vc_data_call,
-                 state ? state->p25_cc_is_tdma : 0, cc_ted_sps(opts, state));
+                 state ? state->p25_cc_is_tdma : 0, p25_release_cc_pick_name(cc_phase),
+                 p25_release_cc_retunes(opts, cc_freq) ? cc_ted_sps_for_phase(opts, state, cc_phase) : 0);
     // The return tune may end the calls (the engine's hook releases the tuned call state) before the drain below:
     // the Phase 2 playout takes their talkgroup verdict while they are still active (issue #651).
     if (ctx->vc_is_tdma && opts && state) {
         dsd_p25p2_playout_note_policy(opts, state);
     }
+    const int outer_phase = dsd_trunk_tuning_p25_cc_phase_push(cc_phase);
     dsd_trunk_tune_result tune_result = dsd_trunk_tuning_hook_return_to_cc(opts, state, out_request_id);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer_phase);
     if (out_tune_result) {
         *out_tune_result = tune_result;
     }
@@ -6010,6 +6457,8 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     double tune_start_m = 0.0;
     dsd_trunk_tune_result tune_result = DSD_TRUNK_TUNE_RESULT_FAILED;
     uint64_t tune_request_id = 0U;
+    long cc_freq = 0;
+    int cc_phase = DSD_P25_CC_PHASE_NONE;
     const int had_force_release = p25_release_take_force_request(state);
     const int failed_stale_probe = ctx && ctx->vc_stale_regrant_probe;
     const char* safe_reason = reason ? reason : "none";
@@ -6039,7 +6488,7 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     // Return to CC. On failure/defer, leave VC state untouched so the watchdog
     // can retry through the same state machine instead of pretending the tuner moved.
     if (!p25_release_return_to_cc_accepted(ctx, opts, state, had_force_release, &tune_start_m, &tune_result,
-                                           &tune_request_id)) {
+                                           &tune_request_id, &cc_freq, &cc_phase)) {
         atomic_store(&g_p25_sm_release_lock, 0);
         return 0;
     }
@@ -6056,6 +6505,9 @@ p25_release_locked(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const ch
     p25_release_clear_decoder_state(ctx, opts, state, 1);
     p25_sm_start_cc_acquisition_for_result(ctx, opts, state, tune_result, tune_request_id, tune_start_m, "release",
                                            P25_SM_CC_ACQUISITION_RETURN);
+    /* A return with no control channel to go to tuned nothing (the engine answers OK): it named no rate, and binds none. */
+    p25_sm_bind_cc_tune_rate(ctx, tune_result, tune_request_id, p25_release_cc_retunes(opts, cc_freq) ? cc_freq : 0,
+                             cc_phase);
 
     // Transition to ON_CC state
     set_state(ctx, opts, state, P25_SM_ON_CC, "release->cc");
@@ -6249,7 +6701,7 @@ p25_sm_cold_start_park_now(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, 
 static void
 p25_sm_cold_start_end_named(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state) {
     if (state->trunk_recovery_protocol == (int)DSD_TRUNK_RECOVERY_P25) {
-        p25_sm_cold_start_establish_probe_cc(ctx, state);
+        p25_sm_cold_start_establish_probe_cc(ctx, opts, state);
     }
     if (ctx->state == P25_SM_TUNED) {
         p25_sm_cold_start_clear(ctx);
@@ -6332,10 +6784,13 @@ p25_sm_hunt_may_probe(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, doubl
    unproven frequency (as DMR probes do), and p25_sm_note_validated_cc() establishes the control channel from the tuner
    (issue #703). */
 static dsd_trunk_tune_result
-p25_sm_hunt_tune_to_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, long cand, int sps,
+p25_sm_hunt_tune_to_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, long cand, int phase,
                        uint64_t* out_request_id) {
     const long alias_before = state->trunk_cc_freq;
-    const dsd_trunk_tune_result result = dsd_trunk_tuning_hook_tune_to_cc(opts, state, cand, sps, out_request_id);
+    const int outer_phase = dsd_trunk_tuning_p25_cc_phase_push(phase);
+    const dsd_trunk_tune_result result =
+        dsd_trunk_tuning_hook_tune_to_cc(opts, state, cand, cc_ted_sps_for_phase(opts, state, phase), out_request_id);
+    dsd_trunk_tuning_p25_cc_phase_pop(outer_phase);
     if (ctx->cold_start_hunt && dsd_trunk_tune_result_is_ok(result)) {
         state->trunk_cc_freq = alias_before;
         ctx->cold_start_probe_hz = cand;
@@ -6392,7 +6847,6 @@ try_next_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
        refused Previous left to retry (issue #666). */
     dsd_state_lcn_back_retry_clear(state);
     long cand = 0;
-    int sps = cc_ted_sps(opts, state);
 
     const int has_user_lcn_list = p25_has_user_lcn_list(opts, state);
     p25_hunt_pick pick = {.from_candidates = 1, .lcn_roll = state->lcn_freq_roll, .lcn_row = -1};
@@ -6402,12 +6856,14 @@ try_next_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
     // before falling back to the known primary CC.
     if (((opts && opts->p25_prefer_candidates == 1) || !has_user_lcn_list)
         && dsd_trunk_cc_candidates_next(state, now_m, DSD_TRUNK_CC_CANDIDATE_CURRENT_SITE, &cand)) {
+        /* The frequency first, then the rate picked for it. */
+        const int phase = p25_cc_rate_pick(opts, state, cand);
         p25_sm_diagf(opts, state, ctx, "hunt_tune_attempt",
-                     "source=current-site-candidate freq=%ld sps=%d in_cand=%d in_lcn=%d in_neighbor=%d", cand, sps,
-                     p25_diag_freq_in_current_site_candidates(state, cand), p25_diag_freq_in_lcn_list(state, cand),
-                     p25_diag_freq_in_neighbors(state, cand));
+                     "source=current-site-candidate freq=%ld sps=%d in_cand=%d in_lcn=%d in_neighbor=%d", cand,
+                     cc_ted_sps_for_phase(opts, state, phase), p25_diag_freq_in_current_site_candidates(state, cand),
+                     p25_diag_freq_in_lcn_list(state, cand), p25_diag_freq_in_neighbors(state, cand));
         uint64_t tune_request_id = 0U;
-        dsd_trunk_tune_result tune_result = p25_sm_hunt_tune_to_cc(ctx, opts, state, cand, sps, &tune_request_id);
+        dsd_trunk_tune_result tune_result = p25_sm_hunt_tune_to_cc(ctx, opts, state, cand, phase, &tune_request_id);
         if (!dsd_trunk_tune_result_is_ok(tune_result)) {
             p25_hunt_reject_outcome(ctx, opts, state, "current-site-candidate", cand, tune_result, &pick);
             return;
@@ -6418,6 +6874,7 @@ try_next_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
         state->p25_cc_eval_start_m = 0.0;
         p25_sm_start_cc_acquisition_for_result(ctx, opts, state, tune_result, tune_request_id, now_m, "hunt-cand",
                                                P25_SM_CC_ACQUISITION_HUNT_PROBE);
+        p25_sm_bind_cc_tune_rate(ctx, tune_result, tune_request_id, cand, phase);
         set_state(ctx, opts, state, P25_SM_ON_CC, "hunt-cand");
         sm_log(opts, state, "hunt-cand-tune");
         return;
@@ -6427,12 +6884,13 @@ try_next_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
     pick.from_candidates = 0;
     if ((has_user_lcn_list ? next_lcn_freq(state, &cand, &pick.lcn_row) : next_primary_cc_freq(state, &cand))) {
         const char* source = has_user_lcn_list ? "user-lcn" : "primary-cc";
+        const int phase = p25_cc_rate_pick(opts, state, cand);
         p25_sm_diagf(opts, state, ctx, "hunt_tune_attempt",
-                     "source=%s freq=%ld sps=%d in_cand=%d in_lcn=%d in_neighbor=%d", source, cand, sps,
-                     p25_diag_freq_in_current_site_candidates(state, cand), p25_diag_freq_in_lcn_list(state, cand),
-                     p25_diag_freq_in_neighbors(state, cand));
+                     "source=%s freq=%ld sps=%d in_cand=%d in_lcn=%d in_neighbor=%d", source, cand,
+                     cc_ted_sps_for_phase(opts, state, phase), p25_diag_freq_in_current_site_candidates(state, cand),
+                     p25_diag_freq_in_lcn_list(state, cand), p25_diag_freq_in_neighbors(state, cand));
         uint64_t tune_request_id = 0U;
-        dsd_trunk_tune_result tune_result = p25_sm_hunt_tune_to_cc(ctx, opts, state, cand, sps, &tune_request_id);
+        dsd_trunk_tune_result tune_result = p25_sm_hunt_tune_to_cc(ctx, opts, state, cand, phase, &tune_request_id);
         if (!dsd_trunk_tune_result_is_ok(tune_result)) {
             p25_hunt_reject_outcome(ctx, opts, state, source, cand, tune_result, &pick);
             return;
@@ -6441,6 +6899,7 @@ try_next_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double now_m) {
                      p25_tune_result_name(tune_result));
         p25_sm_start_cc_acquisition_for_result(ctx, opts, state, tune_result, tune_request_id, now_m, "hunt-lcn",
                                                P25_SM_CC_ACQUISITION_HUNT_PROBE);
+        p25_sm_bind_cc_tune_rate(ctx, tune_result, tune_request_id, cand, phase);
         /* An accepted pick is the row heard, as a manual step's is, so Previous goes back from it (issue #666); a
            primary-CC pick (-1) records nothing. */
         dsd_state_lcn_on_air_note(state, pick.lcn_row);
@@ -6979,6 +7438,8 @@ p25_sm_tick_on_cc(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, double no
                      p25_sm_cc_acquisition_origin_name(origin), p25_sm_cc_acquire_grace_s(ctx, cc_grace), cc_grace,
                      ctx->t_cc_tune_m, state ? state->last_cc_sync_time_m : 0.0,
                      state ? state->p25_last_cc_msg_time_m : 0.0, now_m);
+        /* The rate the landed tune tried decoded nothing there: the next visit of that frequency tries the other. */
+        (void)p25_sm_charge_cc_rate(ctx, opts, state, p25_sm_cc_acquisition_origin_name(origin));
         if (state && state->p25_cc_eval_freq != 0) {
             dsd_trunk_cc_candidates_set_cooldown(state, state->p25_cc_eval_freq, now_m + 10.0);
             p25_sm_diagf(opts, state, ctx, "hunt_candidate_cooldown", "freq=%ld seconds=10.000 reason=acquire-timeout",

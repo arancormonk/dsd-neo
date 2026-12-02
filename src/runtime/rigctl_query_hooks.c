@@ -23,6 +23,15 @@ dsd_rigctl_query_hook_get_current_freq_hz(const dsd_opts* opts) {
     return 0;
 }
 
+int
+dsd_rigctl_query_hook_sent_freq_unconfirmed(const dsd_opts* opts) {
+    if (g_rigctl_query_hooks.sent_freq_unconfirmed) {
+        const int unconfirmed = g_rigctl_query_hooks.sent_freq_unconfirmed(opts);
+        return unconfirmed == DSD_RIGCTL_CONFIRMATION_BUSY ? DSD_RIGCTL_CONFIRMATION_BUSY : (unconfirmed ? 1 : 0);
+    }
+    return 0;
+}
+
 int32_t
 dsd_rigctl_query_hook_get_passband_hz(const dsd_opts* opts) {
     if (g_rigctl_query_hooks.get_passband_hz) {

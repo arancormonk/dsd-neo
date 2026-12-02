@@ -102,6 +102,7 @@ dsd_engine_rtl_stream_metrics_hooks_install(void) {
     hooks.replay_batch = rtl_stream_metrics_replay_batch;
     hooks.discontinuity_seq = rtl_stream_discontinuity_seq;
     hooks.monitor_deemph_gain = rtl_stream_monitor_deemph_gain;
+    hooks.applied_center_freq = rtl_stream_get_last_applied_freq;
 #endif
     dsd_rtl_stream_metrics_hooks_set(&hooks);
 }

@@ -530,6 +530,26 @@ dsd_trunk_tuning_new_channel(void) {
     return s_new_channel_depth > 0;
 }
 
+/* The P25 control-channel phase the tunes this thread makes are for (dsd_trunk_tuning_p25_cc_phase_push()). */
+static DSD_TRUNK_TUNING_THREAD_LOCAL int s_p25_cc_phase = DSD_P25_CC_PHASE_NONE;
+
+int
+dsd_trunk_tuning_p25_cc_phase_push(int phase) {
+    const int previous = s_p25_cc_phase;
+    s_p25_cc_phase = (phase == DSD_P25_CC_PHASE_FDMA || phase == DSD_P25_CC_PHASE_TDMA) ? phase : DSD_P25_CC_PHASE_NONE;
+    return previous;
+}
+
+void
+dsd_trunk_tuning_p25_cc_phase_pop(int previous) {
+    s_p25_cc_phase = previous;
+}
+
+int
+dsd_trunk_tuning_p25_cc_phase(void) {
+    return s_p25_cc_phase;
+}
+
 void
 dsd_trunk_tuning_hooks_set(dsd_trunk_tuning_hooks hooks) {
     g_trunk_tuning_hooks = hooks;

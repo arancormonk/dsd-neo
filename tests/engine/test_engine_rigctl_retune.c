@@ -145,6 +145,8 @@ typedef struct {
        reply does. m_taken counts the M requests. */
     atomic_int m_audio_value;
     atomic_int m_taken;
+    /* A frequency the rig was moved to with its own controls (0: none): it reads that back (f) from then on. */
+    atomic_int moved_hz;
 } fake_rig;
 
 /* Two samples reach the audio input before the peer's reply does, numbered from *@p next_value (0: none): the new
@@ -197,6 +199,10 @@ fake_rig_reply(fake_rig* rig, const char* line, long* freq, char* buf, size_t ca
         return "RPRT 0\n";
     }
     if (line[0] == 'f') {
+        const int moved = atomic_exchange(&rig->moved_hz, 0);
+        if (moved != 0) {
+            *freq = (long)moved;
+        }
         DSD_SNPRINTF(buf, cap, "%ld\n", *freq);
         return buf;
     }
@@ -253,6 +259,7 @@ fake_rig_open(fake_rig* rig, dsd_opts* opts) {
     atomic_store(&rig->f_audio_value, 0);
     atomic_store(&rig->m_audio_value, 0);
     atomic_store(&rig->m_taken, 0);
+    atomic_store(&rig->moved_hz, 0);
     rig->listener = dsd_socket_create(AF_INET, SOCK_STREAM, 0);
     if (rig->listener == DSD_INVALID_SOCKET) {
         return -1;
@@ -397,6 +404,33 @@ test_trunk_tunes(void) {
     rc |= expect_true("lost reply", dsd_engine_trunk_tune_to_freq_request(opts, state, VC3_HZ, 0, 0U)
                                         == DSD_TRUNK_TUNE_RESULT_FAILED);
     rc |= expect_epoch("a lost reply moves nothing", state, e, 0);
+    rig_case_close(&c);
+    return rc;
+}
+
+/* The rig moved with its own controls (on A, a readback says B): the next tune to A is sent to the rig and counts as a
+   move, so the epoch moves and what the input queued on B is dropped, as for any confirmed move. */
+static int
+test_tune_back_after_a_contradicting_readback(void) {
+    rig_case c;
+    if (rig_case_open(&c, AUDIO_IN_PULSE) != 0) {
+        return expect_true("readback: the peer", 0);
+    }
+    dsd_opts* opts = c.opts;
+    dsd_state* state = c.state;
+    int rc = expect_true("on A",
+                         dsd_engine_trunk_tune_to_freq_request(opts, state, VC1_HZ, 0, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    state->input_drop_pending = 0U;
+    atomic_store(&c.rig.moved_hz, (int)VC2_HZ);
+    rc |= expect_true("the readback is B", GetCurrentFreq(opts->rigctl_sockfd) == (long)VC2_HZ);
+    rc |= expect_true("the receiver is no longer known to be on A", dsd_engine_receiver_frequency(opts, state) == 0U);
+    const uint32_t e = state->symbol_clock_epoch;
+    const int taken = atomic_load(&c.rig.f_taken);
+    rc |= expect_true("back to A",
+                      dsd_engine_trunk_tune_to_freq_request(opts, state, VC1_HZ, 0, 0U) == DSD_TRUNK_TUNE_RESULT_OK);
+    rc |= expect_true("the tune back to A is sent", atomic_load(&c.rig.f_taken) == taken + 1);
+    rc |= expect_epoch("and moves the epoch", state, e, 1);
+    rc |= expect_true("and asks for the input's backlog to go", state->input_drop_pending == 1U);
     rig_case_close(&c);
     return rc;
 }
@@ -2426,6 +2460,7 @@ main(void) {
     dsd_engine_set_decoder_thread(1);
     int rc = 0;
     rc |= test_trunk_tunes();
+    rc |= test_tune_back_after_a_contradicting_readback();
     rc |= test_off_thread_tune();
     rc |= test_legacy_cc_return();
     rc |= test_manual_return_io_leg();

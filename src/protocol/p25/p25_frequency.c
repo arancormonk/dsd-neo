@@ -18,6 +18,7 @@
 #include <dsd-neo/core/p25_patch.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_frequency.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <stdint.h>
@@ -25,6 +26,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/runtime/trunk_tuning_hooks.h"
 
 enum {
     P25_FREQ_MODE_AUTO = -1,
@@ -60,6 +62,12 @@ p25_auto_prefers_tdma(const dsd_state* state, int iden) {
         return 0;
     }
     if (explicit_hint == 0x03) {
+        /* Both tables hold this identifier: the phase of the checked block being dispatched decides, whatever the
+           stored control-channel type says; outside one the sync, then the stored type. */
+        const int block_phase = p25_block_phase();
+        if (block_phase != DSD_P25_CC_PHASE_NONE) {
+            return block_phase == DSD_P25_CC_PHASE_TDMA ? 1 : 0;
+        }
         if (DSD_SYNC_IS_P25P2(state->synctype) || state->p25_cc_is_tdma == 1) {
             return 1;
         }

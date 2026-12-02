@@ -20,6 +20,7 @@
 #include <dsd-neo/core/unit_activity_reason.h>
 #include <dsd-neo/protocol/p25/p25.h>
 #include <dsd-neo/protocol/p25/p25_12.h>
+#include <dsd-neo/protocol/p25/p25_block_phase.h>
 #include <dsd-neo/protocol/p25/p25_callsign.h>
 #include <dsd-neo/protocol/p25/p25_cc_candidates.h>
 #include <dsd-neo/protocol/p25/p25_crc.h>
@@ -39,6 +40,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "dsd-neo/runtime/trunk_tuning_hooks.h"
 
 enum {
     TSBK_MAX_BLOCKS = 3,
@@ -1066,7 +1068,7 @@ tsbk_handle_network_status(const dsd_opts* opts, dsd_state* state, const uint8_t
         }
 
         p25_store_site_lra(state, (uint8_t)lra);
-        state->p25_cc_is_tdma = 0;
+        p25_sm_set_cc_modulation(opts, state, 0, "tsbk-net-sts", cc_freq);
     }
     if (accepted_cc) {
         const long neigh[1] = {state->p25_cc_freq};
@@ -1151,6 +1153,9 @@ processTSBK(dsd_opts* opts, dsd_state* state) {
         if (state->input_interrupted) {
             break;
         }
+        /* A CRC-good TSBK is Phase 1 control: an identifier with both IDEN tables resolves to its FDMA entry while it
+           is noted and dispatched, whatever the stored control-channel type says. */
+        const int outer_block_phase = err == 0 ? p25_block_phase_enter(DSD_P25_CC_PHASE_FDMA) : p25_block_phase();
         tsbk_update_fec_counters(opts, state, err);
         crc_passed |= err == 0;
 
@@ -1159,6 +1164,7 @@ processTSBK(dsd_opts* opts, dsd_state* state) {
         int last_block = (ctx.tsbk_byte[0] >> 7) & 0x1;
         tsbk_build_mac_like_pdu(ctx.tsbk_byte, PDU);
         tsbk_dispatch_message(opts, state, &ctx, err, MFID, protectbit, PDU);
+        p25_block_phase_leave(outer_block_phase);
 
         if (last_block) {
             /* The TSDU's length on air, when a block that passed its CRC says it is the last: a flag the CRC did not

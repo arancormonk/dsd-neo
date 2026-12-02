@@ -82,6 +82,13 @@ int dsd_engine_apply_dmr_leave(dsd_state* state);
 void dsd_engine_note_rigctl_retune(const dsd_opts* opts, dsd_state* state, uint32_t sent_before_hz, long int freq_hz,
                                    const dsd_input_cut* mark);
 /**
+ * @brief Where the rigctl peer is before a tune leg sends it a frequency, for that leg's move check
+ * (dsd_engine_note_rigctl_retune()): the frequency last sent (dsd_opts::rigctl_sent_freq_hz) while the client still
+ * confirms it, else 0 (unknown: the next tune counts as a move). A readback that contradicted it (GetCurrentFreq())
+ * leaves it unconfirmed, so a tune back to it drops what the input queued meanwhile.
+ */
+uint32_t dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts);
+/**
  * @brief Tune a scanner row or target (the -Y channel scan, --trunk-scan).
  *
  * Queues the receive profile the row runs on, bound to @p freq: an analog row (the analog FM monitor in @p opts,
@@ -186,9 +193,10 @@ void dsd_engine_rigctl_ask_session_passband(const dsd_opts* opts, const dsd_stat
  * #621). */
 void dsd_engine_rigctl_tune_cache_forget(void);
 /** @brief Forget the frequency a scan confirmed it landed the rigctl peer on (issue #667 D9), which an analog call on
- * audio input is heard on: it describes the connection the tune went out on. Call it whenever opts->rigctl_sockfd
- * becomes a new connection or none (the rigctl reconnect service does, on a reconnect, a new peer and a connect that
- * leaves rigctl off). NULL does nothing. */
+ * audio input is heard on, and the control channel the P25 machine's last rate-bearing tune landed on
+ * (p25_sm_forget_cc_rate_binding()): both describe the connection the tune went out on. Call it whenever
+ * opts->rigctl_sockfd becomes a new connection or none (the rigctl reconnect service does, on a reconnect, a new peer
+ * and a connect that leaves rigctl off), under the P25 SM tick guard. NULL does nothing. */
 void dsd_engine_rigctl_landing_forget(dsd_state* state);
 /** @brief Forget the frequencies the legacy legs last sent, rigctl's and the RTL stream's (issue #671): the untyped -Y
  * step and the direct control-channel return skip a repeat of them, which holds only while nothing else moved the
@@ -211,6 +219,16 @@ void dsd_engine_release_tuned_call_state(dsd_opts* opts, dsd_state* state);
  *  last applied, else the decoder's tuner frequency (opts->rtlsdr_center_freq). It makes no rigctl round trip. An
  *  outside retune of the peer (its own knob, another client) is not seen. */
 uint32_t dsd_engine_receiver_frequency(const dsd_opts* opts, const dsd_state* state);
+
+/**
+ * @brief Whether the P25 control-channel tune being made is for the TDMA rate: the rate the P25 state machine picked
+ * for its destination (dsd_trunk_tuning_p25_cc_phase(): its release return, hunt probes and startup probe), else, with
+ * none picked, the stored control-channel type (dsd_state::p25_cc_is_tdma == 1). Every engine reader of the control
+ * channel's rate asks this. The tunes that pick nothing (a trunk-scan park, the no-carrier return and its direct
+ * fallback, the manual control-channel commands) tune the stored type: if it is wrong there, the state machine's next
+ * acquisition timeout and hunt recover through the rate pick.
+ */
+int dsd_engine_cc_tune_is_tdma(const dsd_state* state);
 
 /**
  * Retire failed tune requests once no tune owner is active (trunking, trunk scan, signal search, a typed -Y list), so

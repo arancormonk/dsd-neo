@@ -9,12 +9,17 @@
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* One --p25-sm-log line with the machine's prefix (the singleton's state), for code outside p25_trunk_sm.c. */
+void p25_sm_diag_event(const dsd_opts* opts, const dsd_state* state, const char* event, const char* format, ...)
+    DSD_ATTR_FORMAT(printf, 4, 5);
 
 /* Accepted manual retunes end both epochs without another tune or resetting session counters. */
 void p25_sm_clear_manual_selection_calls(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state);

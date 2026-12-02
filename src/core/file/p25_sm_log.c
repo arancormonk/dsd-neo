@@ -6,6 +6,7 @@
 #include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/time_format.h>
+#include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/log.h>
@@ -56,6 +57,9 @@ p25_sm_log_sanitize_line(char* line) {
     }
 }
 
+/* Every successful open of an SM log stream takes the next generation (dsd_p25_sm_log_generation()). */
+static atomic_int g_p25_sm_log_generation;
+
 static int
 p25_sm_log_ensure_open(dsd_opts* opts) {
     if (!opts || opts->p25_sm_log_file[0] == '\0') {
@@ -74,7 +78,14 @@ p25_sm_log_ensure_open(dsd_opts* opts) {
     }
     opts->p25_sm_log_open_error_reported = 0;
     p25_sm_log_configure_stream_buffer(opts->p25_sm_log_f, _IOLBF, (size_t)BUFSIZ);
+    /* Never 0, which stands for no stream. */
+    opts->p25_sm_log_generation = ((unsigned int)atomic_fetch_add(&g_p25_sm_log_generation, 1) & 0x7FFFFFFFU) + 1U;
     return 1;
+}
+
+unsigned int
+dsd_p25_sm_log_generation(const dsd_opts* opts) {
+    return (opts != NULL && opts->p25_sm_log_f != NULL) ? opts->p25_sm_log_generation : 0U;
 }
 
 int

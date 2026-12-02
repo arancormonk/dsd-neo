@@ -11286,6 +11286,37 @@ test_rx_tone_resets_on_legacy_scan_step(void) {
 #endif
 
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
+/* A move outside the correlated tunes (an operator's frequency entry, a scan step) is a carrier boundary: the P25
+   machine's landed control-channel tune no longer names the carrier, so a burst heard next is not attributed to it. A
+   stream gap, which moves nothing, keeps it. A rigctl reconnect, which crosses no boundary and starts no correlated
+   tune, forgets it too: the landing described the old connection. */
+static int
+test_carrier_boundary_forgets_the_landed_cc_tune(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    int rc = 0;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    dsd_trunk_tuning_requests_reset();
+    p25_sm_ctx_t* sm = p25_sm_get_ctx();
+    p25_sm_init_ctx(sm, opts, state);
+    p25_sm_bind_cc_tune_rate(sm, DSD_TRUNK_TUNE_RESULT_OK, 0U, 851250000L, DSD_P25_CC_PHASE_FDMA);
+    dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_STREAM_GAP, 0);
+    rc |= expect_true("boundary: a stream gap keeps the landed tune", p25_sm_cc_rate_landed_hz(sm, opts) == 851250000L);
+    dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_OPERATOR_TUNE, 0);
+    rc |= expect_true("boundary: an operator's tune forgets it", p25_sm_cc_rate_landed_hz(sm, opts) == 0);
+    p25_sm_bind_cc_tune_rate(sm, DSD_TRUNK_TUNE_RESULT_OK, 0U, 851250000L, DSD_P25_CC_PHASE_FDMA);
+    dsd_engine_carrier_boundary(opts, state, DSD_CARRIER_BOUNDARY_SCAN_STEP, 0);
+    rc |= expect_true("boundary: a scan step forgets it", p25_sm_cc_rate_landed_hz(sm, opts) == 0);
+    p25_sm_bind_cc_tune_rate(sm, DSD_TRUNK_TUNE_RESULT_OK, 0U, 851250000L, DSD_P25_CC_PHASE_FDMA);
+    dsd_engine_rigctl_landing_forget(state);
+    rc |= expect_true("boundary: a rigctl reconnect forgets it", p25_sm_cc_rate_landed_hz(sm, opts) == 0);
+    p25_sm_init_ctx(sm, NULL, NULL);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
 /* Issue #651: a no-carrier pass that finds the guard taken leaves the playout to the next pass, and with it the
    return to the control channel (which ends the calls): the next pass drains the queued frame under the user's
    switches (both off here) before it returns, so nothing plays, and the return leaves the switches as set (#657). */
@@ -13333,6 +13364,92 @@ dmr_manual_stay_cases(void) {
     return rc;
 }
 
+/* The rigctl peer the DMR machine reads (on the control channel), and whether the client still confirms the frequency
+   last sent (a readback contradicted it: the rig was moved with its own controls). */
+static long g_dmr_rigctl_reads_hz = 0;
+static int g_dmr_rigctl_unconfirmed = 0;
+
+static long
+dmr_rigctl_reads(const dsd_opts* opts) {
+    (void)opts;
+    return g_dmr_rigctl_reads_hz;
+}
+
+static int
+dmr_rigctl_unconfirmed(const dsd_opts* opts) {
+    (void)opts;
+    return g_dmr_rigctl_unconfirmed;
+}
+
+/* A DMR-owned trunk on a rigctl peer, the machine having read the control channel A; then a readback contradicts it
+   (the rig moved with its own controls to the voice channel, whose Basic Privacy call plays). A manual Return to CC to
+   A moves the rig B -> A: the DMR machine's judge takes the receiver as unknown, which is a leave, so the call's
+   privacy is forgotten and both slots' voice is held, once. With the client still confirming A, or unable to say just
+   now (busy), the same return stays: the privacy is kept and neither slot is held. */
+static int
+test_dmr_return_after_a_contradicting_readback(void) {
+    int rc = 0;
+
+    enum { CONTRADICTED = 0, BUSY = 1, CONFIRMED = 2 };
+
+    static const char* const names[] = {"the Return to CC after a contradicting readback",
+                                        "the Return to CC while the client cannot say",
+                                        "the Return to CC on the confirmed control channel"};
+    for (int which = CONTRADICTED; which <= CONFIRMED; which++) {
+        dsd_opts* opts = NULL;
+        dsd_state* state = NULL;
+        if (init_test_runtime(&opts, &state) != 0) {
+            return 1;
+        }
+        rc |= dmr_manual_setup(opts, state, DMR_MANUAL_CC);
+        opts->use_rigctl = 1;
+        opts->audio_in_type = AUDIO_IN_TCP;
+        state->rtl_ctx = NULL;
+        opts->rigctl_sent_freq_hz = (uint32_t)DMR_MANUAL_CC;
+        g_rigctl_confirmed_hz = (uint32_t)DMR_MANUAL_CC;
+        dsd_rigctl_query_hooks_set((dsd_rigctl_query_hooks){.get_current_freq_hz = dmr_rigctl_reads,
+                                                            .sent_freq_unconfirmed = dmr_rigctl_unconfirmed});
+        g_dmr_rigctl_reads_hz = DMR_MANUAL_CC;
+        g_dmr_rigctl_unconfirmed = 0;
+        rc |=
+            expect_true("the DMR machine reads the control channel", dmr_sm_receiver_frequency(opts) == DMR_MANUAL_CC);
+        if (which == CONTRADICTED) {
+            g_dmr_rigctl_reads_hz = DMR_MANUAL_VC;
+            g_dmr_rigctl_unconfirmed = 1;
+            g_rigctl_confirmed_hz = 0U;
+        } else if (which == BUSY) {
+            g_dmr_rigctl_unconfirmed = DSD_RIGCTL_CONFIRMATION_BUSY;
+        }
+        g_rigctl_io_fake = 1;
+        g_rigctl_io_freq = 0U;
+        g_rigctl_setfreq_ok = 1;
+        g_dmr_holds = g_dmr_forgets = 0;
+        const int drained = dmr_manual_press(opts, state, DMR_MANUAL_RETURN_CC);
+        g_rigctl_io_fake = 0;
+        g_rigctl_setfreq_ok = 0;
+        const char* name = names[which];
+        char what[192];
+        DSD_SNPRINTF(what, sizeof what, "%s is applied", name);
+        rc |= expect_true(what, drained == 1);
+        if (which == CONTRADICTED) {
+            rc |= expect_dmr_privacy_forgotten(name, state, 70ULL);
+            DSD_SNPRINTF(what, sizeof what, "%s holds both slots, once (holds %d)", name, g_dmr_holds);
+            rc |= expect_true(what, state->dmr_enc_class_held[0] == 1U && state->dmr_enc_class_held[1] == 1U
+                                        && g_dmr_holds == 1);
+        } else {
+            DSD_SNPRINTF(what, sizeof what, "%s holds nothing and keeps the privacy (holds %d)", name, g_dmr_holds);
+            rc |= expect_true(what, g_dmr_holds == 0 && state->dmr_so == 0x40U && state->dmr_enc_class_held[0] == 0U
+                                        && state->dmr_enc_class_held[1] == 0U);
+        }
+        dsd_rigctl_query_hooks_set((dsd_rigctl_query_hooks){0});
+        g_dmr_rigctl_unconfirmed = 0;
+        opts->use_rigctl = 0;
+        dmr_manual_done(opts, state);
+        free_test_runtime(opts, state);
+    }
+    return rc;
+}
+
 /* Under P25 trunking with DMR decoding on, the operator's move on a rigctl peer after a reconnect: the peer
    restarted on a carrier of its own (the voice channel, whose Basic Privacy call plays), nothing was sent on the new
    connection (dsd_opts::rigctl_sent_freq_hz 0), and the decoder's tuner frequency still names what the old peer was
@@ -13407,6 +13524,7 @@ rigctl_reconnect_hook_case(int kind) {
     const long stale_hz = kind == RIGCTL_HOOK_VC ? DMR_MANUAL_VC : DMR_MANUAL_CC;
     opts->rtlsdr_center_freq = (uint32_t)stale_hz;
     opts->rigctl_sent_freq_hz = kind == RIGCTL_HOOK_STAY ? (uint32_t)DMR_MANUAL_CC : 0U;
+    g_rigctl_confirmed_hz = opts->rigctl_sent_freq_hz; /* the client confirms what was sent on this connection */
     state->p25_patch_listen_last_m = 5.0;
     g_rigctl_setfreq_ok = 1;
     g_dmr_holds = g_dmr_forgets = 0;
@@ -20515,6 +20633,7 @@ main(void) {
     }
 
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
+    rc |= test_carrier_boundary_forgets_the_landed_cc_tune();
     rc |= test_p25_nocarrier_deferred_drain_keeps_the_switches();
     free_test_runtime(opts, state);
     if (init_test_runtime(&opts, &state) != 0) {
@@ -21546,6 +21665,7 @@ main(void) {
     rc |= test_return_to_cc_judged_once();
     rc |= test_manual_hook_leg_judged_once();
     rc |= test_rigctl_reconnect_move_back_leaves();
+    rc |= test_dmr_return_after_a_contradicting_readback();
     rc |= test_rigctl_reconnect_hook_tunes_leave();
     rc |= test_walk_owns_the_tuner_through_its_settling();
     rc |= test_walk_press_while_pending_steps_on();

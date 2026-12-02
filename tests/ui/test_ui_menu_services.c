@@ -594,6 +594,8 @@ udp_socket_connectA(dsd_opts* opts, dsd_state* state) {
 }
 
 static int g_io_control_set_freq_result = -1;
+/* A failed rigctl request whose reply was lost: the real leg takes the client's confirmation (0) as sent. */
+static int g_io_control_reply_lost = 0;
 /* The ID a timed-out tune hands back (issue #671). */
 static uint64_t g_io_control_pending_id = 0U;
 
@@ -612,6 +614,9 @@ io_control_set_freq_tagged(dsd_opts* opts, const dsd_state* state, uint32_t freq
         && (g_io_control_set_freq_result == RTL_STREAM_TUNE_OK
             || g_io_control_set_freq_result == RTL_STREAM_TUNE_TIMEOUT)) {
         opts->rtlsdr_center_freq = freq_hz;
+    }
+    if (opts && g_io_control_reply_lost) {
+        opts->rigctl_sent_freq_hz = 0U;
     }
     return g_io_control_set_freq_result;
 }
@@ -661,9 +666,12 @@ dmr_sm_get_ctx(void) {
     return NULL;
 }
 
+static int g_dmr_receiver_unknown_calls = 0;
+
 void
 dmr_sm_note_receiver_unknown(dmr_sm_ctx_t* ctx) {
     (void)ctx;
+    g_dmr_receiver_unknown_calls++;
 }
 
 /* A rigctl peer's confirmed move (issue #834): the engine's timeline is not this test's. */
@@ -675,6 +683,14 @@ dsd_engine_note_rigctl_retune(const dsd_opts* opts, dsd_state* state, uint32_t s
     (void)sent_before_hz;
     (void)freq_hz;
     (void)mark;
+}
+
+/* Whether a readback contradicted the frequency last sent: the engine's reading is then unknown. */
+static int g_rigctl_contradicted = 0;
+
+uint32_t
+dsd_engine_rigctl_peer_before_tune(const dsd_opts* opts) {
+    return (opts && !g_rigctl_contradicted) ? opts->rigctl_sent_freq_hz : 0U;
 }
 
 void
@@ -1605,6 +1621,41 @@ test_tune_notes_a_timed_out_tune(void) {
 /* Issue #575: the tune and the stream start are where the carrier changes, so they run the carrier boundary there: an
    accepted tune (applied or pending) runs it, unguarded or under the caller's guard, a refused one does not; and every
    stream start notes its source, under the restart's guard, which a start that fails never reaches. */
+/* A rigctl manual tune whose reply was lost leaves where the receiver is uncertain: DMR forgets where it put it, also
+   after a readback had contradicted the frequency last sent. A complete refusal leaves the attribution as it was. */
+static int
+test_lost_rigctl_reply_marks_the_dmr_receiver_unknown(void) {
+    int rc = 0;
+    for (int contradicted = 0; contradicted < 2; contradicted++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        opts->use_rigctl = 1;
+        opts->rigctl_sent_freq_hz = 851000000U;
+        g_rigctl_contradicted = contradicted;
+        g_dmr_receiver_unknown_calls = 0;
+        g_io_control_set_freq_result = -1;
+        g_io_control_reply_lost = 1;
+        rc |= expect_int("lost reply", svc_io_control_tune(opts, state, 852000000U, NULL), -1);
+        rc |= expect_int(contradicted ? "a lost reply after a contradicting readback marks DMR's receiver unknown"
+                                      : "a lost reply marks DMR's receiver unknown",
+                         g_dmr_receiver_unknown_calls, 1);
+        g_io_control_reply_lost = 0;
+        opts->rigctl_sent_freq_hz = 851000000U;
+        g_dmr_receiver_unknown_calls = 0;
+        rc |= expect_int("refused", svc_io_control_tune(opts, state, 852000000U, NULL), -1);
+        rc |= expect_int("a refusal keeps DMR's attribution", g_dmr_receiver_unknown_calls, 0);
+        free(state);
+        free(opts);
+    }
+    g_rigctl_contradicted = 0;
+    return rc;
+}
+
 static int
 test_tune_and_start_run_the_carrier_boundary(void) {
     static dsd_opts opts;
@@ -3787,6 +3838,7 @@ main(void) {
     rc |= test_clear_services_unload_what_the_importers_loaded();
     rc |= test_p25_bandplan_import_and_export_services();
     rc |= test_p2_identity_lifecycle();
+    rc |= test_lost_rigctl_reply_marks_the_dmr_receiver_unknown();
     return rc ? 1 : 0;
 }
 

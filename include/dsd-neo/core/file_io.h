@@ -45,6 +45,9 @@ void dsd_frame_log_close(dsd_opts* opts);
 int dsd_p25_sm_log_enabled(const dsd_opts* opts);
 void dsd_p25_sm_logf(dsd_opts* opts, const char* format, ...) DSD_ATTR_FORMAT(printf, 2, 3);
 void dsd_p25_sm_log_close(dsd_opts* opts);
+/** The open of the SM log stream in use: a number no earlier open had (reopening the same path included), 0 with no
+ *  stream open. A stream's FILE address can come back for another open, this number does not. */
+unsigned int dsd_p25_sm_log_generation(const dsd_opts* opts);
 void PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
 void PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
 int readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d);

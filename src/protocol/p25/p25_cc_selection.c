@@ -5,7 +5,6 @@
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
-#include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/vocoder.h>
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/dsp/frame_sync.h>
@@ -18,25 +17,11 @@
 #include <dsd-neo/runtime/trunk_cc_candidates.h>
 #include <limits.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/runtime/trunk_tuning_hooks.h"
 #include "p25_cc_selection.h"
 #include "p25_trunk_sm_internal.h"
-
-static p25_cc_selection*
-p25_sm_prepare_cc_selection(dsd_state* state) {
-    p25_cc_selection* selection = dsd_state_ext_get(state, DSD_STATE_EXT_PROTO_P25_CC_SELECTION);
-    if (!selection) {
-        selection = calloc(1, sizeof(*selection));
-        if (selection && dsd_state_ext_set(state, DSD_STATE_EXT_PROTO_P25_CC_SELECTION, selection, free) != 0) {
-            free(selection);
-            return NULL;
-        }
-    }
-    return selection;
-}
 
 static void
 p25_sm_forget_selected_site(p25_sm_ctx_t* ctx, dsd_state* state) {
@@ -96,7 +81,7 @@ p25_sm_select_control_channel(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* stat
     }
 #endif
     p25_sm_tick_guard_enter();
-    p25_cc_selection* selection = ctx->initialized ? p25_sm_prepare_cc_selection(state) : NULL;
+    p25_cc_selection* selection = ctx->initialized ? p25_cc_selection_prepare(state) : NULL;
     if (!selection) {
         p25_sm_tick_guard_leave();
         return DSD_TRUNK_TUNE_RESULT_FAILED;
