@@ -561,6 +561,12 @@ def counter_reader_contract():
     return None
 
 
+def without_c_comments(text):
+    """C or C++ source [text] with its comments blanked out, string and character literals kept as they are."""
+    token = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.S)
+    return token.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", text)
+
+
 def native_lifecycle_contract():
     """DsdNative.kt never compiles here (it loads the app library), so its JNI pairing is read from the sources."""
     kotlin_path = REPO / APP_SOURCES / "DsdNative.kt"
@@ -588,15 +594,18 @@ def native_lifecycle_contract():
     # #963: every engine stop (the service's, the USB detach's and the Activity teardown's) opens the diagnostics'
     # per-append sync window once, after the engine is known to be initialised and before the stop is latched and
     # raised, so the records the stop writes are synced as they are written.
+    # Read as code: a commented-out call does not count. The arm must follow the bad-state guard's closed block, so one
+    # moved inside it, ahead of the early return, fails too.
     stop = re.search(r"DsdNative_nativeStop\(.*?\n\}", jni, re.S)
-    body = stop.group(0) if stop else ""
-    arm = "dsd_qt::DiagnosticsLog::armStartupDiagnostics();"
-    order = ("if (!g_initialized.load())", arm, "dsd_android::note_stop_cause(", "dsd_request_shutdown(nullptr, nullptr);")
-    steps = [body.find(step) for step in order]
-    if body.count("armStartupDiagnostics(") != 1 or not 0 <= steps[0] < steps[1] < steps[2] < steps[3]:
+    body = without_c_comments(stop.group(0)) if stop else ""
+    guard = re.search(r"if \(!g_initialized\.load\(\)\) \{\s*return kStatusBadState;\s*\}", body)
+    arm = body.find("dsd_qt::DiagnosticsLog::armStartupDiagnostics();")
+    latch = body.find("dsd_android::note_stop_cause(")
+    stop_raised = body.find("dsd_request_shutdown(nullptr, nullptr);")
+    if body.count("armStartupDiagnostics(") != 1 or not guard or not guard.end() <= arm < latch < stop_raised:
         return (
-            "android/dsdneo_jni.cpp: nativeStop must call DiagnosticsLog::armStartupDiagnostics() once, after its "
-            "g_initialized check and before it latches the cause and raises the stop"
+            "android/dsdneo_jni.cpp: nativeStop must call DiagnosticsLog::armStartupDiagnostics() once, outside a "
+            "comment, after its g_initialized guard's block and before it latches the cause and raises the stop"
         )
     # Android owns an unplug through the detach broadcast for the grace (#647); without it the reader's -1 races it.
     init = re.search(r"DsdNative_nativeInit\(.*?\n\}", jni, re.S)
