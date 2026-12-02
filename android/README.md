@@ -2145,9 +2145,13 @@ engine says about a descriptor it never received it with.
 
 A receiver can also stop handing back its USB transfers altogether (#963): the
 kernel lost a completion, so libusb would wait for it for ever, and Stop would
-hang in STOPPING. The vendored libraries give up after a deadline (6 s past the
-stop for the bulk stream; a control's own timeout plus 6 s) and keep that
-receiver's USB objects for the life of the process, never touching it again. The
+hang in STOPPING. The vendored libraries give up after a deadline and keep that
+receiver's USB objects for the life of the process, never touching it again. For
+the bulk stream the deadline is 6 s from the reader's first cancellation after the
+stop, not from the stop: an RTL-SDR's stopped stream first has up to 500 ms to
+finish its transfers before anything is cancelled, and the drain allows a short
+late window past its deadline, so neither figure bounds how long the reader takes
+to return. A control's deadline is its own timeout plus 6 s. The
 engine then logs one line (`RTL-SDR: the receiver stopped completing USB transfers
 (<where>); its USB connection is retired, and nothing more is read from it`, or
 `Airspy: ...`), ends the session as a receiver that stopped sending samples (a Stop
