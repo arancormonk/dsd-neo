@@ -619,6 +619,13 @@ struct rtl_device {
     int digital_agc_wanted = 0;
     int gain_took = 0;
     int gain_state_unknown = 0;
+    /* The gain control a measured block's level is stamped with (issue #963): rtl_level_gain_control_note() stores it
+     * from the record above (agc_mode, digital_agc_wanted, testmode_on, direct_sampling), under the backend's control
+     * lock, after each control that moves one of those inputs; the sample path only loads it. level_inputs_known says
+     * which of them the dongle (or the rtl_tcp server) is known to hold as recorded (RTL_LEVEL_KNOWN_*); until all
+     * are, the value is DSD_INPUT_LEVEL_GAIN_FIXED. */
+    unsigned level_inputs_known = 0U;
+    std::atomic<int> level_gain_control{0};
     uint32_t rtl_xtal_hz = 0U;
     uint32_t tuner_xtal_hz = 0U;
     int if_gain_count = 0;
@@ -1528,6 +1535,41 @@ rtl_submit_capture_bytes_as_of(struct rtl_device* s, const void* data, size_t by
     rtl_record_capture_mute(s, (uint64_t)bytes, "retune_reconfigure");
 }
 
+/* The inputs of the published gain control a device is known to hold as recorded (issue #963). A new device, or a new
+ * rtl_tcp connection, is taken to hold test mode and direct sampling at their defaults, as the record does; its gain
+ * state is known only once a gain change (or a replay of one) took. */
+enum : unsigned {
+    RTL_LEVEL_KNOWN_GAIN = 1U,            /* tuner gain mode and the digital AGC, as one gain change writes them */
+    RTL_LEVEL_KNOWN_TESTMODE = 2U,        /* demodulator register 0x19 as test mode and the digital AGC say */
+    RTL_LEVEL_KNOWN_DIRECT_SAMPLING = 4U, /* direct sampling on or off */
+    RTL_LEVEL_KNOWN_ALL = 7U,
+};
+
+/* The gain control the record says is in effect: the RTL2832U digital AGC while it is wanted and test mode does not
+ * hold register 0x19; else the tuner's automatic gain while automatic mode is on and direct sampling does not bypass
+ * the tuner; else a fixed gain, as also whenever an input is not known. */
+static dsd_input_level_gain_control
+rtl_level_gain_control_of(const struct rtl_device* dev) {
+    if ((dev->level_inputs_known & RTL_LEVEL_KNOWN_ALL) != RTL_LEVEL_KNOWN_ALL) {
+        return DSD_INPUT_LEVEL_GAIN_FIXED;
+    }
+    if (dev->digital_agc_wanted && !dev->testmode_on) {
+        return DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC;
+    }
+    if (dev->agc_mode && !dev->direct_sampling) {
+        return DSD_INPUT_LEVEL_GAIN_TUNER_AUTO;
+    }
+    return DSD_INPUT_LEVEL_GAIN_FIXED;
+}
+
+/* Note whether the device holds @p inputs (RTL_LEVEL_KNOWN_* bits) as recorded, @p known, and publish the gain
+ * control the record gives now (the backend's control lock held). */
+static void
+rtl_level_gain_control_note(struct rtl_device* dev, unsigned inputs, int known) {
+    dev->level_inputs_known = known ? (dev->level_inputs_known | inputs) : (dev->level_inputs_known & ~inputs);
+    dev->level_gain_control.store((int)rtl_level_gain_control_of(dev), std::memory_order_relaxed);
+}
+
 static inline dsd_input_level_source
 rtl_u8_input_level_source(const struct rtl_device* s) {
     return (s && s->backend == RTL_BACKEND_TCP) ? DSD_INPUT_LEVEL_SOURCE_RTL_TCP_CU8 : DSD_INPUT_LEVEL_SOURCE_RTL_CU8;
@@ -1540,6 +1582,8 @@ rtl_publish_cu8_input_level_moments(const struct rtl_device* s, const dsd_input_
         return;
     }
     if (dsd_input_level_cu8_moments_finalize(moments, rtl_u8_input_level_source(s), &snapshot) == 0) {
+        /* The gain control in effect for this block, as the control side last published it (issue #963). */
+        snapshot.gain_control = (dsd_input_level_gain_control)s->level_gain_control.load(std::memory_order_relaxed);
         rtl_stream_input_level_publish(&snapshot);
     }
 }
@@ -6901,8 +6945,13 @@ rtl_tcp_set_gain(struct rtl_device* dev, int auto_gain, int gain, int* out_selec
             dev->gain_request = auto_gain ? RTL_AUTO_GAIN : gain;
             dev->digital_agc_wanted = digital_agc;
             dev->tcp_took.gain = 1;
+            /* The unit writes register 0x19 too (issue #963). */
+            rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_GAIN | RTL_LEVEL_KNOWN_TESTMODE, 1);
         },
-        [&]() { dev->tcp_took.gain_unknown = 1; });
+        [&]() {
+            dev->tcp_took.gain_unknown = 1;
+            rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_GAIN | RTL_LEVEL_KNOWN_TESTMODE, 0);
+        });
     if (rc == 0 && out_selected) {
         *out_selected = step;
     }
@@ -7116,6 +7165,15 @@ rtl_tcp_replay_gain_commands(const struct rtl_device* dev, int gain_step, struct
     return n;
 }
 
+/* After a reconnect's replay went out (tcp_lock held): the new server holds what was replayed and its defaults for the
+ * rest, as the record says (issue #963); its gain state is known only if the replay sent one. */
+static void
+rtl_tcp_note_replayed_level_inputs(struct rtl_device* dev) {
+    const struct rtl_tcp_took& took = dev->tcp_took;
+    dev->level_inputs_known = RTL_LEVEL_KNOWN_TESTMODE | RTL_LEVEL_KNOWN_DIRECT_SAMPLING;
+    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_GAIN, took.gain || took.gain_unknown);
+}
+
 /* The effective record as one replay unit (tcp_lock held), in the order a USB recovery replays: crystals, direct
  * sampling, frequency, rate, offset tuning, PPM, gain (with the digital AGC and test mode; a manual gain as
  * @p gain_step), IF gains, bias tee. Every control that took is replayed as last taken, a value its server's defaults
@@ -7219,6 +7277,9 @@ rtl_device_tcp_publish_handoff(struct rtl_device* dev, char* why, size_t why_siz
     if (rc == 0 && !dev->agc_mode) {
         /* Published: the new server holds the request as its own step. */
         dev->gain = gain_step;
+    }
+    if (rc == 0) {
+        rtl_tcp_note_replayed_level_inputs(dev);
     }
     const uint32_t rate = dev->rate;
     rtl_tcp_unlock(dev);
@@ -9067,6 +9128,9 @@ rtl_usb_effective_note_gain(struct rtl_device* dev) {
     e->digital_agc = dev->digital_agc_wanted;
     e->gain_took = dev->gain_took;
     e->gain_unknown = dev->gain_state_unknown;
+    /* A gain change writes register 0x19 too: both are known once one took and none since left them unknown. */
+    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_GAIN | RTL_LEVEL_KNOWN_TESTMODE,
+                                dev->gain_took && !dev->gain_state_unknown);
 }
 
 /* Move the USB gain controls to @p gain (RTL_AUTO_GAIN or tenths of a dB) with the digital AGC @p digital_agc, as one
@@ -9562,6 +9626,8 @@ rtl_device_init_common_state(struct rtl_device* dev) {
         return -1;
     }
     dev->iq_capture_writer = NULL;
+    dev->level_inputs_known = RTL_LEVEL_KNOWN_TESTMODE | RTL_LEVEL_KNOWN_DIRECT_SAMPLING;
+    dev->level_gain_control.store((int)DSD_INPUT_LEVEL_GAIN_FIXED, std::memory_order_relaxed);
     dev->capture_retune_count.store(0, std::memory_order_relaxed);
     dev->capture_mute_pending_bytes.store(0U, std::memory_order_relaxed);
     dev->capture_reconfigure_hold.store(RTL_CAPTURE_RECONFIGURE_INACTIVE, std::memory_order_relaxed);
@@ -11423,6 +11489,7 @@ rtl_usb_set_direct_sampling(struct rtl_device* dev, int on) {
         dev->usb_eff.direct_sampling = on;
         dev->usb_eff.direct_sampling_took = 1;
     }
+    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, rc == 0);
     rc = rtl_usb_control_end(dev, rc);
     return rc;
 }
@@ -11578,6 +11645,8 @@ rtl_usb_set_testmode(struct rtl_device* dev, int requested) {
     } else {
         dev->testmode_on = previous;
     }
+    /* A failed write leaves register 0x19 unknown. */
+    rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_TESTMODE, rc == 0);
     rc = rtl_usb_control_end(dev, rc);
     if (rtl_usb_control_ended(rc)) {
         return rc;
@@ -12503,10 +12572,18 @@ rtl_device_set_direct_sampling(struct rtl_device* dev, int on) {
         return rtl_usb_set_direct_sampling(dev, on);
     }
     if (dev->backend == RTL_BACKEND_TCP) {
-        return rtl_tcp_command(dev, 0x09, (uint32_t)on, [&]() {
-            dev->direct_sampling = on;
-            dev->tcp_took.direct_sampling = 1;
-        });
+        return rtl_tcp_apply(
+            dev,
+            [&](struct rtl_tcp_cmd* cmds) {
+                cmds[0] = {0x09, (uint32_t)on};
+                return (size_t)1U;
+            },
+            [&]() {
+                dev->direct_sampling = on;
+                dev->tcp_took.direct_sampling = 1;
+                rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, 1);
+            },
+            [&]() { rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_DIRECT_SAMPLING, 0); });
     }
     return dev->backend == RTL_BACKEND_SOAPY ? DSD_ERR_NOT_SUPPORTED : -1;
 }
@@ -13330,6 +13407,10 @@ rtl_usb_publish_restored(struct rtl_device* dev, rtlsdr_dev_t* handle) {
             dev->gain_state_unknown = 0;
             rtl_usb_effective_note_gain(dev);
         }
+        /* The replay put every control that took back on the new handle, and the rest are at its defaults, as the
+           record says; the gain state is known only if one took. */
+        dev->level_inputs_known = RTL_LEVEL_KNOWN_TESTMODE | RTL_LEVEL_KNOWN_DIRECT_SAMPLING;
+        rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_GAIN, dev->usb_eff.gain_took);
         dev->recovering.store(0, std::memory_order_release);
     }
     rtl_usb_ctrl_unlock(dev);
@@ -13800,6 +13881,11 @@ rtl_device_test_tcp_odd_drops(void) {
 extern "C" uint64_t
 rtl_device_test_tcp_discard_bytes(void) {
     return g_test_tcp_discard_bytes.load(std::memory_order_relaxed);
+}
+
+extern "C" int
+rtl_device_test_level_gain_control(const struct rtl_device* dev) {
+    return dev ? dev->level_gain_control.load(std::memory_order_relaxed) : -1;
 }
 
 extern "C" void
@@ -14684,8 +14770,12 @@ rtl_device_set_testmode(struct rtl_device* dev, int on) {
             [&]() {
                 dev->testmode_on = requested;
                 dev->tcp_took.testmode = 1;
+                rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_TESTMODE, 1);
             },
-            [&]() { dev->tcp_took.testmode_unknown = 1; });
+            [&]() {
+                dev->tcp_took.testmode_unknown = 1;
+                rtl_level_gain_control_note(dev, RTL_LEVEL_KNOWN_TESTMODE, 0);
+            });
     }
     if (dev->backend == RTL_BACKEND_SOAPY) {
         return DSD_ERR_NOT_SUPPORTED;

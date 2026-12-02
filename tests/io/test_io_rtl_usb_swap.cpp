@@ -13,11 +13,13 @@
 #include <assert.h>
 #include <atomic>
 #include <dsd-neo/core/constants.h>
+#include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
+#include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/log.h>
@@ -31,6 +33,7 @@
 #include "rtl_select_driver.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
+#include "test_env.h"
 
 struct rtl_device;
 
@@ -708,6 +711,113 @@ test_replay_direct_sampling_r820t(void) {
     assert(op_index(*r.dongle, RTL_TEST_DONGLE_OFFSET, 0) < 0);
     const int ds = op_index(*r.dongle, RTL_TEST_DONGLE_DIRECT_SAMPLING, 0);
     assert(ds > 0 && ds < op_index(*r.dongle, RTL_TEST_DONGLE_FREQ, 0));
+    rig_close(r);
+}
+
+/* ---- The gain control a measured level carries (issue #963) ---- */
+
+/* The runtime config's RTL digital AGC under automatic gain. */
+void
+set_digital_agc(int on) {
+    (void)dsd_test_setenv("DSD_NEO_RTL_AGC", on ? "1" : "0", 1);
+    dsd_neo_config_init();
+}
+
+/* One block of @p pairs I/Q pairs through the receiver's callback, and the gain control the stream's published level
+ * then carries: the block's own (its sample count says so). */
+int
+delivered_gain_control(const rig& r, uint32_t pairs) {
+    static unsigned char block[2U * 4096U];
+    assert(pairs > 0U && 2U * pairs <= sizeof block);
+    for (uint32_t i = 0U; i < 2U * pairs; ++i) {
+        block[i] = (unsigned char)((i & 1U) != 0U ? 0x60 : 0xA0);
+    }
+    rtl_device_test_usb_stream_deliver(r.dev, block, 2U * pairs);
+    dsd_input_level_snapshot level{};
+    assert(rtl_stream_test_input_level_read(&level) == 1);
+    assert(level.source == DSD_INPUT_LEVEL_SOURCE_RTL_CU8 && level.replay == 0U);
+    assert(level.sample_count == 2U * (uint64_t)pairs); /* the I and Q values */
+    return (int)level.gain_control;
+}
+
+/* Direct sampling bypasses the tuner and its automatic gain, never the RTL2832U's digital AGC; each measured block
+ * carries the value in effect when it was measured. */
+void
+test_level_gain_control_follows_direct_sampling(void) {
+    set_digital_agc(0);
+    rig r;
+    rig_open(r, 5);
+    settings s;
+    s.tuner_type = 5;
+    rig_configure(r, s);
+    rig_start(r);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    assert(delivered_gain_control(r, 1000U) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
+    assert(delivered_gain_control(r, 1001U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
+    assert(delivered_gain_control(r, 1002U) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+
+    set_digital_agc(1);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(delivered_gain_control(r, 1003U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(rtl_device_set_direct_sampling(r.dev, 2) == 0);
+    assert(delivered_gain_control(r, 1004U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    assert(rtl_device_set_gain(r.dev, 190) == 0);
+    assert(delivered_gain_control(r, 1005U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(rtl_device_set_gain(r.dev, kAutoGain) == 0);
+    assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
+    assert(delivered_gain_control(r, 1006U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+
+    /* A refused direct-sampling change leaves the dongle's mode unknown: a fixed gain, until one takes. */
+    r.dongle->faults[RTL_TEST_DONGLE_DIRECT_SAMPLING].fail_from_call = 1;
+    assert(rtl_device_set_direct_sampling(r.dev, 2) != 0);
+    assert(delivered_gain_control(r, 1007U) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    r.dongle->faults[RTL_TEST_DONGLE_DIRECT_SAMPLING] = {};
+    assert(rtl_device_set_direct_sampling(r.dev, 0) == 0);
+    assert(delivered_gain_control(r, 1008U) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    rig_close(r);
+}
+
+/* A recovery replays the controls that took on the new handle and publishes the value they give again: a gain or test
+ * mode left unknown before it is known after it, and a gain that never took stays fixed. */
+void
+test_level_gain_control_after_recovery(void) {
+    set_digital_agc(1);
+    rig r;
+    rig_open(r, 1);
+    settings s;
+    rig_configure(r, s);
+    rig_start(r);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    /* Test mode refused: register 0x19 unknown. */
+    r.dongle->gain.reg19_fault.fail_value_set = 1;
+    r.dongle->gain.reg19_fault.fail_value = 0x03;
+    assert(rtl_device_set_testmode(r.dev, 1) != 0);
+    r.dongle->gain.reg19_fault.fail_value_set = 0;
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(recover(r) == 0);
+    assert(r.dongle->gain.reg19 == 0x25);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_DIGITAL_AGC);
+    /* Test mode on, then recovered: the tuner's automatic gain alone. */
+    assert(rtl_device_set_testmode(r.dev, 1) == 0);
+    assert(recover(r) == 0);
+    assert(r.dongle->gain.reg19 == 0x03);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_TUNER_AUTO);
+    rig_close(r);
+
+    /* No gain change ever took (the first one was refused): the reopened dongle's gain state is its own. */
+    rig_open(r, 1);
+    assert(rtl_device_set_frequency(r.dev, s.freq) == 0);
+    assert(rtl_device_set_sample_rate(r.dev, s.rate) == 0);
+    r.dongle->gain.mode_fault.fail_value_set = 1;
+    r.dongle->gain.mode_fault.fail_value = 0;
+    assert(rtl_device_set_gain(r.dev, kAutoGain) != 0);
+    r.dongle->gain.mode_fault.fail_value_set = 0;
+    rig_start(r);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_FIXED);
+    assert(recover(r) == 0);
+    assert(rtl_device_test_level_gain_control(r.dev) == DSD_INPUT_LEVEL_GAIN_FIXED);
     rig_close(r);
 }
 
@@ -1668,6 +1778,8 @@ main(void) {
         test_reopen_with_duplicate_triple_fails_recovery();
         test_relocate_never_records_another_dongle();
         test_serial_choice_rechecked_at_recovery();
+        test_level_gain_control_follows_direct_sampling();
+        test_level_gain_control_after_recovery();
     }
 
     rtl_device_test_set_progress_limit_ms(0U);
