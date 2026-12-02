@@ -411,11 +411,13 @@ peaks reach full scale, so that level is no sign of too much gain: the Monitor
 shows no warning for it, and **Signal & site** and the Radio sheet show the reading
 (it can say HOT or CLIP) with no advice. With a fixed gain, or with the digital AGC
 turned off, HOT and CLIP warn as before. While the digital AGC is on, an overloaded
-front end is not warned about. Changing the gain on the Radio sheet restarts the
-stream, and a new stream drops a held warning at once, with no "RF level OK". When
-the gain changes within one stream (a scan target with its own gain), a warning held
-from a fixed gain ages out on its usual ten-second timer after the gain goes to
-auto: "RF level OK" follows only if the reading it ends on is OK. Replays, SoapySDR
+front end is not warned about. A gain change that restarts the stream, as most gain
+edits on the Radio sheet do, drops a held warning at once, with no "RF level OK". An
+edit that does not restart it (the **All channels** default while a scan target's own
+gain is on air), or a gain change within one stream (a scan target with its own
+gain), leaves the hold to its timer: a warning held from a fixed gain ages out on its
+usual ten-second timer after the gain goes to auto, and "RF level OK" follows only if
+the reading it ends on is OK. Replays, SoapySDR
 and Airspy warn from their samples as before.
 
 On a two-slot TDMA carrier (DMR, P25 Phase 2, X2-TDMA) the second slot's strip
