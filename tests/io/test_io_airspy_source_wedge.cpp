@@ -260,7 +260,7 @@ test_failed_start_reports_a_wedge() {
            then finding the wedge. */
         wedge_at = at;
         failure = at == WEDGE_STOP ? 2 : 0;
-        CHECK(airspy_source_start(s) != 0);
+        CHECK(airspy_source_start(s) == -ETIMEDOUT);
         failure = 0;
         if (at == WEDGE_STOP) {
             /* The start's own failure first, then the wedge its cleanup found. */
@@ -274,7 +274,7 @@ test_failed_start_reports_a_wedge() {
         CHECK(airspy_source_wedged(s) == 1 && !airspy_source_running(s));
         dsd_input_failure failure_seen{};
         dsd_input_failure_get(&failure_seen);
-        CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE);
+        CHECK(failure_seen.kind == DSD_INPUT_FAILURE_DEVICE && failure_seen.native_code == -ETIMEDOUT);
         dsd_input_failure_clear();
         close_retired(s, 0);
     }
