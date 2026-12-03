@@ -4441,17 +4441,18 @@ test_repeated_voice_lc_headers_commit_one_history_row(void) {
 static void
 strip_colour_escapes(char* text) {
     char* w = text;
-    for (const char* r = text; *r != '\0'; r++) {
+    const char* r = text;
+    while (*r != '\0') {
         if (*r == '\x1b') {
-            while (*r != '\0' && *r != 'm') {
-                r++;
-            }
-            if (*r == '\0') {
+            /* skip the escape through its final 'm' */
+            const char* end = strchr(r, 'm');
+            if (end == NULL) {
                 break;
             }
-            continue;
+            r = end + 1;
+        } else {
+            *w++ = *r++;
         }
-        *w++ = *r;
     }
     *w = '\0';
 }
