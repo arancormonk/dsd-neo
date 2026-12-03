@@ -5625,7 +5625,7 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
                                policy_encrypted, /*policy_data*/ 1, dispatch, 0);
     }
     if (ctx->crc_ok) {
-        p25p2_vpdu_update_playback_if_match(opts, state, target, freq);
+        p25p2_vpdu_update_data_playback_if_match(opts, state, target, freq);
     }
 }
 

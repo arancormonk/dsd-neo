@@ -3191,6 +3191,10 @@ main(void) {
         dsd_call_snapshot voice_after = {0};
         (void)copy_call(&state, 0U, &voice_after);
         rc |= expect_eq_long("Harris A0 preserves voice epoch", (long)voice_after.epoch, (long)voice_before.epoch);
+        /* A data grant's channel is for display: it is not kept as the frequency of the voice call that has the same
+           target (p25_conventional_grant_note()). */
+        rc |= expect_eq_long("Harris A0 keeps no voice-call frequency",
+                             (long)p25_conventional_grant_frequency(&state, 0, 0x030405U), 0);
     }
 
     // Case U: L3Harris unit-to-unit data grants include both target and source radios.
@@ -3249,6 +3253,10 @@ main(void) {
         dsd_call_snapshot voice_after = {0};
         (void)copy_call(&state, 0U, &voice_after);
         rc |= expect_eq_long("Harris AC preserves voice epoch", (long)voice_after.epoch, (long)voice_before.epoch);
+        /* A data grant's channel is for display: it is not kept as the frequency of the voice call that has the same
+           target (p25_conventional_grant_note()). */
+        rc |= expect_eq_long("Harris AC keeps no voice-call frequency",
+                             (long)p25_conventional_grant_frequency(&state, 0, 0x030405U), 0);
     }
 
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});

@@ -14387,10 +14387,12 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   - P25 `p25_vc_freq[]` while trunking (the ESS epoch): followed, it is the voice channel. With trunking off a grant's
     frequency belongs to the call whose target it named, and to no other: every trunking-off writer is target-matched,
     writing only for a grant or grant update that names the target of a call active on this carrier
-    (`p25p2_vpdu_update_playback_if_match()`, used by both MFID90 regroup grants too, the VPDU telephone and SNDCP
-    data grants, and `p25_telephone_update_nontrunk_vc_freq()` in `p25p1_pdu_trunking.c`), and each keeps the
-    frequency with that target, per slot whose active call has it (`p25_conventional_grant_note()`:
-    `p25_conventional_grant_freq[]`/`_target[]`). The Phase 2 writer fills both slots' `p25_vc_freq[]`, so the
+    (`p25p2_vpdu_update_playback_if_match()`, used by both MFID90 regroup grants too and the VPDU telephone grants, and
+    `p25_telephone_update_nontrunk_vc_freq()` in `p25p1_pdu_trunking.c`), and each keeps the frequency with that
+    target, per slot whose active call has it (`p25_conventional_grant_note()`:
+    `p25_conventional_grant_freq[]`/`_target[]`). A data grant (SNDCP 0x54, L3Harris 0xA0/0xAC) writes the display
+    frequency only, from a MAC whose CRC passed (`p25p2_vpdu_update_data_playback_if_match()`): its data channel is no
+    voice call's, and a data grant to a radio whose ID equals an active talkgroup's must not give that call it. The Phase 2 writer fills both slots' `p25_vc_freq[]`, so the
     conventional publication (`p25_sm_conventional_frequency()`) and the ESS epoch read the pair instead
     (`p25_conventional_grant_frequency()`), and a call takes it only when it has that target: a second talkgroup on
     the carrier, or an ESS epoch that names none, takes none and its row falls back to the tuned frequency.
