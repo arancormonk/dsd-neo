@@ -2056,10 +2056,12 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
         }
     }
 
+    /* SNDCP Data Channel Request (TIA-102.BBAD-A Fig. 128): octet 2 length, DSO 3, DAC 4-5, Source 6-8. A Phase 1
+       TSBK 0x12 never reaches here (p25p2_vpdu_bridged_p1_raw_name()). */
     if (MAC[1 + len_a] == 0x52) {
-        int dso = (int)MAC[2 + len_a];
-        int dac = p25p2_vpdu_u16(MAC, 3 + len_a);
-        int source = p25p2_vpdu_u24(MAC, 5 + len_a);
+        int dso = (int)MAC[3 + len_a];
+        int dac = p25p2_vpdu_u16(MAC, 4 + len_a);
+        int source = p25p2_vpdu_u24(MAC, 6 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Channel Request");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] DAC [%04X] Source [%d]", dso, dac, source);
     }
@@ -2139,11 +2141,13 @@ p25p2_vpdu_iter_block_12(p25p2_vpdu_ctx* ctx) {
         }
     }
 
+    /* SNDCP Data Page Response (TIA-102.BBAD-A Fig. 129): octet 2 length, DSO 3, Answer Response 4, DAC 5-6, Source
+       7-9. A Phase 1 TSBK 0x13 never reaches here (p25p2_vpdu_bridged_p1_raw_name()). */
     if (MAC[1 + len_a] == 0x53) {
-        int dso = (int)MAC[2 + len_a];
-        int response = (int)MAC[3 + len_a];
-        int dac = p25p2_vpdu_u16(MAC, 4 + len_a);
-        int source = p25p2_vpdu_u24(MAC, 6 + len_a);
+        int dso = (int)MAC[3 + len_a];
+        int response = (int)MAC[4 + len_a];
+        int dac = p25p2_vpdu_u16(MAC, 5 + len_a);
+        int source = p25p2_vpdu_u24(MAC, 7 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Page Response");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] Response [%02X] DAC [%04X] Source [%d]", dso, response, dac, source);
     }

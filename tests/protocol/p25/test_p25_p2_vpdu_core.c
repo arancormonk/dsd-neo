@@ -1687,23 +1687,28 @@ run_tdma_paging_and_sndcp_metadata_cases(void) {
 
     seed_metadata_only_state(&opts, &state);
     DSD_MEMSET(MAC, 0, sizeof MAC);
+    /* SNDCP Data Channel Request (TIA-102.BBAD-A Fig. 128): length octet 2, DSO 3, DAC 4-5, Source 6-8. */
     MAC[1] = 0x52;
-    MAC[2] = 0xAA;
-    MAC[3] = 0x12;
-    MAC[4] = 0x34;
-    put_u24_ull(MAC, 5, 0x012345);
+    MAC[2] = 0x08;
+    MAC[3] = 0xAA;
+    MAC[4] = 0x12;
+    MAC[5] = 0x34;
+    put_u24_ull(MAC, 6, 0x012345);
     process_MAC_VPDU(&opts, &state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
     rc |= expect_metadata_only_state("mac 0x52 sndcp request", &opts, &state);
     dsd_state_ext_free_all(&state);
 
     seed_metadata_only_state(&opts, &state);
     DSD_MEMSET(MAC, 0, sizeof MAC);
+    /* SNDCP Data Page Response (TIA-102.BBAD-A Fig. 129): length octet 2, DSO 3, Answer Response 4, DAC 5-6, Source
+       7-9. */
     MAC[1] = 0x53;
-    MAC[2] = 0xBB;
-    MAC[3] = 0x55;
-    MAC[4] = 0x45;
-    MAC[5] = 0x67;
-    put_u24_ull(MAC, 6, 0x654321);
+    MAC[2] = 0x09;
+    MAC[3] = 0xBB;
+    MAC[4] = 0x55;
+    MAC[5] = 0x45;
+    MAC[6] = 0x67;
+    put_u24_ull(MAC, 7, 0x654321);
     process_MAC_VPDU(&opts, &state, 0 /* FACCH */, P25_MAC_PDU_ACTIVE, MAC);
     rc |= expect_metadata_only_state("mac 0x53 sndcp response", &opts, &state);
     dsd_state_ext_free_all(&state);
