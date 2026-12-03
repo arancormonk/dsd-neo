@@ -1505,7 +1505,7 @@ test_udh_concat_other_element(void) {
     int ok = 1;
     for (int opaque_first = 0; opaque_first < 2; opaque_first++) {
         const uint8_t reference = (uint8_t)(0x60 + opaque_first);
-        const char port[10] = {9, 0, 3, (char)reference, 2, 1, 5, 2, 0x0B, (char)0x84};
+        const char port[10] = {9, 0, 3, (char)reference, 2, 1, 5, 2, 0x0B, '\x84'};
         for (int step = 0; step < 2; step++) {
             if ((step == 0) == (opaque_first == 1)) {
                 udh_message(&ud, 1, 1, port, sizeof port, "NEW", 3);
@@ -1519,7 +1519,7 @@ test_udh_concat_other_element(void) {
         ok = ok && notices(s) == before && strstr(s->log, "part=2/2 received=1\n") != NULL;
     }
     for (uint8_t sequence = 1; sequence <= 2; sequence++) {
-        const char port[10] = {9, 0, 3, 0x62, 2, (char)sequence, 5, 2, 0x0B, (char)0x84};
+        const char port[10] = {9, 0, 3, 0x62, 2, (char)sequence, 5, 2, 0x0B, '\x84'};
         udh_message(&ud, sequence, 1, port, sizeof port, sequence == 1 ? "AB" : "CD", 2);
         send_sds(s, &ud);
         ok = ok && notices(s) == before + (sequence == 2 ? 1u : 0u);
@@ -1531,7 +1531,7 @@ test_udh_concat_other_element(void) {
     /* Another element in a later segment names the message, even after an earlier segment that cannot be shown. */
     udh_part(&ud, 0, 0x63, 2, 1, 0, "\xC8\x34", 2);
     send_sds(s, &ud);
-    const char port[10] = {9, 0, 3, 0x63, 2, 2, 5, 2, 0x0B, (char)0x84};
+    const char port[10] = {9, 0, 3, 0x63, 2, 2, 5, 2, 0x0B, '\x84'};
     udh_message(&ud, 2, 1, port, sizeof port, "CD", 2);
     send_sds(s, &ud);
     ok = ok && notice_has(s, "CONCAT REF: 99; UDH IE: 5 (not decoded);");
