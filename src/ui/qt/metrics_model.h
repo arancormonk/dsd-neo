@@ -92,9 +92,11 @@ class MetricsModel : public QObject {
     Q_PROPERTY(QString carrierIdentityProtocol READ carrierIdentityProtocol NOTIFY siteChanged)
     Q_PROPERTY(QString carrierIdentityText READ carrierIdentityText NOTIFY siteChanged)
     Q_PROPERTY(bool carrierIdentityLive READ carrierIdentityLive NOTIFY siteChanged)
-    /* DMR RAS confirmed on the carrier, and whether Relaxed CRC is needed to decode it, from the app-control RAS view
-       (app_control/dmr_ras_view.h) the terminal header reads too. */
+    /* DMR RAS confirmed on the carrier, whether it also sent RAS bursts that do not verify under the default access key,
+       and whether Relaxed CRC is needed to decode them, from the app-control RAS view (app_control/dmr_ras_view.h) the
+       terminal header reads too. */
     Q_PROPERTY(bool dmrRasDetected READ dmrRasDetected NOTIFY siteChanged)
+    Q_PROPERTY(bool dmrRasUnverified READ dmrRasUnverified NOTIFY siteChanged)
     Q_PROPERTY(bool dmrRasNeedsRelaxed READ dmrRasNeedsRelaxed NOTIFY siteChanged)
 
     /* WP-F3: one notification group for copied decode-quality readings. */
@@ -651,6 +653,11 @@ class MetricsModel : public QObject {
     bool
     dmrRasDetected() const {
         return m_view.site.dmrRasDetected;
+    }
+
+    bool
+    dmrRasUnverified() const {
+        return m_view.site.dmrRasUnverified;
     }
 
     bool
@@ -2565,6 +2572,7 @@ class MetricsModel : public QObject {
         bool siteConfirmed = false;
         bool carrierIdentityLive = false;
         bool dmrRasDetected = false;
+        bool dmrRasUnverified = false;
         bool dmrRasNeedsRelaxed = false;
         bool operator==(const SiteView& other) const;
     };

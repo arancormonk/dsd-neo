@@ -43,6 +43,12 @@ ModalSheet {
         }
     }
     onRasShownChanged: relaxedCrcError = ""
+    // Nothing left to turn on (the carrier's RAS bursts all verify, or Relaxed CRC is on): a retry message or a pending
+    // acknowledgement from an earlier request no longer applies.
+    onOfferRelaxedCrcChanged: {
+        if (!offerRelaxedCrc)
+            resetRelaxedCrc();
+    }
     // A request belongs to the session and the sheet it was made in.
     onVisibleChanged: resetRelaxedCrc()
     onSessionRunningChanged: resetRelaxedCrc()
@@ -392,7 +398,8 @@ ModalSheet {
         objectName: "siteDmrRasNote"
         width: parent.width
         visible: sheet.rasShown
-        text: metrics.dmrRasNeedsRelaxed !== true ? qsTr("Relaxed CRC is on, so this RAS system's control and data decode.")
+        text: metrics.dmrRasUnverified !== true ? qsTr("DMR RAS (Restricted Access to System) detected: the RAS bursts received so far verify with the default RAS key, so they decode without Relaxed CRC.")
+            : metrics.dmrRasNeedsRelaxed !== true ? qsTr("Relaxed CRC is on, so this RAS system's control and data decode.")
             : sheet.rowKeepsStrict ? qsTr("DMR RAS (Restricted Access to System) detected: control and data fail the standard CRC; Relaxed CRC decodes them. This channel sets strict CRC itself; Relaxed CRC applies from the next channel without its own.")
             : qsTr("DMR RAS (Restricted Access to System) detected: control and data fail the standard CRC; Relaxed CRC decodes them.")
         textFormat: Text.PlainText

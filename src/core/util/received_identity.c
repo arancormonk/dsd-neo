@@ -489,9 +489,17 @@ dsd_rxid_note_dmr_ras(dsd_state* state) {
 }
 
 void
+dsd_rxid_note_dmr_ras_unverified(dsd_state* state) {
+    dsd_received_identity* const id = rxid_for(state, DSD_RXID_FAMILY_DMR);
+    if (id != NULL) {
+        rxid_set(id, DSD_RXID_DMR_RAS | DSD_RXID_DMR_RAS_UNVERIFIED);
+    }
+}
+
+void
 dsd_rxid_forget_dmr_ras(dsd_state* state) {
     if (state != NULL) {
-        rxid_drop(&state->rx_id, DSD_RXID_DMR_RAS);
+        rxid_drop(&state->rx_id, DSD_RXID_DMR_RAS | DSD_RXID_DMR_RAS_UNVERIFIED);
     }
 }
 

@@ -2280,6 +2280,10 @@ struct dsd_state {
        confirmation shows through the received identity (DSD_RXID_DMR_RAS). Decoder thread only; dmr_ras_reset() clears
        it at every carrier change. */
     uint8_t dmr_ras_signatures;
+    /* Beside the count, as the carrier's RAS evidence too: 1 once one of those signature bursts did not verify under
+       the default access key (dmr_ras.c), behind DSD_RXID_DMR_RAS_UNVERIFIED and the advice that -F decodes the
+       carrier. Decoder thread only; dmr_ras_reset() clears it with dmr_ras_signatures. */
+    uint8_t dmr_ras_unverified;
     /* The carrier's numbering evidence (dmr_ras_numbering_evidence). Decoder thread only; dmr_ras_reset() clears it
        with dmr_ras_signatures, and so do a stream gap, every no-carrier pass, a received identity that contradicts the
        pairing and a checked Tier III code it does not follow (dmr_ras_numbering_note_site()). */

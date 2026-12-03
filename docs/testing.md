@@ -140,7 +140,11 @@ key only under `-F`, marked RAS.
 (the notice once, only without it), bursts that are no signature or of no carrier never count, and the reset and a
 BS colour relock forget the evidence; each other reset point is pinned beside the received identity test of its
 module (see the received identity record in `docs/code_map.md`). `DECODE_IQ_DMR_T3_RAS_CC_DETECT` replays the RAS
-control channel without `-F` and requires the notice and no RAS acceptance; `DECODE_IQ_DMR_T3_CC` and
+control channel without `-F`: every CSBK verifies under the default access key, so it requires decoded C_ALOHAs, no
+notice and no RAS acceptance, and `DECODE_IQ_DMR_T3_RAS_CC_DETECT_IDENTITY` replays it in process with the received
+identity's two RAS notes wrapped at link time, requiring the carrier confirmed RAS with `DSD_RXID_DMR_RAS` set and
+`DSD_RXID_DMR_RAS_UNVERIFIED` never noted (the notice's transitions, a verified-only carrier, a later miss, either order, an
+excluded layout, a miss of no carrier, the reset and a strict row, are pinned in `DMR_RAS_DETECT`); `DECODE_IQ_DMR_T3_CC` and
 `DECODE_IQ_DMR_POLARITY_AUTO` are its controls and must never print it. `DECODE_IQ_DMR_T3_RAS_CC_STRICT` replays it
 without `-F` too: its base station's signatures come before its first short LC, so each of the 15 complete C_SYS_PARMS
 short LCs it holds recognises the network as Capacity Max and reads network 1, site 1 as sent, none the standard

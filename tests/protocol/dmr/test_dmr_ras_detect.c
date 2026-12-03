@@ -29,6 +29,7 @@
 #include <string.h>
 #include "dmr_bptc_test_encoder.h"
 #include "dmr_confidence.h"
+#include "dmr_ras_mac.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "test_support.h"
@@ -104,10 +105,11 @@ flip_deinterleaved(uint8_t info[196], size_t bit) {
     }
 }
 
-/* Sends @p bytes with reserved bits @p r as a BPTC CSBK, the listed deinterleaved bits flipped, and captures what the
-   handler printed. */
+/* Sends @p bytes with reserved bits @p r as a BPTC burst of type @p databurst, the listed deinterleaved bits flipped,
+   and captures what the handler printed. */
 static int
-rig_send(burst_rig* rig, const uint8_t bytes[12], const uint8_t r[3], const size_t* flips, size_t flip_count) {
+rig_send_type(burst_rig* rig, const uint8_t bytes[12], const uint8_t r[3], const size_t* flips, size_t flip_count,
+              uint8_t databurst) {
     uint8_t bits[96];
     uint8_t info[196];
     dsd_unpack_bytes_to_bits(bytes, 12U, bits, sizeof bits, 12U);
@@ -119,7 +121,7 @@ rig_send(burst_rig* rig, const uint8_t bytes[12], const uint8_t r[3], const size
     if (dsd_test_capture_stderr_begin(&cap, "dmr_ras_detect") != 0) {
         return 1;
     }
-    dmr_data_burst_handler(rig->opts, rig->state, info, 0x03, NULL);
+    dmr_data_burst_handler(rig->opts, rig->state, info, databurst, NULL);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         return 1;
     }
@@ -128,6 +130,12 @@ rig_send(burst_rig* rig, const uint8_t bytes[12], const uint8_t r[3], const size
     }
     (void)remove(cap.path);
     return 0;
+}
+
+/* rig_send_type() for a CSBK. */
+static int
+rig_send(burst_rig* rig, const uint8_t bytes[12], const uint8_t r[3], const size_t* flips, size_t flip_count) {
+    return rig_send_type(rig, bytes, r, flips, flip_count, 0x03);
 }
 
 /* The RAS CSBK: its CRC fails against the standard mask, R = 4, a clean codeword. */
@@ -562,6 +570,199 @@ test_quiet_check_hears_proven_bursts(void) {
     return failed;
 }
 
+/* A Capacity Max control channel's FID 0x10 C_ALOHA (system 2101) as received: a RAS signature whose keyed check
+   matches the default access key. */
+static const uint8_t k_keyed_aloha[12] = {0x99, 0x10, 0x09, 0x00, 0xF6, 0x84, 0x05, 0x00, 0x00, 0x00, 0x16, 0xA3};
+
+static int
+send_keyed(burst_rig* rig) {
+    return rig_send(rig, k_keyed_aloha, k_r_ras, NULL, 0U);
+}
+
+/* The latch beside the signature count. */
+static int
+unverified_latched(const dsd_state* state) {
+    return state->dmr_ras_unverified != 0U;
+}
+
+static int
+has_unverified_part(const dsd_state* state) {
+    return (state->rx_id.valid & DSD_RXID_DMR_RAS_UNVERIFIED) != 0U;
+}
+
+/* Sends @p count bursts with @p send, collecting what they printed in @p out. */
+static int
+send_collect(burst_rig* rig, int (*send)(burst_rig*), int count_bursts, char* out, size_t out_size) {
+    out[0] = '\0';
+    for (int i = 0; i < count_bursts; i++) {
+        if (send(rig) != 0) {
+            return 1;
+        }
+        DSD_SNPRINTF(out + strlen(out), out_size - strlen(out), "%s", rig->out);
+    }
+    return 0;
+}
+
+/* Strict CRC. RAS bursts that all verify under the default access key confirm RAS without the advice that -F decodes
+   them (it would decode nothing more): the part, no unverified part, no notice. A later burst on the same carrier that
+   does not verify brings the advice once. The other order the same: a miss first, then a verified burst, and the
+   notice comes with the confirmation. */
+static int
+test_verified_signatures_bring_no_advice(void) {
+    int failed = 0;
+    char out[16384];
+    burst_rig rig;
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    dsd_rxid_note_access(rig.state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
+    if (send_collect(&rig, send_keyed, 3, out, sizeof out) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("verified only", dmr_ras_confirmed(rig.state) && has_ras_part(rig.state));
+    CHECK("verified only", !has_unverified_part(rig.state) && !dmr_ras_unverified_confirmed(rig.state));
+    CHECK("verified only: no notice", count(out, "DMR RAS (Restricted Access to System) detected") == 0U);
+    CHECK("verified only: decoded", count(out, "Capacity Max") == 3U && count(out, "-RAS") == 0U);
+    if (send_ras(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("a later miss", has_unverified_part(rig.state) && dmr_ras_unverified_confirmed(rig.state));
+    CHECK("a later miss: the notice once", count(rig.out, k_notice) == 1U);
+    if (send_collect(&rig, send_ras, 1, out, sizeof out) != 0 || send_keyed(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("no second notice", count(out, k_notice) == 0U && count(rig.out, k_notice) == 0U);
+    CHECK("a verified burst keeps the unverified part", has_unverified_part(rig.state));
+    rig_close(&rig);
+
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    if (send_ras(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("miss first", count(rig.out, k_notice) == 0U && !has_ras_part(rig.state));
+    if (send_keyed(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("then verified: confirmed with the advice", has_ras_part(rig.state) && has_unverified_part(rig.state));
+    CHECK("then verified: the notice", count(rig.out, k_notice) == 1U);
+    rig_close(&rig);
+    return failed;
+}
+
+/* A data header is a layout the keyed check does not cover: its signature is an unverified observation even when the
+   default key's check would match, so with a verified CSBK it confirms RAS with the advice. */
+static int
+test_excluded_layout_counts_as_unverified(void) {
+    int failed = 0;
+    uint8_t header[12] = {0x02, 0x50, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x18, 0x81, 0x00, 0, 0};
+    const uint16_t keyed = (uint16_t)(dmr_ras_mac_type0(header) ^ 0xCCCCU);
+    header[10] = (uint8_t)(keyed >> 8);
+    header[11] = (uint8_t)keyed;
+    burst_rig rig;
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    if (rig_send_type(&rig, header, k_r_ras, NULL, 0U, 0x06) != 0 || send_keyed(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("data header then keyed CSBK", has_ras_part(rig.state) && has_unverified_part(rig.state));
+    CHECK("data header then keyed CSBK: the notice", count(rig.out, k_notice) == 1U);
+    rig_close(&rig);
+    return failed;
+}
+
+/* A miss read across a carrier boundary is no carrier's: a verified-only carrier keeps no advice; the next miss of its
+   own brings it. The RAS reset forgets the observation with the rest: two verified bursts after it bring no advice. */
+static int
+test_unverified_observation_is_the_carriers(void) {
+    int failed = 0;
+    char out[16384];
+    burst_rig rig;
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    if (send_collect(&rig, send_keyed, 2, out, sizeof out) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    rig.state->frame_dispatch_active = 1;
+    rig.state->frame_dispatch_carrier_seq = rig.state->carrier_seq;
+    rig.state->carrier_seq++;
+    if (send_ras(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("a miss across a boundary", !has_unverified_part(rig.state) && !unverified_latched(rig.state));
+    CHECK("a miss across a boundary: no notice", count(rig.out, k_notice) == 0U);
+    rig.state->frame_dispatch_active = 0;
+    rig.state->input_interrupted = 1;
+    if (send_ras(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("a miss cut by an interruption", !unverified_latched(rig.state) && count(rig.out, k_notice) == 0U);
+    rig.state->input_interrupted = 0;
+    if (send_ras(&rig) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("the carrier's own miss", has_unverified_part(rig.state) && count(rig.out, k_notice) == 1U);
+    dmr_ras_reset(rig.state);
+    CHECK("the reset", !unverified_latched(rig.state) && !has_unverified_part(rig.state));
+    if (send_collect(&rig, send_keyed, 2, out, sizeof out) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("verified after the reset", has_ras_part(rig.state) && !has_unverified_part(rig.state));
+    CHECK("verified after the reset: no notice", count(out, "DMR RAS (Restricted Access to System) detected") == 0U);
+    rig_close(&rig);
+    return failed;
+}
+
+/* A scan row's own --strict-crc, over a configured -F and over the default: verified bursts bring no notice either
+   way. */
+static int
+test_strict_row_verified_no_notice(void) {
+    int failed = 0;
+    for (int configured = 0; configured <= 1; configured++) {
+        burst_rig rig;
+        if (rig_open(&rig, configured) != 0) {
+            return 1;
+        }
+        rig.opts->audio_in_type = AUDIO_IN_WAV;
+        rig.opts->wav_sample_rate = 48000;
+        const dsd_scan_option_values row = {.present = DSD_SCAN_OPT_CRC, .strict_crc = 1};
+        if (dsd_scan_mode_enter(rig.opts, rig.state, DSD_SCAN_MODE_DMR) != 0
+            || dsd_scan_mode_options(rig.opts, rig.state, &row) != 0) {
+            rig_close(&rig);
+            return 1;
+        }
+        rig.state->dmr_stereo = 1;
+        rig.state->lastsynctype = DSD_SYNC_DMR_BS_VOICE_POS;
+        char out[16384];
+        if (send_collect(&rig, send_keyed, 2, out, sizeof out) != 0) {
+            dsd_scan_mode_leave(rig.opts, rig.state);
+            rig_close(&rig);
+            return 1;
+        }
+        const char* tag = configured ? "verified, strict row over -F" : "verified, strict row over the default";
+        CHECK(tag, dmr_ras_confirmed(rig.state));
+        CHECK(tag, count(out, "DMR RAS (Restricted Access to System) detected") == 0U);
+        CHECK(tag, count(out, "Capacity Max") == 2U);
+        dsd_scan_mode_leave(rig.opts, rig.state);
+        rig_close(&rig);
+    }
+    return failed;
+}
+
 int
 main(void) {
     int failed = 0;
@@ -578,6 +779,10 @@ main(void) {
     failed |= test_reset_forgets_the_evidence();
     failed |= test_bs_colour_relock_resets();
     failed |= test_quiet_check_hears_proven_bursts();
+    failed |= test_verified_signatures_bring_no_advice();
+    failed |= test_excluded_layout_counts_as_unverified();
+    failed |= test_unverified_observation_is_the_carriers();
+    failed |= test_strict_row_verified_no_notice();
     if (failed) {
         return 1;
     }

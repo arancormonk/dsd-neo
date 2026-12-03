@@ -44,6 +44,7 @@ Item {
             testContext.setMetric("p25Phase2Seed", "");
             testContext.setMetric("p25Phase2SeedSet", false);
             testContext.setMetric("dmrRasDetected", false);
+            testContext.setMetric("dmrRasUnverified", false);
             testContext.setMetric("dmrRasNeedsRelaxed", false);
             testContext.setMetric("relaxedCrcConfigured", false);
             testContext.setMetric("relaxedCrcEffective", false);
@@ -246,6 +247,9 @@ Item {
         function rasHelp() {
             return "Relaxed CRC accepts control and data whose CRC check failed, and marks them. Turned on here, it stays on for later sessions until Settings turns it off.";
         }
+        function rasVerified() {
+            return "DMR RAS (Restricted Access to System) detected: the RAS bursts received so far verify with the default RAS key, so they decode without Relaxed CRC.";
+        }
         function rasNeedsRelaxed() {
             return "DMR RAS (Restricted Access to System) detected: control and data fail the standard CRC; Relaxed CRC decodes them.";
         }
@@ -266,8 +270,23 @@ Item {
                 verify(!item("siteDmrRasNote").visible);
                 verify(!item("siteRelaxedCrcButton").visible);
 
-                // RAS while Relaxed CRC is off.
+                // RAS whose bursts all verify under the default RAS key: the field and what it means, nothing to turn
+                // on, Relaxed CRC off or on.
                 testContext.setMetric("dmrRasDetected", true);
+                tryCompare(item("siteDmrRas"), "visible", true);
+                verify(item("siteDmrRasNote").visible);
+                compare(item("siteDmrRasNote").text, rasVerified());
+                verify(!item("siteRelaxedCrcButton").visible);
+                verify(!item("siteRelaxedCrcHelp").visible);
+                testContext.setMetric("relaxedCrcConfigured", true);
+                testContext.setMetric("relaxedCrcEffective", true);
+                compare(item("siteDmrRasNote").text, rasVerified());
+                verify(!item("siteRelaxedCrcButton").visible);
+                testContext.setMetric("relaxedCrcConfigured", false);
+                testContext.setMetric("relaxedCrcEffective", false);
+
+                // RAS bursts that did not verify, while Relaxed CRC is off.
+                testContext.setMetric("dmrRasUnverified", true);
                 testContext.setMetric("dmrRasNeedsRelaxed", true);
                 tryCompare(item("siteDmrRas"), "visible", true);
                 compare(item("siteDmrRas").text, "RAS");
@@ -338,6 +357,25 @@ Item {
                 compare(item("siteDmrRasNote").text, rasNeedsRelaxed());
                 compare(item("siteRelaxedCrcError").text, "Could not change the running decoder's setting. Try again.");
                 verify(item("siteRelaxedCrcError").visible);
+
+                // The carrier turns out verified-only: nothing is left to turn on, and the retry message goes with the
+                // offer, as does a request still waiting for the decoder.
+                testContext.setMetric("dmrRasUnverified", false);
+                testContext.setMetric("dmrRasNeedsRelaxed", false);
+                tryCompare(item("siteRelaxedCrcError"), "visible", false);
+                compare(item("siteRelaxedCrcError").text, "");
+                verify(!item("siteRelaxedCrcButton").visible);
+                compare(item("siteDmrRasNote").text, rasVerified());
+                testContext.setMetric("dmrRasUnverified", true);
+                testContext.setMetric("dmrRasNeedsRelaxed", true);
+                commands.setRelaxedCrcAccepted(true);
+                tryCompare(item("siteRelaxedCrcButton"), "visible", true);
+                item("siteRelaxedCrcButton").activate();
+                verify(item("siteSheet").relaxedCrcPending);
+                testContext.setMetric("dmrRasUnverified", false);
+                testContext.setMetric("dmrRasNeedsRelaxed", false);
+                tryCompare(item("siteSheet"), "relaxedCrcPending", false);
+                compare(item("siteRelaxedCrcError").text, "");
 
                 // Another protocol's sheet never shows the DMR field.
                 testContext.setMetric("siteProtocol", "P25");

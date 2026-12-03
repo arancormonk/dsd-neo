@@ -24,7 +24,8 @@ dsd_app_dmr_ras_view(const dsd_opts* opts, const dsd_state* state, dsd_app_dmr_r
     }
     const dsd_received_identity* const id = &state->rx_id;
     out->detected = (id->family == (uint8_t)DSD_RXID_FAMILY_DMR && (id->valid & DSD_RXID_DMR_RAS) != 0U) ? 1U : 0U;
-    out->needs_relaxed = (out->detected && !out->crc.effective) ? 1U : 0U;
+    out->unverified = (out->detected && (id->valid & DSD_RXID_DMR_RAS_UNVERIFIED) != 0U) ? 1U : 0U;
+    out->needs_relaxed = (out->unverified && !out->crc.effective) ? 1U : 0U;
 }
 
 const char*

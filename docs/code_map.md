@@ -5545,7 +5545,8 @@ suite runs under this compiler.
   genuinely checked LC or CSBK) is a part of its own, apart from the trunking brand; the terminal header shows its name
   (Hytera, Tait, Motorola). The DMR RAS part (`DSD_RXID_DMR_RAS`, `dsd_rxid_note_dmr_ras()`) says the carrier uses
   Motorola RAS: the DMR decoder notes it once two RAS signature bursts on the carrier confirmed it (`dmr_ras.c`, under
-  DMR), and again at every signature after. It is a property of the codewords received, never a decoded field, so the
+  DMR), and again at every signature after, with `DSD_RXID_DMR_RAS_UNVERIFIED` beside it once one of the carrier's
+  signature bursts did not verify under the default access key (dropped with it). It is a property of the codewords received, never a decoded field, so the
   rule above that RAS-accepted content is never noted is unchanged, and noting or dropping it moves no epoch. The
   evidence is the DMR decoder's (`dsd_state::dmr_ras_signatures`, outside the record), and one reset,
   `dmr_ras_reset()`, clears it with the part (`dsd_rxid_forget_dmr_ras()`), always where the record may be written:
@@ -8729,14 +8730,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   Extra decoder arguments name `-F` or `--strict-crc`). Tests: `APP_CONTROL_CRC_POLICY`, `UI_QT_SESSION_ARGS`,
   `UI_QT_QML_CALL_LISTS` (`tst_settings_relaxed_crc.qml`).
   `include/dsd-neo/app_control/dmr_ras_view.h` and `src/app_control/dmr_ras_view.c` are the DMR RAS indicator:
-  `dsd_app_dmr_ras_view()` reports `detected` (a DMR record's `DSD_RXID_DMR_RAS`), the Relaxed CRC policy it reads
-  through `dsd_app_crc_policy_view()`, and `needs_relaxed` (detected while relaxed CRC is not in force);
+  `dsd_app_dmr_ras_view()` reports `detected` (a DMR record's `DSD_RXID_DMR_RAS`), `unverified` (with
+  `DSD_RXID_DMR_RAS_UNVERIFIED`: the carrier also sent RAS bursts that did not verify under the default access key),
+  the Relaxed CRC policy it reads through `dsd_app_crc_policy_view()`, and `needs_relaxed` (unverified while relaxed
+  CRC is not in force: a carrier whose RAS bursts all verified never needs it);
   `dsd_app_dmr_ras_label()` is the compact label, `RAS` or `RAS (-F decodes)`, and `RAS (channel sets strict CRC)`
   while `-F` is configured on under a scan row's own `--strict-crc` (pressing F there would turn `-F` off, as Qt's
   `rowKeepsStrict` says). The terminal's DMR BS and MS headers print it after the colour code (`RAS; `,
   `RAS (-F decodes); `), and the site identity view shows the compact `RAS`
-  token from the record; a frontend's RAS field and its relaxed-CRC hint read this view (Qt's `dmrRasDetected` and
-  `dmrRasNeedsRelaxed`: the site sheet's **Access RAS** field, its hint and **Turn on Relaxed CRC**). Tests:
+  token from the record; a frontend's RAS field and its relaxed-CRC hint read this view (Qt's `dmrRasDetected`,
+  `dmrRasUnverified` and `dmrRasNeedsRelaxed`: the site sheet's **Access RAS** field, its hint, which says a carrier
+  whose RAS bursts all verified decodes without Relaxed CRC, and **Turn on Relaxed CRC**). Tests:
   `APP_CONTROL_CRC_POLICY`, `UI_NCURSES_PRINTER_HELPERS`, `APP_CONTROL_SITE_IDENTITY_VIEW`, `UI_QT_METRICS_MODEL`,
   `UI_QT_QML_CALL_LISTS` (`tst_monitor_site.qml`).
   `include/dsd-neo/app_control/rx_tone_view.h` and `src/app_control/rx_tone_view.c` fold `dsd_state::analog_rx` into the
@@ -16934,12 +16938,20 @@ Private per-protocol modules worth knowing about:
   burst with the RAS signature, with or without `-F`, before it dispatches (`dmr_ras_note_signature()`; a retune its
   handler makes then resets the carrier left's evidence); a frame read across a carrier boundary or cut by an input
   interruption counts for nothing. Two signature bursts on the carrier (`dsd_state::dmr_ras_signatures`, saturating)
-  confirm RAS (`dmr_ras_confirmed()`) and note `DSD_RXID_DMR_RAS`; the burst that confirms it prints, while relaxed CRC
-  is off (`dsd_opts_relaxed_crc()`), the console notice `DMR RAS (Restricted Access to System) detected: control and
-  data fail the standard CRC; -F decodes them` once per confirmation, with `, but this channel sets strict CRC itself`
-  added while `-F` is configured on (`dsd_scan_mode_configured_relaxed_crc()`) under a row's own `--strict-crc`.
+  confirm RAS (`dmr_ras_confirmed()`) and note `DSD_RXID_DMR_RAS`. A signature whose keyed check matched the default
+  access key counts the same (`dmr_ras_note_verified_signature()`); any other (`dmr_ras_note_signature()`, an excluded
+  layout's included) is also an unverified observation (`dsd_state::dmr_ras_unverified`, beside the count as the
+  carrier's RAS evidence, set behind the same whole-burst guard and cleared with it by `dmr_ras_reset()`), noted as
+  `DSD_RXID_DMR_RAS_UNVERIFIED` beside the RAS part once RAS is confirmed. The burst
+  that first makes both true (`dmr_ras_unverified_confirmed()`, in either order) prints, while relaxed CRC is off
+  (`dsd_opts_relaxed_crc()`), the console notice `DMR RAS (Restricted Access to System) detected: control and data
+  fail the standard CRC; -F decodes them` once, with `, but this channel sets strict CRC itself` added while `-F` is
+  configured on (`dsd_scan_mode_configured_relaxed_crc()`) under a row's own `--strict-crc`; a carrier whose RAS
+  bursts all verified gets no notice.
   `dmr_ras_reset()` is the one reset; its call points are listed under the received identity record (Core). Tests:
-  `DMR_RAS_DETECT`, `DECODE_IQ_DMR_T3_RAS_CC_DETECT` (no `-F`: the notice, nothing accepted), and `DECODE_IQ_DMR_T3_CC`
+  `DMR_RAS_DETECT`, `DECODE_IQ_DMR_T3_RAS_CC_DETECT` (no `-F`: every CSBK verifies, so RAS
+  is detected without the notice and nothing is accepted as RAS), `DECODE_IQ_DMR_T3_RAS_CC_DETECT_IDENTITY` (the same
+  replay in process: the record confirmed RAS, never unverified), and `DECODE_IQ_DMR_T3_CC`
   and `DECODE_IQ_DMR_POLARITY_AUTO`, whose carriers must never print it.
 - `src/protocol/dmr/dmr_enc_class.c` — per-slot privacy-bit hysteresis, and each slot's vendor late-entry mode
   (`dsd_state::dmr_le_vendor[]`, `DMR_LE_VENDOR_*` in `<dsd-neo/protocol/dmr/dmr.h>`, issue #657). A CRC-verified

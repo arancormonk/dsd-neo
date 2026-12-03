@@ -887,7 +887,7 @@ Item {
                     ToggleRow {
                         objectName: "relaxedCrcToggle"
                         title: qsTr("Relaxed CRC")
-                        subtitle: qsTr("Applies right away, unlike the rest of this section, and at every start. Accepts control and data whose CRC check failed, and marks them. Needed for DMR RAS (Restricted Access to System) systems. A CRC option in Extra decoder arguments wins.")
+                        subtitle: qsTr("Applies right away, unlike the rest of this section, and at every start. Accepts control and data whose CRC check failed, and marks them. Needed for DMR RAS (Restricted Access to System) systems, except control and call headers that verify with the default RAS key. A CRC option in Extra decoder arguments wins.")
                         checked: screen.sessionRunning ? screen.liveRelaxedCrc : prefs.relaxedCrc
                         enabled: screen.relaxedCrcEditable
                         showDivider: !relaxedCrcNote.visible && !relaxedCrcErrorText.visible

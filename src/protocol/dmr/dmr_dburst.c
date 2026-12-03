@@ -82,7 +82,7 @@ typedef struct {
     uint8_t ras_signature;  // dmr_ras_signature() holds for the burst, with or without -F
     uint8_t ras_verified;   // ...and its keyed check matched under the default key (dmr_ras_mac.h): checked content
     uint8_t is_ras;         // accepted as RAS: a signature whose keyed check did not match, under -F
-    uint8_t ras_announce;   // this signature confirmed RAS on the carrier while relaxed CRC is off
+    uint8_t ras_announce;   // this signature made -F the advice for the carrier (RAS confirmed, a burst unverified)
     uint8_t ras_row_strict; // ...with -F configured on and the scan row on air setting strict CRC itself
     uint32_t crc_original_validity;
     uint8_t crc_flags; // DSD_CRC_* bits for this burst, set once its CRC and RAS verdicts are final
@@ -1119,21 +1119,27 @@ dmr_dburst_admits_block(dmr_data_burst_ctx* ctx) {
 }
 
 /* The carrier's RAS evidence (dmr_ras.c), noted before the burst dispatches: a retune its handler makes resets it with
-   the carrier left. The second signature confirms RAS; without relaxed CRC the operator is told once that -F decodes
-   what this carrier sends, or, with -F configured under a scan row's own --strict-crc, that the channel keeps strict
-   CRC. A base station's signature also counts toward the numbering evidence; an MS, direct-mode or unknown sender's
-   does not. */
+   the carrier left. The second signature confirms RAS. Once RAS is confirmed and one of the carrier's signature bursts
+   did not verify under the default access key (in either order), without relaxed CRC the operator is told once that -F
+   decodes what this carrier sends, or, with -F configured under a scan row's own --strict-crc, that the channel keeps
+   strict CRC; a carrier whose RAS bursts all verify needs no -F and gets no advice. A base station's signature also
+   counts toward the numbering evidence; an MS, direct-mode or unknown sender's does not. */
 static void
 dmr_dburst_note_ras_signature(dmr_data_burst_ctx* ctx) {
     if (!ctx->ras_signature) {
         return;
     }
-    const int was_confirmed = dmr_ras_confirmed(ctx->state);
-    dmr_ras_note_signature(ctx->state);
+    const int was_advised = dmr_ras_unverified_confirmed(ctx->state);
+    if (ctx->ras_verified) {
+        dmr_ras_note_verified_signature(ctx->state);
+    } else {
+        dmr_ras_note_signature(ctx->state);
+    }
     if (ctx->origin == DMR_BURST_ORIGIN_BS) {
         dmr_ras_note_numbering_signature(ctx->state);
     }
-    ctx->ras_announce = (uint8_t)(!was_confirmed && dmr_ras_confirmed(ctx->state) && !dsd_opts_relaxed_crc(ctx->opts));
+    ctx->ras_announce =
+        (uint8_t)(!was_advised && dmr_ras_unverified_confirmed(ctx->state) && !dsd_opts_relaxed_crc(ctx->opts));
     ctx->ras_row_strict = (uint8_t)(ctx->ras_announce && dsd_scan_mode_configured_relaxed_crc(ctx->opts, ctx->state));
 }
 

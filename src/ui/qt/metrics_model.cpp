@@ -177,7 +177,7 @@ MetricsModel::SiteView::operator==(const SiteView& other) const {
                     edacsSiteText, edacsSystem, edacsArea, edacsCcLcn, dmrBrand, dmrT3Syscode, siteAccessCode,
                     tetraSiteMcc, tetraSiteMnc, tetraSiteLa, ccFreqHz, vcFreqHz, siteLine, siteConfirmed,
                     carrierIdentityTokens, carrierIdentityProtocol, carrierIdentityText, carrierIdentityLive,
-                    dmrRasDetected, dmrRasNeedsRelaxed)
+                    dmrRasDetected, dmrRasUnverified, dmrRasNeedsRelaxed)
            == std::tie(other.siteProtocol, other.p25NacValid, other.p25Nac, other.p25WacnValid, other.p25Wacn,
                        other.p25SysIdValid, other.p25SysId, other.p25Rfss, other.p25Site, other.p25LraValid,
                        other.p25Lra, other.p25Phase2ParamsReady, other.p25Phase2Seed, other.p25Phase2SeedSet,
@@ -187,7 +187,7 @@ MetricsModel::SiteView::operator==(const SiteView& other) const {
                        other.siteAccessCode, other.tetraSiteMcc, other.tetraSiteMnc, other.tetraSiteLa, other.ccFreqHz,
                        other.vcFreqHz, other.siteLine, other.siteConfirmed, other.carrierIdentityTokens,
                        other.carrierIdentityProtocol, other.carrierIdentityText, other.carrierIdentityLive,
-                       other.dmrRasDetected, other.dmrRasNeedsRelaxed);
+                       other.dmrRasDetected, other.dmrRasUnverified, other.dmrRasNeedsRelaxed);
 }
 
 static bool
@@ -357,6 +357,7 @@ MetricsModel::fillCrcPolicy(View& next, const dsd_opts* opts_snapshot, const dsd
     dsd_app_dmr_ras ras;
     dsd_app_dmr_ras_view(opts_snapshot, snapshot, &ras);
     next.site.dmrRasDetected = ras.detected != 0U;
+    next.site.dmrRasUnverified = ras.unverified != 0U;
     next.site.dmrRasNeedsRelaxed = ras.needs_relaxed != 0U;
     next.relaxed_crc_configured = ras.crc.configured != 0U;
     next.relaxed_crc_effective = ras.crc.effective != 0U;

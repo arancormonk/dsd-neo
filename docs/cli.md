@@ -653,11 +653,14 @@ Windows console runs:
   terminator with its reserved bits set is never RS-corrected, so a RAS LC cannot be "corrected" into a different,
   valid one. RAS is still
   detected without `-F`: two bursts with that signature on the same carrier confirm that it uses RAS. The
-  terminal's DMR header then shows `RAS;` after the colour code (`RAS (-F decodes);` while Relaxed CRC is off),
-  the carrier's system identity (the spectrum legend, the Qt/Android site line) shows `RAS`, the Qt/Android site
-  sheet shows **Access RAS** with the same explanation and a **Turn on Relaxed CRC** button, and while Relaxed CRC
-  is off the console prints once per confirmation
+  terminal's DMR header then shows `RAS;` after the colour code, and the carrier's system identity (the spectrum
+  legend, the Qt/Android site line) shows `RAS`. The advice to turn on `-F` comes only once the carrier also sent a
+  RAS burst whose keyed check did not match the default access key (before or after the confirmation; a burst of a
+  layout the check does not cover counts as one): while Relaxed CRC is off, the header shows `RAS (-F decodes);`, the
+  Qt/Android site sheet shows **Access RAS** with the same explanation and a **Turn on Relaxed CRC** button, and the
+  console prints once
   `DMR RAS (Restricted Access to System) detected: control and data fail the standard CRC; -F decodes them`.
+  A carrier whose RAS bursts all verify gets no advice, since `-F` would decode nothing more.
   Under a scan row's own `--strict-crc` with `-F` on, the header shows `RAS (channel sets strict CRC);` and the
   notice adds `, but this channel sets strict CRC itself`: `-F` already applies to the channels without their own.
   The detection belongs to the carrier: a retune (a trunk follow or control channel return included), a trunk-scan
