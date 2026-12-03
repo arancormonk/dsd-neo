@@ -231,8 +231,10 @@ set +e
     -DCMAKE_BUILD_TYPE=Debug \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     "${CMAKE_ARGS[@]}" || exit $?
-  for dependency in DSD_PFFFT_SOURCE_DIR DSD_TETRA_CRYPTO_SOURCE_DIR; do
-    dependency_source_dir=$(sed -n "s/^$dependency:INTERNAL=//p" "$BUILD_DIR/CMakeCache.txt")
+  # Fetched third-party sources: pffft and the TETRA crypto (FetchContent, cached INTERNAL) and the patched desktop
+  # libairspy and librtlsdr a test build may name (DSD_TEST_DESKTOP_USB_SOURCES, cached PATH).
+  for dependency in DSD_PFFFT_SOURCE_DIR DSD_TETRA_CRYPTO_SOURCE_DIR DSD_TEST_DESKTOP_USB_SOURCES; do
+    dependency_source_dir=$(sed -n "s/^$dependency:[A-Z]*=//p" "$BUILD_DIR/CMakeCache.txt")
     if [[ -n "$dependency_source_dir" ]]; then
       SCAN_ARGS+=(--exclude "$dependency_source_dir")
     fi
