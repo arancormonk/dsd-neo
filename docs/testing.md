@@ -4811,22 +4811,43 @@ expectation stops holding without anything failing to compile.
 `tests/ui/test_ui_cmd_queue.c` shows the split: validation cases that hold in
 any build stay outside the guard, cases observing a radio handler sit inside it.
 
-`backend-matrix (neither)` builds and runs ctest with both SDR backends off, on
-pull requests as well as pushes, so either mistake fails the pull request rather
-than the default branch. Reproduce that configuration locally when a change
-touches a `USE_RADIO` guard:
+`backend-matrix (neither)` builds and runs ctest with all three SDR backends
+off, on pull requests as well as pushes, so either mistake fails the pull
+request rather than the default branch. Reproduce that configuration locally
+when a change touches a `USE_RADIO` guard:
 
 ```sh
 cmake --preset dev-debug -DDSD_ENABLE_RTLSDR=OFF -DDSD_REQUIRE_RTLSDR=OFF \
   -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_REQUIRE_SOAPYSDR=OFF \
   -DDSD_ENABLE_AIRSPY=OFF -DDSD_REQUIRE_AIRSPY=OFF
-cmake --build --preset dev-debug -j
+cmake --build --preset dev-debug -j "$(nproc)"
 ctest --preset dev-debug --output-on-failure
 ```
 
 Clear the `DSD_REQUIRE_*` flags alongside the `DSD_ENABLE_*` ones. Against a
 cached build tree, configure otherwise stops with
 `DSD_REQUIRE_RTLSDR=ON requires DSD_ENABLE_RTLSDR=ON.`
+
+A third form fails only with Clang: state that only radio code uses, defined
+in every build. A `static` global that every build writes but only radio cases
+read (a counter in a `--wrap` fake, say) is reported by Clang 23's
+`-Wunused-but-set-global`, and a `static inline` function whose callers are all
+radio-only by `-Wunused-function`; GCC reports neither. Give the definition,
+and every write to it, the guard of its readers.
+`Linux • Debug • build (radio off, clang)` builds this configuration with Clang
+on every pull request: the default target and every `dsd-neo_bench_*` target,
+which the default target leaves out. To reproduce it, configure a separate tree
+with Clang:
+
+```sh
+cmake --preset dev-debug -B build/clang-radio-off -G Ninja \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DDSD_ENABLE_RTLSDR=OFF -DDSD_REQUIRE_RTLSDR=OFF \
+  -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_REQUIRE_SOAPYSDR=OFF \
+  -DDSD_ENABLE_AIRSPY=OFF -DDSD_REQUIRE_AIRSPY=OFF
+cmake --build build/clang-radio-off -j "$(nproc)" --target all \
+  $(ninja -C build/clang-radio-off -t targets all | sed -n 's/^\(dsd-neo_bench_[A-Za-z0-9_]*\): .*/\1/p')
+```
 
 Module-private test probes compile only with `DSD_NEO_TEST_HOOKS`, so production
 builds carry neither the probes nor the counting behind them. A test that needs
@@ -5340,7 +5361,7 @@ Existing runs from before the change are not retroactively budgeted.
 | `ci-worker-10` | scan-build |
 | `ci-worker-11` | cppcheck |
 | `ci-worker-12` | Windows builds and tests, including cache seeding |
-| `ci-worker-13` | macOS builds and tests, AVX-512 link check |
+| `ci-worker-13` | macOS builds and tests, AVX-512 link check, Clang radio-off build |
 | `ci-fast-1`, `ci-fast-2` | classification, short checks, non-C/C++ CodeQL, publishing, Scorecard |
 | `aur-dsd-neo-git`, `aur-dsd-neo` | existing per-package AUR locks |
 | `ci-control` | closed-PR cleanup and release metadata creation |
@@ -5405,6 +5426,16 @@ each platform a release ships for:
 | `Linux • RelWithDebInfo • ctest (x86-64-v3, fast-math, clang)` | the same with Clang | the macOS release toolchain's fast-math code generation; with `-Werror`, `-Wnan-infinity-disabled` rejects `isnan()`/`isinf()` builtins and NaN/infinity constants in fast-math code. Clang can silently fold hand-written bit tests; only runtime tests fed NaN or infinity catch those dead guards (see "Fast-math and non-finite values" in `docs/code_map.md`) |
 | `macOS • Debug • ctest (arm64)` | `dev-debug`, AppleClang, Homebrew libraries | the DMG's toolchain; libc++, ld64 and BSD libc (the DMG's own build, `build-portable-dmg`, uses the `macos-arm64-release` preset and vcpkg) |
 | `Windows • Debug • ctest (MSVC x64)` | `win-msvc-debug` with Ninja | the ZIP; MSVC, the debug CRT and 32-bit `long` |
+
+Beside them, `Linux • Debug • build (radio off, clang)` builds `dev-debug` with
+every SDR backend off under the Arch toolchain's current Clang, with no ctest
+run (`backend-matrix (neither)` runs the radio-off tests). It first checks that
+both compilers are Clang, that the radio pipeline is off, and that the
+project's compile options reject a write-only `static` global
+(`-Wunused-but-set-global`), so a toolchain without that warning fails the job
+instead of passing it. The image digest does not fix the Clang version: the
+toolchain wrapper runs `pacman -Syu` on every run, so a new Clang release can
+fail the job on an unrelated pull request. Fix its findings at their cause.
 
 Tests that need GNU ld `--wrap` seams register only on Linux, and the `TOOLS_*`
 script tests only where bash is (not Windows), so the macOS and Windows suites
