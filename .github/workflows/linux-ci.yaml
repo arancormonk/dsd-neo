@@ -53,7 +53,8 @@ jobs:
       group: ${{ matrix.ci_group }}
       cancel-in-progress: false
       queue: max
-    timeout-minutes: 30
+    # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       # Each variant already has a fixed worker slot. Admit all six so entries
@@ -352,7 +353,8 @@ jobs:
       group: ${{ matrix.ci_group }}
       cancel-in-progress: false
       queue: max
-    timeout-minutes: 30
+    # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -486,7 +488,8 @@ jobs:
       group: ci-worker-04
       cancel-in-progress: false
       queue: max
-    timeout-minutes: 30
+    # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -577,7 +580,8 @@ jobs:
       group: ci-worker-05
       cancel-in-progress: false
       queue: max
-    timeout-minutes: 30
+    # The full ctest run takes 20-29 minutes on a hosted runner; 45 leaves a slow runner room and still ends a hang.
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
