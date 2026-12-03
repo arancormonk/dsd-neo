@@ -2091,12 +2091,15 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
 
         long int freq = process_channel_to_freq(opts, state, channelt);
 
-        //add active channel to string for ncurses display
-        {
+        /* The activity row for the UI: only from a MAC whose CRC passed (a failed one -F let through still drives the
+           follow below, with its identity unchecked). Its service metadata is the DSO's E, P, D and M bits, which
+           mean what they mean in Service Options (TIA-102.AABC-D §2.3.12); the NSAPI bits are not a priority. */
+        if (ctx->crc_ok) {
             char suf_dat[32];
             p25_format_chan_suffix(state, (uint16_t)channelt, -1, suf_dat, sizeof suf_dat);
             p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, 0U, (uint16_t)channelt, freq,
-                                         0U, "Active Data Ch: %04X%s TGT: %d; ", channelt, suf_dat, target);
+                                         (uint16_t)(dso & 0xF0), "Active Data Ch: %04X%s TGT: %d; ", channelt, suf_dat,
+                                         target);
         }
 
         const int dispatch = p25p2_vpdu_can_dispatch_grant(opts, state, freq);

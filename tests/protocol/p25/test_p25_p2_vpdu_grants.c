@@ -1021,11 +1021,39 @@ test_sndcp_data_grant_protected_bit_policy(void) {
                 rc |= expect_eq_long(tag, sm->vc_channel, 0x100A);
                 rc |= expect_eq_long(tag, sm->slots[0].dst, 0x030405);
             }
+            /* The activity row carries the DSO's E/P/D/M bits as its service options, never its NSAPI. */
+            const dsd_recent_activity_entry* recent = recent_activity(&state, 0U);
             DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 dso=%02X activity", via ? "p1 0x14" : "p2", cases[i].dso);
-            rc |= expect_contains(tag, recent_notice(&state, 0U), "Active Data Ch: 100A");
+            rc |= expect_contains(tag, recent ? recent->notice : "", "Active Data Ch: 100A");
+            rc |= expect_eq_long(tag, recent ? recent->observation.service_options : -1, cases[i].dso & 0xF0);
+            rc |= expect_eq_long(tag, recent ? recent->observation.emergency : -1, (cases[i].dso & 0x80) ? 1 : 0);
             dsd_state_ext_free_all(&state);
         }
     }
+    return rc;
+}
+
+/* A grant from a MAC whose CRC failed (-F) still drives the follow, as -F documents, with its identity unchecked, but
+   publishes no activity row for the UI. */
+static int
+test_sndcp_data_grant_failed_crc_publishes_no_activity(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    int rc = 0;
+    DSD_MEMSET(&opts, 0, sizeof opts);
+    opts.trunk_enable = 1;
+    opts.trunk_tune_private_calls = 1;
+    opts.trunk_tune_data_calls = 1;
+    opts.trunk_tune_enc_calls = 1;
+    run_sndcp_data_grant(&opts, &state, 0x10, 0, 0);
+    rc |= expect_eq_long("failed-crc 0x54 still followed", p25_sm_get_ctx()->grant_count, 1);
+    const dsd_recent_activity_entry* recent = recent_activity(&state, 0U);
+    rc |= expect_true("failed-crc 0x54 no activity row", recent == NULL || recent->notice[0] == '\0');
+    dsd_state_ext_free_all(&state);
+
+    run_sndcp_data_grant(&opts, &state, 0x10, 0, 1);
+    rc |= expect_contains("checked 0x54 activity row", recent_notice(&state, 0U), "Active Data Ch: 100A");
+    dsd_state_ext_free_all(&state);
     return rc;
 }
 
@@ -1034,6 +1062,7 @@ main(void) {
     int rc = 0;
     install_trunk_tuning_hooks();
     rc |= test_sndcp_data_grant_protected_bit_policy();
+    rc |= test_sndcp_data_grant_failed_crc_publishes_no_activity();
     rc |= test_nsb_on_voice_channel_keeps_fdma_cc();
 
     // Common IDEN: iden=1, type=1 (FDMA), spac=12.5k, base=851.000 MHz
