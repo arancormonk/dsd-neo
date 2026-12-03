@@ -624,7 +624,7 @@ test_udt_iso7_single_block_dispatches_text_event(void) {
     assert(state.data_block_counter[0] == 1);
     state.data_block_crc_valid[0][0] = 1;
 
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x0BU, 3U);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07U, 3U);
 
     assert(g_datacall_calls == 1U);
     assert(g_datacall_last_src == 0x000222U);
@@ -662,7 +662,7 @@ run_udt_single_block_on_slot(uint8_t format, const uint8_t block[12], uint8_t sl
 
     uint8_t mutable_block[12];
     DSD_MEMCPY(mutable_block, block, sizeof(mutable_block));
-    dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0x0BU, 3U);
+    dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0x07U, 3U);
 
     if (state_out != NULL) {
         DSD_MEMCPY(state_out, &state, sizeof(*state_out));
@@ -816,7 +816,7 @@ test_crc_valid_type1_pdu_dispatches_in_strict_mode(void) {
     g_decode_ip_last_len = 0;
     g_decode_ip_first_byte = 0;
 
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
 
     assert(g_decode_ip_calls == 1U);
     // One 12-octet block less its CRC32 (TS 102 361-1 9.3.22); counting it as two blocks gave 20.
@@ -847,7 +847,7 @@ run_type1_pdu_for_sap(uint8_t sap, const uint8_t block[12]) {
 
     uint8_t mutable_block[12];
     DSD_MEMCPY(mutable_block, block, sizeof(mutable_block));
-    dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0, 1);
+    dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0x07, 1);
 }
 
 static void
@@ -909,7 +909,7 @@ run_type1_mnis_pdu_captured(const uint8_t pdu[24], uint8_t poc, const char* cap_
     if (dsd_test_capture_stderr_begin(&cap, cap_tag) != 0) {
         return 1;
     }
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, output_sz) != 0) {
         (void)remove(cap.path);
         return 1;
@@ -1162,7 +1162,7 @@ test_type1_mnis_short_pdu_length_underflow_guard(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_short_pdu") != 0) {
         return 1;
     }
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
         return 1;
@@ -1229,7 +1229,7 @@ test_type1_mnis_locn_length_is_not_offset_adjusted(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_locn_len") != 0) {
         return 1;
     }
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
         return 1;
@@ -1301,7 +1301,7 @@ test_type1_mnis_notice_labels_match_observation(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_labels") != 0) {
         return 1;
     }
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
         return 1;
@@ -1427,7 +1427,7 @@ test_type1_encrypted_notice_reports_missing_key(void) {
     state.payload_keyid = 0x42;
     reset_datacall_spy();
 
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
 
     assert(g_decode_ip_calls == 0U);
     assert(g_datacall_calls == 1U);
@@ -1951,7 +1951,9 @@ run_sack_response_with_data_block(uint8_t sap, const uint8_t flags[8], const cha
     if (dsd_test_capture_stderr_begin(&cap, cap_tag) != 0) {
         return 1;
     }
-    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+    // C_RDATA is rate 1/2 coded data (TS 102 361-3 5.4.1.3, table 5.6): a block of any other data type (or a
+    // placeholder 0) is not the response's and ends it.
+    dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, output_sz) != 0) {
         (void)remove(cap.path);
         return 1;
@@ -2206,7 +2208,9 @@ run_type1_length_case(uint8_t sap, uint8_t width, uint8_t blocks, uint8_t poc, u
         uint8_t block[24];
         DSD_MEMSET(block, 0x5A, sizeof(block));
         block[0] = (uint8_t)(0x40U + b);
-        dmr_block_assembler(&opts, &state, block, width, 0, 1);
+        // The data type of a block this wide (a confirmed block loses its DBSN/CRC9 octets): rate 1/2, 3/4 or 1.
+        const uint8_t databurst = (width <= 12U) ? 0x07U : (width <= 18U) ? 0x08U : 0x0AU;
+        dmr_block_assembler(&opts, &state, block, width, databurst, 1);
     }
     if (sap == 3U) {
         return g_udp_comp_last_len;
@@ -2381,7 +2385,7 @@ test_header_only_formats_disarm_the_assembler(void) {
             uint8_t block[12];
             DSD_MEMSET(block, 0x00, sizeof(block));
             append_type1_crc32(block, sizeof(block));
-            dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
+            dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
             if (g_udp_comp_calls != 0U || g_decode_ip_calls != 0U || g_sd_pdu_calls != 0U) {
                 DSD_FPRINTF(stderr, "%s slot %u: stray block was dispatched\n", cases[i].tag, (unsigned)slot);
                 rc |= 1;

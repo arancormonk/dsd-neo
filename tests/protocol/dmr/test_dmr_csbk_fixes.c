@@ -393,7 +393,7 @@ test_udt_decoder_emergency(dsd_opts* opts, dsd_state* state, uint8_t octet0, int
     DSD_MEMCPY(block, &state->dmr_pdu_sf[0][24], sizeof block);
     dsd_test_capture_stderr cap;
     assert(dsd_test_capture_stderr_begin(&cap, "dmr_udt_emergency") == 0);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
     assert(dsd_test_capture_stderr_end(&cap) == 0);
     assert(dsd_test_capture_stderr_read(&cap, g_out, sizeof g_out) == 0);
     expect_contains("UDT ", "udt decoder line");

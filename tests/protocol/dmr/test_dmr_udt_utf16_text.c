@@ -70,7 +70,7 @@ static void
 run_udt(dsd_opts* opts, dsd_state* state) {
     uint8_t block[12];
     DSD_MEMCPY(block, &state->dmr_pdu_sf[0][24], sizeof block);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 }
 
 static void

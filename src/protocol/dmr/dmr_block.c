@@ -48,6 +48,7 @@
 
 // Bounded string append helper (implemented later in file)
 static inline void dsd_append(char* dst, size_t dstsz, const char* src);
+static void dmr_block_assembler_start_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[]);
 
 typedef struct {
     uint8_t a;
@@ -310,7 +311,7 @@ dmr_dheader_handle_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[], uint
     state->data_header_blocks[slot] = f->udt_uab;
     state->data_header_valid[slot] = 1;
     state->data_block_counter[slot] = 0;
-    dmr_block_assembler(opts, state, dheader, 12, 0x0B, 3);
+    dmr_block_assembler_start_udt(opts, state, dheader);
 }
 
 static void
@@ -615,6 +616,7 @@ dmr_dheader_start_packet(dsd_state* state, uint8_t slot, const dmr_dheader_field
     if (f->dpf != 15) {
         state->data_conf_data[slot] = 0;
         state->data_p_head[slot] = 0;
+        state->data_block_type[slot] = 0;
     }
 }
 
@@ -1765,6 +1767,7 @@ dmr_block_type1_clear_header_state(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_bit_padding[ctx->slot] = 0;
     ctx->state->data_byte_ctr[ctx->slot] = 0;
     ctx->state->data_ks_start[ctx->slot] = 0;
+    ctx->state->data_block_type[ctx->slot] = 0;
 }
 
 static void
@@ -2037,6 +2040,7 @@ dmr_block_assembler_reset_type1(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_byte_ctr[ctx->slot] = 0;
     ctx->state->data_ks_start[ctx->slot] = 0;
     ctx->state->udt_uab_reserved[ctx->slot] = 0;
+    ctx->state->data_block_type[ctx->slot] = 0;
 }
 
 static void
@@ -2054,6 +2058,7 @@ dmr_block_assembler_reset_type2(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_dd_format[ctx->slot] = 0;
     ctx->state->data_header_bit_padding[ctx->slot] = 0;
     ctx->state->udt_uab_reserved[ctx->slot] = 0;
+    ctx->state->data_block_type[ctx->slot] = 0;
     ctx->state->dmr_mbc_armed[ctx->slot] = 0;
 }
 
@@ -2109,6 +2114,51 @@ dmr_block_mbc_continuity(dsd_state* state, uint8_t slot, uint8_t databurst) {
     return 0;
 }
 
+/* One data type per packet (TS 102 361-3 5.3.1, 5.4.1: "the Data Type of all data blocks shall be the same"): the
+   packet's first block sets it, and a UDT (TS 102 361-1 8.2.2.5) or a confirmed response's C_RDATA (TS 102 361-3
+   5.4.1.3) is rate 1/2 from its first block. A block of another data type is another transmission's (its own header
+   missed): 0, and the packet ends there before the block can reach its buffer. */
+static int
+dmr_block_data_type_joins(dsd_state* state, uint8_t slot, uint8_t databurst) {
+    // Only a data block's data type (rate 1/2, 3/4 or 1) is one; any other code joins no packet and sets nothing.
+    if (databurst != 0x07U && databurst != 0x08U && databurst != 0x0AU) {
+        return 0;
+    }
+    uint8_t want = state->data_block_type[slot];
+    if (state->data_header_format[slot] == 0U || state->data_header_format[slot] == 1U) {
+        want = 0x07U;
+    }
+    if (want == 0U) {
+        state->data_block_type[slot] = databurst;
+        return 1;
+    }
+    return databurst == want;
+}
+
+/* Whether a data block (type 1) or a UDT block may join the packet armed on its lane; 0 drops the packet, the block with
+   it. */
+static int
+dmr_block_joins_packet(dmr_block_assembler_ctx* ctx, uint8_t databurst) {
+    dsd_state* state = ctx->state;
+    if (state->data_header_valid[ctx->slot] != 1) {
+        return 1;
+    }
+    if (!dmr_data_header_binds(state, ctx->slot)) {
+        // A block from another slot, sender or reception than the header that armed the lane is not this packet's:
+        // the packet is dropped, and the block with it (its own header was missed).
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block not from its header's slot or reception; packet dropped;",
+                    ctx->slot + 1);
+        return 0;
+    }
+    if (!dmr_block_data_type_joins(state, ctx->slot, databurst)) {
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block of data type %X in a packet of data type %X; packet dropped;",
+                    ctx->slot + 1, databurst,
+                    state->data_header_format[ctx->slot] <= 1U ? 0x07U : state->data_block_type[ctx->slot]);
+        return 0;
+    }
+    return 1;
+}
+
 void
 dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uint8_t block_len, uint8_t databurst,
                     uint8_t type) {
@@ -2118,12 +2168,7 @@ dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uin
     if (ctx.type == 2 && !ctx.is_udt && !dmr_block_mbc_continuity(state, ctx.slot, databurst)) {
         return;
     }
-    if ((ctx.type == 1 || ctx.is_udt) && state->data_header_valid[ctx.slot] == 1
-        && !dmr_data_header_binds(state, ctx.slot)) {
-        // A block from another slot, sender or reception than the header that armed the lane is not this packet's:
-        // the packet is dropped, and the block with it (its own header was missed).
-        DSD_FPRINTF(stderr, "\n Slot %d - Data block not from its header's slot or reception; packet dropped;",
-                    ctx.slot + 1);
+    if ((ctx.type == 1 || ctx.is_udt) && !dmr_block_joins_packet(&ctx, databurst)) {
         dmr_block_assembler_reset_type1(&ctx);
         return;
     }
@@ -2135,6 +2180,16 @@ dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uin
             return;
         }
     }
+    dmr_block_assembler_finalize(&ctx);
+}
+
+/* A UDT header (TS 102 361-4 6.5.0) is its packet's first block: dmr_dheader_handle_udt() stores it at block 0 here. It
+   is the packet's start, not a block that joins one, so neither the data type nor the position check applies. */
+static void
+dmr_block_assembler_start_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[]) {
+    dmr_block_assembler_ctx ctx;
+    dmr_block_assembler_init_ctx(&ctx, opts, state, dheader, 12, 3);
+    (void)dmr_block_assembler_handle_type2(&ctx);
     dmr_block_assembler_finalize(&ctx);
 }
 

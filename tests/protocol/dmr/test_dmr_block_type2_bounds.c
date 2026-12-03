@@ -62,20 +62,20 @@ main(void) {
 
     /* A well-formed UDT (<= 6 blocks) must still run to completion. */
     seed_udt(state, 4);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 
     /*
      * A header claiming far more blocks than the staging buffer holds. Without the
      * clamp this writes ~12 KB into a 576-byte stack buffer; ASan fails the test.
      */
     seed_udt(state, 127);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 
     /* Exactly at the staging capacity, and one past it. */
     seed_udt(state, 6);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
     seed_udt(state, 7);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 3);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 
     /*
      * The reserved-UAB path stages blockcounter * 96 elements into the same six-block

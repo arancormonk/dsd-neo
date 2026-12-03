@@ -2417,6 +2417,11 @@ struct dsd_state {
     uint16_t data_byte_ctr[2];   //number of bytes acculumated
     uint8_t data_ks_start[2];    //where the start of the keystream should be applied to PDU data
     uint8_t udt_uab_reserved[2]; //UDT: header UAB indicates reserved/unknown count (use CRC-based EOM)
+    /* The data type of the blocks of the packet being assembled on the slot (0x07 rate 1/2, 0x08 rate 3/4, 0x0A rate
+     * 1), 0 before its first block. All data blocks of a packet have one data type (TS 102 361-3 5.3.1, 5.4.1); a
+     * UDT's (TS 102 361-1 8.2.2.5) and a confirmed response's C_RDATA (TS 102 361-3 5.4.1.3) are rate 1/2 from the
+     * first. Cleared with the header that starts a packet. */
+    uint8_t data_block_type[2];
     /* 1 while the slot's last burst was an MBC header or one of its continuations: only then does a continuation join
      * that MBC. Any other burst on the slot, a sync loss or a retune (dmr_reset_blocks()) disarms it. */
     uint8_t dmr_mbc_armed[2];
