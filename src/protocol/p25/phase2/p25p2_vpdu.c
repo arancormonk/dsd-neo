@@ -45,6 +45,7 @@
 #include <string.h>
 #include <time.h>
 #include "../p25_cc_update.h"
+#include "../p25_dso.h"
 #include "../p25_extended_function.h"
 #include "../p25_heard_tg.h"
 #include "../p25_search_site.h"
@@ -992,6 +993,14 @@ static p25_ua_unit
 p25p2_vpdu_ua_unit(uint32_t id) {
     const p25_ua_unit u = {id, {0U, 0U, 0U, 0U}, 0U, 0U};
     return u;
+}
+
+/* The Data Service Options decode after a message's fields: " [Protected Packet NSAPI 2]". */
+static void
+p25p2_vpdu_print_dso(int dso) {
+    char text[P25_DSO_TEXT_SIZE];
+    p25_dso_describe(dso, text, sizeof text);
+    DSD_FPRINTF(stderr, " [%s]", text);
 }
 
 static int
@@ -2064,8 +2073,11 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
         int source = p25p2_vpdu_u24(MAC, 6 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Channel Request");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] DAC [%04X] Source [%d]", dso, dac, source);
+        p25p2_vpdu_print_dso(dso);
     }
 
+    /* SNDCP Data Channel Grant (TIA-102.BBAD-A Fig. 50; the bridged Phase 1 OSP 0x14 has the same layout): DSO octet
+       2, CHAN-T 3-4, CHAN-R 5-6, Target 7-9. */
     if (MAC[1 + len_a] == 0x54) {
         DSD_FPRINTF(stderr, "\n SNDCP Data Channel Grant - Explicit");
         int dso = MAC[2 + len_a];
@@ -2073,6 +2085,7 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
         int channelr = (MAC[5 + len_a] << 8) | MAC[6 + len_a];
         int target = (MAC[7 + len_a] << 16) | (MAC[8 + len_a] << 8) | MAC[9 + len_a];
         DSD_FPRINTF(stderr, "\n  DSO: %02X; CHAN-T: %04X; CHAN-R: %04X; Target: %d;", dso, channelt, channelr, target);
+        p25p2_vpdu_print_dso(dso);
 
         p25p2_vpdu_print_target_label(state, DSD_CALL_KIND_DATA, (uint32_t)target);
 
@@ -2088,7 +2101,9 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
 
         const int dispatch = p25p2_vpdu_can_dispatch_grant(opts, state, freq);
         if (dispatch != P25P2_DISPATCH_NONE) {
-            const int policy_encrypted = (opts->trunk_tune_enc_calls == 0) ? 1 : 0;
+            /* The DSO's Protected bit says whether the data is encrypted (TIA-102.AABC-D §2.3.12): with encrypted
+               tuning off, a clear data grant is still followed and a protected one is not. */
+            const int policy_encrypted = (dso & P25_DSO_PROTECTED) ? 1 : 0;
             p25p2_mac_handle_indiv(ctx, channelt, P25_SM_SVC_UNKNOWN, (int)target, /*src*/ 0,
                                    P25_SM_GRANT_PROVENANCE_ASSIGNMENT, policy_encrypted, /*policy_data*/ 1, dispatch,
                                    0);
@@ -2150,6 +2165,7 @@ p25p2_vpdu_iter_block_12(p25p2_vpdu_ctx* ctx) {
         int source = p25p2_vpdu_u24(MAC, 7 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Page Response");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] Response [%02X] DAC [%04X] Source [%d]", dso, response, dac, source);
+        p25p2_vpdu_print_dso(dso);
     }
 
     if (MAC[1 + len_a] == 0x55) {
@@ -2163,6 +2179,7 @@ p25p2_vpdu_iter_block_12(p25p2_vpdu_ctx* ctx) {
             target = (MAC[7 + len_a] << 16) | (MAC[8 + len_a] << 8) | MAC[9 + len_a];
         }
         DSD_FPRINTF(stderr, "\n  DSO: %02X; DAC: %02X; Target: %d;", dso, dac, target);
+        p25p2_vpdu_print_dso(dso);
     }
 
     if (len_b < 0) {
@@ -2190,6 +2207,7 @@ p25p2_vpdu_sndcp_channel_announcement(const p25p2_vpdu_ctx* ctx) {
     DSD_FPRINTF(stderr, "\n SNDCP Data Channel Announcement ");
     DSD_FPRINTF(stderr, "\n  AA: %d; RA: %d; DSO: %02X; DAC: %04X; CHAN-T: %04X; CHAN-R: %04X;", aa, ra, dso, dac,
                 channelt, channelr);
+    p25p2_vpdu_print_dso(dso);
     /* The channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7); 0x0000 is then IDEN 0 channel 0, and the
        resolver refuses the 0xFFFF sentinel itself. A failed CRC caches nothing. */
     if (aa && p25p2_vpdu_system_tables_writable(ctx)) {

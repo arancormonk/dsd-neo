@@ -116,6 +116,7 @@ static int g_stream_len = 0;
 static int g_stream_pos = 0;
 static int g_mac_count = 0;
 static int g_mac_group[3] = {0};
+static int g_mac_opcode[3] = {0};
 static int g_mac_source[3] = {0};
 static int g_status_count = 0;
 static long g_channel_freq = 0;
@@ -155,6 +156,9 @@ capture_content_evidence(dsd_state* state, int level, uint32_t hold_ms) {
     }
 }
 
+/* The status symbol the stream carries at each status position (00 unless a case sets it). */
+static uint8_t g_status_dibit = 0U;
+
 static void
 append_tsbk_stream_block(const uint8_t dibits[98], int* skipdibit) {
     int valid_idx = 0;
@@ -162,7 +166,7 @@ append_tsbk_stream_block(const uint8_t dibits[98], int* skipdibit) {
         if ((*skipdibit / 36) == 0) {
             g_stream[g_stream_len++] = dibits[valid_idx++];
         } else {
-            g_stream[g_stream_len++] = 0;
+            g_stream[g_stream_len++] = g_status_dibit;
             *skipdibit = 0;
         }
         (*skipdibit)++;
@@ -197,6 +201,7 @@ static void
 reset_decode_counters(void) {
     g_mac_count = 0;
     g_mac_group[0] = 0;
+    g_mac_opcode[0] = 0;
     g_mac_group[1] = 0;
     g_mac_group[2] = 0;
     g_mac_source[0] = 0;
@@ -279,6 +284,7 @@ process_MAC_VPDU_bridged_p1(dsd_opts* opts, dsd_state* state, unsigned long long
     (void)opts;
     (void)state;
     if (g_mac_count < 3) {
+        g_mac_opcode[g_mac_count] = (int)mac[1];
         g_mac_group[g_mac_count] = (int)((mac[5] << 8) | mac[6]);
         g_mac_source[g_mac_count] = (int)((mac[7] << 16) | (mac[8] << 8) | mac[9]);
     }
@@ -1087,6 +1093,44 @@ p25_aff_assigned_for_home(const dsd_state* state, const p25_home_id* home, uint3
     return 0;
 }
 
+/* An unprotected standard opcode 0x14, CRC-good and alone in its TSDU with only status symbol 10 (no direction evidence
+   either way), is the SNDCP Data Channel Grant, as it always was: processTSBK() bridges it to the MAC handlers as MAC
+   0x54 with no vote on its direction. (P25_P2_VPDU_GRANTS takes the bridged 0x54 with a clear DSO and data tuning on
+   to the trunk state machine's grant.) */
+static int
+test_unprotected_0x14_bridged_as_the_grant(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    /* SNDCP Data Channel Grant, flagged last: DSO 00 (clear), CHAN-T 100A, CHAN-R 100A, target 012345. */
+    uint8_t grant[12] = {0x94, 0x00, 0x00, 0x10, 0x0A, 0x10, 0x0A, 0x01, 0x23, 0x45, 0x00, 0x00};
+    int rc = expect_eq_int("0x14 grant seals its crc", seal_tsbk_crc(grant), 1);
+    uint8_t dibits[98];
+    encode_tsbk_dibits(grant, dibits);
+    int skipdibit = 36 - 14;
+    DSD_MEMSET(g_stream, 0, sizeof(g_stream));
+    g_stream_len = 0;
+    g_stream_pos = 0;
+    g_status_dibit = 2U; /* 10: neither direction's */
+    append_tsbk_stream_block(dibits, &skipdibit);
+    g_status_dibit = 0U;
+    reset_decode_counters();
+    g_channel_freq = 0;
+    opts->trunk_enable = 1;
+    opts->trunk_tune_data_calls = 1;
+    rc |= expect_eq_int("0x14 grant passes its crc", processTSBK(opts, state), 1);
+    rc |= expect_eq_int("0x14 grant bridged once", g_mac_count, 1);
+    rc |= expect_eq_int("0x14 grant bridged as mac 0x54", g_mac_opcode[0], 0x54);
+    rc |= expect_eq_int("0x14 grant target", g_mac_source[0], 0x012345);
+    free(state);
+    free(opts);
+    return rc;
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1000000000ULL);
@@ -1301,6 +1345,7 @@ main(void) {
     rc |= test_mfid90_regroup_grant_full_live_table();
     rc |= test_mfid90_failed_regroup_grant_writes_nothing();
     rc |= test_failed_block_trailing_nulls();
+    rc |= test_unprotected_0x14_bridged_as_the_grant();
     rc |= test_network_status_code();
     rc |= test_cc_tsbk_advances_listening();
     rc |= test_tsbk_runs_in_the_fdma_phase();

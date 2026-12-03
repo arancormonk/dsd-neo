@@ -949,10 +949,91 @@ test_nsb_on_voice_channel_keeps_fdma_cc(void) {
     return rc;
 }
 
+/* One SNDCP Data Channel Grant (TIA-102.BBAD-A Fig. 50; the Phase 1 OSP 0x14 has the same layout, TIA-102.AABC-D
+   §5.2.5): DSO octet 2, CHAN-T 3-4, CHAN-R 5-6, Target 7-9. @p via 0 native Phase 2 (CRC @p crc_ok), 1 the bridged
+   Phase 1 TSBK. Leaves the SM's verdict in p25_sm_get_ctx() and the activity row in @p state. */
+static void
+run_sndcp_data_grant(dsd_opts* opts, dsd_state* state, int dso, int via, int crc_ok) {
+    unsigned long long int MAC[24] = {0};
+    DSD_MEMSET(state, 0, sizeof *state);
+    p25_sm_release(p25_sm_get_ctx(), opts, state, "explicit-release");
+    state->p25_cc_freq = 851000000;
+    seed_fdma_iden(state, 1, 1, 170200000, 100);
+    if (via == 1) {
+        MAC[0] = 0x07;
+    }
+    MAC[1] = 0x54;
+    MAC[2] = (unsigned long long int)dso;
+    MAC[3] = 0x10;
+    MAC[4] = 0x0A; // CHAN-T 0x100A -> 851.125 MHz
+    MAC[5] = 0x10;
+    MAC[6] = 0x0B; // CHAN-R
+    MAC[7] = 0x03;
+    MAC[8] = 0x04;
+    MAC[9] = 0x05; // Target 197637
+    p25_sm_init_ctx(p25_sm_get_ctx(), opts, state);
+    if (via == 1) {
+        process_MAC_VPDU_bridged_p1(opts, state, MAC);
+    } else {
+        process_MAC_VPDU_crc(opts, state, 0, P25_MAC_PDU_ACTIVE, MAC, crc_ok);
+    }
+}
+
+/* The DSO's Protected bit (TIA-102.AABC-D §2.3.12) decides whether a data grant counts as encrypted for the tuning
+   policy: with encrypted tuning off, a clear data grant is followed and a protected one is refused; with it on, both
+   are followed. The SM still gets no service options (P25_SM_SVC_UNKNOWN), on both the Phase 2 MAC and the bridged
+   Phase 1 TSBK. */
+static int
+test_sndcp_data_grant_protected_bit_policy(void) {
+    static const struct {
+        int enc_calls;
+        int dso;
+        int followed;
+    } cases[] = {
+        {0, 0x00, 1}, // clear data, encrypted tuning off
+        {0, 0x12, 1}, // packet, NSAPI 2: still clear
+        {0, 0x40, 0}, // protected, encrypted tuning off
+        {0, 0xD2, 0}, // emergency protected packet
+        {1, 0x00, 1}, {1, 0x40, 1},
+    };
+
+    int rc = 0;
+    for (int via = 0; via < 2; via++) {
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            static dsd_opts opts;
+            static dsd_state state;
+            char tag[96];
+            DSD_MEMSET(&opts, 0, sizeof opts);
+            opts.trunk_enable = 1;
+            opts.trunk_tune_group_calls = 1;
+            opts.trunk_tune_private_calls = 1;
+            opts.trunk_tune_data_calls = 1;
+            opts.trunk_tune_enc_calls = cases[i].enc_calls;
+            run_sndcp_data_grant(&opts, &state, cases[i].dso, via, 1);
+            const p25_sm_ctx_t* sm = p25_sm_get_ctx();
+            DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 enc_calls=%d dso=%02X followed", via ? "p1 0x14" : "p2",
+                         cases[i].enc_calls, cases[i].dso);
+            rc |= expect_eq_long(tag, sm->grant_count, cases[i].followed);
+            if (cases[i].followed) {
+                DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 enc_calls=%d dso=%02X svc/channel/target",
+                             via ? "p1 0x14" : "p2", cases[i].enc_calls, cases[i].dso);
+                rc |= expect_eq_long(tag, sm->slots[0].svc_bits, P25_SM_SVC_UNKNOWN);
+                rc |= expect_eq_long(tag, sm->vc_channel, 0x100A);
+                rc |= expect_eq_long(tag, sm->slots[0].dst, 0x030405);
+            }
+            DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 dso=%02X activity", via ? "p1 0x14" : "p2", cases[i].dso);
+            rc |= expect_contains(tag, recent_notice(&state, 0U), "Active Data Ch: 100A");
+            dsd_state_ext_free_all(&state);
+        }
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     install_trunk_tuning_hooks();
+    rc |= test_sndcp_data_grant_protected_bit_policy();
     rc |= test_nsb_on_voice_channel_keeps_fdma_cc();
 
     // Common IDEN: iden=1, type=1 (FDMA), spac=12.5k, base=851.000 MHz

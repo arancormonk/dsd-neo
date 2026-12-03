@@ -478,7 +478,7 @@ test_0x15_layout_follows_transport(void) {
         }
         static const uint8_t tsbk[10] = {0x15, 0x00, 0x12, 0x00, 0x00, 0xAB, 0xCD, 0x12, 0xD6, 0x87};
         rc |= run_tsbk(&f, tsbk) != 0;
-        rc |= expect_has("p1 15 fields", "DSO: 12; DAC: ABCD; Target: 1234567;");
+        rc |= expect_has("p1 15 fields", "DSO: 12; DAC: ABCD; Target: 1234567; [Packet NSAPI 2]");
         fixture_close(&f);
     }
     {
@@ -488,7 +488,7 @@ test_0x15_layout_follows_transport(void) {
         }
         static const uint8_t pdu[] = {0x00, 0x55, 0x12, 0xAB, 0xCD, 0x12, 0xD6, 0x87};
         rc |= run_native_sacch_sync(&f, pdu, (int)sizeof pdu, DSD_SYNC_P25P1_POS) != 0;
-        rc |= expect_has("p2 55 fields", "DSO: 12; DAC: ABCD; Target: 1234567;");
+        rc |= expect_has("p2 55 fields", "DSO: 12; DAC: ABCD; Target: 1234567; [Packet NSAPI 2]");
         fixture_close(&f);
     }
     return rc;

@@ -2763,11 +2763,44 @@ test_tsbk_0x2e_auth_cmd(void) {
     return rc;
 }
 
+/* The SNDCP Data Channel Grant prints its Data Service Options decoded (TIA-102.AABC-D §2.3.12), on the Phase 2 MAC
+   (TIA-102.BBAD-A Fig. 50) and the bridged Phase 1 OSP 0x14 alike: DSO octet 2, CHAN-T 3-4, CHAN-R 5-6, Target 7-9. */
+static int
+test_sndcp_grant_prints_dso(void) {
+    int rc = 0;
+    for (int bridged = 0; bridged < 2; bridged++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+        if (opts == NULL || state == NULL) {
+            free(state);
+            free(opts);
+            return 1;
+        }
+        unsigned long long int MAC[24] = {0};
+        MAC[0] = bridged ? 0x07 : 0x00;
+        MAC[1] = 0x54;
+        MAC[2] = 0x52; // protected packet, NSAPI 2
+        MAC[3] = 0x10;
+        MAC[4] = 0x0A;
+        MAC[5] = 0x10;
+        MAC[6] = 0x0B;
+        put_u24_ull(MAC, 7, 0x000064);
+        rc |= expect_true("0x54 decoded", decode_capturing(opts, state, MAC, bridged) == 0);
+        rc |= expect_contains(bridged ? "p1 0x14 dso" : "p2 0x54 dso", g_vpdu_out,
+                              "DSO: 52; CHAN-T: 100A; CHAN-R: 100B; Target: 100; [Protected Packet NSAPI 2]");
+        dsd_state_ext_free_all(state);
+        free(state);
+        free(opts);
+    }
+    return rc;
+}
+
 static int
 run_cases(void) {
     int rc = 0;
 
     rc |= test_status_user_then_unit();
+    rc |= test_sndcp_grant_prints_dso();
     rc |= test_ext_forms_ack_label();
     rc |= test_tsbk_0x1d_rum_fields();
     rc |= test_tsbk_0x2e_auth_cmd();
@@ -3424,13 +3457,17 @@ main(void) {
     rc |= expect_file_contains("tdma 0x12 paging id2 priority", cap.path, "ID2 [263430] Priority [0]");
     rc |= expect_file_contains("tdma 0x12 paging id3 priority", cap.path, "ID3 [460809] Priority [1]");
     rc |= expect_file_contains("sndcp request label", cap.path, "SNDCP Data Channel Request");
-    rc |= expect_file_contains("sndcp request fields", cap.path, "DSO [AA] DAC [1234] Source [74565]");
+    rc |= expect_file_contains("sndcp request fields", cap.path,
+                               "DSO [AA] DAC [1234] Source [74565] [Emergency Duplex Circuit NSAPI 10]");
     rc |= expect_file_contains("sndcp response label", cap.path, "SNDCP Data Page Response");
-    rc |= expect_file_contains("sndcp response fields", cap.path, "DSO [BB] Response [55] DAC [4567] Source [6636321]");
-    rc |= expect_file_contains("sndcp announcement fields", cap.path,
-                               "AA: 0; RA: 1; DSO: 95; DAC: 0BCD; CHAN-T: 100A; CHAN-R: 1005;");
-    rc |= expect_file_contains("sndcp tsbk announcement fields", cap.path,
-                               "AA: 1; RA: 0; DSO: 6A; DAC: 1234; CHAN-T: 200B; CHAN-R: 2006;");
+    rc |= expect_file_contains("sndcp response fields", cap.path,
+                               "DSO [BB] Response [55] DAC [4567] Source [6636321] [Emergency Duplex Packet NSAPI 11]");
+    rc |= expect_file_contains(
+        "sndcp announcement fields", cap.path,
+        "AA: 0; RA: 1; DSO: 95; DAC: 0BCD; CHAN-T: 100A; CHAN-R: 1005; [Emergency Packet NSAPI 5]");
+    rc |= expect_file_contains(
+        "sndcp tsbk announcement fields", cap.path,
+        "AA: 1; RA: 0; DSO: 6A; DAC: 1234; CHAN-T: 200B; CHAN-R: 2006; [Protected Duplex Circuit NSAPI 10]");
     rc |= expect_file_contains("network status explicit ssc", cap.path, "CHAN-T [100A] CHAN-R [1005] SSC [7C]");
     rc |= expect_file_contains("sccb explicit tsbk fields", cap.path, "CHAN-T [100A] CHAN-R [1005] SSC [5A]");
     rc |= expect_file_contains("motorola bsi label", cap.path, "MFID90 (Moto) System Broadcast (BSI)");
