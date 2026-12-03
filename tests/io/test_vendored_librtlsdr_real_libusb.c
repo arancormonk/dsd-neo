@@ -549,7 +549,9 @@ start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
  * transfers are slow to come back: the control fails at its timeout plus the grace and retires the handle, and the
  * drain then ends at once with -ETIMEDOUT. The device sends nothing after the stop, so its transfers are still out
  * when the reader comes to cancel them (after the period they had to finish, in the vendored copy); the control starts
- * only once the drain has cancelled all of them, so the retirement lands inside the drain whatever the schedule. */
+ * only once the drain has cancelled all of them, and the drain is timed from its first cancellation as the backend
+ * saw it. The limit: the drain's deadline runs meanwhile, so a test thread held for more than about its 1.5 s before
+ * the control is submitted fails the case (the control never reaches the device) rather than passing it. */
 static void
 lost_control_during_stop(void) {
     const char* name = "lost_control_during_stop";
@@ -558,6 +560,7 @@ lost_control_during_stop(void) {
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     transfers_out(name);
+    tb_clear_bulk_ops();
     tb_hold_next_bulk_cancels(kBufNum);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     const long long deadline = now_ms() + kWaitMs;
@@ -565,7 +568,6 @@ lost_control_during_stop(void) {
         dsd_sleep_us(500);
     }
     expect(name, tb_held_count() == kBufNum, "the drain cancelled every transfer before the control started");
-    const long long draining = now_ms();
     pthread_t controller;
     struct control_call call;
     expect(name, start_control(&controller, &call, dev), "the control reached the device");
@@ -573,7 +575,17 @@ lost_control_during_stop(void) {
     expect(name, call.rc != 0, "the control fails");
     expect(name, call.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
-    expect(name, r.returned_ms - draining < kDrainMs - 200, "the retired handle ended the drain before its deadline");
+    static struct tb_bulk_op ops[TB_MAX_BULK_OPS];
+    const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
+    long long first_cancel = -1;
+    for (int i = 0; i < count && i < TB_MAX_BULK_OPS && first_cancel < 0; ++i) {
+        if (ops[i].kind == TB_OP_CANCEL) {
+            first_cancel = ops[i].at_ms;
+        }
+    }
+    expect(name, first_cancel >= 0, "the drain's first cancellation recorded");
+    expect(name, r.returned_ms - first_cancel < kDrainMs - 200,
+           "the retired handle ended the drain before its deadline, counted from its first cancellation");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);
     expect_wedged_and_kept(name, dev);

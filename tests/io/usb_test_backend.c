@@ -312,6 +312,7 @@ static void
 record_op_locked(enum tb_bulk_op_kind kind) {
     if (g_ops_count < TB_MAX_BULK_OPS) {
         g_ops[g_ops_count].kind = kind;
+        g_ops[g_ops_count].at_ms = now_ms();
         g_ops_count++;
     }
 }

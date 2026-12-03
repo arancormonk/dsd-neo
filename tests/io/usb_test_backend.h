@@ -155,6 +155,7 @@ enum tb_bulk_op_kind { TB_OP_REAP = 1, TB_OP_CANCEL = 2 };
 
 struct tb_bulk_op {
     enum tb_bulk_op_kind kind;
+    long long at_ms; /* when it reached the backend, on dsd_realtime_mono_ms() */
 };
 
 void tb_clear_bulk_ops(void);
