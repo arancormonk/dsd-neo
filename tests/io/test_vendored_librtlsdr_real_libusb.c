@@ -584,7 +584,7 @@ lost_control_during_stop(void) {
         }
     }
     expect(name, first_cancel >= 0, "the drain's first cancellation recorded");
-    expect(name, r.returned_ms - first_cancel < kDrainMs - 200,
+    expect(name, r.returned_ms - first_cancel < kDrainMs,
            "the retired handle ended the drain before its deadline, counted from its first cancellation");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);

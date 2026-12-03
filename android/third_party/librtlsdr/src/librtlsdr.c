@@ -2450,7 +2450,8 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
  * completions. libusb_unlock_events() still takes the waiters lock to wake
  * waiters, after it lets the event lock go, so a thread that takes the event
  * lock in between and starts a callback can hold the reader there; but no
- * callback ran while the reader held the lock, and one that starts after the
+ * other thread ran a callback while the reader held the lock (the reader's
+ * own poll runs the ones it reaps), and one that starts after the
  * stop delivers no samples and resubmits nothing, so that hold is a
  * callback's bookkeeping (and the scheduler's), not an application's sample
  * delivery. A failed transfer's callback still writes a line to stderr,

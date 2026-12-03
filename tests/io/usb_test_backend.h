@@ -148,9 +148,10 @@ void tb_mark_detached(libusb_device_handle* handle);
  * time. */
 int tb_stop_reaping_this_pass(void);
 
-/* The bulk reaps (each successful backend reap, a failed one not included; recorded before the pass checks the handle,
- * so a reap that a pass then drops for a retired handle, without a libusb completion, is in it too) and bulk
- * cancellations that reached the backend, in their order, from the last tb_reset() or tb_clear_bulk_ops(). */
+/* The bulk reaps (one per transfer, at the successful reap that completes it, so a transfer reaped in several URBs is
+ * one entry and a failed reap none; recorded before the pass checks the handle, so a reap that a pass then drops for a
+ * retired handle, without a libusb completion, is in it too) and bulk cancellations that reached the backend, in their
+ * order, from the last tb_reset() or tb_clear_bulk_ops(). */
 enum tb_bulk_op_kind { TB_OP_REAP = 1, TB_OP_CANCEL = 2 };
 
 struct tb_bulk_op {
