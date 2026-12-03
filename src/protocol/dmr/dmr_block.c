@@ -34,6 +34,7 @@
 #include <string.h>
 #include "dmr_abs_params.h"
 #include "dmr_address_layout.h"
+#include "dmr_air_slot.h"
 #include "dmr_ars.h"
 #include "dmr_block_crypto.h"
 #include "dmr_cach_assembly.h"
@@ -392,8 +393,19 @@ dmr_dheader_handle_unconfirmed_or_confirmed(dsd_state* state, uint8_t slot, cons
                     f->sap_string, f->f, final_text, f->bf, f->poc, f->s, f->ns, f->fsn);
     }
     state->data_header_blocks[slot] = f->bf;
+    state->data_header_fsn[slot] = f->fsn;
     if (f->dpf == 3) {
         state->data_conf_data[slot] = 1;
+        // A first try carries every block in DBSN order; a subsequent one (F 0) only some (TS 102 361-1 9.3.20). A
+        // header with no blocks to follow arms no packet, so neither applies.
+        if (f->bf != 0U) {
+            state->data_dbsn_have[slot] = f->f;
+            state->data_retry[slot] = (uint8_t)(f->f == 0U);
+        }
+        // TS 102 361-1 9.3.25 and table 9.38: only confirmed data is fragmented, and a confirmed whole message is the
+        // single fragment 1000. Unconfirmed data has no fragments (its single fragment is 0000), so its FSN decides
+        // nothing: a sender that sets it otherwise still sends one whole packet.
+        state->data_fragment[slot] = (uint8_t)(f->fsn != 8U);
     }
 }
 
@@ -423,8 +435,15 @@ dmr_dheader_handle_short_data(dsd_state* state, uint8_t slot, const dmr_dheader_
     }
     if (f->a == 1) {
         state->data_conf_data[slot] = 1;
-        // TS 102 361-3 table 6.5: A = 1 with SARQ 0 confirms only the whole message; with SARQ 1 block by block. A
-        // status/precoded header carries no SARQ (its bits are the status code).
+        // TS 102 361-3 table 6.5: F is 1 without SARQ and on SARQ's first attempt, 0 on its subsequent ones. Its octet
+        // carries no FSN (bit padding), so short data is never a fragment. An SP_HEAD (no appended blocks) has no F:
+        // those bits are its status value (TS 102 361-1 table 9.17A), and it is complete at its header.
+        if (f->s_ab_fin != 0U) {
+            state->data_dbsn_have[slot] = f->sd_f;
+            state->data_retry[slot] = (uint8_t)(f->sd_f == 0U);
+        }
+        // A = 1 with SARQ 0 confirms only the whole message; with SARQ 1 block by block. A status/precoded header
+        // carries no SARQ (its bits are the status code).
         if (f->dpf == 14 && f->s_ab_fin == 0) {
             DSD_FPRINTF(stderr, " - Confirmed Data");
         } else {
@@ -679,9 +698,10 @@ dmr_data_header_binds(const dsd_state* state, uint8_t slot) {
            && dsd_position_dmr_air_same(state->dmr_data_air[slot & 1U], dsd_position_dmr_air(state));
 }
 
-// A standard header starts a new packet: confirmed mode, its blocks' data type and its proprietary headers belong to
-// the one they were signalled in, and an interrupted packet must not lend them to this one. The format handlers set
-// confirmed mode again; an admitted MNIS P_HEAD that follows sets data_p_head.
+// A standard header starts a new packet: confirmed mode, its DBSN sequence, retry and fragment marks, its blocks' data
+// type and its proprietary headers belong to the one they were signalled in, and an interrupted packet must not lend
+// them to this one. The format handlers set them again; an admitted MNIS P_HEAD that follows sets data_p_head. An
+// admitted proprietary header continues the standard one and keeps them all: it takes no data-block position.
 static void
 dmr_dheader_start_packet(dsd_state* state, uint8_t slot) {
     state->data_conf_data[slot] = 0;
@@ -690,6 +710,11 @@ dmr_dheader_start_packet(dsd_state* state, uint8_t slot) {
     state->data_ext_count[slot] = 0;
     state->data_ext_kinds[slot] = 0;
     state->data_ext_pending[slot] = 0;
+    state->data_dbsn_have[slot] = 0;
+    state->data_dbsn_expected[slot] = 0;
+    state->data_retry[slot] = 0;
+    state->data_fragment[slot] = 0;
+    state->data_header_fsn[slot] = 0;
 }
 
 // A header that does not arm the assembler disarms it, so a stray continuation after it cannot complete
@@ -930,8 +955,6 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     state->data_header_dd_format[slot] = 0;
     state->data_header_bit_padding[slot] = 0;
     state->data_block_poc[slot] = 0;
-    state->data_dbsn_have[slot] = 0;
-    state->data_dbsn_expected[slot] = 0;
     // Acceptance under relaxed CRC must not turn the header into a verified one.
     state->data_header_crc_invalid[slot] = crc_flags;
     state->dmr_lrrp_source[slot] = f.source;
@@ -1865,7 +1888,7 @@ dmr_block_type1_handle_response(dmr_block_assembler_ctx* ctx) {
         ctx->crc_extracted =
             dmr_block_type1_extract_crc32(ctx->state, ctx->slot, (uint16_t)((p + 1U) * (unsigned)RDATA_PDU_OCTETS));
         if (ctx->crc_computed != ctx->crc_extracted) {
-            DSD_FPRINTF(stderr, "\n Slot %d - C_RDATA %u CRC32 ERR", ctx->slot + 1, p + 1U);
+            DSD_FPRINTF(stderr, "\n %sC_RDATA %u CRC32 ERR", dmr_air_slot_prefix(ctx->state, ctx->slot), p + 1U);
             ctx->crc_correct = 0;
         }
         DSD_MEMCPY(flag_octets + (size_t)p * RDATA_FLAG_OCTETS, rdata, RDATA_FLAG_OCTETS);
@@ -1969,17 +1992,11 @@ dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     ctx->state->event_crc_invalid[ctx->slot] = saved_crc_invalid;
 }
 
-static void DSD_ATTR_USED
-dmr_block_type1_log_crc_and_payload(dmr_block_assembler_ctx* ctx) {
-    if (!ctx->crc_correct) {
-        DSD_FPRINTF(stderr, "%s", KRED);
-        DSD_FPRINTF(stderr, "\n Slot %d - Multi Block PDU Message CRC32 ERR", ctx->slot + 1);
-        DSD_FPRINTF(stderr, "%s", KNRM);
-    }
-
+static void
+dmr_block_type1_log_payload(const dmr_block_assembler_ctx* ctx) {
     if (ctx->opts->payload == 1) {
         DSD_FPRINTF(stderr, "%s", KGRN);
-        DSD_FPRINTF(stderr, "\n Slot %d - Multi Block PDU Message\n  ", ctx->slot + 1);
+        DSD_FPRINTF(stderr, "\n %sMulti Block PDU Message\n  ", dmr_air_slot_prefix(ctx->state, ctx->slot));
         const uint16_t received = dmr_block_type1_received_octets(ctx);
         for (uint16_t i = 0; i < received; i++) {
             if ((i != 0) && (i % 12 == 0)) {
@@ -1989,6 +2006,65 @@ dmr_block_type1_log_crc_and_payload(dmr_block_assembler_ctx* ctx) {
         }
         DSD_FPRINTF(stderr, "%s ", KNRM);
     }
+}
+
+static void DSD_ATTR_USED
+dmr_block_type1_log_crc_and_payload(const dmr_block_assembler_ctx* ctx) {
+    if (!ctx->crc_correct) {
+        DSD_FPRINTF(stderr, "%s", KRED);
+        DSD_FPRINTF(stderr, "\n %sMulti Block PDU Message CRC32 ERR", dmr_air_slot_prefix(ctx->state, ctx->slot));
+        DSD_FPRINTF(stderr, "%s", KNRM);
+    }
+    dmr_block_type1_log_payload(ctx);
+}
+
+/* A packet the decoder holds but that is not a whole message is reported as @p what, under the same CRC gate as a
+   decoded one: strict CRC publishes nothing a check failed, -F publishes it marked with @p crc_invalid. It never reaches
+   a payload decoder. */
+static void
+dmr_block_type1_report_partial(dmr_block_assembler_ctx* ctx, uint8_t crc_invalid, const char* what) {
+    DSD_FPRINTF(stderr, "%s\n %s%s%s", KYEL, dmr_air_slot_prefix(ctx->state, ctx->slot), what, KNRM);
+    if (crc_invalid != 0U && ctx->opts->aggressive_framesync != 0 && !ctx->opts->dmr_crc_relaxed_default) {
+        return;
+    }
+    const uint8_t saved_crc_invalid = ctx->state->event_crc_invalid[ctx->slot];
+    ctx->state->event_crc_invalid[ctx->slot] |= crc_invalid;
+    dmr_block_type1_handle_unknown_pdu(ctx, what);
+    ctx->state->event_crc_invalid[ctx->slot] = saved_crc_invalid;
+}
+
+/* TS 102 361-3 5.4.1: a subsequent attempt (F 0) resends the blocks the receiver asked for, one, some or all of them.
+   The decoder keeps no earlier attempt to merge them into, and cannot tell a whole resend from a partial one, so it is
+   reported with its blocks' CRC9 verdicts, its completeness unknown, and not decoded. Its last block may end in user octets, so no packet CRC32
+   is read: the report gives no packet verdict at all. */
+static void
+dmr_block_type1_report_retry(dmr_block_assembler_ctx* ctx) {
+    const uint8_t blocks = dmr_block_type1_block_crc_flags(ctx->state, ctx->slot);
+    const char* verdict = "OK";
+    if ((blocks & DSD_CRC_FAILED) != 0U) {
+        verdict = "ERR";
+    } else if (blocks != 0U) {
+        verdict = "RAS";
+    }
+    char what[96];
+    DSD_SNPRINTF(what, sizeof what, "Confirmed Data Retry (F 0); Block CRC9 %s; completeness unknown; not decoded;",
+                 verdict);
+    dmr_block_type1_report_partial(ctx, (uint8_t)(ctx->state->data_header_crc_invalid[ctx->slot] | blocks), what);
+    dmr_block_type1_log_payload(ctx);
+}
+
+/* TS 102 361-1 9.3.25: a packet whose FSN is not the single-fragment value is one fragment of a longer message. Its own
+   packet CRC32 is checked and reported, but one fragment is no whole message for a payload decoder. */
+static void
+dmr_block_type1_report_fragment(dmr_block_assembler_ctx* ctx) {
+    const uint8_t crc_invalid =
+        (uint8_t)((ctx->crc_correct ? 0U : DSD_CRC_FAILED) | ctx->state->data_header_crc_invalid[ctx->slot]
+                  | dmr_block_type1_block_crc_flags(ctx->state, ctx->slot));
+    char what[96];
+    DSD_SNPRINTF(what, sizeof what, "Fragment (FSN %u); one fragment of a longer message, not decoded;",
+                 (unsigned)ctx->state->data_header_fsn[ctx->slot]);
+    dmr_block_type1_report_partial(ctx, crc_invalid, what);
+    dmr_block_type1_log_crc_and_payload(ctx);
 }
 
 static void
@@ -2027,11 +2103,18 @@ dmr_block_assembler_handle_type1(dmr_block_assembler_ctx* ctx) {
     // A response (DPF 1) is routed by its first header before any vendor payload handling: no decryption, no SAP.
     if (ctx->state->data_header_format[ctx->slot] == 1U) {
         dmr_block_type1_handle_response(ctx);
+        dmr_block_type1_log_crc_and_payload(ctx);
+    } else if (ctx->state->data_retry[ctx->slot]) {
+        dmr_block_type1_report_retry(ctx);
     } else {
         dmr_block_type1_update_crc(ctx, ctr);
-        dmr_block_type1_process_payload(ctx);
+        if (ctx->state->data_fragment[ctx->slot]) {
+            dmr_block_type1_report_fragment(ctx);
+        } else {
+            dmr_block_type1_process_payload(ctx);
+            dmr_block_type1_log_crc_and_payload(ctx);
+        }
     }
-    dmr_block_type1_log_crc_and_payload(ctx);
     dmr_block_type1_clear_header_state(ctx);
 }
 
@@ -2351,8 +2434,8 @@ dmr_block_mbc_continuity(dsd_state* state, uint8_t slot, uint8_t databurst) {
    5.4.1.3) is rate 1/2 from its first block. A block of another data type is another transmission's (its own header
    missed): 0, and the packet ends there before the block can reach its buffer. */
 static int
-dmr_block_data_type_joins(dsd_state* state, uint8_t slot, uint8_t databurst) {
-    // Only a data block's data type (rate 1/2, 3/4 or 1) is one; any other code joins no packet and sets nothing.
+dmr_block_data_type_fits(const dsd_state* state, uint8_t slot, uint8_t databurst) {
+    // Only a data block's data type (rate 1/2, 3/4 or 1) is one; any other code joins no packet.
     if (databurst != 0x07U && databurst != 0x08U && databurst != 0x0AU) {
         return 0;
     }
@@ -2360,11 +2443,32 @@ dmr_block_data_type_joins(dsd_state* state, uint8_t slot, uint8_t databurst) {
     if (state->data_header_format[slot] == 0U || state->data_header_format[slot] == 1U) {
         want = 0x07U;
     }
-    if (want == 0U) {
-        state->data_block_type[slot] = databurst;
-        return 1;
+    return want == 0U || databurst == want;
+}
+
+/* dmr_block_data_type_fits(), and a packet's first block sets its data type. */
+static int
+dmr_block_data_type_joins(dsd_state* state, uint8_t slot, uint8_t databurst) {
+    if (!dmr_block_data_type_fits(state, slot, databurst)) {
+        return 0;
     }
-    return databurst == want;
+    if (state->data_block_type[slot] == 0U && state->data_header_format[slot] != 0U
+        && state->data_header_format[slot] != 1U) {
+        state->data_block_type[slot] = databurst;
+    }
+    return 1;
+}
+
+int
+dmr_confirmed_packet_armed(const dsd_state* state, uint8_t slot, uint8_t databurst) {
+    const uint8_t lane = slot & 1U;
+    // A block the packet would refuse (dmr_block_joins_packet(): another reception, not the slot's next burst, a block
+    // before an announced proprietary header, another data type) has no position in it, whatever its DBSN says: the
+    // assembler drops the packet for it, and nothing here may reset the slot first.
+    return state->data_header_valid[lane] == 1U && state->data_conf_data[lane] == 1U
+           && state->data_dbsn_have[lane] != 0U && dmr_data_header_binds(state, lane)
+           && dmr_data_packet_continuity_refusal(state, lane) == NULL && state->data_ext_pending[lane] == 0U
+           && dmr_block_data_type_fits(state, lane, databurst);
 }
 
 /* Whether a data block (type 1) or a UDT block may join the packet armed on its lane; 0 drops the packet, the block with

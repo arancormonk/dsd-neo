@@ -37,9 +37,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "dmr_abs_params.h"
+#include "dmr_air_slot.h"
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
 #include "dmr_r34_internal.h"
+#include "dmr_slot_reset.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -98,6 +100,7 @@ typedef struct {
     uint8_t usbd_st;
     uint8_t dbsn_for_seq;
     int dbsn_valid;
+    uint8_t crc9_ok;         // a confirmed block's FEC decoded and its CRC9 passed (a RAS acceptance is no pass)
     dmr_burst_origin origin; // who sent the burst, by its own sync word
 } dmr_data_burst_ctx;
 
@@ -272,6 +275,15 @@ dmr_dburst_unpack_bptc_bytes(dmr_data_burst_ctx* ctx) {
     }
 }
 
+/* A confirmed block's verdict: it passes only when its FEC decoded (irrecoverable_errors 0) and its CRC9 matched. The
+   BPTC extractor writes best-effort bits even when it reaches no codeword, and such bits can match their CRC9 by chance:
+   crc_correct keeps that raw match for the console, but the block is no pass, no DBSN evidence and no clean verdict. */
+static void
+dmr_dburst_note_crc9_verdict(dmr_data_burst_ctx* ctx) {
+    ctx->crc9_ok = (uint8_t)(ctx->crc_extracted == ctx->crc_computed && ctx->irrecoverable_errors == 0U);
+    dmr_dburst_set_block_verdict(ctx, ctx->crc9_ok);
+}
+
 static void
 dmr_dburst_bptc_crc_confirmed_1_2_rate(dmr_data_burst_ctx* ctx) {
     uint32_t i;
@@ -292,10 +304,8 @@ dmr_dburst_bptc_crc_confirmed_1_2_rate(dmr_data_burst_ctx* ctx) {
     ctx->crc_computed = ComputeCrc9Bit(ctx->confdatabits, 87);
     if (ctx->crc_extracted == ctx->crc_computed) {
         ctx->crc_correct = 1;
-        dmr_dburst_set_block_verdict(ctx, 1);
-    } else {
-        dmr_dburst_set_block_verdict(ctx, 0);
     }
+    dmr_dburst_note_crc9_verdict(ctx);
 }
 
 static void
@@ -530,10 +540,14 @@ dmr_dburst_trellis_lower_metric(const dmr_r34_candidate* candidates, int current
     return current;
 }
 
+/* Among the rate-3/4 candidates: the lowest metric whose CRC9 passes, preferring one that carries the DBSN of the
+   block's data position on a first try (dmr_dburst_update_dbsn_sequence()); then, with none passing, one with that
+   DBSN; then the lowest metric. A subsequent attempt (F 0) may resend any block, so it has no position to prefer. */
 static int
 dmr_dburst_trellis_choose_candidate_index(dmr_data_burst_ctx* ctx, const dmr_r34_candidate* candidates,
                                           int candidate_count) {
-    const int have_expected_dbsn = ctx->state->data_dbsn_have[ctx->slot] != 0;
+    // Only an armed first try's position steers the choice (dmr_confirmed_packet_armed()).
+    const int have_expected_dbsn = dmr_confirmed_packet_armed(ctx->state, ctx->slot, ctx->databurst);
     const uint8_t expected_dbsn = ctx->state->data_dbsn_expected[ctx->slot];
     int best_crc_dbsn = -1;
     int best_crc = -1;
@@ -603,7 +617,9 @@ dmr_dburst_trellis_lowest_metric_index(const dmr_r34_candidate candidates[], int
     return best;
 }
 
-static void
+/* Writes the chosen rate-3/4 candidate to trellis_return; returns 0 when no decoder gave one (trellis_return stays
+   zeroed, which is no decode). */
+static int
 dmr_dburst_pick_trellis_payload(dmr_data_burst_ctx* ctx, const uint8_t tdibits[98], uint8_t trellis_return[18]) {
     enum { R34_LIST_CAPACITY = 32, R34_POOL_CAPACITY = R34_LIST_CAPACITY + 2 };
 
@@ -634,9 +650,11 @@ dmr_dburst_pick_trellis_payload(dmr_data_burst_ctx* ctx, const uint8_t tdibits[9
     int chosen = (ctx->state->data_conf_data[ctx->slot] == 1)
                      ? dmr_dburst_trellis_choose_candidate_index(ctx, candidates, candidate_count)
                      : dmr_dburst_trellis_lowest_metric_index(candidates, candidate_count);
-    if (chosen >= 0) {
-        DSD_MEMCPY(trellis_return, candidates[chosen].bytes18, 18);
+    if (chosen < 0) {
+        return 0;
     }
+    DSD_MEMCPY(trellis_return, candidates[chosen].bytes18, 18);
+    return 1;
 }
 
 static void
@@ -663,10 +681,8 @@ dmr_dburst_trellis_update_confirmed_crc(dmr_data_burst_ctx* ctx) {
     ctx->crc_computed = ComputeCrc9Bit(ctx->confdatabits, 135);
     if (ctx->crc_extracted == ctx->crc_computed) {
         ctx->crc_correct = 1;
-        dmr_dburst_set_block_verdict(ctx, 1);
-    } else {
-        dmr_dburst_set_block_verdict(ctx, 0);
     }
+    dmr_dburst_note_crc9_verdict(ctx);
 }
 
 static void
@@ -685,8 +701,8 @@ dmr_dburst_handle_trellis(dmr_data_burst_ctx* ctx) {
         tdibits[i] = (ctx->info[((size_t)i * 2)] << 1) | ctx->info[((size_t)i * 2) + 1];
     }
 
-    dmr_dburst_pick_trellis_payload(ctx, tdibits, trellis_return);
-    ctx->irrecoverable_errors = 0;
+    // The Viterbi decoders always give a path; with none at all there is nothing decoded to check.
+    ctx->irrecoverable_errors = dmr_dburst_pick_trellis_payload(ctx, tdibits, trellis_return) ? 0U : 1U;
 
     for (i = 0; i < ctx->pdu_len; i++) {
         ctx->dmr_pdu[i] = trellis_return[i + ctx->pdu_start];
@@ -744,43 +760,38 @@ dmr_dburst_handle_full(dmr_data_burst_ctx* ctx) {
         ctx->crc_computed = ComputeCrc9Bit(ctx->confdatabits, (uint32_t)k);
         if (ctx->crc_extracted == ctx->crc_computed) {
             ctx->crc_correct = 1;
-            dmr_dburst_set_block_verdict(ctx, 1);
-        } else {
-            dmr_dburst_set_block_verdict(ctx, 0);
         }
+        // Rate 1 is uncoded: irrecoverable_errors stays 0, so the CRC9 alone decides.
+        dmr_dburst_note_crc9_verdict(ctx);
     }
 
     DSD_MEMCPY(ctx->dmr_pdu_bits, ctx->info, sizeof(ctx->dmr_pdu_bits));
 }
 
+/* TS 102 361-1 9.3.26: on a first try (Full Message Flag 1, data_dbsn_have) a confirmed packet's blocks carry DBSN 0 ..
+   M-1 in order. Each confirmed block takes the packet's next zero-based data position, proprietary headers excluded,
+   whether its CRC9 passed or not; only a block whose own CRC9 passed (not one -F accepted as RAS) is evidence. One that
+   carries another DBSN is not this packet's next block, under strict CRC and -F alike: the slot's packet is dropped,
+   and that slot's alone, with the block. A subsequent attempt (F 0) may resend any of its blocks and is not checked. */
 static int
 dmr_dburst_update_dbsn_sequence(dmr_data_burst_ctx* ctx) {
-    if ((ctx->databurst != 0x07 && ctx->databurst != 0x08 && ctx->databurst != 0x0A)
-        || ctx->state->data_conf_data[ctx->slot] != 1 || !ctx->dbsn_valid) {
+    dsd_state* state = ctx->state;
+    const uint8_t slot = (uint8_t)(ctx->slot & 1U);
+    // Only a packet still armed has positions: after a header with no blocks to follow, one a later header or an MBC
+    // header disarmed, or for a burst that does not bind to its header, a stray block is nothing's.
+    if ((ctx->databurst != 0x07 && ctx->databurst != 0x08 && ctx->databurst != 0x0A) || !ctx->dbsn_valid
+        || !dmr_confirmed_packet_armed(state, slot, ctx->databurst)) {
         return 1;
     }
 
-    if (!ctx->state->data_dbsn_have[ctx->slot]) {
-        if (ctx->crc_correct == 1 || ctx->opts->aggressive_framesync == 0) {
-            ctx->state->data_dbsn_expected[ctx->slot] = (uint8_t)((ctx->dbsn_for_seq + 1) & 0x7F);
-            ctx->state->data_dbsn_have[ctx->slot] = 1;
-        }
-        return 1;
+    const uint8_t position = state->data_dbsn_expected[slot];
+    if (ctx->crc9_ok && ctx->dbsn_for_seq != position) {
+        DSD_FPRINTF(stderr, "%s\n %sConfirmed data block DBSN %u at data block %u; packet dropped;%s", KRED,
+                    dmr_air_slot_prefix(state, slot), ctx->dbsn_for_seq, position, KNRM);
+        dmr_slot_reset_blocks(state, slot);
+        return 0;
     }
-
-    if (ctx->crc_correct == 1 && ctx->dbsn_for_seq != ctx->state->data_dbsn_expected[ctx->slot]) {
-        if (ctx->opts->aggressive_framesync == 1) {
-            DSD_FPRINTF(stderr, "%s DBSN Seq Err: got %u expected %u %s", KRED, ctx->dbsn_for_seq,
-                        ctx->state->data_dbsn_expected[ctx->slot], KNRM);
-            dmr_reset_blocks(ctx->opts, ctx->state);
-            return 0;
-        }
-    }
-
-    if (ctx->crc_correct == 1) {
-        ctx->state->data_dbsn_expected[ctx->slot] = (uint8_t)((ctx->dbsn_for_seq + 1) & 0x7F);
-    }
-
+    state->data_dbsn_expected[slot] = (uint8_t)((position + 1U) & 0x7FU);
     return 1;
 }
 
@@ -914,6 +925,18 @@ dmr_dburst_proves_content(const dmr_data_burst_ctx* ctx) {
     return dmr_dburst_proves_tdma_carrier(ctx) || (ctx->is_ras == 1U && ctx->state->input_interrupted == 0);
 }
 
+/* Clears lane @p slot's confirmed-data tracking (DBSN positions, retry and fragment marks): the slot was taken from
+   the packet that armed them. */
+static void
+dmr_dburst_end_confirmed_packet(dsd_state* state, uint8_t slot) {
+    const uint8_t lane = slot & 1U;
+    state->data_dbsn_have[lane] = 0;
+    state->data_dbsn_expected[lane] = 0;
+    state->data_retry[lane] = 0;
+    state->data_fragment[lane] = 0;
+    state->data_header_fsn[lane] = 0;
+}
+
 static void
 dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
     switch (ctx->databurst) {
@@ -942,8 +965,10 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             ctx->state->dmr_mbc_header_proven[ctx->slot] = (uint8_t)dmr_dburst_proves_content(ctx);
             ctx->state->data_header_crc_invalid[ctx->slot] = ctx->crc_flags;
             ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0U; // it is no MNIS packet's header
-            // An MBC header begins no data packet: a data block after it binds to no data header (issue #800).
+            // An MBC header begins no data packet: a data block after it binds to no data header (issue #800), and the
+            // confirmed packet it took the slot from has no positions, retry or fragment left.
             DSD_MEMSET(&ctx->state->dmr_data_origin[ctx->slot & 1U], 0, sizeof(ctx->state->dmr_data_origin[0]));
+            dmr_dburst_end_confirmed_packet(ctx->state, ctx->slot);
             dmr_block_assembler(ctx->opts, ctx->state, ctx->dmr_pdu, ctx->pdu_len, ctx->databurst, 2);
             break;
         case 0x05: dmr_block_assembler(ctx->opts, ctx->state, ctx->dmr_pdu, ctx->pdu_len, ctx->databurst, 2); break;

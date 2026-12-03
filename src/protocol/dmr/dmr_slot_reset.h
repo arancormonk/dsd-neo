@@ -75,6 +75,9 @@ dmr_slot_reset_blocks(dsd_state* state, uint8_t slot) {
     state->data_header_sap[idx] = 0;
     state->data_dbsn_expected[idx] = 0;
     state->data_dbsn_have[idx] = 0;
+    state->data_retry[idx] = 0;
+    state->data_fragment[idx] = 0;
+    state->data_header_fsn[idx] = 0;
     DSD_SNPRINTF(state->dmr_lrrp_gps[idx], sizeof(state->dmr_lrrp_gps[idx]), "%s", "");
 }
 

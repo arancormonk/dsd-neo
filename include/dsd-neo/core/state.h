@@ -2455,9 +2455,20 @@ struct dsd_state {
     // CRC9 failed but which -F accepted as RAS. Block 0 is the header and only ever holds 0 or 1; blocks 1..127
     // follow it (Blocks to Follow is 7 bits, TS 102 361-1 table 9.34).
     uint8_t data_block_crc_valid[2][128];
-    // Confirmed data sequence tracking (DBSN expected per slot)
+    /* Confirmed data sequence tracking (TS 102 361-1 9.3.26). data_dbsn_have is 1 while the slot's packet is a first
+     * try (Full Message Flag 1), whose blocks carry DBSN 0 .. M-1 in order; data_dbsn_expected is then the zero-based
+     * data-block position of its next confirmed block, proprietary headers excluded. */
     uint8_t data_dbsn_expected[2];
     uint8_t data_dbsn_have[2];
+    /* What a standard data header said of the packet as a whole: data_retry is 1 for a subsequent attempt of a
+     * confirmed packet (Full Message Flag 0, TS 102 361-1 9.3.20; TS 102 361-3 table 6.5 for confirmed short data), which
+     * may carry any of its blocks; data_fragment is 1 for a confirmed (DPF 3) packet that is one fragment of a longer
+     * message (its Fragment Sequence Number, data_header_fsn, is not 1000, TS 102 361-1 table 9.38; only confirmed data
+     * is fragmented, 9.3.25).
+     * Neither is decoded as a whole message. */
+    uint8_t data_retry[2];
+    uint8_t data_fragment[2];
+    uint8_t data_header_fsn[2];
     char dmr_embedded_signalling
         [2][7]
         [48]; //embedded signalling 2 slots by 6 vc by 48 bits (replacing TS1SuperFrame.TimeSlotRawVoiceFrame.Sync structure)

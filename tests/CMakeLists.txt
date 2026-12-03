@@ -16775,6 +16775,22 @@ target_link_libraries(
 )
 add_test(NAME DMR_USBD_LIP_LRRP_CRC COMMAND dsd-neo_test_dmr_usbd_lip_lrrp_crc)
 
+# DMR confirmed packet data: DBSN positions, the Full Message Flag and fragments
+add_executable(
+    dsd-neo_test_dmr_confirmed_data
+    protocol/dmr/test_dmr_confirmed_data.c
+    test_support/dmr_bptc_test_encoder.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_confirmed_data
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_confirmed_data
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(NAME DMR_CONFIRMED_DATA COMMAND dsd-neo_test_dmr_confirmed_data)
+
 # DMR USBD LIP (#800 spec 2.13): a Poll Response only from an inbound (MS-sourced) sync, at either polarity, through the
 # real single-slot data path; the symbol reader is replaced by linker wraps.
 if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))

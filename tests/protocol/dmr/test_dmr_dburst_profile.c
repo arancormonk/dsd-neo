@@ -11,6 +11,8 @@
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/receive.h>
+#include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
@@ -53,6 +55,7 @@ static uint64_t g_notice_source;
 static char g_notice_text[128];
 static dmr_burst_origin g_capture_origin;
 static int g_reset_blocks_calls;
+static uint16_t g_crc9_value; // what the ComputeCrc9Bit() stub returns
 static uint32_t g_bptc_extract_errors;
 static uint8_t g_bptc_reserved[3];
 static uint8_t g_bptc_bits[96];
@@ -93,6 +96,7 @@ reset_handler_counters(void) {
     g_notice_text[0] = '\0';
     g_capture_origin = DMR_BURST_ORIGIN_UNKNOWN;
     g_reset_blocks_calls = 0;
+    g_crc9_value = 0;
     g_bptc_extract_errors = 0;
     DSD_MEMSET(g_bptc_reserved, 0, sizeof(g_bptc_reserved));
     DSD_MEMSET(g_bptc_bits, 0, sizeof(g_bptc_bits));
@@ -115,7 +119,7 @@ uint16_t
 ComputeCrc9Bit(const uint8_t* bits, uint32_t len) {
     (void)bits;
     (void)len;
-    return 0;
+    return g_crc9_value;
 }
 
 uint16_t
@@ -330,6 +334,25 @@ dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uin
     }
 }
 
+/* dmr_block.c's predicate without the assembler's admission checks (header binding, timing, pending proprietary header,
+   data type), which this fixture has no reception or packet for: the lane's confirmed first try is armed and tracked. */
+int
+dmr_confirmed_packet_armed(const dsd_state* state, uint8_t slot, uint8_t databurst) {
+    (void)databurst;
+    const uint8_t lane = slot & 1U;
+    return state->data_header_valid[lane] == 1U && state->data_conf_data[lane] == 1U
+           && state->data_dbsn_have[lane] != 0U;
+}
+
+/* The over-the-air slot of the lane, as the two-slot decoder names it (dmr_air_slot_prefix()). */
+void
+dsd_receive_identity_current(const dsd_state* state, int protocol, int slot, dsd_receive_identity* out) {
+    (void)state;
+    (void)protocol;
+    DSD_MEMSET(out, 0, sizeof(*out));
+    out->slot = (uint8_t)(slot + 1);
+}
+
 void
 dmr_reset_blocks(dsd_opts* opts, dsd_state* state) {
     (void)opts;
@@ -446,6 +469,7 @@ prepare_handler_state(dsd_opts* opts, dsd_state* state, uint8_t info[196], uint8
     state->data_p_head[1] = 1;
     state->data_conf_data[1] = conf_data;
     state->data_header_format[1] = header_format;
+    state->data_header_valid[1] = 1; // a packet is armed on the lane
     if (databurst == 0x0BU) {
         info[4] = 0;
     }
@@ -720,6 +744,8 @@ test_bptc_ras_and_usbd_services(void) {
     return rc;
 }
 
+/* TS 102 361-1 9.3.26: on a first try (data_dbsn_have) every confirmed block takes the next zero-based data position
+   (data_dbsn_expected); only one whose own CRC9 passed is checked against it. */
 static int
 test_confirmed_sequence_paths(void) {
     int rc = 0;
@@ -727,25 +753,192 @@ test_confirmed_sequence_paths(void) {
     static dsd_state state;
     uint8_t info[196];
 
+    // B2: a block whose CRC9 failed seeds no expected DBSN, under -F as under strict CRC: with no first try armed by a
+    // header, nothing is tracked.
     prepare_handler_state(&opts, &state, info, 0x07U, 1U, 1U, 0);
     state.data_block_counter[1] = 4U;
     write_confirmed_crc9_payload(g_bptc_bits, 12U, 0U);
     dmr_data_burst_handler(&opts, &state, info, 0x07U, NULL);
     rc |= expect_u8("r12c-crc-records-failure", state.data_block_crc_valid[1][4], 0U);
-    rc |= expect_u8("r12c-non-aggressive-seeds-dbsn", state.data_dbsn_have[1], 1U);
-    rc |= expect_u8("r12c-expected-dbsn", state.data_dbsn_expected[1], 13U);
-    rc |= expect_u8("r12c-dispatched-after-seed", (uint8_t)g_block_assembler_calls, 1U);
+    rc |= expect_u8("r12c-failed-block-seeds-nothing", state.data_dbsn_have[1], 0U);
+    rc |= expect_u8("r12c-failed-block-no-expected", state.data_dbsn_expected[1], 0U);
+    rc |= expect_u8("r12c-dispatched-untracked", (uint8_t)g_block_assembler_calls, 1U);
 
+    // On a first try a failed block takes its position (3) whatever DBSN it reads as, and the packet goes on.
+    prepare_handler_state(&opts, &state, info, 0x07U, 1U, 1U, 0);
+    state.data_dbsn_have[1] = 1U;
+    state.data_dbsn_expected[1] = 3U;
+    state.data_block_counter[1] = 4U;
+    write_confirmed_crc9_payload(g_bptc_bits, 12U, 0U);
+    dmr_data_burst_handler(&opts, &state, info, 0x07U, NULL);
+    rc |= expect_u8("r12c-failed-block-takes-position", state.data_dbsn_expected[1], 4U);
+    rc |= expect_u8("r12c-failed-block-dispatched", (uint8_t)g_block_assembler_calls, 1U);
+
+    // B3: a CRC9-good block at the wrong position drops its own slot's packet and nothing else: not the other slot's
+    // assembly, MBC, CACH fragments or Capacity Plus CSBK state (no dmr_reset_blocks()). Strict CRC and -F alike.
+    for (int relaxed = 0; relaxed <= 1; relaxed++) {
+        prepare_handler_state(&opts, &state, info, 0x0AU, 1U, 1U, 0);
+        dsd_opts_set_relaxed_crc(&opts, relaxed);
+        state.data_header_valid[1] = 1U;
+        state.data_dbsn_have[1] = 1U;
+        state.data_dbsn_expected[1] = 7U;
+        state.data_block_counter[1] = 8U;
+        state.data_header_valid[0] = 1U;
+        state.data_conf_data[0] = 1U;
+        state.data_block_counter[0] = 3U;
+        state.data_byte_ctr[0] = 20U;
+        state.dmr_pdu_sf[0][0] = 0x5AU;
+        state.dmr_mbc_armed[0] = 1U;
+        state.cap_plus_block_num[0] = 2U;
+        write_confirmed_crc9_payload(info, 5U, 0x10FU);
+        dmr_data_burst_handler(&opts, &state, info, 0x0AU, NULL);
+        rc |= expect_u8("full-confirmed-seq-no-global-reset", (uint8_t)g_reset_blocks_calls, 0U);
+        rc |= expect_u8("full-confirmed-seq-suppresses-dispatch", (uint8_t)g_block_assembler_calls, 0U);
+        rc |= expect_u8("full-confirmed-seq-disarms-slot", state.data_header_valid[1], 0U);
+        rc |= expect_u8("full-confirmed-seq-ends-confirmed", state.data_conf_data[1], 0U);
+        rc |= expect_u8("full-confirmed-seq-ends-sequence", state.data_dbsn_have[1], 0U);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-header", state.data_header_valid[0], 1U);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-conf", state.data_conf_data[0], 1U);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-counter", (uint8_t)state.data_block_counter[0], 3U);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-bytes", (uint8_t)state.data_byte_ctr[0], 20U);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-sf", state.dmr_pdu_sf[0][0], 0x5AU);
+        rc |= expect_u8("full-confirmed-seq-keeps-other-mbc", state.dmr_mbc_armed[0], 1U);
+        rc |= expect_u8("full-confirmed-seq-keeps-cap-plus", state.cap_plus_block_num[0], 2U);
+    }
+
+    // The same block at its position joins and moves the position on.
     prepare_handler_state(&opts, &state, info, 0x0AU, 1U, 1U, 0);
     opts.aggressive_framesync = 1;
     state.data_dbsn_have[1] = 1U;
-    state.data_dbsn_expected[1] = 7U;
-    state.data_block_counter[1] = 5U;
+    state.data_dbsn_expected[1] = 5U;
+    state.data_block_counter[1] = 6U;
     write_confirmed_crc9_payload(info, 5U, 0x10FU);
     dmr_data_burst_handler(&opts, &state, info, 0x0AU, NULL);
-    rc |= expect_u8("full-confirmed-crc-records-pass", state.data_block_crc_valid[1][5], 1U);
-    rc |= expect_u8("full-confirmed-seq-reset", (uint8_t)g_reset_blocks_calls, 1U);
-    rc |= expect_u8("full-confirmed-seq-suppresses-dispatch", (uint8_t)g_block_assembler_calls, 0U);
+    rc |= expect_u8("full-confirmed-in-position-dispatched", (uint8_t)g_block_assembler_calls, 1U);
+    rc |= expect_u8("full-confirmed-in-position-crc-records-pass", state.data_block_crc_valid[1][6], 1U);
+    rc |= expect_u8("full-confirmed-in-position-advances", state.data_dbsn_expected[1], 6U);
+
+    // No packet armed (a header with no blocks to follow, or one a later header disarmed): a stray CRC9-valid block at
+    // the wrong position drops nothing and moves no position.
+    prepare_handler_state(&opts, &state, info, 0x0AU, 1U, 1U, 0);
+    opts.aggressive_framesync = 1;
+    state.data_header_valid[1] = 0U;
+    state.data_dbsn_have[1] = 1U;
+    state.data_dbsn_expected[1] = 0U;
+    state.dmr_lrrp_source[1] = 24U;
+    write_confirmed_crc9_payload(info, 3U, 0x10FU);
+    dmr_data_burst_handler(&opts, &state, info, 0x0AU, NULL);
+    rc |= expect_u8("full-confirmed-disarmed-no-drop", state.data_dbsn_have[1], 1U);
+    rc |= expect_u8("full-confirmed-disarmed-keeps-source", (uint8_t)state.dmr_lrrp_source[1], 24U);
+    rc |= expect_u8("full-confirmed-disarmed-no-position", state.data_dbsn_expected[1], 0U);
+
+    // A subsequent attempt (F 0: no sequence armed) may carry any DBSN.
+    prepare_handler_state(&opts, &state, info, 0x0AU, 1U, 1U, 0);
+    opts.aggressive_framesync = 1;
+    state.data_block_counter[1] = 1U;
+    write_confirmed_crc9_payload(info, 5U, 0x10FU);
+    dmr_data_burst_handler(&opts, &state, info, 0x0AU, NULL);
+    rc |= expect_u8("full-confirmed-retry-dispatched", (uint8_t)g_block_assembler_calls, 1U);
+    rc |= expect_u8("full-confirmed-retry-untracked", state.data_dbsn_have[1], 0U);
+    return rc;
+}
+
+/* B8: the rate-3/4 candidate selection prefers the DBSN of the block's data position, the same one the sequence check
+   uses: after good block 0 and a failed block 1 it is 2, not the stale 1. CRC9 validity keeps priority, and a
+   subsequent attempt (F 0) has no position to prefer. */
+static int
+test_trellis_position_preference(void) {
+    int rc = 0;
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    uint8_t info[196];
+    uint8_t reliab[98];
+
+    prepare_handler_state(opts, state, info, 0x08U, 1U, 1U, 0);
+    opts->aggressive_framesync = 1;
+    state->data_dbsn_have[1] = 1U;
+    DSD_MEMSET(reliab, 7, sizeof(reliab));
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 0U, 0x1FFU);
+    g_r34_soft_status = -1;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-position-0-joins", (uint8_t)g_block_assembler_calls, 1U);
+
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 1U, 0U);
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-failed-block-joins", (uint8_t)g_block_assembler_calls, 2U);
+    rc |= expect_u8("r34c-failed-block-takes-position", state->data_dbsn_expected[1], 2U);
+
+    // Two CRC9-valid candidates: DBSN 1 with the better metric, DBSN 2 (the position) with the worse.
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 1U, 0x1FFU);
+    g_r34_hard_bytes[2] = 0xE1U;
+    g_r34_hard_metric = 1;
+    write_confirmed_crc9_bytes(g_r34_soft_bytes, 2U, 0x1FFU);
+    g_r34_soft_bytes[2] = 0xE2U;
+    g_r34_soft_metric = 50;
+    g_r34_soft_status = 0;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-prefers-position", g_block_assembler_last_bytes[0], 0xE2U);
+    rc |= expect_u8("r34c-position-2-joins", (uint8_t)g_block_assembler_calls, 3U);
+    rc |= expect_u8("r34c-position-3-next", state->data_dbsn_expected[1], 3U);
+
+    // F 0: a retry's DBSN 1, then two CRC9-valid candidates, DBSN 2 (the next serial) with the worse metric and DBSN 7
+    // with the better: there is no position to prefer, so the lower metric wins.
+    prepare_handler_state(opts, state, info, 0x08U, 1U, 1U, 0);
+    opts->aggressive_framesync = 1;
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 1U, 0x1FFU);
+    g_r34_soft_status = -1;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 7U, 0x1FFU);
+    g_r34_hard_bytes[2] = 0xE1U;
+    g_r34_hard_metric = 1;
+    write_confirmed_crc9_bytes(g_r34_soft_bytes, 2U, 0x1FFU);
+    g_r34_soft_bytes[2] = 0xE2U;
+    g_r34_soft_metric = 50;
+    g_r34_soft_status = 0;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-retry-lowest-metric", g_block_assembler_last_bytes[0], 0xE1U);
+
+    // A disarmed packet (an MBC header or a later header took the lane) keeps no position to prefer, whatever its
+    // stale expected DBSN says: of two CRC9-valid candidates the lower metric wins.
+    prepare_handler_state(opts, state, info, 0x08U, 1U, 1U, 0);
+    opts->aggressive_framesync = 1;
+    state->data_header_valid[1] = 0U;
+    state->data_dbsn_have[1] = 1U;
+    state->data_dbsn_expected[1] = 2U;
+    write_confirmed_crc9_bytes(g_r34_hard_bytes, 7U, 0x1FFU);
+    g_r34_hard_bytes[2] = 0xE1U;
+    g_r34_hard_metric = 1;
+    write_confirmed_crc9_bytes(g_r34_soft_bytes, 2U, 0x1FFU);
+    g_r34_soft_bytes[2] = 0xE2U;
+    g_r34_soft_metric = 50;
+    g_r34_soft_status = 0;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-disarmed-lowest-metric", g_block_assembler_last_bytes[0], 0xE1U);
+
+    // No decoder gave a candidate: the zeroed block is no decode, so its CRC9 (here made to match) neither passes nor
+    // is DBSN evidence: DBSN 0 at position 5 drops nothing, and the block takes its position with a failed verdict.
+    prepare_handler_state(opts, state, info, 0x08U, 1U, 1U, 0);
+    opts->aggressive_framesync = 1;
+    state->data_dbsn_have[1] = 1U;
+    state->data_dbsn_expected[1] = 5U;
+    state->data_block_counter[1] = 6U;
+    state->data_block_crc_valid[1][6] = 1U;
+    g_r34_hard_status = -1;
+    g_r34_soft_status = -1;
+    g_r34_list_status = -1;
+    g_crc9_value = 0x1FFU;
+    dmr_data_burst_handler(opts, state, info, 0x08U, reliab);
+    rc |= expect_u8("r34c-no-candidate-dispatched", (uint8_t)g_block_assembler_calls, 1U);
+    rc |= expect_u8("r34c-no-candidate-no-drop", state->data_dbsn_have[1], 1U);
+    rc |= expect_u8("r34c-no-candidate-takes-position", state->data_dbsn_expected[1], 6U);
+    rc |= expect_u8("r34c-no-candidate-verdict-failed", state->data_block_crc_valid[1][6], 0U);
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -814,8 +1007,12 @@ test_trellis_candidate_and_fallback_paths(void) {
     g_r34_soft_bytes[2] = 0xD2U;
     g_r34_soft_metric = 200;
     dmr_data_burst_handler(&opts, &state, info, 0x08U, reliab);
-    rc |= expect_u8("r34c-crc-valid-outranks-expected-dbsn", g_block_assembler_last_bytes[0], 0xD2U);
-    rc |= expect_u8("r34c-nonexpected-valid-crc-recorded", state.data_block_crc_valid[1][8], 1U);
+    // CRC9 validity outranks the position's DBSN: the valid candidate is chosen, and since it carries DBSN 3 at data
+    // position 9 it is evidence that the block is not this packet's, so the packet is dropped (the failed candidate
+    // with the expected DBSN would have joined).
+    rc |= expect_u8("r34c-crc-valid-outranks-expected-dbsn", (uint8_t)g_block_assembler_calls, 0U);
+    rc |= expect_u8("r34c-nonexpected-valid-crc-drops-packet", state.data_dbsn_have[1], 0U);
+    rc |= expect_u8("r34c-nonexpected-valid-crc-ends-confirmed", state.data_conf_data[1], 0U);
     return rc;
 }
 
@@ -1039,6 +1236,7 @@ main(void) {
     rc |= test_handler_additional_dispatch_paths();
     rc |= test_bptc_ras_and_usbd_services();
     rc |= test_confirmed_sequence_paths();
+    rc |= test_trellis_position_preference();
     rc |= test_trellis_candidate_and_fallback_paths();
     rc |= test_console_dumps_use_real_newlines();
     rc |= test_dsp_structured_output_records_are_line_separated();
