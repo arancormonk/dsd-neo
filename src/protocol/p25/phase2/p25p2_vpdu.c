@@ -879,6 +879,30 @@ p25p2_vpdu_harris_report_ctx(const p25p2_vpdu_ctx* ctx, dsd_gps_report_ctx* out)
     }
 }
 
+/* A data grant's channel frequency. A MAC whose CRC failed (-F) still resolves it for the follow -F documents, but
+   teaches the channel map no row. */
+static long int
+p25p2_vpdu_data_grant_freq(const p25p2_vpdu_ctx* ctx, int channel) {
+    return ctx->crc_ok ? process_channel_to_freq(ctx->opts, ctx->state, channel)
+                       : process_channel_to_freq_unlearned(ctx->opts, ctx->state, channel, NULL);
+}
+
+/* With trunking off, a data grant naming the target of a call active on this carrier: its data channel's frequency for
+   display only (p25_vc_freq[]). It is no voice call's channel, so it is not kept with the target for a voice call's
+   publication (p25_conventional_grant_note()): a data grant to a radio whose ID equals an active talkgroup's would
+   otherwise give that voice call the data channel. */
+static void
+p25p2_vpdu_update_data_playback_if_match(const dsd_opts* opts, dsd_state* state, int target, long int freq) {
+    if (!opts || opts->trunk_enable != 0 || !p25p2_vpdu_active_target_matches(state, (uint64_t)(uint32_t)target)) {
+        return;
+    }
+    if (DSD_SYNC_IS_P25P1(state->synctype)) {
+        state->p25_vc_freq[0] = freq;
+    } else {
+        state->p25_vc_freq[0] = state->p25_vc_freq[1] = freq;
+    }
+}
+
 static void
 p25p2_vpdu_update_playback_if_match(const dsd_opts* opts, dsd_state* state, int group, long int freq) {
     if (!opts || opts->trunk_enable != 0) {
@@ -2089,11 +2113,12 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
 
         p25p2_vpdu_print_target_label(state, DSD_CALL_KIND_DATA, (uint32_t)target);
 
-        long int freq = process_channel_to_freq(opts, state, channelt);
+        long int freq = p25p2_vpdu_data_grant_freq(ctx, channelt);
 
-        /* The activity row for the UI: only from a MAC whose CRC passed (a failed one -F let through still drives the
-           follow below, with its identity unchecked). Its service metadata is the DSO's E, P, D and M bits, which
-           mean what they mean in Service Options (TIA-102.AABC-D §2.3.12); the NSAPI bits are not a priority. */
+        /* The activity row and the trunking-off playback frequency are for the UI: only from a MAC whose CRC passed (a
+           failed one -F let through still drives the follow below, with its identity unchecked). The row's service
+           metadata is the DSO's E, P, D and M bits, which mean what they mean in Service Options (TIA-102.AABC-D
+           §2.3.12); the NSAPI bits are not a priority. */
         if (ctx->crc_ok) {
             char suf_dat[32];
             p25_format_chan_suffix(state, (uint16_t)channelt, -1, suf_dat, sizeof suf_dat);
@@ -2111,17 +2136,8 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
                                    P25_SM_GRANT_PROVENANCE_ASSIGNMENT, policy_encrypted, /*policy_data*/ 1, dispatch,
                                    0);
         }
-        if (opts->trunk_enable == 0) {
-            if (p25p2_vpdu_active_target_matches(state, (uint64_t)(uint32_t)target)) {
-                //P1 FDMA
-                if (DSD_SYNC_IS_P25P1(state->synctype)) {
-                    state->p25_vc_freq[0] = freq;
-                }
-                //P2 TDMA
-                else {
-                    state->p25_vc_freq[0] = state->p25_vc_freq[1] = freq;
-                }
-            }
+        if (ctx->crc_ok) {
+            p25p2_vpdu_update_data_playback_if_match(opts, state, target, freq);
         }
     }
 
@@ -5582,7 +5598,7 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
     int channel = p25p2_vpdu_u16(ctx->mac, 5 + ctx->len_a);
     int target = p25p2_vpdu_u24(ctx->mac, 7 + ctx->len_a);
     int source = (opcode == 0xAC) ? p25p2_vpdu_u24(ctx->mac, 10 + ctx->len_a) : 0;
-    long int freq = process_channel_to_freq(opts, state, channel);
+    long int freq = p25p2_vpdu_data_grant_freq(ctx, channel);
     char suffix[32];
 
     DSD_FPRINTF(stderr, "\n L3Harris %s Data Channel Grant", opcode == 0xAC ? "Unit-to-Unit" : "Private");
@@ -5591,12 +5607,13 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
         DSD_FPRINTF(stderr, " Source [%d]", source);
     }
 
+    /* As the SNDCP data grant: the activity row and the playback frequency only from a MAC whose CRC passed. */
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suffix, sizeof suffix);
-    if (source != 0) {
+    if (ctx->crc_ok && source != 0) {
         p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, (uint64_t)source,
                                      (uint16_t)channel, freq, 0U, "Harris Data Ch: %04X%s TGT: %d SRC: %d; ", channel,
                                      suffix, target, source);
-    } else {
+    } else if (ctx->crc_ok) {
         p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, 0U, (uint16_t)channel, freq, 0U,
                                      "Harris Data Ch: %04X%s TGT: %d; ", channel, suffix, target);
     }
@@ -5607,7 +5624,9 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
         p25p2_mac_handle_indiv(ctx, channel, P25_SM_SVC_UNKNOWN, target, source, P25_SM_GRANT_PROVENANCE_ASSIGNMENT,
                                policy_encrypted, /*policy_data*/ 1, dispatch, 0);
     }
-    p25p2_vpdu_update_playback_if_match(opts, state, target, freq);
+    if (ctx->crc_ok) {
+        p25p2_vpdu_update_playback_if_match(opts, state, target, freq);
+    }
 }
 
 static void

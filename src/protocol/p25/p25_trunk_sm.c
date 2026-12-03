@@ -3593,7 +3593,10 @@ p25_grant_prepare_route(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, con
         return 0;
     }
     DSD_MEMSET(out, 0, sizeof(*out));
-    out->freq = process_channel_to_freq_trace(opts, state, ev->channel, &freq_trace);
+    /* A grant none of whose fields passed a check (a Phase 2 MAC -F let through) is still followed, but teaches the
+       channel map no row. */
+    out->freq = ev->identity_checked != 0U ? process_channel_to_freq_trace(opts, state, ev->channel, &freq_trace)
+                                           : process_channel_to_freq_unlearned(opts, state, ev->channel, &freq_trace);
     p25_grant_log_freq(opts, state, ctx, ev, out->freq, &freq_trace);
     if (out->freq == 0) {
         sm_log(opts, state, "grant-no-freq");
@@ -3779,7 +3782,8 @@ p25_grant_preempt_only_candidate(const p25_sm_ctx_t* ctx, const dsd_opts* opts, 
     if (ctx->state != P25_SM_TUNED || ctx->vc_freq_hz == 0) {
         return 0;
     }
-    const long freq = process_channel_to_freq(opts, state, ev->channel);
+    const long freq = ev->identity_checked != 0U ? process_channel_to_freq(opts, state, ev->channel)
+                                                 : process_channel_to_freq_unlearned(opts, state, ev->channel, NULL);
     if (freq == 0 || freq == ctx->vc_freq_hz) {
         return 0;
     }

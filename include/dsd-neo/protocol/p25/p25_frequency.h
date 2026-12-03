@@ -42,6 +42,13 @@ typedef struct {
 
 long int process_channel_to_freq(const dsd_opts* opts, dsd_state* state, int channel);
 long int process_channel_to_freq_trace(const dsd_opts* opts, dsd_state* state, int channel, p25_freq_trace_t* trace);
+/**
+ * process_channel_to_freq_trace() that learns no channel map row (@p trace may be NULL): for a channel named by a
+ * message whose check failed (a Phase 2 MAC -F let through), which may still be followed but must not teach the map. A
+ * row already learned is used.
+ */
+long int process_channel_to_freq_unlearned(const dsd_opts* opts, dsd_state* state, int channel,
+                                           p25_freq_trace_t* trace);
 long int nxdn_channel_to_frequency(dsd_opts* opts, dsd_state* state, uint16_t channel);
 long int nxdn_channel_to_frequency_quiet(dsd_state* state, uint16_t channel);
 /**

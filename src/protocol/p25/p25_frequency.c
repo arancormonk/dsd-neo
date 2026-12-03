@@ -238,8 +238,10 @@ p25_freq_trace_set_computed(p25_freq_trace_t* trace, const dsd_state* state, int
     }
 }
 
+/* @p learn 0 resolves without writing the channel map row (process_channel_to_freq_unlearned()). */
 static long int
-p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, int mode, p25_freq_trace_t* trace) {
+p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, int mode, int learn,
+                         p25_freq_trace_t* trace) {
     p25_freq_trace_init(trace, channel);
     if (!state) {
         p25_freq_trace_set_source(trace, "invalid-state");
@@ -328,7 +330,7 @@ p25_channel_to_freq_impl(const dsd_opts* opts, dsd_state* state, int channel, in
         DSD_FPRINTF(stderr, " (base5=%lldHz spac125=%lldHz denom=%d step=%d)", base * 5LL, spac * 125LL, denom, step);
     }
     /* freq is in 1..DSD_TRUNK_FREQ_MAX_HZ here (checked above), so only an ambiguous IDEN slot keeps it uncached. */
-    if (!ambiguous) {
+    if (!ambiguous && learn) {
         dsd_state_set_trunk_chan_freq(state, chan16, freq);
     }
     return freq;
@@ -358,12 +360,17 @@ p25_promote_iden_if_site_match(const dsd_state* state, p25_iden_entry_t* entry, 
 // - channel types and slots-per-carrier follow the observed TDMA channel type mapping.
 long int
 process_channel_to_freq(const dsd_opts* opts, dsd_state* state, int channel) {
-    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, NULL);
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 1, NULL);
 }
 
 long int
 process_channel_to_freq_trace(const dsd_opts* opts, dsd_state* state, int channel, p25_freq_trace_t* trace) {
-    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, trace);
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 1, trace);
+}
+
+long int
+process_channel_to_freq_unlearned(const dsd_opts* opts, dsd_state* state, int channel, p25_freq_trace_t* trace) {
+    return p25_channel_to_freq_impl(opts, state, channel, P25_FREQ_MODE_AUTO, 0, trace);
 }
 
 // Format the suffix printed after a four-hex-digit P25 channel ("Active Ch: 2A46%s").

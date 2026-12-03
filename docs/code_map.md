@@ -16539,7 +16539,14 @@ Private per-protocol modules worth knowing about:
   a new epoch or a new crypto classification; a message that omits the field (0 or absent) leaves the field and its
   flag as they are; a message naming a different value replaces the field and its flag takes that message's verdict;
   a new call epoch, a release or a reset clears all three. A failed check never sets a flag, and a field inherited
-  from an earlier assignment keeps that assignment's flag. Every site that sets or confirms identity applies it
+  from an earlier assignment keeps that assignment's flag. A grant with no flag set (a Phase 2 MAC `-F` let through, a
+  link control only a soft-decision retry recovered) is still followed, but the state machine resolves its channel
+  through `process_channel_to_freq_unlearned()` (`p25_grant_prepare_route()`), so its own lookup teaches the channel
+  map no row. That covers the state machine's lookup only: a handler that resolved the channel before handing the grant
+  on (a Phase 2 voice grant under `-F`, `p25p2_vpdu_iter_block_04()`) may have learned the row already. The data
+  grants' handlers (SNDCP 0x54, L3Harris 0xA0/0xAC) resolve a failed MAC's channel unlearned too, so an unchecked data
+  grant teaches no row end to end, and they publish their activity row and, with trunking off, the playback frequency
+  only from a MAC whose CRC passed. Every site that sets or confirms identity applies it
   through `p25_sm_identity_claim` (only the fields the message itself named): new grants (`p25_grant_store_slot_context`,
   a new assignment), duplicate grants (`p25_grant_duplicate_apply_identity()` → `p25_slot_apply_identity_claim()`: a
   repeat matched on the same carrier, slot and talkgroup that names another talker, or one matched on an FDMA carrier

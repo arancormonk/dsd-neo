@@ -22,6 +22,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/enc_lockout.h"
 #include "dsd-neo/core/opts_fwd.h"
@@ -990,26 +991,30 @@ test_sndcp_data_grant_protected_bit_policy(void) {
         int dso;
         int followed;
     } cases[] = {
-        {0, 0x00, 1}, // clear data, encrypted tuning off
-        {0, 0x12, 1}, // packet, NSAPI 2: still clear
-        {0, 0x40, 0}, // protected, encrypted tuning off
-        {0, 0xD2, 0}, // emergency protected packet
-        {1, 0x00, 1}, {1, 0x40, 1},
+        {0, 0x00, 1},                             // clear data, encrypted tuning off
+        {0, 0x12, 1},                             // packet, NSAPI 2: still clear
+        {0, 0x40, 0},                             // protected, encrypted tuning off
+        {0, 0xD2, 0},                             // emergency protected packet
+        {1, 0x00, 1}, {1, 0x40, 1}, {1, 0xC0, 1}, // emergency protected: the row carries both
     };
 
     int rc = 0;
     for (int via = 0; via < 2; via++) {
         for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-            static dsd_opts opts;
-            static dsd_state state;
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+            if (opts == NULL || state == NULL) {
+                free(state);
+                free(opts);
+                return 1;
+            }
             char tag[96];
-            DSD_MEMSET(&opts, 0, sizeof opts);
-            opts.trunk_enable = 1;
-            opts.trunk_tune_group_calls = 1;
-            opts.trunk_tune_private_calls = 1;
-            opts.trunk_tune_data_calls = 1;
-            opts.trunk_tune_enc_calls = cases[i].enc_calls;
-            run_sndcp_data_grant(&opts, &state, cases[i].dso, via, 1);
+            opts->trunk_enable = 1;
+            opts->trunk_tune_group_calls = 1;
+            opts->trunk_tune_private_calls = 1;
+            opts->trunk_tune_data_calls = 1;
+            opts->trunk_tune_enc_calls = cases[i].enc_calls;
+            run_sndcp_data_grant(opts, state, cases[i].dso, via, 1);
             const p25_sm_ctx_t* sm = p25_sm_get_ctx();
             DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 enc_calls=%d dso=%02X followed", via ? "p1 0x14" : "p2",
                          cases[i].enc_calls, cases[i].dso);
@@ -1022,12 +1027,14 @@ test_sndcp_data_grant_protected_bit_policy(void) {
                 rc |= expect_eq_long(tag, sm->slots[0].dst, 0x030405);
             }
             /* The activity row carries the DSO's E/P/D/M bits as its service options, never its NSAPI. */
-            const dsd_recent_activity_entry* recent = recent_activity(&state, 0U);
+            const dsd_recent_activity_entry* recent = recent_activity(state, 0U);
             DSD_SNPRINTF(tag, sizeof tag, "%s 0x54 dso=%02X activity", via ? "p1 0x14" : "p2", cases[i].dso);
             rc |= expect_contains(tag, recent ? recent->notice : "", "Active Data Ch: 100A");
             rc |= expect_eq_long(tag, recent ? recent->observation.service_options : -1, cases[i].dso & 0xF0);
             rc |= expect_eq_long(tag, recent ? recent->observation.emergency : -1, (cases[i].dso & 0x80) ? 1 : 0);
-            dsd_state_ext_free_all(&state);
+            dsd_state_ext_free_all(state);
+            free(state);
+            free(opts);
         }
     }
     return rc;
@@ -1037,23 +1044,32 @@ test_sndcp_data_grant_protected_bit_policy(void) {
    publishes no activity row for the UI. */
 static int
 test_sndcp_data_grant_failed_crc_publishes_no_activity(void) {
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (opts == NULL || state == NULL) {
+        free(state);
+        free(opts);
+        return 1;
+    }
     int rc = 0;
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    opts.trunk_enable = 1;
-    opts.trunk_tune_private_calls = 1;
-    opts.trunk_tune_data_calls = 1;
-    opts.trunk_tune_enc_calls = 1;
-    run_sndcp_data_grant(&opts, &state, 0x10, 0, 0);
+    opts->trunk_enable = 1;
+    opts->trunk_tune_private_calls = 1;
+    opts->trunk_tune_data_calls = 1;
+    opts->trunk_tune_enc_calls = 1;
+    run_sndcp_data_grant(opts, state, 0x10, 0, 0);
     rc |= expect_eq_long("failed-crc 0x54 still followed", p25_sm_get_ctx()->grant_count, 1);
-    const dsd_recent_activity_entry* recent = recent_activity(&state, 0U);
+    rc |= expect_eq_long("failed-crc 0x54 identity unchecked", p25_sm_get_ctx()->slots[0].identity_checked, 0);
+    rc |= expect_eq_long("failed-crc 0x54 learns no channel row", state->trunk_chan_map[0x100A], 0);
+    const dsd_recent_activity_entry* recent = recent_activity(state, 0U);
     rc |= expect_true("failed-crc 0x54 no activity row", recent == NULL || recent->notice[0] == '\0');
-    dsd_state_ext_free_all(&state);
+    dsd_state_ext_free_all(state);
 
-    run_sndcp_data_grant(&opts, &state, 0x10, 0, 1);
-    rc |= expect_contains("checked 0x54 activity row", recent_notice(&state, 0U), "Active Data Ch: 100A");
-    dsd_state_ext_free_all(&state);
+    run_sndcp_data_grant(opts, state, 0x10, 0, 1);
+    rc |= expect_true("checked 0x54 identity checked", p25_sm_get_ctx()->slots[0].identity_checked != 0);
+    rc |= expect_contains("checked 0x54 activity row", recent_notice(state, 0U), "Active Data Ch: 100A");
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -3106,7 +3122,16 @@ main(void) {
         MAC[8] = 0x04;
         MAC[9] = 0x05; // target
 
+        /* A MAC whose CRC failed (-F) leaves the playback frequency, the channel map and the activity as they were. */
+        state.p25_vc_freq[0] = state.p25_vc_freq[1] = 852000000;
+        process_MAC_VPDU_crc(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC, 0);
+        rc |= expect_eq_long("0x54 failed-crc keeps vc0", state.p25_vc_freq[0], 852000000);
+        rc |= expect_eq_long("0x54 failed-crc keeps vc1", state.p25_vc_freq[1], 852000000);
+        rc |= expect_eq_long("0x54 failed-crc learns no channel row", state.trunk_chan_map[0x100A], 0);
+        rc |= expect_not_contains("0x54 failed-crc no activity", recent_notice(&state, 0U), "Active Data Ch");
+
         process_MAC_VPDU(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC);
+        rc |= expect_eq_long("0x54 checked learns the channel row", state.trunk_chan_map[0x100A], 851125000);
         rc |= expect_contains("0x54 data active", recent_notice(&state, 0U), "Active Data Ch: 100A");
         rc |= expect_contains("0x54 data target", recent_notice(&state, 0U), "TGT: 197637");
         rc |= expect_eq_long("0x54 data vc0", state.p25_vc_freq[0], 851125000);
@@ -3114,6 +3139,10 @@ main(void) {
         dsd_call_snapshot voice_after = {0};
         (void)copy_call(&state, 0U, &voice_after);
         rc |= expect_eq_long("0x54 data preserves voice epoch", (long)voice_after.epoch, (long)voice_before.epoch);
+        /* A data grant's channel is for display: it is not kept as the frequency of the voice call that has the same
+           target (p25_conventional_grant_note()). */
+        rc |= expect_eq_long("0x54 data keeps no voice-call frequency",
+                             (long)p25_conventional_grant_frequency(&state, 0, 0x030405U), 0);
     }
 
     // Case T: L3Harris private data grants use vendor MFID 0xA4 offsets.
@@ -3147,6 +3176,12 @@ main(void) {
         MAC[7] = 0x03;
         MAC[8] = 0x04;
         MAC[9] = 0x05; // target
+
+        /* As the SNDCP grant: a failed CRC (-F) changes no playback frequency, channel row or activity. */
+        process_MAC_VPDU_crc(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC, 0);
+        rc |= expect_eq_long("Harris A0 failed-crc no vc0", state.p25_vc_freq[0], 0);
+        rc |= expect_eq_long("Harris A0 failed-crc learns no channel row", state.trunk_chan_map[0x100A], 0);
+        rc |= expect_not_contains("Harris A0 failed-crc no activity", recent_notice(&state, 0U), "Harris Data Ch");
 
         process_MAC_VPDU(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC);
         rc |= expect_contains("Harris A0 active", recent_notice(&state, 0U), "Harris Data Ch: 100A");
@@ -3192,6 +3227,18 @@ main(void) {
         MAC[10] = 0x98;
         MAC[11] = 0x04;
         MAC[12] = 0x18; // source
+
+        /* A failed CRC (-F) publishes no row, the one naming both radios included, and changes no playback frequency
+           or channel row. */
+        const char* const notice_before = recent_notice(&state, 0U);
+        char row_before[DSD_RECENT_ACTIVITY_TEXT_SIZE];
+        DSD_SNPRINTF(row_before, sizeof row_before, "%s", notice_before);
+        process_MAC_VPDU_crc(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC, 0);
+        rc |= expect_true("Harris AC failed-crc leaves the activity row",
+                          strcmp(recent_notice(&state, 0U), row_before) == 0);
+        rc |= expect_not_contains("Harris AC failed-crc no activity", recent_notice(&state, 0U), "Harris Data Ch");
+        rc |= expect_eq_long("Harris AC failed-crc no vc0", state.p25_vc_freq[0], 0);
+        rc |= expect_eq_long("Harris AC failed-crc learns no channel row", state.trunk_chan_map[0x100A], 0);
 
         process_MAC_VPDU(&opts, &state, 0, P25_MAC_PDU_ACTIVE, MAC);
         rc |= expect_contains("Harris AC active", recent_notice(&state, 0U), "Harris Data Ch: 100A");
