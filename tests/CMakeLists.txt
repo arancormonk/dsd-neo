@@ -10209,6 +10209,12 @@ add_test(NAME ENGINE_RIGCTL_RETUNE COMMAND dsd-neo_test_engine_rigctl_retune)
 add_executable(
     dsd-neo_test_engine_no_carrier_reset
     engine/test_engine_no_carrier_reset.c
+    engine/test_engine_no_carrier_reset_fixture.c
+    engine/test_engine_no_carrier_reset_part1.c
+    engine/test_engine_no_carrier_reset_part2.c
+    engine/test_engine_no_carrier_reset_part3.c
+    engine/test_engine_no_carrier_reset_part4.c
+    engine/test_engine_no_carrier_reset_part5.c
 )
 target_include_directories(
     dsd-neo_test_engine_no_carrier_reset
