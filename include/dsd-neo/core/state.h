@@ -2422,6 +2422,13 @@ struct dsd_state {
      * UDT's (TS 102 361-1 8.2.2.5) and a confirmed response's C_RDATA (TS 102 361-3 5.4.1.3) are rate 1/2 from the
      * first. Cleared with the header that starts a packet. */
     uint8_t data_block_type[2];
+    /* The proprietary headers (DPF 15, P_HEAD) admitted to the packet being assembled on the slot: how many (each takes
+     * one Blocks to Follow entry, TS 102 361-1 9.3.21), which kinds (dmr_block.c's DMR_DATA_EXT_* bits), and whether
+     * the first header announced one (SAP 9, TS 102 361-1 8.2.1.4) that has not come yet. data_header_format keeps the
+     * first header's format throughout. Cleared with the header that starts a packet. */
+    uint8_t data_ext_count[2];
+    uint8_t data_ext_kinds[2];
+    uint8_t data_ext_pending[2];
     /* 1 while the slot's last burst was an MBC header or one of its continuations: only then does a continuation join
      * that MBC. Any other burst on the slot, a sync loss or a retune (dmr_reset_blocks()) disarms it. */
     uint8_t dmr_mbc_armed[2];

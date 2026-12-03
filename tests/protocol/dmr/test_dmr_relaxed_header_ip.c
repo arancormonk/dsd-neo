@@ -21,6 +21,7 @@
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dmr_abs_params.h"
 #include "dmr_ars.h"
@@ -842,6 +843,8 @@ run_type1_pdu_for_sap(uint8_t sap, const uint8_t block[12]) {
     state.data_header_blocks[0] = 1;
     state.data_header_format[0] = 2;
     state.data_header_sap[0] = sap;
+    // An MNIS payload is one an admitted Motorola MNIS header (DPF 15, SAP 1) opened: SAP 1 stands for that here.
+    state.data_p_head[0] = (uint8_t)(sap == 1U);
     state.data_block_counter[0] = 1;
     reset_datacall_spy();
 
@@ -898,6 +901,8 @@ run_type1_mnis_pdu_captured(const uint8_t pdu[24], uint8_t poc, const char* cap_
     state.data_block_counter[0] = 2;
     state.data_header_format[0] = 2;
     state.data_header_sap[0] = 1;
+    // Behind its admitted Motorola MNIS header (DPF 15, SAP 1), as every MNIS payload is decoded.
+    state.data_p_head[0] = 1;
     state.data_block_poc[0] = poc;
 
     DSD_MEMCPY(state.dmr_pdu_sf[0], pdu, 12);
@@ -1240,12 +1245,13 @@ test_type1_mnis_locn_length_is_not_offset_adjusted(void) {
     }
 
     // 24 octets assembled, the payload starts at +7, the CRC32 trailer is 4 and there are no pad
-    // octets, so all 13 remaining octets are readable. The old code handed over 1. The report's text prints under its
-    // own label (issue #800, D10), never as a "UTF8 Text" dump.
+    // octets. The admitted MNIS header's opcode 0x02 selects Motorola's compressed span, which leaves the octet just
+    // before the CRC32 out (dmr_block_type1_checked_len()), so 12 octets are readable. The old code handed over 1. The
+    // report's text prints under its own label (issue #800, D10), never as a "UTF8 Text" dump.
     const char* text = strstr(printed, "\n LOCN Text: ");
-    if (text == NULL || strncmp(text + strlen("\n LOCN Text: "), "ABCDEFGHIJKLM", 13U) != 0
-        || text[strlen("\n LOCN Text: ") + 13U] == '^') {
-        DSD_FPRINTF(stderr, "mnis-locn-len: expected the 13 octet report text from the +7 payload offset\n");
+    if (text == NULL || strncmp(text + strlen("\n LOCN Text: "), "ABCDEFGHIJKL", 12U) != 0
+        || text[strlen("\n LOCN Text: ") + 12U] == 'M') {
+        DSD_FPRINTF(stderr, "mnis-locn-len: expected the 12 octet report text from the +7 payload offset\n");
         rc = 1;
     }
     if (g_utf8_calls != 0U) {
@@ -2116,15 +2122,19 @@ test_short_data_raw_padding_and_packet_poc_isolation(void) {
 
     DSD_MEMSET(bits, 0, sizeof(bits));
     set_bits(bits, 4, 3U, 4);  // DPF=3 packet data
+    set_bits(bits, 8, 4U, 4);  // SAP=4, IP based: it may take a proprietary header (TS 102 361-3 5.4.1)
     set_bits(bits, 12, 6U, 4); // POC
-    set_bits(bits, 65, 1U, 7);
+    set_bits(bits, 65, 2U, 7); // BF 2: the proprietary header and one block
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_block_poc[0] == 6U);
 
+    // The proprietary header is admitted (one burst on, TS 102 361-1 4.2) and keeps the packet's POC.
+    state.symbol_clock += 288U;
     DSD_MEMSET(bits, 0, sizeof(bits));
     set_bits(bits, 4, 15U, 4); // DPF=15 proprietary extension
     set_bits(bits, 8, 0x77U, 8);
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
+    assert(state.data_header_valid[0] == 1U);
     assert(state.data_block_poc[0] == 6U);
 
     DSD_MEMSET(bits, 0, sizeof(bits));
@@ -2300,10 +2310,11 @@ test_fresh_header_drops_interrupted_packet_state(void) {
         }
 
         // MNIS packet (standard header + Motorola P_HEAD with SAP 1) cut off, then an ordinary confirmed
-        // packet: its CRC9 verdicts must be counted from block 1.
+        // packet: its CRC9 verdicts must be counted from block 1. The standard header's SAP 9 (proprietary packet
+        // data) announces the P_HEAD (TS 102 361-1 8.2.1.4), as on the captured MNIS packets.
         DSD_MEMSET(&state, 0, sizeof(state));
         state.currentslot = slot;
-        build_data_header_bits(bits, 2U, 1U, 3U, 0U);
+        build_data_header_bits(bits, 2U, 9U, 3U, 0U);
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         DSD_MEMSET(bits, 0, sizeof(bits));
         set_bits(bits, 0, 1U, 4);
@@ -2406,6 +2417,44 @@ test_header_only_formats_disarm_the_assembler(void) {
     return rc;
 }
 
+/* TS 102 361-3 table 6.5: confirmed short data (A = 1) confirms the whole message with SARQ 0, block by block with SARQ
+   1; the header line says which. */
+static int
+test_short_data_confirmed_names_its_sarq(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    uint8_t dheader[12];
+    uint8_t bits[196];
+    char output[2048];
+    int rc = (opts == NULL || state == NULL) ? 1 : 0;
+    for (uint8_t sarq = 0; sarq < 2U && rc == 0; sarq++) {
+        dsd_test_capture_stderr cap;
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        DSD_MEMSET(dheader, 0, sizeof(dheader));
+        opts->aggressive_framesync = 1;
+        build_data_header_bits(bits, 14U, 10U, 2U, 0U);
+        set_bits(bits, 1, 1U, 1);    // A: confirmed
+        set_bits(bits, 70, sarq, 1); // SARQ
+        if (dsd_test_capture_stderr_begin(&cap, "dmr_sd_sarq") != 0) {
+            rc = 1;
+            break;
+        }
+        dmr_dheader(opts, state, dheader, bits, 1, 0);
+        if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, sizeof(output)) != 0) {
+            (void)remove(cap.path);
+            rc = 1;
+            break;
+        }
+        (void)remove(cap.path);
+        rc |= expect_contains("sd-sarq", output,
+                              sarq ? "Confirmed Data (SARQ, block by block)" : "Confirmed Data (whole message)");
+    }
+    free(state);
+    free(opts);
+    return rc;
+}
+
 int
 main(int argc, char** argv) {
     (void)argc;
@@ -2444,6 +2493,7 @@ main(int argc, char** argv) {
     rc |= test_type1_length_is_received_octets_less_crc_and_pad();
     rc |= test_fresh_header_drops_interrupted_packet_state();
     rc |= test_header_only_formats_disarm_the_assembler();
+    rc |= test_short_data_confirmed_names_its_sarq();
 
     static dsd_opts opts;
     static dsd_state state;

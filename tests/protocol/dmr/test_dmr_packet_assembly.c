@@ -16,6 +16,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/crypto/rc4.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
@@ -501,6 +502,501 @@ case_mixed_rates_relaxed(void) {
     return test_confirmed_mixed_rates(1);
 }
 
+/* ---- D2: proprietary headers (DPF 15, P_HEAD) ---- */
+
+// A Motorola MNIS header (DPF 15, SAP 1, MFID 0x10, opcode 0x02), XCMP service, IP ID 0x5501.
+static const uint8_t k_ext_mnis[12] = {0x1F, 0x10, 0x02, 0x01, 0x88, 0x55, 0x01, 0, 0, 0, 0, 0};
+// A Motorola encryption header (DPF 15, SAP 3, MFID 0x10, ALG 1 RC4, ENC 1, key 0x2A, MI 11223344).
+static const uint8_t k_ext_enc[12] = {0x3F, 0x10, 0x11, 0x2A, 0, 0, 0x11, 0x22, 0x33, 0x44, 0, 0};
+// Another manufacturer's (MFID 0x58) proprietary header, SAP 0.
+static const uint8_t k_ext_other[12] = {0x0F, 0x58, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0, 0};
+
+/* E5, strict CRC. TS 102 361-1 8.2.2.3: the blocks after a response header (DPF 1) are C_RDATA selective-retry flags;
+ * a response has a proprietary second header only when its SAP announces one (SAP 9, TS 102 361-3 5.4.1). A checked
+ * DPF 15 header after a SAP 4 SACK (BF 1) is therefore refused and ends the response: only the response header's own
+ * notice stays, and the flags block joins nothing. (Before, the DPF 15 header replaced data_header_format 1 with 15 and
+ * the flags went to the SAP decoders: "DATA TGT: 42; SRC: 24; Unknown PDU Format;".) */
+static int
+test_dpf15_after_sack_without_announcement(void) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    uint8_t rdata[12];
+    rdata_retry_block1(rdata);
+
+    // Control: without the DPF 15 header the flags are read as a response.
+    header(&r, k_sack);
+    send_r12_unconfirmed(&r, rdata);
+    assert(notices(&r, 0, before, "Response Packet Data; TGT: 42; SRC: 24; Retry DBSN: 1;").matching == 1);
+    before = mark(&r);
+
+    header(&r, k_sack);
+    header(&r, k_ext_other);
+    const int disarmed = r.state->data_header_valid[0] == 0U;
+    send_r12_unconfirmed(&r, rdata);
+
+    const notice_count all = notices(&r, 0, before, NULL);
+    const notice_count resp_header = notices(&r, 0, before, "DATA RESP SAP: 04 [IP Based]; TGT: 42; SRC: 24; SACK");
+    const int ok = disarmed && all.rows == 1 && resp_header.matching == 1;
+    const int rc = verdict(&r, before, ok, "E5 response: expected the response header's notice only");
+    rig_free(&r);
+    return rc;
+}
+
+/* E5, relaxed CRC. A DPF 15 header that arrives after a packet's first data block is no second header (TS 102 361-1
+ * 8.2.1.4): it ends the packet, so the block after it joins nothing and nothing is published. The packet is two clean
+ * rate-1/2 blocks whose CRC32 passes. (Before, the DPF 15 header wiped block 1 and the counter, block 2 alone
+ * "completed" the packet, and -F published "Unknown PDU Format" marked failed.) The DPF 2 header's SAP 0 announces no
+ * proprietary header either; the raw short data case below has only the block before it against it. */
+static int
+test_dpf15_mid_packet_relaxed(void) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 2, SAP 0, to 42 from 24, F 1, BF 2.
+    static const uint8_t hdr[12] = {0x02, 0x00, 0, 0, 42, 0, 0, 24, 0x82, 0, 0, 0};
+    uint8_t pdu[24];
+    for (size_t i = 0; i < sizeof pdu; ++i) {
+        pdu[i] = (uint8_t)(0x10U + i);
+    }
+    crc32(pdu, sizeof pdu);
+
+    // Control: without the stray header the packet is published clean.
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, pdu);
+    send_r12_unconfirmed(&r, pdu + 12);
+    {
+        const notice_count clean = notices(&r, 0, before, "Unknown PDU");
+        assert(clean.matching == 1 && clean.failed == 0);
+    }
+    before = mark(&r);
+
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, pdu);
+    header(&r, k_ext_other);
+    const int disarmed = r.state->data_header_valid[0] == 0U;
+    send_r12_unconfirmed(&r, pdu + 12);
+
+    const notice_count all = notices(&r, 0, before, NULL);
+    const int ok = disarmed && all.rows == 0;
+    const int rc = verdict(&r, before, ok, "E5 mid-packet: expected the packet ended and nothing published");
+    rig_free(&r);
+    return rc;
+}
+
+/* Raw short data (DPF 14, R_HEAD) may take a proprietary header (TS 102 361-3 table 6.4), but only before its blocks:
+   one after its first block ends the packet, though the header's three appended blocks would leave it room. */
+static int
+test_dpf15_after_short_data_block(void) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 14, SAP 10, three appended blocks, to 42 from 24, SP 0, DP 0, no bit padding.
+    static const uint8_t hdr[12] = {0x0E, 0xA3, 0, 0, 42, 0, 0, 24, 0, 0, 0, 0};
+    uint8_t pdu[36];
+    for (size_t i = 0; i < sizeof pdu; ++i) {
+        pdu[i] = (uint8_t)(0x41U + (i % 26U));
+    }
+    crc32(pdu, sizeof pdu);
+
+    header(&r, hdr);
+    for (size_t b = 0; b < 3U; ++b) {
+        send_r12_unconfirmed(&r, pdu + b * 12U);
+    }
+    {
+        const notice_count clean = notices(&r, 0, before, "Short Data SRC: 24; TGT: 42;");
+        assert(clean.matching == 1 && clean.failed == 0);
+    }
+    before = mark(&r);
+
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, pdu);
+    header(&r, k_ext_other);
+    const int disarmed = r.state->data_header_valid[0] == 0U;
+    send_r12_unconfirmed(&r, pdu + 12);
+    send_r12_unconfirmed(&r, pdu + 24);
+
+    const notice_count all = notices(&r, 0, before, NULL);
+    const int ok = disarmed && all.rows == 0;
+    const int rc = verdict(&r, before, ok, "R_HEAD, block, P_HEAD: expected the packet ended and nothing published");
+    rig_free(&r);
+    return rc;
+}
+
+// The untouched MNIS LRRP packet of DMR_EVENT_CRC (lwvmobile/dsd-fme#283, wire CRC 0FE81D14): DPF 2, SAP 9, BF 4.
+static const uint8_t k_captured_hdr[12] = {0x02, 0x99, 0, 0, 0x64, 0, 0x04, 0x42, 0x84, 0, 0xF4, 0xF0};
+static const uint8_t k_captured_ext[12] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x0D, 0x18, 0x23, 0x8F, 0x80};
+static const uint8_t k_captured_blocks[36] = {0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71, 0xCF, 0x51, 0x49, 0x22, 0x23, 0x00,
+                                              0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56, 0x00, 0x00,
+                                              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0xE8, 0x1D, 0x14};
+
+static void
+send_captured_blocks(const rig* r, int corrupt) {
+    uint8_t blocks[36];
+    DSD_MEMCPY(blocks, k_captured_blocks, sizeof blocks);
+    blocks[5] ^= (uint8_t)(corrupt ? 1U : 0U);
+    for (size_t i = 0; i < sizeof blocks; i += 12U) {
+        send_r12_unconfirmed(r, blocks + i);
+    }
+}
+
+/* The admitted MNIS header (not the first header's format, which stays DPF 2) selects Motorola's compressed CRC span:
+   the captured packet passes strict CRC and is decoded as MNIS; with one bit corrupted it fails and gives nothing. */
+static int
+test_captured_mnis_span(void) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    header(&r, k_captured_hdr);
+    header(&r, k_captured_ext);
+    const int kept_format = r.state->data_header_format[0] == 2U && r.state->data_p_head[0] == 1U;
+    send_captured_blocks(&r, 0);
+    const notice_count clean = notices(&r, 0, before, "IP ID: F732;");
+    int ok = kept_format && clean.matching == 1 && clean.failed == 0;
+    int rc = verdict(&r, before, ok, "captured MNIS: expected one clean MNIS notice under strict CRC");
+    before = mark(&r);
+
+    header(&r, k_captured_hdr);
+    header(&r, k_captured_ext);
+    send_captured_blocks(&r, 1);
+    ok = notices(&r, 0, before, NULL).rows == 0;
+    rc |= verdict(&r, before, ok, "captured MNIS, one bit corrupted: expected nothing under strict CRC");
+    rig_free(&r);
+    return rc;
+}
+
+/* E5, MNIS then encryption. The two Motorola orders the decoder knows are an encryption header followed by the MNIS
+ * header and an encryption header alone; the reverse (MNIS header, then encryption header) has no known sender. It is
+ * refused: the packet ends at the encryption header, and its blocks reach no decoder (not the MNIS one, not the
+ * encrypted or compressed-UDP path the later header's SAP 3 would select). (Before, the encryption header cleared the
+ * stored MNIS octets and set SAP 3.) */
+static int
+test_mnis_then_encryption_refused(void) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    header(&r, k_captured_hdr);
+    header(&r, k_captured_ext);
+    header(&r, k_ext_enc);
+    const int disarmed = r.state->data_header_valid[0] == 0U && r.state->data_p_head[0] == 0U;
+    send_captured_blocks(&r, 0);
+    const int ok = disarmed && notices(&r, 0, before, NULL).rows == 0;
+    const int rc = verdict(&r, before, ok, "MNIS then encryption header: expected the packet refused");
+    rig_free(&r);
+    return rc;
+}
+
+/* A packet admits one proprietary header (two only for encryption then MNIS): a second of the same kind ends it. */
+static int
+test_repeated_extension_refused(const uint8_t ext[12]) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    header(&r, k_captured_hdr);
+    header(&r, ext);
+    const int admitted = r.state->data_header_valid[0] == 1U && r.state->data_ext_count[0] == 1U;
+    header(&r, ext);
+    const int disarmed = r.state->data_header_valid[0] == 0U;
+    send_captured_blocks(&r, 0);
+    const int ok = admitted && disarmed && notices(&r, 0, before, NULL).rows == 0;
+    const int rc = verdict(&r, before, ok, "repeated proprietary header: expected the second refused");
+    rig_free(&r);
+    return rc;
+}
+
+/* An announced proprietary header comes before any block (TS 102 361-1 8.2.1.4): a block first ends the packet, even
+   one whose own CRC would pass at exactly the next burst. */
+static int
+test_announced_extension_missing(void) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 2, SAP 9, BF 1: the proprietary header and nothing else would be the whole packet.
+    static const uint8_t hdr[12] = {0x02, 0x90, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+    uint8_t block[12] = {0x01, 0x02, 0x03};
+    crc32(block, sizeof block);
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, block);
+    const int ok = r.state->data_header_valid[0] == 0U && notices(&r, 0, before, NULL).rows == 0;
+    const int rc = verdict(&r, before, ok, "SAP 9 header, block first: expected the packet ended");
+    rig_free(&r);
+    return rc;
+}
+
+/* B5: a proprietary header takes one Blocks to Follow entry, and when it takes the last no block may complete the
+   packet. Here Motorola's encryption header after a SAP 3 header with BF 1, then a clean block. (Before, the non-MNIS
+   handler left BF at one and the block completed the packet, published under -F.) */
+static int
+test_extension_exhausts_blocks(void) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 2, SAP 3, BF 1.
+    static const uint8_t hdr[12] = {0x02, 0x30, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+    // Motorola encryption header, not encrypted (ENC 0).
+    static const uint8_t ext[12] = {0x3F, 0x10, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t block[12] = {0};
+    crc32(block, sizeof block);
+    header(&r, hdr);
+    header(&r, ext);
+    const int disarmed = r.state->data_header_valid[0] == 0U;
+    send_r12_unconfirmed(&r, block);
+    const int ok = disarmed && notices(&r, 0, before, NULL).rows == 0;
+    const int rc = verdict(&r, before, ok, "SAP 3 BF 1 + encryption header: expected nothing to follow");
+    rig_free(&r);
+    return rc;
+}
+
+/* A SACK with SAP 9 announces a proprietary header (TS 102 361-3 5.4.1, table 6.4: C_RHEAD, P_HEAD, C_RDATA), so with
+ * BF 2 one C_RDATA follows it. The P_HEAD is counted, not stored: its octets are no retry flags and its encryption
+ * fields encrypt nothing of the response. Both Motorola shapes (MNIS, encryption) leave the response path intact.
+ * (Before, the MNIS shape turned the flags into an MNIS packet and the encryption shape into an encrypted notice.) */
+static int
+test_sack_with_announced_extension(const uint8_t ext[12]) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    static const uint8_t sack9[12] = {0x01, 0x90, 0, 0, 42, 0, 0, 24, 0x02, 0x80, 0, 0};
+    uint8_t rdata[12];
+    rdata_retry_block1(rdata);
+    header(&r, sack9);
+    header(&r, ext);
+    send_r12_unconfirmed(&r, rdata);
+    const notice_count all = notices(&r, 0, before, NULL);
+    const notice_count resp = notices(&r, 0, before, "Response Packet Data; TGT: 42; SRC: 24; Retry DBSN: 1;");
+    const int ok = all.rows == 2 && resp.matching == 1 && resp.failed == 0 && r.state->dmr_so == 0U
+                   && r.state->payload_algid == 0 && r.state->data_header_valid[0] == 0U;
+    const int rc = verdict(&r, before, ok, "SAP 9 SACK + P_HEAD + C_RDATA: expected the retry flags as a response");
+    rig_free(&r);
+    return rc;
+}
+
+/* An ACK or NACK carries no C_RDATA (TS 102 361-3 5.4.1). With SAP 9 and BF 1 it announced one proprietary header: the
+   response stays armed for that header alone, counts it as its own without applying its fields (an encryption header's
+   ALG, key ID and MI leave the slot's crypto alone), and finishes there, so a stray block after it is no C_RDATA.
+   (Before, the response disarmed at once and the announced header took the standalone path, overwriting the slot's
+   data crypto; earlier still, an ACK with BF 1 read the block as flags.) */
+static int
+test_ack_nack_announced_extension(int nack) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 1, SAP 9, BF 1; class 0 type 1 (ACK) or class 1 type 1 (NACK, packet CRC error).
+    const uint8_t resp[12] = {0x01, 0x90, 0, 0, 42, 0, 0, 24, 0x01, nack ? 0x48 : 0x08, 0, 0};
+    uint8_t rdata[12];
+    rdata_retry_block1(rdata);
+    header(&r, resp);
+    const int pending = r.state->data_header_valid[0] == 1U && r.state->data_ext_pending[0] == 1U;
+    header(&r, k_ext_enc);
+    const int crypto_untouched = r.state->dmr_so == 0U && r.state->payload_algid == 0 && r.state->payload_keyid == 0
+                                 && r.state->payload_mi == 0ULL;
+    const int finished = r.state->data_header_valid[0] == 0U;
+    send_r12_unconfirmed(&r, rdata);
+    const notice_count all = notices(&r, 0, before, NULL);
+    const int ok = pending && crypto_untouched && finished && all.rows == 1
+                   && notices(&r, 0, before, nack ? "NACK - Packet CRC ERR" : "ACK - Success").matching == 1;
+    const int rc = verdict(&r, before, ok,
+                           nack ? "NACK with an announced P_HEAD: expected the header counted, its fields not applied"
+                                : "ACK with an announced P_HEAD: expected the header counted, its fields not applied");
+    rig_free(&r);
+    return rc;
+}
+
+/* Class 1 type 7 is no response TS 102 361-1 table 8.3 defines (NACK types run 0-6): with SAP 9 and BF 1 it arms
+   nothing and announces nothing, so the encryption-shaped P_HEAD after it joins no packet and takes the standalone path,
+   its fields going to the slot's data crypto as heard. */
+static int
+test_undefined_nack_type_arms_nothing(void) {
+    rig r = rig_new(1);
+    const uint64_t before = mark(&r);
+    // DPF 1, SAP 9, BF 1, class 1 type 7.
+    static const uint8_t resp[12] = {0x01, 0x90, 0, 0, 42, 0, 0, 24, 0x01, 0x78, 0, 0};
+    header(&r, resp);
+    const int unarmed = r.state->data_header_valid[0] == 0U && r.state->data_ext_pending[0] == 0U;
+    header(&r, k_ext_enc);
+    const int standalone = r.state->dmr_so == 0x100U && r.state->payload_algid == 1 && r.state->payload_keyid == 0x2A
+                           && r.state->payload_mi == 0x11223344ULL;
+    const int ok = unarmed && standalone && notices(&r, 0, before, NULL).rows == 1
+                   && notices(&r, 0, before, "UNKNOWN - Class 1 Type 7").matching == 1;
+    const int rc = verdict(&r, before, ok, "class 1 type 7 + P_HEAD: expected nothing armed and the header standalone");
+    rig_free(&r);
+    return rc;
+}
+
+static int
+case_ack_announced_extension(void) {
+    return test_ack_nack_announced_extension(0);
+}
+
+static int
+case_nack_announced_extension(void) {
+    return test_ack_nack_announced_extension(1);
+}
+
+/* Two C_RDATA PDUs (TS 102 361-1 table 9.14), each checked by its own CRC32: 64 flags each, 127 in all. The retry is
+ * in the second (DBSN 70). Each CRC corrupted in turn: strict CRC publishes no response, -F publishes it marked. With
+ * @p with_ext the SACK announced (SAP 9) and carries a proprietary header first. (Before, one CRC32 was checked over
+ * both PDUs, so a clean pair failed, and the first PDU's CRC was read as flags 64-95.) */
+static int
+test_sack_two_rdata_pdus(int with_ext) {
+    rig r = rig_new(0);
+    const uint8_t sack[12] = {0x01, with_ext ? 0x90 : 0x40, 0, 0, 42, 0, 0, 24, with_ext ? 0x03 : 0x02, 0x80, 0, 0};
+    uint8_t rdata[24];
+    DSD_MEMSET(rdata, 0xFF, sizeof rdata);
+    rdata[12] = 0xBF; // flag 64 + 6 cleared: DBSN 70
+    crc32(rdata, 12);
+    crc32(rdata + 12, 12);
+    int rc = 0;
+
+    for (int corrupt = -1; corrupt < 2; ++corrupt) {
+        for (int relaxed = 0; relaxed < 2; ++relaxed) {
+            uint8_t sent[24];
+            DSD_MEMCPY(sent, rdata, sizeof sent);
+            if (corrupt >= 0) {
+                sent[corrupt * 12 + 11] ^= 1U;
+            }
+            dsd_opts_set_relaxed_crc(r.opts, relaxed);
+            const uint64_t before = mark(&r);
+            header(&r, sack);
+            if (with_ext) {
+                header(&r, k_ext_mnis);
+            }
+            send_r12_unconfirmed(&r, sent);
+            send_r12_unconfirmed(&r, sent + 12);
+            const notice_count resp = notices(&r, 0, before, "Response Packet Data; TGT: 42; SRC: 24; Retry DBSN: 70;");
+            const notice_count any_resp = notices(&r, 0, before, "Response Packet Data");
+            int ok;
+            if (corrupt < 0) {
+                ok = resp.matching == 1 && resp.failed == 0;
+            } else if (!relaxed) {
+                ok = any_resp.matching == 0;
+            } else {
+                ok = resp.matching == 1 && resp.failed == 1;
+            }
+            char what[160];
+            DSD_SNPRINTF(what, sizeof what, "two C_RDATA PDUs%s, corrupt %d, relaxed %d: unexpected response notices",
+                         with_ext ? " after a P_HEAD" : "", corrupt, relaxed);
+            rc |= verdict(&r, before, ok, what);
+        }
+    }
+    rig_free(&r);
+    return rc;
+}
+
+/* Motorola's encryption header followed by its MNIS header (a supported order): the MNIS payload is decrypted from the
+ * MNIS opcode's keystream start (octet 3) and decoded. Here an RC4-encrypted ARS registration (the issue #337 vector,
+ * device "1234"), its CRC32 over the encrypted octets of Motorola's compressed span. */
+static int
+test_encryption_then_mnis(void) {
+    rig r = rig_new(0);
+    const uint64_t before = mark(&r);
+    static const unsigned long long rc4_r = 0x0123456789ULL; // dsd_state::R, a made-up test value
+    static const uint32_t mi = 0x11223344U;
+    r.state->R = rc4_r;
+    // DPF 2, SAP 9, BF 4: the encryption header, the MNIS header and two blocks.
+    static const uint8_t hdr[12] = {0x02, 0x90, 0, 0, 42, 0, 0, 24, 0x84, 0, 0, 0};
+
+    // MNIS header (opcode 0x02, ARS service 0x33, IP ID 84D4) and the ARS record; the rest zero up to the octet before
+    // the CRC32 and the CRC32 itself.
+    enum { TOTAL = 34, KS_START = 3 };
+
+    uint8_t pdu[TOTAL] = {0x1F, 0x10, 0x02, 0x01, 0x33, 0x84, 0xD4, 0x00, 0x09,
+                          0xF0, 0x20, 0x04, 0x31, 0x32, 0x33, 0x34, 0x00, 0x00};
+    const uint8_t iv[9] = {(uint8_t)(rc4_r >> 32), (uint8_t)(rc4_r >> 24), (uint8_t)(rc4_r >> 16),
+                           (uint8_t)(rc4_r >> 8),  (uint8_t)rc4_r,         (uint8_t)(mi >> 24),
+                           (uint8_t)(mi >> 16),    (uint8_t)(mi >> 8),     (uint8_t)mi};
+    // The ciphertext runs from the keystream start to the CRC32 (no pad octets).
+    uint8_t stream[64] = {0};
+    rc4_block_output(256, 9, TOTAL - 4 - KS_START, iv, stream);
+    for (size_t i = 0; i < (size_t)(TOTAL - 4 - KS_START); ++i) {
+        pdu[KS_START + i] ^= stream[i];
+    }
+    // Motorola's span: octets 3 up to the octet before the CRC32 (DMR_EVENT_CRC's send_mnis_packet()).
+    uint8_t span[TOTAL - 4] = {0};
+    DSD_MEMCPY(span, pdu + 3, TOTAL - 8);
+    crc32(span, sizeof span);
+    DSD_MEMCPY(pdu + TOTAL - 4, span + TOTAL - 8, 4);
+    // Motorola encryption header: SAP 9, ALG 1 (RC4), ENC 1, key 0x2A, MI 11223344.
+    static const uint8_t enc_hdr[12] = {0x9F, 0x10, 0x11, 0x2A, 0, 0, 0x11, 0x22, 0x33, 0x44, 0, 0};
+    uint8_t mnis_hdr[12] = {0};
+    DSD_MEMCPY(mnis_hdr, pdu, 10);
+
+    header(&r, hdr);
+    header(&r, enc_hdr);
+    header(&r, mnis_hdr);
+    send_r12_unconfirmed(&r, pdu + 10);
+    send_r12_unconfirmed(&r, pdu + 22);
+    const notice_count ars = notices(&r, 0, before, "ARS Reg: 1234; Initial;");
+    const int ok = ars.matching == 1 && ars.failed == 0;
+    const int rc = verdict(&r, before, ok, "encryption then MNIS header: expected the decrypted ARS registration");
+    rig_free(&r);
+    return rc;
+}
+
+/* B6: ordinary MNIS dispatch needs an admitted MNIS header. A SAP 1 packet whose payload octet 1 is 0x10 is no MNIS
+   packet without one: its payload stays an unknown PDU. */
+static int
+test_mnis_needs_admitted_header(void) {
+    rig r = rig_new(0);
+    const uint64_t before = mark(&r);
+    // DPF 2, SAP 1, BF 1.
+    static const uint8_t hdr[12] = {0x02, 0x10, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+    uint8_t block[12] = {0x1F, 0x10, 0x02, 0x01, 0x88, 0x55, 0x01, 0};
+    crc32(block, sizeof block);
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, block);
+    const int ok =
+        notices(&r, 0, before, "Unknown PDU Format").matching == 1 && notices(&r, 0, before, "MNIS").matching == 0;
+    const int rc = verdict(&r, before, ok, "SAP 1 without an MNIS header: expected an unknown PDU, not MNIS");
+    rig_free(&r);
+    return rc;
+}
+
+/* Defined short data (DPF 13, DD_HEAD) behind an admitted proprietary header (TS 102 361-3 table 6.4) keeps its
+   encoding and bit padding: UTF-8 "HELLO" in a block of eight data octets, 24 bits of padding. (Before, the DPF 15
+   header reset both and replaced format 13, so no text was decoded.) */
+static int
+test_short_data_keeps_encoding_across_extension(void) {
+    rig r = rig_new(0);
+    const uint64_t before = mark(&r);
+    // DPF 13, SAP 10, AB 2 (the proprietary header and one block), DD format 0x12 (UTF-8), 24 pad bits.
+    static const uint8_t hdr[12] = {0x0D, 0xA2, 0, 0, 42, 0, 0, 24, 0x48, 24, 0, 0};
+    // Motorola encryption header, SAP 10, not encrypted.
+    static const uint8_t ext[12] = {0xAF, 0x10, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t block[12] = {'H', 'E', 'L', 'L', 'O', 0, 0, 0};
+    crc32(block, sizeof block);
+    header(&r, hdr);
+    header(&r, ext);
+    const int kept = r.state->data_header_format[0] == 13U && r.state->data_header_dd_format[0] == 0x12U
+                     && r.state->data_header_bit_padding[0] == 24U;
+    send_r12_unconfirmed(&r, block);
+    const notice_count text = notices(&r, 0, before, "Text: HELLO;");
+    const int ok = kept && text.matching == 1 && text.failed == 0;
+    const int rc = verdict(&r, before, ok, "DD_HEAD + P_HEAD: expected the UTF-8 text decoded");
+    rig_free(&r);
+    return rc;
+}
+
+static int
+case_repeated_mnis(void) {
+    return test_repeated_extension_refused(k_ext_mnis);
+}
+
+static int
+case_repeated_other(void) {
+    return test_repeated_extension_refused(k_ext_other);
+}
+
+static int
+case_sack_mnis_shape(void) {
+    return test_sack_with_announced_extension(k_ext_mnis);
+}
+
+static int
+case_sack_encryption_shape(void) {
+    return test_sack_with_announced_extension(k_ext_enc);
+}
+
+static int
+case_sack_two_pdus(void) {
+    return test_sack_two_rdata_pdus(0);
+}
+
+static int
+case_sack_two_pdus_after_ext(void) {
+    return test_sack_two_rdata_pdus(1);
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -522,6 +1018,25 @@ main(void) {
         {"confirmed mixed coding rates, strict", case_mixed_rates_strict},
         {"confirmed mixed coding rates, relaxed", case_mixed_rates_relaxed},
         {"block of a non-data burst code", test_non_data_burst_code},
+        {"E5 DPF 15 after a SACK that announced none", test_dpf15_after_sack_without_announcement},
+        {"E5 DPF 15 mid-packet, relaxed", test_dpf15_mid_packet_relaxed},
+        {"DPF 15 after a raw short data block", test_dpf15_after_short_data_block},
+        {"captured MNIS: span from the admitted header", test_captured_mnis_span},
+        {"E5 MNIS then encryption header refused", test_mnis_then_encryption_refused},
+        {"repeated MNIS header refused", case_repeated_mnis},
+        {"repeated proprietary header refused", case_repeated_other},
+        {"announced proprietary header missing", test_announced_extension_missing},
+        {"proprietary header takes the last block", test_extension_exhausts_blocks},
+        {"SAP 9 SACK + MNIS-shaped P_HEAD", case_sack_mnis_shape},
+        {"SAP 9 SACK + encryption-shaped P_HEAD", case_sack_encryption_shape},
+        {"ACK with an announced encryption-shaped P_HEAD", case_ack_announced_extension},
+        {"NACK with an announced encryption-shaped P_HEAD", case_nack_announced_extension},
+        {"class 1 type 7 (no NACK) with a P_HEAD after it", test_undefined_nack_type_arms_nothing},
+        {"SACK with two C_RDATA PDUs", case_sack_two_pdus},
+        {"SACK with two C_RDATA PDUs after a P_HEAD", case_sack_two_pdus_after_ext},
+        {"encryption then MNIS header", test_encryption_then_mnis},
+        {"MNIS needs an admitted MNIS header", test_mnis_needs_admitted_header},
+        {"DD_HEAD keeps its encoding across a P_HEAD", test_short_data_keeps_encoding_across_extension},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
