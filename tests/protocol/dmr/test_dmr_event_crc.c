@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dmr_bptc_off_code.h"
 #include "dmr_bptc_test_encoder.h"
 #include "dmr_rs_test_encoder.h"
 #include "dsd-neo/core/bit_packing.h"
@@ -235,9 +236,8 @@ send_ras_header(dsd_opts* opts, dsd_state* state, const uint8_t hdr[12]) {
 // One confirmed rate-1/2 block: DBSN and CRC9 (mask 0x0F0) ahead of ten data octets. A failed CRC9 sent with the RAS
 // reserved bits is what the heuristic accepts; without them it is a plain failure.
 static void
-send_confirmed_block(dsd_opts* opts, dsd_state* state, uint8_t dbsn, const uint8_t data[10], int crc9_ok, int ras) {
+confirmed_block_bits(uint8_t dbsn, const uint8_t data[10], int crc9_ok, uint8_t bits[96]) {
     uint8_t bytes[12] = {0};
-    uint8_t bits[96];
     uint8_t conf[87];
     DSD_MEMCPY(bytes + 2, data, 10);
     unpack(bytes, bits, sizeof bytes);
@@ -257,7 +257,28 @@ send_confirmed_block(dsd_opts* opts, dsd_state* state, uint8_t dbsn, const uint8
     for (unsigned i = 0; i < 9U; ++i) {
         bits[7U + i] = (uint8_t)((crc >> (8U - i)) & 1U);
     }
+}
+
+static void
+send_confirmed_block(dsd_opts* opts, dsd_state* state, uint8_t dbsn, const uint8_t data[10], int crc9_ok, int ras) {
+    uint8_t bits[96];
+    confirmed_block_bits(dbsn, data, crc9_ok, bits);
     send_burst_bits(opts, state, bits, ras ? k_ras_reserved : k_no_reserved, 0x07);
+}
+
+/* Sends @p bits as burst type @p databurst, the slot's next burst, left off the code with its payload intact
+   (dmr_test_bptc_make_off_code()); returns 0 when the extractor does not say so. */
+static int
+send_off_code_burst(dsd_opts* opts, dsd_state* state, const uint8_t bits[96], uint8_t databurst) {
+    uint8_t info[196];
+    state->symbol_clock += 288U;
+    dmr_test_encode_bptc_196x96(bits, k_no_reserved, info);
+    if (!dmr_test_bptc_make_off_code(info, bits, k_no_reserved)) {
+        DSD_FPRINTF(stderr, "FAIL: the burst is not off the code with its payload intact\n");
+        return 0;
+    }
+    dmr_data_burst_handler(opts, state, info, databurst, NULL);
+    return 1;
 }
 
 // A confirmed packet of `blocks` blocks behind a clean header; crc9_ok/ras say how each block arrives.
@@ -449,6 +470,294 @@ test_t3_mbc_grant_channel_provenance(dsd_opts* opts, dsd_state* state) {
     dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
     opts->trunk_enable = 0;
     opts->dmr_crc_relaxed_default = 0;
+    return rc;
+}
+
+/* The next helper call sends its burst on @p slot at symbol time @p t (every helper advances the clock by one TDMA
+   frame first): a packet's bursts join only as their slot's next one, 288 symbols apart, and the two slots alternate
+   144 symbols apart. */
+static void
+at_burst(dsd_state* state, uint8_t slot, uint64_t t) {
+    state->currentslot = slot;
+    state->symbol_clock = t - 288U;
+}
+
+/* Strict CRC, both slots: slot 1's three-block confirmed packet has taken its first block (DBSN 0, so data position 1
+   is next) and slot 2's two-block packet takes its blocks in between. An off-code block on slot 1 that still carries DBSN 0 and a
+   passing CRC9 is no evidence: it takes position 1 as a failed block and reaches nothing beyond its slot, so slot 1's
+   clean DBSN 2 after it is no sequence error, slot 2's packet stays armed and completes, and slot 1's packet completes
+   with the failed block, which strict CRC suppresses. */
+static int
+test_off_code_confirmed_block_keeps_other_slot(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t three[30] = {0x11, 0x22, 0x33};
+    crc32(three, sizeof three);
+    uint8_t two[20] = {0x44, 0x55, 0x66};
+    crc32(two, sizeof two);
+    uint8_t hdr_three[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, 0x83, 0x08, 0, 0};
+    uint8_t hdr_two[12] = {0x03, 0x50, 0, 0, 43, 0, 0, 25, 0x82, 0x08, 0, 0};
+    const uint64_t before0 = state->event_history_s[0].push_seq;
+    const uint64_t before1 = state->event_history_s[1].push_seq;
+    const uint64_t t = state->symbol_clock + 1440U;
+
+    at_burst(state, 0, t);
+    header(opts, state, hdr_three, 1);
+    at_burst(state, 0, t + 288U);
+    send_confirmed_block(opts, state, 0U, three, 1, 0);
+    at_burst(state, 1, t + 432U);
+    header(opts, state, hdr_two, 1);
+    uint8_t bits[96];
+    // Position 1's own octets under a wrong DBSN (0) and a matching CRC9: the bits are no sequence evidence, and the
+    // packet CRC32 still matches, so only the failed FEC can keep strict CRC from publishing it.
+    confirmed_block_bits(0U, three + 10, 1, bits);
+    at_burst(state, 0, t + 576U);
+    if (!send_off_code_burst(opts, state, bits, 0x07)) {
+        return 1;
+    }
+    int rc = 0;
+    if (state->data_header_valid[0] != 1U || state->data_dbsn_expected[0] != 2U || state->data_header_valid[1] != 1U) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: an off-code confirmed block did not take its position alone (valid %u / %u, next %u)\n",
+                    state->data_header_valid[0], state->data_header_valid[1], state->data_dbsn_expected[0]);
+        rc = 1;
+    }
+    at_burst(state, 1, t + 720U);
+    send_confirmed_block(opts, state, 0U, two, 1, 0);
+    at_burst(state, 0, t + 864U);
+    send_confirmed_block(opts, state, 2U, three + 20, 1, 0);
+    if (state->data_header_valid[1] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: a clean block after the off-code one reset the other slot\n");
+        rc = 1;
+    }
+    if (state->event_history_s[0].push_seq != before0) {
+        DSD_FPRINTF(stderr, "FAIL: strict CRC published slot 1's packet with an off-code block\n");
+        rc = 1;
+    }
+    at_burst(state, 1, t + 1008U);
+    send_confirmed_block(opts, state, 1U, two + 10, 1, 0);
+    if (state->event_history_s[1].push_seq != before1 + 1U) {
+        DSD_FPRINTF(stderr, "FAIL: the other slot's packet did not complete\n");
+        rc = 1;
+    } else {
+        expect_event(state, 1, before1, 1, 0, "Unknown PDU");
+    }
+    state->currentslot = 0;
+    opts->aggressive_framesync = 0;
+    return rc;
+}
+
+static void send_cmove_header(dsd_opts* opts, dsd_state* state, uint8_t databurst, uint16_t mask);
+
+/* Strict CRC: slot 1's three-block confirmed packet takes DBSN 0, then an MBC header whose CRC
+   failed interrupts it (disarming slot 1's header), then an off-code DBSN 1, a checked MBC header (which arms the slot
+   for its MBC) and a clean DBSN 2 follow, with slot 2's header between the MBC header and DBSN 2. Neither header leaves
+   the old confirmed sequence active, so DBSN 2 is no sequence error that resets both slots: slot 2's header stays
+   armed and its block completes its packet. */
+static int
+test_interrupted_header_keeps_other_slot(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t three[30] = {0x11, 0x22, 0x33};
+    crc32(three, sizeof three);
+    uint8_t one[10] = {0x44, 0x55, 0x66};
+    crc32(one, sizeof one);
+    uint8_t hdr_three[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, 0x83, 0x08, 0, 0};
+    uint8_t hdr_one[12] = {0x03, 0x50, 0, 0, 43, 0, 0, 25, 0x81, 0x08, 0, 0};
+    const uint64_t before = state->event_history_s[1].push_seq;
+    const uint64_t t = state->symbol_clock + 1440U;
+
+    at_burst(state, 0, t);
+    header(opts, state, hdr_three, 1);
+    at_burst(state, 0, t + 288U);
+    send_confirmed_block(opts, state, 0U, three, 1, 0);
+    uint8_t mbc[12] = {0x39, 0x00, 0x00, 0x00, 0x02, 0x0F, 0xFF, 0x00, 0x00, 0x00, 0, 0};
+    uint8_t bits[96];
+    unpack(mbc, bits, sizeof mbc);
+    const uint16_t crc = (uint16_t)(ComputeCrcCCITT(bits) ^ 0xAAAAU ^ 0x0001U);
+    mbc[10] = (uint8_t)(crc >> 8);
+    mbc[11] = (uint8_t)crc;
+    unpack(mbc, bits, sizeof mbc);
+    at_burst(state, 0, t + 576U);
+    send_burst_bits(opts, state, bits, k_no_reserved, 0x04);
+    int rc = 0;
+    if (state->data_header_valid[0] != 0U || state->data_conf_data[0] != 0U) {
+        DSD_FPRINTF(stderr, "FAIL: a failed MBC header leaves slot 1 armed or confirmed (valid %u, conf %u)\n",
+                    state->data_header_valid[0], state->data_conf_data[0]);
+        rc = 1;
+    }
+    confirmed_block_bits(1U, three + 10, 1, bits);
+    at_burst(state, 0, t + 864U);
+    if (!send_off_code_burst(opts, state, bits, 0x07)) {
+        return 1;
+    }
+    at_burst(state, 0, t + 1152U);
+    send_cmove_header(opts, state, 0x04, 0xAAAAU);
+    if (state->data_header_valid[0] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: setup: a checked MBC header does not arm slot 1\n");
+        rc = 1;
+    }
+    // Slot 2's one-block packet takes its header now and its block after slot 1's DBSN 2 (each the slot's next burst).
+    at_burst(state, 1, t + 1296U);
+    header(opts, state, hdr_one, 1);
+    at_burst(state, 0, t + 1440U);
+    send_confirmed_block(opts, state, 2U, three + 20, 1, 0);
+    if (state->data_header_valid[1] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: a block after an interrupted header reset the other slot\n");
+        rc = 1;
+    }
+    at_burst(state, 1, t + 1584U);
+    send_confirmed_block(opts, state, 0U, one, 1, 0);
+    if (state->event_history_s[1].push_seq != before + 1U) {
+        DSD_FPRINTF(stderr, "FAIL: the other slot's packet did not complete after an interrupted header\n");
+        rc = 1;
+    }
+    state->currentslot = 0;
+    opts->aggressive_framesync = 0;
+    return rc;
+}
+
+/* A UDT header and its last block off the code: the packet ends with its format, so a rate-1/2 block after it, with no
+   header, is no UDT block (subtype R12U, not UDTU) and reaches no UDT decode. */
+static int
+test_off_code_udt_block_ends_the_format(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t hdr[12] = {0x00, 0x04, 0, 0, 42, 0, 0, 24, 0, 0, 0, 0};
+    uint8_t block[12] = {'H', 'E', 'L', 'L', 'O', 0, 0, 0, 0, 0, 0, 0};
+    uint8_t bits[96];
+    unpack(block, bits, 12);
+    const uint16_t crc = (uint16_t)dsd_crc_ccitt16_bits(bits, 80);
+    block[10] = (uint8_t)(crc >> 8);
+    block[11] = (uint8_t)crc;
+    unpack(block, bits, 12);
+    const uint64_t before = state->event_history_s[0].push_seq;
+    header(opts, state, hdr, 1);
+    int rc = 0;
+    if (state->data_header_format[0] != 0U || state->data_header_valid[0] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: setup: no UDT header armed\n");
+        return 1;
+    }
+    if (!send_off_code_burst(opts, state, bits, 0x07)) {
+        return 1;
+    }
+    send_burst_bits(opts, state, bits, k_no_reserved, 0x07);
+    if (strcmp(state->fsubtype, " R12U ") != 0 || state->event_history_s[0].push_seq != before) {
+        DSD_FPRINTF(stderr, "FAIL: a block after a dropped UDT is still read as UDT ('%s', %llu events)\n",
+                    state->fsubtype, (unsigned long long)(state->event_history_s[0].push_seq - before));
+        rc = 1;
+    }
+    opts->aggressive_framesync = 0;
+    return rc;
+}
+
+/* Strict CRC: a confirmed header and its Motorola proprietary header (P_HEAD, MNIS) wait for their block, and an orphan
+   off-code MBC continuation arrives between them: it is discarded with the packet's state as it was, P_HEAD included,
+   which the packet's block verdicts are counted from. */
+static int
+test_orphan_off_code_continuation_keeps_p_head(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t hdr[12] = {0x03, 0x90, 0, 0, 42, 0, 0, 24, 0x82, 0, 0, 0};
+    uint8_t ext[12] = {0x1F, 0x10, 0x02, 0x01, 0x88, 0x55, 0x01, 0, 0, 0, 0, 0};
+    header(opts, state, hdr, 1);
+    header(opts, state, ext, 1);
+    int rc = 0;
+    if (state->data_p_head[0] != 1U || state->data_conf_data[0] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: setup: no confirmed packet with a P_HEAD (p_head %u conf %u)\n",
+                    state->data_p_head[0], state->data_conf_data[0]);
+        return 1;
+    }
+    uint8_t block[96] = {0};
+    put_bits(block, 0, 1, 1U);
+    put_bits(block, 80, 16, (uint32_t)dsd_crc_ccitt16_bits(block, 80));
+    if (!send_off_code_burst(opts, state, block, 0x05)) {
+        return 1;
+    }
+    if (state->data_p_head[0] != 1U || state->data_header_valid[0] != 1U || state->data_conf_data[0] != 1U) {
+        DSD_FPRINTF(stderr, "FAIL: an orphan off-code continuation ended the P_HEAD (p_head %u valid %u conf %u)\n",
+                    state->data_p_head[0], state->data_header_valid[0], state->data_conf_data[0]);
+        rc = 1;
+    }
+    dmr_reset_blocks(opts, state);
+    opts->aggressive_framesync = 0;
+    return rc;
+}
+
+/* Strict CRC: a confirmed header with no blocks to follow arms nothing but leaves confirmed mode set. An off-code
+   rate-1/2 burst after it is discarded like any block of no armed packet: it reaches no assembly, and the slot keeps
+   the header's format. */
+static int
+test_off_code_block_after_zero_bf_confirmed_header(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t hdr[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, 0x80, 0x08, 0, 0};
+    uint8_t data[10] = {0x11, 0x22, 0x33};
+    header(opts, state, hdr, 1);
+    int rc = 0;
+    if (state->data_header_valid[0] != 0U || state->data_conf_data[0] != 1U || state->data_header_format[0] != 3U) {
+        DSD_FPRINTF(stderr, "FAIL: setup: a zero-BF confirmed header (valid %u conf %u format %u)\n",
+                    state->data_header_valid[0], state->data_conf_data[0], state->data_header_format[0]);
+        return 1;
+    }
+    uint8_t bits[96];
+    confirmed_block_bits(0U, data, 1, bits);
+    if (!send_off_code_burst(opts, state, bits, 0x07)) {
+        return 1;
+    }
+    if (state->data_header_format[0] != 3U || state->data_block_counter[0] != 1) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: an off-code block after a zero-BF header reached the assembly (format %u, block %d)\n",
+                    state->data_header_format[0], state->data_block_counter[0]);
+        rc = 1;
+    }
+    opts->aggressive_framesync = 0;
+    return rc;
+}
+
+/* An off-code MBC continuation with no MBC armed joins nothing and ends nothing: the data packet waiting on the slot
+   stays armed and its last report text is kept. It was still a burst on the slot, so the packet's block after it is
+   not the packet's next burst and is dropped with the packet (dmr_data_packet_continuity_refusal()). */
+static int
+test_orphan_off_code_continuation_touches_nothing(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    uint8_t hdr[12] = {0x02, 0x50, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+    uint8_t packet[12] = {0};
+    uint8_t packet_bits[96];
+    crc32(packet, sizeof packet);
+    unpack(packet, packet_bits, sizeof packet);
+    const uint64_t before = state->event_history_s[0].push_seq;
+    header(opts, state, hdr, 1);
+    DSD_SNPRINTF(state->dmr_lrrp_gps[0], sizeof state->dmr_lrrp_gps[0], "%s", "last report");
+    uint8_t block[96] = {0};
+    put_bits(block, 0, 1, 1U);
+    put_bits(block, 80, 16, (uint32_t)dsd_crc_ccitt16_bits(block, 80));
+    if (!send_off_code_burst(opts, state, block, 0x05)) {
+        return 1;
+    }
+    int rc = 0;
+    if (state->data_header_valid[0] != 1U || strcmp(state->dmr_lrrp_gps[0], "last report") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: an orphan off-code continuation disturbed the slot (valid %u, '%s')\n",
+                    state->data_header_valid[0], state->dmr_lrrp_gps[0]);
+        rc = 1;
+    }
+    send_burst_bits(opts, state, packet_bits, k_no_reserved, 0x07);
+    if (state->event_history_s[0].push_seq != before || state->data_header_valid[0] != 0U) {
+        DSD_FPRINTF(stderr, "FAIL: a block after a burst on its slot still completed the packet\n");
+        rc = 1;
+    }
+    opts->aggressive_framesync = 0;
     return rc;
 }
 
@@ -670,6 +979,72 @@ test_t3_cmove_appended_block(dsd_opts* opts, dsd_state* state) {
         lone = 1;
     }
     return rc | lone;
+}
+
+/* An MBC continuation or rate-1/2 data block whose BPTC stayed off the code drops its packet, with or without -F,
+   though the aggregate check over its best-effort bytes passes: a checked C_MOVE header and an off-code MV_AP
+   continuation (its CRC16 good) learn no channel, nor does a clean continuation after it, as the slot's next burst; a
+   checked unconfirmed header and an off-code block (its packet CRC32 good) publish nothing, nor does a clean block
+   after it. The same header and a clean block publish. */
+static int
+test_off_code_block_drops_packet(dsd_opts* opts, dsd_state* state) {
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    int rc = 0;
+    for (int relaxed = 0; relaxed <= 1; relaxed++) {
+        opts->aggressive_framesync = relaxed ? 0 : 1;
+        const uint16_t lpcn = relaxed ? 308U : 306U;
+        send_cmove_header(opts, state, 0x04, 0xAAAAU);
+        uint8_t block[96] = {0};
+        put_bits(block, 0, 1, 1U);     // last block
+        put_bits(block, 2, 6, 57U);    // CSBKO of the header
+        put_bits(block, 22, 12, lpcn); // CdefParms LPCN (MBC bits 118..129)
+        put_bits(block, 57, 10, 851U); // RX MHz (MBC bits 153..162)
+        put_bits(block, 67, 13, 100U); // RX 125 Hz steps (MBC bits 163..175)
+        put_bits(block, 80, 16, (uint32_t)dsd_crc_ccitt16_bits(block, 80));
+        if (!send_off_code_burst(opts, state, block, 0x05)) {
+            return 1;
+        }
+        if (state->dmr_mbc_armed[0] != 0U || state->data_header_valid[0] != 0U) {
+            DSD_FPRINTF(stderr, "FAIL: an off-code MBC continuation leaves its MBC armed (%s)\n",
+                        relaxed ? "-F" : "strict");
+            rc = 1;
+        }
+        put_bits(block, 22, 12, lpcn + 1U);
+        put_bits(block, 80, 16, (uint32_t)dsd_crc_ccitt16_bits(block, 80));
+        send_burst_bits(opts, state, block, k_no_reserved, 0x05);
+        if (state->trunk_chan_map[lpcn] != 0 || state->trunk_chan_map[lpcn + 1U] != 0) {
+            DSD_FPRINTF(stderr, "FAIL: an off-code MBC continuation teaches a channel (%s: %ld / %ld)\n",
+                        relaxed ? "-F" : "strict", state->trunk_chan_map[lpcn], state->trunk_chan_map[lpcn + 1U]);
+            rc = 1;
+        }
+
+        uint8_t hdr[12] = {0x02, 0x50, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+        uint8_t packet[12] = {0};
+        uint8_t packet_bits[96];
+        crc32(packet, sizeof packet);
+        unpack(packet, packet_bits, sizeof packet);
+        const uint64_t before = state->event_history_s[0].push_seq;
+        header(opts, state, hdr, 1);
+        if (!send_off_code_burst(opts, state, packet_bits, 0x07)) {
+            return 1;
+        }
+        if (state->data_header_valid[0] != 0U) {
+            DSD_FPRINTF(stderr, "FAIL: an off-code data block leaves its header armed (%s)\n",
+                        relaxed ? "-F" : "strict");
+            rc = 1;
+        }
+        send_burst_bits(opts, state, packet_bits, k_no_reserved, 0x07);
+        if (state->event_history_s[0].push_seq != before) {
+            DSD_FPRINTF(stderr, "FAIL: an off-code data block completes its packet (%s)\n", relaxed ? "-F" : "strict");
+            rc = 1;
+        }
+        header(opts, state, hdr, 1);
+        send_burst_bits(opts, state, packet_bits, k_no_reserved, 0x07);
+        expect_event(state, 0, before, 1, 0, "Unknown PDU");
+    }
+    opts->aggressive_framesync = 0;
+    return rc;
 }
 
 // A RAS-accepted voice LC header publishes the call marked [RAS] at the voice row's ordinary severity, which the
@@ -2323,6 +2698,13 @@ main(void) {
     rc |= test_t3_mbc_header_only_disarms_the_assembly(opts, state);
     rc |= test_t3_mbc_grant_reads_only_one_block(opts, state);
     rc |= test_t3_foreign_block_check_only_where_repeated(opts, state);
+    rc |= test_off_code_block_drops_packet(opts, state);
+    rc |= test_off_code_confirmed_block_keeps_other_slot(opts, state);
+    rc |= test_orphan_off_code_continuation_touches_nothing(opts, state);
+    rc |= test_off_code_block_after_zero_bf_confirmed_header(opts, state);
+    rc |= test_orphan_off_code_continuation_keeps_p_head(opts, state);
+    rc |= test_off_code_udt_block_ends_the_format(opts, state);
+    rc |= test_interrupted_header_keeps_other_slot(opts, state);
     dsd_state_ext_free_all(state);
     free(state->event_history_s);
     free(state);

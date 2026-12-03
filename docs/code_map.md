@@ -3965,7 +3965,8 @@ suite runs under this compiler.
     off first, so a digit the padding would complete was never sent); a valid `A` date and time is its fix time (`fix_time_s`, read as UTC, its two-digit year in the
     century closest to the decode clock's date as an RMC's), else the fix time is
     unknown, so two reports that differ only in time are not folded as a repeat.
-  - DMR USBD LIP (`dmr_dburst.c`): the burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
+  - DMR USBD LIP (`dmr_dburst.c`): a BPTC that reached the code (an off-code burst is not decoded, `-F` or not), the
+    burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
     `dmr_data_burst_handler_origin()`): a BS-sourced burst is a Poll Request (no position), a direct-mode or unknown
     one is not decoded. The source is an 8-bit hash (`SOURCE_HASHED`): its own anonymous notice
     `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. The console's raw payload bytes after the `USBD - Service`
@@ -16052,7 +16053,19 @@ Private per-protocol modules worth knowing about:
   moves the clock a frame on, so a continuation after it joins nothing. Any other burst on the slot
   (`dmr_data_burst_handler_origin()`), a voice burst there (`dmr_bs.c`, `dmr_ms.c`), the end of the MBC, a refused
   length, a sync loss or retune (`dmr_reset_blocks()`) and the no-carrier reset disarm it; the other slot's bursts do
-  not. A non-UDT MBC holds one to three continuations, counted as received (a header whose LB is set has none and is
+  not. A continuation or an unconfirmed rate-1/2 data block whose BPTC stayed off the code is discarded ahead of the
+  DBSN sequence check and the assembler (`dmr_dburst_drops_off_code_block()`, `dmr_dburst_admits_block()`), with or without `-F`: it
+  neither advances nor resets the slot's block sequence and its bytes, the decoder's best effort, which an MBC's CRC16
+  or an unconfirmed packet's CRC32 could still pass, never reach a packet. The assembly it would join (an armed MBC, an
+  armed data header) ends with it as a completed packet's does (`dmr_dburst_end_packet()`: its format, counters,
+  P_HEAD and confirmed block sequence; not the last report's text), so a later block joins nothing and is
+  no sequence error; with none in progress nothing else is touched (a waiting packet's P_HEAD included: the burst
+  handler clears `data_p_head` only for a burst it admits), and the other slot never is. A rate-1/2 block of an armed
+  confirmed packet off the code is not discarded (one after a confirmed header that armed nothing is): its own CRC9 verdict records the failure, so it takes its data position as a failed
+  block and the packet completes marked failed (strict CRC suppresses it). A confirmed block's DBSN is checked against
+  the slot's sequence only while `dmr_confirmed_packet_armed()` holds, and an MBC header (which arms the slot for its
+  MBC) ends the confirmed mode and sequence, so a sequence an interrupted or dropped packet left behind never makes a
+  later block reset a slot (`DMR_EVENT_CRC`). A non-UDT MBC holds one to three continuations, counted as received (a header whose LB is set has none and is
   refused), and its CRC covers exactly those blocks. The assembler hands the PDU over with its shape
   (`dmr_cspdu_shape`: continuations, header and first continuation CSBKO, that continuation's LB, and whether its
   bursts prove scan activity) through `dmr_cspdu_ex()`, and `dmr_cspdu_malformed()` refuses, before scan activity,
