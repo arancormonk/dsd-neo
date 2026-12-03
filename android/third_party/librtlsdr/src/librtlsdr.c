@@ -2453,7 +2453,8 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
  * callback ran while the reader held the lock, and one that starts after the
  * stop delivers no samples and resubmits nothing, so that hold is a
  * callback's bookkeeping (and the scheduler's), not an application's sample
- * delivery. */
+ * delivery. A failed transfer's callback still writes a line to stderr,
+ * which can block for as long as whatever reads stderr falls behind. */
 static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
 {
 	struct timeval tv;
