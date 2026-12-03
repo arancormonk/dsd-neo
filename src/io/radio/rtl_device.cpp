@@ -4158,12 +4158,12 @@ rtl_usb_read_async(struct rtl_device* s) {
     return rtlsdr_read_async(s->dev, rtlsdr_callback, s, 16, s->buf_len);
 }
 
-/* Record, once per reader, when librtlsdr first accepted a cancel of it (reader_cancel_ms). */
+/* Record, once per reader, when librtlsdr first accepted a cancel of it (reader_cancel_ms): @p asked_ms, read just
+ * before that cancel was issued, so a reader that drains while the canceller is held is timed from the cancel. */
 static void
-rtl_usb_note_cancel(struct rtl_device* s) {
-    const uint64_t now_ms = dsd_realtime_mono_ms();
+rtl_usb_note_cancel(struct rtl_device* s, uint64_t asked_ms) {
     uint64_t none = 0U;
-    (void)s->reader_cancel_ms.compare_exchange_strong(none, now_ms != 0U ? now_ms : 1U, std::memory_order_acq_rel,
+    (void)s->reader_cancel_ms.compare_exchange_strong(none, asked_ms != 0U ? asked_ms : 1U, std::memory_order_acq_rel,
                                                       std::memory_order_relaxed);
 }
 
@@ -4177,16 +4177,17 @@ rtl_usb_cancel_async(struct rtl_device* s) {
         if (!g_test_usb_reader_streaming.load(std::memory_order_acquire)) {
             return -2;
         }
+        rtl_usb_note_cancel(s, dsd_realtime_mono_ms());
         g_test_usb_reader_cancelled.store(1, std::memory_order_release);
-        rtl_usb_note_cancel(s);
         return 0;
     }
 #endif
     rtl_usb_ctrl_lock(s);
+    const uint64_t asked_ms = dsd_realtime_mono_ms();
     const int rc = s->dev ? rtlsdr_cancel_async(s->dev) : -1;
     rtl_usb_ctrl_unlock(s);
     if (rc == 0) {
-        rtl_usb_note_cancel(s);
+        rtl_usb_note_cancel(s, asked_ms);
     }
     return rc;
 }
@@ -14152,6 +14153,11 @@ extern "C" void
 rtl_device_test_usb_stream_return(int rc) {
     g_test_usb_reader_rc.store(rc, std::memory_order_relaxed);
     g_test_usb_reader_stream_return.store(1, std::memory_order_release);
+}
+
+extern "C" uint64_t
+rtl_device_test_usb_reader_cancel_ms(struct rtl_device* dev) {
+    return dev ? dev->reader_cancel_ms.load(std::memory_order_acquire) : 0U;
 }
 
 extern "C" void

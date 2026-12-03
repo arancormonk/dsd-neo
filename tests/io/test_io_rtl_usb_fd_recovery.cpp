@@ -1298,33 +1298,35 @@ stream_stopped_ms(const std::string& log) {
 }
 
 /* A stop that the progress monitor's cancel came before times the stream's stop from that cancel. The monitor ends a
- * stalled session whose connection was released and cancels the reader, which is held after the cancel; a stop that
- * reaches the reader kStopLateMs later reports at least that long, not only its own join, so a slow stop does not read
- * as a 0 ms one. */
+ * stalled session whose connection was released and cancels the reader, which returns; a stop kStopLateMs after that
+ * cancel reports at least that long. Timed from its own call, as before, it would report the stop's own few ms. */
 void
 test_stream_stop_timed_from_the_monitors_cancel(void) {
     constexpr unsigned int kStopLateMs = 300U;
     seams_reset();
     (void)log_take();
-    rig r;
-    rig_open(r);
     const unsigned int graces = rtl_device_test_recoveries_in_grace();
     const unsigned int ended = rtl_device_test_recovery_graces_ended();
     rtl_device_test_hold_recovery_grace(1);
-    rtl_device_test_usb_stream_hold_exit(1);
-    deliver(r, 5, 10U);
+    rig r;
+    rig_open(r);
     wait_in_grace(graces + 1U);
     rtl_device_set_preopened_fd(-1);
     assert(wait_grace_ended(ended + 1U) == kGraceMoved);
-    assert(wait_receiver_ended(kWaitMs) != 0U);
-    assert(rtl_device_test_usb_stream_cancelled() == 1);
-    dsd_sleep_ms(kStopLateMs);
-    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 0);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    const uint64_t cancelled_ms = rtl_device_test_usb_reader_cancel_ms(r.dev);
+    assert(cancelled_ms != 0U);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_reader_exited(r.dev) == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 1);
+    while (dsd_realtime_mono_ms() - cancelled_ms < kStopLateMs) {
+        dsd_sleep_ms(5);
+    }
     (void)log_take();
-    const int created = dsd_thread_create(&g_stopper, stop_device, r.dev);
-    assert(created == 0);
-    rtl_device_test_usb_stream_hold_exit(0);
-    dsd_thread_join(g_stopper);
+    assert(rtl_device_stop_async(r.dev) == 0);
     const unsigned long long stopped_ms = stream_stopped_ms(log_take());
     if (stopped_ms < kStopLateMs) {
         DSD_FPRINTF(stderr, "stream stopped in %llu ms, expected at least %u from the monitor's cancel\n", stopped_ms,
