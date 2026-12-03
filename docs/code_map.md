@@ -3042,6 +3042,38 @@ suite runs under this compiler.
     flag octets joined, at most 127 (`dmr_block_type1_handle_response()`).
   - Tests `DMR_PACKET_ASSEMBLY`, `DMR_DATA_HEADER_AIR` (through the real readers, counting the symbols they read and
     skip).
+- API note (DMR confirmed data and fragments, discussion #980): what a packet's standard header says of it as a whole
+  decides whether its assembled octets reach a payload decoder (`dmr_dheader_handle_unconfirmed_or_confirmed()`,
+  `dmr_dheader_handle_short_data()`, `dmr_block_assembler_handle_type1()`). A confirmed first try (Full Message Flag
+  1, TS 102 361-1 9.3.20; `sd_f` for confirmed short data with appended blocks, whose SP_HEAD has a status value in
+  those bits instead) carries DBSN 0 .. M-1 in order (9.3.26): `data_dbsn_have` arms the check, only for a header with
+  blocks to follow, and `data_dbsn_expected` is the zero-based data-block position of the next confirmed block,
+  proprietary headers excluded. Positions exist only while a confirmed first try owns the slot
+  (`dmr_confirmed_packet_armed()`: armed, confirmed, tracked, and the block passes every check the assembler admits
+  it by: it binds to its header, is the slot's next burst with the header's colour code, no announced proprietary
+  header is still pending, and it has the packet's data type; `data_header_valid` alone also arms an MBC): a stray block after a zero-BF header, after a header that disarmed or dropped the packet, or after an
+  MBC header, which clears the packet's tracking, is nothing's, for the sequence check and the rate-3/4 candidate
+  choice alike. Every confirmed block takes its position whatever its CRC9 said, but only a block whose FEC decoded
+  and whose own CRC9 passed is evidence and a passing verdict (`dmr_dburst_note_crc9_verdict()`; BPTC's best-effort
+  bits after a failed decode and a RAS acceptance are no pass, so nothing is seeded from a failed block; rate 1 is
+  uncoded, and the rate-3/4 Viterbi always gives a path). One at the wrong position drops its own slot's packet
+  (`dmr_dburst_update_dbsn_sequence()`, `dmr_slot_reset_blocks()`, never `dmr_reset_blocks()`, which would clear the
+  companion slot, the CACH fragments and the Capacity Plus CSBK state), under strict CRC and -F alike. The rate-3/4
+  candidate choice prefers the DBSN of that same position after CRC9 validity, and prefers none on a subsequent
+  attempt. A subsequent attempt (F 0, TS 102 361-3 5.4.1; short data per its table 6.5) may resend one, some or all
+  blocks: it is reported (`Confirmed Data Retry (F 0); Block CRC9 OK; completeness unknown; not decoded;`, or `ERR` or
+  `RAS`) with its blocks' CRC9 verdicts and no packet CRC32 verdict, since its last block may end in user octets, and
+  never decoded; a retry of a fragment gets this report only. A first try (F 1) of a DPF 3 packet whose FSN is not
+  1000 (TS 102 361-1 table 9.38) is one fragment of a longer message: its CRC32 is checked and it is reported
+  (`Fragment (FSN n);`), not decoded. Only confirmed data is fragmented (9.3.25): a DPF 2 packet's FSN decides
+  nothing, and DPF 13/14 carry bit padding in that octet. The retry, fragment, DBSN-drop, CRC32-error and -Z dump
+  lines name the over-the-air slot only when the reception proves it (`dmr_air_slot_prefix()`,
+  `dsd_receive_identity_current()`): an inbound burst on the single-slot decoder names none. The data header banner
+  and the binding-drop line still name the decoder lane, as they did before. Both reports publish
+  under the packet's CRC gate, so strict CRC publishes none whose check failed. Selective-retry and multi-fragment
+  reassembly are out of scope. Decided limit: a clean whole retransmission (F 0) after a missed first attempt is lost,
+  because the decoder keeps no first attempt and cannot tell a whole resend from a partial one (test
+  `DMR_CONFIRMED_DATA`).
 - API note (verified talkgroup proof, issue #903): `dsd_call_state_note_verified_target()` records that a checked
   message of the slot's ACTIVE call proved its group. It binds to the call whose `dsd_call_snapshot_transmission()` is
   the given epoch and does nothing for any other, an ended one, or one already noted (`dsd_call_snapshot::heard_noted`).
