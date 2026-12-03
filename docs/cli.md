@@ -722,6 +722,14 @@ does.
   address) is never a radio, and a talker is not carried past a message that names one. Nor is a radio named only by
   its home ID from another system (or before the system is known), or by a link control that needs a Source ID
   Extension: its report is `0` too.
+  A position carried in a DMR IPv4 packet (LRRP or LIP over UDP) names the radio its IPv4 source address names only
+  when the packet's data header agrees: the header's check passed, its source is an ordinary radio ID (not a gateway,
+  reserved or all-unit ID), the address is a class A one (first number 1-126) and its last three octets, read as one
+  24-bit number, equal the header's source (as Capacity Plus or XPT reads it, 16 bits there). Any other report, and
+  every report quoted inside an ICMP error message, is written with source `00000000`, is anonymous in History, the
+  event log and the API (no source, target or talkgroup), and stays off the slot's live GPS line; the console prints
+  `Position anonymous` with both IDs. Earlier versions credited such a report to the address's last three octets
+  whatever the header said.
 
   Never written:
   - D-STAR and M17 positions: their source is a callsign and the column is a number. They still reach History and
