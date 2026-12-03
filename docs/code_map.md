@@ -14520,6 +14520,14 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   channel, else the text, as they name a bare number. The GPS data notice (`nxdn_gps_publish()`, core) and position
   fixes carry no prefix text. `nxdn_typed_full_id()` is for producers that key identity, not policy, by the full
   address.
+- NXDN packet data calls (`nxdn_element.c`: `nxdn_dcall_prepare()`, `nxdn_dcall_data()`). The DCALL (0x09) and
+  SDCALL_REQ (0x38) headers keep their Block Count field as received in `data_header_blocks[0]`: the packet's blocks
+  less one (NXDN TS 1-A Table 6.5-15), so 0 is a one-block packet and a reset leaves 0. Block Number and Packet Frame
+  Number count down to 0 on the last block (Tables 6.5-16/17), so block b is assembled at slot (field - b) of the
+  block size the user data's channel gives (UDCH 20 octets, 18 on Type-D; UPCH 14; FACCH1 8), and a Block Number above
+  the field is refused. The Pad Octet Count is the last block's and may not exceed one block (Table 6.5-15). The
+  Message CRC32 ends the user octets; a packet that passes it reads its format only from those octets, so a short one
+  never reports a CRC octet as user data.
 - NXDN site identity (`nxdn_element.c`). `NXDN_Elements_Content_decode()` is handed buffers of every channel's size,
   down to the 26 elements of a non-superframe SACCH whose 6-bit CRC passes noise one time in 64, so each parser checks
   the length it was given before reading (`nxdn_element_has_bits()`: SRV_INFO 72, 80 on Type-D; VCALL/TX_REL/DISC 64;

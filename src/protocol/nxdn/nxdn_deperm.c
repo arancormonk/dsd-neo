@@ -642,7 +642,7 @@ nxdn_reset_after_cac_fail(const dsd_opts* opts, dsd_state* state) {
     state->offset = 0;
 
     DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
-    state->data_header_blocks[0] = 1;
+    state->data_header_blocks[0] = 0; /* NXDN's Block Count field: one block */
     state->data_header_padding[0] = 0;
     state->data_header_format[0] = 0;
     state->data_header_valid[0] = 0;

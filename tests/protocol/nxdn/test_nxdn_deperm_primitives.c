@@ -970,7 +970,7 @@ test_cac_crc_failure_reset(void) {
     rc |= expect_int("cac-reset-symbolcnt", (int)state.symbolcnt, 0);
     rc |= expect_int("cac-reset-offset", state.offset, 0);
     rc |= expect_int("cac-reset-dibit-pointer", (int)(state.dibit_buf_p - state.dibit_buf), 200);
-    rc |= expect_int("cac-reset-data-blocks", state.data_header_blocks[0], 1);
+    rc |= expect_int("cac-reset-data-blocks", state.data_header_blocks[0], 0);
     rc |= expect_int("cac-reset-data-padding", state.data_header_padding[0], 0);
     rc |= expect_int("cac-reset-data-format", state.data_header_format[0], 0);
     rc |= expect_int("cac-reset-data-valid", state.data_header_valid[0], 0);

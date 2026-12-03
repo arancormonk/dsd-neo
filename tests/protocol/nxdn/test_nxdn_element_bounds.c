@@ -678,7 +678,7 @@ test_disc_trunk_return_clears_call_state(void) {
     rc |= expect_int("disc-recent-activity-snapshot", dsd_recent_activity_copy_snapshot(state, &recent), 1);
     rc |= expect_int("disc-recent-activity-cleared", recent.entries[3].notice[0], '\0');
     rc |= expect_int("disc-data-valid-reset", state->data_header_valid[0], 0);
-    rc |= expect_int("disc-data-blocks-reset", state->data_header_blocks[0], 1);
+    rc |= expect_int("disc-data-blocks-reset", state->data_header_blocks[0], 0);
     rc |= expect_int("disc-payload-alg-reset", state->payload_algid, 0);
     rc |= expect_int("disc-payload-key-reset", state->payload_keyid, 0);
     rc |= expect_u64("disc-payload-mi-reset", (uint64_t)state->payload_mi, 0ULL);
@@ -1623,7 +1623,7 @@ test_sdcall_des_data_decrypts_and_resets(void) {
     rc |= expect_int("sdcall-des-dst", (int)g_datacall_dst, 0x4567);
     rc |= expect_int("sdcall-des-slot", (int)g_datacall_slot, 0);
     rc |= expect_int("sdcall-des-valid-reset", state->data_header_valid[0], 0);
-    rc |= expect_int("sdcall-des-blocks-reset", state->data_header_blocks[0], 1);
+    rc |= expect_int("sdcall-des-blocks-reset", state->data_header_blocks[0], 0);
     rc |= expect_int("sdcall-des-format-reset", state->data_header_format[0], 0);
     rc |= expect_int("sdcall-des-alg-reset", state->payload_algid, 0);
     rc |= expect_int("sdcall-des-keyid-reset", state->payload_keyid, 0);
@@ -1664,7 +1664,8 @@ test_sdcall_des_imported_zero_key(void) {
         g_des_fill_enabled = 1;
         state->keyloader = 1;
         state->rkey_array_loaded[key_id] = (unsigned char)imported;
-        write_data_call_header_fields(header_bits, 0x38U, 2U, key_id, 0x1234U, 0x4567U, 1U, 0U);
+        /* One block: Block Count 0 (NXDN TS 1-A Table 6.5-15). */
+        write_data_call_header_fields(header_bits, 0x38U, 2U, key_id, 0x1234U, 0x4567U, 0U, 0U);
         NXDN_Elements_Content_decode(opts, state, header_bits, sizeof(header_bits));
         state->data_header_format[0] = 3U;
         write_data_payload_frame(final_bits, 0x39U, 0U, 0U, payload, 8U);
@@ -1730,6 +1731,223 @@ test_dcall_nmea_length_excludes_crc32(void) {
     rc |= expect_int("dcall-nmea-origin", g_nmea_origin == &state->nxdn_data_origin, 1);
     free(state);
     free(opts);
+    return rc;
+}
+
+/* One clear data packet (NXDN TS 1-A 6.4.1.3/6.4.1.4): a header naming @p count_field (blocks less one, Table 6.5-15)
+   and @p pad, then its blocks of @p block_len octets, Block Number and Packet Frame Number counting down to 0 on the
+   last (Tables 6.5-16/17). The user octets are opcode 0x06 and an NMEA sentence (opcode 0x07 and the same octets,
+   which name the data call instead, with @p other_format), then the Message CRC32 and the pad octets of the last block.
+   @p first_blk is the Block Number the first frame carries (count_field when well formed); @p corrupt_crc flips a CRC
+   bit. */
+typedef struct {
+    const char* tag;
+    uint8_t header_type;  /* 0x09 DCALL header, 0x38 SDCALL_REQ header */
+    uint8_t payload_type; /* 0x0B DCALL user data, 0x39 SDCALL_REQ user data */
+    uint8_t format;       /* data_header_format: 1 UDCH, 2 UPCH, 3 FACCH1 */
+    int type_d;           /* UDCH blocks of 18 octets (NXDN TS 1-E) */
+    int block_len;
+    int count_field;
+    int pad;
+    int first_blk;
+    int corrupt_crc;
+    int want_nmea;
+    int other_format; /* a format the decoder names as the data call's row (nxdn_dcall_handle_crc_ok()) */
+    int want_row;     /* the data call's row is published */
+} nxdn_packet_case;
+
+static int
+run_nxdn_packet_case(const nxdn_packet_case* c) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    /* Event history on, so a packet's notice is published wherever one would be (nxdn_dcall_prepare()). */
+    state->event_history_s = (Event_History_I*)calloc(1, sizeof(*state->event_history_s));
+    if (state->event_history_s == NULL) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    if (c->type_d) {
+        DSD_SNPRINTF(state->nxdn_location_category, sizeof(state->nxdn_location_category), "%s", "Type-D");
+    }
+
+    enum { MAX_OCTETS = 16 * 20 };
+
+    uint8_t packet[MAX_OCTETS];
+    DSD_MEMSET(packet, 0, sizeof(packet));
+    const int blocks = c->count_field + 1;
+    const int crc_len = 4;
+    /* The octets the packet carries: user octets, the CRC32, then the last block's pad (left zero). A pad larger than
+       a block is laid out the same way, so only the pad guard can refuse it. */
+    const int carried = (blocks * c->block_len) - c->pad;
+    const int user_len = carried - crc_len;
+    packet[0] = c->other_format ? 0x07U : 0x06U;
+    packet[1] = (uint8_t)'$';
+    for (int i = 2; i < user_len; i++) {
+        packet[i] = (uint8_t)('A' + (i % 26));
+    }
+    uint8_t crc_bits[MAX_OCTETS * 8];
+    for (int i = 0; i < user_len; i++) {
+        write_bits_u64(crc_bits, (size_t)i * 8U, packet[i], 8U);
+    }
+    uint32_t crc = nxdn_crc32_bits(crc_bits, (size_t)user_len * 8U);
+    if (c->corrupt_crc) {
+        crc ^= 0x00010000U;
+    }
+    packet[user_len] = (uint8_t)(crc >> 24);
+    packet[user_len + 1] = (uint8_t)(crc >> 16);
+    packet[user_len + 2] = (uint8_t)(crc >> 8);
+    packet[user_len + 3] = (uint8_t)crc;
+
+    uint8_t header_bits[96];
+    DSD_MEMSET(header_bits, 0, sizeof(header_bits));
+    write_data_call_header_fields(header_bits, c->header_type, 0U, 0U, 0x0102U, 0x0304U, (uint8_t)c->count_field,
+                                  (uint8_t)c->pad);
+    reset_datacall_capture();
+    NXDN_Elements_Content_decode(opts, state, header_bits, sizeof(header_bits));
+    state->data_header_format[0] = c->format;
+    g_nmea_calls = 0;
+    g_nmea_len = -1;
+    g_nmea_verified = -1;
+    for (int blk = c->first_blk; blk >= 0; blk--) {
+        uint8_t frame_bits[16 + (20 * 8)];
+        DSD_MEMSET(frame_bits, 0, sizeof(frame_bits));
+        const int slot = c->count_field - blk;
+        const int at = (slot >= 0 && slot < blocks) ? slot * c->block_len : 0;
+        write_data_payload_frame(frame_bits, c->payload_type, (uint8_t)blk, (uint8_t)blk, packet + at,
+                                 (size_t)c->block_len);
+        NXDN_Elements_Content_decode(opts, state, frame_bits, 16U + ((size_t)c->block_len * 8U));
+    }
+
+    int rc = 0;
+    char label[96];
+    DSD_SNPRINTF(label, sizeof label, "%s-nmea", c->tag);
+    rc |= expect_int(label, g_nmea_calls, c->want_nmea);
+    if (c->want_nmea) {
+        DSD_SNPRINTF(label, sizeof label, "%s-nmea-len", c->tag);
+        rc |= expect_int(label, g_nmea_len, user_len - 1);
+        DSD_SNPRINTF(label, sizeof label, "%s-nmea-verified", c->tag);
+        rc |= expect_int(label, g_nmea_verified, 1);
+    }
+    /* A packet of another format that completes names its data call; an NMEA one hands its sentences on instead, and
+       one refused or failing its CRC names none. */
+    DSD_SNPRINTF(label, sizeof label, c->want_row ? "%s-row" : "%s-no-row", c->tag);
+    rc |= expect_string(label, g_datacall_event, c->want_row ? "DATA CALL SRC: 258; TGT: 772;" : "");
+    free(state->event_history_s);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* Block Count carries the blocks less one (NXDN TS 1-A Table 6.5-15), so a header with 0 announces one block and its
+   one frame (Block Number 0) completes the packet, on each channel a data call uses: UDCH (20 octets, 18 in Type-D),
+   UPCH (14) and FACCH1 (8). The pad octets are the last block's: more than one block holds is refused. */
+static int
+test_data_call_block_count_and_pad(void) {
+    static const nxdn_packet_case cases[] = {
+        {"dcall-udch-1", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 0, 0, 1, 0, 0},
+        {"dcall-type-d-1", 0x09U, 0x0BU, 1U, 1, 18, 0, 2, 0, 0, 1, 0, 0},
+        {"sdcall-upch-1", 0x38U, 0x39U, 2U, 0, 14, 0, 0, 0, 0, 1, 0, 0},
+        {"sdcall-facch1-1", 0x38U, 0x39U, 3U, 0, 8, 0, 0, 0, 0, 1, 0, 0},
+        {"dcall-udch-2", 0x09U, 0x0BU, 1U, 0, 20, 1, 7, 1, 0, 1, 0, 0},
+        {"dcall-udch-16", 0x09U, 0x0BU, 1U, 0, 20, 15, 3, 15, 0, 1, 0, 0},
+        {"dcall-udch-16-full-pad", 0x09U, 0x0BU, 1U, 0, 20, 15, 20, 15, 0, 1, 0, 0},
+        {"sdcall-upch-16", 0x38U, 0x39U, 2U, 0, 14, 15, 14, 15, 0, 1, 0, 0},
+        /* A header announcing one block, then a frame naming Block Number 1: no such block. */
+        {"dcall-udch-1-blk1", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 1, 0, 0, 0, 0},
+        /* Pads larger than the last block: refused, even where the CRC sits where the pad puts it. */
+        {"dcall-udch-pad21", 0x09U, 0x0BU, 1U, 0, 20, 1, 21, 1, 0, 0, 0, 0},
+        {"sdcall-upch-pad15", 0x38U, 0x39U, 2U, 0, 14, 1, 15, 1, 0, 0, 0, 0},
+        {"sdcall-facch1-pad9", 0x38U, 0x39U, 3U, 0, 8, 2, 9, 2, 0, 0, 0, 0},
+        {"dcall-type-d-pad19", 0x09U, 0x0BU, 1U, 1, 18, 1, 19, 1, 0, 0, 0, 0},
+        /* A Message CRC that does not match. */
+        {"dcall-udch-1-bad-crc", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 0, 1, 0, 0, 0},
+        {"sdcall-facch1-1-bad-crc", 0x38U, 0x39U, 3U, 0, 8, 0, 0, 0, 1, 0, 0, 0},
+        /* The same packets in a format the decoder names as the data call's row, event history on: the good ones name
+           it (the capture sees a notice), the refused and failed ones do not. */
+        {"dcall-udch-1-other", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 0, 0, 0, 1, 1},
+        {"sdcall-facch1-1-other", 0x38U, 0x39U, 3U, 0, 8, 0, 0, 0, 0, 0, 1, 1},
+        {"dcall-udch-1-blk1-other", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 1, 0, 0, 1, 0},
+        {"dcall-udch-pad21-other", 0x09U, 0x0BU, 1U, 0, 20, 1, 21, 1, 0, 0, 1, 0},
+        {"sdcall-facch1-pad9-other", 0x38U, 0x39U, 3U, 0, 8, 2, 9, 2, 0, 0, 1, 0},
+        {"dcall-udch-1-bad-crc-other", 0x09U, 0x0BU, 1U, 0, 20, 0, 4, 0, 1, 0, 1, 0},
+        {"sdcall-facch1-1-bad-crc-other", 0x38U, 0x39U, 3U, 0, 8, 0, 0, 0, 1, 0, 1, 0},
+    };
+    int rc = 0;
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        rc |= run_nxdn_packet_case(&cases[i]);
+    }
+    return rc;
+}
+
+/* A one-block FACCH1 packet (8 octets) with the CRC32 and @p pad pad octets leaves 4 - pad user octets: the data call's
+   row names only those, never a CRC octet as user data. */
+static int
+run_short_user_data_case(int pad, const char* want_event) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    state->event_history_s = (Event_History_I*)calloc(1, sizeof(*state->event_history_s));
+    if (state->event_history_s == NULL) {
+        free(state);
+        free(opts);
+        return 1;
+    }
+    uint8_t block[8];
+    DSD_MEMSET(block, 0, sizeof(block));
+    const int user_len = 8 - pad - 4;
+    for (int i = 0; i < user_len; i++) {
+        block[i] = (uint8_t)(0x41 + i);
+    }
+    uint8_t crc_bits[8 * 8];
+    for (int i = 0; i < user_len; i++) {
+        write_bits_u64(crc_bits, (size_t)i * 8U, block[i], 8U);
+    }
+    const uint32_t crc = nxdn_crc32_bits(crc_bits, (size_t)user_len * 8U);
+    block[user_len] = (uint8_t)(crc >> 24);
+    block[user_len + 1] = (uint8_t)(crc >> 16);
+    block[user_len + 2] = (uint8_t)(crc >> 8);
+    block[user_len + 3] = (uint8_t)crc;
+
+    uint8_t header_bits[96];
+    uint8_t frame_bits[80];
+    DSD_MEMSET(header_bits, 0, sizeof(header_bits));
+    DSD_MEMSET(frame_bits, 0, sizeof(frame_bits));
+    reset_datacall_capture();
+    write_data_call_header_fields(header_bits, 0x38U, 0U, 0U, 0x0102U, 0x0304U, 0U, (uint8_t)pad);
+    NXDN_Elements_Content_decode(opts, state, header_bits, sizeof(header_bits));
+    state->data_header_format[0] = 3U;
+    write_data_payload_frame(frame_bits, 0x39U, 0U, 0U, block, sizeof(block));
+    NXDN_Elements_Content_decode(opts, state, frame_bits, sizeof(frame_bits));
+
+    char label[64];
+    DSD_SNPRINTF(label, sizeof label, "short-user-data-pad%d-event", pad);
+    int rc = expect_string(label, dsd_event_staged_text(state, 0), want_event);
+    DSD_SNPRINTF(label, sizeof label, "short-user-data-pad%d-row", pad);
+    rc |= expect_string(label, g_datacall_event, "DATA CALL SRC: 258; TGT: 772;");
+    free(state->event_history_s);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+static int
+test_data_call_short_user_data(void) {
+    int rc = 0;
+    rc |= run_short_user_data_case(4, "Data Call With No User Data;");
+    rc |= run_short_user_data_case(3, "Unknown Data Call Format: 41;");
+    rc |= run_short_user_data_case(2, "Unknown Data Call Format: 4142;");
     return rc;
 }
 
@@ -4583,6 +4801,8 @@ main(void) {
     rc |= test_dcall_aes_data_decrypts_with_manual_key_and_iv();
     rc |= test_sdcall_des_imported_zero_key();
     rc |= test_dcall_nmea_length_excludes_crc32();
+    rc |= test_data_call_block_count_and_pad();
+    rc |= test_data_call_short_user_data();
     rc |= test_arib_vcall_uses_shifted_fields();
     rc |= test_vcall_des_keyloader_and_iv_signal();
     rc |= test_vcall_scrambler_keyloader_uses_active_nxdn48_profile();

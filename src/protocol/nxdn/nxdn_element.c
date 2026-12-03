@@ -909,7 +909,8 @@ nxdn_sdcall_header(const dsd_opts* opts, dsd_state* state, const uint8_t* Messag
     if (cc_option != 0U) {
         DSD_FPRINTF(stderr, "CCOPT: %02X; ", cc_option);
     }
-    DSD_FPRINTF(stderr, "\n Blocks: %u; Padding: %u; ", block_count, pad_bytes);
+    /* Block Count carries the number of blocks less one (NXDN TS 1-A Table 6.5-15: 1 to 16 blocks, 0000 to 1111). */
+    DSD_FPRINTF(stderr, "\n Blocks: %u; Padding: %u; ", block_count + 1U, pad_bytes);
     if (cipher != 0U) {
         DSD_FPRINTF(stderr, "ENC; Cipher: %u; Key ID: %02X; ", (unsigned)cipher, (unsigned)key_id);
     }
@@ -934,7 +935,7 @@ nxdn_sdcall_header(const dsd_opts* opts, dsd_state* state, const uint8_t* Messag
     DSD_FPRINTF(stderr, "%s", KNRM);
 
     DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
-    state->data_header_blocks[0] = (block_count > 0U) ? (int)block_count : 1;
+    state->data_header_blocks[0] = (int)block_count;
     state->data_header_padding[0] = pad_bytes;
     state->data_header_valid[0] = 1U;
     state->payload_algid = cipher;
@@ -1046,7 +1047,7 @@ nxdn_dcall_header_print(const struct nxdn_dcall_header_info* info, const dsd_sta
     if (info->cc_option != 0U) {
         DSD_FPRINTF(stderr, "CCOPT: %02X; ", info->cc_option);
     }
-    DSD_FPRINTF(stderr, "\n Blocks: %u; Padding: %u; TX Frag: %u; ", info->block_count, info->pad_bytes,
+    DSD_FPRINTF(stderr, "\n Blocks: %u; Padding: %u; TX Frag: %u; ", info->block_count + 1U, info->pad_bytes,
                 info->tx_frag_count);
     if (info->cipher != 0U) {
         DSD_FPRINTF(stderr, "ENC; Cipher: %u; Key ID: %02X; ", (unsigned)info->cipher, (unsigned)info->key_id);
@@ -1078,7 +1079,7 @@ nxdn_dcall_header_print(const struct nxdn_dcall_header_info* info, const dsd_sta
 static void
 nxdn_dcall_header_apply(const dsd_opts* opts, dsd_state* state, const struct nxdn_dcall_header_info* info) {
     DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
-    state->data_header_blocks[0] = (info->block_count > 0U) ? (int)info->block_count : 1;
+    state->data_header_blocks[0] = (int)info->block_count;
     state->data_header_padding[0] = info->pad_bytes;
     state->data_header_valid[0] = 1U;
     state->payload_algid = info->cipher;
@@ -1164,10 +1165,9 @@ nxdn_dcall_prepare(dsd_state* state, const uint8_t* Message, size_t message_bits
     DSD_FPRINTF(stderr, "\n %sData Call (%u/%u); %s", KCYN, (unsigned)ctx->pf_num, (unsigned)ctx->blk_num, KNRM);
 
     ctx->byte_len = nxdn_dcall_byte_len(state, type);
+    /* The header's Block Count field: the packet's blocks less one (NXDN TS 1-A Table 6.5-15), 0 for one block. Block
+       Numbers count down to 0 on the last block (Table 6.5-16), so block b sits at slot (count field - b). */
     ctx->header_blocks = state->data_header_blocks[0];
-    if (ctx->header_blocks < 1) {
-        ctx->header_blocks = 1;
-    }
 
     if (state->data_header_valid[0] == 0U) {
         DSD_FPRINTF(stderr, "Missing or Invalid Header; ");
@@ -1192,9 +1192,10 @@ nxdn_dcall_prepare(dsd_state* state, const uint8_t* Message, size_t message_bits
 
     ctx->ptr_bits = ctx->byte_len * 8 * (ctx->header_blocks - (int)ctx->blk_num);
     ctx->total_bytes = (ctx->header_blocks + 1) * ctx->byte_len;
-    if ((int)state->data_header_padding[0] > ctx->total_bytes) {
+    /* The pad octets are the last block's (Table 6.5-15: 0 to 20 in UDCH, 0 to 14 in UPCH, 0 to 8 in FACCH1). */
+    if ((int)state->data_header_padding[0] > ctx->byte_len) {
         DSD_FPRINTF(stderr, "Invalid Header Padding (%u > %d); ", (unsigned)state->data_header_padding[0],
-                    ctx->total_bytes);
+                    ctx->byte_len);
         nxdn_dcall_invalidate(state);
         return -1;
     }
@@ -1352,21 +1353,29 @@ nxdn_dcall_handle_reverse_gps(const dsd_opts* opts, dsd_state* state, const stru
 
 static void
 nxdn_dcall_handle_crc_ok(dsd_opts* opts, dsd_state* state, const struct nxdn_dcall_data_context* ctx) {
-    const uint8_t opcode = (uint8_t)convert_bits_into_output(state->dmr_pdu_sf[0], 8);
-    const uint32_t reverse = (uint32_t)convert_bits_into_output(state->dmr_pdu_sf[0], 24);
+    /* The user octets end where the Message CRC32 begins: a one-block packet may carry none, or only one. Nothing past
+       them is read as user data. */
+    const int user_len = ctx->total_bytes - 4;
+    const uint8_t opcode = user_len >= 1 ? (uint8_t)convert_bits_into_output(state->dmr_pdu_sf[0], 8) : 0U;
     /* The sentences run from the octet after the opcode to the CRC32, which is not part of them; framed as their
        parser reads them, line ends before the first sentence included. */
-    const int nmea_len = ctx->total_bytes - 1 - 4;
+    const int nmea_len = user_len - 1;
 
-    if (opcode == 0x06U && nmea_payload_framed(state->dmr_pdu_sf[0] + 8, nmea_len)) {
+    if (user_len >= 1 && opcode == 0x06U && nmea_payload_framed(state->dmr_pdu_sf[0] + 8, nmea_len)) {
         DSD_FPRINTF(stderr, "\n ");
         (void)nmea_sentence_checker(opts, state, state->dmr_pdu_sf[0] + 8, 0, nmea_len, 1, &state->nxdn_data_origin);
-    } else if (reverse == 0U && ctx->total_bytes > 8) {
+    } else if (ctx->total_bytes > 8 && (uint32_t)convert_bits_into_output(state->dmr_pdu_sf[0], 24) == 0U) {
         nxdn_dcall_handle_reverse_gps(opts, state, ctx);
     } else if (ctx->have_events) {
-        const uint16_t fmt = (uint16_t)convert_bits_into_output(state->dmr_pdu_sf[0], 16);
         char event_text[64];
-        DSD_SNPRINTF(event_text, sizeof(event_text), "Unknown Data Call Format: %04X;", fmt);
+        if (user_len >= 2) {
+            DSD_SNPRINTF(event_text, sizeof(event_text), "Unknown Data Call Format: %04X;",
+                         (unsigned)convert_bits_into_output(state->dmr_pdu_sf[0], 16));
+        } else if (user_len == 1) {
+            DSD_SNPRINTF(event_text, sizeof(event_text), "Unknown Data Call Format: %02X;", (unsigned)opcode);
+        } else {
+            DSD_SNPRINTF(event_text, sizeof(event_text), "%s", "Data Call With No User Data;");
+        }
         nxdn_dcall_watchdog(opts, state, event_text);
     }
 }
