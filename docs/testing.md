@@ -4820,7 +4820,7 @@ when a change touches a `USE_RADIO` guard:
 cmake --preset dev-debug -DDSD_ENABLE_RTLSDR=OFF -DDSD_REQUIRE_RTLSDR=OFF \
   -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_REQUIRE_SOAPYSDR=OFF \
   -DDSD_ENABLE_AIRSPY=OFF -DDSD_REQUIRE_AIRSPY=OFF
-cmake --build --preset dev-debug -j "$(nproc)"
+cmake --build --preset dev-debug -j "$(nproc 2> /dev/null || sysctl -n hw.ncpu)"
 ctest --preset dev-debug --output-on-failure
 ```
 
@@ -4835,7 +4835,7 @@ read (a counter in a `--wrap` fake, say) is reported by Clang 23's
 radio-only by `-Wunused-function`; GCC reports neither. Give the definition,
 and every write to it, the guard of its readers.
 `Linux • Debug • build (radio off, clang)` builds this configuration with Clang
-on every pull request: the default target and every `dsd-neo_bench_*` target,
+on every pull request except prose-only changes: the default target and every `dsd-neo_bench_*` target,
 which the default target leaves out. To reproduce it, configure a separate tree
 with Clang:
 
@@ -4845,7 +4845,7 @@ cmake --preset dev-debug -B build/clang-radio-off -G Ninja \
   -DDSD_ENABLE_RTLSDR=OFF -DDSD_REQUIRE_RTLSDR=OFF \
   -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_REQUIRE_SOAPYSDR=OFF \
   -DDSD_ENABLE_AIRSPY=OFF -DDSD_REQUIRE_AIRSPY=OFF
-cmake --build build/clang-radio-off -j "$(nproc)" --target all \
+cmake --build build/clang-radio-off -j "$(nproc 2> /dev/null || sysctl -n hw.ncpu)" --target all \
   $(ninja -C build/clang-radio-off -t targets all | sed -n 's/^\(dsd-neo_bench_[A-Za-z0-9_]*\): .*/\1/p')
 ```
 
