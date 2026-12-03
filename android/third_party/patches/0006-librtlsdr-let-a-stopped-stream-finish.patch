@@ -15,9 +15,16 @@ RTLSDR_FINISH_MS (500 ms) from its entry into that wait, in polls of at
 most RTLSDR_FINISH_POLL_MS (50 ms): another thread's event handling (a
 control's synchronous wait) can take the last completion between the
 reader's count and its poll, and the slice bounds how long the reader then
-waits on nothing. It leaves the wait when no transfer is out, at once on a
-lost or wedged device, on an event poll error (a stray signal's
-LIBUSB_ERROR_INTERRUPTED is none), or when the period is over, after one
+waits on nothing. Each poll takes libusb's event lock itself
+(libusb_try_lock_events(), then libusb_handle_events_locked()): a thread
+that holds it may be running a transfer callback, which libusb runs with
+its event-waiters lock held, and libusb_handle_events_timeout_completed()
+would queue the reader behind that callback before its timeout applies.
+The reader sleeps a millisecond instead (not in the last pass) and counts
+again; that thread takes the completions. It leaves the wait when no
+transfer is out, at once on a lost or wedged device, on an event poll
+error (a stray signal's LIBUSB_ERROR_INTERRUPTED is none), or when the
+period is over, after one
 last pass that does not block. Callbacks that run meanwhile deliver
 nothing, as before. What is still out then is reported once on stderr
 ("N of M transfers not back after T ms (period over)", or "(event rc=E)"
@@ -34,7 +41,7 @@ which takes milliseconds instead of up to the period.
 Applies on top of 0005-librtlsdr-report-a-wedge-while-opening.patch.
 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 67a4b50a7..d46b697bc 100644
+index 67a4b50a7..aa641541d 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -109,7 +109,7 @@ static long long shared_ll_add(shared_ll *value, long long delta)
@@ -46,7 +53,7 @@ index 67a4b50a7..d46b697bc 100644
   * libusb to call back every transfer before it gives up on them. A cancelled
   * transfer normally comes back within milliseconds; the margin is longer than
   * a host controller's own command timeout (5 s on xHCI). A transfer that has
-@@ -133,6 +133,28 @@ static long long shared_ll_add(shared_ll *value, long long delta)
+@@ -133,6 +133,35 @@ static long long shared_ll_add(shared_ll *value, long long delta)
  #define RTLSDR_DRAIN_LATE_MS 500
  #endif
  
@@ -72,10 +79,17 @@ index 67a4b50a7..d46b697bc 100644
 +#define RTLSDR_FINISH_POLL_MS 50
 +#endif
 +
++/* While another thread holds libusb's event lock, a poll of that wait does
++ * not queue behind it: it sleeps this (a millisecond) and the reader counts
++ * again. A test build routes it through its own clock. */
++#ifndef RTLSDR_FINISH_BUSY_SLEEP
++#define RTLSDR_FINISH_BUSY_SLEEP() rtlsdr_sleep_ms()
++#endif
++
  /* milliseconds on a monotonic clock */
  #ifdef _WIN32
  static long long rtlsdr_now_ms(void)
-@@ -2403,6 +2425,77 @@ static void async_end_stream(rtlsdr_dev_t *dev)
+@@ -2403,6 +2432,91 @@ static void async_end_stream(rtlsdr_dev_t *dev)
  	shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
  }
  
@@ -86,17 +100,31 @@ index 67a4b50a7..d46b697bc 100644
 +}
 +
 +/* One poll of that wait, of at most ms and at most RTLSDR_FINISH_POLL_MS; an
-+ * interrupted poll (a stray signal) is no error. */
++ * interrupted poll (a stray signal) is no error. The reader handles events
++ * only with libusb's event lock in hand. Another thread that holds it (a
++ * control's synchronous wait) may be running a transfer callback, which
++ * libusb runs with its event-waiters lock held, and
++ * libusb_handle_events_timeout_completed() takes that lock before its timeout
++ * applies, so the reader would wait for as long as the callback ran. It
++ * sleeps RTLSDR_FINISH_BUSY_SLEEP() instead, or not at all in the pass that
++ * must not block, and its caller counts again: that thread takes the
++ * completions. */
 +static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
 +{
 +	struct timeval tv;
 +	int r;
 +
++	if (libusb_try_lock_events(dev->ctx) != 0) {
++		if (ms > 0)
++			RTLSDR_FINISH_BUSY_SLEEP();
++		return 0;
++	}
 +	if (ms > RTLSDR_FINISH_POLL_MS)
 +		ms = RTLSDR_FINISH_POLL_MS;
 +	tv.tv_sec = (long)(ms / 1000);
 +	tv.tv_usec = (long)(ms % 1000) * 1000;
-+	r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
++	r = libusb_handle_events_locked(dev->ctx, &tv);
++	libusb_unlock_events(dev->ctx);
 +	return r == LIBUSB_ERROR_INTERRUPTED ? 0 : r;
 +}
 +
@@ -153,7 +181,7 @@ index 67a4b50a7..d46b697bc 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2528,6 +2621,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2528,6 +2642,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  
  	async_end_stream(dev);
  

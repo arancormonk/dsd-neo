@@ -155,6 +155,13 @@ static long long shared_ll_add(shared_ll *value, long long delta)
 #define RTLSDR_FINISH_POLL_MS 50
 #endif
 
+/* While another thread holds libusb's event lock, a poll of that wait does
+ * not queue behind it: it sleeps this (a millisecond) and the reader counts
+ * again. A test build routes it through its own clock. */
+#ifndef RTLSDR_FINISH_BUSY_SLEEP
+#define RTLSDR_FINISH_BUSY_SLEEP() rtlsdr_sleep_ms()
+#endif
+
 /* milliseconds on a monotonic clock */
 #ifdef _WIN32
 static long long rtlsdr_now_ms(void)
@@ -2432,17 +2439,31 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
 }
 
 /* One poll of that wait, of at most ms and at most RTLSDR_FINISH_POLL_MS; an
- * interrupted poll (a stray signal) is no error. */
+ * interrupted poll (a stray signal) is no error. The reader handles events
+ * only with libusb's event lock in hand. Another thread that holds it (a
+ * control's synchronous wait) may be running a transfer callback, which
+ * libusb runs with its event-waiters lock held, and
+ * libusb_handle_events_timeout_completed() takes that lock before its timeout
+ * applies, so the reader would wait for as long as the callback ran. It
+ * sleeps RTLSDR_FINISH_BUSY_SLEEP() instead, or not at all in the pass that
+ * must not block, and its caller counts again: that thread takes the
+ * completions. */
 static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
 {
 	struct timeval tv;
 	int r;
 
+	if (libusb_try_lock_events(dev->ctx) != 0) {
+		if (ms > 0)
+			RTLSDR_FINISH_BUSY_SLEEP();
+		return 0;
+	}
 	if (ms > RTLSDR_FINISH_POLL_MS)
 		ms = RTLSDR_FINISH_POLL_MS;
 	tv.tv_sec = (long)(ms / 1000);
 	tv.tv_usec = (long)(ms % 1000) * 1000;
-	r = libusb_handle_events_timeout_completed(dev->ctx, &tv, NULL);
+	r = libusb_handle_events_locked(dev->ctx, &tv);
+	libusb_unlock_events(dev->ctx);
 	return r == LIBUSB_ERROR_INTERRUPTED ? 0 : r;
 }
 

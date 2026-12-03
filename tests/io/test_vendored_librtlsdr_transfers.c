@@ -16,7 +16,8 @@
  * the transfers the case names and returns what the case says, and the timeout each one asked for, every cancellation
  * and every line the library printed are recorded, so no second thread decides the outcome. In those cases the
  * library's clock is the test's own, which only the scripted polls advance, so no thread schedule changes what the
- * library sees of time.
+ * library sees of time. Each poll of the wait must hold libusb's event lock; a case can have another thread hold it
+ * for a while (lock_busy_ms), and the reader's millisecond sleeps on finding it held advance that clock too.
  */
 
 /* Every system header librtlsdr.c uses comes in here, before its heap calls are renamed below. */
@@ -207,19 +208,22 @@ static int test_fprintf(FILE* stream, const char* fmt, ...);
 /* The library source, with its heap calls routed through the accounting above and its zero-copy buffers enabled
  * (libusb_dev_mem_alloc() below hands them out or refuses, per case). It keeps upstream style, so only the warnings
  * it raises under the project's flags are silenced, and only for it. */
-#define ENABLE_ZEROCOPY         1
+#define ENABLE_ZEROCOPY       1
 /* The period a stopped stream has to finish (the vendored copy), kept short too. */
-#define RTLSDR_FINISH_MS        200
+#define RTLSDR_FINISH_MS      200
 /* and each of its polls, under the library's 50 ms, so the slice the polls keep to is this file's */
-#define RTLSDR_FINISH_POLL_MS   40
+#define RTLSDR_FINISH_POLL_MS 40
+/* A poll that finds libusb's event lock held sleeps through the test, which counts it and moves the scripted clock. */
+void test_finish_busy_sleep(void);
+#define RTLSDR_FINISH_BUSY_SLEEP() test_finish_busy_sleep()
 /* The drain's deadline, kept short so a lost completion ends a case in about a second. */
-#define RTLSDR_DRAIN_TIMEOUT_MS 1000
+#define RTLSDR_DRAIN_TIMEOUT_MS    1000
 /* and the late window past it, kept short too */
-#define RTLSDR_DRAIN_LATE_MS    100
-#define malloc                  test_malloc
-#define calloc                  test_calloc
-#define free                    test_free
-#define fprintf                 test_fprintf
+#define RTLSDR_DRAIN_LATE_MS       100
+#define malloc                     test_malloc
+#define calloc                     test_calloc
+#define free                       test_free
+#define fprintf                    test_fprintf
 #ifdef _WIN32
 #define GetTickCount64 test_tick_count64
 #else
@@ -379,6 +383,9 @@ struct scenario {
     int retire_after_samples;     /* the handle is retired at this sample count, as a control timeout does; 0: never */
     int cancel_from_signal;       /* that cancel comes from a signal handler, as rtl_sdr and rtl_tcp make it (POSIX) */
     int second_reader_at_cancel;  /* that cancel starts a second reader, held between its wedge check and its claim */
+    int lock_busy_ms;             /* from the wait's first try another thread holds libusb's event lock for this long on
+                                     the scripted clock, as a control's synchronous wait does while it runs a callback */
+    int busy_takes;               /* transfers that thread calls back as the reader first finds the lock held */
 };
 
 enum { kBufLen = 512, kEventsErrorAfterSamples = 20 };
@@ -441,8 +448,15 @@ struct wait_poll {
 
 enum { kMaxWaitPolls = 64 };
 static struct wait_poll g_wait_polls[kMaxWaitPolls];
-static int g_wait_poll_count; /* every poll of the wait; the first kMaxWaitPolls are kept */
-static int g_wait_step;       /* the next step of wait_script */
+static int g_wait_poll_count;     /* every poll of the wait; the first kMaxWaitPolls are kept */
+static int g_wait_step;           /* the next step of wait_script */
+static long long g_wait_entry_ms; /* the wait's first try of the event lock or first poll, on the library's clock; -1 */
+static int g_busy_tries;          /* tries of the event lock in the wait that found it held */
+static int g_busy_sleeps;         /* the reader's sleeps on finding it held */
+static int g_waiter_polls;        /* polls of the wait through libusb_handle_events_timeout_completed(), which can queue
+                                behind another thread's transfer callback */
+static int g_lock_depth;          /* the reader holds the event lock (try succeeded, not yet unlocked) */
+static int g_lock_misuse;         /* a locked poll without the lock, or an unlock without it */
 
 /* The status of the next completion that is not a cancellation. */
 static enum libusb_transfer_status
@@ -758,20 +772,31 @@ library_now_ms(void) {
     return scripted_clock(&ms) ? ms : now_ms();
 }
 
-/* The reader's event poll. One the reader makes with the stream stopped and before its first cancellation is a poll of
- * the wait: it is recorded, and in a scripted case it follows the script; any other runs callbacks on the completing
- * thread while it waits a little. */
-int LIBUSB_CALL
-libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, int* completed) {
-    (void)ctx;
-    (void)completed;
-    const int timeout_ms = tv ? (int)(tv->tv_sec * 1000 + tv->tv_usec / 1000) : -1;
+/* Whether the reader is in the wait: the stream stopped and nothing cancelled yet. */
+static int
+in_wait(void) {
     pthread_mutex_lock(&g_mu);
     const int waiting = async_state(g_dev) != RTLSDR_RUNNING && g_cancels == 0;
     pthread_mutex_unlock(&g_mu);
+    return waiting;
+}
+
+static void
+note_wait_entry(void) {
+    if (g_wait_entry_ms < 0) {
+        g_wait_entry_ms = library_now_ms();
+    }
+}
+
+/* An event poll of the reader's. One in the wait is recorded, and in a scripted case it follows the script; any other
+ * runs callbacks on the completing thread while it waits a little. */
+static int
+reader_poll(const struct timeval* tv, int waiting) {
+    const int timeout_ms = tv ? (int)(tv->tv_sec * 1000 + tv->tv_usec / 1000) : -1;
     if (!waiting) {
         return stream_poll();
     }
+    note_wait_entry();
     struct wait_poll rec;
     rec.entry_ms = library_now_ms();
     rec.timeout_ms = timeout_ms;
@@ -782,6 +807,67 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
     }
     g_wait_poll_count++;
     return rec.ret;
+}
+
+/* The streaming loop's and the drain's poll. In the wait it is the waiter path, which the wait must not take: with the
+ * event lock held elsewhere it waits on libusb's event-waiters lock, which a transfer callback holds. */
+int LIBUSB_CALL
+libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, int* completed) {
+    (void)ctx;
+    (void)completed;
+    const int waiting = in_wait();
+    if (waiting) {
+        g_waiter_polls++;
+    }
+    return reader_poll(tv, waiting);
+}
+
+/* The wait's poll takes the event lock first. In a case with lock_busy_ms another thread holds it for that long from
+ * the wait's first try, and calls back busy_takes transfers when the reader first finds it held. */
+int LIBUSB_CALL
+libusb_try_lock_events(libusb_context* ctx) {
+    (void)ctx;
+    if (in_wait()) {
+        note_wait_entry();
+        if (library_now_ms() - g_wait_entry_ms < g_sc->lock_busy_ms) {
+            if (g_busy_tries++ == 0) {
+                complete_on_reader(g_sc->busy_takes, LIBUSB_TRANSFER_COMPLETED);
+            }
+            return 1;
+        }
+    }
+    g_lock_depth++;
+    return 0;
+}
+
+int LIBUSB_CALL
+libusb_handle_events_locked(libusb_context* ctx, struct timeval* tv) {
+    (void)ctx;
+    if (g_lock_depth != 1) {
+        g_lock_misuse++;
+    }
+    return reader_poll(tv, in_wait());
+}
+
+void LIBUSB_CALL
+libusb_unlock_events(libusb_context* ctx) {
+    (void)ctx;
+    if (g_lock_depth != 1) {
+        g_lock_misuse++;
+    }
+    g_lock_depth = 0;
+}
+
+/* RTLSDR_FINISH_BUSY_SLEEP(): a millisecond, on the scripted clock in a scripted case. */
+void
+test_finish_busy_sleep(void) {
+    g_busy_sleeps++;
+    long long ms = 0;
+    if (scripted_clock(&ms)) {
+        advance_clock(1);
+    } else {
+        sleep_us(1000);
+    }
 }
 
 /* An unscripted poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for a
@@ -1117,6 +1203,9 @@ struct outcome {
     int interrupt_calls;
     int cancels;
     int wait_polls; /* polls with the stream stopped and before the first cancellation */
+    int busy_tries;
+    int busy_sleeps;
+    int waiter_polls;
     int second_reader_held;
     int second_reader_rc;
     int late_samples; /* a wedged device: samples and submissions from callbacks after the reader returned */
@@ -1154,6 +1243,12 @@ run_case(const struct scenario* sc) {
     g_holding = sc->hold_completions;
     g_wait_poll_count = 0;
     g_wait_step = 0;
+    g_wait_entry_ms = -1;
+    g_busy_tries = 0;
+    g_busy_sleeps = 0;
+    g_waiter_polls = 0;
+    g_lock_depth = 0;
+    g_lock_misuse = 0;
     g_window_open = 0;
     g_early_transfer_frees = 0;
     g_early_buffer_frees = 0;
@@ -1260,6 +1355,9 @@ run_case(const struct scenario* sc) {
     out.interrupt_calls = g_interrupt_calls;
     out.cancels = g_cancels;
     out.wait_polls = g_wait_poll_count;
+    out.busy_tries = g_busy_tries;
+    out.busy_sleeps = g_busy_sleeps;
+    out.waiter_polls = g_waiter_polls;
     out.ms_after_cancel = g_cancel_ms ? returned_ms - g_cancel_ms : -1;
     for (int i = 0; i < g_quarantined_count; ++i) {
         free(g_quarantined[i]);
@@ -1403,19 +1501,28 @@ finish_lines(void) {
 }
 
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
-/* The wait's polls kept to the period that began with the wait, on the scripted clock, which only the polls move:
- * each blocking poll began where the one before it returned and asked for exactly the smaller of
- * RTLSDR_FINISH_POLL_MS and what was left of the period then, and the non-blocking pass, when there is one, came last
- * and only once the period was over. */
+/* Every poll of the wait held libusb's event lock: none went through the waiter path, which can wait out another
+ * thread's transfer callback, and each locked poll was between a successful try and its unlock. */
+static void
+expect_wait_polls_locked(const char* name, const struct outcome* out) {
+    expect(name, out->waiter_polls == 0, "no poll of the wait through libusb_handle_events_timeout_completed()", out);
+    expect(name, g_lock_misuse == 0 && g_lock_depth == 0, "each locked poll held the event lock, then let it go", out);
+}
+
+/* The wait's polls kept to the period that began with the wait, on the scripted clock, which only the polls (and the
+ * sleeps on a held event lock) move: each blocking poll began where the one before it returned and asked for exactly
+ * the smaller of RTLSDR_FINISH_POLL_MS and what was left of the period then, and the non-blocking pass, when there is
+ * one, came last and only once the period was over. */
 static void
 expect_polls_within_period(const char* name, int final_passes, const struct outcome* out) {
     const int count = g_wait_poll_count < kMaxWaitPolls ? g_wait_poll_count : kMaxWaitPolls;
+    expect_wait_polls_locked(name, out);
     expect(name, g_wait_poll_count <= kMaxWaitPolls, "every poll of the wait recorded", out);
     expect(name, count > 0, "the wait polled", out);
     if (count == 0) {
         return;
     }
-    const long long start = g_wait_polls[0].entry_ms;
+    const long long start = g_wait_entry_ms;
     int zero = 0;
     for (int i = 0; i < count; ++i) {
         const struct wait_poll* p = &g_wait_polls[i];
@@ -1803,6 +1910,66 @@ finish_completion_taken_elsewhere(void) {
     expect(sc.name, out.rc == 0, "rc == 0", &out);
     expect_clean_exit(sc.name, &out);
 }
+
+/* Another thread holds libusb's event lock for the wait's first 30 ms (a control's synchronous wait running a
+ * callback) and takes two transfers meanwhile. The reader does not queue behind it: it sleeps a millisecond per try,
+ * 30 in all, then polls with the lock itself and takes the other five; nothing is cancelled. */
+static void
+finish_waits_out_a_held_event_lock(void) {
+    static const struct poll_step kSteps[] = {
+        {.sleep_ms = 10, .complete = 5},
+    };
+    struct scenario sc = stopped_scenario("finish_waits_out_a_held_event_lock", kSteps, 1);
+    sc.lock_busy_ms = 30;
+    sc.busy_takes = 2;
+    const struct outcome out = run_case(&sc);
+    expect(sc.name, out.busy_tries == 30 && out.busy_sleeps == 30, "a millisecond's sleep per try while it was held",
+           &out);
+    expect(sc.name, out.wait_polls == 1, "then one poll took the rest", &out);
+    expect(sc.name, g_wait_polls[0].entry_ms - g_wait_entry_ms == 30, "as soon as the lock was free", &out);
+    expect_polls_within_period(sc.name, 0, &out);
+    expect(sc.name, finish_lines().count == 0, "nothing to report", &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, out.completions == kStopAt + 7, "the seven still out completed", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* The lock stays held past the period and nothing comes back: the wait still ends with the period, its last pass
+ * tries the lock once more without sleeping, and the seven are reported and cancelled as on a silent device. */
+static void
+finish_event_lock_held_all_period(void) {
+    struct scenario sc = stopped_scenario("finish_event_lock_held_all_period", NULL, 0);
+    sc.lock_busy_ms = kFinishMs + 1000;
+    const struct outcome out = run_case(&sc);
+    expect_wait_polls_locked(sc.name, &out);
+    expect(sc.name, out.wait_polls == 0, "no poll: the lock was never free", &out);
+    expect(sc.name, out.busy_sleeps == kFinishMs, "a millisecond's sleep per try, to the end of the period", &out);
+    expect(sc.name, out.busy_tries == kFinishMs + 1, "and one more try, without a sleep, in the last pass", &out);
+    expect_one_finish_line(sc.name, "period over", 7, 7, &out);
+    expect(sc.name, finish_lines().t == kFinishMs, "once the period was over", &out);
+    expect(sc.name, out.cancels == 7, "the seven cancelled", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_clean_exit(sc.name, &out);
+}
+
+/* The thread that holds the lock takes every transfer still out: the reader sees them back after one try and one
+ * millisecond, without a poll, and cancels nothing. */
+static void
+finish_event_lock_holder_takes_the_rest(void) {
+    struct scenario sc = stopped_scenario("finish_event_lock_holder_takes_the_rest", NULL, 0);
+    sc.lock_busy_ms = 100;
+    sc.busy_takes = 7;
+    const struct outcome out = run_case(&sc);
+    expect_wait_polls_locked(sc.name, &out);
+    expect(sc.name, out.busy_tries == 1 && out.busy_sleeps == 1, "one try and one sleep", &out);
+    expect(sc.name, out.wait_polls == 0, "no poll", &out);
+    expect(sc.name, finish_lines().count == 0, "nothing to report", &out);
+    expect(sc.name, out.cancels == 0, "nothing cancelled", &out);
+    expect(sc.name, out.completions == kStopAt + 7, "the seven still out completed", &out);
+    expect(sc.name, out.rc == 0, "rc == 0", &out);
+    expect_clean_exit(sc.name, &out);
+}
 #endif
 
 /* An unplug while streaming: one transfer completes with NO_DEVICE, which marks the device lost, and the other seven
@@ -2056,6 +2223,9 @@ main(void) {
     finish_device_lost();
     finish_device_lost_at_deadline();
     finish_completion_taken_elsewhere();
+    finish_waits_out_a_held_event_lock();
+    finish_event_lock_held_all_period();
+    finish_event_lock_holder_takes_the_rest();
 #endif
     unplug_drains();
     events_error_keeps_first_error(LIBUSB_ERROR_IO);

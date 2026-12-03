@@ -2525,10 +2525,13 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   on some phones, mishandle that (issue #963). A stream that a stop ended keeps
   handling events for up to `RTLSDR_FINISH_MS` (500 ms) while its transfers
   complete on their own, in polls of at most `RTLSDR_FINISH_POLL_MS` (50 ms), so a
-  completion another thread's event handling takes is seen within one poll. It
-  then reports what is still out on stderr, with the error of a failed poll if
-  there was one, and leaves it to the `0004` drain, unchanged. A stream that an
-  error, a lost device or an empty pool ended is cancelled at once, as before.
+  completion another thread's event handling takes is seen within one poll. Each
+  poll takes libusb's event lock itself; while another thread holds it, possibly
+  inside a transfer callback, the reader sleeps a millisecond and counts again
+  instead of queuing behind that callback. It then reports what is still out on
+  stderr, with the error of a failed poll if there was one, and leaves it to the
+  `0004` drain, unchanged. A stream that an error, a lost device or an empty pool
+  ended is cancelled at once, as before.
   `VENDORED_LIBRTLSDR_TRANSFERS` checks the wait's deadline and exit rules poll by
   poll; `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004`, `0005` and `0006` on the real libusb core.
 
