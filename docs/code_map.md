@@ -18267,7 +18267,8 @@ single "current call".
   application sent the message). A reserved calling party type (table 14.43) has an address of no known length, so
   nothing after it is read. The notice of a message without text names what it is: `SDS SRC: <ssi>; [EXT: <digits>;]
   TGT: <ssi>; [DM-MS: <ssi>[ (MNI 0x..)];] PID: <pid> (<name>); [PAYLOAD PID: ..;] [TL: <type>; REF: <n>; [STATUS: 0x..
-  (<table 29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] [CONCAT REF: <n>;] <content>; DATA: <n> bits;` (the forward
+  (<table 29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] [CONCAT REF: <n>;] <content>; DATA: <n> bits;` (DATA counts the bits after the PID and any SDS-TL header, of
+  every part of a complete concatenated message; the forward
   address is the original source of a TRANSFER and the original destination of a REPORT, clause 29.3.1, an SSI, a TSI
   as `<ssi> (MNI 0x..)` or an external subscriber number as `EXT <digits>`; a short number address, defined only from
   an MS to the SwMI by table 29.18 note 1, shows as `FWD ADDR: SNA <n>;`; a complete

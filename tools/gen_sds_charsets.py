@@ -15,10 +15,14 @@ Every table is taken from two independent sources and printed only when they agr
     all 256 bytes, since VISCII puts six letters in the C0 range.
 A byte that a table leaves undefined prints as U+FFFD.
 
-Not run by CI. Run it after a change to the list above, through clang-format (the repo's style packs the rows):
+Not run by CI. Run it after a change to the list above, through clang-format (the repo's style packs the rows), and
+replace the tracked file only once both steps succeeded (a failed check prints nothing); the command fails when either
+step does:
 
-    python3 tools/gen_sds_charsets.py --viscii-h path/to/libiconv/lib/viscii.h \
-        | clang-format --assume-filename=src/protocol/tetra/tetra_sds_charsets.c > src/protocol/tetra/tetra_sds_charsets.c
+    (set -e; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+     python3 tools/gen_sds_charsets.py --viscii-h path/to/libiconv/lib/viscii.h > "$tmp/gen.c"
+     clang-format --assume-filename=src/protocol/tetra/tetra_sds_charsets.c < "$tmp/gen.c" > "$tmp/fmt.c"
+     cp "$tmp/fmt.c" src/protocol/tetra/tetra_sds_charsets.c)
 """
 
 import argparse

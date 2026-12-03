@@ -629,7 +629,7 @@ test_notice_forms(void) {
     udh_message(&ud, 17, 1, "\x04\x05\x02\x0B\x84", 5, "Hi", 2);
     send_sds(s, &ud);
     int ok = notice_has(s, "SDS SRC: 1; TGT: 2; PID: 138 (message with user data header); TL: TRANSFER; REF: 17; "
-                           "UDH IE: 5 (not decoded); DATA: 88 bits;")
+                           "UDH IE: 5 (not decoded); DATA: 64 bits;")
              && strstr(s->log, "[TETRA CMCE D-SDS-DATA] CC=1 src_SSI=1 CPTI=1 SDTI=3 data_bits=88 PID=138 TL=TRANSFER "
                                "ref=17\n")
                     != NULL;
@@ -638,7 +638,7 @@ test_notice_forms(void) {
     put(&ud, 0xDEADBEEF, 32);
     send_sds(s, &ud);
     ok = ok
-         && notice_has(s, "SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 56 bits;");
+         && notice_has(s, "SDS SRC: 1; TGT: 2; PID: 136 (end-to-end encrypted); TL: TRANSFER; REF: 3; DATA: 32 bits;");
     reset(&ud);
     tl_transfer(&ud, 130, 4);
     put(&ud, 31, 8);
@@ -646,7 +646,7 @@ test_notice_forms(void) {
     send_sds(s, &ud);
     ok = ok
          && notice_has(s, "PID: 130 (text messaging); TL: TRANSFER; REF: 4; TEXT CODING: 31 (reserved, not decoded); "
-                          "DATA: 48 bits;");
+                          "DATA: 24 bits;");
     reset(&ud);
     tl_transfer(&ud, 130, 4);
     put(&ud, 1, 8);
@@ -656,7 +656,7 @@ test_notice_forms(void) {
     tl_transfer(&ud, 192, 9);
     put(&ud, 0, 24);
     send_sds(s, &ud);
-    ok = ok && notice_has(s, "PID: 192 (user defined, registered to Teltronic); TL: TRANSFER; REF: 9; DATA: 48 bits;");
+    ok = ok && notice_has(s, "PID: 192 (user defined, registered to Teltronic); TL: TRANSFER; REF: 9; DATA: 24 bits;");
     reset(&ud);
     tl_transfer(&ud, 0xC8, 9);
     send_sds(s, &ud);
@@ -664,22 +664,22 @@ test_notice_forms(void) {
     reset(&ud);
     put(&ud, 0x54, 8);
     send_sds(s, &ud);
-    ok = ok && notice_has(s, "PID: 84 (user defined); DATA: 8 bits;");
+    ok = ok && notice_has(s, "PID: 84 (user defined); DATA: 0 bits;");
     reset(&ud);
     put(&ud, 0, 8);
     send_sds(s, &ud);
-    ok = ok && notice_has(s, "PID: 0 (reserved); DATA: 8 bits;");
+    ok = ok && notice_has(s, "PID: 0 (reserved); DATA: 0 bits;");
     reset(&ud);
     put(&ud, 127, 8);
     put(&ud, 2, 8);
     send_sds(s, &ud);
-    ok = ok && notice_has(s, "PID: 0x7F02 (extended); DATA: 16 bits;") && strstr(s->log, " PID=0x7F02\n") != NULL;
+    ok = ok && notice_has(s, "PID: 0x7F02 (extended); DATA: 0 bits;") && strstr(s->log, " PID=0x7F02\n") != NULL;
     reset(&ud);
     tl_transfer(&ud, 131, 5);
     put(&ud, 0, 8);
     put_str(&ud, "$GPGGA");
     send_sds(s, &ud);
-    ok = ok && notice_has(s, "PID: 131 (location system); TL: TRANSFER; REF: 5; CODING: NMEA 0183; DATA: 80 bits;");
+    ok = ok && notice_has(s, "PID: 131 (location system); TL: TRANSFER; REF: 5; CODING: NMEA 0183; DATA: 56 bits;");
     reset(&ud);
     put(&ud, 130, 8);
     put(&ud, 9, 4);
@@ -1843,7 +1843,8 @@ test_concat_route_extension_in_key(void) {
 }
 
 /* A single message numbered 1 of 1 under a reference still collecting parts ends that message: the reference is in use
- * for a whole message, so a later part cannot join the parts held before it. */
+ * for a whole message, so a later part cannot join the parts held before it. Only that key's message ends: the same
+ * reference to another recipient still completes. */
 static int
 test_udh_single_ends_pending(void) {
     session* s = session_open();
@@ -1851,12 +1852,62 @@ test_udh_single_ends_pending(void) {
     const uint64_t before = notices(s);
     udh_part(&ud, 0, 99, 2, 1, 1, "OLD", 3);
     send_sds(s, &ud);
+    udh_part(&ud, 0, 99, 2, 1, 1, "KEEP", 4);
+    send_from(s, SRC_SSI, DST_SSI + 1u, &ud, NULL);
     udh_message(&ud, 2, 1, "\x05\x00\x03\x63\x01\x01", 6, "ALONE", 5);
     send_sds(s, &ud);
     int ok = notices(s) == before + 1 && strcmp(last(s)->text_message, "ALONE") == 0;
     udh_part(&ud, 0, 99, 2, 2, 1, "tail", 4);
     send_sds(s, &ud);
     ok = ok && notices(s) == before + 1 && strstr(s->log, "part=2/2 received=1\n") != NULL;
+    udh_part(&ud, 0, 99, 2, 2, 1, "ME", 2);
+    send_from(s, SRC_SSI, DST_SSI + 1u, &ud, NULL);
+    ok = ok && notices(s) == before + 2 && strcmp(last(s)->text_message, "KEEPME") == 0;
+    session_close(s);
+    return ok;
+}
+
+/* A segment that cannot be shown names the message even after earlier segments filled the text: no prefix of the text
+ * is published. */
+static int
+test_udh_concat_named_after_full(void) {
+    session* s = session_open();
+    bitbuf ud;
+    char latin[240];
+    DSD_MEMSET(latin, 0xE9, sizeof latin); /* e acute: two UTF-8 bytes each */
+    for (uint8_t sequence = 1; sequence <= 6; sequence++) {
+        if (sequence < 6) {
+            udh_part(&ud, 0, 0x77, 6, sequence, 1, latin, sizeof latin);
+        } else {
+            udh_part(&ud, 0, 0x77, 6, sequence, 31, "XY", 2);
+        }
+        send_sds(s, &ud);
+    }
+    const int ok = strstr(s->log, "part=6/6 received=6 complete") != NULL
+                   && notice_has(s, "TEXT CODING: 31 (reserved, not decoded);") && last(s)->text_message[0] == '\0';
+    session_close(s);
+    return ok;
+}
+
+/* The most parts a message can have, 255, the last of them first: one row, its text in sequence order. */
+static int
+test_udh_concat_255_parts(void) {
+    session* s = session_open();
+    bitbuf ud;
+    char want[256];
+    const uint64_t before = notices(s);
+    for (unsigned i = 0; i < 255u; i++) {
+        want[i] = (char)('A' + (i % 26u));
+    }
+    want[255] = '\0';
+    int ok = 1;
+    for (unsigned n = 0; n < 255u; n++) {
+        const uint8_t sequence = (uint8_t)(n == 0 ? 255u : n);
+        udh_part(&ud, 0, 0x78, 255, sequence, 1, &want[sequence - 1u], 1);
+        send_sds(s, &ud);
+        ok = ok && notices(s) == before + (n == 254u ? 1u : 0u);
+    }
+    ok = ok && strstr(s->log, "part=254/255 received=255 complete") != NULL && strcmp(last(s)->text_message, want) == 0;
     session_close(s);
     return ok;
 }
@@ -1921,6 +1972,8 @@ main(void) {
     RUN(test_udh_concat_scan_switch);
     RUN(test_concat_route_extension_in_key);
     RUN(test_udh_single_ends_pending);
+    RUN(test_udh_concat_named_after_full);
+    RUN(test_udh_concat_255_parts);
 #undef RUN
     dsd_decode_clock_use_system();
     DSD_FPRINTF(stderr, "%d/%d passed\n", passed, total);

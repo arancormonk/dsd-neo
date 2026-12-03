@@ -2387,7 +2387,8 @@ sds_location_coding_add(sds_line* l, uint32_t coding) {
     }
 }
 
-/* What the application SDU held when it is not shown as text. @p data_bits: the user data's length. */
+/* What the application SDU held when it is not shown as text. @p data_bits: its length, the bits after the PID and any
+ * SDS-TL header (for a complete concatenated message, the payload of all its parts), as in a REPORT's DATA. */
 static void
 sds_notice_content(sds_line* l, const tetra_sds_app* app, int data_bits) {
     switch (app->content) {
@@ -2432,7 +2433,7 @@ sds_notice_data4(sds_line* l, const tetra_sds_data* d, const sds_concat_status* 
         }
         return;
     }
-    sds_notice_content(l, &d->app, concat->complete ? concat->assembled_bits : d->data_bits);
+    sds_notice_content(l, &d->app, concat->complete ? concat->assembled_bits : d->payload_bits);
 }
 
 /* A data notice for the event history (tetra_calls_notice()): who sent the message to whom, and its text as the
