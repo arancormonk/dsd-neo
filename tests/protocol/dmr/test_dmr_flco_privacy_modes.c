@@ -867,6 +867,47 @@ test_hytera_enhanced_flco_uses_secondary_checksum(void) {
     assert(state.payload_mi == 0x0123456789ULL);
 }
 
+/* The same Hytera Enhanced LC as a voice header, its checksum intact, handed in with the FEC verdict failed (an off-code
+   BPTC's best effort): the checksum passing by chance does not rekey the slot. The embedded form, which always reads as
+   an FEC failure, still rekeys on its checksum. */
+static void
+test_hytera_enhanced_flco_fec_failed_does_not_rekey(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+
+    uint8_t bytes[9] = {0x02U, 0x68U, 0x34U, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0x09U};
+    uint8_t bits[80];
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    bytes_to_bits(bits, bytes, sizeof(bytes));
+
+    state->currentslot = 0;
+    uint32_t irr = 1;
+    dmr_flco(opts, state, bits, 0U, &irr, 1U);
+
+    assert(irr != 0);
+    assert(state->dmr_le_vendor[0] != DMR_LE_VENDOR_HYTERA_ENH);
+    assert((state->dmr_so & 0x40U) == 0U);
+    assert(state->payload_algid == 0);
+    assert(state->payload_keyid == 0);
+    assert(state->payload_mi == 0ULL);
+    assert(state->dmr_crypto_pi_verified[0] == 0U);
+    dsd_state_ext_free_all(state);
+
+    DSD_MEMSET(opts, 0, sizeof(*opts));
+    DSD_MEMSET(state, 0, sizeof(*state));
+    state->currentslot = 0;
+    irr = 1;
+    dmr_flco(opts, state, bits, 0U, &irr, 3U);
+    assert(irr == 0);
+    assert(state->payload_algid == 0x02);
+    assert(state->payload_keyid == 0x34);
+    assert(state->dmr_le_vendor[0] == DMR_LE_VENDOR_HYTERA_ENH);
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+}
+
 static void
 test_flco_scan_hook_reports_encrypted_service_option(void) {
     static dsd_opts opts;
@@ -4567,6 +4608,7 @@ main(void) {
     test_followed_voice_channel_frequency_reaches_the_voice_call();
     test_checked_voice_lc_names_the_trunk_slot();
     test_hytera_enhanced_flco_uses_secondary_checksum();
+    test_hytera_enhanced_flco_fec_failed_does_not_rekey();
     test_flco_scan_hook_reports_encrypted_service_option();
     test_hytera_flco_scan_hook_uses_final_call_type();
     test_td_lc_resets_slot_call_privacy_and_alias_state();

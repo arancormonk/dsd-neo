@@ -88,6 +88,10 @@ typedef struct {
     uint32_t CRCCorrect;
     uint32_t* IrrecoverableErrors;
     uint8_t type;
+    /* The caller's FEC verdict as handed in: 1 when the LC's FEC failed (the embedded form of a Hytera Enhanced LC
+       always reads so). dmr_flco_detect_invalid_hytera_enhanced() later marks a clean Hytera Enhanced voice header
+       irrecoverable too, only to route it to its own handler. */
+    uint8_t fec_failed;
 
     uint8_t pf;
     uint8_t reserved;
@@ -277,6 +281,7 @@ dmr_flco_ctx_init(dmr_flco_ctx* ctx, dsd_opts* opts, dsd_state* state, uint8_t l
     ctx->lc_bits = lc_bits;
     ctx->CRCCorrect = CRCCorrect;
     ctx->IrrecoverableErrors = IrrecoverableErrors;
+    ctx->fec_failed = (uint8_t)(*IrrecoverableErrors != 0U);
     ctx->type = type;
     ctx->restchannel = -1;
 
@@ -717,9 +722,22 @@ dmr_flco_note_hytera_rekey(const dmr_flco_ctx* ctx, int cipher_known) {
     }
 }
 
+/* A Hytera Enhanced LC (FID 0x68, FLCO 0x02) carries its own checksum in place of the LC check, so
+   dmr_flco_detect_invalid_hytera_enhanced() routes a clean voice header here, and the embedded form, whose layout the
+   embedded LC decoder always reports as an FEC failure, comes here with its checksum as its only check. A voice header
+   whose BPTC itself failed is the decoder's best effort, and its checksum passing by chance must not rekey the slot: it
+   is never handled here. */
+static int
+dmr_flco_hytera_enhanced_handled(const dmr_flco_ctx* ctx) {
+    if (ctx->type == 1U && ctx->fec_failed) {
+        return 0;
+    }
+    return *ctx->IrrecoverableErrors != 0 && ctx->fid == 0x68 && ctx->flco == 0x02;
+}
+
 static int
 dmr_flco_handle_irrecoverable_hytera_enhanced(dmr_flco_ctx* ctx) {
-    if (!(*ctx->IrrecoverableErrors != 0 && ctx->fid == 0x68 && ctx->flco == 0x02)) {
+    if (!dmr_flco_hytera_enhanced_handled(ctx)) {
         return 0;
     }
 

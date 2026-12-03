@@ -761,6 +761,49 @@ test_orphan_off_code_continuation_touches_nothing(dsd_opts* opts, dsd_state* sta
     return rc;
 }
 
+/* A Hytera Enhanced voice LC header (FID 0x68, FLCO 0x02, ALG 0x02, key 0x34, MI 0x0123456789, its vendor checksum
+   intact, RS parity under the voice header mask) whose BPTC stayed off the code with that payload: its checksum passing
+   does not rekey the slot. The same header received clean does, as the vendor path always has. */
+static int
+test_off_code_hytera_header_does_not_rekey(dsd_opts* opts, dsd_state* state) {
+    uint8_t word[12] = {0x02U, 0x68U, 0x34U, 0x01U, 0x23U, 0x45U, 0x67U, 0x89U, 0x09U, 0, 0, 0};
+    dmr_test_encode_rs_12_9(word, word + 9);
+    for (size_t i = 9; i < 12; ++i) {
+        word[i] ^= 0x96U;
+    }
+    uint8_t bits[96];
+    unpack(word, bits, sizeof word);
+    int rc = 0;
+    for (int clean = 0; clean <= 1; clean++) {
+        state->currentslot = 0;
+        state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+        state->payload_algid = 0;
+        state->payload_keyid = 0;
+        state->payload_mi = 0;
+        state->dmr_so = 0;
+        state->dmr_crypto_pi_verified[0] = 0;
+        if (clean) {
+            send_burst_bits(opts, state, bits, k_no_reserved, 0x01);
+        } else if (!send_off_code_burst(opts, state, bits, 0x01)) {
+            return 1;
+        }
+        const int rekeyed = state->payload_algid == 0x02 && state->payload_keyid == 0x34;
+        if (rekeyed != clean) {
+            DSD_FPRINTF(stderr, "FAIL: a %s Hytera Enhanced header %s the slot (alg %02X key %02X)\n",
+                        clean ? "clean" : "off-code", clean ? "did not rekey" : "rekeyed", state->payload_algid,
+                        state->payload_keyid);
+            rc = 1;
+        }
+        (void)dsd_call_state_end(state, 0U, dsd_decode_now_mono_s());
+    }
+    state->payload_algid = 0;
+    state->payload_keyid = 0;
+    state->payload_mi = 0;
+    state->dmr_so = 0;
+    state->dmr_crypto_pi_verified[0] = 0;
+    return rc;
+}
+
 /* A RAS TV_GRANT through the burst handler: LPCN 18, TS1, group 2002 from 1001, made up, with the reserved-bit marker
    and its check field keyed under the default access key (@p other_key 0) or under another key (1), both computed by
    an independent reference implementation of the keyed check. The default key's is a checked grant without -F:
@@ -2767,6 +2810,7 @@ main(void) {
     rc |= test_orphan_off_code_continuation_keeps_p_head(opts, state);
     rc |= test_off_code_udt_block_ends_the_format(opts, state);
     rc |= test_interrupted_header_keeps_other_slot(opts, state);
+    rc |= test_off_code_hytera_header_does_not_rekey(opts, state);
     rc |= test_keyed_grant_follow(opts, state);
     dsd_state_ext_free_all(state);
     free(state->event_history_s);

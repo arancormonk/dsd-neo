@@ -4847,7 +4847,10 @@ suite runs under this compiler.
     identifier the decoder has no cipher for (a Kirisun ALG ID 0x80 beside service options without the privacy bit
     would read as clear), keeps the slot held and trusts no MI chain, a Kirisun one forcing no classification either,
     a Hytera Enhanced one too: `dmr_pi_note_verified_first()` ends the hold;
-  - a Hytera Enhanced LC whose own checksum passed, which names its cipher as such a PI header does, by the same rule.
+  - a Hytera Enhanced LC whose own checksum passed, which names its cipher as such a PI header does, by the same rule;
+    as a voice header, only one whose BPTC held (`dmr_flco_ctx::fec_failed` clear): a checksum that passes on an
+    off-code header's best-effort bytes rekeys nothing (the embedded form, which always reads as an FEC failure, keeps
+    its checksum as its one check).
 
   Setting the classification ends no hold (`dmr_enc_class_force()`): each caller with the call's checked word ends it
   itself (`dmr_enc_class_release_hold()`). The heal of an unverified terminator (`dmr_flco_heal_restore()`) restores
