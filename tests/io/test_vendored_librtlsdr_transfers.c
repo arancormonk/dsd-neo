@@ -214,16 +214,18 @@ static int test_fprintf(FILE* stream, const char* fmt, ...);
 /* and each of its polls, under the library's 50 ms, so the slice the polls keep to is this file's */
 #define RTLSDR_FINISH_POLL_MS 40
 /* A poll that finds libusb's event lock held sleeps through the test, which counts it and moves the scripted clock. */
-void test_finish_busy_sleep(void);
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+static void test_finish_busy_sleep(void);
 #define RTLSDR_FINISH_BUSY_SLEEP() test_finish_busy_sleep()
+#endif
 /* The drain's deadline, kept short so a lost completion ends a case in about a second. */
-#define RTLSDR_DRAIN_TIMEOUT_MS    1000
+#define RTLSDR_DRAIN_TIMEOUT_MS 1000
 /* and the late window past it, kept short too */
-#define RTLSDR_DRAIN_LATE_MS       100
-#define malloc                     test_malloc
-#define calloc                     test_calloc
-#define free                       test_free
-#define fprintf                    test_fprintf
+#define RTLSDR_DRAIN_LATE_MS    100
+#define malloc                  test_malloc
+#define calloc                  test_calloc
+#define free                    test_free
+#define fprintf                 test_fprintf
 #ifdef _WIN32
 #define GetTickCount64 test_tick_count64
 #else
@@ -858,8 +860,9 @@ libusb_unlock_events(libusb_context* ctx) {
     g_lock_depth = 0;
 }
 
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
 /* RTLSDR_FINISH_BUSY_SLEEP(): a millisecond, on the scripted clock in a scripted case. */
-void
+static void
 test_finish_busy_sleep(void) {
     g_busy_sleeps++;
     long long ms = 0;
@@ -869,6 +872,7 @@ test_finish_busy_sleep(void) {
         sleep_us(1000);
     }
 }
+#endif
 
 /* An unscripted poll: callbacks run on the completing thread while it waits a little. Closing the poll waits for a
  * callback under way, so the reader goes on only once that callback has returned, as it would from a real poll. */

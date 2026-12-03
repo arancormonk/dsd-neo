@@ -809,9 +809,14 @@ private fun aReleaseThatCannotAskRecordsItUnconfirmed() {
     DsdNative.held = intArrayOf(-1, -1)
     DsdNative.heldQueryFails = true
     DsdNative.events.clear()
+    val queriesBefore = DsdNative.heldQueries.get()
     rig.unplug(device)
     val record = "record usb: connection 1 stays open: its release could not be confirmed after 200 ms"
     awaitEvent(record, "the unconfirmed release is recorded")
+    // Asked again at each 50 ms poll of the 200 ms bound, not given up on the first failed answer.
+    check(DsdNative.heldQueries.get() - queriesBefore >= 4) {
+        "the failed query was retried through the bound: ${DsdNative.heldQueries.get() - queriesBefore} queries"
+    }
     val worker = checkNotNull(UsbSourceManager.releaseWorker) { "the release ran on a worker" }
     worker.join(TimeUnit.SECONDS.toMillis(10))
     check(!worker.isAlive) { "the release worker returned" }

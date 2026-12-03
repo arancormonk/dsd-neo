@@ -141,14 +141,16 @@ void tb_delay_events_after_next_bulk_cancel(int ms);
 void tb_mark_detached(libusb_device_handle* handle);
 
 /* The event passes running now reap nothing more from the handle they are reaping once their current reap is done (its
- * callback may be running): what completes from here on waits for the next pass. 1, or 0 when no pass runs. The stop
- * is one flag for the whole backend, cleared when no pass runs any more, so a case that uses it has one handle and one
- * pass at a time: a pass with a second ready handle could reap from it, and a pass on another context that starts
- * meanwhile would reap nothing either. */
+ * callback may be running): what completes from here on waits for the next pass. 1, or 0 when no pass runs. A pass
+ * checks the stop only after each reap, and the stop is one flag for the whole backend, cleared when no pass runs any
+ * more, so it is no barrier before a reap: a pass with a second ready handle reaps once from it, and a pass on another
+ * context that starts meanwhile reaps once from each ready handle. A case that uses it has one handle and one pass at a
+ * time. */
 int tb_stop_reaping_this_pass(void);
 
-/* The bulk reaps (a transfer handed back to libusb, a failed reap not included) and bulk cancellations that reached the
- * backend, in their order, from the last tb_reset() or tb_clear_bulk_ops(). */
+/* The bulk reaps (each successful backend reap, a failed one not included; recorded before the pass checks the handle,
+ * so a reap that a pass then drops for a retired handle, without a libusb completion, is in it too) and bulk
+ * cancellations that reached the backend, in their order, from the last tb_reset() or tb_clear_bulk_ops(). */
 enum tb_bulk_op_kind { TB_OP_REAP = 1, TB_OP_CANCEL = 2 };
 
 struct tb_bulk_op {
