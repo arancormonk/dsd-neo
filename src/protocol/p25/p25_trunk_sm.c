@@ -3584,6 +3584,14 @@ p25_receive_grant_allowed(const p25_sm_ctx_t* ctx, const dsd_opts* opts, dsd_sta
     return 1;
 }
 
+/* A grant's channel frequency. One none of whose fields passed a check (a Phase 2 MAC -F let through) is still
+   followed, but teaches the channel map no row. */
+static long
+p25_grant_channel_freq(const dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev, p25_freq_trace_t* trace) {
+    return ev->identity_checked != 0U ? process_channel_to_freq_trace(opts, state, ev->channel, trace)
+                                      : process_channel_to_freq_unlearned(opts, state, ev->channel, trace);
+}
+
 static int
 p25_grant_prepare_route(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev,
                         const dsd_tg_policy_decision* decision, const p25_grant_eval_ctx_t* eval_ctx,
@@ -3593,10 +3601,7 @@ p25_grant_prepare_route(p25_sm_ctx_t* ctx, dsd_opts* opts, dsd_state* state, con
         return 0;
     }
     DSD_MEMSET(out, 0, sizeof(*out));
-    /* A grant none of whose fields passed a check (a Phase 2 MAC -F let through) is still followed, but teaches the
-       channel map no row. */
-    out->freq = ev->identity_checked != 0U ? process_channel_to_freq_trace(opts, state, ev->channel, &freq_trace)
-                                           : process_channel_to_freq_unlearned(opts, state, ev->channel, &freq_trace);
+    out->freq = p25_grant_channel_freq(opts, state, ev, &freq_trace);
     p25_grant_log_freq(opts, state, ctx, ev, out->freq, &freq_trace);
     if (out->freq == 0) {
         sm_log(opts, state, "grant-no-freq");
@@ -3782,8 +3787,7 @@ p25_grant_preempt_only_candidate(const p25_sm_ctx_t* ctx, const dsd_opts* opts, 
     if (ctx->state != P25_SM_TUNED || ctx->vc_freq_hz == 0) {
         return 0;
     }
-    const long freq = ev->identity_checked != 0U ? process_channel_to_freq(opts, state, ev->channel)
-                                                 : process_channel_to_freq_unlearned(opts, state, ev->channel, NULL);
+    const long freq = p25_grant_channel_freq(opts, state, ev, NULL);
     if (freq == 0 || freq == ctx->vc_freq_hz) {
         return 0;
     }
