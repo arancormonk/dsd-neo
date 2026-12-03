@@ -135,9 +135,9 @@ static long long shared_ll_add(shared_ll *value, long long delta)
 
 /* Before that drain cancels anything, a stream that a cancel ended gets this
  * long, from the reader's entry into the wait, for its transfers to finish on
- * their own: nothing is resubmitted once the stream left RUNNING, and some
- * host controller drivers mishandle the cancellation of a bulk transfer that
- * is still receiving. Those still out fill in 16 x length / (2 x rate),
+ * their own: a callback that sees the stream stopped resubmits nothing, and
+ * some host controller drivers mishandle the cancellation of a bulk transfer
+ * that is still receiving. Those still out fill in 16 x length / (2 x rate),
  * 52 to 134 ms at 16 x 16384 and the capture rates in use. One fixed period,
  * not an idle timeout that completions renew, so the reader's phases stay a
  * sum of fixed budgets. */
@@ -2468,9 +2468,11 @@ static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
 }
 
 /* A stream that a cancel ended lets its transfers finish before the drain
- * cancels anything: nothing is resubmitted once the state left RUNNING, so
- * each transfer still out completes as the device fills it, and its callback
- * delivers nothing, since it did not see RUNNING. The reader handles events,
+ * cancels anything: a callback that sees the state past RUNNING resubmits
+ * nothing, so each transfer still out completes as the device fills it, and
+ * its callback delivers nothing. (A callback on another thread that read
+ * RUNNING just before the stop may still resubmit; that transfer counts as
+ * out like the rest.) The reader handles events,
  * cancelling nothing, until no transfer is out, the device is lost or wedged,
  * an event poll fails, or RTLSDR_FINISH_MS from here is over; at the end of
  * the period it first takes, without blocking, what came back while its

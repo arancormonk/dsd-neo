@@ -2542,7 +2542,9 @@ git clone https://gitea.osmocom.org/sdr/rtl-sdr.git /tmp/rtlsdr
 git -C /tmp/rtlsdr checkout <new-tag>
 cd /tmp/rtlsdr && for p in <repo>/android/third_party/patches/*-librtlsdr-*.patch; do patch -p1 < "$p"; done
 # then copy src/librtlsdr.c, src/tuner_*.c and include/* over the vendored tree,
-# regenerate the patches against the new baseline, and update the table above
+# regenerate the patches against the new baseline, and update the table above;
+# record the SHA-256 of the new tag's unpatched src/librtlsdr.c and
+# include/rtl-sdr.h in LIBRTLSDR_UPSTREAM_HASHES (tests/tools/test_airspy_packaging.py)
 ```
 
 ### The libusb patch

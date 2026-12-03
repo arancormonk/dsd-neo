@@ -7,9 +7,10 @@ Android phones, mishandle the cancellation of a bulk transfer that is still
 receiving: the transfer can come back with a wrong length, its completion
 can be lost, or the phone can restart.
 
-Once the stream has left RUNNING nothing is resubmitted, so the transfers
-still out complete on their own as the device fills them, in
-16 x length / (2 x rate). A stream that a cancel ended now lets them: the
+A callback that sees the stream past RUNNING resubmits nothing (one on
+another thread that read RUNNING just before the stop may still resubmit,
+and its transfer counts as out like the rest), so the transfers still out
+complete on their own as the device fills them, in 16 x length / (2 x rate). A stream that a cancel ended now lets them: the
 reader keeps handling events, cancelling nothing, for at most
 RTLSDR_FINISH_MS (500 ms) from its entry into that wait, in polls of at
 most RTLSDR_FINISH_POLL_MS (50 ms): another thread's event handling (a
@@ -41,7 +42,7 @@ which takes milliseconds instead of up to the period.
 Applies on top of 0005-librtlsdr-report-a-wedge-while-opening.patch.
 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 67a4b50a7..aa641541d 100644
+index 67a4b50a7..eb80f63b1 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
 @@ -109,7 +109,7 @@ static long long shared_ll_add(shared_ll *value, long long delta)
@@ -59,9 +60,9 @@ index 67a4b50a7..aa641541d 100644
  
 +/* Before that drain cancels anything, a stream that a cancel ended gets this
 + * long, from the reader's entry into the wait, for its transfers to finish on
-+ * their own: nothing is resubmitted once the stream left RUNNING, and some
-+ * host controller drivers mishandle the cancellation of a bulk transfer that
-+ * is still receiving. Those still out fill in 16 x length / (2 x rate),
++ * their own: a callback that sees the stream stopped resubmits nothing, and
++ * some host controller drivers mishandle the cancellation of a bulk transfer
++ * that is still receiving. Those still out fill in 16 x length / (2 x rate),
 + * 52 to 134 ms at 16 x 16384 and the capture rates in use. One fixed period,
 + * not an idle timeout that completions renew, so the reader's phases stay a
 + * sum of fixed budgets. */
@@ -89,7 +90,7 @@ index 67a4b50a7..aa641541d 100644
  /* milliseconds on a monotonic clock */
  #ifdef _WIN32
  static long long rtlsdr_now_ms(void)
-@@ -2403,6 +2432,91 @@ static void async_end_stream(rtlsdr_dev_t *dev)
+@@ -2403,6 +2432,93 @@ static void async_end_stream(rtlsdr_dev_t *dev)
  	shared_cas(&dev->async_status, RTLSDR_RUNNING, RTLSDR_CANCELING);
  }
  
@@ -129,9 +130,11 @@ index 67a4b50a7..aa641541d 100644
 +}
 +
 +/* A stream that a cancel ended lets its transfers finish before the drain
-+ * cancels anything: nothing is resubmitted once the state left RUNNING, so
-+ * each transfer still out completes as the device fills it, and its callback
-+ * delivers nothing, since it did not see RUNNING. The reader handles events,
++ * cancels anything: a callback that sees the state past RUNNING resubmits
++ * nothing, so each transfer still out completes as the device fills it, and
++ * its callback delivers nothing. (A callback on another thread that read
++ * RUNNING just before the stop may still resubmit; that transfer counts as
++ * out like the rest.) The reader handles events,
 + * cancelling nothing, until no transfer is out, the device is lost or wedged,
 + * an event poll fails, or RTLSDR_FINISH_MS from here is over; at the end of
 + * the period it first takes, without blocking, what came back while its
@@ -181,7 +184,7 @@ index 67a4b50a7..aa641541d 100644
  int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  			  uint32_t buf_num, uint32_t buf_len)
  {
-@@ -2528,6 +2642,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
+@@ -2528,6 +2644,12 @@ int rtlsdr_read_async(rtlsdr_dev_t *dev, rtlsdr_read_async_cb_t cb, void *ctx,
  
  	async_end_stream(dev);
  
