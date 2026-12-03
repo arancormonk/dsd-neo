@@ -1021,7 +1021,8 @@ stop_on_frequency_write(void* ctx, int op) {
     assert(l->latched.load() == 1);
 }
 
-/* Latch a Stop inside the @p nth frequency write from now on. */
+/* Latch a Stop inside the @p nth frequency write from now on. @p l is on the heap: the hooks keep it until
+ * disarm_stop_in_frequency_write(). */
 void
 arm_stop_in_frequency_write(rig& r, stop_in_frequency_write* l, int nth) {
     l->dev = r.dev;
@@ -1049,15 +1050,15 @@ void
 test_stop_between_frequency_and_rate_is_the_stops(void) {
     rig r;
     rig_open(r, kTunerR820T);
-    stop_in_frequency_write l;
-    arm_stop_in_frequency_write(r, &l, 1);
+    const auto l = std::make_unique<stop_in_frequency_write>();
+    arm_stop_in_frequency_write(r, l.get(), 1);
     const writes mark = writes_now(r);
     dsd_input_failure_clear();
     g_error_lines.store(0);
     dsd_neo_log_set_tap(count_errors, nullptr);
     const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
     dsd_neo_log_set_tap(nullptr, nullptr);
-    disarm_stop_in_frequency_write(r, &l);
+    disarm_stop_in_frequency_write(r, l.get());
     assert(got.rc == -ECANCELED);
     /* Terminal for the whole retune: nothing finalized, recorded or completed as tuned. */
     assert(got.completion == RTL_STREAM_TUNE_FAILED && got.applied_hz == kCenterHz);
@@ -1080,15 +1081,15 @@ test_stop_inside_the_rollback_is_the_stops(void) {
     rig_open(r, kTunerR820T);
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 1;
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value = (int)kCapture960kHz;
-    stop_in_frequency_write l;
-    arm_stop_in_frequency_write(r, &l, 2);
+    const auto l = std::make_unique<stop_in_frequency_write>();
+    arm_stop_in_frequency_write(r, l.get(), 2);
     dsd_input_failure_clear();
     const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
-    disarm_stop_in_frequency_write(r, &l);
+    disarm_stop_in_frequency_write(r, l.get());
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 0;
     assert(got.rc == -ECANCELED);
     assert(got.completion == RTL_STREAM_TUNE_FAILED && got.applied_hz == kCenterHz);
-    assert(l.rate_calls_at_latch >= 0 && r.dongle->calls[RTL_TEST_DONGLE_RATE] == l.rate_calls_at_latch);
+    assert(l->rate_calls_at_latch >= 0 && r.dongle->calls[RTL_TEST_DONGLE_RATE] == l->rate_calls_at_latch);
     assert(dsd_exitflag_load() == 0);
     dsd_input_failure failure{};
     dsd_input_failure_get(&failure);
@@ -1103,13 +1104,13 @@ void
 test_stop_during_the_last_write_that_takes(void) {
     rig r;
     rig_open(r, kTunerR820T);
-    stop_in_frequency_write l;
-    arm_stop_in_frequency_write(r, &l, 1);
+    const auto l = std::make_unique<stop_in_frequency_write>();
+    arm_stop_in_frequency_write(r, l.get(), 1);
     const writes mark = writes_now(r);
     dsd_input_failure_clear();
     const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn);
-    disarm_stop_in_frequency_write(r, &l);
-    assert(l.latched.load() == 1);
+    disarm_stop_in_frequency_write(r, l.get());
+    assert(l->latched.load() == 1);
     const writes w = writes_since(r, mark);
     assert(w.freq == 1 && w.rate == 0 && w.bandwidth == 0);
     assert(r.dongle->tuner.freq == kHopsHz[0] + r.start.capture_rate_hz / 4U);
@@ -1198,16 +1199,16 @@ test_stop_before_the_restore_bandwidth_is_the_stops(void) {
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value = (int)kCapture960kHz;
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 1;
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value = (int)r.start.capture_freq_hz;
-    stop_before_restore_bandwidth l;
-    l.latch.dev = r.dev;
-    l.latch.dongle = r.dongle.get();
-    rtl_device_test_set_stop_latched_hook(note_stop_in_write, &l.latch);
+    const auto l = std::make_unique<stop_before_restore_bandwidth>();
+    l->latch.dev = r.dev;
+    l->latch.dongle = r.dongle.get();
+    rtl_device_test_set_stop_latched_hook(note_stop_in_write, &l->latch);
     r.dongle->on_op = stop_on_restore_rate_write;
-    r.dongle->on_op_ctx = &l;
+    r.dongle->on_op_ctx = l.get();
     dsd_input_failure_clear();
     const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
-    if (l.latch.stopper.joinable()) {
-        l.latch.stopper.join();
+    if (l->latch.stopper.joinable()) {
+        l->latch.stopper.join();
     }
     r.dongle->on_op = nullptr;
     r.dongle->on_op_ctx = nullptr;
@@ -1216,8 +1217,8 @@ test_stop_before_the_restore_bandwidth_is_the_stops(void) {
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 0;
     assert(got.rc == -ECANCELED);
     assert(got.completion == RTL_STREAM_TUNE_FAILED && got.applied_hz == kCenterHz);
-    assert(l.bandwidth_calls_at_latch >= 0);
-    assert(r.dongle->calls[RTL_TEST_DONGLE_BANDWIDTH] == l.bandwidth_calls_at_latch);
+    assert(l->bandwidth_calls_at_latch >= 0);
+    assert(r.dongle->calls[RTL_TEST_DONGLE_BANDWIDTH] == l->bandwidth_calls_at_latch);
     assert(r.dongle->tuner.rate == r.start.capture_rate_hz);
     assert(dsd_exitflag_load() == 0);
     dsd_input_failure failure{};
@@ -1239,14 +1240,14 @@ test_stop_in_the_readback_correction_is_terminal(void) {
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value = (int)kCapture960kHz;
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 1;
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value = (int)(kHopsHz[0] + 960050U / 4U);
-    stop_in_frequency_write l;
-    arm_stop_in_frequency_write(r, &l, 2);
+    const auto l = std::make_unique<stop_in_frequency_write>();
+    arm_stop_in_frequency_write(r, l.get(), 2);
     dsd_input_failure_clear();
     const rtl_stream_test_capture_result got = manual_retune(kHopsHz[0], kRateIn960k);
-    disarm_stop_in_frequency_write(r, &l);
+    disarm_stop_in_frequency_write(r, l.get());
     r.dongle->faults[RTL_TEST_DONGLE_FREQ].fail_value_set = 0;
     r.dongle->faults[RTL_TEST_DONGLE_RATE].fail_value_set = 0;
-    assert(l.latched.load() == 1);
+    assert(l->latched.load() == 1);
     assert(got.rc == -ECANCELED);
     assert(got.completion == RTL_STREAM_TUNE_FAILED && got.applied_hz == kCenterHz);
     assert(dsd_exitflag_load() == 0);
