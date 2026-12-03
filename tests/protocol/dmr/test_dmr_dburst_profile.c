@@ -30,6 +30,7 @@
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
 #include "dmr_r34_internal.h"
+#include "dmr_ras_mac.h"
 #include "dsd-neo/core/safe_api.h"
 #include "test_support.h"
 
@@ -351,6 +352,16 @@ dsd_receive_identity_current(const dsd_state* state, int protocol, int slot, dsd
     (void)protocol;
     DSD_MEMSET(out, 0, sizeof(*out));
     out->slot = (uint8_t)(slot + 1);
+}
+
+/* No keyed check matches here: a RAS signature takes the -F path (the real check is tested in DMR_RAS_MAC and
+   DMR_RAS_SIGNATURE). */
+int
+dmr_ras_mac_verifies(uint8_t databurst, const uint8_t* payload, uint32_t received_check) {
+    (void)databurst;
+    (void)payload;
+    (void)received_check;
+    return 0;
 }
 
 void

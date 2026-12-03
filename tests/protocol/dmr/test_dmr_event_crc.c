@@ -761,6 +761,68 @@ test_orphan_off_code_continuation_touches_nothing(dsd_opts* opts, dsd_state* sta
     return rc;
 }
 
+/* A RAS TV_GRANT through the burst handler: LPCN 18, TS1, group 2002 from 1001, made up, with the reserved-bit marker
+   and its check field keyed under the default access key (@p other_key 0) or under another key (1), both computed by
+   an independent reference implementation of the keyed check. The default key's is a checked grant without -F:
+   followed, and the call it opens carries no RAS mark. The other key's is refused without -F, and under -F followed
+   marked RAS. */
+static int
+keyed_grant_case(dsd_opts* opts, dsd_state* state, int other_key, int relaxed, int want_follow, uint8_t want_flags) {
+    uint8_t grant[12] = {0xB1, 0x00, 0x01, 0x20, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0xBA, 0x2A};
+    if (other_key) {
+        grant[10] = 0xE1;
+        grant[11] = 0x98;
+    }
+    state->currentslot = 0;
+    state->synctype = DSD_SYNC_DMR_BS_DATA_POS;
+    opts->trunk_enable = 1;
+    opts->trunk_tune_group_calls = 1;
+    opts->trunk_is_tuned = 0;
+    opts->aggressive_framesync = relaxed ? 0 : 1;
+    opts->dmr_crc_relaxed_default = relaxed;
+    state->trunk_cc_freq = 852000000L;
+    state->trunk_vc_freq[0] = state->trunk_vc_freq[1] = 0;
+    state->trunk_chan_map[18] = 851012500L;
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_freq_request = grant_tune});
+    dmr_sm_init(opts, state);
+    uint8_t bits[96];
+    unpack(grant, bits, sizeof grant);
+    send_burst_bits(opts, state, bits, k_ras_reserved, 0x03);
+    const int followed = state->trunk_vc_freq[0] == 851012500L;
+    int rc = followed == want_follow ? 0 : 1;
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    if (followed) {
+        state->dmr_confidence_voice_open[0] = 1;
+        state->dmr_confidence_voice_m[0] = dsd_decode_now_mono_s();
+        dmr_sm_emit_voice_sync(opts, state, 0);
+        rc |= dsd_call_state_get(state, 0U, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE ? 0 : 1;
+        rc |= call.ota_target_id == 2002U && call.channel == 18U && call.crc_invalid == want_flags ? 0 : 1;
+        (void)dsd_call_state_end(state, 0U, dsd_decode_now_mono_s());
+    }
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "FAIL: keyed grant (other key %d, -F %d): followed %d, target %llu channel %u crc %u\n",
+                    other_key, relaxed, followed, (unsigned long long)call.ota_target_id, call.channel,
+                    call.crc_invalid);
+    }
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    opts->trunk_enable = 0;
+    opts->trunk_is_tuned = 0;
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 0;
+    state->trunk_chan_map[18] = 0;
+    return rc;
+}
+
+static int
+test_keyed_grant_follow(dsd_opts* opts, dsd_state* state) {
+    int rc = keyed_grant_case(opts, state, 0, 0, 1, 0U);
+    rc |= keyed_grant_case(opts, state, 0, 1, 1, 0U);
+    rc |= keyed_grant_case(opts, state, 1, 0, 0, 0U);
+    rc |= keyed_grant_case(opts, state, 1, 1, 1, DSD_CRC_RAS_UNVERIFIED);
+    return rc;
+}
+
 /* A checked MBC header for an absolute TV_GRANT (TG 1001, source 2002, TS1) whose LB bit is @p last, through the burst
    handler. */
 static void
@@ -2705,6 +2767,7 @@ main(void) {
     rc |= test_orphan_off_code_continuation_keeps_p_head(opts, state);
     rc |= test_off_code_udt_block_ends_the_format(opts, state);
     rc |= test_interrupted_header_keeps_other_slot(opts, state);
+    rc |= test_keyed_grant_follow(opts, state);
     dsd_state_ext_free_all(state);
     free(state->event_history_s);
     free(state);

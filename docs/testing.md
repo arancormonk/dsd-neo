@@ -123,15 +123,30 @@ original R = 0 one at distance 4: a non-RAS CSBK is then dispatched without `-F`
 LC with one RS symbol error goes through ordinary RS correction and publishes its call; a CSBK whose CRC fails is a
 plain failure under `-F`, never RAS.
 The error patterns behave the same on any codeword (both decoders are syndrome decoders of linear codes).
+Its keyed cases cover the RAS keyed check under the default access key in the burst handler: a Capacity Max C_ALOHA
+as received is a checked CSBK in strict mode, under `-F` and with the relaxed default alone (unmarked, TDMA proof, the
+site noted in the received identity record, still one RAS signature), and with one check bit changed it takes the old
+RAS path in each; channel errors to distance 4 still verify, while a payload bit changed before encoding, distance 5
+and R = 0 never do. Every excluded layout is sent with the check the default key would give it (a non-Motorola PI, a
+Hytera CSBK and voice LC, a CSBK and voice LC of FID 0x08, the terminator under both masks, MBC and data headers,
+USBD) and stays unverified; so does a keyed C_ALOHA under an outer failed scope, which decodes but notes no site. Made-up PI
+and voice LC headers with keyed checks (computed by an independent reference implementation of the check) give a
+trusted PI and a published, unmarked call whose encrypted form drives the encryption lockout. `DMR_RAS_MAC` unit-tests
+the check itself: the permutation derived again from the key, the eight distinct CSBKs of a Capacity Max control
+channel (all fail the standard CRC and match), every single-bit change, and the made-up vectors.
+`DMR_EVENT_CRC` follows a made-up keyed TV_GRANT without `-F` with no RAS mark on the call, and one keyed with another
+key only under `-F`, marked RAS.
 `DMR_RAS_DETECT` sends the same bursts for carrier-level detection: two signatures confirm RAS with or without `-F`
 (the notice once, only without it), bursts that are no signature or of no carrier never count, and the reset and a
 BS colour relock forget the evidence; each other reset point is pinned beside the received identity test of its
 module (see the received identity record in `docs/code_map.md`). `DECODE_IQ_DMR_T3_RAS_CC_DETECT` replays the RAS
-control channel without `-F` and requires the notice and no accepted content; `DECODE_IQ_DMR_T3_CC` and
+control channel without `-F` and requires the notice and no RAS acceptance; `DECODE_IQ_DMR_T3_CC` and
 `DECODE_IQ_DMR_POLARITY_AUTO` are its controls and must never print it. `DECODE_IQ_DMR_T3_RAS_CC_STRICT` replays it
 without `-F` too: its base station's signatures come before its first short LC, so each of the 15 complete C_SYS_PARMS
 short LCs it holds recognises the network as Capacity Max and reads network 1, site 1 as sent, none the standard
-numbering's 2 and 2, and still no C_ALOHA or RAS acceptance is printed.
+numbering's 2 and 2, and no RAS acceptance is printed. Its CSBKs verify under the default access key, so
+`DECODE_IQ_DMR_T3_RAS_CC_KEYED` requires, still without `-F`, 32 checked Motorola C_ALOHAs naming Capacity Max and no
+`-RAS` or CRC error.
 
 `CORE_EVENTS_STAGED_PAYLOAD` checks that data-notice staging is independent of active-call enrichment.
 `CORE_GPS_LRRP_CRC_GATING` checks that the real GPS decoders keep a CRC-failed fix out of both their position

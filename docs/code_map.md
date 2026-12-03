@@ -2945,7 +2945,7 @@ suite runs under this compiler.
   `dsd_state::event_crc_invalid` (the decoder-thread scope a dispatcher ORs its bits into and restores),
   `dsd_state::data_header_crc_invalid`, `dsd_call_snapshot::crc_invalid` and `Event_History::crc_invalid` carry:
   `DSD_CRC_FAILED` (1, a check failed; the value P25 and DMR scopes have always ORed in) and `DSD_CRC_RAS_UNVERIFIED`
-  (2, DMR content `-F` accepted only as a RAS signature, `dmr_ras_signature()`). The bits accumulate per transmission and are
+  (2, DMR content `-F` accepted only as a RAS signature, `dmr_ras_signature()`, whose keyed check did not match). The bits accumulate per transmission and are
   never cleared by another writer. Every gate tests `!= 0` (not verified: `-L` rows, strict publication), so RAS stays
   out of location files. One gate tells the bits apart: `dmr_block_type1_ras_header_exception()` admits an MNIS LRRP
   report whose own CRC32 matched only when both its header verdict and its packet scope are exactly
@@ -15769,13 +15769,17 @@ Private per-protocol modules worth knowing about:
   CSBK, MBC header, data header, confirmed rate-1/2 block, USBD; never the MBC continuation, rate 3/4, rate 1 or idle)
   and not Hytera (byte 1 0x68 where it is a FID or MFID: CSBK, MBC header, voice LC header and terminator, proprietary
   DPF 15 data header; never USBD or an ordinary data header). The context's `ras_signature` is computed with or
-  without `-F`; `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`, `DMR_DATA_BLOCK_CRC_RAS`) is a
-  signature under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
+  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`,
+  CSBK, Motorola PI and voice LC header only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
+  integrity verdict is "standard check passed or keyed check matched", and every later use (dispatch, header validity,
+  TDMA and scan evidence, event flags) reads it, with or without `-F`; it still counts as a signature for the
+  carrier's RAS evidence. `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`,
+  `DMR_DATA_BLOCK_CRC_RAS`) is a signature whose keyed check did not match, under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
   never RS-corrected; R == 0 bursts keep the ordinary RS paths and pay nothing. A burst whose decoded codeword passes
   its check is an ordinary checked burst at any distance and whatever its R (dispatched, unmarked, may prove TDMA,
   with or without `-F`). Decided limit: the decoder is iterative, correct-or-reject; a RAS burst with more than 4
   errors, or one of the few-error patterns it carries beyond 4, is a failure. Tests: `DMR_RAS_SIGNATURE`,
-  `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`.
+  `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`, `DECODE_IQ_DMR_T3_RAS_CC_KEYED`.
 - RAS keyed check (`src/protocol/dmr/dmr_ras_mac.{c,h}`). The check a RAS system puts in place of the standard one,
   under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
   comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top

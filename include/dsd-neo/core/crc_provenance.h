@@ -39,7 +39,8 @@ enum {
      * The standard CRC could not be verified because `-F` accepted the DMR burst as Motorola RAS. RAS systems alter
      * the check on purpose, so this is not evidence of corruption, but nothing vouches for the content either: no
      * position comes from it, except an MNIS LRRP report whose own CRC32 matched behind RAS-accepted data headers,
-     * which is admitted anonymous (dmr_block.c, discussion #980).
+     * which is admitted anonymous (dmr_block.c, discussion #980). A RAS burst whose keyed check matched the default
+     * access key is checked content and carries no bit.
      * Rendered `[RAS]`, with the row's ordinary severity. The received identity notes nothing on it, except the
      * Capacity Max marker (see <dsd-neo/core/received_identity.h>).
      */

@@ -41,6 +41,7 @@
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
 #include "dmr_r34_internal.h"
+#include "dmr_ras_mac.h"
 #include "dmr_slot_reset.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -79,7 +80,8 @@ typedef struct {
     uint8_t r[3];
     uint8_t bptc_reserved_bits;
     uint8_t ras_signature;  // dmr_ras_signature() holds for the burst, with or without -F
-    uint8_t is_ras;         // accepted as RAS: a signature under -F
+    uint8_t ras_verified;   // ...and its keyed check matched under the default key (dmr_ras_mac.h): checked content
+    uint8_t is_ras;         // accepted as RAS: a signature whose keyed check did not match, under -F
     uint8_t ras_announce;   // this signature confirmed RAS on the carrier while relaxed CRC is off
     uint8_t ras_row_strict; // ...with -F configured on and the scan row on air setting strict CRC itself
     uint32_t crc_original_validity;
@@ -453,9 +455,16 @@ dmr_dburst_handle_bptc(dmr_data_burst_ctx* ctx) {
         && dmr_ras_eligible_type(ctx->databurst, ctx->state->data_conf_data[ctx->slot])) {
         dmr_dburst_decode_ras_candidate(ctx);
     }
+    // The burst's one integrity verdict, before -F relaxes anything: its standard check passed, or it is a RAS signature
+    // whose keyed check matched (a confirmed layout only; crc_extracted has the data-type mask removed). A verified
+    // burst is checked content in every respect; it still counts as a signature for the carrier's RAS evidence.
+    if (ctx->ras_signature && dmr_ras_mac_verifies(ctx->databurst, ctx->bptc_data_bytes, ctx->crc_extracted)) {
+        ctx->ras_verified = 1;
+        ctx->crc_correct = 1;
+    }
     ctx->crc_original_validity = ctx->crc_correct;
 
-    if (ctx->ras_signature && ctx->opts->aggressive_framesync == 0) {
+    if (ctx->ras_signature && !ctx->ras_verified && ctx->opts->aggressive_framesync == 0) {
         ctx->is_ras = 1;
     }
     if (ctx->is_ras == 1) {
@@ -900,10 +909,10 @@ dmr_dburst_handle_usbd(dmr_data_burst_ctx* ctx) {
 }
 
 /* A burst that proves the carrier is DMR, so two-slot TDMA (dsd_state::tdma_carrier): one whose own 16- or 24-bit
-   check passed (PI, voice and terminator LC, CSBK, MBC and data headers, USBD), not a RAS acceptance. This is how a
-   direct-mode or mobile carrier proves it, which the base station colour-code lock (dmr_confidence.c) never sees. Data
-   blocks, MBC continuations, idle bursts and the embedded LC's 5-bit CRC are left out: their checks are absent or too
-   short to tell noise from a DMR burst. */
+   check passed (PI, voice and terminator LC, CSBK, MBC and data headers, USBD; a RAS keyed check that matched counts),
+   not a RAS acceptance. This is how a direct-mode or mobile carrier proves it, which the base station colour-code lock
+   (dmr_confidence.c) never sees. Data blocks, MBC continuations, idle bursts and the embedded LC's 5-bit CRC are left
+   out: their checks are absent or too short to tell noise from a DMR burst. */
 static int
 dmr_dburst_proves_tdma_carrier(const dmr_data_burst_ctx* ctx) {
     switch (ctx->databurst) {
