@@ -44,7 +44,8 @@
 #include "scan_quiet.h"
 #endif
 
-/* The GNU ld --wrap entry points in this file have no prototypes: only the linker calls them. */
+/* Most GNU ld --wrap entry points in this file have no prototypes: only the linker calls them. The few the cases also
+ * call directly are declared in no_carrier_reset_fixture.h. */
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-prototypes"
