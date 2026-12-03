@@ -15,6 +15,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/protocol/nxdn/nxdn_deperm.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,6 +58,20 @@ CNXDNConvolution_chainback(unsigned char* out, unsigned int nBits) {
     if (out != NULL) {
         DSD_MEMSET(out, 0, 32U);
     }
+}
+
+void
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+CNXDNConvolution_save(CNXDNConvolution_costs* out) {
+    if (out != NULL) {
+        DSD_MEMSET(out, 0, sizeof(*out));
+    }
+}
+
+void
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+CNXDNConvolution_restore(const CNXDNConvolution_costs* saved) {
+    (void)saved;
 }
 
 void

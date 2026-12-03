@@ -38,6 +38,9 @@ int nxdn_ran_from_trellis(const uint8_t* trellis_buf);
 void nxdn_reset_payload_seed_if_forced(dsd_state* state);
 /* Forget a data call's header, packet assembly, crypto and LRRP identities (nxdn_data_call.c). */
 void nxdn_reset_data_call_state(dsd_state* state);
+/* Clear the packet data call assembly (dsd_state::dmr_pdu_sf[0]), which the DCR SACCH2 superframe shares: the DCR parts
+   gathered so far go with it (nxdn_sacch_break_superframe()). */
+void nxdn_data_call_clear_assembly(dsd_state* state);
 
 /* How long a checked data call header stays bound to the assembly it opens, on the decode clock: a whole data call
    (a header and at most 16 blocks, one 80 ms frame each) fits with room to spare (issue #800 B6). */
@@ -76,6 +79,20 @@ nxdn_sacch_break_superframe(dsd_state* state) {
     DSD_MEMSET(state->nxdn_sacch_frame_segcrc, 1, sizeof(state->nxdn_sacch_frame_segcrc));
     state->nxdn_part_of_frame = 0;
 }
+
+/* A DCR SACCH2 superframe message assembles in the packet data buffer (dmr_pdu_sf[0]) from parts 3, 2, 1 and 0, each
+   checked and each on the frame right after the one before (nxdn_handle_sacch2()); the count held, and where the last
+   part was read, are kept in the NXDN data call extension (nxdn_data_call.c). Note part @p sf_num (0-3), @p checked
+   when its CRC-6 passed, read now (dsd_state::symbolcnt at the frame's commit): part 3 begins a message, the next
+   part in order continues it when it is read one frame after the last on the same stream timeline and carrier
+   (symbol_clock_epoch, symbol_clock_input, carrier_seq), and anything else drops what was held. Any frame read between
+   two parts, of whatever kind, so breaks the sequence by its spacing alone; other frames do no DCR work. */
+void nxdn_dcr_note_part(dsd_state* state, uint8_t sf_num, int checked);
+/* Whether part 0 just completed a message from parts 3, 2 and 1 held in order (nxdn_dcr_note_part()). */
+int nxdn_dcr_message_complete(const dsd_state* state);
+/* Drop the DCR SACCH2 superframe parts held so far: their message bits in the packet data buffer are gone, so none of
+   them completes a message. The ordinary SACCH segments are not touched. */
+void nxdn_dcr_drop_parts(dsd_state* state);
 
 /* Whether the live call on slot 0 is an active NXDN DCR call ("JPN DCR", dsd_call_is_nxdn_dcr()). */
 static inline int
@@ -305,6 +322,55 @@ void nxdn_store_facch3_udch2_block(struct nxdn_facch3_udch2_message* message, si
                                    const uint8_t* m_data);
 void nxdn_handle_facch3_udch2_soft(dsd_opts* opts, dsd_state* state, const struct nxdn_facch3_udch2_message* message,
                                    uint8_t type);
+
+/* A FACCH2 or UDCH field (348 bits), depermuted and Viterbi-decoded, with a hard-decision retry when the CRC-15 fails:
+   its trellis bits (184 element bits, the CRC-15 and the tail), the decoded bytes the payload log prints, and its
+   CRC-15 as computed and as received. Nothing has acted on it (nxdn_handle_facch2_udch() commits it). */
+typedef struct nxdn_facch2_decode {
+    uint8_t trellis[208];
+    uint8_t m_data[26];
+    uint16_t crc;
+    uint16_t check;
+} nxdn_facch2_decode;
+
+void nxdn_facch2_udch_decode_soft(const uint8_t bits[348], const uint8_t reliab[348], nxdn_facch2_decode* out);
+
+/* What a frame whose LICH is 0x48 carries. NXDN TS 1-A Tables 5.2-1/5.2-2 define 0x48 as a conventional RDCH frame of
+   UDCH structure carrying FACCH2, inbound (SU to CR/SU): TX_REL ending a data call, STAT_REQ, REM_CON_REQ and HEAD_DLY
+   travel so (TS 1-B 4.2-4.4, 8.2). DCR sends 0x48 too, with a SACCH2 and two PICH/TCH halves in the same bits (seen
+   only in reporter samples; ARIB STD-T98 is not at hand). */
+typedef enum {
+    NXDN_LICH48_FACCH2 = 0, /* the spec's reading, also when no check passes */
+    NXDN_LICH48_DCR = 1,
+} nxdn_lich48_reading;
+
+/* The fields of a frame a 0x48 LICH leaves open: the 348-bit FACCH2 field and, over the same bits, the DCR SACCH2 (its
+   first 60) and the two PICH/TCH halves (144 bits each). */
+typedef struct {
+    const uint8_t* facch2_bits;
+    const uint8_t* facch2_reliab;
+    const uint8_t* sacch2_bits;
+    const uint8_t* sacch2_reliab;
+    const uint8_t* tch_bits[2];
+    const uint8_t* tch_reliab[2];
+} nxdn_lich48_fields;
+
+/* The decodes a 0x48 frame's reading ran (nxdn_lich48_resolve()), kept for the reading's commit so no field is decoded
+   twice: the FACCH2 always, and the DCR channels (SACCH2, PICH/TCH halves) when the FACCH2 failed. */
+typedef struct {
+    nxdn_facch2_decode facch2;
+    nxdn_field_decode sacch2;
+    nxdn_facch1_decode tch[2];
+} nxdn_lich48_probe;
+
+/* Read a 0x48 frame by its checked content before any of it is committed, with no effect on the decoder state but its
+   Viterbi path costs, keeping the decodes in @p probe (which this initialises): FACCH2 when its CRC-15 passes; else DCR
+   when either PICH/TCH half passes its CRC-12; else FACCH2, whose failure path the frame then takes. The DCR SACCH2's
+   CRC-6 decides nothing: a 6-bit check passes noise one time in 64. So a DCR frame whose two halves both fail reads as
+   a failed FACCH2. Each reading decodes and leaves the path costs as its frame always has: a FACCH2 reading as a
+   FACCH2 frame, a DCR reading as a DCR frame (SACCH2, then each half, each from the costs the one before left), from
+   the costs the frame began with, so the failed FACCH2 probe steers no DCR decode. */
+nxdn_lich48_reading nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe);
 
 /* The call kind a Call Type (NXDN TS 1-A §6.5.12 Table 6.5-8; Type-D TS 1-E §6.6.21 Table 6.6-15) gives a call: 000
    Broadcast and 001 Conference are group calls; 100 Individual, 110 Interconnect and 111 Speed Dial are private (their

@@ -14433,6 +14433,44 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   live displays follow the mark too: outside IDAS, whose area keeps its own label, the terminal's NXDN line prints
   `RAN: --` and the Qt site sheet shows no RAN for a stand-in, which there is DCR's 7 (`ui_render_nxdn_site_line()`,
   `MetricsModel::fillNxdnSite()`).
+- NXDN LICH 0x48 (`nxdn_frame.c`: `nxdn_frame_resolve_lich48()`; `nxdn_deperm.c`: `nxdn_lich48_resolve()`). NXDN TS 1-A
+  Tables 5.2-1/5.2-2 define 0x48 as a conventional RDCH frame of UDCH structure carrying FACCH2, inbound (an SU's
+  TX_REL ending a data call, STAT_REQ, REM_CON_REQ, HEAD_DLY: TS 1-B 4.2-4.4, 8.2); DCR also sends it, with a SACCH2 and
+  two PICH/TCH halves in the same bits (from reporter samples only; ARIB STD-T98 is not at hand). The frame is read by
+  its checked content before anything of it is committed, with no effect from the probes: FACCH2 when its CRC-15
+  passes (with the hard-decision retry); else DCR when either PICH/TCH half passes its CRC-12; else FACCH2, whose
+  failure path then runs (the bound data call header dropped). The SACCH2's CRC-6 decides nothing (noise passes it one
+  time in 64), so a DCR frame whose two PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.
+  A FACCH2 reading breaks the ordinary SACCH superframe being assembled (`nxdn_sacch_break_superframe()`): a
+  standalone FACCH2 frame carries no SACCH segment, so segments on either side of it are no one message. The decodes
+  are kept in storage of `nxdn_frame()`'s own (`nxdn_lich48_probe`, outside the per-frame context initialisation,
+  written only by the reading) and the reading's channels commit them, so no field is decoded twice. A 0x48 frame whose
+  FACCH2 passes costs what a 0x49 frame does; any other also decodes the SACCH2 and both PICH/TCH halves, the DCR
+  reading and a noisy frame no check passes alike. A Viterbi decode starts from the path costs the decode before it
+  left (`CNXDNConvolution_start()`), so the reading decodes as each frame kind does: the FACCH2 as a FACCH2 frame; the
+  DCR channels as the DCR route decodes them (SACCH2, then each PICH/TCH half, each from the costs the one before
+  left) from the costs the frame began with (`CNXDNConvolution_save()` / `_restore()`), so the failed FACCH2 probe
+  steers none of them; and the reading that wins leaves its own decodes' costs (a FACCH2 reading, failed or not, those
+  of the FACCH2 decode). The banner prints after the reading ("JPN DCR" only for DCR, NXDN48 only; a frame dropped
+  before it is read prints the plain NXDN banner).
+- NXDN DCR SACCH2 superframe messages (`nxdn_handle_sacch2()`, `nxdn_dcr_note_part()` in `nxdn_data_call.c`). A
+  multi-part message assembles in the packet data call buffer and completes only from parts 3, 2, 1 and 0, each
+  passing its CRC-6, in that order, each read one frame after the part before (`dsd_state::symbolcnt` at its commit,
+  within the frame confirmation's slip, `nxdn_confirm.h`) on the same stream timeline and carrier
+  (`symbol_clock_epoch`, `symbol_clock_input`, `carrier_seq`); the count held and where the last part was read are kept
+  in the NXDN data call extension (`nxdn_dcr_message_complete()`). A failed part, a part out of order or a restarted
+  countdown drops the parts held (a new part 3 begins again). Any frame read between two parts (a conventional one, a
+  data block, a 0x48 frame read as FACCH2, a frame dropped at its LICH) breaks the sequence by its spacing alone, and
+  so does a gap, a rewound replay (the epoch moves while the count runs on), a stream flush, an input switch or a
+  carrier boundary; frames that are not DCR SACCH2 frames do no DCR work. Known limit (issue #998, across
+  protocols): a frame read across a looping replay's rewind (a timeline change inside the frame, which moves neither the
+  carrier count nor the input-interruption flag) is decoded as received, its own checks deciding. A single-frame
+  SACCH2 message (stored where a multi-part message's first part goes) is no part and drops them, and so does anything
+  that clears the packet data call buffer (`nxdn_data_call_clear_assembly()`: a data call header, a data call reset,
+  the CAC failure reset). The
+  ordinary SACCH superframe's segments are not touched: a frame may carry a SACCH segment and a FACCH1 data header
+  together. Under `-T` an inbound LICH is rejected before any of this. The 7-bit parity special case of
+  0x08/0x46/0x48/0x4A stays.
 - NXDN call identity without a decoded ID. A DCR call (SACCH2 SB0 call traffic, `nxdn_update_sacch2_identity_state()`)
   names no party this decoder reads: kind VOICE, numeric target and source 0, never a made-up group, which would land in
   history and feed talkgroup policy (issue #903). It publishes the text identity "JPN DCR"

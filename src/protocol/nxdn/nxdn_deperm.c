@@ -641,7 +641,8 @@ nxdn_reset_after_cac_fail(const dsd_opts* opts, dsd_state* state) {
     DSD_MEMSET(state->dibit_buf, 0, sizeof(int) * 200);
     state->offset = 0;
 
-    DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
+    /* The packet data buffer, and with it the DCR SACCH2 parts it holds (nxdn_data_call_clear_assembly()). */
+    nxdn_data_call_clear_assembly(state);
     state->data_header_blocks[0] = 0; /* NXDN's Block Count field: one block */
     state->data_header_padding[0] = 0;
     state->data_header_format[0] = 0;
@@ -987,7 +988,8 @@ static void
 nxdn_print_sacch2_complete_message(const dsd_opts* opts, dsd_state* state, const struct nxdn_sacch2_fields* fields,
                                    uint8_t crc_sf_check) {
     const int single_frame_ok = fields->sf_fb && fields->sf_pof && nxdn_sacch2_crc_ok(fields);
-    const int multi_frame_ok = fields->sf_num == 0 && crc_sf_check == 0;
+    /* Parts 3, 2, 1 and 0, each checked, on consecutive frames and in order (nxdn_dcr_note_part()). */
+    const int multi_frame_ok = fields->sf_num == 0 && crc_sf_check == 0 && nxdn_dcr_message_complete(state);
     if (!single_frame_ok && !multi_frame_ok) {
         return;
     }
@@ -1044,6 +1046,7 @@ nxdn_reset_sacch2_if_done(dsd_state* state, const struct nxdn_sacch2_fields* fie
     DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
     DSD_MEMSET(state->nxdn_sacch_frame_segment, 1, sizeof(state->nxdn_sacch_frame_segment));
     DSD_MEMSET(state->nxdn_sacch_frame_segcrc, 1, sizeof(state->nxdn_sacch_frame_segcrc));
+    nxdn_dcr_drop_parts(state);
 }
 
 void
@@ -1053,6 +1056,13 @@ nxdn_handle_sacch2(const dsd_opts* opts, dsd_state* state, const uint8_t* trelli
     nxdn_print_sacch2_header(state, &fields);
     const uint8_t crc_sf_check = nxdn_update_sacch2_segment_crc(state, &fields);
     nxdn_store_sacch2_frame(state, trellis_buf, &fields);
+    if (fields.sf_fb && fields.sf_pof) {
+        /* A single-frame message, stored where a multipart message's first part goes: no part of one, and the parts
+           held so far are overwritten. */
+        nxdn_dcr_drop_parts(state);
+    } else {
+        nxdn_dcr_note_part(state, fields.sf_num, nxdn_sacch2_crc_ok(&fields));
+    }
     nxdn_update_sacch2_identity_state(opts, state, &fields);
     nxdn_print_sacch2_complete_message(opts, state, &fields, crc_sf_check);
     nxdn_print_sacch2_payload(opts, state, &fields, m_data);
@@ -1581,19 +1591,17 @@ nxdn_deperm_cac_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[300], const 
 }
 
 /*
- * Soft-decision FACCH2/UDCH depermute/decode path.
+ * Soft-decision FACCH2/UDCH depermute/decode path, with a hard-decision retry when the CRC-15 fails. Nothing acts on the
+ * result here.
  */
 void
-nxdn_deperm_facch2_udch_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[348], const uint8_t reliab[348],
-                             uint8_t type) {
+nxdn_facch2_udch_decode_soft(const uint8_t bits[348], const uint8_t reliab[348], nxdn_facch2_decode* out) {
     uint8_t deperm[348];
     uint8_t deperm_rel[348];
     uint8_t depunc[406];
     uint8_t depunc_rel[406];
-    uint8_t trellis_buf[208];
-    uint16_t crc = 0;
-    uint16_t check = 0;
 
+    DSD_MEMSET(out, 0, sizeof(*out));
     DSD_MEMSET(deperm, 0, sizeof(deperm));
     DSD_MEMSET(deperm_rel, 255, sizeof(deperm_rel));
     DSD_MEMSET(depunc, 0, sizeof(depunc));
@@ -1602,23 +1610,55 @@ nxdn_deperm_facch2_udch_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[348]
     nxdn_depermute_rel(bits, reliab, 348U, PERM_12_29, deperm, deperm_rel);
     nxdn_depuncture_12_group_rel(deperm, deperm_rel, 29U, depunc, depunc_rel);
 
-    uint8_t m_data[26];
-    DSD_MEMSET(trellis_buf, 0, sizeof(trellis_buf));
-    DSD_MEMSET(m_data, 0, sizeof(m_data));
+    nxdn_conv_decode_soft(depunc, depunc_rel, sizeof(depunc), out->m_data, 199);
+    DSD_UNPACK_ARRAY_TO_BITS(out->m_data, out->trellis, 26);
 
-    nxdn_conv_decode_soft(depunc, depunc_rel, sizeof(depunc), m_data, 199);
-    DSD_UNPACK_ARRAY_TO_BITS(m_data, trellis_buf, 26);
+    out->crc = nxdn_facch2_udch_crc15_payload_from_trellis(out->trellis);
+    out->check = nxdn_facch2_udch_crc15_check_from_trellis(out->trellis);
 
-    crc = nxdn_facch2_udch_crc15_payload_from_trellis(trellis_buf);
-    check = nxdn_facch2_udch_crc15_check_from_trellis(trellis_buf);
-
-    if (crc != check) {
-        nxdn_hard_fallback_decode(trellis_buf, sizeof(trellis_buf), m_data, 26U, depunc, 199);
-        crc = nxdn_facch2_udch_crc15_payload_from_trellis(trellis_buf);
-        check = nxdn_facch2_udch_crc15_check_from_trellis(trellis_buf);
+    if (out->crc != out->check) {
+        nxdn_hard_fallback_decode(out->trellis, sizeof(out->trellis), out->m_data, 26U, depunc, 199);
+        out->crc = nxdn_facch2_udch_crc15_payload_from_trellis(out->trellis);
+        out->check = nxdn_facch2_udch_crc15_check_from_trellis(out->trellis);
     }
+}
 
-    nxdn_handle_facch2_udch(opts, state, trellis_buf, m_data, crc, check, type);
+void
+nxdn_deperm_facch2_udch_soft(dsd_opts* opts, dsd_state* state, uint8_t bits[348], const uint8_t reliab[348],
+                             uint8_t type) {
+    nxdn_facch2_decode facch2;
+    nxdn_facch2_udch_decode_soft(bits, reliab, &facch2);
+    nxdn_handle_facch2_udch(opts, state, facch2.trellis, facch2.m_data, facch2.crc, facch2.check, type);
+}
+
+nxdn_lich48_reading
+nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) {
+    if (fields == NULL || probe == NULL) {
+        return NXDN_LICH48_FACCH2;
+    }
+    DSD_MEMSET(probe, 0, sizeof(*probe));
+    /* A Viterbi decode starts from the path costs the one before it left (CNXDNConvolution_start()). The DCR channels
+       are decoded as a DCR frame decodes them, from the costs the frame began with, not from those the failed FACCH2
+       probe left; the reading that wins leaves its own decodes' costs. */
+    CNXDNConvolution_costs frame_costs;
+    CNXDNConvolution_save(&frame_costs);
+    nxdn_facch2_udch_decode_soft(fields->facch2_bits, fields->facch2_reliab, &probe->facch2);
+    if (probe->facch2.crc == probe->facch2.check) {
+        return NXDN_LICH48_FACCH2;
+    }
+    CNXDNConvolution_costs facch2_costs;
+    CNXDNConvolution_save(&facch2_costs);
+    CNXDNConvolution_restore(&frame_costs);
+    /* The SACCH2 has the SACCH's code and CRC-6 (nxdn_deperm_sacch2_soft()), a PICH/TCH half the FACCH1 code and
+       CRC-12 (nxdn_deperm_pich_tch_soft()); a DCR reading commits all three. */
+    probe->sacch2 = nxdn_sacch_decode_soft(fields->sacch2_bits, fields->sacch2_reliab);
+    probe->tch[0] = nxdn_facch1_decode_soft(fields->tch_bits[0], fields->tch_reliab[0]);
+    probe->tch[1] = nxdn_facch1_decode_soft(fields->tch_bits[1], fields->tch_reliab[1]);
+    if (probe->tch[0].crc == probe->tch[0].check || probe->tch[1].crc == probe->tch[1].check) {
+        return NXDN_LICH48_DCR;
+    }
+    CNXDNConvolution_restore(&facch2_costs);
+    return NXDN_LICH48_FACCH2;
 }
 
 /*

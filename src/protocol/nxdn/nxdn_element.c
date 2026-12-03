@@ -934,7 +934,7 @@ nxdn_sdcall_header(const dsd_opts* opts, dsd_state* state, const uint8_t* Messag
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
 
-    DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
+    nxdn_data_call_clear_assembly(state);
     state->data_header_blocks[0] = (int)block_count;
     state->data_header_padding[0] = pad_bytes;
     state->data_header_valid[0] = 1U;
@@ -1078,7 +1078,7 @@ nxdn_dcall_header_print(const struct nxdn_dcall_header_info* info, const dsd_sta
 
 static void
 nxdn_dcall_header_apply(const dsd_opts* opts, dsd_state* state, const struct nxdn_dcall_header_info* info) {
-    DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
+    nxdn_data_call_clear_assembly(state);
     state->data_header_blocks[0] = (int)info->block_count;
     state->data_header_padding[0] = info->pad_bytes;
     state->data_header_valid[0] = 1U;
