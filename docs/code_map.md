@@ -25663,7 +25663,8 @@ which writes `usb: closing connection N` and `usb: connection N closed` around t
 `nativeHostDiagnostic` and arms the diagnostics' startup window (`nativeArmStartupDiagnostics()`, non-blocking) before
 each: the release worker's close can come after the stop's window has run out, and the close has no bound of its own.
 A give-up closes nothing: it arms the window and writes
-`usb: connection N stays open: the engine still holds the receiver after 10000 ms`. `reopen()` closes the old
+`usb: connection N stays open: the engine still holds the receiver after 10000 ms` (`its release could not be
+confirmed` when the held-descriptor query failed, which also keeps the connection open). `reopen()` closes the old
 connection this way whatever follows (a device gone or a permission lost still closes it). A connection an open never
 installed (no usable descriptor, the device gone during the open, a publish the engine refused) is closed directly,
 with no number and no record pair. A connection the engine retired (#963: its receiver stopped completing USB

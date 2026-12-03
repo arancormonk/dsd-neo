@@ -1557,6 +1557,7 @@ stopRecordsSurvive() {
         QStringLiteral("usb: closing connection 3"),
         QStringLiteral("usb: connection 3 closed"),
         QStringLiteral("usb: connection 3 stays open: the engine still holds the receiver after 10000 ms"),
+        QStringLiteral("usb: connection 3 stays open: its release could not be confirmed after 10000 ms"),
     };
     for (const auto& line : hostLines) {
         DiagnosticsLog::submitHostDiagnostic(line);

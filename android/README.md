@@ -2877,7 +2877,8 @@ synced as they come. The close of a receiver's USB connection is recorded on
 either side (`usb: closing connection 3`, `usb: connection 3 closed`), whether the
 connection is closed once the engine has let go of it or by a new session's
 reopen; a close given up after 10 s records
-`usb: connection 3 stays open: the engine still holds the receiver after 10000 ms`.
+`usb: connection 3 stays open: the engine still holds the receiver after 10000 ms`
+(`its release could not be confirmed` instead when the engine could not be asked).
 Each of these records opens the window again first, since the close can come
 after the stop's window has run out and can itself take long. A connection an open failed to set up (no usable
 descriptor, the device gone meanwhile, the engine refusing it) is closed with no

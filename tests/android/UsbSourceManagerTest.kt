@@ -797,6 +797,28 @@ private fun aReleaseThatGivesUpRecordsIt() {
     check(!connection.closed && closeEvents().isEmpty()) { "nothing closes after the give-up: ${DsdNative.events}" }
 }
 
+// #963: a release worker that cannot ask the engine (the held-descriptor query fails every time) keeps the connection
+// open, as for a held one, but its record says the release could not be confirmed rather than that the engine holds it.
+private fun aReleaseThatCannotAskRecordsItUnconfirmed() {
+    UsbSourceManager.releaseTimeoutMs = 200L
+    val rig = Rig()
+    val device = rtl()
+    rig.connect(device)
+    val connection = rig.usb.opened.single()
+    DsdNative.sessionUsesLocalReceiver = true
+    DsdNative.held = intArrayOf(-1, -1)
+    DsdNative.heldQueryFails = true
+    DsdNative.events.clear()
+    rig.unplug(device)
+    val record = "record usb: connection 1 stays open: its release could not be confirmed after 200 ms"
+    awaitEvent(record, "the unconfirmed release is recorded")
+    val worker = checkNotNull(UsbSourceManager.releaseWorker) { "the release ran on a worker" }
+    worker.join(TimeUnit.SECONDS.toMillis(10))
+    check(!worker.isAlive) { "the release worker returned" }
+    check(outcomeEvents() == listOf("arm", record)) { "${DsdNative.events}" }
+    check(!connection.closed && closeEvents().isEmpty()) { "nothing closes when the release is unconfirmed: ${DsdNative.events}" }
+}
+
 // #963: a connection an open never installed (here its descriptor is unusable) has no number: it is closed directly,
 // with no closing or closed record around it. [case] "open" is the first open, "reopen" a session's reopen, which
 // still records the installed connection it replaces.
@@ -1511,6 +1533,7 @@ private val CASES = linkedMapOf<String, () -> Unit>(
     "close_records_reopen_gone" to { aReopenRecordsTheOldConnectionsClose("gone") },
     "close_records_reopen_permission" to { aReopenRecordsTheOldConnectionsClose("permission") },
     "close_records_give_up" to ::aReleaseThatGivesUpRecordsIt,
+    "close_records_unconfirmed" to ::aReleaseThatCannotAskRecordsItUnconfirmed,
     "close_unrecorded_open" to { anUninstalledConnectionClosesUnrecorded("open") },
     "close_unrecorded_reopen" to { anUninstalledConnectionClosesUnrecorded("reopen") },
     "stale_attach" to ::aStaleListingNeverClearsANewerAttach,

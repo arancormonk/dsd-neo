@@ -540,15 +540,15 @@ object UsbSourceManager {
     private fun closeWhenReleased(detached: Detached) {
         val fd = detached.connection.fileDescriptor
         var waited = 0L
-        while (isHeld(fd)) {
+        var held = heldState(fd)
+        while (held != false) {
             if (waited >= releaseTimeoutMs) {
-                Log.e(TAG, "engine still using the receiver after ${releaseTimeoutMs}ms; leaking the USB connection")
+                Log.e(TAG, "engine release not seen after ${releaseTimeoutMs}ms; leaking the USB connection")
                 // Written after the wait, when the stop's diagnostics window has run out: armed again first (#963).
+                // A failed query says nothing about the engine, so the record does not blame it.
+                val why = if (held == null) "its release could not be confirmed" else "the engine still holds the receiver"
                 DsdNative.nativeArmStartupDiagnostics()
-                DsdNative.nativeHostDiagnostic(
-                    "usb: connection ${detached.id} stays open: " +
-                        "the engine still holds the receiver after $releaseTimeoutMs ms"
-                )
+                DsdNative.nativeHostDiagnostic("usb: connection ${detached.id} stays open: $why after $releaseTimeoutMs ms")
                 return
             }
             try {
@@ -559,6 +559,7 @@ object UsbSourceManager {
                 return
             }
             waited += RELEASE_POLL_MS
+            held = heldState(fd)
         }
         closeRecorded(detached)
         Log.i(TAG, "usb: connection closed")
@@ -578,9 +579,12 @@ object UsbSourceManager {
         DsdNative.nativeHostDiagnostic("usb: connection ${detached.id} closed")
     }
 
-    /** Whether the engine holds [fd]; an unreadable answer counts as held, so nothing closes under a transfer. */
-    private fun isHeld(fd: Int): Boolean {
-        val held = DsdNative.nativeHeldUsbFds() ?: return true
+    /**
+     * Whether the engine holds [fd], or null when the query failed: the caller treats that as held, so nothing closes
+     * under a transfer, but does not report it as one.
+     */
+    private fun heldState(fd: Int): Boolean? {
+        val held = DsdNative.nativeHeldUsbFds() ?: return null
         return held.any { it == fd }
     }
 

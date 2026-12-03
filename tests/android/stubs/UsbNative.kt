@@ -21,6 +21,8 @@ object DsdNative {
     val publishedResetFirst = CopyOnWriteArrayList<Boolean>()
     /** What nativeHeldUsbFds() answers: { RTL-SDR, Airspy }, -1 for none. */
     @Volatile var held = intArrayOf(-1, -1)
+    /** When set, nativeHeldUsbFds() fails (null), as a failed JNI call does. */
+    @Volatile var heldQueryFails = false
     /**
      * What nativeRetiredUsbFds() answers, { RTL-SDR, Airspy }, -1 for none: as the engine binds a retirement to the
      * publish it was taken at, every publish to a slot clears that slot's entry; a test retires one by setting it.
@@ -58,7 +60,7 @@ object DsdNative {
     fun nativeUsbResetOwed() = resetOwed
     fun nativeHeldUsbFds(): IntArray? {
         heldQueries.incrementAndGet()
-        return held.copyOf()
+        return if (heldQueryFails) null else held.copyOf()
     }
     fun nativeIsRunning() = running
     fun nativeIsUsbFdInUse() = fdInUse
