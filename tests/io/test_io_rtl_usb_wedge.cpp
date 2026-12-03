@@ -602,6 +602,7 @@ test_retry_loop_stops_at_the_latch(void) {
     assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] - from == 1);
     l->stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
@@ -711,6 +712,7 @@ test_latch_in_the_last_gain_attempt_rolls_nothing_back(void) {
     assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
     l->latch.stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(l->gain_ops == l->last);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
@@ -827,6 +829,7 @@ test_latch_in_the_gain_restore_ends_it(void) {
     assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
     l->latch.stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(l->gain_ops == l->last);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
