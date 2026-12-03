@@ -142,9 +142,9 @@ test_free(void* p) {
 #undef free
 
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
-/* The shipped stop wait, which this build takes as the vendored source sets it (VENDORED_LIBRTLSDR_TRANSFERS and
- * VENDORED_LIBRTLSDR_REAL_LIBUSB shorten both): a stopped stream's transfers get 500 ms to finish, in polls of at
- * most 50 ms, before the reader cancels what is left. */
+/* The shipped stop wait, which this build takes as the vendored source sets it (VENDORED_LIBRTLSDR_TRANSFERS shortens
+ * both values, VENDORED_LIBRTLSDR_REAL_LIBUSB only the period): a stopped stream's transfers get 500 ms to finish, in
+ * polls of at most 50 ms, before the reader cancels what is left. */
 _Static_assert(RTLSDR_FINISH_MS == 500, "a stopped stream's transfers get 500 ms to finish");
 _Static_assert(RTLSDR_FINISH_POLL_MS == 50, "each poll of that wait blocks for at most 50 ms");
 #endif
