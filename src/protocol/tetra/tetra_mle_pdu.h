@@ -304,14 +304,14 @@ typedef struct {
     tetra_sds_text text;    /**< TETRA_SDS_CONTENT_TEXT */
     int payload_pos;        /**< the SDU: bit of the buffer decoded where it starts */
     int payload_bits;       /**< and its length */
-    uint16_t udh_reference; /**< TETRA_SDS_CONTENT_UDH_PART: the concatenated message reference */
+    uint16_t udh_reference; /**< the concatenated message reference of a part, or of a single message numbered 1 of 1 */
     uint8_t content;        /**< tetra_sds_content */
     uint8_t coding;         /**< text coding scheme (table 29.29), or location system coding scheme (table 29.44) */
     uint8_t udh_ie;         /**< TETRA_SDS_CONTENT_UDH_IE: the first element identifier not decoded */
     uint16_t udh_octets;    /**< the user data header with its length octet, in octets (up to 256) */
-    uint8_t udh_wide;       /**< TETRA_SDS_CONTENT_UDH_PART: a 16-bit reference (element 8) rather than 8-bit (0) */
-    uint8_t udh_total;      /**< TETRA_SDS_CONTENT_UDH_PART: parts in the message */
-    uint8_t udh_sequence;   /**< TETRA_SDS_CONTENT_UDH_PART: this part's number */
+    uint8_t udh_wide;       /**< ...a 16-bit reference (element 8) rather than 8-bit (0) */
+    uint8_t udh_total;      /**< ...parts in the message: 1 for a single message numbered 1 of 1, else 0 when whole */
+    uint8_t udh_sequence;   /**< ...this part's number */
 } tetra_sds_app;
 
 /** D-SDS-DATA (table 14.13): its user data decoded as far as one PDU goes. A concatenated message's content exists only

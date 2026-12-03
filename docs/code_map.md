@@ -18268,8 +18268,9 @@ single "current call".
   nothing after it is read. The notice of a message without text names what it is: `SDS SRC: <ssi>; [EXT: <digits>;]
   TGT: <ssi>; [DM-MS: <ssi>[ (MNI 0x..)];] PID: <pid> (<name>); [PAYLOAD PID: ..;] [TL: <type>; REF: <n>; [STATUS: 0x..
   (<table 29.16 name>);] [ORIG SRC|ORIG DST: <address>;]] [CONCAT REF: <n>;] <content>; DATA: <n> bits;` (the forward
-  address is the original source of a TRANSFER and the original destination of a REPORT, clause 29.3.1; a short number
-  address, defined only from an MS to the SwMI by table 29.18 note 1, shows as `FWD ADDR: SNA <n>;`; a complete
+  address is the original source of a TRANSFER and the original destination of a REPORT, clause 29.3.1, an SSI, a TSI
+  as `<ssi> (MNI 0x..)` or an external subscriber number as `EXT <digits>`; a short number address, defined only from
+  an MS to the SwMI by table 29.18 note 1, shows as `FWD ADDR: SNA <n>;`; a complete
   concatenated message shows its concatenation reference instead of the SDS-TL reference of the part that arrived
   last); a text notice stays `SDS SRC: ..;
   TGT: ..;` with the text as its message (and the original source when forwarded). Text keeps up to 1999 bytes (the
@@ -18280,7 +18281,9 @@ single "current call".
   addressed by no party are reported on the `[TETRA SDS CONCAT]` line only and never assembled. A message with a
   user data header completes by decoding each segment on its own into one text; another header element in any segment
   names the whole message, else the first segment that cannot be shown does, with no partial text. A header asking for concatenation inside a PID 12/140 message is named,
-  never assembled again. Limit: a reference reused soon after completion lets a late repeat of an old part seed the
+  never assembled again. A single message numbered 1 of 1 ends any message still collected under its key (the
+  reference is in use for a whole message, as a changed part count shows). Limit: a reference reused soon after
+  completion lets a late repeat of an old part seed the
   next message; only the conflict rule (another part under the same number discards) guards it. The type-3 external
   subscriber number and DM-MS address are read each time they occur, in D-SDS-DATA and D-STATUS alike, and a repeat
   naming another address is malformed. D-STATUS shows them as D-SDS-DATA does and names an SDS-SHORT REPORT (table

@@ -13,6 +13,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/protocol/tetra/tetra.h>
 #include <dsd-neo/protocol/tetra/tetra_mac.h>
 #include <dsd-neo/protocol/tetra/tetra_mle.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -487,6 +488,23 @@ test_location_system(void) {
         ok = ok && decode_ud(&ud, &pdu) && pdu.data.app.content == TETRA_SDS_CONTENT_LOCATION
              && pdu.data.app.coding == codings[i];
     }
+    /* The notice names each coding by table 29.44, at the edges of its ranges. */
+    static const char* const k_names[] = {
+        "NMEA 0183;",          "RTCM SC-104;",        "2 (reserved);",   "127 (reserved);",
+        "128 (user defined);", "254 (user defined);", "255 (reserved);",
+    };
+    session* s = session_open();
+    for (size_t i = 0; i < sizeof codings / sizeof codings[0]; i++) {
+        bitbuf ud;
+        reset(&ud);
+        tl_transfer(&ud, 131, 5);
+        put(&ud, codings[i], 8);
+        send_sds(s, &ud);
+        char want[64];
+        DSD_SNPRINTF(want, sizeof want, "PID: 131 (location system); TL: TRANSFER; REF: 5; CODING: %s", k_names[i]);
+        ok = ok && notice_has(s, want);
+    }
+    session_close(s);
     bitbuf ud;
     tetra_sds_pdu pdu;
     reset(&ud);
@@ -786,6 +804,21 @@ test_notice_forward_address(void) {
     put_str(&ud, "OK");
     send_sds(s, &ud);
     ok = ok && strcmp(last(s)->text_message, "OK") == 0 && strstr(last(s)->event_string, "ORIG") == NULL;
+    /* An external subscriber number is another address space than an SSI of the same digits (table 29.18). */
+    reset(&ud);
+    put(&ud, 130, 8);
+    put(&ud, TETRA_SDS_TL_TRANSFER, 4);
+    put(&ud, 0, 3);
+    put(&ud, 1, 1);
+    put(&ud, 8, 8);
+    put(&ud, 0, 5);
+    put(&ud, TETRA_SDS_FORWARD_EXTERNAL, 3);
+    put(&ud, 4, 8);
+    put(&ud, 0x4242, 16);
+    put(&ud, 1, 8);
+    put_str(&ud, "OK");
+    send_sds(s, &ud);
+    ok = ok && notice_has(s, "SDS SRC: 1; TGT: 2; ORIG SRC: EXT 4242;");
     session_close(s);
     return ok;
 }
@@ -825,7 +858,7 @@ test_notice_worst_case(void) {
         "PID: 204 "
         "(user defined, registered to Federal Agency for Public Safety Radio (BDBOS)); TL: REPORT; REF: "
         "255; STATUS: 0x5D (concatenation entity has not received some of the concatenation parts, "
-        "message discarded); ORIG DST: 999999999999999999999999; DATA: 1024 bits;";
+        "message discarded); ORIG DST: EXT 999999999999999999999999; DATA: 1024 bits;";
     const int ok = notice_has(s, want);
     session_close(s);
     return ok;
@@ -1727,6 +1760,107 @@ test_udh_concat_timestamp(void) {
     return ok;
 }
 
+/* A scan's switch to another target (the carrier boundary and the visit reset, issue #890) starts every message over:
+ * part 2 heard on the new visit, its carrier proven, neither stages text nor leaves a notice until the matching part 1
+ * arrives on that visit too. */
+static int
+test_udh_concat_scan_switch(void) {
+    session* s = session_open();
+    bitbuf ud;
+    const uint64_t before = notices(s);
+    udh_part(&ud, 0, 0x34, 2, 1, 1, "AB", 2);
+    send_sds(s, &ud);
+    tetra_forget_carrier(s->state);
+    s->state->carrier_seq++;
+    tetra_scan_visit_reset(s->opts, s->state);
+    tetra_confirm_note_signalling(s->state);
+    udh_part(&ud, 0, 0x34, 2, 2, 1, "CD", 2);
+    send_sds(s, &ud);
+    const char* staged = dsd_event_staged_text(s->state, 0);
+    int ok = notices(s) == before && strstr(s->log, "part=2/2 received=1\n") != NULL
+             && (staged == NULL || staged[0] == '\0');
+    udh_part(&ud, 0, 0x34, 2, 1, 1, "ab", 2);
+    send_sds(s, &ud);
+    ok = ok && notices(s) == before + 1 && strcmp(last(s)->text_message, "abCD") == 0;
+    session_close(s);
+    return ok;
+}
+
+/* The same SSI in two networks is two addresses: DM-MS destinations and forwarded original sources that differ only
+ * in their extension (MCC and MNC) are two messages, and each completes with its own part. */
+static int
+test_concat_route_extension_in_key(void) {
+    session* s = session_open();
+    bitbuf ud, t3;
+    const uint64_t before = notices(s);
+    for (uint32_t net = 1; net <= 2; net++) {
+        udh_part(&ud, 0, 0x71, 2, (uint8_t)net, 1, "D", 1);
+        reset(&t3);
+        type3_head(&t3, 6, 49);
+        put(&t3, 1, 1);
+        put(&t3, 77, 24);
+        put(&t3, net * 0x111111u, 24);
+        send_from(s, SRC_SSI, DST_SSI, &ud, &t3);
+    }
+    int ok = notices(s) == before && strstr(s->log, "received=1\n") != NULL;
+    udh_part(&ud, 0, 0x71, 2, 2, 1, "M", 1);
+    reset(&t3);
+    type3_head(&t3, 6, 49);
+    put(&t3, 1, 1);
+    put(&t3, 77, 24);
+    put(&t3, 0x111111u, 24);
+    send_from(s, SRC_SSI, DST_SSI, &ud, &t3);
+    ok = ok && notices(s) == before + 1 && strcmp(last(s)->text_message, "DM") == 0
+         && notice_has(s, "DM-MS: 77 (MNI 0x111111);");
+    tetra_mle_forget_reassembly(s->state);
+    for (uint8_t sequence = 1; sequence <= 3; sequence++) {
+        const uint32_t net = sequence == 2 ? 0x222222u : 0x111111u;
+        reset(&ud);
+        put(&ud, 140, 8);
+        put(&ud, TETRA_SDS_TL_TRANSFER, 4);
+        put(&ud, 0, 3);
+        put(&ud, 1, 1);
+        put(&ud, sequence, 8);
+        put(&ud, 0, 5);
+        put(&ud, TETRA_SDS_FORWARD_TSI, 3);
+        put(&ud, 4242, 24);
+        put(&ud, net, 24);
+        put(&ud, 0, 4);
+        put(&ud, 8, 4);
+        put(&ud, 2, 8);
+        put(&ud, sequence == 1 ? 1u : 2u, 8);
+        if (sequence == 1) {
+            put(&ud, 2, 8);
+            put(&ud, 1, 8);
+        }
+        put_str(&ud, sequence == 1 ? "F" : "w");
+        send_sds(s, &ud);
+        ok = ok && notices(s) == before + (sequence == 3 ? 2u : 1u);
+    }
+    ok = ok && strcmp(last(s)->text_message, "Fw") == 0;
+    session_close(s);
+    return ok;
+}
+
+/* A single message numbered 1 of 1 under a reference still collecting parts ends that message: the reference is in use
+ * for a whole message, so a later part cannot join the parts held before it. */
+static int
+test_udh_single_ends_pending(void) {
+    session* s = session_open();
+    bitbuf ud;
+    const uint64_t before = notices(s);
+    udh_part(&ud, 0, 99, 2, 1, 1, "OLD", 3);
+    send_sds(s, &ud);
+    udh_message(&ud, 2, 1, "\x05\x00\x03\x63\x01\x01", 6, "ALONE", 5);
+    send_sds(s, &ud);
+    int ok = notices(s) == before + 1 && strcmp(last(s)->text_message, "ALONE") == 0;
+    udh_part(&ud, 0, 99, 2, 2, 1, "tail", 4);
+    send_sds(s, &ud);
+    ok = ok && notices(s) == before + 1 && strstr(s->log, "part=2/2 received=1\n") != NULL;
+    session_close(s);
+    return ok;
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1000000000ULL);
@@ -1784,6 +1918,9 @@ main(void) {
     RUN(test_status_addressing);
     RUN(test_concat_extended_payload_pid);
     RUN(test_udh_concat_timestamp);
+    RUN(test_udh_concat_scan_switch);
+    RUN(test_concat_route_extension_in_key);
+    RUN(test_udh_single_ends_pending);
 #undef RUN
     dsd_decode_clock_use_system();
     DSD_FPRINTF(stderr, "%d/%d passed\n", passed, total);

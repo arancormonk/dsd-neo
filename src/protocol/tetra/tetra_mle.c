@@ -1240,6 +1240,12 @@ sds_decode_udh(tetra_bit_reader* r, int nested, tetra_sds_app* app) {
         return 1;
     }
     const int part = h.concat && h.total >= 2u;
+    if (h.concat && !part) { /* 1 of 1: its reference still names a message (sds_concat_forget()) */
+        app->udh_reference = h.reference;
+        app->udh_wide = h.wide;
+        app->udh_total = 1;
+        app->udh_sequence = 1;
+    }
     if (part && !nested) {
         app->content = TETRA_SDS_CONTENT_UDH_PART;
         app->udh_reference = h.reference;
@@ -2068,6 +2074,24 @@ sds_reassemble(const mle_ctx* ctx, tetra_sds_data* d, sds_concat_status* concat)
     return result;
 }
 
+/* A single message whose user data header numbers it 1 of 1 ends any message still collected under the same key: its
+ * reference is in use for a whole message now, as a part counting another total would show (sds_concat_store_part()),
+ * so the parts held can no longer be told from a reuse of the number. Nothing is collected for it. */
+static void
+sds_concat_forget(const mle_ctx* ctx, const tetra_sds_data* d) {
+    struct tetra_sds_concat_store* const store = ctx->ts->sds_concat;
+    if (!store) {
+        return;
+    }
+    sds_concat_part part;
+    sds_concat_part_of(ctx, d, &part);
+    for (unsigned i = 0; i < SDS_CONCAT_CONTEXTS; i++) {
+        if (sds_concat_matches(&store->ctx[i], &part)) {
+            sds_concat_clear(&store->ctx[i]);
+        }
+    }
+}
+
 /* One line under construction: each piece is appended while it fits. */
 typedef struct {
     char* buf;
@@ -2337,7 +2361,7 @@ sds_notice_forward(sds_line* l, const tetra_sds_tl* tl) {
         case TETRA_SDS_FORWARD_TSI:
             sds_line_add(l, " %s: %u (MNI 0x%06X);", role, (unsigned)tl->forward_ssi, (unsigned)tl->forward_extension);
             break;
-        default: sds_line_add(l, " %s: %s;", role, tl->forward_external); break;
+        default: sds_line_add(l, " %s: EXT %s;", role, tl->forward_external); break;
     }
 }
 
@@ -2491,6 +2515,9 @@ parse_cmce_d_sds_data(tetra_bit_reader* r, const mle_ctx* ctx) {
         if (ok) {
             sds_report_concat(ctx, d, &concat);
         }
+    }
+    if (ok && !part && d->app.udh_total == 1u) {
+        sds_concat_forget(ctx, d);
     }
     if (ok && (!part || concat.complete)) {
         sds_report(ctx, d, &concat);
