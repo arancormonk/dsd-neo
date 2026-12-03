@@ -4171,23 +4171,27 @@ rtl_usb_note_cancel(struct rtl_device* s, uint64_t asked_ms) {
  * nothing streams yet or any more), -1 with no device. */
 static int
 rtl_usb_cancel_async(struct rtl_device* s) {
-#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
-    if (rtl_usb_test_fake_async()) {
-        g_test_usb_reader_cancels.fetch_add(1, std::memory_order_acq_rel);
-        if (!g_test_usb_reader_streaming.load(std::memory_order_acquire)) {
-            return -2;
-        }
-        rtl_usb_note_cancel(s, dsd_realtime_mono_ms());
-        g_test_usb_reader_cancelled.store(1, std::memory_order_release);
-        return 0;
-    }
-#endif
     rtl_usb_ctrl_lock(s);
     const uint64_t asked_ms = dsd_realtime_mono_ms();
-    const int rc = s->dev ? rtlsdr_cancel_async(s->dev) : -1;
+    int rc = 0;
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (rtl_usb_test_fake_async()) {
+        /* The stand-in for rtlsdr_cancel_async(): refused until the fake reader streams. */
+        g_test_usb_reader_cancels.fetch_add(1, std::memory_order_acq_rel);
+        rc = g_test_usb_reader_streaming.load(std::memory_order_acquire) ? 0 : -2;
+    } else
+#endif
+    {
+        rc = s->dev ? rtlsdr_cancel_async(s->dev) : -1;
+    }
     rtl_usb_ctrl_unlock(s);
     if (rc == 0) {
         rtl_usb_note_cancel(s, asked_ms);
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+        if (rtl_usb_test_fake_async()) {
+            g_test_usb_reader_cancelled.store(1, std::memory_order_release);
+        }
+#endif
     }
     return rc;
 }

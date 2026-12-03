@@ -222,6 +222,20 @@ expect_no_late_samples(const char* name, struct reader* r) {
     expect(name, reader_samples(r) == r->samples_at_return, "no sample callback after the reader returned");
 }
 
+/* When the first bulk cancellation since the last tb_clear_bulk_ops() reached the backend (dsd_realtime_mono_ms()), or
+ * -1 when none did. */
+static long long
+first_bulk_cancel_ms(void) {
+    static struct tb_bulk_op ops[TB_MAX_BULK_OPS];
+    const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
+    for (int i = 0; i < count && i < TB_MAX_BULK_OPS; ++i) {
+        if (ops[i].kind == TB_OP_CANCEL) {
+            return ops[i].at_ms;
+        }
+    }
+    return -1;
+}
+
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
 /* What the reader printed on stderr during a stop; echoed to the real stderr once collected. */
 struct stop_log {
@@ -575,14 +589,7 @@ lost_control_during_stop(void) {
     expect(name, call.rc != 0, "the control fails");
     expect(name, call.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
-    static struct tb_bulk_op ops[TB_MAX_BULK_OPS];
-    const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
-    long long first_cancel = -1;
-    for (int i = 0; i < count && i < TB_MAX_BULK_OPS && first_cancel < 0; ++i) {
-        if (ops[i].kind == TB_OP_CANCEL) {
-            first_cancel = ops[i].at_ms;
-        }
-    }
+    const long long first_cancel = first_bulk_cancel_ms();
     expect(name, first_cancel >= 0, "the drain's first cancellation recorded");
     expect(name, r.returned_ms - first_cancel < kDrainMs,
            "the retired handle ended the drain before its deadline, counted from its first cancellation");
@@ -932,10 +939,13 @@ urb_backlog_past_deadline(int interleaved) {
     expect(name, reader_wait_samples(&r, 10), "samples");
     transfers_out(name);
     tb_delay_events_after_next_bulk_cancel(kDrainMs + kLateMs / 3);
-    const long long stop = now_ms();
+    tb_clear_bulk_ops();
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
-    expect(name, r.returned_ms - stop >= kDrainMs + kLateMs / 3 - 50, "the hold after the first cancellation came");
+    const long long first_cancel = first_bulk_cancel_ms();
+    expect(name, first_cancel >= 0, "the first cancellation recorded");
+    expect(name, r.returned_ms - first_cancel >= kDrainMs + kLateMs / 3 - 50,
+           "the hold after the first cancellation came, counted from that cancellation");
     expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
     reader_destroy(&r);
     expect(name, rtlsdr_close(dev) == 0, "close");

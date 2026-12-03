@@ -1311,6 +1311,11 @@ test_stream_stop_timed_from_the_monitors_cancel(void) {
     rig r;
     rig_open(r);
     wait_in_grace(graces + 1U);
+    /* The monitor cancels once: only a streaming reader takes it. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
     rtl_device_set_preopened_fd(-1);
     assert(wait_grace_ended(ended + 1U) == kGraceMoved);
     for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U; ++waited) {
@@ -1333,6 +1338,26 @@ test_stream_stop_timed_from_the_monitors_cancel(void) {
                     kStopLateMs);
         assert(false);
     }
+    rig_close(r);
+}
+
+/* Each reader's first accepted cancel is its own: a stop records one, and the next start's reader begins with none, so
+ * its stop is not timed from the previous reader's cancel. */
+void
+test_restarted_reader_starts_without_a_cancel(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) != 0U);
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
     rig_close(r);
 }
 
@@ -1364,6 +1389,8 @@ test_recovery_logs_the_old_handles_steps(void) {
     char why[256] = {};
     assert(play_controller(r, why, sizeof why) == 0);
     g_events.recording.store(0);
+    /* The recovery cancelled the old reader; the reader it restarted has had no cancel of its own. */
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
     expect_whole_stop(log_take(), "recovery");
     const std::vector<int> seen = events_take();
     expect_close_steps_around_the_close(seen);
@@ -1407,6 +1434,7 @@ main(void) {
     test_old_descriptor_never_rearms_after_replacement();
     test_stop_then_destroy_logs_each_step_once();
     test_stream_steps_bracket_the_cancel_and_the_exit();
+    test_restarted_reader_starts_without_a_cancel();
     test_destroy_logs_each_step_once();
     test_recovery_logs_the_old_handles_steps();
 
