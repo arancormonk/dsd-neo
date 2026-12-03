@@ -1309,6 +1309,7 @@ test_stream_stop_timed_from_the_monitors_cancel(void) {
     const unsigned int ended = rtl_device_test_recovery_graces_ended();
     rtl_device_test_hold_recovery_grace(1);
     rig r;
+    const uint64_t opened_ms = dsd_realtime_mono_ms();
     rig_open(r);
     wait_in_grace(graces + 1U);
     /* The monitor cancels once: only a streaming reader takes it. */
@@ -1322,7 +1323,9 @@ test_stream_stop_timed_from_the_monitors_cancel(void) {
         dsd_sleep_ms(1);
     }
     const uint64_t cancelled_ms = rtl_device_test_usb_reader_cancel_ms(r.dev);
-    assert(cancelled_ms != 0U);
+    const uint64_t seen_ms = dsd_realtime_mono_ms();
+    /* On the same clock as this thread's reads, between the start and its observation. */
+    assert(cancelled_ms >= opened_ms && cancelled_ms <= seen_ms);
     for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_reader_exited(r.dev) == 0; ++waited) {
         dsd_sleep_ms(1);
     }
@@ -1331,11 +1334,15 @@ test_stream_stop_timed_from_the_monitors_cancel(void) {
         dsd_sleep_ms(5);
     }
     (void)log_take();
+    const uint64_t stop_begun_ms = dsd_realtime_mono_ms();
     assert(rtl_device_stop_async(r.dev) == 0);
+    const uint64_t stop_ended_ms = dsd_realtime_mono_ms();
     const unsigned long long stopped_ms = stream_stopped_ms(log_take());
-    if (stopped_ms < kStopLateMs) {
-        DSD_FPRINTF(stderr, "stream stopped in %llu ms, expected at least %u from the monitor's cancel\n", stopped_ms,
-                    kStopLateMs);
+    /* From the monitor's cancel: at least the time from that cancel to the stop, at most to the stop's return. */
+    if (stopped_ms < stop_begun_ms - cancelled_ms || stopped_ms > stop_ended_ms - cancelled_ms) {
+        DSD_FPRINTF(stderr, "stream stopped in %llu ms, expected %llu to %llu from the monitor's cancel\n", stopped_ms,
+                    (unsigned long long)(stop_begun_ms - cancelled_ms),
+                    (unsigned long long)(stop_ended_ms - cancelled_ms));
         assert(false);
     }
     rig_close(r);
@@ -1357,6 +1364,18 @@ test_restarted_reader_starts_without_a_cancel(void) {
     assert(rtl_device_test_usb_reader_cancel_ms(r.dev) != 0U);
     rtl_device_test_usb_stream_attach();
     assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    /* A reader that returned by itself (a lost device) refuses every cancel of the stop that follows: none is recorded. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    rtl_device_test_usb_stream_return(-1);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_reader_exited(r.dev) == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 1);
+    (void)rtl_device_stop_async(r.dev);
     assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
     rig_close(r);
 }
@@ -1387,10 +1406,14 @@ test_recovery_logs_the_old_handles_steps(void) {
     g_events.steps.store(1);
     g_events.recording.store(1);
     char why[256] = {};
-    assert(play_controller(r, why, sizeof why) == 0);
-    g_events.recording.store(0);
-    /* The recovery cancelled the old reader; the reader it restarted has had no cancel of its own. */
+    assert(rtl_device_usb_recovery_take(r.dev) == 1);
+    assert(rtl_device_usb_recover_handle(r.dev, why, sizeof why) == 0);
+    assert(rtl_device_usb_resume_reader(r.dev) == 0);
+    /* The recovery cancelled the old reader; the reader it restarted has had no cancel of its own. Checked while the
+     * recovery is still taken, before its finish lets the monitor watch (and perhaps cancel) the new reader. */
     assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    rtl_device_usb_recovery_finish(r.dev, 0, why);
+    g_events.recording.store(0);
     expect_whole_stop(log_take(), "recovery");
     const std::vector<int> seen = events_take();
     expect_close_steps_around_the_close(seen);

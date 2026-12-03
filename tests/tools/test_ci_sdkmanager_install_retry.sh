@@ -19,11 +19,12 @@ SDK="$WORK/sdk"
 mkdir -p "$SDK/cmdline-tools/latest/bin" "$WORK/bin"
 cat > "$SDK/cmdline-tools/latest/bin/sdkmanager" << 'FAKE'
 #!/usr/bin/env bash
-# Fake sdkmanager. Each call appends its arguments to the log. The first
+# Fake sdkmanager. Each call appends its arguments to the log, separated by '|' so
+# two package arguments differ from one argument holding both. The first
 # FAKE_SDK_FAILURES calls fail with exit 1, as a download cut short does.
 set -euo pipefail
 log="$FAKE_SDK_LOG"
-echo "$*" >> "$log.calls"
+(IFS='|' && echo "$*") >> "$log.calls"
 n=$(($(wc -l < "$log.calls")))
 if [[ "$n" -le "${FAKE_SDK_FAILURES:-0}" ]]; then
   echo "Warning: An error occurred while preparing SDK package NDK (Side by side) 28.2.13676358: Error reading Zip content from a SeekableByteChannel."
@@ -43,7 +44,7 @@ fail() {
   failures=$((failures + 1))
 }
 
-PKGS="--install ndk;28.2.13676358 platforms;android-36"
+PKGS="--install|ndk;28.2.13676358|platforms;android-36"
 rc=0
 # run_wrapper [VAR=value...]: runs the wrapper on two packages with the fake SDK.
 run_wrapper() {
