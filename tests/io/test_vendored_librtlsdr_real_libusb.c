@@ -541,10 +541,11 @@ start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
     }
 }
 
-/* A control transfer's completion is lost while a stop runs on another thread, and the cancelled bulk transfers are
- * slow to come back: the control fails at its timeout plus the grace and retires the handle, and the reader's drain
- * then ends at once with -ETIMEDOUT. The device sends nothing after the stop, so its transfers are still out when the
- * reader comes to cancel them (after the period they had to finish, in the vendored copy). */
+/* A control transfer's completion is lost while a stop's drain runs on another thread, and the cancelled bulk
+ * transfers are slow to come back: the control fails at its timeout plus the grace and retires the handle, and the
+ * drain then ends at once with -ETIMEDOUT. The device sends nothing after the stop, so its transfers are still out
+ * when the reader comes to cancel them (after the period they had to finish, in the vendored copy); the control starts
+ * only once the drain has cancelled all of them, so the retirement lands inside the drain whatever the schedule. */
 static void
 lost_control_during_stop(void) {
     const char* name = "lost_control_during_stop";
@@ -553,18 +554,22 @@ lost_control_during_stop(void) {
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
     transfers_out(name);
+    tb_hold_next_bulk_cancels(kBufNum);
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
+    const long long deadline = now_ms() + kWaitMs;
+    while (tb_held_count() < kBufNum && now_ms() < deadline) {
+        dsd_sleep_us(500);
+    }
+    expect(name, tb_held_count() == kBufNum, "the drain cancelled every transfer before the control started");
+    const long long draining = now_ms();
     pthread_t controller;
     struct control_call call;
     start_control(&controller, &call, dev);
-    tb_hold_next_bulk_cancels(kBufNum);
-    const long long stop = now_ms();
-    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     (void)pthread_join(controller, NULL);
     expect(name, call.rc != 0, "the control fails");
     expect(name, call.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
-    expect(name, r.returned_ms - stop < kFinishMs + kDrainMs - 200,
-           "the retired handle ended the drain before its deadline");
+    expect(name, r.returned_ms - draining < kDrainMs - 200, "the retired handle ended the drain before its deadline");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);
     expect_wedged_and_kept(name, dev);

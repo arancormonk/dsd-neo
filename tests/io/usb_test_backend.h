@@ -140,8 +140,11 @@ void tb_delay_events_after_next_bulk_cancel(int ms);
 /* Marks the handle's device unplugged, as libusb does when it learns the device is gone. */
 void tb_mark_detached(libusb_device_handle* handle);
 
-/* The event passes running now reap nothing more once their current reap is done (its callback may be running): what
- * completes from here on waits for the next pass. 1, or 0 when no pass runs. */
+/* The event passes running now reap nothing more from the handle they are reaping once their current reap is done (its
+ * callback may be running): what completes from here on waits for the next pass. 1, or 0 when no pass runs. The stop
+ * is one flag for the whole backend, cleared when no pass runs any more, so a case that uses it has one handle and one
+ * pass at a time: a pass with a second ready handle could reap from it, and a pass on another context that starts
+ * meanwhile would reap nothing either. */
 int tb_stop_reaping_this_pass(void);
 
 /* The bulk reaps (a transfer handed back to libusb, a failed reap not included) and bulk cancellations that reached the
