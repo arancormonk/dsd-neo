@@ -257,7 +257,7 @@ test_enrichment_skips_another_protocols_call(dsd_opts* opts) {
         p25_ctx.protocol = DSD_SYNC_P25P1_POS;
         p25_ctx.pos_verified = 1U;
         p25_ctx.source_verified = 1U;
-        const dsd_gps_address addr = {src, 0U, 0U};
+        const dsd_gps_address addr = {src, 0U, 0U, 0U};
         /* L3Harris body: 22 30 N, 45 E, 02:00:00, heading 90.0, at rest, quality %01, 5 satellites. */
         static const uint8_t harris[14] = {0, 0, 30, 22, 0, 0, 0, 45, 0x1C, 0x20, 0x84, 0x00, 0x03, 0x15};
         switch (gps[i].writer) {

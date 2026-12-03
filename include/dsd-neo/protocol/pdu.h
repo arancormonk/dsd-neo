@@ -25,6 +25,9 @@ extern "C" {
 /**
  * Decode an IPv4 packet-data PDU and publish its data notice.
  *
+ * On a DMR carrier, a position report in it names no radio: the DMR assembler decodes through dmr_decode_ip_pdu()
+ * (src/protocol/dmr/dmr_pdu_internal.h), which passes the data header that alone can corroborate the IPv4 source.
+ *
  * @return 1 when the data notice was committed, or 0 when the input was
  *         rejected or no notice could be committed.
  */

@@ -133,11 +133,14 @@ int apx_embedded_gps(const dsd_opts* opts, dsd_state* state, const uint8_t lc_bi
 void lip_protocol_decoder(const dsd_opts* opts, dsd_state* state, const uint8_t* input);
 
 /** The addressing the checked carrier of a report gave it (a UDT header, a data packet): its source, its destination
- *  (0 = none) and whether that destination is a talkgroup. Both IDs are covered by the carrier's own check. */
+ *  (0 = none) and whether that destination is a talkgroup. Both IDs are covered by the carrier's own check, unless
+ *  source_unverified says no check tied them to the reporting radio (a DMR IPv4 source its data header did not
+ *  corroborate): an admitted report is then anonymous (DSD_POS_FLAG_SOURCE_UNVERIFIED, no source, target or group). */
 typedef struct {
     uint32_t source_id;
     uint32_t target_id;
     uint8_t target_group;
+    uint8_t source_unverified;
 } dsd_gps_address;
 
 /**

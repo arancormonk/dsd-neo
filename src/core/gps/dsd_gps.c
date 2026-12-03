@@ -449,6 +449,7 @@ typedef struct {
     uint32_t src;
     uint32_t target;      /* the carrier's destination, 0 = none */
     uint8_t target_group; /* @c target is a talkgroup */
+    uint8_t unverified;   /* no check tied @c src to the reporting radio (dsd_gps_address::source_unverified) */
 } lip_source;
 
 /* Print a LIP report. @p position_note NULL prints its coordinates (an admitted report); otherwise the coordinates are
@@ -459,6 +460,9 @@ lip_print_report(const lip_short_report* r, const lip_source* who, const char* p
     const char* deg_glyph = dsd_degrees_glyph();
     if (who->hash >= 0) {
         DSD_FPRINTF(stderr, "Src(Hash); %03d;  ", who->hash);
+    } else if (who->unverified) {
+        // No check tied the carrier's source to the reporting radio: the line beside the coordinates names none.
+        DSD_FPRINTF(stderr, "Src: anonymous; ");
     } else {
         DSD_FPRINTF(stderr, "Src: %u; ", who->src);
     }
@@ -570,7 +574,9 @@ lip_admit(const dsd_opts* opts, dsd_state* state, const lip_short_report* r, con
         fix->protocol = (uint8_t)state->lastsynctype;
         fix->source_id = who->src;
         gps_fill_target(fix, who->target, who->target_group);
-        source_verified = 1; // the same checked packet named the source and the destination
+        // The same checked packet named the source and the destination, unless the caller says nothing corroborated
+        // them as the reporting radio's: then the report is anonymous.
+        source_verified = who->unverified ? 0 : 1;
         origin = gps_packet_origin(state, slot);
     }
     return dsd_position_admit(opts, state, fix, 1, source_verified, origin) != DSD_POSITION_REFUSED;
@@ -621,7 +627,7 @@ lip_protocol_decoder(const dsd_opts* opts, dsd_state* state, const uint8_t* inpu
     lip_fields_from_usbd(input, &f);
     lip_short_report r;
     lip_fields_to_report(&f, &r);
-    const lip_source who = {(int)convert_bits_into_output(input + 72, 8), 0U, 0U, 0U};
+    const lip_source who = {(int)convert_bits_into_output(input + 72, 8), 0U, 0U, 0U, 0U};
     lip_report(opts, state, &r, &who);
 }
 
@@ -664,7 +670,7 @@ lip_pdu_decoder(const dsd_opts* opts, dsd_state* state, const uint8_t* bits, siz
             return;
         }
         const lip_source who = {-1, addr ? addr->source_id : 0U, addr ? addr->target_id : 0U,
-                                addr ? addr->target_group : 0U};
+                                addr ? addr->target_group : 0U, addr ? addr->source_unverified : 0U};
         lip_report(opts, state, &r, &who);
     } else if (type == 1) {
         if (bit_count < 6) {
@@ -794,8 +800,12 @@ udt_nmea_fill_fix(const dsd_state* state, const udt_nmea_fields* f, int type, co
 /* Admit a checked, in-range UDT NMEA report (the UDT's addressing, from the same checked header) against the reception
  * its UDT began on. */
 static int
-udt_nmea_admit(const dsd_opts* opts, dsd_state* state, int slot, dsd_position_fix* fix) {
-    return dsd_position_admit(opts, state, fix, 1, 1, gps_packet_origin(state, slot)) != DSD_POSITION_REFUSED;
+udt_nmea_admit(const dsd_opts* opts, dsd_state* state, int slot, const dsd_gps_address* addr, dsd_position_fix* fix) {
+    // The UDT header's checked source names the radio, unless the caller says no check tied it to the reporter: then
+    // the report is anonymous, as LIP's (dsd_gps_address::source_unverified).
+    const int source_verified = (addr != NULL && addr->source_unverified) ? 0 : 1;
+    return dsd_position_admit(opts, state, fix, 1, source_verified, gps_packet_origin(state, slot))
+           != DSD_POSITION_REFUSED;
 }
 
 /* The console's position of a UDT NMEA report: coordinates only for an admitted one. */
@@ -843,7 +853,7 @@ nmea_iec_61162_1(const dsd_opts* opts, dsd_state* state, const uint8_t* input, s
     // Q = 0 is "No fix" and the Table B.7 ranges bound every field: neither is a position (spec 2.5).
     dsd_position_fix fix;
     udt_nmea_fill_fix(state, &f, type, addr, slot, &fix);
-    const int admitted = crc_flags == 0U && f.q && in_range && udt_nmea_admit(opts, state, slot, &fix);
+    const int admitted = crc_flags == 0U && f.q && in_range && udt_nmea_admit(opts, state, slot, addr, &fix);
     udt_nmea_print_position(crc_flags, &f, in_range, admitted, &fix, deg_glyph);
 
     // A failed report's other fields print only with -Z (dsd_gps_report_content_printable()).

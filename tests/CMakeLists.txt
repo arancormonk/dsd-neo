@@ -16918,13 +16918,31 @@ add_executable(
 )
 target_include_directories(
     dsd-neo_test_dmr_lip_carriers
-    PRIVATE ${PROJECT_SOURCE_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
 )
 target_link_libraries(
     dsd-neo_test_dmr_lip_carriers
     PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
 )
 add_test(NAME DMR_LIP_CARRIERS COMMAND dsd-neo_test_dmr_lip_carriers)
+
+# DMR IPv4 position reports: the IPv4 source names the radio only when the data header corroborates it (D5)
+add_executable(
+    dsd-neo_test_dmr_ip_source_attribution
+    protocol/dmr/test_dmr_ip_source_attribution.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_ip_source_attribution
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(
+    dsd-neo_test_dmr_ip_source_attribution
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(
+    NAME DMR_IP_SOURCE_ATTRIBUTION
+    COMMAND dsd-neo_test_dmr_ip_source_attribution
+)
 
 add_executable(
     dsd-neo_test_dmr_ms_data
