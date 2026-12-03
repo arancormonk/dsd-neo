@@ -201,6 +201,26 @@ libusb_interrupt_event_handler(libusb_context* ctx) {
     (void)ctx;
 }
 
+/* The vendored reader's finish wait takes the event lock for its polls. No case here gets that far, but the source
+ * references these, and the test must link without a system libusb (a build without radio support has none). */
+int LIBUSB_CALL
+libusb_try_lock_events(libusb_context* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+int LIBUSB_CALL
+libusb_handle_events_locked(libusb_context* ctx, struct timeval* tv) {
+    (void)ctx;
+    (void)tv;
+    return 0;
+}
+
+void LIBUSB_CALL
+libusb_unlock_events(libusb_context* ctx) {
+    (void)ctx;
+}
+
 #ifdef LIBUSB_HAS_RETIRE_DEVICE_HANDLE
 /* Whether the case has libusb retire the handle, as a control transfer that missed its deadline does. */
 static int g_handle_retired;

@@ -1212,6 +1212,8 @@ struct outcome {
     int late_submits;
 };
 
+static void expect(const char* name, int ok, const char* what, const struct outcome* out);
+
 static struct outcome
 run_case(const struct scenario* sc) {
     static rtlsdr_dev_t dev;
@@ -1358,6 +1360,7 @@ run_case(const struct scenario* sc) {
     out.busy_tries = g_busy_tries;
     out.busy_sleeps = g_busy_sleeps;
     out.waiter_polls = g_waiter_polls;
+    const int lock_ok = g_lock_misuse == 0 && g_lock_depth == 0;
     out.ms_after_cancel = g_cancel_ms ? returned_ms - g_cancel_ms : -1;
     for (int i = 0; i < g_quarantined_count; ++i) {
         free(g_quarantined[i]);
@@ -1370,6 +1373,13 @@ run_case(const struct scenario* sc) {
     g_live_count = 0;
     pthread_mutex_unlock(&g_mu);
     pthread_mutex_unlock(&g_deliver_mu);
+    /* Every case, whatever else it checks: each poll that needs the event lock held it, and the reader let go of
+     * every lock it took. */
+    expect(sc->name, lock_ok, "the reader let go of every event lock it took, and polled only while holding one", &out);
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+    expect(sc->name, out.waiter_polls == 0, "no poll of the wait through libusb_handle_events_timeout_completed()",
+           &out);
+#endif
     return out;
 }
 
@@ -1502,11 +1512,10 @@ finish_lines(void) {
 
 #ifdef DSD_TEST_RTLSDR_STOP_FINISHES
 /* Every poll of the wait held libusb's event lock: none went through the waiter path, which can wait out another
- * thread's transfer callback, and each locked poll was between a successful try and its unlock. */
+ * thread's transfer callback. (run_case() checks in every case that each lock taken was let go.) */
 static void
 expect_wait_polls_locked(const char* name, const struct outcome* out) {
     expect(name, out->waiter_polls == 0, "no poll of the wait through libusb_handle_events_timeout_completed()", out);
-    expect(name, g_lock_misuse == 0 && g_lock_depth == 0, "each locked poll held the event lock, then let it go", out);
 }
 
 /* The wait's polls kept to the period that began with the wait, on the scripted clock, which only the polls (and the

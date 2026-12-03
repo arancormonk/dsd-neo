@@ -527,7 +527,9 @@ agc_main(void* arg) {
     return NULL;
 }
 
-static void
+/* Starts the control whose completion is lost, and returns whether its request reached the device within kWaitMs: a
+ * control the library refused (a device already wedged) never does, and the case then fails instead of waiting. */
+static int
 start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
     call->dev = dev;
     call->rc = 0;
@@ -536,9 +538,11 @@ start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
     if (pthread_create(thread, NULL, agc_main, call) != 0) {
         abort();
     }
-    while (!tb_control_rule_matched()) {
+    const long long deadline = now_ms() + kWaitMs;
+    while (!tb_control_rule_matched() && now_ms() < deadline) {
         dsd_sleep_us(500);
     }
+    return tb_control_rule_matched();
 }
 
 /* A control transfer's completion is lost while a stop's drain runs on another thread, and the cancelled bulk
@@ -564,7 +568,7 @@ lost_control_during_stop(void) {
     const long long draining = now_ms();
     pthread_t controller;
     struct control_call call;
-    start_control(&controller, &call, dev);
+    expect(name, start_control(&controller, &call, dev), "the control reached the device");
     (void)pthread_join(controller, NULL);
     expect(name, call.rc != 0, "the control fails");
     expect(name, call.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
@@ -585,7 +589,7 @@ lost_control_while_streaming(void) {
     expect(name, reader_wait_samples(&r, 50), "samples");
     pthread_t controller;
     struct control_call call;
-    start_control(&controller, &call, dev);
+    expect(name, start_control(&controller, &call, dev), "the control reached the device");
     (void)pthread_join(controller, NULL);
     const long long retired = now_ms();
     expect(name, call.rc != 0, "the control fails");
