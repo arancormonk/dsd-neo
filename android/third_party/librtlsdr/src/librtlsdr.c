@@ -2447,7 +2447,13 @@ static int async_dev_gone(rtlsdr_dev_t *dev)
  * applies, so the reader would wait for as long as the callback ran. It
  * sleeps RTLSDR_FINISH_BUSY_SLEEP() instead, or not at all in the pass that
  * must not block, and its caller counts again: that thread takes the
- * completions. */
+ * completions. libusb_unlock_events() still takes the waiters lock to wake
+ * waiters, after it lets the event lock go, so a thread that takes the event
+ * lock in between and starts a callback can hold the reader there; but no
+ * callback ran while the reader held the lock, and one that starts after the
+ * stop delivers no samples and resubmits nothing, so that hold is a
+ * callback's bookkeeping (and the scheduler's), not an application's sample
+ * delivery. */
 static int async_finish_poll(rtlsdr_dev_t *dev, long long ms)
 {
 	struct timeval tv;
