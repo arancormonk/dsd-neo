@@ -210,9 +210,20 @@ typedef struct {
     uint8_t reserved_type; /**< the type is a reserved one: no address was read, and what follows it cannot be placed */
 } tetra_cmce_party;
 
+/** The addressing type-3 elements of D-SDS-DATA and D-STATUS (tables 14.13 and 14.14). */
+typedef struct {
+    char external[25];       /**< external subscriber number amending the calling party (clause 14.8.20) */
+    uint32_t dmms_ssi;       /**< DM-MS address (EN 300 396-5 table B.19), when dmms_valid */
+    uint32_t dmms_extension; /**< ...and its extension, when dmms_tsi */
+    uint8_t external_valid;
+    uint8_t dmms_valid;
+    uint8_t dmms_tsi;
+} tetra_sds_address;
+
 /** D-STATUS (table 14.14). */
 typedef struct {
     tetra_cmce_party calling;
+    tetra_sds_address addr;
     uint16_t status;              /**< pre-coded status */
     uint8_t short_report;         /**< the status is an SDS-TL SDS-SHORT REPORT (table 29.13: it starts 011111) */
     uint8_t short_report_type;    /**< short report type, when short_report */
@@ -310,9 +321,7 @@ typedef struct {
     tetra_sds_tl tl;              /**< SDS-TL header; message_type TETRA_SDS_TL_NONE without one */
     tetra_sds_concat_part concat; /**< when concat_present */
     tetra_cmce_party calling;     /**< a reserved type (calling.reserved_type) leaves everything after it unread */
-    char external[25];            /**< external subscriber number amending the calling party (type 3, table 14.86) */
-    uint32_t dmms_ssi;            /**< DM-MS address (type 3; EN 300 396-5 table B.19), when dmms_valid */
-    uint32_t dmms_extension;      /**< ...and its extension, when dmms_tsi */
+    tetra_sds_address addr;       /**< external subscriber number and DM-MS address (type 3) */
     int data_bits;                /**< user data length */
     int payload_pos;     /**< user defined data-4: bit of the TM-SDU where the user data after the PID and any SDS-TL
                            header starts, when pid_present */
@@ -324,9 +333,6 @@ typedef struct {
     uint8_t pid_present;
     uint8_t pid_extended;
     uint8_t concat_present; /**< the user data is a concatenation part */
-    uint8_t external_valid;
-    uint8_t dmms_valid;
-    uint8_t dmms_tsi;
 } tetra_sds_data;
 
 /** One decoded D-STATUS or D-SDS-DATA; @c type (TETRA_CMCE_D_STATUS or TETRA_CMCE_D_SDS_DATA) selects the member. */

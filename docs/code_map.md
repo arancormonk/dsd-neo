@@ -18240,7 +18240,9 @@ single "current call".
   only with
   the same bits and the same payload PID; under another PID it is another message's part 1 and discards the one held. Its notice reads `SDS SRC: <ssi>; [EXT: <digits>;] TGT: <ssi>; [DM-MS: ..;] LIP: <what>; [ORIG SRC: ..;]` and carries the
   position of an admitted short report (Core, position producers); a long report, another PDU type, a truncated one
-  and one on an unproven carrier give no position; after a reserved calling party type nothing is read. The track is the calling
+  and one on an unproven carrier give no position, nor does a report relayed for another subscriber (an SDS-TL forward
+  address or an external subscriber number: the position is the original sender's, and a record would join the relay's
+  track); after a reserved calling party type nothing is read. The track is the calling
   party's own network (MCC/MNC) when it is sent, else the decoded one; a foreign sender is named only by a label
   learned for its network. The destination's group or individual kind is not known (the MAC address does not say),
   so the record names no target (`target_id` 0, never `TARGET_GROUP`; the notice still shows the address). Test:
@@ -18255,8 +18257,8 @@ single "current call".
   `tools/gen_sds_charsets.py`; schemes 28 to 127 are named), a LIP PDU (10), location system data (3, 131: its coding
   scheme, table 29.44, is named; no position is read) and a message with a user data header (138). Its header is
   walked whole and decided once: a header that overruns or leaves an octet over is named; a valid concatenation
-  element of more than one part (TS 123 040 9.2.3.24.1 and .8, whose total 0, sequence 0 or sequence above the total
-  make a single message) makes the message a part whatever else the header holds, its text checked to fill whole
+  element of more than one part (one with total 0, sequence 0 or sequence above the total is ignored whole, clauses
+  29.5.11.8 and .9, and replaces no valid element before it) makes the message a part whatever else the header holds, its text checked to fill whole
   characters and decoded only at completion; otherwise a header holding any element besides the two concatenation ones
   is named, since such an element can make the payload something other than text; GSM 7-bit text
   after a header is read only when the header with its length octet is a whole number of septets (TS 123 040's fill
@@ -18276,12 +18278,13 @@ single "current call".
   addressed party, the external subscriber number, the DM-MS address, the SDS-TL forward address, the scheme and the
   reference: every address enters as received, so one originator through two relays is split (the safe side); parts
   addressed by no party are reported on the `[TETRA SDS CONCAT]` line only and never assembled. A message with a
-  user data header completes by decoding each segment on its own into one text; a segment that cannot be shown names
-  the whole message, with no partial text. A header asking for concatenation inside a PID 12/140 message is named,
+  user data header completes by decoding each segment on its own into one text; another header element in any segment
+  names the whole message, else the first segment that cannot be shown does, with no partial text. A header asking for concatenation inside a PID 12/140 message is named,
   never assembled again. Limit: a reference reused soon after completion lets a late repeat of an old part seed the
   next message; only the conflict rule (another part under the same number discards) guards it. The type-3 external
-  subscriber number and DM-MS address are read each time they occur, and a repeat naming another address is malformed.
-  D-STATUS names an SDS-SHORT REPORT (table 29.23) with its reference; after a reserved calling party type it reads
+  subscriber number and DM-MS address are read each time they occur, in D-SDS-DATA and D-STATUS alike, and a repeat
+  naming another address is malformed. D-STATUS shows them as D-SDS-DATA does and names an SDS-SHORT REPORT (table
+  29.23) with its reference; after a reserved calling party type it reads
   nothing more, as D-SDS-DATA does. Test: `TETRA_SDS_APP`.
 
 Tests: `TETRA_CALLS` (records, attachment, policy, hold, preemption, lockout, renaming, the followed call's in the

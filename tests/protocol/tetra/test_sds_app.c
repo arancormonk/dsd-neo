@@ -328,9 +328,9 @@ test_type3_elements(void) {
     put(&t3, 0x00ABCD, 24);
     put(&t3, 0x123456, 24);
     sds_pdu(&pdu, SRC_SSI, &ud, &t3);
-    int ok = decode(&pdu, &out) && out.data.external_valid && strcmp(out.data.external, "1#+") == 0
-             && out.data.dmms_valid && out.data.dmms_tsi && out.data.dmms_ssi == 0x00ABCD
-             && out.data.dmms_extension == 0x123456;
+    int ok = decode(&pdu, &out) && out.data.addr.external_valid && strcmp(out.data.addr.external, "1#+") == 0
+             && out.data.addr.dmms_valid && out.data.addr.dmms_tsi && out.data.addr.dmms_ssi == 0x00ABCD
+             && out.data.addr.dmms_extension == 0x123456;
     /* 24 digits; a DM-MS SSI of 25 bits. */
     reset(&t3);
     type3_head(&t3, 2, 96);
@@ -341,8 +341,8 @@ test_type3_elements(void) {
     put(&t3, 0, 1);
     put(&t3, 77, 24);
     sds_pdu(&pdu, SRC_SSI, &ud, &t3);
-    ok = ok && decode(&pdu, &out) && strcmp(out.data.external, "012345678901234567890123") == 0 && out.data.dmms_valid
-         && !out.data.dmms_tsi && out.data.dmms_ssi == 77;
+    ok = ok && decode(&pdu, &out) && strcmp(out.data.addr.external, "012345678901234567890123") == 0
+         && out.data.addr.dmms_valid && !out.data.addr.dmms_tsi && out.data.addr.dmms_ssi == 77;
     /* A number of 13 bits, 25 digits, a reserved digit, a DM-MS TSI of 25 bits. */
     const uint32_t bad[][2] = {{2, 13}, {2, 100}, {2, 4}, {6, 25}};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -565,7 +565,7 @@ test_udh_named(void) {
 }
 
 /* A multipart element makes the message a part: its 16-bit reference reads most significant octet first; sequence
- * 255 of 255 is a part like any other. */
+ * 255 of 255 is a part like any other; an element to ignore after a valid one leaves the valid one in force. */
 static int
 test_udh_part(void) {
     tetra_sds_pdu pdu;
@@ -575,7 +575,13 @@ test_udh_part(void) {
     ok = ok && decode_udh(1, "\x05\x00\x03\x99\xFF\xFF", 6, "Hi", 2, &pdu)
          && pdu.data.app.content == TETRA_SDS_CONTENT_UDH_PART && !pdu.data.app.udh_wide
          && pdu.data.app.udh_reference == 0x99 && pdu.data.app.udh_sequence == 255;
-    /* The last of duplicated concatenation elements counts. */
+    /* An element that must be ignored (sequence 0; clause 29.5.11.9) replaces no valid one before it. */
+    ok = ok && decode_udh(1, "\x0A\x00\x03\x11\x02\x01\x00\x03\x22\x00\x01", 11, "HALF", 4, &pdu)
+         && pdu.data.app.content == TETRA_SDS_CONTENT_UDH_PART && pdu.data.app.udh_reference == 0x11
+         && pdu.data.app.udh_total == 2 && pdu.data.app.udh_sequence == 1;
+    ok = ok && decode_udh(1, "\x0A\x00\x03\x11\x02\x01\x00\x03\x22\x00\x00", 11, "HALF", 4, &pdu)
+         && pdu.data.app.content == TETRA_SDS_CONTENT_UDH_PART && pdu.data.app.udh_reference == 0x11;
+    /* The last of duplicated valid concatenation elements counts. */
     ok = ok && decode_udh(1, "\x0A\x00\x03\x11\x02\x01\x00\x03\x22\x03\x02", 11, "Hi", 2, &pdu)
          && pdu.data.app.content == TETRA_SDS_CONTENT_UDH_PART && pdu.data.app.udh_reference == 0x22
          && pdu.data.app.udh_total == 3 && pdu.data.app.udh_sequence == 2;
@@ -1217,7 +1223,8 @@ test_udh_concat_unproven_carrier(void) {
     send_sds(s, &ud);
     udh_part(&ud, 0, 0x32, 2, 2, 1, "CD", 2);
     send_sds(s, &ud);
-    const int ok = strstr(s->log, "complete") != NULL && notices(s) == before;
+    const char* staged = dsd_event_staged_text(s->state, 0);
+    const int ok = strstr(s->log, "complete") != NULL && notices(s) == before && (staged == NULL || staged[0] == '\0');
     session_close(s);
     return ok;
 }
@@ -1455,8 +1462,8 @@ test_udh_text_width(void) {
 }
 
 /* A part whose header also holds another element is still a part: a different segment under a number already held
- * discards the message, whichever arrives first, so no text joins the two; a message whose parts all hold such an
- * element completes once and is named, with no text. */
+ * discards the message, whichever arrives first, so no text joins the two; a message with such an element in any of
+ * its parts completes once and is named by it, with no text. */
 static int
 test_udh_concat_other_element(void) {
     session* s = session_open();
@@ -1488,6 +1495,13 @@ test_udh_concat_other_element(void) {
          && notice_has(s, "SDS SRC: 1; TGT: 2; PID: 138 (message with user data header); TL: TRANSFER; CONCAT REF: 98; "
                           "UDH IE: 5 (not decoded); DATA: 208 bits;")
          && last(s)->text_message[0] == '\0';
+    /* Another element in a later segment names the message, even after an earlier segment that cannot be shown. */
+    udh_part(&ud, 0, 0x63, 2, 1, 0, "\xC8\x34", 2);
+    send_sds(s, &ud);
+    const char port[10] = {9, 0, 3, 0x63, 2, 2, 5, 2, 0x0B, (char)0x84};
+    udh_message(&ud, 2, 1, port, sizeof port, "CD", 2);
+    send_sds(s, &ud);
+    ok = ok && notice_has(s, "CONCAT REF: 99; UDH IE: 5 (not decoded);");
     session_close(s);
     return ok;
 }
@@ -1596,9 +1610,119 @@ test_udh_concat_bad_fcs(void) {
         ttb_close_resource(&b, start);
         ttb_finish(&b, TTB_SCH_F_BITS, -1);
         tetra_mac_parse_schd(b.bits, b.n, 1, s->opts, s->state);
-        ok = ok && notices(s) == before + (corrupt ? 0u : 1u);
+        const char* staged = dsd_event_staged_text(s->state, 0);
+        ok = ok && notices(s) == before + (corrupt ? 0u : 1u) && (staged == NULL || staged[0] == '\0');
     }
     ok = ok && strcmp(last(s)->text_message, "World") == 0;
+    session_close(s);
+    return ok;
+}
+
+/* D-STATUS carries the type-3 addressing D-SDS-DATA does (table 14.14): shown in the notice, and a malformed address
+ * (a DM-MS address no address fits, EN 300 396-5 table B.19) makes the PDU malformed before anything is published. */
+static int
+test_status_addressing(void) {
+    session* s = session_open();
+    bitbuf pdu;
+    tetra_sds_pdu out;
+    for (int good = 1; good >= 0; good--) {
+        reset(&pdu);
+        put(&pdu, TETRA_MLE_PD_CMCE, 3);
+        put(&pdu, TETRA_CMCE_D_STATUS, 5);
+        put(&pdu, 1, 2);
+        put(&pdu, SRC_SSI, 24);
+        put(&pdu, 0x7EE5, 16);
+        put(&pdu, 1, 1); /* O-bit */
+        type3_head(&pdu, 2, 8);
+        put(&pdu, 1, 4);
+        put(&pdu, 2, 4);
+        type3_head(&pdu, 6, good ? 25u : 1u);
+        put(&pdu, 0, 1);
+        if (good) {
+            put(&pdu, 20, 24);
+        }
+        put(&pdu, 0, 1); /* the last M-bit */
+        const uint64_t before = notices(s);
+        tetra_test_mle_to_ssi_logged(pdu.b, pdu.n, 1, DST_SSI, s->opts, s->state, s->log, sizeof s->log);
+        if (good) {
+            if (!decode(&pdu, &out) || !out.status.addr.dmms_valid || !out.status.addr.external_valid
+                || !notice_has(s, "STATUS SRC: 1; EXT: 12; TGT: 2; DM-MS: 20; STATUS: 0x7EE5; SHORT REPORT: message "
+                                  "received; REF: 229;")) {
+                session_close(s);
+                return 0;
+            }
+        } else if (decode(&pdu, &out) || notices(s) != before || strstr(s->log, "short_report") != NULL) {
+            session_close(s);
+            return 0;
+        }
+    }
+    session_close(s);
+    return 1;
+}
+
+/* A 16-bit payload PID through reassembly (table 29.21 note 7): part 1 arriving last names the whole message by it and
+ * nothing is decoded as the PID its low octet happens to equal; part 1 with the escape octet alone is malformed. */
+static int
+test_concat_extended_payload_pid(void) {
+    session* s = session_open();
+    bitbuf ud;
+    for (int sequence = 2; sequence >= 1; sequence--) {
+        reset(&ud);
+        put(&ud, 12, 8);
+        put(&ud, 0, 4);
+        put(&ud, 11, 4);
+        put(&ud, 2, 8);
+        put(&ud, (uint32_t)sequence, 8);
+        if (sequence == 1) {
+            put(&ud, 255, 8);
+            put(&ud, 130, 8);
+        }
+        put_str(&ud, "AB");
+        send_sds(s, &ud);
+    }
+    int ok = notice_has(s, "PID: 12 (concatenated SDS); PAYLOAD PID: 0xFF82 (extended); CONCAT REF: 11; DATA: 32 "
+                           "bits;")
+             && last(s)->text_message[0] == '\0';
+    reset(&ud);
+    put(&ud, 12, 8);
+    put(&ud, 0, 4);
+    put(&ud, 12, 4);
+    put(&ud, 2, 8);
+    put(&ud, 1, 8);
+    put(&ud, 255, 8);
+    tetra_sds_pdu out;
+    ok = ok && !decode_ud(&ud, &out);
+    session_close(s);
+    return ok;
+}
+
+/* A segment of a message with a user data header may carry the table 29.45 time stamp: the header length follows it,
+ * so the text is found either way; a segment whose time stamp runs past its end never enters the reassembly. */
+static int
+test_udh_concat_timestamp(void) {
+    session* s = session_open();
+    bitbuf ud;
+    tetra_sds_pdu out;
+    reset(&ud);
+    tl_transfer(&ud, 138, 1);
+    put(&ud, 1, 1); /* time stamp used */
+    put(&ud, 1, 7);
+    put(&ud, 0x12, 20); /* a time stamp cut short */
+    int ok = !decode_ud(&ud, &out);
+    const uint64_t before = notices(s);
+    for (uint8_t sequence = 1; sequence <= 2; sequence++) {
+        reset(&ud);
+        tl_transfer(&ud, 138, sequence);
+        put(&ud, sequence == 1 ? 1u : 0u, 1);
+        put(&ud, 1, 7);
+        if (sequence == 1) {
+            put(&ud, 0x123456, 24); /* time stamp, table 29.40 */
+        }
+        put_octets(&ud, sequence == 1 ? "\x05\x00\x03\x64\x02\x01" : "\x05\x00\x03\x64\x02\x02", 6);
+        put_str(&ud, sequence == 1 ? "Ti" : "me");
+        send_sds(s, &ud);
+    }
+    ok = ok && notices(s) == before + 1 && strcmp(last(s)->text_message, "Time") == 0;
     session_close(s);
     return ok;
 }
@@ -1657,6 +1781,9 @@ main(void) {
     RUN(test_lip_notice_addressing);
     RUN(test_charset_unknown_scheme);
     RUN(test_udh_concat_bad_fcs);
+    RUN(test_status_addressing);
+    RUN(test_concat_extended_payload_pid);
+    RUN(test_udh_concat_timestamp);
 #undef RUN
     dsd_decode_clock_use_system();
     DSD_FPRINTF(stderr, "%d/%d passed\n", passed, total);
