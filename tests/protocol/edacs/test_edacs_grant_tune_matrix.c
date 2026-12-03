@@ -221,8 +221,11 @@ enum { EDACS_PROCESS_LOG_CAP = 64 };
 
 static int g_process_watch = 0;
 static int g_process_count = 0;
+#ifdef USE_RADIO
+/* The rate converter clears at the first RTL stream gap while g_process_watch is set, and how many left it clean. */
 static int g_gap_converter_clears = 0;
 static int g_gap_converter_clean = 0;
+#endif
 
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 void __real_dsd_rate_converter_clear(dsd_rate_converter* converter);
@@ -233,6 +236,7 @@ void
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 __wrap_dsd_rate_converter_clear(dsd_rate_converter* converter) {
     __real_dsd_rate_converter_clear(converter);
+#ifdef USE_RADIO
     if (g_process_watch && g_state.rtl_stream_gap_seq == 1U && converter->mode == DSD_RATE_CONVERTER_CONVERTING) {
         g_gap_converter_clears++;
         int clean = converter->carry_len == 0 && converter->carry_pos == 0 && converter->carry_tag == 0U
@@ -242,6 +246,7 @@ __wrap_dsd_rate_converter_clear(dsd_rate_converter* converter) {
         }
         g_gap_converter_clean += clean;
     }
+#endif
 }
 
 /* The audio input level measurements taken while g_level_watch is set, and the input samples each one covered. */
@@ -306,15 +311,19 @@ __wrap_dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) 
 
 static unsigned char g_process_reset[EDACS_PROCESS_LOG_CAP];
 static unsigned char g_process_loud[EDACS_PROCESS_LOG_CAP];
+#ifdef USE_RADIO
 /* Issue #518 B10: the source the chain last ran (-1: none since it was cleared). */
 static int g_process_last_source = -1;
+#endif
 
 int
 // NOLINTNEXTLINE(bugprone-reserved-identifier, cert-dcl37-c, cert-dcl51-cpp, misc-use-internal-linkage)
 __wrap_dsd_analog_audio_process_runs_f(const dsd_opts* opts, dsd_state* state, dsd_analog_audio_chain chain, float* buf,
                                        size_t n, dsd_analog_audio_source source, int rate_hz, unsigned int flags,
                                        const uint8_t* learn) {
+#ifdef USE_RADIO
     g_process_last_source = (int)source;
+#endif
     if (g_process_watch && g_process_count < EDACS_PROCESS_LOG_CAP) {
         int loud = 0;
         for (size_t i = 0; i < n && buf != NULL; i++) {

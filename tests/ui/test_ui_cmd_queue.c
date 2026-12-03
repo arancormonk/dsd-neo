@@ -198,8 +198,10 @@ static int g_io_control_tune_calls = 0;
 static int g_manual_tune_supersedes = 0;
 static int g_legacy_cache_forgets = 0;
 static uint32_t g_io_control_tune_freq = 0U;
+#ifdef USE_RADIO
 /* Calls that dropped the frame-sync modulation votes from outside the frame-sync object (issue #671). */
 static int g_mod_state_resets = 0;
+#endif
 /* The frequency the stub reports the controller applied on success; 0 applies the request (issue #670). */
 static uint32_t g_io_control_applied_freq = 0U;
 /* Set: a timed-out stub tune hands back a manual-tune ID of its own, as the real RTL leg does (issue #644), and the
@@ -223,7 +225,9 @@ static int g_dmr_burst_handler_armed = 0;
 static int g_dmr_burst_handler_calls = 0;
 /* Digital audio frames the mixer wrote, counted while armed (issue #575). */
 static int g_audio_write_armed = 0;
+#ifdef USE_RADIO
 static size_t g_audio_write_frames = 0U;
+#endif
 #ifdef DSD_NEO_TEST_AUDIO_ENSURE_WRAP
 /*
  * Calls that reached the sink helpers from a session not playing to the null output. Where the helpers are not wrapped
@@ -236,7 +240,9 @@ static int g_ensure_off_null_calls;
  * in place, with no raw sink wanted, is the one sink call that case may legitimately make: counted here, for the case
  * to check exactly, and not as a sink-safety violation. */
 static const void* g_ensure_fake_digital_sink;
+#ifdef USE_RADIO
 static int g_ensure_fake_digital_sink_calls;
+#endif
 static int g_ensure_analog_calls;
 static int g_ensure_digital_calls;
 #endif
@@ -574,7 +580,9 @@ __wrap_dsd_engine_signal_search_active(const dsd_state* state) {
    frame-sync object reach the wrap, so an acquisition reset's own drop is not counted. */
 void
 __wrap_dsd_frame_sync_reset_mod_state(void) {
+#ifdef USE_RADIO
     g_mod_state_resets++;
+#endif
     __real_dsd_frame_sync_reset_mod_state();
 }
 
@@ -596,7 +604,9 @@ __wrap_dsd_audio_write(dsd_audio_stream* stream, const int16_t* buffer, size_t f
     if (!g_audio_write_armed) {
         return __real_dsd_audio_write(stream, buffer, frames);
     }
+#ifdef USE_RADIO
     g_audio_write_frames += frames;
+#endif
     return 0;
 }
 
@@ -841,7 +851,9 @@ reset_io_control_tune_stub(int result) {
     g_io_control_timeout_ids = 0;
     g_io_control_pending_id = 0U;
     g_io_control_tune_seals_capture = 0;
+#ifdef USE_RADIO
     g_mod_state_resets = 0;
+#endif
     g_manual_tune_supersedes = 0;
     g_legacy_cache_forgets = 0;
 }
@@ -11462,8 +11474,11 @@ test_skip_commands(uint8_t slot) {
     return rc;
 }
 
-/* Issue #671 (N2): the restart lines logged (record_restart_log()), and the last. */
+/* Issue #671 (N2): the restart lines logged (record_restart_log()), counted for the radio cases that read them (the
+   analog-wrap ones build only with the RTL wraps, tests/CMakeLists.txt), and the last. */
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
 static int g_restart_log_lines;
+#endif
 static char g_restart_log[256];
 
 static int
@@ -13344,7 +13359,9 @@ note_ensure_output(const dsd_opts* opts, const dsd_state* state, const char* hel
     if (digital && g_ensure_fake_digital_sink != NULL
         && (const void*)opts->audio_out_stream == g_ensure_fake_digital_sink && !dsd_edacs_session(opts, state)
         && opts->monitor_input_audio != 1) {
+#ifdef USE_RADIO
         g_ensure_fake_digital_sink_calls++;
+#endif
         return;
     }
     /* The null output opens nothing, nor does UDP output (a socket through the UDP audio hook, never a host device). */
@@ -14142,6 +14159,7 @@ record_rigctl_log(dsd_neo_log_level_t level, const char* text) {
     }
 }
 
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
 /* Issue #743: the rate notes a stream start says (a rate under TETRA's, and under TETRA no FREQ), counted. */
 static int g_stream_freq_notes = 0;
 static int g_stream_tetra_rate_warnings = 0;
@@ -14155,11 +14173,14 @@ record_stream_notes_log(const char* text) {
         g_stream_tetra_rate_warnings++;
     }
 }
+#endif
 
 static void
 record_restart_log(const char* text) {
     if (text && strstr(text, "restart to use the new")) {
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_WRAP)
         g_restart_log_lines++;
+#endif
         DSD_SNPRINTF(g_restart_log, sizeof g_restart_log, "%s", text);
     }
 }
@@ -14175,7 +14196,9 @@ record_test_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
 #endif
     record_rigctl_log(level, text);
     record_restart_log(text);
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
     record_stream_notes_log(text);
+#endif
 }
 
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
