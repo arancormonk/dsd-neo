@@ -3005,8 +3005,42 @@ suite runs under this compiler.
   whatever the header's check said, so no SAP or MNIS decoder (LRRP, LIP, LOCN among them) reads a packet whose lengths
   disagree (`dmr_block_type1_checked_len()`, issue #800 fail closed; test `DMR_EVENT_CRC`); the decrypt
   window and the AES-ECB block count are bounded the same way. A standard header resets confirmed mode, the MNIS
-  P_HEAD flag and the assembler's arming, which only DPF 0-3 with blocks to follow and DD/R_HEAD with appended blocks
-  set; `data_block_crc_valid` holds the header plus 127 block verdicts.
+  P_HEAD flag, the packet's data type and proprietary headers and the assembler's arming, which only a UDT, a SACK, an
+  ACK or NACK announcing its P_HEAD, DPF 2-3 with blocks to follow and DD/R_HEAD with appended blocks set; `data_block_crc_valid` holds the header plus
+  127 block verdicts.
+- API note (DMR packet assembly, `src/protocol/dmr/dmr_block.c`, discussion #980). The packet a standard data header
+  arms on its lane takes its admitted proprietary headers, then its blocks, each only as the lane's next burst:
+  - Position: a standard or UDT header stamps `dmr_data_clock`/`_epoch`/`_carrier` and the colour code its slot type
+    decoded (`dmr_data_color_code`). A later burst of the packet (an admitted P_HEAD, a data or UDT block) joins only as
+    the slot's next burst, 288 symbols (±12) on the same epoch and carrier (`dmr_block_is_slot_next_burst()`, shared
+    with the MBC check), with that colour code, and stamps the slot again; anything else drops the packet
+    (`dmr_data_packet_continuity_refusal()`). TS 102 361-4 6.5.0 requires consecutive UDT blocks; for ordinary packet
+    data the rule is a receiver policy inferred from the procedures that send a header and its blocks as one run (TS
+    102 361-1 5.1.3.1, TS 102 361-3 5.3.3). It keeps a missed header's blocks (back-to-back packets on one slot) and a
+    pre-lock MS burst of another colour code out of the packet. Decided limits: dual slot data (TS 102 361-1 5.1.3.2),
+    whose blocks alternate slots, is not assembled; a block the decoder missed, or whose sync an embedded reverse
+    channel replaced, drops the packet.
+  - Data type: one per packet (`data_block_type`, TS 102 361-3 5.3.1 and 5.4.1), set only by a data block's own data
+    type (0x07, 0x08, 0x0A). A UDT's blocks and a response's C_RDATA are rate 1/2 from the first. A block of another
+    data type, or of any other code, drops the packet before it reaches the buffer.
+    The UDT header's own insertion at block 0 (`dmr_block_assembler_start_udt()`) is the start and skips both checks.
+  - Proprietary headers (DPF 15): `data_header_format` keeps the first header's format. A P_HEAD joins only by
+    admission (`dmr_dheader_ext_refusal()`): before any block, within Blocks to Follow (it takes one entry; one that
+    takes the last ends the packet), after a header that announced it (SAP 9, TS 102 361-1 8.2.1.4; a block before it
+    then drops the packet, `data_ext_pending`), after an IP (SAP 4) or short data (DPF 13/14) header, whose procedures
+    allow an optional P_HEAD, or as Motorola's encryption header after a SAP 3 header. A packet takes one, except
+    Motorola's encryption header followed by its MNIS header; MNIS then encryption has no known sender and is refused.
+    A refused P_HEAD drops the packet. One that joins no packet arms nothing and still sets the slot's data crypto
+    (issue #657). An admitted MNIS header stores its ten octets and sets `data_p_head`, which alone selects MNIS
+    dispatch and, with opcode 0x02, Motorola's compressed CRC span. With SAP 9 the admitted header's SAP names the
+    service. Defined and raw short data keep their encoding and bit padding across an admitted P_HEAD.
+  - Responses (DPF 1): an ACK or NACK carries no C_RDATA. With SAP 9 and BF 1 it stays armed for the one P_HEAD it
+    announced and finishes there; otherwise it is complete at its header. A SACK arms for one or two C_RDATA after its
+    announced P_HEAD. A response's P_HEAD is counted, never stored or applied to the slot's crypto. The response is routed before
+    any decryption or SAP dispatch, and each C_RDATA (TS 102 361-1 table 9.14) is checked against its own CRC32, its
+    flag octets joined, at most 127 (`dmr_block_type1_handle_response()`).
+  - Tests `DMR_PACKET_ASSEMBLY`, `DMR_DATA_HEADER_AIR` (through the real readers, counting the symbols they read and
+    skip).
 - API note (verified talkgroup proof, issue #903): `dsd_call_state_note_verified_target()` records that a checked
   message of the slot's ACTIVE call proved its group. It binds to the call whose `dsd_call_snapshot_transmission()` is
   the given epoch and does nothing for any other, an ended one, or one already noted (`dsd_call_snapshot::heard_noted`).
@@ -4083,7 +4117,8 @@ suite runs under this compiler.
     has none to prove, decided limit; a BS-sourced lane still Checking binds nothing). Otherwise the packet is dropped
     (`Data block not from its header's slot or reception; packet dropped;`), so a header's radio never names another
     transmission's blocks; an MBC header clears the origin, so no data block binds to it (test `DMR_DATA_HEADER_AIR`,
-    through the real single-slot data path).
+    through the real single-slot data path). It must also be the slot's next burst after the packet's last (DMR packet
+    assembly, above).
   - Origin and `-L`. Multi-fragment producers capture the origin with the first fragment (`dmr_data_origin[slot]` at the
     DMR data header, `p25_mdpu_origin` at a P25 Phase 1 MDPU header block in `p25_mpdu_collect_blocks()`,
     `nxdn_data_origin`, the L3Harris Part A, the D-PRS record, each TETRA MAC-fragmented TM-SDU
@@ -15899,7 +15934,8 @@ Private per-protocol modules worth knowing about:
   the slot (`dsd_state::dmr_mbc_armed`) and stamps its position (`dmr_mbc_clock`/`_epoch`/`_carrier`: the
   `symbol_clock`, its epoch and `carrier_seq`), and a continuation (data type 5) joins only an armed slot and only as
   the slot's next burst, one TDMA frame (288 symbols, ±12 for grid slips) after the MBC's last block on the same
-  carrier and timeline, else it is dropped and the slot disarmed. A burst the decoder missed disarms nothing, but it
+  carrier and timeline (`dmr_block_is_slot_next_burst()`, which packet data shares), else it is dropped and the slot
+  disarmed. A burst the decoder missed disarms nothing, but it
   moves the clock a frame on, so a continuation after it joins nothing. Any other burst on the slot
   (`dmr_data_burst_handler_origin()`), a voice burst there (`dmr_bs.c`, `dmr_ms.c`), the end of the MBC, a refused
   length, a sync loss or retune (`dmr_reset_blocks()`) and the no-carrier reset disarm it; the other slot's bursts do
