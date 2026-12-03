@@ -594,6 +594,10 @@ struct rtl_device {
      * SoapySDR reader's: entered once its stream is active, exited once it left its read loop (or never got there). */
     std::atomic<int> reader_entered{0};
     std::atomic<int> reader_exited{0};
+    /* When librtlsdr first accepted a cancel of the current USB reader (dsd_realtime_mono_ms(), at least 1), or 0 while
+     * none was: a stop that the progress monitor's cancel came before times the stream's stop from that cancel. Reset
+     * by each start of a USB reader. */
+    std::atomic<uint64_t> reader_cancel_ms{0};
     /* Taken by the verdict that ends the session for its receiver, so a reader exit and the progress monitor that race
      * report it once. Reset by each start. */
     std::atomic<int> receiver_end_claimed{0};
@@ -4154,6 +4158,15 @@ rtl_usb_read_async(struct rtl_device* s) {
     return rtlsdr_read_async(s->dev, rtlsdr_callback, s, 16, s->buf_len);
 }
 
+/* Record, once per reader, when librtlsdr first accepted a cancel of it (reader_cancel_ms). */
+static void
+rtl_usb_note_cancel(struct rtl_device* s) {
+    const uint64_t now_ms = dsd_realtime_mono_ms();
+    uint64_t none = 0U;
+    (void)s->reader_cancel_ms.compare_exchange_strong(none, now_ms != 0U ? now_ms : 1U, std::memory_order_acq_rel,
+                                                      std::memory_order_relaxed);
+}
+
 /* Ask the USB reader's rtlsdr_read_async() to return: 0 when it was streaming, else librtlsdr's refusal (-2 while
  * nothing streams yet or any more), -1 with no device. */
 static int
@@ -4165,12 +4178,16 @@ rtl_usb_cancel_async(struct rtl_device* s) {
             return -2;
         }
         g_test_usb_reader_cancelled.store(1, std::memory_order_release);
+        rtl_usb_note_cancel(s);
         return 0;
     }
 #endif
     rtl_usb_ctrl_lock(s);
     const int rc = s->dev ? rtlsdr_cancel_async(s->dev) : -1;
     rtl_usb_ctrl_unlock(s);
+    if (rc == 0) {
+        rtl_usb_note_cancel(s);
+    }
     return rc;
 }
 
@@ -4961,7 +4978,9 @@ rtl_usb_close_step_end(const struct rtl_usb_step* step, int rc) {
 
 /* Cancel the USB reader every 1 ms until its thread exited, and join it. One cancel is not enough: until the reader is
  * inside rtlsdr_read_async(), librtlsdr refuses the cancel (-2), and a reader that then started streaming would have
- * nobody left to cancel it, so the join would never return. Under usb_lifecycle_lock. */
+ * nobody left to cancel it, so the join would never return. The stream's stop is timed from this call, or from the
+ * reader's first accepted cancel when that came earlier (the progress monitor's, which ended the session), so the line
+ * counts the whole stop and not only its last join. Under usb_lifecycle_lock. */
 static void
 rtl_usb_reader_cancel_and_join(struct rtl_device* dev) {
     const struct rtl_usb_step step = rtl_usb_step_begin(dev, "RTL-SDR: stopping the stream");
@@ -4975,7 +4994,12 @@ rtl_usb_reader_cancel_and_join(struct rtl_device* dev) {
     dsd_thread_join(dev->thread);
     dev->thread_started = 0;
     if (step.logged) {
-        LOG_INFO("RTL-SDR: stream stopped in %llu ms\n", rtl_usb_step_ms(&step));
+        struct rtl_usb_step since = step;
+        const uint64_t first_cancel_ms = dev->reader_cancel_ms.load(std::memory_order_acquire);
+        if (first_cancel_ms != 0U && first_cancel_ms < since.started_ms) {
+            since.started_ms = first_cancel_ms;
+        }
+        LOG_INFO("RTL-SDR: stream stopped in %llu ms\n", rtl_usb_step_ms(&since));
     }
 }
 
@@ -12978,6 +13002,7 @@ rtl_usb_start_reader(struct rtl_device* dev) {
     }
     dev->reader_entered.store(0, std::memory_order_relaxed);
     dev->reader_exited.store(0, std::memory_order_relaxed);
+    dev->reader_cancel_ms.store(0U, std::memory_order_relaxed);
     dev->receiver_end_claimed.store(0, std::memory_order_relaxed);
     dev->recovery_handoff.store(0U, std::memory_order_relaxed);
     (void)rtl_usb_next_reader_incarnation(dev);
@@ -13691,6 +13716,7 @@ rtl_device_usb_resume_reader(struct rtl_device* dev) {
         dev->watch_rearm_seq.fetch_add(1U, std::memory_order_release);
         dev->reader_entered.store(0, std::memory_order_relaxed);
         dev->reader_exited.store(0, std::memory_order_relaxed);
+        dev->reader_cancel_ms.store(0U, std::memory_order_relaxed);
         /* Until the recovery that restarts it finishes, this reader's return is that recovery's to report. */
         dev->recovery_handoff.store(rtl_usb_handoff_word(rtl_usb_next_reader_incarnation(dev), RTL_USB_HANDOFF_PENDING),
                                     std::memory_order_release);

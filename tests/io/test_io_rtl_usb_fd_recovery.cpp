@@ -31,6 +31,7 @@
 #include <mutex>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -1275,6 +1276,64 @@ test_stream_steps_bracket_the_cancel_and_the_exit(void) {
     rig_close(r);
 }
 
+/* How long the stop the "stream stopped" line of @p log reports took, in ms; the line must be there once. */
+unsigned long long
+stream_stopped_ms(const std::string& log) {
+    static const char kStopped[] = "RTL-SDR: stream stopped in ";
+    const size_t prefix = sizeof kStopped - 1U;
+    int found = 0;
+    unsigned long long ms = 0U;
+    for (const std::string& line : rtl_stop_steps::lines(log)) {
+        if (line.compare(0, prefix, kStopped) != 0) {
+            continue;
+        }
+        char* end = nullptr;
+        errno = 0;
+        ms = strtoull(line.c_str() + prefix, &end, 10);
+        assert(errno == 0 && end != line.c_str() + prefix && strcmp(end, " ms") == 0);
+        ++found;
+    }
+    assert(found == 1);
+    return ms;
+}
+
+/* A stop that the progress monitor's cancel came before times the stream's stop from that cancel. The monitor ends a
+ * stalled session whose connection was released and cancels the reader, which is held after the cancel; a stop that
+ * reaches the reader kStopLateMs later reports at least that long, not only its own join, so a slow stop does not read
+ * as a 0 ms one. */
+void
+test_stream_stop_timed_from_the_monitors_cancel(void) {
+    constexpr unsigned int kStopLateMs = 300U;
+    seams_reset();
+    (void)log_take();
+    rig r;
+    rig_open(r);
+    const unsigned int graces = rtl_device_test_recoveries_in_grace();
+    const unsigned int ended = rtl_device_test_recovery_graces_ended();
+    rtl_device_test_hold_recovery_grace(1);
+    rtl_device_test_usb_stream_hold_exit(1);
+    deliver(r, 5, 10U);
+    wait_in_grace(graces + 1U);
+    rtl_device_set_preopened_fd(-1);
+    assert(wait_grace_ended(ended + 1U) == kGraceMoved);
+    assert(wait_receiver_ended(kWaitMs) != 0U);
+    assert(rtl_device_test_usb_stream_cancelled() == 1);
+    dsd_sleep_ms(kStopLateMs);
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 0);
+    (void)log_take();
+    const int created = dsd_thread_create(&g_stopper, stop_device, r.dev);
+    assert(created == 0);
+    rtl_device_test_usb_stream_hold_exit(0);
+    dsd_thread_join(g_stopper);
+    const unsigned long long stopped_ms = stream_stopped_ms(log_take());
+    if (stopped_ms < kStopLateMs) {
+        DSD_FPRINTF(stderr, "stream stopped in %llu ms, expected at least %u from the monitor's cancel\n", stopped_ms,
+                    kStopLateMs);
+        assert(false);
+    }
+    rig_close(r);
+}
+
 /* A destroy with no stop before it logs the whole stop once. */
 void
 test_destroy_logs_each_step_once(void) {
@@ -1358,6 +1417,7 @@ main(void) {
     test_refused_reset_cleared_by_restarted_samples_in_grace();
     test_grace_detach();
     test_grace_connection_released();
+    test_stream_stop_timed_from_the_monitors_cancel();
     rtl_device_set_unplug_owner_grace_ms(0U);
 
     rtl_device_test_set_fd_identity_hook(nullptr);

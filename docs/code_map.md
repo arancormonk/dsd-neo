@@ -11721,7 +11721,8 @@ Key public headers:
     latched first, decides what the UI shows. A receiver opened from an Android descriptor (`owns_preopened_fd`, read
     before the close clears it) logs a stop's steps at info level (#963), so the app's diagnostics show how far a stop
     got when the phone restarts during it: `rtl_usb_reader_cancel_and_join()` logs `RTL-SDR: stopping the stream`
-    before its first cancel and `RTL-SDR: stream stopped in N ms` after the join, and `rtl_usb_close_retired()` and
+    before its first cancel and `RTL-SDR: stream stopped in N ms` after the join (timed from the reader's first
+    accepted cancel when the progress monitor's came before the stop), and `rtl_usb_close_retired()` and
     `rtl_usb_close_swapped()` (which also release a retired handle's FIFO first) log `RTL-SDR: closing the receiver`
     before the close's first USB operation and then `RTL-SDR: receiver closed in N ms`, or
     `RTL-SDR: receiver kept after N ms (close rc=-110)` when the close reports that librtlsdr kept the handle.
