@@ -15,6 +15,7 @@ target_sources(
         dmr_csbk.c
         dmr_confidence.c
         dmr_ras.c
+        dmr_ras_mac.c
         dmr_reason.c
         dmr_trunk_sm.c
         dmr_unit_activity.c

@@ -13785,6 +13785,9 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   rows are decoded again. It corrects every pattern of up to two errors and never returns a wrong payload for three.
   `BPTC_16x2_Extract_Data()` (single burst and reverse channel) decodes both rows the same way: the parity row repeats
   or complements the information row, and the all-ones word is a codeword, so both rows are codewords.
+- `rs-12-9.c` / `<dsd-neo/fec/rs_12_9.h>`: the DMR full LC RS(12,9) syndrome and one-symbol correction, and
+  `rs_12_9_shortened_parity()`, the 3 parity octets of the same generator over any data length up to 252 (9 is
+  RS(12,9) itself; the DMR RAS keyed check uses 13, `dmr_ras_mac.c`). Tests: `FEC_BPTC_RS`.
 - `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64) (ezpwd, the only
   file that includes it). The ESS is RS(44,16,29). FACCH and SACCH are shortened at the front and punctured at the
   back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent parity 35..53, punctured 54..62), SACCH
@@ -15773,6 +15776,16 @@ Private per-protocol modules worth knowing about:
   with or without `-F`). Decided limit: the decoder is iterative, correct-or-reject; a RAS burst with more than 4
   errors, or one of the few-error patterns it carries beyond 4, is a failure. Tests: `DMR_RAS_SIGNATURE`,
   `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`.
+- RAS keyed check (`src/protocol/dmr/dmr_ras_mac.{c,h}`). The check a RAS system puts in place of the standard one,
+  under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
+  comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
+  octets follow the payload to make 13 octets, whose 104 bits are reordered by a permutation the key selects (a const
+  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header), type 1 the
+  RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header). `dmr_ras_mac_verifies()` covers only
+  those three layouts, the ones confirmed on air, and only on Motorola's PI and standard or Motorola (FID 0x00, 0x10)
+  CSBKs and voice LCs; data header, MBC header, USBD and terminator LC may use the same
+  scheme but are not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
+  later system with its own key is never locked out. Tests: `DMR_RAS_MAC`.
 - Voice crypto continuity (`dmr_vcrypt.c`, issue #729). Every DMR voice cipher keys a frame by its superframe's IV/MI
   and its position 0..17. Per slot, `dmr_vc_ref_*` holds the symbol-clock position of the voice sync of the superframe
   whose IV is current: a checked PI header or voice-header Hytera LC makes it FIRST (the next voice sync within four
