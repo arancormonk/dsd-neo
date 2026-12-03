@@ -3862,9 +3862,9 @@ suite runs under this compiler.
     (discussion #980): an MNIS LRRP report (`dmr_block_type1_handle_mnis_payload()`) whose packet the header sequence
     `dsd_state::dmr_mnis_header_seq` opened (recorded in `dmr_dheader_classified()`: an armed, unconfirmed DPF 2 header
     with SAP 9, then exactly one MNIS extension, DPF 15, SAP 1, MFID 0x10, before any data block, the extension and
-    each block the slot's next burst after the packet's last by the symbol clock, as an MBC continuation is
-    (`dmr_block_is_slot_next_burst()`, `dsd_state::dmr_mnis_clock`); any other header, a block before the extension, an
-    MBC header, a reset, or any burst on the slot in between, decoded or missed, ends it), that is not encrypted, whose CRC32 matched over the MNIS span, and whose
+    each block the slot's next burst after the packet's last by the packet's stamp
+    (`dmr_data_packet_continuity_refusal()`, `dsd_state::dmr_data_clock`); any other header, a block before the
+    extension, an MBC header, a reset, or any burst on the slot in between, decoded or missed, ends it), that is not encrypted, whose CRC32 matched over the MNIS span, and whose
     scope is exactly its headers' own RAS acceptance (`dmr_block_type1_ras_header_exception()`: the scope it was
     dispatched in held nothing, the header verdict and the packet scope are both `DSD_CRC_RAS_UNVERIFIED`). It goes
     through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the

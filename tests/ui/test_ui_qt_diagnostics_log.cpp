@@ -2275,6 +2275,8 @@ dmrHeader(Rig& rig, const uint8_t* header, int crcOk) {
     for (size_t i = 0; i < 96U; ++i) {
         bits[i] = static_cast<uint8_t>((bytes[i / 8U] >> (7U - i % 8U)) & 1U);
     }
+    // Each burst is its slot's next, one TDMA frame (288 symbols) on: a packet's bursts join only there.
+    rig.state->symbol_clock += 288U;
     dmr_dheader(rig.opts, rig.state, bytes, bits, static_cast<uint32_t>(crcOk), 0);
 }
 
@@ -2298,6 +2300,7 @@ sendMnisLocn(Rig& rig, const char* report) {
     dmrHeader(rig, header, 1);
     dmrHeader(rig, pdu, 1);
     for (size_t b = 0; b < 3U; ++b) {
+        rig.state->symbol_clock += 288U;
         dmr_block_assembler(rig.opts, rig.state, pdu + 10U + b * 12U, 12, 0x07, 1);
     }
 }

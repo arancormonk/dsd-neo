@@ -46,6 +46,9 @@ seed_udt(dsd_state* state, uint8_t format, size_t text_offset) {
     state->data_header_valid[0] = 1;
     // The reception the header was heard on, which its blocks must share (issue #800).
     dsd_position_origin_capture(NULL, state, &state->dmr_data_origin[0]);
+    // The packet's last burst was the slot's previous one, a TDMA frame (288 symbols) before the block below: only
+    // the slot's next burst joins a packet (dsd_state::dmr_data_clock).
+    state->dmr_data_clock[0] = state->symbol_clock - 288U;
     state->data_header_blocks[0] = 2;
     state->data_block_counter[0] = 2;
     state->data_byte_ctr[0] = 0;

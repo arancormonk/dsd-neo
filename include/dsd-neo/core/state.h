@@ -1658,11 +1658,6 @@ struct dsd_state {
        every block was the slot's next burst may have its LRRP position admitted while a header of it was RAS-accepted
        (dmr_block.c, discussion #980). */
     uint8_t dmr_mnis_header_seq[2];
-    /* Where the slot's MNIS header sequence took its last burst: symbol_clock, symbol_clock_epoch and carrier_seq then
-       (as dmr_mbc_clock). Read only while dmr_mnis_header_seq is not 0. */
-    uint64_t dmr_mnis_clock[2];
-    uint32_t dmr_mnis_epoch[2];
-    uint32_t dmr_mnis_carrier[2];
     /* The last call epoch each slot's call state gave out (src/core/util/call_state.c), kept on the state across the
        call-state extension's life: a new extension (another engine run on this state) goes on from it, so an epoch is
        never given out twice on one state. A record a protocol keys to a call epoch or transmission (issue #800) thus
@@ -2429,6 +2424,16 @@ struct dsd_state {
     uint8_t data_ext_count[2];
     uint8_t data_ext_kinds[2];
     uint8_t data_ext_pending[2];
+    /* Per slot: where the packet being assembled took its last burst (its standard or UDT header, an admitted
+     * proprietary header or a data block): symbol_clock, symbol_clock_epoch and carrier_seq then, and the colour code
+     * its slot type decoded (color_code). A packet's bursts are consecutive on its slot (TS 102 361-4 6.5.0 for a UDT;
+     * the TS 102 361-1 5.1.3.1 and TS 102 361-3 5.3.3 procedures for packet data): its next burst joins only as the
+     * slot's next one, one TDMA frame on, with the header's colour code. A burst the decoder missed moves the clock a
+     * frame further. */
+    uint64_t dmr_data_clock[2];
+    uint32_t dmr_data_epoch[2];
+    uint32_t dmr_data_carrier[2];
+    uint8_t dmr_data_color_code[2];
     /* 1 while the slot's last burst was an MBC header or one of its continuations: only then does a continuation join
      * that MBC. Any other burst on the slot, a sync loss or a retune (dmr_reset_blocks()) disarms it. */
     uint8_t dmr_mbc_armed[2];

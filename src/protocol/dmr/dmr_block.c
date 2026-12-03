@@ -702,6 +702,50 @@ dmr_dheader_set_armed(dsd_state* state, uint8_t slot, const dmr_dheader_fields* 
     state->data_ext_pending[slot] = (uint8_t)(state->data_header_valid[slot] && dmr_dheader_announces_ext(f));
 }
 
+/* A slot's next burst is one TDMA frame (two 144-symbol bursts) after its last (TS 102 361-1 §4.2). The grid's slips
+   move a burst by a few symbols either way; a burst missed in between moves it a whole frame. */
+#define DMR_SLOT_NEXT_BURST_SYMBOLS 288U
+#define DMR_SLOT_POSITION_TOLERANCE 12U
+
+/* 1 when the current burst is the slot's next one after the burst taken at @p clock, on the same carrier (@p carrier)
+   and symbol timeline (@p epoch): no burst, decoded or not, was on the slot in between. */
+static int
+dmr_block_is_slot_next_burst(const dsd_state* state, uint64_t clock, uint32_t epoch, uint32_t carrier) {
+    if (epoch != state->symbol_clock_epoch || carrier != state->carrier_seq) {
+        return 0;
+    }
+    const uint64_t since = state->symbol_clock - clock;
+    return since >= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS - DMR_SLOT_POSITION_TOLERANCE)
+           && since <= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS + DMR_SLOT_POSITION_TOLERANCE);
+}
+
+/* The packet on slot @p slot took this burst (dsd_state::dmr_data_clock). */
+static void
+dmr_data_packet_stamp(dsd_state* state, uint8_t slot) {
+    const uint8_t idx = slot & 1U;
+    state->dmr_data_clock[idx] = state->symbol_clock;
+    state->dmr_data_epoch[idx] = state->symbol_clock_epoch;
+    state->dmr_data_carrier[idx] = state->carrier_seq;
+    state->dmr_data_color_code[idx] = (uint8_t)state->color_code;
+}
+
+/* Why this burst cannot continue the packet on slot @p slot, NULL when it can: it must be the slot's next burst after the
+   packet's last (dmr_block_is_slot_next_burst()), and carry the colour code that packet's header decoded. Before the
+   colour code locks, an MS reader dispatches a burst of any colour code (dmr_data.c), so a burst at the right time can
+   still be another system's. */
+static const char*
+dmr_data_packet_continuity_refusal(const dsd_state* state, uint8_t slot) {
+    const uint8_t idx = slot & 1U;
+    if (!dmr_block_is_slot_next_burst(state, state->dmr_data_clock[idx], state->dmr_data_epoch[idx],
+                                      state->dmr_data_carrier[idx])) {
+        return "not the next burst of its packet on its slot";
+    }
+    if (state->dmr_data_color_code[idx] != (uint8_t)state->color_code) {
+        return "of another colour code than its packet's header";
+    }
+    return NULL;
+}
+
 /* Why a proprietary header may not open the extensions of the packet armed on its slot, NULL when it may: after a
    header that announced one (SAP 9, TS 102 361-1 8.2.1.4); after a standard header of IP based data (SAP 4) or short
    data (DPF 13/14), whose procedures allow an optional P_HEAD (TS 102 361-3 5.4.1 and table 6.4); and, Motorola's
@@ -733,6 +777,10 @@ dmr_dheader_ext_refusal(const dsd_state* state, uint8_t slot, uint8_t kind) {
     const uint8_t count = state->data_ext_count[slot];
     if (!dmr_data_header_binds(state, slot)) {
         return "not from its header's slot or reception";
+    }
+    const char* discontinuity = dmr_data_packet_continuity_refusal(state, slot);
+    if (discontinuity != NULL) {
+        return discontinuity;
     }
     if (fmt == 0U) {
         return "after a UDT header";
@@ -780,6 +828,7 @@ dmr_dheader_ext_admit(dsd_state* state, uint8_t slot, const uint8_t dheader[], c
     state->data_ext_count[slot]++;
     state->data_ext_kinds[slot] |= kind;
     state->data_ext_pending[slot] = 0;
+    dmr_data_packet_stamp(state, slot);
     if (state->data_block_counter[slot] > state->data_header_blocks[slot]) {
         // It took the header's last Blocks to Follow entry: no block follows, so none may complete the packet.
         DSD_FPRINTF(stderr, "\n Slot %d - Proprietary header takes the packet's last block; nothing follows;",
@@ -820,48 +869,20 @@ dmr_dheader_proprietary(dsd_state* state, uint8_t slot, const uint8_t dheader[],
     dmr_dheader_ext_vendor_fields(state, slot, dheader_bits, f, kind);
 }
 
-/* A slot's next burst is one TDMA frame (two 144-symbol bursts) after its last (TS 102 361-1 §4.2). The grid's slips
-   move a burst by a few symbols either way; a burst missed in between moves it a whole frame. */
-#define DMR_SLOT_NEXT_BURST_SYMBOLS 288U
-#define DMR_SLOT_POSITION_TOLERANCE 12U
-
-/* 1 when the current burst is the slot's next one after the burst taken at @p clock, on the same carrier (@p carrier)
-   and symbol timeline (@p epoch): no burst, decoded or not, was on the slot in between. */
-static int
-dmr_block_is_slot_next_burst(const dsd_state* state, uint64_t clock, uint32_t epoch, uint32_t carrier) {
-    if (epoch != state->symbol_clock_epoch || carrier != state->carrier_seq) {
-        return 0;
-    }
-    const uint64_t since = state->symbol_clock - clock;
-    return since >= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS - DMR_SLOT_POSITION_TOLERANCE)
-           && since <= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS + DMR_SLOT_POSITION_TOLERANCE);
-}
-
-/* Sets the slot's MNIS header sequence to @p value, taken at this burst (dsd_state::dmr_mnis_clock). */
+/* Sets the slot's MNIS header sequence to @p value. */
 static void
 dmr_mnis_seq_set(dsd_state* state, uint8_t slot, uint8_t value) {
-    const uint8_t idx = slot & 1U;
-    state->dmr_mnis_header_seq[idx] = value;
-    state->dmr_mnis_clock[idx] = state->symbol_clock;
-    state->dmr_mnis_epoch[idx] = state->symbol_clock_epoch;
-    state->dmr_mnis_carrier[idx] = state->carrier_seq;
-}
-
-/* Whether the current burst is the slot's next one after the MNIS sequence's last burst. */
-static int
-dmr_mnis_seq_is_next_burst(const dsd_state* state, uint8_t slot) {
-    const uint8_t idx = slot & 1U;
-    return dmr_block_is_slot_next_burst(state, state->dmr_mnis_clock[idx], state->dmr_mnis_epoch[idx],
-                                        state->dmr_mnis_carrier[idx]);
+    state->dmr_mnis_header_seq[slot & 1U] = value;
 }
 
 /* The MNIS header sequence after this header (dsd_state::dmr_mnis_header_seq): an armed, unconfirmed standard header
    (DPF 2) with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) starts it; exactly one Motorola MNIS extension
-   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it as the slot's next burst, before any data block
-   (dmr_block_assembler() ends it at a block, and keeps it only while each block is the slot's next burst); any other
-   header ends it, a second extension included. The bursts of one packet are consecutive on its slot, so any other
-   burst there, decoded or missed, voice or signalling, breaks the sequence by its position. This is the sequence of the
-   captured MNIS LRRP packets (lwvmobile/dsd-fme#283). */
+   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it, before any data block (dmr_block_assembler() ends it
+   at a block before the extension); any other header ends it, a second extension included. The extension kept the
+   arming only as the packet's next burst on its slot, and each block joins only as the next one after it
+   (dmr_data_packet_continuity_refusal()), so any other burst there, decoded or missed, voice or signalling, drops the
+   packet and the sequence with it (dmr_data_packet_drop()). This is the sequence of the captured MNIS LRRP packets
+   (lwvmobile/dsd-fme#283). */
 static void
 dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
     const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
@@ -870,8 +891,7 @@ dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fiel
         dmr_mnis_seq_set(state, slot, (uint8_t)(armed && f->dpf == 2 && f->sap == 9));
         return;
     }
-    const int completes =
-        seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10 && dmr_mnis_seq_is_next_burst(state, slot);
+    const int completes = seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10;
     dmr_mnis_seq_set(state, slot, completes ? 2U : 0U);
 }
 
@@ -925,6 +945,8 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     // burst its blocks must share (dmr_data_header_binds()).
     dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);
     state->dmr_data_air[slot & 1U] = dsd_position_dmr_air(state);
+    // The packet's first burst: each later one joins as the slot's next (dmr_data_packet_continuity_refusal()).
+    dmr_data_packet_stamp(state, slot);
     dmr_dheader_start_packet(state, slot);
     state->data_block_crc_valid[slot][0] = (uint8_t)(state->data_header_crc_invalid[slot] == 0);
     const uint8_t saved_crc_invalid = state->event_crc_invalid[slot];
@@ -1986,11 +2008,11 @@ dmr_block_type1_clear_header_state(dmr_block_assembler_ctx* ctx) {
 static void
 dmr_block_assembler_handle_type1(dmr_block_assembler_ctx* ctx) {
     uint16_t ctr = 0;
-    // A data block before the MNIS extension ends the MNIS header sequence, and one that is not the slot's next burst
-    // after the packet's last ends it too (dmr_dheader_note_mnis_seq()).
+    // A data block before the MNIS extension ends the MNIS header sequence (dmr_dheader_note_mnis_seq()); a block of an
+    // armed packet got here only as the slot's next burst after the packet's last (dmr_block_joins_packet()).
     const uint8_t mnis_seq = ctx->state->dmr_mnis_header_seq[ctx->slot & 1U];
     if (mnis_seq != 0U) {
-        const int keeps = mnis_seq == 2U && dmr_mnis_seq_is_next_burst(ctx->state, ctx->slot);
+        const int keeps = mnis_seq == 2U && ctx->state->data_header_valid[ctx->slot] == 1U;
         dmr_mnis_seq_set(ctx->state, ctx->slot, keeps ? 2U : 0U);
     }
     dmr_block_type1_append_bytes(ctx, &ctr);
@@ -2355,6 +2377,13 @@ dmr_block_joins_packet(dmr_block_assembler_ctx* ctx, uint8_t databurst) {
                     ctx->slot + 1);
         return 0;
     }
+    const char* discontinuity = dmr_data_packet_continuity_refusal(state, ctx->slot);
+    if (discontinuity != NULL) {
+        // A burst between the packet's last and this one (decoded or missed, on the slot), or another system's burst:
+        // this block is another transmission's, or the packet lost one.
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block %s; packet dropped;", ctx->slot + 1, discontinuity);
+        return 0;
+    }
     if (state->data_ext_pending[ctx->slot]) {
         // TS 102 361-1 8.2.1.4: the header announced a proprietary second header, and a block came first.
         DSD_FPRINTF(stderr,
@@ -2368,6 +2397,7 @@ dmr_block_joins_packet(dmr_block_assembler_ctx* ctx, uint8_t databurst) {
                     state->data_header_format[ctx->slot] <= 1U ? 0x07U : state->data_block_type[ctx->slot]);
         return 0;
     }
+    dmr_data_packet_stamp(state, ctx->slot);
     return 1;
 }
 

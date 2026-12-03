@@ -40,11 +40,20 @@ unpack(const uint8_t* bytes, uint8_t* bits, size_t count) {
     }
 }
 
+/* Each burst below is its slot's next one, a TDMA frame (288 symbols) after the last: a packet's header, proprietary
+   header and blocks join only there (TS 102 361-1 4.2). */
 static void
 header(dsd_opts* opts, dsd_state* state, uint8_t bytes[12], int crc_ok) {
     uint8_t bits[96];
     unpack(bytes, bits, 12);
+    state->symbol_clock += 288U;
     dmr_dheader(opts, state, bytes, bits, (uint32_t)crc_ok, 0);
+}
+
+static void
+assemble(dsd_opts* opts, dsd_state* state, uint8_t* block, uint8_t len, uint8_t databurst, uint8_t type) {
+    state->symbol_clock += 288U;
+    dmr_block_assembler(opts, state, block, len, databurst, type);
 }
 
 static void
@@ -70,7 +79,7 @@ send_udt(dsd_opts* opts, dsd_state* state, int header_ok, int payload_ok) {
     block[10] = (uint8_t)(crc >> 8);
     block[11] = (uint8_t)(crc ^ (payload_ok ? 0U : 1U));
     header(opts, state, hdr, header_ok);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 3);
+    assemble(opts, state, block, 12, 0x07, 3);
 }
 
 static void
@@ -85,7 +94,7 @@ send_mnis(dsd_opts* opts, dsd_state* state, int header_ok, int extension_ok, int
     DSD_MEMCPY(ext, pdu, 10);
     header(opts, state, hdr, header_ok);
     header(opts, state, ext, extension_ok);
-    dmr_block_assembler(opts, state, pdu + 10, 12, 0x07, 1);
+    assemble(opts, state, pdu + 10, 12, 0x07, 1);
 }
 
 static void
@@ -101,7 +110,7 @@ send_captured_mnis(dsd_opts* opts, dsd_state* state, int corrupt) {
     header(opts, state, hdr, 1);
     header(opts, state, ext, 1);
     for (size_t i = 0; i < sizeof blocks; i += 12) {
-        dmr_block_assembler(opts, state, blocks + i, 12, 0x07, 1);
+        assemble(opts, state, blocks + i, 12, 0x07, 1);
     }
 }
 
@@ -116,7 +125,7 @@ send_unknown(dsd_opts* opts, dsd_state* state, int header_ok, int payload_ok, in
         state->dmr_so = 0x100;
         state->payload_algid = 0x07;
     }
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
 }
 
 static int
@@ -313,11 +322,11 @@ test_ras_data_provenance(dsd_opts* opts, dsd_state* state) {
     crc32(block, sizeof block);
     block[11] ^= 1U;
     send_ras_header(opts, state, unknown_hdr);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
     expect_event(state, slot, before++, 1, (uint8_t)(DSD_CRC_FAILED | DSD_CRC_RAS_UNVERIFIED), "Unknown PDU");
     block[11] ^= 1U;
     send_ras_header(opts, state, unknown_hdr);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
     expect_event(state, slot, before++, 1, DSD_CRC_RAS_UNVERIFIED, "Unknown PDU");
 
     // UDT: the header's RAS provenance reaches the MBC/UDT flags; a failed continuation CRC16 still fails.
@@ -330,7 +339,7 @@ test_ras_data_provenance(dsd_opts* opts, dsd_state* state) {
         udt[10] = (uint8_t)(crc >> 8);
         udt[11] = (uint8_t)(crc ^ (payload_ok ? 0U : 1U));
         send_ras_header(opts, state, udt_hdr);
-        dmr_block_assembler(opts, state, udt, 12, 0x07, 3);
+        assemble(opts, state, udt, 12, 0x07, 3);
         expect_event(state, slot, before++, 1,
                      payload_ok ? DSD_CRC_RAS_UNVERIFIED : (uint8_t)(DSD_CRC_FAILED | DSD_CRC_RAS_UNVERIFIED), "HELLO");
     }
@@ -344,7 +353,7 @@ test_ras_data_provenance(dsd_opts* opts, dsd_state* state) {
         DSD_MEMCPY(ext, pdu, 10);
         send_ras_header(opts, state, mnis_hdr);
         header(opts, state, ext, extension_ok);
-        dmr_block_assembler(opts, state, pdu + 10, 12, 0x07, 1);
+        assemble(opts, state, pdu + 10, 12, 0x07, 1);
         expect_event(state, slot, before++, 1,
                      extension_ok ? DSD_CRC_RAS_UNVERIFIED : (uint8_t)(DSD_CRC_FAILED | DSD_CRC_RAS_UNVERIFIED),
                      "IP ID: 5501");
@@ -381,7 +390,7 @@ test_ras_data_provenance(dsd_opts* opts, dsd_state* state) {
     // header and block are plain failures there.
     opts->aggressive_framesync = 1;
     send_ras_header(opts, state, unknown_hdr);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
     expect_event(state, slot, before++, 1, DSD_CRC_FAILED, "Unknown PDU");
     const int ras_block_ok[1] = {0};
     const int ras_block[1] = {1};
@@ -746,7 +755,7 @@ send_sap3_poc(dsd_opts* opts, dsd_state* state, const uint8_t* user, size_t user
     pdu[total - 1U] ^= (uint8_t)(payload_ok ? 0 : 1);
     header(opts, state, hdr, 1);
     for (uint8_t b = 0; b < blocks; ++b) {
-        dmr_block_assembler(opts, state, pdu + (size_t)b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + (size_t)b * 12U, 12, 0x07, 1);
     }
 }
 
@@ -779,7 +788,7 @@ send_sap3_rc4(dsd_opts* opts, dsd_state* state, const uint8_t* user, size_t user
     header(opts, state, hdr, 1);
     header(opts, state, ext, ext_ok);
     for (uint8_t b = 0; b < blocks; ++b) {
-        dmr_block_assembler(opts, state, pdu + (size_t)b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + (size_t)b * 12U, 12, 0x07, 1);
     }
 }
 
@@ -914,7 +923,7 @@ send_lrrp_packet(dsd_opts* opts, dsd_state* state, int retune) {
         if (retune && b == 2U) {
             dsd_trunk_tuning_generation_advance();
         }
-        dmr_block_assembler(opts, state, pdu + b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + b * 12U, 12, 0x07, 1);
     }
 }
 
@@ -941,7 +950,7 @@ send_locn_packet_crc(dsd_opts* opts, dsd_state* state, int retune, int group, in
         if (retune && b == 2U) {
             dsd_trunk_tuning_generation_advance();
         }
-        dmr_block_assembler(opts, state, pdu + 10U + b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + 10U + b * 12U, 12, 0x07, 1);
     }
 }
 
@@ -1046,7 +1055,7 @@ test_position_group_from_checked_header(dsd_opts* opts, dsd_state* state) {
     header(opts, state, hdr, 1);
     state->dmr_data_target_is_group[0] = 0U;
     for (size_t b = 0; b < 3U; ++b) {
-        dmr_block_assembler(opts, state, pdu + b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + b * 12U, 12, 0x07, 1);
     }
     const dsd_position_fix lrrp = newest_kept_position(state);
     if (lrrp.kind != DSD_POS_DMR_LRRP || lrrp.target_id != 42U || (lrrp.flags & DSD_POS_FLAG_TARGET_GROUP) == 0U) {
@@ -1126,7 +1135,7 @@ send_mnis_packet(dsd_opts* opts, dsd_state* state, uint8_t* pdu, size_t blocks, 
     header(opts, state, hdr, 1);
     header(opts, state, ext, 1);
     for (size_t b = 0; b < blocks; ++b) {
-        dmr_block_assembler(opts, state, pdu + 10U + b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + 10U + b * 12U, 12, 0x07, 1);
     }
 }
 
@@ -1398,8 +1407,7 @@ send_header_as(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int ho
     }
     uint8_t copy[12];
     DSD_MEMCPY(copy, bytes, sizeof copy);
-    state->symbol_clock += 288U; // the slot's next burst, as send_burst_bits() sends the RAS one
-    header(opts, state, copy, how);
+    header(opts, state, copy, how); // the slot's next burst, as send_burst_bits() sends the RAS one
 }
 
 /* One data block of an MNIS case, as the slot's next burst. */
@@ -1431,6 +1439,8 @@ typedef struct {
                         // an idle burst after it (3); a burst the decoder missed before the extension (4)
     int slip;           // symbols the extension arrives late, within a slot's grid slip
     int timeline;       // before the extension, at the next burst's spacing: a new symbol timeline (1) or carrier (2)
+    int sack;           // the standard header is a SACK (DPF 1, class 2, type 0) with SAP 4 and two C_RDATA: armed,
+                        // announcing no proprietary header
 } mnis_ras_case;
 
 /* A checked group-call terminator (TG 2002, SRC 1001: RS(12,9) under the terminator mask), a PI header or an idle
@@ -1552,6 +1562,12 @@ send_mnis_ras_case(dsd_opts* opts, dsd_state* state, const mnis_ras_case* c) {
     if (c->std_byte1 >= 0) {
         hdr[1] = (uint8_t)c->std_byte1;
     }
+    if (c->sack) {
+        hdr[0] = 0x01U;                               // DPF 1
+        hdr[1] = (uint8_t)(0x40U | (hdr[1] & 0x0FU)); // SAP 4 (IP based): announces no proprietary header
+        hdr[8] = 0x02U;                               // BF 2: two C_RDATA
+        hdr[9] = 0x80U;                               // class 2, type 0: SACK (TS 102 361-1 table 8.3)
+    }
     uint8_t ext[12] = {0};
     DSD_MEMCPY(ext, pdu, 10U);
     ext[1] = (uint8_t)c->ext_mfid;
@@ -1562,6 +1578,9 @@ send_mnis_ras_case(dsd_opts* opts, dsd_state* state, const mnis_ras_case* c) {
     state->dmr_mono_rx_slot = c->air_ts2 ? (uint8_t)DSD_DMR_MONO_RX_TS2 : (uint8_t)DSD_DMR_MONO_RX_NONE;
     state->R = c->enc_phead ? 0x0123456789ULL : 0ULL;
     send_header_as(opts, state, hdr, c->std);
+    if (c->sack) {
+        assert(state->data_header_valid[0] == 1U); // the SACK armed the lane for its C_RDATA
+    }
     if (c->block_first) {
         send_case_block(opts, state, pdu + 10);
     }
@@ -1580,6 +1599,9 @@ send_mnis_ras_case(dsd_opts* opts, dsd_state* state, const mnis_ras_case* c) {
         send_header_as(opts, state, enc, HDR_CHECKED);
     }
     send_header_as(opts, state, ext, c->ext);
+    if (c->sack) {
+        assert(state->data_header_valid[0] == 0U); // the unannounced extension dropped the response
+    }
     if (c->second_ext) {
         send_header_as(opts, state, ext, c->ext);
     }
@@ -1791,9 +1813,12 @@ ras980_withheld_case(int w, const char** what, const char** notice) {
             // Its octets are not stored, so the blocks alone are not an MNIS packet (send_mnis_lookalike()).
             c.ext_mfid = 0x68, *notice = "Unknown PDU Format", *what = "extension of another MFID";
             break;
-        case 4: c.second_ext = 1, *what = "duplicate extension"; break;
-        case 5: c.block_first = 1, *what = "block before the extension"; break;
-        case 6: c.std_byte0 = 0x01, *what = "response header (DPF 1)"; break;
+        // The packet admits no second extension and no block before the one its header announced: the refused burst
+        // drops it, and nothing assembles. An armed response that announced none admits no extension either: the
+        // extension drops it, and the response header alone gives its own notice.
+        case 4: c.second_ext = 1, *notice = NULL, *what = "duplicate extension"; break;
+        case 5: c.block_first = 1, *notice = NULL, *what = "block before the extension"; break;
+        case 6: c.sack = 1, *notice = "DATA RESP", *what = "response header (DPF 1)"; break;
         case 7: c.std_byte0 = 0x03, *what = "confirmed header (DPF 3)"; break;
         case 8: c.std_byte1 = 0x49, *what = "standard header SAP 4"; break;
         case 9: c.encrypted = 1, *notice = "ENC PDU", *what = "encrypted packet"; break;
@@ -1819,12 +1844,14 @@ ras980_withheld_case(int w, const char** what, const char** notice) {
             break;
         case 21: c.doc = k_incomplete, c.doc_len = sizeof k_incomplete, *what = "incomplete document"; break;
         case 22: c.doc = k_lrrp_guess, c.doc_len = sizeof k_lrrp_guess, *what = "resync guess"; break;
-        case 23: c.interrupt = 1, *what = "terminator before the extension"; break;
-        case 24: c.interrupt = 2, *what = "PI header before the extension"; break;
-        case 25: c.interrupt = 3, *what = "idle burst before the blocks"; break;
-        case 26: c.interrupt = 4, *what = "burst missed before the extension"; break;
-        case 27: c.timeline = 1, *what = "new symbol timeline before the extension"; break;
-        case 28: c.timeline = 2, *what = "new carrier before the extension"; break;
+        // A burst that is not the packet's next on its slot drops the packet (dmr_data_packet_continuity_refusal()):
+        // nothing assembles.
+        case 23: c.interrupt = 1, *notice = NULL, *what = "terminator before the extension"; break;
+        case 24: c.interrupt = 2, *notice = NULL, *what = "PI header before the extension"; break;
+        case 25: c.interrupt = 3, *notice = NULL, *what = "idle burst before the blocks"; break;
+        case 26: c.interrupt = 4, *notice = NULL, *what = "burst missed before the extension"; break;
+        case 27: c.timeline = 1, *notice = NULL, *what = "new symbol timeline before the extension"; break;
+        case 28: c.timeline = 2, *notice = NULL, *what = "new carrier before the extension"; break;
         default:
             c.doc = k_token_after, c.doc_len = sizeof k_token_after, *what = "unknown token after the point";
             break;
@@ -1849,7 +1876,8 @@ ras980_withheld(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
             DSD_FPRINTF(stderr, "\n#980 withheld case '%s': a position was used\n %s\n", what, row->event_string);
             rc = 1;
         }
-        if (notice != NULL ? (added == 0U || strstr(row->event_string, notice) == NULL) : added != 0U) {
+        if (notice != NULL ? (added == 0U || (c.sack && added != 1U) || strstr(row->event_string, notice) == NULL)
+                           : added != 0U) {
             DSD_FPRINTF(stderr, "\n#980 withheld case '%s': not the notice expected (%s)\n %s\n", what,
                         notice != NULL ? notice : "none", row->event_string);
             rc = 1;
@@ -1858,8 +1886,8 @@ ras980_withheld(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
     return rc;
 }
 
-/* An extension of another MFID stores nothing: behind a RAS header, blocks built to look like an MNIS LRRP packet still
-   give no position (only a Motorola extension starts the header sequence); with clean headers they do. */
+/* An extension of another MFID stores nothing: blocks built to look like an MNIS LRRP packet give no position, behind
+   a RAS header or clean. Only an admitted MNIS header selects Motorola's CRC32 span, so their CRC32 fails. */
 static int
 ras980_lookalike(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
     int rc = 0;
@@ -1867,7 +1895,10 @@ ras980_lookalike(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
         const int rows_before = count_location_rows(f->loc);
         const uint64_t added = send_mnis_lookalike(opts, state, clean ? HDR_CHECKED : HDR_RAS, HDR_CHECKED);
         const Event_History* row = newest_row(state, 0);
-        if (added != 1U || row->pos.valid != (uint8_t)clean || count_location_rows(f->loc) != rows_before + clean) {
+        // The ordinary span's CRC32 fails; Motorola's would have matched.
+        const uint8_t crc = clean ? DSD_CRC_FAILED : (uint8_t)(DSD_CRC_FAILED | DSD_CRC_RAS_UNVERIFIED);
+        if (added != 1U || row->crc_invalid != crc || row->pos.valid != 0U
+            || count_location_rows(f->loc) != rows_before) {
             DSD_FPRINTF(stderr, "\n#980 extension of another MFID, clean %d: %s\n", clean, row->event_string);
             rc = 1;
         }
@@ -2072,7 +2103,7 @@ test_ras_lrrp_outside_the_exception(dsd_opts* opts, dsd_state* state) {
     const uint64_t before = state->event_history_s[0].push_seq;
     send_ras_header(opts, state, hdr);
     for (size_t b = 0; b < 3U; ++b) {
-        dmr_block_assembler(opts, state, pdu + b * 12U, 12, 0x07, 1);
+        assemble(opts, state, pdu + b * 12U, 12, 0x07, 1);
     }
     const Event_History* row = newest_row(state, 0);
     if (state->event_history_s[0].push_seq != before + 1U || row->crc_invalid != DSD_CRC_RAS_UNVERIFIED
@@ -2186,8 +2217,9 @@ main(void) {
     InitAllFecFunction();
     assert(dmr_test_check_reference_burst());
     unpack(ras_burst, info, sizeof ras_burst);
+    state->symbol_clock += 288U;
     dmr_data_burst_handler(opts, state, info, 0x06, NULL);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
     expect_event(state, 0, before++, 1, DSD_CRC_RAS_UNVERIFIED, "Unknown PDU");
     send_unknown(opts, state, 1, 1, 0);
     expect_event(state, 0, before++, 1, 0, "Unknown PDU");
@@ -2197,7 +2229,7 @@ main(void) {
     uint8_t hdr[12] = {0x02, 0x50, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
     header(opts, state, hdr, 1);
     header(opts, state, hdr, 0);
-    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+    assemble(opts, state, block, 12, 0x07, 1);
     expect_event(state, 0, before, 0, 0, "");
     opts->aggressive_framesync = 0;
 

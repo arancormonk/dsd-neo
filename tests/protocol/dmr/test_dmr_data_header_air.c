@@ -36,6 +36,7 @@
 #include "dmr_cach.h"
 #include "dmr_rs_test_encoder.h"
 #include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/position_attribution.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/core/synctype_ids.h"
@@ -47,16 +48,31 @@ int __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* ou
 // NOLINTNEXTLINE(bugprone-reserved-identifier,misc-use-internal-linkage)
 float __wrap_getSymbol(dsd_opts* opts, dsd_state* state, int have_sync);
 
-/* The burst's live half (54 dibits), then filler for the reads past it. */
+/* The burst's live half (54 dibits), then what the reader skips after it (the other slot's 144 dibits, in Tier I
+   continuous mode its copy of the burst), then filler for the reads past it. Every symbol read moves the symbol clock
+   one on, as the real reader does (dsd_symbol.c), so a burst's position is what the reader actually read and skipped;
+   the sync word frame sync reads before handing a burst over is added by receive_burst(). */
 static int g_live[54];
+static int g_skip[144];
 static size_t g_live_next;
+
+static int
+next_dibit(void) {
+    int dibit = 1;
+    if (g_live_next < 54U) {
+        dibit = g_live[g_live_next];
+    } else if (g_live_next < 54U + 144U) {
+        dibit = g_skip[g_live_next - 54U];
+    }
+    g_live_next++;
+    return dibit;
+}
 
 int
 __wrap_getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft) {
     (void)opts;
-    (void)state;
-    const int dibit = g_live_next < 54U ? g_live[g_live_next] : 1;
-    g_live_next++;
+    state->symbol_clock++;
+    const int dibit = next_dibit();
     if (out_soft != NULL) {
         DSD_MEMSET(out_soft, 0, sizeof(*out_soft));
         out_soft->reliability = 200U;
@@ -67,11 +83,11 @@ __wrap_getDibitSoft(dsd_opts* opts, dsd_state* state, dsd_dibit_soft_t* out_soft
 int
 __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_analog_signal) {
     (void)opts;
-    (void)state;
+    state->symbol_clock++;
     if (out_analog_signal != NULL) {
         *out_analog_signal = 0;
     }
-    return 1;
+    return next_dibit();
 }
 
 /* A repeater burst read on the two-slot path's single-slot form reads past its tail symbol by symbol (skipDibit()): no
@@ -79,8 +95,8 @@ __wrap_get_dibit_and_analog_signal(dsd_opts* opts, dsd_state* state, int* out_an
 float
 __wrap_getSymbol(dsd_opts* opts, dsd_state* state, int have_sync) {
     (void)opts;
-    (void)state;
     (void)have_sync;
+    state->symbol_clock++;
     return 0.0F;
 }
 
@@ -91,12 +107,15 @@ unpack(const uint8_t* bytes, uint8_t* bits, size_t count) {
     }
 }
 
-/* The slot type: colour code 1 and @p type, with its Golay(20,8) parity. */
+/* The colour code the bursts built below carry in their slot type. */
+static unsigned g_color_code = 1U;
+
+/* The slot type: colour code g_color_code and @p type, with its Golay(20,8) parity. */
 static int
 slot_type_bits(unsigned type, unsigned char st[20]) {
     unsigned char check[20];
     DSD_MEMSET(st, 0, 20);
-    const unsigned cc = 1U;
+    const unsigned cc = g_color_code;
     for (unsigned b = 0; b < 4U; b++) {
         st[b] = (unsigned char)((cc >> (3U - b)) & 1U);
         st[4U + b] = (unsigned char)((type >> (3U - b)) & 1U);
@@ -181,12 +200,18 @@ static const burst_source k_direct_ts2 = {DMR_DIRECT_MODE_TS2_DATA_SYNC, DSD_SYN
 static const burst_source k_ms = {DMR_MS_DATA_SYNC, DSD_SYNC_DMR_MS_DATA, 0U, 0U};
 static const burst_source k_ms_unreadable = {DMR_MS_DATA_SYNC, DSD_SYNC_DMR_MS_DATA, 0U, 1U};
 
+static int put_cach_at(int dibits[144], unsigned slot, unsigned busy);
+
+/* The CACH the next burst receive_burst() sends carries (TACT AT busy, TC this channel), -1 for an all-zero CACH. */
+static int g_burst_cach_tc = -1;
+
 /* Receive one burst of data type @p type through the single-slot reader. */
 static int
 receive_burst(dsd_opts* opts, dsd_state* state, const burst_source* from, unsigned type, const uint8_t bytes[12]) {
     static int payload[90];
     int dibits[144];
-    if (!build_burst(from->sync, type, bytes, dibits, from->bad_slot_type)) {
+    if (!build_burst(from->sync, type, bytes, dibits, from->bad_slot_type)
+        || (g_burst_cach_tc >= 0 && !put_cach_at(dibits, (unsigned)g_burst_cach_tc, 1U))) {
         return 0;
     }
     for (size_t i = 0; i < 90U; i++) {
@@ -196,6 +221,7 @@ receive_burst(dsd_opts* opts, dsd_state* state, const burst_source* from, unsign
         g_live[i] = dibits[90U + i];
     }
     g_live_next = 0;
+    state->symbol_clock += 24U; /* the sync word frame sync read */
     state->dmr_payload_p = payload + 90;
     state->synctype = from->synctype;
     state->lastsynctype = from->synctype;
@@ -260,12 +286,29 @@ reset_state(dsd_state* state) {
     state->dmr_color_code = 16;
 }
 
-/* Send the header from @p header_from, an idle burst from @p between_from (none when NULL), and the block from
-   @p block_from; 1 when the feed then holds the report as radio 123456's, 0 when it holds none, -1 for anything
+/* The fix the position feed holds: 1 when it holds the report as radio 123456's, 0 when it holds none, -1 for anything
    else. */
 static int
+feed_result(dsd_state* state) {
+    dsd_position_fix kept[4];
+    dsd_position_feed_meta meta;
+    const int n = dsd_position_feed_copy_since(state, 0U, kept, 4U, &meta);
+    if (n == 0) {
+        return 0;
+    }
+    return n == 1 && kept[0].source_id == 123456U && kept[0].lat_e7 == -225000000 && kept[0].lon_e7 == -450000000 ? 1
+                                                                                                                  : -1;
+}
+
+/* Send the header from @p header_from, an idle burst from @p between_from (none when NULL) @p between_at symbols after
+   it, and the block from @p block_from: the slot's next burst after the header, or after the burst between when that
+   was on the header's own slot (@p between_at a whole frame, 288). Frame sync placed each burst there; the reader
+   then reads it. With @p revokes the burst between is of another sender kind on the header's lane, which must revoke
+   the header's burst identity there at once (dsd_position_dmr_note_lane_burst()), whatever the block's timing then
+   decides: -2 when it did not. Returns feed_result(). */
+static int
 send_packet(dsd_opts* opts, dsd_state* state, const burst_source* header_from, const burst_source* between_from,
-            const burst_source* block_from) {
+            unsigned between_at, int revokes, const burst_source* block_from) {
     reset_state(state);
     if (dsd_position_feed_start(state) != 0) {
         return -1;
@@ -275,19 +318,26 @@ send_packet(dsd_opts* opts, dsd_state* state, const burst_source* header_from, c
     static const uint8_t idle[12] = {0};
     udt_header(hdr);
     udt_block(block);
-    if (!receive_burst(opts, state, header_from, 0x06U, hdr)
-        || (between_from != NULL && !receive_burst(opts, state, between_from, 0x09U, idle))
-        || !receive_burst(opts, state, block_from, 0x07U, block)) {
+    const uint64_t start = state->symbol_clock;
+    const unsigned block_at = (between_from != NULL && between_at == 288U) ? 576U : 288U;
+    if (!receive_burst(opts, state, header_from, 0x06U, hdr)) {
         return -1;
     }
-    dsd_position_fix kept[4];
-    dsd_position_feed_meta meta;
-    const int n = dsd_position_feed_copy_since(state, 0U, kept, 4U, &meta);
-    if (n == 0) {
-        return 0;
+    const uint8_t lane = (uint8_t)(state->currentslot & 1);
+    state->symbol_clock = start + between_at;
+    if (between_from != NULL && !receive_burst(opts, state, between_from, 0x09U, idle)) {
+        return -1;
     }
-    return n == 1 && kept[0].source_id == 123456U && kept[0].lat_e7 == -225000000 && kept[0].lon_e7 == -450000000 ? 1
-                                                                                                                  : -1;
+    if (revokes && state->dmr_data_air[lane] != DSD_POSITION_DMR_AIR_UNKNOWN) {
+        DSD_FPRINTF(stderr, "\nthe burst between left the header's identity %02X on lane %u\n",
+                    (unsigned)state->dmr_data_air[lane], (unsigned)lane);
+        return -2;
+    }
+    state->symbol_clock = start + block_at;
+    if (!receive_burst(opts, state, block_from, 0x07U, block)) {
+        return -1;
+    }
+    return feed_result(state);
 }
 
 /* The single-slot decoder's one lane carrying both slots (dsd_state::dmr_mono_rx_slot), driven at the header and
@@ -313,6 +363,7 @@ send_lane0_packet(dsd_opts* opts, dsd_state* state, uint8_t header_slot, uint8_t
     dmr_dheader(opts, state, hdr, bits, 1, 0);
     state->dmr_dm_sync_slot = block_slot;
     state->dmr_mono_rx_slot = (uint8_t)(DSD_DMR_MONO_RX_TS1 + block_slot - 1U);
+    state->symbol_clock += 288U; /* the header's slot's next burst: only the slot proof differs */
     dmr_block_assembler(opts, state, block, 12, 0x07, 3);
     dsd_position_fix kept[4];
     dsd_position_feed_meta meta;
@@ -331,12 +382,13 @@ voice_lc_header(uint8_t out[12], uint32_t source) {
     }
 }
 
-/* The CACH dibits (0-11) of a repeater burst on slot @p slot (0: TS1, 1: TS2): a TACT whose Hamming(7,4) check passes,
-   the rest of the CACH zero. */
+/* The CACH dibits (0-11) of a burst on channel @p slot (0: TS1, 1: TS2), the TACT's AT bit @p busy: a TACT whose
+   Hamming(7,4) check passes, the rest of the CACH zero. */
 static int
-put_cach(int dibits[144], unsigned slot) {
+put_cach_at(int dibits[144], unsigned slot, unsigned busy) {
     unsigned char tact[7] = {0};
     unsigned char check[7];
+    tact[0] = (unsigned char)(busy & 1U);
     tact[1] = (unsigned char)(slot & 1U);
     for (unsigned parity = 0; parity < 8U; parity++) {
         for (unsigned b = 0; b < 3U; b++) {
@@ -357,6 +409,12 @@ put_cach(int dibits[144], unsigned slot) {
     return 0;
 }
 
+/* A repeater burst's CACH on slot @p slot (put_cach_at(), AT clear). */
+static int
+put_cach(int dibits[144], unsigned slot) {
+    return put_cach_at(dibits, slot, 0U);
+}
+
 /* -fr -T on a voice channel the grant tuned: the single-slot decoder, trunking, the carrier's colour code already
    locked (slot types of colour code 1). */
 static void
@@ -370,17 +428,16 @@ trunked_mono_fixture(dsd_opts* opts, dsd_state* state) {
     state->dmr_color_code = 1;
 }
 
-/* A checked voice LC header of radio @p source's call on slot @p slot (0: TS1, 1: TS2) through the real dmr_data_sync()
-   the engine dispatches a standalone repeater burst to. 0 when the burst could not be built. */
+/* A repeater burst of data type @p type carrying @p bytes on slot @p slot (0: TS1, 1: TS2) through the real
+   dmr_data_sync() the engine dispatches a standalone repeater burst to, where frame sync found its sync word (24 symbols
+   on from where the reader left off). 0 when the burst could not be built. */
 static int
-send_trunked_header(dsd_state* state, dsd_opts* opts, unsigned slot, uint32_t source) {
-    uint8_t hdr[12];
-    voice_lc_header(hdr, source);
+send_bs_burst(dsd_state* state, dsd_opts* opts, unsigned slot, unsigned type, const uint8_t bytes[12]) {
     /* The burst's first 90 dibits as frame sync buffered them, then room for the dibits its tail is read past into. */
     static int payload[256];
     static int dibit_buf[256];
     int dibits[144];
-    if (!build_burst(DMR_BS_DATA_SYNC, 0x01U, hdr, dibits, 0) || !put_cach(dibits, slot)) {
+    if (!build_burst(DMR_BS_DATA_SYNC, type, bytes, dibits, 0) || !put_cach(dibits, slot)) {
         return 0;
     }
     for (size_t i = 0; i < 90U; i++) {
@@ -390,6 +447,7 @@ send_trunked_header(dsd_state* state, dsd_opts* opts, unsigned slot, uint32_t so
         g_live[i] = dibits[90U + i];
     }
     g_live_next = 0;
+    state->symbol_clock += 24U; /* the sync word frame sync read */
     state->dmr_payload_buf = payload;
     state->dmr_payload_p = payload + 90;
     state->dibit_buf = dibit_buf;
@@ -399,6 +457,14 @@ send_trunked_header(dsd_state* state, dsd_opts* opts, unsigned slot, uint32_t so
     dsd_rxid_note_sync(state, state->synctype);
     dmr_data_sync(opts, state);
     return 1;
+}
+
+/* A checked voice LC header of radio @p source's call on slot @p slot (0: TS1, 1: TS2), as send_bs_burst() sends it. */
+static int
+send_trunked_header(dsd_state* state, dsd_opts* opts, unsigned slot, uint32_t source) {
+    uint8_t hdr[12];
+    voice_lc_header(hdr, source);
+    return send_bs_burst(state, opts, slot, 0x01U, hdr);
 }
 
 /* Issue #637 with -fr -T: a header for one slot sets no lane proof, so it leaves the other slot's call alone. A TS1
@@ -541,6 +607,133 @@ send_trunked_mono_header_then_gps(dsd_opts* opts, dsd_state* state) {
     return kept[0].source_id == 0U ? 0 : -1;
 }
 
+/* A packet's bursts are consecutive on its slot (TS 102 361-4 6.5.0 for a UDT): a block joins its header only as the
+   slot's next burst, one TDMA frame (288 symbols) on, on the same carrier and symbol timeline, with the colour code the
+   header's slot type decoded. These run the single-slot reader on its own timing: after each burst it reads its live
+   half and skips the other slot and the next burst's CACH and first half (dmrMSData()), and frame sync reads the sync
+   word; nothing here sets the clock but what the reader read. */
+typedef struct {
+    const burst_source* from;
+    unsigned header_cc;  /* colour code of the header's slot type */
+    unsigned block_cc;   /* colour code of the block's slot type */
+    unsigned missed;     /* own-slot bursts the reader missed between the two (frame sync hunted a frame each) */
+    int new_epoch;       /* the symbol timeline restarted between them (a flush or an input switch) */
+    int new_carrier;     /* the carrier changed between them */
+    int tier1_duplicate; /* Tier I continuous mode: the header's copy fills the other slot the reader skips */
+    int want;
+    const char* tag;
+} reader_case;
+
+static int
+send_reader_packet(dsd_opts* opts, dsd_state* state, const reader_case* c) {
+    reset_state(state);
+    if (dsd_position_feed_start(state) != 0) {
+        return -1;
+    }
+    uint8_t hdr[12];
+    uint8_t block[12];
+    udt_header(hdr);
+    udt_block(block);
+    DSD_MEMSET(g_skip, 0, sizeof g_skip);
+    g_color_code = c->header_cc;
+    if (c->tier1_duplicate) {
+        /* TS 102 361-1 5.1.4.5: the same burst one burst later on channel 2, which the reader skips. The MS sends the
+           CACH too: AT busy, and TC naming the channel, channel 1 for the original and the continuation. */
+        int dup[144];
+        if (!build_burst(c->from->sync, 0x06U, hdr, dup, 0) || !put_cach_at(dup, 1U, 1U)) {
+            return -1;
+        }
+        DSD_MEMCPY(g_skip, dup, sizeof g_skip);
+        g_burst_cach_tc = 0;
+    }
+    const int sent = receive_burst(opts, state, c->from, 0x06U, hdr);
+    DSD_MEMSET(g_skip, 0, sizeof g_skip);
+    state->symbol_clock += (uint64_t)288U * (uint64_t)c->missed;
+    state->symbol_clock_epoch += c->new_epoch ? 1U : 0U;
+    state->carrier_seq += c->new_carrier ? 1U : 0U;
+    g_color_code = c->block_cc;
+    const int sent_block = sent && receive_burst(opts, state, c->from, 0x07U, block);
+    g_burst_cach_tc = -1;
+    g_color_code = 1U;
+    return sent_block ? feed_result(state) : -1;
+}
+
+/* A repeater's standalone bursts, each found by frame sync and read by dmr_data_sync() (the two-slot reader's buffered
+   hand-over, with voice on the companion slot, is DMR_BS_SYNC_TIMES's): a TS1 header, other traffic on TS2 one burst
+   (144 symbols) later, and the TS1 block one frame after the header joins it. Standalone repeater data stays on the
+   slot its CACH names, the single-slot decoder's (-fr, @p mono) included; only an LC folds onto lane 0. With
+   @p own_slot_idle an idle burst takes the header's next TS1 position instead, so the block a frame later joins
+   nothing. Returns feed_result(), -1 also when the TS2 burst left its CACH slot. */
+static int
+send_bs_packet(dsd_opts* opts, dsd_state* state, int mono, int own_slot_idle) {
+    reset_state(state);
+    if (dsd_position_feed_start(state) != 0) {
+        return -1;
+    }
+    opts->dmr_mono = mono;
+    opts->trunk_enable = 0;
+    state->dmr_stereo = 0;
+    state->dmr_confidence_locked = 1U;
+    state->dmr_confidence_color_code = 1U;
+    state->dmr_color_code = 1;
+    uint8_t hdr[12];
+    uint8_t block[12];
+    static const uint8_t idle[12] = {0};
+    udt_header(hdr);
+    udt_block(block);
+    int sent = send_bs_burst(state, opts, 0U, 0x06U, hdr) && send_bs_burst(state, opts, 1U, 0x09U, idle);
+    sent = sent && state->currentslot == 1;
+    if (own_slot_idle) {
+        sent = sent && send_bs_burst(state, opts, 0U, 0x09U, idle) && send_bs_burst(state, opts, 1U, 0x09U, idle);
+    }
+    sent = sent && send_bs_burst(state, opts, 0U, 0x07U, block);
+    opts->dmr_mono = 0;
+    state->dmr_stereo = 0;
+    return sent ? feed_result(state) : -1;
+}
+
+static int
+run_continuity_cases(dsd_opts* opts, dsd_state* state) {
+    static const reader_case cases[] = {
+        {&k_ms, 1U, 1U, 0U, 0, 0, 0, 1, "MS reader: the block after the other slot it skipped"},
+        {&k_ms, 1U, 1U, 0U, 0, 0, 1, 1, "Tier I continuous mode: the duplicate on the other slot is skipped"},
+        {&k_direct_ts2, 1U, 1U, 0U, 0, 0, 0, 1, "direct mode, explicit TS2 sync"},
+        {&k_ms, 1U, 1U, 1U, 0, 0, 0, 0, "MS reader: an own-slot burst missed between"},
+        {&k_ms, 1U, 1U, 0U, 1, 0, 0, 0, "MS reader: a new symbol timeline between"},
+        {&k_ms, 1U, 1U, 0U, 0, 1, 0, 0, "MS reader: a new carrier between"},
+        {&k_ms, 2U, 2U, 0U, 0, 0, 0, 1, "MS reader before the colour code locks: one colour code"},
+        {&k_ms, 1U, 2U, 0U, 0, 0, 0, 0, "MS reader before the colour code locks: the block of another colour code"},
+    };
+    int failed = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const int got = send_reader_packet(opts, state, &cases[i]);
+        if (got != cases[i].want) {
+            DSD_FPRINTF(stderr, "\n%s: got %d, want %d\n", cases[i].tag, got, cases[i].want);
+            failed = 1;
+        }
+    }
+
+    static const struct {
+        int mono;
+        int own_slot_idle;
+        int want;
+        const char* tag;
+    } bs[] = {
+        {0, 0, 1, "standalone repeater bursts: TS1 header, TS2 traffic, TS1 block"},
+        {1, 0, 1, "standalone repeater bursts with -fr (each on its CACH slot): TS1 header, TS2 traffic, TS1 block"},
+        {0, 1, 0, "standalone repeater bursts: an idle burst in the header's next TS1 position"},
+    };
+
+    for (size_t i = 0; i < sizeof bs / sizeof bs[0]; ++i) {
+        const int got = send_bs_packet(opts, state, bs[i].mono, bs[i].own_slot_idle);
+        if (got != bs[i].want) {
+            DSD_FPRINTF(stderr, "\n%s: got %d, want %d\n", bs[i].tag, got, bs[i].want);
+            failed = 1;
+        }
+    }
+    return failed;
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -563,26 +756,34 @@ main(void) {
         const burst_source* header;
         const burst_source* between;
         const burst_source* block;
-        int want;
         const char* tag;
+        unsigned between_at; /* symbols after the header: 288 its own slot's next burst, 144 the other slot's */
+        int want;
+        int revokes; /* the burst between is another sender kind's on the header's lane: send_packet() */
     } cases[] = {
-        {&k_direct_ts2, NULL, &k_direct_ts2, 1, "direct mode, header and block on slot 2"},
-        {&k_direct_ts1, NULL, &k_direct_ts1, 1, "direct mode, header and block on slot 1"},
-        {&k_direct_ts2, NULL, &k_direct_ts1, 0, "direct mode, header on slot 2, block on slot 1"},
-        {&k_direct_ts1, NULL, &k_direct_ts2, 0, "direct mode, header on slot 1, block on slot 2"},
-        {&k_direct_ts1, NULL, &k_ms, 0, "direct-mode header, repeater-mode (MS-sourced) block"},
-        {&k_ms, NULL, &k_direct_ts1, 0, "repeater-mode (MS-sourced) header, direct-mode block"},
-        {&k_ms, NULL, &k_ms, 1, "repeater-mode (MS-sourced) header and block"},
-        {&k_direct_ts1, &k_direct_ts1, &k_direct_ts1, 1, "direct mode, an idle burst of the same mode between"},
-        {&k_direct_ts1, &k_ms, &k_direct_ts1, 0, "direct mode, a repeater-mode burst between on its lane"},
-        {&k_ms, &k_direct_ts1, &k_ms, 0, "repeater mode, a direct-mode burst between on its lane"},
-        {&k_direct_ts2, &k_ms, &k_direct_ts2, 1, "direct mode slot 2, a repeater-mode burst on the other lane"},
-        {&k_direct_ts1, &k_ms_unreadable, &k_direct_ts1, 0, "direct mode, an unreadable repeater-mode burst between"},
+        {&k_direct_ts2, NULL, &k_direct_ts2, "direct mode, header and block on slot 2", 0U, 1, 0},
+        {&k_direct_ts1, NULL, &k_direct_ts1, "direct mode, header and block on slot 1", 0U, 1, 0},
+        {&k_direct_ts2, NULL, &k_direct_ts1, "direct mode, header on slot 2, block on slot 1", 0U, 0, 0},
+        {&k_direct_ts1, NULL, &k_direct_ts2, "direct mode, header on slot 1, block on slot 2", 0U, 0, 0},
+        {&k_direct_ts1, NULL, &k_ms, "direct-mode header, repeater-mode (MS-sourced) block", 0U, 0, 0},
+        {&k_ms, NULL, &k_direct_ts1, "repeater-mode (MS-sourced) header, direct-mode block", 0U, 0, 0},
+        {&k_ms, NULL, &k_ms, "repeater-mode (MS-sourced) header and block", 0U, 1, 0},
+        /* TS 102 361-4 6.5.0: all UDT blocks shall be transmitted consecutively. An idle burst in the slot's next
+           position after the header ends the UDT, so the block a frame later joins nothing (it was kept before). */
+        {&k_direct_ts1, &k_direct_ts1, &k_direct_ts1, "direct mode, an idle burst of the same mode between", 288U, 0,
+         0},
+        {&k_direct_ts1, &k_ms, &k_direct_ts1, "direct mode, a repeater-mode burst between on its lane", 288U, 0, 1},
+        {&k_ms, &k_direct_ts1, &k_ms, "repeater mode, a direct-mode burst between on its lane", 288U, 0, 1},
+        {&k_direct_ts2, &k_ms, &k_direct_ts2, "direct mode slot 2, a repeater-mode burst on the other lane", 144U, 1,
+         0},
+        {&k_direct_ts1, &k_ms_unreadable, &k_direct_ts1, "direct mode, an unreadable repeater-mode burst between", 288U,
+         0, 1},
     };
 
     int failed = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-        const int got = send_packet(&opts, &state, cases[i].header, cases[i].between, cases[i].block);
+        const int got = send_packet(&opts, &state, cases[i].header, cases[i].between, cases[i].between_at,
+                                    cases[i].revokes, cases[i].block);
         if (got != cases[i].want) {
             DSD_FPRINTF(stderr, "\n%s: got %d, want %d\n", cases[i].tag, got, cases[i].want);
             failed = 1;
@@ -603,6 +804,7 @@ main(void) {
             failed = 1;
         }
     }
+    failed |= run_continuity_cases(&opts, &state);
     const int trunked = send_trunked_mono_header_then_gps(&opts, &state);
     if (trunked != 1) {
         DSD_FPRINTF(stderr, "\n-fr -T, TS2 voice LC header then its embedded GPS on TS2: got %d, want 1\n", trunked);

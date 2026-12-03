@@ -618,6 +618,7 @@ test_udt_iso7_single_block_dispatches_text_event(void) {
     build_udt_iso7_block(block, "HELLO");
     reset_datacall_spy();
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_format[0] == 0);
     assert(state.data_header_blocks[0] == 1);
@@ -625,6 +626,7 @@ test_udt_iso7_single_block_dispatches_text_event(void) {
     assert(state.data_block_counter[0] == 1);
     state.data_block_crc_valid[0][0] = 1;
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07U, 3U);
 
     assert(g_datacall_calls == 1U);
@@ -656,6 +658,7 @@ run_udt_single_block_on_slot(uint8_t format, const uint8_t block[12], uint8_t sl
     build_udt_header(dheader, bits, format, 0x000111U, 0x000222U);
     reset_datacall_spy();
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_valid[state.currentslot] == 1);
     assert(state.data_block_counter[state.currentslot] == 1);
@@ -663,6 +666,7 @@ run_udt_single_block_on_slot(uint8_t format, const uint8_t block[12], uint8_t sl
 
     uint8_t mutable_block[12];
     DSD_MEMCPY(mutable_block, block, sizeof(mutable_block));
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0x07U, 3U);
 
     if (state_out != NULL) {
@@ -817,6 +821,7 @@ test_crc_valid_type1_pdu_dispatches_in_strict_mode(void) {
     g_decode_ip_last_len = 0;
     g_decode_ip_first_byte = 0;
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
 
     assert(g_decode_ip_calls == 1U);
@@ -850,6 +855,7 @@ run_type1_pdu_for_sap(uint8_t sap, const uint8_t block[12]) {
 
     uint8_t mutable_block[12];
     DSD_MEMCPY(mutable_block, block, sizeof(mutable_block));
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, mutable_block, (uint8_t)sizeof(mutable_block), 0x07, 1);
 }
 
@@ -914,6 +920,7 @@ run_type1_mnis_pdu_captured(const uint8_t pdu[24], uint8_t poc, const char* cap_
     if (dsd_test_capture_stderr_begin(&cap, cap_tag) != 0) {
         return 1;
     }
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, output_sz) != 0) {
         (void)remove(cap.path);
@@ -1167,6 +1174,7 @@ test_type1_mnis_short_pdu_length_underflow_guard(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_short_pdu") != 0) {
         return 1;
     }
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
@@ -1234,6 +1242,7 @@ test_type1_mnis_locn_length_is_not_offset_adjusted(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_locn_len") != 0) {
         return 1;
     }
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
@@ -1307,6 +1316,7 @@ test_type1_mnis_notice_labels_match_observation(void) {
     if (dsd_test_capture_stderr_begin(&cap, "dmr_mnis_labels") != 0) {
         return 1;
     }
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0) {
         (void)remove(cap.path);
@@ -1433,6 +1443,7 @@ test_type1_encrypted_notice_reports_missing_key(void) {
     state.payload_keyid = 0x42;
     reset_datacall_spy();
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
 
     assert(g_decode_ip_calls == 0U);
@@ -1460,6 +1471,7 @@ test_type2_rejects_out_of_bounds_aggregate_length(void) {
     state.data_block_counter[0] = 9;
     state.data_block_crc_valid[0][0] = 1;
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 2);
 
     assert(state.data_block_counter[0] == 1);
@@ -1492,9 +1504,10 @@ test_data_header_prints_fsn_and_final_flag(void) {
     set_bits(bits, 8, 4U, 4); // SAP=4, IP based
     set_bits(bits, 16, 0x000123U, 24);
     set_bits(bits, 40, 0x000456U, 24);
-    set_bits(bits, 64, 1U, 1); // final-fragment flag
-    set_bits(bits, 65, 3U, 7); // blocks to follow
-    set_bits(bits, 76, 9U, 4); // fragment sequence number
+    set_bits(bits, 64, 1U, 1);  // final-fragment flag
+    set_bits(bits, 65, 3U, 7);  // blocks to follow
+    set_bits(bits, 76, 9U, 4);  // fragment sequence number
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
 
     DSD_MEMSET(bits, 0, sizeof(bits));
@@ -1507,6 +1520,7 @@ test_data_header_prints_fsn_and_final_flag(void) {
     set_bits(bits, 72, 1U, 1);  // send-sequence flag
     set_bits(bits, 73, 5U, 3);  // send-sequence number
     set_bits(bits, 76, 10U, 4); // fragment sequence number
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
 
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, sizeof(output)) != 0) {
@@ -1547,7 +1561,8 @@ test_data_header_labels_proprietary_packet_data_sap(void) {
     set_bits(bits, 8, 9U, 4); // SAP=9, proprietary packet data
     set_bits(bits, 16, 0x000123U, 24);
     set_bits(bits, 40, 0x000456U, 24);
-    set_bits(bits, 65, 1U, 7); // blocks to follow
+    set_bits(bits, 65, 1U, 7);  // blocks to follow
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
 
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, sizeof(output)) != 0) {
@@ -1597,6 +1612,7 @@ test_data_headers_clear_the_vendor_late_entry_mode(void) {
     set_bits(bits, 17, 1U, 3);    // ALG 1
     set_bits(bits, 20, 1U, 4);    // encrypted
     set_bits(bits, 24, 0x5AU, 8); // KEY ID
+    state.symbol_clock += 288U;   // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     rc |= expect_mode("proprietary header clears the slot's vendor mode", state.dmr_le_vendor[1], LE_VENDOR_NONE);
     rc |= expect_mode("proprietary header keeps the other slot's mode", state.dmr_le_vendor[0], LE_VENDOR_KIRISUN_ENC);
@@ -1609,6 +1625,7 @@ test_data_headers_clear_the_vendor_late_entry_mode(void) {
     set_bits(bits, 16, 0x000123U, 24);
     set_bits(bits, 40, 0x000456U, 24);
     set_bits(bits, 65, 1U, 7);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     rc |= expect_mode("data header clears the slot's vendor mode", state.dmr_le_vendor[0], LE_VENDOR_NONE);
     return rc;
@@ -1675,6 +1692,7 @@ run_dmr_data_header_scan_activity_case(const char* tag, uint8_t dpf, uint8_t gi,
     set_bits(bits, 40, source, 24);
     set_bits(bits, 65, 2U, 7); // blocks to follow
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, crc_correct, /*IrrecoverableErrors=*/0);
 
     int rc = 0;
@@ -1745,6 +1763,7 @@ test_irrecoverable_header_resets_data_state(void) {
     state.data_header_bit_padding[1] = 23U;
     DSD_SNPRINTF(state.dmr_lrrp_gps[1], sizeof(state.dmr_lrrp_gps[1]), "%s", "stale gps");
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/0, /*IrrecoverableErrors=*/1);
 
     assert(state.data_header_valid[1] == 0);
@@ -1804,6 +1823,7 @@ check_response_header_event(uint8_t r_class, uint8_t r_type, uint8_t status, con
     if (dsd_test_capture_stderr_begin(&cap, "dmr_header_response_event") != 0) {
         return 1;
     }
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, sizeof(output)) != 0) {
         (void)remove(cap.path);
@@ -1877,10 +1897,12 @@ test_response_header_event_acceptance_gates(void) {
     opts.aggressive_framesync = 1;
 
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/0, /*IrrecoverableErrors=*/0);
     assert(g_datacall_calls == 0U);
 
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/1);
     assert(g_datacall_calls == 0U);
 
@@ -1889,6 +1911,7 @@ test_response_header_event_acceptance_gates(void) {
     state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
     opts.aggressive_framesync = 0;
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/0, /*IrrecoverableErrors=*/0);
     assert(g_datacall_calls == 1U);
     assert(g_datacall_last_category == DSD_EVENT_CATEGORY_CONTROL);
@@ -1900,6 +1923,7 @@ test_response_header_event_acceptance_gates(void) {
     opts.aggressive_framesync = 1;
     opts.dmr_crc_relaxed_default = 1;
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/0, /*IrrecoverableErrors=*/0);
     assert(g_datacall_calls == 1U);
     assert(g_datacall_last_category == DSD_EVENT_CATEGORY_CONTROL);
@@ -1943,6 +1967,7 @@ run_sack_response_with_data_block(uint8_t sap, const uint8_t flags[8], const cha
     state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
     set_sack_response_header_bits(bits, sap, 1U);
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     if (state.data_header_format[0] != 1U || state.data_header_sap[0] != sap || state.data_header_blocks[0] != 1U
         || state.data_header_valid[0] != 1U) {
@@ -1959,6 +1984,7 @@ run_sack_response_with_data_block(uint8_t sap, const uint8_t flags[8], const cha
     }
     // C_RDATA is rate 1/2 coded data (TS 102 361-3 5.4.1.3, table 5.6): a block of any other data type (or a
     // placeholder 0) is not the response's and ends it.
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
     if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, output, output_sz) != 0) {
         (void)remove(cap.path);
@@ -2036,6 +2062,7 @@ test_response_header_blocks_to_follow_sets_block_count(void) {
     state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
     set_sack_response_header_bits(bits, 3U, 2U);
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_blocks[0] == 2U);
     assert(state.data_header_valid[0] == 1U);
@@ -2046,6 +2073,7 @@ test_response_header_blocks_to_follow_sets_block_count(void) {
     state.lastsynctype = DSD_SYNC_DMR_BS_DATA_POS;
     set_response_header_bits(bits);
     reset_datacall_spy();
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(g_datacall_calls == 1U);
     assert(state.data_header_valid[0] == 0U);
@@ -2074,6 +2102,7 @@ test_short_data_defined_sets_blocks_and_confirmed_flag(void) {
     set_bits(bits, 64, 18U, 6); // DD format UTF-8
     set_bits(bits, 72, 7U, 8);  // pad bits
 
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
 
     assert(state.data_header_format[0] == 13);
@@ -2105,6 +2134,7 @@ test_short_data_raw_padding_and_packet_poc_isolation(void) {
     set_bits(bits, 8, 10U, 4);
     set_bits(bits, 12, 3U, 4); // appended blocks, not POC
     set_bits(bits, 72, 11U, 8);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_blocks[0] == 3U);
     assert(state.data_header_bit_padding[0] == 11U);
@@ -2115,24 +2145,26 @@ test_short_data_raw_padding_and_packet_poc_isolation(void) {
     set_bits(bits, 4, 2U, 4);  // DPF=2 packet data
     set_bits(bits, 12, 9U, 4); // POC
     set_bits(bits, 65, 1U, 7);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_block_poc[0] == 9U);
     assert(state.data_header_dd_format[0] == 0U);
     assert(state.data_header_bit_padding[0] == 0U);
 
     DSD_MEMSET(bits, 0, sizeof(bits));
-    set_bits(bits, 4, 3U, 4);  // DPF=3 packet data
-    set_bits(bits, 8, 4U, 4);  // SAP=4, IP based: it may take a proprietary header (TS 102 361-3 5.4.1)
-    set_bits(bits, 12, 6U, 4); // POC
-    set_bits(bits, 65, 2U, 7); // BF 2: the proprietary header and one block
+    set_bits(bits, 4, 3U, 4);   // DPF=3 packet data
+    set_bits(bits, 8, 4U, 4);   // SAP=4, IP based: it may take a proprietary header (TS 102 361-3 5.4.1)
+    set_bits(bits, 12, 6U, 4);  // POC
+    set_bits(bits, 65, 2U, 7);  // BF 2: the proprietary header and one block
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_block_poc[0] == 6U);
 
-    // The proprietary header is admitted (one burst on, TS 102 361-1 4.2) and keeps the packet's POC.
-    state.symbol_clock += 288U;
+    // The proprietary header is admitted and keeps the packet's POC.
     DSD_MEMSET(bits, 0, sizeof(bits));
     set_bits(bits, 4, 15U, 4); // DPF=15 proprietary extension
     set_bits(bits, 8, 0x77U, 8);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_valid[0] == 1U);
     assert(state.data_block_poc[0] == 6U);
@@ -2140,6 +2172,7 @@ test_short_data_raw_padding_and_packet_poc_isolation(void) {
     DSD_MEMSET(bits, 0, sizeof(bits));
     set_bits(bits, 4, 14U, 4); // A new non-proprietary header must not inherit packet POC.
     set_bits(bits, 12, 1U, 4);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_block_poc[0] == 0U);
 }
@@ -2164,6 +2197,7 @@ test_motorola_encryption_header_updates_payload_state(void) {
     set_bits(bits, 20, 1U, 4);           // encrypted
     set_bits(bits, 24, 0x42U, 8);        // key id
     set_bits(bits, 48, 0x11223344U, 32); // MI(32)
+    state.symbol_clock += 288U;          // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.dmr_so == 0x100);
     assert(state.payload_algid == 4);
@@ -2182,6 +2216,7 @@ test_motorola_encryption_header_updates_payload_state(void) {
     set_bits(bits, 20, 1U, 4);
     set_bits(bits, 24, 0x24U, 8);
     set_bits(bits, 48, 0x55667788U, 32);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.dmr_soR == 0x100);
     assert(state.payload_algidR == 5);
@@ -2218,6 +2253,7 @@ run_type1_length_case(uint8_t sap, uint8_t width, uint8_t blocks, uint8_t poc, u
         uint8_t block[24];
         DSD_MEMSET(block, 0x5A, sizeof(block));
         block[0] = (uint8_t)(0x40U + b);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         // The data type of a block this wide (a confirmed block loses its DBSN/CRC9 octets): rate 1/2, 3/4 or 1.
         const uint8_t databurst = (width <= 12U) ? 0x07U : (width <= 18U) ? 0x08U : 0x0AU;
         dmr_block_assembler(&opts, &state, block, width, databurst, 1);
@@ -2299,9 +2335,11 @@ test_fresh_header_drops_interrupted_packet_state(void) {
         DSD_MEMSET(&state, 0, sizeof(state));
         state.currentslot = slot;
         build_data_header_bits(bits, 3U, 3U, 3U, 0U);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         rc |= (state.data_conf_data[slot] != 1U);
         build_data_header_bits(bits, 2U, 3U, 1U, 0U);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         if (state.data_conf_data[slot] != 0U || state.data_header_valid[slot] != 1U) {
             DSD_FPRINTF(stderr, "slot %u: unconfirmed header after a cut-off confirmed one kept confirmed mode\n",
@@ -2315,14 +2353,17 @@ test_fresh_header_drops_interrupted_packet_state(void) {
         DSD_MEMSET(&state, 0, sizeof(state));
         state.currentslot = slot;
         build_data_header_bits(bits, 2U, 9U, 3U, 0U);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         DSD_MEMSET(bits, 0, sizeof(bits));
         set_bits(bits, 0, 1U, 4);
         set_bits(bits, 4, 15U, 4);
         set_bits(bits, 8, 0x10U, 8);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         rc |= (state.data_p_head[slot] != 1U);
         build_data_header_bits(bits, 3U, 4U, 1U, 0U);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         if (state.data_p_head[slot] != 0U || state.data_conf_data[slot] != 1U) {
             DSD_FPRINTF(stderr, "slot %u: confirmed header after a cut-off MNIS packet kept its P_HEAD flag\n",
@@ -2334,11 +2375,13 @@ test_fresh_header_drops_interrupted_packet_state(void) {
         DSD_MEMSET(&state, 0, sizeof(state));
         state.currentslot = slot;
         build_data_header_bits(bits, 3U, 4U, 3U, 0U);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         DSD_MEMSET(bits, 0, sizeof(bits));
         set_bits(bits, 0, 4U, 4);
         set_bits(bits, 4, 15U, 4);
         set_bits(bits, 8, 0x10U, 8);
+        state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
         dmr_dheader(&opts, &state, dheader, bits, 1, 0);
         if (state.data_conf_data[slot] != 1U || state.data_header_valid[slot] != 1U) {
             DSD_FPRINTF(stderr, "slot %u: proprietary header dropped the standard header's state\n", (unsigned)slot);
@@ -2382,11 +2425,13 @@ test_header_only_formats_disarm_the_assembler(void) {
             state.event_history_s = history;
             state.currentslot = slot;
             build_data_header_bits(bits, 2U, 3U, 3U, 0U);
+            state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
             dmr_dheader(&opts, &state, dheader, bits, 1, 0);
             build_data_header_bits(bits, cases[i].dpf, 3U, cases[i].blocks, 0U);
             if (cases[i].dpf == 1U) {
                 set_response_header_bits(bits);
             }
+            state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
             dmr_dheader(&opts, &state, dheader, bits, 1, 0);
             if (state.data_header_valid[slot] != 0U) {
                 DSD_FPRINTF(stderr, "%s slot %u: header left the assembler armed\n", cases[i].tag, (unsigned)slot);
@@ -2396,6 +2441,7 @@ test_header_only_formats_disarm_the_assembler(void) {
             uint8_t block[12];
             DSD_MEMSET(block, 0x00, sizeof(block));
             append_type1_crc32(block, sizeof(block));
+            state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
             dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0x07, 1);
             if (g_udp_comp_calls != 0U || g_decode_ip_calls != 0U || g_sd_pdu_calls != 0U) {
                 DSD_FPRINTF(stderr, "%s slot %u: stray block was dispatched\n", cases[i].tag, (unsigned)slot);
@@ -2408,10 +2454,12 @@ test_header_only_formats_disarm_the_assembler(void) {
     DSD_MEMSET(&state, 0, sizeof(state));
     state.currentslot = 0;
     build_data_header_bits(bits, 14U, 10U, 2U, 0U);
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, 1, 0);
     rc |= (state.data_header_valid[0] != 1U || state.data_header_blocks[0] != 2U);
     build_data_header_bits(bits, 13U, 10U, 1U, 0U);
-    set_bits(bits, 1, 1U, 1); // A: confirmed
+    set_bits(bits, 1, 1U, 1);   // A: confirmed
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, 1, 0);
     rc |= (state.data_header_valid[0] != 1U || state.data_conf_data[0] != 1U);
     return rc;
@@ -2532,6 +2580,7 @@ main(int argc, char** argv) {
     DSD_MEMSET(&state, 0, sizeof(state));
     state.currentslot = 0;
     opts.aggressive_framesync = 0;
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/0, /*IrrecoverableErrors=*/0);
 
     assert(state.data_header_format[state.currentslot] == 2); // DPF accepted
@@ -2550,7 +2599,8 @@ main(int argc, char** argv) {
     set_bits(bits, 12, 0x5U, 4); // UDT format=NMEA LOCN
     set_bits(bits, 16, 0x123456U, 24);
     set_bits(bits, 40, 0x654321U, 24);
-    set_bits(bits, 70, 2U, 2); // UAB encoded value 2 -> decoded count 3
+    set_bits(bits, 70, 2U, 2);  // UAB encoded value 2 -> decoded count 3
+    state.symbol_clock += 288U; // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.data_header_format[0] == 0);
     assert(state.data_header_valid[0] == 1);
@@ -2567,6 +2617,7 @@ main(int argc, char** argv) {
     set_bits(bits, 8, 0x77U, 8);         // p_mfid=Vertex
     set_bits(bits, 16, 0x5AU, 8);        // key id
     set_bits(bits, 48, 0xA1B2C3D4U, 32); // MI(32)
+    state.symbol_clock += 288U;          // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.payload_algid == 0x07);
     assert(state.payload_keyid == 0x5A);
@@ -2584,6 +2635,7 @@ main(int argc, char** argv) {
     set_bits(bits, 8, 0x77U, 8);         // p_mfid=Vertex
     set_bits(bits, 16, 0x33U, 8);        // key id
     set_bits(bits, 48, 0x01020304U, 32); // MI(32)
+    state.symbol_clock += 288U;          // each burst is the slot's next, a TDMA frame on
     dmr_dheader(&opts, &state, dheader, bits, /*CRCCorrect=*/1, /*IrrecoverableErrors=*/0);
     assert(state.payload_algidR == 0x07);
     assert(state.payload_keyidR == 0x33);

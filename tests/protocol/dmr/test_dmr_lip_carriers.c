@@ -133,7 +133,9 @@ send_udt(dsd_opts* opts, dsd_state* state, int corrupt) {
     block[10] = (uint8_t)(crc >> 8);
     block[11] = (uint8_t)(crc ^ (corrupt ? 1U : 0U));
     dsd_unpack_bytes_to_bits(hdr, sizeof hdr, bits, sizeof bits, sizeof hdr);
+    state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
     dmr_dheader(opts, state, hdr, bits, 1, 0);
+    state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
     dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 }
 
@@ -352,7 +354,9 @@ send_udt_report(dsd_opts* opts, dsd_state* state, uint32_t source, int unsupport
     block[10] = (uint8_t)(crc >> 8);
     block[11] = (uint8_t)crc;
     dsd_unpack_bytes_to_bits(hdr, sizeof hdr, bits, sizeof bits, sizeof hdr);
+    state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
     dmr_dheader(opts, state, hdr, bits, 1, 0);
+    state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
     dmr_block_assembler(opts, state, block, 12, 0x07, 3);
 }
 
@@ -709,8 +713,10 @@ send_udt_nmea_padded(dsd_opts* opts, dsd_state* state, int header_crc_ok, int q,
     }
     uint8_t hdr_bits[96];
     dsd_unpack_bytes_to_bits(hdr, sizeof hdr, hdr_bits, sizeof hdr_bits, sizeof hdr);
+    state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
     dmr_dheader(opts, state, hdr, hdr_bits, header_crc_ok ? 1U : 0U, 0);
     for (unsigned b = 0; b < blocks; ++b) {
+        state->symbol_clock += 288U; // the slot's next burst, a TDMA frame on
         dmr_block_assembler(opts, state, packed + ((size_t)b * 12U), 12, 0x07, 3);
     }
 }

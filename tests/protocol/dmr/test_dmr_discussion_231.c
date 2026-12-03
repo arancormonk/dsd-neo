@@ -148,6 +148,9 @@ test_capture_blocks_through_live_decoder(void) {
     state.data_header_valid[0] = 1U;
     // The reception the header was heard on, which its blocks must share (issue #800).
     dsd_position_origin_capture(NULL, &state, &state.dmr_data_origin[0]);
+    // The header was the slot's burst before the first block (dsd_state::dmr_data_clock); each block is the slot's next
+    // burst, a TDMA frame (288 symbols) after the last.
+    state.dmr_data_clock[0] = state.symbol_clock;
     state.data_header_format[0] = 13U;
     state.data_header_sap[0] = 10U;
     state.data_header_blocks[0] = 5U;
@@ -161,6 +164,7 @@ test_capture_blocks_through_live_decoder(void) {
 
     for (size_t block = 0U; block < 5U; block++) {
         build_info_bits(k_blocks[block].dibits, info);
+        state.symbol_clock += 288U;
         dmr_data_burst_handler(&opts, &state, info, 0x08U, k_blocks[block].reliability);
         assert(state.data_block_crc_valid[0][block + 1U] == 1U);
         if (block < 4U) {

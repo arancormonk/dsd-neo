@@ -997,6 +997,160 @@ case_sack_two_pdus_after_ext(void) {
     return test_sack_two_rdata_pdus(1);
 }
 
+/* ---- D4: a packet's bursts are consecutive on its slot ---- */
+
+/* An idle burst on the slot (data type 9), one frame after the slot's last. */
+static void
+send_idle(const rig* r) {
+    uint8_t info[196] = {0};
+    r->state->symbol_clock += NEXT_BURST;
+    dmr_data_burst_handler(r->opts, r->state, info, 0x09, NULL);
+}
+
+/* How a two-block unconfirmed packet is interrupted between its blocks. */
+enum gap_kind {
+    GAP_NONE,    /* control: the second block is the slot's next burst */
+    GAP_MISSED,  /* a burst the decoder never saw: the second block comes a frame late */
+    GAP_IDLE,    /* an idle burst on the slot between them */
+    GAP_EPOCH,   /* the symbol timeline restarted (a flush, an input switch) */
+    GAP_CARRIER, /* the receiver changed carrier */
+    GAP_EARLY,   /* the second block half a frame early: the other slot's burst */
+};
+
+/* TS 102 361-1 5.1.3.1 and TS 102 361-3 5.3.3 send a packet's header and blocks as one run on its slot. A block that is
+   not the slot's next burst after the packet's last is not shown to be this packet's (its own header may have been
+   missed, as between two back-to-back packets): the packet is dropped, under -F too. */
+static int
+test_type1_gap(enum gap_kind gap) {
+    rig r = rig_new(1);
+    uint64_t before = mark(&r);
+    // DPF 2, SAP 0, to 42 from 24, F 1, BF 2.
+    static const uint8_t hdr[12] = {0x02, 0x00, 0, 0, 42, 0, 0, 24, 0x82, 0, 0, 0};
+    uint8_t pdu[24];
+    for (size_t i = 0; i < sizeof pdu; ++i) {
+        pdu[i] = (uint8_t)(0x60U + i);
+    }
+    crc32(pdu, sizeof pdu);
+
+    header(&r, hdr);
+    send_r12_unconfirmed(&r, pdu);
+    switch (gap) {
+        case GAP_MISSED: r.state->symbol_clock += NEXT_BURST; break;
+        case GAP_IDLE: send_idle(&r); break;
+        case GAP_EPOCH: r.state->symbol_clock_epoch++; break;
+        case GAP_CARRIER: r.state->carrier_seq++; break;
+        case GAP_EARLY: r.state->symbol_clock -= NEXT_BURST / 2U; break;
+        case GAP_NONE:
+        default: break;
+    }
+    send_r12_unconfirmed(&r, pdu + 12);
+
+    const notice_count all = notices(&r, 0, before, NULL);
+    const int ok =
+        gap == GAP_NONE ? (all.rows == 1 && all.failed == 0) : (all.rows == 0 && r.state->data_header_valid[0] == 0U);
+    char what[96];
+    DSD_SNPRINTF(what, sizeof what, "type-1 packet, interruption %d: unexpected notices", (int)gap);
+    const int rc = verdict(&r, before, ok, what);
+    rig_free(&r);
+    return rc;
+}
+
+/* A proprietary header joins too only as the slot's next burst after its standard header: one a frame late is refused
+   and ends the packet. */
+static int
+test_late_extension(void) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    header(&r, k_captured_hdr);
+    r.state->symbol_clock += NEXT_BURST;
+    header(&r, k_captured_ext);
+    const int refused = r.state->data_header_valid[0] == 0U && r.state->data_p_head[0] == 0U;
+    send_captured_blocks(&r, 0);
+    const int ok = refused && notices(&r, 0, before, NULL).rows == 0;
+    const int rc = verdict(&r, before, ok, "MNIS header a frame late: expected it refused");
+    rig_free(&r);
+    return rc;
+}
+
+/* A UDT's appended blocks are transmitted consecutively (TS 102 361-4 6.5.0): a burst missed between its header and its
+   block ends it. */
+static int
+test_udt_gap(void) {
+    rig r = rig_new(0);
+    uint64_t before = mark(&r);
+    uint8_t block[12];
+    udt_hello_block(block);
+    header(&r, k_udt_header);
+    r.state->symbol_clock += NEXT_BURST;
+    send_r12_unconfirmed(&r, block);
+    const int ok = notices(&r, 0, before, NULL).rows == 0 && r.state->data_header_valid[0] == 0U;
+    const int rc = verdict(&r, before, ok, "UDT block a frame late: expected nothing published");
+    rig_free(&r);
+    return rc;
+}
+
+/* The slot's next burst is 288 symbols on, give or take 12 for grid slips: a block 276 or 300 symbols after its header
+   joins, one 275 or 301 symbols after it does not (same carrier, timeline and colour code). */
+static int
+test_next_burst_window_edges(void) {
+    static const struct {
+        unsigned since;
+        int joins;
+    } edges[] = {{276U, 1}, {300U, 1}, {275U, 0}, {301U, 0}};
+
+    // DPF 2, SAP 0, to 42 from 24, F 1, BF 1.
+    static const uint8_t hdr[12] = {0x02, 0x00, 0, 0, 42, 0, 0, 24, 0x81, 0, 0, 0};
+    uint8_t block[12] = {0x51, 0x52, 0x53};
+    crc32(block, sizeof block);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof edges / sizeof edges[0]; ++i) {
+        rig r = rig_new(0);
+        const uint64_t before = mark(&r);
+        header(&r, hdr);
+        // send_r12_unconfirmed() moves the clock one frame on; the block lands `since` symbols after the header.
+        r.state->symbol_clock = r.state->symbol_clock + edges[i].since - NEXT_BURST;
+        send_r12_unconfirmed(&r, block);
+        const notice_count all = notices(&r, 0, before, NULL);
+        const int ok = edges[i].joins ? (all.rows == 1 && all.failed == 0) : all.rows == 0;
+        char what[96];
+        DSD_SNPRINTF(what, sizeof what, "block %u symbols after its header: expected it %s", edges[i].since,
+                     edges[i].joins ? "to join" : "refused");
+        rc |= verdict(&r, before, ok, what);
+        rig_free(&r);
+    }
+    return rc;
+}
+
+static int
+case_gap_none(void) {
+    return test_type1_gap(GAP_NONE);
+}
+
+static int
+case_gap_missed(void) {
+    return test_type1_gap(GAP_MISSED);
+}
+
+static int
+case_gap_idle(void) {
+    return test_type1_gap(GAP_IDLE);
+}
+
+static int
+case_gap_epoch(void) {
+    return test_type1_gap(GAP_EPOCH);
+}
+
+static int
+case_gap_carrier(void) {
+    return test_type1_gap(GAP_CARRIER);
+}
+
+static int
+case_gap_early(void) {
+    return test_type1_gap(GAP_EARLY);
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -1037,6 +1191,15 @@ main(void) {
         {"encryption then MNIS header", test_encryption_then_mnis},
         {"MNIS needs an admitted MNIS header", test_mnis_needs_admitted_header},
         {"DD_HEAD keeps its encoding across a P_HEAD", test_short_data_keeps_encoding_across_extension},
+        {"type-1 packet, consecutive blocks", case_gap_none},
+        {"type-1 packet, a burst missed between blocks", case_gap_missed},
+        {"type-1 packet, an idle burst between blocks", case_gap_idle},
+        {"type-1 packet, a new symbol timeline between blocks", case_gap_epoch},
+        {"type-1 packet, a new carrier between blocks", case_gap_carrier},
+        {"type-1 packet, a block half a frame early", case_gap_early},
+        {"next-burst window edges (276/300 join, 275/301 refused)", test_next_burst_window_edges},
+        {"MNIS header a frame late", test_late_extension},
+        {"UDT block a frame late", test_udt_gap},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
