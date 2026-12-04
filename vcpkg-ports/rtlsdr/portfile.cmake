@@ -31,7 +31,7 @@ set(DSD_NEO_PATCH_SERIES
     0008-librtlsdr-repeat-a-refused-tuner-power-down.patch
 )
 set(DSD_NEO_PATCH_SERIES_SHA256
-    5f601ea2f6f4a8b119285597dcb45e5141cee659f46b9b2f515e0d059f8ad62b
+    ba2e1f46de973dd2c6852728b95c71ee0e59503fd44b3f596d84911d217fe215
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

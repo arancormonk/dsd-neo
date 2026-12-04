@@ -18,8 +18,9 @@ ends the loop. A refused enable may still have been applied (only its
 status lost), so after the last one the exit runs all the same unless the
 device wedged. The enable's failure (-1) then stays the result unless the
 tuner confirms its standby: the R82xx exit reports every write it made,
-the E4000's always returns 0, so an E4000 whose last enable was refused
-is still reported. The repeater's disable and the demodulator's power-off
+but makes none, and returns 0, for a tuner whose init never completed
+(an open goes on after a failed tuner init), and the E4000's always
+returns 0, so in both cases a last refused enable is still reported. The repeater's disable and the demodulator's power-off
 follow as before. When the last attempt failed and the device is not
 wedged once the power-off has been written, one line on stderr says so
 ("rtlsdr: tuner power-down incomplete (rc=N)": -1 for a refused enable,
@@ -37,10 +38,10 @@ Applies on top of
 0007-librtlsdr-record-an-r82xx-register-once-written.patch.
 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 395262517..37f38a332 100644
+index 395262517..aaf984aa8 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
-@@ -945,22 +945,69 @@ void rtlsdr_init_baseband(rtlsdr_dev_t *dev)
+@@ -945,22 +945,72 @@ void rtlsdr_init_baseband(rtlsdr_dev_t *dev)
  	rtlsdr_demod_write_reg(dev, 0, 0x0d, 0x83, 1);
  }
  
@@ -90,8 +91,11 @@ index 395262517..37f38a332 100644
 +			if (r < 0) {
 +				/* the enable's failure stands unless the tuner
 +				 * confirms its standby: the R82xx exit reports
-+				 * every write, the E4000's always returns 0 */
-+				r = (exit_r < 0 || dev->tuner_type == RTLSDR_TUNER_E4000) ? -1 : 0;
++				 * every write, but writes nothing (and returns 0)
++				 * when its init never completed; the E4000's
++				 * always returns 0 */
++				r = (exit_r < 0 || dev->tuner_type == RTLSDR_TUNER_E4000 ||
++				     !dev->r82xx_p.init_done) ? -1 : 0;
 +				break;
 +			}
 +			r = exit_r;

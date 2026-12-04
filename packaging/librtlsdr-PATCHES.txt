@@ -21,7 +21,8 @@ project:
 - 0007-librtlsdr-record-an-r82xx-register-once-written.patch: the R82xx tuner
   driver records a register in its cache only once the tuner took the write,
   and always sends the next write of a register whose write failed, so a
-  failed write is not skipped when it is repeated or undone.
+  failed write is not skipped when it is repeated or undone; a band switch's
+  input is recorded once the switch went through.
 - 0008-librtlsdr-repeat-a-refused-tuner-power-down.patch: the close checks the
   first write of its power-down, which the dongle can refuse right after a
   stream, and tries the tuner's power-down up to three times (the R820T, R828D

@@ -37,6 +37,9 @@
 #define HF 1
 #define VHF 2
 #define UHF 3
+/* priv->input after a switch whose writes failed: no input matches it, so
+ * the next tune switches again */
+#define INPUT_UNKNOWN 0xff
 
 /*
  * Static constants
@@ -711,12 +714,12 @@ static int r82xx_sysfreq_sel(struct r82xx_priv *priv, uint32_t freq,
 	if (rc < 0)
 		return rc;
 
-	priv->input = air_cable1_in;
-
 	/* Air-IN only for Astrometa */
+	priv->input = INPUT_UNKNOWN;
 	rc = r82xx_write_reg_mask(priv, 0x05, air_cable1_in, 0x60);
 	if (rc < 0)
 		return rc;
+	priv->input = air_cable1_in;
 	rc = r82xx_write_reg_mask(priv, 0x06, cable2_in, 0x08);
 	if (rc < 0)
 		return rc;
@@ -1211,7 +1214,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		/* switch between tuner inputs on the RTL-SDR Blog V4 */
 		if (band != priv->input) {
-			priv->input = band;
+			/* known again only once every write of the switch went through */
+			priv->input = INPUT_UNKNOWN;
 
 			/* activate cable 2 (HF input) */
 			cable_2_in = (band == HF) ? 0x08 : 0x00;
@@ -1239,6 +1243,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 			if (rc < 0)
 				goto err;
+
+			priv->input = band;
 		}
 	}
 	else if (is_rtlsdr_blog_v4l)
@@ -1263,7 +1269,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		/* switch between tuner inputs on the RTL-SDR Blog V4L */
 		if (band != priv->input) {
-			priv->input = band;
+			/* known again only once every write of the switch went through */
+			priv->input = INPUT_UNKNOWN;
 
 			cable_1_in = (band == HF) ? 0x40 : 0x00;
 
@@ -1285,6 +1292,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 			if (rc < 0)
 				goto err;
+
+			priv->input = band;
 		}
 	}
 	else /* Standard R828D dongle*/
@@ -1297,8 +1306,10 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		if ((priv->cfg->rafael_chip == CHIP_R828D) &&
 			(air_cable1_in != priv->input)) {
-			priv->input = air_cable1_in;
+			priv->input = INPUT_UNKNOWN;
 			rc = r82xx_write_reg_mask(priv, 0x05, air_cable1_in, 0x60);
+			if (rc >= 0)
+				priv->input = air_cable1_in;
 		}
 	}
 

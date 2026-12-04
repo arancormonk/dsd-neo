@@ -748,7 +748,7 @@
       "review_date": "2026-12-02",
       "notice_sha256": {
         "android/third_party/librtlsdr/COPYING": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
-        "packaging/librtlsdr-PATCHES.txt": "ad46c57cc143a8e951bea10ac74ff9f191da57e447cca0a3ec3658c57da8134b",
+        "packaging/librtlsdr-PATCHES.txt": "f988a876b40118e322716c8808b40f44491d63cadba1cde06df12cfb6fad8ef9",
         "LICENSES/librtlsdr-NOTICES.txt": "e78e85b444c0528624bccf368480145f432e26da649e0d584132ceb0f167863f"
       },
       "windows_release": {
