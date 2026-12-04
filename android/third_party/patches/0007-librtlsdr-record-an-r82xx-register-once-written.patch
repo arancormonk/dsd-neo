@@ -25,15 +25,24 @@ registers that are only ever written masked (the gain and the input in
 
 The input a band switch selects (priv->input: the R828D's cable 1 and
 air-in, the Blog V4 and V4L bands, and the one the init sets) was recorded
-before the switch's writes. After a failed switch the next tune skipped it
-as already made, and a later masked write of 0x05, a gain change, rolled
-the failed write back to the old input. The input is now unknown while a
-switch runs and recorded once its last write went through, so the next
-tune switches again.
+before the switch's writes. After a switch whose tuner register write
+failed, the next tune skipped it as already made, and a later masked write
+of 0x05, a gain change, rolled the failed write back to the old input. The
+input is now unknown while a switch runs and recorded once its last write
+went through, so the next tune switches again. This covers the failures
+the tuner driver sees: rtlsdr_set_bias_tee_gpio(), which the Blog switches
+call for the upconverter GPIO, still does not report its own transfer
+failures.
 
 The close's power-down repeats the tuner's standby when one of its writes
 failed (0008); with this change the repeat really sends the register that
-failed.
+failed. Two more changes serve it. r82xx_standby() always sends its first
+register, even when the cache holds its standby value (a switch to direct
+sampling put the tuner in standby), so a standby that returns success was
+taken by the tuner. And r82xx_init() records the tuner as initialised
+before its first write rather than after its last: an init that stopped
+part-way has changed, and may have powered, the tuner, and the close's
+standby, which skips a tuner never initialised, now puts it to sleep.
 
 Applies on top of 0006-librtlsdr-let-a-stopped-stream-finish.patch; in the
 desktop series, on top of 0004-librtlsdr-bound-the-transfer-drain.patch.
@@ -54,7 +63,7 @@ index f6c206aa3..a2e034871 100644
  	enum r82xx_xtal_cap_value	xtal_cap_sel;
  	uint16_t			pll;	/* kHz */
 diff --git a/src/tuner_r82xx.c b/src/tuner_r82xx.c
-index 8c3b2b15a..3bd308fd6 100644
+index 8c3b2b15a..525adcff9 100644
 --- a/src/tuner_r82xx.c
 +++ b/src/tuner_r82xx.c
 @@ -37,6 +37,9 @@
@@ -203,3 +212,37 @@ index 8c3b2b15a..3bd308fd6 100644
  		}
  	}
  
+@@ -1291,6 +1331,12 @@ int r82xx_standby(struct r82xx_priv *priv)
+ 	if (!priv->init_done)
+ 		return 0;
+ 
++	/* A standby that sends nothing confirms nothing: its first register
++	 * is always sent, even when the cache holds its standby value (after a
++	 * switch to direct sampling, which put the tuner in standby), so a
++	 * success means the tuner took at least that write. */
++	shadow_forget(priv, 0x06, 1);
++
+ 	rc = r82xx_write_reg(priv, 0x06, 0xb1);
+ 	if (rc < 0)
+ 		return rc;
+@@ -1399,6 +1445,11 @@ int r82xx_init(struct r82xx_priv *priv)
+ 	/* TODO: R828D might need r82xx_xtal_check() */
+ 	priv->xtal_cap_sel = XTAL_HIGH_CAP_0P;
+ 
++	/* From the first write on the tuner may have been changed (and
++	 * powered), so the close puts it in standby even when the init stops
++	 * part-way */
++	priv->init_done = 1;
++
+ 	/* Initialize registers */
+ 	memset(priv->regs, 0, NUM_REGS);
+ 	rc = r82xx_write(priv, 0x05,
+@@ -1410,8 +1461,6 @@ int r82xx_init(struct r82xx_priv *priv)
+ 
+ 	rc = r82xx_sysfreq_sel(priv, 0, TUNER_DIGITAL_TV, SYS_DVBT);
+ 
+-	priv->init_done = 1;
+-
+ err:
+ 	if (rc < 0)
+ 		fprintf(stderr, "%s: failed=%d\n", __FUNCTION__, rc);

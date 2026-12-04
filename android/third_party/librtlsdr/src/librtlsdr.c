@@ -989,9 +989,9 @@ int rtlsdr_deinit_baseband(rtlsdr_dev_t *dev)
 			if (r < 0) {
 				/* the enable's failure stands unless the tuner
 				 * confirms its standby: the R82xx exit reports
-				 * every write, but writes nothing (and returns 0)
-				 * when its init never completed; the E4000's
-				 * always returns 0 */
+				 * every write and always sends at least one
+				 * (0007), but sends nothing for a tuner its open
+				 * never wrote to; the E4000's always returns 0 */
 				r = (exit_r < 0 || dev->tuner_type == RTLSDR_TUNER_E4000 ||
 				     !dev->r82xx_p.init_done) ? -1 : 0;
 				break;

@@ -1331,6 +1331,12 @@ int r82xx_standby(struct r82xx_priv *priv)
 	if (!priv->init_done)
 		return 0;
 
+	/* A standby that sends nothing confirms nothing: its first register
+	 * is always sent, even when the cache holds its standby value (after a
+	 * switch to direct sampling, which put the tuner in standby), so a
+	 * success means the tuner took at least that write. */
+	shadow_forget(priv, 0x06, 1);
+
 	rc = r82xx_write_reg(priv, 0x06, 0xb1);
 	if (rc < 0)
 		return rc;
@@ -1439,6 +1445,11 @@ int r82xx_init(struct r82xx_priv *priv)
 	/* TODO: R828D might need r82xx_xtal_check() */
 	priv->xtal_cap_sel = XTAL_HIGH_CAP_0P;
 
+	/* From the first write on the tuner may have been changed (and
+	 * powered), so the close puts it in standby even when the init stops
+	 * part-way */
+	priv->init_done = 1;
+
 	/* Initialize registers */
 	memset(priv->regs, 0, NUM_REGS);
 	rc = r82xx_write(priv, 0x05,
@@ -1449,8 +1460,6 @@ int r82xx_init(struct r82xx_priv *priv)
 		goto err;
 
 	rc = r82xx_sysfreq_sel(priv, 0, TUNER_DIGITAL_TV, SYS_DVBT);
-
-	priv->init_done = 1;
 
 err:
 	if (rc < 0)

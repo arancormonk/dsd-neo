@@ -1152,7 +1152,7 @@ enum {
 /* What the model holds and counts. The counters and the scripted enables run from chip_count(). */
 static struct chip {
     int addr;        /* the tuner's I2C address */
-    int plain_reads; /* 1: a read starts at the register pointer, as the FCI tuners'; 0: at 0, bit-reversed (R82xx) */
+    int plain_reads; /* 1: reads start at the register pointer (FC0012, FC0013, FC2580); 0: at 0, reversed (R82xx) */
     uint8_t pointer; /* the register a read starts at */
     const char* manufact; /* USB strings to answer instead of the backend's, or NULL */
     const char* product;
@@ -1237,8 +1237,8 @@ chip_take(int reg, const unsigned char* values, int count) {
 }
 
 /* An I2C transfer: only the tuner answers, and only through the repeater. An R82xx read returns the registers from 0
- * on, bit-reversed, an FCI tuner's from the register pointer on; a one-byte write is a read's register pointer; a
- * longer one writes the registers that follow its first byte. A write the script fails gives the tuner its first
+ * on, bit-reversed, an FC0012's, FC0013's or FC2580's from the register pointer on; a one-byte write is a read's
+ * register pointer; a longer one writes the registers that follow its first byte. A write the script fails gives the tuner its first
  * fail_applied values (none by default) and then ends, cut short or refused. */
 static int
 chip_i2c(const struct tb_control_request* rq, unsigned char* data) {
@@ -1510,6 +1510,13 @@ power_down_case(const struct power_down* c) {
             expect(name, g_chip.tuner[reg] == before[reg] && g_chip.writes[reg] == 0, "a register left as it was");
         } else {
             expect(name, g_chip.tuner[reg] == kStandby[i].value, "a standby register at its value");
+            if (i == 0) {
+                /* The first standby register is sent by every exit that ran (0007): a standby that sent nothing
+                 * would confirm nothing. */
+                expect(name, g_chip.writes[reg] == (c->fail_reg >= 0 ? c->fail_writes : 1),
+                       "the first standby register once per exit");
+                continue;
+            }
             /* Written once when it differed, and not at all when the tuner already held the value. */
             expect(name, g_chip.writes[reg] == (before[reg] != kStandby[i].value), "each differing register once");
         }
@@ -1799,15 +1806,19 @@ tuner_r828d_input_switch_failed(int reached_tuner) {
     chip_done();
 }
 
-/* The Blog V4's band switch (0007): a tune from VHF to UHF clears the cable 1 and the air-in bits of register 0x05; a
- * switch whose first write to that register failed is done again by the next tune, and a gain change keeps it. */
+/* The Blog V4's band switch (0007): a tune from VHF to UHF clears the cable 1 and the air-in bits of register 0x05, in
+ * two writes; a switch whose first or second write to that register failed is done again by the next tune, and a
+ * gain change keeps it. */
 static void
-tuner_v4_band_switch_failed(int reached_tuner) {
-    const char* name = reached_tuner ? "tuner state: a V4 band switch the tuner took but reported failed"
-                                     : "tuner state: a V4 band switch refused";
+tuner_v4_band_switch_failed(int reached_tuner, int second_write) {
+    char name[128];
+    (void)DSD_SNPRINTF(name, sizeof(name), "tuner state: a V4 band switch whose %s write to 0x05 %s",
+                       second_write ? "second" : "first",
+                       reached_tuner ? "the tuner took but reported failed" : "was refused");
     rtlsdr_dev_t* dev = chip_open_as(name, kChipBlogV4);
     expect(name, (g_chip.tuner[0x05] & 0x60) == 0x60, "VHF: cable 1, no air-in");
     g_chip.fail_reg = 0x05;
+    g_chip.fail_skip = second_write;
     g_chip.fail_times = 1;
     g_chip.fail_applied = reached_tuner;
     chip_count();
@@ -1821,15 +1832,19 @@ tuner_v4_band_switch_failed(int reached_tuner) {
     chip_done();
 }
 
-/* The Blog V4L's band switch (0007): an HF tune sets the cable 1 bit and clears air-in in register 0x05; a switch
- * whose first write failed is done again by the next tune, and a gain change afterwards keeps it. */
+/* The Blog V4L's band switch (0007): an HF tune sets the cable 1 bit and clears air-in in register 0x05, in two
+ * writes; a switch whose first or second write failed is done again by the next tune, and a gain change afterwards
+ * keeps it. */
 static void
-tuner_v4l_band_switch_failed(int reached_tuner) {
-    const char* name = reached_tuner ? "tuner state: a V4L band switch the tuner took but reported failed"
-                                     : "tuner state: a V4L band switch refused";
+tuner_v4l_band_switch_failed(int reached_tuner, int second_write) {
+    char name[128];
+    (void)DSD_SNPRINTF(name, sizeof(name), "tuner state: a V4L band switch whose %s write to 0x05 %s",
+                       second_write ? "second" : "first",
+                       reached_tuner ? "the tuner took but reported failed" : "was refused");
     rtlsdr_dev_t* dev = chip_open_as(name, kChipBlogV4l);
     expect(name, (g_chip.tuner[0x05] & 0x60) == 0x00, "above HF: air-in, no cable 1");
     g_chip.fail_reg = 0x05;
+    g_chip.fail_skip = second_write;
     g_chip.fail_times = 1;
     g_chip.fail_applied = reached_tuner;
     chip_count();
@@ -1868,31 +1883,70 @@ tuner_input_back_after_failed_switch(enum chip_kind kind) {
     chip_done();
 }
 
-/* The close of an R82xx whose init stopped at a refused filter calibration write (0008): the init never completed, so
- * the R82xx exit writes nothing and returns 0. With every enable refused, that is no confirmed standby: the enable's
- * failure stays the result and the summary line is printed. */
+/* The close of an R82xx whose init stopped at a refused filter calibration write (0007, 0008): the tuner was written
+ * to, so the close sends its standby, and reports success only when the tuner took it. With the enable taken the
+ * standby goes through; with every enable refused, and not applied, the standby's writes are refused and the enable's
+ * failure stays the result. */
 static void
-power_down_init_incomplete(void) {
-    const char* name = "power_down: every enable refused, the tuner's init incomplete";
+power_down_init_incomplete(int enables_refused) {
+    const char* name = enables_refused ? "power_down: every enable refused, the tuner's init incomplete"
+                                       : "power_down: the tuner's init incomplete";
     g_open_fail_reg = 0x0f; /* the calibration clock's write in the init's filter calibration */
     g_open_no_tune = 1;
     rtlsdr_dev_t* dev = chip_open_as(name, kChipR820t);
     expect(name, g_chip.fail_times == 0, "the calibration write was refused");
+    g_chip.refuse_enables = enables_refused ? 0x7u : 0x0u;
+    chip_count();
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    const int rc = rtlsdr_deinit_baseband(dev);
+    stop_log_end(&log);
+    if (enables_refused) {
+        expect(name, g_chip.enables == 3, "three enables");
+        expect(name, rc == -1, "the enable's failure stands");
+        expect(name, incomplete_lines(&log, -1) == 1, "one summary line, with the result");
+    } else {
+        expect(name, g_chip.enables == 1, "one enable");
+        expect(name, rc == 0, "the standby went through");
+        expect(name, chip_asleep_registers() == kStandbyCount, "the tuner asleep");
+        expect(name, incomplete_lines(&log, 0) == 0, "no summary line");
+    }
+    g_chip.refuse_enables = 0;
+    expect(name, rtlsdr_close(dev) == 0, "close");
+    chip_done();
+}
+
+/* The close of an R82xx a switch to direct sampling already put in standby, so the cache holds every standby value,
+ * with every enable refused (0007, 0008): the standby still sends its first register, and the result is success only
+ * when the tuner took it (the enables applied, as if only their status was lost); otherwise the enable's failure
+ * stays the result. */
+static void
+power_down_cached_standby(int applied) {
+    const char* name = applied ? "power_down: a standby already cached, every enable refused but applied"
+                               : "power_down: a standby already cached, every enable refused";
+    rtlsdr_dev_t* dev = chip_open(name);
+    expect(name, rtlsdr_set_direct_sampling(dev, 1) == 0, "a switch to direct sampling");
+    expect(name, chip_asleep_registers() == kStandbyCount, "which put the tuner in standby");
     g_chip.refuse_enables = 0x7u;
+    g_chip.enables_applied = applied;
+    g_chip.repeater = 0;
     chip_count();
     struct stop_log log;
     stop_log_begin(name, &log);
     const int rc = rtlsdr_deinit_baseband(dev);
     stop_log_end(&log);
     expect(name, g_chip.enables == 3, "three enables");
-    int taken = 0;
-    for (int reg = 0; reg < kTunerRegs; ++reg) {
-        taken += g_chip.writes[reg];
+    if (applied) {
+        expect(name, g_chip.writes[0x06] == 1, "the standby's first register sent and taken");
+        expect(name, rc == 0, "the standby confirmed");
+        expect(name, incomplete_lines(&log, 0) == 0, "no summary line");
+    } else {
+        expect(name, g_chip.i2c_while_off == 1, "the standby's first register sent, and refused");
+        expect(name, rc == -1, "the enable's failure stands");
+        expect(name, incomplete_lines(&log, -1) == 1, "one summary line, with the result");
     }
-    expect(name, taken == 0, "no standby write reached the tuner");
-    expect(name, rc == -1, "the enable's failure stands");
-    expect(name, incomplete_lines(&log, -1) == 1, "one summary line, with the result");
     g_chip.refuse_enables = 0;
+    g_chip.enables_applied = 0;
     expect(name, rtlsdr_close(dev) == 0, "close");
     chip_done();
 }
@@ -2062,7 +2116,10 @@ main(void) {
     power_down_dispatch(kChipFc2580, "FC2580", 0);
     power_down_e4000_last_enable_refused(0);
     power_down_e4000_last_enable_refused(1);
-    power_down_init_incomplete();
+    power_down_init_incomplete(0);
+    power_down_init_incomplete(1);
+    power_down_cached_standby(0);
+    power_down_cached_standby(1);
     if (kRetiringLibusb) {
         power_down_wedged_in_tuner_exit();
         power_down_wedged_in_power_off();
@@ -2076,10 +2133,12 @@ main(void) {
     tuner_masked_write_after_failed_write(1);
     tuner_r828d_input_switch_failed(0);
     tuner_r828d_input_switch_failed(1);
-    tuner_v4_band_switch_failed(0);
-    tuner_v4_band_switch_failed(1);
-    tuner_v4l_band_switch_failed(0);
-    tuner_v4l_band_switch_failed(1);
+    for (int second = 0; second < 2; ++second) {
+        tuner_v4_band_switch_failed(0, second);
+        tuner_v4_band_switch_failed(1, second);
+        tuner_v4l_band_switch_failed(0, second);
+        tuner_v4l_band_switch_failed(1, second);
+    }
     tuner_input_back_after_failed_switch(kChipR828d);
     tuner_input_back_after_failed_switch(kChipBlogV4);
     tuner_input_back_after_failed_switch(kChipBlogV4l);
