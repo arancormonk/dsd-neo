@@ -442,9 +442,9 @@ engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
  * read only once the stop is known to go ahead (the engine initialised, the diagnostics window armed).
  */
 struct StopCauseSource {
-    dsd_android::RunEndCause fixed; /* the cause, when env is null */
-    JNIEnv* env;                    /* else the JNI environment and the string to read the cause from */
-    jstring wire;
+    dsd_android::RunEndCause fixed = dsd_android::kEndLifecycle; /* the cause, when env is null */
+    JNIEnv* env = nullptr; /* else the JNI environment and the string to read the cause from */
+    jstring wire = nullptr;
 };
 
 dsd_android::RunEndCause
