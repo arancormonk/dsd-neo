@@ -5350,6 +5350,42 @@ add_test(
 )
 set_tests_properties(ANDROID_SESSION_OBJECTS PROPERTIES TIMEOUT 60)
 
+# Issue #979: the Android app's teardown waits, bounded, while a session still owns a local USB receiver
+# (android/teardown_receiver.cpp, free of JNI and Qt). The wait runs on a scripted clock. The ownership test is the
+# production one, built twice whatever this configure found: with the radio pipeline's definition, where the test
+# stands in for the io layer's two descriptor queries so each backend holds a descriptor alone, and without it, where
+# no descriptor can be held.
+foreach(_teardown_receiver_radio ON OFF)
+    if(_teardown_receiver_radio)
+        set(_teardown_receiver_target dsd-neo_test_android_teardown_receiver)
+        set(_teardown_receiver_test ANDROID_TEARDOWN_RECEIVER)
+    else()
+        set(_teardown_receiver_target
+            dsd-neo_test_android_teardown_receiver_no_radio
+        )
+        set(_teardown_receiver_test ANDROID_TEARDOWN_RECEIVER_NO_RADIO)
+    endif()
+    add_executable(
+        ${_teardown_receiver_target}
+        android/test_android_teardown_receiver.cpp
+        ${PROJECT_SOURCE_DIR}/android/teardown_receiver.cpp
+    )
+    target_include_directories(
+        ${_teardown_receiver_target}
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/android
+    )
+    if(_teardown_receiver_radio)
+        target_compile_definitions(
+            ${_teardown_receiver_target}
+            PRIVATE USE_RADIO
+        )
+    endif()
+    add_test(
+        NAME ${_teardown_receiver_test}
+        COMMAND ${_teardown_receiver_target}
+    )
+endforeach()
+
 # WP-S2: platform-free attachment policy.
 add_executable(
     dsd-neo_test_ui_qt_auto_start_policy

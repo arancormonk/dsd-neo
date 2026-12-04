@@ -1547,7 +1547,8 @@ producerErrorLinesSurvive() {
 /* #963: a stop's records, as each producer writes them, reach the log unchanged, live and as stored: the service's Stop
  * record with its uptime and its native result (negative for a refused stop), the receiver's steps through the runtime
  * log, the USB broker's connection close, and the patched librtlsdr's stop lines through the stderr pump. The pull
- * request's notes quote these texts. */
+ * request's notes quote these texts. #979 adds the teardown's wait for the receiver and librtlsdr's line for a
+ * power-down that stayed incomplete. */
 static void
 stopRecordsSurvive() {
     auto& log = DiagnosticsLog::instance();
@@ -1558,6 +1559,12 @@ stopRecordsSurvive() {
         QStringLiteral("usb: connection 3 closed"),
         QStringLiteral("usb: connection 3 stays open: the engine still holds the receiver after 10000 ms"),
         QStringLiteral("usb: connection 3 stays open: its release could not be confirmed after 10000 ms"),
+        // Issue #979: the teardown's wait for the receiver, its stage as main() names it and the two records of a
+        // wait whose bound ran out. ANDROID_TEARDOWN_RECEIVER pins the texts android/teardown_receiver.cpp writes.
+        QStringLiteral("teardown: USB receiver release started"),
+        QStringLiteral("teardown: USB receiver release took 212 ms"),
+        QStringLiteral("teardown: the USB receiver is still open after 2000 ms; exiting"),
+        QStringLiteral("teardown: the session's engine has not finished after 2004 ms; exiting"),
     };
     for (const auto& line : hostLines) {
         DiagnosticsLog::submitHostDiagnostic(line);
@@ -1585,6 +1592,9 @@ stopRecordsSurvive() {
     const QStringList stderrLines = {
         QStringLiteral("rtlsdr: 3 of 16 transfers not back after 500 ms (period over); cancelling them"),
         QStringLiteral("rtlsdr: 3 of 16 transfers not back after 500 ms (event rc=-1); cancelling them"),
+        // Issue #979: the close's power-down that stayed incomplete, for a refused enable and for a refused register.
+        QStringLiteral("rtlsdr: tuner power-down incomplete (rc=-1)"),
+        QStringLiteral("rtlsdr: tuner power-down incomplete (rc=-9)"),
     };
     QTemporaryDir dir;
     QByteArray bytes;

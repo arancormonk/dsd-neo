@@ -567,6 +567,187 @@ def without_c_comments(text):
     return token.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", text)
 
 
+def c_function(text, signature):
+    """The definition that starts with the regular expression [signature], up to its closing brace at the start of a
+    line; "" when there is none. Comments are blanked in the whole text first, so a definition inside a comment is
+    never the one found."""
+    found = re.search(signature + r".*?\n\}", without_c_comments(text), re.S)
+    return found.group(0) if found else ""
+
+
+def scope_holds(text, start, end):
+    """Whether the block that is open at [start] in [text] stays open up to [end]: no brace closes it in between."""
+    depth = 0
+    for char in text[start:end]:
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return True
+
+
+def in_order(text, *parts):
+    """Whether every one of [parts] occurs in [text], each after the one before it."""
+    at = 0
+    for part in parts:
+        at = text.find(part, at)
+        if at < 0:
+            return False
+        at += len(part)
+    return True
+
+
+def squashed(text):
+    """[text] with every run of whitespace made one space, so a run of statements can be matched as one string."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def teardown_receiver_contract(jni):
+    """Issue #979: the app's teardown stops the engine itself, admits no new run, and waits for the session to give
+    up its USB receiver. The wait and the ownership test have a host test (ANDROID_TEARDOWN_RECEIVER); what is read
+    here is their wiring into the JNI layer and main(), which no host test compiles."""
+    jni_cpp = "android/dsdneo_jni.cpp"
+    code = without_c_comments(jni)
+    # The flag starts false, and request_teardown_stop() is its one writer: it sets the flag first, unconditionally,
+    # whether or not an engine exists, then asks as a lifecycle stop and does nothing else of its own (the stop's side
+    # effects are request_stop()'s). Every other use reads it.
+    request = squashed(c_function(jni, r"\nrequest_teardown_stop\(void\) \{"))
+    if request != "request_teardown_stop(void) { g_teardown.store(true); (void)request_stop(false, kEndLifecycle); }":
+        return (
+            f"{jni_cpp}: request_teardown_stop() must set g_teardown first and unconditionally, then only call "
+            "request_stop(false, kEndLifecycle)"
+        )
+    if re.findall(r"\bg_teardown\b[^;]*;", re.sub(r"\bg_teardown\.load\(\)", "", code)) != [
+        "g_teardown{false};",
+        "g_teardown.store(true);",
+    ]:
+        return f"{jni_cpp}: g_teardown starts false, is set once, by request_teardown_stop(), and is read elsewhere"
+    # nativeRun admits no run once the flag is set: under g_lock, before it marks a run running, and the configured
+    # session is given up as nativeDiscardConfigured gives one up, its record ended under the lifecycle lock that the
+    # teardown's poll and nativeLifecycleStatus read it under.
+    run = squashed(c_function(jni, r"DsdNative_nativeRun\("))
+    lock_at = run.find("std::lock_guard<std::mutex> guard(g_lock);")
+    if lock_at < 0 or not scope_holds(run, lock_at, run.find("g_running.store(true);")):
+        return f"{jni_cpp}: nativeRun's g_lock guard must stay held from the teardown test to g_running.store(true)"
+    if not in_order(
+        run,
+        "std::lock_guard<std::mutex> guard(g_lock); "
+        "if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) {",
+        "g_configured = false;",
+        "g_session.release_outputs();",
+        "std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); g_run_status.discard_configured(); "
+        "return kStatusBadState; }",
+        "g_running.store(true);",
+    ):
+        return (
+            f"{jni_cpp}: nativeRun must test g_teardown first under g_lock, with no condition around the test, before "
+            "it marks a run running, and give the configured session up (release_outputs(), discard_configured() "
+            "under g_lifecycle_lock)"
+        )
+    # nativeConfigure refuses a new session once the flag is set, under g_lock, before the record begins and before
+    # the bootstrap's side effects (output files opened, a capture truncated). Its early errors end the record begun
+    # for them as failed, as a bootstrap failure does.
+    configure = squashed(c_function(jni, r"DsdNative_nativeConfigure\("))
+    if not in_order(
+        configure,
+        "std::lock_guard<std::mutex> guard(g_lock); if (!g_session.exists() || g_running.load()) { "
+        "return kStatusBadState; } if (g_teardown.load()) { return kStatusBadState; } {",
+        "g_run_status.begin(",
+        "if (!g_session.prepare_for_configure()) { std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
+        "dsd_android::collect_run_result(g_run_status, kStatusError, false); return kStatusError; }",
+        "if (!build_argv(env, args, &cli)) { std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
+        "dsd_android::collect_run_result(g_run_status, kStatusError, false); return kStatusError; }",
+        "dsd_runtime_bootstrap(",
+        # The accepted session publishes its receiver under the lifecycle lock before it returns: that is what
+        # the teardown's wait reads for a session that has not taken its descriptor yet.
+        "if (rc == DSD_BOOTSTRAP_CONTINUE) { g_configured = true; "
+        "std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); g_run_status.note_configured("
+        "dsd_android::receiver_source_for_input(g_session.opts()->audio_in_dev)); return kStatusOk; }",
+    ):
+        return (
+            f"{jni_cpp}: nativeConfigure must refuse a session once g_teardown is set, under g_lock and before the "
+            "record and the bootstrap, end the record of an early error as failed, and publish an accepted "
+            "session's receiver under g_lifecycle_lock before it returns"
+        )
+    # The run's result is published once, only after the engine's run and cleanup returned, under the lifecycle lock.
+    if run.count("collect_run_result(") != 1 or not in_order(
+        run,
+        "const int rc = dsd_engine_run_with_lifecycle(opts, state, &hooks); dsd_app_frontend_runtime_stop(); "
+        "{ std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
+        "dsd_android::collect_run_result(g_run_status, rc, g_stop_requested.load()); }",
+    ):
+        return f"{jni_cpp}: nativeRun must publish the run's result under g_lifecycle_lock after the engine returned"
+    # A session configured and never run ends with its objects, its record under the lifecycle lock too.
+    destroy = squashed(c_function(jni, r"DsdNative_nativeDestroy\("))
+    if not destroy.endswith(
+        "{ (void)env; (void)clazz; std::lock_guard<std::mutex> guard(g_lock); if (g_running.load()) { "
+        "return kStatusBadState; } g_initialized.store(false); const bool configured = g_configured; "
+        "g_session.destroy(); g_configured = false; "
+        "if (configured) { std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
+        "g_run_status.discard_configured(); } return kStatusOk; }"
+    ):
+        return (
+            f"{jni_cpp}: nativeDestroy must refuse a running session under g_lock, and end the record of a "
+            "configured, never-run session (and no other) under g_lifecycle_lock after it frees the session"
+        )
+    # One ownership look, read under the short lifecycle lock, and one descriptor query for both backends.
+    owner = squashed(c_function(jni, r"\nsession_receiver_owner\(void\) \{"))
+    if owner != (
+        "session_receiver_owner(void) { std::lock_guard<std::mutex> guard(g_lifecycle_lock); "
+        "return local_receiver_owner(g_run_status); }"
+    ):
+        return f"{jni_cpp}: session_receiver_owner() must look at the run record under g_lifecycle_lock"
+    in_use = squashed(c_function(jni, r"DsdNative_nativeIsUsbFdInUse\("))
+    if not in_use.endswith(
+        "{ (void)env; (void)clazz; return dsd_android::receiver_descriptor_held() ? JNI_TRUE : JNI_FALSE; }"
+    ):
+        return f"{jni_cpp}: nativeIsUsbFdInUse must ask receiver_descriptor_held(), the one query for both backends"
+    # main(): the stop is asked as soon as the event loop has returned, and the wait is the stage after the decoder
+    # host's and before the final flush, with the production hooks; a timeout's record is written inside the stage.
+    try:
+        main = squashed(without_c_comments((REPO / "android/main.cpp").read_text(encoding="utf-8")))
+    except OSError as error:
+        return f"cannot read android/main.cpp: {error}"
+    if not in_order(
+        main,
+        "const int rc = app.exec(); dsd_android::request_teardown_stop();",
+        'TeardownStage stage("QML engine and its models");',
+        'TeardownStage stage("decoder host"); host.reset(); } '
+        '{ const dsd_qt::TeardownStage stage("USB receiver release"); '
+        "const dsd_android::ReceiverWaitResult waited = dsd_android::wait_for_receiver( "
+        "kReceiverWaitHooks, dsd_android::kReceiverReleaseWaitMs, dsd_android::kReceiverReleasePollMs); "
+        "const std::string record = dsd_android::receiver_wait_record(waited); if (!record.empty()) { "
+        "log_teardown(QString::fromStdString(record)); } }",
+        "DiagnosticsLog::flushDiagnosticsOutcome(",
+    ):
+        return (
+            "android/main.cpp: main() must call request_teardown_stop() unconditionally right after app.exec(), and "
+            'run the "USB receiver release" stage unconditionally right after the decoder host stage and before the '
+            "final flush, writing a timeout's record inside it"
+        )
+    # Both stages sit in main()'s own scope, with no condition around them: one block deep in main()'s body.
+    main_body = main.find("{", main.find("int main("))
+    for stage in ('TeardownStage stage("decoder host");', 'TeardownStage stage("USB receiver release");'):
+        at = main.find(stage)
+        depth = 0
+        for char in main[main_body:at]:
+            depth += {"{": 1, "}": -1}.get(char, 0)
+        if main_body < 0 or at < 0 or depth != 2:
+            return f"android/main.cpp: the {stage} block must be at main()'s own level, under no condition"
+    hooks = re.search(
+        r"kReceiverWaitHooks\{&dsd_android::session_receiver_owner,\s*&dsd_realtime_mono_ms,\s*&dsd_sleep_ms\};",
+        main,
+    )
+    if not hooks:
+        return (
+            "android/main.cpp: the wait's hooks must be session_receiver_owner, the realtime monotonic clock and "
+            "dsd_sleep_ms"
+        )
+    return None
+
+
 def native_lifecycle_contract():
     """DsdNative.kt never compiles here (it loads the app library), so its JNI pairing is read from the sources."""
     kotlin_path = REPO / APP_SOURCES / "DsdNative.kt"
@@ -590,23 +771,69 @@ def native_lifecycle_contract():
     if not re.search(lock + r"[^}]*g_stop_requested\.store\(false\);[^}]*g_run_status\.begin\(", jni):
         return "android/dsdneo_jni.cpp: nativeConfigure must clear g_stop_requested before begin() under g_lifecycle_lock"
     if not re.search(lock + r"[^}]*note_stop_cause\([^}]*g_stop_requested\.store\(true\);", jni):
-        return "android/dsdneo_jni.cpp: nativeStop must latch its cause and raise g_stop_requested under g_lifecycle_lock"
-    # #963: every engine stop (the service's, the USB detach's and the Activity teardown's) opens the diagnostics'
-    # per-append sync window once, after the engine is known to be initialised and before the stop is latched and
-    # raised, so the records the stop writes are synced as they are written.
+        return "android/dsdneo_jni.cpp: a stop must latch its cause and raise g_stop_requested under g_lifecycle_lock"
+    # #979: the stop's native work is one function, request_stop(), which nativeStop and the app teardown's own
+    # request both call. #963: every engine stop (the service's, the USB detach's, the Activity teardown's and
+    # main()'s) opens the diagnostics' per-append sync window once, after the engine is known to be initialised and
+    # before the stop is latched and raised, so the records the stop writes are synced as they are written.
     # Read as code: a commented-out call does not count. The arm must follow the bad-state guard's closed block, so one
     # moved inside it, ahead of the early return, fails too.
-    stop = re.search(r"DsdNative_nativeStop\(.*?\n\}", jni, re.S)
-    body = without_c_comments(stop.group(0)) if stop else ""
+    body = c_function(jni, r"\nrequest_stop\(bool user_requested, dsd_android::RunEndCause cause\) \{")
     guard = re.search(r"if \(!g_initialized\.load\(\)\) \{\s*return kStatusBadState;\s*\}", body)
     arm = body.find("dsd_qt::DiagnosticsLog::armStartupDiagnostics();")
-    latch = body.find("dsd_android::note_stop_cause(")
+    latch = body.find("dsd_android::note_stop_cause(g_run_status, cause);")
     stop_raised = body.find("dsd_request_shutdown(nullptr, nullptr);")
-    if body.count("armStartupDiagnostics(") != 1 or not guard or not guard.end() <= arm < latch < stop_raised:
+    unconditional_arm = (
+        "if (!g_initialized.load()) { return kStatusBadState; } dsd_qt::DiagnosticsLog::armStartupDiagnostics();"
+    )
+    if (
+        body.count("armStartupDiagnostics(") != 1
+        or not guard
+        or not guard.end() <= arm < latch < stop_raised
+        or unconditional_arm not in squashed(body)
+    ):
         return (
-            "android/dsdneo_jni.cpp: nativeStop must call DiagnosticsLog::armStartupDiagnostics() once, outside a "
-            "comment, after its g_initialized guard's block and before it latches the cause and raises the stop"
+            "android/dsdneo_jni.cpp: request_stop() must call DiagnosticsLog::armStartupDiagnostics() once, outside a "
+            "comment and unconditionally, right after its g_initialized guard's block and before it latches the cause "
+            "and raises the stop"
         )
+    # It never takes g_lock (nativeConfigure holds that across the bootstrap's file I/O). The lifecycle lock covers
+    # the latch of the cause and the flag and nothing more; after it, only the user's stop abandons the rdio uploads
+    # (#718 D4), and then the stop is raised, each once.
+    tail = (
+        "{ std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); "
+        "dsd_android::note_stop_cause(g_run_status, cause); g_stop_requested.store(true); } "
+        "if (user_requested) { dsd_rdio_upload_cancel(); } dsd_request_shutdown(nullptr, nullptr); return kStatusOk; }"
+    )
+    flat = squashed(body)
+    # The whole body, from its opening brace: nothing may come ahead of the initialized guard (an early return there
+    # would drop a stop that must be latched) or between the arm and the latch.
+    whole = (
+        "request_stop(bool user_requested, dsd_android::RunEndCause cause) { "
+        "if (!g_initialized.load()) { return kStatusBadState; } dsd_qt::DiagnosticsLog::armStartupDiagnostics(); "
+        + tail
+    )
+    if (
+        "g_lock" in body
+        or flat != whole
+        or flat.count("dsd_rdio_upload_cancel(") != 1
+        or flat.count("dsd_request_shutdown(") != 1
+    ):
+        return (
+            "android/dsdneo_jni.cpp: request_stop() must not take g_lock, must hold g_lifecycle_lock only for the "
+            "latch, and must then cancel the uploads for the user's stop only and raise the stop, each once"
+        )
+    # nativeStop forwards its own two arguments, and the teardown asks as a lifecycle stop, not the user's.
+    native_stop = squashed(c_function(jni, r"DsdNative_nativeStop\("))
+    if not native_stop.endswith(
+        "{ (void)clazz; bool converted = false; const std::string wire = jstring_to_utf8(env, cause, &converted); "
+        "return request_stop(user_requested == JNI_TRUE, "
+        "dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr)); }"
+    ):
+        return "android/dsdneo_jni.cpp: nativeStop must only forward its two arguments to request_stop()"
+    teardown = teardown_receiver_contract(jni)
+    if teardown:
+        return teardown
     # Android owns an unplug through the detach broadcast for the grace (#647); without it the reader's -1 races it.
     init = re.search(r"DsdNative_nativeInit\(.*?\n\}", jni, re.S)
     if not init or "dsd_android::install_receiver_policy();" not in init.group(0):
