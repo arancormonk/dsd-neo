@@ -11737,7 +11737,8 @@ Key public headers:
     (`priv->input`) is therefore recorded only once the switch's last write went through. After the close's last
     refused enable the standby is sent all the same (the enable may have been applied), unless the device wedged; the
     enable's failure stays the result unless the tuner confirms its standby (the R82xx exit reports every write and
-    always sends its first register; an init that stopped part-way still counts as done, so the standby is sent; the
+    always sends its first register on the close; an init that stopped part-way still counts as done, its unsent table
+    registers unknown, so the standby is sent in full; the
     E4000's always returns 0). Both are in the vendored copy and the release builds' series.
     `rtl_usb_close_retired()` keeps its FIFO reset as the last USB operation before the close: a write to another
     block just before the enable wakes the chip, which is all a build against a system librtlsdr has. A stop that

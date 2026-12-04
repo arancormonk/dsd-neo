@@ -2306,9 +2306,9 @@ the receiver is still held then, it is left as it is, with a diagnostics record 
 
 - **An app that is killed sends nothing.** Force stop, a task killer, a phone that kills an app swiped out of
   Recents instead of closing it, or a crash leave the dongle as it was, fully on if it was receiving. On such a
-  phone press **Stop** and wait until the session no longer shows Stopping before removing the app from Recents,
-  or unplug the dongle: Stop only asks the session to end, and the dongle is powered down when its receiver
-  closes, a moment later.
+  phone press **Stop** and wait until the session shows Idle before removing the app from Recents (press Stop again
+  if it shows Running again), or unplug the dongle: Stop only asks the session to end, and the dongle is powered
+  down when its receiver closes, a moment later.
 - **A dongle the app has not opened is as it was plugged in**, or as another app left it. DSD-neo writes to the
   dongle only when a session starts.
 - On Android 16's emulator image the dongle's USB device is never suspended while it stays plugged in (its
@@ -2568,11 +2568,11 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   next tune instead of being undone by the next gain change. That covers
   failures the tuner driver sees: the Blog upconverter GPIO's own transfer
   failures are not reported by the GPIO call this patch keeps. The close's repeated standby (`0008`) relies
-  on the cache: a standby write that failed is really sent again, the standby
-  always sends its first register (so its success means the tuner took a
-  write, even when the cache already held the standby values), and a tuner
-  whose init stopped part-way counts as initialised, so the close still puts it
-  in standby.
+  on the cache: a standby write that failed is really sent again, the close's
+  standby always sends its first register (so its success means the tuner took
+  a write, even when the cache already held the standby values), and a tuner
+  whose init stopped part-way counts as initialised, its unsent registers
+  unknown, so the close still puts it fully in standby.
 - `0008-librtlsdr-repeat-a-refused-tuner-power-down.patch` makes the close power
   the tuner down reliably (issue #979). Once a stream has run and is no longer
   read, the RTL2832U refuses the first demodulator write that follows a pause,

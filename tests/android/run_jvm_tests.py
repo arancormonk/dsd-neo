@@ -638,6 +638,8 @@ def teardown_receiver_contract(jni):
     """Issue #979: the app's teardown stops the engine itself, admits no new run, and waits for the session to give
     up its USB receiver. The wait and the ownership test have a host test (ANDROID_TEARDOWN_RECEIVER); what is read
     here is their wiring into the JNI layer and main(), which no host test compiles."""
+    # This checks the source's shape, not what the Android build compiles; behaviour is covered by the host teardown
+    # tests and the emulator evidence.
     jni_cpp = "android/dsdneo_jni.cpp"
     code = without_c_comments(jni)
     # The flag starts false, and request_teardown_stop() is its one writer: it sets the flag first, unconditionally,

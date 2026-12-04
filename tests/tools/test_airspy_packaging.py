@@ -392,14 +392,14 @@ class AirspyPackaging(unittest.TestCase):
         third_party = (ROOT / "THIRD_PARTY.md").read_text()
         start = third_party.index("- **librtlsdr**")
         bullet = third_party[start:third_party.index("\n- **", start + 1)]
-        self.assertEqual(sorted(set(name.findall(bullet))), files, "THIRD_PARTY.md names every librtlsdr patch")
+        self.assertEqual(name.findall(bullet), files, "THIRD_PARTY.md names every librtlsdr patch, in order, once")
         self.assertEqual(listed(bullet, r"revision with {list}\s+applied", "THIRD_PARTY.md lists the desktop series"),
                          desktop, "THIRD_PARTY.md's desktop series, in order")
 
         readme = (ROOT / "android/README.md").read_text()
         start = readme.index("### The librtlsdr patches")
         section = readme[start:readme.index("\n### ", start + 1)]
-        self.assertEqual(sorted(set(name.findall(section))), files, "android/README.md names every librtlsdr patch")
+        self.assertEqual(name.findall(section), files, "android/README.md names every librtlsdr patch, in order, once")
         self.assertEqual(listed(section, r"apply {list}\s+to the same pinned upstream source",
                                 "android/README.md's librtlsdr section lists the desktop series"),
                          desktop, "android/README.md's librtlsdr section: the desktop series, in order")
