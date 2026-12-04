@@ -2299,13 +2299,16 @@ A dongle that is plugged in keeps drawing power when nothing uses it; how much d
 left it in. When a session ends (Stop, or the app closed while it receives) DSD-neo turns the bias tee off and
 closes the receiver, and the driver's close switches the demodulator off and puts the tuner into standby where the
 tuner has one (the R820T/R828D family and the E4000; the FC0012, FC0013 and FC2580 have none in the driver). When
-the app is closed while it receives, it waits up to 2 s for the session to give the receiver up before it exits;
-a close that takes longer is left as it is, with a diagnostics record saying so (issue #979; see "Teardown
-markers" under Diagnostics). What it cannot do:
+the app is closed while it receives, it asks the session to stop as soon as its window's event loop ends, and once
+its own teardown stages are done waits up to 2 s more for the session to give the receiver up before it exits; if
+the receiver is still held then, it is left as it is, with a diagnostics record saying so (issue #979; see
+"Teardown markers" under Diagnostics). What it cannot do:
 
 - **An app that is killed sends nothing.** Force stop, a task killer, a phone that kills an app swiped out of
-  Recents instead of closing it, or a crash leave the dongle as it was, fully on if it was receiving. Press **Stop**
-  before closing the app on such a phone, or unplug the dongle.
+  Recents instead of closing it, or a crash leave the dongle as it was, fully on if it was receiving. On such a
+  phone press **Stop** and wait until the session no longer shows Stopping before removing the app from Recents,
+  or unplug the dongle: Stop only asks the session to end, and the dongle is powered down when its receiver
+  closes, a moment later.
 - **A dongle the app has not opened is as it was plugged in**, or as another app left it. DSD-neo writes to the
   dongle only when a session starts.
 - On Android 16's emulator image the dongle's USB device is never suspended while it stays plugged in (its
@@ -2559,8 +2562,11 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   values, the new ones or part of a longer write, so the next write of them is
   sent whatever its value. A masked update of a marked register builds on the
   last value the tuner is known to have taken, so it rolls the failed write
-  back. The close's repeated standby (`0008`) relies on it: a standby write that
-  failed is really sent again.
+  back. Because of that rollback, a band switch's input (the R828D's and the
+  Blog V4 and V4L bands) is recorded only once the switch's last write went
+  through, so a failed switch is made again by the next tune instead of being
+  undone by the next gain change. The close's repeated standby (`0008`) relies
+  on the cache: a standby write that failed is really sent again.
 - `0008-librtlsdr-repeat-a-refused-tuner-power-down.patch` makes the close power
   the tuner down reliably (issue #979). Once a stream has run and is no longer
   read, the RTL2832U refuses the first demodulator write that follows a pause,
@@ -2578,7 +2584,9 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   0, so an E4000 whose last enable was refused is reported. The FC0012, FC0013
   and FC2580 exits do nothing, so their close stays upstream's single unchecked
   pass. `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs both patches against a modelled
-  RTL2832U and R820T (or R828D, Blog V4, V4L, E4000, FC0012, FC0013, FC2580).
+  RTL2832U and tuner: the power-down on an R820T, R828D, E4000, FC0012, FC0013
+  and FC2580, the register cache on an R820T, and its input switches on an
+  R828D and the Blog V4 and V4L.
 
 To move to a newer librtlsdr:
 
@@ -3060,8 +3068,8 @@ or `, and failed to write` when the store could not write or sync it.
 
 The `USB receiver release` stage (issue #979) is what powers a dongle down when the app is closed while it
 receives. The engine closes its receiver on its own thread, and the process ends as soon as `main()` has returned,
-so `main()` asks the engine to stop as soon as its event loop has ended and then waits here, at most 2 s, while the
-session still owns a local receiver (its run has not ended, or a USB descriptor is still held). A session on
+so `main()` asks the engine to stop as soon as its event loop has ended and then, once the stages before this one
+are done, waits here at most 2 s more, while the session still owns a local receiver (its run has not ended, or a USB descriptor is still held). A session on
 rtl_tcp or a file is not waited for. When the 2 s run out the app exits anyway and says which it was:
 `teardown: the USB receiver is still open after N ms; exiting`, or
 `teardown: the session's engine has not finished after N ms; exiting` when no descriptor was held at the last

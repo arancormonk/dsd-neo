@@ -358,8 +358,18 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual(component["notices"],
                          ["android/third_party/librtlsdr/COPYING", "packaging/librtlsdr-PATCHES.txt",
                           "LICENSES/librtlsdr-NOTICES.txt"])
-        for name in series.stdout.split():
-            self.assertIn("android/third_party/patches/" + name, component["paths"])
+        # The desktop record, its note and its assessment name exactly the series the desktop builds apply: no patch
+        # missing, and none of the Android-only ones.
+        desktop = series.stdout.split()
+        self.assertEqual(sorted(path for path in component["paths"] if path.startswith("android/third_party/patches/")),
+                         sorted("android/third_party/patches/" + name for name in desktop))
+        self.assertEqual(sorted(set(re.findall(r"\d{4}-librtlsdr-[a-z0-9_-]+\.patch",
+                                               (ROOT / "packaging/librtlsdr-PATCHES.txt").read_text()))),
+                         sorted(desktop), "packaging/librtlsdr-PATCHES.txt names the desktop series")
+        assessed = re.search(r"project patches ((?:\d{4}(?:, | and )?)+)", component["assessment"])
+        self.assertIsNotNone(assessed, "the assessment lists the desktop series")
+        self.assertEqual(re.findall(r"\d{4}", assessed.group(1)), [name[:4] for name in desktop],
+                         "the assessment's desktop series, in order")
         self.assertEqual(component["pin"], "RTL_SDR_SHA")
 
     def test_t15_documented_librtlsdr_series(self):

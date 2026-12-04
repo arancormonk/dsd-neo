@@ -297,11 +297,12 @@ class DsdNeoActivity : QtActivity() {
             // come back, so queued service bookkeeping cannot complete here. nativeStop()
             // only raises the engine's stop flag, so it is safe to call from here.
             //
-            // Best effort, not a guarantee: nothing waits for the engine to finish
-            // unwinding, because the only thread that could wait is the one whose blocking
-            // this override exists to prevent. It buys the decode loop a chance to close
-            // its files before the process goes. A teardown, not the user's Stop: it does
-            // not abandon pending rdio uploads (#718 D4).
+            // This thread does not wait for the engine to finish unwinding, since it is the
+            // one whose blocking this override exists to prevent. Qt's main() does wait, on
+            // its own thread and bounded, once its event loop has returned: it asks the engine
+            // to stop too and gives the session up to 2 s to close its USB receiver, which
+            // powers the dongle down (#979). A teardown, not the user's Stop: it does not
+            // abandon pending rdio uploads (#718 D4).
             timedStage("engine stop request") { EngineStop.request(StopCause.LIFECYCLE, DsdNative::nativeStop) }
 
             // Withdraws the service's outstanding start request, and it has to happen

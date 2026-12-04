@@ -8,8 +8,11 @@
  * @brief Qt entry point for the Android app.
  *
  * Owns nothing but the UI: the engine lives in the foreground service, which this
- * process reaches through DecoderHostAndroid. Android may tear this down (and with it
- * the whole Qt UI) while the service keeps decoding.
+ * process reaches through DecoderHostAndroid. Moving the task to the background
+ * leaves the service decoding. When the Qt event loop itself ends (the Activity's
+ * teardown, or Qt closing it), main() asks every session to stop, a file or rtl_tcp
+ * session too, and waits, bounded, for a local USB receiver to be given up before it
+ * returns (issue #979).
  */
 
 #include <QGuiApplication>
