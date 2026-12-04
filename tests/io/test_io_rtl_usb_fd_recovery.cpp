@@ -64,6 +64,7 @@ enum : int {
     EV_STOPPED = -4,  /* "RTL-SDR: stream stopped in N ms" */
     EV_CLOSING = -5,  /* "RTL-SDR: closing the receiver" */
     EV_CLOSED = -6,   /* "RTL-SDR: receiver closed in N ms" or "kept after" */
+    EV_IDENTITY = -7, /* the descriptor's identity read, which reads the opened handle's strings too */
 };
 
 struct events {
@@ -142,6 +143,7 @@ fake_open_fd(int fd) {
 int
 fake_fd_identity(int fd, rtl_usb_identity* out) {
     (void)fd;
+    note_event(EV_IDENTITY);
     const int call = g_identity_calls.fetch_add(1) + 1;
     out->vid = 0x0bda;
     out->pid = 0x2838;
@@ -1189,6 +1191,19 @@ expect_close_steps_around_the_close(const std::vector<int>& seen) {
     assert(closing_at < close_at && close_at < closed_at);
 }
 
+/* On a normal destroy the FIFO reset is the operation immediately before the handle's close, on the dongle or on its
+ * descriptor (issue #979): a librtlsdr without the power-down patch relies on that write to wake the chip before the
+ * close's first demodulator write, and anything put between the two is one more operation the tuner's power-down
+ * would depend on. Only the step lines' own markers are passed over. */
+void
+expect_fifo_reset_immediately_before_the_close(const std::vector<int>& seen) {
+    int at = first_at(seen, RTL_TEST_DONGLE_CLOSE) - 1;
+    while (at >= 0 && seen[(size_t)at] <= EV_STOPPING && seen[(size_t)at] >= EV_CLOSED) {
+        --at;
+    }
+    assert(at >= 0 && seen[(size_t)at] == RTL_TEST_DONGLE_RESET_BUFFER);
+}
+
 /* A stop, then a destroy: the stop logs the stream's two steps, the destroy the close's two, and each appears once. */
 void
 test_stop_then_destroy_logs_each_step_once(void) {
@@ -1206,7 +1221,9 @@ test_stop_then_destroy_logs_each_step_once(void) {
     const std::string destroyed = log_take();
     assert(rtl_stop_steps::shapes(stopped).size() == 2U);
     expect_whole_stop(stopped + destroyed, "stop then destroy");
-    expect_close_steps_around_the_close(events_take());
+    const std::vector<int> seen = events_take();
+    expect_close_steps_around_the_close(seen);
+    expect_fifo_reset_immediately_before_the_close(seen);
     rig_close(r);
 }
 

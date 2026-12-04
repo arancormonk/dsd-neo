@@ -11320,8 +11320,14 @@ rtl_usb_close_retired(struct rtl_device* dev, rtlsdr_dev_t* handle) {
 #ifdef USE_RTLSDR_BIAS_TEE
             (void)rtl_usb_ctl_set_bias_tee(handle, 0);
 #endif
+            /* The FIFO reset stays the last USB operation before the close (issue #979). Once a stream has run and is
+             * no longer read, the RTL2832U refuses the first demodulator write that follows a pause, and librtlsdr's
+             * close begins its power-down with one: refused, the tuner is left running with the demodulator off. A
+             * write to another block just before it wakes the chip. The vendored librtlsdr and the one the release
+             * packages build repeat a refused power-down themselves (patch 0008); a build against a system librtlsdr
+             * has only this order, which is no guarantee of the time between the two calls. */
             (void)rtl_usb_ctl_reset_buffer(handle);
-            /* Recorded while the handle is still there to ask, and before the held marker below clears. */
+            /* Recorded while the handle is still there to ask, and before the held marker below clears. No USB I/O. */
             (void)rtl_usb_check_wedge(dev, handle, "its handle was closed");
         }
         rtl_usb_close_step_end(&step, rtl_usb_close_noting_wedge(dev, handle, "its handle was closed"));
