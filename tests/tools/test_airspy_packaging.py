@@ -363,9 +363,9 @@ class AirspyPackaging(unittest.TestCase):
         desktop = series.stdout.split()
         self.assertEqual(sorted(path for path in component["paths"] if path.startswith("android/third_party/patches/")),
                          sorted("android/third_party/patches/" + name for name in desktop))
-        self.assertEqual(sorted(set(re.findall(r"\d{4}-librtlsdr-[a-z0-9_-]+\.patch",
-                                               (ROOT / "packaging/librtlsdr-PATCHES.txt").read_text()))),
-                         sorted(desktop), "packaging/librtlsdr-PATCHES.txt names the desktop series")
+        self.assertEqual(re.findall(r"^- (\d{4}-librtlsdr-[a-z0-9_-]+\.patch):",
+                                    (ROOT / "packaging/librtlsdr-PATCHES.txt").read_text(), re.M),
+                         desktop, "packaging/librtlsdr-PATCHES.txt's bullets: the desktop series, in order, once each")
         assessed = re.search(r"project patches ((?:\d{4}(?:, | and )?)+)", component["assessment"])
         self.assertIsNotNone(assessed, "the assessment lists the desktop series")
         self.assertEqual(re.findall(r"\d{4}", assessed.group(1)), [name[:4] for name in desktop],

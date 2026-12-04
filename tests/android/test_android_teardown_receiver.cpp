@@ -78,9 +78,19 @@ struct Script {
 
 Script g_script;
 
+/* More looks than any wait here makes (the most is a few hundred): a wait that stops advancing towards its deadline,
+ * with looks that cost nothing and no sleep, would spin for ever. It fails instead, and is let go. */
+constexpr int kMaxLooks = 10000;
+
 ReceiverOwner
 script_look() {
     g_script.looks++;
+    if (g_script.looks > kMaxLooks) {
+        if (g_script.looks == kMaxLooks + 1) {
+            expect("the wait ends within its looks' bound", false);
+        }
+        return ReceiverOwner::None;
+    }
     const bool owned = g_script.now < g_script.release_at;
     const bool held = g_script.held && g_script.now < g_script.held_until;
     g_script.now += g_script.look_cost;

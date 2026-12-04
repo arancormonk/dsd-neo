@@ -599,6 +599,36 @@ def in_order(text, *parts):
     return True
 
 
+def compact(text):
+    """[text] with whitespace kept only where it separates two word characters, so a statement matches however the
+    formatter wrapped it. Apply it to both sides of a comparison (string literals are compacted too)."""
+    return re.sub(r" (?=\W)|(?<=\W) ", "", re.sub(r"\s+", " ", text)).strip()
+
+
+def android_active(text):
+    """C or C++ source [text] as an Android build compiles it: the branches of #ifdef/#ifndef/#if [!]defined(...) on
+    __ANDROID__ that Android leaves out are dropped. Branches on any other condition are kept, both of them."""
+    out, stack = [], []  # each entry: whether its current branch is active
+    for line in text.splitlines():
+        directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line)
+        word, rest = (directive.group(1), directive.group(2).strip()) if directive else ("", "")
+        if word in ("ifdef", "ifndef", "if"):
+            if word != "if":
+                rest = ("" if word == "ifdef" else "!") + f"defined({rest})"
+            android = re.fullmatch(r"(!?)\s*defined\s*\(?\s*__ANDROID__\s*\)?", rest)
+            stack.append(None if not android else not android.group(1))
+            continue
+        if word in ("else", "elif") and stack:
+            stack[-1] = None if stack[-1] is None or word == "elif" else not stack[-1]
+            continue
+        if word == "endif" and stack:
+            stack.pop()
+            continue
+        if all(active is not False for active in stack):
+            out.append(line)
+    return "\n".join(out)
+
+
 def squashed(text):
     """[text] with every run of whitespace made one space, so a run of statements can be matched as one string."""
     return re.sub(r"\s+", " ", text).strip()
@@ -634,9 +664,14 @@ def teardown_receiver_contract(jni):
     lock_at = run.find("std::lock_guard<std::mutex> guard(g_lock);")
     if lock_at < 0 or not scope_holds(run, lock_at, run.find("g_running.store(true);")):
         return f"{jni_cpp}: nativeRun's g_lock guard must stay held from the teardown test to g_running.store(true)"
-    # The refusal is matched whole and contiguous, from the lock to the block's end: nothing may wrap or precede the
-    # discard and the return inside it.
-    if not in_order(
+    # The refusal is matched whole and contiguous, from the function's opening brace to the block's end: nothing may
+    # come ahead of the lock (an earlier return would refuse a configured session without giving it up), and nothing
+    # may wrap or precede the discard and the return inside it.
+    if not run.startswith(
+        "DsdNative_nativeRun(JNIEnv* env, jclass clazz) { (void)env; (void)clazz; "
+        "dsd_opts* opts = nullptr; dsd_state* state = nullptr; { std::lock_guard<std::mutex> guard(g_lock); "
+        "if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) {"
+    ) or not in_order(
         run,
         "std::lock_guard<std::mutex> guard(g_lock); "
         "if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) { "
@@ -711,40 +746,49 @@ def teardown_receiver_contract(jni):
     # main(): the stop is asked as soon as the event loop has returned, and the wait is the stage after the decoder
     # host's and before the final flush, with the production hooks; a timeout's record is written inside the stage.
     try:
-        main = squashed(without_c_comments((REPO / "android/main.cpp").read_text(encoding="utf-8")))
+        main_source = without_c_comments((REPO / "android/main.cpp").read_text(encoding="utf-8"))
     except OSError as error:
         return f"cannot read android/main.cpp: {error}"
+    # Read as Android compiles it (branches on __ANDROID__ resolved) and whatever the line wrapping.
+    main = compact(android_active(main_source))
     if not in_order(
         main,
-        "const int rc = app.exec(); dsd_android::request_teardown_stop();",
-        'TeardownStage stage("QML engine and its models");',
-        'TeardownStage stage("decoder host"); host.reset(); } '
-        '{ const dsd_qt::TeardownStage stage("USB receiver release"); '
-        "const dsd_android::ReceiverWaitResult waited = dsd_android::wait_for_receiver( "
-        "kReceiverWaitHooks, dsd_android::kReceiverReleaseWaitMs, dsd_android::kReceiverReleasePollMs); "
-        "const std::string record = dsd_android::receiver_wait_record(waited); if (!record.empty()) { "
-        "log_teardown(QString::fromStdString(record)); } }",
-        "DiagnosticsLog::flushDiagnosticsOutcome(",
+        *(compact(part) for part in (
+            "const int rc = app.exec(); dsd_android::request_teardown_stop();",
+            'TeardownStage stage("QML engine and its models");',
+            # The decoder host's block opens on its own, right after the map tile block: no condition around it.
+            "(void)dsd_qt::MapTileWorker::shutdownThreads(dsd_qt::MapTileWorker::kShutdownJoinMs); } "
+            '{ const dsd_qt::TeardownStage stage("decoder host"); host.reset(); } '
+            '{ const dsd_qt::TeardownStage stage("USB receiver release"); '
+            "const dsd_android::ReceiverWaitResult waited = dsd_android::wait_for_receiver(kReceiverWaitHooks, "
+            "dsd_android::kReceiverReleaseWaitMs, dsd_android::kReceiverReleasePollMs); "
+            "const std::string record = dsd_android::receiver_wait_record(waited); if (!record.empty()) { "
+            "log_teardown(QString::fromStdString(record)); } }",
+            "DiagnosticsLog::flushDiagnosticsOutcome(",
+        ))
     ):
         return (
             "android/main.cpp: main() must call request_teardown_stop() unconditionally right after app.exec(), and "
-            'run the "USB receiver release" stage unconditionally right after the decoder host stage and before the '
-            "final flush, writing a timeout's record inside it"
+            'run the "decoder host" and "USB receiver release" stages unconditionally, in that order, after the map '
+            "tile threads and before the final flush, writing a timeout's record inside the release stage"
         )
-    # Nothing between the event loop's return and the end of the release stage leaves main() early: no return, goto or
-    # exit there, so every teardown reaches the wait.
-    exec_at = main.find("const int rc = app.exec();")
-    release_at = main.find('TeardownStage stage("USB receiver release");')
-    flush_at = main.find("DiagnosticsLog::flushDiagnosticsOutcome(", release_at)
-    between = main[exec_at:flush_at] if 0 <= exec_at < release_at < flush_at else ""
-    if not between or re.search(r"\b(?:return|goto|exit|_exit|abort|quick_exit|throw)\b", between):
+    # Nothing between the event loop's return and the final flush leaves main() early (no return, goto, exit or
+    # throw) or depends on the build (no preprocessor directive), so every teardown reaches the wait.
+    exec_at = main_source.find("app.exec()")
+    flush_at = main_source.find("DiagnosticsLog::flushDiagnosticsOutcome(", exec_at)
+    between = main_source[exec_at:flush_at] if 0 <= exec_at < flush_at else ""
+    if (
+        not between
+        or re.search(r"\b(?:return|goto|exit|_exit|abort|quick_exit|throw)\b", between)
+        or re.search(r"^\s*#", between, re.M)
+    ):
         return (
-            "android/main.cpp: no return, goto, exit or throw may come between app.exec() and the final flush, "
-            'past the "USB receiver release" stage'
+            "android/main.cpp: no return, goto, exit, throw or preprocessor directive may come between app.exec() and "
+            "the final flush"
         )
-    # Both stages sit in main()'s own scope, with no condition around them: one block deep in main()'s body.
+    # Both stages sit in main()'s own scope: one block deep in main()'s body.
     main_body = main.find("{", main.find("int main("))
-    for stage in ('TeardownStage stage("decoder host");', 'TeardownStage stage("USB receiver release");'):
+    for stage in (compact('TeardownStage stage("decoder host");'), compact('TeardownStage stage("USB receiver release");')):
         at = main.find(stage)
         depth = 0
         for char in main[main_body:at]:
@@ -752,7 +796,7 @@ def teardown_receiver_contract(jni):
         if main_body < 0 or at < 0 or depth != 2:
             return f"android/main.cpp: the {stage} block must be at main()'s own level, under no condition"
     hooks = re.search(
-        r"kReceiverWaitHooks\{&dsd_android::session_receiver_owner,\s*&dsd_realtime_mono_ms,\s*&dsd_sleep_ms\};",
+        r"kReceiverWaitHooks\{&dsd_android::session_receiver_owner,&dsd_realtime_mono_ms,&dsd_sleep_ms\};",
         main,
     )
     if not hooks:
