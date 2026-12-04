@@ -88,6 +88,9 @@ struct r82xx_priv {
 	uint8_t				input;
 	int				has_lock;
 	int				init_done;
+	/* set by the close's power-down: r82xx_standby() then always sends
+	 * its first register, so its success means the tuner took a write */
+	int				standby_confirmed;
 
 	/* Store current mode */
 	uint32_t			delsys;

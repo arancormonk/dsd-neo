@@ -1174,6 +1174,9 @@ static struct chip {
     int fail_times;            /* this many times; -1: every time */
     int fail_applied;          /* the tuner takes this many of its values first */
     int fail_short;            /* 1: the transfer is cut short after those (a short count); 0: it is refused */
+    int fail2_reg;             /* a second register whose writes (of any length) are refused, applying nothing */
+    int fail2_times;           /* this many times */
+    int attempts[kTunerRegs];  /* writes that reached the tuner, by the register they started at, taken or failed */
 } g_chip;
 
 static uint8_t
@@ -1195,6 +1198,7 @@ chip_reset(void) {
     g_chip.tuner[2] = 0x40;
     g_chip.tuner[4] = 0x25;
     g_chip.fail_reg = -1;
+    g_chip.fail2_reg = -1;
     g_chip.repeater_at_power_off = -1;
 }
 
@@ -1206,11 +1210,16 @@ chip_count(void) {
     g_chip.i2c_while_off = 0;
     g_chip.fail_reg_writes = 0;
     g_chip.repeater_at_power_off = -1;
+    DSD_MEMSET(g_chip.attempts, 0, sizeof(g_chip.attempts));
 }
 
 /* Whether the script fails this write of so many values, which starts at reg; consumes one failure when it does. */
 static int
 chip_fails_write(int reg, int values) {
+    if (reg == g_chip.fail2_reg && g_chip.fail2_times > 0) {
+        g_chip.fail2_times--;
+        return 1;
+    }
     g_chip.fail_reg_writes += reg == g_chip.fail_reg;
     if (reg != g_chip.fail_reg || g_chip.fail_times == 0 || values < g_chip.fail_min_values) {
         return 0;
@@ -1263,6 +1272,9 @@ chip_i2c(const struct tb_control_request* rq, unsigned char* data) {
     }
     const int reg = data[0];
     const int values = rq->w_length - 1;
+    if (reg < kTunerRegs) {
+        g_chip.attempts[reg]++;
+    }
     if (chip_fails_write(reg, values)) {
         const int applied = g_chip.fail_applied < values ? g_chip.fail_applied : values;
         chip_take(reg, data + 1, applied);
@@ -1351,6 +1363,8 @@ enum chip_kind { kChipR820t, kChipR828d, kChipBlogV4, kChipBlogV4l, kChipFc0012,
  * whether the open's own tune is left to the case. */
 static int g_open_fail_reg = -1;
 static int g_open_fail_min_values = 0;
+/* Set before chip_open_as() too: a second register whose first write of the open is refused (-1: none). */
+static int g_open_fail2_reg = -1;
 static int g_open_no_tune = 0;
 
 /* Opens the modelled chip as @p kind, which must come up as that tuner, and tunes it. The handler stays installed
@@ -1397,6 +1411,11 @@ chip_open_as(const char* name, enum chip_kind kind) {
         g_chip.fail_times = 1;
         g_open_fail_reg = -1;
         g_open_fail_min_values = 0;
+    }
+    if (g_open_fail2_reg >= 0) {
+        g_chip.fail2_reg = g_open_fail2_reg;
+        g_chip.fail2_times = 1;
+        g_open_fail2_reg = -1;
     }
     tb_set_control_handler(TB_RTL2832U, chip_control);
     rtlsdr_dev_t* dev = NULL;
@@ -1512,8 +1531,8 @@ power_down_case(const struct power_down* c) {
             expect(name, g_chip.tuner[reg] == kStandby[i].value, "a standby register at its value");
             if (i == 0) {
                 /* The first standby register is sent by every exit that ran (0007): a standby that sent nothing
-                 * would confirm nothing. */
-                expect(name, g_chip.writes[reg] == (c->fail_reg >= 0 ? c->fail_writes : 1),
+                 * would confirm nothing. Counted as transfers the tuner saw, taken or refused. */
+                expect(name, g_chip.attempts[reg] == (c->fail_reg >= 0 ? c->fail_writes : 1),
                        "the first standby register once per exit");
                 continue;
             }
@@ -1542,6 +1561,7 @@ power_down_cases(void) {
          * off, so its first write is refused. */
         {"power_down: every enable refused", 0x7u, -1, 0, 3, 0, -1, 0, 1},
         {"power_down: a tuner register refused once", 0x0u, 0x0a, 1, 2, 1, 0, 2, 0},
+        {"power_down: the first standby register refused once", 0x0u, 0x06, 1, 2, 1, 0, 2, 0},
         {"power_down: a tuner register refused every time", 0x0u, 0x0a, -1, 3, 0, kPipe, 3, 0},
         /* The repeater is still on from the second attempt, so the third, after its refused enable, writes the failing
          * register again; the result is the enable's. */
@@ -1951,6 +1971,67 @@ power_down_cached_standby(int applied) {
     chip_done();
 }
 
+/* An open whose init's first table chunk and then the filter calibration's first write (0x0c) were refused (0007):
+ * no chunk after the first reached the tuner, so the registers the calibration copies into the shadow as a base (0x0f's
+ * among them) are still unknown, and the close's standby sends every one of them. */
+static void
+power_down_after_unsent_init(void) {
+    const char* name = "power_down: an init whose table and calibration were refused";
+    g_open_fail_reg = 0x05;
+    g_open_fail_min_values = 7; /* the table's first chunk */
+    g_open_fail2_reg = 0x0c;    /* the calibration's first write; the table's chunk at 0x0c was never sent */
+    g_open_no_tune = 1;
+    rtlsdr_dev_t* dev = chip_open_as(name, kChipR820t);
+    expect(name, g_chip.fail_times == 0 && g_chip.fail2_times == 0, "both writes were refused");
+    expect(name, g_chip.tuner[0x0f] == 0x00, "0x0f never written");
+    chip_count();
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    const int rc = rtlsdr_deinit_baseband(dev);
+    stop_log_end(&log);
+    expect(name, rc == 0, "the close's power-down went through");
+    expect(name, chip_asleep_registers() == kStandbyCount, "every standby register at its value, 0x0f included");
+    expect(name, incomplete_lines(&log, 0) == 0, "no summary line");
+    expect(name, rtlsdr_close(dev) == 0, "close");
+    chip_done();
+}
+
+/* A switch from the I to the Q input of direct sampling, its repeater enable refused (0007): the tuner is already in
+ * standby, so its exit sends nothing, as upstream's, and the switch goes through; only the close forces a standby
+ * write. */
+static void
+direct_sampling_input_switch_asleep(void) {
+    const char* name = "tuner state: a switch from I to Q with the tuner asleep";
+    rtlsdr_dev_t* dev = chip_open(name);
+    expect(name, rtlsdr_set_direct_sampling(dev, 1) == 0, "direct sampling, I input");
+    chip_count();
+    g_chip.refuse_enables = 0x1u;
+    expect(name, rtlsdr_set_direct_sampling(dev, 2) == 0, "the switch to the Q input goes through");
+    expect(name, rtlsdr_get_direct_sampling(dev) == 2, "on the Q input");
+    expect(name, g_chip.i2c_while_off == 0, "no tuner transfer");
+    g_chip.refuse_enables = 0;
+    expect(name, rtlsdr_close(dev) == 0, "close");
+    chip_done();
+}
+
+/* A Blog V4 HF switch whose cable 2 write (0x06) the tuner took but reported failed (0007): the input is unknown, so
+ * the tune back to 100 MHz switches again and clears cable 2. */
+static void
+tuner_v4_cable2_switch_failed(void) {
+    const char* name = "tuner state: a V4 HF switch whose cable 2 write the tuner took but reported failed";
+    rtlsdr_dev_t* dev = chip_open_as(name, kChipBlogV4);
+    expect(name, (g_chip.tuner[0x06] & 0x08) == 0, "VHF: cable 2 off");
+    g_chip.fail_reg = 0x06;
+    g_chip.fail_times = 1;
+    g_chip.fail_applied = 1;
+    expect(name, rtlsdr_set_center_freq(dev, 14000000u) != 0, "the HF tune whose cable 2 write failed reports it");
+    expect(name, g_chip.fail_times == 0 && (g_chip.tuner[0x06] & 0x08) != 0, "after the tuner took it");
+    expect(name, rtlsdr_set_center_freq(dev, 100000000u) == 0, "the tune back to 100 MHz");
+    expect(name, (g_chip.tuner[0x06] & 0x08) == 0, "clears cable 2");
+    expect(name, rtlsdr_close(dev) == 0, "close");
+    chip_done();
+}
+
 /* The power-down per tuner, with the first enable refused: the tuners with a standby (R820T, R828D, E4000) repeat the
  * enable and power down; the ones whose exit does nothing (FC0012, FC0013, FC2580) make one unchecked pass. */
 static void
@@ -2120,6 +2201,8 @@ main(void) {
     power_down_init_incomplete(1);
     power_down_cached_standby(0);
     power_down_cached_standby(1);
+    power_down_after_unsent_init();
+    direct_sampling_input_switch_asleep();
     if (kRetiringLibusb) {
         power_down_wedged_in_tuner_exit();
         power_down_wedged_in_power_off();
@@ -2141,6 +2224,7 @@ main(void) {
     }
     tuner_input_back_after_failed_switch(kChipR828d);
     tuner_input_back_after_failed_switch(kChipBlogV4);
+    tuner_v4_cable2_switch_failed();
     tuner_input_back_after_failed_switch(kChipBlogV4l);
     tb_stop();
     if (g_failures != 0) {

@@ -18,11 +18,11 @@ ends the loop. A refused enable may still have been applied (only its
 status lost), so after the last one the exit runs all the same unless the
 device wedged. The enable's failure (-1) then stays the result unless the
 tuner confirms its standby: the R82xx exit reports every write it made
-and, with 0007, always sends at least one, so its success means the tuner
-took a write; it sends nothing only for a tuner the open never wrote to.
-The E4000's always returns 0, so for it, and for such an R82xx, a last
-refused enable is still reported. The repeater's disable and the demodulator's power-off
-follow as before. When the last attempt failed and the device is not
+and here (priv->standby_confirmed, 0007) always sends at least one, so
+its success means the tuner took a write; it sends nothing only for a
+tuner the open never wrote to. The E4000's always returns 0, so for it,
+and for such an R82xx, a last refused enable is still reported. The
+repeater's disable and the demodulator's power-off follow as before. When the last attempt failed and the device is not
 wedged once the power-off has been written, one line on stderr says so
 ("rtlsdr: tuner power-down incomplete (rc=N)": -1 for a refused enable,
 the exit's result otherwise), and that is the function's result;
@@ -39,10 +39,10 @@ Applies on top of
 0007-librtlsdr-record-an-r82xx-register-once-written.patch.
 
 diff --git a/src/librtlsdr.c b/src/librtlsdr.c
-index 395262517..272bd3387 100644
+index 395262517..dab12871e 100644
 --- a/src/librtlsdr.c
 +++ b/src/librtlsdr.c
-@@ -945,22 +945,72 @@ void rtlsdr_init_baseband(rtlsdr_dev_t *dev)
+@@ -945,22 +945,74 @@ void rtlsdr_init_baseband(rtlsdr_dev_t *dev)
  	rtlsdr_demod_write_reg(dev, 0, 0x0d, 0x83, 1);
  }
  
@@ -80,7 +80,9 @@ index 395262517..272bd3387 100644
 +		 * may still have been applied, so after the last one the exit
 +		 * runs all the same, unless the device wedged; a success the
 +		 * tuner confirms then ends the power-down, and otherwise the
-+		 * enable's failure (-1) is the result. */
++		 * enable's failure (-1) is the result. An R82xx exit here always
++		 * sends its first standby register (0007). */
++		dev->r82xx_p.standby_confirmed = 1;
 +		for (tries = 0; tries < RTLSDR_POWER_DOWN_TRIES; tries++) {
 +			r = rtlsdr_demod_write_reg(dev, 1, 0x01, 0x18, 1);
 +			if (r < 0 && tries + 1 < RTLSDR_POWER_DOWN_TRIES)

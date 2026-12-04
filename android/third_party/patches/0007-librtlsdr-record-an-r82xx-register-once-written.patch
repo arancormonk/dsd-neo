@@ -36,19 +36,25 @@ failures.
 
 The close's power-down repeats the tuner's standby when one of its writes
 failed (0008); with this change the repeat really sends the register that
-failed. Two more changes serve it. r82xx_standby() always sends its first
-register, even when the cache holds its standby value (a switch to direct
-sampling put the tuner in standby), so a standby that returns success was
-taken by the tuner. And r82xx_init() records the tuner as initialised
-before its first write rather than after its last: an init that stopped
-part-way has changed, and may have powered, the tuner, and the close's
-standby, which skips a tuner never initialised, now puts it to sleep.
+failed. Three more changes serve it. On the close (priv->standby_confirmed,
+which 0008 sets) r82xx_standby() always sends its first register, even
+when the cache holds its standby value (a switch to direct sampling put the
+tuner in standby), so a standby that returns success was taken by the
+tuner; a switch between direct sampling inputs keeps upstream's cached
+standby. r82xx_init() records the tuner as initialised before its first
+write rather than after its last: an init that stopped part-way has
+changed, and may have powered, the tuner, and the close's standby, which
+skips a tuner never initialised, now puts it to sleep. And it marks the
+whole init table unknown before its first transfer, each chunk known once
+the tuner took it, so the defaults r82xx_set_tv_standard() copies into the
+shadow do not pass for registers that never reached the tuner, and that
+standby sends every one of them.
 
 Applies on top of 0006-librtlsdr-let-a-stopped-stream-finish.patch; in the
 desktop series, on top of 0004-librtlsdr-bound-the-transfer-drain.patch.
 
 diff --git a/include/tuner_r82xx.h b/include/tuner_r82xx.h
-index f6c206aa3..a2e034871 100644
+index f6c206aa3..9add178e4 100644
 --- a/include/tuner_r82xx.h
 +++ b/include/tuner_r82xx.h
 @@ -76,6 +76,10 @@ struct r82xx_priv {
@@ -62,8 +68,18 @@ index f6c206aa3..a2e034871 100644
  	uint8_t				buf[NUM_REGS + 1];
  	enum r82xx_xtal_cap_value	xtal_cap_sel;
  	uint16_t			pll;	/* kHz */
+@@ -84,6 +88,9 @@ struct r82xx_priv {
+ 	uint8_t				input;
+ 	int				has_lock;
+ 	int				init_done;
++	/* set by the close's power-down: r82xx_standby() then always sends
++	 * its first register, so its success means the tuner took a write */
++	int				standby_confirmed;
+ 
+ 	/* Store current mode */
+ 	uint32_t			delsys;
 diff --git a/src/tuner_r82xx.c b/src/tuner_r82xx.c
-index 8c3b2b15a..525adcff9 100644
+index 8c3b2b15a..c3e5a6962 100644
 --- a/src/tuner_r82xx.c
 +++ b/src/tuner_r82xx.c
 @@ -37,6 +37,9 @@
@@ -212,32 +228,42 @@ index 8c3b2b15a..525adcff9 100644
  		}
  	}
  
-@@ -1291,6 +1331,12 @@ int r82xx_standby(struct r82xx_priv *priv)
+@@ -1291,6 +1331,15 @@ int r82xx_standby(struct r82xx_priv *priv)
  	if (!priv->init_done)
  		return 0;
  
-+	/* A standby that sends nothing confirms nothing: its first register
-+	 * is always sent, even when the cache holds its standby value (after a
-+	 * switch to direct sampling, which put the tuner in standby), so a
-+	 * success means the tuner took at least that write. */
-+	shadow_forget(priv, 0x06, 1);
++	/* On the close's power-down a standby that sends nothing confirms
++	 * nothing: there its first register is always sent, even when the
++	 * cache holds its standby value (after a switch to direct sampling,
++	 * which put the tuner in standby), so a success means the tuner took
++	 * at least that write. A switch between direct sampling inputs keeps
++	 * the cached standby, as upstream's does. */
++	if (priv->standby_confirmed)
++		shadow_forget(priv, 0x06, 1);
 +
  	rc = r82xx_write_reg(priv, 0x06, 0xb1);
  	if (rc < 0)
  		return rc;
-@@ -1399,6 +1445,11 @@ int r82xx_init(struct r82xx_priv *priv)
+@@ -1399,8 +1448,17 @@ int r82xx_init(struct r82xx_priv *priv)
  	/* TODO: R828D might need r82xx_xtal_check() */
  	priv->xtal_cap_sel = XTAL_HIGH_CAP_0P;
  
+-	/* Initialize registers */
 +	/* From the first write on the tuner may have been changed (and
 +	 * powered), so the close puts it in standby even when the init stops
 +	 * part-way */
 +	priv->init_done = 1;
 +
- 	/* Initialize registers */
++	/* Initialize registers. Until a chunk of the table is acknowledged its
++	 * registers are not known: r82xx_set_tv_standard() copies the whole
++	 * table into the shadow as a base, and a standby after an init that
++	 * stopped part-way must still send what never reached the tuner. */
  	memset(priv->regs, 0, NUM_REGS);
++	shadow_forget(priv, 0x05, sizeof(r82xx_init_array));
  	rc = r82xx_write(priv, 0x05,
-@@ -1410,8 +1461,6 @@ int r82xx_init(struct r82xx_priv *priv)
+ 			 r82xx_init_array, sizeof(r82xx_init_array));
+ 
+@@ -1410,8 +1468,6 @@ int r82xx_init(struct r82xx_priv *priv)
  
  	rc = r82xx_sysfreq_sel(priv, 0, TUNER_DIGITAL_TV, SYS_DVBT);
  

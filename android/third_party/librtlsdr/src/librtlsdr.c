@@ -977,7 +977,9 @@ int rtlsdr_deinit_baseband(rtlsdr_dev_t *dev)
 		 * may still have been applied, so after the last one the exit
 		 * runs all the same, unless the device wedged; a success the
 		 * tuner confirms then ends the power-down, and otherwise the
-		 * enable's failure (-1) is the result. */
+		 * enable's failure (-1) is the result. An R82xx exit here always
+		 * sends its first standby register (0007). */
+		dev->r82xx_p.standby_confirmed = 1;
 		for (tries = 0; tries < RTLSDR_POWER_DOWN_TRIES; tries++) {
 			r = rtlsdr_demod_write_reg(dev, 1, 0x01, 0x18, 1);
 			if (r < 0 && tries + 1 < RTLSDR_POWER_DOWN_TRIES)

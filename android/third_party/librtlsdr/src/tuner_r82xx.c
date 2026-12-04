@@ -1331,11 +1331,14 @@ int r82xx_standby(struct r82xx_priv *priv)
 	if (!priv->init_done)
 		return 0;
 
-	/* A standby that sends nothing confirms nothing: its first register
-	 * is always sent, even when the cache holds its standby value (after a
-	 * switch to direct sampling, which put the tuner in standby), so a
-	 * success means the tuner took at least that write. */
-	shadow_forget(priv, 0x06, 1);
+	/* On the close's power-down a standby that sends nothing confirms
+	 * nothing: there its first register is always sent, even when the
+	 * cache holds its standby value (after a switch to direct sampling,
+	 * which put the tuner in standby), so a success means the tuner took
+	 * at least that write. A switch between direct sampling inputs keeps
+	 * the cached standby, as upstream's does. */
+	if (priv->standby_confirmed)
+		shadow_forget(priv, 0x06, 1);
 
 	rc = r82xx_write_reg(priv, 0x06, 0xb1);
 	if (rc < 0)
@@ -1450,8 +1453,12 @@ int r82xx_init(struct r82xx_priv *priv)
 	 * part-way */
 	priv->init_done = 1;
 
-	/* Initialize registers */
+	/* Initialize registers. Until a chunk of the table is acknowledged its
+	 * registers are not known: r82xx_set_tv_standard() copies the whole
+	 * table into the shadow as a base, and a standby after an init that
+	 * stopped part-way must still send what never reached the tuner. */
 	memset(priv->regs, 0, NUM_REGS);
+	shadow_forget(priv, 0x05, sizeof(r82xx_init_array));
 	rc = r82xx_write(priv, 0x05,
 			 r82xx_init_array, sizeof(r82xx_init_array));
 
