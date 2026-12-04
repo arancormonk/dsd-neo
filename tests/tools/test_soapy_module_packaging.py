@@ -1548,7 +1548,8 @@ class SoapyReleaseScripts(unittest.TestCase):
         for name in INSTALLED_BIN + RUNTIME_DLLS:
             if name != "unused.dll":
                 (bin_dir / name).write_bytes(b"MZ " + name.encode())
-        (bin_dir / "rtlsdr.dll").write_bytes(b"MZ ... no transfer left, canceling ... rtlsdr: receiver wedged ...")
+        (bin_dir / "rtlsdr.dll").write_bytes(b"MZ ... no transfer left, canceling ... rtlsdr: receiver wedged ... "
+                                             b"rtlsdr: tuner power-down incomplete ...")
         (bin_dir / "airspy.dll").write_bytes(b"MZ ... airspy: receiver wedged ...")
         for name in ("SoapySDRUtil.exe", "dsd-neo.exe"):
             (bin_dir / name).write_text(FAKE_SOAPY_PROGRAM.format(python=sys.executable), encoding="utf-8")
@@ -1663,11 +1664,14 @@ class SoapyReleaseScripts(unittest.TestCase):
              "modules0.8; found airspySupport.dll"),
             ("an unpatched librtlsdr", root / "bin/rtlsdr.dll", "lacks the reader's 'no transfer left' message"),
             ("a librtlsdr without 0004", root / "bin/rtlsdr.dll", "lacks the 'rtlsdr: receiver wedged' message"),
+            ("a librtlsdr without 0008", root / "bin/rtlsdr.dll",
+             "lacks the 'rtlsdr: tuner power-down incomplete' message"),
             ("an unpatched libairspy", root / "bin/airspy.dll", "lacks the 'airspy: receiver wedged' message"),
         )
         replacements = {
             "an unpatched librtlsdr": b"MZ rtlsdr",
             "a librtlsdr without 0004": b"MZ ... no transfer left, canceling ...",
+            "a librtlsdr without 0008": b"MZ ... no transfer left, canceling ... rtlsdr: receiver wedged ...",
             "an unpatched libairspy": b"MZ airspy",
         }
         for label, path, message in cases:

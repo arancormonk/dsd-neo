@@ -11,7 +11,9 @@
 # first release with RTL-SDR Blog V4 and V4 Lite (R828D/R828S) support.
 # dependencies.diff/library-linkage.diff/tools.diff are vcpkg's port patches
 # rebased onto that snapshot (the builtin ones no longer apply cleanly).
-# Drop this overlay once the builtin port ships >= 2.0.3.
+# Drop this overlay only once the builtin port ships >= 2.0.3 and the dsd-neo
+# patch series below can be applied there (or no longer needs applying): an
+# unpatched 2.0.3 lacks the release fixes, and the release checks refuse it.
 # See docs/supply-chain-guardrails.md for the refresh process.
 
 # dsd-neo's librtlsdr patches, the files the Android app's vendored copy
@@ -25,9 +27,11 @@ set(DSD_NEO_PATCH_SERIES
     0002-librtlsdr-check-async-buffer-allocation.patch
     0003-librtlsdr-account-for-every-transfer.patch
     0004-librtlsdr-bound-the-transfer-drain.patch
+    0007-librtlsdr-record-an-r82xx-register-once-written.patch
+    0008-librtlsdr-repeat-a-refused-tuner-power-down.patch
 )
 set(DSD_NEO_PATCH_SERIES_SHA256
-    4326ea8cb60a20daee6d993bcd3fcac8dec594c5494e928c24ed6077f6505852
+    5f601ea2f6f4a8b119285597dcb45e5141cee659f46b9b2f515e0d059f8ad62b
 )
 set(dsd_neo_patches "")
 set(dsd_neo_series_text "")

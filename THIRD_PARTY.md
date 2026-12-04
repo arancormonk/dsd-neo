@@ -30,7 +30,7 @@ not a finding that every component is cleared for redistribution.
 - **Tiny AES** (`src/crypto/crypt-aes.c`) - Unlicense/public domain; original upstream https://github.com/kokke/tiny-AES-c.
 - **librtlsdr** (`android/third_party/librtlsdr`; osmocom, https://gitea.osmocom.org/sdr/rtl-sdr) - GPL-2.0-or-later;
   license text `android/third_party/librtlsdr/COPYING`. Trimmed v2.0.3 snapshot (library sources only) built into the
-  Android app; carries six project patches, kept in `android/third_party/patches/`:
+  Android app; carries eight project patches, kept in `android/third_party/patches/`:
   `0001-librtlsdr-add-rtlsdr_open_fd.patch` adds `rtlsdr_open_fd()` for USB-OTG descriptor injection,
   `0002-librtlsdr-check-async-buffer-allocation.patch` makes the async reader check its transfer allocations and
   return `-ENOMEM` instead of submitting NULL transfers, and `0003-librtlsdr-account-for-every-transfer.patch` makes
@@ -39,11 +39,16 @@ not a finding that every component is cleared for redistribution.
   cancellation after a stop and keeps a device whose transfer never came back for the life of the process, with no
   further USB I/O (`rtlsdr_is_wedged()`;
   the reader and close return `-ETIMEDOUT`), the Android-only `0005-librtlsdr-report-a-wedge-while-opening.patch`
-  makes both open paths report a device that wedged while opening the same way, and the Android-only
+  makes both open paths report a device that wedged while opening the same way, the Android-only
   `0006-librtlsdr-let-a-stopped-stream-finish.patch` lets a stopped stream's transfers complete for up to 500 ms
-  before the reader cancels what is left. The snapshot is not part of any
-  non-Android build, but the Windows, AppImage and macOS release packages build librtlsdr from the same pinned
-  upstream revision with `0002`, `0003` and `0004` applied (`tools/usb_dependency_patches.sh`). The license text names no holder, so every package that carries librtlsdr
+  before the reader cancels what is left, `0007-librtlsdr-record-an-r82xx-register-once-written.patch` makes the
+  R82xx tuner driver record a register in its cache only once the tuner took the write and always send the next
+  write of a register whose write failed, and
+  `0008-librtlsdr-repeat-a-refused-tuner-power-down.patch` makes the close check the first write of its power-down,
+  which the dongle can refuse right after a stream, and try the tuner's power-down up to three times. The snapshot is
+  not part of any non-Android build, but the Windows, AppImage and macOS release packages build librtlsdr from the
+  same pinned upstream revision with `0002`, `0003`, `0004`, `0007` and `0008` applied
+  (`tools/usb_dependency_patches.sh`). The license text names no holder, so every package that carries librtlsdr
   also carries `LICENSES/librtlsdr-NOTICES.txt`, the holder lines of every library source and header it compiles
   (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower
   Integrated Technology Inc and Mauro Carvalho Chehab), as `licenses/librtlsdr-NOTICES.txt`.
@@ -216,7 +221,7 @@ The project `LICENSE`, `COPYRIGHT`, and this notice file are installed with bina
 license texts currently include the ezpwd, pinned pffft-neo and pinned TETRA_crypto notices under
 `share/doc/dsd-neo/licenses/`, plus the IBM Plex font notice for builds that bundle the Qt frontend and the
 librtlsdr/libusb notices for the Android package. The Windows, AppImage and macOS release packages, which bundle a
-librtlsdr built with `0002` and `0003`, carry its GPL text as `licenses/librtlsdr-GPL-2.0-or-later.txt`,
+librtlsdr built with that series, carry its GPL text as `licenses/librtlsdr-GPL-2.0-or-later.txt`,
 `packaging/librtlsdr-PATCHES.txt`, naming those patches, as `licenses/librtlsdr-PATCHES.txt`, and its holder lines
 as `licenses/librtlsdr-NOTICES.txt`. The Windows release
 package also carries the notices of its SoapySDR load path (below): `licenses/SoapyAirspy-MIT.txt`,

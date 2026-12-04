@@ -76,6 +76,10 @@ struct r82xx_priv {
 	struct r82xx_config		*cfg;
 
 	uint8_t				regs[NUM_REGS];
+	/* nonzero: a write of the register failed and none has succeeded
+	 * since, so regs[] does not say what the tuner holds and the next
+	 * write of it is always sent */
+	uint8_t				regs_unknown[NUM_REGS];
 	uint8_t				buf[NUM_REGS + 1];
 	enum r82xx_xtal_cap_value	xtal_cap_sel;
 	uint16_t			pll;	/* kHz */

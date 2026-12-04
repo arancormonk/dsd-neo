@@ -225,6 +225,9 @@ function Test-PatchedRtlsdr {
     if (-not $text.Contains('rtlsdr: receiver wedged')) {
         throw "$($dlls[0].Name) lacks the 'rtlsdr: receiver wedged' message: it was not built with 0004-librtlsdr-bound-the-transfer-drain.patch"
     }
+    if (-not $text.Contains('rtlsdr: tuner power-down incomplete')) {
+        throw "$($dlls[0].Name) lacks the 'rtlsdr: tuner power-down incomplete' message: it was not built with 0008-librtlsdr-repeat-a-refused-tuner-power-down.patch"
+    }
     Write-Host "OK: $($dlls[0].Name) is built with the librtlsdr transfer patches"
 }
 

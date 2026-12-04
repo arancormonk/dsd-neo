@@ -13,6 +13,10 @@
 #   transfers.
 # - libairspy 0002 and librtlsdr 0004: each logs "<library>: receiver wedged"
 #   when it keeps a device whose transfer never came back.
+# - librtlsdr 0008: the close logs "rtlsdr: tuner power-down incomplete" when
+#   the power-down's last attempt ended negative and the device was not wedged
+#   after the power-off; what the probe tests is that the binary carries the
+#   message. (0002 and 0007 add no text.)
 set -euo pipefail
 
 usage() {
@@ -86,6 +90,14 @@ if LC_ALL=C grep -aq 'rtlsdr: receiver wedged' "$rtlsdr"; then
 else
   echo "ERROR: $rtlsdr lacks the \"rtlsdr: receiver wedged\" message: it was not built with" \
     "0004-librtlsdr-bound-the-transfer-drain.patch" >&2
+  failed=1
+fi
+
+if LC_ALL=C grep -aq 'rtlsdr: tuner power-down incomplete' "$rtlsdr"; then
+  echo "$rtlsdr: built with the librtlsdr power-down patch"
+else
+  echo "ERROR: $rtlsdr lacks the \"rtlsdr: tuner power-down incomplete\" message: it was not built with" \
+    "0008-librtlsdr-repeat-a-refused-tuner-power-down.patch" >&2
   failed=1
 fi
 

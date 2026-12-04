@@ -6,11 +6,14 @@
 # consumers build the same change: libairspy's stop waits for every cancelled
 # USB transfer, and librtlsdr's async reader accounts for every transfer (with
 # 0002, which 0003 builds on); both bound that wait and keep a device whose
-# transfer never came back (libairspy 0002, librtlsdr 0004). librtlsdr's 0001
-# (an open path from a descriptor) and 0005 (a wedge reported by that open
-# path) are Android-only and stay out of the desktop series, as does the
-# vendored libusb's 0001-libusb patch: the desktop builds use vcpkg's or the
-# system libusb.
+# transfer never came back (libairspy 0002, librtlsdr 0004). librtlsdr's close
+# powers the tuner down even when the dongle refuses the first write of it
+# (0008, with 0007, which keeps the R82xx register cache to what the tuner
+# took). librtlsdr's 0001 (an open path from a descriptor), 0005 (a wedge
+# reported by that open path) and 0006 (a stop that lets its transfers finish)
+# are Android-only and stay out of the desktop series, as does the vendored
+# libusb's 0001-libusb patch: the desktop builds use vcpkg's or the system
+# libusb.
 #
 # The Windows vcpkg overlays list the same series and its digest in their
 # portfiles; tools/check_vcpkg_overlay_pins.sh keeps them in step with this file.
@@ -48,6 +51,8 @@ series() {
       echo 0002-librtlsdr-check-async-buffer-allocation.patch
       echo 0003-librtlsdr-account-for-every-transfer.patch
       echo 0004-librtlsdr-bound-the-transfer-drain.patch
+      echo 0007-librtlsdr-record-an-r82xx-register-once-written.patch
+      echo 0008-librtlsdr-repeat-a-refused-tuner-power-down.patch
       ;;
     *)
       echo "unknown library: $1 (expected libairspy or librtlsdr)" >&2

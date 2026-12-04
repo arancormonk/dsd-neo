@@ -253,15 +253,43 @@ static void shadow_store(struct r82xx_priv *priv, uint8_t reg, const uint8_t *va
 		len = NUM_REGS - r;
 
 	memcpy(&priv->regs[r], val, len);
+	memset(&priv->regs_unknown[r], 0, len);
+}
+
+/* A write of these registers failed: the tuner may hold their old values,
+ * the new ones or some of each. The shadow keeps the old values, and the next
+ * write of them is sent whatever it holds. A masked update builds on those
+ * old values, so it rolls the failed write back: what it sends, and what the
+ * tuner then holds, is known again. */
+static void shadow_forget(struct r82xx_priv *priv, uint8_t reg, int len)
+{
+	int r = reg - REG_SHADOW_START;
+
+	if (r < 0) {
+		len += r;
+		r = 0;
+	}
+	if (len <= 0)
+		return;
+	if (len > NUM_REGS - r)
+		len = NUM_REGS - r;
+
+	memset(&priv->regs_unknown[r], 1, len);
 }
 
 static bool shadow_equal(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 			 int len)
 {
 	int r = reg - REG_SHADOW_START;
+	int i;
 
 	if (r < 0 || len < 0 || len > NUM_REGS - r)
 		return false;
+
+	for (i = 0; i < len; i++) {
+		if (priv->regs_unknown[r + i])
+			return false;
+	}
 
 	if (memcmp(&priv->regs[r], val, len) == 0)
 		return true;
@@ -277,9 +305,6 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 	/* Avoid setting registers unnecessarily since it's slow */
 	if (shadow_equal(priv, reg, val, len))
 		return 0;
-
-	/* Store the shadow registers */
-	shadow_store(priv, reg, val, len);
 
 	do {
 		if (len > priv->cfg->max_i2c_msg_len - 1)
@@ -297,10 +322,14 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 		if (rc != size + 1) {
 			fprintf(stderr, "%s: i2c wr failed=%d reg=%02x len=%d\n",
 				   __FUNCTION__, rc, reg, size);
+			shadow_forget(priv, reg, size);
 			if (rc < 0)
 				return rc;
 			return -1;
 		}
+
+		/* Store the shadow registers once the tuner took them */
+		shadow_store(priv, reg, &val[pos], size);
 
 		reg += size;
 		len -= size;

@@ -2489,7 +2489,7 @@ they came from.
 The `*-librtlsdr-*` patches in `third_party/patches/` are already applied to the
 vendored copy, in order; they are kept as files so the delta stays reviewable and can be re-applied
 when the snapshot is refreshed. The desktop release packages (Windows, AppImage, macOS) apply `0002`,
-`0003` and `0004` to the same pinned upstream source, so those three files have a second consumer; see
+`0003`, `0004`, `0007` and `0008` to the same pinned upstream source, so those five files have a second consumer; see
 "Patches the desktop releases share" below.
 
 - `0001-librtlsdr-add-rtlsdr_open_fd.patch` adds `rtlsdr_open_fd()` and splits the
@@ -2534,6 +2534,34 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   ended is cancelled at once, as before.
   `VENDORED_LIBRTLSDR_TRANSFERS` checks the wait's deadline and exit rules poll by
   poll; `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004`, `0005` and `0006` on the real libusb core.
+- `0007-librtlsdr-record-an-r82xx-register-once-written.patch` fixes the R82xx
+  tuner driver's register cache: it stored a value before the write and skipped
+  any later write of the same value, so a write the tuner did not take was never
+  sent again. The cache now takes a register only once its write succeeded, and
+  the registers of a failed write are marked: the tuner may hold their old
+  values, the new ones or part of a longer write, so the next write of them is
+  sent whatever its value. A masked update of a marked register builds on the
+  last value the tuner is known to have taken, so it rolls the failed write
+  back. The close's repeated standby (`0008`) relies on it: a standby write that
+  failed is really sent again.
+- `0008-librtlsdr-repeat-a-refused-tuner-power-down.patch` makes the close power
+  the tuner down reliably (issue #979). Once a stream has run and is no longer
+  read, the RTL2832U refuses the first demodulator write that follows a pause,
+  and the close's power-down began with one, the I2C repeater's enable: the
+  tuner's standby then failed on its first register and the tuner stayed on with
+  the demodulator off. `rtlsdr_deinit_baseband()` now checks the enable and
+  tries up to `RTLSDR_POWER_DOWN_TRIES` (3) times, running the tuner's exit only
+  with the repeater on and again when one of its writes failed (after the last
+  refused enable it runs all the same, since that enable may have been applied
+  and only its status lost, unless the device wedged; the enable's failure stays
+  the result unless the tuner confirms its standby), and prints `rtlsdr: tuner
+  power-down incomplete (rc=N)` when the last attempt's result is negative and
+  the device is not wedged (whoever keeps a wedged device reports the wedge).
+  Only the R820T/R828D exit reports a failed write; the E4000's always returns
+  0, so an E4000 whose last enable was refused is reported. The FC0012, FC0013
+  and FC2580 exits do nothing, so their close stays upstream's single unchecked
+  pass. `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs both patches against a modelled
+  RTL2832U and R820T (or R828D, Blog V4, V4L, E4000, FC0012, FC0013, FC2580).
 
 To move to a newer librtlsdr:
 
@@ -2543,8 +2571,9 @@ git -C /tmp/rtlsdr checkout <new-tag>
 cd /tmp/rtlsdr && for p in <repo>/android/third_party/patches/*-librtlsdr-*.patch; do patch -p1 < "$p"; done
 # then copy src/librtlsdr.c, src/tuner_*.c and include/* over the vendored tree,
 # regenerate the patches against the new baseline, and update the table above;
-# record the SHA-256 of the new tag's unpatched src/librtlsdr.c and
-# include/rtl-sdr.h in LIBRTLSDR_UPSTREAM_HASHES (tests/tools/test_airspy_packaging.py)
+# record the SHA-256 of the new tag's unpatched copy of every file
+# LIBRTLSDR_UPSTREAM_HASHES names (tests/tools/test_airspy_packaging.py):
+# src/librtlsdr.c, src/tuner_r82xx.c, include/rtl-sdr.h and include/tuner_r82xx.h
 ```
 
 ### The libusb patch
@@ -2598,7 +2627,7 @@ cd /tmp/airspy && for p in <repo>/android/third_party/patches/*-libairspy-*.patc
 
 The Windows ZIP, the Linux AppImage and the macOS DMG build libairspy and
 librtlsdr from the pinned upstream sources with the same patch files:
-libairspy's `0001` and `0002` and librtlsdr's `0002`, `0003` and `0004` (`0001` and
+libairspy's `0001` and `0002` and librtlsdr's `0002`, `0003`, `0004`, `0007` and `0008` (`0001` and
 `0005` change the Android-only open path, `0006` the Android-only stop), against vcpkg's or the system libusb,
 without the vendored libusb patch. `tools/usb_dependency_patches.sh` names that series and
 applies it; the vcpkg overlays in `vcpkg-ports/airspy` and `vcpkg-ports/rtlsdr`
