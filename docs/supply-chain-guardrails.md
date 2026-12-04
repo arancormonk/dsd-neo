@@ -128,9 +128,12 @@ The check also fails when a portfile stops listing the series or stops passing i
 The AppImage and macOS release jobs apply the same series between fetch and configure (the macOS job builds both
 against vcpkg's libusb and for the triplet's deployment target), record each digest in their dependency manifest and
 cache key, and check the libraries they bundle with `tools/check_patched_usb_libs.sh` (a
-libairspy that never imports `usleep()` or a librtlsdr without the reader's "no transfer left" message was built
-without the patches). The Windows ZIP job checks its `rtlsdr.dll` for the same message; a Windows libairspy build has
-no such mark. The libairspy probe holds only while upstream `airspy.c` itself never calls `usleep()`: recheck that when
+libairspy that never imports `usleep()` or lacks the drain's "airspy: receiver wedged", or a librtlsdr without the
+reader's "no transfer left" message, the drain's "rtlsdr: receiver wedged" or the close's "tuner power-down
+incomplete", was built without the patches). The Windows ZIP job checks its `rtlsdr.dll` for the same three
+librtlsdr messages and its `airspy.dll` for "airspy: receiver wedged" (libairspy's `0002`); only the `usleep()`
+probe of libairspy's `0001` has no Windows equivalent. The libairspy probe holds only while upstream `airspy.c`
+itself never calls `usleep()`: recheck that when
 `AIRSPY_SHA` moves (`TOOLS_AIRSPY_PACKAGING` builds the pinned upstream source and expects the probe to reject it).
 All three release packages ship librtlsdr's GPL text, `packaging/librtlsdr-PATCHES.txt`, which names the patches, and
 `LICENSES/librtlsdr-NOTICES.txt`, the holder lines of the compiled sources; update the two notes when the series or

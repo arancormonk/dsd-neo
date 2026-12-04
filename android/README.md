@@ -2295,6 +2295,23 @@ longer than a quick test; it also keeps the phone from discharging into the
 dongle. Bias-tee power for an external LNA comes out of the same budget — the UI
 exposes it as a checkbox on the USB source, and it is off by default.
 
+A dongle that is plugged in keeps drawing power when nothing uses it; how much depends on the state its last user
+left it in. When a session ends (Stop, or the app closed while it receives) DSD-neo turns the bias tee off and
+closes the receiver, and the driver's close switches the demodulator off and puts the tuner into standby where the
+tuner has one (the R820T/R828D family and the E4000; the FC0012, FC0013 and FC2580 have none in the driver). When
+the app is closed while it receives, it waits up to 2 s for the session to give the receiver up before it exits;
+a close that takes longer is left as it is, with a diagnostics record saying so (issue #979; see "Teardown
+markers" under Diagnostics). What it cannot do:
+
+- **An app that is killed sends nothing.** Force stop, a task killer, a phone that kills an app swiped out of
+  Recents instead of closing it, or a crash leave the dongle as it was, fully on if it was receiving. Press **Stop**
+  before closing the app on such a phone, or unplug the dongle.
+- **A dongle the app has not opened is as it was plugged in**, or as another app left it. DSD-neo writes to the
+  dongle only when a session starts.
+- On Android 16's emulator image the dongle's USB device is never suspended while it stays plugged in (its
+  `power/control` is `on`); whether a given phone's kernel does otherwise is not known, and an app cannot change
+  that setting. Unplugging is the only sure way to zero.
+
 ### Screen
 
 Settings → Listening → **Screen** sets what the display does while DSD-neo is
@@ -3022,7 +3039,9 @@ teardown: ~RadioReferenceModel took 1012 ms
 teardown: QML engine and its models took 1090 ms
 teardown: decoder host started
 teardown: decoder host took 1 ms
-teardown: main() returning at uptime 1236.010 s; flushing, at most 500 ms
+teardown: USB receiver release started
+teardown: USB receiver release took 180 ms
+teardown: main() returning at uptime 1236.190 s; flushing, at most 500 ms
 ```
 
 The models whose destructors can wait (`~BackupModel`, `~CallHistoryModel`,
@@ -3038,6 +3057,23 @@ start one. No record can follow the final flush durably, so its own time is
 reported by the next start of the app's screen: `teardown: the previous process's
 final diagnostics flush took N ms`, with `, and timed out` when its bound ran out
 or `, and failed to write` when the store could not write or sync it.
+
+The `USB receiver release` stage (issue #979) is what powers a dongle down when the app is closed while it
+receives. The engine closes its receiver on its own thread, and the process ends as soon as `main()` has returned,
+so `main()` asks the engine to stop as soon as its event loop has ended and then waits here, at most 2 s, while the
+session still owns a local receiver (its run has not ended, or a USB descriptor is still held). A session on
+rtl_tcp or a file is not waited for. When the 2 s run out the app exits anyway and says which it was:
+`teardown: the USB receiver is still open after N ms; exiting`, or
+`teardown: the session's engine has not finished after N ms; exiting` when no descriptor was held at the last
+look but the session's run had not ended: its cleanup after the receiver's close was still going (uploads still
+queued, for example), or the session had not opened its receiver yet, or its mode opens none. Neither record says
+whether the dongle was powered down. For an RTL-SDR the decoder's own records around the close say what happened:
+`RTL-SDR: closing the receiver`, then `RTL-SDR: receiver closed in N ms`, and
+`rtlsdr: tuner power-down incomplete (rc=N)` when the power-down's last attempt ended negative (a refused enable the
+tuner did not confirm by a standby of its own, or a failed tuner exit) and the dongle did not wedge (a wedged dongle
+has records of its own). The line reports what the driver was told, not the
+chip's state: its absence does not show that the tuner is asleep (the E4000's standby reports no failure, and the
+FC0012, FC0013 and FC2580 have no standby). See [Power](#power) for what the app cannot do.
 
 ### Screen records
 

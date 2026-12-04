@@ -32,11 +32,13 @@ Optional compiled dependencies are:
   as an R820T); the versions this project pins for CI, Windows and Android
   builds are 2.0.3
 - The release packages (Windows, AppImage, macOS and Android) build librtlsdr
-  and libairspy from their pinned sources with dsd-neo's USB transfer patches
-  from `android/third_party/patches/`: librtlsdr's `0002` and `0003` (its
-  `0001` is Android-only) and libairspy's `0001`. Without them a stop, a
-  retune or a lost transfer can free a USB transfer that is still in flight, or
-  leave the RTL-SDR reader waiting forever. Builds against a distribution's or
+  and libairspy from their pinned sources with dsd-neo's USB patches from
+  `android/third_party/patches/`: the series
+  `tools/usb_dependency_patches.sh series <libairspy|librtlsdr>` prints (the
+  Android app's vendored librtlsdr also carries the Android-only `0001`, `0005`
+  and `0006`). Without them a stop, a retune or a lost transfer can free a USB
+  transfer that is still in flight or leave the RTL-SDR reader waiting forever,
+  and a close right after a stream can leave the tuner running. Builds against a distribution's or
   Homebrew's librtlsdr and libairspy use those libraries as packaged.
   `tools/usb_dependency_patches.sh fetch <libairspy|librtlsdr> <dir>` checks out
   a pinned source with the patches applied, for a build of your own
