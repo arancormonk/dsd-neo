@@ -614,7 +614,10 @@ def teardown_receiver_contract(jni):
     # whether or not an engine exists, then asks as a lifecycle stop and does nothing else of its own (the stop's side
     # effects are request_stop()'s). Every other use reads it.
     request = squashed(c_function(jni, r"\nrequest_teardown_stop\(void\) \{"))
-    if request != "request_teardown_stop(void) { g_teardown.store(true); (void)request_stop(false, kEndLifecycle); }":
+    if request != (
+        "request_teardown_stop(void) { g_teardown.store(true); "
+        "(void)request_stop(false, StopCauseSource{kEndLifecycle, nullptr, nullptr}); }"
+    ):
         return (
             f"{jni_cpp}: request_teardown_stop() must set g_teardown first and unconditionally, then only call "
             "request_stop(false, kEndLifecycle)"
@@ -631,12 +634,13 @@ def teardown_receiver_contract(jni):
     lock_at = run.find("std::lock_guard<std::mutex> guard(g_lock);")
     if lock_at < 0 or not scope_holds(run, lock_at, run.find("g_running.store(true);")):
         return f"{jni_cpp}: nativeRun's g_lock guard must stay held from the teardown test to g_running.store(true)"
+    # The refusal is matched whole and contiguous, from the lock to the block's end: nothing may wrap or precede the
+    # discard and the return inside it.
     if not in_order(
         run,
         "std::lock_guard<std::mutex> guard(g_lock); "
-        "if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) {",
-        "g_configured = false;",
-        "g_session.release_outputs();",
+        "if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) { "
+        "g_configured = false; g_session.release_outputs(); "
         "std::lock_guard<std::mutex> status_guard(g_lifecycle_lock); g_run_status.discard_configured(); "
         "return kStatusBadState; }",
         "g_running.store(true);",
@@ -727,6 +731,17 @@ def teardown_receiver_contract(jni):
             'run the "USB receiver release" stage unconditionally right after the decoder host stage and before the '
             "final flush, writing a timeout's record inside it"
         )
+    # Nothing between the event loop's return and the end of the release stage leaves main() early: no return, goto or
+    # exit there, so every teardown reaches the wait.
+    exec_at = main.find("const int rc = app.exec();")
+    release_at = main.find('TeardownStage stage("USB receiver release");')
+    flush_at = main.find("DiagnosticsLog::flushDiagnosticsOutcome(", release_at)
+    between = main[exec_at:flush_at] if 0 <= exec_at < release_at < flush_at else ""
+    if not between or re.search(r"\b(?:return|goto|exit|_exit|abort|quick_exit|throw)\b", between):
+        return (
+            "android/main.cpp: no return, goto, exit or throw may come between app.exec() and the final flush, "
+            'past the "USB receiver release" stage'
+        )
     # Both stages sit in main()'s own scope, with no condition around them: one block deep in main()'s body.
     main_body = main.find("{", main.find("int main("))
     for stage in ('TeardownStage stage("decoder host");', 'TeardownStage stage("USB receiver release");'):
@@ -778,7 +793,7 @@ def native_lifecycle_contract():
     # before the stop is latched and raised, so the records the stop writes are synced as they are written.
     # Read as code: a commented-out call does not count. The arm must follow the bad-state guard's closed block, so one
     # moved inside it, ahead of the early return, fails too.
-    body = c_function(jni, r"\nrequest_stop\(bool user_requested, dsd_android::RunEndCause cause\) \{")
+    body = c_function(jni, r"\nrequest_stop\(bool user_requested, const StopCauseSource& source\) \{")
     guard = re.search(r"if \(!g_initialized\.load\(\)\) \{\s*return kStatusBadState;\s*\}", body)
     arm = body.find("dsd_qt::DiagnosticsLog::armStartupDiagnostics();")
     latch = body.find("dsd_android::note_stop_cause(g_run_status, cause);")
@@ -807,10 +822,12 @@ def native_lifecycle_contract():
     )
     flat = squashed(body)
     # The whole body, from its opening brace: nothing may come ahead of the initialized guard (an early return there
-    # would drop a stop that must be latched) or between the arm and the latch.
+    # would drop a stop that must be latched), and between the arm and the latch only the reading of the cause, so a
+    # stop with no engine touches no Java string.
     whole = (
-        "request_stop(bool user_requested, dsd_android::RunEndCause cause) { "
+        "request_stop(bool user_requested, const StopCauseSource& source) { "
         "if (!g_initialized.load()) { return kStatusBadState; } dsd_qt::DiagnosticsLog::armStartupDiagnostics(); "
+        "const dsd_android::RunEndCause cause = resolve_stop_cause(source); "
         + tail
     )
     if (
@@ -823,14 +840,24 @@ def native_lifecycle_contract():
             "android/dsdneo_jni.cpp: request_stop() must not take g_lock, must hold g_lifecycle_lock only for the "
             "latch, and must then cancel the uploads for the user's stop only and raise the stop, each once"
         )
-    # nativeStop forwards its own two arguments, and the teardown asks as a lifecycle stop, not the user's.
+    # nativeStop forwards its own two arguments, its cause unread, and the teardown asks as a lifecycle stop, not the
+    # user's. The cause is read in one place, which request_stop() calls after its guard and arm.
     native_stop = squashed(c_function(jni, r"DsdNative_nativeStop\("))
     if not native_stop.endswith(
-        "{ (void)clazz; bool converted = false; const std::string wire = jstring_to_utf8(env, cause, &converted); "
-        "return request_stop(user_requested == JNI_TRUE, "
-        "dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr)); }"
+        "{ (void)clazz; return request_stop(user_requested == JNI_TRUE, "
+        "StopCauseSource{dsd_android::kEndLifecycle, env, cause}); }"
     ):
-        return "android/dsdneo_jni.cpp: nativeStop must only forward its two arguments to request_stop()"
+        return "android/dsdneo_jni.cpp: nativeStop must only forward its two arguments, the cause unread, to request_stop()"
+    resolve = squashed(c_function(jni, r"\nresolve_stop_cause\(const StopCauseSource& source\) \{"))
+    if resolve != (
+        "resolve_stop_cause(const StopCauseSource& source) { if (source.env == nullptr) { return source.fixed; } "
+        "bool converted = false; const std::string wire = jstring_to_utf8(source.env, source.wire, &converted); "
+        "return dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr); }"
+    ) or squashed(without_c_comments(jni)).count("resolve_stop_cause(") != 2:
+        return (
+            "android/dsdneo_jni.cpp: resolve_stop_cause() must read nativeStop's string (a fixed cause otherwise), "
+            "and request_stop() must be its only caller"
+        )
     teardown = teardown_receiver_contract(jni)
     if teardown:
         return teardown

@@ -438,6 +438,26 @@ engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
 }
 
 /**
+ * @brief Where a stop's cause comes from: a cause of the native side's own, or nativeStop's Java string, which is
+ * read only once the stop is known to go ahead (the engine initialised, the diagnostics window armed).
+ */
+struct StopCauseSource {
+    dsd_android::RunEndCause fixed; /* the cause, when env is null */
+    JNIEnv* env;                    /* else the JNI environment and the string to read the cause from */
+    jstring wire;
+};
+
+dsd_android::RunEndCause
+resolve_stop_cause(const StopCauseSource& source) {
+    if (source.env == nullptr) {
+        return source.fixed;
+    }
+    bool converted = false;
+    const std::string wire = jstring_to_utf8(source.env, source.wire, &converted);
+    return dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr);
+}
+
+/**
  * @brief A stop's native work, for nativeStop and for the teardown's own request (request_teardown_stop()).
  *
  * Never takes g_lock. This is called from the main thread (a USB detach
@@ -452,7 +472,7 @@ engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
  * been initialized".
  */
 jint
-request_stop(bool user_requested, dsd_android::RunEndCause cause) {
+request_stop(bool user_requested, const StopCauseSource& source) {
     if (!g_initialized.load()) {
         return kStatusBadState;
     }
@@ -462,6 +482,8 @@ request_stop(bool user_requested, dsd_android::RunEndCause cause) {
      * only moves the window's deadline and wakes the log's writer thread (or, before the log is published, leaves the
      * request for the publish), and nothing waits for a flush. */
     dsd_qt::DiagnosticsLog::armStartupDiagnostics();
+    /* Read here, after the guard and the arm, and before the lock: a stop with no engine touches no Java string. */
+    const dsd_android::RunEndCause cause = resolve_stop_cause(source);
     /* #647: the session's first accepted ending is latched before the exit flag rises, so a user Stop that crosses a
      * receiver report reads as the user's, and an unplug followed by Stop now stays an unplug. g_lifecycle_lock is
      * only ever held for a copy or a latch, never across a device open. */
@@ -498,7 +520,7 @@ request_teardown_stop(void) {
     /* First, and whether or not an engine exists: from here on nativeRun admits no run. */
     g_teardown.store(true);
     /* Not the user's stop: the uploads queued so far are not abandoned (#718 D4). */
-    (void)request_stop(false, kEndLifecycle);
+    (void)request_stop(false, StopCauseSource{kEndLifecycle, nullptr, nullptr});
 }
 
 ReceiverOwner
@@ -740,11 +762,9 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeStop(JNIEnv* env, jclass clazz
                                                        jstring cause) {
     (void)clazz;
 
-    /* The stop itself is request_stop(), which the app's teardown calls too (issue #979). */
-    bool converted = false;
-    const std::string wire = jstring_to_utf8(env, cause, &converted);
-    return request_stop(user_requested == JNI_TRUE,
-                        dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr));
+    /* The stop itself is request_stop(), which the app's teardown calls too (issue #979); it reads the cause only
+     * once the stop goes ahead. */
+    return request_stop(user_requested == JNI_TRUE, StopCauseSource{dsd_android::kEndLifecycle, env, cause});
 }
 
 /**
