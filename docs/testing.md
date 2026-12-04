@@ -5444,9 +5444,9 @@ and 0007, issue #979) are tested in `VENDORED_LIBRTLSDR_REAL_LIBUSB` and its
 tuner behind its I2C repeater (an R820T, or as a case asks an R828D, an R820T
 or R828D with the RTL-SDR Blog V4L or V4 USB strings, an E4000, an FC0012, an
 FC0013 or an FC2580; only the R82xx and the FC0012 are tuned). The power-down
-cases run on the R820T, the R828D, the E4000 and the three FCI tuners; the
-register cache cases on the R820T, and its input switch cases on the R828D and
-the two Blog models. The case's control handler (`chip_control()`, installed
+cases run on the R820T, the R828D, the E4000, the Fitipower FC0012 and FC0013
+and the FCI FC2580; the register cache cases on the R820T, and its input switch
+cases on the R828D and the two Blog models. The case's control handler (`chip_control()`, installed
 with `tb_set_control_handler()` before the open and removed after the case)
 answers the tuner probe and the init's reads, keeps the tuner's registers,
 `DEMOD_CTL` and the GPIO registers, refuses the enables, register writes and

@@ -2564,9 +2564,15 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
   last value the tuner is known to have taken, so it rolls the failed write
   back. Because of that rollback, a band switch's input (the R828D's and the
   Blog V4 and V4L bands) is recorded only once the switch's last write went
-  through, so a failed switch is made again by the next tune instead of being
-  undone by the next gain change. The close's repeated standby (`0008`) relies
-  on the cache: a standby write that failed is really sent again.
+  through, so a switch whose tuner register write failed is made again by the
+  next tune instead of being undone by the next gain change. That covers
+  failures the tuner driver sees: the Blog upconverter GPIO's own transfer
+  failures are not reported by the GPIO call this patch keeps. The close's repeated standby (`0008`) relies
+  on the cache: a standby write that failed is really sent again, the standby
+  always sends its first register (so its success means the tuner took a
+  write, even when the cache already held the standby values), and a tuner
+  whose init stopped part-way counts as initialised, so the close still puts it
+  in standby.
 - `0008-librtlsdr-repeat-a-refused-tuner-power-down.patch` makes the close power
   the tuner down reliably (issue #979). Once a stream has run and is no longer
   read, the RTL2832U refuses the first demodulator write that follows a pause,
