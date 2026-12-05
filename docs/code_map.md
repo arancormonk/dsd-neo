@@ -16096,6 +16096,31 @@ Private per-protocol modules worth knowing about:
   carrier. Unit-to-unit calls and every other FLCO prove nothing.
   `dsd_call_state_note_verified_target()` classifies the first proof of the transmission once. Tests:
   `DMR_FLCO_HEARD_TG`.
+- DMR Kenwood scrambler LC (`dmr_flco.c`, `-9`). A Full LC whose own check passed, with PF set, raw FID 0x20 and the
+  privacy bit set (`dmr_flco_is_kenwood_sc_lc()`, `is_kenwood_sc`) is read as a standard FID 0 LC. The signature is
+  derived from one capture (dsd-fme issue 303), not from a standard: TS 102 361 reserves PF and lists FID 0x20 for
+  another manufacturer. With the scrambler key loaded (`-9`, `ken_sc`) decoding reads the call as clear, as it always
+  has: the privacy bit is taken off the live service options (`dmr_so`/`dmr_soR`) that the slot's encryption
+  classification, the voice path, the audio gate, the encryption lockout and the scan hold act on, and the scrambler
+  key is applied to DMR voice whatever a call's LC says, across calls (`ken_dmr_scrambler_apply_frame49()`; a silent
+  frame advances the keystream counter without being changed). The call record keeps what was received (`received_so`,
+  `dmr_flco_record_so()`, `dmr_flco_kenwood_descrambled()`): encrypted and decryptable
+  (`DSD_CALL_CRYPTO_DECRYPTABLE`, `enc_received` set, audio permitted), with the privacy bit in its service options,
+  as an NXDN scrambler call with its key is. History rows, events and exports carry their boolean encrypted flag from
+  it, and the call views show it. Only for an LC whose own check passed (`dmr_flco_crc_checked()`: a RAS acceptance
+  under `-F` is recorded as the decoder reads it, clear), and only once the cleared bit took effect through the
+  slot's classification hysteresis: while an established encrypted classification keeps the live privacy bit (the
+  first contradicting embedded LC), the call is recorded as the decoder acts on it, so the record's classification
+  agrees with the lockout's key check (`dmr_flco_slot_can_decrypt()`). Its checked encryption evidence
+  (`enc_received`) is the received privacy bit either way (`dmr_flco_lc_privacy_observed()`), so that LC does not
+  reset what the encrypted header set. The scan voice gate reads the record's classification back
+  (`scan_voice_call_identity()`) and judges a decryptable call clear, as it judged the clear one, so its verdict is the
+  same as before in every case. Without `-9` nothing changes. Limits: `-9`, `-A` and `-S` share one keystream buffer
+  and counter (issue #991); without `-9` a loaded key of another kind is taken to decrypt a Kenwood call (issue #992);
+  under `-F` a header repeat accepted only as RAS after a checked Kenwood header is recorded as the decoder reads it,
+  so it can return the call record to clear, as before; the Qt key presentation of a `-9` Kenwood call (its key ID
+  shown as 0, and "No usable key material" after a missed terminator with the keyloader on) is issue #995.
+  Tests: `DMR_KENWOOD_SCRAMBLER`.
 - DMR reasons and C_AHOY meaning (`src/protocol/dmr/dmr_reason.{c,h}`). The Tier II NACK_Rsp Reason Code (TS 102 361-2
   Table 7.13) and the Tier III C_ACKD / C_ACKU / P_ACKD / P_ACKU Reason (TS 102 361-4 Tables 7.42-7.45, plus
   MS_Duplex_Not_Supported 0x16 from the clause 7.2.8.2 text) are separate tables, as they give 0x21 different meanings;

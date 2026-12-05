@@ -17100,6 +17100,29 @@ target_link_libraries(
 )
 add_test(NAME DMR_FLCO_FID0 COMMAND dsd-neo_test_dmr_flco_fid0)
 
+# A checked Kenwood scrambler LC with the scrambler key loaded (-9) is recorded as an encrypted, decryptable call while
+# the decoder reads it as clear, as before; without -9, for any other FID 0x20 LC, for a RAS-accepted one and while an
+# established encrypted classification keeps the privacy bit, the record is the decoder's.
+add_executable(
+    dsd-neo_test_dmr_kenwood_scrambler
+    protocol/dmr/test_dmr_kenwood_scrambler.c
+)
+target_include_directories(
+    dsd-neo_test_dmr_kenwood_scrambler
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+# The engine's scan voice gate (dsd_scan_voice_probe()) reads the call record; ${LIBS} for the codec2 it pulls in.
+target_link_libraries(
+    dsd-neo_test_dmr_kenwood_scrambler
+    PRIVATE
+        dsd-neo_proto_dmr
+        dsd-neo_app_control
+        dsd-neo_engine
+        dsd-neo_test_support
+        ${LIBS}
+)
+add_test(NAME DMR_KENWOOD_SCRAMBLER COMMAND dsd-neo_test_dmr_kenwood_scrambler)
+
 # The Capacity Plus and Connect Plus CSBK branding is set only from a CSBK whose own CRC passed (no RAS/-F acceptance),
 # and no RAS-accepted LC, CSBK or Capacity Max C_ALOHA clears or replaces a checked trunk brand.
 add_executable(

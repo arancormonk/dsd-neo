@@ -3865,7 +3865,13 @@ Out-of-range decimal keys are rejected without changing the installed key.
   operation (EN 300 392-2 clause 21.4.4.1). The `[TETRA SYSINFO]` line prints the duplex spacing code `ds=`, whose
   value in MHz for the band is in ETSI TS 100 392-15, and `rev=` (0 subtract, 1 add). Radios transmit at low power,
   so the uplink is heard near them.
-- Kenwood 15‑bit scrambler (decimal): `-9 <dec>`
+- Kenwood 15‑bit scrambler (decimal): `-9 <dec>`. The key is applied to DMR voice whatever a call's LC says, across
+  calls; a silent frame advances the keystream without being changed. For a call whose checked LC carries the Kenwood
+  scrambler signature (PF set, FID 0x20, privacy bit set), the call state marks the call encrypted and, once the
+  decoder's live privacy bit for the slot has cleared, decryptable; history, events and exports carry their encrypted
+  flag for it. Decoding itself is unchanged. Limits: under `-F` a header repeat accepted only as RAS after a checked
+  Kenwood header can return the call record to clear, and the Qt app's key details for such a call (key ID shown as 0;
+  after a missed terminator with the keyloader on, "No usable key material") are tracked in #995.
 - Anytone 16‑bit BP (hex): `-A <hex>`
 - Generic keystream (length:hexbytes, optional frame align): `-S <bits:hex[:offset[:step]]>` (e.g., `-S 49:123456789ABC80`, `-S 168:<hex>:0:49`)
 - For Vertex Std voice ALG `0x07`, prefer `--dmr-vertex-ks-csv` for repeatable key->keystream mapping. Use `-S` for

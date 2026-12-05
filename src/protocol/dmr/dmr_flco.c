@@ -101,6 +101,9 @@ typedef struct {
     /* This LC's own service options, before the classification hysteresis filters the privacy bit into `so`: what the
        call record keeps as the call's checked encryption indication (dsd_call_crypto_update::enc_observed). */
     uint8_t lc_so;
+    /* This LC's service options as received, before a Kenwood scrambler LC's privacy bit is taken off under -9
+       (dmr_flco_detect_kenwood_sc()): what the call record keeps of such an LC's privacy (dmr_flco_record_so()). */
+    uint8_t received_so;
     uint32_t target;
     uint32_t source;
 
@@ -296,6 +299,7 @@ dmr_flco_ctx_init(dmr_flco_ctx* ctx, dsd_opts* opts, dsd_state* state, uint8_t l
     ctx->raw_fid = ctx->fid;
     ctx->so = (uint8_t)convert_bits_into_output(&lc_bits[16], 8);
     ctx->lc_so = ctx->so;
+    ctx->received_so = ctx->so;
     ctx->target = (uint32_t)convert_bits_into_output(&lc_bits[24], 24);
     ctx->source = (uint32_t)convert_bits_into_output(&lc_bits[48], 24);
     ctx->is_kenwood_sc = (uint8_t)(dmr_flco_is_kenwood_sc_lc(ctx) != 0);
@@ -311,6 +315,44 @@ dmr_flco_detect_kenwood_sc(dmr_flco_ctx* ctx) {
             ctx->so ^= 0x40;
         }
     }
+}
+
+/* Whether the call record takes this Kenwood scrambler LC's call as scrambled and decryptable. With the scrambler key
+   loaded (-9) decoding reads such a call as clear: the privacy bit is off the service options the voice path, the
+   audio gate, the encryption lockout and the scan hold act on (dmr_flco_detect_kenwood_sc()), and the scrambler key is
+   applied to the voice. The record says what was received instead: encrypted, with the received privacy bit, and
+   decryptable (dmr_flco_publish_crypto()). Only where the LC's own check passed (dmr_flco_crc_checked(): never a RAS
+   acceptance under -F) and the cleared bit took effect through the slot's classification hysteresis: while an
+   established encrypted classification keeps the live privacy bit, the call is published as the decoder acts on it,
+   so the record's classification, the lockout's key check and the scan voice gate's reading of the record agree. Its
+   received privacy bit is the call's checked encryption evidence either way (dmr_flco_kenwood_checked_under_key()). */
+static int
+dmr_flco_kenwood_checked_under_key(const dmr_flco_ctx* ctx) {
+    return ctx->is_kenwood_sc != 0U && ctx->state->ken_sc == 1 && dmr_flco_crc_checked(ctx);
+}
+
+static int
+dmr_flco_kenwood_descrambled(const dmr_flco_ctx* ctx) {
+    return dmr_flco_kenwood_checked_under_key(ctx) && (ctx->so & 0x40U) == 0U;
+}
+
+/* This checked LC's own privacy bit as the call record keeps it (dsd_call_crypto_update::enc_observed): a Kenwood
+   scrambler LC's under -9 whose own check passed is the received one, also while the hysteresis still keeps the live
+   bit; any other LC's is its own before the hysteresis (lc_so). */
+static int
+dmr_flco_lc_privacy_observed(const dmr_flco_ctx* ctx) {
+    const uint8_t so = dmr_flco_kenwood_checked_under_key(ctx) ? ctx->received_so : ctx->lc_so;
+    return (so & 0x40U) != 0U;
+}
+
+/* The service options the call record takes for @p so (the live ones, or this LC's own): with the received privacy
+   bit back where dmr_flco_kenwood_descrambled() says so; otherwise as they are. */
+static uint8_t
+dmr_flco_record_so(const dmr_flco_ctx* ctx, uint8_t so) {
+    if (dmr_flco_kenwood_descrambled(ctx)) {
+        return (uint8_t)(so | (ctx->received_so & 0x40U));
+    }
+    return so;
 }
 
 // A verified Kirisun LC sets its slot's late-entry mode for the call (issue #657: never the user's opts->dmr_le).
@@ -1086,6 +1128,20 @@ dmr_flco_missing_alg_key_can_decrypt(const dmr_flco_ctx* ctx, uint8_t slot, uint
            || keyring_dmr_tg_autoload_key_present(ctx->state, slot, ctx->target);
 }
 
+/* Whether the key material can decrypt the call this LC names on @p slot (live ALG ID @p algid), as the published
+   classification says. A Kenwood scrambler LC's call under -9 is decrypted by the scrambler key. */
+static int
+dmr_flco_publish_has_key(const dmr_flco_ctx* ctx, uint8_t slot, uint8_t algid) {
+    if (dmr_flco_kenwood_descrambled(ctx)) {
+        return 1;
+    }
+    // Classify under the ALG the voice path will decrypt with; the published `.algid` stays OTA.
+    const int class_algid = dsd_dmr_classify_algid(ctx->state, (int)slot, (int)ctx->so);
+    const dsd_dmr_key_material key = dmr_flco_resolve_key_material(ctx, class_algid);
+    return class_algid == 0 ? dmr_flco_missing_alg_key_can_decrypt(ctx, slot, algid)
+                            : dsd_dmr_voice_kid_can_decrypt(ctx->state, slot, class_algid, &key);
+}
+
 /* @p replaced_other_protocol: this LC's call replaced another protocol's call on the slot
    (dmr_flco_publish_voice()). */
 static void
@@ -1093,17 +1149,13 @@ dmr_flco_publish_crypto(const dmr_flco_ctx* ctx, uint8_t slot, int replaced_othe
     if (slot >= DSD_CALL_STATE_SLOT_COUNT) {
         return; /* dmr_flco_publish_voice(), the sole caller, never passes one */
     }
-    const int encrypted = (ctx->so & 0x40U) != 0U;
+    const int encrypted = (dmr_flco_record_so(ctx, ctx->so) & 0x40U) != 0U;
     const uint8_t algid = (uint8_t)(slot == 0U ? ctx->state->payload_algid : ctx->state->payload_algidR);
     const uint16_t kid = (uint16_t)(slot == 0U ? ctx->state->payload_keyid : ctx->state->payload_keyidR);
     const uint64_t mi = slot == 0U ? ctx->state->payload_mi : ctx->state->payload_miR;
 
     // Slot bound: checked above, so the per-slot reads below are in range.
-    // Classify under the ALG the voice path will decrypt with; the published `.algid` stays OTA.
-    const int class_algid = dsd_dmr_classify_algid(ctx->state, (int)slot, (int)ctx->so);
-    const dsd_dmr_key_material key = dmr_flco_resolve_key_material(ctx, class_algid);
-    const int has_key = class_algid == 0 ? dmr_flco_missing_alg_key_can_decrypt(ctx, slot, algid)
-                                         : dsd_dmr_voice_kid_can_decrypt(ctx->state, slot, class_algid, &key);
+    const int has_key = dmr_flco_publish_has_key(ctx, slot, algid);
     // The LC carries no ALG ID or key id: they are received only when a checked PI header carried them. One that
     // arrived before any DMR call was active on the slot (its voice LC header lost; the slot empty, or holding another
     // protocol's call) transfers into the call this LC opens, for the fields the live values still hold -- a forced or
@@ -1133,8 +1185,10 @@ dmr_flco_publish_crypto(const dmr_flco_ctx* ctx, uint8_t slot, int replaced_othe
         .received = carried ? 0U : received,
         .carried = (uint8_t)carried,
         /* This checked LC's own privacy bit, not the hysteresis-filtered one decryption acts on: an encrypted call's
-           established classification must not make the next call, whose LC says clear, encrypted. */
-        .enc_observed = (ctx->lc_so & 0x40U) != 0U ? DSD_CALL_ENC_OBSERVED_ENCRYPTED : DSD_CALL_ENC_OBSERVED_CLEAR,
+           established classification must not make the next call, whose LC says clear, encrypted. A Kenwood
+           scrambler LC's under -9 is the received one (dmr_flco_lc_privacy_observed()). */
+        .enc_observed =
+            dmr_flco_lc_privacy_observed(ctx) ? DSD_CALL_ENC_OBSERVED_ENCRYPTED : DSD_CALL_ENC_OBSERVED_CLEAR,
     };
     if (dsd_call_state_update_crypto(ctx->state, slot, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) > 0) {
         dmr_note_published_live_crypto(ctx->state, slot, algid, kid);
@@ -1397,7 +1451,7 @@ dmr_flco_publish_voice(dmr_flco_ctx* ctx) {
          * this call is decoded on (issue #575).
          */
         .frequency_hz = dsd_opts_trunk_vc_followed(ctx->opts) ? ctx->state->trunk_vc_freq[slot] : 0,
-        .service_options = ctx->so,
+        .service_options = dmr_flco_record_so(ctx, ctx->so),
         .emergency = (uint8_t)((ctx->so & 0x80U) != 0U),
         .priority = (uint8_t)(ctx->so & 0x03U),
         .has_service_metadata = 1U,
