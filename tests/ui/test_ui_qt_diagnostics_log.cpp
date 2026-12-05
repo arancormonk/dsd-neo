@@ -2551,7 +2551,7 @@ everyProducerLabelsEveryPartOfItsReport() {
         putBits(bits, 29, 1, 1);
         putBits(bits, 30, 23, 0x600000U);
         putBits(bits, 68, 8, 32);
-        const dsd_gps_address addr = {1234U, 5678U, 0U};
+        const dsd_gps_address addr = {1234U, 5678U, 0U, 0U};
         const QByteArray bytes = printed([&]() { lip_pdu_decoder(rig.opts, rig.state, bits, sizeof(bits), &addr); });
         check(rig.admitted() == 1, "LIP: the report is a checked position");
         check(checkReportRecords(bytes,
@@ -2573,7 +2573,7 @@ everyProducerLabelsEveryPartOfItsReport() {
         putBits(nmea, 66, 5, 11);
         putBits(nmea, 71, 6, 22);
         putBits(nmea, 77, 6, 33);
-        const dsd_gps_address addr = {1234U, 5678U, 0U};
+        const dsd_gps_address addr = {1234U, 5678U, 0U, 0U};
         const QByteArray bytes =
             printed([&]() { nmea_iec_61162_1(rig.opts, rig.state, nmea, NMEA_UDT_LONG_BITS, &addr, 2); });
         check(rig.admitted() == 1, "UDT NMEA: the report is a checked position");

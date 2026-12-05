@@ -341,9 +341,18 @@ dmr_udp_src_port_names_service(uint16_t port) {
     return port == 4005U || port == 5016U || port == 5017U;
 }
 
+/* The IPv4 datagram a UDP payload came in (decode_ip_pdu_datagram()); the compressed UDP/IPv4 path (SAP 3) passes none,
+ * as it carries no addresses. */
+typedef struct {
+    uint8_t* hdr;                      // the datagram, from its IPv4 header
+    const dmr_ip_bound_header* header; // the DMR data header it was assembled under (NULL: none known)
+    uint8_t quoted;                    // inside an ICMP error message's quotation
+    uint8_t source_ok;                 // its source address names the radio a report is credited to (D5)
+} dmr_ip_datagram;
+
 static int dmr_udp_service_dispatch_port(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
                                          uint16_t port, uint16_t payload_len, const uint8_t* payload,
-                                         const uint8_t* ip_hdr);
+                                         const dmr_ip_datagram* ip);
 
 // The radios and ports of one datagram. A port is tried only when `*_known`: the compressed header can
 // leave one unresolved.
@@ -361,15 +370,15 @@ typedef struct {
 // when a decoder ran; 0 leaves the state untouched.
 static int
 dmr_udp_service_dispatch(dsd_opts* opts, dsd_state* state, uint8_t slot, const dmr_udp_endpoints* ep,
-                         uint16_t payload_len, const uint8_t* payload, const uint8_t* ip_hdr) {
+                         uint16_t payload_len, const uint8_t* payload, const dmr_ip_datagram* ip) {
     if (ep->dst_known
         && dmr_udp_service_dispatch_port(opts, state, slot, ep->src24, ep->dst24, ep->dst_port, payload_len, payload,
-                                         ip_hdr)) {
+                                         ip)) {
         return 1;
     }
     return ep->src_known && dmr_udp_src_port_names_service(ep->src_port)
            && dmr_udp_service_dispatch_port(opts, state, slot, ep->src24, ep->dst24, ep->src_port, payload_len, payload,
-                                            ip_hdr);
+                                            ip);
 }
 
 // One SPID or DPID: the 7-bit index as sent and the UDP port it stands for. They never share a
@@ -597,9 +606,13 @@ decode_ip_pdu_note_icmp(dsd_state* state, uint8_t slot, const uint8_t* input, in
                  input[17], input[18], input[19], tail);
 }
 
+static int decode_ip_pdu_datagram(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input,
+                                  const dmr_ip_bound_header* header, uint8_t quoted);
+
 static void DSD_ATTR_USED
 decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, uint8_t slot, size_t effective_len, size_t ip_header_len,
-                          uint8_t* input) {
+                          const dmr_ip_datagram* ip) {
+    uint8_t* input = ip->hdr;
     if (effective_len < ip_header_len + 4u) {
         decode_ip_pdu_note_icmp(state, slot, input, -1, 0);
         return;
@@ -631,8 +644,9 @@ decode_ip_pdu_handle_icmp(dsd_opts* opts, dsd_state* state, uint8_t slot, size_t
             rem = UINT16_MAX;
         }
         /* The datagram the ICMP sender returns, often cut after its first octets: decoded only when whole
-           (decode_ip_pdu_whole()). */
-        decode_ip_pdu(opts, state, (uint16_t)rem, input + attached_off);
+           (decode_ip_pdu_whole()). Its source sent it to the ICMP sender, not over this link: on DMR no report in it
+           names a radio (decode_ip_pdu_source_credited()). */
+        (void)decode_ip_pdu_datagram(opts, state, (uint16_t)rem, input + attached_off, ip->header, 1U);
     }
     decode_ip_pdu_note_icmp(state, slot, input, truncated ? -1 : (int)icmp_type, icmp_code);
 }
@@ -821,9 +835,24 @@ decode_ip_pdu_udp_port_is_lrrp(const dsd_opts* opts, uint16_t port) {
     return 0;
 }
 
+/* An LRRP document on a UDP port (4001, a configured LRRP port, 49198): its position is checked by the packet's own
+ * checks (the slot's event_crc_invalid scope); its radio, on the IPv4 path, only as far as @p ip vouches for the source
+ * (dmr_ip_datagram::source_ok). The compressed path (@p ip NULL) names the data header's LLIDs, which its checks cover. */
+static void
+decode_ip_pdu_udp_lrrp(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
+                       uint16_t payload_len, const uint8_t* payload, const dmr_ip_datagram* ip) {
+    const uint8_t packet_ok = (uint8_t)(state->event_crc_invalid[slot] == 0);
+    const dmr_lrrp_checks checks = {
+        .position_ok = packet_ok,
+        .source_ok = (uint8_t)(packet_ok && (ip == NULL || ip->source_ok)),
+    };
+    (void)dmr_lrrp_checked(opts, state, payload_len, src24, dst24, payload, &checks, NULL);
+}
+
 static int DSD_ATTR_USED
 decode_ip_pdu_handle_udp_service_core(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
-                                      uint16_t port, uint16_t payload_len, const uint8_t* payload) {
+                                      uint16_t port, uint16_t payload_len, const uint8_t* payload,
+                                      const dmr_ip_datagram* ip) {
     switch (port) {
         case 231:
             DSD_FPRINTF(stderr, "Cellocator;");
@@ -842,7 +871,7 @@ decode_ip_pdu_handle_udp_service_core(dsd_opts* opts, dsd_state* state, uint8_t 
                              "LRRP SRC: %u; DST: %u; Truncated;", src24, dst24);
             }
             // P25 Phase 1 arrives with currentslot == 0, matching the event_crc_invalid[0] scope in p25p1_mdpu.c.
-            dmr_lrrp(opts, state, payload_len, src24, dst24, payload, (uint8_t)(state->event_crc_invalid[slot] == 0));
+            decode_ip_pdu_udp_lrrp(opts, state, slot, src24, dst24, payload_len, payload, ip);
             return 1;
         case 4004:
             DSD_FPRINTF(stderr, "XCMP;");
@@ -897,12 +926,49 @@ dmr_pdu_header_target_is_group(const dsd_state* state, uint8_t slot, uint32_t de
                      && state->dmr_data_checked_group[slot & 1U] != 0U);
 }
 
-// `ip_hdr` is the IPv4 header on the IPv4 path and NULL on the compressed one, which carries no
+/* Whether a decoder staged an anonymous position (DSD_POS_FLAG_SOURCE_UNVERIFIED) for the slot's notice since
+ * @p rev_before, the staged record's rev before it ran. */
+static int
+decode_ip_pdu_staged_anonymous(const dsd_state* state, uint8_t slot, uint64_t rev_before) {
+    const dsd_position_fix* staged = dsd_event_staged_position(state, slot);
+    return staged->rev != 0U && staged->rev != rev_before
+           && (staged->flags & (uint16_t)DSD_POS_FLAG_SOURCE_UNVERIFIED) != 0U;
+}
+
+/* A LIP report on UDP 5017. On the IPv4 path its radio is the source address only as far as @p ip vouches for it
+ * (dmr_ip_datagram::source_ok): otherwise a report admitted is anonymous, and its notice names no radio either. */
+static void
+decode_ip_pdu_udp_lip(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
+                      uint16_t payload_len, const uint8_t* payload, const dmr_ip_datagram* ip) {
+    DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "LIP SRC: %u; DST: %u;", src24, dst24);
+    uint8_t bits[127 * 12 * 8];
+    uint16_t decode_len = payload_len;
+    if (decode_len > (uint16_t)(sizeof(bits) / 8U)) {
+        decode_len = (uint16_t)(sizeof(bits) / 8U);
+    }
+    DSD_MEMSET(bits, 0, sizeof(bits));
+    dsd_unpack_bytes_to_bits(payload, payload_len, bits, sizeof(bits), decode_len);
+    // The checked packet names the source and the destination, a talkgroup as LRRP qualifies one.
+    const dsd_gps_address addr = {
+        .source_id = src24,
+        .target_id = dst24,
+        .target_group = dmr_pdu_header_target_is_group(state, slot, dst24),
+        .source_unverified = (uint8_t)(ip != NULL && !ip->source_ok),
+    };
+    const uint64_t staged_before = dsd_event_staged_position(state, slot)->rev;
+    lip_pdu_decoder(opts, state, bits, (size_t)decode_len * 8U, &addr);
+    if (decode_ip_pdu_staged_anonymous(state, slot, staged_before)) {
+        DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "LIP;");
+    }
+}
+
+// `ip` is the IPv4 datagram on the IPv4 path and NULL on the compressed one, which carries no
 // addresses; the two P25 services that print them name the radios instead.
 static int DSD_ATTR_USED
 decode_ip_pdu_handle_udp_service_ext(const dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24,
                                      uint32_t dst24, uint16_t port, uint16_t payload_len, const uint8_t* payload,
-                                     const uint8_t* ip_hdr) {
+                                     const dmr_ip_datagram* ip) {
+    const uint8_t* ip_hdr = (ip != NULL) ? ip->hdr : NULL;
     switch (port) {
         case 5007: decode_ip_pdu_handle_udp_vtx_tms(opts, state, slot, src24, dst24, payload_len, payload); return 1;
         case 5016:
@@ -911,25 +977,7 @@ decode_ip_pdu_handle_udp_service_ext(const dsd_opts* opts, dsd_state* state, uin
                          src24, dst24);
             utf16_to_text(state, 1, payload_len, payload);
             return 1;
-        case 5017: {
-            DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof state->dmr_lrrp_gps[slot], "LIP SRC: %u; DST: %u;", src24,
-                         dst24);
-            uint8_t bits[127 * 12 * 8];
-            uint16_t decode_len = payload_len;
-            if (decode_len > (uint16_t)(sizeof(bits) / 8U)) {
-                decode_len = (uint16_t)(sizeof(bits) / 8U);
-            }
-            DSD_MEMSET(bits, 0, sizeof(bits));
-            dsd_unpack_bytes_to_bits(payload, payload_len, bits, sizeof(bits), decode_len);
-            // The checked packet names the source and the destination, a talkgroup as LRRP qualifies one.
-            const dsd_gps_address addr = {
-                .source_id = src24,
-                .target_id = dst24,
-                .target_group = dmr_pdu_header_target_is_group(state, slot, dst24),
-            };
-            lip_pdu_decoder(opts, state, bits, (size_t)decode_len * 8U, &addr);
-            return 1;
-        }
+        case 5017: decode_ip_pdu_udp_lip(opts, state, slot, src24, dst24, payload_len, payload, ip); return 1;
         case 9361:
             if (ip_hdr == NULL) {
                 DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]),
@@ -951,7 +999,7 @@ decode_ip_pdu_handle_udp_service_ext(const dsd_opts* opts, dsd_state* state, uin
                              ip_hdr[14], ip_hdr[15], ip_hdr[16], ip_hdr[17], ip_hdr[18], ip_hdr[19]);
             }
             DSD_FPRINTF(stderr, "P25 Tier 2 Location Service;");
-            dmr_lrrp(opts, state, payload_len, src24, dst24, payload, (uint8_t)(state->event_crc_invalid[slot] == 0));
+            decode_ip_pdu_udp_lrrp(opts, state, slot, src24, dst24, payload_len, payload, ip);
             return 1;
         default: break;
     }
@@ -960,16 +1008,16 @@ decode_ip_pdu_handle_udp_service_ext(const dsd_opts* opts, dsd_state* state, uin
 
 static int
 dmr_udp_service_dispatch_port(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
-                              uint16_t port, uint16_t payload_len, const uint8_t* payload, const uint8_t* ip_hdr) {
-    if (decode_ip_pdu_handle_udp_service_core(opts, state, slot, src24, dst24, port, payload_len, payload)) {
+                              uint16_t port, uint16_t payload_len, const uint8_t* payload, const dmr_ip_datagram* ip) {
+    if (decode_ip_pdu_handle_udp_service_core(opts, state, slot, src24, dst24, port, payload_len, payload, ip)) {
         return 1;
     }
-    if (decode_ip_pdu_handle_udp_service_ext(opts, state, slot, src24, dst24, port, payload_len, payload, ip_hdr)) {
+    if (decode_ip_pdu_handle_udp_service_ext(opts, state, slot, src24, dst24, port, payload_len, payload, ip)) {
         return 1;
     }
     if (decode_ip_pdu_udp_port_is_lrrp(opts, port)) {
         // Dispatched as the registered location port, so a mapped port cannot drift away from 4001.
-        return decode_ip_pdu_handle_udp_service_core(opts, state, slot, src24, dst24, 4001U, payload_len, payload);
+        return decode_ip_pdu_handle_udp_service_core(opts, state, slot, src24, dst24, 4001U, payload_len, payload, ip);
     }
     return 0;
 }
@@ -977,11 +1025,12 @@ dmr_udp_service_dispatch_port(dsd_opts* opts, dsd_state* state, uint8_t slot, ui
 static void DSD_ATTR_USED
 decode_ip_pdu_handle_udp_service(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
                                  uint16_t src_port, uint16_t dst_port, uint16_t payload_len, const uint8_t* payload,
-                                 const uint8_t* input) {
+                                 const dmr_ip_datagram* ip) {
     const dmr_udp_endpoints ep = {src24, dst24, src_port, dst_port, 1U, 1U};
-    if (dmr_udp_service_dispatch(opts, state, slot, &ep, payload_len, payload, input)) {
+    if (dmr_udp_service_dispatch(opts, state, slot, &ep, payload_len, payload, ip)) {
         return;
     }
+    const uint8_t* input = ip->hdr;
     DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]),
                  "IP SRC: %d.%d.%d.%d:%d; DST: %d.%d.%d.%d:%d; Unknown UDP Port;", input[12], input[13], input[14],
                  input[15], src_port, input[16], input[17], input[18], input[19], dst_port);
@@ -990,7 +1039,8 @@ decode_ip_pdu_handle_udp_service(dsd_opts* opts, dsd_state* state, uint8_t slot,
 
 static void DSD_ATTR_USED
 decode_ip_pdu_handle_udp(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_t src24, uint32_t dst24,
-                         size_t effective_len, size_t ip_header_len, uint8_t* input) {
+                         size_t effective_len, size_t ip_header_len, const dmr_ip_datagram* ip) {
+    const uint8_t* input = ip->hdr;
     if (effective_len < ip_header_len + 8u) {
         DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Truncated UDP;");
         return;
@@ -1014,7 +1064,7 @@ decode_ip_pdu_handle_udp(dsd_opts* opts, dsd_state* state, uint8_t slot, uint32_
     uint16_t payload_len = (uint16_t)udp_payload_len;
     const uint8_t* payload = input + udp_payload_off;
 
-    decode_ip_pdu_handle_udp_service(opts, state, slot, src24, dst24, src_port, dst_port, payload_len, payload, input);
+    decode_ip_pdu_handle_udp_service(opts, state, slot, src24, dst24, src_port, dst_port, payload_len, payload, ip);
 }
 
 typedef struct {
@@ -1101,15 +1151,16 @@ decode_ip_pdu_print_endpoints(uint8_t prot, uint32_t src24, uint32_t dst24, uint
 
 static void DSD_ATTR_USED
 decode_ip_pdu_dispatch(dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_t prot, uint32_t src24, uint32_t dst24,
-                       size_t effective_len, size_t ip_header_len, uint8_t* input) {
+                       size_t effective_len, size_t ip_header_len, const dmr_ip_datagram* ip) {
     if (prot == 0x01) {
-        decode_ip_pdu_handle_icmp(opts, state, slot, effective_len, ip_header_len, input);
+        decode_ip_pdu_handle_icmp(opts, state, slot, effective_len, ip_header_len, ip);
         return;
     }
     if (prot == 0x11) {
-        decode_ip_pdu_handle_udp(opts, state, slot, src24, dst24, effective_len, ip_header_len, input);
+        decode_ip_pdu_handle_udp(opts, state, slot, src24, dst24, effective_len, ip_header_len, ip);
         return;
     }
+    const uint8_t* input = ip->hdr;
     DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]),
                  "IP SRC: %d.%d.%d.%d; DST: %d.%d.%d.%d; Unknown IP Protocol: %d; ", input[12], input[13], input[14],
                  input[15], input[16], input[17], input[18], input[19], prot);
@@ -1139,51 +1190,102 @@ decode_ip_pdu_emit_notice(dsd_opts* opts, dsd_state* state, uint8_t slot, uint8_
            == 0;
 }
 
-//IP PDU header decode and port forward to appropriate decoder
-int
-decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input) {
-    if (!opts) {
-        return 0;
-    }
-    if (!state) {
-        return 0;
-    }
-    if (!input) {
-        return 0;
-    }
-    if (len < 20) {
-        return 0;
-    }
+/* TS 102 361-1 table A.1: an individual DMR ID that names an ordinary unit, 1 to FFFCDF. The reserved, system-gateway
+ * (FFFEE0-FFFEEF), custom and all-unit IDs above it name none, nor do the Tier III gateway identities TS 102 361-4 gives
+ * as the source of IP-originated calls (IPI, FFFEC3), which lie in the reserved range. */
+static int
+decode_ip_pdu_unit_id_is_ordinary(uint32_t id) {
+    return id >= 1U && id <= 0xFFFCDFU;
+}
 
-    uint8_t slot = (uint8_t)(state->currentslot & 1);
-    uint8_t version = input[0] >> 4;
-    uint8_t ihl = input[0] & 0xF;
-    uint8_t tos = input[1];
-    uint16_t tlen = (uint16_t)((input[2] << 8) | input[3]);
-    uint16_t iden = (uint16_t)((input[4] << 8) | input[5]);
-    uint8_t ipf = input[6] >> 5;
-    uint16_t offset = (uint16_t)(((input[6] & 0x1F) << 8) | input[7]);
-    uint8_t ttl = input[8];
-    uint8_t prot = input[9];
-    uint16_t hsum = (uint16_t)((input[10] << 8) | input[11]);
+/* A Class A address (TS 102 361-3 5.1.1 a, figure 5.1: its leading bit 0), the only kind DLL-derived addressing gives a
+ * radio or its peripheral; neither network 0 ("this network") nor 127 (loopback), neither of which is a source on a
+ * link (RFC 1122 3.2.1.3). */
+static int
+decode_ip_pdu_address_is_class_a(uint8_t first_octet) {
+    return first_octet >= 1U && first_octet <= 126U;
+}
 
-    size_t ip_header_len = (size_t)ihl * 4u;
-    if (version != 4) {
+/* Whether a position report in the datagram is credited to the radio its source address names: on DMR only when the
+ * data header the packet was assembled under corroborates the address as DLL-derived (TS 102 361-3 5.1.1): the
+ * header's own check passed, its source (as the active address layout decoded it) is an ordinary unit ID, the source
+ * address is Class A, and the address's low 24 bits, compared whole, equal that source. DLL-neutral addressing (5.1.2)
+ * links no address to a radio, and a quoted datagram's source sent it to the ICMP sender, not over this link, so
+ * neither names one; no other ID stands in for it either. Any other carrier (P25 packet data) keeps its own rules. */
+static uint8_t
+decode_ip_pdu_source_credited(const dsd_state* state, const uint8_t* input, uint32_t addr24,
+                              const dmr_ip_bound_header* header, uint8_t quoted) {
+    if (!DSD_SYNC_IS_DMR(state->lastsynctype)) {
+        return 1U;
+    }
+    if (quoted || header == NULL || header->checked == 0U) {
+        return 0U;
+    }
+    return (uint8_t)(decode_ip_pdu_address_is_class_a(input[12]) && decode_ip_pdu_unit_id_is_ordinary(header->source)
+                     && addr24 == header->source);
+}
+
+/* The IPv4 header of the @p len octets at @p input, and the octets its datagram covers (*effective_len: its total
+ * length, when the PDU holds that many). Returns 0 when the PDU holds no IPv4 header. */
+static int
+decode_ip_pdu_parse_header(uint16_t len, const uint8_t* input, dmr_ip_pdu_header* hdr, size_t* effective_len) {
+    hdr->version = input[0] >> 4;
+    hdr->ihl = input[0] & 0xF;
+    hdr->tos = input[1];
+    hdr->tlen = (uint16_t)((input[2] << 8) | input[3]);
+    hdr->iden = (uint16_t)((input[4] << 8) | input[5]);
+    hdr->ipf = input[6] >> 5;
+    hdr->offset = (uint16_t)(((input[6] & 0x1F) << 8) | input[7]);
+    hdr->ttl = input[8];
+    hdr->prot = input[9];
+    hdr->hsum = (uint16_t)((input[10] << 8) | input[11]);
+    hdr->len = len;
+    const size_t ip_header_len = (size_t)hdr->ihl * 4u;
+    if (hdr->version != 4 || hdr->ihl < 5 || ip_header_len > (size_t)len) {
         return 0;
     }
-    if (ihl < 5) {
+    *effective_len = (size_t)len;
+    if ((size_t)hdr->tlen >= ip_header_len && (size_t)hdr->tlen <= *effective_len) {
+        *effective_len = (size_t)hdr->tlen;
+    }
+    return 1;
+}
+
+/* Whether the datagram's decoder staged an anonymous position for the slot's notice
+ * (decode_ip_pdu_staged_anonymous()). Prints why, with the address's low 24 bits and the header's source side by
+ * side. */
+static int
+decode_ip_pdu_note_anonymous(const dsd_state* state, uint8_t slot, uint64_t rev_before, uint32_t addr24,
+                             const dmr_ip_datagram* ip) {
+    if (!decode_ip_pdu_staged_anonymous(state, slot, rev_before)) {
         return 0;
     }
-    if (ip_header_len > (size_t)len) {
+    DSD_FPRINTF(stderr, "\n Position anonymous (%s); IP SRC(24): %u; Header SRC: ",
+                ip->quoted ? "quoted report" : "IP source not corroborated", addr24);
+    if (ip->header != NULL && ip->header->checked != 0U) {
+        DSD_FPRINTF(stderr, "%u;", ip->header->source);
+    } else {
+        DSD_FPRINTF(stderr, "unchecked;");
+    }
+    return 1;
+}
+
+/* IPv4 header decode and port forward to the service decoders. @p header: the DMR data header the datagram was
+ * assembled under (dmr_decode_ip_pdu()); @p quoted: the datagram is an ICMP error message's quotation. */
+static int
+decode_ip_pdu_datagram(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input,
+                       const dmr_ip_bound_header* header, uint8_t quoted) {
+    if (!opts || !state || !input || len < 20) {
         return 0;
     }
-    size_t effective_len = (size_t)len;
-    if ((size_t)tlen >= ip_header_len) {
-        if ((size_t)tlen <= effective_len) {
-            effective_len = (size_t)tlen;
-        }
+    dmr_ip_pdu_header hdr;
+    size_t effective_len = 0;
+    if (!decode_ip_pdu_parse_header(len, input, &hdr, &effective_len)) {
+        return 0;
     }
-    dmr_ip_pdu_header hdr = {version, ihl, tos, tlen, iden, ipf, offset, ttl, prot, hsum, len};
+    const uint8_t slot = (uint8_t)(state->currentslot & 1);
+    const uint8_t prot = hdr.prot;
+    const size_t ip_header_len = (size_t)hdr.ihl * 4u;
     decode_ip_pdu_print_header(opts, &hdr);
 
     // The sender, sanitised once before any text or record is made of it: a P25 network endpoint's address names no
@@ -1192,6 +1294,8 @@ decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input) {
     const uint32_t addr24 = (uint32_t)((input[13] << 16) | (input[14] << 8) | input[15]);
     const uint32_t src24 = dsd_position_source_names_radio(state->lastsynctype, addr24) ? addr24 : 0U;
     uint32_t dst24 = (uint32_t)((input[17] << 16) | (input[18] << 8) | input[19]);
+    const dmr_ip_datagram ip = {input, header, quoted,
+                                decode_ip_pdu_source_credited(state, input, addr24, header, quoted)};
     const int whole = decode_ip_pdu_whole(&hdr);
     uint16_t src_port = 0;
     uint16_t dst_port = 0;
@@ -1202,13 +1306,36 @@ decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input) {
     char previous_gps[sizeof state->dmr_embedded_gps[slot]];
     DSD_SNPRINTF(previous_gps, sizeof previous_gps, "%s", state->dmr_embedded_gps[slot]);
     state->dmr_embedded_gps[slot][0] = '\0';
+    const uint64_t staged_before = dsd_event_staged_position(state, slot)->rev;
     if (whole) {
-        decode_ip_pdu_dispatch(opts, state, slot, prot, src24, dst24, effective_len, ip_header_len, input);
+        decode_ip_pdu_dispatch(opts, state, slot, prot, src24, dst24, effective_len, ip_header_len, &ip);
     } else {
         decode_ip_pdu_note_not_decoded(state, slot, &hdr, input);
     }
 
-    return decode_ip_pdu_emit_notice(opts, state, slot, prot, src24, dst24, src_port, dst_port, previous_gps);
+    // An anonymous position's notice names no radio either: its row, -J line and frame-log line carry the position
+    // only (the notice anonymity rule, events.h).
+    const int anonymous = decode_ip_pdu_note_anonymous(state, slot, staged_before, addr24, &ip);
+    const int emitted = decode_ip_pdu_emit_notice(opts, state, slot, prot, anonymous ? 0U : src24,
+                                                  anonymous ? 0U : dst24, src_port, dst_port, previous_gps);
+    if (anonymous) {
+        // The terminal prints the slot strings beside the labels of the radio the slot's call names: an anonymous
+        // position stays in its notice alone, and the slot keeps the position it had (an enclosing ICMP message
+        // restores that, never this one).
+        state->dmr_lrrp_gps[slot][0] = '\0';
+        DSD_SNPRINTF(state->dmr_embedded_gps[slot], sizeof state->dmr_embedded_gps[slot], "%s", previous_gps);
+    }
+    return emitted;
+}
+
+int
+decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input) {
+    return decode_ip_pdu_datagram(opts, state, len, input, NULL, 0U);
+}
+
+int
+dmr_decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input, const dmr_ip_bound_header* header) {
+    return decode_ip_pdu_datagram(opts, state, len, input, header, 0U);
 }
 
 // LRRP (MOTOTRBO Location Request/Response Protocol) documents.
@@ -1695,6 +1822,7 @@ typedef struct {
     uint8_t lrrp_type;
     uint8_t pos_verified;         // the packet's own checks passed (not RAS) and it holds the whole document
     uint8_t source_verified;      // a check covered the source, target and group qualifier (else anonymous)
+    uint8_t strict_layout;        // the packet's own checks did not cover its length (dmr_lrrp_checks::strict_layout)
     uint8_t guessed;              // only a resync guess found a position
     const char* suppressed_label; // why a decoded position is withheld
 } dmr_lrrp_emit_context;
@@ -1807,14 +1935,22 @@ dmr_pdu_write_location_row(const dsd_opts* opts, const dsd_position_fix* fix) {
     fclose(pFile);
 }
 
+/* Whether a report's checks cover its details (dmr_lrrp_print_details()). */
+static int
+dmr_lrrp_details_checked(const dmr_lrrp_emit_context* ctx, int admitted) {
+    return ctx->pos_verified && (ctx->source_verified || !ctx->strict_layout || admitted);
+}
+
 static void
 dmr_lrrp_print_details(const dsd_opts* opts, const dmr_lrrp_parse_result* best, const dsd_position_fix* fix,
                        int admitted, const dmr_lrrp_emit_context* ctx) {
     /* Each line is a part of the report, so each carries the producer's label (issue #800, D10): the diagnostics log
        removes them. A report whose packet failed its checks prints only that its position was suppressed; the rest of
-       it only with -Z (dsd_gps_report_content_printable()). A report whose radio no check covered (the RAS-header
-       exception, discussion #980) prints its details only once its position was admitted. */
-    const int content_checked = ctx->pos_verified && (ctx->source_verified || admitted);
+       it only with -Z (dsd_gps_report_content_printable()). A report read under the strict layout, whose radio and
+       length no check covered (the RAS-header exception, discussion #980), prints its details only once its position
+       was admitted. A clean packet whose source is only uncorroborated prints them: the source decides whom a report
+       is credited to, not what of it prints. */
+    const int content_checked = dmr_lrrp_details_checked(ctx, admitted);
     if (!dsd_gps_report_content_printable(content_checked, opts->payload)) {
         if (best->have_pos || ctx->guessed) {
             DSD_FPRINTF(stderr, "\n Position: (suppressed; %s)", ctx->suppressed_label);
@@ -2037,6 +2173,7 @@ dmr_lrrp_checked(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t 
         .lrrp_type = lrrp_type,
         .pos_verified = pos_verified,
         .source_verified = checks->source_ok,
+        .strict_layout = checks->strict_layout,
         .guessed = guessed,
         .suppressed_label = dmr_lrrp_suppressed_label(state, slot, position_ok, complete),
     };

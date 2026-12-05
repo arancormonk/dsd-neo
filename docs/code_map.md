@@ -2974,7 +2974,8 @@ suite runs under this compiler.
   evidence feed one call (the grant, a checked LC, a status, the channel a slot record inherited), the call's CRC flags
   are the OR of theirs, so a call may read `[RAS]` when any of its evidence was RAS-accepted, even after a verified
   grant or status confirmed the rest.
-- API note (DMR UDP services, issue #746): the IPv4 (SAP 4, `decode_ip_pdu()`, shared with P25) and compressed
+- API note (DMR UDP services, issue #746): the IPv4 (SAP 4, `dmr_decode_ip_pdu()` from the DMR assembler,
+  `decode_ip_pdu()` shared with P25) and compressed
   UDP/IPv4 (SAP 3, `dmr_udp_comp_pdu()`) paths in `src/protocol/dmr/dmr_pdu.c` decode a datagram through one port
   dispatch, `dmr_udp_service_dispatch()`: the destination port when a decoder claims it, else a source port that names
   its service (4005, the radio's fixed ARS port per the MOTOTRBO ARS specification 4.4.2, and the ETSI radio-network
@@ -3875,7 +3876,10 @@ suite runs under this compiler.
     cleared after the notice, so the terminal's D XTRA line never prints the fix beside the slot call's source label.
     Its report details (time, motion) print without `-Z` only once its position was admitted
     (`dmr_lrrp_print_details()`). The radio IDs come from the RAS-accepted headers
-    (an MNIS extension's association with its standard header is itself weak), so no radio is credited. Every other
+    (an MNIS extension's association with its standard header is itself weak), so no radio is credited. An LRRP report
+    on UDP over IPv4 (`decode_ip_pdu_udp_lrrp()`) calls `dmr_lrrp_checked()` directly with the packet's verdict as its
+    position check and, as its source check, whether the data header corroborates the IPv4 source (no strict layout):
+    a clean report from an uncorroborated source is admitted anonymous and its details still print. Every other
     caller goes through `dmr_lrrp()`, which passes its `pdu_crc_ok` as both verdicts. Every caller hands `dmr_lrrp()`
     its whole checked payload
     (an MNIS one of any length; only the console echo of a LOCN report's text is bounded), and a position comes only
@@ -3977,8 +3981,32 @@ suite runs under this compiler.
     as the source: LRRP, LOCN, LIP over UDP from 10.255.255.253) is anonymous. The sender is sanitised once, where the
     packet is read and before any text or record is made of it (`decode_ip_pdu()`; the MDPU header and its extended
     address in `p25p1_pdu_data.c`), so the notice row, its text (`LIP SRC:`, the LRRP summary, `EXT ADD SRC:`) and the
-    report all name no sender; only the raw header dump prints the address as sent. DMR addressing is unchanged.
-    Test: `DMR_LIP_CARRIERS`.
+    report all name no sender; only the raw header dump prints the address as sent. DMR IPv4 sources follow the next
+    rule. Test: `DMR_LIP_CARRIERS`.
+  - A DMR IPv4 packet's source address names the radio a position report in it (LRRP on UDP 4001, an
+    `--lrrp-extra-port` port or 49198; LIP on UDP 5017) is credited to only when the packet's data header corroborates
+    it as DLL-derived (TS 102 361-3 5.1.1; `decode_ip_pdu_source_credited()`): the assembler hands the header it
+    assembled the packet under down with the datagram (`dmr_decode_ip_pdu()`, `dmr_ip_bound_header`: its source as the
+    active address layout decoded it, 16-bit for Capacity Plus and XPT, and whether its own check passed), and the
+    header's check passed, its source is an ordinary unit ID (TS 102 361-1 table A.1: 1 to `FFFCDF`, so no reserved,
+    system-gateway, custom or all-unit ID, nor a Tier III gateway identity such as IPI `FFFEC3`), the source address is
+    Class A (first octet 1-126), and the address's low 24 bits, compared whole, equal that source. Otherwise, and
+    always for a report inside an ICMP error message's quotation (its source sent it to the ICMP sender, not over this
+    link, even when its address equals the outer packet's), a report that qualifies for admission is admitted with
+    `source_verified = 0` (`dmr_lrrp_checks::source_ok`, `dsd_gps_address::source_unverified`): anonymous, no target or
+    group qualifier, its notice built from the admitted fix (`LRRP: (lat, lon)`, `LIP;`) under an observation naming
+    no radio, and the console prints the address's low 24 bits and the header's source side by side in one
+    `Position anonymous` line (the LIP report line itself reads `Src: anonymous;`). The source decides only whom a
+    report is credited to: what of it prints (an LRRP time, motion) still follows the packet's checks alone. UDT NMEA
+    (`nmea_iec_61162_1()`) honours `dsd_gps_address::source_unverified` the same way. No other ID
+    stands in: a mismatch can be DLL-neutral addressing (5.1.2) or a packet bound to the wrong header. After the
+    notice the slot's `dmr_lrrp_gps` is cleared and `dmr_embedded_gps` gets back what the slot showed before the
+    datagram, so the terminal never prints the fix beside the slot call's labels and an enclosing ICMP message never
+    reattaches it. Integrity is separate: the packet's own checks (the slot's `event_crc_invalid` scope the assembler
+    sets) decide whether there is a position at all, so a failed or RAS-accepted packet gives none. `decode_ip_pdu()`
+    without a header names no radio for a DMR report; P25 packet data, ARS registration activity, TMS and the
+    compressed UDP/IPv4 path (whose addresses are the header's LLIDs) keep their rules. Test:
+    `DMR_IP_SOURCE_ATTRIBUTION`.
   - ASCII NMEA (`nmea_sentence_checker()`, the RMC/GGA parser in the core-private `src/core/gps/nmea_sentence.{h,c}`;
     P25 SAP 48, NXDN data format 0x06): the packet check plus each sentence's own checksum; the first RMC with status
     A and mode A, D, F, R, P or none, else the first GGA with quality 1-5, at a position other than exactly 0, 0 (a

@@ -33,4 +33,22 @@ typedef struct {
 int dmr_lrrp_checked(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, uint32_t dest,
                      const uint8_t* DMR_PDU, const dmr_lrrp_checks* checks, dsd_position_fix* admitted_fix);
 
+/* The data header a DMR IPv4 packet (SAP 4) was assembled under, as the assembler (dmr_block.c) hands it down: the
+ * header's source as decoded under the active address layout (16-bit for Capacity Plus and XPT, dmr_address_layout.h),
+ * and whether that header's own check passed. The packet's integrity travels apart from it, in the slot's
+ * event_crc_invalid scope the assembler sets around every dispatch. */
+typedef struct {
+    uint32_t source;
+    uint8_t checked;
+} dmr_ip_bound_header;
+
+/* decode_ip_pdu() for an IPv4 datagram a DMR packet carried under @p header (NULL: none known). A position report it
+ * holds (LRRP on UDP 4001, a configured LRRP port or 49198; LIP on UDP 5017) is credited to the radio its IPv4 source
+ * names only when the header corroborates that source (TS 102 361-3 5.1.1 DLL-derived addressing): the header's check
+ * passed, its source is an ordinary unit ID (TS 102 361-1 table A.1), the source address is Class A, and the address's
+ * low 24 bits equal the header's source. Otherwise, and always inside an ICMP quotation, a position that qualifies for
+ * admission is admitted anonymous; a packet whose checks failed still gives none. */
+int dmr_decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input,
+                      const dmr_ip_bound_header* header);
+
 #endif /* DSD_NEO_SRC_PROTOCOL_DMR_DMR_PDU_INTERNAL_H_ */

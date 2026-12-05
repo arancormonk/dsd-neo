@@ -45,6 +45,8 @@ extern void dmr_reset_blocks(dsd_opts* opts, dsd_state* state);
 static unsigned int g_decode_ip_calls;
 static uint16_t g_decode_ip_last_len;
 static uint8_t g_decode_ip_first_byte;
+static uint8_t g_decode_ip_has_header;
+static dmr_ip_bound_header g_decode_ip_header;
 static unsigned int g_sd_pdu_calls;
 static uint16_t g_sd_pdu_last_len;
 static uint8_t g_sd_pdu_first_byte;
@@ -257,13 +259,16 @@ des_ofb_keystream_output(unsigned long long int mi, unsigned long long int key_u
 }
 
 int
-// NOLINTNEXTLINE(misc-use-internal-linkage)
-decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input) {
+dmr_decode_ip_pdu(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* input, const dmr_ip_bound_header* header) {
     (void)opts;
     (void)state;
     g_decode_ip_calls++;
     g_decode_ip_last_len = len;
     g_decode_ip_first_byte = input ? input[0] : 0U;
+    g_decode_ip_has_header = (uint8_t)(header != NULL);
+    if (header != NULL) {
+        g_decode_ip_header = *header;
+    }
     return 1;
 }
 
@@ -812,9 +817,12 @@ test_crc_valid_type1_pdu_dispatches_in_strict_mode(void) {
     uint8_t block[12] = {0x45, 0x00, 0x00, 0x14, 0x12, 0x34, 0x00, 0x00, 0, 0, 0, 0};
     append_type1_crc32(block, sizeof(block));
 
+    state.dmr_lrrp_source[0] = 0x00ABCDU;
+
     g_decode_ip_calls = 0;
     g_decode_ip_last_len = 0;
     g_decode_ip_first_byte = 0;
+    g_decode_ip_has_header = 0;
 
     dmr_block_assembler(&opts, &state, block, (uint8_t)sizeof(block), 0, 1);
 
@@ -822,6 +830,9 @@ test_crc_valid_type1_pdu_dispatches_in_strict_mode(void) {
     // One 12-octet block less its CRC32 (TS 102 361-1 9.3.22); counting it as two blocks gave 20.
     assert(g_decode_ip_last_len == 8U);
     assert(g_decode_ip_first_byte == 0x45U);
+    // The header the packet was assembled under goes down with it, to corroborate the IPv4 source (D5).
+    assert(g_decode_ip_has_header == 1U);
+    assert(g_decode_ip_header.source == 0x00ABCDU && g_decode_ip_header.checked == 1U);
 }
 
 static void

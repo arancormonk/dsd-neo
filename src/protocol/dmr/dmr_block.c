@@ -26,7 +26,6 @@
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_utf8_text.h>
 #include <dsd-neo/protocol/dmr/dmr_utils_api.h>
-#include <dsd-neo/protocol/pdu.h>
 #include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/unicode.h>
@@ -1670,7 +1669,13 @@ dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
     const uint16_t len = dmr_block_type1_checked_len(ctx, 0U, ctx->state->data_block_poc[ctx->slot]);
 
     if (sap == 4) {
-        decode_ip_pdu(ctx->opts, ctx->state, len, ctx->state->dmr_pdu_sf[ctx->slot]);
+        // The header the packet was assembled under, apart from the packet's own checks (the event_crc_invalid scope):
+        // only it can corroborate the IPv4 source as the reporting radio (dmr_decode_ip_pdu()).
+        const dmr_ip_bound_header header = {
+            .source = (uint32_t)ctx->state->dmr_lrrp_source[ctx->slot],
+            .checked = (uint8_t)(ctx->state->data_header_crc_invalid[ctx->slot] == 0U),
+        };
+        (void)dmr_decode_ip_pdu(ctx->opts, ctx->state, len, ctx->state->dmr_pdu_sf[ctx->slot], &header);
     } else if (sap == 10) {
         dmr_sd_pdu_process(ctx->opts, ctx->state, len, ctx->state->dmr_pdu_sf[ctx->slot],
                            (uint8_t)(ctx->crc_correct != 0U));

@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dmr_bptc_test_encoder.h"
+#include "dmr_pdu_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "test_support.h"
@@ -204,13 +205,32 @@ build_packet(uint8_t packet[38]) {
     DSD_MEMCPY(packet + 28, report, 10);
 }
 
+/* A DMR IPv4 datagram as the DMR assembler hands it down: under a checked data header whose source is the datagram's
+ * own (DLL-derived addressing), so a report in it names that radio (dmr_decode_ip_pdu()). */
+static int
+decode_dmr_ip(dsd_opts* opts, dsd_state* state, uint16_t len, uint8_t* packet) {
+    const dmr_ip_bound_header header = {
+        .source = ((uint32_t)packet[13] << 16) | ((uint32_t)packet[14] << 8) | packet[15],
+        .checked = 1U,
+    };
+    return dmr_decode_ip_pdu(opts, state, len, packet, &header);
+}
+
+/* The IPv4 decoder a packet of @p synctype reaches: P25 packet data the shared one, DMR packet data through its
+ * assembler's header (decode_dmr_ip()). */
+static int
+decode_carrier_ip(dsd_opts* opts, dsd_state* state, int synctype, uint16_t len, uint8_t* packet) {
+    return DSD_SYNC_IS_DMR(synctype) ? decode_dmr_ip(opts, state, len, packet)
+                                     : decode_ip_pdu(opts, state, len, packet);
+}
+
 static int
 test_udp(dsd_opts* opts, dsd_state* state, const char* path) {
     int failed = 0;
     uint8_t packet[38];
     build_packet(packet);
     CHECK(truncate_output(path));
-    CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+    CHECK(decode_dmr_ip(opts, state, sizeof packet, packet) == 1);
     CHECK(expect_rows(path, 1, "00000111", "-22.500000", "-45.000000", 20, 0, "T8b UDP LIP"));
     CHECK(strncmp(state->dmr_embedded_gps[0], "LIP:", 4) == 0);
     // Explicit data notices are committed to row 1; row 0 is restored to the active voice call.
@@ -224,7 +244,7 @@ test_udp(dsd_opts* opts, dsd_state* state, const char* path) {
         char out[4096];
         out[0] = '\0';
         CHECK(dsd_test_capture_stderr_begin(&capture, "lip_carriers_udp") == 0);
-        decode_ip_pdu(opts, state, sizeof packet, packet);
+        decode_dmr_ip(opts, state, sizeof packet, packet);
         dsd_test_capture_stderr_end(&capture);
         CHECK(dsd_test_capture_stderr_read(&capture, out, sizeof out) == 0);
         // Only that the position was suppressed, none of the report's other fields (they print with -Z).
@@ -241,7 +261,7 @@ test_udp(dsd_opts* opts, dsd_state* state, const char* path) {
     DSD_SNPRINTF(saved, sizeof saved, "%s", state->dmr_embedded_gps[0]);
     packet[28] = 0x4C; // PDU type 1, extension 3: long report.
     CHECK(truncate_output(path));
-    decode_ip_pdu(opts, state, sizeof packet, packet);
+    decode_dmr_ip(opts, state, sizeof packet, packet);
     CHECK(expect_rows(path, 0, NULL, NULL, NULL, 0, 0, "T8b unsupported UDP"));
     CHECK(state->event_history_s[0].Event_History_Items[1].gps_s[0] == '\0');
     CHECK(strcmp(state->dmr_embedded_gps[0], saved) == 0);
@@ -272,7 +292,7 @@ test_udp_packet_origin(dsd_opts* opts, dsd_state* state, const char* path) {
             }
             const uint64_t rev = dsd_position_last_rev();
             CHECK(truncate_output(path));
-            CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+            CHECK(decode_carrier_ip(opts, state, carriers[c].synctype, sizeof packet, packet) == 1);
             const Event_History* notice = &state->event_history_s[0].Event_History_Items[1];
             if (retune) {
                 CHECK(expect_rows(path, 0, NULL, NULL, NULL, 0, 0, carriers[c].tag));
@@ -367,7 +387,7 @@ send_carrier_report(dsd_opts* opts, dsd_state* state, int carrier, uint32_t sour
         if (unsupported) {
             packet[28] = 0x4C;
         }
-        (void)decode_ip_pdu(opts, state, sizeof packet, packet);
+        (void)decode_dmr_ip(opts, state, sizeof packet, packet);
     } else {
         uint8_t packet[15] = {0, 0, 0, 2, 2};
         uint8_t report[12];
@@ -431,7 +451,7 @@ test_udp_report_protocol(dsd_opts* opts, dsd_state* state, int carried_by_p25, i
     dsd_event_sync_slot(opts, state, 0U);
     uint8_t packet[38];
     build_packet(packet);
-    CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+    CHECK(decode_carrier_ip(opts, state, state->lastsynctype, sizeof packet, packet) == 1);
     const Event_History* active = &state->event_history_s[0].Event_History_Items[0];
     const int filed = strstr(active->gps_s, "LIP:") != NULL;
     DSD_FPRINTF(stderr, "\nLIP over %s on an open %s call: active GPS='%s'\n", carried_by_p25 ? "P25" : "DMR",
@@ -464,7 +484,7 @@ test_truncated_ownership(dsd_opts* opts, dsd_state* state, const char* path) {
     packet[3] = 37; // Nine payload bytes: the type-0 report requires 76 bits.
     packet[25] = 17;
     CHECK(truncate_output(path));
-    CHECK(decode_ip_pdu(opts, state, 37, packet) == 1);
+    CHECK(decode_dmr_ip(opts, state, 37, packet) == 1);
     const Event_History* notice = &state->event_history_s[0].Event_History_Items[1];
     DSD_FPRINTF(stderr, "\nX1 truncated UDP: notice source=%u GPS='%s'; active GPS='%s'\n", notice->source_id,
                 notice->gps_s, active->gps_s);
@@ -564,24 +584,31 @@ test_icmp_enclosed_report(dsd_opts* opts, dsd_state* state, const char* path) {
     packet[20] = 3;
     packet[21] = 3; // Destination unreachable, port unreachable; eight-byte ICMP header.
     build_packet(packet + 28);
+    // A GPS string the slot showed before the ICMP message, which the quoted report must not replace.
+    DSD_SNPRINTF(state->dmr_embedded_gps[0], sizeof state->dmr_embedded_gps[0], "%s", "GPS: earlier fix");
     // The -J and frame logs format the notice and its observation apart from the history row: both are checked too.
     DSD_SNPRINTF(opts->event_out_file, sizeof opts->event_out_file, "%s", event_path);
     DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", frame_path);
-    CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+    CHECK(decode_dmr_ip(opts, state, sizeof packet, packet) == 1);
     dsd_frame_log_close(opts);
     opts->event_out_file[0] = '\0';
     opts->frame_log_file[0] = '\0';
     CHECK(log_lines_hold(event_path, "ICMP Type: 3; Code: 3;", "LIP", "22.5"));
     CHECK(log_lines_hold(frame_path, "ICMP Type: 3; Code: 3;", "LIP", "22.5"));
     CHECK(log_lines_hold(frame_path, "src=999 ", "LIP", "22.5"));
-    CHECK(log_lines_hold(event_path, "LIP SRC: 111;", "ICMP", NULL));
-    CHECK(log_lines_hold(frame_path, "LIP SRC: 111;", "ICMP", "src=999 "));
+    /* Deliberately changed (D5): the quoted report was credited to 111, its quoted source. The datagram an ICMP error
+       message returns was sent by its source to the ICMP sender, not reported over this link, so its position is kept
+       anonymous: no radio in its notice, its -J and frame-log lines, its -L row or the slot's GPS string. */
+    CHECK(log_lines_hold(event_path, "LIP;", "ICMP", "111"));
+    CHECK(log_lines_hold(frame_path, "LIP;", "src=999 ", "src=111 "));
+    // Neither radio on the quoted report's frame-log line: no source and no target.
+    CHECK(log_lines_hold(frame_path, "src=0 dst=0 LIP;", NULL, NULL));
     CHECK(dsd_remove_file(event_path) == 0 && dsd_remove_file(frame_path) == 0);
-    CHECK(expect_rows(path, 2, "00000111", "-22.500000", "-45.000000", 20, 0, "X2 ICMP enclosure"));
+    CHECK(expect_rows(path, 2, "00000000", "-22.500000", "-45.000000", 20, 0, "X2 ICMP enclosure"));
     const Event_History* outer = &state->event_history_s[0].Event_History_Items[1];
     const Event_History* inner = &state->event_history_s[0].Event_History_Items[2];
-    CHECK(notice_has_position(inner, 111U));
-    CHECK(strstr(inner->event_string, "LIP SRC: 111;") != NULL);
+    CHECK(notice_has_position(inner, 0U));
+    CHECK(strstr(inner->event_string, "LIP;") != NULL && strstr(inner->event_string, "111") == NULL);
     CHECK(outer->source_id == 999);
     DSD_FPRINTF(stderr, "\nX2 ICMP: inner source=%u GPS='%s'; outer source=%u GPS='%s'\n", inner->source_id,
                 inner->gps_s, outer->source_id, outer->gps_s);
@@ -590,8 +617,8 @@ test_icmp_enclosed_report(dsd_opts* opts, dsd_state* state, const char* path) {
     CHECK(strstr(outer->event_string, "ICMP Type: 3; Code: 3;") != NULL);
     CHECK(strstr(outer->event_string, "LIP") == NULL && strstr(outer->event_string, "22.5") == NULL);
     CHECK(strcmp(active->gps_s, saved) == 0);
-    CHECK(strstr(state->dmr_embedded_gps[0], "LIP:") != NULL);
-    CHECK(strcmp(state->dmr_embedded_gps[0], inner->gps_s) == 0);
+    CHECK(strcmp(state->dmr_embedded_gps[0], "GPS: earlier fix") == 0);
+    CHECK(strstr(state->dmr_lrrp_gps[0], "LIP") == NULL && strstr(state->dmr_lrrp_gps[0], "22.5") == NULL);
     return failed;
 }
 
@@ -815,7 +842,8 @@ test_udt_nmea_dispatch(dsd_opts* opts, dsd_state* state, const char* path) {
 /* Issue #800: P25 data's IP source is the low 24 address bits, so a fixed network endpoint (here 10.255.255.253, the
  * P25 FNE ID $FFFFFD) reaches the position path as a source ID. It names no radio: a LIP (UDP 5017) or LRRP (UDP 4001)
  * report is kept anonymous, with its checked destination, and no track, `-L` row or notice names $FFFFFD. A DMR packet
- * from the same address keeps its source: DMR addressing is untouched. */
+ * from the same address names no radio either, though its data header names the same source: $FFFFFD is a DMR all-unit
+ * ID (TS 102 361-1 table A.1), not a unit, so the report is anonymous there too, destination and all (D5). */
 static int
 test_p25_fixed_network_source(dsd_opts* opts, dsd_state* state, const char* path) {
     int failed = 0;
@@ -832,19 +860,20 @@ test_p25_fixed_network_source(dsd_opts* opts, dsd_state* state, const char* path
         dsd_state_ext_free_all(state);
         CHECK(dsd_position_feed_start(state) == 0);
         CHECK(truncate_output(path));
-        CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+        CHECK(decode_carrier_ip(opts, state, carriers[c], sizeof packet, packet) == 1);
         dsd_position_fix rec;
         dsd_position_feed_meta meta;
         CHECK(dsd_position_feed_copy_since(state, 0U, &rec, 1, &meta) == 1);
-        CHECK(rec.kind == DSD_POS_LIP && rec.target_id == 222U && rec.lat_e7 == -225000000);
-        CHECK(rec.source_id == (p25 ? 0U : 0xFFFFFDU));
-        CHECK(expect_rows(path, 1, p25 ? "00000000" : "16777213", "-22.500000", "-45.000000", 20, 0,
+        CHECK(rec.kind == DSD_POS_LIP && rec.target_id == (p25 ? 222U : 0U) && rec.lat_e7 == -225000000);
+        CHECK(rec.source_id == 0U);
+        CHECK(expect_rows(path, 1, "00000000", "-22.500000", "-45.000000", 20, 0,
                           p25 ? "P25 FNE UDP LIP" : "DMR UDP LIP from the same address"));
         const Event_History* notice = &state->event_history_s[0].Event_History_Items[1];
         CHECK(notice->pos.valid == 1U && notice->pos.lat_e7 == -225000000);
-        CHECK(notice->source_id == (p25 ? 0U : 0xFFFFFDU));
-        // The notice's text names the sender the row names: a P25 endpoint is no radio there either.
-        CHECK((strstr(notice->event_string, "LIP SRC: 16777213;") != NULL) == !p25);
+        CHECK(notice->source_id == 0U);
+        // The notice's text names the sender the row names: a P25 endpoint is no radio there either, and a DMR
+        // anonymous report's notice names none at all.
+        CHECK(strstr(notice->event_string, "16777213") == NULL);
         CHECK(!p25 || strstr(notice->event_string, "LIP SRC: 0;") != NULL);
 
         // LRRP on UDP 4001 from the same endpoint: an Immediate Location Response with a 2D point.
@@ -862,13 +891,13 @@ test_p25_fixed_network_source(dsd_opts* opts, dsd_state* state, const char* path
         dsd_state_ext_free_all(state);
         CHECK(dsd_position_feed_start(state) == 0);
         CHECK(truncate_output(path));
-        CHECK(decode_ip_pdu(opts, state, sizeof lrrp, lrrp) == 1);
+        CHECK(decode_carrier_ip(opts, state, carriers[c], sizeof lrrp, lrrp) == 1);
         CHECK(dsd_position_feed_copy_since(state, 0U, &rec, 1, &meta) == 1);
-        CHECK(rec.kind == DSD_POS_DMR_LRRP && rec.target_id == 222U);
-        CHECK(rec.source_id == (p25 ? 0U : 0xFFFFFDU));
+        CHECK(rec.kind == DSD_POS_DMR_LRRP && rec.target_id == (p25 ? 222U : 0U));
+        CHECK(rec.source_id == 0U);
         CHECK(notice->pos.valid == 1U && notice->pos.kind == DSD_POS_DMR_LRRP);
-        CHECK(notice->source_id == (p25 ? 0U : 0xFFFFFDU));
-        CHECK((strstr(notice->event_string, "16777213") != NULL) == !p25);
+        CHECK(notice->source_id == 0U);
+        CHECK(strstr(notice->event_string, "16777213") == NULL);
     }
     // The whole P25 special range ($FFFFFC-$FFFFFF) is no radio; $FFFFFB is one.
     state->lastsynctype = DSD_SYNC_P25P1_POS;
@@ -939,7 +968,7 @@ test_ip_fragments_give_nothing(dsd_opts* opts, dsd_state* state, const char* pat
 
     build_packet(packet);
     CHECK(truncate_output(path));
-    CHECK(decode_ip_pdu(opts, state, sizeof packet, packet) == 1);
+    CHECK(decode_dmr_ip(opts, state, sizeof packet, packet) == 1);
     CHECK(expect_rows(path, 1, "00000111", "-22.500000", "-45.000000", 20, 0, "whole datagram after fragments"));
     CHECK(notice_has_position(&state->event_history_s[0].Event_History_Items[1], 111U));
     return failed;

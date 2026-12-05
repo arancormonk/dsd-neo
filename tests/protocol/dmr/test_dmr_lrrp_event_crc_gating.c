@@ -285,7 +285,9 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
             state->event_crc_invalid[0] = scopes[c].scope;
             state->dmr_lrrp_gps[0][0] = '\0';
             dsd_event_stage_clear(state, 0);
-            decode_ip_pdu(opts, state, len, packet);
+            // As the DMR assembler hands it down: under a checked data header naming the datagram's source, 111.
+            const dmr_ip_bound_header header = {.source = 111U, .checked = 1U};
+            (void)dmr_decode_ip_pdu(opts, state, len, packet, &header);
             if (!expect_rows(path, scopes[c].scope == 0U, "00000111", "11.25000", "45.00000", tag)) {
                 return 30 + (int)(i * 8U + c * 2U);
             }
