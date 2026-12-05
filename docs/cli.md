@@ -240,6 +240,14 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   are the frames of the call's first superframe. They are not decoded, decrypted or played, and they print to the console
   only (never to `--frame-log`). Without `-Z` neither the `(held)` lines nor their frames print (an MS burst A still
   prints its usual `| VC*` line, unmarked), so an unmarked line does not mean the burst decoded.
+  Each `AMBE <frame> err = [a] [b]` or `IMBE <frame> err = [a] [b]` line gives, in hex, the bit errors the error
+  correction reported in the frame's first protected block (`a`) and in all its blocks together (`b`). A frame with
+  no separate first-block count shows its total in both: YSF V/D Type 2 frames, `.amb` records from older captures
+  that kept only the total, and P25 IMBE frames whose bits decryption changed. On every other AMBE line the counts
+  include parity bits, so they run higher than in decoders built on the original mbelib, which counted only the
+  corrected data bits, and a frame decoded from soft bits counts each error by how reliable the bit was. IMBE lines
+  count changed bits as the original mbelib did. On a DMR AMBE frame a first value of 4 means the first block had
+  more errors than it can correct (detected, not fixed), so the printed frame is not reliable.
   With `--frontend terminal` / `-N`, redirect stderr to capture them:
   `dsd-neo -Z --frontend terminal 2> console_log.txt`. The terminal frontend suppresses stderr when it is a TTY
   to protect the screen, and warns before opening the UI if payload logging is enabled without a redirect.
