@@ -4622,7 +4622,7 @@ suite runs under this compiler.
     untouched) and DMR resident members. TETRA never re-judges the call it follows, and
     NXDN only refuses (never releases) on a repeat. A new grant naming a blocked radio is refused everywhere; the
     per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve except for a blocked
-    radio.
+    radio or an active Hold (`edacs_all_call_policy_ok()`).
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
     source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
@@ -4648,12 +4648,16 @@ suite runs under this compiler.
   (`dmr_slco_tg_hold_not_on_slot()`), the forced P_CLEAR (`dmr_cspdu_pf0_p_clear_from_hold()`, the clearing slot's own
   call) and the scan Hold check (`dsd_scan_tg_hold_call_active()`). The NXDN Type-C source fallback is the evaluators'
   own: NXDN Type-C admission and its held call take the policy decision's `tg_hold_match`. Type-D admission matches a
-  busy message by its target alone (it names no source). Tests:
+  busy message by its target alone (it names no source). EDACS judges an individual call's assignment and channel
+  update with both decoded parties, with the one source its publication carries (`edacs_call_source()`: 0x800 is no
+  source), and never clears the Hold around a tune decision, so tuning agrees with the audio gate; an all-call names
+  no talkgroup and so matches no Hold, and its `-W` reprieve never lifts one. Tests:
   `CORE_AUDIO2_HELPERS` (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
   (`test_completed_slco_hold_on_slot_by_either_private_party`), `DMR_GRANT_POLICY`
   (`test_p_clear_hold_matches_private_call_by_either_party`), `NXDN_GRANT_TUNE_MATRIX`
   (`type-c-hold-private-either-party`, `type-c-hold-keeps-held-private-call`, and on the real call state
-  `type-c-held-private-duplicate`, `type-d-hold-ignores-held-call-source`).
+  `type-c-held-private-duplicate`, `type-d-hold-ignores-held-call-source`), `EDACS_GRANT_TUNE_MATRIX`
+  (`edacs_run_tg_hold_tune_cases`).
 - Invariant (preemption bookkeeping, `dsd_tg_policy_should_preempt()`): the active-call records are what a protocol
   describes, not a history. Right before asking, a protocol calls `dsd_tg_policy_describe_followed_call()` for each
   call it holds, with the time it began following that call (dwell runs from it; a matching record keeps its start and

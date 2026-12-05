@@ -1442,12 +1442,20 @@ edacs_voice_lane_set(const dsd_opts* opts, int is_digital, int enable) {
 #endif
 }
 
+/* The source a voice call is judged and published with: 0 (not known) for none. Every caller passes a source field it
+   decoded (a 14-bit standard or 20-bit EA LID), so 0x800 is radio 2048, kept: it was once dropped as a placeholder no
+   message stores any more, which hid that radio from a Hold on it and from the radio list. Admission and the call's
+   publication use this one value, so the policy that tunes a call judges the source the audio gate later sees. */
+static uint32_t
+edacs_call_source(int call_source) {
+    return call_source > 0 && call_source != 999999999 ? (uint32_t)call_source : 0U;
+}
+
 static void
 edacs_try_tune_voice_call(dsd_opts* opts, dsd_state* state, int lcn, int is_digital, int call_target, int call_source,
                           uint16_t call_flags, int tune_allowed) {
     const uint64_t target = call_target > 0 && call_target != 999999999 ? (uint64_t)call_target : 0U;
-    const uint64_t source =
-        call_source > 0 && call_source != 0x800 && call_source != 999999999 ? (uint64_t)call_source : 0U;
+    const uint64_t source = edacs_call_source(call_source);
     const dsd_call_kind kind = edacs_voice_call_kind(call_flags);
     const dsd_call_observation observation =
         edacs_voice_observation(state, lcn, is_digital, target, source, kind, call_flags);
@@ -2299,8 +2307,10 @@ edacs_handle_extended_mt1_voice_group_call(dsd_opts* opts, dsd_state* state, uns
     int policy_ok;
 
     edacs_print_group_label(state, (uint32_t)group);
-    policy_ok = (dsd_tg_policy_evaluate_group_call(opts, state, (uint32_t)group, (uint32_t)source, 0, 0, &decision) == 0
-                 && decision.tune_allowed);
+    policy_ok =
+        (dsd_tg_policy_evaluate_group_call(opts, state, (uint32_t)group, edacs_call_source(source), 0, 0, &decision)
+             == 0
+         && decision.tune_allowed);
 
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, group, source, call_flags,
                               opts->trunk_tune_group_calls == 1 && policy_ok);
@@ -2359,7 +2369,8 @@ edacs_handle_extended_mt1_icall_update(dsd_opts* opts, dsd_state* state, unsigne
 
     dsd_tg_policy_decision decision;
     int policy_ok =
-        (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target, 0, 0, &decision) == 0
+        (dsd_tg_policy_evaluate_private_call(opts, state, edacs_call_source(source), (uint32_t)target, 0, 0, &decision)
+             == 0
          && decision.tune_allowed);
 
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, target, source, call_flags,
@@ -2378,6 +2389,27 @@ edacs_handle_extended_mt1_channel_assignment(dsd_state* state, unsigned long lon
     edacs_update_lcn_count(state, lcn);
 
     edacs_publish_data_activity(state, lcn, 0U, source, "EDACS unknown channel assignment");
+}
+
+/* Whether an all-call from @p source is admitted. An all-call names no talkgroup, so the allow list admits it; that
+   reprieve lifts a refusal for the allow list alone: an explicit row for 0 with a blocking mode, a radio the radio list
+   blocks, and a Hold (which no all-call matches: it has no talkgroup, and a group call never matches by its source)
+   still refuse it, as the audio gate then mutes it. */
+static int
+edacs_all_call_policy_ok(const dsd_opts* opts, const dsd_state* state, int source) {
+    dsd_tg_policy_decision decision;
+    if (dsd_tg_policy_evaluate_group_call(opts, state, 0, edacs_call_source(source), 0, 0, &decision) != 0) {
+        return 0;
+    }
+    if (decision.tune_allowed) {
+        return 1;
+    }
+    // Only a tune refusal for the allow list alone is lifted: a row's mode, a blocked radio or a Hold keep theirs. Media
+    // restrictions (audio, record, stream) deny no tuning and stay in force on the call.
+    const uint32_t media = (uint32_t)DSD_TG_POLICY_BLOCK_AUDIO | (uint32_t)DSD_TG_POLICY_BLOCK_RECORD
+                           | (uint32_t)DSD_TG_POLICY_BLOCK_STREAM;
+    return opts->trunk_use_allow_list == 1
+           && (decision.block_reasons & ~media) == (uint32_t)DSD_TG_POLICY_BLOCK_ALLOWLIST;
 }
 
 static void
@@ -2410,16 +2442,8 @@ edacs_handle_extended_mt1_system_all_call(dsd_opts* opts, dsd_state* state, unsi
     DSD_FPRINTF(stderr, " :: Source [%08d] LCN [%02d]%s", source, lcn, edacs_lcn_status_string(lcn));
     DSD_FPRINTF(stderr, "%s", KNRM);
 
-    dsd_tg_policy_decision decision;
-    int policy_ok = (dsd_tg_policy_evaluate_group_call(opts, state, 0, (uint32_t)source, 0, 0, &decision) == 0
-                     && decision.tune_allowed);
-    // An all-call names no talkgroup, so the allow list admits it; a radio the radio list blocks is still refused.
-    if (!policy_ok && opts->trunk_use_allow_list == 1 && !decision.radio_blocked) {
-        policy_ok = 1;
-    }
-
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, -1, source, call_flags,
-                              opts->trunk_tune_group_calls == 1 && policy_ok);
+                              opts->trunk_tune_group_calls == 1 && edacs_all_call_policy_ok(opts, state, source));
 }
 
 static void
@@ -2545,7 +2569,7 @@ edacs_handle_standard_mt_a_voice_group_assignment(dsd_opts* opts, dsd_state* sta
 
     dsd_tg_policy_decision decision;
     int policy_ok =
-        (dsd_tg_policy_evaluate_group_call(opts, state, (uint32_t)group, (uint32_t)lid, 0, 0, &decision) == 0
+        (dsd_tg_policy_evaluate_group_call(opts, state, (uint32_t)group, edacs_call_source(lid), 0, 0, &decision) == 0
          && decision.tune_allowed);
 
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, group, lid, call_flags,
@@ -2670,8 +2694,10 @@ edacs_standard_channel_update_set_call_type(dsd_state* state, int is_individual,
     return call_flags;
 }
 
+/* A group update names no source; an individual one is judged by both of its decoded parties, as its assignment is. */
 static int
-edacs_standard_channel_update_policy_ok(const dsd_opts* opts, const dsd_state* state, int is_individual, int target) {
+edacs_standard_channel_update_policy_ok(const dsd_opts* opts, const dsd_state* state, int is_individual, int target,
+                                        int source) {
     dsd_tg_policy_decision decision;
 
     if (is_individual == 0) {
@@ -2679,8 +2705,10 @@ edacs_standard_channel_update_policy_ok(const dsd_opts* opts, const dsd_state* s
                 && decision.tune_allowed);
     }
 
-    int policy_ok = dsd_tg_policy_evaluate_private_call(opts, state, 0, (uint32_t)target, 0, 0, &decision) == 0
-                    && decision.tune_allowed;
+    int policy_ok =
+        dsd_tg_policy_evaluate_private_call(opts, state, edacs_call_source(source), (uint32_t)target, 0, 0, &decision)
+            == 0
+        && decision.tune_allowed;
     if (opts->trunk_use_allow_list == 1) {
         policy_ok = 0;
     }
@@ -2760,7 +2788,7 @@ edacs_handle_standard_mt_b_channel_update(dsd_opts* opts, dsd_state* state, unsi
     uint16_t call_flags = edacs_standard_channel_update_set_state(
         state, lcn, target, is_individual, is_test_call, is_digital, is_emergency, is_agency_call, is_fleet_call);
 
-    int policy_ok = edacs_standard_channel_update_policy_ok(opts, state, is_individual, target);
+    int policy_ok = edacs_standard_channel_update_policy_ok(opts, state, is_individual, target, source);
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, target, source, call_flags,
                               ((is_individual == 0 && opts->trunk_tune_group_calls == 1)
                                || (is_individual == 1 && opts->trunk_tune_private_calls == 1))
@@ -2821,12 +2849,10 @@ edacs_handle_standard_mt_b_individual_assignment(dsd_opts* opts, dsd_state* stat
     }
 
     dsd_tg_policy_decision decision;
-    uint32_t saved_tg_hold = state->tg_hold;
-    state->tg_hold = 0;
     int policy_ok =
-        (dsd_tg_policy_evaluate_private_call(opts, state, (uint32_t)source, (uint32_t)target, 0, 0, &decision) == 0
+        (dsd_tg_policy_evaluate_private_call(opts, state, edacs_call_source(source), (uint32_t)target, 0, 0, &decision)
+             == 0
          && decision.tune_allowed);
-    state->tg_hold = saved_tg_hold;
     if (opts->trunk_use_allow_list == 1) {
         policy_ok = 0;
     }
@@ -3007,19 +3033,8 @@ edacs_handle_standard_mt_d_system_all_call(dsd_opts* opts, dsd_state* state, uns
         call_flags |= EDACS_IS_DIGITAL;
     }
 
-    dsd_tg_policy_decision decision;
-    uint32_t saved_tg_hold = state->tg_hold;
-    state->tg_hold = 0;
-    int policy_ok =
-        dsd_tg_policy_evaluate_group_call(opts, state, 0, (uint32_t)lid, 0, 0, &decision) == 0 && decision.tune_allowed;
-    state->tg_hold = saved_tg_hold;
-    // An all-call names no talkgroup, so the allow list admits it; a radio the radio list blocks is still refused.
-    if (opts->trunk_use_allow_list == 1 && !decision.radio_blocked) {
-        policy_ok = 1;
-    }
-
     edacs_try_tune_voice_call(opts, state, lcn, is_digital, 0, lid, call_flags,
-                              opts->trunk_tune_group_calls == 1 && policy_ok);
+                              opts->trunk_tune_group_calls == 1 && edacs_all_call_policy_ok(opts, state, lid));
 }
 
 static void
