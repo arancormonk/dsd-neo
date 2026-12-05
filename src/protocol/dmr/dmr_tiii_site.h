@@ -30,7 +30,7 @@
  *   site 0 in it ("<SITE + 1>.1").
  *
  * Recognition comes from a type-0 C_ALOHA (the TSCC's own system code) of Motorola's feature set (FID 0x10) that
- * passed its CRC, or that -F accepted as RAS on a carrier whose RAS is confirmed (dmr_csbk.c); or, with or without -F,
+ * passed its CRC (or the RAS keyed check under the default access key, dmr_ras_mac.h), or that -F accepted as RAS on a carrier whose RAS is confirmed (dmr_csbk.c); or, with or without -F,
  * from the carrier's numbering evidence (dmr_ras_numbering_recognise(), dmr_ras.c): two RAS signature bursts a base
  * station sent, then a checked serving-site message (a C_SYS_PARMS or P_SYS_PARMS short LC, a checked FID 0x00 or 0x10
  * C_ALOHA from a BS burst), decided before that message is printed or noted. The second is an observed heuristic: the

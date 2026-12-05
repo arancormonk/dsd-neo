@@ -10,8 +10,11 @@
  * A RAS system computes the CRC of its control and data bursts over a secret as well, so they fail the standard check;
  * the burst handler recognises one by its signature (dmr_ras_signature(): reserved bits set, a BPTC codeword within
  * the unique decoding radius, the standard check failed). One such burst can be noise; two on the same carrier confirm
- * that the carrier uses RAS, which the received identity shows (DSD_RXID_DMR_RAS). The evidence belongs to the carrier,
- * so every carrier change clears it with the indicator (dmr_ras_reset()).
+ * that the carrier uses RAS, which the received identity shows (DSD_RXID_DMR_RAS). A signature burst whose keyed check
+ * matched the default access key (dmr_ras_mac.h) counts the same, but only one that did not is what -F alone decodes:
+ * the carrier's first such burst is kept beside the count (dsd_state::dmr_ras_unverified, DSD_RXID_DMR_RAS_UNVERIFIED),
+ * and the advice to turn on -F rests on it. The evidence belongs to the carrier, so every carrier change clears it with the
+ * indicator (dmr_ras_reset()).
  *
  * The same signatures, counted apart from that and only from base-station bursts, are the carrier's numbering
  * evidence (dmr_ras_numbering_evidence): the on-air RAS signature is Motorola's, and Capacity Max carriers show it, so
@@ -53,24 +56,48 @@ dmr_ras_burst_on_carrier(const dsd_state* state) {
            && !(state->frame_dispatch_active && dsd_state_frame_read_lost(state, state->frame_dispatch_carrier_seq));
 }
 
-void
-dmr_ras_note_signature(dsd_state* state) {
+/* A signature burst, @p verified when its keyed check matched the default access key. The count and the unverified
+   observation share the one guard: a burst of no carrier is neither. */
+static void
+dmr_ras_note(dsd_state* state, int verified) {
     if (state == NULL || !dmr_ras_burst_on_carrier(state)) {
         return;
     }
     if (state->dmr_ras_signatures < DMR_RAS_CONFIRM_SIGNATURES) {
         state->dmr_ras_signatures++;
     }
+    if (!verified) {
+        state->dmr_ras_unverified = 1U;
+    }
     if (state->dmr_ras_signatures >= DMR_RAS_CONFIRM_SIGNATURES) {
         /* Every signature after the confirmation notes it again: a record another family's frame replaced shows it
-           once this carrier's next one arrives. */
-        dsd_rxid_note_dmr_ras(state);
+           once this carrier's next one arrives, the unverified part with it once one was heard. */
+        if (state->dmr_ras_unverified != 0U) {
+            dsd_rxid_note_dmr_ras_unverified(state);
+        } else {
+            dsd_rxid_note_dmr_ras(state);
+        }
     }
+}
+
+void
+dmr_ras_note_signature(dsd_state* state) {
+    dmr_ras_note(state, 0);
+}
+
+void
+dmr_ras_note_verified_signature(dsd_state* state) {
+    dmr_ras_note(state, 1);
 }
 
 int
 dmr_ras_confirmed(const dsd_state* state) {
     return state != NULL && state->dmr_ras_signatures >= DMR_RAS_CONFIRM_SIGNATURES;
+}
+
+int
+dmr_ras_unverified_confirmed(const dsd_state* state) {
+    return dmr_ras_confirmed(state) && state->dmr_ras_unverified != 0U;
 }
 
 void
@@ -79,6 +106,7 @@ dmr_ras_reset(dsd_state* state) {
         return;
     }
     state->dmr_ras_signatures = 0U;
+    state->dmr_ras_unverified = 0U;
     dmr_ras_numbering_reset(state);
     dsd_rxid_forget_dmr_ras(state);
 }

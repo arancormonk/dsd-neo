@@ -313,3 +313,26 @@ rs_12_9_correct_errors(rs_12_9_codeword_t* codeword, const rs_12_9_poly_t* syndr
 
     return RS_12_9_CORRECT_ERRORS_RESULT_ERRORS_CANT_BE_CORRECTED;
 }
+
+int
+rs_12_9_shortened_parity(const uint8_t* data, size_t len, uint8_t* parity) {
+    // The generator's low coefficients: (x + a)(x + a^2)(x + a^3) = x^3 + 0x0E x^2 + 0x38 x + 0x40.
+    enum { GEN_X2 = 0x0E, GEN_X1 = 0x38, GEN_X0 = 0x40, MAX_DATA = 255 - RS_12_9_CHECKSUMSIZE };
+
+    if (data == NULL || parity == NULL || len > (size_t)MAX_DATA) {
+        return 0;
+    }
+    uint8_t high = 0;
+    uint8_t mid = 0;
+    uint8_t low = 0;
+    for (size_t i = 0; i < len; i++) {
+        const uint8_t feedback = (uint8_t)(data[i] ^ high);
+        high = (uint8_t)(mid ^ rs_12_9_galois_multiplication(GEN_X2, feedback));
+        mid = (uint8_t)(low ^ rs_12_9_galois_multiplication(GEN_X1, feedback));
+        low = rs_12_9_galois_multiplication(GEN_X0, feedback);
+    }
+    parity[0] = high;
+    parity[1] = mid;
+    parity[2] = low;
+    return 1;
+}

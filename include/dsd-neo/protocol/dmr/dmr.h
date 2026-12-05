@@ -176,12 +176,20 @@ void dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[]
                          uint8_t type);
 void dmr_reset_blocks(dsd_opts* opts, dsd_state* state);
 void dmr_confidence_reset(dsd_state* state);
-/** A burst with the RAS signature (dmr_ras_signature()), with or without -F, was received on this carrier: the second
- * confirms RAS on it (dmr_ras_confirmed()) and sets the received identity's DSD_RXID_DMR_RAS. A frame read across a
- * carrier boundary or cut by an input interruption counts for nothing. Decoder thread, under the P25 SM tick guard. */
+/** A burst with the RAS signature (dmr_ras_signature()), with or without -F, whose keyed check did not match the
+ * default access key, was received on this carrier: the second signature confirms RAS on it (dmr_ras_confirmed()) and
+ * sets the received identity's DSD_RXID_DMR_RAS, with DSD_RXID_DMR_RAS_UNVERIFIED once such a burst was heard. A frame
+ * read across a carrier boundary or cut by an input interruption counts for nothing. Decoder thread, under the P25 SM
+ * tick guard. */
 void dmr_ras_note_signature(dsd_state* state);
+/** As dmr_ras_note_signature(), for a signature burst whose keyed check matched the default access key: it counts
+ * toward the confirmation, and is no unverified observation. */
+void dmr_ras_note_verified_signature(dsd_state* state);
 /** 1 once two signature bursts confirmed RAS on this carrier. */
 int dmr_ras_confirmed(const dsd_state* state);
+/** 1 while RAS is confirmed on this carrier and one of its signature bursts did not verify under the default access
+ * key: what only -F decodes, and what the advice to turn it on rests on. */
+int dmr_ras_unverified_confirmed(const dsd_state* state);
 /** The carrier changed (a carrier boundary, an applied trunk tune, a trunk-scan switch or rollback, a colour-code
  * change, the DMR reset command, the no-carrier step): forget the evidence, the confirmation and DSD_RXID_DMR_RAS.
  * Decoder thread, where the received identity may be written (under the P25 SM tick guard). */

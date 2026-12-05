@@ -356,7 +356,10 @@ of another protocol than the one shown never replaces the site shown: it waits, 
 if its protocol confirms next, even in the same frame. The last broadcast before the
 channel falls silent is kept on the ended detection, and in its history row.
 Without `-F`, a visit to a DMR RAS control channel that hears no voice, only control
-signalling whose CRC RAS keys, is not confirmed as DMR and shows no site.
+signalling whose CRC RAS keys, is not confirmed as DMR and shows no site, unless that
+signalling verifies under the default access key Capacity Max systems have been seen to
+use: such a CSBK is checked content like any other (see the RAS note under `-J` in
+`docs/cli.md`).
 
 A digital detection's call details -- talkgroup or destination, source, callsigns, the
 timeslot and the encryption -- come together from one checked call record: the call the
@@ -369,7 +372,9 @@ one's details whole, on either slot. A call whose record carries a CRC failure, 
 link control accepted as RAS under `-F`, does not set them; the IDs a protocol reports
 with its confirmation stand in only until a call record names the detection, and only when
 the content that carried them passed its own check, so a RAS repeater's talkgroup and
-source never reach the detection. The encryption shows **ALG 84 · KID 0001** with only the
+source reach the detection from checked call content only: a voice link control header
+whose keyed check verifies under that default access key is such content, as is a link
+control that passes its ordinary check, while one accepted as RAS under `-F` alone is not. The encryption shows **ALG 84 · KID 0001** with only the
 parts received over the air for that call: a P25 HDU, LDU2, ESS or MAC_PTT tuple (not one
 held back as a contradiction of clear service, and not an HDU, LDU2 or ESS whose
 Reed-Solomon decode needed soft erasures, so a weak signal whose service options say

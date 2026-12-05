@@ -641,14 +641,26 @@ Windows console runs:
   header, voice LC header or terminator and a proprietary (DPF 15) data header, where byte 1 is a FID or
   MFID. A RAS burst received with more than 4 bit errors, or one of the rare few-error patterns the BPTC
   decoder carries further than 4, is not accepted, as no check can vouch for it; it shows `(CRC ERR)`.
-  Without `-F` RAS content is never accepted, and a voice LC header or terminator with its reserved bits
-  set is never RS-corrected, so a RAS LC cannot be "corrected" into a different, valid one. RAS is still
+  Before any of that, a RAS burst is checked against the default access key Capacity Max systems have been seen to
+  use when it is one of the layouts whose keyed check is known, a narrower set than the signature above: a CSBK or
+  voice LC header with FID 0x00 (standard) or 0x10 (Motorola), and the PI header with Motorola's MFID 0x10. When its
+  keyed check matches, it is checked content, with or without `-F`: no `-RAS`, no `[RAS]`, and it publishes, is
+  followed and drives the encryption lockout as any burst whose CRC passed; it still counts toward the carrier's RAS
+  detection. A signature burst of any other FID (a CSBK or voice LC of FID 0x08, say) or layout (terminator, data and
+  MBC headers, USBD, confirmed blocks) and the bursts of a system with its own key keep the rules above, whatever its
+  check field holds. Whether every Capacity Max system uses that key, or any other RAS system does, is
+  not known. Without `-F` RAS content whose keyed check does not match is never accepted, and a voice LC header or
+  terminator with its reserved bits set is never RS-corrected, so a RAS LC cannot be "corrected" into a different,
+  valid one. RAS is still
   detected without `-F`: two bursts with that signature on the same carrier confirm that it uses RAS. The
-  terminal's DMR header then shows `RAS;` after the colour code (`RAS (-F decodes);` while Relaxed CRC is off),
-  the carrier's system identity (the spectrum legend, the Qt/Android site line) shows `RAS`, the Qt/Android site
-  sheet shows **Access RAS** with the same explanation and a **Turn on Relaxed CRC** button, and while Relaxed CRC
-  is off the console prints once per confirmation
+  terminal's DMR header then shows `RAS;` after the colour code, and the carrier's system identity (the spectrum
+  legend, the Qt/Android site line) shows `RAS`. The advice to turn on `-F` comes only once the carrier also sent a
+  RAS burst whose keyed check did not match the default access key (before or after the confirmation; a burst of a
+  layout the check does not cover counts as one): while Relaxed CRC is off, the header shows `RAS (-F decodes);`, the
+  Qt/Android site sheet shows **Access RAS** with the same explanation and a **Turn on Relaxed CRC** button, and the
+  console prints once
   `DMR RAS (Restricted Access to System) detected: control and data fail the standard CRC; -F decodes them`.
+  A carrier whose RAS bursts all verify gets no advice, since `-F` would decode nothing more.
   Under a scan row's own `--strict-crc` with `-F` on, the header shows `RAS (channel sets strict CRC);` and the
   notice adds `, but this channel sets strict CRC itself`: `-F` already applies to the channels without their own.
   The detection belongs to the carrier: a retune (a trunk follow or control channel return included), a trunk-scan
@@ -2835,7 +2847,8 @@ setting, shown apart from what is received, and it is off by default: then the o
     `-f1 -mq` both run P25 Phase 1 on the CQPSK chain. A preset sets its own modulation only when no lock is in force.
 - Relax CRC checks: `-F` (P25p1 data, P25p2 MAC_SIGNAL, DMR RAS/CRC, M17 LSF/PKT; a DMR burst is accepted as RAS only
   from a near-clean codeword with its reserved bits set, see the RAS note under `-J`, which also covers the RAS
-  indicator shown with or without `-F`). No effect on NXDN, which always requires
+  indicator shown with or without `-F`, and the RAS bursts that verify under the default access key and need no
+  `-F`). No effect on NXDN, which always requires
   CRC-verified content (see the NXDN note under "Modes & Decoders" above). A P25 Phase 2 MAC_SIGNAL that failed its CRC
   still acts on its grants, payload and voice, but no system broadcast in it is applied: no WACN/SYSID/NAC, control
   channel, site or LRA, channel identifier (IDEN) table or trust, secondary control channel, neighbour, system services,
@@ -2869,8 +2882,9 @@ setting, shown apart from what is received, and it is off by default: then the o
   own `-F` or `--strict-crc` all turn every one of these gates on or off together, DMR's relaxed control-channel
   heartbeat included. While a scan row sets its own, the row decides until it leaves; the toggle edits the configured
   value beneath it and says so.
-  - DMR encryption lockout acts only on a voice LC whose check passed, or one `-F` accepted as RAS: a RAS system
-    needs `-F` for it.
+  - DMR encryption lockout acts only on a voice LC whose check passed (a RAS voice LC header whose keyed check
+    matched the default access key included), or one `-F` accepted as RAS: a RAS system whose voice LC headers do not
+    verify that way needs `-F` for it.
 - M17 signed voice-stream verification: `--m17-signature-public-key <hex>` accepts a 64-byte secp256r1 public key as
   raw `X||Y` hex. Signatures are verified over the air only; a network (UDP/IP) stream shows `SIG NOT VERIFIED OVER
   NETWORK`.
@@ -2891,8 +2905,9 @@ setting, shown apart from what is received, and it is off by default: then the o
   with `-D 2` and `Site 28.1` with `-D 5`. A network dsd-neo recognises as Motorola Capacity Max shows the network and
   site as sent and the site whole, and ignores `-D`, because Motorola numbers them that way and Capacity Max uses no
   location area. Its site text says so: system code `2101` (Large, network 1, site 1 as sent) reads
-  `TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101`. dsd-neo recognises a network from its Motorola C_ALOHA
-  (under `-F` also when RAS hides that message's CRC), or, with or without `-F`, from the RAS signature Capacity Max
+  `TIII Large · Capacity Max · Net 1 · Site 1 · SYS 2101`. dsd-neo recognises a network from its checked Motorola
+  C_ALOHA (a RAS one whose keyed check matched the default access key included, with or without `-F`; under `-F`
+  also one accepted as RAS), or, with or without `-F`, from the RAS signature Capacity Max
   carriers show: once the base station has sent two bursts carrying it, the next checked system parameters short LC
   (C_SYS_PARMS or P_SYS_PARMS) or checked C_ALOHA names its network as Capacity Max. That second rule is observed, not
   documented by Motorola: a Tier III system of another maker whose bursts carried the same signature would read as

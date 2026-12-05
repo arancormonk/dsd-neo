@@ -41,6 +41,7 @@
 #include "dmr_crc_provenance.h"
 #include "dmr_dburst_profile.h"
 #include "dmr_r34_internal.h"
+#include "dmr_ras_mac.h"
 #include "dmr_slot_reset.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
@@ -79,8 +80,9 @@ typedef struct {
     uint8_t r[3];
     uint8_t bptc_reserved_bits;
     uint8_t ras_signature;  // dmr_ras_signature() holds for the burst, with or without -F
-    uint8_t is_ras;         // accepted as RAS: a signature under -F
-    uint8_t ras_announce;   // this signature confirmed RAS on the carrier while relaxed CRC is off
+    uint8_t ras_verified;   // ...and its keyed check matched under the default key (dmr_ras_mac.h): checked content
+    uint8_t is_ras;         // accepted as RAS: a signature whose keyed check did not match, under -F
+    uint8_t ras_announce;   // this signature made -F the advice for the carrier (RAS confirmed, a burst unverified)
     uint8_t ras_row_strict; // ...with -F configured on and the scan row on air setting strict CRC itself
     uint32_t crc_original_validity;
     uint8_t crc_flags; // DSD_CRC_* bits for this burst, set once its CRC and RAS verdicts are final
@@ -453,9 +455,16 @@ dmr_dburst_handle_bptc(dmr_data_burst_ctx* ctx) {
         && dmr_ras_eligible_type(ctx->databurst, ctx->state->data_conf_data[ctx->slot])) {
         dmr_dburst_decode_ras_candidate(ctx);
     }
+    // The burst's one integrity verdict, before -F relaxes anything: its standard check passed, or it is a RAS signature
+    // whose keyed check matched (a confirmed layout only; crc_extracted has the data-type mask removed). A verified
+    // burst is checked content in every respect; it still counts as a signature for the carrier's RAS evidence.
+    if (ctx->ras_signature && dmr_ras_mac_verifies(ctx->databurst, ctx->bptc_data_bytes, ctx->crc_extracted)) {
+        ctx->ras_verified = 1;
+        ctx->crc_correct = 1;
+    }
     ctx->crc_original_validity = ctx->crc_correct;
 
-    if (ctx->ras_signature && ctx->opts->aggressive_framesync == 0) {
+    if (ctx->ras_signature && !ctx->ras_verified && ctx->opts->aggressive_framesync == 0) {
         ctx->is_ras = 1;
     }
     if (ctx->is_ras == 1) {
@@ -880,10 +889,12 @@ dmr_dburst_handle_usbd(dmr_data_burst_ctx* ctx) {
         DSD_FPRINTF(stderr, "[%1X]", tail4 & 0xF);
     }
 
-    // Strict CRC publishes no failed DMR data, the same gate dmr_block.c applies; -F decodes it marked.
+    // Strict CRC publishes no failed DMR data, the same gate dmr_block.c applies; -F decodes it marked. A burst whose
+    // BPTC stayed off the code is never decoded, in either mode: its payload is the decoder's best effort, and one
+    // that passes the CRC by chance would otherwise publish a position with no failure mark.
     const int crc_rejected =
         ctx->crc_correct == 0 && ctx->opts->aggressive_framesync != 0 && !ctx->opts->dmr_crc_relaxed_default;
-    if (ctx->usbd_st != 0 || crc_rejected) {
+    if (ctx->usbd_st != 0 || crc_rejected || ctx->irrecoverable_errors != 0) {
         return;
     }
     // TS 102 361-4 §6.6.11.0: a Poll Request is outbound only and a Poll Response inbound only, and the two share
@@ -898,10 +909,10 @@ dmr_dburst_handle_usbd(dmr_data_burst_ctx* ctx) {
 }
 
 /* A burst that proves the carrier is DMR, so two-slot TDMA (dsd_state::tdma_carrier): one whose own 16- or 24-bit
-   check passed (PI, voice and terminator LC, CSBK, MBC and data headers, USBD), not a RAS acceptance. This is how a
-   direct-mode or mobile carrier proves it, which the base station colour-code lock (dmr_confidence.c) never sees. Data
-   blocks, MBC continuations, idle bursts and the embedded LC's 5-bit CRC are left out: their checks are absent or too
-   short to tell noise from a DMR burst. */
+   check passed (PI, voice and terminator LC, CSBK, MBC and data headers, USBD; a RAS keyed check that matched counts),
+   not a RAS acceptance. This is how a direct-mode or mobile carrier proves it, which the base station colour-code lock
+   (dmr_confidence.c) never sees. Data blocks, MBC continuations, idle bursts and the embedded LC's 5-bit CRC are left
+   out: their checks are absent or too short to tell noise from a DMR burst. */
 static int
 dmr_dburst_proves_tdma_carrier(const dmr_data_burst_ctx* ctx) {
     switch (ctx->databurst) {
@@ -937,6 +948,63 @@ dmr_dburst_end_confirmed_packet(dsd_state* state, uint8_t slot) {
     state->data_header_fsn[lane] = 0;
 }
 
+/* The slot's packet in progress ends here, as the assembler ends a packet it completes (its received octets, the
+   superframe scratch and the last report's text stay): its header and proprietary header, its format (so a later block
+   is no UDT, confirmed or proprietary block of it), its block, octet and UDT counters, its data type, admitted
+   proprietary headers and MNIS header sequence and, for confirmed data, its block positions, retry and fragment marks
+   (dmr_dburst_end_confirmed_packet()), so a later block of it joins nothing and resets no slot. */
+static void
+dmr_dburst_end_packet(dsd_state* state, uint8_t slot) {
+    state->dmr_mbc_armed[slot] = 0;
+    state->data_header_valid[slot] = 0;
+    state->data_header_crc_invalid[slot] = 0;
+    state->data_header_format[slot] = 7;
+    state->data_header_sap[slot] = 0;
+    state->data_header_dd_format[slot] = 0;
+    state->data_header_bit_padding[slot] = 0;
+    state->data_p_head[slot] = 0;
+    state->data_conf_data[slot] = 0;
+    state->data_block_poc[slot] = 0;
+    state->data_block_counter[slot] = 1;
+    state->data_byte_ctr[slot] = 0;
+    state->data_ks_start[slot] = 0;
+    state->udt_uab_reserved[slot] = 0;
+    state->data_block_type[slot] = 0;
+    state->data_ext_count[slot] = 0;
+    state->data_ext_kinds[slot] = 0;
+    state->data_ext_pending[slot] = 0;
+    state->dmr_mnis_header_seq[slot & 1U] = 0;
+    dmr_dburst_end_confirmed_packet(state, slot);
+}
+
+/* An MBC continuation or rate-1/2 data block whose BPTC stayed off the code carries only the decoder's best-effort
+   bytes, and the aggregate check after it (an MBC's CRC16, an unconfirmed packet's CRC32, which has no per-block check)
+   could still pass on them. A block of an armed confirmed packet is the exception: its own CRC9 verdict records the
+   failure, so it takes its data position as a failed block (dmr_dburst_note_crc9_verdict()) and the packet completes
+   marked failed, never clean. Every block of a packet is FEC-protected in its own right (TS 102 361-1 §7.4), so any
+   other such block is discarded before the assembler: its bytes never reach a packet. The slot's assembly it would join (an armed MBC for a
+   continuation, an armed data header for a block) ends with it, so a later block joins nothing; with none in progress,
+   nothing else on the slot or the carrier is touched. */
+static int
+dmr_dburst_drops_off_code_block(const dmr_data_burst_ctx* ctx) {
+    if ((ctx->databurst != 0x05 && ctx->databurst != 0x07) || ctx->irrecoverable_errors == 0U) {
+        return 0;
+    }
+    if (ctx->databurst == 0x07 && ctx->state->data_conf_data[ctx->slot] == 1U
+        && ctx->state->data_header_valid[ctx->slot] == 1U) {
+        return 0;
+    }
+    dsd_state* const state = ctx->state;
+    const int in_progress =
+        ctx->databurst == 0x05 ? state->dmr_mbc_armed[ctx->slot] != 0U : state->data_header_valid[ctx->slot] != 0U;
+    if (in_progress) {
+        dmr_dburst_end_packet(state, ctx->slot);
+    }
+    DSD_FPRINTF(stderr, "\n Slot %d - Data block off the code; %s;", ctx->slot + 1,
+                in_progress ? "packet dropped" : "discarded");
+    return 1;
+}
+
 static void
 dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
     switch (ctx->databurst) {
@@ -966,7 +1034,8 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             ctx->state->data_header_crc_invalid[ctx->slot] = ctx->crc_flags;
             ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0U; // it is no MNIS packet's header
             // An MBC header begins no data packet: a data block after it binds to no data header (issue #800), and the
-            // confirmed packet it took the slot from has no positions, retry or fragment left.
+            // confirmed packet it took the slot from has no mode, positions, retry or fragment left.
+            ctx->state->data_conf_data[ctx->slot] = 0;
             DSD_MEMSET(&ctx->state->dmr_data_origin[ctx->slot & 1U], 0, sizeof(ctx->state->dmr_data_origin[0]));
             dmr_dburst_end_confirmed_packet(ctx->state, ctx->slot);
             dmr_block_assembler(ctx->opts, ctx->state, ctx->dmr_pdu, ctx->pdu_len, ctx->databurst, 2);
@@ -987,6 +1056,16 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             break;
         default: break;
     }
+}
+
+/* Dispatches the burst with its CRC flags ORed into the slot's event scope, restored after. */
+static void
+dmr_dburst_dispatch_in_scope(dmr_data_burst_ctx* ctx) {
+    dsd_state* const state = ctx->state;
+    const uint8_t saved_crc_invalid = state->event_crc_invalid[ctx->slot];
+    state->event_crc_invalid[ctx->slot] = (uint8_t)(saved_crc_invalid | ctx->crc_flags);
+    dmr_dburst_dispatch_by_type(ctx);
+    state->event_crc_invalid[ctx->slot] = saved_crc_invalid;
 }
 
 static void
@@ -1028,22 +1107,39 @@ dmr_dburst_finalize_status(dmr_data_burst_ctx* ctx) {
     }
 }
 
+/* 0 when the burst goes no further: an off-code block dropped (its status printed) ahead of the sequence check and the
+   assembler, or a confirmed block whose DBSN broke the sequence under strict CRC. */
+static int
+dmr_dburst_admits_block(dmr_data_burst_ctx* ctx) {
+    if (dmr_dburst_drops_off_code_block(ctx)) {
+        dmr_dburst_finalize_status(ctx);
+        return 0;
+    }
+    return dmr_dburst_update_dbsn_sequence(ctx);
+}
+
 /* The carrier's RAS evidence (dmr_ras.c), noted before the burst dispatches: a retune its handler makes resets it with
-   the carrier left. The second signature confirms RAS; without relaxed CRC the operator is told once that -F decodes
-   what this carrier sends, or, with -F configured under a scan row's own --strict-crc, that the channel keeps strict
-   CRC. A base station's signature also counts toward the numbering evidence; an MS, direct-mode or unknown sender's
-   does not. */
+   the carrier left. The second signature confirms RAS. Once RAS is confirmed and one of the carrier's signature bursts
+   did not verify under the default access key (in either order), without relaxed CRC the operator is told once that -F
+   decodes what this carrier sends, or, with -F configured under a scan row's own --strict-crc, that the channel keeps
+   strict CRC; a carrier whose RAS bursts all verify needs no -F and gets no advice. A base station's signature also
+   counts toward the numbering evidence; an MS, direct-mode or unknown sender's does not. */
 static void
 dmr_dburst_note_ras_signature(dmr_data_burst_ctx* ctx) {
     if (!ctx->ras_signature) {
         return;
     }
-    const int was_confirmed = dmr_ras_confirmed(ctx->state);
-    dmr_ras_note_signature(ctx->state);
+    const int was_advised = dmr_ras_unverified_confirmed(ctx->state);
+    if (ctx->ras_verified) {
+        dmr_ras_note_verified_signature(ctx->state);
+    } else {
+        dmr_ras_note_signature(ctx->state);
+    }
     if (ctx->origin == DMR_BURST_ORIGIN_BS) {
         dmr_ras_note_numbering_signature(ctx->state);
     }
-    ctx->ras_announce = (uint8_t)(!was_confirmed && dmr_ras_confirmed(ctx->state) && !dsd_opts_relaxed_crc(ctx->opts));
+    ctx->ras_announce =
+        (uint8_t)(!was_advised && dmr_ras_unverified_confirmed(ctx->state) && !dsd_opts_relaxed_crc(ctx->opts));
     ctx->ras_row_strict = (uint8_t)(ctx->ras_announce && dsd_scan_mode_configured_relaxed_crc(ctx->opts, ctx->state));
 }
 
@@ -1077,10 +1173,6 @@ dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t info[196
 
     dmr_dburst_apply_profile(&ctx);
 
-    if (!dmr_dburst_keeps_data_p_head(ctx.databurst)) {
-        state->data_p_head[ctx.slot] = 0;
-    }
-
     dmr_dburst_print_header_and_dump(&ctx);
 
     if (ctx.is_bptc) {
@@ -1098,9 +1190,13 @@ dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t info[196
 
     dmr_dburst_note_ras_signature(&ctx);
 
-    if (!dmr_dburst_update_dbsn_sequence(&ctx)) {
+    if (!dmr_dburst_admits_block(&ctx)) {
         dmr_dburst_announce_ras(&ctx);
         return;
+    }
+    // A burst of no data packet ends the slot's proprietary header (P_HEAD); one discarded above ended nothing.
+    if (!dmr_dburst_keeps_data_p_head(ctx.databurst)) {
+        state->data_p_head[ctx.slot] = 0;
     }
 
     // MBC continuation bursts have no independent CRC; their aggregate is checked by the assembler.
@@ -1118,10 +1214,7 @@ dmr_data_burst_handler_origin(dsd_opts* opts, dsd_state* state, uint8_t info[196
     if (ctx.databurst != 0x03 && ctx.databurst != 0x04 && dmr_dburst_proves_content(&ctx)) {
         dsd_frame_sync_hook_content_evidence(opts, state, DSD_CONTENT_EVIDENCE_PROVEN, 0U);
     }
-    const uint8_t saved_crc_invalid = state->event_crc_invalid[ctx.slot];
-    state->event_crc_invalid[ctx.slot] = (uint8_t)(saved_crc_invalid | ctx.crc_flags);
-    dmr_dburst_dispatch_by_type(&ctx);
-    state->event_crc_invalid[ctx.slot] = saved_crc_invalid;
+    dmr_dburst_dispatch_in_scope(&ctx);
     dmr_dburst_finalize_status(&ctx);
     dmr_dburst_announce_ras(&ctx);
 }

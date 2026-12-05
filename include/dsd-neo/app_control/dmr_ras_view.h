@@ -10,7 +10,8 @@
  *
  * A RAS system computes its control and data checks over a secret as well, so its bursts fail the standard CRC. The
  * DMR decoder confirms RAS on a carrier from two signature bursts (dmr_ras.c) and the received identity record shows
- * it (DSD_RXID_DMR_RAS); relaxed CRC accepts such bursts and marks them [RAS]. This view joins the two, from the
+ * it (DSD_RXID_DMR_RAS); bursts that verify under the default access key are checked content, and relaxed CRC accepts
+ * the others (DSD_RXID_DMR_RAS_UNVERIFIED) and marks them [RAS]. This view joins the two, from the
  * record and the Relaxed CRC policy (crc_policy_view.h), so the terminal header and the other frontends say the same.
  */
 
@@ -29,8 +30,11 @@ extern "C" {
 
 /** @brief The DMR RAS indicator as every frontend shows it. */
 typedef struct {
-    uint8_t detected;      /**< 1 = RAS is confirmed on the carrier being decoded (a DMR record's DSD_RXID_DMR_RAS). */
-    uint8_t needs_relaxed; /**< 1 = detected while relaxed CRC is not in force: -F (Relaxed CRC) decodes its content. */
+    uint8_t detected;   /**< 1 = RAS is confirmed on the carrier being decoded (a DMR record's DSD_RXID_DMR_RAS). */
+    uint8_t unverified; /**< 1 = detected, and the carrier sent RAS bursts that did not verify under the default access
+                             key (DSD_RXID_DMR_RAS_UNVERIFIED): only relaxed CRC decodes those. 0 with detected = every
+                             RAS burst so far verified, and decodes without relaxed CRC. */
+    uint8_t needs_relaxed;  /**< 1 = unverified while relaxed CRC is not in force: -F (Relaxed CRC) decodes them. */
     dsd_app_crc_policy crc; /**< The Relaxed CRC policy (configured, in force, a scan row's override). */
 } dsd_app_dmr_ras;
 
@@ -42,7 +46,8 @@ typedef struct {
 void dsd_app_dmr_ras_view(const dsd_opts* opts, const dsd_state* state, dsd_app_dmr_ras* out);
 
 /**
- * @brief The compact label: "RAS" while relaxed CRC is in force, "RAS (-F decodes)" while it is not, except
+ * @brief The compact label: "RAS" while relaxed CRC is in force or every RAS burst verified, "RAS (-F decodes)" while
+ * unverified bursts were heard and relaxed CRC is not in force, except
  * "RAS (channel sets strict CRC)" while -F is configured on and the scan row on air keeps strict CRC itself; "" when
  * RAS is not detected (or @p view is NULL).
  */

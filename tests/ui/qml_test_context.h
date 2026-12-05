@@ -8447,6 +8447,7 @@ class Setup : public QObject {
         metrics[QStringLiteral("carrierIdentityLive")] = false;
         // DMR RAS on the carrier and the Relaxed CRC policy (app_control/dmr_ras_view.h, crc_policy_view.h).
         metrics[QStringLiteral("dmrRasDetected")] = false;
+        metrics[QStringLiteral("dmrRasUnverified")] = false;
         metrics[QStringLiteral("dmrRasNeedsRelaxed")] = false;
         metrics[QStringLiteral("relaxedCrcConfigured")] = false;
         metrics[QStringLiteral("relaxedCrcEffective")] = false;

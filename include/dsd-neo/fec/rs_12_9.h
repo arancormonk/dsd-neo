@@ -11,6 +11,7 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_FEC_RS_12_9_H_H
 #define DSD_NEO_INCLUDE_DSD_NEO_FEC_RS_12_9_H_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 // Reed Solomon (12,9) constants
@@ -48,6 +49,14 @@ uint8_t rs_12_9_check_syndrome(const rs_12_9_poly_t* syndrome);
 // On failure, codeword may have been modified and must be ignored by the caller.
 rs_12_9_correct_errors_result_t rs_12_9_correct_errors(rs_12_9_codeword_t* codeword, const rs_12_9_poly_t* syndrome,
                                                        uint8_t* errors_found);
+
+/*
+ * The 3 parity octets of a systematic codeword of the same code shortened to @p len data octets: the remainder of the
+ * data polynomial times x^3 divided by the RS(12,9) generator (x + a)(x + a^2)(x + a^3), highest degree first, as the
+ * last 3 octets of an RS(12,9) codeword. @p len 9 is RS(12,9) itself; 13 is the RS(16,13) of the DMR RAS keyed check.
+ * Returns 1 with @p parity written, or 0 (nothing written) for a NULL pointer or @p len over 252.
+ */
+int rs_12_9_shortened_parity(const uint8_t* data, size_t len, uint8_t* parity);
 
 #ifdef __cplusplus
 }

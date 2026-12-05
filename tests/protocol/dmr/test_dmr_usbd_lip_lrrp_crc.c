@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dmr_bptc_off_code.h"
 #include "dmr_bptc_test_encoder.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/position.h"
@@ -109,8 +110,10 @@ open_clean_call(dsd_opts* opts, dsd_state* state) {
     dsd_event_sync_slot(opts, state, 1U);
 }
 
-static void
-encode_usbd(const uint8_t bytes[10], int corrupt, const uint8_t reserved[3], uint8_t info[196]) {
+/* With @p off_code, the burst is left off the code with its payload intact (dmr_test_bptc_make_off_code()); returns 0
+   when the extractor does not say so. */
+static int
+encode_usbd(const uint8_t bytes[10], int corrupt, int off_code, const uint8_t reserved[3], uint8_t info[196]) {
     uint8_t payload[96] = {0};
     unpack(bytes, payload, 10U);
     uint16_t crc = (uint16_t)(ComputeCrcCCITT(payload) ^ 0x3333U);
@@ -120,12 +123,14 @@ encode_usbd(const uint8_t bytes[10], int corrupt, const uint8_t reserved[3], uin
     // Flip the Time Elapsed LSB after the CRC: FEC stays valid, the CRC fails, no asserted field changes.
     payload[5] ^= (uint8_t)corrupt;
     dmr_test_encode_bptc_196x96(payload, reserved, info);
+    return !off_code || dmr_test_bptc_make_off_code(info, payload, reserved);
 }
 
 typedef struct {
     int aggressive;
     int relaxed;
     int corrupt;
+    int off_code; // the BPTC is left off the code, its payload and CRC intact
     uint8_t reserved[3];
     dmr_burst_origin origin;
     int published; // admitted: GPS text and a notice of its own
@@ -187,20 +192,27 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
 
     // Strict CRC publishes no failed DMR data, so a failed USBD is not decoded at all; -F decodes it and withholds the
     // position (spec 2.11). Only an inbound burst is a reply (spec 2.13). A hashed source is never written to -L (D8).
+    // A burst whose BPTC stays off the code is not decoded in either mode, though its payload's CRC passes.
     static const usbd_case cases[] = {
-        {1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 1, "Strict clean USBD"},
-        {1, 0, 1, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 0, "Strict CRC-failed USBD"},
-        {0, 1, 1, {0, 0, 1}, DMR_BURST_ORIGIN_MS, 0, "Relaxed RAS CRC-failed USBD"},
-        {0, 1, 0, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 1, "Relaxed clean USBD"},
-        {1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_BS, 0, "Outbound USBD (a Poll Request)"},
-        {1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_DIRECT_TS1, 0, "Direct mode slot 1 USBD"},
-        {1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_DIRECT_TS2, 0, "Direct mode slot 2 USBD"},
-        {1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_UNKNOWN, 0, "Unknown-origin USBD"},
+        {1, 0, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 1, "Strict clean USBD"},
+        {1, 0, 1, 0, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 0, "Strict CRC-failed USBD"},
+        {0, 1, 1, 0, {0, 0, 1}, DMR_BURST_ORIGIN_MS, 0, "Relaxed RAS CRC-failed USBD"},
+        {0, 1, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 1, "Relaxed clean USBD"},
+        {1, 0, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_BS, 0, "Outbound USBD (a Poll Request)"},
+        {1, 0, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_DIRECT_TS1, 0, "Direct mode slot 1 USBD"},
+        {1, 0, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_DIRECT_TS2, 0, "Direct mode slot 2 USBD"},
+        {1, 0, 0, 0, {0, 0, 0}, DMR_BURST_ORIGIN_UNKNOWN, 0, "Unknown-origin USBD"},
+        {1, 0, 0, 1, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 0, "Strict off-code USBD"},
+        {0, 1, 0, 1, {0, 0, 0}, DMR_BURST_ORIGIN_MS, 0, "Relaxed off-code USBD"},
     };
 
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         uint8_t info[196];
-        encode_usbd(lip_bytes, cases[i].corrupt, cases[i].reserved, info);
+        // An off-code burst carries the clean case's payload: service 0, an admissible position, a passing CRC.
+        if (!encode_usbd(lip_bytes, cases[i].corrupt, cases[i].off_code, cases[i].reserved, info)) {
+            DSD_FPRINTF(stderr, "\n%s: the burst is not off the code with its payload intact\n", cases[i].tag);
+            return 105;
+        }
         if (!truncate_output(path)) {
             return 100;
         }
@@ -233,7 +245,7 @@ run_cases(dsd_opts* opts, dsd_state* state, const char* path) {
     static const uint8_t request_bytes[10] = {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56};
     uint8_t info[196];
     static const uint8_t no_reserved[3] = {0, 0, 0};
-    encode_usbd(request_bytes, 0, no_reserved, info);
+    encode_usbd(request_bytes, 0, 0, no_reserved, info);
     opts->aggressive_framesync = 1;
     opts->dmr_crc_relaxed_default = 0;
     DSD_MEMSET(state->dmr_embedded_gps[1], 0, sizeof state->dmr_embedded_gps[1]);

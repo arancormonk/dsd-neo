@@ -927,6 +927,13 @@ static const uint8_t k_capmax_aloha[12] = {0x99, 0x10, 0x09, 0x00, 0xF6, 0x84, 0
 static const uint8_t k_capmax_aloha_fid0[12] = {0x99, 0x00, 0x09, 0x00, 0xF6, 0x84, 0x07, 0x00, 0x00, 0x00, 0x00, 0xC8};
 static const uint8_t k_capmax_adjacent[12] = {0xA8, 0x00, 0x34, 0x20, 0x96, 0x84, 0x07, 0xC0, 0x00, 0x26, 0xC1, 0x17};
 static const uint8_t k_capmax_sys_parms[5] = {0x28, 0x40, 0x60, 0x0F, 0x20};
+/* The same CSBKs with one bit of their check field changed: neither the standard CRC nor the RAS keyed check under the
+   default key matches, as on a RAS system with its own key, so only -F decodes them. */
+static const uint8_t k_capmax_aloha_miss[12] = {0x99, 0x10, 0x09, 0x00, 0xF6, 0x84, 0x05, 0x00, 0x00, 0x00, 0x16, 0xA2};
+static const uint8_t k_capmax_aloha_fid0_miss[12] = {0x99, 0x00, 0x09, 0x00, 0xF6, 0x84,
+                                                     0x07, 0x00, 0x00, 0x00, 0x00, 0xC9};
+static const uint8_t k_capmax_adjacent_miss[12] = {0xA8, 0x00, 0x34, 0x20, 0x96, 0x84,
+                                                   0x07, 0xC0, 0x00, 0x26, 0xC1, 0x16};
 
 static char g_log[8192];
 
@@ -1132,10 +1139,33 @@ test_capmax_recognition_gate(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
-/* The reporter's start-up through the burst handler under -F: the first RAS C_ALOHA comes before RAS is confirmed and
-   reads standard, without the Capacity Max label, as does the adjacent site after it (which confirms RAS); the next
-   C_ALOHA recognises the network, and from then on its site and neighbours read raw, and its C_ALOHA lines, a FID 0 one
-   included, name Capacity Max. RAS acceptances name no site. */
+/* The reporter's start-up through the burst handler, strict CRC: its CSBKs carry the RAS keyed check under the default
+   key, so the first Motorola C_ALOHA is a checked one and recognises the network at once, noting the site as sent (raw
+   network 1, site 1). Nothing is a RAS acceptance. */
+static int
+test_capmax_startup_keyed(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    set_dmrla(opts, 0, 0);
+    clear_record(state);
+    state->currentslot = 0;
+
+    rc |= csbk_burst(opts, state, k_capmax_aloha, 1);
+    rc |= expect_log("keyed first aloha",
+                     "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101; Capacity Max");
+    rc |= expect_int("keyed first aloha recognised", capmax_recognised(state), 1);
+    rc |= expect_int("keyed first aloha not ras", strstr(g_log, "-RAS") == NULL && strstr(g_log, "CRC ERR") == NULL, 1);
+    rc |= expect_int("keyed first aloha names the site", (long)(state->rx_id.valid & T3_SITE_PARTS), T3_SITE_PARTS);
+    rc |= expect_text("keyed first aloha text", state->rx_id.dmr_site_text,
+                      "TIII Large" DOT "Capacity Max" DOT "Net 1" DOT "Site 1" DOT "SYS 2101");
+    rc |= expect_text("keyed site parameters", state->dmr_site_parms, "TIII Large:1-1;2101; ");
+    clear_record(state);
+    return rc;
+}
+
+/* The same start-up under -F on a RAS system whose keyed check does not match the default key: the first RAS C_ALOHA
+   comes before RAS is confirmed and reads standard, without the Capacity Max label, as does the adjacent site after it
+   (which confirms RAS); the next C_ALOHA recognises the network, and from then on its site and neighbours read raw, and
+   its C_ALOHA lines, a FID 0 one included, name Capacity Max. RAS acceptances name no site. */
 static int
 test_capmax_startup_order(dsd_opts* opts, dsd_state* state) {
     int rc = 0;
@@ -1144,22 +1174,22 @@ test_capmax_startup_order(dsd_opts* opts, dsd_state* state) {
     dsd_opts_set_relaxed_crc(opts, 1);
     state->currentslot = 0;
 
-    rc |= csbk_burst(opts, state, k_capmax_aloha, 1);
+    rc |= csbk_burst(opts, state, k_capmax_aloha_miss, 1);
     rc |= expect_log("startup first aloha", "C_ALOHA_SYS_PARMS: Large; Net ID: 2; Site ID: 2; Cat: A; SYS: 2101;");
     rc |= expect_int("startup first aloha has no capmax label", strstr(g_log, "Capacity Max") == NULL, 1);
     rc |= expect_text("startup first site parameters", state->dmr_site_parms, "TIII Large:2-2;2101; ");
     rc |= expect_int("startup first aloha not recognised", capmax_recognised(state), 0);
-    rc |= csbk_burst(opts, state, k_capmax_adjacent, 1);
+    rc |= csbk_burst(opts, state, k_capmax_adjacent_miss, 1);
     rc |= expect_log("startup adjacent before", "Large; Net ID: 2; Site ID: 5; SYS: 2104;");
     rc |= expect_int("startup ras confirmed", dmr_ras_confirmed(state), 1);
-    rc |= csbk_burst(opts, state, k_capmax_aloha, 1);
+    rc |= csbk_burst(opts, state, k_capmax_aloha_miss, 1);
     rc |= expect_log("startup recognised aloha",
                      "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101; Capacity Max");
     rc |= expect_text("startup recognised site parameters", state->dmr_site_parms, "TIII Large:1-1;2101; ");
     rc |= expect_int("startup recognised", capmax_recognised(state), 1);
-    rc |= csbk_burst(opts, state, k_capmax_adjacent, 1);
+    rc |= csbk_burst(opts, state, k_capmax_adjacent_miss, 1);
     rc |= expect_log("startup adjacent after", "Large; Net ID: 1; Site ID: 4; SYS: 2104;");
-    rc |= csbk_burst(opts, state, k_capmax_aloha_fid0, 1);
+    rc |= csbk_burst(opts, state, k_capmax_aloha_fid0_miss, 1);
     rc |=
         expect_log("startup fid 0 aloha after", "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: AB; SYS: 2101;");
     rc |= expect_log("startup fid 0 aloha after label", "SYS: 2101; Capacity Max");
@@ -1502,8 +1532,9 @@ test_numbering_conflict_keeps_general_ras(dsd_opts* opts, dsd_state* state) {
     rc |= ras_signature(opts, state, 0, DMR_BURST_ORIGIN_BS);
     rc |= expect_int("conflict: no second announcement", strstr(g_log, "Restricted Access") == NULL, 1);
     dsd_opts_set_relaxed_crc(opts, 1);
-    rc |= csbk_burst(opts, state, k_capmax_aloha, 1);
+    rc |= csbk_burst(opts, state, k_capmax_aloha_miss, 1);
     dsd_opts_set_relaxed_crc(opts, 0);
+    rc |= expect_log("conflict: -F accepts it as RAS", "-RAS");
     rc |=
         expect_log("conflict: -F still accepts", "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101;");
     rc |= expect_int("conflict: -F acceptance still recognises", capmax_recognised(state), 1);
@@ -1920,6 +1951,7 @@ static int
 test_capmax_numbering(dsd_opts* opts, dsd_state* state) {
     int rc = 0;
     rc |= test_capmax_recognition_gate(opts, state);
+    rc |= test_capmax_startup_keyed(opts, state);
     rc |= test_capmax_startup_order(opts, state);
     rc |= test_capmax_short_lc(opts, state);
     rc |= test_capmax_adjacent(opts, state);

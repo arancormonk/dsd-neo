@@ -2812,11 +2812,20 @@ test_dmr_ras_and_crc_policy() {
     expect("ras: strict by default", !read("relaxedCrcConfigured").toBool() && !read("relaxedCrcEffective").toBool()
                                          && !read("relaxedCrcRowOverride").toBool());
 
+    /* RAS bursts that all verified under the default access key: detected, nothing unverified, nothing to turn on. */
     int site_before = sites;
     dsd_rxid_note_dmr_ras(&state);
     model.refresh(&opts, &state);
-    expect("ras: detected, relaxed CRC needed",
-           read("dmrRasDetected").toBool() && read("dmrRasNeedsRelaxed").toBool() && sites == site_before + 1);
+    expect("ras: verified only", read("dmrRasUnverified").isValid() && read("dmrRasDetected").toBool()
+                                     && !read("dmrRasUnverified").toBool() && !read("dmrRasNeedsRelaxed").toBool()
+                                     && sites == site_before + 1);
+
+    /* Then a burst that did not verify. */
+    site_before = sites;
+    dsd_rxid_note_dmr_ras_unverified(&state);
+    model.refresh(&opts, &state);
+    expect("ras: detected, relaxed CRC needed", read("dmrRasDetected").toBool() && read("dmrRasUnverified").toBool()
+                                                    && read("dmrRasNeedsRelaxed").toBool() && sites == site_before + 1);
 
     int control_before = controls;
     site_before = sites;

@@ -289,6 +289,58 @@ test_rs_all_single_symbols(void) {
     return 0;
 }
 
+/* rs_12_9_shortened_parity(): over 9 octets it is RS(12,9)'s own parity (the reference codeword above, and a zero
+   syndrome for every single-octet data pattern); over 13 octets it gives the RS(16,13) parity an independent bitwise
+   GF(256) implementation computes for octets 0x00..0x0C; bad arguments write nothing. */
+static int
+test_rs_shortened_parity(void) {
+    int failed = 0;
+    const rs_12_9_codeword_t reference = {{3, 20, 37, 54, 71, 88, 105, 122, 139, 208, 63, 250}};
+    uint8_t parity[3] = {0};
+    if (rs_12_9_shortened_parity(reference.data, 9U, parity) != 1 || memcmp(parity, reference.data + 9, 3) != 0) {
+        DSD_FPRINTF(stderr, "shortened parity: reference RS(12,9) parity %02X%02X%02X\n", parity[0], parity[1],
+                    parity[2]);
+        failed = 1;
+    }
+    for (size_t pos = 0; pos < 9U; ++pos) {
+        for (unsigned value = 1; value <= 255; ++value) {
+            rs_12_9_codeword_t cw = {{0}};
+            cw.data[pos] = (uint8_t)value;
+            rs_12_9_poly_t syn = {0};
+            if (rs_12_9_shortened_parity(cw.data, 9U, cw.data + 9) != 1) {
+                failed = 1;
+            }
+            rs_12_9_calc_syndrome(&cw, &syn);
+            if (rs_12_9_check_syndrome(&syn) != 0) {
+                DSD_FPRINTF(stderr, "shortened parity: nonzero syndrome, octet %zu = %u\n", pos, value);
+                failed = 1;
+            }
+        }
+    }
+    uint8_t thirteen[13];
+    for (size_t i = 0; i < sizeof thirteen; ++i) {
+        thirteen[i] = (uint8_t)i;
+    }
+    static const uint8_t want13[3] = {0x9C, 0xA3, 0x29};
+    if (rs_12_9_shortened_parity(thirteen, sizeof thirteen, parity) != 1 || memcmp(parity, want13, 3) != 0) {
+        DSD_FPRINTF(stderr, "shortened parity: RS(16,13) parity %02X%02X%02X\n", parity[0], parity[1], parity[2]);
+        failed = 1;
+    }
+    static const uint8_t long_data[253] = {0};
+    const uint8_t untouched[3] = {0xA1, 0xB2, 0xC3};
+    DSD_MEMCPY(parity, untouched, sizeof parity);
+    if (rs_12_9_shortened_parity(long_data, 253U, parity) != 0 || rs_12_9_shortened_parity(NULL, 9U, parity) != 0
+        || rs_12_9_shortened_parity(thirteen, 9U, NULL) != 0 || memcmp(parity, untouched, 3) != 0) {
+        DSD_FPRINTF(stderr, "shortened parity: bad arguments accepted or parity written\n");
+        failed = 1;
+    }
+    if (rs_12_9_shortened_parity(long_data, 252U, parity) != 1 || parity[0] != 0 || parity[1] != 0 || parity[2] != 0) {
+        DSD_FPRINTF(stderr, "shortened parity: 252 zero octets\n");
+        failed = 1;
+    }
+    return failed;
+}
+
 int
 main(void) {
     if (test_bptc_196x96_extract() != 0) {
@@ -308,6 +360,9 @@ main(void) {
     }
     assert(test_rs_all_single_symbols() == 0);
     if (test_rs_rejections() != 0) {
+        return 1;
+    }
+    if (test_rs_shortened_parity() != 0) {
         return 1;
     }
     printf("FEC BPTC+RS tests passed.\n");

@@ -5753,11 +5753,26 @@ test_identity_lines_read_the_received_record(void) {
     ui_render_p25_dmr_header(opts, state);
     assert_capture_equals("| DMR BS - DCC: 01; ");
 
-    /* RAS on the carrier (dmr_ras_view.h): beside the colour code, with the hint that -F decodes it while relaxed CRC is
-       off; a mobile or direct-mode carrier the same. The longest form adds 18 columns to the colour code's 21. */
+    /* RAS on a carrier whose RAS bursts all verified under the default access key: "RAS" with no hint, relaxed CRC off
+       or on. */
     dsd_rxid_reset(state);
     dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 0U);
     dsd_rxid_note_dmr_ras(state);
+    dsd_opts_set_relaxed_crc(opts, 0);
+    reset_printw_capture();
+    ui_render_p25_dmr_header(opts, state);
+    assert_capture_equals("| DMR BS - DCC: 00; RAS; ");
+    dsd_opts_set_relaxed_crc(opts, 1);
+    reset_printw_capture();
+    ui_render_p25_dmr_header(opts, state);
+    assert_capture_equals("| DMR BS - DCC: 00; RAS; ");
+
+    /* RAS on a carrier that also sent bursts that did not verify (dmr_ras_view.h): beside the colour code, with the
+       hint that -F decodes it while relaxed CRC is off; a mobile or direct-mode carrier the same. The longest form adds
+       18 columns to the colour code's 21. */
+    dsd_rxid_reset(state);
+    dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 0U);
+    dsd_rxid_note_dmr_ras_unverified(state);
     dsd_opts_set_relaxed_crc(opts, 0);
     reset_printw_capture();
     ui_render_p25_dmr_header(opts, state);

@@ -468,8 +468,9 @@ expect_ras(const char* when, const dsd_opts* opts, const dsd_state* state, int d
     return rc;
 }
 
-/* The DMR RAS indicator: detected from the received identity's DSD_RXID_DMR_RAS of a DMR record only, labelled "RAS"
-   while relaxed CRC is in force and "RAS (-F decodes)" while it is not, a scan row's own policy included, except
+/* The DMR RAS indicator on a carrier that also sent RAS bursts the default access key does not verify
+   (DSD_RXID_DMR_RAS_UNVERIFIED): detected from the received identity's DSD_RXID_DMR_RAS of a DMR record only, labelled
+   "RAS" while relaxed CRC is in force and "RAS (-F decodes)" while it is not, a scan row's own policy included, except
    "RAS (channel sets strict CRC)" while a row's own --strict-crc runs over a configured -F. */
 static int
 test_dmr_ras_view(void) {
@@ -484,29 +485,72 @@ test_dmr_ras_view(void) {
     int rc = expect_ras("nothing received", opts, state, 0, 0, "");
     dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, DSD_ACCESS_CODE_COLOR_CODE, 1U);
     rc |= expect_ras("a colour code alone", opts, state, 0, 0, "");
-    dsd_rxid_note_dmr_ras(state);
+    dsd_rxid_note_dmr_ras_unverified(state);
     rc |= expect_ras("ras, strict CRC", opts, state, 1, 1, "RAS (-F decodes)");
     dsd_opts_set_relaxed_crc(opts, 1);
     rc |= expect_ras("ras, relaxed CRC", opts, state, 1, 0, "RAS");
     const dsd_scan_option_values row = {.present = DSD_SCAN_OPT_CRC, .strict_crc = 1};
     rc |= enter_dmr_row(opts, state, &row);
-    dsd_rxid_note_dmr_ras(state);
+    dsd_rxid_note_dmr_ras_unverified(state);
     /* -F is on already: pressing F would turn it off and change nothing on this channel. */
     rc |= expect_ras("ras, a strict row over -F", opts, state, 1, 1, "RAS (channel sets strict CRC)");
     dsd_scan_mode_leave(opts, state);
-    dsd_rxid_note_dmr_ras(state);
+    dsd_rxid_note_dmr_ras_unverified(state);
     rc |= expect_ras("ras, the row left", opts, state, 1, 0, "RAS");
     /* Over the strict default, -F still decodes the channels after this one. */
     dsd_opts_set_relaxed_crc(opts, 0);
     rc |= enter_dmr_row(opts, state, &row);
-    dsd_rxid_note_dmr_ras(state);
+    dsd_rxid_note_dmr_ras_unverified(state);
     rc |= expect_ras("ras, a strict row over the default", opts, state, 1, 1, "RAS (-F decodes)");
     dsd_scan_mode_leave(opts, state);
     dsd_rxid_forget_dmr_ras(state);
     rc |= expect_ras("ras forgotten", opts, state, 0, 0, "");
+    rc |= expect_int("ras forgotten: no unverified part",
+                     (int)((state->rx_id.valid & DSD_RXID_DMR_RAS_UNVERIFIED) != 0U), 0);
     rc |= expect_ras("NULL state", opts, NULL, 0, 0, "");
     dsd_app_dmr_ras_view(opts, state, NULL);
     rc |= expect_int("NULL view label", dsd_app_dmr_ras_label(NULL)[0], '\0');
+    context_free(state);
+    free(state);
+    free(opts);
+    return rc;
+}
+
+/* A RAS carrier whose bursts all verified under the default access key (DSD_RXID_DMR_RAS alone) decodes without
+   relaxed CRC: detected, never "needs relaxed", labelled "RAS" whatever the policy, a strict scan row over -F included.
+   A burst that did not verify, noted later on the same carrier, brings the advice; the RAS reset clears both. */
+static int
+test_dmr_ras_view_verified(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    scan_context_init(opts, state);
+    dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, DSD_ACCESS_CODE_COLOR_CODE, 1U);
+    dsd_rxid_note_dmr_ras(state);
+    int rc = expect_ras("verified ras, strict CRC", opts, state, 1, 0, "RAS");
+    dsd_app_dmr_ras ras;
+    dsd_app_dmr_ras_view(opts, state, &ras);
+    rc |= expect_int("verified ras: not unverified", ras.unverified, 0);
+    dsd_opts_set_relaxed_crc(opts, 1);
+    rc |= expect_ras("verified ras, relaxed CRC", opts, state, 1, 0, "RAS");
+    const dsd_scan_option_values row = {.present = DSD_SCAN_OPT_CRC, .strict_crc = 1};
+    rc |= enter_dmr_row(opts, state, &row);
+    dsd_rxid_note_dmr_ras(state);
+    rc |= expect_ras("verified ras, a strict row over -F", opts, state, 1, 0, "RAS");
+    dsd_scan_mode_leave(opts, state);
+    dsd_opts_set_relaxed_crc(opts, 0);
+    dsd_rxid_note_dmr_ras_unverified(state);
+    rc |= expect_ras("a later miss on the carrier", opts, state, 1, 1, "RAS (-F decodes)");
+    dsd_app_dmr_ras_view(opts, state, &ras);
+    rc |= expect_int("a later miss: unverified", ras.unverified, 1);
+    dsd_rxid_note_dmr_ras(state);
+    rc |= expect_ras("a verified burst after the miss keeps the advice", opts, state, 1, 1, "RAS (-F decodes)");
+    dsd_rxid_forget_dmr_ras(state);
+    rc |= expect_ras("verified ras forgotten", opts, state, 0, 0, "");
     context_free(state);
     free(state);
     free(opts);
@@ -525,6 +569,7 @@ main(void) {
     rc |= test_notice_and_null_arguments();
     rc |= test_half_pair_baseline();
     rc |= test_dmr_ras_view();
+    rc |= test_dmr_ras_view_verified();
     if (rc == 0) {
         printf("APP_CONTROL_CRC_POLICY: OK\n");
     }

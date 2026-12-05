@@ -1341,8 +1341,10 @@ no old identity. A part not received yet prints dashes in its column:
 - DMR: the trunking brand, Tier III/Connect Plus/XPT site, the Hytera XPT site's free channel (`Free LCN: 4;`) and
   Capacity Plus rest LSN as received (the rest LSN's frequency is the channel map's); a Tier III system code alone shows
   as `SYS: 119B;`. A carrier that uses Motorola RAS (Restricted Access to System) shows `RAS;` after the colour code
-  once two of its bursts carried the RAS signature, `RAS (-F decodes);` while Relaxed CRC is off, as it is by default:
-  its control and data fail the standard CRC, so only `-F` (or the `F` toggle) decodes them. With `-F` on, a scan
+  once two of its bursts carried the RAS signature, `RAS (-F decodes);` while Relaxed CRC is off, as it is by default,
+  and the carrier sent RAS bursts that do not verify under the default access key: those fail the standard CRC, so
+  only `-F` (or the `F` toggle) decodes them. A carrier whose RAS bursts all verify under that key (as Capacity Max
+  control channels seen so far do) decodes without `-F` and shows `RAS;` alone. With `-F` on, a scan
   row's own `--strict-crc` shows `RAS (channel sets strict CRC);` instead: that channel keeps strict CRC, and pressing
   `F` would turn `-F` off for the others. The detection is the
   carrier's, so every change of carrier, a trunk follow included, a colour-code change and the DMR reset (`D`) clear

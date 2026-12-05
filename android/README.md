@@ -3166,9 +3166,12 @@ this receiver heard the control channel, and the voice frequency being followed.
 
 A DMR carrier confirmed as RAS (Restricted Access to System: its control and data
 fail the standard CRC, two bursts with that signature on this carrier) shows
-**Access RAS** in the sheet. While Relaxed CRC is off the sheet explains it in the
-terminal notice's words and offers **Turn on Relaxed CRC**, which sets the running
-session and the app preference below; under a scan row whose own `--strict-crc`
+**Access RAS** in the sheet. RAS bursts that verify under the default access key
+Capacity Max systems have been seen to use decode without Relaxed CRC, and the
+sheet says so while every RAS burst heard verified. Once the
+carrier also sent RAS bursts that do not verify, and while Relaxed CRC is off, the
+sheet explains it in the terminal notice's words and offers **Turn on Relaxed
+CRC**, which sets the running session and the app preference below; under a scan row whose own `--strict-crc`
 decides for the channel it says so instead. Once Relaxed CRC is on it says the
 system's control and data decode.
 
@@ -3257,7 +3260,8 @@ or leave its field empty to follow the app default. Extra decoder arguments cont
 its dwell timer; scan lists have separate dwell settings.
 
 **Decoding → Relaxed CRC** (off by default) accepts control and data whose CRC
-check failed and marks them; DMR RAS systems need it. Every session the app starts
+check failed and marks them; DMR RAS systems need it, except for control and call
+headers that verify with the default RAS key. Every session the app starts
 (a saved system, Explore, a search hit, a scan list) gets `-F`, unless the system's
 or the app's Extra decoder arguments contain `-F` or `--strict-crc`, which win. It
 also applies to the running session at once: the switch shows that session's value

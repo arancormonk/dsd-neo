@@ -5,11 +5,16 @@
 
 /* The DMR RAS burst signature: under -F a burst is accepted as RAS only when its BPTC decodes to a codeword within
  * distance 4 whose reserved bits are set and whose standard check fails, with the per-layout Hytera exclusion; the
- * accepted payload is that codeword's. Bursts go through the real burst handler, BPTC-encoded. */
+ * accepted payload is that codeword's. A signature burst of a confirmed layout whose keyed check matches under the
+ * default access key is checked content instead, with or without -F. Bursts go through the real burst handler,
+ * BPTC-encoded. */
 
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/crc_provenance.h>
+#include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
@@ -24,6 +29,7 @@
 #include <string.h>
 #include "dmr_bptc_test_encoder.h"
 #include "dmr_crc_provenance.h"
+#include "dmr_ras_mac.h"
 #include "dmr_rs_test_encoder.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -455,6 +461,311 @@ test_nearest_codeword_adoption(void) {
     return failed;
 }
 
+/* A Capacity Max control channel's FID 0x10 C_ALOHA (system 2101) as received: R = 4, the standard CRC fails, the keyed
+   check under the default key matches. With one check bit changed it is a RAS burst whose key is not the default. */
+static const uint8_t k_keyed_aloha[12] = {0x99, 0x10, 0x09, 0x00, 0xF6, 0x84, 0x05, 0x00, 0x00, 0x00, 0x16, 0xA3};
+static const char k_keyed_aloha_line[] =
+    "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101; Capacity Max";
+
+enum { MODE_STRICT, MODE_RELAXED, MODE_RELAXED_DEFAULT_ONLY };
+
+/* Opens a rig in @p mode: strict CRC, -F (aggressive_framesync 0 and the relaxed default), or the relaxed default alone
+   with aggressive_framesync left on, as a scan row may leave it. */
+static int
+rig_open_mode(burst_rig* rig, int mode) {
+    if (rig_open(rig, mode == MODE_RELAXED) != 0) {
+        return 1;
+    }
+    if (mode == MODE_RELAXED_DEFAULT_ONLY) {
+        rig->opts->dmr_crc_relaxed_default = 1;
+    }
+    return 0;
+}
+
+static int
+rig_start_mode(burst_rig* rig, int mode, const uint8_t bytes[12], const uint8_t r[3], const size_t* flips,
+               size_t flip_count, uint8_t databurst) {
+    if (rig_open_mode(rig, mode) != 0) {
+        return 1;
+    }
+    if (rig_send(rig, bytes, r, flips, flip_count, databurst) != 0) {
+        rig_close(rig);
+        return 1;
+    }
+    return 0;
+}
+
+static int
+site_noted(const burst_rig* rig) {
+    return (rig->state->rx_id.valid & DSD_RXID_DMR_T3_SYSCODE) != 0U;
+}
+
+/* The keyed C_ALOHA is a checked CSBK in every CRC mode: dispatched, unmarked, it proves the carrier TDMA and notes the
+   site in the received identity record (which no RAS acceptance does), and it still counts as a RAS signature. Its
+   miss is today's RAS burst: refused in strict mode and with the relaxed default alone, accepted as RAS under -F with no
+   site noted. A failure flag the scope already carried stays as it was. */
+static int
+test_keyed_csbk_modes(void) {
+    int failed = 0;
+    uint8_t miss[12];
+    DSD_MEMCPY(miss, k_keyed_aloha, sizeof miss);
+    miss[11] ^= 0x01U;
+    static const char* const tags[3] = {"keyed CSBK strict", "keyed CSBK -F", "keyed CSBK relaxed default only"};
+    for (int mode = MODE_STRICT; mode <= MODE_RELAXED_DEFAULT_ONLY; mode++) {
+        burst_rig rig;
+        if (rig_start_mode(&rig, mode, k_keyed_aloha, k_r_ras, NULL, 0U, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(tags[mode], has(&rig, k_keyed_aloha_line));
+        CHECK(tags[mode], !has(&rig, "-RAS"));
+        CHECK(tags[mode], !has(&rig, "(CRC ERR)"));
+        CHECK(tags[mode], rig.state->tdma_carrier == 1U);
+        CHECK(tags[mode], site_noted(&rig));
+        CHECK(tags[mode], rig.state->dmr_ras_signatures == 1U);
+        rig_close(&rig);
+
+        if (rig_start_mode(&rig, mode, miss, k_r_ras, NULL, 0U, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(tags[mode], rig.state->dmr_ras_signatures == 1U);
+        CHECK(tags[mode], rig.state->tdma_carrier == 0U);
+        CHECK(tags[mode], !site_noted(&rig));
+        if (mode == MODE_RELAXED) {
+            CHECK("keyed CSBK miss -F accepted as RAS", has(&rig, "-RAS"));
+            CHECK("keyed CSBK miss -F dispatched", has(&rig, "C_ALOHA_SYS_PARMS"));
+        } else {
+            CHECK(tags[mode], !has(&rig, "-RAS"));
+            CHECK(tags[mode], has(&rig, "(CRC ERR)"));
+            CHECK(tags[mode], !has(&rig, "C_ALOHA_SYS_PARMS"));
+        }
+        rig_close(&rig);
+    }
+
+    burst_rig rig;
+    if (rig_open(&rig, 0) != 0) {
+        return 1;
+    }
+    rig.state->event_crc_invalid[0] = DSD_CRC_FAILED;
+    if (rig_send(&rig, k_keyed_aloha, k_r_ras, NULL, 0U, 0x03) != 0) {
+        rig_close(&rig);
+        return 1;
+    }
+    CHECK("keyed CSBK keeps an outer failure flag", rig.state->event_crc_invalid[0] == DSD_CRC_FAILED);
+    // Inside that failed scope the C_ALOHA still decodes, but notes no site and recognises nothing: the scope's failure
+    // is not cleared.
+    CHECK("keyed CSBK under a failed scope decodes", has(&rig, "C_ALOHA_SYS_PARMS"));
+    CHECK("keyed CSBK under a failed scope recognises nothing", !has(&rig, "Capacity Max"));
+    CHECK("keyed CSBK under a failed scope notes no site", !site_noted(&rig));
+    rig_close(&rig);
+    return failed;
+}
+
+/* The keyed check is over the decoded codeword: channel errors the BPTC corrects (one per row and column, distance 1 to
+   4) still verify; a payload bit changed before encoding does not; beyond the signature's distance 4, or with R = 0, a
+   matching check is never tried. */
+static int
+test_keyed_fec_boundary(void) {
+    int failed = 0;
+    static const char* const distance_tags[4] = {"keyed distance 1", "keyed distance 2", "keyed distance 3",
+                                                 "keyed distance 4"};
+    for (size_t n = 1; n <= 4; n++) {
+        burst_rig rig;
+        if (rig_start(&rig, 0, k_keyed_aloha, k_r_ras, k_scattered, n, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(distance_tags[n - 1U], has(&rig, k_keyed_aloha_line));
+        CHECK(distance_tags[n - 1U], !has(&rig, "(CRC ERR)"));
+        rig_close(&rig);
+    }
+    uint8_t changed[12];
+    DSD_MEMCPY(changed, k_keyed_aloha, sizeof changed);
+    changed[3] ^= 0x10U;
+    for (int relaxed = 0; relaxed <= 1; relaxed++) {
+        const char* tag = relaxed ? "keyed payload bit changed -F" : "keyed payload bit changed strict";
+        burst_rig rig;
+        if (rig_start(&rig, relaxed, changed, k_r_ras, NULL, 0U, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(tag, has(&rig, relaxed ? "-RAS" : "(CRC ERR)"));
+        CHECK(tag, !site_noted(&rig));
+        rig_close(&rig);
+
+        tag = relaxed ? "keyed distance 5 -F" : "keyed distance 5 strict";
+        if (rig_start(&rig, relaxed, k_keyed_aloha, k_r_ras, k_scattered, 5U, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(tag, has(&rig, "(CRC ERR)"));
+        CHECK(tag, !has(&rig, "-RAS"));
+        CHECK(tag, !has(&rig, "C_ALOHA_SYS_PARMS"));
+        rig_close(&rig);
+
+        tag = relaxed ? "keyed R=0 -F" : "keyed R=0 strict";
+        if (rig_start(&rig, relaxed, k_keyed_aloha, k_r_none, NULL, 0U, 0x03) != 0) {
+            return 1;
+        }
+        CHECK(tag, has(&rig, "(CRC ERR)"));
+        CHECK(tag, !has(&rig, "-RAS"));
+        CHECK(tag, !has(&rig, "C_ALOHA_SYS_PARMS"));
+        CHECK(tag, rig.state->dmr_ras_signatures == 0U);
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+/* Writes the default key's keyed check of @p bytes into its check field under @p mask: type 1 (24 bits, RS) when
+   @p lc, else type 0 (16 bits, CRC-CCITT). The layouts below must not verify although this check would match. */
+static void
+set_keyed_check(uint8_t bytes[12], int lc, uint32_t mask) {
+    if (lc) {
+        const uint32_t check = dmr_ras_mac_type1(bytes) ^ mask;
+        bytes[9] = (uint8_t)(check >> 16);
+        bytes[10] = (uint8_t)(check >> 8);
+        bytes[11] = (uint8_t)check;
+    } else {
+        const uint16_t check = (uint16_t)(dmr_ras_mac_type0(bytes) ^ mask);
+        bytes[10] = (uint8_t)(check >> 8);
+        bytes[11] = (uint8_t)check;
+    }
+}
+
+/* Layouts the keyed check does not cover, each with a check field the default key's check would match: a PI of another
+   MFID, a Hytera-FID CSBK or voice LC (no signature at all: a failure in either mode), and a CSBK or voice LC of another
+   vendor's FID (0x08), the terminator LC (under its own mask and under the voice header's), MBC header, data header and
+   USBD (a signature: a failure in strict mode, RAS under -F). An excluded data header keeps its RAS provenance under -F and arms nothing in strict mode. */
+static int
+test_keyed_exclusions(void) {
+    static const struct {
+        const char* tag;
+        int lc;
+        uint32_t mask;
+        int signature;
+        uint8_t databurst;
+        uint8_t byte0;
+        uint8_t byte1;
+    } cases[] = {
+        {"PI MFID 0x0A", 0, 0x6969U, 0, 0x00, 0x21, 0x0A},
+        {"PI MFID 0x68", 0, 0x6969U, 0, 0x00, 0x01, 0x68},
+        {"CSBK FID 0x68", 0, 0xA5A5U, 0, 0x03, 0x99, 0x68},
+        {"voice LC FID 0x68", 1, 0x969696U, 0, 0x01, 0x00, 0x68},
+        {"CSBK FID 0x08", 0, 0xA5A5U, 1, 0x03, 0x99, 0x08},
+        {"voice LC FID 0x08", 1, 0x969696U, 1, 0x01, 0x00, 0x08},
+        {"terminator LC", 1, 0x999999U, 1, 0x02, 0x00, 0x00},
+        {"terminator LC under the header mask", 1, 0x969696U, 1, 0x02, 0x00, 0x00},
+        {"MBC header", 0, 0xAAAAU, 1, 0x04, 0x31, 0x00},
+        {"data header", 0, 0xCCCCU, 1, 0x06, 0x02, 0x50},
+        {"USBD", 0, 0x3333U, 1, 0x0B, 0x00, 0x10},
+    };
+
+    int failed = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint8_t bytes[12] = {cases[i].byte0, cases[i].byte1, 0x00, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0x81, 0, 0};
+        set_keyed_check(bytes, cases[i].lc, cases[i].mask);
+        for (int relaxed = 0; relaxed <= 1; relaxed++) {
+            burst_rig rig;
+            if (rig_start(&rig, relaxed, bytes, k_r_ras, NULL, 0U, cases[i].databurst) != 0) {
+                return 1;
+            }
+            const int ras = relaxed && cases[i].signature;
+            CHECK(cases[i].tag, has(&rig, "-RAS") == ras);
+            CHECK(cases[i].tag, has(&rig, "(CRC ERR)") == !ras);
+            CHECK(cases[i].tag, rig.state->tdma_carrier == 0U);
+            CHECK(cases[i].tag, rig.state->dmr_ras_signatures == (uint8_t)cases[i].signature);
+            if (cases[i].databurst == 0x06) {
+                if (relaxed) {
+                    CHECK("data header provenance", rig.state->data_header_crc_invalid[0] == DSD_CRC_RAS_UNVERIFIED);
+                } else {
+                    CHECK("strict data header arms nothing", rig.state->data_header_valid[0] == 0U);
+                }
+            }
+            rig_close(&rig);
+        }
+    }
+    return failed;
+}
+
+/* A Motorola PI header (made up: ARC4, key 5, MI 0x12345678, group 2002) whose check field is keyed under the default
+   key (computed by an independent reference implementation): a checked PI in strict mode, which trusts the slot's
+   cipher; one bit off, refused in strict mode and untrusted when -F accepts it as RAS. */
+static int
+test_keyed_pi(void) {
+    static const uint8_t k_pi[12] = {0x21, 0x10, 0x05, 0x12, 0x34, 0x56, 0x78, 0x00, 0x07, 0xD2, 0xDB, 0xB9};
+    int failed = 0;
+    burst_rig rig;
+    if (rig_start(&rig, 0, k_pi, k_r_ras, NULL, 0U, 0x00) != 0) {
+        return 1;
+    }
+    CHECK("keyed PI strict", !has(&rig, "(CRC ERR)"));
+    CHECK("keyed PI strict", rig.state->payload_keyid == 5);
+    CHECK("keyed PI strict", rig.state->payload_mi == 0x12345678ULL);
+    CHECK("keyed PI strict trusted", rig.state->dmr_crypto_pi_verified[0] == 1U);
+    rig_close(&rig);
+
+    uint8_t miss[12];
+    DSD_MEMCPY(miss, k_pi, sizeof miss);
+    miss[11] ^= 0x01U;
+    for (int relaxed = 0; relaxed <= 1; relaxed++) {
+        const char* tag = relaxed ? "PI miss -F" : "PI miss strict";
+        if (rig_start(&rig, relaxed, miss, k_r_ras, NULL, 0U, 0x00) != 0) {
+            return 1;
+        }
+        CHECK(tag, rig.state->dmr_crypto_pi_verified[0] == 0U);
+        CHECK(tag, has(&rig, relaxed ? "-RAS" : "(CRC ERR)"));
+        CHECK(tag, rig.state->payload_keyid == (relaxed ? 5 : 0));
+        rig_close(&rig);
+    }
+    return failed;
+}
+
+/* Voice LC headers (made up: group 2002 from 1001, clear and encrypted) whose RS check field is keyed under the default
+   key (computed by an independent reference implementation): checked in strict mode, publishing the call unmarked, and
+   the encrypted one locks its talkgroup out under the encryption lockout. One bit off, strict mode publishes and locks
+   out nothing, and -F publishes the call marked RAS. */
+static int
+test_keyed_voice_lc(void) {
+    static const uint8_t k_clear[12] = {0x00, 0x00, 0x00, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0x27, 0xAB, 0x0B};
+    static const uint8_t k_enc[12] = {0x00, 0x00, 0x40, 0x00, 0x07, 0xD2, 0x00, 0x03, 0xE9, 0xA7, 0x75, 0xDC};
+    int failed = 0;
+    for (int encrypted = 0; encrypted <= 1; encrypted++) {
+        const uint8_t* lc = encrypted ? k_enc : k_clear;
+        uint8_t miss[12];
+        DSD_MEMCPY(miss, lc, sizeof miss);
+        miss[11] ^= 0x01U;
+        for (int variant = 0; variant < 3; variant++) {
+            // 0: keyed, strict; 1: one bit off, strict; 2: one bit off, -F.
+            const int relaxed = variant == 2;
+            burst_rig rig;
+            if (rig_open(&rig, relaxed) != 0) {
+                return 1;
+            }
+            rig.opts->trunk_enable = 1;
+            rig.opts->trunk_tune_enc_calls = 0;
+            if (rig_send(&rig, variant == 0 ? lc : miss, k_r_ras, NULL, 0U, 0x01) != 0) {
+                rig_close(&rig);
+                return 1;
+            }
+            const char* tag = variant == 0 ? "keyed VLC strict" : (variant == 1 ? "VLC miss strict" : "VLC miss -F");
+            dsd_call_snapshot call = {0};
+            const int has_call = dsd_call_state_get(rig.state, 0, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE;
+            if (variant == 1) {
+                CHECK(tag, !has_call);
+                CHECK(tag, has(&rig, "(CRC ERR)"));
+                CHECK(tag, !dsd_enc_lockout_entry_active(rig.state, 2002U, 1));
+            } else {
+                CHECK(tag, has_call);
+                CHECK(tag, call.ota_target_id == 2002U && call.ota_source_id == 1001U);
+                CHECK(tag, call.crc_invalid == (variant == 0 ? 0U : DSD_CRC_RAS_UNVERIFIED));
+                CHECK(tag, has(&rig, "-RAS") == (variant == 2));
+                if (variant == 0) {
+                    CHECK(tag, dsd_enc_lockout_entry_active(rig.state, 2002U, 1) == encrypted);
+                    CHECK(tag, rig.state->tdma_carrier == 1U);
+                }
+            }
+            rig_close(&rig);
+        }
+    }
+    return failed;
+}
+
 int
 main(void) {
     InitAllFecFunction();
@@ -470,6 +781,11 @@ main(void) {
     failed |= test_ras_lc_never_rs_corrected();
     failed |= test_layout_rules();
     failed |= test_nearest_codeword_adoption();
+    failed |= test_keyed_csbk_modes();
+    failed |= test_keyed_fec_boundary();
+    failed |= test_keyed_exclusions();
+    failed |= test_keyed_pi();
+    failed |= test_keyed_voice_lc();
     if (failed == 0) {
         printf("DMR_RAS_SIGNATURE: OK\n");
     }

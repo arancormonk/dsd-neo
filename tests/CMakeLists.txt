@@ -16926,6 +16926,19 @@ target_link_libraries(
 )
 add_test(NAME DMR_RAS_SIGNATURE COMMAND dsd-neo_test_dmr_ras_signature)
 
+# The RAS keyed check under the default access key: the permutation, a Capacity Max control channel's CSBKs, and
+# made-up PI and voice LC header vectors.
+add_executable(dsd-neo_test_dmr_ras_mac protocol/dmr/test_dmr_ras_mac.c)
+target_include_directories(
+    dsd-neo_test_dmr_ras_mac
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/protocol/dmr
+)
+target_link_libraries(
+    dsd-neo_test_dmr_ras_mac
+    PRIVATE dsd-neo_proto_dmr dsd-neo_test_support
+)
+add_test(NAME DMR_RAS_MAC COMMAND dsd-neo_test_dmr_ras_mac)
+
 # RAS on the carrier: two signature bursts confirm it, the received identity shows it, and the console says once that
 # -F decodes it.
 add_executable(
@@ -24055,8 +24068,9 @@ if(DSD_HAS_RADIO)
         "\\| VC[1-6]|DMR RAS \\(Restricted Access to System\\) detected"
     )
     # CSBK-only RAS TSCC (issue #348): the colour-code gate must lock from
-    # C_ALOHA traffic alone (no idle bursts, no voice on this channel) and -F
-    # must bypass the RAS-masked CSBK CRC so the TIII site identity decodes.
+    # C_ALOHA traffic alone (no idle bursts, no voice on this channel), and with
+    # -F the RAS-masked CSBKs, which verify under the default access key, decode
+    # as they do without it, so the TIII site identity decodes.
     # The second case pins colour code 0, which must not be mistaken for the
     # "unknown" sentinel. This is a Motorola Capacity Max network: once RAS is
     # confirmed, its Motorola C_ALOHA recognises it, and from then on its raw
@@ -24074,25 +24088,83 @@ if(DSD_HAS_RADIO)
         "Color Code=00"
     )
     # Without -F the same carrier is detected as RAS from its CSBKs' signature (reserved bits set, a clean codeword, the
-    # standard CRC failed), and the console says once that -F decodes it; nothing of its content is accepted.
+    # standard CRC failed), but every one of them verifies under the default access key, so the console never says
+    # that -F decodes it and no burst is accepted as RAS.
     dsd_neo_add_iq_decode_test(
         DECODE_IQ_DMR_T3_RAS_CC_DETECT
         dmr_t3_ras_cc
         -fs
-        "DMR RAS \\(Restricted Access to System\\) detected: control and data fail the standard CRC; -F decodes them"
-        "C_ALOHA_SYS_PARMS|-RAS "
+        "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101; Capacity Max"
+        "DMR RAS \\(Restricted Access to System\\) detected|-RAS "
     )
     # Still without -F, the carrier's base station sends its RAS signature before its first short LC, so every one of
     # the 15 complete C_SYS_PARMS short LCs the fixture holds recognises the network as Capacity Max and reads its
-    # network 1, site 1 as sent, never with the standard numbering's Net 2, Site 2. Its CSBKs stay refused. (The
-    # forbidden pattern reads each ';' as '.': an optional argument is a list element, which a ';' would split.)
+    # network 1, site 1 as sent, never with the standard numbering's Net 2, Site 2. (The forbidden pattern reads each
+    # ';' as '.': an optional argument is a list element, which a ';' would split.)
     dsd_neo_add_iq_decode_test(
         DECODE_IQ_DMR_T3_RAS_CC_STRICT
         dmr_t3_ras_cc
         -fs
         "SLC_C_SYS_PARMS: Large; Net ID: 1; Site ID: 1;"
-        "SLC_C_SYS_PARMS: Large. Net ID: 2. Site ID: 2.|C_ALOHA_SYS_PARMS|-RAS "
+        "SLC_C_SYS_PARMS: Large. Net ID: 2. Site ID: 2.|-RAS "
         15
+    )
+    # The same replay in process: the carrier is confirmed RAS (DSD_RXID_DMR_RAS in the received identity) with every
+    # RAS burst verified (DSD_RXID_DMR_RAS_UNVERIFIED never noted), seen by link-time wraps of the two notes:
+    # tests/engine/ras_detect_replay.c.
+    if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+        add_executable(
+            dsd-neo_test_ras_detect_replay
+            engine/ras_detect_replay.c
+        )
+        target_link_libraries(
+            dsd-neo_test_ras_detect_replay
+            PRIVATE dsd-neo_engine dsd-neo_io_radio ${LIBS}
+        )
+        target_link_options(
+            dsd-neo_test_ras_detect_replay
+            PRIVATE
+                "LINKER:--wrap=dsd_rxid_note_dmr_ras"
+                "LINKER:--wrap=dsd_rxid_note_dmr_ras_unverified"
+                "LINKER:--wrap=dsd_rxid_note_dmr_site"
+                "LINKER:--wrap=dsd_rxid_note_dmr_rest_lsn"
+        )
+        add_test(
+            NAME DECODE_IQ_DMR_T3_RAS_CC_DETECT_IDENTITY
+            COMMAND
+                dsd-neo_test_ras_detect_replay --frontend none -fs --iq-replay
+                "${_DSD_NEO_IQ_FIXTURE_DIR}/dmr_t3_ras_cc.iq.json" -o null
+        )
+        set_tests_properties(
+            DECODE_IQ_DMR_T3_RAS_CC_DETECT_IDENTITY
+            PROPERTIES LABELS "iq-decode" TIMEOUT 120
+        )
+        # The two non-RAS control channels above: a verified-only RAS carrier prints no notice, so only the received
+        # identity shows they are never classified RAS.
+        foreach(_ras_control dmr_t3_cc dmr_voice)
+            string(TOUPPER "${_ras_control}" _ras_control_upper)
+            add_test(
+                NAME DECODE_IQ_${_ras_control_upper}_NO_RAS_IDENTITY
+                COMMAND
+                    dsd-neo_test_ras_detect_replay --expect-no-ras --frontend
+                    none -fs --iq-replay
+                    "${_DSD_NEO_IQ_FIXTURE_DIR}/${_ras_control}.iq.json" -o null
+            )
+            set_tests_properties(
+                DECODE_IQ_${_ras_control_upper}_NO_RAS_IDENTITY
+                PROPERTIES LABELS "iq-decode" TIMEOUT 120
+            )
+        endforeach()
+    endif()
+    # Its CSBKs carry the RAS keyed check under the default access key, so strict CRC decodes them as checked: the
+    # Motorola C_ALOHAs name the network Capacity Max (32 of them in the fixture), and no burst fails its check.
+    dsd_neo_add_iq_decode_test(
+        DECODE_IQ_DMR_T3_RAS_CC_KEYED
+        dmr_t3_ras_cc
+        -fs
+        "C_ALOHA_SYS_PARMS: Large; Net ID: 1; Site ID: 1; Cat: A; SYS: 2101; Capacity Max"
+        "-RAS |CRC ERR"
+        32
     )
     dsd_neo_add_iq_decode_test(DECODE_IQ_NXDN48 nxdn48 -fi "Src=901")
     # The run's FTZ/DAZ mode on every thread an in-process I/Q replay decode starts, across an on-to-off restart

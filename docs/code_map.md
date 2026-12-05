@@ -2945,7 +2945,7 @@ suite runs under this compiler.
   `dsd_state::event_crc_invalid` (the decoder-thread scope a dispatcher ORs its bits into and restores),
   `dsd_state::data_header_crc_invalid`, `dsd_call_snapshot::crc_invalid` and `Event_History::crc_invalid` carry:
   `DSD_CRC_FAILED` (1, a check failed; the value P25 and DMR scopes have always ORed in) and `DSD_CRC_RAS_UNVERIFIED`
-  (2, DMR content `-F` accepted only as a RAS signature, `dmr_ras_signature()`). The bits accumulate per transmission and are
+  (2, DMR content `-F` accepted only as a RAS signature, `dmr_ras_signature()`, whose keyed check did not match). The bits accumulate per transmission and are
   never cleared by another writer. Every gate tests `!= 0` (not verified: `-L` rows, strict publication), so RAS stays
   out of location files. One gate tells the bits apart: `dmr_block_type1_ras_header_exception()` admits an MNIS LRRP
   report whose own CRC32 matched only when both its header verdict and its packet scope are exactly
@@ -3965,7 +3965,8 @@ suite runs under this compiler.
     off first, so a digit the padding would complete was never sent); a valid `A` date and time is its fix time (`fix_time_s`, read as UTC, its two-digit year in the
     century closest to the decode clock's date as an RMC's), else the fix time is
     unknown, so two reports that differ only in time are not folded as a repeat.
-  - DMR USBD LIP (`dmr_dburst.c`): the burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
+  - DMR USBD LIP (`dmr_dburst.c`): a BPTC that reached the code (an off-code burst is not decoded, `-F` or not), the
+    burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
     `dmr_data_burst_handler_origin()`): a BS-sourced burst is a Poll Request (no position), a direct-mode or unknown
     one is not decoded. The source is an 8-bit hash (`SOURCE_HASHED`): its own anonymous notice
     `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. The console's raw payload bytes after the `USBD - Service`
@@ -4846,7 +4847,10 @@ suite runs under this compiler.
     identifier the decoder has no cipher for (a Kirisun ALG ID 0x80 beside service options without the privacy bit
     would read as clear), keeps the slot held and trusts no MI chain, a Kirisun one forcing no classification either,
     a Hytera Enhanced one too: `dmr_pi_note_verified_first()` ends the hold;
-  - a Hytera Enhanced LC whose own checksum passed, which names its cipher as such a PI header does, by the same rule.
+  - a Hytera Enhanced LC whose own checksum passed, which names its cipher as such a PI header does, by the same rule;
+    as a voice header, only one whose BPTC held (`dmr_flco_ctx::fec_failed` clear): a checksum that passes on an
+    off-code header's best-effort bytes rekeys nothing (the embedded form, which always reads as an FEC failure, keeps
+    its checksum as its one check).
 
   Setting the classification ends no hold (`dmr_enc_class_force()`): each caller with the call's checked word ends it
   itself (`dmr_enc_class_release_hold()`). The heal of an unverified terminator (`dmr_flco_heal_restore()`) restores
@@ -5544,7 +5548,8 @@ suite runs under this compiler.
   genuinely checked LC or CSBK) is a part of its own, apart from the trunking brand; the terminal header shows its name
   (Hytera, Tait, Motorola). The DMR RAS part (`DSD_RXID_DMR_RAS`, `dsd_rxid_note_dmr_ras()`) says the carrier uses
   Motorola RAS: the DMR decoder notes it once two RAS signature bursts on the carrier confirmed it (`dmr_ras.c`, under
-  DMR), and again at every signature after. It is a property of the codewords received, never a decoded field, so the
+  DMR), and again at every signature after, with `DSD_RXID_DMR_RAS_UNVERIFIED` beside it once one of the carrier's
+  signature bursts did not verify under the default access key (dropped with it). It is a property of the codewords received, never a decoded field, so the
   rule above that RAS-accepted content is never noted is unchanged, and noting or dropping it moves no epoch. The
   evidence is the DMR decoder's (`dsd_state::dmr_ras_signatures`, outside the record), and one reset,
   `dmr_ras_reset()`, clears it with the part (`dsd_rxid_forget_dmr_ras()`), always where the record may be written:
@@ -8728,14 +8733,17 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   Extra decoder arguments name `-F` or `--strict-crc`). Tests: `APP_CONTROL_CRC_POLICY`, `UI_QT_SESSION_ARGS`,
   `UI_QT_QML_CALL_LISTS` (`tst_settings_relaxed_crc.qml`).
   `include/dsd-neo/app_control/dmr_ras_view.h` and `src/app_control/dmr_ras_view.c` are the DMR RAS indicator:
-  `dsd_app_dmr_ras_view()` reports `detected` (a DMR record's `DSD_RXID_DMR_RAS`), the Relaxed CRC policy it reads
-  through `dsd_app_crc_policy_view()`, and `needs_relaxed` (detected while relaxed CRC is not in force);
+  `dsd_app_dmr_ras_view()` reports `detected` (a DMR record's `DSD_RXID_DMR_RAS`), `unverified` (with
+  `DSD_RXID_DMR_RAS_UNVERIFIED`: the carrier also sent RAS bursts that did not verify under the default access key),
+  the Relaxed CRC policy it reads through `dsd_app_crc_policy_view()`, and `needs_relaxed` (unverified while relaxed
+  CRC is not in force: a carrier whose RAS bursts all verified never needs it);
   `dsd_app_dmr_ras_label()` is the compact label, `RAS` or `RAS (-F decodes)`, and `RAS (channel sets strict CRC)`
   while `-F` is configured on under a scan row's own `--strict-crc` (pressing F there would turn `-F` off, as Qt's
   `rowKeepsStrict` says). The terminal's DMR BS and MS headers print it after the colour code (`RAS; `,
   `RAS (-F decodes); `), and the site identity view shows the compact `RAS`
-  token from the record; a frontend's RAS field and its relaxed-CRC hint read this view (Qt's `dmrRasDetected` and
-  `dmrRasNeedsRelaxed`: the site sheet's **Access RAS** field, its hint and **Turn on Relaxed CRC**). Tests:
+  token from the record; a frontend's RAS field and its relaxed-CRC hint read this view (Qt's `dmrRasDetected`,
+  `dmrRasUnverified` and `dmrRasNeedsRelaxed`: the site sheet's **Access RAS** field, its hint, which says a carrier
+  whose RAS bursts all verified decodes without Relaxed CRC, and **Turn on Relaxed CRC**). Tests:
   `APP_CONTROL_CRC_POLICY`, `UI_NCURSES_PRINTER_HELPERS`, `APP_CONTROL_SITE_IDENTITY_VIEW`, `UI_QT_METRICS_MODEL`,
   `UI_QT_QML_CALL_LISTS` (`tst_monitor_site.qml`).
   `include/dsd-neo/app_control/rx_tone_view.h` and `src/app_control/rx_tone_view.c` fold `dsd_state::analog_rx` into the
@@ -13784,6 +13792,9 @@ Build files: `src/io/CMakeLists.txt` (defines radio/audio/control subtargets)
   rows are decoded again. It corrects every pattern of up to two errors and never returns a wrong payload for three.
   `BPTC_16x2_Extract_Data()` (single burst and reverse channel) decodes both rows the same way: the parity row repeats
   or complements the information row, and the all-ones word is a codeword, so both rows are codewords.
+- `rs-12-9.c` / `<dsd-neo/fec/rs_12_9.h>`: the DMR full LC RS(12,9) syndrome and one-symbol correction, and
+  `rs_12_9_shortened_parity()`, the 3 parity octets of the same generator over any data length up to 252 (9 is
+  RS(12,9) itself; the DMR RAS keyed check uses 13, `dmr_ras_mac.c`). Tests: `FEC_BPTC_RS`.
 - `ez.cpp` / `<dsd-neo/fec/ez.h>`: the P25 Phase 2 Reed-Solomon codes, all RS(63,35) over GF(64) (ezpwd, the only
   file that includes it). The ESS is RS(44,16,29). FACCH and SACCH are shortened at the front and punctured at the
   back: FACCH RS(45,26,20) (symbols 0..8 shortened, payload 9..34, sent parity 35..53, punctured 54..62), SACCH
@@ -15765,13 +15776,27 @@ Private per-protocol modules worth knowing about:
   CSBK, MBC header, data header, confirmed rate-1/2 block, USBD; never the MBC continuation, rate 3/4, rate 1 or idle)
   and not Hytera (byte 1 0x68 where it is a FID or MFID: CSBK, MBC header, voice LC header and terminator, proprietary
   DPF 15 data header; never USBD or an ordinary data header). The context's `ras_signature` is computed with or
-  without `-F`; `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`, `DMR_DATA_BLOCK_CRC_RAS`) is a
-  signature under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
+  without `-F`. A signature whose keyed check matches the default access key (`ras_verified`, `dmr_ras_mac_verifies()`,
+  CSBK, Motorola PI and voice LC header only) sets `crc_correct` before `crc_original_validity` is saved: the burst's one
+  integrity verdict is "standard check passed or keyed check matched", and every later use (dispatch, header validity,
+  TDMA and scan evidence, event flags) reads it, with or without `-F`; it still counts as a signature for the
+  carrier's RAS evidence. `is_ras` (accept, `crc_correct = 1`, `-RAS`, `DSD_CRC_RAS_UNVERIFIED`,
+  `DMR_DATA_BLOCK_CRC_RAS`) is a signature whose keyed check did not match, under `-F`. A voice LC with R nonzero only gets the syndrome check `CheckFullLinkControlCrc()` and is
   never RS-corrected; R == 0 bursts keep the ordinary RS paths and pay nothing. A burst whose decoded codeword passes
   its check is an ordinary checked burst at any distance and whatever its R (dispatched, unmarked, may prove TDMA,
   with or without `-F`). Decided limit: the decoder is iterative, correct-or-reject; a RAS burst with more than 4
   errors, or one of the few-error patterns it carries beyond 4, is a failure. Tests: `DMR_RAS_SIGNATURE`,
-  `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`.
+  `DMR_DBURST_PROFILE`, `DMR_EVENT_CRC`, `DECODE_IQ_DMR_T3_RAS_CC`, `DECODE_IQ_DMR_T3_RAS_CC_KEYED`.
+- RAS keyed check (`src/protocol/dmr/dmr_ras_mac.{c,h}`). The check a RAS system puts in place of the standard one,
+  under the one default access key Capacity Max systems have been seen to use (`DMR_RAS_MAC_DEFAULT_KEY`; where it
+  comes from, and whether every Capacity Max system or any other RAS system uses it, is not known). The key's top
+  octets follow the payload to make 13 octets, whose 104 bits are reordered by a permutation the key selects (a const
+  table, `dmr_ras_mac_default_order`); type 0 is CRC-CCITT of those bits (CSBK, Motorola PI header), type 1 the
+  RS(16,13) parity of them (`rs_12_9_shortened_parity()`, voice LC header). `dmr_ras_mac_verifies()` covers only
+  those three layouts, the ones confirmed on air, and only on Motorola's PI and standard or Motorola (FID 0x00, 0x10)
+  CSBKs and voice LCs; data header, MBC header, USBD and terminator LC may use the same
+  scheme but are not checked, and the 5-bit embedded LC check is too short. Stateless: no learned or session key, so a
+  later system with its own key is never locked out. Tests: `DMR_RAS_MAC`.
 - Voice crypto continuity (`dmr_vcrypt.c`, issue #729). Every DMR voice cipher keys a frame by its superframe's IV/MI
   and its position 0..17. Per slot, `dmr_vc_ref_*` holds the symbol-clock position of the voice sync of the superframe
   whose IV is current: a checked PI header or voice-header Hytera LC makes it FIRST (the next voice sync within four
@@ -16052,7 +16077,19 @@ Private per-protocol modules worth knowing about:
   moves the clock a frame on, so a continuation after it joins nothing. Any other burst on the slot
   (`dmr_data_burst_handler_origin()`), a voice burst there (`dmr_bs.c`, `dmr_ms.c`), the end of the MBC, a refused
   length, a sync loss or retune (`dmr_reset_blocks()`) and the no-carrier reset disarm it; the other slot's bursts do
-  not. A non-UDT MBC holds one to three continuations, counted as received (a header whose LB is set has none and is
+  not. A continuation or an unconfirmed rate-1/2 data block whose BPTC stayed off the code is discarded ahead of the
+  DBSN sequence check and the assembler (`dmr_dburst_drops_off_code_block()`, `dmr_dburst_admits_block()`), with or without `-F`: it
+  neither advances nor resets the slot's block sequence and its bytes, the decoder's best effort, which an MBC's CRC16
+  or an unconfirmed packet's CRC32 could still pass, never reach a packet. The assembly it would join (an armed MBC, an
+  armed data header) ends with it as a completed packet's does (`dmr_dburst_end_packet()`: its format, counters,
+  P_HEAD and confirmed block sequence; not the last report's text), so a later block joins nothing and is
+  no sequence error; with none in progress nothing else is touched (a waiting packet's P_HEAD included: the burst
+  handler clears `data_p_head` only for a burst it admits), and the other slot never is. A rate-1/2 block of an armed
+  confirmed packet off the code is not discarded (one after a confirmed header that armed nothing is): its own CRC9 verdict records the failure, so it takes its data position as a failed
+  block and the packet completes marked failed (strict CRC suppresses it). A confirmed block's DBSN is checked against
+  the slot's sequence only while `dmr_confirmed_packet_armed()` holds, and an MBC header (which arms the slot for its
+  MBC) ends the confirmed mode and sequence, so a sequence an interrupted or dropped packet left behind never makes a
+  later block reset a slot (`DMR_EVENT_CRC`). A non-UDT MBC holds one to three continuations, counted as received (a header whose LB is set has none and is
   refused), and its CRC covers exactly those blocks. The assembler hands the PDU over with its shape
   (`dmr_cspdu_shape`: continuations, header and first continuation CSBKO, that continuation's LB, and whether its
   bursts prove scan activity) through `dmr_cspdu_ex()`, and `dmr_cspdu_malformed()` refuses, before scan activity,
@@ -16904,12 +16941,20 @@ Private per-protocol modules worth knowing about:
   burst with the RAS signature, with or without `-F`, before it dispatches (`dmr_ras_note_signature()`; a retune its
   handler makes then resets the carrier left's evidence); a frame read across a carrier boundary or cut by an input
   interruption counts for nothing. Two signature bursts on the carrier (`dsd_state::dmr_ras_signatures`, saturating)
-  confirm RAS (`dmr_ras_confirmed()`) and note `DSD_RXID_DMR_RAS`; the burst that confirms it prints, while relaxed CRC
-  is off (`dsd_opts_relaxed_crc()`), the console notice `DMR RAS (Restricted Access to System) detected: control and
-  data fail the standard CRC; -F decodes them` once per confirmation, with `, but this channel sets strict CRC itself`
-  added while `-F` is configured on (`dsd_scan_mode_configured_relaxed_crc()`) under a row's own `--strict-crc`.
+  confirm RAS (`dmr_ras_confirmed()`) and note `DSD_RXID_DMR_RAS`. A signature whose keyed check matched the default
+  access key counts the same (`dmr_ras_note_verified_signature()`); any other (`dmr_ras_note_signature()`, an excluded
+  layout's included) is also an unverified observation (`dsd_state::dmr_ras_unverified`, beside the count as the
+  carrier's RAS evidence, set behind the same whole-burst guard and cleared with it by `dmr_ras_reset()`), noted as
+  `DSD_RXID_DMR_RAS_UNVERIFIED` beside the RAS part once RAS is confirmed. The burst
+  that first makes both true (`dmr_ras_unverified_confirmed()`, in either order) prints, while relaxed CRC is off
+  (`dsd_opts_relaxed_crc()`), the console notice `DMR RAS (Restricted Access to System) detected: control and data
+  fail the standard CRC; -F decodes them` once, with `, but this channel sets strict CRC itself` added while `-F` is
+  configured on (`dsd_scan_mode_configured_relaxed_crc()`) under a row's own `--strict-crc`; a carrier whose RAS
+  bursts all verified gets no notice.
   `dmr_ras_reset()` is the one reset; its call points are listed under the received identity record (Core). Tests:
-  `DMR_RAS_DETECT`, `DECODE_IQ_DMR_T3_RAS_CC_DETECT` (no `-F`: the notice, nothing accepted), and `DECODE_IQ_DMR_T3_CC`
+  `DMR_RAS_DETECT`, `DECODE_IQ_DMR_T3_RAS_CC_DETECT` (no `-F`: every CSBK verifies, so RAS
+  is detected without the notice and nothing is accepted as RAS), `DECODE_IQ_DMR_T3_RAS_CC_DETECT_IDENTITY` (the same
+  replay in process: the record confirmed RAS, never unverified), and `DECODE_IQ_DMR_T3_CC`
   and `DECODE_IQ_DMR_POLARITY_AUTO`, whose carriers must never print it.
 - `src/protocol/dmr/dmr_enc_class.c` — per-slot privacy-bit hysteresis, and each slot's vendor late-entry mode
   (`dsd_state::dmr_le_vendor[]`, `DMR_LE_VENDOR_*` in `<dsd-neo/protocol/dmr/dmr.h>`, issue #657). A CRC-verified

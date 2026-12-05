@@ -154,6 +154,10 @@ enum {
      * compare, merge, store or feed carries it. It is set valid and never fresh, so it alone never makes a record read
      * as live, and noting or dropping it alone never moves the epoch. */
     DSD_RXID_DMR_T3_CAPMAX = 1U << 25,
+    /** Beside DSD_RXID_DMR_RAS: the carrier also sent RAS signature bursts whose keyed check did not match the default
+     * access key (dmr_ras_note_signature()), which only relaxed CRC (-F) decodes. Noted and dropped with
+     * DSD_RXID_DMR_RAS; a carrier whose RAS bursts all verified has DSD_RXID_DMR_RAS alone. */
+    DSD_RXID_DMR_RAS_UNVERIFIED = 1U << 26,
 };
 
 /** The part a Tier III site text (dsd_received_identity::dmr_site_text) carries, right after the model, for a network
@@ -343,7 +347,11 @@ uint8_t dsd_rxid_dmr_trunk_named(const dsd_state* state);
 /** The DMR decoder confirmed RAS on this carrier (dmr_ras_note_signature()): sets DSD_RXID_DMR_RAS. It notes no decoded
  * field, so it neither moves the epoch nor names another system. */
 void dsd_rxid_note_dmr_ras(dsd_state* state);
-/** Drops DSD_RXID_DMR_RAS (dmr_ras_reset()), whatever frame is being dispatched; the epoch stays. */
+/** As dsd_rxid_note_dmr_ras(), on a carrier that also sent RAS bursts that did not verify under the default access key:
+ * sets DSD_RXID_DMR_RAS and DSD_RXID_DMR_RAS_UNVERIFIED. */
+void dsd_rxid_note_dmr_ras_unverified(dsd_state* state);
+/** Drops DSD_RXID_DMR_RAS and DSD_RXID_DMR_RAS_UNVERIFIED (dmr_ras_reset()), whatever frame is being dispatched; the
+ * epoch stays. */
 void dsd_rxid_forget_dmr_ras(dsd_state* state);
 /** A checked Hytera XPT site status, call alert or short LC: the logical channel number the site names free now (its
  * 4-bit field as sent). It changes with the site's traffic, so each note replaces the last. */
