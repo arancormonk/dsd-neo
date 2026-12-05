@@ -18642,6 +18642,7 @@ set(_dsd_tetra_test_sources
     mle_pdus
     cmce_pdus
     sds_pdus
+    sds_app
     mm_dispatch
     tetra_mm_address
     tetra_unit_activity

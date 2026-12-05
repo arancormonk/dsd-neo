@@ -256,6 +256,24 @@ wrap_cmce(uint8_t* mle, const uint8_t* cmce, int cmce_nbits) {
     DSD_MEMCPY(mle + 3, cmce, (size_t)cmce_nbits);
 }
 
+/* The SSI the reassembly tests address their concatenation parts to. */
+#define SDS_TEST_ADDRESSED_SSI 2002u
+
+/* Wrap a D-SDS-DATA built with its calling party type left 0 (bits 5..6 of @p cmce) in the MLE header and a calling
+ * party of type 1, SSI SDS_TEST_CALLING_SSI: table 14.43 reserves type 0, whose address has no known length. The
+ * MLE PDU is @p cmce_nbits + 27 bits long; @p mle holds @p mle_size bits. */
+#define SDS_TEST_CALLING_SSI   1001u
+
+static void
+wrap_sds(uint8_t* mle, size_t mle_size, const uint8_t* cmce, int cmce_nbits) {
+    DSD_MEMSET(mle, 0, mle_size);
+    pack_bits(mle, TETRA_MLE_PD_CMCE, 0, 3);
+    DSD_MEMCPY(mle + 3, cmce, 5);
+    pack_bits(mle, 1, 8, 2);
+    pack_bits(mle, SDS_TEST_CALLING_SSI, 10, 24);
+    DSD_MEMCPY(mle + 34, cmce + 7, (size_t)(cmce_nbits - 7));
+}
+
 static int
 test_floor_control_truncated_optionals_rejected(void) {
     uint8_t cmce[96] = {0};
@@ -1566,7 +1584,7 @@ test_floor_control_party_optionals_and_clear(void) {
 
 static int
 test_sds_transfer_timestamp_text(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 72, 9, 11);
@@ -1577,21 +1595,22 @@ test_sds_transfer_timestamp_text(void) {
     pack_bits(cmce, 'O', 76, 8);
     pack_bits(cmce, 'K', 84, 8);
     pack_bits(cmce, 0, 92, 1); /* O-bit */
-    wrap_cmce(mle, cmce, 93);
+    wrap_sds(mle, sizeof mle, cmce, 93);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 96, &pdu) && strcmp(pdu.data.text.text, "OK") == 0 && pdu.data.tl.reference == 0xb7;
+    int ok =
+        tetra_sds_decode(mle, 120, &pdu) && strcmp(pdu.data.app.text.text, "OK") == 0 && pdu.data.tl.reference == 0xb7;
     /* The outer length is complete; the timestamp itself lacks one bit. */
     pack_bits(cmce, 55, 9, 11);
     pack_bits(cmce, 0x11, 36, 8);
     pack_bits(cmce, 0, 75, 1); /* O-bit */
-    wrap_cmce(mle, cmce, 76);
-    ok = ok && !tetra_sds_decode(mle, 79, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 76);
+    ok = ok && !tetra_sds_decode(mle, 103, &pdu);
     return ok;
 }
 
 static int
 test_sds_gsm_text(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 40, 9, 11);
@@ -1601,58 +1620,63 @@ test_sds_gsm_text(void) {
     pack_bits(cmce, 0x4d, 44, 8);
     pack_bits(cmce, 0x19, 52, 8);
     pack_bits(cmce, 0, 60, 1); /* O-bit */
-    wrap_cmce(mle, cmce, 61);
+    wrap_sds(mle, sizeof mle, cmce, 61);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 64, &pdu) && pdu.data.text.len == 4
-             && memcmp(pdu.data.text.text, "A\xe2\x82\xac", 5) == 0;
+    int ok = tetra_sds_decode(mle, 88, &pdu) && pdu.data.app.text.len == 4
+             && memcmp(pdu.data.app.text.text, "A\xe2\x82\xac", 5) == 0;
     /* One packed ESC without its extension character shows as U+FFFD. */
     pack_bits(cmce, 24, 9, 11);
     pack_bits(cmce, 27, 36, 8);
     pack_bits(cmce, 0, 44, 1);
-    wrap_cmce(mle, cmce, 45);
-    ok = ok && tetra_sds_decode(mle, 48, &pdu) && strcmp(pdu.data.text.text, "\xef\xbf\xbd") == 0;
+    wrap_sds(mle, sizeof mle, cmce, 45);
+    ok = ok && tetra_sds_decode(mle, 72, &pdu) && strcmp(pdu.data.app.text.text, "\xef\xbf\xbd") == 0;
     /* TETRA carries packed octets; a seven-bit payload is incomplete. */
     pack_bits(cmce, 23, 9, 11);
     pack_bits(cmce, 0, 43, 1);
-    wrap_cmce(mle, cmce, 44);
-    ok = ok && !tetra_sds_decode(mle, 47, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 44);
+    ok = ok && !tetra_sds_decode(mle, 71, &pdu);
     /* Undefined extension falls back to the default alphabet character. */
     pack_bits(cmce, 32, 9, 11);
     pack_bits(cmce, 0x9b, 36, 8); /* ESC followed by A. */
     pack_bits(cmce, 0x20, 44, 8);
     pack_bits(cmce, 0, 52, 1);
-    wrap_cmce(mle, cmce, 53);
-    ok = ok && tetra_sds_decode(mle, 56, &pdu) && strcmp(pdu.data.text.text, "A") == 0;
+    wrap_sds(mle, sizeof mle, cmce, 53);
+    ok = ok && tetra_sds_decode(mle, 80, &pdu) && strcmp(pdu.data.app.text.text, "A") == 0;
     return ok;
 }
 
+/* UCS-2 text longer than the old 255-byte cut is kept whole (90 characters, 270 bytes of UTF-8). */
 static int
 test_sds_utf16_display_bound(void) {
     uint8_t mle[2048] = {0};
     pack_bits(mle, TETRA_MLE_PD_CMCE, 0, 3);
     pack_bits(mle, TETRA_CMCE_D_SDS_DATA, 3, 5);
-    pack_bits(mle, 3, 10, 2);
-    pack_bits(mle, 16 + 90 * 16, 12, 11);
-    pack_bits(mle, 2, 23, 8);
-    pack_bits(mle, 26, 31, 8);
+    pack_bits(mle, 1, 8, 2);
+    pack_bits(mle, SDS_TEST_CALLING_SSI, 10, 24);
+    pack_bits(mle, 3, 34, 2);
+    pack_bits(mle, 16 + 90 * 16, 36, 11);
+    pack_bits(mle, 2, 47, 8);
+    pack_bits(mle, 26, 55, 8);
     for (int i = 0; i < 90; i++) {
-        pack_bits(mle, 0x4e2d, 39 + i * 16, 16);
+        pack_bits(mle, 0x4e2d, 63 + i * 16, 16);
     }
-    pack_bits(mle, 0, 39 + 90 * 16, 1); /* O-bit */
+    pack_bits(mle, 0, 63 + 90 * 16, 1); /* O-bit */
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 40 + 90 * 16, &pdu) && pdu.data.text.len == 255 && pdu.data.text.text[255] == 0;
-    for (size_t i = 0; ok && i < 85; i++) {
-        ok = memcmp(pdu.data.text.text + (i * 3), "\xe4\xb8\xad", 3) == 0;
+    int ok = tetra_sds_decode(mle, 64 + 90 * 16, &pdu) && pdu.data.app.text.len == 270 && !pdu.data.app.text.full
+             && pdu.data.app.text.text[270] == 0;
+    for (size_t i = 0; ok && i < 90; i++) {
+        ok = memcmp(pdu.data.app.text.text + (i * 3), "\xe4\xb8\xad", 3) == 0;
     }
-    /* An unpaired surrogate past the displayed characters changes nothing that is shown. */
-    pack_bits(mle, 0xd800, 39 + 89 * 16, 16);
-    ok = ok && tetra_sds_decode(mle, 40 + 90 * 16, &pdu) && pdu.data.text.len == 255;
+    /* An unpaired surrogate at the end shows as U+FFFD. */
+    pack_bits(mle, 0xd800, 63 + 89 * 16, 16);
+    ok = ok && tetra_sds_decode(mle, 64 + 90 * 16, &pdu) && pdu.data.app.text.len == 270
+         && memcmp(pdu.data.app.text.text + 267, "\xef\xbf\xbd", 4) == 0;
     return ok;
 }
 
 static int
 test_sds_utf16_text(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 64, 9, 11);
@@ -1662,15 +1686,15 @@ test_sds_utf16_text(void) {
     pack_bits(cmce, 0xd83d, 52, 16);
     pack_bits(cmce, 0xde00, 68, 16);
     pack_bits(cmce, 0, 84, 1);
-    wrap_cmce(mle, cmce, 85);
+    wrap_sds(mle, sizeof mle, cmce, 85);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 88, &pdu) && pdu.data.text.unicode && pdu.data.text.len == 7
-             && memcmp(pdu.data.text.text, "\xe4\xb8\xad\xf0\x9f\x98\x80", 8) == 0;
+    int ok = tetra_sds_decode(mle, 112, &pdu) && pdu.data.app.text.unicode && pdu.data.app.text.len == 7
+             && memcmp(pdu.data.app.text.text, "\xe4\xb8\xad\xf0\x9f\x98\x80", 8) == 0;
     /* A high surrogate without its low half shows as U+FFFD; the rest of the message is kept. */
     pack_bits(cmce, 0x0041, 68, 16);
-    wrap_cmce(mle, cmce, 85);
-    ok = ok && tetra_sds_decode(mle, 88, &pdu) && pdu.data.text.len == 7
-         && memcmp(pdu.data.text.text,
+    wrap_sds(mle, sizeof mle, cmce, 85);
+    ok = ok && tetra_sds_decode(mle, 112, &pdu) && pdu.data.app.text.len == 7
+         && memcmp(pdu.data.app.text.text,
                    "\xe4\xb8\xad\xef\xbf\xbd"
                    "A",
                    8)
@@ -1680,7 +1704,7 @@ test_sds_utf16_text(void) {
 
 static int
 test_sds_latin1_text(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 32, 9, 11);
@@ -1689,50 +1713,52 @@ test_sds_latin1_text(void) {
     pack_bits(cmce, 'A', 36, 8);
     pack_bits(cmce, 0xe9, 44, 8);
     pack_bits(cmce, 0, 52, 1);
-    wrap_cmce(mle, cmce, 53);
+    wrap_sds(mle, sizeof mle, cmce, 53);
     tetra_sds_pdu pdu;
-    int ok =
-        tetra_sds_decode(mle, 56, &pdu) && pdu.data.text.len == 3 && memcmp(pdu.data.text.text, "A\xc3\xa9", 4) == 0;
+    int ok = tetra_sds_decode(mle, 80, &pdu) && pdu.data.app.text.len == 3
+             && memcmp(pdu.data.app.text.text, "A\xc3\xa9", 4) == 0;
     pack_bits(cmce, 8, 9, 11); /* PID only: missing the coding-scheme octet. */
     pack_bits(cmce, 0, 28, 1);
-    wrap_cmce(mle, cmce, 29);
-    ok = ok && !tetra_sds_decode(mle, 32, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 29);
+    ok = ok && !tetra_sds_decode(mle, 56, &pdu);
     pack_bits(cmce, 31, 9, 11);
     pack_bits(cmce, 0, 51, 1);
-    wrap_cmce(mle, cmce, 52);
-    ok = ok && !tetra_sds_decode(mle, 55, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 52);
+    ok = ok && !tetra_sds_decode(mle, 79, &pdu);
     return ok;
 }
 
 static int
 test_sds_transfer_reference(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
-    pack_bits(cmce, 56, 9, 11);
+    pack_bits(cmce, 64, 9, 11);
     pack_bits(cmce, 131, 20, 8);
     pack_bits(cmce, 1, 35, 1);
     pack_bits(cmce, 0xa9, 36, 8);
     pack_bits(cmce, 17, 44, 5);
     pack_bits(cmce, 1, 49, 3); /* Forward SSI, 24 bits. */
     pack_bits(cmce, 0x123456, 52, 24);
-    pack_bits(cmce, 0, 76, 1);
-    wrap_cmce(mle, cmce, 77);
+    pack_bits(cmce, 1, 76, 8); /* Location system coding scheme 1, RTCM SC-104 (table 29.44). */
+    pack_bits(cmce, 0, 84, 1);
+    wrap_sds(mle, sizeof mle, cmce, 85);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 80, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_TRANSFER
+    int ok = tetra_sds_decode(mle, 112, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_TRANSFER
              && pdu.data.tl.reference == 0xa9 && pdu.data.tl.storage_forward && pdu.data.tl.validity_period == 17
-             && pdu.data.tl.forward_valid && pdu.data.tl.forward_type == 1 && pdu.data.tl.forward_ssi == 0x123456;
+             && pdu.data.tl.forward_valid && pdu.data.tl.forward_type == 1 && pdu.data.tl.forward_ssi == 0x123456
+             && pdu.data.app.content == TETRA_SDS_CONTENT_LOCATION && pdu.data.app.coding == 1;
     pack_bits(cmce, 0x11, 36, 8);
     pack_bits(cmce, 55, 9, 11);
     pack_bits(cmce, 0, 75, 1);
-    wrap_cmce(mle, cmce, 76);
-    ok = ok && !tetra_sds_decode(mle, 79, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 76);
+    ok = ok && !tetra_sds_decode(mle, 103, &pdu);
     return ok;
 }
 
 static int
 test_sds_report_transport(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 130, 20, 8);
@@ -1765,12 +1791,13 @@ test_sds_report_transport(void) {
         int length = lengths[address] ? lengths[address] : 40;
         pack_bits(cmce, length, 9, 11);
         pack_bits(cmce, 0, 20 + length, 1); /* O-bit */
-        wrap_cmce(mle, cmce, 21 + length);
-        ok = ok && tetra_sds_decode(mle, 24 + length, &pdu) == (lengths[address] != 0);
+        wrap_sds(mle, sizeof mle, cmce, 21 + length);
+        ok = ok && tetra_sds_decode(mle, 48 + length, &pdu) == (lengths[address] != 0);
         if (lengths[address]) {
             const tetra_sds_tl* const tl = &pdu.data.tl;
             ok = ok && tl->message_type == TETRA_SDS_TL_REPORT && tl->status == 0x4a && tl->reference == 0xd3
-                 && tl->storage_forward && tl->forward_valid && tl->forward_type == address;
+                 && tl->storage_forward && tl->forward_type == address
+                 && tl->forward_valid == (address != TETRA_SDS_FORWARD_NONE); /* type 7: no address follows */
             if (address == 0) {
                 ok = ok && tl->forward_sna == 0xa5;
             }
@@ -1785,8 +1812,8 @@ test_sds_report_transport(void) {
             }
             pack_bits(cmce, length - 1, 9, 11);
             pack_bits(cmce, 0, 19 + length, 1); /* O-bit */
-            wrap_cmce(mle, cmce, 20 + length);
-            ok = ok && !tetra_sds_decode(mle, 23 + length, &pdu);
+            wrap_sds(mle, sizeof mle, cmce, 20 + length);
+            ok = ok && !tetra_sds_decode(mle, 47 + length, &pdu);
         }
     }
     /* Reserved external digits and a non-zero odd-digit pad are malformed. */
@@ -1796,28 +1823,28 @@ test_sds_report_transport(void) {
     pack_bits(cmce, 0, 72, 8);
     pack_bits(cmce, 64, 9, 11);
     pack_bits(cmce, 0, 84, 1);
-    wrap_cmce(mle, cmce, 85);
-    ok = ok && !tetra_sds_decode(mle, 88, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 85);
+    ok = ok && !tetra_sds_decode(mle, 112, &pdu);
     pack_bits(cmce, 1, 68, 4);
     pack_bits(cmce, 2, 72, 4);
     pack_bits(cmce, 3, 76, 4);
     pack_bits(cmce, 1, 80, 4);
-    wrap_cmce(mle, cmce, 85);
-    ok = ok && !tetra_sds_decode(mle, 88, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 85);
+    ok = ok && !tetra_sds_decode(mle, 112, &pdu);
     /* Delivery status 2 (table 29.16: in the success range) without storage/forward control. */
     pack_bits(cmce, 0, 35, 1);
     pack_bits(cmce, 32, 9, 11);
     pack_bits(cmce, 2, 36, 8);
     pack_bits(cmce, 0, 52, 1);
-    wrap_cmce(mle, cmce, 53);
-    ok = ok && tetra_sds_decode(mle, 56, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_REPORT
+    wrap_sds(mle, sizeof mle, cmce, 53);
+    ok = ok && tetra_sds_decode(mle, 80, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_REPORT
          && pdu.data.tl.status == 2 && !pdu.data.tl.storage_forward && !pdu.data.tl.forward_valid;
     return ok;
 }
 
 static int
 test_sds_ack_transport(void) {
-    uint8_t cmce[128] = {0}, mle[128] = {0};
+    uint8_t cmce[128] = {0}, mle[160] = {0};
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, 0, 5);
     pack_bits(cmce, 3, 7, 2);
     pack_bits(cmce, 32, 9, 11);
@@ -1826,42 +1853,43 @@ test_sds_ack_transport(void) {
     pack_bits(cmce, 3, 36, 8);
     pack_bits(cmce, 0xe7, 44, 8);
     pack_bits(cmce, 0, 52, 1);
-    wrap_cmce(mle, cmce, 53);
+    wrap_sds(mle, sizeof mle, cmce, 53);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(mle, 56, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_ACK
+    int ok = tetra_sds_decode(mle, 80, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_ACK
              && pdu.data.tl.reference == 0xe7 && pdu.data.tl.status == 3;
     /* Complete CMCE payload, but truncated inner transport header. */
     pack_bits(cmce, 31, 9, 11);
     pack_bits(cmce, 0x22, 44, 8);
     pack_bits(cmce, 0, 51, 1);
-    wrap_cmce(mle, cmce, 52);
-    ok = ok && !tetra_sds_decode(mle, 55, &pdu);
+    wrap_sds(mle, sizeof mle, cmce, 52);
+    ok = ok && !tetra_sds_decode(mle, 79, &pdu);
     pack_bits(cmce, 32, 9, 11);
     pack_bits(cmce, 2, 20, 8); /* Simple text PID: no transport ACK. */
     pack_bits(cmce, 0, 52, 1);
-    wrap_cmce(mle, cmce, 53);
-    ok = ok && tetra_sds_decode(mle, 56, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_NONE;
+    wrap_sds(mle, sizeof mle, cmce, 53);
+    ok = ok && tetra_sds_decode(mle, 80, &pdu) && pdu.data.tl.message_type == TETRA_SDS_TL_NONE;
     return ok;
 }
 
 static int
 test_sds_published_trace(void) {
-    uint8_t bits[88] = {0};
+    uint8_t bits[112] = {0};
 
     /* Published tetra-multiframe-sds example trace:
      * https://github.com/itds-consulting/tetra-multiframe-sds#example-output
      *
      * Its independently decoded 64-bit D-SDS-DATA user field is
      * 82:00:20:01:41:68:6F:6A: PID 130, SDS-TRANSFER, message reference 32,
-     * no timestamp, Latin-1 coding, text "Ahoj".  The frozen 88-bit value
-     * below wraps that field in a minimal CMCE/MLE envelope (CPTI=0, SDTI=3,
-     * 64-bit length, no optional tail) without using pack_bits().
+     * no timestamp, Latin-1 coding, text "Ahoj".  The frozen 112-bit value
+     * below wraps that field in a minimal CMCE/MLE envelope (CPTI=1, calling
+     * SSI 1001, SDTI=3, 64-bit length, no optional tail) without using
+     * pack_bits().
      */
-    unpack_hex_bits("4F30810400400282D0DED4", bits, 88);
+    unpack_hex_bits("4F4000FA70810400400282D0DED4", bits, 112);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(bits, 88, &pdu) && pdu.data.sdti == 3 && pdu.data.calling.ssi == 0 && pdu.data.pid == 130
-             && pdu.data.tl.reference == 32 && pdu.data.text.len == 4 && !pdu.data.text.unicode
-             && strcmp(pdu.data.text.text, "Ahoj") == 0;
+    int ok = tetra_sds_decode(bits, 112, &pdu) && pdu.data.sdti == 3 && pdu.data.calling.ssi == 1001
+             && pdu.data.pid == 130 && pdu.data.tl.reference == 32 && pdu.data.app.text.len == 4
+             && !pdu.data.app.text.unicode && strcmp(pdu.data.app.text.text, "Ahoj") == 0;
     return ok;
 }
 
@@ -1977,7 +2005,7 @@ dispatch_concat_fragment(dsd_state* state, dsd_opts* opts, uint32_t src_ssi, int
     uint8_t mle[128] = {0};
     const int nbits = build_concat_fragment(mle, src_ssi, with_transport, reference, total, sequence, payload_pid, data,
                                             data_bits, message_ref);
-    tetra_test_mle_logged(mle, nbits, 6, opts, state, log, log_size);
+    tetra_test_mle_to_ssi_logged(mle, nbits, 6, SDS_TEST_ADDRESSED_SSI, opts, state, log, log_size);
 }
 
 /* Parts arrive out of order and repeated: the message completes once, from its three parts, and only then is noted. */
@@ -1996,14 +2024,14 @@ test_sds_concat_out_of_order_and_duplicates(void) {
     const uint64_t before = notices(state);
 
     dispatch_concat_fragment(state, opts, 0x123456, 0, 0xabc, 3, 2, -1, second, 16, 0, log, sizeof log);
-    int ok = strstr(log, "[TETRA SDS CONCAT] CC=6 src_SSI=1193046 ref=2748 part=2/3 received=1\n") != NULL
+    int ok = strstr(log, "[TETRA SDS CONCAT] CC=6 src_SSI=1193046 PID=12 ref=2748 part=2/3 received=1\n") != NULL
              && strstr(log, "D-SDS-DATA") == NULL && notices(state) == before;
     dispatch_concat_fragment(state, opts, 0x123456, 0, 0xabc, 3, 2, -1, second, 16, 0, log, sizeof log);
     ok = ok && strstr(log, "part=2/3 received=1 duplicate") != NULL;
     dispatch_concat_fragment(state, opts, 0x123456, 0, 0xabc, 3, 3, -1, third, 8, 0, log, sizeof log);
     ok = ok && strstr(log, "part=3/3 received=2\n") != NULL && notices(state) == before;
     dispatch_concat_fragment(state, opts, 0x123456, 0, 0xabc, 3, 1, 2, first, 24, 0, log, sizeof log);
-    ok = ok && strstr(log, "part=1/3 received=3 complete") != NULL
+    ok = ok && strstr(log, "PID=12 payload_PID=2 ref=2748 part=1/3 received=3 complete") != NULL
          && strstr(log, "[TETRA CMCE D-SDS-DATA] CC=6 src_SSI=1193046") != NULL && notices(state) == before + 1U
          && notice(state, 1)->source_id == 0x123456 && strcmp(notice(state, 1)->text_message, "HELLO") == 0;
     free_state(state);
@@ -2018,7 +2046,7 @@ dispatch_part_from(dsd_state* state, dsd_opts* opts, sds_sender from, uint8_t se
     uint8_t mle[160] = {0};
     const int nbits =
         build_concat_fragment_from(mle, from, 0, 9, 2, sequence, sequence == 1 ? 2 : -1, data, data_bits, 0);
-    tetra_test_mle_logged(mle, nbits, 6, opts, state, log, log_size);
+    tetra_test_mle_to_ssi_logged(mle, nbits, 6, SDS_TEST_ADDRESSED_SSI, opts, state, log, log_size);
 }
 
 /* A concatenated message is its sender's, by its TETRA subscriber identity: the SSI with the network a calling party of
@@ -2088,7 +2116,7 @@ test_sds_concat_transport_and_conflict(void) {
     ok = ok && tetra_sds_decode(mle, nbits, &pdu) && pdu.data.concat_present && pdu.data.concat.with_transport
          && pdu.data.tl.message_type == TETRA_SDS_TL_TRANSFER && pdu.data.tl.reference == 0x44
          && pdu.data.concat.reference == 9 && pdu.data.concat.total == 2 && pdu.data.concat.sequence == 2
-         && pdu.data.concat.payload_pid == -1 && pdu.data.text.len == 0;
+         && pdu.data.concat.payload_pid == -1 && pdu.data.app.text.len == 0;
 
     const uint64_t before = notices(state);
     dispatch_concat_fragment(state, opts, 88, 0, 3, 1, 1, 2, first, 16, 0, log, sizeof log);
@@ -2102,14 +2130,16 @@ test_sds_concat_transport_and_conflict(void) {
 
 static int
 test_sds_annex_e_type34_tail(void) {
-    uint8_t cmce[64] = {0}, mle[128] = {0};
+    uint8_t cmce[96] = {0}, mle[128] = {0};
     int off = 0;
 
-    /* CPTI=0, SDTI=0, followed by one unknown length-delimited Type 3 IE. */
+    /* CPTI=1, SDTI=0, followed by one unknown length-delimited Type 3 IE. */
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, off, 5);
     off += 5;
-    pack_bits(cmce, 0, off, 2);
+    pack_bits(cmce, 1, off, 2);
     off += 2;
+    pack_bits(cmce, SDS_TEST_CALLING_SSI, off, 24);
+    off += 24;
     pack_bits(cmce, 0, off, 2);
     off += 2;
     pack_bits(cmce, 0xBEEF, off, 16);
@@ -2135,8 +2165,10 @@ test_sds_annex_e_type34_tail(void) {
     off = 0;
     pack_bits(cmce, TETRA_CMCE_D_SDS_DATA, off, 5);
     off += 5;
-    pack_bits(cmce, 0, off, 2);
+    pack_bits(cmce, 1, off, 2);
     off += 2;
+    pack_bits(cmce, SDS_TEST_CALLING_SSI, off, 24);
+    off += 24;
     pack_bits(cmce, 0, off, 2);
     off += 2;
     pack_bits(cmce, 0x1234, off, 16);
@@ -2380,7 +2412,7 @@ test_sds_control_characters(void) {
     }
     put(&w, 0, 1);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(bits, w.pos, &pdu) && strcmp(pdu.data.text.text, "A B C D") == 0;
+    int ok = tetra_sds_decode(bits, w.pos, &pdu) && strcmp(pdu.data.app.text.text, "A B C D") == 0;
 
     w = sds_writer(bits, sizeof bits, 7, 16 + 6 * 8);
     put(&w, 2, 8);
@@ -2393,10 +2425,10 @@ test_sds_control_characters(void) {
     put(&w, 'F', 8);
     put(&w, 0, 1);
     ok = ok && tetra_sds_decode(bits, w.pos, &pdu)
-         && strcmp(pdu.data.text.text, "E   \xc3\xa9"
-                                       "F")
+         && strcmp(pdu.data.app.text.text, "E   \xc3\xa9"
+                                           "F")
                 == 0
-         && text_is_safe_utf8(pdu.data.text.text);
+         && text_is_safe_utf8(pdu.data.app.text.text);
 
     /* GSM 7-bit "A", LF, "B" packed into three octets (table 29.34): 0x41, 0x85, 0x10. */
     w = sds_writer(bits, sizeof bits, 7, 16 + 24);
@@ -2406,7 +2438,7 @@ test_sds_control_characters(void) {
     put(&w, 0x85, 8);
     put(&w, 0x10, 8);
     put(&w, 0, 1);
-    ok = ok && tetra_sds_decode(bits, w.pos, &pdu) && strcmp(pdu.data.text.text, "A B") == 0;
+    ok = ok && tetra_sds_decode(bits, w.pos, &pdu) && strcmp(pdu.data.app.text.text, "A B") == 0;
     return ok;
 }
 
@@ -2422,14 +2454,14 @@ test_sds_unpaired_surrogates(void) {
     put(&w, 0xD83D, 16);
     put(&w, 0, 1);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(bits, w.pos, &pdu) && pdu.data.calling.ssi == 9 && pdu.data.text.unicode
-             && strcmp(pdu.data.text.text, "\xef\xbf\xbd"
-                                           "A\xef\xbf\xbd")
+    int ok = tetra_sds_decode(bits, w.pos, &pdu) && pdu.data.calling.ssi == 9 && pdu.data.app.text.unicode
+             && strcmp(pdu.data.app.text.text, "\xef\xbf\xbd"
+                                               "A\xef\xbf\xbd")
                     == 0;
     return ok;
 }
 
-/* Long Latin-1 text is cut at a character boundary, never inside a UTF-8 sequence. */
+/* Latin-1 text longer than the old 255-byte cut is kept whole: 150 characters of two UTF-8 bytes each. */
 static int
 test_sds_long_text_utf8_boundary(void) {
     uint8_t bits[2048];
@@ -2441,8 +2473,9 @@ test_sds_long_text_utf8_boundary(void) {
     }
     put(&w, 0, 1);
     tetra_sds_pdu pdu;
-    int ok = tetra_sds_decode(bits, w.pos, &pdu) && pdu.data.text.len == 254 && pdu.data.text.full
-             && text_is_safe_utf8(pdu.data.text.text) && strncmp(pdu.data.text.text, "\xc3\xa9\xc3\xa9", 4) == 0;
+    int ok = tetra_sds_decode(bits, w.pos, &pdu) && pdu.data.app.text.len == 300 && !pdu.data.app.text.full
+             && text_is_safe_utf8(pdu.data.app.text.text)
+             && strncmp(pdu.data.app.text.text, "\xc3\xa9\xc3\xa9", 4) == 0;
     return ok;
 }
 
@@ -2464,7 +2497,7 @@ dispatch_concat_part(dsd_state* state, dsd_opts* opts, uint8_t sequence, uint8_t
     }
     put(&w, octet, 8);
     put(&w, 0, 1);
-    tetra_test_mle_logged(bits, w.pos, 1, opts, state, log, log_size);
+    tetra_test_mle_to_ssi_logged(bits, w.pos, 1, SDS_TEST_ADDRESSED_SSI, opts, state, log, log_size);
 }
 
 /* Reassembly lives in each session's TETRA state: parts given to one session never complete a message in another, and

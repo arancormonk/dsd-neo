@@ -459,11 +459,13 @@ test_undecoded(void) {
         assert(strstr(notice_row(&s)->event_string, want) != NULL && notice_row(&s)->pos.valid == 0U);
     }
 
+    /* A reserved calling party type (table 14.43) has no address of known length: nothing after it, the report
+     * included, is read. */
     const ttb_block anon = sds_lip(0, 0, 0, 0, &whole);
     send_sds(&s, &anon, 0, 0);
-    assert(strstr(s.log, "short location report; Position: (calling party type reserved)") != NULL
-           && strstr(s.log, "22.5") == NULL);
-    assert(notice_row(&s)->pos.valid == 0U);
+    assert(strstr(s.log, "[TETRA SDS LIP]") == NULL && strstr(s.log, "22.5") == NULL);
+    assert(strstr(notice_row(&s)->event_string, "CALLING PARTY TYPE: 0 (reserved, not decoded);") != NULL
+           && notice_row(&s)->pos.valid == 0U);
     char lfile[512];
     read_lfile(&s, lfile, sizeof lfile);
     assert(lfile[0] == '\0');
@@ -524,8 +526,8 @@ test_concatenated(void) {
 
 /* A concatenated message's parts go from one sender to one party: part 2 of a report to ADDRESSED + 1 and part 1 of
  * another report to ADDRESSED, with the same sender and reference, assemble into nothing; the message completes from
- * its own parts to one party. Parts addressed by an event label alone name no party: their message's position is
- * refused (the notice still goes in). */
+ * its own parts to one party. Parts addressed by an event label alone name no party: two such messages cannot be told
+ * apart, so they are not assembled and nothing of them, position or notice, is published. */
 static void
 test_concatenated_one_recipient(void) {
     const ttb_block lip = lip_short(LAT_22_5, LON_45_0, 1, 10, 4);
@@ -553,8 +555,9 @@ test_concatenated_one_recipient(void) {
     send_sds_to(&s, TETRA_MAC_ADDR_EVENT_LABEL, 9u, &c, 0, 0);
     c = sds_concat_part(SENDER_SSI, 0, 6, 1, lip.bits, 40);
     send_sds_to(&s, TETRA_MAC_ADDR_EVENT_LABEL, 9u, &c, 0, 0);
-    assert(strstr(s.log, "short location report; Position: (recipient unknown)") != NULL);
-    assert(notice_row(&s)->pos.valid == 0U && feed_since(&s, 0, rec, 2) == 0);
+    assert(strstr(s.log, "ref=6 part=1/2 recipient unknown; not assembled\n") != NULL
+           && strstr(s.log, "TETRA SDS LIP") == NULL && strstr(s.log, "D-SDS-DATA") == NULL);
+    assert(feed_since(&s, 0, rec, 2) == 0);
     read_lfile(&s, lfile, sizeof lfile);
     assert(lfile[0] == '\0');
     session_close(&s);
@@ -748,6 +751,64 @@ test_mac_fragmented_report(void) {
     }
 }
 
+/* A short report relayed for another subscriber -- from behind a gateway (an external subscriber number, clause
+ * 14.8.20) or forwarded by a storing/forwarding entity under PID 140 (an SDS-TL forward address, clause 29.3.1) -- is
+ * that subscriber's position, not the calling party's: no record is made, since it would join the relay's track; the
+ * notice names the original source. */
+static void
+test_relayed_not_published(void) {
+    session s = session_open();
+    const ttb_block lip = lip_short(LAT_22_5, LON_45_0, 1, 10, 4);
+    ttb_block c = {0};
+    sds_head(&c, 1, SENDER_SSI, 0, 0, 8 + lip.n);
+    ttb_put(&c, 10, 8);
+    ttb_put_bits(&c, lip.bits, lip.n);
+    ttb_put(&c, 1, 1);    /* O-bit */
+    ttb_put(&c, 1, 1);    /* M-bit */
+    ttb_put(&c, 2, 4);    /* external subscriber number (table 14.86) */
+    ttb_put(&c, 8, 11);   /* two digits */
+    ttb_put(&c, 0x12, 8); /* "12" */
+    ttb_put(&c, 0, 1);    /* the last M-bit */
+    send_sds(&s, &c, 0, 0);
+    assert(strstr(s.log, "short location report; Position: (relayed)") != NULL && strstr(s.log, "22.5") == NULL);
+    assert(strstr(notice_row(&s)->event_string, "SDS SRC: 4242; EXT: 12; TGT: 257; LIP: short location report;") != NULL
+           && notice_row(&s)->pos.valid == 0U);
+    for (uint32_t sequence = 1; sequence <= 2u; sequence++) {
+        const int n = sequence == 1u ? 40 : lip.n - 40;
+        c = (ttb_block){0};
+        sds_head(&c, 1, SENDER_SSI, 0, 0, 8 + 16 + 32 + 24 + (sequence == 1u ? 8 : 0) + n);
+        ttb_put(&c, 140, 8);      /* protocol identifier: concatenated SDS with SDS-TL */
+        ttb_put(&c, 0, 4);        /* SDS-TL message type: SDS-TRANSFER */
+        ttb_put(&c, 0, 3);        /* delivery report request, service selection */
+        ttb_put(&c, 1, 1);        /* storage/forward control (table 29.14) */
+        ttb_put(&c, sequence, 8); /* message reference */
+        ttb_put(&c, 0, 5);        /* validity period */
+        ttb_put(&c, 1, 3);        /* forward address type: SSI (table 29.18) */
+        ttb_put(&c, 77, 24);      /* the original source */
+        ttb_put(&c, 0, 3);        /* concatenation control: transfer */
+        ttb_put(&c, 0, 1);        /* no reference extension */
+        ttb_put(&c, 6, 4);        /* concatenated message reference */
+        ttb_put(&c, 2, 8);        /* parts */
+        ttb_put(&c, sequence, 8);
+        if (sequence == 1u) {
+            ttb_put(&c, 10, 8); /* PID of the whole message */
+        }
+        ttb_put_bits(&c, lip.bits + (sequence == 1u ? 0 : 40), n);
+        ttb_put(&c, 0, 1); /* O-bit */
+        send_sds(&s, &c, 0, 0);
+    }
+    assert(strstr(s.log, "short location report; Position: (relayed)") != NULL && strstr(s.log, "22.5") == NULL);
+    assert(strstr(notice_row(&s)->event_string, "LIP: short location report; ORIG SRC: 77;") != NULL
+           && notice_row(&s)->pos.valid == 0U);
+    dsd_position_fix rec[2];
+    assert(feed_since(&s, 0, rec, 2) == 0);
+    char lfile[512];
+    read_lfile(&s, lfile, sizeof lfile);
+    assert(lfile[0] == '\0');
+    assert(dsd_event_staged_position(s.state, 0U)->rev == 0U);
+    session_close(&s);
+}
+
 int
 main(void) {
     test_direct_with_and_without_fcs();
@@ -761,6 +822,7 @@ main(void) {
     test_concatenated_first_part_pid();
     test_sender_network_labels();
     test_mac_fragmented_report();
+    test_relayed_not_published();
     DSD_FPRINTF(stdout, "TETRA_LIP: PASS\n");
     return 0;
 }

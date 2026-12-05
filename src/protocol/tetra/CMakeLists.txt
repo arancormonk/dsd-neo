@@ -15,6 +15,7 @@ target_sources(
         tetra_mle.c
         tetra_mm.c
         tetra_search.c
+        tetra_sds_charsets.c
         tetra_state.c
         tetra_trunk_sm.c
         tetra_ul.c
