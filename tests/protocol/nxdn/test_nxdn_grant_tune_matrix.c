@@ -997,24 +997,34 @@ type_c_freq(uint16_t ch) {
 }
 
 static void
-send_assignment(uint8_t message_type, uint16_t target, uint16_t channel) {
-    const nxdn_case c = {"", NXDN_MATRIX_TYPE_C, message_type, 1U, 2100U, target, channel, 0, 0, 0, 0, 0, 0, 0};
+send_call_assignment(uint8_t message_type, uint8_t call_type, uint16_t source, uint16_t target, uint16_t channel) {
+    const nxdn_case c = {"", NXDN_MATRIX_TYPE_C, message_type, call_type, source, target, channel, 0, 0, 0, 0, 0, 0, 0};
     uint8_t message[128];
     build_vcall_assgn(message, &c);
     NXDN_decode_VCALL_ASSGN(&g_opts, &g_state, message);
 }
 
-/* A checked VCALL of a confirmed transmission on the channel the receiver is on. */
 static void
-send_vcall(uint16_t source, uint16_t target) {
+send_assignment(uint8_t message_type, uint16_t target, uint16_t channel) {
+    send_call_assignment(message_type, 1U, 2100U, target, channel);
+}
+
+/* A checked VCALL of call type @p call_type of a confirmed transmission on the channel the receiver is on. */
+static void
+send_vcall_of_type(uint8_t call_type, uint16_t source, uint16_t target) {
     uint8_t bits[96];
     DSD_MEMSET(bits, 0, sizeof(bits));
     set_message_type(bits, 0x01U);
-    write_bits_u32(bits, 16U, 1U, 3U);
+    write_bits_u32(bits, 16U, call_type & 0x7U, 3U);
     write_bits_u32(bits, 24U, source, 16U);
     write_bits_u32(bits, 40U, target, 16U);
     g_state.nxdn_confirmed = 1;
     NXDN_Elements_Content_decode(&g_opts, &g_state, bits, sizeof(bits));
+}
+
+static void
+send_vcall(uint16_t source, uint16_t target) {
+    send_vcall_of_type(1U, source, target);
 }
 
 static void
@@ -1132,6 +1142,63 @@ nxdn_run_type_c_preemption_case(void) {
     send_assignment(0x05U, 1300U, 18U);
     rc |= nxdn_expect(g_tune_count == 3 && g_last_tune_freq == type_c_freq(18U), name, "after-cooldown",
                       "taken once the cooldown ran out");
+    return rc;
+}
+
+/* Hold holds a private call by either party, as the talkgroup policy does: while the receiver follows a live call of
+ * another group, a private assignment from the held radio takes it as one to the held radio does. A group call the held
+ * radio talks on is not the hold's. */
+static int
+nxdn_run_type_c_hold_private_either_party_case(void) {
+    static const char* const name = "type-c-hold-private-either-party";
+    int rc = 0;
+    for (int caller = 0; caller < 4; caller++) {
+        type_c_fixture();
+        at_seconds(6000.0 + (100.0 * caller));
+        send_assignment(0x04U, 1100U, 16U);
+        rc |= nxdn_expect(g_tune_count == 1, name, "follow", "first call followed");
+        at_seconds(6000.5 + (100.0 * caller));
+        voice_live();
+        g_state.tg_hold = 1001U;
+        if (caller >= 2) {
+            /* caller 3: the held radio has a row and the group none, so the Type-C source fallback judges the group
+               by the radio's row. The hold takeover still goes by the call's parties, as the audio gate judges the
+               call: a takeover there would land on a call the gate mutes. */
+            if (caller == 3) {
+                policy_row(1001U, 0, 0);
+            }
+            send_call_assignment(0x04U, 1U, 1001U, 1200U, 17U);
+            rc |= nxdn_expect(g_tune_count == 1, name, caller == 3 ? "group-talker-source-row" : "group-talker",
+                              "a group call the held radio talks on is refused");
+        } else {
+            send_call_assignment(0x04U, 4U, caller ? 1001U : 2002U, caller ? 2002U : 1001U, 17U);
+            rc |= nxdn_expect(g_tune_count == 2 && g_last_tune_freq == type_c_freq(17U), name,
+                              caller ? "caller" : "callee", "the held radio's private call takes the receiver");
+        }
+        g_state.tg_hold = 0U;
+    }
+    return rc;
+}
+
+/* The followed call is judged by the same rule: a receiver on a private call of the held radio (its caller) stays there
+ * when another call of that radio is assigned, as it does on a call to the held radio. */
+static int
+nxdn_run_type_c_hold_keeps_held_private_call_case(void) {
+    static const char* const name = "type-c-hold-keeps-held-private-call";
+    int rc = 0;
+    for (int caller = 0; caller < 2; caller++) {
+        type_c_fixture();
+        at_seconds(6500.0 + (100.0 * caller));
+        send_call_assignment(0x04U, 4U, caller ? 1001U : 2002U, caller ? 2002U : 1001U, 16U);
+        rc |= nxdn_expect(g_tune_count == 1, name, "follow", "private call followed");
+        at_seconds(6500.5 + (100.0 * caller));
+        voice_live();
+        g_state.tg_hold = 1001U;
+        send_call_assignment(0x04U, 4U, 3003U, 1001U, 17U);
+        rc |= nxdn_expect(g_tune_count == 1, name, caller ? "caller" : "callee",
+                          "the receiver stays on the held radio's call");
+        g_state.tg_hold = 0U;
+    }
     return rc;
 }
 
@@ -2297,6 +2364,63 @@ static int
 nxdn_run_unnamed_followed_call_fades_case(void) {
     return nxdn_run_unnamed_followed_call_fades_variant(0) | nxdn_run_unnamed_followed_call_fades_variant(1);
 }
+
+/* Type-D admission judges a busy message by its target alone, and a Type-D held call without its source (INFO3 may
+ * misname the talker): a private call whose VCALL names the held radio as its source is not the hold's, so a busy
+ * message for the held radio on another repeater takes the receiver from it. */
+static int
+nxdn_run_type_d_hold_ignores_held_call_source_case(void) {
+    static const char* const name = "type-d-hold-ignores-held-call-source";
+    const nxdn_case held = type_d_fixture(1U, 1400U);
+    int rc = 0;
+    at_seconds(9600.0);
+    g_state.last_vc_sync_time = dsd_decode_time() - 4;
+    nxdn_run_case_decode(&held);
+    at_seconds(9600.2);
+    voice_live();
+    send_vcall_of_type(4U, 1700U, 1400U);
+    const uint32_t source = g_state.nxdn_call.source;
+    rc |= nxdn_expect(g_tune_count == 1 && g_state.nxdn_call.valid == 1U && g_state.nxdn_call.private_call == 1U
+                          && g_state.nxdn_call.type_d == 1U && source != 0U && source != 1400U,
+                      name, "named", "the held private call has its VCALL source");
+    g_state.tg_hold = source;
+    nxdn_case other = held;
+    other.scch_rep1 = 7U;
+    other.scch_id = (uint16_t)source;
+    at_seconds(9600.4);
+    voice_live();
+    nxdn_run_case_decode(&other);
+    rc |= nxdn_expect(g_tune_count == 2 && g_last_tune_freq == 938512500L, name, "hold",
+                      "the held call's source is not the hold's: the held radio's call takes the receiver");
+    g_state.tg_hold = 0U;
+    return rc;
+}
+
+/* A duplicate assignment of the held call heard on a voice channel is that call's assignment: it is published as an
+ * assignment, whichever party of a private call the hold names. */
+static int
+nxdn_run_type_c_held_private_duplicate_case(void) {
+    static const char* const name = "type-c-held-private-duplicate";
+    int rc = 0;
+    for (int caller = 0; caller < 2; caller++) {
+        type_c_fixture();
+        at_seconds(6800.0 + (100.0 * caller));
+        send_assignment(0x04U, 1100U, 16U);
+        at_seconds(6800.5 + (100.0 * caller));
+        voice_live();
+        g_state.tg_hold = caller ? 1001U : 2002U;
+        send_call_assignment(0x05U, 4U, 1001U, 2002U, 17U);
+        dsd_recent_activity_snapshot snap;
+        DSD_MEMSET(&snap, 0, sizeof(snap));
+        (void)dsd_recent_activity_copy_snapshot(&g_state, &snap);
+        const dsd_call_observation* row = &snap.entries[0].observation;
+        rc |= nxdn_expect(row->ota_target_id == 2002U && row->ota_source_id == 1001U, name,
+                          caller ? "caller" : "callee", "the held call's duplicate is published as its assignment");
+        g_state.tg_hold = 0U;
+    }
+    return rc;
+}
+
 #endif
 
 /* A resident Type-D call heard without a grant tune (the receiver parked on its repeater) ends with its DISC: the next,
@@ -3296,6 +3420,8 @@ main(void) {
     rc |= nxdn_run_refused_duplicate_keeps_tuned_case();
     rc |= nxdn_run_duplicate_after_hangtime_follows_case();
     rc |= nxdn_run_type_c_preemption_case();
+    rc |= nxdn_run_type_c_hold_private_either_party_case();
+    rc |= nxdn_run_type_c_hold_keeps_held_private_call_case();
     rc |= nxdn_run_follow_from_control_channel_is_no_takeover_case();
     rc |= nxdn_run_held_call_reconciled_case();
     rc |= nxdn_run_same_carrier_new_call_case();
@@ -3330,6 +3456,8 @@ main(void) {
     rc |= nxdn_run_unnamed_followed_call_fades_case();
     rc |= nxdn_run_type_c_group_preempts_same_number_private_case();
     rc |= nxdn_run_type_d_info3_new_source_keeps_held_call_case();
+    rc |= nxdn_run_type_d_hold_ignores_held_call_source_case();
+    rc |= nxdn_run_type_c_held_private_duplicate_case();
     rc |= nxdn_run_type_d_abandoned_grant_case();
     rc |= nxdn_run_type_d_abandoned_grant_fade_case();
     rc |= nxdn_run_type_d_refollow_during_fade_case();

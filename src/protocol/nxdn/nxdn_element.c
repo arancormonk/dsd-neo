@@ -2027,19 +2027,31 @@ nxdn_current_identity(const dsd_opts* opts, dsd_state* state, long int rx) {
     return id;
 }
 
-/* A candidate of the held talkgroup (Hold) takes the receiver from a call that is not of it, a call whose identity is
- * not known included. */
-static int
-nxdn_hold_takes_over(const dsd_state* state, const dsd_nxdn_call_identity* cur, int hold_matches) {
-    return hold_matches && !(cur && cur->target == state->tg_hold);
-}
-
 /* The source the held call's policy is judged with: a Type-D call's none, as Type-D admission judges a busy message by
  * its target alone (nxdn_scch_apply_busy_tune()): its source comes from INFO3 updates, which may misname the talker and
  * so never reach policy, group or private. */
 static uint32_t
 nxdn_held_policy_source(const dsd_nxdn_call_identity* cur) {
     return cur->type_d ? 0U : cur->source;
+}
+
+/* Whether the held call is of the Hold, by its own parties (dsd_tg_policy_hold_matches()): a Type-C private call by
+ * either party, any other call by its target; a Type-D call by its target alone (its source comes from INFO3). Not by
+ * the Type-C source fallback: the audio gate judges a call by its parties, so a takeover for a call matched only by
+ * its source's row would land on a call the gate mutes. */
+static int
+nxdn_held_call_matches_hold(const dsd_state* state, const dsd_nxdn_call_identity* cur) {
+    if (cur->type_d) {
+        return dsd_tg_policy_hold_matches(state->tg_hold, 0, 0U, cur->target);
+    }
+    return dsd_tg_policy_hold_matches(state->tg_hold, cur->private_call, cur->source, cur->target);
+}
+
+/* A candidate of the Hold takes the receiver from a call that is not of it, a call whose identity is not known
+ * included. */
+static int
+nxdn_hold_takes_over(const dsd_state* state, const dsd_nxdn_call_identity* cur, int hold_matches) {
+    return hold_matches && !(cur && nxdn_held_call_matches_hold(state, cur));
 }
 
 /* A preempting candidate takes the receiver from the held call it outranks (dsd_tg_policy_should_preempt()), judged
@@ -2267,6 +2279,19 @@ nxdn_vcall_assgn_print(const dsd_state* state, const struct nxdn_vcall_assgn_inf
     }
 }
 
+static int
+nxdn_vcall_assgn_is_data(const struct nxdn_vcall_assgn_info* info) {
+    return (info->message_type == 0x0DU || info->message_type == 0x0EU) ? 1 : 0;
+}
+
+/* Whether the assignment is of the Hold, by its own parties as the audio gate judges its call: a private call by either
+ * party, a group call by its talkgroup (nxdn_held_call_matches_hold()). */
+static int
+nxdn_vcall_assgn_matches_hold(const dsd_state* state, const struct nxdn_vcall_assgn_info* info) {
+    return dsd_tg_policy_hold_matches(state->tg_hold, info->kind == DSD_CALL_KIND_PRIVATE_VOICE, info->source_unit_id,
+                                      info->destination_id);
+}
+
 /* A duplicate assignment heard past the hangtime of the call the receiver is on reads as an assignment; whether it is
  * followed is admission's to say (nxdn_vcall_assgn_admit()): the receiver stays tuned until a tune leaves. */
 static void
@@ -2277,8 +2302,8 @@ nxdn_vcall_assgn_adjust_duplicate(const dsd_opts* opts, const dsd_state* state, 
         info->message_type = 0x04U;
         info->dup_after_hangtime = 1U;
     }
-    if (info->message_type == 0x05U && opts->trunk_is_tuned == 1 && opts->trunk_enable == 1 && state->tg_hold != 0
-        && state->tg_hold == info->destination_id) {
+    if (info->message_type == 0x05U && opts->trunk_is_tuned == 1 && opts->trunk_enable == 1
+        && nxdn_vcall_assgn_matches_hold(state, info)) {
         info->message_type = 0x04U;
     }
 }
@@ -2467,11 +2492,12 @@ nxdn_vcall_assgn_apply_tune(dsd_opts* opts, dsd_state* state, const struct nxdn_
                             time_t now) {
     const int is_private_call = (info->kind == DSD_CALL_KIND_PRIVATE_VOICE) ? 1 : 0;
     nxdn_vcall_assgn_print_labels(state, info, is_private_call);
-    const int data_call = (info->message_type == 0x0DU || info->message_type == 0x0EU) ? 1 : 0;
-    const int hold_matches = (state->tg_hold != 0 && state->tg_hold == info->destination_id) ? 1 : 0;
+    const int data_call = nxdn_vcall_assgn_is_data(info);
     dsd_tg_policy_decision policy_decision;
     const int policy_allowed = nxdn_policy_tune_allowed(opts, state, info->destination_id, info->source_unit_id,
                                                         is_private_call, data_call, 1, &policy_decision);
+    // Hold by the call's own parties: either party of a private call, a group by its talkgroup.
+    const int hold_matches = nxdn_vcall_assgn_matches_hold(state, info);
     const nxdn_admit admit =
         nxdn_vcall_assgn_admit(opts, state, info, &policy_decision, policy_allowed, hold_matches, freq, now);
     if (admit == NXDN_ADMIT_FOLLOW || admit == NXDN_ADMIT_PREEMPT) {

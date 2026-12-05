@@ -151,6 +151,24 @@ typedef struct {
 int dsd_tg_policy_decision_only_radio_blocks(const dsd_tg_policy_decision* decision);
 
 /**
+ * @brief Whether Hold @p hold (dsd_state::tg_hold) matches a call: a private call by either party (@p source or
+ * @p target), any other call by its target alone.
+ *
+ * The matching rule of the policy evaluators (dsd_tg_policy_decision::tg_hold_match). A path that judges a call
+ * without a policy decision (a mixer's slot choice, a trunking hop or release) uses this, so it agrees with them: a
+ * private call from the held radio is held, a group call the held radio talks on is not. The NXDN Type-C source
+ * fallback (dsd_tg_policy_evaluate_group_source_fallback()) is the evaluators' own and not part of this rule. 0 for
+ * hold 0. IDs are compared at full width, so an ID wider than 32 bits never matches.
+ */
+static inline int
+dsd_tg_policy_hold_matches(uint32_t hold, int private_call, uint64_t source, uint64_t target) {
+    if (hold == 0U) {
+        return 0;
+    }
+    return target == (uint64_t)hold || (private_call && source == (uint64_t)hold);
+}
+
+/**
  * @brief Whether the radio list's policy blocks radio @p radio_id (its winning row's mode is B/DE).
  *
  * 0 for radio 0 (unknown), without radio policy, or when no policy row blocks it. For a call whose target is unknown

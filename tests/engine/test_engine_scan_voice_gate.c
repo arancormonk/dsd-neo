@@ -2307,6 +2307,28 @@ test_policy_table_rows(void) {
               dsd_scan_activity_policy_allows(o, st, p, &anon_src) == 0);
         g_blocked_radio = 0U;
         CHECK("numeric: anonymous from another source holds", dsd_scan_activity_policy_allows(o, st, p, &anon_src));
+        /* A private call whose callee is not known yet, from the held radio, is the Hold's (the policy holds a private
+           call by either party, and the audio gate plays it): it holds, unless the radio list blocks the radio. A group
+           call from that radio, or a private call from another, holds nothing. */
+        dsd_trunk_scan_activity_identity caller_only =
+            policy_identity(DSD_SCAN_ACTIVITY_KNOWN_DATA | DSD_SCAN_ACTIVITY_KNOWN_ENCRYPTED
+                                | DSD_SCAN_ACTIVITY_KNOWN_SOURCE | DSD_SCAN_ACTIVITY_KNOWN_PARTY,
+                            0U, 777U, 1U, 0U, 0U);
+        st->tg_hold = 777U;
+        CHECK("numeric: the held caller's private call with no callee holds",
+              dsd_scan_activity_policy_allows(o, st, p, &caller_only) == 1);
+        g_blocked_radio = 777U;
+        CHECK("numeric: ... unless the radio list blocks it",
+              dsd_scan_activity_policy_allows(o, st, p, &caller_only) == 0);
+        g_blocked_radio = 0U;
+        dsd_trunk_scan_activity_identity group_from_held = caller_only;
+        group_from_held.is_private = 0U;
+        CHECK("numeric: a group call of no target from the held radio holds nothing",
+              dsd_scan_activity_policy_allows(o, st, p, &group_from_held) == 0);
+        st->tg_hold = 778U;
+        CHECK("numeric: another radio's private call with no callee holds nothing under a Hold",
+              dsd_scan_activity_policy_allows(o, st, p, &caller_only) == 0);
+        st->tg_hold = 0U;
         dsd_trunk_scan_activity_identity call = policy_identity(known_ids, 100U, 200U, 0U, 0U, 0U);
         CHECK("numeric: a known target of unknown party holds", dsd_scan_activity_policy_allows(o, st, p, &call));
         o->trunk_use_allow_list = 1;

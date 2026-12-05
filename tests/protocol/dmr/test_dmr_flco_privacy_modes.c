@@ -4239,6 +4239,56 @@ test_completed_slco_xpt_hold_does_not_start_cc_hunt(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* A held radio is on a slot when it is either party of the slot's private call; a group call it talks on is not the
+   hold's (the talkgroup policy's rule). Capacity Plus (rest channel) and XPT (free channel) hop only when the hold is
+   on neither slot. Slot 2 always carries an unrelated group call. */
+static int
+slco_hold_hops(int xpt, dsd_call_kind kind, uint64_t target, uint64_t source, uint32_t hold) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    uint8_t slco[36] = {0};
+    opts->trunk_enable = opts->frame_dmr = 1;
+    opts->trunk_is_tuned = 1;
+    state->tg_hold = hold;
+    state->dmrburstL = state->dmrburstR = 16;
+    state->trunk_cc_freq = 851000000L;
+    state->trunk_chan_map[4] = 851250000L;  // Capacity Plus rest LSN 4
+    state->trunk_chan_map[11] = 852000000L; // XPT free LCN 6 (LSN 11)
+    dmr_sm_init(opts, state);
+    seed_voice_call(state, 0U, kind, target, source);
+    seed_voice_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 22U, 202U);
+    s_tune_to_cc_calls = 0;
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){.tune_to_cc_request = capture_tune_to_cc});
+    if (xpt) {
+        write_bits_u64(slco, 0U, 0x8U, 4U);
+        write_bits_u64(slco, 12U, 6U, 4U);
+    } else {
+        write_bits_u64(slco, 0U, 0xFU, 4U);
+        write_bits_u64(slco, 4U, 0x10U, 8U); // Motorola: Capacity Plus
+        write_bits_u64(slco, 16U, 4U, 4U);
+        write_bits_u64(slco, 22U, 5U, 3U);
+    }
+    run_completed_slco(opts, state, slco);
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){0});
+    const int hops = s_tune_to_cc_calls;
+    dsd_state_ext_free_all(state);
+    free(state);
+    free(opts);
+    return hops;
+}
+
+static void
+test_completed_slco_hold_on_slot_by_either_private_party(void) {
+    for (int xpt = 0; xpt <= 1; xpt++) {
+        assert(slco_hold_hops(xpt, DSD_CALL_KIND_PRIVATE_VOICE, 2002U, 1001U, 1001U) == 0); // caller held
+        assert(slco_hold_hops(xpt, DSD_CALL_KIND_PRIVATE_VOICE, 2002U, 1001U, 2002U) == 0); // callee held
+        assert(slco_hold_hops(xpt, DSD_CALL_KIND_GROUP_VOICE, 11U, 1001U, 11U) == 0);       // group held
+        assert(slco_hold_hops(xpt, DSD_CALL_KIND_GROUP_VOICE, 11U, 1001U, 1001U) == 1);     // a group's talker held
+        assert(slco_hold_hops(xpt, DSD_CALL_KIND_PRIVATE_VOICE, 2002U, 1001U, 3003U) == 1); // neither party held
+    }
+}
+
 // The XPT SLCO's free value is a repeater (LCN): a Hold hop goes to its first slot, LSN 2n - 1, in the LSN-keyed map;
 // LCN 0 names no free channel (map[0] is no destination).
 static void
@@ -4663,6 +4713,7 @@ main(void) {
     test_completed_slco_capacity_plus_hold_ignored_on_tier3();
     test_completed_slco_capacity_plus_rest_field_zero_names_no_channel();
     test_completed_slco_xpt_hold_does_not_start_cc_hunt();
+    test_completed_slco_hold_on_slot_by_either_private_party();
     test_slco_xpt_free_lcn_hint();
     test_completed_slco_capacity_plus_hold_needs_a_mapped_rest();
     test_completed_slco_capacity_plus_hold_on_the_rest_keeps_it();

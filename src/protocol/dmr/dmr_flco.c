@@ -31,6 +31,7 @@
 #include <dsd-neo/core/source_alias.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/fec/block_codes.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
@@ -2653,6 +2654,8 @@ dmr_slco_cap_plus_busy(const dsd_state* state) {
            && (state->dmrburstR == 16 || state->dmrburstR == 0 || state->dmrburstR == 1 || state->dmrburstR == 2);
 }
 
+/* Whether no slot's active call is the hold's, judged as the talkgroup policy judges it: a private call by either
+   party, a group call by its talkgroup. */
 static int
 dmr_slco_tg_hold_not_on_slot(const dsd_state* state) {
     for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
@@ -2661,7 +2664,8 @@ dmr_slco_tg_hold_not_on_slot(const dsd_state* state) {
             continue;
         }
         const uint64_t target = call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
-        if (target == (uint64_t)state->tg_hold) {
+        if (dsd_tg_policy_hold_matches(state->tg_hold, call.kind == DSD_CALL_KIND_PRIVATE_VOICE, call.ota_source_id,
+                                       target)) {
             return 0;
         }
     }

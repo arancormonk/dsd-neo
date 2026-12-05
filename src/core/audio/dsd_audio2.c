@@ -19,6 +19,7 @@
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/dsp/speech_agc.h>
 #include <dsd-neo/runtime/udp_audio_hooks.h>
@@ -446,16 +447,25 @@ dsd_dmr_ss3_init_enc_flags(const dsd_opts* opts, const dsd_state* state, int* en
     *encR = dmr_slot_mixer_muted(state, 1);
 }
 
-// The slot (0 or 1) a talkgroup hold names, or -1: slot 1 when both slots carry the held talkgroup.
+// Whether the hold matches slot @p slot's call, as the talkgroup policy matches it: a private call by either party, any
+// other call by @p tg, the target the mix gates the slot on.
 static int
-dsd_dmr_held_slot(const dsd_state* state, unsigned long TGL, unsigned long TGR) {
-    if (state->tg_hold == 0) {
-        return -1;
+dsd_dmr_slot_holds(const dsd_state* state, uint8_t slot, unsigned long tg) {
+    dsd_call_snapshot call;
+    if (dsd_call_state_get(state, slot, &call) > 0 && call.phase == DSD_CALL_PHASE_ACTIVE
+        && call.kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+        return dsd_tg_policy_hold_matches(state->tg_hold, 1, call.ota_source_id, call.ota_target_id);
     }
-    if (state->tg_hold == TGL) {
+    return dsd_tg_policy_hold_matches(state->tg_hold, 0, 0U, tg);
+}
+
+// The slot (0 or 1) a hold names, or -1: slot 1 when both slots carry the held call.
+static int
+dsd_dmr_held_slot(int held_left, int held_right) {
+    if (held_left) {
         return 0;
     }
-    return (state->tg_hold == TGR) ? 1 : -1;
+    return held_right ? 1 : -1;
 }
 
 // The slot preference a mix applies (issue #657): the slot a hold names, else the user's preference, where 2 and
@@ -469,16 +479,22 @@ dsd_tdma_effective_slot_preference(const dsd_opts* opts, int held_slot) {
     return (opts->slot_preference == 0 || opts->slot_preference == 1) ? opts->slot_preference : 2;
 }
 
-// A hold mutes the slots not carrying the held talkgroup and unmutes the one that does; returns the preference the
-// mix applies. The slot switches are applied after the hold, so a held call on a switched-off slot stays silent.
+// A hold mutes the slots not carrying the held call (dsd_dmr_slot_holds()) and leaves the one that does with the mute it
+// came in with; returns the preference the mix applies. The slot switches are applied after the hold, so a held call on
+// a switched-off slot stays silent.
 DSD_AUDIO2_INTERNAL int
 dsd_dmr_apply_tg_hold_ss3(const dsd_opts* opts, const dsd_state* state, unsigned long TGL, unsigned long TGR, int* encL,
                           int* encR) {
-    const int held_slot = dsd_dmr_held_slot(state, TGL, TGR);
-    if (state->tg_hold != 0 && state->tg_hold != TGL) {
+    if (state->tg_hold == 0) {
+        return dsd_tdma_effective_slot_preference(opts, -1);
+    }
+    const int held_left = dsd_dmr_slot_holds(state, 0U, TGL);
+    const int held_right = dsd_dmr_slot_holds(state, 1U, TGR);
+    const int held_slot = dsd_dmr_held_slot(held_left, held_right);
+    if (!held_left) {
         *encL = 1;
     }
-    if (state->tg_hold != 0 && state->tg_hold != TGR) {
+    if (!held_right) {
         *encR = 1;
     }
     // A hold selects a talkgroup without overriding the frame's crypto verdict.

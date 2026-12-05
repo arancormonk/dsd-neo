@@ -4639,6 +4639,21 @@ suite runs under this compiler.
   final blocks stay in force: session avoid, call skip and encryption lockout (the source's own too), and a Hold on
   either the target or the source matches. NXDN's grant, held-call and preemption paths all take it
   (`nxdn_policy_tune_allowed()`). Tests: `NXDN_GRANT_POLICY` (`test_fallback_keeps_target_final_blocks`).
+- Invariant (Hold matching, `dsd_tg_policy_hold_matches()` in `<dsd-neo/core/talkgroup_policy.h>`): the one rule for
+  whether `dsd_state::tg_hold` matches a call. A private call matches by either party, its caller or its callee; any
+  other call by its target alone, so a group call the held radio talks on never matches. The evaluators set
+  `tg_hold_match` by it, and every path that judges a call without a decision uses it: the DMR mix's slot mutes and
+  preferred slot (`dsd_dmr_slot_holds()`, from each slot's active call; a matching slot keeps the mute it came in with,
+  and the slot switches still mute last), the Capacity Plus rest-channel and XPT free-channel Hold hops
+  (`dmr_slco_tg_hold_not_on_slot()`), the forced P_CLEAR (`dmr_cspdu_pf0_p_clear_from_hold()`, the clearing slot's own
+  call) and the scan Hold check (`dsd_scan_tg_hold_call_active()`). The NXDN Type-C source fallback is the evaluators'
+  own: NXDN Type-C admission and its held call take the policy decision's `tg_hold_match`. Type-D admission matches a
+  busy message by its target alone (it names no source). Tests:
+  `CORE_AUDIO2_HELPERS` (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
+  (`test_completed_slco_hold_on_slot_by_either_private_party`), `DMR_GRANT_POLICY`
+  (`test_p_clear_hold_matches_private_call_by_either_party`), `NXDN_GRANT_TUNE_MATRIX`
+  (`type-c-hold-private-either-party`, `type-c-hold-keeps-held-private-call`, and on the real call state
+  `type-c-held-private-duplicate`, `type-d-hold-ignores-held-call-source`).
 - Invariant (preemption bookkeeping, `dsd_tg_policy_should_preempt()`): the active-call records are what a protocol
   describes, not a history. Right before asking, a protocol calls `dsd_tg_policy_describe_followed_call()` for each
   call it holds, with the time it began following that call (dwell runs from it; a matching record keeps its start and
@@ -15019,7 +15034,12 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     alone.
   - Ledger: `nxdn_preempts()` describes the held call (`dsd_tg_policy_describe_followed_call()`, start `follow_m`; a
     Type-D one by its target alone) before `dsd_tg_policy_should_preempt()`, with the candidate's route
-    `requires_tuner_retune`; a held call whose identity is not known is never preempted, only displaced by Hold. An
+    `requires_tuner_retune`; a held call whose identity is not known is never preempted, only displaced by Hold. Hold
+    displaces a held call that is not of it: a Type-C candidate matches by its policy decision's `tg_hold_match` (a
+    private call by either party, a group by its talkgroup or its source fallback), a Type-D busy message by its target,
+    and the held call is judged as its admission was (`nxdn_held_call_matches_hold()`), so a receiver on a private call
+    of the held radio stays for another call of that radio; a duplicate assignment matching Hold reads as an
+    assignment (`nxdn_vcall_assgn_matches_hold()`). An
     accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
     ledger, so a call left there (the engine's hangtime return) does not read as a takeover; a preemption commits its
     cooldown (`dsd_tg_policy_commit_preemption()`); a Type-D busy message repeated past the voice window for the call
@@ -16315,7 +16335,8 @@ Private per-protocol modules worth knowing about:
   hangtime. Otherwise it prints "not for the followed call" ("no followed call" when nothing is followed) and changes
   nothing: no burst hint, activity, force latch or release. Applied, it clears its own slot's burst hint and the
   machine's voice flag for that slot only, so a busy companion slot keeps the carrier, zero hangtime included, unless
-  the clear is forced: a clear whose slot's call matches TG Hold (`dmr_cspdu_pf0_p_clear_from_hold()`, reasons 4 and
+  the clear is forced: a clear whose slot's own call matches TG Hold (`dsd_tg_policy_hold_matches()`: a private call by
+  either party; `dmr_cspdu_pf0_p_clear_from_hold()`, reasons 4 and
   5) overrides the busy companion and returns to the control channel. Its slot release (`dmr_sm_release_slot()`, run
   before a forced return too, so a return the tuner defers or refuses leaves the slot retired,
   `test_p_clear_deferred_return_retires_the_slot()`) also retires what would name a later transmission on that slot:
