@@ -200,8 +200,8 @@ requirement for passive-receiver user interfaces. A failed standard CRC can also
 [Motorola's private-CRC patent](https://patents.google.com/patent/US8914699B2/en) and
 [independent RAS documentation](https://cwh050.mywikis.wiki/wiki/Restricted_Access_to_System) explain why
 suspected RAS is marked `[RAS]` -- unverified, neither asserted to be corrupted nor authenticated -- rather
-than as a failed check. On a RAS system the bursts whose check RAS keys (CSBK, MBC and data headers, link control)
-fail the standard check, so marking them as failures would leave the marker no signal (discussion #602). A data
+than as a failed check. On a RAS system the bursts whose check RAS keys (CSBK, link control and data headers; MBC headers by one other
+decoder's reading) fail the standard check, so marking them as failures would leave the marker no signal (discussion #602). A data
 packet's own CRC32 behind such headers can still match, as it does in the captured MNIS packet; the decoder recomputes
 it for every packet. `DMR_EVENT_CRC` pins the one position taken from a packet whose CRC32 matched, an MNIS LRRP report
 admitted anonymous under a strict header sequence and document layout, and every case around it that stays withheld
