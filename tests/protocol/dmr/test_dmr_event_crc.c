@@ -263,7 +263,8 @@ send_confirmed_block(dsd_opts* opts, dsd_state* state, uint8_t dbsn, const uint8
 // A confirmed packet of `blocks` blocks behind a clean header; crc9_ok/ras say how each block arrives.
 static void
 send_confirmed(dsd_opts* opts, dsd_state* state, int blocks, const int* crc9_ok, const int* ras) {
-    uint8_t hdr[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, (uint8_t)(0x80U | (unsigned)blocks), 0, 0, 0};
+    // FSN 1000: a confirmed packet that is a whole message (TS 102 361-1 table 9.38); FSN 0 would be a first fragment.
+    uint8_t hdr[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, (uint8_t)(0x80U | (unsigned)blocks), 0x08, 0, 0};
     uint8_t payload[30] = {0x11, 0x22, 0x33};
     assert(blocks >= 1 && blocks <= 3);
     crc32(payload, (size_t)blocks * 10U);
@@ -1372,7 +1373,8 @@ test_confirmed_127_blocks(dsd_opts* opts, dsd_state* state) {
     assert(payload);
     payload[0] = 0x11;
     crc32_long(payload, (size_t)kBlocks * 10U);
-    uint8_t hdr[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, (uint8_t)(0x80U | kBlocks), 0, 0, 0};
+    // FSN 1000: a confirmed whole message (TS 102 361-1 table 9.38), so the packet is decoded and published.
+    uint8_t hdr[12] = {0x03, 0x50, 0, 0, 42, 0, 0, 24, (uint8_t)(0x80U | kBlocks), 0x08, 0, 0};
     int rc = 0;
     opts->event_out_file[0] = '\0';
     opts->dmr_crc_relaxed_default = 0;
@@ -1558,6 +1560,9 @@ send_mnis_ras_case(dsd_opts* opts, dsd_state* state, const mnis_ras_case* c) {
     const uint8_t enc[12] = {0x3F, 0x10, 0x11, 0x2A, 0, 0, 0x11, 0x22, 0x33, 0x44, 0, 0};
     if (c->std_byte0 >= 0) {
         hdr[0] = (uint8_t)c->std_byte0;
+    }
+    if ((hdr[0] & 0x0FU) == 0x03U) {
+        hdr[9] = 0x08U; // a confirmed whole message is the single fragment 1000 (TS 102 361-1 table 9.38)
     }
     if (c->std_byte1 >= 0) {
         hdr[1] = (uint8_t)c->std_byte1;
@@ -2046,7 +2051,8 @@ send_confirmed_mnis(dsd_opts* opts, dsd_state* state, int std_how, int ras_block
     DSD_MEMCPY(span, pdu + 3, 42U); // octets 3-44
     crc32(span, sizeof span);
     DSD_MEMCPY(pdu + 46, span + 42, 4U);
-    const uint8_t hdr[12] = {0x03, 0x9D, 0, 0, 0x64, 0, 0x04, 0x42, 0x85, 0, 0, 0};
+    // FSN 1000: a confirmed whole message (TS 102 361-1 table 9.38).
+    const uint8_t hdr[12] = {0x03, 0x9D, 0, 0, 0x64, 0, 0x04, 0x42, 0x85, 0x08, 0, 0};
     uint8_t ext[12] = {0};
     DSD_MEMCPY(ext, pdu, 10U);
     const uint64_t before = state->event_history_s[0].push_seq;

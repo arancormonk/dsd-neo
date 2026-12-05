@@ -587,6 +587,9 @@ test_reset_blocks_restores_integer_defaults(void) {
     state.data_header_bit_padding[1] = 15U;
     state.data_dbsn_have[0] = 1;
     state.data_dbsn_expected[0] = 9;
+    state.data_retry[1] = 1;
+    state.data_fragment[0] = 1;
+    state.data_header_fsn[1] = 9;
 
     dmr_reset_blocks(&opts, &state);
 
@@ -602,6 +605,9 @@ test_reset_blocks_restores_integer_defaults(void) {
     assert(state.data_header_bit_padding[1] == 0U);
     assert(state.data_dbsn_have[0] == 0);
     assert(state.data_dbsn_expected[0] == 0);
+    assert(state.data_retry[1] == 0);
+    assert(state.data_fragment[0] == 0);
+    assert(state.data_header_fsn[1] == 0);
 }
 
 static void

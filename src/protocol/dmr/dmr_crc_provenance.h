@@ -40,6 +40,16 @@ void dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, 
                             uint8_t crc_flags, uint32_t IrrecoverableErrors);
 
 /*
+ * 1 while a confirmed data packet's first try owns lane @p slot and the data block now on it (data type @p databurst)
+ * may join it: its header armed the assembler (data_header_valid, which an MBC header also sets), in confirmed mode,
+ * with its DBSN positions tracked (data_dbsn_have), and the block passes every check the assembler admits it by
+ * (dmr_block_joins_packet(): same reception, sender kind and air slot; the slot's next burst with the header's colour
+ * code; no announced proprietary header still pending; the packet's data type). Only then does a block's DBSN position
+ * mean anything, for the sequence check and for the rate-3/4 candidate choice alike.
+ */
+int dmr_confirmed_packet_armed(const dsd_state* state, uint8_t slot, uint8_t databurst);
+
+/*
  * The P_CLEAR the encryption lockout synthesizes to release the voice channel: dmr_cspdu() handles it as a checked CSBK
  * (FID 0xFF), so the release runs as a received one's would, but nothing in it was received, and it names nothing in
  * the received identity record (dsd_state::rx_id).
