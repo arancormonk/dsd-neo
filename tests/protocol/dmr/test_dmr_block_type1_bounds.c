@@ -42,11 +42,15 @@ seed_incomplete_pdu(dsd_state* state, uint16_t byte_ctr) {
     state->data_header_valid[0] = 1;
     // The reception the header was heard on, which its blocks must share (issue #800).
     dsd_position_origin_capture(NULL, state, &state->dmr_data_origin[0]);
+    // The packet's last burst was the slot's previous one, a TDMA frame (288 symbols) before the block below: only
+    // the slot's next burst joins a packet (dsd_state::dmr_data_clock).
+    state->dmr_data_clock[0] = state->symbol_clock - 288U;
     state->data_block_counter[0] = 1;
     state->data_header_blocks[0] = 9; /* != data_block_counter, so the PDU stays open */
     state->data_conf_data[0] = 0;
     state->data_header_format[0] = 7;
     state->data_header_sap[0] = 0;
+    state->data_block_type[0] = 0; /* no block yet: the first sets the packet's data type */
 }
 
 int
@@ -70,17 +74,17 @@ main(void) {
 
     /* Normal append must be untouched by the bound. */
     seed_incomplete_pdu(state, 0);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 1);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
     rc |= expect_eq_u32("normal append", state->data_byte_ctr[0], 12U);
 
     /* An append that would straddle the end of the superframe stops at the boundary. */
     seed_incomplete_pdu(state, (uint16_t)(cap - 4U));
-    dmr_block_assembler(opts, state, block, 12, 0x06, 1);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
     rc |= expect_eq_u32("straddling append saturates", state->data_byte_ctr[0], cap);
 
     /* A counter already past the superframe must not append or advance further. */
     seed_incomplete_pdu(state, 60000U);
-    dmr_block_assembler(opts, state, block, 12, 0x06, 1);
+    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
     rc |= expect_eq_u32("desynchronised counter saturates", state->data_byte_ctr[0], cap);
 
     /*
@@ -92,7 +96,7 @@ main(void) {
         seed_incomplete_pdu(state, short_ctr);
         state->data_block_counter[0] = 9; /* complete the PDU so the CRC pass runs */
         state->data_header_blocks[0] = 9;
-        dmr_block_assembler(opts, state, block, 0, 0x06, 1);
+        dmr_block_assembler(opts, state, block, 0, 0x08, 1);
     }
 
     /* Repeated bursts keep saturating rather than wrapping the uint16 counter. */
@@ -100,9 +104,13 @@ main(void) {
         state->data_block_counter[0] = 1;
         state->data_header_blocks[0] = 9;
         state->data_header_valid[0] = 1;
+        state->data_block_type[0] = 0;
         // The reception the header was heard on, which its blocks must share (issue #800).
         dsd_position_origin_capture(NULL, state, &state->dmr_data_origin[0]);
-        dmr_block_assembler(opts, state, block, 24, 0x06, 1);
+        // The packet's last burst was the slot's previous one, a TDMA frame (288 symbols) before the block below: only
+        // the slot's next burst joins a packet (dsd_state::dmr_data_clock).
+        state->dmr_data_clock[0] = state->symbol_clock - 288U;
+        dmr_block_assembler(opts, state, block, 24, 0x0A, 1);
         if (state->data_byte_ctr[0] > cap) {
             DSD_FPRINTF(stderr, "burst %d: byte ctr %u exceeds cap %u\n", i, (unsigned)state->data_byte_ctr[0],
                         (unsigned)cap);

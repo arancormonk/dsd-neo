@@ -47,6 +47,7 @@
 
 // Bounded string append helper (implemented later in file)
 static inline void dsd_append(char* dst, size_t dstsz, const char* src);
+static void dmr_block_assembler_start_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[]);
 
 typedef struct {
     uint8_t a;
@@ -95,6 +96,40 @@ dmr_clear_superframe_slot(dsd_state* state, uint8_t slot) {
     for (int i = 0; i < 24 * 127; i++) {
         state->dmr_pdu_sf[slot][i] = 0;
     }
+}
+
+/* The kinds of proprietary header (DPF 15, P_HEAD) a packet admits (dsd_state::data_ext_kinds). */
+enum {
+    DMR_DATA_EXT_MNIS = 1U << 0U,     /* Motorola, SAP 1: the MNIS header, its ten octets the payload's first */
+    DMR_DATA_EXT_MOTO_ENC = 1U << 1U, /* Motorola, another SAP: its data encryption header */
+    DMR_DATA_EXT_VTX_ENC = 1U << 2U,  /* Vertex Standard, another SAP: its data encryption header */
+    DMR_DATA_EXT_OTHER = 1U << 3U,    /* any other manufacturer's */
+};
+
+/* Ends the packet being assembled on slot @p slot: its buffer, its header's arming and everything the header and its
+   proprietary headers set for it. */
+static void
+dmr_data_packet_drop(dsd_state* state, uint8_t slot) {
+    dmr_clear_superframe_slot(state, slot);
+    state->data_block_crc_valid[slot][0] = 0;
+    state->data_block_counter[slot] = 1;
+    state->data_header_format[slot] = 7;
+    state->data_header_sap[slot] = 0;
+    state->data_header_valid[slot] = 0;
+    state->data_header_crc_invalid[slot] = 0;
+    state->data_conf_data[slot] = 0;
+    state->data_p_head[slot] = 0;
+    state->data_block_poc[slot] = 0;
+    state->data_header_dd_format[slot] = 0;
+    state->data_header_bit_padding[slot] = 0;
+    state->data_byte_ctr[slot] = 0;
+    state->data_ks_start[slot] = 0;
+    state->udt_uab_reserved[slot] = 0;
+    state->data_block_type[slot] = 0;
+    state->data_ext_count[slot] = 0;
+    state->data_ext_kinds[slot] = 0;
+    state->data_ext_pending[slot] = 0;
+    state->dmr_mnis_header_seq[slot & 1U] = 0;
 }
 
 static const char*
@@ -309,7 +344,7 @@ dmr_dheader_handle_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[], uint
     state->data_header_blocks[slot] = f->udt_uab;
     state->data_header_valid[slot] = 1;
     state->data_block_counter[slot] = 0;
-    dmr_block_assembler(opts, state, dheader, 12, 0x0B, 3);
+    dmr_block_assembler_start_udt(opts, state, dheader);
 }
 
 static void
@@ -388,16 +423,21 @@ dmr_dheader_handle_short_data(dsd_state* state, uint8_t slot, const dmr_dheader_
     }
     if (f->a == 1) {
         state->data_conf_data[slot] = 1;
-        DSD_FPRINTF(stderr, " - Confirmed Data");
+        // TS 102 361-3 table 6.5: A = 1 with SARQ 0 confirms only the whole message; with SARQ 1 block by block. A
+        // status/precoded header carries no SARQ (its bits are the status code).
+        if (f->dpf == 14 && f->s_ab_fin == 0) {
+            DSD_FPRINTF(stderr, " - Confirmed Data");
+        } else {
+            DSD_FPRINTF(stderr, " - Confirmed Data (%s)", f->sd_sarq ? "SARQ, block by block" : "whole message");
+        }
     }
 }
 
+/* An admitted MNIS header: its ten octets (the header less its CRC16) are the payload's first, ahead of any block. */
 static void
-dmr_dheader_handle_moto_p_head(dsd_state* state, uint8_t slot, uint8_t dheader[], const uint8_t dheader_bits[]) {
-    size_t start = 0;
-    size_t len = 10U - start;
-    DSD_MEMCPY(state->dmr_pdu_sf[slot], dheader + start, len * sizeof(uint8_t));
-    state->data_block_counter[slot]++;
+dmr_dheader_store_mnis(dsd_state* state, uint8_t slot, const uint8_t dheader[], const uint8_t dheader_bits[]) {
+    const size_t len = 10U;
+    DSD_MEMCPY(state->dmr_pdu_sf[slot], dheader, len * sizeof(uint8_t));
     state->data_byte_ctr[slot] = (uint16_t)len;
     state->data_p_head[slot] = 1;
     uint8_t p_opcode = (uint8_t)convert_bits_into_output(&dheader_bits[16], 8);
@@ -490,23 +530,27 @@ dmr_dheader_print_unknown_ext(const uint8_t dheader_bits[]) {
     }
 }
 
-static void
-dmr_dheader_handle_proprietary(dsd_state* state, uint8_t slot, uint8_t dheader[], const uint8_t dheader_bits[],
-                               const dmr_dheader_fields* f) {
-    DSD_FPRINTF(stderr, " - SAP %02d [%s] - MFID %02X [%s]", f->p_sap, f->sap_string, f->p_mfid, f->mfid_string);
-    if (f->p_mfid == 0x10 && f->p_sap == 1) {
-        dmr_dheader_handle_moto_p_head(state, slot, dheader, dheader_bits);
-    } else {
-        if (state->data_header_blocks[slot] > 1) {
-            state->data_header_blocks[slot]--;
-        }
-        state->data_byte_ctr[slot] = 0;
+/* The kind of proprietary header @p f is (DMR_DATA_EXT_*). */
+static uint8_t
+dmr_dheader_ext_kind(const dmr_dheader_fields* f) {
+    if (f->p_mfid == 0x10) {
+        return (f->p_sap == 1) ? DMR_DATA_EXT_MNIS : DMR_DATA_EXT_MOTO_ENC;
     }
-    if (f->p_sap != 1 && f->p_mfid == 0x77) {
+    if (f->p_mfid == 0x77 && f->p_sap != 1) {
+        return DMR_DATA_EXT_VTX_ENC;
+    }
+    return DMR_DATA_EXT_OTHER;
+}
+
+/* The vendor fields of a proprietary header of @p kind: an encryption header's go to the slot's data crypto. */
+static void
+dmr_dheader_ext_vendor_fields(dsd_state* state, uint8_t slot, const uint8_t dheader_bits[], const dmr_dheader_fields* f,
+                              uint8_t kind) {
+    if (kind == DMR_DATA_EXT_VTX_ENC) {
         dmr_dheader_handle_vertex_enc(state, slot, f->p_mfid, dheader_bits);
-    } else if (f->p_sap != 1 && f->p_mfid == 0x10) {
+    } else if (kind == DMR_DATA_EXT_MOTO_ENC) {
         dmr_dheader_handle_moto_enc(state, slot, dheader_bits);
-    } else if (f->p_sap == 1 && f->p_mfid == 0x10) {
+    } else if (kind == DMR_DATA_EXT_MNIS) {
         DSD_FPRINTF(stderr, "\n Motorola Network Interface Service Header (MNIS); ");
     } else {
         dmr_dheader_print_unknown_ext(dheader_bits);
@@ -552,14 +596,23 @@ dmr_dheader_reset_irrecoverable(dsd_state* state, uint8_t slot) {
     state->data_header_format[slot] = 7;
     state->data_header_dd_format[slot] = 0;
     state->data_header_bit_padding[slot] = 0;
+    state->data_block_type[slot] = 0;
+    state->data_ext_count[slot] = 0;
+    state->data_ext_kinds[slot] = 0;
+    state->data_ext_pending[slot] = 0;
+}
+
+/* A data transmission, its proprietary extension included, is no Kirisun or Hytera Enhanced voice call: the slot's
+   vendor late-entry mode was the previous call's (issue #657). */
+static void
+dmr_dheader_end_vendor_voice_mode(dsd_state* state) {
+    state->dmr_le_vendor[state->currentslot == 0 ? 0 : 1] = DMR_LE_VENDOR_NONE;
 }
 
 static void
-dmr_dheader_handle_by_format(dsd_opts* opts, dsd_state* state, uint8_t dheader[], uint8_t dheader_bits[], uint8_t slot,
+dmr_dheader_handle_by_format(dsd_opts* opts, dsd_state* state, uint8_t dheader[], uint8_t slot,
                              const dmr_dheader_fields* f) {
-    // A data transmission, its proprietary extension included, is no Kirisun or Hytera Enhanced voice call: the slot's
-    // vendor late-entry mode was the previous call's (issue #657).
-    state->dmr_le_vendor[state->currentslot == 0 ? 0 : 1] = DMR_LE_VENDOR_NONE;
+    dmr_dheader_end_vendor_voice_mode(state);
     switch (f->dpf) {
         case 0: dmr_dheader_handle_udt(opts, state, dheader, slot, f); break;
         case 1: dmr_dheader_handle_response(opts, state, slot, f); break;
@@ -567,13 +620,34 @@ dmr_dheader_handle_by_format(dsd_opts* opts, dsd_state* state, uint8_t dheader[]
         case 3: dmr_dheader_handle_unconfirmed_or_confirmed(state, slot, f); break;
         case 13:
         case 14: dmr_dheader_handle_short_data(state, slot, f); break;
-        case 15: dmr_dheader_handle_proprietary(state, slot, dheader, dheader_bits, f); break;
         default: break;
     }
+    dmr_dheader_reset_non_extended(state, slot);
+}
 
-    if (f->dpf != 15) {
-        dmr_dheader_reset_non_extended(state, slot);
+/* Whether a standard header with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) announces a proprietary
+   second header (TS 102 361-1 8.2.1.4; a response, TS 102 361-3 5.4.1 and table 6.4, uses its SAP the same way). A UDT
+   has none. */
+static uint8_t
+dmr_dheader_announces_ext(const dmr_dheader_fields* f) {
+    return (uint8_t)(f->dpf != 0 && f->sap == 9);
+}
+
+/* A response header (DPF 1) carries no C_RDATA unless it is a SACK: an ACK or NACK is complete at its header, or at the
+   one proprietary header it announced (SAP 9, BF 1; TS 102 361-3 5.4.1), which it stays armed for so that header is
+   counted as the response's and its fields applied to nothing (dmr_dheader_ext_admit()), the response finishing there.
+   A SACK is followed by one or two C_RDATA PDUs of retry flags (TS 102 361-1 8.2.2.3, P1 table 9.14: one carries 64
+   flags, two 127), counted after the proprietary header it announced. */
+static uint8_t
+dmr_dheader_response_arms(const dmr_dheader_fields* f) {
+    const int announced = (int)dmr_dheader_announces_ext(f);
+    const int rdata = (int)f->bf - announced;
+    // The ACK and the NACK types dmr_dheader_format_response() names (TS 102 361-1 table 8.3); another class/type
+    // pair is no defined response and arms nothing.
+    if ((f->r_class == 0 && f->r_type == 1) || (f->r_class == 1 && f->r_type <= 6)) {
+        return (uint8_t)(announced && f->bf == 1);
     }
+    return (uint8_t)(f->r_class == 2 && f->r_type == 0 && rdata >= 1 && rdata <= 2);
 }
 
 // A proprietary header (dpf 15) is a second header, and a response header with nothing to
@@ -585,7 +659,7 @@ static uint8_t
 dmr_dheader_arms_assembler(const dmr_dheader_fields* f) {
     switch (f->dpf) {
         case 0: return 1;
-        case 1:
+        case 1: return dmr_dheader_response_arms(f);
         case 2:
         case 3: return (uint8_t)(f->bf != 0);
         case 13:
@@ -605,29 +679,26 @@ dmr_data_header_binds(const dsd_state* state, uint8_t slot) {
            && dsd_position_dmr_air_same(state->dmr_data_air[slot & 1U], dsd_position_dmr_air(state));
 }
 
-// A standard header starts a new packet: confirmed mode and a proprietary header belong to the one they
-// were signalled in, and an interrupted packet must not lend them to this one. The format handlers set
-// confirmed mode again; an MNIS P_HEAD that follows sets data_p_head. A proprietary header continues the
-// standard one and keeps both.
+// A standard header starts a new packet: confirmed mode, its blocks' data type and its proprietary headers belong to
+// the one they were signalled in, and an interrupted packet must not lend them to this one. The format handlers set
+// confirmed mode again; an admitted MNIS P_HEAD that follows sets data_p_head.
 static void
-dmr_dheader_start_packet(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
-    if (f->dpf != 15) {
-        state->data_conf_data[slot] = 0;
-        state->data_p_head[slot] = 0;
-    }
+dmr_dheader_start_packet(dsd_state* state, uint8_t slot) {
+    state->data_conf_data[slot] = 0;
+    state->data_p_head[slot] = 0;
+    state->data_block_type[slot] = 0;
+    state->data_ext_count[slot] = 0;
+    state->data_ext_kinds[slot] = 0;
+    state->data_ext_pending[slot] = 0;
 }
 
 // A header that does not arm the assembler disarms it, so a stray continuation after it cannot complete
-// the packet it interrupted. A proprietary header leaves the standard header's arming alone when it is that header's
-// transmission's (dmr_data_header_binds()); heard in another burst source, slot or reception it disarms it (issue #800,
-// fail closed).
+// the packet it interrupted. One that arms it and announces a proprietary header waits for that header before any
+// block (dmr_dheader_ext_admit()).
 static void
 dmr_dheader_set_armed(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
-    if (f->dpf != 15) {
-        state->data_header_valid[slot] = dmr_dheader_arms_assembler(f);
-    } else if (!dmr_data_header_binds(state, slot)) {
-        state->data_header_valid[slot] = 0;
-    }
+    state->data_header_valid[slot] = dmr_dheader_arms_assembler(f);
+    state->data_ext_pending[slot] = (uint8_t)(state->data_header_valid[slot] && dmr_dheader_announces_ext(f));
 }
 
 /* A slot's next burst is one TDMA frame (two 144-symbol bursts) after its last (TS 102 361-1 §4.2). The grid's slips
@@ -647,31 +718,170 @@ dmr_block_is_slot_next_burst(const dsd_state* state, uint64_t clock, uint32_t ep
            && since <= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS + DMR_SLOT_POSITION_TOLERANCE);
 }
 
-/* Sets the slot's MNIS header sequence to @p value, taken at this burst (dsd_state::dmr_mnis_clock). */
+/* The packet on slot @p slot took this burst (dsd_state::dmr_data_clock). */
 static void
-dmr_mnis_seq_set(dsd_state* state, uint8_t slot, uint8_t value) {
+dmr_data_packet_stamp(dsd_state* state, uint8_t slot) {
     const uint8_t idx = slot & 1U;
-    state->dmr_mnis_header_seq[idx] = value;
-    state->dmr_mnis_clock[idx] = state->symbol_clock;
-    state->dmr_mnis_epoch[idx] = state->symbol_clock_epoch;
-    state->dmr_mnis_carrier[idx] = state->carrier_seq;
+    state->dmr_data_clock[idx] = state->symbol_clock;
+    state->dmr_data_epoch[idx] = state->symbol_clock_epoch;
+    state->dmr_data_carrier[idx] = state->carrier_seq;
+    state->dmr_data_color_code[idx] = (uint8_t)state->color_code;
 }
 
-/* Whether the current burst is the slot's next one after the MNIS sequence's last burst. */
-static int
-dmr_mnis_seq_is_next_burst(const dsd_state* state, uint8_t slot) {
+/* Why this burst cannot continue the packet on slot @p slot, NULL when it can: it must be the slot's next burst after the
+   packet's last (dmr_block_is_slot_next_burst()), and carry the colour code that packet's header decoded. Before the
+   colour code locks, an MS reader dispatches a burst of any colour code (dmr_data.c), so a burst at the right time can
+   still be another system's. */
+static const char*
+dmr_data_packet_continuity_refusal(const dsd_state* state, uint8_t slot) {
     const uint8_t idx = slot & 1U;
-    return dmr_block_is_slot_next_burst(state, state->dmr_mnis_clock[idx], state->dmr_mnis_epoch[idx],
-                                        state->dmr_mnis_carrier[idx]);
+    if (!dmr_block_is_slot_next_burst(state, state->dmr_data_clock[idx], state->dmr_data_epoch[idx],
+                                      state->dmr_data_carrier[idx])) {
+        return "not the next burst of its packet on its slot";
+    }
+    if (state->dmr_data_color_code[idx] != (uint8_t)state->color_code) {
+        return "of another colour code than its packet's header";
+    }
+    return NULL;
+}
+
+/* Why a proprietary header may not open the extensions of the packet armed on its slot, NULL when it may: after a
+   header that announced one (SAP 9, TS 102 361-1 8.2.1.4); after a standard header of IP based data (SAP 4) or short
+   data (DPF 13/14), whose procedures allow an optional P_HEAD (TS 102 361-3 5.4.1 and table 6.4); and, Motorola's
+   encrypted compressed UDP/IPv4, its encryption header after a SAP 3 header. A response admits one only when it
+   announced it. */
+static const char*
+dmr_dheader_first_ext_refusal(const dsd_state* state, uint8_t slot, uint8_t kind) {
+    const uint8_t fmt = state->data_header_format[slot];
+    const uint8_t sap = state->data_header_sap[slot];
+    if (state->data_ext_pending[slot]) {
+        return NULL;
+    }
+    if (fmt == 1U) {
+        return "after a response header that announced none";
+    }
+    if (sap == 4U || fmt == 13U || fmt == 14U || (sap == 3U && kind == DMR_DATA_EXT_MOTO_ENC)) {
+        return NULL;
+    }
+    return "after a header that announced none";
+}
+
+/* Why a proprietary header may not join the packet armed on its slot, NULL when it may. It comes before any block and
+   takes one of the header's Blocks to Follow entries (TS 102 361-1 9.3.21). A packet has one, except Motorola's
+   encryption header followed by its MNIS header; the reverse order has no known sender and is refused, so the later
+   header cannot steer the blocks to the encrypted or compressed-UDP path. */
+static const char*
+dmr_dheader_ext_refusal(const dsd_state* state, uint8_t slot, uint8_t kind) {
+    const uint8_t fmt = state->data_header_format[slot];
+    const uint8_t count = state->data_ext_count[slot];
+    if (!dmr_data_header_binds(state, slot)) {
+        return "not from its header's slot or reception";
+    }
+    const char* discontinuity = dmr_data_packet_continuity_refusal(state, slot);
+    if (discontinuity != NULL) {
+        return discontinuity;
+    }
+    if (fmt == 0U) {
+        return "after a UDT header";
+    }
+    if (state->data_block_counter[slot] != 1 + (int)count) {
+        return "after the packet's data blocks";
+    }
+    if (state->data_block_counter[slot] > state->data_header_blocks[slot]) {
+        return "beyond the packet's Blocks to Follow";
+    }
+    if (count == 0U) {
+        return dmr_dheader_first_ext_refusal(state, slot, kind);
+    }
+    if (count == 1U && fmt != 1U && state->data_ext_kinds[slot] == DMR_DATA_EXT_MOTO_ENC && kind == DMR_DATA_EXT_MNIS) {
+        return NULL;
+    }
+    if ((state->data_ext_kinds[slot] & DMR_DATA_EXT_MNIS) != 0U
+        && (kind == DMR_DATA_EXT_MOTO_ENC || kind == DMR_DATA_EXT_VTX_ENC)) {
+        return "(encryption) after the MNIS header, an order not supported";
+    }
+    return "after another one";
+}
+
+/* An admitted proprietary header joins the packet: its check joins the packet's, it takes one Blocks to Follow entry,
+   and its fields apply. The first header's format stays. A response's (DPF 1) is counted only: its octets are no retry
+   flags and its encryption fields encrypt nothing of the response. With SAP 9 the first header named no service, and
+   this header's SAP does. */
+static void
+dmr_dheader_ext_admit(dsd_state* state, uint8_t slot, const uint8_t dheader[], const uint8_t dheader_bits[],
+                      uint8_t crc_flags, const dmr_dheader_fields* f, uint8_t kind) {
+    state->data_header_crc_invalid[slot] |= crc_flags;
+    state->data_block_crc_valid[slot][0] = (uint8_t)(state->data_header_crc_invalid[slot] == 0);
+    if (state->data_header_format[slot] == 1U) {
+        DSD_FPRINTF(stderr, "\n Proprietary header of a response; its fields are not the response's;");
+    } else {
+        if (kind == DMR_DATA_EXT_MNIS) {
+            dmr_dheader_store_mnis(state, slot, dheader, dheader_bits);
+        }
+        dmr_dheader_ext_vendor_fields(state, slot, dheader_bits, f, kind);
+        if (state->data_header_sap[slot] == 9U) {
+            state->data_header_sap[slot] = f->p_sap;
+        }
+    }
+    state->data_block_counter[slot]++;
+    state->data_ext_count[slot]++;
+    state->data_ext_kinds[slot] |= kind;
+    state->data_ext_pending[slot] = 0;
+    dmr_data_packet_stamp(state, slot);
+    if (state->data_block_counter[slot] > state->data_header_blocks[slot]) {
+        // It took the header's last Blocks to Follow entry: no block follows, so none may complete the packet.
+        DSD_FPRINTF(stderr, "\n Slot %d - Proprietary header takes the packet's last block; nothing follows;",
+                    slot + 1);
+        dmr_data_packet_drop(state, slot);
+    }
+}
+
+static void dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f);
+
+/* A proprietary header (DPF 15) continues the packet armed on its slot only when that packet admits it
+   (dmr_dheader_ext_refusal()); otherwise the packet ends there. Joining no packet (a standard header missed, or a
+   refused one) it arms nothing, and an encryption header's fields still go to the slot's data crypto, as heard. It keeps
+   the previous transmission's source and target, but that pair must not go on selecting a decryption key: the group
+   qualifier is dropped so the --dmr-tg-key-csv lookup degrades to unmapped rather than to the wrong talkgroup. Its
+   check is the packet's only once admitted. */
+static void
+dmr_dheader_proprietary(dsd_state* state, uint8_t slot, const uint8_t dheader[], const uint8_t dheader_bits[],
+                        uint8_t crc_flags, dmr_dheader_fields* f) {
+    dmr_dheader_end_vendor_voice_mode(state);
+    state->dmr_data_target_is_group[slot] = 0;
+    dmr_dheader_init_strings(f);
+    dmr_dheader_print_banner(slot, f);
+    dmr_dheader_set_strings(f);
+    DSD_FPRINTF(stderr, " - SAP %02d [%s] - MFID %02X [%s]", f->p_sap, f->sap_string, f->p_mfid, f->mfid_string);
+    const uint8_t kind = dmr_dheader_ext_kind(f);
+    if (state->data_header_valid[slot] == 1U) {
+        const char* refusal = dmr_dheader_ext_refusal(state, slot, kind);
+        if (refusal == NULL) {
+            dmr_dheader_ext_admit(state, slot, dheader, dheader_bits, crc_flags, f, kind);
+            dmr_dheader_note_mnis_seq(state, slot, f);
+            return;
+        }
+        DSD_FPRINTF(stderr, "\n Slot %d - Proprietary header %s; packet dropped;", slot + 1, refusal);
+        dmr_data_packet_drop(state, slot);
+    }
+    dmr_dheader_note_mnis_seq(state, slot, f);
+    dmr_dheader_ext_vendor_fields(state, slot, dheader_bits, f, kind);
+}
+
+/* Sets the slot's MNIS header sequence to @p value. */
+static void
+dmr_mnis_seq_set(dsd_state* state, uint8_t slot, uint8_t value) {
+    state->dmr_mnis_header_seq[slot & 1U] = value;
 }
 
 /* The MNIS header sequence after this header (dsd_state::dmr_mnis_header_seq): an armed, unconfirmed standard header
    (DPF 2) with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) starts it; exactly one Motorola MNIS extension
-   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it as the slot's next burst, before any data block
-   (dmr_block_assembler() ends it at a block, and keeps it only while each block is the slot's next burst); any other
-   header ends it, a second extension included. The bursts of one packet are consecutive on its slot, so any other
-   burst there, decoded or missed, voice or signalling, breaks the sequence by its position. This is the sequence of the
-   captured MNIS LRRP packets (lwvmobile/dsd-fme#283). */
+   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it, before any data block (dmr_block_assembler() ends it
+   at a block before the extension); any other header ends it, a second extension included. The extension kept the
+   arming only as the packet's next burst on its slot, and each block joins only as the next one after it
+   (dmr_data_packet_continuity_refusal()), so any other burst there, decoded or missed, voice or signalling, drops the
+   packet and the sequence with it (dmr_data_packet_drop()). This is the sequence of the captured MNIS LRRP packets
+   (lwvmobile/dsd-fme#283). */
 static void
 dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
     const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
@@ -680,8 +890,7 @@ dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fiel
         dmr_mnis_seq_set(state, slot, (uint8_t)(armed && f->dpf == 2 && f->sap == 9));
         return;
     }
-    const int completes =
-        seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10 && dmr_mnis_seq_is_next_burst(state, slot);
+    const int completes = seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10;
     dmr_mnis_seq_set(state, slot, completes ? 2U : 0U);
 }
 
@@ -697,70 +906,66 @@ void
 dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8_t* dheader_bits, uint8_t crc_flags,
                        uint32_t IrrecoverableErrors) {
     uint8_t slot = state->currentslot;
-    uint8_t inherited_poc = state->data_block_poc[slot];
     dmr_dheader_fields f;
     DSD_MEMSET(&f, 0, sizeof(f));
+    if (IrrecoverableErrors != 0
+        || !(crc_flags == 0U || opts->aggressive_framesync == 0 || opts->dmr_crc_relaxed_default)) {
+        dmr_clear_superframe_slot(state, slot);
+        state->data_block_poc[slot] = 0;
+        dmr_dheader_reset_irrecoverable(state, slot);
+        DSD_FPRINTF(stderr, "%s", KNRM);
+        return;
+    }
+
+    dmr_dheader_parse_fields(state, dheader_bits, &f);
+    if (f.dpf == 15) {
+        // A proprietary header extends the packet before it (or nothing): its buffer, counters and fields stay.
+        dmr_dheader_proprietary(state, slot, dheader, dheader_bits, crc_flags, &f);
+        DSD_FPRINTF(stderr, "%s", KNRM);
+        return;
+    }
+
     dmr_clear_superframe_slot(state, slot);
     state->data_block_counter[slot] = 1;
     state->data_header_dd_format[slot] = 0;
     state->data_header_bit_padding[slot] = 0;
     state->data_block_poc[slot] = 0;
-    if (IrrecoverableErrors != 0) {
-        dmr_dheader_reset_irrecoverable(state, slot);
-        DSD_FPRINTF(stderr, "%s", KNRM);
-        return;
-    }
-
-    if (!(crc_flags == 0U || opts->aggressive_framesync == 0 || opts->dmr_crc_relaxed_default)) {
-        dmr_dheader_reset_irrecoverable(state, slot);
-        DSD_FPRINTF(stderr, "%s", KNRM);
-        return;
-    }
-
     state->data_dbsn_have[slot] = 0;
     state->data_dbsn_expected[slot] = 0;
-    dmr_dheader_parse_fields(state, dheader_bits, &f);
-    // A proprietary extension inherits the standard header's addressing and integrity.
-    // Acceptance under relaxed CRC must not turn either header into a verified one.
-    if (f.dpf != 15) {
-        state->data_header_crc_invalid[slot] = 0;
-        state->dmr_lrrp_source[slot] = f.source;
-        state->dmr_lrrp_target[slot] = f.target;
-        state->dmr_data_target_is_group[slot] = (uint8_t)(f.gi == 1);
-        // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
-        // says nothing a position may rely on).
-        state->dmr_data_checked_group[slot] = (uint8_t)(crc_flags == 0U && f.gi == 1);
-        // The assembly's first fragment: where a position report it carries was heard (spec 2.3 step 3), and the
-        // burst its blocks must share (dmr_data_header_binds()).
-        dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);
-        state->dmr_data_air[slot & 1U] = dsd_position_dmr_air(state);
-    } else {
-        // A proprietary header keeps the previous transmission's source/target on purpose, but
-        // that pair must not go on selecting a decryption key: drop the group qualifier so the
-        // --dmr-tg-key-csv lookup degrades to unmapped rather than to the wrong talkgroup.
-        state->dmr_data_target_is_group[slot] = 0;
-    }
-    dmr_dheader_start_packet(state, slot, &f);
-    state->data_header_crc_invalid[slot] |= crc_flags;
+    // Acceptance under relaxed CRC must not turn the header into a verified one.
+    state->data_header_crc_invalid[slot] = crc_flags;
+    state->dmr_lrrp_source[slot] = f.source;
+    state->dmr_lrrp_target[slot] = f.target;
+    state->dmr_data_target_is_group[slot] = (uint8_t)(f.gi == 1);
+    // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
+    // says nothing a position may rely on).
+    state->dmr_data_checked_group[slot] = (uint8_t)(crc_flags == 0U && f.gi == 1);
+    // The assembly's first fragment: where a position report it carries was heard (spec 2.3 step 3), and the
+    // burst its blocks must share (dmr_data_header_binds()).
+    dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);
+    state->dmr_data_air[slot & 1U] = dsd_position_dmr_air(state);
+    // The packet's first burst: each later one joins as the slot's next (dmr_data_packet_continuity_refusal()).
+    dmr_data_packet_stamp(state, slot);
+    dmr_dheader_start_packet(state, slot);
     state->data_block_crc_valid[slot][0] = (uint8_t)(state->data_header_crc_invalid[slot] == 0);
     const uint8_t saved_crc_invalid = state->event_crc_invalid[slot];
     state->event_crc_invalid[slot] |= state->data_header_crc_invalid[slot];
     if (f.dpf == 2 || f.dpf == 3) {
         state->data_block_poc[slot] = f.poc;
-    } else if (f.dpf == 15) {
-        state->data_block_poc[slot] = inherited_poc;
     }
 
     state->data_header_format[slot] = f.dpf;
+    // The SAP the handlers and the extension admission read (dmr_dheader_ext_refusal()).
+    state->data_header_sap[slot] = f.sap;
     dmr_dheader_init_strings(&f);
     dmr_dheader_set_udt_reserved(state, slot, &f);
     dmr_dheader_print_banner(slot, &f);
     dmr_dheader_set_strings(&f);
-    dmr_dheader_handle_by_format(opts, state, dheader, dheader_bits, slot, &f);
+    dmr_dheader_handle_by_format(opts, state, dheader, slot, &f);
     dmr_dheader_sanitize_blocks(state, slot);
     dmr_dheader_set_armed(state, slot, &f);
     dmr_dheader_note_mnis_seq(state, slot, &f);
-    if (f.dpf != 1 && f.dpf != 15) {
+    if (f.dpf != 1) {
         DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Data Call - %s TGT: %d SRC: %d ",
                      f.sap_string, f.target, f.source);
         if (f.a == 1) {
@@ -777,7 +982,6 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
             dsd_trunk_scan_hook_dmr_conventional_activity(opts, state, f.target, f.source, (f.gi == 0) ? 1 : 0, 0, 1);
         }
     }
-    state->data_header_sap[slot] = f.sap;
     state->event_crc_invalid[slot] = saved_crc_invalid;
     DSD_FPRINTF(stderr, "%s", KNRM);
 }
@@ -1338,8 +1542,9 @@ dmr_block_type1_update_crc(dmr_block_assembler_ctx* ctx, uint16_t ctr) {
     }
 
     const uint8_t* pdu = ctx->state->dmr_pdu_sf[slot_idx];
-    const int mnis = ctx->state->data_header_format[slot_idx] == 0xFU && ctx->state->data_header_sap[slot_idx] == 1U
-                     && ctr >= 10U && pdu[1] == 0x10U && pdu[2] == 0x02U;
+    // The span is selected by the admitted MNIS header (dmr_dheader_store_mnis()) and its opcode 0x02, whatever the
+    // first header's format.
+    const int mnis = ctx->state->data_p_head[slot_idx] == 1U && ctr >= 10U && pdu[1] == 0x10U && pdu[2] == 0x02U;
     // Motorola compressed data excludes the first three proprietary-header octets and the
     // octet immediately before the CRC32. The stored header already excludes its own CRC16.
     // This proprietary span is corroborated by node-dmr-lib DataBlock.getBuffer() and the
@@ -1397,7 +1602,8 @@ dmr_block_type1_block_crc_flags(const dsd_state* state, uint8_t slot) {
         return 0U;
     }
 
-    int start = state->data_p_head[slot] ? 2 : 1;
+    // Block 0 is the header; each admitted proprietary header took the next entry.
+    int start = 1 + (int)state->data_ext_count[slot];
     int end = state->data_header_blocks[slot];
     const int last = (int)sizeof(state->data_block_crc_valid[slot]) - 1;
     if (end > last) {
@@ -1610,32 +1816,19 @@ dmr_block_type1_handle_unknown_pdu(dmr_block_assembler_ctx* ctx, const char* rea
     (void)dsd_event_emit_data_notice(ctx->opts, ctx->state, (uint8_t)safe_slot, &observation, unk_str);
 }
 
-// TS 102 361-1 clause 8.2.2.3 / table 9.14: the blocks after a response header (dpf 1) are
-// C_RDATA, selective-retry flags followed by the packet CRC32. Figure 8.17 numbers the flags
-// LSB first within each octet, one per DBSN; a cleared flag asks for that block again, and
-// flags past the packet's last block are set. One block carries 64 flags, two carry 127. The
-// SAP in that header names the service being acknowledged, not the format of these blocks, so
-// they must never reach the SAP payload decoders (#450).
+/* The retry flags of a SACK's C_RDATA (TS 102 361-1 clause 8.2.2.3): figure 8.17 numbers them LSB first within each
+   octet, one per DBSN; a cleared flag asks for that block again, and flags past the packet's last block are set. The
+   SAP in the response header names the service being acknowledged, not the format of these blocks, so they never
+   reach the SAP payload decoders (#450). */
 static void
-dmr_block_type1_handle_response_data(dmr_block_assembler_ctx* ctx) {
+dmr_block_type1_publish_response(dmr_block_assembler_ctx* ctx, const uint8_t* flag_octets, unsigned flags) {
     char text[1024];
-    const uint8_t* pdu = ctx->state->dmr_pdu_sf[ctx->slot];
-    uint16_t bytes = ctx->state->data_byte_ctr[ctx->slot];
-    const uint16_t cap = (uint16_t)sizeof(ctx->state->dmr_pdu_sf[ctx->slot]);
-    if (bytes > cap) {
-        bytes = cap;
-    }
-    bytes = (bytes >= 4U) ? (uint16_t)(bytes - 4U) : 0U;
-    unsigned flags = (unsigned)bytes * 8U;
-    if (flags > 127U) {
-        flags = 127U;
-    }
     unsigned long long source = ctx->state->dmr_lrrp_source[ctx->slot];
     unsigned long long target = ctx->state->dmr_lrrp_target[ctx->slot];
     DSD_SNPRINTF(text, sizeof(text), "Response Packet Data; TGT: %llu; SRC: %llu; ", target, source);
     unsigned retries = 0;
     for (unsigned n = 0; n < flags; n++) {
-        if (((pdu[n / 8U] >> (n % 8U)) & 1U) != 0U) {
+        if (((flag_octets[n / 8U] >> (n % 8U)) & 1U) != 0U) {
             continue;
         }
         char item[16];
@@ -1651,14 +1844,57 @@ dmr_block_type1_handle_response_data(dmr_block_assembler_ctx* ctx) {
                                                 DSD_EVENT_CATEGORY_CONTROL, text);
 }
 
+/* A SACK's C_RDATA (TS 102 361-1 table 9.14): each 12-octet block is a PDU of its own, 64 retry flags and the 32-bit
+   CRC over them, so each is checked by itself and only the flag octets are joined. One PDU carries 64 flags, two carry
+   127 (TS 102 361-1 8.2.2.3). A proprietary header the response admitted stored nothing here
+   (dmr_dheader_ext_admit()). */
+static void
+dmr_block_type1_handle_response(dmr_block_assembler_ctx* ctx) {
+    enum { RDATA_PDU_OCTETS = 12, RDATA_FLAG_OCTETS = 8, RDATA_MAX_PDUS = 2 };
+
+    const uint8_t* pdu = ctx->state->dmr_pdu_sf[ctx->slot];
+    const uint16_t received = dmr_block_type1_received_octets(ctx);
+    const unsigned pdus = (unsigned)received / RDATA_PDU_OCTETS;
+    uint8_t flag_octets[RDATA_FLAG_OCTETS * RDATA_MAX_PDUS];
+    DSD_MEMSET(flag_octets, 0xFF, sizeof(flag_octets));
+    ctx->crc_correct = (uint32_t)(pdus >= 1U && pdus <= RDATA_MAX_PDUS && received % RDATA_PDU_OCTETS == 0U);
+    for (unsigned p = 0; p < pdus && p < RDATA_MAX_PDUS; p++) {
+        const uint8_t* rdata = pdu + (size_t)p * RDATA_PDU_OCTETS;
+        dmr_block_type1_pack_crc_bits(rdata, RDATA_FLAG_OCTETS, ctx->dmr_pdu_sf_bits);
+        ctx->crc_computed = ComputeCrc32Bit(ctx->dmr_pdu_sf_bits, RDATA_FLAG_OCTETS * 8U);
+        ctx->crc_extracted =
+            dmr_block_type1_extract_crc32(ctx->state, ctx->slot, (uint16_t)((p + 1U) * (unsigned)RDATA_PDU_OCTETS));
+        if (ctx->crc_computed != ctx->crc_extracted) {
+            DSD_FPRINTF(stderr, "\n Slot %d - C_RDATA %u CRC32 ERR", ctx->slot + 1, p + 1U);
+            ctx->crc_correct = 0;
+        }
+        DSD_MEMCPY(flag_octets + (size_t)p * RDATA_FLAG_OCTETS, rdata, RDATA_FLAG_OCTETS);
+    }
+    const uint8_t crc_invalid =
+        (uint8_t)((ctx->crc_correct ? 0U : DSD_CRC_FAILED) | ctx->state->data_header_crc_invalid[ctx->slot]);
+    if (crc_invalid != 0U && ctx->opts->aggressive_framesync != 0 && !ctx->opts->dmr_crc_relaxed_default) {
+        return;
+    }
+    unsigned flags = (pdus > RDATA_MAX_PDUS ? RDATA_MAX_PDUS : pdus) * RDATA_FLAG_OCTETS * 8U;
+    if (flags > 127U) {
+        flags = 127U;
+    }
+    const uint8_t saved_crc_invalid = ctx->state->event_crc_invalid[ctx->slot];
+    ctx->state->event_crc_invalid[ctx->slot] |= crc_invalid;
+    dmr_block_type1_publish_response(ctx, flag_octets, flags);
+    ctx->state->event_crc_invalid[ctx->slot] = saved_crc_invalid;
+}
+
 static void
 dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
     if (ctx->slot > 1) {
         dmr_block_type1_handle_unknown_pdu(ctx, "Unknown PDU Format;");
         return;
     }
-    if (ctx->state->data_header_format[ctx->slot] == 1U) {
-        dmr_block_type1_handle_response_data(ctx);
+    // An admitted MNIS header put its octets first in the buffer: the payload is MNIS whatever the SAP. Without one,
+    // nothing is (a SAP 1 packet's payload octet 1 being 0x10 proves no MNIS header).
+    if (ctx->state->data_p_head[ctx->slot] == 1U) {
+        dmr_block_type1_handle_mnis(ctx);
         return;
     }
 
@@ -1686,8 +1922,6 @@ dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
         // 7.2 defines a compressed header for UDP/IPv4 only, so there is no layout to decode this
         // with; reading it as the UDP one produced index labels that meant nothing (#450).
         dmr_block_type1_handle_unknown_pdu(ctx, "TCP/IP header compression (SAP 2) not decoded;");
-    } else if (sap == 1 && ctx->state->dmr_pdu_sf[ctx->slot][1] == 0x10) {
-        dmr_block_type1_handle_mnis(ctx);
     } else {
         dmr_block_type1_handle_unknown_pdu(ctx, "Unknown PDU Format;");
     }
@@ -1770,24 +2004,33 @@ dmr_block_type1_clear_header_state(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_bit_padding[ctx->slot] = 0;
     ctx->state->data_byte_ctr[ctx->slot] = 0;
     ctx->state->data_ks_start[ctx->slot] = 0;
+    ctx->state->data_block_type[ctx->slot] = 0;
+    ctx->state->data_ext_count[ctx->slot] = 0;
+    ctx->state->data_ext_kinds[ctx->slot] = 0;
+    ctx->state->data_ext_pending[ctx->slot] = 0;
 }
 
 static void
 dmr_block_assembler_handle_type1(dmr_block_assembler_ctx* ctx) {
     uint16_t ctr = 0;
-    // A data block before the MNIS extension ends the MNIS header sequence, and one that is not the slot's next burst
-    // after the packet's last ends it too (dmr_dheader_note_mnis_seq()).
+    // A data block before the MNIS extension ends the MNIS header sequence (dmr_dheader_note_mnis_seq()); a block of an
+    // armed packet got here only as the slot's next burst after the packet's last (dmr_block_joins_packet()).
     const uint8_t mnis_seq = ctx->state->dmr_mnis_header_seq[ctx->slot & 1U];
     if (mnis_seq != 0U) {
-        const int keeps = mnis_seq == 2U && dmr_mnis_seq_is_next_burst(ctx->state, ctx->slot);
+        const int keeps = mnis_seq == 2U && ctx->state->data_header_valid[ctx->slot] == 1U;
         dmr_mnis_seq_set(ctx->state, ctx->slot, keeps ? 2U : 0U);
     }
     dmr_block_type1_append_bytes(ctx, &ctr);
     if (!dmr_block_type1_complete(ctx)) {
         return;
     }
-    dmr_block_type1_update_crc(ctx, ctr);
-    dmr_block_type1_process_payload(ctx);
+    // A response (DPF 1) is routed by its first header before any vendor payload handling: no decryption, no SAP.
+    if (ctx->state->data_header_format[ctx->slot] == 1U) {
+        dmr_block_type1_handle_response(ctx);
+    } else {
+        dmr_block_type1_update_crc(ctx, ctr);
+        dmr_block_type1_process_payload(ctx);
+    }
     dmr_block_type1_log_crc_and_payload(ctx);
     dmr_block_type1_clear_header_state(ctx);
 }
@@ -2026,22 +2269,7 @@ dmr_block_assembler_handle_type2(dmr_block_assembler_ctx* ctx) {
 
 static void
 dmr_block_assembler_reset_type1(dmr_block_assembler_ctx* ctx) {
-    dmr_clear_superframe_slot(ctx->state, ctx->slot);
-    ctx->state->data_block_crc_valid[ctx->slot][0] = 0;
-    ctx->state->data_block_counter[ctx->slot] = 1;
-    ctx->state->data_header_format[ctx->slot] = 7;
-    ctx->state->data_header_sap[ctx->slot] = 0;
-    ctx->state->data_header_valid[ctx->slot] = 0;
-    ctx->state->data_header_crc_invalid[ctx->slot] = 0;
-    ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0;
-    ctx->state->data_conf_data[ctx->slot] = 0;
-    ctx->state->data_p_head[ctx->slot] = 0;
-    ctx->state->data_block_poc[ctx->slot] = 0;
-    ctx->state->data_header_dd_format[ctx->slot] = 0;
-    ctx->state->data_header_bit_padding[ctx->slot] = 0;
-    ctx->state->data_byte_ctr[ctx->slot] = 0;
-    ctx->state->data_ks_start[ctx->slot] = 0;
-    ctx->state->udt_uab_reserved[ctx->slot] = 0;
+    dmr_data_packet_drop(ctx->state, ctx->slot);
 }
 
 static void
@@ -2059,6 +2287,10 @@ dmr_block_assembler_reset_type2(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_dd_format[ctx->slot] = 0;
     ctx->state->data_header_bit_padding[ctx->slot] = 0;
     ctx->state->udt_uab_reserved[ctx->slot] = 0;
+    ctx->state->data_block_type[ctx->slot] = 0;
+    ctx->state->data_ext_count[ctx->slot] = 0;
+    ctx->state->data_ext_kinds[ctx->slot] = 0;
+    ctx->state->data_ext_pending[ctx->slot] = 0;
     ctx->state->dmr_mbc_armed[ctx->slot] = 0;
 }
 
@@ -2114,6 +2346,66 @@ dmr_block_mbc_continuity(dsd_state* state, uint8_t slot, uint8_t databurst) {
     return 0;
 }
 
+/* One data type per packet (TS 102 361-3 5.3.1, 5.4.1: "the Data Type of all data blocks shall be the same"): the
+   packet's first block sets it, and a UDT (TS 102 361-1 8.2.2.5) or a confirmed response's C_RDATA (TS 102 361-3
+   5.4.1.3) is rate 1/2 from its first block. A block of another data type is another transmission's (its own header
+   missed): 0, and the packet ends there before the block can reach its buffer. */
+static int
+dmr_block_data_type_joins(dsd_state* state, uint8_t slot, uint8_t databurst) {
+    // Only a data block's data type (rate 1/2, 3/4 or 1) is one; any other code joins no packet and sets nothing.
+    if (databurst != 0x07U && databurst != 0x08U && databurst != 0x0AU) {
+        return 0;
+    }
+    uint8_t want = state->data_block_type[slot];
+    if (state->data_header_format[slot] == 0U || state->data_header_format[slot] == 1U) {
+        want = 0x07U;
+    }
+    if (want == 0U) {
+        state->data_block_type[slot] = databurst;
+        return 1;
+    }
+    return databurst == want;
+}
+
+/* Whether a data block (type 1) or a UDT block may join the packet armed on its lane; 0 drops the packet, the block with
+   it. */
+static int
+dmr_block_joins_packet(dmr_block_assembler_ctx* ctx, uint8_t databurst) {
+    dsd_state* state = ctx->state;
+    if (state->data_header_valid[ctx->slot] != 1) {
+        return 1;
+    }
+    if (!dmr_data_header_binds(state, ctx->slot)) {
+        // A block from another slot, sender or reception than the header that armed the lane is not this packet's:
+        // the packet is dropped, and the block with it (its own header was missed).
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block not from its header's slot or reception; packet dropped;",
+                    ctx->slot + 1);
+        return 0;
+    }
+    const char* discontinuity = dmr_data_packet_continuity_refusal(state, ctx->slot);
+    if (discontinuity != NULL) {
+        // A burst between the packet's last and this one (decoded or missed, on the slot), or another system's burst:
+        // this block is another transmission's, or the packet lost one.
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block %s; packet dropped;", ctx->slot + 1, discontinuity);
+        return 0;
+    }
+    if (state->data_ext_pending[ctx->slot]) {
+        // TS 102 361-1 8.2.1.4: the header announced a proprietary second header, and a block came first.
+        DSD_FPRINTF(stderr,
+                    "\n Slot %d - Data block before the proprietary header its header announced; packet dropped;",
+                    ctx->slot + 1);
+        return 0;
+    }
+    if (!dmr_block_data_type_joins(state, ctx->slot, databurst)) {
+        DSD_FPRINTF(stderr, "\n Slot %d - Data block of data type %X in a packet of data type %X; packet dropped;",
+                    ctx->slot + 1, databurst,
+                    state->data_header_format[ctx->slot] <= 1U ? 0x07U : state->data_block_type[ctx->slot]);
+        return 0;
+    }
+    dmr_data_packet_stamp(state, ctx->slot);
+    return 1;
+}
+
 void
 dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uint8_t block_len, uint8_t databurst,
                     uint8_t type) {
@@ -2123,12 +2415,7 @@ dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uin
     if (ctx.type == 2 && !ctx.is_udt && !dmr_block_mbc_continuity(state, ctx.slot, databurst)) {
         return;
     }
-    if ((ctx.type == 1 || ctx.is_udt) && state->data_header_valid[ctx.slot] == 1
-        && !dmr_data_header_binds(state, ctx.slot)) {
-        // A block from another slot, sender or reception than the header that armed the lane is not this packet's:
-        // the packet is dropped, and the block with it (its own header was missed).
-        DSD_FPRINTF(stderr, "\n Slot %d - Data block not from its header's slot or reception; packet dropped;",
-                    ctx.slot + 1);
+    if ((ctx.type == 1 || ctx.is_udt) && !dmr_block_joins_packet(&ctx, databurst)) {
         dmr_block_assembler_reset_type1(&ctx);
         return;
     }
@@ -2140,6 +2427,16 @@ dmr_block_assembler(dsd_opts* opts, dsd_state* state, uint8_t block_bytes[], uin
             return;
         }
     }
+    dmr_block_assembler_finalize(&ctx);
+}
+
+/* A UDT header (TS 102 361-4 6.5.0) is its packet's first block: dmr_dheader_handle_udt() stores it at block 0 here. It
+   is the packet's start, not a block that joins one, so neither the data type nor the position check applies. */
+static void
+dmr_block_assembler_start_udt(dsd_opts* opts, dsd_state* state, uint8_t dheader[]) {
+    dmr_block_assembler_ctx ctx;
+    dmr_block_assembler_init_ctx(&ctx, opts, state, dheader, 12, 3);
+    (void)dmr_block_assembler_handle_type2(&ctx);
     dmr_block_assembler_finalize(&ctx);
 }
 

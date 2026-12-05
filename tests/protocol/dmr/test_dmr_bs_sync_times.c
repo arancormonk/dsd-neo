@@ -90,6 +90,9 @@ static unsigned int g_ui_redraw_calls;
 static unsigned int g_history_calls[2];
 static unsigned int g_current_calls[2];
 static unsigned int g_data_sync_calls;
+/* Where the symbol clock stood, and which slot the burst was on, at each dmr_data_sync() call. */
+static uint64_t g_data_sync_clock[8];
+static uint8_t g_data_sync_slot[8];
 static uint8_t g_data_sync_reliability[144];
 static unsigned int g_debug_dump_calls;
 static uint8_t g_debug_dump_last_slot;
@@ -542,6 +545,10 @@ void
 dmr_data_sync(dsd_opts* opts, dsd_state* state) {
     (void)opts;
     DSD_MEMCPY(g_data_sync_reliability, state->dmr_stereo_reliab, sizeof(g_data_sync_reliability));
+    if (g_data_sync_calls < 8U) {
+        g_data_sync_clock[g_data_sync_calls] = state->symbol_clock;
+        g_data_sync_slot[g_data_sync_calls] = (uint8_t)state->currentslot;
+    }
     g_data_sync_calls++;
 }
 
@@ -952,6 +959,44 @@ test_bs_slot2_voice_integer_output_uses_ss3_playback(void) {
     // Burst A's three frames decode at superframe positions 0..2 (issue #729).
     assert(g_vcrypt_last_pos == 2);
     assert(g_sm_voice_sync_last_slot == 1);
+}
+
+/* The two-slot BS reader reads every burst whole into its buffer and hands a data burst over buffered, with voice on
+   the companion slot (dmr_data_sync() with dmr_stereo set). A packet's next burst joins only as its slot's next burst,
+   one TDMA frame (288 symbols) after the last (dmr_block.c), so the clock at each hand-over must stand one frame on from
+   the slot's previous one: here data on TS2 alternating with voice (burst A) on TS1. */
+static void
+test_bs_buffered_data_bursts_are_a_frame_apart(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+
+    state->currentslot = 0; /* the bootstrap read TS1's burst A */
+    load_single_burst_stream(1, DMR_BS_DATA_SYNC);
+    for (size_t b = 1; b < 5U; b++) {
+        const size_t start = b * 144U;
+        const uint8_t slot = (uint8_t)((b + 1U) & 1U);
+        g_dibits[start + 12U + 16U] = 1U;
+        g_dibits[start + 12U + b] = 3U; /* each burst's payload its own: a repeated one is a redundant carrier */
+        set_cach_tact_bit(start, 1, slot);
+        set_sync_dibits(start, slot == 1U ? DMR_BS_DATA_SYNC : DMR_BS_VOICE_SYNC);
+    }
+    DSD_MEMSET(g_data_sync_clock, 0, sizeof(g_data_sync_clock));
+    DSD_MEMSET(g_data_sync_slot, 0xFF, sizeof(g_data_sync_slot));
+    state->symbol_clock = 10000U;
+
+    dmrBS(opts, state);
+
+    assert(g_data_sync_calls >= 3U);
+    assert(g_process_mbe_calls > 0U); /* the companion slot's voice decoded between them */
+    for (unsigned i = 1; i < 3U; i++) {
+        assert(g_data_sync_slot[i - 1U] == 1U && g_data_sync_slot[i] == 1U);
+        assert(g_data_sync_clock[i] - g_data_sync_clock[i - 1U] == 288U);
+    }
+    /* Handed over once the burst is read whole, as the single-slot reader hands one over after its live half. */
+    assert(g_data_sync_clock[0] == 10000U + 144U);
+    free(state);
+    free(opts);
 }
 
 static void
@@ -1864,6 +1909,7 @@ main(void) {
     test_bs_slot2_voice_routes_right_channel_and_post_skip_hooks();
     test_bs_slot2_voice_integer_output_uses_ss3_playback();
     test_bs_data_sync_closes_slot_file_and_resets_error_state();
+    test_bs_buffered_data_bursts_are_a_frame_apart();
     test_bs_confidence_reject_resets_slot_without_voice_decode();
     test_bs_single_colour_code_mismatch_on_open_gate_is_an_emb_miss();
     test_bs_voice_gate_closed_skips_decode_but_keeps_loop_hooks();

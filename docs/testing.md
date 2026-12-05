@@ -102,10 +102,12 @@ The same vector behind a RAS-accepted standard header, extension or both must ap
 exception (header sequence, another burst on the slot between the packet's bursts or one the decoder missed,
 opcode, confirmed or decrypted packet, outer scope, document layout or length) must append none. Each case that
 reaches payload dispatch must still complete its packet and give its notice with the position withheld, so it fails on
-the condition it names: a packet built to reach the decoder another way (a ciphertext that decrypts to the report,
-blocks that look like an MNIS packet behind another MFID's extension) gives a position with clean headers. The one
-case that assembles nothing, an encryption header after the extension (which drops the extension's stored octets),
-must give no notice.
+the condition it names: a ciphertext that decrypts to the report gives a position with clean headers. Blocks that look
+like an MNIS packet behind another MFID's extension give none, behind a RAS header or clean: only an admitted MNIS
+header selects Motorola's CRC32 span, so their CRC32 fails. The cases the packet assembly refuses before dispatch (a
+second extension, a block before the announced extension, an encryption header after the extension, another burst on
+the slot or one the decoder missed, a new symbol timeline or carrier) drop the packet and must give no notice; an armed
+SACK that announced no extension is dropped by it and gives only the response header's notice.
 
 `DMR_RAS_SIGNATURE` pins the RAS signature (`dmr_ras_signature()`) per burst layout (eligible types, any nonzero
 reserved value, the distance gate of 4, a failed standard check, the Hytera 0x68 exclusion only where byte 1 is a
