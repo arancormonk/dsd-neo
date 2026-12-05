@@ -4709,7 +4709,10 @@ suite runs under this compiler.
   switch (`command_changes_call_verdict()`), and the tune switches, the encryption lockout ledger, every key edit (they
   bump its key epoch) and the Phase 2 parameters (`command_writes_tick_inputs()`). Admission also judges the row-edit
   release (`tg_listen_blocked_slots()`), the talkgroup
-  Hold check and conventional trunk-scan activity. The Hold check (`dsd_scan_tg_hold_call_active()`, every frame)
+  Hold check, the LCW 0x44 (Group Voice Channel Update - Explicit) Hold prefilter
+  (`p25_lcw_format_44_hold_blocks_grant()`: a Hold on a current member of the patch whose supergroup the update names
+  leaves the update to the state machine, which follows it; a Hold on any other group refuses it there) and
+  conventional trunk-scan activity. The Hold check (`dsd_scan_tg_hold_call_active()`, every frame)
   answers through `dsd_p25_patch_admits_hold()`: ADMIT ranks a matching Hold first, so the held supergroup or current
   member is admitted exactly when the supergroup has no final reason and the held candidate may itself be followed,
   at one evaluation for a Hold on the supergroup and two for a member however many the patch carries; any other Hold
