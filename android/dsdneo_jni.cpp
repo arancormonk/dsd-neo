@@ -59,6 +59,7 @@
 #include "dsdneo_jni.h"
 #include "run_status.h"
 #include "session_objects.h"
+#include "teardown_receiver.h"
 
 namespace {
 
@@ -92,6 +93,11 @@ std::atomic<bool> g_initialized{false};
  * stops, so nothing can be dropped -- and re-asserted from the lifecycle start
  * hook, which runs after the engine's reset and before the decode loop. */
 std::atomic<bool> g_stop_requested{false};
+/* Set when the app's teardown asks the engine to stop (dsd_android::request_teardown_stop(), issue #979), also when no
+ * engine exists yet, and never cleared: the process is on its way out. nativeRun reads it under g_lock where it admits
+ * a run, so a start that was still being configured when the teardown began opens no receiver behind the teardown's
+ * wait. Apart from g_stop_requested, which belongs to one session and which every configure clears. */
+std::atomic<bool> g_teardown{false};
 
 /**
  * @brief Drains redirected stdout/stderr into the single redacted capture stage.
@@ -431,6 +437,75 @@ engine_lifecycle_start(dsd_opts* opts, dsd_state* state, void* context) {
     return 0;
 }
 
+/**
+ * @brief Where a stop's cause comes from: a cause of the native side's own, or nativeStop's Java string, which is
+ * read only once the stop is known to go ahead (the engine initialised, the diagnostics window armed).
+ */
+struct StopCauseSource {
+    dsd_android::RunEndCause fixed = dsd_android::kEndLifecycle; /* the cause, when env is null */
+    JNIEnv* env = nullptr; /* else the JNI environment and the string to read the cause from */
+    jstring wire = nullptr;
+};
+
+dsd_android::RunEndCause
+resolve_stop_cause(const StopCauseSource& source) {
+    if (source.env == nullptr) {
+        return source.fixed;
+    }
+    bool converted = false;
+    const std::string wire = jstring_to_utf8(source.env, source.wire, &converted);
+    return dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr);
+}
+
+/**
+ * @brief A stop's native work, for nativeStop and for the teardown's own request (request_teardown_stop()).
+ *
+ * Never takes g_lock. This is called from the main thread (a USB detach
+ * broadcast, the Activity's teardown), from the Qt thread under the service's
+ * lock, and from the Qt thread again once its event loop has ended, and
+ * nativeConfigure holds g_lock across the whole bootstrap, which reads
+ * the user config and every CSV and key file the arguments name from storage.
+ * The input itself, an rtl_tcp connect included, opens later in nativeRun,
+ * outside g_lock. A stop has to land at once, not behind that file I/O, and there
+ * is nothing to protect: dsd_request_shutdown() ignores both arguments and only
+ * raises the process exit flag, so the guard below is purely "has the engine
+ * been initialized".
+ */
+jint
+request_stop(bool user_requested, const StopCauseSource& source) {
+    if (!g_initialized.load()) {
+        return kStatusBadState;
+    }
+    /* #963: every stop (the service's, a USB detach's, the Activity teardown's) opens the diagnostics' per-append sync
+     * window before it is latched and raised, so the stop's records, from the receiver's steps to the run's end, are
+     * synced as they are written and a restart right after a Stop still finds them. No I/O and no long lock: the call
+     * only moves the window's deadline and wakes the log's writer thread (or, before the log is published, leaves the
+     * request for the publish), and nothing waits for a flush. */
+    dsd_qt::DiagnosticsLog::armStartupDiagnostics();
+    /* Read here, after the guard and the arm, and before the lock: a stop with no engine touches no Java string. */
+    const dsd_android::RunEndCause cause = resolve_stop_cause(source);
+    /* #647: the session's first accepted ending is latched before the exit flag rises, so a user Stop that crosses a
+     * receiver report reads as the user's, and an unplug followed by Stop now stays an unplug. g_lifecycle_lock is
+     * only ever held for a copy or a latch, never across a device open. */
+    {
+        std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
+        dsd_android::note_stop_cause(g_run_status, cause);
+        /* Latched as well as raised: a stop arriving before the engine loop starts would
+         * otherwise be lost to the engine's own shutdown-flag reset. See g_stop_requested.
+         * Under the lock with the cause, so nativeConfigure's reset keeps or drops both. */
+        g_stop_requested.store(true);
+    }
+    /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
+     * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
+     * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
+     * (and note_stop_cause() names the user over a switch). Takes no lock. */
+    if (user_requested) {
+        dsd_rdio_upload_cancel();
+    }
+    dsd_request_shutdown(nullptr, nullptr);
+    return kStatusOk;
+}
+
 } // namespace
 
 namespace dsd_android {
@@ -438,6 +513,20 @@ namespace dsd_android {
 bool
 engine_is_running(void) {
     return g_running.load();
+}
+
+void
+request_teardown_stop(void) {
+    /* First, and whether or not an engine exists: from here on nativeRun admits no run. */
+    g_teardown.store(true);
+    /* Not the user's stop: the uploads queued so far are not abandoned (#718 D4). */
+    (void)request_stop(false, StopCauseSource{kEndLifecycle, nullptr, nullptr});
+}
+
+ReceiverOwner
+session_receiver_owner(void) {
+    std::lock_guard<std::mutex> guard(g_lifecycle_lock);
+    return local_receiver_owner(g_run_status);
 }
 
 } // namespace dsd_android
@@ -486,6 +575,11 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
     if (!g_session.exists() || g_running.load()) {
         return kStatusBadState;
     }
+    /* The app's teardown has begun (issue #979): no new session is configured. Refused before the bootstrap, whose
+     * side effects (output files opened, an existing capture truncated) a run nativeRun would refuse must not have. */
+    if (g_teardown.load()) {
+        return kStatusBadState;
+    }
 
     {
         std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
@@ -517,10 +611,15 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeConfigure(JNIEnv* env, jclass 
      * resets both objects in place to what nativeInit made, so a replay after a live run gets a fresh decode clock. A
      * reset that cannot allocate fails the start; the next configure retries it. */
     if (!g_session.prepare_for_configure()) {
+        /* The record begun above ends with the failure, as a bootstrap failure's does. */
+        std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
+        dsd_android::collect_run_result(g_run_status, kStatusError, false);
         return kStatusError;
     }
     cli_argv cli = {};
     if (!build_argv(env, args, &cli)) {
+        std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
+        dsd_android::collect_run_result(g_run_status, kStatusError, false);
         return kStatusError;
     }
 
@@ -581,6 +680,15 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeRun(JNIEnv* env, jclass clazz)
     dsd_state* state = nullptr;
     {
         std::lock_guard<std::mutex> guard(g_lock);
+        if (g_teardown.load() && g_session.exists() && g_configured && !g_running.load()) {
+            /* The app's teardown has begun (issue #979): the configured session is given up as
+             * nativeDiscardConfigured gives one up, so it opens no receiver the teardown no longer waits for. */
+            g_configured = false;
+            g_session.release_outputs();
+            std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
+            g_run_status.discard_configured();
+            return kStatusBadState;
+        }
         if (!g_session.exists() || !g_configured || g_running.load()) {
             // Do not overwrite an active run when rejecting a duplicate caller.
             if (!g_running.load()) {
@@ -654,47 +762,9 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeStop(JNIEnv* env, jclass clazz
                                                        jstring cause) {
     (void)clazz;
 
-    /* Never takes g_lock. This is called from the main thread (a USB detach
-     * broadcast, the Activity's teardown) and from the Qt thread under the service's
-     * lock, and nativeConfigure holds g_lock across the whole bootstrap, which reads
-     * the user config and every CSV and key file the arguments name from storage.
-     * The input itself, an rtl_tcp connect included, opens later in nativeRun,
-     * outside g_lock. A stop has to land at once, not behind that file I/O, and there
-     * is nothing to protect: dsd_request_shutdown() ignores both arguments and only
-     * raises the process exit flag, so the guard below is purely "has the engine
-     * been initialized". */
-    if (!g_initialized.load()) {
-        return kStatusBadState;
-    }
-    /* #963: every stop (the service's, a USB detach's, the Activity teardown's) opens the diagnostics' per-append sync
-     * window before it is latched and raised, so the stop's records, from the receiver's steps to the run's end, are
-     * synced as they are written and a restart right after a Stop still finds them. No I/O and no long lock: the call
-     * only moves the window's deadline and wakes the log's writer thread (or, before the log is published, leaves the
-     * request for the publish), and nothing waits for a flush. */
-    dsd_qt::DiagnosticsLog::armStartupDiagnostics();
-    /* #647: the session's first accepted ending is latched before the exit flag rises, so a user Stop that crosses a
-     * receiver report reads as the user's, and an unplug followed by Stop now stays an unplug. g_lifecycle_lock is
-     * only ever held for a copy or a latch, never across a device open. */
-    bool converted = false;
-    const std::string wire = jstring_to_utf8(env, cause, &converted);
-    {
-        std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
-        dsd_android::note_stop_cause(g_run_status,
-                                     dsd_android::end_cause_from_wire(converted ? wire.c_str() : nullptr));
-        /* Latched as well as raised: a stop arriving before the engine loop starts would
-         * otherwise be lost to the engine's own shutdown-flag reset. See g_stop_requested.
-         * Under the lock with the cause, so nativeConfigure's reset keeps or drops both. */
-        g_stop_requested.store(true);
-    }
-    /* #718 D4: the user's Stop does not wait for the rdio upload backlog. Device detach, lifecycle teardowns and a
-     * roaming switch (#786) pass false and drain, so a normal end still uploads its last calls. A user Stop that
-     * follows a drain already under way is a stop of its own and abandons what is left: the upgrade is this call
-     * (and note_stop_cause() names the user over a switch). Takes no lock. */
-    if (user_requested == JNI_TRUE) {
-        dsd_rdio_upload_cancel();
-    }
-    dsd_request_shutdown(nullptr, nullptr);
-    return kStatusOk;
+    /* The stop itself is request_stop(), which the app's teardown calls too (issue #979); it reads the cause only
+     * once the stop goes ahead. */
+    return request_stop(user_requested == JNI_TRUE, StopCauseSource{dsd_android::kEndLifecycle, env, cause});
 }
 
 /**
@@ -721,9 +791,18 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeDestroy(JNIEnv* env, jclass cl
         return kStatusBadState;
     }
     g_initialized.store(false);
+    const bool configured = g_configured;
     /* Closes the output files a session configured and never run still holds (#782), then frees both objects. */
     g_session.destroy();
     g_configured = false;
+    /* A session configured and never run ends here: its record no longer says a session owns a local receiver (issue
+     * #979). A run's own result ended its record already, and nothing runs now; a configure that failed, early or in
+     * the bootstrap, ended it as failed, and one that took a one-shot exit (-h) configured no session, so neither is
+     * cancelled here. */
+    if (configured) {
+        std::lock_guard<std::mutex> status_guard(g_lifecycle_lock);
+        g_run_status.discard_configured();
+    }
     return kStatusOk;
 }
 
@@ -853,12 +932,8 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeIsUsbFdInUse(JNIEnv* env, jcla
     (void)env;
     (void)clazz;
 
-#ifdef USE_RADIO
-    return (rtl_device_preopened_fd_in_use() || rtl_device_airspy_preopened_fd_in_use()) ? JNI_TRUE : JNI_FALSE;
-#else
-    /* No radio pipeline, so nothing can have taken the descriptor. */
-    return JNI_FALSE;
-#endif
+    /* Either backend's descriptor; the teardown's wait asks the same question (issue #979). */
+    return dsd_android::receiver_descriptor_held() ? JNI_TRUE : JNI_FALSE;
 }
 
 /**

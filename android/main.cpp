@@ -8,8 +8,11 @@
  * @brief Qt entry point for the Android app.
  *
  * Owns nothing but the UI: the engine lives in the foreground service, which this
- * process reaches through DecoderHostAndroid. Android may tear this down (and with it
- * the whole Qt UI) while the service keeps decoding.
+ * process reaches through DecoderHostAndroid. Moving the task to the background
+ * leaves the service decoding. When the Qt event loop itself ends (the Activity's
+ * teardown, or Qt closing it), main() asks every session to stop, a file or rtl_tcp
+ * session too, and waits, bounded, for a local USB receiver to be given up before it
+ * returns (issue #979).
  */
 
 #include <QGuiApplication>
@@ -19,13 +22,17 @@
 #include <QString>
 #include <memory>
 #include <stdint.h>
+#include <string>
 
+#include <dsd-neo/platform/timing.h>
 #include <dsd-neo/runtime/decode_clock.h>
 
 #include "decoder_host_android.h"
 #include "diagnostics_log.h"
+#include "dsdneo_jni.h"
 #include "map_tile_worker.h"
 #include "qt_ui.h"
+#include "teardown_receiver.h"
 #include "teardown_trace.h"
 
 namespace {
@@ -37,6 +44,11 @@ log_teardown(const QString& line) {
 
 /* CLOCK_MONOTONIC, which Android's SystemClock.uptimeMillis() reads too, so these line up with the Kotlin markers. */
 const dsd_qt::TeardownTraceHooks kTeardownHooks{&log_teardown, &dsd_realtime_mono_ms};
+
+/* What the teardown's wait for the receiver reads (issue #979): one look at both backends' descriptors and the
+ * session's own record, on the same clock as the stage markers. */
+const dsd_android::ReceiverWaitHooks kReceiverWaitHooks{&dsd_android::session_receiver_owner, &dsd_realtime_mono_ms,
+                                                        &dsd_sleep_ms};
 
 QString
 uptime_text(uint64_t ms) {
@@ -77,6 +89,12 @@ main(int argc, char* argv[]) {
 
     const int rc = app.exec();
 
+    /* The process ends once this function has returned, so the engine is asked to stop here, before anything else
+     * (issue #979): it unwinds, and closes its receiver, while the stages below run. DsdNeoActivity's teardown asks
+     * too, and first when it is what ended the loop; when Qt ended it (a window close the background move refused)
+     * the Activity is finished only after this function returns, and its request would come as the process exits. */
+    dsd_android::request_teardown_stop();
+
     /* QtActivity's onDestroy() waits for this function to return, and a relaunch waits for this process (#782), so
      * each stage says how long it took: the engine (QML objects, then the models, which time their own destructors)
      * and the host. The bounded flush then makes these and DsdNeoActivity's markers durable before the process may
@@ -97,6 +115,19 @@ main(int argc, char* argv[]) {
     {
         const dsd_qt::TeardownStage stage("decoder host");
         host.reset();
+    }
+    {
+        /* Issue #979: the receiver's close, on the engine's thread, is what powers the dongle down, and nothing after
+         * this function waits for it. Bounded: a session that still owns its receiver when the bound runs out is left
+         * as it is, with a record saying whether the receiver was still open. A session with no local receiver is
+         * not waited for. */
+        const dsd_qt::TeardownStage stage("USB receiver release");
+        const dsd_android::ReceiverWaitResult waited = dsd_android::wait_for_receiver(
+            kReceiverWaitHooks, dsd_android::kReceiverReleaseWaitMs, dsd_android::kReceiverReleasePollMs);
+        const std::string record = dsd_android::receiver_wait_record(waited);
+        if (!record.empty()) {
+            log_teardown(QString::fromStdString(record));
+        }
     }
     const int bound = dsd_qt::DiagnosticsLog::kShutdownFlushMs;
     const uint64_t flushStart = dsd_realtime_mono_ms();

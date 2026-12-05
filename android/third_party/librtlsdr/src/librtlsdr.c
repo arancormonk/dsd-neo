@@ -945,21 +945,73 @@ void rtlsdr_init_baseband(rtlsdr_dev_t *dev)
 	rtlsdr_demod_write_reg(dev, 0, 0x0d, 0x83, 1);
 }
 
+/* How many times the power-down of rtlsdr_deinit_baseband() tries the tuner. */
+#define RTLSDR_POWER_DOWN_TRIES 3
+
 int rtlsdr_deinit_baseband(rtlsdr_dev_t *dev)
 {
 	int r = 0;
+	int exit_r;
+	int tries;
 
 	if (!dev)
 		return -1;
 
-	if (dev->tuner && dev->tuner->exit) {
+	if (dev->tuner && dev->tuner->exit &&
+	    dev->tuner_type != RTLSDR_TUNER_R820T &&
+	    dev->tuner_type != RTLSDR_TUNER_R828D &&
+	    dev->tuner_type != RTLSDR_TUNER_E4000) {
+		/* The FC0012, FC0013 and FC2580 exits do nothing: nothing to
+		 * check or repeat, and no standby to report as incomplete */
 		rtlsdr_set_i2c_repeater(dev, 1);
-		r = dev->tuner->exit(dev); /* deinitialize tuner */
+		dev->tuner->exit(dev);
+		rtlsdr_set_i2c_repeater(dev, 0);
+	} else if (dev->tuner && dev->tuner->exit) {
+		/* Once a stream has run and is no longer read, the RTL2832U
+		 * refuses (stalls) the first demodulator write that follows a
+		 * pause, and here that is the repeater's enable: the tuner then
+		 * takes none of its exit's writes and stays powered. The
+		 * refused write wakes the chip, so the enable is written again
+		 * until it is taken; the exit runs only with the repeater on,
+		 * and again when one of its own writes failed. A failed enable
+		 * may still have been applied, so after the last one the exit
+		 * runs all the same, unless the device wedged; a success the
+		 * tuner confirms then ends the power-down, and otherwise the
+		 * enable's failure (-1) is the result. An R82xx exit here always
+		 * sends its first standby register (0007). */
+		dev->r82xx_p.standby_confirmed = 1;
+		for (tries = 0; tries < RTLSDR_POWER_DOWN_TRIES; tries++) {
+			r = rtlsdr_demod_write_reg(dev, 1, 0x01, 0x18, 1);
+			if (r < 0 && tries + 1 < RTLSDR_POWER_DOWN_TRIES)
+				continue;
+			if (r < 0 && rtlsdr_is_wedged(dev))
+				break;
+
+			exit_r = dev->tuner->exit(dev); /* deinitialize tuner */
+			if (r < 0) {
+				/* the enable's failure stands unless the tuner
+				 * confirms its standby: the R82xx exit reports
+				 * every write and always sends at least one
+				 * (0007), but sends nothing for a tuner its open
+				 * never wrote to; the E4000's always returns 0 */
+				r = (exit_r < 0 || dev->tuner_type == RTLSDR_TUNER_E4000 ||
+				     !dev->r82xx_p.init_done) ? -1 : 0;
+				break;
+			}
+			r = exit_r;
+			if (r >= 0)
+				break;
+		}
 		rtlsdr_set_i2c_repeater(dev, 0);
 	}
 
 	/* poweroff demodulator and ADCs */
 	rtlsdr_write_reg(dev, SYSB, DEMOD_CTL, 0x20, 1);
+
+	/* a wedged device is reported by whoever keeps it, and the write
+	 * above can be the one that wedges it */
+	if (r < 0 && !rtlsdr_is_wedged(dev))
+		fprintf(stderr, "rtlsdr: tuner power-down incomplete (rc=%d)\n", r);
 
 	return r;
 }

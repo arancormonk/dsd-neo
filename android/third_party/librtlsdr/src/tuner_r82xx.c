@@ -37,6 +37,9 @@
 #define HF 1
 #define VHF 2
 #define UHF 3
+/* priv->input after a switch whose writes failed: no input matches it, so
+ * the next tune switches again */
+#define INPUT_UNKNOWN 0xff
 
 /*
  * Static constants
@@ -253,15 +256,43 @@ static void shadow_store(struct r82xx_priv *priv, uint8_t reg, const uint8_t *va
 		len = NUM_REGS - r;
 
 	memcpy(&priv->regs[r], val, len);
+	memset(&priv->regs_unknown[r], 0, len);
+}
+
+/* A write of these registers failed: the tuner may hold their old values,
+ * the new ones or some of each. The shadow keeps the old values, and the next
+ * write of them is sent whatever it holds. A masked update builds on those
+ * old values, so it rolls the failed write back: what it sends, and what the
+ * tuner then holds, is known again. */
+static void shadow_forget(struct r82xx_priv *priv, uint8_t reg, int len)
+{
+	int r = reg - REG_SHADOW_START;
+
+	if (r < 0) {
+		len += r;
+		r = 0;
+	}
+	if (len <= 0)
+		return;
+	if (len > NUM_REGS - r)
+		len = NUM_REGS - r;
+
+	memset(&priv->regs_unknown[r], 1, len);
 }
 
 static bool shadow_equal(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 			 int len)
 {
 	int r = reg - REG_SHADOW_START;
+	int i;
 
 	if (r < 0 || len < 0 || len > NUM_REGS - r)
 		return false;
+
+	for (i = 0; i < len; i++) {
+		if (priv->regs_unknown[r + i])
+			return false;
+	}
 
 	if (memcmp(&priv->regs[r], val, len) == 0)
 		return true;
@@ -277,9 +308,6 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 	/* Avoid setting registers unnecessarily since it's slow */
 	if (shadow_equal(priv, reg, val, len))
 		return 0;
-
-	/* Store the shadow registers */
-	shadow_store(priv, reg, val, len);
 
 	do {
 		if (len > priv->cfg->max_i2c_msg_len - 1)
@@ -297,10 +325,14 @@ static int r82xx_write(struct r82xx_priv *priv, uint8_t reg, const uint8_t *val,
 		if (rc != size + 1) {
 			fprintf(stderr, "%s: i2c wr failed=%d reg=%02x len=%d\n",
 				   __FUNCTION__, rc, reg, size);
+			shadow_forget(priv, reg, size);
 			if (rc < 0)
 				return rc;
 			return -1;
 		}
+
+		/* Store the shadow registers once the tuner took them */
+		shadow_store(priv, reg, &val[pos], size);
 
 		reg += size;
 		len -= size;
@@ -682,12 +714,12 @@ static int r82xx_sysfreq_sel(struct r82xx_priv *priv, uint32_t freq,
 	if (rc < 0)
 		return rc;
 
-	priv->input = air_cable1_in;
-
 	/* Air-IN only for Astrometa */
+	priv->input = INPUT_UNKNOWN;
 	rc = r82xx_write_reg_mask(priv, 0x05, air_cable1_in, 0x60);
 	if (rc < 0)
 		return rc;
+	priv->input = air_cable1_in;
 	rc = r82xx_write_reg_mask(priv, 0x06, cable2_in, 0x08);
 	if (rc < 0)
 		return rc;
@@ -1182,7 +1214,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		/* switch between tuner inputs on the RTL-SDR Blog V4 */
 		if (band != priv->input) {
-			priv->input = band;
+			/* known again only once every write of the switch went through */
+			priv->input = INPUT_UNKNOWN;
 
 			/* activate cable 2 (HF input) */
 			cable_2_in = (band == HF) ? 0x08 : 0x00;
@@ -1210,6 +1243,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 			if (rc < 0)
 				goto err;
+
+			priv->input = band;
 		}
 	}
 	else if (is_rtlsdr_blog_v4l)
@@ -1234,7 +1269,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		/* switch between tuner inputs on the RTL-SDR Blog V4L */
 		if (band != priv->input) {
-			priv->input = band;
+			/* known again only once every write of the switch went through */
+			priv->input = INPUT_UNKNOWN;
 
 			cable_1_in = (band == HF) ? 0x40 : 0x00;
 
@@ -1256,6 +1292,8 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 			if (rc < 0)
 				goto err;
+
+			priv->input = band;
 		}
 	}
 	else /* Standard R828D dongle*/
@@ -1268,8 +1306,10 @@ int r82xx_set_freq(struct r82xx_priv *priv, uint32_t freq)
 
 		if ((priv->cfg->rafael_chip == CHIP_R828D) &&
 			(air_cable1_in != priv->input)) {
-			priv->input = air_cable1_in;
+			priv->input = INPUT_UNKNOWN;
 			rc = r82xx_write_reg_mask(priv, 0x05, air_cable1_in, 0x60);
+			if (rc >= 0)
+				priv->input = air_cable1_in;
 		}
 	}
 
@@ -1290,6 +1330,15 @@ int r82xx_standby(struct r82xx_priv *priv)
 	/* If device was not initialized yet, don't need to standby */
 	if (!priv->init_done)
 		return 0;
+
+	/* On the close's power-down a standby that sends nothing confirms
+	 * nothing: there its first register is always sent, even when the
+	 * cache holds its standby value (after a switch to direct sampling,
+	 * which put the tuner in standby), so a success means the tuner took
+	 * at least that write. A switch between direct sampling inputs keeps
+	 * the cached standby, as upstream's does. */
+	if (priv->standby_confirmed)
+		shadow_forget(priv, 0x06, 1);
 
 	rc = r82xx_write_reg(priv, 0x06, 0xb1);
 	if (rc < 0)
@@ -1399,8 +1448,17 @@ int r82xx_init(struct r82xx_priv *priv)
 	/* TODO: R828D might need r82xx_xtal_check() */
 	priv->xtal_cap_sel = XTAL_HIGH_CAP_0P;
 
-	/* Initialize registers */
+	/* From the first write on the tuner may have been changed (and
+	 * powered), so the close puts it in standby even when the init stops
+	 * part-way */
+	priv->init_done = 1;
+
+	/* Initialize registers. Until a chunk of the table is acknowledged its
+	 * registers are not known: r82xx_set_tv_standard() copies the whole
+	 * table into the shadow as a base, and a standby after an init that
+	 * stopped part-way must still send what never reached the tuner. */
 	memset(priv->regs, 0, NUM_REGS);
+	shadow_forget(priv, 0x05, sizeof(r82xx_init_array));
 	rc = r82xx_write(priv, 0x05,
 			 r82xx_init_array, sizeof(r82xx_init_array));
 
@@ -1409,8 +1467,6 @@ int r82xx_init(struct r82xx_priv *priv)
 		goto err;
 
 	rc = r82xx_sysfreq_sel(priv, 0, TUNER_DIGITAL_TV, SYS_DVBT);
-
-	priv->init_done = 1;
 
 err:
 	if (rc < 0)

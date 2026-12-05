@@ -76,6 +76,10 @@ struct r82xx_priv {
 	struct r82xx_config		*cfg;
 
 	uint8_t				regs[NUM_REGS];
+	/* nonzero: a write of the register failed and none has succeeded
+	 * since, so regs[] does not say what the tuner holds and the next
+	 * write of it is always sent */
+	uint8_t				regs_unknown[NUM_REGS];
 	uint8_t				buf[NUM_REGS + 1];
 	enum r82xx_xtal_cap_value	xtal_cap_sel;
 	uint16_t			pll;	/* kHz */
@@ -84,6 +88,9 @@ struct r82xx_priv {
 	uint8_t				input;
 	int				has_lock;
 	int				init_done;
+	/* set by the close's power-down: r82xx_standby() then always sends
+	 * its first register, so its success means the tuner took a write */
+	int				standby_confirmed;
 
 	/* Store current mode */
 	uint32_t			delsys;

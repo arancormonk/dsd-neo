@@ -5453,11 +5453,17 @@ dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
     /* The session's last recordings are closed: a search the session ended under kept its last visit's tag for them
        (dsd_engine_signal_search_shutdown()), and nothing is received after them (issue #809). */
     dsd_signal_search_visit_clear();
-    dsd_rdio_upload_shutdown();
     /* After the last recordings closed: those no row will claim now are unlinked (issue #708). */
     dsd_wav_journal_close();
     dsd_engine_cleanup_close_output_files(opts, state);
     dsd_engine_cleanup_close_radio(opts, state);
+    /* The upload queue is drained only now. An end that is not the user's stop waits for every queued upload, with no
+       bound, and that wait used to come first: the receiver kept streaming behind it, and a host that ends its process
+       soon after the stop (the Android app's teardown) never reached the receiver's close, which is what powers the
+       dongle down (issue #979). The journal's records and the session's files are final before the receiver's close,
+       as they were. The upload worker needs none of them: it reads its jobs' recordings, which are closed, and its own
+       copies of their data. */
+    dsd_rdio_upload_shutdown();
     dsd_engine_cleanup_close_net(opts);
     /* The final call snapshots are taken: a session that ended during a Signal search visit gets its own P25 site back
        now, so the band plan export below never writes a visited system's IDEN tables (issue #804). */

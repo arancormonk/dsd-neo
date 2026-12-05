@@ -679,6 +679,8 @@
         "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
         "android/third_party/patches/0005-librtlsdr-report-a-wedge-while-opening.patch",
         "android/third_party/patches/0006-librtlsdr-let-a-stopped-stream-finish.patch",
+        "android/third_party/patches/0007-librtlsdr-record-an-r82xx-register-once-written.patch",
+        "android/third_party/patches/0008-librtlsdr-repeat-a-refused-tuner-power-down.patch",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
       "distribution": [
@@ -717,6 +719,8 @@
         "android/third_party/patches/0002-librtlsdr-check-async-buffer-allocation.patch",
         "android/third_party/patches/0003-librtlsdr-account-for-every-transfer.patch",
         "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
+        "android/third_party/patches/0007-librtlsdr-record-an-r82xx-register-once-written.patch",
+        "android/third_party/patches/0008-librtlsdr-repeat-a-refused-tuner-power-down.patch",
         "packaging/librtlsdr-PATCHES.txt",
         "tools/usb_dependency_patches.sh",
         "vcpkg-ports/rtlsdr/",
@@ -737,14 +741,14 @@
         "packaging/librtlsdr-PATCHES.txt",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
-      "assessment": "Pinned 2.0.3 built for the Windows, AppImage and macOS releases with project patches 0002, 0003 and 0004, the library sources only (librtlsdr.c and the five tuner drivers). Each ships the GPL text as licenses/librtlsdr-GPL-2.0-or-later.txt, a note naming the patches (licenses/librtlsdr-PATCHES.txt) and LICENSES/librtlsdr-NOTICES.txt, the holder lines of every compiled source and included header from the pinned commit (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower Integrated Technology Inc and Mauro Carvalho Chehab), as licenses/librtlsdr-NOTICES.txt. Corresponding source remains open (CORRESPONDING-SOURCE).",
+      "assessment": "Pinned 2.0.3 built for the Windows, AppImage and macOS releases with project patches 0002, 0003, 0004, 0007 and 0008, the library sources only (librtlsdr.c and the five tuner drivers). Each ships the GPL text as licenses/librtlsdr-GPL-2.0-or-later.txt, a note naming the patches (licenses/librtlsdr-PATCHES.txt) and LICENSES/librtlsdr-NOTICES.txt, the holder lines of every compiled source and included header from the pinned commit (Steve Markgraf, Dimitri Stolnikov, Hoernchen, Harald Welte, Sylvain Munaut, Hans-Frieder Vogt, Fitipower Integrated Technology Inc and Mauro Carvalho Chehab), as licenses/librtlsdr-NOTICES.txt. Corresponding source remains open (CORRESPONDING-SOURCE).",
       "copyright_permission": "notice-retained",
       "gpl_compatibility": "reviewed-terms",
       "patent_status": "not-cleared",
-      "review_date": "2026-11-18",
+      "review_date": "2026-12-02",
       "notice_sha256": {
         "android/third_party/librtlsdr/COPYING": "ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6",
-        "packaging/librtlsdr-PATCHES.txt": "d7ca02fb3867f6d09baf39e186f48a600f92c9cee39bf032ee6c33c0f3b6dee2",
+        "packaging/librtlsdr-PATCHES.txt": "f988a876b40118e322716c8808b40f44491d63cadba1cde06df12cfb6fad8ef9",
         "LICENSES/librtlsdr-NOTICES.txt": "e78e85b444c0528624bccf368480145f432e26da649e0d584132ceb0f167863f"
       },
       "windows_release": {

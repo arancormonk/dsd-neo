@@ -166,6 +166,16 @@ expect_receiver_sources(void) {
     rc |= expect("an rtl_tcp session uses none", !status.uses_local_receiver());
     status.begin(72);
     rc |= expect("a new session forgets the old receiver", status.receiver_source == kReceiverNone);
+    /* Issue #979: a configured session that is given up before it runs (a start cancelled during configuration, a run
+     * the app's teardown refused, a destroy) no longer owns its receiver, and ends cancelled. */
+    status.note_configured(kReceiverAirspy);
+    rc |= expect("a configured Airspy session uses one", status.uses_local_receiver());
+    status.discard_configured();
+    rc |= expect("a configured session given up uses none, and ends cancelled",
+                 !status.uses_local_receiver() && status.reason == kRunCancelled
+                     && status.receiver_source == kReceiverNone);
+    status.discard_configured();
+    rc |= expect("giving it up again changes nothing", status.reason == kRunCancelled);
     return rc;
 }
 

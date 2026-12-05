@@ -5475,6 +5475,47 @@ sources with the patches the AppImage and the DMG ship: they run
 `tools/usb_dependency_patches.sh fetch-all <dir>` and configure with
 `-DDSD_TEST_DESKTOP_USB_SOURCES=<dir>`, which works the same way locally.
 
+The close's power-down and the R82xx register cache (librtlsdr patches 0008
+and 0007, issue #979) are tested in `VENDORED_LIBRTLSDR_REAL_LIBUSB` and its
+`DESKTOP_*` twins (Linux, as that suite is), against a modelled RTL2832U with a
+tuner behind its I2C repeater (an R820T, or as a case asks an R828D, an R820T
+or R828D with the RTL-SDR Blog V4L or V4 USB strings, an E4000, an FC0012, an
+FC0013 or an FC2580; only the R82xx and the FC0012 are tuned). The power-down
+cases run on the R820T, the R828D, the E4000, the Fitipower FC0012 and FC0013
+and the FCI FC2580; the register cache cases on the R820T, and its input switch
+cases on the R828D and the two Blog models. The case's control handler (`chip_control()`, installed
+with `tb_set_control_handler()` before the open and removed after the case)
+answers the tuner probe and the init's reads, keeps the tuner's registers,
+`DEMOD_CTL` and the GPIO registers, refuses the enables, register writes and
+power-off the case scripts without applying them (or lets the tuner take the
+first values of a write and then cuts it short or refuses it, or applies a
+refused enable as if only its status was lost), and counts I2C transfers
+attempted with the repeater off and the writes that started at the failing
+register. A failure the case wants during the open is armed with
+`g_open_fail_reg` before `chip_open_as()`. The device is opened and
+tuned through the public API, so the driver's cache and the model start in
+step, and the result is what reached the model: no stream and no reader thread
+(the backend's own device thread runs as in every case of the suite).
+A hardware check needs a dongle and reads its registers back; the chip refuses
+a write only after a real stream, which no host test produces.
+
+The Android teardown's wait for the receiver (issue #979) has three kinds of
+test. `ANDROID_TEARDOWN_RECEIVER` and `ANDROID_TEARDOWN_RECEIVER_NO_RADIO` build
+`android/teardown_receiver.cpp` on any host: the wait runs on a scripted clock
+that only its own sleeps and its ownership looks advance (a sleep by what was
+asked plus the case's oversleep, a look by the case's look cost). Give a new
+case an oversleep or an interval that does not divide the bound, or it cannot
+tell a missing sleep cap from a correct one, and a look cost that crosses the
+deadline, or it cannot tell a sleep sized from the clock read after the look
+from one sized before it. The ownership test is built with and without `USE_RADIO`,
+with the io layer's two descriptor queries stood in for so each backend holds a
+descriptor alone. The JNI layer and `main()` compile only for Android, so their
+wiring is read from the sources by `native_lifecycle_contract()` in
+`tests/android/run_jvm_tests.py` (`ANDROID_ENGINE_STOP_JVM`): comments are
+blanked first, and order is checked, so a moved or commented-out call fails.
+What neither shows, the stage in the running app, takes an emulator with a
+dongle passed through ("Android USB on the emulator" above).
+
 Some tests drive an external tool: two `TOOLS_*` tests need ripgrep,
 `TOOLS_GCC_FANALYZER` needs GNU GCC's analyzer under the name `gcc`,
 `TOOLS_IWYU` needs git and Python, and the `ANDROID_*_JVM` tests need Java and

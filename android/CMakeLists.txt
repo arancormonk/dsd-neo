@@ -37,6 +37,7 @@ qt_add_executable(
     dsdneo_jni.cpp
     presentation_scale.cpp
     session_objects.cpp
+    teardown_receiver.cpp
 )
 
 set_target_properties(dsd-neo-app PROPERTIES AUTOMOC ON)

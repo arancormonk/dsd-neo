@@ -6482,7 +6482,11 @@ suite runs under this compiler.
     writer's `talkgroup == 0` check stays as a backstop (no sidecar, -1).
     `dsd_engine_cleanup()` calls `dsd_rdio_upload_shutdown()` after the final calls close, and it drains the queue, so
     a normal end (replay EOF, input closed, USB detach) and the CLI (SIGINT, the terminal UI's `q`, the API's `quit`)
-    still upload the last calls. Only a stop or restart the user starts in the app calls `dsd_rdio_upload_cancel()` (issue #718
+    still upload the last calls. The drain, a join with no bound, comes after the journal's close, the session's
+    output files and the radio's close (issue #979): the receiver no longer streams behind the uploads, and a host
+    that ends its process soon after a stop (the Android app's teardown) reaches the close that powers the dongle
+    down. Test: `ENGINE_CLEANUP_ORDER` (the stream's stop and destroy and the upload shutdown stood in for by
+    `--wrap`; the output file closed and a pending recording unlinked when the stop begins). Only a stop or restart the user starts in the app calls `dsd_rdio_upload_cancel()` (issue #718
     D4): every QML `decoderHost.stop()` caller (Stop listening, switching systems, retry after a failure, leaving
     Signal search or its Stop, Back or closing the window with background listening off, "Dismiss failure and choose a
     site") and the notification's Stop action, as `StopCause.USER` through `nativeStop(userRequested, cause)`: a lock-free flag the worker loop (no further jobs), the retry
@@ -11743,7 +11747,28 @@ Key public headers:
     against a system librtlsdr keeps upstream's teardown, so it gets this exit rule, the handshake and the progress
     monitor but not the safe teardown. The vendored Android copy alone (0006, issue #963) first lets the transfers of
     a stream that a stop ended complete on their own, for up to 500 ms in polls of 50 ms at most, then cancels what
-    is left: some phones' USB host drivers mishandle cancelling a transfer that is still receiving. A stop that
+    is left: some phones' USB host drivers mishandle cancelling a transfer that is still receiving. The close's
+    power-down (issue #979): once a stream has run and is no longer read, the RTL2832U refuses the first demodulator
+    register write that follows a pause (taken within 50 ms of another control transfer, refused at 300 ms or more on
+    an R820T2 dongle), and librtlsdr's close began with one, the I2C repeater's enable, ignoring its result: the
+    tuner's standby failed on its first register and the tuner stayed on with the demodulator off. Patch 0008 makes
+    `rtlsdr_deinit_baseband()` check the enable and try up to three times for the R820T, R828D and E4000 (the tuner's
+    exit only with the repeater on, and again when one of its writes failed; the FC0012, FC0013 and FC2580 exits do
+    nothing and keep upstream's single unchecked pass), with `rtlsdr: tuner power-down incomplete (rc=N)` on stderr when
+    the last attempt failed and the device is not wedged once the demodulator's power-off has been written (whoever
+    keeps a wedged device reports the wedge); patch 0007 makes the R82xx driver record a register in its cache only once
+    the tuner took the write, and mark the registers of a write that failed (`regs_unknown[]`: the tuner may hold their
+    old values, the new ones or part of a longer write), so the next write of them is sent whatever its value (the
+    repeat, a retried tune, a tune back after a write the tuner took part of); a masked update builds on the old value,
+    the last the tuner is known to have taken, so it rolls a failed write back, and a band switch's input
+    (`priv->input`) is therefore recorded only once the switch's last write went through. After the close's last
+    refused enable the standby is sent all the same (the enable may have been applied), unless the device wedged; the
+    enable's failure stays the result unless the tuner confirms its standby (the R82xx exit reports every write and
+    always sends its first register on the close; an init that stopped part-way still counts as done, its unsent table
+    registers unknown, so the standby is sent in full; the
+    E4000's always returns 0). Both are in the vendored copy and the release builds' series.
+    `rtl_usb_close_retired()` keeps its FIFO reset as the last USB operation before the close: a write to another
+    block just before the enable wakes the chip, which is all a build against a system librtlsdr has. A stop that
     lands between a verdict's last check and its report is still reported and committed; on Android the stop's cause,
     latched first, decides what the UI shows. A receiver opened from an Android descriptor (`owns_preopened_fd`, read
     before the close clears it) logs a stop's steps at info level (#963), so the app's diagnostics show how far a stop
@@ -11757,7 +11782,11 @@ Key public headers:
     recovery a Stop overlaps log each step they take once; a device opened by index logs none. Tests:
     `IO_RTL_READER_EXIT`, and `VENDORED_LIBRTLSDR_ASYNC_ALLOC` and `VENDORED_LIBRTLSDR_TRANSFERS` (with their
     `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting,
-    `VENDORED_LIBRTLSDR_REAL_LIBUSB` for the stop, the drain and the wedge on the real libusb core.
+    `VENDORED_LIBRTLSDR_REAL_LIBUSB` for the stop, the drain and the wedge on the real libusb core, and, with its
+    `DESKTOP_*` twins, for the power-down and the register cache against a modelled RTL2832U and R820T (the enable
+    refused once, twice and every time, a tuner register refused once and every time, a tuner write that never
+    completes, and on the tuning path a refused write, a short write and a masked update after a failed write);
+    `IO_RTL_USB_FD_RECOVERY` (on a normal destroy the FIFO reset is the operation immediately before the close).
   - USB sample-progress monitor (RTL-SDR and Airspy; SoapySDR's is below; replay and rtl_tcp have none): a receiver can
     stay enumerated and stop delivering with nothing returning (system librtlsdr drops a transfer for good on each error
     status and waits forever once none is left, where the patched copy returns -1; a device that stops completing
@@ -24012,9 +24041,9 @@ Qt Quick frontend (`src/ui/qt`):
   - `UiController`'s Starting transition calls it with no context. It records the plain marker only when no start note
     just described the attempt.
   - Android re-arms the window at `UsbManager.openDevice` and the service's `startDecoding` (`armStartupWindow()`),
-    and at every engine stop: `nativeStop` arms it once it knows the engine is initialised, before it latches and
-    raises the stop, so the service's Stop, the USB detach's and the Activity teardown's records are synced as they
-    are written (#963). The arm only moves the deadline and wakes the writer; nothing waits for a flush, so a record
+    and at every engine stop: `request_stop()` (`nativeStop`'s work) arms it once it knows the engine is initialised,
+    before it latches and raises the stop, so the service's Stop, the USB detach's, the Activity teardown's and
+    `main()`'s own (#979) records are synced as they are written (#963). The arm only moves the deadline and wakes the writer; nothing waits for a flush, so a record
     queued just before the phone goes down can still be lost.
   - `aboutToQuit` makes the tail durable with a bounded flush (`flushAtQuit()`). On Android, whose `main()` flushes
     once more after its teardown (`setFinalFlushAfterQuit()`), the quit's flush and the Activity teardown's
@@ -24038,7 +24067,8 @@ Qt Quick frontend (`src/ui/qt`):
   install none are unaffected. `~BackupModel` (its worker, at most `ImportService::kStopWaitMs`), `~CallHistoryModel`,
   `~SignalSearchModel` and `~RadioReferenceModel`, whose bodies wait (the last three with no timeout: a synchronous
   save, a store flush, the RadioReference client), each declare one first. `main()` times the QML engine's and the
-  host's destruction the same way, then flushes with `DiagnosticsLog::kShutdownFlushMs` (500 ms) as its bound and writes
+  host's destruction the same way, then its `USB receiver release` stage (issue #979; "Receiver endings" below),
+  then flushes with `DiagnosticsLog::kShutdownFlushMs` (500 ms) as its bound and writes
   that flush's own time to `diagnostics/teardown-flush.marker` (`teardownFlushMarkerWrite()`, unsynced); the next UI
   start reports it once and removes it (`teardownFlushMarkerTake()`: `teardown: the previous process's final diagnostics
   flush took N ms`, with `, and timed out` or `, and failed to write` (`TeardownFlush`); a malformed marker is dropped).
@@ -25440,8 +25470,8 @@ after a live run on the REPLAY decode clock), `ANDROID_ENGINE_STOP_JVM` (`native
 Receiver endings (issue #647): `RunStatus` (`android/run_status.h`) keeps, per run, why it ended (`end_cause`: user,
 detached, receiver failed, lifecycle) and the local receiver it was configured on (`receiver_source`, from the last
 `-i` at configure by `receiver_source_for_input()`: `rtl`/`rtl:` and `airspy`/`airspy:`, never rtl_tcp).
-`nativeStop(userRequested, cause)` latches its cause and raises its stop flag together under the lifecycle-status
-lock, and `nativeConfigure` clears that flag, the input-failure latch and the run record in the same block, so a stop
+`nativeStop(userRequested, cause)` (through `request_stop()`, which the app's teardown calls too) latches its cause
+and raises its stop flag together under the lifecycle-status lock, and `nativeConfigure` clears that flag, the input-failure latch and the run record in the same block, so a stop
 configure discards leaves no cause. Each `nativeLifecycleStatus` poll, and the run's collection, takes the radio
 path's committed receiver ending (`dsd_input_failure_receiver_ended()`; never the raw failure latch, which an Airspy
 reconfigure writes, rolls back and keeps streaming) as "receiver failed". The first cause accepted is kept: a user Stop
@@ -25474,6 +25504,39 @@ by kind (with two Airspys it may prompt for the other). Tests:
 the grace, the receiver's own open error), `UI_QT_ANDROID_HOST` (`check_receiver_health`, `check_claim_error_scope`,
 `check_claim_error_connection`, `check_receiver_take_failures`, `check_request_record`), `UI_QT_CONTROLLER`,
 `ANDROID_ENGINE_STOP_JVM`, `ANDROID_USB_BROKER_JVM`, `IO_RTL_FD_HELD`, `IO_RTL_USB_LOG`, `IO_RTL_USB_FD_RECOVERY`.
+
+The teardown and the receiver (issue #979): the engine closes its receiver on its own thread, that close is what
+powers the dongle down (tuner standby, demodulator off), and QtActivity ends the process as soon as `main()` has
+returned, so an app close used to race it. Now:
+- The stop's native work is one function in `android/dsdneo_jni.cpp`, `request_stop()`, which `nativeStop` forwards
+  its two arguments to and `dsd_android::request_teardown_stop()` calls as a lifecycle stop. `main()` calls the
+  latter as soon as `app.exec()` has returned, so the engine unwinds while Qt's stages run, also when Qt ended the
+  loop before the Activity's teardown asked (a window close the background move refused: Qt finishes the Activity
+  only after `main()` returns).
+- `request_teardown_stop()` first sets a process-wide teardown flag, also when no engine exists, and nothing clears
+  it. `nativeRun` tests it under `g_lock` before it marks a run running, and gives the configured session up as
+  `nativeDiscardConfigured` does: a start still being configured when the teardown began opens no receiver.
+  `nativeDestroy()` ends a run record a configured session left pending.
+- `android/teardown_receiver.{h,cpp}` (no JNI, no Qt): `receiver_descriptor_held()` asks both backends
+  (`nativeIsUsbFdInUse` calls it too), `local_receiver_owner()` is the broker's ownership test over a `RunStatus` as one
+  look (`Open` when a descriptor is held, else `Session` while a session with a local receiver has not ended, else
+  `None`), and `wait_for_receiver()` polls every 10 ms while somebody owns the receiver, for at most
+  `kReceiverReleaseWaitMs` (2000 ms), on `dsd_realtime_mono_ms()`, never asking for a sleep past its deadline (a sleep
+  can still overrun, and a timeout records the monotonic time that passed). Each round reads the clock and then looks
+  once, and that look decides the round: a release just before the deadline is never reported as a timeout, and a
+  timeout's record says what that same look found. `main()` runs it as the stage `USB receiver release`, after the
+  decoder host stage and before the final flush; a wait whose bound ran out records `teardown: the USB receiver is still
+  open after N ms; exiting` or, with no descriptor held, `teardown: the session's engine has not finished after N ms;
+  exiting`. Nothing in the USB broker changes.
+- Limits: 2000 ms is an exit policy, so a receiver that needs longer (the drain's 6 s, a control that never
+  completes) is left as it is; the record's part of the test stays true until the engine's whole cleanup has ended,
+  so the stage can last its bound with the receiver already closed (uploads still queued, a mode that never opened
+  it); only the ordinary teardown passes the stage (not Qt's restart on a second Activity, a Qt startup failure or a
+  `ui_load()` failure); a process that is killed runs none of it.
+Tests: `ANDROID_TEARDOWN_RECEIVER` and `ANDROID_TEARDOWN_RECEIVER_NO_RADIO` (the wait on a scripted clock; the
+ownership test with each backend's descriptor alone), `IO_RTL_RUN_RESULT` (a configured session given up owns no
+receiver), `ANDROID_ENGINE_STOP_JVM` (the source contract for `request_stop()`, the teardown flag, `nativeRun`'s
+admission, `nativeDestroy` and `main()`'s order), `UI_QT_DIAGNOSTICS_LOG` (the records survive the redaction).
 
 Stop delivery (PR #723 follow-up): `DecoderService.stopDecoder()` also calls `requestEngineStop()` synchronously
 under the service lock, before posting the intent, for RUNNING and STOPPING. The JNI stop only raises atomics; the

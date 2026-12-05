@@ -5350,6 +5350,42 @@ add_test(
 )
 set_tests_properties(ANDROID_SESSION_OBJECTS PROPERTIES TIMEOUT 60)
 
+# Issue #979: the Android app's teardown waits, bounded, while a session still owns a local USB receiver
+# (android/teardown_receiver.cpp, free of JNI and Qt). The wait runs on a scripted clock. The ownership test is the
+# production one, built twice whatever this configure found: with the radio pipeline's definition, where the test
+# stands in for the io layer's two descriptor queries so each backend holds a descriptor alone, and without it, where
+# no descriptor can be held.
+foreach(_teardown_receiver_radio ON OFF)
+    if(_teardown_receiver_radio)
+        set(_teardown_receiver_target dsd-neo_test_android_teardown_receiver)
+        set(_teardown_receiver_test ANDROID_TEARDOWN_RECEIVER)
+    else()
+        set(_teardown_receiver_target
+            dsd-neo_test_android_teardown_receiver_no_radio
+        )
+        set(_teardown_receiver_test ANDROID_TEARDOWN_RECEIVER_NO_RADIO)
+    endif()
+    add_executable(
+        ${_teardown_receiver_target}
+        android/test_android_teardown_receiver.cpp
+        ${PROJECT_SOURCE_DIR}/android/teardown_receiver.cpp
+    )
+    target_include_directories(
+        ${_teardown_receiver_target}
+        PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/android
+    )
+    if(_teardown_receiver_radio)
+        target_compile_definitions(
+            ${_teardown_receiver_target}
+            PRIVATE USE_RADIO
+        )
+    endif()
+    add_test(
+        NAME ${_teardown_receiver_test}
+        COMMAND ${_teardown_receiver_target}
+    )
+endforeach()
+
 # WP-S2: platform-free attachment policy.
 add_executable(
     dsd-neo_test_ui_qt_auto_start_policy
@@ -10412,6 +10448,38 @@ else()
     )
 endif()
 add_test(NAME ENGINE_CLEANUP_AUDIO COMMAND dsd-neo_test_engine_cleanup_audio)
+
+# The cleanup's order around the receiver (issue #979): the journal and the session's output files are final when
+# the radio stream's stop begins, and the rdio upload queue is drained only after the stream is destroyed. The
+# stream's stop and destroy and the upload shutdown are stood in for by --wrap, so GNU ld and a radio build.
+if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    add_executable(
+        dsd-neo_test_engine_cleanup_order
+        engine/test_engine_cleanup_order.c
+    )
+    target_include_directories(
+        dsd-neo_test_engine_cleanup_order
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/core/file
+    )
+    target_link_libraries(
+        dsd-neo_test_engine_cleanup_order
+        PRIVATE
+            "-Wl,--wrap=rtl_stream_stop"
+            "-Wl,--wrap=rtl_stream_destroy"
+            "-Wl,--wrap=dsd_rdio_upload_shutdown"
+            "-Wl,--start-group"
+            dsd-neo_engine
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+    add_test(
+        NAME ENGINE_CLEANUP_ORDER
+        COMMAND dsd-neo_test_engine_cleanup_order
+    )
+endif()
 
 # A configured session that never runs (the Android host's discard, a failed configure) closes the output files the
 # bootstrap opened (#782 gate r2 H3).

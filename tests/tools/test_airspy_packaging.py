@@ -63,7 +63,9 @@ LIBUSB_UPSTREAM_HASHES = {
 # series' hunks fails here.
 LIBRTLSDR_UPSTREAM_HASHES = {
     "src/librtlsdr.c": "8c872716cd6959b3cefb047c4808179b77bedb17dd9572ffc92445d3ded1275c",
+    "src/tuner_r82xx.c": "4d890206ebdb4dff18bcf872a21f084200ba3190470965a864b661146ebbf6e3",
     "include/rtl-sdr.h": "e97437079f7de47414b565b75ccf48a59f51e2d61709ee21980f93a35ea630c6",
+    "include/tuner_r82xx.h": "f5b86dd01228141856545d2ebb9284ceaae1169d21a5f59279a140050c6cadf4",
 }
 # SHA256 of upstream libairspy/LICENSE.md, which the vendored LICENSE ends with verbatim.
 UPSTREAM_LICENSE_MD = "dc49b4210fb03af14b881f8f6fdea053446c28181854ed3712e2e5e73fb0f10c"
@@ -127,8 +129,8 @@ class AirspyPackaging(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((upstream / name).read_bytes()).hexdigest(), digest)
 
     def upstream_librtlsdr_from_vendored(self):
-        """Rebuild upstream librtlsdr's reader and header by reverting the Android series from the vendored tree, and
-        check them against the pinned upstream files."""
+        """Rebuild upstream librtlsdr's reader, R82xx tuner driver and header by reverting the Android series from the
+        vendored tree, and check them against the pinned upstream files."""
         vendor = ROOT / "android/third_party/librtlsdr"
         upstream = self.work / "rtl-sdr"
         for name in LIBRTLSDR_UPSTREAM_HASHES:
@@ -151,12 +153,12 @@ class AirspyPackaging(unittest.TestCase):
                          (ROOT / "android/third_party/libairspy/airspy.c").read_bytes())
 
         # The desktop librtlsdr is the vendored one without the Android-only stop and open path: 0006, 0005, then 0001,
-        # reverted.
+        # reverted from under the two patches both series end with (0007 and 0008, which touch none of their lines).
         rtlsdr = self.upstream_librtlsdr_from_vendored()
         self.git_tree(rtlsdr)
         self.assert_success(run([str(USB_PATCHES), "apply", "librtlsdr", str(rtlsdr)]))
         expected = self.work / "expected"
-        for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
+        for name in LIBRTLSDR_UPSTREAM_HASHES:
             (expected / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "android/third_party/librtlsdr" / name, expected / name)
         for android_only in ("0006-librtlsdr-let-a-stopped-stream-finish.patch",
@@ -164,14 +166,26 @@ class AirspyPackaging(unittest.TestCase):
                              "0001-librtlsdr-add-rtlsdr_open_fd.patch"):
             self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(PATCHES / android_only)],
                                     cwd=expected))
-        for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
+        for name in LIBRTLSDR_UPSTREAM_HASHES:
             self.assertEqual((rtlsdr / name).read_bytes(), (expected / name).read_bytes(), name)
+        # 0008 and 0007 really change the desktop tree: reverting each from it changes the files it names.
+        without = self.work / "desktop-without"
+        shutil.copytree(rtlsdr, without, ignore=shutil.ignore_patterns(".git"))
+        for patch, names in (("0008-librtlsdr-repeat-a-refused-tuner-power-down.patch", ("src/librtlsdr.c",)),
+                             ("0007-librtlsdr-record-an-r82xx-register-once-written.patch",
+                              ("src/tuner_r82xx.c", "include/tuner_r82xx.h"))):
+            before = {name: (without / name).read_bytes() for name in names}
+            self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(PATCHES / patch)], cwd=without))
+            for name in names:
+                self.assertNotEqual((without / name).read_bytes(), before[name], f"{patch} changes {name}")
 
         series = run([str(USB_PATCHES), "series", "librtlsdr"])
         self.assert_success(series)
         self.assertEqual(series.stdout.split(), ["0002-librtlsdr-check-async-buffer-allocation.patch",
                                                  "0003-librtlsdr-account-for-every-transfer.patch",
-                                                 "0004-librtlsdr-bound-the-transfer-drain.patch"])
+                                                 "0004-librtlsdr-bound-the-transfer-drain.patch",
+                                                 "0007-librtlsdr-record-an-r82xx-register-once-written.patch",
+                                                 "0008-librtlsdr-repeat-a-refused-tuner-power-down.patch"])
         digest = run([str(USB_PATCHES), "digest", "librtlsdr"])
         self.assert_success(digest)
         joined = b"".join((PATCHES / name).read_bytes() for name in series.stdout.split())
@@ -199,6 +213,9 @@ class AirspyPackaging(unittest.TestCase):
                              ("0004-librtlsdr-bound-the-transfer-drain.patch", "GNU General Public License"),
                              ("0005-librtlsdr-report-a-wedge-while-opening.patch", "GNU General Public License"),
                              ("0006-librtlsdr-let-a-stopped-stream-finish.patch", "GNU General Public License"),
+                             ("0007-librtlsdr-record-an-r82xx-register-once-written.patch",
+                              "GNU General Public License"),
+                             ("0008-librtlsdr-repeat-a-refused-tuner-power-down.patch", "GNU General Public License"),
                              ("0001-libusb-bound-the-synchronous-control-wait.patch", "GNU")):
             removed = [line for line in (PATCHES / name).read_text().splitlines()
                        if line.startswith("-") and not line.startswith("---")]
@@ -224,20 +241,40 @@ class AirspyPackaging(unittest.TestCase):
         rtlsdr_vendor = ROOT / "android/third_party/librtlsdr"
         rtlsdr_upstream = self.upstream_librtlsdr_from_vendored()
         tuners = sorted((rtlsdr_vendor / "src").glob("tuner_*.c"))
+        # The unpatched library is built from the reconstructed upstream tuner driver too, not the vendored one.
+        upstream_tuners = [rtlsdr_upstream / "src" / path.name if path.name == "tuner_r82xx.c" else path
+                           for path in tuners]
         converters = [airspy_vendor / "iqconverter_float.c", airspy_vendor / "iqconverter_int16.c"]
         patched = (shared("libairspy-patched.so", [airspy_vendor / "airspy.c"] + converters, [airspy_vendor, libusb]),
                    shared("librtlsdr-patched.so", [rtlsdr_vendor / "src/librtlsdr.c"] + tuners,
                           [rtlsdr_vendor / "include", libusb]))
         upstream = (shared("libairspy-upstream.so", [airspy_upstream / "airspy.c"] + converters,
                            [airspy_vendor, libusb]),
-                    shared("librtlsdr-upstream.so", [rtlsdr_upstream / "src/librtlsdr.c"] + tuners,
-                           [rtlsdr_vendor / "include", libusb]))
+                    shared("librtlsdr-upstream.so", [rtlsdr_upstream / "src/librtlsdr.c"] + upstream_tuners,
+                           [rtlsdr_upstream / "include", rtlsdr_vendor / "include", libusb]))
         self.assert_success(run([str(probe), "--airspy", str(patched[0]), "--rtlsdr", str(patched[1])]))
         for which, (airspy, rtlsdr) in (("airspy", (upstream[0], patched[1])), ("rtlsdr", (patched[0], upstream[1]))):
             with self.subTest(unpatched=which):
                 result = run([str(probe), "--airspy", str(airspy), "--rtlsdr", str(rtlsdr)])
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("ERROR", result.stdout)
+
+        # A librtlsdr built with the previous series, everything but 0008, keeps the older patches' markers: the probe
+        # refuses it for 0008 alone, so the AppImage and macOS jobs cannot pass a library without the power-down fix.
+        without_0008 = self.work / "rtl-sdr-without-0008"
+        (without_0008 / "src").mkdir(parents=True)
+        shutil.copyfile(rtlsdr_vendor / "src/librtlsdr.c", without_0008 / "src/librtlsdr.c")
+        self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i",
+                                 str(PATCHES / "0008-librtlsdr-repeat-a-refused-tuner-power-down.patch")],
+                                cwd=without_0008))
+        rtlsdr_without_0008 = shared("librtlsdr-without-0008.so", [without_0008 / "src/librtlsdr.c"] + tuners,
+                                     [rtlsdr_vendor / "include", libusb])
+        result = run([str(probe), "--airspy", str(patched[0]), "--rtlsdr", str(rtlsdr_without_0008)])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        errors = [line for line in result.stdout.splitlines() if line.startswith("ERROR")]
+        self.assertEqual(len(errors), 1, result.stdout)
+        self.assertIn('lacks the "rtlsdr: tuner power-down incomplete" message', errors[0])
+        self.assertIn("0008-librtlsdr-repeat-a-refused-tuner-power-down.patch", errors[0])
 
     def test_t15_release_builds_apply_and_check_the_patches(self):
         appimage = (ROOT / ".github/workflows/linux-appimage.yaml").read_text()
@@ -321,9 +358,68 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual(component["notices"],
                          ["android/third_party/librtlsdr/COPYING", "packaging/librtlsdr-PATCHES.txt",
                           "LICENSES/librtlsdr-NOTICES.txt"])
-        for name in series.stdout.split():
-            self.assertIn("android/third_party/patches/" + name, component["paths"])
+        # The desktop record, its note and its assessment name exactly the series the desktop builds apply: no patch
+        # missing, and none of the Android-only ones.
+        desktop = series.stdout.split()
+        self.assertEqual(sorted(path for path in component["paths"] if path.startswith("android/third_party/patches/")),
+                         sorted("android/third_party/patches/" + name for name in desktop))
+        self.assertEqual(re.findall(r"^- (\d{4}-librtlsdr-[a-z0-9_-]+\.patch):",
+                                    (ROOT / "packaging/librtlsdr-PATCHES.txt").read_text(), re.M),
+                         desktop, "packaging/librtlsdr-PATCHES.txt's bullets: the desktop series, in order, once each")
+        assessed = re.search(r"project patches ((?:\d{4}(?:, | and )?)+)", component["assessment"])
+        self.assertIsNotNone(assessed, "the assessment lists the desktop series")
+        self.assertEqual(re.findall(r"\d{4}", assessed.group(1)), [name[:4] for name in desktop],
+                         "the assessment's desktop series, in order")
         self.assertEqual(component["pin"], "RTL_SDR_SHA")
+
+    def test_t15_documented_librtlsdr_series(self):
+        """THIRD_PARTY.md and android/README.md each keep a hand-written list of the librtlsdr patches: every patch
+        file is named there, and the desktop lists name the series tools/usb_dependency_patches.sh applies."""
+        files = sorted(path.name for path in PATCHES.glob("*-librtlsdr-*.patch"))
+        series = run([str(USB_PATCHES), "series", "librtlsdr"])
+        self.assert_success(series)
+        desktop = [name[:4] for name in series.stdout.split()]
+        name = re.compile(r"\d{4}-librtlsdr-[a-z0-9_-]+\.patch")
+        numbers = re.compile(r"`(\d{4})`")
+        listing = r"((?:`\d{4}`(?:,\s+|\s+and\s+)?)+)"
+
+        def listed(text, pattern, what):
+            """The patch numbers of the one list [pattern] finds in [text], in the order written."""
+            found = re.search(pattern.format(list=listing), text)
+            self.assertIsNotNone(found, what)
+            return numbers.findall(found.group(1))
+
+        third_party = (ROOT / "THIRD_PARTY.md").read_text()
+        start = third_party.index("- **librtlsdr**")
+        bullet = third_party[start:third_party.index("\n- **", start + 1)]
+        self.assertEqual(name.findall(bullet), files, "THIRD_PARTY.md names every librtlsdr patch, in order, once")
+        self.assertEqual(listed(bullet, r"revision with {list}\s+applied", "THIRD_PARTY.md lists the desktop series"),
+                         desktop, "THIRD_PARTY.md's desktop series, in order")
+
+        readme = (ROOT / "android/README.md").read_text()
+        start = readme.index("### The librtlsdr patches")
+        section = readme[start:readme.index("\n### ", start + 1)]
+        self.assertEqual(name.findall(section), files, "android/README.md names every librtlsdr patch, in order, once")
+        self.assertEqual(listed(section, r"apply {list}\s+to the same pinned upstream source",
+                                "android/README.md's librtlsdr section lists the desktop series"),
+                         desktop, "android/README.md's librtlsdr section: the desktop series, in order")
+        start = readme.index("### Patches the desktop releases share")
+        shared = readme[start:readme.index("\n## ", start + 1)]
+        self.assertEqual(listed(shared, r"librtlsdr's {list}", "android/README.md lists librtlsdr's desktop series"),
+                         desktop, "android/README.md's shared-patches section: the desktop series, in order")
+
+    def test_t15_vendored_inventory_lists_every_patch(self):
+        """Each vendored library's legal record lists every patch of its series, so the APK's inventory names what
+        changed in the copy it ships, whatever the desktop records say."""
+        components = {c["id"]: c for c in json.loads((ROOT / "legal/components.json").read_text())["components"]}
+        for component, library in (("android-rtl", "librtlsdr"), ("airspy", "libairspy"), ("android-libusb", "libusb")):
+            with self.subTest(component=component):
+                series = sorted(f"android/third_party/patches/{path.name}"
+                                for path in PATCHES.glob(f"*-{library}-*.patch"))
+                self.assertTrue(series)
+                listed = sorted(path for path in components[component]["paths"]
+                                if path.startswith("android/third_party/patches/"))
+                self.assertEqual(listed, series)
 
     def test_b1_upstream_snapshot_and_notices(self):
         vendor = ROOT / "android/third_party/libairspy"
