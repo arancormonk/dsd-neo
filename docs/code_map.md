@@ -3938,10 +3938,12 @@ suite runs under this compiler.
     block CRC-9 passed by the standard computation, `dmr_block_type1_block_crc_flags()` 0, the header verdict and the
     packet scope are both `DSD_CRC_RAS_UNVERIFIED`). A clear sequence needs a packet that was not encrypted; a BP one
     needs it decrypted by BP, decided after decryption (the CRC32 verdict is taken before it, over the ciphertext). BP
-    XORs each octet with a two-octet pattern, so every octet the decoder reads is its own checked ciphertext octet, and
-    over the whole key table no wrong key turns an LRRP report or response type into another under the MNIS service
-    octet (`DMR_EVENT_CRC`); RC4, DES and AES, and AES-ECB's whole-block reach in particular, give no such property and
-    stay outside. It goes
+    XORs each octet with a two-octet pattern, so every octet the decoder reads is its own checked ciphertext octet; the
+    CRC32 checks neither the key nor the plaintext. Over the whole key table no wrong key turns an LRRP report or
+    response type into another under the MNIS service octet (`DMR_EVENT_CRC`, through `dmr_lrrp_type_is_response()`);
+    for a packet that was something else under its own key (MNIS LOCN, an LRRP request) only the strict layout stands
+    between a wrong key and a false report, a decided limit. RC4, DES and AES, and AES-ECB's whole-block reach in
+    particular, give no such property and stay outside. It goes
     through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the
     strict layout (a report or response type at the payload's first octet, no wrapped-document search, no position
     token fallback for another type, the whole document, every token parsed), so it is admitted anonymous

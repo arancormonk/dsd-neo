@@ -2862,8 +2862,10 @@ setting, shown apart from what is received, and it is off by default: then the o
   RAS (every block of a confirmed packet passed its own CRC-9), and its LRRP document starts the payload as a report
   or response, is whole and parses token by token to its declared end. The packet is either not encrypted, or has
   Motorola's Basic Privacy encryption header (ENC 1, algorithm 0) just before the MNIS one and was decrypted with the
-  BP key: BP changes each octet alone, so the CRC32 over the ciphertext still covers every octet read, and a wrong key
-  leaves no report that parses. The radio IDs come from the unverified headers, so the position is anonymous: the notice keeps `[RAS]` and its
+  BP key. BP changes each octet alone, so the CRC32 over the ciphertext covers every octet read, but it checks neither
+  the key nor the plaintext. What stands in for that: no wrong BP key turns an LRRP report into another report (the
+  key table is checked for it), and for a packet that was something else, an MNIS LOCN report or an LRRP request say,
+  only the strict document parse keeps a wrong key's output from being read as a report. The radio IDs come from the unverified headers, so the position is anonymous: the notice keeps `[RAS]` and its
   `IP ID`, reads `LRRP: (lat, lon)` and names no radio in History, `-J`, the frame log or the API, and `-L` writes
   source `00000000`. The terminal UI shows it in its event history, not on the slot's line beside the call's radio. A
   report of that kind whose position is refused (a point at 0, 0, for one) prints its details only with `-Z`. Any other

@@ -22,6 +22,10 @@ void dmr_sd_pdu_process(dsd_opts* opts, dsd_state* state, uint16_t len, const ui
  * strict_layout: the position is taken only from a report or response document that starts the payload, is whole and
  * parses token by token to its declared end (for a packet whose own checks did not cover its length: discussion
  * #980). dmr_lrrp() passes its pdu_crc_ok as both verdicts and no strict layout. */
+/* Whether an LRRP document of type @p lrrp_type is a report or response, the only types a position is read from under
+ * the strict layout (dmr_pdu.c). */
+int dmr_lrrp_type_is_response(uint8_t lrrp_type);
+
 typedef struct {
     uint8_t position_ok;
     uint8_t source_ok;

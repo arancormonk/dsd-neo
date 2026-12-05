@@ -1993,9 +1993,11 @@ dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
    was dispatched in (@p outer_scope) held nothing, and a confirmed packet's every block CRC-9 passed (a RAS-accepted or
    failed one keeps it out). A clear sequence needs a packet that was not encrypted (@p enc_check 0). A Basic Privacy
    sequence needs the packet decrypted, by BP (@p decrypted): BP XORs each octet with a two-octet pattern, so each octet
-   the payload decoders read is its own CRC32-checked ciphertext octet, and a wrong key leaves no MNIS LRRP report that
-   parses (dmr_lrrp_checked()'s strict layout). The headers' fields stay unverified, so the position is admitted
-   anonymous. */
+   the payload decoders read is its own CRC32-checked ciphertext octet. The CRC32 checks neither the key nor the
+   plaintext: no wrong BP key turns an LRRP report or response into another under the MNIS service octet
+   (DMR_EVENT_CRC walks the key table), and for a packet that was something else under its own key only
+   dmr_lrrp_checked()'s strict layout keeps a wrong key's output from being read as a report (a decided limit). The
+   headers' fields stay unverified, so the position is admitted anonymous. */
 static uint8_t
 dmr_block_type1_ras_header_exception(const dmr_block_assembler_ctx* ctx, uint8_t crc_invalid, uint8_t outer_scope,
                                      uint8_t enc_check, uint8_t decrypted) {

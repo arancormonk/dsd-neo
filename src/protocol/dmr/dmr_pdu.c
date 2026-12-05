@@ -1772,6 +1772,14 @@ dmr_lrrp_classify_type(uint8_t lrrp_type, uint8_t* is_request, uint8_t* is_respo
     }
 }
 
+int
+dmr_lrrp_type_is_response(uint8_t lrrp_type) {
+    uint8_t is_request = 0;
+    uint8_t is_response = 0;
+    dmr_lrrp_classify_type(lrrp_type, &is_request, &is_response);
+    return is_response;
+}
+
 // The document length after the type byte: a uintvar. Returns the bytes it takes (0 when it is malformed).
 static size_t
 dmr_lrrp_read_doc_len(const uint8_t* pdu, size_t avail, uint32_t* doc_len) {
