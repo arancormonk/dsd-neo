@@ -477,10 +477,12 @@ timeouts_do_not_pause_accrual(input_ring_state* ring) {
 
 /* A start that fails in the reader, with @p setup_result from the setup (and @p mtu elements per read): reported at
  * once as a device failure with @p native_code, even under an unplug-owner grace, without the receiver's ending, and
- * the demod waiting on the input ring woken. Nothing is read. */
+ * the demod waiting on the input ring woken. Nothing is read. "At once" is well inside half the grace, so a report
+ * that waited out the grace fails, and a loaded runner that is slow to start the reader does not. */
 void
 expect_setup_failure(input_ring_state* ring, int setup_result, size_t mtu, int native_code) {
-    rtl_device_set_unplug_owner_grace_ms(kSteadyLimitMs);
+    constexpr uint32_t kSetupGraceMs = 10000U;
+    rtl_device_set_unplug_owner_grace_ms(kSetupGraceMs);
     rtl_device_test_set_progress_limit_ms(kLimitMs);
     reset_session();
     reset_fake(READ_SAMPLES);
@@ -491,9 +493,9 @@ expect_setup_failure(input_ring_state* ring, int setup_result, size_t mtu, int n
     start_waiter(&waiter, ring);
     const uint64_t started_ms = dsd_realtime_mono_ms();
     rtl_device* dev = start_device(ring);
-    const uint64_t reported_ms = wait_reported(generation, 3000U);
+    const uint64_t reported_ms = wait_reported(generation, kSetupGraceMs / 2U);
     assert(reported_ms != 0U);
-    assert(reported_ms - started_ms < 1000U);
+    assert(reported_ms - started_ms < kSetupGraceMs / 2U);
     expect_reported_once(generation, native_code, 0);
     expect_waiter_woken(&waiter);
     wait_reader_exited(dev);

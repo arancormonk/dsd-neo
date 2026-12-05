@@ -396,23 +396,23 @@ note_role(const char* role, void* ctx) {
  * device does again (the role is no longer applied once per process, on whichever thread ran the first callback). */
 void
 test_reader_applies_the_usb_role(void) {
-    roles seen;
-    rtl_device_test_set_reader_role_hook(note_role, &seen);
+    const auto seen = std::make_unique<roles>();
+    rtl_device_test_set_reader_role_hook(note_role, seen.get());
     for (int round = 0; round < 2; ++round) {
         rig r;
         rig_open(r);
         wait_until([&] {
-            const std::lock_guard<std::mutex> guard(seen.lock);
-            return seen.seen.size() >= 2U * (size_t)(round + 1);
+            const std::lock_guard<std::mutex> guard(seen->lock);
+            return seen->seen.size() >= 2U * (size_t)(round + 1);
         });
         rig_close(r);
     }
     rtl_device_test_set_reader_role_hook(nullptr, nullptr);
-    const std::lock_guard<std::mutex> guard(seen.lock);
-    assert(seen.seen.size() == 4U);
+    const std::lock_guard<std::mutex> guard(seen->lock);
+    assert(seen->seen.size() == 4U);
     for (size_t i = 0; i < 4U; i += 2U) {
-        assert(seen.seen[i] == "DONGLE" && seen.seen[i + 1U] == "USB");
-        assert(seen.threads[i] == seen.threads[i + 1U] && seen.threads[i] != std::this_thread::get_id());
+        assert(seen->seen[i] == "DONGLE" && seen->seen[i + 1U] == "USB");
+        assert(seen->threads[i] == seen->threads[i + 1U] && seen->threads[i] != std::this_thread::get_id());
     }
 }
 
@@ -481,15 +481,15 @@ test_start_inside_a_stop_keeps_its_latch(void) {
     rig r;
     rig_open(r);
     assert(rtl_device_stop_async(r.dev) == 0);
-    start_inside_the_stop t;
-    t.dev = r.dev;
-    t.armed.store(1);
-    rtl_device_test_set_stop_latched_hook(start_while_the_stop_waits, &t);
+    const auto t = std::make_unique<start_inside_the_stop>();
+    t->dev = r.dev;
+    t->armed.store(1);
+    rtl_device_test_set_stop_latched_hook(start_while_the_stop_waits, t.get());
     const int freq_calls = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
     (void)rtl_device_stop_async(r.dev);
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
-    assert(t.start_rc == 0);
-    assert(t.control_rc == -ECANCELED && r.dongle->calls[RTL_TEST_DONGLE_FREQ] == freq_calls);
+    assert(t->start_rc == 0);
+    assert(t->control_rc == -ECANCELED && r.dongle->calls[RTL_TEST_DONGLE_FREQ] == freq_calls);
     assert(swap_state(r).stop_requested == 1 && swap_state(r).reader_running == 0);
     assert(dsd_input_failure_receiver_ended() == 0 && errors_take().empty());
     /* Another session, after the Stop completed. */
@@ -532,19 +532,19 @@ test_stop_inside_a_starts_clear_keeps_its_latch(void) {
     rig r;
     rig_open(r);
     assert(rtl_device_stop_async(r.dev) == 0);
-    stop_inside_the_clear t;
-    t.dev = r.dev;
-    t.armed.store(1);
-    rtl_device_test_set_stop_latched_hook(note_clear_stop_latched, &t);
-    rtl_device_test_set_start_clear_hook(stop_between_check_and_clear, &t);
+    const auto t = std::make_unique<stop_inside_the_clear>();
+    t->dev = r.dev;
+    t->armed.store(1);
+    rtl_device_test_set_stop_latched_hook(note_clear_stop_latched, t.get());
+    rtl_device_test_set_start_clear_hook(stop_between_check_and_clear, t.get());
     const int freq_calls = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
     rtl_device_test_usb_stream_attach();
     assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
     rtl_device_test_set_start_clear_hook(nullptr, nullptr);
-    assert(t.latched.load() == 1);
+    assert(t->latched.load() == 1);
     /* During the Stop (it may still wait for the start's lock, or be stopping the reader) and after it. */
     assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
-    t.stopper.join();
+    t->stopper.join();
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
     assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] == freq_calls);
@@ -592,16 +592,17 @@ test_retry_loop_stops_at_the_latch(void) {
     const int unstopped = r.dongle->calls[RTL_TEST_DONGLE_FREQ] - before;
     assert(unstopped > 1);
 
-    latch_in_op l;
-    l.dev = r.dev;
-    rtl_device_test_set_stop_latched_hook(note_latched, &l);
+    const auto l = std::make_unique<latch_in_op>();
+    l->dev = r.dev;
+    rtl_device_test_set_stop_latched_hook(note_latched, l.get());
     r.dongle->on_op = latch_on_first_frequency;
-    r.dongle->on_op_ctx = &l;
+    r.dongle->on_op_ctx = l.get();
     const int from = r.dongle->calls[RTL_TEST_DONGLE_FREQ];
     assert(rtl_device_set_frequency(r.dev, 853000000U) == -ECANCELED);
     assert(r.dongle->calls[RTL_TEST_DONGLE_FREQ] - from == 1);
-    l.stopper.join();
+    l->stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
@@ -702,17 +703,18 @@ test_latch_in_the_last_gain_attempt_rolls_nothing_back(void) {
     assert(rtl_device_set_gain(r.dev, 240) == 0);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 0);
     r.dongle->gain.gain_fault.fail_from_call = 1;
-    latch_on_last_gain l;
-    l.latch.dev = r.dev;
-    l.last = 10;
-    rtl_device_test_set_stop_latched_hook(note_latched, &l.latch);
+    const auto l = std::make_unique<latch_on_last_gain>();
+    l->latch.dev = r.dev;
+    l->last = 10;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l->latch);
     r.dongle->on_op = latch_on_last_gain_write;
-    r.dongle->on_op_ctx = &l;
+    r.dongle->on_op_ctx = l.get();
     assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
-    l.latch.stopper.join();
+    l->latch.stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
-    assert(l.gain_ops == l.last);
+    assert(l->gain_ops == l->last);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
@@ -743,6 +745,8 @@ latch_on_step(void* ctx, int op) {
     wait_until([latch] { return latch->latched.load() != 0; });
 }
 
+/* Latch a Stop inside the first @p op from now on. @p l is on the heap: the hooks keep it until
+ * disarm_latch_in_step(). */
 void
 arm_latch_in_step(rig& r, latch_in_step* l, int op) {
     l->latch.dev = r.dev;
@@ -771,13 +775,13 @@ test_latch_inside_the_gain_change_stops_its_steps(void) {
     rig r;
     rig_open(r);
     assert(rtl_device_set_gain(r.dev, 240) == 0);
-    latch_in_step l;
-    arm_latch_in_step(r, &l, RTL_TEST_DONGLE_REG19);
+    const auto l = std::make_unique<latch_in_step>();
+    arm_latch_in_step(r, l.get(), RTL_TEST_DONGLE_REG19);
     assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
-    disarm_latch_in_step(r, &l);
-    assert(l.reg19_calls >= 0);
-    assert(r.dongle->gain.reg19_calls == l.reg19_calls + 1);
-    assert(r.dongle->gain.mode_calls == l.mode_calls && r.dongle->gain.gain_calls == l.gain_calls);
+    disarm_latch_in_step(r, l.get());
+    assert(l->reg19_calls >= 0);
+    assert(r.dongle->gain.reg19_calls == l->reg19_calls + 1);
+    assert(r.dongle->gain.mode_calls == l->mode_calls && r.dongle->gain.gain_calls == l->gain_calls);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
@@ -793,15 +797,15 @@ test_latch_inside_the_replay_stops_its_steps(void) {
     assert(rtl_device_set_gain(r.dev, 240) == 0);
     wait_until([&] { return r.posted.count.load() >= 1; });
     assert(rtl_device_usb_recovery_take(r.dev) == 1);
-    latch_in_step l;
-    arm_latch_in_step(r, &l, RTL_TEST_DONGLE_GAIN_MODE);
+    const auto l = std::make_unique<latch_in_step>();
+    arm_latch_in_step(r, l.get(), RTL_TEST_DONGLE_GAIN_MODE);
     char why[256] = "";
     const int rc = rtl_device_usb_recover_handle(r.dev, why, sizeof why);
     rtl_device_usb_recovery_finish(r.dev, rc, why);
-    disarm_latch_in_step(r, &l);
+    disarm_latch_in_step(r, l.get());
     assert(rc != 0);
-    assert(l.mode_calls >= 0);
-    assert(r.dongle->gain.mode_calls == l.mode_calls + 1 && r.dongle->gain.gain_calls == l.gain_calls);
+    assert(l->mode_calls >= 0);
+    assert(r.dongle->gain.mode_calls == l->mode_calls + 1 && r.dongle->gain.gain_calls == l->gain_calls);
     assert(dsd_input_failure_receiver_ended() == 0);
     rig_close(r);
     rtl_device_test_set_progress_limit_ms(kQuietLimitMs);
@@ -816,17 +820,18 @@ test_latch_in_the_gain_restore_ends_it(void) {
     rig_open(r);
     assert(rtl_device_set_gain(r.dev, 240) == 0);
     r.dongle->gain.gain_fault.fail_from_call = 1;
-    latch_on_last_gain l;
-    l.latch.dev = r.dev;
-    l.last = 11;
-    rtl_device_test_set_stop_latched_hook(note_latched, &l.latch);
+    const auto l = std::make_unique<latch_on_last_gain>();
+    l->latch.dev = r.dev;
+    l->last = 11;
+    rtl_device_test_set_stop_latched_hook(note_latched, &l->latch);
     r.dongle->on_op = latch_on_last_gain_write;
-    r.dongle->on_op_ctx = &l;
+    r.dongle->on_op_ctx = l.get();
     assert(rtl_device_set_gain(r.dev, 290) == -ECANCELED);
-    l.latch.stopper.join();
+    l->latch.stopper.join();
     r.dongle->on_op = nullptr;
+    r.dongle->on_op_ctx = nullptr;
     rtl_device_test_set_stop_latched_hook(nullptr, nullptr);
-    assert(l.gain_ops == l.last);
+    assert(l->gain_ops == l->last);
     assert(rtl_device_test_usb_gain_unknown(r.dev) == 1);
     assert(r.posted.count.load() == 0 && errors_take().empty());
     rig_close(r);
