@@ -49,6 +49,9 @@ void dsd_p25_sm_log_close(dsd_opts* opts);
  *  stream open. A stream's FILE address can come back for another open, this number does not. */
 unsigned int dsd_p25_sm_log_generation(const dsd_opts* opts);
 void PrintAMBEData(dsd_opts* opts, const dsd_state* state, const char* ambe_d);
+/** Under -Z only (never the frame log): one AMBE frame of a burst the decoder holds and does not decode, in
+ *  PrintAMBEData()'s -Z layout with @p errs and @p errs2 as its error fields, on a line of its own. */
+void dsd_print_held_ambe_data(const dsd_opts* opts, const char* ambe_d, int errs, int errs2);
 void PrintIMBEData(dsd_opts* opts, const dsd_state* state, const char* imbe_d);
 int readImbe4400Data(dsd_opts* opts, dsd_state* state, char* imbe_d);
 int readAmbe2450Data(dsd_opts* opts, dsd_state* state, char* ambe_d);

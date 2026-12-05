@@ -185,9 +185,12 @@ dmr_ms_decode_embedded_color_code(const dsd_opts* opts, dsd_state* state, const 
         return DMR_CONFIDENCE_REJECT;
     }
     const uint8_t cc = (uint8_t)((emb_pdu[0] << 3) + (emb_pdu[1] << 2) + (emb_pdu[2] << 1) + emb_pdu[3]);
-    *power = emb_pdu[4];
     state->color_code = cc;
-    return dmr_confidence_note_voice_burst(opts, state, 0U, cc);
+    const dmr_confidence_result result = dmr_confidence_note_voice_burst(opts, state, 0U, cc);
+    /* An EMB the colour-code check rejects is a miss, likelier a QR(16,7,6) miscorrection than the call's: its power
+       bit gives burst F's SB/RC nothing (9), as BS treats it. */
+    *power = result == DMR_CONFIDENCE_REJECT ? 9U : emb_pdu[4];
+    return result;
 }
 
 static void
@@ -251,6 +254,21 @@ dmr_ms_process_audio_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frame
     dmr_vcrypt_clear_frame(state, 0U);
 }
 
+/* The read-back dibits up to the end of each of burst A's frames' part in it: the CACH's 12, then the first frame's 36,
+   then the second's first 18. A frame with a dibit among the invalid oldest of the 90 read back is not the stream's. */
+static const unsigned int k_dmr_ms_read_back_frame_end[3] = {12U, 48U, 90U};
+
+/* The first of burst A's three frames the read-back held (0-2), or 3 for none. */
+static unsigned int
+dmr_ms_first_read_back_frame(unsigned int invalid) {
+    for (unsigned int i = 0; i < 3U; i++) {
+        if (invalid <= k_dmr_ms_read_back_frame_end[i]) {
+            return i;
+        }
+    }
+    return 3U;
+}
+
 /* The bootstrap burst's frames when its read-back is not all the stream's (dsd_state_sync_readback_invalid(): a cold
    start or an acquisition reset left no soft history to re-read what noCarrier() cleared): a frame with a dibit of the
    @p invalid oldest of the 90 read back (the CACH's 12, then the first frame's 36, then the second's first 18) is not
@@ -258,9 +276,8 @@ dmr_ms_process_audio_frames(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frame
 static void
 dmr_ms_process_audio_frames_after(dsd_opts* opts, dsd_state* state, dmr_ms_voice_frames* frames, unsigned int invalid) {
     char (*const frame[3])[24] = {frames->ambe_fr, frames->ambe_fr2, frames->ambe_fr3};
-    const unsigned int first_dibit[3] = {12U, 48U, 90U};
     for (uint8_t i = 0; i < 3U; i++) {
-        if (invalid > first_dibit[i]) {
+        if (invalid > k_dmr_ms_read_back_frame_end[i]) {
             DSD_MEMSET(state->s_l4[i], 0, sizeof(state->s_l4[i]));
             DSD_MEMSET(state->s_l4u[i], 0, sizeof(state->s_l4u[i]));
             state->s4_fresh[0][i] = 0U;
@@ -280,15 +297,51 @@ dmr_ms_play_voice(dsd_opts* opts, dsd_state* state) {
     playSynthesizedVoiceSS3(opts, state);
 }
 
+/* Burst F's embedded LC, then its SB/RC. Under -Z the embedded LC's "DMR PDU Payload" print leaves its line open and
+   every SB/RC print ends its own (a burst F whose EMB gave no power prints none), so the line is ended between the
+   two; without -Z this ends the burst's line after both, as before. */
 static void
 dmr_ms_handle_vc6_ops(dsd_opts* opts, dsd_state* state, uint8_t power, uint8_t dummy_bits[196]) {
     if (state->payload_algid == 0x02) {
         hytera_enhanced_alg_refresh(state);
     }
     dmr_data_burst_handler(opts, state, dummy_bits, 0xEB, NULL);
+    if (opts->payload == 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
     dmr_sbrc(opts, state, power);
-    DSD_FPRINTF(stderr, "\n");
+    if (opts->payload != 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
     dmr_alg_refresh(opts, state);
+}
+
+/* "XX" until the colour code is known, as the MS sync lines print it. */
+static void
+dmr_ms_print_color_code(const dsd_state* state) {
+    if (state->dmr_color_code != 16) {
+        DSD_FPRINTF(stderr, "| Color Code=%02d ", state->dmr_color_code);
+    } else {
+        DSD_FPRINTF(stderr, "| Color Code=XX ");
+    }
+}
+
+/* Under -Z, a burst B to F the voice gate holds (dmr_ms_gate_burst(): DMR_MS_BURST_HOLD): its line, marked "(held)",
+   and its three AMBE frames as received. Nothing of it is decoded, decrypted or played, and no decoder state changes;
+   the burst is handled the same with -Z off (discussion #958). */
+static void
+dmr_ms_log_held_burst(const dsd_opts* opts, const dsd_state* state, dmr_ms_voice_frames* frames, uint8_t vc) {
+    if (opts->payload != 1) {
+        return;
+    }
+    char timestr[9];
+    (void)dsd_format_local_datetime(dsd_decode_time(), DSD_LOCAL_DATETIME_TIME_COLON, timestr, sizeof timestr);
+    DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO ", timestr, opts->inverted_dmr == 0 ? "+" : "-");
+    dmr_ms_print_color_code(state);
+    DSD_FPRINTF(stderr, "| VC%d (held)\n", vc);
+    dsd_mbe_log_held_ambe_frame(opts, frames->ambe_fr);
+    dsd_mbe_log_held_ambe_frame(opts, frames->ambe_fr2);
+    dsd_mbe_log_held_ambe_frame(opts, frames->ambe_fr3);
 }
 
 /* What the voice cycle does with a burst read whole, by the voice gate (dmr_confidence.c) and its EMB's verdict @p emb
@@ -447,14 +500,34 @@ dmr_ms_dump_bootstrap_debug_burst(const dsd_opts* opts, const dsd_state* state) 
     DSD_FPRINTF(stderr, "%s\n", line);
 }
 
+/* The mark burst A's line carries under -Z on a gate that holds it, naming the frames that follow it when the
+   read-back held only some (@p first_frame, dmr_ms_first_read_back_frame()). */
+static const char*
+dmr_ms_held_bootstrap_mark(unsigned int first_frame) {
+    if (first_frame == 0U) {
+        return "(held) ";
+    }
+    return first_frame == 1U ? "(held, frames 2-3) " : "(held, frame 3) ";
+}
+
+/* Burst A's line, with @p mark ("" unless -Z logs the burst held) after its "VC*". */
 static void
-dmr_ms_print_bootstrap_sync(const dsd_opts* opts, dsd_state* state, const char timestr[9]) {
+dmr_ms_print_bootstrap_sync(const dsd_opts* opts, const dsd_state* state, const char timestr[9], const char* mark) {
     const char* sign = (opts->inverted_dmr == 0) ? "+" : "-";
     if (state->dmr_color_code != 16) {
-        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=%02d | VC* \n", timestr, sign,
-                    state->dmr_color_code);
+        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=%02d | VC* %s\n", timestr, sign,
+                    state->dmr_color_code, mark);
     } else {
-        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=XX | VC* \n", timestr, sign);
+        DSD_FPRINTF(stderr, "%s Sync: %sDMR MS/DM MODE/MONO | Color Code=XX | VC* %s\n", timestr, sign, mark);
+    }
+}
+
+/* Under -Z, burst A's frames on a gate that holds it, from the first the read-back held. */
+static void
+dmr_ms_log_held_bootstrap_frames(const dsd_opts* opts, dmr_ms_voice_frames* frames, unsigned int first_frame) {
+    char (*const frame[3])[24] = {frames->ambe_fr, frames->ambe_fr2, frames->ambe_fr3};
+    for (unsigned int i = first_frame; i < 3U; i++) {
+        dsd_mbe_log_held_ambe_frame(opts, frame[i]);
     }
 }
 
@@ -551,6 +624,8 @@ dmrMS(dsd_opts* opts, dsd_state* state) {
         }
         if (verdict == DMR_MS_BURST_DECODE) {
             dmr_ms_decode_voice_burst(opts, state, &frames, vc, power, dummy_bits);
+        } else if (opts->payload == 1) {
+            dmr_ms_log_held_burst(opts, state, &frames, vc);
         }
         if (vc == 6) {
             dmr_vcrypt_superframe_end(state, 0U);
@@ -608,13 +683,18 @@ dmrMSBootstrap(dsd_opts* opts, dsd_state* state) {
         dmr_ms_dump_bootstrap_debug_burst(opts, state);
         dmr_ms_dump_dsp_output(opts, state);
     }
-    dmr_ms_print_bootstrap_sync(opts, state, timestr);
-
     /* Burst A carries the sync, no EMB: it decodes only on a gate a call already opened (dmr_ms_gate_burst()). */
+    const int open = dmr_confidence_voice_slot_open(state, 0U);
+    const int log_held = !open && opts->payload == 1;
+    const unsigned int first_frame = log_held ? dmr_ms_first_read_back_frame(invalid) : 0U;
+    dmr_ms_print_bootstrap_sync(opts, state, timestr, log_held ? dmr_ms_held_bootstrap_mark(first_frame) : "");
+
     dmr_confidence_note_voice_sync(state, 0U);
     state->dmr_emb_err[0] = 0U;
-    if (dmr_confidence_voice_slot_open(state, 0U)) {
+    if (open) {
         dmr_ms_decode_bootstrap_frames(opts, state, &frames, invalid);
+    } else if (log_held) {
+        dmr_ms_log_held_bootstrap_frames(opts, &frames, first_frame);
     }
 
     skipDibit(opts, state, 144); //skip to next TDMA slot

@@ -93,6 +93,13 @@ void dsd_mbe_log_imbe_soft_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_s
 /** Decode and log one soft AMBE frame without synthesizing or emitting media. */
 void dsd_mbe_log_ambe_soft_frame(dsd_opts* opts, dsd_state* state, dsd_vocoder_soft_bit ambe_fr[4][24]);
 
+/**
+ * Under -Z only: print one AMBE 3600x2450 frame of a voice burst the decoder holds (a DMR burst whose slot has not
+ * yet qualified), as AMBE FEC recovers it: no key, scrambler or synthesis, and never to the frame log. It reads and
+ * writes no decoder state, error counts included. A frame the FEC decoder rejects prints nothing.
+ */
+void dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]);
+
 void playMbeFiles(dsd_opts* opts, dsd_state* state, int argc, char** argv);
 
 /**

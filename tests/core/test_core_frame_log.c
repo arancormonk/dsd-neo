@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -56,7 +57,7 @@ read_text_file(const char* path, char* buf, size_t buf_size) {
     if (!path || !buf || buf_size == 0) {
         return 1;
     }
-    FILE* fp = fopen(path, "rb");
+    FILE* fp = dsd_fopen_private(path, "rb");
     if (!fp) {
         DSD_FPRINTF(stderr, "fopen(%s) failed: %s\n", path, strerror(errno));
         return 1;
@@ -94,10 +95,10 @@ test_frame_log_writes_entry(void) {
 
     char buf[512];
     if (read_text_file(path, buf, sizeof buf) != 0) {
-        (void)remove(path);
+        (void)dsd_remove_file(path);
         return 1;
     }
-    (void)remove(path);
+    (void)dsd_remove_file(path);
 
     if (strstr(buf, "frame=42") == NULL) {
         DSD_FPRINTF(stderr, "frame log did not contain expected payload\n");
@@ -128,10 +129,10 @@ test_p25_sm_log_writes_entry(void) {
 
     char buf[512];
     if (read_text_file(path, buf, sizeof buf) != 0) {
-        (void)remove(path);
+        (void)dsd_remove_file(path);
         return 1;
     }
-    (void)remove(path);
+    (void)dsd_remove_file(path);
 
     if (strstr(buf, "event=test value=42") == NULL) {
         DSD_FPRINTF(stderr, "P25 SM log did not contain expected sanitized payload: %s\n", buf);
@@ -178,7 +179,7 @@ test_payload_detail_helpers_write_structured_frame_log(void) {
 
     char buf[1024];
     int rc = read_text_file(path, buf, sizeof buf);
-    (void)remove(path);
+    (void)dsd_remove_file(path);
     if (rc != 0) {
         return 1;
     }
@@ -235,7 +236,7 @@ test_gated_soft_voice_helpers_log_without_media_processing(void) {
 
     char buf[1024];
     int rc = read_text_file(path, buf, sizeof buf);
-    (void)remove(path);
+    (void)dsd_remove_file(path);
     if (rc != 0) {
         return 1;
     }
@@ -246,6 +247,102 @@ test_gated_soft_voice_helpers_log_without_media_processing(void) {
     if (state.p25vc != 7 || state.audio_out_temp_buf[0] != 0.25F) {
         DSD_FPRINTF(stderr, "gated soft voice logging changed media state\n");
         return 1;
+    }
+    return 0;
+}
+
+/* Runs @p held with -Z set by @p payload and the frame log on, and leaves its stderr in @p out and the frame log's
+   text in @p log. */
+static int
+run_held_ambe(int payload, int which, char* out, size_t out_size, char* log, size_t log_size) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    if (opts == NULL) {
+        return 1;
+    }
+    initOpts(opts);
+    opts->payload = payload;
+
+    char path[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_held_ambe_frame_log");
+    if (fd < 0) {
+        DSD_FPRINTF(stderr, "dsd_test_mkstemp failed: %s\n", strerror(errno));
+        free(opts);
+        return 1;
+    }
+    (void)dsd_close(fd);
+    DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", path);
+
+    char ambe_bits[49];
+    DSD_MEMSET(ambe_bits, 1, sizeof ambe_bits);
+    /* A frame with no symmetry, so a payload printed from the wrong bits, or in the wrong order, shows. */
+    char ambe_fr[4][24];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 24; c++) {
+            ambe_fr[r][c] = (char)(((r * 24 + c) * 7 % 5) == 0);
+        }
+    }
+
+    dsd_test_capture_stderr cap;
+    if (dsd_test_capture_stderr_begin(&cap, "dsdneo_held_ambe") != 0) {
+        (void)dsd_remove_file(path);
+        free(opts);
+        return 1;
+    }
+    if (which == 0) {
+        dsd_print_held_ambe_data(opts, ambe_bits, 3, 0x1C);
+    } else {
+        dsd_mbe_log_held_ambe_frame(opts, ambe_fr);
+    }
+    (void)dsd_test_capture_stderr_end(&cap);
+    dsd_frame_log_close(opts);
+    free(opts);
+    int rc = dsd_test_capture_stderr_read(&cap, out, out_size);
+    rc |= read_text_file(path, log, log_size);
+    (void)dsd_remove_file(path);
+    return rc != 0;
+}
+
+/* run_held_ambe()'s frame as -Z prints it: its 49 bits after the FEC, and the errors the FEC corrected. */
+#define HELD_FRAME_LINE " AMBE 1C878910908400 err = [3] [6] \n"
+
+/* Runs one held print with -Z set and checks its stderr is exactly @p want and the frame log stays empty. */
+static int
+expect_held_ambe_line(int which, const char* want) {
+    char out[512];
+    char log[512];
+    if (run_held_ambe(1, which, out, sizeof out, log, sizeof log) != 0) {
+        return 1;
+    }
+    if (strcmp(out, want) != 0 || log[0] != '\0') {
+        DSD_FPRINTF(stderr, "held AMBE print mismatch: <%s> want <%s> log <%s>\n", out, want, log);
+        return 1;
+    }
+    return 0;
+}
+
+/* Discussion #958: a frame of a burst the voice gate holds, under -Z: on stderr, on a line of its own, in the decoded
+   frames' format (PrintAMBEData()); never in the frame log, whose FRAME AMBE lines the tools read as decoded voice.
+   Without -Z nothing is printed. */
+static int
+test_held_ambe_frame_prints_to_stderr_only(void) {
+    char out[512];
+    char log[512];
+    if (expect_held_ambe_line(0, " AMBE FFFFFFFFFFFF80 err = [3] [1C] \n") != 0) {
+        return 1;
+    }
+    /* The frame through the AMBE 3600x2450 FEC. That the bits printed are the ones sent is checked end to end against
+       the DMR test generator's own model (DMR_SYNTH_RC4_HELD_PAYLOAD); this pins the line. */
+    if (expect_held_ambe_line(1, HELD_FRAME_LINE) != 0) {
+        return 1;
+    }
+    for (int which = 0; which < 2; which++) {
+        if (run_held_ambe(0, which, out, sizeof out, log, sizeof log) != 0) {
+            return 1;
+        }
+        if (out[0] != '\0' || log[0] != '\0') {
+            DSD_FPRINTF(stderr, "held AMBE printed without -Z: <%s> log <%s>\n", out, log);
+            return 1;
+        }
     }
     return 0;
 }
@@ -608,6 +705,9 @@ main(void) {
         return 1;
     }
     if (test_gated_soft_voice_helpers_log_without_media_processing() != 0) {
+        return 1;
+    }
+    if (test_held_ambe_frame_prints_to_stderr_only() != 0) {
         return 1;
     }
 #if !defined(_WIN32)

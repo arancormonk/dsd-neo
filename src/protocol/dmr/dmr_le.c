@@ -441,6 +441,23 @@ dmr_sbrc_compute_hex(dmr_sbrc_data* data) {
     }
 }
 
+/* An SB/RC console line. Under -Z it follows burst F's AMBE frame lines and the SB/RC bits' line, each of which ends
+   itself, and ends itself too; without -Z it opens a line after the burst's and leaves it open, and the burst reader
+   ends it. */
+static void
+dmr_sbrc_line_open(const dsd_opts* opts) {
+    if (opts->payload != 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
+}
+
+static void
+dmr_sbrc_line_close(const dsd_opts* opts) {
+    if (opts->payload == 1) {
+        DSD_FPRINTF(stderr, "\n");
+    }
+}
+
 static void
 dmr_sbrc_print_payload_bits(const dsd_opts* opts, const dmr_sbrc_data* data) {
     if (opts->payload == 1) // hide the SB/RC behind payload printer
@@ -468,14 +485,10 @@ dmr_sbrc_print_fec_error(const dsd_opts* opts, const dmr_sbrc_data* data) {
         sbrcpl = sbrcpl << 1;
         sbrcpl |= data->sbrc_interleaved[i] & 1;
     }
-    if (opts->payload == 0) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+    dmr_sbrc_line_open(opts);
     DSD_FPRINTF(stderr, "%s SLOT %d SB/RC (FEC ERR) E:%d; I:%08X D:%03X; %s ", KRED, data->slot + 1, data->irr_err,
                 sbrcpl, data->sbrc_hex, KNRM);
-    if (opts->payload == 1) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+    dmr_sbrc_line_close(opts);
 }
 
 static void
@@ -483,9 +496,7 @@ dmr_sbrc_print_rc_command(const dsd_opts* opts, uint32_t sbrc_hex) {
     const uint32_t rc_value = sbrc_hex >> 7;
     const char* name = dmr_rc_command_name((uint8_t)rc_value);
 
-    if (opts->payload == 0) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+    dmr_sbrc_line_open(opts);
     DSD_FPRINTF(stderr, "%s", KCYN);
     if (name != NULL) {
         DSD_FPRINTF(stderr, " RC: %s;", name);
@@ -493,14 +504,12 @@ dmr_sbrc_print_rc_command(const dsd_opts* opts, uint32_t sbrc_hex) {
         DSD_FPRINTF(stderr, " RC: Reserved %02X;", rc_value);
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
-    DSD_FPRINTF(stderr, "\n");
+    dmr_sbrc_line_close(opts);
 }
 
 static void
 dmr_sbrc_print_txi(const dsd_opts* opts, uint8_t sbrc_opcode, uint8_t txi_delay) {
-    if (opts->payload == 0) {
-        DSD_FPRINTF(stderr, "\n");
-    }
+    dmr_sbrc_line_open(opts);
     DSD_FPRINTF(stderr, "%s", KCYN);
     DSD_FPRINTF(stderr, " TXI Op: %X -", sbrc_opcode);
     if (sbrc_opcode == 0U) {
@@ -529,10 +538,7 @@ dmr_sbrc_print_txi(const dsd_opts* opts, uint8_t sbrc_opcode, uint8_t txi_delay)
         DSD_FPRINTF(stderr, " Unk; ");
     }
     DSD_FPRINTF(stderr, "%s", KNRM);
-
-    if (opts->payload == 1) {
-        DSD_FPRINTF(stderr, "\n"); // only during payload
-    }
+    dmr_sbrc_line_close(opts);
 }
 
 static void
@@ -557,20 +563,18 @@ dmr_sbrc_apply_enc_identifier_slot0(const dsd_opts* opts, dsd_state* state, uint
         return;
     }
 
-    DSD_FPRINTF(stderr, "\n");
+    dmr_sbrc_line_open(opts);
     DSD_FPRINTF(stderr, "%s", KCYN);
     DSD_FPRINTF(stderr, " Slot 1");
     DSD_FPRINTF(stderr, " DMR LE SB ALG ID: %02X; KEY ID: %02X;", alg + 0x20, key);
     dmr_sbrc_print_alg_name(alg);
     DSD_FPRINTF(stderr, "%s ", KNRM);
-    if (opts->payload == 1) {
-        DSD_FPRINTF(stderr, "\n");
-    }
 
     /* The SB identifier has only its BPTC FEC: no CRC. It never replaces an identifier a CRC-checked PI header gave
        the current call (issue #729); it still names one the call has none of, or only an inherited or inferred one. */
     if (state->dmr_crypto_pi_verified[0] != 0U && (state->payload_algid != alg + 0x20 || state->payload_keyid != key)) {
         DSD_FPRINTF(stderr, "%s(PI identifier kept)%s ", KCYN, KNRM);
+        dmr_sbrc_line_close(opts);
         return;
     }
     if (state->payload_algid != alg + 0x20 || state->payload_keyid != key) {
@@ -582,6 +586,7 @@ dmr_sbrc_apply_enc_identifier_slot0(const dsd_opts* opts, dsd_state* state, uint
     // The slot's current call carried this identifier: its values are that call's own now, even when they repeat the
     // ones a call whose terminator was missed left live.
     state->dmr_crypto_inherited[0] = 0U;
+    dmr_sbrc_line_close(opts);
 }
 
 static void
@@ -590,20 +595,18 @@ dmr_sbrc_apply_enc_identifier_slot1(const dsd_opts* opts, dsd_state* state, uint
         return;
     }
 
-    DSD_FPRINTF(stderr, "\n");
+    dmr_sbrc_line_open(opts);
     DSD_FPRINTF(stderr, "%s", KCYN);
     DSD_FPRINTF(stderr, " Slot 2");
     DSD_FPRINTF(stderr, " DMR LE SB ALG ID: %02X; KEY ID: %02X;", alg + 0x20, key);
     DSD_FPRINTF(stderr, "%s ", KNRM);
-    if (opts->payload == 1) {
-        DSD_FPRINTF(stderr, "\n");
-    }
 
     /* The SB identifier has only its BPTC FEC: no CRC. It never replaces an identifier a CRC-checked PI header gave
        the current call (issue #729); it still names one the call has none of, or only an inherited or inferred one. */
     if (state->dmr_crypto_pi_verified[1] != 0U
         && (state->payload_algidR != alg + 0x20 || state->payload_keyidR != key)) {
         DSD_FPRINTF(stderr, "%s(PI identifier kept)%s ", KCYN, KNRM);
+        dmr_sbrc_line_close(opts);
         return;
     }
     if (state->payload_algidR != alg + 0x20 || state->payload_keyidR != key) {
@@ -613,6 +616,7 @@ dmr_sbrc_apply_enc_identifier_slot1(const dsd_opts* opts, dsd_state* state, uint
     state->payload_keyidR = key;
     state->payload_algidR = alg + 0x20;  // assuming DMRA approved alg values (moto patent)
     state->dmr_crypto_inherited[1] = 0U; // the current call's own, as on slot 0
+    dmr_sbrc_line_close(opts);
 }
 
 static void
@@ -639,11 +643,12 @@ dmr_sbrc_handle_kirisun_mode(const dsd_opts* opts, dsd_state* state, const dmr_s
     }
 
     if (data->power == 0U && data->sbrc_hex != 0U) {
-        DSD_FPRINTF(stderr, "\n");
+        dmr_sbrc_line_open(opts);
         DSD_FPRINTF(stderr, "%s", KCYN);
         DSD_FPRINTF(stderr, " Slot %d", state->currentslot + 1);
         DSD_FPRINTF(stderr, " DMR LE SB Kirisun Encryption Identifier;");
         DSD_FPRINTF(stderr, "%s ", KNRM);
+        dmr_sbrc_line_close(opts);
         // The verified encrypted Kirisun mode is the encryption evidence: a Kirisun LC publishes no service options
         // (its FID takes the unknown-LC path), so the slot's SO cannot be required here.
         if (data->slot_idx == 0U) {

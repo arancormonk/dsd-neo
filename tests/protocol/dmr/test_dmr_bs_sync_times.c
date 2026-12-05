@@ -36,6 +36,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "dmr_confidence.h"
 #include "dmr_mono_slot.h"
@@ -47,7 +48,7 @@
 
 volatile uint8_t exitflag = 0;
 
-static uint8_t g_dibits[144 * 8];
+static uint8_t g_dibits[144 * 16];
 static int g_bootstrap_payload[90];
 static size_t g_dibit_index = 0;
 /* The read that adopts a retune its capture recorded, where the carrier boundary moves the carrier count
@@ -63,6 +64,27 @@ static unsigned int g_close_left_calls;
 static unsigned int g_close_right_calls;
 static unsigned int g_process_mbe_calls;
 static uint8_t g_mbe_slots[64]; /* the slot each decoded frame went to, in order */
+/* The first frames the vocoder decoded and the first a held burst logged under -Z (dsd_mbe_log_held_ambe_frame()),
+   in order, with their counts. */
+static char g_mbe_frames[12][4][24];
+static char g_held_frames[12][4][24];
+static unsigned int g_held_frame_calls;
+static unsigned int g_qr_calls;
+/* The QR(16,7,6) call (1-based) that fails, as an undecodable EMB does; 0 for none. */
+static unsigned int g_qr_fail_at;
+/* Fail every QR(16,7,6) decode of an EMB marked by load_burst_run()'s caller (its first two bits set: the sync field's
+   first dibit 3), and count them. */
+static int g_qr_fail_marked;
+static unsigned int g_qr_marked_fails;
+/* Reject every colour code but 0 (dmr_confidence_note_voice_burst()). */
+static int g_confidence_reject_nonzero;
+/* The dmr_confidence_note_voice_burst() call (1-based) that rejects its colour code; 0 for none. */
+static unsigned int g_confidence_reject_at;
+static unsigned int g_sbrc_calls;
+/* The first SB/RC handled: its EMB power value and the QR calls made by then. */
+static uint8_t g_sbrc_first_power;
+static unsigned int g_sbrc_first_qr_calls;
+static unsigned int g_sbrc_first_conf_calls;
 static unsigned int g_play_ss3_calls;
 static unsigned int g_ui_redraw_calls;
 static unsigned int g_history_calls[2];
@@ -125,6 +147,19 @@ reset_spies(void) {
     g_close_right_calls = 0;
     g_process_mbe_calls = 0;
     DSD_MEMSET(g_mbe_slots, 0xFF, sizeof(g_mbe_slots));
+    DSD_MEMSET(g_mbe_frames, 0, sizeof(g_mbe_frames));
+    DSD_MEMSET(g_held_frames, 0, sizeof(g_held_frames));
+    g_held_frame_calls = 0;
+    g_qr_calls = 0;
+    g_qr_fail_at = 0;
+    g_qr_fail_marked = 0;
+    g_qr_marked_fails = 0U;
+    g_confidence_reject_nonzero = 0;
+    g_confidence_reject_at = 0U;
+    g_sbrc_first_conf_calls = 0U;
+    g_sbrc_calls = 0;
+    g_sbrc_first_power = 0xFFU;
+    g_sbrc_first_qr_calls = 0;
     g_play_ss3_calls = 0;
     g_ui_redraw_calls = 0;
     g_history_calls[0] = 0;
@@ -205,6 +240,49 @@ load_single_burst_stream(uint8_t slot, const char* sync) {
     set_sync_dibits(0, sync);
 }
 
+/* Three bursts with distinct leading payloads, so the redundant-carrier check lets the loop read each: burst A of
+   @p slot0 with a voice sync, then two EMB bursts whose TACTs name @p slot1 and @p slot2. */
+static void
+load_three_burst_stream(uint8_t slot0, uint8_t slot1, uint8_t slot2) {
+    load_single_burst_stream(slot0, DMR_BS_VOICE_SYNC);
+    g_dibits[144U + 12U + 16U] = 2U;
+    g_dibits[288U + 12U + 16U] = 1U;
+    g_dibits[288U + 12U + 17U] = 1U;
+    set_cach_tact_bit(144U, 1, slot1);
+    set_cach_tact_bit(288U, 1, slot2);
+}
+
+/* @p count bursts on the slots @p slots names, each a burst A (voice sync) where @p burst_a says so and an EMB burst
+   otherwise, with distinct leading payloads so the redundant-carrier check lets the loop read each. */
+static void
+load_burst_run(const uint8_t* slots, const uint8_t* burst_a, size_t count) {
+    DSD_MEMSET(g_dibits, 0, sizeof(g_dibits));
+    reset_spies();
+    for (size_t k = 0; k < count; k++) {
+        const size_t start = 144U * k;
+        g_dibits[start + 12U + 16U] = (uint8_t)(1U + (k % 3U));
+        g_dibits[start + 12U + 17U] = (uint8_t)(k / 3U);
+        set_cach_tact_bit(start, 1, slots[k]);
+        if (burst_a[k] != 0U) {
+            set_sync_dibits(start, DMR_BS_VOICE_SYNC);
+        }
+    }
+}
+
+/* A dsd_opts and dsd_state for one test, zeroed on the heap; free_fixture() releases them. */
+static void
+new_fixture(dsd_opts** opts, dsd_state** state) {
+    *opts = calloc(1, sizeof(**opts));
+    *state = calloc(1, sizeof(**state));
+    assert(*opts != NULL && *state != NULL);
+}
+
+static void
+free_fixture(dsd_opts* opts, dsd_state* state) {
+    free(state);
+    free(opts);
+}
+
 static void
 load_voice_burst_stream(void) {
     load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
@@ -281,8 +359,12 @@ Hamming_7_4_decode(unsigned char* rxBits) {
 
 bool
 QR_16_7_6_decode(unsigned char* rxBits) {
-    (void)rxBits;
-    return true;
+    g_qr_calls++;
+    if (g_qr_fail_marked && rxBits[0] != 0U && rxBits[1] != 0U) {
+        g_qr_marked_fails++;
+        return 0;
+    }
+    return g_qr_calls != g_qr_fail_at;
 }
 
 void
@@ -381,8 +463,10 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
         }
     }
     (void)imbe_fr;
-    (void)ambe_fr;
     (void)imbe7100_fr;
+    if (ambe_fr != NULL && g_process_mbe_calls < 12U) {
+        DSD_MEMCPY(g_mbe_frames[g_process_mbe_calls], ambe_fr, sizeof(g_mbe_frames[0]));
+    }
     if (g_process_mbe_calls == 0U) {
         g_sm_voice_sync_calls_at_first_mbe = g_sm_voice_sync_calls;
     }
@@ -393,6 +477,15 @@ processMbeFrame(dsd_opts* opts, dsd_state* state, dsd_voice_protocol protocol, c
     if (g_stage_mix_media) {
         dsd_audio_dmr_mix_media_staged(state->currentslot, DSD_DMR_MIX_MEDIA_SHORT);
     }
+}
+
+void
+dsd_mbe_log_held_ambe_frame(const dsd_opts* opts, char ambe_fr[4][24]) {
+    (void)opts;
+    if (g_held_frame_calls < 12U) {
+        DSD_MEMCPY(g_held_frames[g_held_frame_calls], ambe_fr, sizeof(g_held_frames[0]));
+    }
+    g_held_frame_calls++;
 }
 
 void
@@ -477,8 +570,10 @@ dmr_debug_dump_burst(const dsd_opts* opts, const dsd_state* state, uint8_t slot_
     g_debug_dump_last_type = burst_type;
 }
 
+/* The burst readers hand a voice burst's CACH over as a voice burst's (dmr_cach_voice()): its short LC follows the
+   burst's -Z frame lines. The data path's dmr_cach() is not linked here, so a reader that used it would not link. */
 uint8_t
-dmr_cach(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
+dmr_cach_voice(dsd_opts* opts, dsd_state* state, uint8_t cach_bits[25]) {
     (void)opts;
     (void)cach_bits;
     g_cach_calls++;
@@ -581,7 +676,12 @@ void
 dmr_sbrc(dsd_opts* opts, dsd_state* state, uint8_t power) {
     (void)opts;
     (void)state;
-    (void)power;
+    if (g_sbrc_calls == 0U) {
+        g_sbrc_first_power = power;
+        g_sbrc_first_qr_calls = g_qr_calls;
+        g_sbrc_first_conf_calls = g_confidence_voice_burst_calls;
+    }
+    g_sbrc_calls++;
 }
 
 void
@@ -630,13 +730,18 @@ dmr_confidence_result
 dmr_confidence_note_voice_burst(const dsd_opts* opts, dsd_state* state, unsigned int slot, unsigned int color_code) {
     (void)opts;
     (void)slot;
-    (void)color_code;
     if (g_confidence_voice_burst_calls < sizeof(g_burst_colour_codes)
         && g_burst_colour_codes[g_confidence_voice_burst_calls] != 0U) {
         dsd_rxid_note_access(state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE,
                              g_burst_colour_codes[g_confidence_voice_burst_calls]);
     }
     g_confidence_voice_burst_calls++;
+    if (g_confidence_reject_at != 0U && g_confidence_voice_burst_calls == g_confidence_reject_at) {
+        return DMR_CONFIDENCE_REJECT;
+    }
+    if (g_confidence_reject_nonzero && color_code != 0U) {
+        return DMR_CONFIDENCE_REJECT;
+    }
     return g_confidence_result;
 }
 
@@ -820,7 +925,9 @@ test_bs_slot2_voice_routes_right_channel_and_post_skip_hooks(void) {
     assert(g_sm_voice_sync_last_slot == 1);
     assert(g_sm_tick_calls == 1U);
     assert(g_confidence_voice_sync_calls == 1U);
-    assert(g_confidence_voice_burst_calls == 1U);
+    /* Burst A carries the sync where B to F carry their EMB (TS 102 361-1 clause 5.1.2.1): nothing is decoded as one. */
+    assert(g_qr_calls == 0U);
+    assert(g_confidence_voice_burst_calls == 0U);
 }
 
 static void
@@ -886,7 +993,9 @@ test_bs_confidence_reject_resets_slot_without_voice_decode(void) {
 
     state.currentslot = 1; /* the bootstrap read the other slot's burst A */
     state.dmr_color_code = 16;
-    load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
+    /* Slot 1's burst A has no EMB to check (TS 102 361-1 clause 5.1.2.1): slot 2's burst B, whose burst A the
+       bootstrap read, is the first burst that has one. */
+    load_three_burst_stream(0, 1, 0);
     g_confidence_result = DMR_CONFIDENCE_REJECT;
     g_voice_slot_open = 0; /* not yet qualified: a mismatching colour code is no evidence to go on */
 
@@ -895,11 +1004,11 @@ test_bs_confidence_reject_resets_slot_without_voice_decode(void) {
     assert(g_confidence_voice_sync_calls == 1U);
     assert(g_confidence_voice_burst_calls == 1U);
     assert(g_confidence_reset_slot_calls == 1U);
-    assert(g_confidence_reset_last_slot == 0U);
+    assert(g_confidence_reset_last_slot == 1U);
     assert(g_debug_dump_calls == 0U);
     assert(g_process_mbe_calls == 0U);
     assert(g_reset_blocks_calls == 1U);
-    // The rejected burst A still started the slot's superframe; the error END advanced nothing (issue #729).
+    // Burst A started the slot's superframe; the error END advanced nothing (issue #729).
     assert(g_vcrypt_start_calls == 1U);
     assert(g_vcrypt_end_calls == 0U);
     assert(g_confidence_reset_calls == 1U);
@@ -916,15 +1025,17 @@ test_bs_single_colour_code_mismatch_on_open_gate_is_an_emb_miss(void) {
 
     state.currentslot = 1; /* the bootstrap read the other slot's burst A */
     state.dmr_color_code = 16;
-    load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
+    load_three_burst_stream(0, 1, 0);
     g_confidence_result = DMR_CONFIDENCE_REJECT;
     g_voice_slot_open = 1;
 
     dmrBS(&opts, &state);
 
-    assert(g_confidence_voice_burst_calls == 1U);
-    assert(g_confidence_reset_slot_calls == 0U);
-    assert(g_process_mbe_calls == 3U);
+    /* Burst A has no EMB (TS 102 361-1 clause 5.1.2.1); each slot's first mismatching EMB after it is a first miss whose
+       frames still decode, and only the third burst checked, a slot's second miss, resets a slot. */
+    assert(g_confidence_voice_burst_calls == 3U);
+    assert(g_confidence_reset_slot_calls == 1U);
+    assert(g_process_mbe_calls == 9U);
 }
 
 static void
@@ -943,7 +1054,7 @@ test_bs_voice_gate_closed_skips_decode_but_keeps_loop_hooks(void) {
     dmrBS(&opts, &state);
 
     assert(g_confidence_voice_sync_calls == 1U);
-    assert(g_confidence_voice_burst_calls == 1U);
+    assert(g_confidence_voice_burst_calls == 0U); /* burst A has no EMB: the closed gate alone holds it */
     assert(g_debug_dump_calls == 0U);
     assert(g_process_mbe_calls == 0U);
     assert(g_late_entry_calls == 0U);
@@ -1250,18 +1361,6 @@ test_continuous_voice_yields_to_a_frame_loop_command(void) {
     g_continuous_voice = 0;
 }
 
-/* Three bursts with distinct leading payloads, so the redundant-carrier check lets the loop read each: burst A of
-   @p slot0 with a voice sync, then two EMB bursts whose TACTs name @p slot1 and @p slot2. */
-static void
-load_three_burst_stream(uint8_t slot0, uint8_t slot1, uint8_t slot2) {
-    load_single_burst_stream(slot0, DMR_BS_VOICE_SYNC);
-    g_dibits[144U + 12U + 16U] = 2U;
-    g_dibits[288U + 12U + 16U] = 1U;
-    g_dibits[288U + 12U + 17U] = 1U;
-    set_cach_tact_bit(144U, 1, slot1);
-    set_cach_tact_bit(288U, 1, slot2);
-}
-
 /* One TACT naming the slot alternation does not expect is the Hamming(7,4) miscorrection it most likely is: the burst
    stays with alternation from the bootstrap's burst (issue #729). */
 static void
@@ -1380,15 +1479,19 @@ test_bs_consecutive_colour_code_rejections_end_the_loop(void) {
     state.currentslot = 1;
     state.dmr_color_code = 16;
     load_three_burst_stream(0, 1, 0);
+    g_dibits[432U + 12U + 16U] = 3U; /* a fourth burst, slot 2's next */
+    set_cach_tact_bit(432U, 1, 1U);
     g_confidence_result = DMR_CONFIDENCE_REJECT;
     g_voice_slot_open = 1;
 
     dmrBS(&opts, &state);
 
-    /* Slot 1's burst A and slot 2's burst are each a first miss and decode; slot 1's next is its second. */
-    assert(g_process_mbe_calls == 6U);
+    /* Slot 1's burst A has no EMB (TS 102 361-1 clause 5.1.2.1) and decodes; slot 2's burst and slot 1's next are each
+       a first miss and decode; slot 2's next is its second. */
+    assert(g_confidence_voice_burst_calls == 3U);
+    assert(g_process_mbe_calls == 9U);
     assert(g_confidence_reset_slot_calls == 1U);
-    assert(g_confidence_reset_last_slot == 0U);
+    assert(g_confidence_reset_last_slot == 1U);
 }
 
 /* Voice sync on four adjacent bursts with no voice gate open is data at the other polarity; the run counts only
@@ -1453,16 +1556,17 @@ test_bs_retune_in_a_burst_keeps_the_next_bursts_colour_code(void) {
     dsd_rxid_note_access(&state, DSD_RXID_FAMILY_DMR, (uint8_t)DSD_ACCESS_CODE_COLOR_CODE, 1U);
     dsd_rxid_note_dmr_rest_lsn(&state, 3U);
     const uint32_t epoch = state.rx_id.epoch;
-    g_burst_colour_codes[0] = 1U; /* the carrier left */
-    g_burst_colour_codes[1] = 2U; /* the carrier reached */
-    g_burst_colour_codes[2] = 2U;
+    /* The first burst is slot 1's burst A, which has no EMB (TS 102 361-1 clause 5.1.2.1): it notes nothing, and the
+       carrier left's colour code is the one noted above. The next two bursts' EMBs are the carrier reached's. */
+    g_burst_colour_codes[0] = 2U; /* the carrier reached */
+    g_burst_colour_codes[1] = 2U;
     g_cach_retune_at = 1U;
     state.frame_dispatch_active = 1;
 
     dmrBS(&opts, &state);
 
     state.frame_dispatch_active = 0;
-    assert(g_confidence_voice_burst_calls >= 3U && g_ui_redraw_calls >= 3U);
+    assert(g_confidence_voice_burst_calls >= 2U && g_ui_redraw_calls >= 3U);
     const dsd_received_identity* after_retune = &g_published_rx_id[0];
     assert((after_retune->valid & DSD_RXID_ACCESS) == 0U);
     assert((after_retune->valid & DSD_RXID_DMR_REST_LSN) != 0U && after_retune->dmr_rest_lsn == 3U);
@@ -1515,6 +1619,240 @@ test_bs_burst_f_dispatch_that_moved_the_receiver_drops_its_cach(void) {
     free(opts);
 }
 
+/* Burst A has no EMB (TS 102 361-1 clause 5.1.2.1): on a slot still qualifying, one the colour-code check would reject
+   is held like any burst A on a closed gate, and the loop goes on. Read as an EMB (a noisy A's sync field can decode as
+   one: FEC_BLOCK_CODES), it ended the loop and reset the slot's qualification. */
+static void
+test_bs_burst_a_on_a_qualifying_slot_is_no_emb(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+
+    state->currentslot = 1; /* the bootstrap read slot 2's burst A */
+    state->dmr_color_code = 16;
+    opts->payload = 1;
+    load_three_burst_stream(0, 1, 0);
+    g_confidence_result = DMR_CONFIDENCE_REJECT;
+    g_voice_slot_open = 0;
+
+    dmrBS(opts, state);
+
+    /* Slot 1's burst A is held; slot 2's burst B is the first EMB checked, and the first rejected. Under -Z only the held
+       A's frames print: a rejected burst is not held. */
+    assert(g_confidence_voice_sync_calls == 1U);
+    assert(g_confidence_voice_burst_calls == 1U);
+    assert(g_confidence_reset_slot_calls == 1U);
+    assert(g_confidence_reset_last_slot == 1U);
+    assert(g_qr_calls == 1U);
+    assert(g_process_mbe_calls == 0U);
+    assert(g_held_frame_calls == 3U);
+    free_fixture(opts, state);
+}
+
+/* On an open gate, burst A starts its slot's EMB miss streak afresh. Slot 1 (the even bursts): A, B to E, F whose EMB
+   does not decode, A, then B whose EMB does not decode either: a first miss, so every burst decodes. Slot 2 (the odd
+   ones): B to F, A, B, C, every EMB colour code 0. Burst A's sync field read as an EMB names colour code 2, which the
+   colour-code check rejects: slot 1's second miss in a row, which ended the loop at its second A. */
+static void
+test_bs_burst_a_restarts_the_emb_miss_streak(void) {
+    uint8_t slots[16];
+    uint8_t burst_a[16];
+    for (size_t k = 0; k < 16U; k++) {
+        slots[k] = (uint8_t)(k & 1U);
+        burst_a[k] = (uint8_t)(k == 0U || k == 12U || k == 11U);
+    }
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+
+    state->currentslot = 1; /* the bootstrap read slot 2's burst A */
+    state->dmr_color_code = 16;
+    load_burst_run(slots, burst_a, 16U);
+    g_dibits[144U * 10U + 66U] = 3U; /* slot 1's F */
+    g_dibits[144U * 14U + 66U] = 3U; /* slot 1's B after its second A */
+    g_qr_fail_marked = 1;
+    g_confidence_reject_nonzero = 1;
+    g_voice_slot_open = 1;
+
+    dmrBS(opts, state);
+
+    assert(g_qr_marked_fails == 2U);
+    assert(g_confidence_reset_slot_calls == 0U);
+    assert(g_process_mbe_calls >= 48U); /* all sixteen bursts */
+    free_fixture(opts, state);
+}
+
+/* The decoder state a voice burst's handling writes, compared field by field (the struct's padding is not part of its
+   value): its counters and codes, then its frames and embedded signalling. */
+static int
+same_burst_counters(const dsd_state* a, const dsd_state* b) {
+    return a->errs == b->errs && a->errs2 == b->errs2 && a->errsR == b->errsR && a->errs2R == b->errs2R
+           && a->color_code == b->color_code && a->dmr_color_code == b->dmr_color_code
+           && a->currentslot == b->currentslot && a->dmr_stereo == b->dmr_stereo;
+}
+
+static int
+same_burst_sync(const dsd_state* a, const dsd_state* b) {
+    return a->dmr_cach_counter == b->dmr_cach_counter && a->symbol_clock == b->symbol_clock
+           && a->lastsynctype == b->lastsynctype && a->synctype == b->synctype
+           && memcmp(a->dmr_emb_err, b->dmr_emb_err, sizeof a->dmr_emb_err) == 0;
+}
+
+static int
+same_burst_frames(const dsd_state* a, const dsd_state* b) {
+    return memcmp(a->s_l4, b->s_l4, sizeof a->s_l4) == 0 && memcmp(a->s_l4u, b->s_l4u, sizeof a->s_l4u) == 0
+           && memcmp(a->s4_fresh, b->s4_fresh, sizeof a->s4_fresh) == 0
+           && memcmp(a->dmr_embedded_signalling, b->dmr_embedded_signalling, sizeof a->dmr_embedded_signalling) == 0;
+}
+
+static int
+same_burst_state(const dsd_state* a, const dsd_state* b) {
+    return same_burst_counters(a, b) && same_burst_sync(a, b) && same_burst_frames(a, b);
+}
+
+/* Under -Z, a burst the closed gate holds prints its three AMBE frames as received, in order (discussion #958): they
+   are the frames the vocoder would decode on an open gate. Without -Z nothing is logged, and -Z changes nothing else. */
+static void
+test_bs_held_burst_logs_its_frames_under_payload(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    dsd_state* state_without_payload = calloc(1, sizeof(*state_without_payload));
+    assert(state_without_payload != NULL);
+    static char decoded[3][4][24];
+
+    state->currentslot = 1;
+    state->dmr_color_code = 16;
+    load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
+    for (size_t i = 0; i < 108U; i += 7U) {
+        g_dibits[12U + (i < 54U ? i : i + 24U)] = (uint8_t)(i & 3U); /* distinct frames, the sync field untouched */
+    }
+    g_voice_slot_open = 1;
+    dmrBS(opts, state);
+    assert(g_process_mbe_calls >= 3U);
+    DSD_MEMCPY(decoded, g_mbe_frames, sizeof(decoded));
+
+    for (int payload = 0; payload < 2; payload++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        state->currentslot = 1;
+        state->dmr_color_code = 16;
+        load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
+        for (size_t i = 0; i < 108U; i += 7U) {
+            g_dibits[12U + (i < 54U ? i : i + 24U)] = (uint8_t)(i & 3U);
+        }
+        g_voice_slot_open = 0;
+        opts->payload = payload;
+        dmrBS(opts, state);
+
+        assert(g_process_mbe_calls == 0U);
+        if (!payload) {
+            assert(g_held_frame_calls == 0U);
+            DSD_MEMCPY(state_without_payload, state, sizeof(*state));
+            continue;
+        }
+        /* Burst A's frames first; the next bursts, held on the closed gate too, follow theirs. */
+        assert(g_held_frame_calls >= 3U && g_held_frame_calls % 3U == 0U);
+        assert(memcmp(g_held_frames, decoded, sizeof(decoded)) == 0);
+        assert(same_burst_state(state, state_without_payload));
+    }
+    free(state_without_payload);
+    free_fixture(opts, state);
+}
+
+/* The bootstrap's burst A on a closed gate: under -Z its three frames are logged as held, as the loop's are. */
+static void
+test_bs_bootstrap_held_burst_logs_its_frames_under_payload(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+    for (int payload = 0; payload < 2; payload++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->payload = payload;
+        state->currentslot = 1;
+        state->dmr_color_code = 16;
+        state->dmr_payload_p = g_bootstrap_payload + 90U;
+        load_bootstrap_voice_stream(1);
+        g_voice_slot_open = 0;
+
+        dmrBSBootstrap(opts, state);
+
+        assert(g_process_mbe_calls == 0U);
+        assert(g_held_frame_calls == (payload ? 3U : 0U));
+    }
+    free_fixture(opts, state);
+}
+
+/* The loop's end clears all four AMBE error counters, both slots' (errsR was left as it was). */
+static void
+test_bs_loop_end_clears_every_ambe_error_counter(void) {
+    dsd_opts* opts;
+    dsd_state* state;
+    new_fixture(&opts, &state);
+
+    state->currentslot = 1;
+    state->dmr_color_code = 16;
+    state->errs = 3;
+    state->errs2 = 4;
+    state->errsR = 5;
+    state->errs2R = 6;
+    load_single_burst_stream(0, DMR_BS_VOICE_SYNC);
+    g_voice_slot_open = 0; /* nothing decodes, so only the loop's end touches the counters */
+
+    dmrBS(opts, state);
+
+    assert(state->errs == 0 && state->errs2 == 0 && state->errsR == 0 && state->errs2R == 0);
+    free_fixture(opts, state);
+}
+
+/* Burst F's SB/RC takes the power value of the burst's own EMB: when that EMB did not decode, it gets none (9), not
+   the power an earlier burst's EMB left. */
+static void
+test_bs_burst_f_without_an_emb_hands_sbrc_no_power(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    unsigned int f_qr_call = 0;
+    unsigned int f_conf_call = 0;
+    /* Burst F's EMB decodes; then it does not; then it decodes to a colour code the check rejects (a miss too). */
+    for (int fail = 0; fail < 3; fail++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        DSD_MEMSET(g_dibits, 0, sizeof(g_dibits));
+        reset_spies();
+        state->currentslot = 0; /* the bootstrap read slot 1's burst A */
+        state->dmr_color_code = 16;
+        g_dibits[12U + 16U] = 1U;
+        g_dibits[144U + 12U + 16U] = 2U;
+        /* Every EMB's PI/power bit: the sync field's third dibit, high bit. */
+        g_dibits[12U + 54U + 2U] = 2U;
+        g_dibits[144U + 12U + 54U + 2U] = 2U;
+        set_cach_tact_bit(0U, 1, 1);
+        set_cach_tact_bit(144U, 1, 0);
+        g_continuous_voice = 1;
+        g_any_voice_open = 1;
+        g_qr_fail_at = fail == 1 ? f_qr_call : 0U;
+        g_confidence_reject_at = fail == 2 ? f_conf_call : 0U;
+
+        dmrBS(opts, state);
+
+        g_continuous_voice = 0;
+        assert(g_sbrc_calls >= 1U);
+        if (!fail) {
+            assert(g_sbrc_first_power == 1U);
+            f_qr_call = g_sbrc_first_qr_calls; /* burst F's EMB is the last decoded before its SB/RC */
+            f_conf_call = g_sbrc_first_conf_calls;
+            assert(f_qr_call >= 2U && f_conf_call >= 1U);
+        } else {
+            assert(g_sbrc_first_qr_calls == f_qr_call);
+            assert(g_sbrc_first_power == 9U);
+        }
+    }
+    free(state);
+    free(opts);
+}
+
 int
 main(void) {
     dsd_decode_clock_use_test(1234567890ULL);
@@ -1529,6 +1867,12 @@ main(void) {
     test_bs_confidence_reject_resets_slot_without_voice_decode();
     test_bs_single_colour_code_mismatch_on_open_gate_is_an_emb_miss();
     test_bs_voice_gate_closed_skips_decode_but_keeps_loop_hooks();
+    test_bs_burst_a_on_a_qualifying_slot_is_no_emb();
+    test_bs_burst_a_restarts_the_emb_miss_streak();
+    test_bs_held_burst_logs_its_frames_under_payload();
+    test_bs_bootstrap_held_burst_logs_its_frames_under_payload();
+    test_bs_loop_end_clears_every_ambe_error_counter();
+    test_bs_burst_f_without_an_emb_hands_sbrc_no_power();
     test_bs_bootstrap_prefetched_voice_runs_first_frame_path();
     test_bs_burst_split_by_a_carrier_boundary_is_dropped();
     test_bs_bootstrap_split_by_a_carrier_boundary_is_dropped();

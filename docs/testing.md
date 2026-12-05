@@ -2503,6 +2503,27 @@ burst A's sync the same way (`docs/code_map.md`, sync anchor). The checker place
 the MS path prints per superframe, then VC1 to VC6 three frames at a time; the superframe's first decoded burst is the
 one of A to C whose expected frames it matches, since the voice gate holds the bursts before the colour code repeats
 (burst A, and B too unless exactly one header decoded).
+Under `-Z` (which every case passes) a held burst prints as received after a line marked `(held)` (discussion #958).
+The checker places the decoded bursts as before, then matches each held burst by content to the transmitted burst it
+is, on the slot and VC its line names: a superframe whose transmitted frames, from the first its mark names, are the
+ones printed, preferring the first that no earlier held burst took and no decoded frame was placed in. It never places
+a held burst by sequence: a burst held before the polarity is proven is noise, matches none, and moves no slot's
+placement. After a held MS burst the next burst is the one after it on a content tie, and no decoded frame position
+may be claimed twice. A held burst counts toward no decoded total or drop-out check; a decoded frame in a burst
+printed held fails, as does a burst with more than three frames, a held mark on a DMR voice line in a form the decoder
+does not print (checked on the line as printed), a held AMBE line that is not one whole record, or held lines of both
+forms (BS slot lights and MS) in one run, or of the other form than `HELD_FORM` (`bs` or `ms`) names. With `HELD` (the held bursts in order as `slot:superframe:vc`, or `slot:superframe:vc:F` for
+an MS burst A read back from frame F on) exactly those bursts must be held, each matching a transmitted burst and
+printing the frames its mark names; `BEFORE_HELD_REGEX` must match a line strictly before the first held burst's.
+`DMR_SYNTH_RC4_HELD_PAYLOAD` and `DMR_SYNTH_RC4_MS_HELD_PAYLOAD` (an RC4 call with a PI header, BS and MS) hold all
+three frames of VC1 and VC2 of slot 1's first superframe, after the PI line with the call's MI; the `_NO_KEY` runs
+decode without the key, so `MATCH transmitted` checks every decoded frame against the ciphertext.
+`DMR_SYNTH_AES128_BOTH_SLOTS` holds VC1 and VC2 of each slot's first superframe, and
+`DMR_SYNTH_INVERTED_BOTH_SLOTS` holds noise on both slots before the polarity is proven. `DMR_SYNTH_CHECK_PARSER`
+(`tests/protocol/dmr/dmr_synth_check_parser.cmake`) runs the checker on decoder text it writes (`DEC_STDERR`,
+`EXPECTATION`) and pins those rules, each with a case that must fail. What the checker does not prove: the order of
+decoded bursts relative to held ones beyond `HELD`'s own order, and decoded placement after a run of unseen bursts
+stays content-based (an MS superframe's first decoded burst is the one of A to C it matches, whatever its line says).
 `DMR_SYNTH_MS_TAIL` (`tests/protocol/dmr/dmr_ms_tail_check.py`, issue #834) cuts an MS call without a terminator at
 each burst of its last superframes, adds discriminator noise and decodes with per-call recordings and the recording
 journal: the only recording published is the call's, under colour code 2, talkgroup 100 and source 1001. Before the MS
@@ -2530,7 +2551,8 @@ too. With `-b` and no keys file, every call of both signals decrypts.
 
 The expectation file gives, for every transmitted voice frame, the 49 bits a correct decoder prints: the plaintext
 (for an encrypted call the plaintext that decrypts from the ciphertext actually sent, whose four late-entry bits carry
-the fragment nibble). The MI/IV LFSRs, the late-entry layout and the RC4 keystream are written independently in the
+the fragment nibble), and then the bits transmitted (the ciphertext of an encrypted call, the plaintext of a clear
+one). The MI/IV LFSRs, the late-entry layout and the RC4 keystream are written independently in the
 generator, so a decoder and generator cannot share a wrong LFSR; only the AES block primitive and the FEC decoders
 used to search parity are the project's. The checker places each decoded frame by the voice burst header printed
 before it and the per-slot burst sequence, re-anchoring by content after an unseen gap, and names every mismatch by
@@ -2552,7 +2574,9 @@ a real radio; `tools/replay_ab.sh` on real captures remains the evidence for dec
 | `DMR_SYNTH_SLOT_FLIP` | A TACT miscorrected to the other slot mid-call costs at most the flipped burst: no frame after it is muted or garbled on either slot. |
 | `DMR_SYNTH_DRIFT_20PPM`, `DMR_SYNTH_DRIFT_M20PPM` | A 20 s dual-slot clear call at +/-20 ppm and 25 dB SNR: at least 95% of each slot's frames decoded, fewer than 100 AMBE corrections in all, and no BS loop drop-out before the end. |
 | `DMR_SYNTH_PI_FIRST_SUPERFRAME_LOST` | PI header decoded, first superframe faded out: frames may be muted until the MI is known again, never decrypted with a wrong one. |
-| `DMR_SYNTH_INVERTED_VOICE`, `DMR_SYNTH_INVERTED_AES256` | The discriminator audio at the other polarity (`--invert`) and no `-xr`: the decoder proves the polarity from the bursts, and every frame it decodes after that is right. |
+| `DMR_SYNTH_RC4_HELD_PAYLOAD`, `DMR_SYNTH_RC4_MS_HELD_PAYLOAD` (and `_NO_KEY`) | Under `-Z` the bursts held at an encrypted call's start (VC1 and VC2 of the first superframe, BS and MS) print as received, after the PI line with its MI; the frames decoded after them are the plaintext with the key and the ciphertext without it. |
+| `DMR_SYNTH_CHECK_PARSER` | The checker matches a partly read-back held MS burst A by its mark and refuses misprinted held bursts. |
+| `DMR_SYNTH_INVERTED_VOICE`, `DMR_SYNTH_INVERTED_AES256`, `DMR_SYNTH_INVERTED_BOTH_SLOTS` | The discriminator audio at the other polarity (`--invert`) and no `-xr`: the decoder proves the polarity from the bursts, and every frame it decodes after that is right. |
 
 The same generator writes the I/Q fixture `dmr_voice_synth` (a clear call on slot 1, colour code 2, slot 2 idle),
 which the DMR voice, MBE capture, voice-chain and float-output cases replay: `tools/build_iq_fixtures.py

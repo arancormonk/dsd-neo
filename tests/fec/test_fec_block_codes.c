@@ -246,6 +246,21 @@ test_golay_qr(void) {
         // For >2 errors behavior is undefined; skip negative assertion.
     }
 
+    /* A DMR BS voice sync (0x755FD7DF75F7) read at an EMB's positions, its first and last eight bits: no codeword. A
+       sync match goes by each dibit's sign alone, so a burst A whose 0x75 reads 0x25 (two inner symbols on the other
+       side of zero) still matches, and that pattern is one QR(16,7,6) corrects, to colour code 2: burst A is not read
+       as an EMB (dmr_bs.c, TS 102 361-1 clause 5.1.2.1). */
+    {
+        static const unsigned char clean_a[16] = {0, 1, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1};
+        static const unsigned char noisy_a[16] = {0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1};
+        unsigned char rx[16];
+        DSD_MEMCPY(rx, clean_a, 16);
+        assert(QR_16_7_6_decode(rx) == false);
+        DSD_MEMCPY(rx, noisy_a, 16);
+        assert(QR_16_7_6_decode(rx) == true);
+        assert(rx[0] == 0 && rx[1] == 0 && rx[2] == 1 && rx[3] == 0);
+    }
+
     return 0;
 }
 

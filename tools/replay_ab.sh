@@ -674,9 +674,13 @@ for r in $(seq 1 "$reps"); do
     # which opens a superframe of 21 AMBE frames, or a DMR voice burst ("| VC1".."| VC6", "| VC*" for a
     # bootstrapped one), either slot. Startup notices that mention voice (the EDACS/ProVoice presets print two) are
     # not frames, and neither is a DMR Connect Plus activity update naming a "Group Voice" on a timeslot.
-    voice=$(grep -a -v '^NOTICE:' "$log" | grep -a -v 'Activity Update' |
+    # Under -Z a DMR burst the voice gate holds prints a line of its own marked "(held)" (BS "| VC1* (held)" and
+    # "| VCn (held)", MS "| VCn (held)"): it was not decoded, and without -Z no such line is printed, so neither count
+    # takes it. The MS bootstrap's "| VC* (held...)" is the line that burst prints in any case, and counts as before.
+    held_line='\| VC[1-6]\*? \(held\)'
+    voice=$(grep -a -v '^NOTICE:' "$log" | grep -a -v 'Activity Update' | grep -a -v -E "$held_line" |
       grep -a -cE 'Voice|Sync: [+-]PV(_C)? .*VOICE|Sync: [+-]DSTAR (VOICE|HEADER)|Sync: [+-]DMR .*\| VC[1-6*]' || true)
-    sync=$(grep -a -cE 'Sync: ' "$log" || true)
+    sync=$(grep -a -v -E "$held_line" "$log" | grep -a -cE 'Sync: ' || true)
     analog=()
     for key in "${analog_keys[@]}"; do
       analog+=("$(line_value "$log" 'ANALOG METRIC:' "$key")")

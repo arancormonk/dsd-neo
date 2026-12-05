@@ -233,6 +233,13 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   sentence each, wherever in the superframe they sit; a whole D-PRS record whose CRC matches still prints its position
   without `-Z`, and the `_UNK:` dump of slow data of no known kind never holds GPS bytes), and an NXDN frame sync whose LICH then fails (`Sync: NXDN96 LICH ERR`), which otherwise prints
   nothing.
+  DMR voice bursts the voice gate holds at a call's start (burst A, and often B, until the colour code is confirmed)
+  print too, on a line of their own marked `(held)` and followed by their three AMBE frames as received: BS
+  `| VC1* (held)` and `| VC2 (held)`, MS `| VC* (held)` (`(held, frames 2-3)` or `(held, frame 3)` when only those
+  frames of burst A could be read back) and `| VC2 (held)`. With the PI header and its MI that come before them, these
+  are the frames of the call's first superframe. They are not decoded, decrypted or played, and they print to the console
+  only (never to `--frame-log`). Without `-Z` neither the `(held)` lines nor their frames print (an MS burst A still
+  prints its usual `| VC*` line, unmarked), so an unmarked line does not mean the burst decoded.
   With `--frontend terminal` / `-N`, redirect stderr to capture them:
   `dsd-neo -Z --frontend terminal 2> console_log.txt`. The terminal frontend suppresses stderr when it is a TTY
   to protect the screen, and warns before opening the UI if payload logging is enabled without a redirect.
