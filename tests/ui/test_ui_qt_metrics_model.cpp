@@ -1144,6 +1144,42 @@ test_quality() {
     dsd_state_ext_free_all(&state);
 }
 
+/* slotNHoldId is what Monitor's Hold sends for the slot's call: the decoder's holdable ID, 0 for an M17 call whose
+   target is its 48-bit callsign address (slotNTgId keeps the number for display), and for a number past 24 bits. */
+static void
+test_slot_hold_id_is_the_holdable_id() {
+    auto opts = std::make_unique<dsd_opts>();
+    auto state = std::make_unique<dsd_state>();
+    initOpts(opts.get());
+    initState(state.get());
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    dsd_qt::MetricsModel model;
+
+    dsd_call_observation call = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 0U, 7U, 4242U);
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.observed_m = dsd_decode_now_mono_s();
+    expect("DMR slot 1 call opens", dsd_call_state_observe(state.get(), &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_observation m17 = dsd_call_observation_data(DSD_SYNC_M17_LSF_POS, 1U, 8U, 0x9ABCDEF01234ULL);
+    m17.kind = DSD_CALL_KIND_GROUP_VOICE;
+    m17.observed_m = call.observed_m;
+    expect("M17-shaped slot 2 call opens", dsd_call_state_observe(state.get(), &m17, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    model.refresh(opts.get(), state.get());
+    expect("a DMR talkgroup is held by its number", model.slot1TgId() == 4242U && model.slot1HoldId() == 4242U);
+    expect("an M17 address is shown, never held", model.slot2TgId() == 0x9ABCDEF01234ULL && model.slot2HoldId() == 0U);
+
+    // A change of the admitted ID alone (the shown target kept) is a change of the slot: it notifies.
+    int slot1Signals = 0;
+    QObject::connect(&model, &dsd_qt::MetricsModel::slot1Changed, [&slot1Signals]() { ++slot1Signals; });
+    dsd_call_observation member = call;
+    member.policy_target_id = 4243U;
+    member.observed_m = call.observed_m + 0.1;
+    (void)dsd_call_state_observe(state.get(), &member, DSD_CALL_BOUNDARY_CONTINUE);
+    model.refresh(opts.get(), state.get());
+    expect("the hold ID alone changed", model.slot1TgId() == 4242U && model.slot1HoldId() == 4243U);
+    expect("and the slot notified", slot1Signals >= 1);
+    freeState(state.get());
+}
+
 static void
 test_lead_slot_keeps_earlier_call_and_quality() {
     static dsd_opts opts;
@@ -3830,6 +3866,7 @@ main(int argc, char** argv) {
     test_site();
     test_quality();
     test_lead_slot_keeps_earlier_call_and_quality();
+    test_slot_hold_id_is_the_holdable_id();
     test_lead_slot_change_alone_notifies();
     test_two_slot_carrier_mirrors_the_decoder();
     test_call_busy_follows_the_voice_channel();

@@ -89,13 +89,47 @@ Item {
 
         // Review r2 (issue #800): who a call was to is said as the row knows it: a talkgroup only for a group call,
         // a radio for a private one, the bare number when not known; Hold names what it holds.
+        // History holds the row's holdable ID (CallHistoryModel "holdId"), never its shown target: a row shown as 42
+        // that no hold can name (an M17 address, say) offers no Hold.
+        function test_unholdable_row_offers_no_hold() {
+            loader.item.open({name: "Unit 7", tg: 42, holdId: 0, gi: 0, systemUid: "test-system"})
+            verify(!findChild(loader.item, "historyHoldButton").visible)
+            loader.item.visible = false
+            compare(testContext.holdCalls(), 0)
+        }
+        // A readback under the finger that turns Release into Hold (or back) drops the tap: Release hold on 42,
+        // pressed, then the live hold moves to 77; letting go sends nothing.
+        function test_release_tap_dropped_when_the_hold_changes() {
+            testContext.setMetric("heldTg", 42)
+            loader.item.open({name: "Unit 7", tg: 42, holdId: 42, gi: 0, systemUid: "test-system"})
+            var hold = findChild(loader.item, "historyHoldButton")
+            compare(hold.text, "Release hold")
+            mousePress(hold)
+            testContext.setMetric("heldTg", 77)
+            mouseRelease(hold)
+            compare(testContext.holdCalls(), 0)
+            loader.item.visible = false
+            testContext.setMetric("heldTg", 0)
+        }
+        // A private row whose callee is not known is held by its caller: the button names and sends it.
+        function test_caller_only_private_row_holds_its_caller() {
+            loader.item.open({name: "Unit 7", tg: 0, src: 77, holdId: 77, gi: 1, systemUid: "test-system"})
+            var hold = findChild(loader.item, "historyHoldButton")
+            verify(hold.visible)
+            compare(hold.text, "Hold radio 77")
+            verify(hold.enabled)
+            hold.activate()
+            compare(testContext.holdCalls(), 1)
+            compare(testContext.lastHoldTg(), 77, "the caller is what is held")
+            loader.item.visible = false
+        }
         function test_call_kind_words_data() {
             return [{tag: "group", gi: 0, line: "Talkgroup 42", hold: "Hold TG 42", meta: "TG 42"},
                     {tag: "private", gi: 1, line: "Sent to radio 42", hold: "Hold radio 42", meta: "TO RADIO 42"},
                     {tag: "not known", gi: -1, line: "Sent to 42", hold: "Hold 42", meta: "TO 42"}]
         }
         function test_call_kind_words(data) {
-            loader.item.open({name: "Unit 7", tg: 42, gi: data.gi, systemUid: "test-system"})
+            loader.item.open({name: "Unit 7", tg: 42, holdId: 42, gi: data.gi, systemUid: "test-system"})
             var lines = loader.item.detailLines
             verify(lines.indexOf(data.line) >= 0, JSON.stringify(lines))
             if (data.gi !== 0)
@@ -145,7 +179,7 @@ Item {
             // Android can report Running during a slow input open, before a
             // redraw has replaced the metrics cleared by Starting.
             testContext.setMetric("optionsKnown", false)
-            loader.item.open({name: "Dispatch", tg: 1001, systemUid: "test-system"})
+            loader.item.open({name: "Dispatch", tg: 1001, holdId: 1001, systemUid: "test-system"})
             var button = findChild(loader.item, "historyHoldButton")
             var reason = findChild(loader.item, "historyHoldReason")
             verify(!button.enabled)
@@ -179,6 +213,8 @@ Item {
                 callHistory.sessionUid = data.sessionUid
             // A group call's row (gi 0): these cases hold a talkgroup.
             var record = {name: "Dispatch", tg: data.tg === undefined ? 1001 : data.tg, gi: 0}
+            // A numeric row: the ID its Hold sends is its talkgroup (CallHistoryModel "holdId").
+            record.holdId = record.tg
             if (data.uid !== undefined)
                 record.systemUid = data.uid
             loader.item.open(record)

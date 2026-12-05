@@ -38,6 +38,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <stdint.h>
+#include <tuple>
 #include "input_level_readout.h"
 #include "scan_avoid_list_model.h"
 #include "scan_list_toggle_model.h"
@@ -191,6 +192,8 @@ class MetricsModel : public QObject {
     Q_PROPERTY(QString slot2TgText READ slot2TgText NOTIFY slot2Changed)
     Q_PROPERTY(qulonglong slot1TgId READ slot1TgId NOTIFY slot1Changed)
     Q_PROPERTY(qulonglong slot2TgId READ slot2TgId NOTIFY slot2Changed)
+    Q_PROPERTY(qulonglong slot1HoldId READ slot1HoldId NOTIFY slot1Changed)
+    Q_PROPERTY(qulonglong slot2HoldId READ slot2HoldId NOTIFY slot2Changed)
     Q_PROPERTY(QString slot1SrcText READ slot1SrcText NOTIFY slot1Changed)
     Q_PROPERTY(QString slot2SrcText READ slot2SrcText NOTIFY slot2Changed)
     /* Issue #773 (D10): what the hero and the strip word a private call and a call no party named with. */
@@ -1599,6 +1602,22 @@ class MetricsModel : public QObject {
         return m_view.slot_call[1].tg_id;
     }
 
+    /**
+     * The ID a Hold of the slot's call sends (dsd_app_slot_call::hold_id): its talkgroup or radio ID, or 0 where no
+     * hold can name the call (a callsign family's address, a number past 24 bits, a call with no numeric target).
+     * Hold offers itself on this, never on the TgId above, whose M17 address would reach holdTalkgroup()'s unsigned
+     * int cut to its low 32 bits, an unrelated ID.
+     */
+    qulonglong
+    slot1HoldId() const {
+        return m_view.slot_call[0].hold_id;
+    }
+
+    qulonglong
+    slot2HoldId() const {
+        return m_view.slot_call[1].hold_id;
+    }
+
     bool
     slot1CallEmergency() const {
         return m_view.slot_call[0].emergency;
@@ -2513,6 +2532,7 @@ class MetricsModel : public QObject {
         QString channel;        // scan channel the call was heard on, empty when not scanning
         QString enc_text;       // "ALG 84 · KID 0001", empty when clear or unlearned
         qulonglong tg_id = 0;   // numeric talkgroup, 0 when the call has none
+        qulonglong hold_id = 0; // the ID a Hold sends, 0 when the call cannot be held
         int kind = 0;           // dsd_call_kind
         bool enc = false;
         bool emergency = false;
@@ -2520,13 +2540,14 @@ class MetricsModel : public QObject {
         int seconds = 0;
         double started_m = 0.0; // Lead ranking only; displayed duration equality uses seconds.
 
+        // Every shown field, compared as one tuple.
         bool
         operator==(const SlotCall& other) const {
-            return state == other.state && name == other.name && tg_text == other.tg_text && src_text == other.src_text
-                   && channel == other.channel && enc_text == other.enc_text && tg_id == other.tg_id && enc == other.enc
-                   && seconds == other.seconds && emergency == other.emergency && priority == other.priority
-                   && kind == other.kind && tg_label == other.tg_label && src_label == other.src_label
-                   && protocol_label == other.protocol_label;
+            return std::tie(state, name, tg_text, src_text, channel, enc_text, tg_id, hold_id, enc, seconds, emergency,
+                            priority, kind, tg_label, src_label, protocol_label)
+                   == std::tie(other.state, other.name, other.tg_text, other.src_text, other.channel, other.enc_text,
+                               other.tg_id, other.hold_id, other.enc, other.seconds, other.emergency, other.priority,
+                               other.kind, other.tg_label, other.src_label, other.protocol_label);
         }
     };
 

@@ -1755,12 +1755,23 @@ class CommandRecorder : public QObject {
         return true;
     }
 
+    // The bridge's own parameter type: QML converts the number it is given to it as it does for
+    // CommandBridge::holdTalkgroup() (ECMAScript ToUint32), so a number past 32 bits arrives cut here too.
     Q_INVOKABLE bool
-    holdTalkgroup(double tg) {
+    holdTalkgroup(unsigned int tg) {
         ++m_hold_calls;
         m_last_hold_tg = tg;
+        if (!m_hold_accepted) {
+            return false;
+        }
         Q_EMIT operatorIntentSubmitted(tg > 0 ? QStringLiteral("hold") : QStringLiteral("release"));
         return true;
+    }
+
+    // false: holdTalkgroup() queues nothing, as the bridge answers with no session to send to.
+    Q_INVOKABLE void
+    setHoldAccepted(bool accepted) {
+        m_hold_accepted = accepted;
     }
 
     Q_INVOKABLE bool
@@ -2273,6 +2284,7 @@ class CommandRecorder : public QObject {
         m_last_skip_slot = -1;
         m_hold_calls = 0;
         m_last_hold_tg = 0;
+        m_hold_accepted = true;
         m_key_apply_calls = 0;
         m_last_profile_scope = -1;
         m_last_profile_target.clear();
@@ -2602,6 +2614,7 @@ class CommandRecorder : public QObject {
     int m_last_skip_slot = -1;
     int m_hold_calls = 0;
     double m_last_hold_tg = 0;
+    bool m_hold_accepted = true;
     int m_key_apply_calls = 0;
     int m_last_profile_scope = -1;
     QString m_last_profile_target;
@@ -2934,6 +2947,9 @@ class CallLogStore : public QAbstractListModel, public dsd_qt::HeardTalkgroupSou
         switch (role) {
             case CallHistoryModel::NameRole: return row.name;
             case CallHistoryModel::TgRole: return row.tg;
+            // The fake's rows are of numeric protocols: the ID a hold names is the target while it fits 24 bits
+            // (the real rule, with the protocol, is CallHistoryModel's, tested in the model's own test).
+            case CallHistoryModel::HoldIdRole: return row.tg > 0 && row.tg <= 0xFFFFFF ? row.tg : 0;
             case CallHistoryModel::SrcRole: return row.src;
             case CallHistoryModel::SourceNameRole: return row.sourceName;
             case CallHistoryModel::EmergencyRole: return row.emergency;
@@ -2995,7 +3011,8 @@ class CallLogStore : public QAbstractListModel, public dsd_qt::HeardTalkgroupSou
                 {CallHistoryModel::RecordingsRole, "recordings"},
                 {CallHistoryModel::HasRecordingRole, "hasRecording"},
                 {CallHistoryModel::PositionRole, "position"},
-                {CallHistoryModel::GiRole, "gi"}};
+                {CallHistoryModel::GiRole, "gi"},
+                {CallHistoryModel::HoldIdRole, "holdId"}};
     }
 
     /** @brief CallHistoryModel::rowForUid(): where the row with @p uid is now, or -1. */
@@ -3087,6 +3104,7 @@ class CallLogStore : public QAbstractListModel, public dsd_qt::HeardTalkgroupSou
             {"analogMode", CallHistoryModel::AnalogModeRole},
             {"position", CallHistoryModel::PositionRole},
             {"gi", CallHistoryModel::GiRole},
+            {"holdId", CallHistoryModel::HoldIdRole},
         };
 
         bool parsed = false;
@@ -8460,6 +8478,9 @@ class Setup : public QObject {
         metrics[QStringLiteral("decodeNowMs")] = QDateTime::currentMSecsSinceEpoch();
         metrics[QStringLiteral("audioMuted")] = false;
         metrics[QStringLiteral("heldTg")] = 0;
+        // What a Hold of each slot's call sends (MetricsModel::slot1HoldId()): 0, no call to hold.
+        metrics[QStringLiteral("slot1HoldId")] = 0;
+        metrics[QStringLiteral("slot2HoldId")] = 0;
         metrics[QStringLiteral("carrierLock")] = false;
         metrics[QStringLiteral("radioInput")] = true;
         // Whether the input in force is an I/Q replay (issue #575): live input at rest, so tuning stays offered.

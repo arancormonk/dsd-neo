@@ -758,7 +758,7 @@ Item {
         function test_session_menu_routes_data() {
             var rows = [];
             for (var height of [900, 440]) {
-                for (var text of ["Sites", "Radio", "Spectrum", "Talkgroups", "Activity", "Map", "History", "Turn on compact view", "Settings", "Diagnostics", "Edit saved system", "Cancel"])
+                for (var text of ["Sites", "Radio", "Spectrum", "Talkgroups", "Hold talkgroup", "Activity", "Map", "History", "Turn on compact view", "Settings", "Diagnostics", "Edit saved system", "Cancel"])
                     rows.push({tag: text + "-" + height, text: text, height: height});
             }
             // Issue #901: Compact view starts past tier 1 on a tall phone too,
@@ -788,7 +788,7 @@ Item {
             var menu = item("sessionMenu");
             monitor.openSessionMenu();
             tryCompare(menu, "visible", true);
-            compare(menu.actions.length, 11);
+            compare(menu.actions.length, 12);
             var button = visualChild(menu, function (entry) {
                 return entry.text === data.text && typeof entry.clicked === "function";
             });
@@ -834,6 +834,12 @@ Item {
                 verify(app.spectrumOpen);
             if (data.text === "Talkgroups")
                 verify(app.talkgroupsOpen);
+            // The form to type an ID to hold, over the monitor; closed again so the next row starts clean.
+            if (data.text === "Hold talkgroup") {
+                var holdSheet = item("tgHoldSheet");
+                verify(holdSheet.visible);
+                holdSheet.visible = false;
+            }
             if (data.text === "Activity")
                 compare(app.sessionDestination, "activity");
             if (data.text === "Map") {
@@ -859,7 +865,8 @@ Item {
             testContext.setMetric("radioInput", false);
             menu.open();
             // Talkgroups, Activity, Map (issue #800), History, Compact view (issue #901), Settings and Diagnostics:
-            // none needs a radio or a saved system.
+            // none needs a radio or a saved system. Hold talkgroup needs a running session, which this case has not.
+            verify(!decoderHost.running, "no session runs here");
             compare(menu.actions.length, 7);
             verify(Ui.Navigation.back(app));
             verify(!menu.visible);

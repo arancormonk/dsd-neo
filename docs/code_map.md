@@ -22986,6 +22986,22 @@ Qt Quick frontend (`src/ui/qt`):
   line count and one height for every cell, at least `Theme.minimumTouchSize`; labels wrap only at spaces
   (`Text.WordWrap`). Cells are whole pixels, centred, so a cell's border is never lost to the list's clip in tier 5.
   Tests: `tst_monitor_call_actions.qml` (`test_phone_grid`, `test_toggles_show_checked`), `tst_monitor_compact.qml`.
+- Monitor Hold TG and the typed hold (`holdTalkgroupButton` in `qml/MonitorScreen.qml`, `qml/TgHoldSheet.qml`): Hold TG
+  is a `commandToggle` while a hold is set, while a press waits for the engine's state (`OutlineButton.pressPending`),
+  or while the hero has an ID the decoder can hold; it then releases, or holds the hero (a call that ended up to 3 s
+  ago included). With none of those it is a plain button that opens `TgHoldSheet` (no checked state, nothing sent).
+  The decision reads only what a press does not flip (never `shownChecked`), so a second quick press still releases.
+  Every Hold (hero, the other slot's menu, History) sends the decoder's holdable ID, `slotNHoldId`
+  (`dsd_app_slot_call::hold_id`) or History's `holdId` role, from `dsd_tg_hold_id_of_call()`
+  (`<dsd-neo/core/tg_hold.h>`): 1 to 16777215 and never a callsign family's (an M17 call's 48-bit address reached
+  `holdTalkgroup(unsigned int)` cut to its low 32 bits). The session menu's Hold talkgroup (while running) opens the
+  same form filled with the held ID. The form takes ASCII digits only, parses the whole text (1 to 16777215) before
+  the uint bridge, keeps its text and says so when `holdTalkgroup()` queues nothing, reads the applied hold from
+  `metrics.heldTg`, asks before Cancel drops a typed ID, and closes with anything it asked when the session stops. The
+  hero's idle line names the hold ("waiting for ID n…", dropping words before the number to fit; speech hears it
+  whole). Tests: `tst_tg_hold_sheet.qml`, `tst_monitor_call_actions.qml`, `tst_monitor_other_slot.qml`,
+  `tst_history_hold.qml`, `tst_back_modals.qml` (`test_session_menu_routes`), `tst_main_session_tools.qml`
+  (`test_session_menu_return`), `UI_QT_METRICS_MODEL`, `UI_QT_CALL_HISTORY_MODEL`.
 - Monitor scan controls (`scanControlsRow` in `qml/MonitorScreen.qml`, issue #666): Hold · Avoid · Prev · Next while
   `scanRotationActive`, on the call actions' grid rule above over the labels Hold, Avoid, Prev, Next, one word each so
   the four keep one 48 px row from a 320 dp phone up at 1.0 (and `test_phone_portrait_guarantees` holds at 360x690);

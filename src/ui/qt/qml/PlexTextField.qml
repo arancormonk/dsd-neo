@@ -22,6 +22,10 @@ Rectangle {
     // lets go of the keyboard focus. A field whose results show as you type (a
     // search) keeps it, so the keyboard user stays in the field.
     property bool keepsFocusOnEnter: false
+    // Enter with no next field hides the keyboard unless this is false: a form
+    // that refuses what was typed keeps it up for the correction, and hides it
+    // itself once it takes the entry.
+    property bool hidesKeyboardOnEnter: true
     // The action the on-screen keyboard's Enter key shows and reports
     // (EnterKey.type; Android's imeOptions). The default leaves it to Qt; a
     // search sets Qt.EnterKeySearch, so the keyboard never offers Next, which
@@ -125,7 +129,8 @@ Rectangle {
             else {
                 if (!control.keepsFocusOnEnter)
                     focus = false;
-                Qt.inputMethod.hide();
+                if (control.hidesKeyboardOnEnter)
+                    Qt.inputMethod.hide();
             }
         }
         onEditingFinished: control.editingFinished()

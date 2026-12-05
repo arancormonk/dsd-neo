@@ -6,6 +6,7 @@
 #include <QChar>
 #include <QDebug>
 #include <dsd-neo/core/receive_types.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <type_traits>
 #include "call_history_model.h"
 
@@ -435,6 +436,15 @@ row_identity_value(const CallHistoryModel::Row& row, int role) {
         case CallHistoryModel::NameRole: return row.name;
         case CallHistoryModel::TgRole: return row.tg;
         case CallHistoryModel::GiRole: return static_cast<int>(row.gi);
+        /* Only a row whose sync type is known: a callsign family's address (M17's 48-bit one) is no ID to hold. As
+           a live call's Hold chooses (dsd_tg_hold_id_of_snapshot()): its target, else a private call's caller. */
+        case CallHistoryModel::HoldIdRole: {
+            if (row.protocol < 0) {
+                return 0ULL;
+            }
+            const qulonglong id = row.tg != 0U ? row.tg : row.gi == 1 ? row.src : 0U;
+            return static_cast<qulonglong>(dsd_tg_hold_id_of_call(row.protocol, id));
+        }
         case CallHistoryModel::SrcRole: return row.src;
         case CallHistoryModel::SourceNameRole: return row.sourceName;
         case CallHistoryModel::SystemNameRole: return row.systemName;
@@ -682,6 +692,7 @@ CallHistoryModel::recordFor(const QString& uid) const {
         {"analogMode", AnalogModeRole},
         {"position", PositionRole},
         {"gi", GiRole},
+        {"holdId", HoldIdRole},
     };
 
     bool parsed = false;
@@ -893,6 +904,7 @@ CallHistoryModel::roleNames() const {
     roles.insert(NameRole, QByteArrayLiteral("name"));
     roles.insert(TgRole, QByteArrayLiteral("tg"));
     roles.insert(GiRole, QByteArrayLiteral("gi"));
+    roles.insert(HoldIdRole, QByteArrayLiteral("holdId"));
     roles.insert(SrcRole, QByteArrayLiteral("src"));
     roles.insert(SourceNameRole, QByteArrayLiteral("srcName"));
     roles.insert(EmergencyRole, QByteArrayLiteral("emergency"));
@@ -3053,9 +3065,9 @@ CallHistoryModel::absorbRepeatedNotice(const Row& row) {
     unionFragments(logged, row.fragments);
     (void)receive_adopt_identity(logged, row);
     const QModelIndex idx = index(repeated);
-    Q_EMIT dataChanged(
-        idx, idx,
-        {SessionRole, FreqHzRole, AccessCodeRole, AccessCodeTextRole, ReceivedToneRole, DetailRole, NameRole});
+    Q_EMIT dataChanged(idx, idx,
+                       {SessionRole, FreqHzRole, AccessCodeRole, AccessCodeTextRole, ReceivedToneRole, DetailRole,
+                        NameRole, HoldIdRole});
     return true;
 }
 
@@ -3075,7 +3087,7 @@ CallHistoryModel::settleMerged(int merged) {
         WhenRole,           TgRole,          SrcRole,          SourceNameRole, EncRole,        DurationSecsRole,
         DayLabelRole,       TimeTextRole,    EmergencyRole,    SessionRole,    FreqHzRole,     AccessCodeRole,
         AccessCodeTextRole, ServiceNameRole, ReceivedToneRole, NameRole,       RecordingsRole, HasRecordingRole,
-        SiteTextRole,       AnalogModeRole,  DetailRole,       GiRole};
+        SiteTextRole,       AnalogModeRole,  DetailRole,       GiRole,         HoldIdRole};
     (void)nameChannel(m_rows[merged]);
     const QModelIndex idx = index(merged);
     Q_EMIT dataChanged(idx, idx, mergeRoles);

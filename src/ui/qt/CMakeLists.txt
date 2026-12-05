@@ -247,6 +247,7 @@ qt_add_resources(
         qml/TalkgroupsScreen.qml
         qml/ToggleRow.qml
         qml/ToneFilterSheet.qml
+        qml/TgHoldSheet.qml
         qml/ReceivePolicySheet.qml
         # Issue #924: the app receiver's sheet and the words its screens share.
         qml/ReceiverSheet.qml

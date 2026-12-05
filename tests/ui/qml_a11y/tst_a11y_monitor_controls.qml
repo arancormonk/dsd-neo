@@ -124,7 +124,7 @@ Item {
         // before the engine's state arrives, it is read as held and then released, and the decoder is asked for the
         // hold and then the release (twice "hold" read the engine's unchanged state).
         function test_hold_tg_sends_the_state_asked_for() {
-            set({leadSlot: 1, slot1CallState: 2, slot1CallKind: 0, slot1TgText: "42", slot1TgId: 42, heldTg: 0});
+            set({leadSlot: 1, slot1CallState: 2, slot1CallKind: 0, slot1TgText: "42", slot1TgId: 42, slot1HoldId: 42, heldTg: 0});
             var hold = findChild(monitor, "holdTalkgroupButton");
             verify(hold !== null && hold.enabled);
             var calls = testContext.holdCalls();

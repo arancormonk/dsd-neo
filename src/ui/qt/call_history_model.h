@@ -141,7 +141,8 @@ class CallHistoryModel : public QAbstractListModel, public HeardTalkgroupSource 
         AnalogRole,         // a conventional analog (NFM/AM) reception (issue #667)
         AnalogModeRole,     // an analog row's mode, "NFM" or "AM"; empty when not known, and on every other row
         PositionRole,       // issue #800: the row's saved fix for the map's pin (position_record()); {} without one
-        GiRole              // issue #800: who the call was to: 0 a talkgroup, 1 a radio (private), -1 not known
+        GiRole,             // issue #800: who the call was to: 0 a talkgroup, 1 a radio (private), -1 not known
+        HoldIdRole          // the ID a Hold of the row sends (dsd_tg_hold_id_of_call()); 0 when it cannot be held
     };
 
     /** @brief What a row logs; pinned values because rows persist as JSON. */

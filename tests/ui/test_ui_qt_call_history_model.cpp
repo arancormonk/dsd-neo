@@ -3406,7 +3406,8 @@ test_record_for_uid(void) {
                 {"analog", CallHistoryModel::AnalogRole},
                 {"analogMode", CallHistoryModel::AnalogModeRole},
                 {"position", CallHistoryModel::PositionRole},
-                {"gi", CallHistoryModel::GiRole}};
+                {"gi", CallHistoryModel::GiRole},
+                {"holdId", CallHistoryModel::HoldIdRole}};
 
     expect("the map has one key per detail", record.size() == static_cast<int>(sizeof(keys) / sizeof(keys[0])));
     for (const auto& key : keys) {
@@ -5610,6 +5611,47 @@ test_position_role_feeds_the_map_pin(void) {
     const QString uid = model.data(model.index(withFix), CallHistoryModel::UidRole).toString();
     expect("P7: the detail sheet's record carries it",
            model.recordFor(uid).value(QStringLiteral("position")).toMap() == pos);
+}
+
+/* The ID a row's Hold sends (HoldIdRole, the record's "holdId"): its talkgroup or radio ID when a hold can name it, 0
+ * for a callsign family's row (an M17 address, however small its encoding) and for a number past 24 bits. */
+void
+test_hold_id_names_only_holdable_rows(void) {
+    const time_t when = 1754703000;
+    resetStorage();
+    RingFixture ring;
+    CallHistoryModel model;
+    ring.commit(0, 4242U, 7U, when, when + 3)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    ring.commit(1, 7U, 8U, when + 20, when + 23, "KC1ABC")->systype = DSD_SYNC_M17_LSF_POS;
+    ring.commit(0, 0x1000000U, 9U, when + 40, when + 43)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    ring.commit(1, 0xFFFFFFU, 10U, when + 60, when + 63)->systype = DSD_SYNC_DMR_BS_VOICE_POS;
+    // A row needs a name to be kept with no target: the scan channel it was heard on gives it one.
+    Event_History* caller_only = ring.commit(0, 0U, 77U, when + 80, when + 83, "", "", "Ch 7");
+    caller_only->systype = DSD_SYNC_NXDN_POS;
+    caller_only->gi = 1;
+    model.refresh(ring.state);
+    const int dmr = row_with_tg(model, 4242U), m17 = row_with_tg(model, 7U), wide = row_with_tg(model, 0x1000000U),
+              largest = row_with_tg(model, 0xFFFFFFU);
+    expect("hold id: four rows", dmr >= 0 && m17 >= 0 && wide >= 0 && largest >= 0);
+    const auto hold = [&model](int row) {
+        return model.data(model.index(row), CallHistoryModel::HoldIdRole).toULongLong();
+    };
+    expect("hold id: the role is named", model.roleNames().value(CallHistoryModel::HoldIdRole) == "holdId");
+    expect("hold id: a DMR talkgroup is held by its number", hold(dmr) == 4242U);
+    expect("hold id: an M17 row offers no hold", hold(m17) == 0U);
+    expect("hold id: a number past 24 bits offers no hold", hold(wide) == 0U);
+    expect("hold id: the largest 24-bit ID is held", hold(largest) == 0xFFFFFFU);
+    int private_row = -1;
+    for (int i = 0; i < model.rowCount(); i++) {
+        if (model.data(model.index(i), CallHistoryModel::SrcRole).toULongLong() == 77U) {
+            private_row = i;
+        }
+    }
+    expect("hold id: a private call to a radio not known is held by its caller",
+           private_row >= 0 && hold(private_row) == 77U);
+    const QString uid = model.data(model.index(dmr), CallHistoryModel::UidRole).toString();
+    expect("hold id: the record carries it",
+           model.recordFor(uid).value(QStringLiteral("holdId")).toULongLong() == 4242U);
 }
 
 /* Review r2 (issue #800): who a call was to (Event_History::gi: 0 a talkgroup, 1 a radio, -1 not known) is the row's:
@@ -8748,6 +8790,7 @@ main(int argc, char** argv) {
     test_voice_row_keeps_gps_and_message();
     test_position_role_feeds_the_map_pin();
     test_call_kind_is_kept_and_parts_calls();
+    test_hold_id_names_only_holdable_rows();
     test_texts_and_position_survive_save_reload_and_spill();
     test_spill_replay_keeps_newer_revision();
     test_spill_text_only_replay_keeps_saved_position();

@@ -190,7 +190,7 @@ Item {
             var uid = savedSystems.get(0).uid
             var detail = findChild(findChild(loader.item, "monitorScreen"), "monitorHistoryDetail")
             verify(detail !== null, "the monitor's details sheet is missing")
-            detail.open({name: "Dispatch", tg: 1001, systemUid: uid})
+            detail.open({name: "Dispatch", tg: 1001, holdId: 1001, systemUid: uid})
             var button = findChild(detail, "historyHoldButton")
             verify(button.enabled, "the fixture's own system row offers no hold")
             detail.visible = false
@@ -200,7 +200,7 @@ Item {
             loader.item.spectrumOpen = false
             verify(findChild(loader.item, "monitorScreen").enabled, "the monitor is still under another layer")
             compare(callHistory.sessionUid, uid, "the session keeps its UID for the calls heard before the Explore")
-            detail.open({name: "Dispatch", tg: 1001, systemUid: uid})
+            detail.open({name: "Dispatch", tg: 1001, holdId: 1001, systemUid: uid})
             verify(!button.enabled, "a pre-Explore row offered a hold while the operator explores")
             compare(findChild(detail, "historyHoldReason").text, "Hold needs a single saved system")
             detail.visible = false
