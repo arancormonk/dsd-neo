@@ -8,7 +8,8 @@
 # the copies drifted from the pin once. It also keeps a job that pulls its
 # container with credentials off pull requests, where Dependabot and forks have
 # no secrets and GitHub rejects the empty ones, and it keeps every workflow's
-# apt-get update behind tools/ci_apt_update.sh. The script runs inside a throwaway
+# apt-get update behind tools/ci_apt_update.sh and every sdkmanager install behind
+# tools/ci_sdkmanager_install.sh. The script runs inside a throwaway
 # repository holding the real pins file and one workflow, so each case edits only
 # the workflow.
 set -euo pipefail
@@ -838,6 +839,40 @@ jobs:
       - run: tools/ci_apt_update.sh && sudo apt-get install -y ripgrep
 EOF
 expect_credentials_verdict wrapped_apt_update pass
+
+# sdkmanager goes through tools/ci_sdkmanager_install.sh, which retries a download
+# that dl.google.com ended early; a direct call in any workflow fails the check.
+for bare in "\"\$sdk/cmdline-tools/latest/bin/sdkmanager\" --install \"ndk;28.2.13676358\"" \
+  'sdkmanager --install "platforms;android-36"' \
+  $'"$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \\\n            --install "build-tools;36.0.0"'; do
+  run_credentials_case bare_sdkmanager << EOF
+on:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          $bare
+EOF
+  if [[ $rc -eq 0 ]]; then
+    fail "direct sdkmanager call ('$bare') passed the check"
+  elif ! grep -qF "Direct sdkmanager call in a workflow" "$WORK/bare_sdkmanager.out"; then
+    fail "direct sdkmanager call ('$bare') was not reported"
+    cat "$WORK/bare_sdkmanager.out" >&2
+  fi
+done
+
+run_credentials_case wrapped_sdkmanager << EOF
+on:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: tools/ci_sdkmanager_install.sh "ndk;28.2.13676358" "platforms;android-36"
+EOF
+expect_credentials_verdict wrapped_sdkmanager pass
 
 if [[ $failures -ne 0 ]]; then
   echo "TOOLS_CHECK_WORKFLOW_DOWNLOAD_PINS: $failures failure(s)" >&2

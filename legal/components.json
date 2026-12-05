@@ -1,7 +1,7 @@
 {
   "SPDX-License-Identifier": "GPL-3.0-or-later",
   "schema_version": 1,
-  "release": "2.14.0",
+  "release": "2.14.1",
   "review_date": "2026-10-17",
   "baseline": "de4212ad1",
   "aggregate_license_concluded": "NOASSERTION",
@@ -678,6 +678,7 @@
         "android/third_party/patches/0003-librtlsdr-account-for-every-transfer.patch",
         "android/third_party/patches/0004-librtlsdr-bound-the-transfer-drain.patch",
         "android/third_party/patches/0005-librtlsdr-report-a-wedge-while-opening.patch",
+        "android/third_party/patches/0006-librtlsdr-let-a-stopped-stream-finish.patch",
         "LICENSES/librtlsdr-NOTICES.txt"
       ],
       "distribution": [

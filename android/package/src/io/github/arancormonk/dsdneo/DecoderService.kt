@@ -1312,7 +1312,9 @@ class DecoderService : Service() {
             // Repeated stops are deliberate: a user's Stop while a lifecycle stop is draining
             // must still cancel uploads, and a previously refused native stop can be retried.
             val rc = EngineStop.request(cause, DsdNative::nativeStop)
-            stopDiagnostic("Stop session $sessionId cause=${cause.wire} state=$state nativeStop=$rc")
+            // #963: stamped on the uptime clock the other host records use, so it can be placed against a restart.
+            val uptime = HostRecordText.uptime(SystemClock.uptimeMillis())
+            stopDiagnostic("Stop session $sessionId cause=${cause.wire} state=$state nativeStop=$rc at uptime $uptime")
             if (rc != DsdNative.STATUS_OK) {
                 return false
             }

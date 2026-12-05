@@ -11714,11 +11714,23 @@ Key public headers:
     teardown (0003, on top of 0002) frees transfers only once libusb has called each back. The vendored Android copy
     and the Windows, AppImage and macOS release builds carry both patches, the same way as libairspy's above; a build
     against a system librtlsdr keeps upstream's teardown, so it gets this exit rule, the handshake and the progress
-    monitor but not the safe teardown. A stop that
+    monitor but not the safe teardown. The vendored Android copy alone (0006, issue #963) first lets the transfers of
+    a stream that a stop ended complete on their own, for up to 500 ms in polls of 50 ms at most, then cancels what
+    is left: some phones' USB host drivers mishandle cancelling a transfer that is still receiving. A stop that
     lands between a verdict's last check and its report is still reported and committed; on Android the stop's cause,
-    latched first, decides what the UI shows. Tests:
+    latched first, decides what the UI shows. A receiver opened from an Android descriptor (`owns_preopened_fd`, read
+    before the close clears it) logs a stop's steps at info level (#963), so the app's diagnostics show how far a stop
+    got when the phone restarts during it: `rtl_usb_reader_cancel_and_join()` logs `RTL-SDR: stopping the stream`
+    before its first cancel and `RTL-SDR: stream stopped in N ms` after the join (timed from the reader's first
+    accepted cancel when the progress monitor's came before the stop), and `rtl_usb_close_retired()` and
+    `rtl_usb_close_swapped()` (which also release a retired handle's FIFO first) log `RTL-SDR: closing the receiver`
+    before the close's first USB operation and then `RTL-SDR: receiver closed in N ms`, or
+    `RTL-SDR: receiver kept after N ms (close rc=-110)` when the close reports that librtlsdr kept the handle.
+    Durations are on `dsd_realtime_mono_ms()`. The helpers that do the work log, so a stop, a destroy and a stall
+    recovery a Stop overlaps log each step they take once; a device opened by index logs none. Tests:
     `IO_RTL_READER_EXIT`, and `VENDORED_LIBRTLSDR_ASYNC_ALLOC` and `VENDORED_LIBRTLSDR_TRANSFERS` (with their
-    `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting.
+    `DESKTOP_*` twins on the patched upstream source) for the patched allocation path and transfer accounting,
+    `VENDORED_LIBRTLSDR_REAL_LIBUSB` for the stop, the drain and the wedge on the real libusb core.
   - USB sample-progress monitor (RTL-SDR and Airspy; SoapySDR's is below; replay and rtl_tcp have none): a receiver can
     stay enumerated and stop delivering with nothing returning (system librtlsdr drops a transfer for good on each error
     status and waits forever once none is left, where the patched copy returns -1; a device that stops completing
@@ -23888,7 +23900,10 @@ Qt Quick frontend (`src/ui/qt`):
   watchdog, the screen trace, the teardown markers; "Android host diagnostics" under "Android foundation integration
   contracts") arrive through `nativeHostDiagnostic` as `[host] [info]` records: they are written to pass `redact()`
   (`HostRecordText.kt`), and `UI_QT_DIAGNOSTICS_LOG` (`androidHostRecordsSurvive()`) checks golden copies of them,
-  byte-identical to the Kotlin tests' (`run_jvm_tests.py` compares the two).
+  byte-identical to the Kotlin tests' (`run_jvm_tests.py` compares the two). A stop's records (#963: the service's
+  Stop record with its uptime, the USB broker's connection close, the receiver's steps through the runtime log and the
+  patched librtlsdr's stop lines through the stderr pump) are written to pass it as they are, with any negative number
+  as `name=value`; `stopRecordsSurvive()` holds one of each.
 
   `installTap()` records the run's `process:` line (pid, OS, app version, plus Android's boot count, device and recent
   `exit:` lines from the platform facts provider). Those following lines are reported to the platform
@@ -23913,7 +23928,11 @@ Qt Quick frontend (`src/ui/qt`):
     be durable (best effort, never blocking listening).
   - `UiController`'s Starting transition calls it with no context. It records the plain marker only when no start note
     just described the attempt.
-  - Android re-arms the window at `UsbManager.openDevice` and the service's `startDecoding` (`armStartupWindow()`).
+  - Android re-arms the window at `UsbManager.openDevice` and the service's `startDecoding` (`armStartupWindow()`),
+    and at every engine stop: `nativeStop` arms it once it knows the engine is initialised, before it latches and
+    raises the stop, so the service's Stop, the USB detach's and the Activity teardown's records are synced as they
+    are written (#963). The arm only moves the deadline and wakes the writer; nothing waits for a flush, so a record
+    queued just before the phone goes down can still be lost.
   - `aboutToQuit` makes the tail durable with a bounded flush (`flushAtQuit()`). On Android, whose `main()` flushes
     once more after its teardown (`setFinalFlushAfterQuit()`), the quit's flush and the Activity teardown's
     (`nativeFlushDiagnostics`) only start one (`quitFlushBoundMs()` is 0), so the teardown holds a single bounded
@@ -25636,10 +25655,20 @@ record as `usbDevice`, `usbEpoch`, `usbConnection`). It fails, before configure,
 ready. A retirement of the attempt is checked before and after the take (`cancelledBeforeConfigure()`). A switch to
 another receiver is refused while a session runs, is configured on a local receiver, or holds a descriptor. Every
 release goes through `detachConnection()`: it reconciles the reset obligation (below), clears the record, then both
-native slots (`nativeSetUsbFd(-1, false)`, `nativeSetAirspyUsbFd(-1)`), and only then hands the connection back.
-`closeWhenReleased()` closes it once that connection's own descriptor is not in `nativeHeldUsbFds()`
-(`rtl_device_preopened_fd_held()`, `rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every
-50 ms, and leaks it after 10 s. A connection the engine retired (#963: its receiver stopped completing USB
+native slots (`nativeSetUsbFd(-1, false)`, `nativeSetAirspyUsbFd(-1)`), and only then hands the connection back, with
+the number it had (`connectionId`, taken in the same locked step that forgets it). `closeWhenReleased()` closes it once
+that connection's own descriptor is not in `nativeHeldUsbFds()` (`rtl_device_preopened_fd_held()`,
+`rtl_device_airspy_preopened_fd_held()`; a failed call counts as held), polling every 50 ms, and leaks it after 10 s
+(`releaseTimeoutMs`). An installed connection that a release or a reopen closes goes through `closeRecorded()` (#963),
+which writes `usb: closing connection N` and `usb: connection N closed` around the close through
+`nativeHostDiagnostic` and arms the diagnostics' startup window (`nativeArmStartupDiagnostics()`, non-blocking) before
+each: the release worker's close can come after the stop's window has run out, and the close has no bound of its own.
+A give-up closes nothing: it arms the window and writes
+`usb: connection N stays open: the engine still holds the receiver after 10000 ms` (`its release could not be
+confirmed` when the held-descriptor query failed, which also keeps the connection open). `reopen()` closes the old
+connection this way whatever follows (a device gone or a permission lost still closes it). A connection an open never
+installed (no usable descriptor, the device gone during the open, a publish the engine refused) is closed directly,
+with no number and no record pair. A connection the engine retired (#963: its receiver stopped completing USB
 transfers; IO, "A receiver that stops completing USB transfers") is never handed to another session:
 `nativeRetiredUsbFds()` (`rtl_device_preopened_fd_retired()`, `rtl_device_airspy_preopened_fd_retired()`; bound to the
 publish, so a fresh connection that reuses the number is not retired; a failed call counts as not retired, since the

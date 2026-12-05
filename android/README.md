@@ -501,7 +501,10 @@ rejected intent do not prevent that cancellation request. The deferred intent ca
 session id so it cannot stop a later run; a start still being configured is stopped
 through ordered intent delivery, after configuration has reset the native flags.
 Notification Stop also signals cancellation before updating notifications. Diagnostics
-record the session, stop cause and native result, and any dispatch failure.
+record the session, stop cause and native result, and any dispatch failure. The record a
+stop writes once it has asked the engine to stop also says when, on the uptime clock of
+the other host records (`Stop session 3 cause=user state=RUNNING nativeStop=0 at uptime
+512.345 s`), so it can be placed against a restart (#963).
 Any stop or restart you start from the app does not wait for rdio-scanner uploads
 still pending: Stop listening (in the app or the notification), switching
 systems, retrying after a failure, leaving Signal search or its Stop, Back or
@@ -2142,9 +2145,13 @@ engine says about a descriptor it never received it with.
 
 A receiver can also stop handing back its USB transfers altogether (#963): the
 kernel lost a completion, so libusb would wait for it for ever, and Stop would
-hang in STOPPING. The vendored libraries give up after a deadline (6 s past the
-stop for the bulk stream; a control's own timeout plus 6 s) and keep that
-receiver's USB objects for the life of the process, never touching it again. The
+hang in STOPPING. The vendored libraries give up after a deadline and keep that
+receiver's USB objects for the life of the process, never touching it again. For
+the bulk stream the deadline is 6 s from the reader's first cancellation after the
+stop, not from the stop: an RTL-SDR's stopped stream first has up to 500 ms to
+finish its transfers before anything is cancelled, and the drain allows a short
+late window past its deadline, so neither figure bounds how long the reader takes
+to return. A control's deadline is its own timeout plus 6 s. The
 engine then logs one line (`RTL-SDR: the receiver stopped completing USB transfers
 (<where>); its USB connection is retired, and nothing more is read from it`, or
 `Airspy: ...`), ends the session as a receiver that stopped sending samples (a Stop
@@ -2513,7 +2520,20 @@ when the snapshot is refreshed. The desktop release packages (Windows, AppImage,
 - `0005-librtlsdr-report-a-wedge-while-opening.patch` (Android only, like `0001`)
   makes `rtlsdr_open()` and `rtlsdr_open_fd()` return `-ETIMEDOUT`, keeping the
   device, when a control of the open never came back.
-  `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004` and `0005` on the real libusb core.
+- `0006-librtlsdr-let-a-stopped-stream-finish.patch` (Android only) stops cancelling
+  transfers that are still receiving: host controller drivers of the MUSB family,
+  on some phones, mishandle that (issue #963). A stream that a stop ended keeps
+  handling events for up to `RTLSDR_FINISH_MS` (500 ms) while its transfers
+  complete on their own, in polls of at most `RTLSDR_FINISH_POLL_MS` (50 ms), so a
+  completion another thread's event handling takes is seen within one poll. Each
+  poll takes libusb's event lock itself; while another thread holds it, possibly
+  inside a transfer callback, the reader sleeps a millisecond and counts again
+  instead of queuing behind that callback. It then reports what is still out on
+  stderr, with the error of a failed poll if there was one, and leaves it to the
+  `0004` drain, unchanged. A stream that an error, a lost device or an empty pool
+  ended is cancelled at once, as before.
+  `VENDORED_LIBRTLSDR_TRANSFERS` checks the wait's deadline and exit rules poll by
+  poll; `VENDORED_LIBRTLSDR_REAL_LIBUSB` runs `0004`, `0005` and `0006` on the real libusb core.
 
 To move to a newer librtlsdr:
 
@@ -2522,7 +2542,9 @@ git clone https://gitea.osmocom.org/sdr/rtl-sdr.git /tmp/rtlsdr
 git -C /tmp/rtlsdr checkout <new-tag>
 cd /tmp/rtlsdr && for p in <repo>/android/third_party/patches/*-librtlsdr-*.patch; do patch -p1 < "$p"; done
 # then copy src/librtlsdr.c, src/tuner_*.c and include/* over the vendored tree,
-# regenerate the patches against the new baseline, and update the table above
+# regenerate the patches against the new baseline, and update the table above;
+# record the SHA-256 of the new tag's unpatched src/librtlsdr.c and
+# include/rtl-sdr.h in LIBRTLSDR_UPSTREAM_HASHES (tests/tools/test_airspy_packaging.py)
 ```
 
 ### The libusb patch
@@ -2577,7 +2599,7 @@ cd /tmp/airspy && for p in <repo>/android/third_party/patches/*-libairspy-*.patc
 The Windows ZIP, the Linux AppImage and the macOS DMG build libairspy and
 librtlsdr from the pinned upstream sources with the same patch files:
 libairspy's `0001` and `0002` and librtlsdr's `0002`, `0003` and `0004` (`0001` and
-`0005` change the Android-only open path), against vcpkg's or the system libusb,
+`0005` change the Android-only open path, `0006` the Android-only stop), against vcpkg's or the system libusb,
 without the vendored libusb patch. `tools/usb_dependency_patches.sh` names that series and
 applies it; the vcpkg overlays in `vcpkg-ports/airspy` and `vcpkg-ports/rtlsdr`
 list it with its SHA-256, and the AppImage and macOS jobs key their dependency
@@ -2846,6 +2868,22 @@ yet on flash. So a start records itself before it touches the device:
   second, never in a loop.
 - **Leaving:** quitting and the Activity's teardown flush the tail, with a bounded
   wait.
+
+**Durable stop.** A phone can also restart within seconds of a Stop (#963), so
+every stop opens the same 10 s window: the native stop opens it before it raises
+the stop, whichever asked for it (Stop listening, the notification's Stop, a USB
+detach, the Activity's teardown). The stop's records are then written at once and
+synced as they come. The close of a receiver's USB connection is recorded on
+either side (`usb: closing connection 3`, `usb: connection 3 closed`), whether the
+connection is closed once the engine has let go of it or by a new session's
+reopen; a close given up after 10 s records
+`usb: connection 3 stays open: the engine still holds the receiver after 10000 ms`
+(`its release could not be confirmed` instead when the engine could not be asked).
+Each of these records opens the window again first, since the close can come
+after the stop's window has run out and can itself take long. A connection an open failed to set up (no usable
+descriptor, the device gone meanwhile, the engine refusing it) is closed with no
+such records. They stay best effort: nothing waits for them to reach flash, so a record queued
+just before the phone goes down can still be lost.
 
 **How the previous run ended.** Each run starts with a `process:` line: pid,
 Android version, boot count (`Settings.Global.BOOT_COUNT`), manufacturer and

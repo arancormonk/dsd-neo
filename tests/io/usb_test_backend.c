@@ -111,6 +111,11 @@ static int g_urb_interleave;        /* the URB model hands back one URB of each 
 static int g_delay_after_cancel_ms; /* armed by the next bulk cancel: the next event pass waits this long first */
 static int g_delay_armed;
 
+static int g_passes_under_way; /* event passes running now */
+static int g_stop_reaping;     /* the passes under way reap nothing more */
+static struct tb_bulk_op g_ops[TB_MAX_BULK_OPS];
+static int g_ops_count;
+
 static int g_pause_retire; /* the next retirement pauses inside the backend */
 static int g_retire_paused;
 static int g_retire_resume;
@@ -304,6 +309,15 @@ drain_file_locked(struct tb_file* file) {
 }
 
 static void
+record_op_locked(enum tb_bulk_op_kind kind) {
+    if (g_ops_count < TB_MAX_BULK_OPS) {
+        g_ops[g_ops_count].kind = kind;
+        g_ops[g_ops_count].at_ms = now_ms();
+        g_ops_count++;
+    }
+}
+
+static void
 lose_locked(struct tb_transfer_priv* tpriv) {
     list_del(&tpriv->node);
     list_init(&tpriv->node);
@@ -405,6 +419,8 @@ tb_reset(void) {
     g_urb_interleave = 0;
     g_delay_after_cancel_ms = 0;
     g_delay_armed = 0;
+    g_stop_reaping = 0;
+    g_ops_count = 0;
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -545,6 +561,10 @@ tb_complete_one_bulk(void) {
         struct tb_transfer_priv* tpriv;
         list_for_each_entry(tpriv, &file->pending, node, struct tb_transfer_priv) {
             if (tpriv->bulk && tpriv->state == TB_PENDING && !tpriv->held && !tpriv->ignore_cancel) {
+                if (g_fail_bulk_reap) {
+                    g_fail_bulk_reap = 0;
+                    tpriv->fail_reap = 1;
+                }
                 complete_locked(tpriv);
                 done = 1;
                 break;
@@ -553,6 +573,24 @@ tb_complete_one_bulk(void) {
     }
     pthread_mutex_unlock(&g_mu);
     return done;
+}
+
+int
+tb_bulk_waiting(void) {
+    int waiting = 0;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < kMaxFiles; ++i) {
+        struct tb_file* file = g_files[i];
+        if (!file) {
+            continue;
+        }
+        struct tb_transfer_priv* tpriv;
+        list_for_each_entry(tpriv, &file->pending, node, struct tb_transfer_priv) {
+            waiting += tpriv->bulk && tpriv->state == TB_PENDING && !tpriv->held && !tpriv->ignore_cancel;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    return waiting;
 }
 
 int
@@ -629,6 +667,41 @@ tb_delay_events_after_next_bulk_cancel(int ms) {
     g_delay_after_cancel_ms = ms;
     g_delay_armed = 0;
     pthread_mutex_unlock(&g_mu);
+}
+
+int
+tb_stop_reaping_this_pass(void) {
+    pthread_mutex_lock(&g_mu);
+    const int under_way = g_passes_under_way > 0;
+    g_stop_reaping = under_way;
+    pthread_mutex_unlock(&g_mu);
+    return under_way;
+}
+
+static int
+stop_reaping(void) {
+    pthread_mutex_lock(&g_mu);
+    const int stop = g_stop_reaping;
+    pthread_mutex_unlock(&g_mu);
+    return stop;
+}
+
+void
+tb_clear_bulk_ops(void) {
+    pthread_mutex_lock(&g_mu);
+    g_ops_count = 0;
+    pthread_mutex_unlock(&g_mu);
+}
+
+int
+tb_get_bulk_ops(struct tb_bulk_op* out, int max) {
+    pthread_mutex_lock(&g_mu);
+    const int count = g_ops_count;
+    for (int i = 0; i < count && i < max; ++i) {
+        out[i] = g_ops[i];
+    }
+    pthread_mutex_unlock(&g_mu);
+    return count;
 }
 
 void
@@ -1064,6 +1137,9 @@ op_cancel_transfer(struct usbi_transfer* itransfer) {
 
     pthread_mutex_lock(&g_mu);
     g_counts.cancels++;
+    if (tpriv->bulk) {
+        record_op_locked(TB_OP_CANCEL);
+    }
     switch (tpriv->state) {
         case TB_PENDING:
             if (tpriv->bulk && g_delay_after_cancel_ms > 0 && !g_delay_armed) {
@@ -1141,6 +1217,9 @@ reap_one(struct tb_file* file) {
     } else {
         tpriv->state = TB_IDLE;
         g_counts.reaped++;
+        if (tpriv->bulk) {
+            record_op_locked(TB_OP_REAP);
+        }
     }
     const enum libusb_transfer_status status = tpriv->status;
     const int length = tpriv->length;
@@ -1170,7 +1249,7 @@ reap_one(struct tb_file* file) {
 }
 
 static int
-op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int count, unsigned int num_ready) {
+handle_events_pass(struct libusb_context* ctx, void* event_data, unsigned int count, unsigned int num_ready) {
     struct pollfd* fds = event_data;
     int r = LIBUSB_SUCCESS;
 
@@ -1215,9 +1294,27 @@ op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int coun
                 r = one;
                 break;
             }
+            if (stop_reaping()) {
+                break;
+            }
         }
     }
     usbi_mutex_unlock(&ctx->open_devs_lock);
+    return r;
+}
+
+/* An event pass, counted while it runs; tb_stop_reaping_this_pass() applies to the passes running when it is called. */
+static int
+op_handle_events(struct libusb_context* ctx, void* event_data, unsigned int count, unsigned int num_ready) {
+    pthread_mutex_lock(&g_mu);
+    g_passes_under_way++;
+    pthread_mutex_unlock(&g_mu);
+    const int r = handle_events_pass(ctx, event_data, count, num_ready);
+    pthread_mutex_lock(&g_mu);
+    if (--g_passes_under_way == 0) {
+        g_stop_reaping = 0;
+    }
+    pthread_mutex_unlock(&g_mu);
     return r;
 }
 

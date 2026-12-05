@@ -141,6 +141,14 @@ test_free(void* p) {
 #undef calloc
 #undef free
 
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+/* The shipped stop wait, which this build takes as the vendored source sets it (VENDORED_LIBRTLSDR_TRANSFERS shortens
+ * both values, VENDORED_LIBRTLSDR_REAL_LIBUSB only the period): a stopped stream's transfers get 500 ms to finish, in
+ * polls of at most 50 ms, before the reader cancels what is left. */
+_Static_assert(RTLSDR_FINISH_MS == 500, "a stopped stream's transfers get 500 ms to finish");
+_Static_assert(RTLSDR_FINISH_POLL_MS == 50, "each poll of that wait blocks for at most 50 ms");
+#endif
+
 /* ---- libusb stubs: transfers are counted allocations; submission is refused, so the reader cancels at once. ---- */
 
 static int g_submit_calls;
@@ -190,6 +198,26 @@ libusb_handle_events_timeout_completed(libusb_context* ctx, struct timeval* tv, 
 
 void LIBUSB_CALL
 libusb_interrupt_event_handler(libusb_context* ctx) {
+    (void)ctx;
+}
+
+/* The vendored reader's finish wait takes the event lock for its polls. No case here gets that far, but the source
+ * references these, and the test must link without a system libusb (a build without radio support has none). */
+int LIBUSB_CALL
+libusb_try_lock_events(libusb_context* ctx) {
+    (void)ctx;
+    return 0;
+}
+
+int LIBUSB_CALL
+libusb_handle_events_locked(libusb_context* ctx, struct timeval* tv) {
+    (void)ctx;
+    (void)tv;
+    return 0;
+}
+
+void LIBUSB_CALL
+libusb_unlock_events(libusb_context* ctx) {
     (void)ctx;
 }
 

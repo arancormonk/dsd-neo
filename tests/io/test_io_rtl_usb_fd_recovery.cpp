@@ -31,8 +31,11 @@
 #include <mutex>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <vector>
+#include "../test_support/rtl_stop_steps.h"
 #include "rtl_stream_test_support.h"
 #include "rtl_usb_identity.h"
 
@@ -56,6 +59,11 @@ constexpr int kFd = 31;
 enum : int {
     EV_RESET = -1,   /* USBDEVFS_RESET on the descriptor */
     EV_OPEN_FD = -2, /* rtlsdr_open_fd() on the descriptor */
+    /* #963: a stop's step lines, from the log tap while steps is set */
+    EV_STOPPING = -3, /* "RTL-SDR: stopping the stream" */
+    EV_STOPPED = -4,  /* "RTL-SDR: stream stopped in N ms" */
+    EV_CLOSING = -5,  /* "RTL-SDR: closing the receiver" */
+    EV_CLOSED = -6,   /* "RTL-SDR: receiver closed in N ms" or "kept after" */
 };
 
 struct events {
@@ -63,6 +71,7 @@ struct events {
     std::vector<int> seen;
     std::vector<int> reset_fds;
     std::atomic<int> recording{0};
+    std::atomic<int> steps{0};
 };
 
 events g_events;
@@ -161,6 +170,7 @@ seams_reset(void) {
     g_identity_other_from.store(0);
     g_on_reset = nullptr;
     g_events.recording.store(0);
+    g_events.steps.store(0);
     (void)events_take();
     (void)reset_fds_take();
     rtl_device_test_hold_recovery_grace(0);
@@ -175,9 +185,29 @@ struct log_capture {
 
 log_capture g_log;
 
+/* #963: a stop's step line in @p text, as its event, while a test asks for them among the dongle's ops. */
+void
+note_step_line(const char* text) {
+    if (g_events.steps.load() == 0 || text == nullptr) {
+        return;
+    }
+    const std::vector<std::string>& starts = rtl_stop_steps::starts();
+    const int evs[] = {EV_STOPPING, EV_STOPPED, EV_CLOSING, EV_CLOSED, EV_CLOSED};
+    for (size_t i = 0; i < starts.size(); ++i) {
+        if (strncmp(text, starts[i].c_str(), starts[i].size()) == 0) {
+            note_event(evs[i]);
+            return;
+        }
+    }
+}
+
+void note_bracket_line(const char* text);
+
 void
 capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)level;
+    note_step_line(text);
+    note_bracket_line(text);
     auto* log = static_cast<log_capture*>(ctx);
     const std::lock_guard<std::mutex> guard(log->lock);
     log->text += (text != nullptr) ? text : "";
@@ -1118,6 +1148,282 @@ test_refused_reset_cleared_by_restarted_samples_in_grace(void) {
     rig_close(r);
 }
 
+/* ---- #963: a stop's steps, logged for a receiver opened from the descriptor ---- */
+
+/* The step lines of @p log are a whole stop's, each once and in order (rtl_stop_steps::whole_stop()). */
+void
+expect_whole_stop(const std::string& log, const char* what) {
+    const std::vector<std::string> seen = rtl_stop_steps::shapes(log);
+    if (seen != rtl_stop_steps::whole_stop()) {
+        DSD_FPRINTF(stderr, "%s: expected a whole stop's steps, got %zu:\n", what, seen.size());
+        for (const std::string& line : seen) {
+            DSD_FPRINTF(stderr, "  %s\n", line.c_str());
+        }
+        assert(false);
+    }
+}
+
+/* No dongle op in @p seen between positions @p from and @p to (exclusive): the close's first line comes before its
+ * first USB operation. */
+bool
+no_op_between(const std::vector<int>& seen, int from, int to) {
+    for (int i = from + 1; i < to; ++i) {
+        if (seen[(size_t)i] >= 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The close's two lines, in @p seen, around the close's USB operations: nothing reaches the dongle between the stream's
+ * last line and the close's first, and the close's last comes after the handle's close. */
+void
+expect_close_steps_around_the_close(const std::vector<int>& seen) {
+    const int stopped_at = first_at(seen, EV_STOPPED);
+    const int closing_at = first_at(seen, EV_CLOSING);
+    const int close_at = first_at(seen, RTL_TEST_DONGLE_CLOSE);
+    const int closed_at = first_at(seen, EV_CLOSED);
+    assert(first_at(seen, EV_STOPPING) >= 0 && first_at(seen, EV_STOPPING) < stopped_at);
+    assert(stopped_at < closing_at && no_op_between(seen, stopped_at, closing_at));
+    assert(first_at(seen, RTL_TEST_DONGLE_RESET_BUFFER) > closing_at);
+    assert(closing_at < close_at && close_at < closed_at);
+}
+
+/* A stop, then a destroy: the stop logs the stream's two steps, the destroy the close's two, and each appears once. */
+void
+test_stop_then_destroy_logs_each_step_once(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    (void)log_take();
+    g_events.steps.store(1);
+    g_events.recording.store(1);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    const std::string stopped = log_take();
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    g_events.recording.store(0);
+    const std::string destroyed = log_take();
+    assert(rtl_stop_steps::shapes(stopped).size() == 2U);
+    expect_whole_stop(stopped + destroyed, "stop then destroy");
+    expect_close_steps_around_the_close(events_take());
+    rig_close(r);
+}
+
+/* The log tap's view of a stream's stop, each -1 until its line is logged: whether a cancel had reached the streaming
+ * reader when "stopping the stream" was logged, and whether the reader of g_bracket_dev had returned when "stream
+ * stopped" was. */
+std::atomic<rtl_device*> g_bracket_dev{nullptr};
+std::atomic<int> g_stopping_after_cancel{-1};
+std::atomic<int> g_stopped_after_exit{-1};
+
+void
+note_bracket_line(const char* text) {
+    rtl_device* dev = g_bracket_dev.load();
+    if (dev == nullptr || text == nullptr) {
+        return;
+    }
+    static const char kStopping[] = "RTL-SDR: stopping the stream";
+    static const char kStopped[] = "RTL-SDR: stream stopped in ";
+    if (strncmp(text, kStopping, sizeof kStopping - 1U) == 0) {
+        g_stopping_after_cancel.store(rtl_device_test_usb_stream_cancelled());
+    } else if (strncmp(text, kStopped, sizeof kStopped - 1U) == 0) {
+        g_stopped_after_exit.store(rtl_device_test_usb_stream_reader_exited(dev));
+    }
+}
+
+/* The stream's two lines bracket the stop's cancel and the reader's exit: "stopping the stream" is logged before any
+ * cancel reaches the reader; with the reader held after the cancel reached it, "stopping the stream" is there and
+ * "stream stopped" is not; once the reader returns, "stream stopped" comes, logged after the reader's exit. */
+void
+test_stream_steps_bracket_the_cancel_and_the_exit(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    (void)log_take();
+    g_stopping_after_cancel.store(-1);
+    g_stopped_after_exit.store(-1);
+    g_bracket_dev.store(r.dev);
+    rtl_device_test_usb_stream_hold_exit(1);
+    /* The reader thread runs once rig_open() returns, but streams only once it reaches its read: a stop before that
+     * clears run first, the reader skips the read, and no cancel ever reaches it. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    const int created = dsd_thread_create(&g_stopper, stop_device, r.dev);
+    assert(created == 0);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_cancelled() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_cancelled() == 1);
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 0);
+    assert(g_stopping_after_cancel.load() == 0);
+    const std::vector<std::string> held = rtl_stop_steps::shapes(log_take());
+    if (held != std::vector<std::string>{"RTL-SDR: stopping the stream"}) {
+        DSD_FPRINTF(stderr, "held after the cancel: expected only the stream's first step, got %zu:\n", held.size());
+        for (const std::string& line : held) {
+            DSD_FPRINTF(stderr, "  %s\n", line.c_str());
+        }
+        assert(false);
+    }
+    rtl_device_test_usb_stream_hold_exit(0);
+    dsd_thread_join(g_stopper);
+    g_bracket_dev.store(nullptr);
+    const std::vector<std::string> released = rtl_stop_steps::shapes(log_take());
+    assert(released == std::vector<std::string>{"RTL-SDR: stream stopped in N ms"});
+    assert(g_stopped_after_exit.load() == 1);
+    rig_close(r);
+}
+
+/* How long the stop the "stream stopped" line of @p log reports took, in ms; the line must be there once. */
+unsigned long long
+stream_stopped_ms(const std::string& log) {
+    static const char kStopped[] = "RTL-SDR: stream stopped in ";
+    const size_t prefix = sizeof kStopped - 1U;
+    int found = 0;
+    unsigned long long ms = 0U;
+    for (const std::string& line : rtl_stop_steps::lines(log)) {
+        if (line.compare(0, prefix, kStopped) != 0) {
+            continue;
+        }
+        char* end = nullptr;
+        errno = 0;
+        ms = strtoull(line.c_str() + prefix, &end, 10);
+        assert(errno == 0 && end != line.c_str() + prefix && strcmp(end, " ms") == 0);
+        ++found;
+    }
+    assert(found == 1);
+    return ms;
+}
+
+/* A stop that the progress monitor's cancel came before times the stream's stop from that cancel. The monitor ends a
+ * stalled session whose connection was released and cancels the reader, which returns; a stop kStopLateMs after that
+ * cancel reports at least that long. Timed from its own call, as before, it would report the stop's own few ms. */
+void
+test_stream_stop_timed_from_the_monitors_cancel(void) {
+    constexpr unsigned int kStopLateMs = 300U;
+    seams_reset();
+    (void)log_take();
+    const unsigned int graces = rtl_device_test_recoveries_in_grace();
+    const unsigned int ended = rtl_device_test_recovery_graces_ended();
+    rtl_device_test_hold_recovery_grace(1);
+    rig r;
+    const uint64_t opened_ms = dsd_realtime_mono_ms();
+    rig_open(r);
+    wait_in_grace(graces + 1U);
+    /* The monitor cancels once: only a streaming reader takes it. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    rtl_device_set_preopened_fd(-1);
+    assert(wait_grace_ended(ended + 1U) == kGraceMoved);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    const uint64_t cancelled_ms = rtl_device_test_usb_reader_cancel_ms(r.dev);
+    const uint64_t seen_ms = dsd_realtime_mono_ms();
+    /* On the same clock as this thread's reads, between the start and its observation. */
+    assert(cancelled_ms >= opened_ms && cancelled_ms <= seen_ms);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_reader_exited(r.dev) == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 1);
+    while (dsd_realtime_mono_ms() - cancelled_ms < kStopLateMs) {
+        dsd_sleep_ms(5);
+    }
+    (void)log_take();
+    const uint64_t stop_begun_ms = dsd_realtime_mono_ms();
+    assert(rtl_device_stop_async(r.dev) == 0);
+    const uint64_t stop_ended_ms = dsd_realtime_mono_ms();
+    const unsigned long long stopped_ms = stream_stopped_ms(log_take());
+    /* From the monitor's cancel: at least the time from that cancel to the stop, at most to the stop's return. */
+    if (stopped_ms < stop_begun_ms - cancelled_ms || stopped_ms > stop_ended_ms - cancelled_ms) {
+        DSD_FPRINTF(stderr, "stream stopped in %llu ms, expected %llu to %llu from the monitor's cancel\n", stopped_ms,
+                    (unsigned long long)(stop_begun_ms - cancelled_ms),
+                    (unsigned long long)(stop_ended_ms - cancelled_ms));
+        assert(false);
+    }
+    rig_close(r);
+}
+
+/* Each reader's first accepted cancel is its own: a stop records one, and the next start's reader begins with none, so
+ * its stop is not timed from the previous reader's cancel. */
+void
+test_restarted_reader_starts_without_a_cancel(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    assert(rtl_device_stop_async(r.dev) == 0);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) != 0U);
+    rtl_device_test_usb_stream_attach();
+    assert(rtl_device_start_async(r.dev, 16U * 32U * 512U) == 0);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    /* A reader that returned by itself (a lost device) refuses every cancel of the stop that follows: none is recorded. */
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_streaming() == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_streaming() == 1);
+    rtl_device_test_usb_stream_return(-1);
+    for (uint64_t waited = 0; waited < kWaitMs && rtl_device_test_usb_stream_reader_exited(r.dev) == 0; ++waited) {
+        dsd_sleep_ms(1);
+    }
+    assert(rtl_device_test_usb_stream_reader_exited(r.dev) == 1);
+    (void)rtl_device_stop_async(r.dev);
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    rig_close(r);
+}
+
+/* A destroy with no stop before it logs the whole stop once. */
+void
+test_destroy_logs_each_step_once(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    (void)log_take();
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_whole_stop(log_take(), "destroy");
+    rig_close(r);
+}
+
+/* A stall recovery stops its reader and closes the old handle: the whole stop's lines, once, with the close's first
+ * line before the old handle's FIFO reset. The restarted reader and the new handle log theirs at the destroy. */
+void
+test_recovery_logs_the_old_handles_steps(void) {
+    seams_reset();
+    rig r;
+    rig_open(r);
+    deliver(r, 5, 10U);
+    (void)wait_posted(r, 1);
+    (void)log_take();
+    g_events.steps.store(1);
+    g_events.recording.store(1);
+    char why[256] = {};
+    assert(rtl_device_usb_recovery_take(r.dev) == 1);
+    assert(rtl_device_usb_recover_handle(r.dev, why, sizeof why) == 0);
+    assert(rtl_device_usb_resume_reader(r.dev) == 0);
+    /* The recovery cancelled the old reader; the reader it restarted has had no cancel of its own. Checked while the
+     * recovery is still taken, before its finish lets the monitor watch (and perhaps cancel) the new reader. */
+    assert(rtl_device_test_usb_reader_cancel_ms(r.dev) == 0U);
+    rtl_device_usb_recovery_finish(r.dev, 0, why);
+    g_events.recording.store(0);
+    expect_whole_stop(log_take(), "recovery");
+    const std::vector<int> seen = events_take();
+    expect_close_steps_around_the_close(seen);
+    assert(first_at(seen, EV_CLOSED) < first_at(seen, EV_RESET));
+    rtl_device_destroy(r.dev);
+    r.dev = nullptr;
+    expect_whole_stop(log_take(), "destroy after the recovery");
+    rig_close(r);
+}
+
 } // namespace
 
 int
@@ -1149,6 +1455,11 @@ main(void) {
     test_reader_return_after_stop_latch_is_silent();
     test_dead_reset_after_replacement_keeps_its_obligation();
     test_old_descriptor_never_rearms_after_replacement();
+    test_stop_then_destroy_logs_each_step_once();
+    test_stream_steps_bracket_the_cancel_and_the_exit();
+    test_restarted_reader_starts_without_a_cancel();
+    test_destroy_logs_each_step_once();
+    test_recovery_logs_the_old_handles_steps();
 
     rtl_device_set_unplug_owner_grace_ms(kGraceMs);
     test_grace_then_recovery();
@@ -1159,6 +1470,7 @@ main(void) {
     test_refused_reset_cleared_by_restarted_samples_in_grace();
     test_grace_detach();
     test_grace_connection_released();
+    test_stream_stop_timed_from_the_monitors_cancel();
     rtl_device_set_unplug_owner_grace_ms(0U);
 
     rtl_device_test_set_fd_identity_hook(nullptr);

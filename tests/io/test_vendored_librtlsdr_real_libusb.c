@@ -4,12 +4,20 @@
  * Android copy (VENDORED_LIBRTLSDR_REAL_LIBUSB) and the desktop series (DESKTOP_LIBRTLSDR_REAL_LIBUSB), built as a
  * library on the real libusb core with the vendored libusb's retirement patch, over the test backend
  * (usb_test_backend.c). The device's completions can be lost (usbfs drops a completion whose copy to user memory
- * faults), held or delayed: the reader must end within RTLSDR_DRAIN_TIMEOUT_MS of the stop with -ETIMEDOUT and run no
- * sample callback after it returns, a wedged device must see no further USB I/O, every control must report the wedge
- * (also one that met it), and close must keep it, while a healthy device stops at once (also from a signal handler),
- * restarts and closes as before, powered down.
+ * faults), held or delayed: once RTLSDR_DRAIN_TIMEOUT_MS (and a late window) have passed from the reader's first
+ * cancellation after the stop (in the vendored copy, after the finish period described below), or at once when a
+ * control retired the handle, the reader must give up with -ETIMEDOUT and run no sample callback after it returns; this
+ * bounds the drain, not when the reader returns. A wedged device must see no further USB I/O, every control must report
+ * the wedge (also one that met it), and close must keep it, while a healthy device stops at once (also from a signal
+ * handler), restarts and closes as before, powered down. The vendored copy
+ * (0006-librtlsdr-let-a-stopped-stream-finish.patch, DSD_TEST_RTLSDR_STOP_FINISHES) first lets the transfers of a
+ * stopped stream finish for up to RTLSDR_FINISH_MS and cancels only what is left, so a healthy stop cancels nothing;
+ * the rules of that wait are VENDORED_LIBRTLSDR_TRANSFERS', and the cases here take it end to end through the libusb
+ * core.
  */
 
+#include "test_env.h"
+#include "test_support.h"
 #include "usb_test_backend.h"
 
 #include <dsd-neo/core/safe_api.h>
@@ -52,6 +60,14 @@ enum {
     /* a healthy stop drains in milliseconds; well under the drain timeout and the reader's 1 s poll */
     kHealthyStopMs = 250,
 };
+
+/* How long a stopped stream may take to finish before the reader cancels what is left: RTLSDR_FINISH_MS in the vendored
+ * copy, nothing in the desktop series, which cancels at once. */
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+enum { kFinishMs = RTLSDR_FINISH_MS };
+#else
+enum { kFinishMs = 0 };
+#endif
 
 /* The vendored Android libusb, which retires a handle whose control never came back; the _STOCK build sees a desktop
  * release's libusb header without that extension. */
@@ -206,15 +222,165 @@ expect_no_late_samples(const char* name, struct reader* r) {
     expect(name, reader_samples(r) == r->samples_at_return, "no sample callback after the reader returned");
 }
 
+/* When the first bulk cancellation since the last tb_clear_bulk_ops() reached the backend (dsd_realtime_mono_ms()), or
+ * -1 when none did. */
+static long long
+first_bulk_cancel_ms(void) {
+    static struct tb_bulk_op ops[TB_MAX_BULK_OPS];
+    const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
+    for (int i = 0; i < count && i < TB_MAX_BULK_OPS; ++i) {
+        if (ops[i].kind == TB_OP_CANCEL) {
+            return ops[i].at_ms;
+        }
+    }
+    return -1;
+}
+
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+/* What the reader printed on stderr during a stop; echoed to the real stderr once collected. */
+struct stop_log {
+    dsd_test_capture_stderr cap;
+    int capturing;
+    char text[8192];
+};
+
+static void
+stop_log_begin(const char* name, struct stop_log* log) {
+    log->text[0] = '\0';
+    log->capturing = dsd_test_capture_stderr_begin(&log->cap, "dsd-rtlsdr-stop") == 0;
+    expect(name, log->capturing, "stderr captured");
+}
+
+static void
+stop_log_end(struct stop_log* log) {
+    if (!log->capturing) {
+        return;
+    }
+    (void)dsd_test_capture_stderr_end(&log->cap);
+    (void)dsd_test_capture_stderr_read(&log->cap, log->text, sizeof(log->text));
+    log->capturing = 0;
+    DSD_FPRINTF(stderr, "%s", log->text);
+}
+
+/* What the backend saw of a stop: */
+struct bulk_ops {
+    int reaps;
+    int cancels;
+    int reaps_before_cancel; /* reaps before the first cancellation */
+};
+
+/* The bulk reaps and cancellations since the last tb_clear_bulk_ops(). */
+static struct bulk_ops
+bulk_ops(void) {
+    static struct tb_bulk_op ops[TB_MAX_BULK_OPS];
+    struct bulk_ops sum;
+    DSD_MEMSET(&sum, 0, sizeof(sum));
+    const int count = tb_get_bulk_ops(ops, TB_MAX_BULK_OPS);
+    for (int i = 0; i < count && i < TB_MAX_BULK_OPS; ++i) {
+        if (ops[i].kind == TB_OP_REAP) {
+            sum.reaps++;
+            sum.reaps_before_cancel += sum.cancels == 0;
+        } else {
+            sum.cancels++;
+        }
+    }
+    return sum;
+}
+
+static int
+take_text(const char** p, const char* text) {
+    const size_t len = strlen(text);
+    if (strncmp(*p, text, len) != 0) {
+        return 0;
+    }
+    *p += len;
+    return 1;
+}
+
+static int
+take_number(const char** p, long* value) {
+    char* end = NULL;
+    *value = strtol(*p, &end, 10);
+    if (end == *p) {
+        return 0;
+    }
+    *p = end;
+    return 1;
+}
+
+/* The reader's line for a wait that ended with transfers still out, "rtlsdr: N of M transfers not back after T ms
+ * (<why>); cancelling them", with this why: 1 and its numbers when the log holds one. */
+static int
+finish_line(const struct stop_log* log, const char* why, long* n, long* m, long* t) {
+    for (const char* line = strstr(log->text, "rtlsdr: "); line; line = strstr(line + 1, "rtlsdr: ")) {
+        const char* p = line;
+        if (take_text(&p, "rtlsdr: ") && take_number(&p, n) && take_text(&p, " of ") && take_number(&p, m)
+            && take_text(&p, " transfers not back after ") && take_number(&p, t) && take_text(&p, " ms (")
+            && take_text(&p, why) && take_text(&p, "); cancelling them\n")) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* How many lines of the wait's the log holds, whatever their reason. */
+static int
+finish_line_count(const struct stop_log* log) {
+    int count = 0;
+    for (const char* p = strstr(log->text, "transfers not back after"); p;
+         p = strstr(p + 1, "transfers not back after")) {
+        count++;
+    }
+    return count;
+}
+
+static int
+any_finish_line(const struct stop_log* log) {
+    return finish_line_count(log) > 0;
+}
+#endif
+
 /* ---- cases ---- */
 
 /* The device stops streaming and every transfer is out (each comes back only through its cancellation), so a rule for
- * the next cancellations meets transfers however the threads were scheduled. */
+ * the next cancellations meets transfers however the threads were scheduled. Returns once the backend has every one of
+ * them waiting. */
 static void
-transfers_out(void) {
+transfers_out(const char* name) {
     tb_set_bulk_streaming(0);
-    dsd_sleep_us(100000);
+    const long long deadline = now_ms() + kWaitMs;
+    while (tb_bulk_waiting() < kBufNum && now_ms() < deadline) {
+        dsd_sleep_us(500);
+    }
+    expect(name, tb_bulk_waiting() == kBufNum, "every transfer out");
 }
+
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+/* Stops the stream while the reader is held in the sample callback of a transfer that completed, with the seven
+ * others out, and keeps the event pass that runs that callback from reaping anything more: whatever the case completes
+ * or arms before reader_release() goes to the reader's next pass, the first poll of its wait, however the threads are
+ * scheduled. The bulk operations count from that completion on. */
+static void
+stop_in_callback(const char* name, rtlsdr_dev_t* dev, struct reader* r) {
+    transfers_out(name);
+    tb_clear_bulk_ops();
+    pthread_mutex_lock(&r->mu);
+    r->pause_at = r->samples + 1;
+    const int pause_at = r->pause_at;
+    pthread_mutex_unlock(&r->mu);
+    /* A set-up that cannot hold the reader fails the case here instead of waiting for ever. */
+    if (!tb_complete_one_bulk()) {
+        DSD_FPRINTF(stderr, "FAIL %s: no transfer out to complete\n", name);
+        abort();
+    }
+    if (!reader_wait_samples(r, pause_at)) {
+        DSD_FPRINTF(stderr, "FAIL %s: the completion never reached the sample callback\n", name);
+        abort();
+    }
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel while the callback runs");
+    expect(name, tb_stop_reaping_this_pass() == 1, "the pass that runs the callback reaps nothing more");
+}
+#endif
 
 static rtlsdr_dev_t*
 open_case(const char* name) {
@@ -305,7 +471,8 @@ healthy_stop_restart_close(void) {
 }
 
 /* A stop, and one cancelled transfer never comes back: the reader returns -ETIMEDOUT about RTLSDR_DRAIN_TIMEOUT_MS
- * after the stop, with no sample callback after, and the device is kept. */
+ * after its first cancellation (in the vendored copy that follows the period its transfers had to finish), with no
+ * sample callback after, and the device is kept. */
 static void
 lost_bulk_completion_on_stop(void) {
     const char* name = "lost_bulk_completion_on_stop";
@@ -313,13 +480,14 @@ lost_bulk_completion_on_stop(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
-    transfers_out();
+    transfers_out(name);
     tb_lose_next_bulk_cancels(1);
     const long long stop = now_ms();
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
     const long long took = r.returned_ms - stop;
-    expect(name, took >= kDrainMs - 50 && took < kDrainMs + 1500, "the drain ended at its deadline");
+    expect(name, took >= kFinishMs + kDrainMs - 50 && took < kFinishMs + kDrainMs + 1500,
+           "the drain ended at its deadline");
     expect_no_late_samples(name, &r);
     expect(name, tb_get_counts().lost == 1, "one completion lost");
     reader_destroy(&r);
@@ -373,7 +541,9 @@ agc_main(void* arg) {
     return NULL;
 }
 
-static void
+/* Starts the control whose completion is lost, and returns whether its request reached the device within kWaitMs: a
+ * control the library refused (a device already wedged) never does, and the case then fails instead of waiting. */
+static int
 start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
     call->dev = dev;
     call->rc = 0;
@@ -382,14 +552,20 @@ start_control(pthread_t* thread, struct control_call* call, rtlsdr_dev_t* dev) {
     if (pthread_create(thread, NULL, agc_main, call) != 0) {
         abort();
     }
-    while (!tb_control_rule_matched()) {
+    const long long deadline = now_ms() + kWaitMs;
+    while (!tb_control_rule_matched() && now_ms() < deadline) {
         dsd_sleep_us(500);
     }
+    return tb_control_rule_matched();
 }
 
-/* A control transfer's completion is lost while a stop runs on another thread, and the cancelled bulk transfers are
- * slow to come back: the control fails at its timeout plus the grace and retires the handle, and the reader's drain
- * then ends at once with -ETIMEDOUT. */
+/* A control transfer's completion is lost while a stop's drain runs on another thread, and the cancelled bulk
+ * transfers are slow to come back: the control fails at its timeout plus the grace and retires the handle, and the
+ * drain then ends at once with -ETIMEDOUT. The device sends nothing after the stop, so its transfers are still out
+ * when the reader comes to cancel them (after the period they had to finish, in the vendored copy); the control starts
+ * only once the drain has cancelled all of them, and the drain is timed from its first cancellation as the backend
+ * saw it. The limit: the drain's deadline runs meanwhile, so a test thread held for more than about its 1.5 s before
+ * the control is submitted fails the case (the control never reaches the device) rather than passing it. */
 static void
 lost_control_during_stop(void) {
     const char* name = "lost_control_during_stop";
@@ -397,25 +573,32 @@ lost_control_during_stop(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
+    transfers_out(name);
+    tb_clear_bulk_ops();
+    tb_hold_next_bulk_cancels(kBufNum);
+    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
+    const long long deadline = now_ms() + kWaitMs;
+    while (tb_held_count() < kBufNum && now_ms() < deadline) {
+        dsd_sleep_us(500);
+    }
+    expect(name, tb_held_count() == kBufNum, "the drain cancelled every transfer before the control started");
     pthread_t controller;
     struct control_call call;
-    start_control(&controller, &call, dev);
-    tb_hold_next_bulk_cancels(kBufNum);
-    const long long stop = now_ms();
-    expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
+    expect(name, start_control(&controller, &call, dev), "the control reached the device");
     (void)pthread_join(controller, NULL);
     expect(name, call.rc != 0, "the control fails");
     expect(name, call.took_ms >= kCtrlTimeoutMs + kGraceMs - 50, "at its timeout plus the grace");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
-    expect(name, r.returned_ms - stop < kDrainMs - 200, "the retired handle ended the drain before its deadline");
+    const long long first_cancel = first_bulk_cancel_ms();
+    expect(name, first_cancel >= 0, "the drain's first cancellation recorded");
+    expect(name, r.returned_ms - first_cancel < kDrainMs,
+           "the retired handle ended the drain before its deadline, counted from its first cancellation");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);
     expect_wedged_and_kept(name, dev);
     tb_release_held();
 }
 
-/* A control transfer's completion is lost while streaming, with no stop: once libusb retires the handle no bulk
- * completion comes back, and the reader must leave its loop by itself rather than poll forever. */
 static void
 lost_control_while_streaming(void) {
     const char* name = "lost_control_while_streaming";
@@ -425,7 +608,7 @@ lost_control_while_streaming(void) {
     expect(name, reader_wait_samples(&r, 50), "samples");
     pthread_t controller;
     struct control_call call;
-    start_control(&controller, &call, dev);
+    expect(name, start_control(&controller, &call, dev), "the control reached the device");
     (void)pthread_join(controller, NULL);
     const long long retired = now_ms();
     expect(name, call.rc != 0, "the control fails");
@@ -560,7 +743,7 @@ close_during_no_device_resubmit(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
-    transfers_out(); /* so the drain below has transfers to wait for */
+    transfers_out(name); /* so the drain below has transfers to wait for */
     tb_hold_next_bulk_cancels(kBufNum);
     tb_refuse_bulk_submits_after(0, LIBUSB_ERROR_NO_DEVICE); /* the next resubmission is refused */
     expect(name, tb_complete_one_bulk(), "one transfer completes, and its resubmission meets the unplug");
@@ -613,6 +796,7 @@ callback_paused_across_close(void) {
     expect(name, reader_join(&r) == 0, "a healthy stop");
     expect(name, call.rc == 0, "close");
     expect(name, call.done_ms >= released, "close returned after the callback");
+    expect(name, r.samples_at_return == 30, "nothing delivered after the held callback");
     reader_destroy(&r);
 }
 
@@ -625,7 +809,7 @@ late_completion_through_other_context(void) {
     struct reader r;
     reader_start(&r, dev, 0);
     expect(name, reader_wait_samples(&r, 50), "samples");
-    transfers_out();
+    transfers_out(name);
     tb_hold_next_bulk_cancels(1);
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
@@ -727,7 +911,8 @@ callback_held_before_first_cancel(void) {
     const long long released = now_ms();
     reader_release(&r);
     expect(name, reader_join(&r) == -ETIMEDOUT, "the lost cancellation wedges the device");
-    expect(name, r.returned_ms - released >= kDrainMs - 100, "after the drain's whole budget from its first cancel");
+    expect(name, r.returned_ms - released >= kFinishMs + kDrainMs - 100,
+           "after the drain's whole budget from its first cancel");
     expect_no_late_samples(name, &r);
     reader_destroy(&r);
     if (rtlsdr_is_wedged(dev)) {
@@ -740,7 +925,8 @@ callback_held_before_first_cancel(void) {
 /* Transfers of 512 KiB, 32 URBs each, and usbfs hands back 26 URBs per pass, in the second run one URB of each
  * transfer in turn: the drain's thread is held past its deadline right after it cancels, into the late window, so its
  * polls there reap URBs, and for a while partly reaped transfers only. They must go on until the late window ends, and
- * the stop is healthy. */
+ * the stop is healthy. The device sends nothing after the stop, so the reader cancels its transfers (after the period
+ * they had to finish, in the vendored copy) and the hold after the first cancellation comes into play. */
 static void
 urb_backlog_past_deadline(int interleaved) {
     const char* name = interleaved ? "urb_backlog_past_deadline (interleaved)" : "urb_backlog_past_deadline";
@@ -751,13 +937,126 @@ urb_backlog_past_deadline(int interleaved) {
     struct reader r;
     reader_start_with(&r, dev, 0, 32 * 16384);
     expect(name, reader_wait_samples(&r, 10), "samples");
+    transfers_out(name);
     tb_delay_events_after_next_bulk_cancel(kDrainMs + kLateMs / 3);
+    tb_clear_bulk_ops();
     expect(name, rtlsdr_cancel_async(dev) == 0, "cancel");
     expect(name, reader_join(&r) == 0, "a healthy stop");
+    const long long first_cancel = first_bulk_cancel_ms();
+    expect(name, first_cancel >= 0, "the first cancellation recorded");
+    expect(name, r.returned_ms - first_cancel >= kDrainMs + kLateMs / 3 - 50,
+           "the hold after the first cancellation came, counted from that cancellation");
     expect(name, !rtlsdr_is_wedged(dev), "the device is not wedged");
     reader_destroy(&r);
     expect(name, rtlsdr_close(dev) == 0, "close");
 }
+
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+/* The wait through the real libusb core. Its deadline and exit rules, poll by poll, are VENDORED_LIBRTLSDR_TRANSFERS';
+ * these cases set up what the wait meets while the reader is held (stop_in_callback()), so what they assert holds
+ * however the threads are scheduled. */
+
+/* Completes up to n of the transfers out; returns how many. */
+static int
+complete_bulk(int n) {
+    int done = 0;
+    while (done < n && tb_complete_one_bulk()) {
+        done++;
+    }
+    return done;
+}
+
+/* A healthy stop: the seven transfers still out have completed when the wait begins, so the wait takes them and none
+ * is cancelled. The callbacks after the stop deliver nothing, and none comes after the return. */
+static void
+healthy_stop_cancels_nothing(void) {
+    const char* name = "healthy_stop_cancels_nothing";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct reader r;
+    reader_start(&r, dev, 0);
+    expect(name, reader_wait_samples(&r, 50), "samples");
+    stop_in_callback(name, dev, &r);
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    const int samples_at_stop = reader_samples(&r);
+    expect(name, complete_bulk(kBufNum) == kBufNum - 1, "the seven still out complete");
+    reader_release(&r);
+    const int rc = reader_join(&r);
+    stop_log_end(&log);
+    const struct bulk_ops ops = bulk_ops();
+    expect(name, rc == 0, "the reader returns 0");
+    expect(name, ops.cancels == 0, "no cancellation reached the backend");
+    expect(name, ops.reaps == kBufNum, "every transfer came back on its own");
+    expect(name, r.samples_at_return == samples_at_stop, "nothing delivered after the stop");
+    expect(name, !any_finish_line(&log), "nothing to report");
+    expect_no_late_samples(name, &r);
+    reader_destroy(&r);
+    expect(name, rtlsdr_close(dev) == 0, "close");
+}
+
+/* A device that sends nothing after the stop: the reader waits out the period with the seven transfers still out,
+ * then cancels them, says so once, and the stop ends with 0. */
+static void
+silent_device_cancelled_after_period(void) {
+    const char* name = "silent_device_cancelled_after_period";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct reader r;
+    reader_start(&r, dev, 0);
+    expect(name, reader_wait_samples(&r, 50), "samples");
+    stop_in_callback(name, dev, &r);
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    reader_release(&r);
+    const int rc = reader_join(&r);
+    stop_log_end(&log);
+    long n = 0;
+    long m = 0;
+    long t = 0;
+    expect(name, finish_line_count(&log) == 1, "one line of the wait's");
+    expect(name, finish_line(&log, "period over", &n, &m, &t), "the period-over line");
+    expect(name, n == kBufNum - 1 && m == kBufNum - 1, "the seven out, from the start of the wait to its end");
+    expect(name, t >= kFinishMs, "once the period was over");
+    const struct bulk_ops ops = bulk_ops();
+    expect(name, ops.reaps_before_cancel == 1, "only the stopping transfer came back before the cancellations");
+    expect(name, ops.cancels == kBufNum - 1, "the seven cancelled");
+    expect(name, rc == 0, "the stop ends with 0");
+    expect_no_late_samples(name, &r);
+    reader_destroy(&r);
+    expect(name, rtlsdr_close(dev) == 0, "close");
+}
+
+/* The wait's first poll takes three transfers and then meets a reap that consumes a completion and fails (usbfs could
+ * not copy it out): the reader counts the three as back, reports four of seven with the error, cancels what is out,
+ * the consumed transfer never comes back, and the drain ends in the wedge; the device is kept. */
+static void
+failed_reap_during_finish(void) {
+    const char* name = "failed_reap_during_finish";
+    rtlsdr_dev_t* dev = open_case(name);
+    struct reader r;
+    reader_start(&r, dev, 0);
+    expect(name, reader_wait_samples(&r, 50), "samples");
+    stop_in_callback(name, dev, &r);
+    struct stop_log log;
+    stop_log_begin(name, &log);
+    expect(name, complete_bulk(3) == 3, "three complete");
+    tb_fail_next_bulk_reap();
+    expect(name, complete_bulk(1) == 1, "one completes, to a failed reap");
+    reader_release(&r);
+    const int rc = reader_join(&r);
+    stop_log_end(&log);
+    long n = 0;
+    long m = 0;
+    long t = 0;
+    expect(name, finish_line_count(&log) == 1, "one line of the wait's");
+    expect(name, finish_line(&log, "event rc=-1", &n, &m, &t), "the event-error line");
+    expect(name, n == kBufNum - 4 && m == kBufNum - 1, "the three taken by the failed pass are not counted");
+    expect(name, rc == -ETIMEDOUT, "the reader returns -ETIMEDOUT");
+    expect(name, tb_get_counts().failed_reap == 1, "one reap failed");
+    expect_no_late_samples(name, &r);
+    reader_destroy(&r);
+    expect_wedged_and_kept(name, dev);
+}
+#endif
 
 static rtlsdr_dev_t* volatile g_signal_dev;
 static volatile sig_atomic_t g_signal_rc = 1;
@@ -821,6 +1120,10 @@ device_strings(void) {
 
 int
 main(void) {
+    /* libusb's own debug output, which a caller's LIBUSB_DEBUG turns on, would fill the stderr the cases read. */
+    if (dsd_test_unsetenv("LIBUSB_DEBUG") != 0) {
+        abort();
+    }
     tb_start();
     device_strings();
     healthy_stop_restart_close();
@@ -842,6 +1145,11 @@ main(void) {
     callback_held_before_first_cancel();
     urb_backlog_past_deadline(0);
     urb_backlog_past_deadline(1);
+#ifdef DSD_TEST_RTLSDR_STOP_FINISHES
+    healthy_stop_cancels_nothing();
+    silent_device_cancelled_after_period();
+    failed_reap_during_finish();
+#endif
     if (kRetiringLibusb) {
         lost_control_in_ignored_write(0);
         lost_control_in_ignored_write(1);

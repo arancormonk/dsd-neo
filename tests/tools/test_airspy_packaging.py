@@ -57,6 +57,14 @@ LIBUSB_UPSTREAM_HASHES = {
     "libusb/version.h": "8ef05de838404213f63f3a27a073aee0e2bc072dc4415734772e756d34def7f8",
     "libusb/version_nano.h": "243da8ad18f946e4ee896b296ac56834bf6b50c6211af1b62603483b60f58d50",
 }
+# SHA256 of the rtl-sdr v2.0.3 (797f8143266d983c56d8f35d2d442527529dd8a5, RTL_SDR_SHA) files the librtlsdr comparison
+# starts from. The vendored android/third_party/librtlsdr reader and header are those files with the
+# android/third_party/patches/*-librtlsdr-*.patch series applied (paths from the rtl-sdr root), so an edit outside the
+# series' hunks fails here.
+LIBRTLSDR_UPSTREAM_HASHES = {
+    "src/librtlsdr.c": "8c872716cd6959b3cefb047c4808179b77bedb17dd9572ffc92445d3ded1275c",
+    "include/rtl-sdr.h": "e97437079f7de47414b565b75ccf48a59f51e2d61709ee21980f93a35ea630c6",
+}
 # SHA256 of upstream libairspy/LICENSE.md, which the vendored LICENSE ends with verbatim.
 UPSTREAM_LICENSE_MD = "dc49b4210fb03af14b881f8f6fdea053446c28181854ed3712e2e5e73fb0f10c"
 COPYRIGHT_HOLDERS = ("Michael Ossmann", "Jared Boone", "Youssef Touil", "Benjamin Vernoux", "Ian Gilmour")
@@ -119,14 +127,18 @@ class AirspyPackaging(unittest.TestCase):
                 self.assertEqual(hashlib.sha256((upstream / name).read_bytes()).hexdigest(), digest)
 
     def upstream_librtlsdr_from_vendored(self):
-        """Rebuild upstream librtlsdr's reader and header by reverting the Android series from the vendored tree."""
+        """Rebuild upstream librtlsdr's reader and header by reverting the Android series from the vendored tree, and
+        check them against the pinned upstream files."""
         vendor = ROOT / "android/third_party/librtlsdr"
         upstream = self.work / "rtl-sdr"
-        for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
+        for name in LIBRTLSDR_UPSTREAM_HASHES:
             (upstream / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(vendor / name, upstream / name)
         for path in reversed(sorted(PATCHES.glob("*-librtlsdr-*.patch"))):
             self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(path)], cwd=upstream))
+        for name, digest in LIBRTLSDR_UPSTREAM_HASHES.items():
+            with self.subTest(file=name):
+                self.assertEqual(hashlib.sha256((upstream / name).read_bytes()).hexdigest(), digest)
         return upstream
 
     def test_t15_desktop_series_matches_the_vendored_change(self):
@@ -138,7 +150,8 @@ class AirspyPackaging(unittest.TestCase):
         self.assertEqual((airspy_src / "airspy.c").read_bytes(),
                          (ROOT / "android/third_party/libairspy/airspy.c").read_bytes())
 
-        # The desktop librtlsdr is the vendored one without the Android-only open path: 0005, then 0001, reverted.
+        # The desktop librtlsdr is the vendored one without the Android-only stop and open path: 0006, 0005, then 0001,
+        # reverted.
         rtlsdr = self.upstream_librtlsdr_from_vendored()
         self.git_tree(rtlsdr)
         self.assert_success(run([str(USB_PATCHES), "apply", "librtlsdr", str(rtlsdr)]))
@@ -146,7 +159,8 @@ class AirspyPackaging(unittest.TestCase):
         for name in ("src/librtlsdr.c", "include/rtl-sdr.h"):
             (expected / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / "android/third_party/librtlsdr" / name, expected / name)
-        for android_only in ("0005-librtlsdr-report-a-wedge-while-opening.patch",
+        for android_only in ("0006-librtlsdr-let-a-stopped-stream-finish.patch",
+                             "0005-librtlsdr-report-a-wedge-while-opening.patch",
                              "0001-librtlsdr-add-rtlsdr_open_fd.patch"):
             self.assert_success(run(["patch", "-R", "-p1", "-F0", "-s", "-i", str(PATCHES / android_only)],
                                     cwd=expected))
@@ -184,6 +198,7 @@ class AirspyPackaging(unittest.TestCase):
                              ("0003-librtlsdr-account-for-every-transfer.patch", "GNU General Public License"),
                              ("0004-librtlsdr-bound-the-transfer-drain.patch", "GNU General Public License"),
                              ("0005-librtlsdr-report-a-wedge-while-opening.patch", "GNU General Public License"),
+                             ("0006-librtlsdr-let-a-stopped-stream-finish.patch", "GNU General Public License"),
                              ("0001-libusb-bound-the-synchronous-control-wait.patch", "GNU")):
             removed = [line for line in (PATCHES / name).read_text().splitlines()
                        if line.startswith("-") and not line.startswith("---")]

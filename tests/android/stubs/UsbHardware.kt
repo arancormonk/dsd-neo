@@ -2,6 +2,7 @@
 package android.hardware.usb
 
 import android.app.PendingIntent
+import io.github.arancormonk.dsdneo.DsdNative
 
 class UsbDevice(val deviceName: String, val vendorId: Int, val productId: Int, private val serial: String?, val productName: String?) {
     // Android hides the serial from an app without permission for the device (API 29+).
@@ -18,7 +19,11 @@ class UsbDevice(val deviceName: String, val vendorId: Int, val productId: Int, p
 
 class UsbDeviceConnection(val fileDescriptor: Int) {
     @Volatile var closed = false
-    fun close() { closed = true }
+    // In the engine stub's ordered event list too, so a test sees the close among the records around it.
+    fun close() {
+        closed = true
+        DsdNative.events += "close $fileDescriptor"
+    }
 }
 
 // The bus, the permissions the user granted and the prompts the app raised; the test plugs, grants and answers.

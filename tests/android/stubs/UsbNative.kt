@@ -21,6 +21,8 @@ object DsdNative {
     val publishedResetFirst = CopyOnWriteArrayList<Boolean>()
     /** What nativeHeldUsbFds() answers: { RTL-SDR, Airspy }, -1 for none. */
     @Volatile var held = intArrayOf(-1, -1)
+    /** When set, nativeHeldUsbFds() fails (null), as a failed JNI call does. */
+    @Volatile var heldQueryFails = false
     /**
      * What nativeRetiredUsbFds() answers, { RTL-SDR, Airspy }, -1 for none: as the engine binds a retirement to the
      * publish it was taken at, every publish to a slot clears that slot's entry; a test retires one by setting it.
@@ -34,6 +36,11 @@ object DsdNative {
     val published = CopyOnWriteArrayList<Int>()
     val stopCauses = CopyOnWriteArrayList<String>()
     val diagnostics = CopyOnWriteArrayList<String>()
+    /**
+     * Diagnostics records ("record <text>"), startup-window arms ("arm") and connection closes ("close <fd>", from the
+     * connection stub), in the order they happened, on whichever thread.
+     */
+    val events = CopyOnWriteArrayList<String>()
     fun nativeSetUsbFd(fd: Int, reset: Boolean): Int {
         usbFd = fd
         resetFirst = reset
@@ -53,12 +60,15 @@ object DsdNative {
     fun nativeUsbResetOwed() = resetOwed
     fun nativeHeldUsbFds(): IntArray? {
         heldQueries.incrementAndGet()
-        return held.copyOf()
+        return if (heldQueryFails) null else held.copyOf()
     }
     fun nativeIsRunning() = running
     fun nativeIsUsbFdInUse() = fdInUse
     fun nativeSessionUsesLocalReceiver() = sessionUsesLocalReceiver
     fun nativeStop(userRequested: Boolean, cause: String): Int { stopCauses += cause; return STATUS_OK }
-    fun nativeHostDiagnostic(line: String) { diagnostics += line }
-    fun nativeArmStartupDiagnostics() {}
+    fun nativeHostDiagnostic(line: String) {
+        diagnostics += line
+        events += "record $line"
+    }
+    fun nativeArmStartupDiagnostics() { events += "arm" }
 }

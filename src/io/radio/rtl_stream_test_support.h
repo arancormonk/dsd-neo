@@ -413,8 +413,17 @@ struct rtl_device* rtl_device_test_usb_stream_start(struct input_ring_state* rin
 void rtl_device_test_usb_stream_deliver(struct rtl_device* dev, unsigned char* buf, uint32_t len);
 /* Make the streaming reader return @p rc by itself, as rtlsdr_read_async() does for a lost device (-1). */
 void rtl_device_test_usb_stream_return(int rc);
+/* While @p hold is set, the streaming reader a cancel reached waits (5 s at most) before it returns, so a test sees a
+ * stop between its cancel and the reader's exit; 0 lets it return. */
+void rtl_device_test_usb_stream_hold_exit(int hold);
+/* Whether the reader is inside its stand-in for rtlsdr_read_async(), streaming (a cancel then reaches it). */
+int rtl_device_test_usb_stream_streaming(void);
+/* Whether a cancel has reached the streaming reader since it last started streaming. */
+int rtl_device_test_usb_stream_cancelled(void);
 /* Whether the device's reader has returned: a cancel reached it, or it returned by itself. */
 int rtl_device_test_usb_stream_reader_exited(struct rtl_device* dev);
+/* When librtlsdr first accepted a cancel of the device's current USB reader (dsd_realtime_mono_ms()), 0 while none. */
+uint64_t rtl_device_test_usb_reader_cancel_ms(struct rtl_device* dev);
 /* How many USB reader returns the device has handled (reported, handed to a recovery or left alone), all devices. */
 unsigned int rtl_device_test_usb_reader_returns(void);
 /* Stop the device (rtl_device_stop_async()) and destroy it. */

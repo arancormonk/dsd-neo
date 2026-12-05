@@ -71,6 +71,13 @@ bare_apt_updates=$(rg -nU '\bapt(-get)?(?:[ \t]|\\\n)(?:[^\n]*\\\n)*[^\n]*\bupda
 report_violation "Bare apt-get update in a workflow; run tools/ci_apt_update.sh, which retries a mirror sync race:" \
   "$bare_apt_updates"
 
+# dl.google.com sometimes ends an SDK package download early and sdkmanager fails on the
+# short archive; the wrapper retries it. Fail closed: any line naming sdkmanager as a word
+# counts (the wrapper's own name, ci_sdkmanager_install, is not one).
+bare_sdkmanager=$(rg -n '\bsdkmanager\b' .github/workflows || true)
+report_violation "Direct sdkmanager call in a workflow; run tools/ci_sdkmanager_install.sh, which retries a download cut short:" \
+  "$bare_sdkmanager"
+
 # shellcheck source=tools/ci-dependency-pins.env
 # shellcheck disable=SC1091
 source tools/ci-dependency-pins.env
