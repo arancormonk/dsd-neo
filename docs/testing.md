@@ -100,7 +100,16 @@ packet must append exactly one location row, while the CRC32-failed packet must 
 The same vector behind a RAS-accepted standard header, extension or both must append one row with source
 `00000000` and an anonymous notice (discussion #980); the cases that change any one condition of that
 exception (header sequence, another burst on the slot between the packet's bursts or one the decoder missed,
-opcode, confirmed or decrypted packet, outer scope, document layout or length) must append none. Each case that
+opcode, an RC4-decrypted packet, outer scope, document layout or length) must append none. The confirmed,
+Basic Privacy encrypted packet the RAS system in discussion #980 sends (standard header, BP encryption header and
+MNIS header all RAS-accepted, rate-3/4 blocks encoded through the trellis and sent through the burst handler) is
+admitted the same way, at the document's own point, as are its rate-1/2, rate-1 and unconfirmed forms, lane 1 and air
+slot 2 on the single-slot lane (the fix names air slot 2); each case names the one notice it gives and its CRC flags,
+and checked and failed headers go through the burst handler too. A block accepted as RAS or failed (behind checked headers too), a DBSN out of
+position, a retry, a fragment, a failed standard, encryption or MNIS header, RC4 behind RAS headers (its clean control credited), an encryption header that is
+not BP or follows the MNIS one, no key and every other BP key keep it without a position. A separate check walks the
+BP key table through the decoder's own type classifier: no pair of keys turns an LRRP report or response type into
+another under the MNIS service octet. Each case that
 reaches payload dispatch must still complete its packet and give its notice with the position withheld, so it fails on
 the condition it names: a ciphertext that decrypts to the report gives a position with clean headers. Blocks that look
 like an MNIS packet behind another MFID's extension give none, behind a RAS header or clean: only an admitted MNIS
@@ -195,8 +204,8 @@ requirement for passive-receiver user interfaces. A failed standard CRC can also
 [Motorola's private-CRC patent](https://patents.google.com/patent/US8914699B2/en) and
 [independent RAS documentation](https://cwh050.mywikis.wiki/wiki/Restricted_Access_to_System) explain why
 suspected RAS is marked `[RAS]` -- unverified, neither asserted to be corrupted nor authenticated -- rather
-than as a failed check. On a RAS system the bursts whose check RAS keys (CSBK, MBC and data headers, link control)
-fail the standard check, so marking them as failures would leave the marker no signal (discussion #602). A data
+than as a failed check. On a RAS system the bursts whose check RAS keys (CSBK, link control and data headers; MBC headers by one other
+decoder's reading) fail the standard check, so marking them as failures would leave the marker no signal (discussion #602). A data
 packet's own CRC32 behind such headers can still match, as it does in the captured MNIS packet; the decoder recomputes
 it for every packet. `DMR_EVENT_CRC` pins the one position taken from a packet whose CRC32 matched, an MNIS LRRP report
 admitted anonymous under a strict header sequence and document layout, and every case around it that stays withheld

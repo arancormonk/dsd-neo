@@ -3927,13 +3927,23 @@ suite runs under this compiler.
     at exactly 0, 0 never displaces another); a token without a confirmed layout (0x50, 0x52, 0x54, 0x68, 0x6A, unknown) ends the position
     parse, and a resync-guessed position is never published. The one position taken from content `-F` let through
     (discussion #980): an MNIS LRRP report (`dmr_block_type1_handle_mnis_payload()`) whose packet the header sequence
-    `dsd_state::dmr_mnis_header_seq` opened (recorded in `dmr_dheader_classified()`: an armed, unconfirmed DPF 2 header
-    with SAP 9, then exactly one MNIS extension, DPF 15, SAP 1, MFID 0x10, before any data block, the extension and
-    each block the slot's next burst after the packet's last by the packet's stamp
-    (`dmr_data_packet_continuity_refusal()`, `dsd_state::dmr_data_clock`); any other header, a block before the
-    extension, an MBC header, a reset, or any burst on the slot in between, decoded or missed, ends it), that is not encrypted, whose CRC32 matched over the MNIS span, and whose
-    scope is exactly its headers' own RAS acceptance (`dmr_block_type1_ras_header_exception()`: the scope it was
-    dispatched in held nothing, the header verdict and the packet scope are both `DSD_CRC_RAS_UNVERIFIED`). It goes
+    `dsd_state::dmr_mnis_header_seq` opened (recorded in `dmr_dheader_classified()`, `dmr_dheader_note_mnis_seq()`: an
+    armed DPF 2 or DPF 3 header with SAP 9, optionally one Motorola Basic Privacy encryption header,
+    `dmr_dheader_is_moto_bp_header()`: MFID 0x10, SAP 9, ENC 1, ALG 0, then exactly one MNIS extension, DPF 15, SAP 1,
+    MFID 0x10, before any data block, each header and block the slot's next burst after the packet's last by the
+    packet's stamp (`dmr_data_packet_continuity_refusal()`, `dsd_state::dmr_data_clock`); any other header, the reverse
+    order, a block before the extension, an MBC header, a reset, or any burst on the slot in between, decoded or
+    missed, ends it), whose CRC32 matched over the MNIS span, and whose scope is exactly its headers' own RAS acceptance
+    (`dmr_block_type1_ras_header_exception()`: the scope it was dispatched in held nothing, a confirmed packet's every
+    block CRC-9 passed by the standard computation, `dmr_block_type1_block_crc_flags()` 0, the header verdict and the
+    packet scope are both `DSD_CRC_RAS_UNVERIFIED`). A clear sequence needs a packet that was not encrypted; a BP one
+    needs it decrypted by BP, decided after decryption (the CRC32 verdict is taken before it, over the ciphertext). BP
+    XORs each octet with a two-octet pattern, so every octet the decoder reads is its own checked ciphertext octet; the
+    CRC32 checks neither the key nor the plaintext. Over the whole key table no wrong key turns an LRRP report or
+    response type into another under the MNIS service octet (`DMR_EVENT_CRC`, through `dmr_lrrp_type_is_response()`);
+    for a packet that was something else under its own key (MNIS LOCN, an LRRP request) only the strict layout stands
+    between a wrong key and a false report, a decided limit. RC4, DES and AES, and AES-ECB's whole-block reach in
+    particular, give no such property and stay outside. It goes
     through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the
     strict layout (a report or response type at the payload's first octet, no wrapped-document search, no position
     token fallback for another type, the whole document, every token parsed), so it is admitted anonymous

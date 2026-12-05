@@ -166,8 +166,8 @@ void nmea_iec_61162_1(const dsd_opts* opts, dsd_state* state, const uint8_t* inp
  * coordinates) may print on the console: always for a report whose check passed (@p checked 1), and for one whose
  * check failed or that -F accepted as RAS only with the payload option (-Z, @p payload_option dsd_opts::payload 1), as
  * every raw payload dump (issue #800, fail closed). An MNIS LRRP report behind RAS-accepted data headers
- * (dmr_lrrp_checked(), discussion #980) counts as checked once its position was admitted: its own CRC32 covered it, but
- * its radio is unknown, so a refused one prints as a failed one. By default a failed report prints
+ * (dmr_lrrp_checked(), discussion #980) counts as checked once its position was admitted: its own CRC32 covered it (a Basic
+ * Privacy packet's ciphertext, each octet of which decrypts alone), but its radio is unknown, so a refused one prints as a failed one. By default a failed report prints
  * only that its position was suppressed, and why. Inline, so every producer (and a test that compiles one from its
  * sources) has it without the GPS module.
  */
