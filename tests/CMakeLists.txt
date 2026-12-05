@@ -3006,6 +3006,23 @@ add_test(
     COMMAND dsd-neo_test_nxdn_composite_control
 )
 
+# LICH 0x48 frames (conventional FACCH2 or DCR) through the whole decoder: nxdn_frame()'s reading and commits are real.
+add_executable(
+    dsd-neo_test_nxdn_lich48_frames
+    protocol/nxdn/test_nxdn_lich48_frames.c
+)
+target_include_directories(
+    dsd-neo_test_nxdn_lich48_frames
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/protocol/nxdn
+)
+target_link_libraries(
+    dsd-neo_test_nxdn_lich48_frames
+    PRIVATE dsd-neo_proto_nxdn dsd-neo_proto_p25 dsd-neo_test_support
+)
+add_test(NAME NXDN_LICH48_FRAMES COMMAND dsd-neo_test_nxdn_lich48_frames)
+
 add_executable(
     dsd-neo_test_nxdn_enc_class
     protocol/nxdn/test_nxdn_enc_class.c

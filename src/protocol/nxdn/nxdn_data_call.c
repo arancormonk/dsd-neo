@@ -24,7 +24,20 @@
 #include <stdlib.h>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "nxdn_confirm.h"
 #include "nxdn_internal.h"
+
+void
+nxdn_data_call_clear_assembly(dsd_state* state) {
+    if (state == NULL) {
+        return;
+    }
+    DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
+    /* The DCR SACCH2 superframe assembles its message in the same buffer (nxdn_handle_sacch2()): its parts gathered so
+       far are gone with it, so none of them may complete a message with the next part. The ordinary SACCH segments
+       live elsewhere and stay. */
+    nxdn_dcr_drop_parts(state);
+}
 
 void
 nxdn_reset_data_call_state(dsd_state* state) {
@@ -32,8 +45,8 @@ nxdn_reset_data_call_state(dsd_state* state) {
         return;
     }
 
-    DSD_MEMSET(state->dmr_pdu_sf[0], 0, sizeof(state->dmr_pdu_sf[0]));
-    state->data_header_blocks[0] = 1;
+    nxdn_data_call_clear_assembly(state);
+    state->data_header_blocks[0] = 0; /* NXDN's Block Count field: one block */
     state->data_header_padding[0] = 0;
     state->data_header_format[0] = 0;
     state->data_header_valid[0] = 0;
@@ -92,6 +105,16 @@ typedef struct {
     uint8_t type_d;
     uint8_t source_prefix;
     uint8_t target_prefix;
+    /* How many parts of a DCR SACCH2 superframe message the packet data buffer this assembly shares holds, checked and
+       in order from part 3 (nxdn_dcr_note_part()): 4 once part 0 completed the message. */
+    uint8_t dcr_held;
+    /* Where the last part held was read: dsd_state::symbolcnt at its commit, on the stream timeline and carrier of the
+       moment (symbol_clock_epoch, symbol_clock_input, carrier_seq). The next part continues only one frame later on the
+       same ones. */
+    uint32_t dcr_symbol;
+    uint32_t dcr_epoch;
+    uint32_t dcr_input;
+    uint32_t dcr_carrier_seq;
 } nxdn_data_call_ext;
 
 _Static_assert((int)DSD_STATE_EXT_PROTO_NXDN_DATA_CALL < (int)DSD_STATE_EXT_MAX,
@@ -100,6 +123,24 @@ _Static_assert((int)DSD_STATE_EXT_PROTO_NXDN_DATA_CALL < (int)DSD_STATE_EXT_MAX,
 static nxdn_data_call_ext*
 nxdn_data_call_ext_get(const dsd_state* state) {
     return DSD_STATE_EXT_GET_AS(nxdn_data_call_ext, (dsd_state*)state, DSD_STATE_EXT_PROTO_NXDN_DATA_CALL);
+}
+
+/* The extension, created when absent; NULL when it cannot be. */
+static nxdn_data_call_ext*
+nxdn_data_call_ext_ensure(dsd_state* state) {
+    nxdn_data_call_ext* ext = nxdn_data_call_ext_get(state);
+    if (ext != NULL) {
+        return ext;
+    }
+    ext = (nxdn_data_call_ext*)calloc(1U, sizeof(*ext));
+    if (ext == NULL) {
+        return NULL;
+    }
+    if (dsd_state_ext_set(state, DSD_STATE_EXT_PROTO_NXDN_DATA_CALL, ext, free) != 0) {
+        free(ext);
+        return NULL;
+    }
+    return ext;
 }
 
 void
@@ -112,13 +153,9 @@ nxdn_data_call_note_prefixes(dsd_state* state, uint8_t type_d, uint8_t source_pr
         if (type_d == 0U) {
             return; // nothing to forget
         }
-        ext = (nxdn_data_call_ext*)calloc(1U, sizeof(*ext));
+        ext = nxdn_data_call_ext_ensure(state);
         if (ext == NULL) {
             return; // the row then names the 11-bit IDs without their prefixes
-        }
-        if (dsd_state_ext_set(state, DSD_STATE_EXT_PROTO_NXDN_DATA_CALL, ext, free) != 0) {
-            free(ext);
-            return;
         }
     }
     ext->type_d = type_d != 0U ? 1U : 0U;
@@ -139,4 +176,62 @@ nxdn_data_call_prefixes(const dsd_state* state, uint8_t* source_prefix, uint8_t*
         *target_prefix = ext->target_prefix;
     }
     return 1;
+}
+
+int
+nxdn_dcr_message_complete(const dsd_state* state) {
+    const nxdn_data_call_ext* ext = state != NULL ? nxdn_data_call_ext_get(state) : NULL;
+    return ext != NULL && ext->dcr_held == 4U;
+}
+
+/* Hold @p held parts, the last one read where the decoder is now; the extension is created only to hold one. */
+static void
+nxdn_dcr_store_held(dsd_state* state, uint8_t held) {
+    nxdn_data_call_ext* ext = held != 0U ? nxdn_data_call_ext_ensure(state) : nxdn_data_call_ext_get(state);
+    if (ext == NULL) {
+        return;
+    }
+    ext->dcr_held = held;
+    ext->dcr_symbol = state->symbolcnt;
+    ext->dcr_epoch = state->symbol_clock_epoch;
+    ext->dcr_input = state->symbol_clock_input;
+    ext->dcr_carrier_seq = state->carrier_seq;
+}
+
+/* Whether a part read now is on the frame right after the last part held: one frame later (within the slip the frame
+   confirmation allows, nxdn_confirm.h) on the same stream timeline and carrier. A rewound replay, a stream flush, an
+   input switch or a carrier boundary between them, or any frame read between them, breaks the sequence. */
+static int
+nxdn_dcr_follows_held_part(const dsd_state* state, const nxdn_data_call_ext* ext) {
+    const uint32_t since = state->symbolcnt - ext->dcr_symbol;
+    return ext->dcr_epoch == state->symbol_clock_epoch && ext->dcr_input == state->symbol_clock_input
+           && ext->dcr_carrier_seq == state->carrier_seq
+           && since + NXDN_CONFIRM_FRAME_SYMBOLS_SLIP >= NXDN_CONFIRM_FRAME_SYMBOLS
+           && since <= NXDN_CONFIRM_FRAME_SYMBOLS + NXDN_CONFIRM_FRAME_SYMBOLS_SLIP;
+}
+
+void
+nxdn_dcr_note_part(dsd_state* state, uint8_t sf_num, int checked) {
+    if (state == NULL) {
+        return;
+    }
+    /* Part 3 begins a message; part n continues one only on the frame right after part n + 1. Anything else, a failed
+       part included, holds nothing. Without the extension no part is held, so no message completes. */
+    const nxdn_data_call_ext* ext = nxdn_data_call_ext_get(state);
+    const uint8_t held = ext != NULL ? ext->dcr_held : 0U;
+    uint8_t next = 0U;
+    if (checked && sf_num == 3U) {
+        next = 1U;
+    } else if (checked && held >= 1U && held <= 3U && sf_num == (uint8_t)(3U - held)
+               && nxdn_dcr_follows_held_part(state, ext)) {
+        next = (uint8_t)(held + 1U);
+    }
+    nxdn_dcr_store_held(state, next);
+}
+
+void
+nxdn_dcr_drop_parts(dsd_state* state) {
+    if (state != NULL) {
+        nxdn_dcr_store_held(state, 0U);
+    }
 }

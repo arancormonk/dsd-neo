@@ -105,6 +105,22 @@ CNXDNConvolution_start(void) {
     m_dp = m_decisions;
 }
 
+_Static_assert(sizeof(CNXDNConvolution_costs) == sizeof(m_metrics1), "the saved costs hold every state's path cost");
+
+void
+CNXDNConvolution_save(CNXDNConvolution_costs* out) {
+    if (out != NULL) {
+        DSD_MEMCPY(out->metrics, m_metrics1, sizeof(out->metrics));
+    }
+}
+
+void
+CNXDNConvolution_restore(const CNXDNConvolution_costs* saved) {
+    if (saved != NULL) {
+        DSD_MEMCPY(m_metrics1, saved->metrics, sizeof(m_metrics1));
+    }
+}
+
 void
 CNXDNConvolution_init(void) {
     DSD_MEMSET(m_metrics1, 0x0, sizeof(m_metrics1));

@@ -45,6 +45,7 @@
 #include <string.h>
 #include <time.h>
 #include "../p25_cc_update.h"
+#include "../p25_dso.h"
 #include "../p25_extended_function.h"
 #include "../p25_heard_tg.h"
 #include "../p25_search_site.h"
@@ -878,6 +879,30 @@ p25p2_vpdu_harris_report_ctx(const p25p2_vpdu_ctx* ctx, dsd_gps_report_ctx* out)
     }
 }
 
+/* A data grant's channel frequency. A MAC whose CRC failed (-F) still resolves it for the follow -F documents, but
+   teaches the channel map no row. */
+static long int
+p25p2_vpdu_data_grant_freq(const p25p2_vpdu_ctx* ctx, int channel) {
+    return ctx->crc_ok ? process_channel_to_freq(ctx->opts, ctx->state, channel)
+                       : process_channel_to_freq_unlearned(ctx->opts, ctx->state, channel, NULL);
+}
+
+/* With trunking off, a data grant naming the target of a call active on this carrier: its data channel's frequency for
+   display only (p25_vc_freq[]). It is no voice call's channel, so it is not kept with the target for a voice call's
+   publication (p25_conventional_grant_note()): a data grant to a radio whose ID equals an active talkgroup's would
+   otherwise give that voice call the data channel. */
+static void
+p25p2_vpdu_update_data_playback_if_match(const dsd_opts* opts, dsd_state* state, int target, long int freq) {
+    if (!opts || opts->trunk_enable != 0 || !p25p2_vpdu_active_target_matches(state, (uint64_t)(uint32_t)target)) {
+        return;
+    }
+    if (DSD_SYNC_IS_P25P1(state->synctype)) {
+        state->p25_vc_freq[0] = freq;
+    } else {
+        state->p25_vc_freq[0] = state->p25_vc_freq[1] = freq;
+    }
+}
+
 static void
 p25p2_vpdu_update_playback_if_match(const dsd_opts* opts, dsd_state* state, int group, long int freq) {
     if (!opts || opts->trunk_enable != 0) {
@@ -992,6 +1017,14 @@ static p25_ua_unit
 p25p2_vpdu_ua_unit(uint32_t id) {
     const p25_ua_unit u = {id, {0U, 0U, 0U, 0U}, 0U, 0U};
     return u;
+}
+
+/* The Data Service Options decode after a message's fields: " [Protected Packet NSAPI 2]". */
+static void
+p25p2_vpdu_print_dso(int dso) {
+    char text[P25_DSO_TEXT_SIZE];
+    p25_dso_describe(dso, text, sizeof text);
+    DSD_FPRINTF(stderr, " [%s]", text);
 }
 
 static int
@@ -2056,14 +2089,19 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
         }
     }
 
+    /* SNDCP Data Channel Request (TIA-102.BBAD-A Fig. 128): octet 2 length, DSO 3, DAC 4-5, Source 6-8. A Phase 1
+       TSBK 0x12 never reaches here (p25p2_vpdu_bridged_p1_raw_name()). */
     if (MAC[1 + len_a] == 0x52) {
-        int dso = (int)MAC[2 + len_a];
-        int dac = p25p2_vpdu_u16(MAC, 3 + len_a);
-        int source = p25p2_vpdu_u24(MAC, 5 + len_a);
+        int dso = (int)MAC[3 + len_a];
+        int dac = p25p2_vpdu_u16(MAC, 4 + len_a);
+        int source = p25p2_vpdu_u24(MAC, 6 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Channel Request");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] DAC [%04X] Source [%d]", dso, dac, source);
+        p25p2_vpdu_print_dso(dso);
     }
 
+    /* SNDCP Data Channel Grant (TIA-102.BBAD-A Fig. 50; the bridged Phase 1 OSP 0x14 has the same layout): DSO octet
+       2, CHAN-T 3-4, CHAN-R 5-6, Target 7-9. */
     if (MAC[1 + len_a] == 0x54) {
         DSD_FPRINTF(stderr, "\n SNDCP Data Channel Grant - Explicit");
         int dso = MAC[2 + len_a];
@@ -2071,37 +2109,35 @@ p25p2_vpdu_iter_block_11(p25p2_vpdu_ctx* ctx) {
         int channelr = (MAC[5 + len_a] << 8) | MAC[6 + len_a];
         int target = (MAC[7 + len_a] << 16) | (MAC[8 + len_a] << 8) | MAC[9 + len_a];
         DSD_FPRINTF(stderr, "\n  DSO: %02X; CHAN-T: %04X; CHAN-R: %04X; Target: %d;", dso, channelt, channelr, target);
+        p25p2_vpdu_print_dso(dso);
 
         p25p2_vpdu_print_target_label(state, DSD_CALL_KIND_DATA, (uint32_t)target);
 
-        long int freq = process_channel_to_freq(opts, state, channelt);
+        long int freq = p25p2_vpdu_data_grant_freq(ctx, channelt);
 
-        //add active channel to string for ncurses display
-        {
+        /* The activity row and the trunking-off playback frequency are for the UI: only from a MAC whose CRC passed (a
+           failed one -F let through still drives the follow below, with its identity unchecked). The row's service
+           metadata is the DSO's E, P, D and M bits, which mean what they mean in Service Options (TIA-102.AABC-D
+           §2.3.12); the NSAPI bits are not a priority. */
+        if (ctx->crc_ok) {
             char suf_dat[32];
             p25_format_chan_suffix(state, (uint16_t)channelt, -1, suf_dat, sizeof suf_dat);
             p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, 0U, (uint16_t)channelt, freq,
-                                         0U, "Active Data Ch: %04X%s TGT: %d; ", channelt, suf_dat, target);
+                                         (uint16_t)(dso & 0xF0), "Active Data Ch: %04X%s TGT: %d; ", channelt, suf_dat,
+                                         target);
         }
 
         const int dispatch = p25p2_vpdu_can_dispatch_grant(opts, state, freq);
         if (dispatch != P25P2_DISPATCH_NONE) {
-            const int policy_encrypted = (opts->trunk_tune_enc_calls == 0) ? 1 : 0;
+            /* The DSO's Protected bit says whether the data is encrypted (TIA-102.AABC-D §2.3.12): with encrypted
+               tuning off, a clear data grant is still followed and a protected one is not. */
+            const int policy_encrypted = (dso & P25_DSO_PROTECTED) ? 1 : 0;
             p25p2_mac_handle_indiv(ctx, channelt, P25_SM_SVC_UNKNOWN, (int)target, /*src*/ 0,
                                    P25_SM_GRANT_PROVENANCE_ASSIGNMENT, policy_encrypted, /*policy_data*/ 1, dispatch,
                                    0);
         }
-        if (opts->trunk_enable == 0) {
-            if (p25p2_vpdu_active_target_matches(state, (uint64_t)(uint32_t)target)) {
-                //P1 FDMA
-                if (DSD_SYNC_IS_P25P1(state->synctype)) {
-                    state->p25_vc_freq[0] = freq;
-                }
-                //P2 TDMA
-                else {
-                    state->p25_vc_freq[0] = state->p25_vc_freq[1] = freq;
-                }
-            }
+        if (ctx->crc_ok) {
+            p25p2_vpdu_update_data_playback_if_match(opts, state, target, freq);
         }
     }
 
@@ -2139,13 +2175,16 @@ p25p2_vpdu_iter_block_12(p25p2_vpdu_ctx* ctx) {
         }
     }
 
+    /* SNDCP Data Page Response (TIA-102.BBAD-A Fig. 129): octet 2 length, DSO 3, Answer Response 4, DAC 5-6, Source
+       7-9. A Phase 1 TSBK 0x13 never reaches here (p25p2_vpdu_bridged_p1_raw_name()). */
     if (MAC[1 + len_a] == 0x53) {
-        int dso = (int)MAC[2 + len_a];
-        int response = (int)MAC[3 + len_a];
-        int dac = p25p2_vpdu_u16(MAC, 4 + len_a);
-        int source = p25p2_vpdu_u24(MAC, 6 + len_a);
+        int dso = (int)MAC[3 + len_a];
+        int response = (int)MAC[4 + len_a];
+        int dac = p25p2_vpdu_u16(MAC, 5 + len_a);
+        int source = p25p2_vpdu_u24(MAC, 7 + len_a);
         DSD_FPRINTF(stderr, "\n SNDCP Data Page Response");
         DSD_FPRINTF(stderr, "\n  DSO [%02X] Response [%02X] DAC [%04X] Source [%d]", dso, response, dac, source);
+        p25p2_vpdu_print_dso(dso);
     }
 
     if (MAC[1 + len_a] == 0x55) {
@@ -2159,6 +2198,7 @@ p25p2_vpdu_iter_block_12(p25p2_vpdu_ctx* ctx) {
             target = (MAC[7 + len_a] << 16) | (MAC[8 + len_a] << 8) | MAC[9 + len_a];
         }
         DSD_FPRINTF(stderr, "\n  DSO: %02X; DAC: %02X; Target: %d;", dso, dac, target);
+        p25p2_vpdu_print_dso(dso);
     }
 
     if (len_b < 0) {
@@ -2186,6 +2226,7 @@ p25p2_vpdu_sndcp_channel_announcement(const p25p2_vpdu_ctx* ctx) {
     DSD_FPRINTF(stderr, "\n SNDCP Data Channel Announcement ");
     DSD_FPRINTF(stderr, "\n  AA: %d; RA: %d; DSO: %02X; DAC: %04X; CHAN-T: %04X; CHAN-R: %04X;", aa, ra, dso, dac,
                 channelt, channelr);
+    p25p2_vpdu_print_dso(dso);
     /* The channel fields are valid only with AA set (TIA-102.AABC-D 5.2.7); 0x0000 is then IDEN 0 channel 0, and the
        resolver refuses the 0xFFFF sentinel itself. A failed CRC caches nothing. */
     if (aa && p25p2_vpdu_system_tables_writable(ctx)) {
@@ -5557,7 +5598,7 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
     int channel = p25p2_vpdu_u16(ctx->mac, 5 + ctx->len_a);
     int target = p25p2_vpdu_u24(ctx->mac, 7 + ctx->len_a);
     int source = (opcode == 0xAC) ? p25p2_vpdu_u24(ctx->mac, 10 + ctx->len_a) : 0;
-    long int freq = process_channel_to_freq(opts, state, channel);
+    long int freq = p25p2_vpdu_data_grant_freq(ctx, channel);
     char suffix[32];
 
     DSD_FPRINTF(stderr, "\n L3Harris %s Data Channel Grant", opcode == 0xAC ? "Unit-to-Unit" : "Private");
@@ -5566,12 +5607,13 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
         DSD_FPRINTF(stderr, " Source [%d]", source);
     }
 
+    /* As the SNDCP data grant: the activity row and the playback frequency only from a MAC whose CRC passed. */
     p25_format_chan_suffix(state, (uint16_t)channel, -1, suffix, sizeof suffix);
-    if (source != 0) {
+    if (ctx->crc_ok && source != 0) {
         p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, (uint64_t)source,
                                      (uint16_t)channel, freq, 0U, "Harris Data Ch: %04X%s TGT: %d SRC: %d; ", channel,
                                      suffix, target, source);
-    } else {
+    } else if (ctx->crc_ok) {
         p25p2_vpdu_publish_activityf(state, 0U, DSD_CALL_KIND_DATA, (uint64_t)target, 0U, (uint16_t)channel, freq, 0U,
                                      "Harris Data Ch: %04X%s TGT: %d; ", channel, suffix, target);
     }
@@ -5582,7 +5624,9 @@ p25p2_vpdu_handle_harris_data_channel_grant(p25p2_vpdu_ctx* ctx, int opcode) {
         p25p2_mac_handle_indiv(ctx, channel, P25_SM_SVC_UNKNOWN, target, source, P25_SM_GRANT_PROVENANCE_ASSIGNMENT,
                                policy_encrypted, /*policy_data*/ 1, dispatch, 0);
     }
-    p25p2_vpdu_update_playback_if_match(opts, state, target, freq);
+    if (ctx->crc_ok) {
+        p25p2_vpdu_update_data_playback_if_match(opts, state, target, freq);
+    }
 }
 
 static void

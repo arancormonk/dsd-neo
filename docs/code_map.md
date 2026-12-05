@@ -14213,6 +14213,11 @@ SACCH, and the slot is the timeslot's parity. A FACCH MAC belongs to its burst's
   length-octet responses. Opcodes with no single-block Phase 1 layout (0x01 and 0x0C reserved, 0x12 / 0x13 obsolete,
   0x1E Radio Unit Monitor Enhanced Command and 0x31 Authentication Demand, both multi-block, 0x37 Roaming Address
   Update) print octets 2-9 raw: no Phase 2 handler runs, so none writes a network table.
+  An unprotected standard opcode 0x14 is bridged as the SNDCP Data Channel Grant, and admitted for tuning by its Data
+  Service Options' Protected bit (`P25_DSO_PROTECTED`, `src/protocol/p25/p25_dso.h`), never by the encrypted-tuning
+  switch alone. Documented limit: an inbound SNDCP Reconnect Request heard directly (opcode 0x14, unprotected) is read
+  as an outbound data grant, as before (the P bit is the TSBK's protection mode, not its direction). A protected TSBK's
+  service options are not decoded: its content is not known to be plaintext.
   Native lengths follow TIA-102.BBAD-A where sdrtrunk differs: 0x45 / 0xC5 are 8 / 12, 0x4A is 9 (`p25p2_mac_tables.c`).
   TSBK 0x1D Radio Unit Monitor Command reads its Phase 1 layout (TX Time, SM, TX Multiplier, Source, Target; its Phase 2
   opcode 0x5D is the obsolete form and prints as such), and TSBK 0x2E Authentication Command (obsolete in AABC-D, no
@@ -14438,10 +14443,12 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   - P25 `p25_vc_freq[]` while trunking (the ESS epoch): followed, it is the voice channel. With trunking off a grant's
     frequency belongs to the call whose target it named, and to no other: every trunking-off writer is target-matched,
     writing only for a grant or grant update that names the target of a call active on this carrier
-    (`p25p2_vpdu_update_playback_if_match()`, used by both MFID90 regroup grants too, the VPDU telephone and SNDCP
-    data grants, and `p25_telephone_update_nontrunk_vc_freq()` in `p25p1_pdu_trunking.c`), and each keeps the
-    frequency with that target, per slot whose active call has it (`p25_conventional_grant_note()`:
-    `p25_conventional_grant_freq[]`/`_target[]`). The Phase 2 writer fills both slots' `p25_vc_freq[]`, so the
+    (`p25p2_vpdu_update_playback_if_match()`, used by both MFID90 regroup grants too and the VPDU telephone grants, and
+    `p25_telephone_update_nontrunk_vc_freq()` in `p25p1_pdu_trunking.c`), and each keeps the frequency with that
+    target, per slot whose active call has it (`p25_conventional_grant_note()`:
+    `p25_conventional_grant_freq[]`/`_target[]`). A data grant (SNDCP 0x54, L3Harris 0xA0/0xAC) writes the display
+    frequency only, from a MAC whose CRC passed (`p25p2_vpdu_update_data_playback_if_match()`): its data channel is no
+    voice call's, and a data grant to a radio whose ID equals an active talkgroup's must not give that call it. The Phase 2 writer fills both slots' `p25_vc_freq[]`, so the
     conventional publication (`p25_sm_conventional_frequency()`) and the ESS epoch read the pair instead
     (`p25_conventional_grant_frequency()`), and a call takes it only when it has that target: a second talkgroup on
     the carrier, or an ESS epoch that names none, takes none and its row falls back to the tuned frequency.
@@ -14484,6 +14491,44 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   live displays follow the mark too: outside IDAS, whose area keeps its own label, the terminal's NXDN line prints
   `RAN: --` and the Qt site sheet shows no RAN for a stand-in, which there is DCR's 7 (`ui_render_nxdn_site_line()`,
   `MetricsModel::fillNxdnSite()`).
+- NXDN LICH 0x48 (`nxdn_frame.c`: `nxdn_frame_resolve_lich48()`; `nxdn_deperm.c`: `nxdn_lich48_resolve()`). NXDN TS 1-A
+  Tables 5.2-1/5.2-2 define 0x48 as a conventional RDCH frame of UDCH structure carrying FACCH2, inbound (an SU's
+  TX_REL ending a data call, STAT_REQ, REM_CON_REQ, HEAD_DLY: TS 1-B 4.2-4.4, 8.2); DCR also sends it, with a SACCH2 and
+  two PICH/TCH halves in the same bits (from reporter samples only; ARIB STD-T98 is not at hand). The frame is read by
+  its checked content before anything of it is committed, with no effect from the probes: FACCH2 when its CRC-15
+  passes (with the hard-decision retry); else DCR when either PICH/TCH half passes its CRC-12; else FACCH2, whose
+  failure path then runs (the bound data call header dropped). The SACCH2's CRC-6 decides nothing (noise passes it one
+  time in 64), so a DCR frame whose two PICH/TCH halves both fail is read as a failed FACCH2 frame: a documented limit.
+  A FACCH2 reading breaks the ordinary SACCH superframe being assembled (`nxdn_sacch_break_superframe()`): a
+  standalone FACCH2 frame carries no SACCH segment, so segments on either side of it are no one message. The decodes
+  are kept in storage of `nxdn_frame()`'s own (`nxdn_lich48_probe`, outside the per-frame context initialisation,
+  written only by the reading) and the reading's channels commit them, so no field is decoded twice. A 0x48 frame whose
+  FACCH2 passes costs what a 0x49 frame does; any other also decodes the SACCH2 and both PICH/TCH halves, the DCR
+  reading and a noisy frame no check passes alike. A Viterbi decode starts from the path costs the decode before it
+  left (`CNXDNConvolution_start()`), so the reading decodes as each frame kind does: the FACCH2 as a FACCH2 frame; the
+  DCR channels as the DCR route decodes them (SACCH2, then each PICH/TCH half, each from the costs the one before
+  left) from the costs the frame began with (`CNXDNConvolution_save()` / `_restore()`), so the failed FACCH2 probe
+  steers none of them; and the reading that wins leaves its own decodes' costs (a FACCH2 reading, failed or not, those
+  of the FACCH2 decode). The banner prints after the reading ("JPN DCR" only for DCR, NXDN48 only; a frame dropped
+  before it is read prints the plain NXDN banner).
+- NXDN DCR SACCH2 superframe messages (`nxdn_handle_sacch2()`, `nxdn_dcr_note_part()` in `nxdn_data_call.c`). A
+  multi-part message assembles in the packet data call buffer and completes only from parts 3, 2, 1 and 0, each
+  passing its CRC-6, in that order, each read one frame after the part before (`dsd_state::symbolcnt` at its commit,
+  within the frame confirmation's slip, `nxdn_confirm.h`) on the same stream timeline and carrier
+  (`symbol_clock_epoch`, `symbol_clock_input`, `carrier_seq`); the count held and where the last part was read are kept
+  in the NXDN data call extension (`nxdn_dcr_message_complete()`). A failed part, a part out of order or a restarted
+  countdown drops the parts held (a new part 3 begins again). Any frame read between two parts (a conventional one, a
+  data block, a 0x48 frame read as FACCH2, a frame dropped at its LICH) breaks the sequence by its spacing alone, and
+  so does a gap, a rewound replay (the epoch moves while the count runs on), a stream flush, an input switch or a
+  carrier boundary; frames that are not DCR SACCH2 frames do no DCR work. Known limit (issue #998, across
+  protocols): a frame read across a looping replay's rewind (a timeline change inside the frame, which moves neither the
+  carrier count nor the input-interruption flag) is decoded as received, its own checks deciding. A single-frame
+  SACCH2 message (stored where a multi-part message's first part goes) is no part and drops them, and so does anything
+  that clears the packet data call buffer (`nxdn_data_call_clear_assembly()`: a data call header, a data call reset,
+  the CAC failure reset). The
+  ordinary SACCH superframe's segments are not touched: a frame may carry a SACCH segment and a FACCH1 data header
+  together. Under `-T` an inbound LICH is rejected before any of this. The 7-bit parity special case of
+  0x08/0x46/0x48/0x4A stays.
 - NXDN call identity without a decoded ID. A DCR call (SACCH2 SB0 call traffic, `nxdn_update_sacch2_identity_state()`)
   names no party this decoder reads: kind VOICE, numeric target and source 0, never a made-up group, which would land in
   history and feed talkgroup policy (issue #903). It publishes the text identity "JPN DCR"
@@ -14571,6 +14616,14 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   channel, else the text, as they name a bare number. The GPS data notice (`nxdn_gps_publish()`, core) and position
   fixes carry no prefix text. `nxdn_typed_full_id()` is for producers that key identity, not policy, by the full
   address.
+- NXDN packet data calls (`nxdn_element.c`: `nxdn_dcall_prepare()`, `nxdn_dcall_data()`). The DCALL (0x09) and
+  SDCALL_REQ (0x38) headers keep their Block Count field as received in `data_header_blocks[0]`: the packet's blocks
+  less one (NXDN TS 1-A Table 6.5-15), so 0 is a one-block packet and a reset leaves 0. Block Number and Packet Frame
+  Number count down to 0 on the last block (Tables 6.5-16/17), so block b is assembled at slot (field - b) of the
+  block size the user data's channel gives (UDCH 20 octets, 18 on Type-D; UPCH 14; FACCH1 8), and a Block Number above
+  the field is refused. The Pad Octet Count is the last block's and may not exceed one block (Table 6.5-15). The
+  Message CRC32 ends the user octets; a packet that passes it reads its format only from those octets, so a short one
+  never reports a CRC octet as user data.
 - NXDN site identity (`nxdn_element.c`). `NXDN_Elements_Content_decode()` is handed buffers of every channel's size,
   down to the 26 elements of a non-superframe SACCH whose 6-bit CRC passes noise one time in 64, so each parser checks
   the length it was given before reading (`nxdn_element_has_bits()`: SRV_INFO 72, 80 on Type-D; VCALL/TX_REL/DISC 64;
@@ -16582,7 +16635,14 @@ Private per-protocol modules worth knowing about:
   a new epoch or a new crypto classification; a message that omits the field (0 or absent) leaves the field and its
   flag as they are; a message naming a different value replaces the field and its flag takes that message's verdict;
   a new call epoch, a release or a reset clears all three. A failed check never sets a flag, and a field inherited
-  from an earlier assignment keeps that assignment's flag. Every site that sets or confirms identity applies it
+  from an earlier assignment keeps that assignment's flag. A grant with no flag set (a Phase 2 MAC `-F` let through, a
+  link control only a soft-decision retry recovered) is still followed, but the state machine resolves its channel
+  through `process_channel_to_freq_unlearned()` (`p25_grant_prepare_route()`), so its own lookup teaches the channel
+  map no row. That covers the state machine's lookup only: a handler that resolved the channel before handing the grant
+  on (a Phase 2 voice grant under `-F`, `p25p2_vpdu_iter_block_04()`) may have learned the row already. The data
+  grants' handlers (SNDCP 0x54, L3Harris 0xA0/0xAC) resolve a failed MAC's channel unlearned too, so an unchecked data
+  grant teaches no row end to end, and they publish their activity row and, with trunking off, the playback frequency
+  only from a MAC whose CRC passed. Every site that sets or confirms identity applies it
   through `p25_sm_identity_claim` (only the fields the message itself named): new grants (`p25_grant_store_slot_context`,
   a new assignment), duplicate grants (`p25_grant_duplicate_apply_identity()` → `p25_slot_apply_identity_claim()`: a
   repeat matched on the same carrier, slot and talkgroup that names another talker, or one matched on an FDMA carrier

@@ -101,6 +101,14 @@ typedef struct {
     int foreign;
     /* The frame reads the Type-D (IDAS) address layout (nxdn_frame_classify(), dsd_state::nxdn_frame_type_d). */
     int type_d;
+    /* A 0x48 LICH whose reading (conventional FACCH2 or DCR) its content has not settled yet (nxdn_lich48_resolve()):
+       the DCR profile it holds until then prints no DCR banner. */
+    int lich48_unresolved;
+    /* A 0x48 frame whose reading ran (nxdn_frame_resolve_lich48()): its channels commit the decodes kept in lich48. */
+    int lich48_probed;
+    /* Where a 0x48 frame's reading keeps its decodes: storage of nxdn_frame()'s own, outside this context so the
+       per-frame initialisation does not clear it; only the reading writes it (nxdn_lich48_resolve()). */
+    nxdn_lich48_probe* lich48;
 
     uint8_t lich_rf;
     uint8_t direction;
@@ -342,6 +350,7 @@ nxdn_apply_lich_profile(dsd_state* state, nxdn_frame_ctx* ctx) {
     }
     if (profile != NULL) {
         nxdn_take_lich_profile(ctx, profile);
+        ctx->lich48_unresolved = ctx->lich == 0x48U;
         return 1;
     }
 
@@ -404,11 +413,11 @@ nxdn_print_sync_banner(const dsd_opts* opts, const dsd_state* state, const nxdn_
         nxdn_print_idas_sync_banner(opts, state);
         return;
     }
-    if (ctx->sacch2) {
+    if (ctx->sacch2 && !ctx->lich48_unresolved) {
         nxdn_print_dcr_sync_banner(opts, state);
         return;
     }
-    if (ctx->voice || ctx->facch || ctx->sacch || ctx->facch2 || ctx->udch || ctx->cac) {
+    if (ctx->voice || ctx->facch || ctx->sacch || ctx->facch2 || ctx->udch || ctx->cac || ctx->lich48_unresolved) {
         nxdn_print_normal_sync_banner(opts, state);
     }
 }
@@ -730,6 +739,31 @@ nxdn_facch1_checked(const nxdn_facch1_decode* facch1) {
     return facch1->crc == facch1->check;
 }
 
+/* The profile of a 0x48 frame its content read as the conventional FACCH2: as 0x49, the outbound value. */
+static const nxdn_lich_profile k_nxdn_lich48_facch2_profile = {0x48, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+/* Settle a 0x48 frame's reading (nxdn_lich48_resolve()) before anything of it is committed: its FACCH2 or its DCR
+   channels, never both, and nothing of the probes acts. */
+static void
+nxdn_frame_resolve_lich48(nxdn_frame_ctx* ctx) {
+    if (!ctx->lich48_unresolved || ctx->lich48 == NULL) {
+        return;
+    }
+    const nxdn_lich48_fields fields = {
+        .facch2_bits = ctx->facch2_bits,
+        .facch2_reliab = ctx->facch2_reliab,
+        .sacch2_bits = ctx->sacch_bits,
+        .sacch2_reliab = ctx->sacch_reliab,
+        .tch_bits = {ctx->facch_bits_a, ctx->facch_bits_b},
+        .tch_reliab = {ctx->facch_reliab_a, ctx->facch_reliab_b},
+    };
+    ctx->lich48_unresolved = 0;
+    ctx->lich48_probed = 1;
+    if (nxdn_lich48_resolve(&fields, ctx->lich48) == NXDN_LICH48_FACCH2) {
+        nxdn_take_lich_profile(ctx, &k_nxdn_lich48_facch2_profile);
+    }
+}
+
 /*
  * Classify the frame once, before anything of it is committed (issue #903), from its LICH, the carrier's fresh Type-D
  * evidence and its own checked messages:
@@ -745,9 +779,12 @@ nxdn_facch1_checked(const nxdn_facch1_decode* facch1) {
  *   the Type-D reading fails), or when the carrier's Type-D evidence is fresh (dsd_nxdn_type_d_layout_fresh()). A
  *   shared value with none of these, as a composite channel's frames give on late entry, keeps the Type-C layout's
  *   full IDs.
+ * - A 0x48 LICH, conventional FACCH2 by the standard and DCR by observation, is read by which of the two passes its
+ *   check (nxdn_frame_resolve_lich48()).
  */
 static void
 nxdn_frame_classify(const dsd_opts* opts, const dsd_state* state, nxdn_frame_ctx* ctx) {
+    nxdn_frame_resolve_lich48(ctx);
     const nxdn_lich_profile* composite = ctx->scch ? nxdn_composite_lich_profile(ctx->lich) : NULL;
     const int says_type_c = nxdn_facch1_says_type_c(&ctx->facch1[0]) || nxdn_facch1_says_type_c(&ctx->facch1[1]);
     if (composite != NULL && says_type_c) {
@@ -796,14 +833,37 @@ nxdn_decode_facch2_channels(dsd_opts* opts, dsd_state* state, const nxdn_frame_c
     if (ctx->udch) {
         nxdn_deperm_facch2_udch_soft(opts, state, (uint8_t*)ctx->facch2_bits, (uint8_t*)ctx->facch2_reliab, 0);
     }
-    if (ctx->facch2) {
+    if (ctx->facch2 && ctx->lich48_probed) {
+        /* The decode the 0x48 reading ran (nxdn_lich48_resolve()), committed as it is. A standalone FACCH2 frame
+           carries no SACCH segment, so the ordinary superframe being assembled breaks here: segments on either side
+           of it are no one message. */
+        nxdn_sacch_break_superframe(state);
+        const nxdn_facch2_decode* const facch2 = &ctx->lich48->facch2;
+        nxdn_handle_facch2_udch(opts, state, facch2->trellis, facch2->m_data, facch2->crc, facch2->check, 1);
+    } else if (ctx->facch2) {
         nxdn_deperm_facch2_udch_soft(opts, state, (uint8_t*)ctx->facch2_bits, (uint8_t*)ctx->facch2_reliab, 1);
+    }
+}
+
+/* A 0x48 frame read as DCR: its SACCH2 and its two PICH/TCH halves, from the decodes the reading ran
+   (nxdn_lich48_resolve()). */
+static void
+nxdn_commit_lich48_dcr(const dsd_opts* opts, dsd_state* state, const nxdn_frame_ctx* ctx) {
+    const nxdn_field_decode* const sacch2 = &ctx->lich48->sacch2;
+    nxdn_handle_sacch2(opts, state, sacch2->trellis, sacch2->m_data, sacch2->crc, sacch2->check);
+    for (int half = 0; half < 2 && !nxdn_frame_left_carrier(ctx); half++) {
+        const nxdn_facch1_decode* const tch = &ctx->lich48->tch[half];
+        nxdn_handle_pich_tch(opts, state, tch->trellis, tch->m_data, tch->crc, tch->check, ctx->lich);
     }
 }
 
 static void
 // cppcheck-suppress constParameterCallback -- one step of the nxdn_channel_step table, which shares one signature.
 nxdn_decode_sacch2_channels(dsd_opts* opts, dsd_state* state, const nxdn_frame_ctx* ctx) {
+    if (ctx->sacch2 && ctx->lich48_probed) {
+        nxdn_commit_lich48_dcr(opts, state, ctx);
+        return;
+    }
     if (ctx->sacch2) {
         nxdn_deperm_sacch2_soft(opts, state, (uint8_t*)ctx->sacch_bits, (uint8_t*)ctx->sacch_reliab);
     }
@@ -1055,6 +1115,8 @@ nxdn_frame_read_signalling(const dsd_opts* opts, const dsd_state* state, nxdn_fr
 int
 nxdn_frame(dsd_opts* opts, dsd_state* state) {
     nxdn_frame_ctx ctx;
+    /* A 0x48 frame's decodes (nxdn_frame_ctx::lich48), written only when the frame's reading runs. */
+    nxdn_lich48_probe lich48;
     /* Declared out here so every goto END path below carries the "proved nothing" answer:
      * those bail before the frame body is read, so there is no CRC of this frame's own to
      * report however much the transmission has proved before now (#445). */
@@ -1066,6 +1128,7 @@ nxdn_frame(dsd_opts* opts, dsd_state* state) {
     nxdn_note_fsw_anchor(state);
     nxdn_frame_ctx_init(&ctx);
     ctx.result = &result;
+    ctx.lich48 = &lich48;
     const uint32_t carrier_seq = state->carrier_seq;
     const uint32_t frame_symbol = (uint32_t)state->symbolcnt;
     nxdn_collect_lich(opts, state, &ctx);

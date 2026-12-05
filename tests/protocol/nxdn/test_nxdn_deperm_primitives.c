@@ -20,6 +20,7 @@
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/protocol/nxdn/nxdn.h>
 #include <dsd-neo/protocol/nxdn/nxdn_const.h>
+#include <dsd-neo/protocol/nxdn/nxdn_convolution.h>
 #include <dsd-neo/protocol/nxdn/nxdn_deperm.h>
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -586,6 +587,7 @@ dcr_sb0(const dsd_opts* opts, dsd_state* state) {
     uint8_t trellis[32];
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
 }
 
@@ -759,6 +761,7 @@ test_sacch2_state_update(void) {
     rc |= expect_int("sacch2-unconfirmed-enc-lockout", state.dmr_encL, 0);
 
     nxdn_confirm_begin_frame(&state);
+    state.symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(&opts, &state, trellis, m_data, 0x2AU, 0x2AU);
     rc |= expect_u8_at("sacch2-good-message-type", 0U, state.nxdn_dcr_sf_message_type, 0x01U);
     rc |= expect_u8_at("sacch2-good-segcrc", 2U, state.nxdn_sacch_frame_segcrc[2], 0U);
@@ -897,6 +900,7 @@ test_ran_after_dcr_stand_in_is_an_access_code(void) {
     make_sacch2_trellis(sacch2, 1U, 2U, 0x01U);
     nxdn_handle_sacch2(&opts, &state, sacch2, sacch2_m_data, 0x2AU, 0x2AU);
     nxdn_confirm_begin_frame(&state);
+    state.symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(&opts, &state, sacch2, sacch2_m_data, 0x2AU, 0x2AU);
     rc |= expect_int("dcr-stand-in-written", (int)state.nxdn_last_ran, 7);
     rc |= expect_nxdn_access_code("dcr-stand-in-no-access-code", &state, 0, 0U);
@@ -970,7 +974,7 @@ test_cac_crc_failure_reset(void) {
     rc |= expect_int("cac-reset-symbolcnt", (int)state.symbolcnt, 0);
     rc |= expect_int("cac-reset-offset", state.offset, 0);
     rc |= expect_int("cac-reset-dibit-pointer", (int)(state.dibit_buf_p - state.dibit_buf), 200);
-    rc |= expect_int("cac-reset-data-blocks", state.data_header_blocks[0], 1);
+    rc |= expect_int("cac-reset-data-blocks", state.data_header_blocks[0], 0);
     rc |= expect_int("cac-reset-data-padding", state.data_header_padding[0], 0);
     rc |= expect_int("cac-reset-data-format", state.data_header_format[0], 0);
     rc |= expect_int("cac-reset-data-valid", state.data_header_valid[0], 0);
@@ -1164,6 +1168,387 @@ test_facch1_crc_gates_element_decode(void) {
     nxdn_deperm_facch_soft(&opts, &state, bits, reliab, 1U);
     rc |= expect_u8_at("facch1-bad-crc-skips-elements", 0U, state.NxdnElementsContent.MessageType, 0x22U);
     rc |= expect_int("facch1-bad-crc-unconfirmed", nxdn_confirm_is_confirmed(&state), 0);
+    return rc;
+}
+
+/* The rate-1/2 K=5 encoder of make_facch1_soft_bits(), over @p n input bits into 2n coded bits. */
+static void
+conv_encode(const uint8_t* in, size_t n, uint8_t* coded) {
+    static const uint8_t PARITY[32] = {0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0,
+                                       1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1};
+    unsigned int reg = 0U;
+    for (size_t i = 0U; i < n; i++) {
+        reg = ((reg << 1U) | in[i]) & 0x1FU;
+        coded[2U * i] = PARITY[reg & 0x19U];
+        coded[(2U * i) + 1U] = PARITY[reg & 0x17U];
+    }
+}
+
+/* The 348 soft bits of a FACCH2 field carrying @p trellis's first 184 bits: CRC-15, 4 tail bits, the encoder, the
+   12-of-14 puncture nxdn_depuncture_12_group_rel() reverses, then PERM_12_29. */
+static void
+make_facch2_soft_bits(uint8_t bits[348], const uint8_t trellis184[184], int corrupt_crc) {
+    uint8_t in[203];
+    uint8_t coded[406];
+    uint8_t deperm[348];
+    DSD_MEMSET(in, 0, sizeof(in));
+    DSD_MEMCPY(in, trellis184, 184U);
+    uint16_t crc = crc15(in, 184);
+    if (corrupt_crc) {
+        crc ^= 1U;
+    }
+    write_bits_msb(in, 184U, 15U, crc);
+    conv_encode(in, sizeof(in), coded);
+    static const uint8_t map[14] = {0, 1, 2, 0xFFU, 3, 4, 5, 6, 7, 8, 9, 0xFFU, 10, 11};
+    for (size_t group = 0U; group < 29U; group++) {
+        for (size_t i = 0U; i < 14U; i++) {
+            if (map[i] != 0xFFU) {
+                deperm[(group * 12U) + map[i]] = coded[(group * 14U) + i];
+            }
+        }
+    }
+    for (size_t i = 0U; i < 348U; i++) {
+        bits[i] = deperm[PERM_12_29[i]];
+    }
+}
+
+/* One 0x48 frame's open fields, each encoded with a passing or failing check. */
+typedef struct {
+    uint8_t facch2[348];
+    uint8_t sacch2[60];
+    uint8_t tch[2][144];
+    uint8_t reliab[348];
+} lich48_frame;
+
+static void
+make_lich48_frame(lich48_frame* f, int facch2_ok, int tch_a_ok, int tch_b_ok) {
+    uint8_t facch2[208];
+    uint8_t tch[80];
+    make_facch2_trellis(facch2, 0U, 0x15U, 0x08U); /* TX_REL, RAN 21 */
+    make_facch2_soft_bits(f->facch2, facch2, !facch2_ok);
+    DSD_MEMSET(tch, 0, sizeof(tch));
+    write_bits_msb(tch, 0U, 8U, 0xA5U);
+    make_facch1_soft_bits(f->tch[0], tch, !tch_a_ok);
+    make_facch1_soft_bits(f->tch[1], tch, !tch_b_ok);
+    DSD_MEMSET(f->sacch2, 0, sizeof(f->sacch2)); /* decides nothing */
+    DSD_MEMSET(f->reliab, 255, sizeof(f->reliab));
+}
+
+static nxdn_lich48_probe g_lich48_probe;
+
+static nxdn_lich48_reading
+resolve_lich48_frame(const lich48_frame* f) {
+    const nxdn_lich48_fields fields = {
+        .facch2_bits = f->facch2,
+        .facch2_reliab = f->reliab,
+        .sacch2_bits = f->sacch2,
+        .sacch2_reliab = f->reliab,
+        .tch_bits = {f->tch[0], f->tch[1]},
+        .tch_reliab = {f->reliab, f->reliab},
+    };
+    return nxdn_lich48_resolve(&fields, &g_lich48_probe);
+}
+
+/* LICH 0x48 is a conventional inbound FACCH2 (NXDN TS 1-A Tables 5.2-1/5.2-2) and, by observation, a DCR frame: the
+   real decoders read it by what passes its check, FACCH2's CRC-15 first, then either PICH/TCH half's CRC-12; with
+   neither, FACCH2 (the standard's reading). The DCR SACCH2 decides nothing. (NXDN_LICH48_FRAMES reads frames through
+   nxdn_frame(), where a reading's commits act.) */
+static int
+test_lich48_reading_by_checked_content(void) {
+    static lich48_frame f;
+
+    static const struct {
+        const char* tag;
+        int facch2, tch_a, tch_b;
+        nxdn_lich48_reading want;
+    } cases[] = {
+        {"facch2", 1, 0, 0, NXDN_LICH48_FACCH2}, {"facch2-and-dcr-both-pass", 1, 1, 1, NXDN_LICH48_FACCH2},
+        {"tch-a", 0, 1, 0, NXDN_LICH48_DCR},     {"tch-b", 0, 0, 1, NXDN_LICH48_DCR},
+        {"none", 0, 0, 0, NXDN_LICH48_FACCH2},
+    };
+
+    int rc = 0;
+    for (size_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        make_lich48_frame(&f, cases[i].facch2, cases[i].tch_a, cases[i].tch_b);
+        char label[96];
+        DSD_SNPRINTF(label, sizeof label, "lich48-%s", cases[i].tag);
+        rc |= expect_int(label, (int)resolve_lich48_frame(&f), (int)cases[i].want);
+    }
+    return rc;
+}
+
+/* A 0x48 frame's 348 bits after the LICH (MSB first): its FACCH2 fails its CRC-15, and its first PICH/TCH half (bits
+   60-203) passes its CRC-12 when its DCR channels decode as a DCR frame decodes them from a fresh decoder (SACCH2,
+   bits 0-59, then each half, each from the path costs the one before left), but not decoded on its own from there. */
+static const char k_lich48_overlap_field_hex[] =
+    "860104272194c110ed46d19bb5ffbcd1e873b89317e4ba0ebc9c0206030180406000080c0e04018040c0701";
+
+static void
+hex_to_bits(const char* hex, uint8_t* bits, size_t nbits) {
+    for (size_t i = 0U; i < nbits; i++) {
+        const char c = hex[i / 4U];
+        const unsigned nibble = (c >= '0' && c <= '9') ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10);
+        bits[i] = (uint8_t)((nibble >> (3U - (i % 4U))) & 1U);
+    }
+}
+
+static int
+same_facch1_decode(const nxdn_facch1_decode* a, const nxdn_facch1_decode* b) {
+    return a->crc == b->crc && a->check == b->check && memcmp(a->trellis, b->trellis, sizeof(a->trellis)) == 0;
+}
+
+static int
+same_costs(const CNXDNConvolution_costs* a, const CNXDNConvolution_costs* b) {
+    return memcmp(a->metrics, b->metrics, sizeof(a->metrics)) == 0;
+}
+
+/* A Viterbi decode starts from the path costs the decode before it left (CNXDNConvolution_start()). The 0x48 reading
+   decodes a DCR frame's channels exactly as the DCR route does, from the costs the frame began with: the failed FACCH2
+   probe before them steers none of them, and a DCR reading leaves the costs its last half left. The field shows why the
+   order matters: its first half passes its CRC-12 decoded as the DCR route decodes it, and fails decoded alone. */
+static int
+test_lich48_dcr_probe_decodes_as_the_dcr_route(void) {
+    uint8_t field[348];
+    uint8_t reliab[348];
+    hex_to_bits(k_lich48_overlap_field_hex, field, sizeof(field));
+    DSD_MEMSET(reliab, 255, sizeof(reliab));
+    const nxdn_lich48_fields fields = {
+        .facch2_bits = field,
+        .facch2_reliab = reliab,
+        .sacch2_bits = field,
+        .sacch2_reliab = reliab,
+        .tch_bits = {&field[60], &field[204]},
+        .tch_reliab = {&reliab[60], &reliab[204]},
+    };
+    int rc = 0;
+    /* The DCR route's decodes, in its order, from a fresh decoder. */
+    CNXDNConvolution_init();
+    const nxdn_field_decode route_sacch2 = nxdn_sacch_decode_soft(field, reliab);
+    const nxdn_facch1_decode route_a = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
+    const nxdn_facch1_decode route_b = nxdn_facch1_decode_soft(&field[204], &reliab[204]);
+    CNXDNConvolution_costs route_costs;
+    CNXDNConvolution_save(&route_costs);
+    rc |= expect_u16("lich48-route-tch-a-check", route_a.crc, route_a.check);
+
+    /* Out of that order, from the same fresh decoder but without the SACCH2 before it, the half is lost. */
+    CNXDNConvolution_init();
+    const nxdn_facch1_decode out_of_order = nxdn_facch1_decode_soft(&field[60], &reliab[60]);
+    rc |= expect_int("lich48-out-of-order-tch-a-fails", out_of_order.crc == out_of_order.check, 0);
+
+    CNXDNConvolution_init();
+    rc |= expect_int("lich48-overlap-reads-dcr", (int)nxdn_lich48_resolve(&fields, &g_lich48_probe),
+                     (int)NXDN_LICH48_DCR);
+    rc |= expect_int("lich48-overlap-facch2-probe-fails", g_lich48_probe.facch2.crc == g_lich48_probe.facch2.check, 0);
+    rc |= expect_int("lich48-overlap-sacch2-as-the-route",
+                     g_lich48_probe.sacch2.crc == route_sacch2.crc && g_lich48_probe.sacch2.check == route_sacch2.check
+                         && memcmp(g_lich48_probe.sacch2.trellis, route_sacch2.trellis, sizeof(route_sacch2.trellis))
+                                == 0,
+                     1);
+    rc |= expect_int("lich48-overlap-tch-a-as-the-route", same_facch1_decode(&g_lich48_probe.tch[0], &route_a), 1);
+    rc |= expect_int("lich48-overlap-tch-b-as-the-route", same_facch1_decode(&g_lich48_probe.tch[1], &route_b), 1);
+    CNXDNConvolution_costs left;
+    CNXDNConvolution_save(&left);
+    rc |= expect_int("lich48-overlap-leaves-the-route-costs", same_costs(&left, &route_costs), 1);
+    return rc;
+}
+
+/* A 0x48 frame no check passes reads as a failed FACCH2 and leaves the path costs a standalone failing FACCH2 decode
+   leaves from the same start: the DCR channels it probed after the FACCH2 steer no later decode. */
+static int
+test_lich48_failed_reading_leaves_the_facch2_costs(void) {
+    static lich48_frame f;
+    make_lich48_frame(&f, 0, 0, 0);
+    CNXDNConvolution_init();
+    nxdn_facch2_decode facch2;
+    nxdn_facch2_udch_decode_soft(f.facch2, f.reliab, &facch2);
+    CNXDNConvolution_costs standalone;
+    CNXDNConvolution_save(&standalone);
+    int rc = expect_int("lich48-failed-facch2-fails", facch2.crc == facch2.check, 0);
+    CNXDNConvolution_init();
+    rc |= expect_int("lich48-failed-reads-facch2", (int)resolve_lich48_frame(&f), (int)NXDN_LICH48_FACCH2);
+    CNXDNConvolution_costs left;
+    CNXDNConvolution_save(&left);
+    rc |= expect_int("lich48-failed-leaves-the-facch2-costs", same_costs(&left, &standalone), 1);
+    return rc;
+}
+
+/* What comes between the parts of a DCR SACCH2 superframe message (test_dcr_superframe_interruptions()). */
+enum {
+    DCR_GAP_NONE = 0,
+    DCR_GAP_DATA_HEADER = 1,  /* an NXDN data call header clears the packet data buffer the message assembles in */
+    DCR_GAP_CAC_RESET = 2,    /* the eleventh failed CAC in a row resets the decoder, the packet data buffer included */
+    DCR_GAP_SINGLE = 3,       /* a checked single-frame SACCH2 message in place of part 2 */
+    DCR_GAP_FAILED_PART = 4,  /* part 2 fails its CRC-6 */
+    DCR_GAP_RESTART = 5,      /* after parts 3, 2 and 1, part 0 was missed: the next message's parts 3 and 1 */
+    DCR_GAP_OUT_OF_ORDER = 6, /* parts 1 and 2 in each other's places */
+    DCR_GAP_LOST_FRAME = 7,   /* a frame between parts 1 and 0, any frame: part 0 comes two frames after part 1 */
+    DCR_GAP_REWIND = 8,       /* the stream timeline moved (a looped replay's rewind) at the normal frame spacing */
+    DCR_GAP_CARRIER = 9,      /* a carrier boundary between parts 1 and 0 */
+};
+
+static void
+dcr_sacch2_part(const dsd_opts* opts, dsd_state* state, uint8_t sf_fb, uint8_t sf_num, int checked) {
+    static const uint8_t m_data[5] = {0};
+    uint8_t trellis[32];
+    make_sacch2_trellis(trellis, sf_fb, sf_num, 0x01U);
+    if (sf_num == 3U || sf_fb != 0U) {
+        trellis[8] = 0U; /* the message's cipher field (its first two bits): Scrambler */
+        trellis[9] = 1U;
+    }
+    nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
+    nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, checked ? 0x2AU : 0x2BU);
+}
+
+/* Parts 3, 2 and 1 of a DCR SACCH2 superframe message, with what @p gap puts among them. */
+static void
+dcr_sacch2_parts_before_the_last(dsd_opts* opts, dsd_state* state, int gap) {
+    dcr_sacch2_part(opts, state, 0U, 3U, 1);
+    if (gap == DCR_GAP_OUT_OF_ORDER) {
+        dcr_sacch2_part(opts, state, 0U, 1U, 1);
+        dcr_sacch2_part(opts, state, 0U, 2U, 1);
+        return;
+    }
+    if (gap == DCR_GAP_SINGLE) {
+        dcr_sacch2_part(opts, state, 1U, 2U, 1);
+    } else {
+        dcr_sacch2_part(opts, state, 0U, 2U, gap != DCR_GAP_FAILED_PART);
+    }
+    dcr_sacch2_part(opts, state, 0U, 1U, 1);
+    if (gap == DCR_GAP_RESTART) {
+        dcr_sacch2_part(opts, state, 0U, 3U, 1);
+        dcr_sacch2_part(opts, state, 0U, 1U, 1);
+    } else if (gap == DCR_GAP_DATA_HEADER) {
+        uint8_t elements[96];
+        DSD_MEMSET(elements, 0, sizeof(elements));
+        write_bits_msb(elements, 2U, 6U, 0x09U); /* DCALL header */
+        NXDN_Elements_Content_decode(opts, state, elements, sizeof(elements));
+    } else if (gap == DCR_GAP_CAC_RESET) {
+        static const uint8_t cac_m_data[22] = {0};
+        uint8_t cac[176];
+        DSD_MEMSET(cac, 0, sizeof(cac));
+        for (int n = 0; n < 11; n++) {
+            nxdn_handle_cac(opts, state, cac, cac_m_data, 1U);
+        }
+        state->synctype = DSD_SYNC_NXDN_POS;
+        state->carrier = 1;
+    } else if (gap == DCR_GAP_LOST_FRAME) {
+        state->symbolcnt += 192U;
+    } else if (gap == DCR_GAP_REWIND) {
+        state->symbol_clock_epoch++;
+    } else if (gap == DCR_GAP_CARRIER) {
+        state->carrier_seq++;
+    }
+}
+
+/* The DCR SACCH2 superframe assembles its message in the packet data buffer, from parts 3, 2, 1 and 0, and completes
+   only from those four, each checked, in that order, each read one frame after the one before on one stream timeline
+   and carrier. A data call header or a CAC reset among them clears that buffer, a single-frame message among them
+   overwrites it (and is no part), a failed part, a restarted countdown and parts out of order break the sequence, and
+   so does any frame read between two parts (by its spacing alone), a rewound replay at the normal spacing and a
+   carrier boundary: the final part completes nothing. Uninterrupted, it completes. */
+static int
+test_dcr_superframe_interruptions(void) {
+    static Event_History_I histories[2];
+
+    static const struct {
+        int gap;
+        const char* tag;
+    } cases[] = {
+        {DCR_GAP_NONE, "dcr-superframe-completes"},
+        {DCR_GAP_DATA_HEADER, "dcr-superframe-broken-by-header"},
+        {DCR_GAP_CAC_RESET, "dcr-superframe-broken-by-cac-reset"},
+        {DCR_GAP_SINGLE, "dcr-superframe-broken-by-single-frame"},
+        {DCR_GAP_FAILED_PART, "dcr-superframe-broken-by-a-failed-part"},
+        {DCR_GAP_RESTART, "dcr-superframe-broken-by-a-restart"},
+        {DCR_GAP_OUT_OF_ORDER, "dcr-superframe-broken-by-parts-out-of-order"},
+        {DCR_GAP_LOST_FRAME, "dcr-superframe-broken-by-a-frame-between"},
+        {DCR_GAP_REWIND, "dcr-superframe-broken-by-a-rewind"},
+        {DCR_GAP_CARRIER, "dcr-superframe-broken-by-a-carrier-boundary"},
+    };
+
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (alloc_fixture(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const int gap = cases[i].gap;
+        init_sacch2_state(state, histories);
+        dcr_sb0(opts, state);
+        dcr_sb0(opts, state);
+        dcr_sacch2_parts_before_the_last(opts, state, gap);
+        /* A completed message prints its user code and cipher (nxdn_print_sacch2_complete_message()) and publishes
+           them; the last part alone completes nothing. */
+        char out[2048];
+        dsd_test_capture_stderr cap;
+        if (dsd_test_capture_stderr_begin(&cap, "dsdneo_dcr_superframe") != 0) {
+            rc = 1;
+            break;
+        }
+        dcr_sacch2_part(opts, state, 0U, 0U, 1);
+        if (dsd_test_capture_stderr_end(&cap) != 0 || dsd_test_capture_stderr_read(&cap, out, sizeof(out)) != 0) {
+            rc = 1;
+            break;
+        }
+        rc |= expect_int(cases[i].tag, strstr(out, "UC: ") != NULL, gap == DCR_GAP_NONE);
+        dsd_call_snapshot call;
+        (void)dsd_call_state_get(state, 0U, &call);
+        char label[96];
+        DSD_SNPRINTF(label, sizeof label, "%s-cipher", cases[i].tag);
+        /* The single-frame message is a complete message of its own, which names its cipher. */
+        if (gap != DCR_GAP_CAC_RESET && gap != DCR_GAP_SINGLE) {
+            rc |= expect_int(label, call.enc_received != 0U, gap == DCR_GAP_NONE);
+        }
+        dsd_state_ext_free_all(state);
+    }
+    free_fixture(opts, state);
+    return rc;
+}
+
+/* An ordinary SACCH superframe is not the DCR SACCH2's: a data call header between its segments (a frame carries a
+   superframe SACCH segment and a FACCH1 together) clears the packet data buffer and the DCR parts, never the SACCH
+   segments, so the four segments still assemble and their message decodes. */
+static int
+test_data_header_keeps_the_sacch_superframe(void) {
+    static Event_History_I histories[2];
+    static const uint8_t m_data[5] = {0};
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (alloc_fixture(&opts, &state) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    for (int header = 0; header <= 1; header++) {
+        init_sacch2_state(state, histories);
+        state->nxdn_sacch_non_superframe = 0;
+        state->nxdn_part_of_frame = 0;
+        state->NxdnElementsContent.MessageType = 0x22U;
+        /* Segments of structure 3, 2, 1, 0 (parts 0-3); the message type IDLE (0x10) at element bits 2-7. */
+        for (int part = 0; part < 4; part++) {
+            uint8_t trellis[32];
+            DSD_MEMSET(trellis, 0, sizeof(trellis));
+            write_bits_msb(trellis, 0U, 2U, (uint32_t)(3 - part));
+            write_bits_msb(trellis, 2U, 6U, 0x15U);
+            if (part == 0) {
+                write_bits_msb(trellis, 10U, 6U, 0x10U);
+            }
+            nxdn_confirm_begin_frame(state);
+            (void)nxdn_handle_sacch(opts, state, trellis, m_data, 0x2AU, 0x2AU);
+            if (header && part == 1) {
+                uint8_t elements[96];
+                DSD_MEMSET(elements, 0, sizeof(elements));
+                write_bits_msb(elements, 2U, 6U, 0x38U); /* SDCALL_REQ header, carried by the same frame's FACCH1 */
+                NXDN_Elements_Content_decode(opts, state, elements, sizeof(elements));
+                state->NxdnElementsContent.MessageType = 0x22U;
+            }
+        }
+        rc |= expect_u8_at(header ? "sacch-sf-after-data-header-assembles" : "sacch-sf-assembles", 0U,
+                           state->NxdnElementsContent.MessageType, 0x10U);
+        dsd_state_ext_free_all(state);
+    }
+    free_fixture(opts, state);
     return rc;
 }
 
@@ -2014,6 +2399,7 @@ establish_scrambled_dcr_call(dsd_opts* opts, dsd_state* state, Event_History_I* 
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     for (int i = 0; i < 3; i++) {
         nxdn_confirm_begin_frame(state);
+        state->symbolcnt += 192U; /* the next frame */
         nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     }
     state->last_vc_sync_time = dsd_decode_time(); /* the carrier's voice is live */
@@ -2216,6 +2602,7 @@ test_no_other_cipher_is_published_on_a_dcr_call(void) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     dsd_call_snapshot call;
     rc |= expect_int("dcr-other-cipher-dcr-call", dsd_call_state_get(state, 0U, &call), 1);
@@ -2278,6 +2665,7 @@ test_dcr_epoch_withdraws_party_less_vcall_crypto(void) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     rc |= expect_int("unnamed-epoch-dcr-call", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_int("unnamed-epoch-dcr-same-epoch", call.epoch == unnamed, 1);
@@ -2293,6 +2681,7 @@ test_dcr_epoch_withdraws_party_less_vcall_crypto(void) {
     /* Two more SB0s establish the scrambler; then one clear VCALL naming no party. */
     for (int i = 0; i < 2; i++) {
         nxdn_confirm_begin_frame(state);
+        state->symbolcnt += 192U; /* the next frame */
         nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     }
     rc |= expect_int("unnamed-epoch-dcr-scrambler", (int)state->nxdn_cipher_type, 1);
@@ -2341,6 +2730,7 @@ test_dcr_key_is_reported_as_the_working_key(void) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     dsd_call_snapshot call;
     (void)dsd_call_state_get(state, 0U, &call);
@@ -2554,6 +2944,7 @@ dcr_end_leaves_the_cipher_to_the_hysteresis(uint8_t end_cipher) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     dsd_call_snapshot call;
     rc |= expect_int("dcr-end-dcr-call", dsd_call_state_get(state, 0U, &call), 1);
@@ -2562,6 +2953,7 @@ dcr_end_leaves_the_cipher_to_the_hysteresis(uint8_t end_cipher) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x1EU); /* End */
     write_bits_msb(trellis, 8U, 2U, end_cipher);
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     rc |= expect_int("dcr-end-call", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_int("dcr-end-call-ended", call.phase != DSD_CALL_PHASE_ACTIVE, 1);
@@ -2658,6 +3050,7 @@ test_dcr_publication_carries_no_preceding_iv(void) {
     for (uint8_t sf_num = 4U; sf_num-- > 0U;) {
         make_sacch2_trellis(trellis, 0U, sf_num, 0x01U); /* part 4 - sf_num of a four-part Call, clear */
         nxdn_confirm_begin_frame(state);
+        state->symbolcnt += 192U; /* the next frame */
         nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     }
     rc |= expect_int("dcr-no-iv-call", dsd_call_state_get(state, 0U, &call), 1);
@@ -3182,6 +3575,7 @@ test_dcr_identification_withdraws_inherited_crypto(void) {
             write_bits_msb(trellis, 8U, 2U, 0x01U);      // cipher: scrambler
         }
         nxdn_confirm_begin_frame(state);
+        state->symbolcnt += 192U; /* the next frame */
         nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
         const char* tag = reserved ? "dcr-reserved" : "dcr-first-segment";
         char sub[96];
@@ -3237,6 +3631,7 @@ test_dcr_audio_follows_the_applied_cipher(void) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     (void)dsd_call_state_get(state, 0U, &call);
     rc |= expect_str("dcr-audio-text", call.target_text, "JPN DCR");
@@ -3382,6 +3777,7 @@ test_dcr_identification_withdraws_inherited_class_and_service(void) {
     uint8_t trellis[32];
     make_sacch2_trellis(trellis, 0U, 3U, 0x01U); /* the first of a four-part Call */
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     rc |= expect_int("dcr-takeover-call", dsd_call_state_get(state, 0U, &call), 1);
     rc |= expect_int("dcr-takeover-same-epoch", call.epoch == unnamed, 1);
@@ -3425,6 +3821,7 @@ test_reacquired_dcr_call_keeps_its_crypto(void) {
     uint8_t trellis[32];
     make_sacch2_trellis(trellis, 0U, 3U, 0x01U); /* the first of a four-part Call */
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     dsd_call_snapshot call;
     rc |= expect_int("reacquired-dcr-call", dsd_call_state_get(state, 0U, &call), 1);
@@ -3473,6 +3870,7 @@ test_dcr_key_availability_follows_the_applied_cipher(void) {
     make_sacch2_trellis(trellis, 1U, 0U, 0x01U);
     write_bits_msb(trellis, 8U, 2U, 0x01U); // cipher: scrambler
     nxdn_confirm_begin_frame(state);
+    state->symbolcnt += 192U; /* the next frame */
     nxdn_handle_sacch2(opts, state, trellis, m_data, 0x2AU, 0x2AU);
     dsd_call_snapshot call;
     (void)dsd_call_state_get(state, 0U, &call);
@@ -3546,6 +3944,11 @@ main(void) {
     rc |= test_dcr_identification_withdraws_inherited_class_and_service();
     rc |= test_reacquired_dcr_call_keeps_its_crypto();
     rc |= test_dcr_key_availability_follows_the_applied_cipher();
+    rc |= test_lich48_reading_by_checked_content();
+    rc |= test_lich48_dcr_probe_decodes_as_the_dcr_route();
+    rc |= test_lich48_failed_reading_leaves_the_facch2_costs();
+    rc |= test_dcr_superframe_interruptions();
+    rc |= test_data_header_keeps_the_sacch_superframe();
 
     if (rc == 0) {
         printf("NXDN_DEPERM_PRIMITIVES: OK\n");

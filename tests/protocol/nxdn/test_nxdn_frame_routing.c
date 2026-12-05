@@ -145,6 +145,18 @@ static unsigned long long g_stub_facch_loads_key;
 static int g_stub_sacch2_resets_register;
 /* Whether the FACCH1 decoder read the Type-D layout (dsd_state::nxdn_frame_type_d). */
 static int g_facch_type_d;
+/* What the 0x48 reading's checks say (nxdn_lich48_resolve(); the real one is tested in NXDN_DEPERM_PRIMITIVES), and
+   how often a frame asked. */
+static nxdn_lich48_reading g_stub_lich48;
+/* The commits of the decodes a 0x48 reading kept (nxdn_frame.c commits them instead of decoding the fields again). */
+static int g_facch2_commits;
+static int g_sacch2_commits;
+static int g_pich_tch_commits;
+static int g_lich48_resolve_calls;
+/* Where the last reading kept its decodes, and whether each commit handed on exactly those (its trellis, CRC and
+   check), not a decode of its own. */
+static const nxdn_lich48_probe* g_lich48_probe;
+static int g_commits_from_other_decodes;
 
 static dsd_trunk_tune_result
 stub_tune_to_freq(dsd_opts* opts, dsd_state* state, long int freq, int ted_sps, uint64_t request_id) {
@@ -202,6 +214,13 @@ reset_state(void) {
     g_stub_facch_loads_key = 0ULL;
     g_stub_sacch2_resets_register = 0;
     g_facch_type_d = -1;
+    g_stub_lich48 = NXDN_LICH48_FACCH2;
+    g_lich48_resolve_calls = 0;
+    g_facch2_commits = 0;
+    g_sacch2_commits = 0;
+    g_pich_tch_commits = 0;
+    g_lich48_probe = NULL;
+    g_commits_from_other_decodes = 0;
     DSD_MEMSET(g_dibit_stream, 0, sizeof(g_dibit_stream));
     DSD_MEMSET(g_dibit_reliab_stream, 255, sizeof(g_dibit_reliab_stream));
     g_dibit_stream_pos = 0U;
@@ -500,6 +519,67 @@ nxdn_handle_facch3_udch2_soft(dsd_opts* opts, dsd_state* state, const struct nxd
     }
 }
 
+nxdn_lich48_reading
+nxdn_lich48_resolve(const nxdn_lich48_fields* fields, nxdn_lich48_probe* probe) {
+    (void)fields;
+    g_lich48_resolve_calls++;
+    g_lich48_probe = probe;
+    DSD_MEMSET(probe, 0, sizeof(*probe));
+    /* Decodes the commits can be told by: a CRC and check of their own, unlike any a field decode gives here. */
+    probe->facch2.crc = 0x1234U;
+    probe->facch2.check = 0x5678U;
+    probe->sacch2.crc = 0x11U;
+    probe->sacch2.check = 0x22U;
+    for (int half = 0; half < 2; half++) {
+        probe->tch[half].crc = (uint16_t)(0x0A0U + (unsigned)half);
+        probe->tch[half].check = (uint16_t)(0x0B0U + (unsigned)half);
+    }
+    return g_stub_lich48;
+}
+
+void
+nxdn_handle_facch2_udch(dsd_opts* opts, dsd_state* state, const uint8_t* trellis_buf, const uint8_t* m_data,
+                        uint16_t crc, uint16_t check, uint8_t type) {
+    (void)opts;
+    (void)state;
+    if (type == 1U) {
+        g_facch2_commits++;
+        const nxdn_facch2_decode* const kept = g_lich48_probe != NULL ? &g_lich48_probe->facch2 : NULL;
+        if (kept == NULL || trellis_buf != kept->trellis || m_data != kept->m_data || crc != kept->crc
+            || check != kept->check) {
+            g_commits_from_other_decodes++;
+        }
+    }
+}
+
+void
+nxdn_handle_sacch2(const dsd_opts* opts, dsd_state* state, const uint8_t* trellis_buf, const uint8_t* m_data,
+                   uint8_t crc, uint8_t check) {
+    (void)opts;
+    (void)state;
+    g_sacch2_commits++;
+    const nxdn_field_decode* const kept = g_lich48_probe != NULL ? &g_lich48_probe->sacch2 : NULL;
+    if (kept == NULL || trellis_buf != kept->trellis || m_data != kept->m_data || crc != kept->crc
+        || check != kept->check) {
+        g_commits_from_other_decodes++;
+    }
+}
+
+void
+nxdn_handle_pich_tch(const dsd_opts* opts, dsd_state* state, const uint8_t* trellis_buf, const uint8_t* m_data,
+                     uint16_t crc, uint16_t check, uint8_t lich) {
+    (void)opts;
+    (void)state;
+    (void)lich;
+    /* The halves in order, each the one the reading kept. */
+    const int half = g_pich_tch_commits++;
+    const nxdn_facch1_decode* const kept = g_lich48_probe != NULL && half < 2 ? &g_lich48_probe->tch[half] : NULL;
+    if (kept == NULL || trellis_buf != kept->trellis || m_data != kept->m_data || crc != kept->crc
+        || check != kept->check) {
+        g_commits_from_other_decodes++;
+    }
+}
+
 void
 nxdn_deperm_sacch2_soft(const dsd_opts* opts, dsd_state* state, uint8_t bits[60], const uint8_t reliab[60]) {
     (void)opts;
@@ -625,9 +705,79 @@ test_control_channel_routes_and_reliability(void) {
     rc |= expect_int("sacch2 route", g_sacch2_calls, 1);
     rc |= expect_int("pich single route", g_pich_tch_calls, 1);
     reset_state();
+    g_stub_lich48 = NXDN_LICH48_DCR;
     rc |= expect_int("sacch2-pich both accepted", route_frame(0x48U), 1);
-    rc |= expect_int("pich both routes", g_pich_tch_calls, 2);
+    rc |= expect_int("sacch2 dcr route", g_sacch2_commits, 1);
+    rc |= expect_int("pich both routes", g_pich_tch_commits, 2);
+    rc |= expect_int("dcr 0x48 no facch2", g_facch2_calls + g_facch2_commits, 0);
 
+    return rc;
+}
+
+/* LICH 0x48: conventional FACCH2 (NXDN TS 1-A Table 5.2-2) or DCR, read once per frame by its checked content
+   (nxdn_lich48_resolve()) before anything of it is committed: one reading's channels only, each committing the decode
+   the reading kept, its banner after the reading, on NXDN48 and NXDN96 alike. 0x49 asks nothing; an inbound value
+   under -T is rejected before. (DCR superframe continuity is the SACCH2 handler's, NXDN_DEPERM_PRIMITIVES and
+   NXDN_LICH48_FRAMES.) */
+static int
+test_lich48_reads_by_its_checked_content(void) {
+    int rc = 0;
+    for (int variant = 0; variant < 2; variant++) {
+        const dsd_nxdn_variant v = variant ? DSD_NXDN_VARIANT_96 : DSD_NXDN_VARIANT_48;
+        const char* banner = variant ? "NXDN96 " : "NXDN48 ";
+
+        reset_state();
+        g_active_nxdn_variant = v;
+        DSD_MEMSET(g_state.nxdn_sacch_frame_segcrc, 0, sizeof(g_state.nxdn_sacch_frame_segcrc)); /* segments gathered */
+        g_stub_lich48 = NXDN_LICH48_FACCH2;
+        rc |= expect_int("0x48 facch2 accepted", route_frame(0x48U), 1);
+        rc |= expect_int("0x48 facch2 asked once", g_lich48_resolve_calls, 1);
+        /* The FACCH2 the reading decoded is committed, not decoded again. */
+        rc |= expect_int("0x48 facch2 commits the reading's decode", g_facch2_commits, 1);
+        rc |= expect_int("0x48 facch2 commits what the reading kept", g_commits_from_other_decodes, 0);
+        rc |= expect_int("0x48 facch2 decodes no field again", g_facch2_calls, 0);
+        rc |= expect_int("0x48 facch2 no sacch2", g_sacch2_calls + g_sacch2_commits, 0);
+        rc |= expect_int("0x48 facch2 no pich", g_pich_tch_calls + g_pich_tch_commits, 0);
+        rc |= expect_string("0x48 facch2 banner", g_last_frame_type, banner);
+        /* A standalone FACCH2 frame carries no SACCH segment: the superframe being assembled breaks. */
+        rc |= expect_int("0x48 facch2 breaks the sacch superframe", g_state.nxdn_sacch_frame_segcrc[1], 1);
+
+        reset_state();
+        g_active_nxdn_variant = v;
+        g_stub_lich48 = NXDN_LICH48_DCR;
+        rc |= expect_int("0x48 dcr accepted", route_frame(0x48U), 1);
+        /* The SACCH2 and TCH halves the reading decoded are committed, not decoded again. */
+        rc |= expect_int("0x48 dcr route", g_sacch2_commits, 1);
+        rc |= expect_int("0x48 dcr pich", g_pich_tch_commits, 2);
+        rc |= expect_int("0x48 dcr commits what the reading kept", g_commits_from_other_decodes, 0);
+        rc |= expect_int("0x48 dcr decodes no field again", g_sacch2_calls + g_pich_tch_calls, 0);
+        rc |= expect_int("0x48 dcr no facch2", g_facch2_calls + g_facch2_commits, 0);
+        if (v == DSD_NXDN_VARIANT_48) {
+            rc |= expect_string("0x48 dcr banner", g_last_frame_type, "JPN DCR");
+        }
+
+        reset_state();
+        g_active_nxdn_variant = v;
+        rc |= expect_int("0x49 accepted", route_frame(0x49U), 1);
+        rc |= expect_int("0x49 asks nothing", g_lich48_resolve_calls, 0);
+        rc |= expect_int("0x49 facch2 route", g_facch2_calls, 1);
+    }
+
+    reset_state();
+    g_opts.trunk_enable = 1;
+    g_stub_lich48 = NXDN_LICH48_DCR;
+    rc |= expect_int("0x48 inbound rejected under -T", route_frame(0x48U), 0);
+    rc |= expect_int("0x48 inbound asks nothing", g_lich48_resolve_calls, 0);
+
+    /* A frame the carrier boundary cut is dropped unread: its 0x48 is no DCR frame, so no DCR banner. */
+    reset_state();
+    g_active_nxdn_variant = DSD_NXDN_VARIANT_48;
+    g_boundary_at = 20U;
+    g_stub_lich48 = NXDN_LICH48_DCR;
+    prepare_frame_stream(0x48U, 0);
+    nxdn_frame(&g_opts, &g_state);
+    rc |= expect_int("cut 0x48 asks nothing", g_lich48_resolve_calls, 0);
+    rc |= expect_string("cut 0x48 banner", g_last_frame_type, "NXDN48 ");
     return rc;
 }
 
@@ -1751,6 +1901,7 @@ main(void) {
     /* Decode time, in whole seconds past the stamps the cases seed (1000 s). */
     dsd_decode_clock_use_test(1042000000000ULL);
     rc |= test_control_channel_routes_and_reliability();
+    rc |= test_lich48_reads_by_its_checked_content();
     rc |= test_bad_frame_and_filter_gates();
     rc |= test_public_frame_entry_lich_collection();
     rc |= test_lfsr_and_scanner_state();
