@@ -1261,7 +1261,7 @@ chip_i2c(const struct tb_control_request* rq, unsigned char* data) {
     if (rq->bm_request_type & LIBUSB_ENDPOINT_IN) {
         for (int i = 0; i < rq->w_length; ++i) {
             const int at = g_chip.plain_reads ? g_chip.pointer + i : i;
-            const uint8_t value = at >= 0 && at < kTunerRegs ? g_chip.tuner[at] : 0;
+            const uint8_t value = at < kTunerRegs ? g_chip.tuner[at] : 0; // at is never negative
             data[i] = g_chip.plain_reads ? value : bit_reversed(value);
         }
         return rq->w_length;
