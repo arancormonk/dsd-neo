@@ -1262,11 +1262,13 @@ nxdn_dcall_apply_decryption(const dsd_opts* opts, dsd_state* state, const struct
         char key_text[17];
         DSD_FPRINTF(stderr, " Key: %s;",
                     dsd_secret_format_hex(key_text, sizeof key_text, opts->show_keys, key, 16U, 0));
+        /* TS 1-D 5.3.2.1 e-iv to e-vi: the first OFB output only re-initializes the input block; the plaintext is
+           XORed from the second output on. */
         const int nblocks = (ctx->total_bytes + 7) / 8;
-        uint8_t ks_bytes[NXDN_DCALL_MAX_BYTES];
+        uint8_t ks_bytes[NXDN_DCALL_MAX_BYTES + 8];
         DSD_MEMSET(ks_bytes, 0, sizeof(ks_bytes));
-        des_ofb_keystream_output(state->payload_mi, key, ks_bytes, nblocks);
-        DSD_UNPACK_ARRAY_TO_BITS(ks_bytes, ks, (size_t)nblocks * 8U);
+        des_ofb_keystream_output(state->payload_mi, key, ks_bytes, nblocks + 1);
+        dsd_unpack_bytes_to_bits(ks_bytes + 8, sizeof(ks_bytes) - 8U, ks, sizeof(ks), (size_t)nblocks * 8U);
     } else if (state->payload_algid == 3 && aes_key_loaded == 1) {
         if (state->payload_mi != 0ULL) {
             nxdn_lfsr128_expand_iv_from_mi64((uint64_t)state->payload_mi, state->aes_ivR);
@@ -1274,11 +1276,12 @@ nxdn_dcall_apply_decryption(const dsd_opts* opts, dsd_state* state, const struct
         char key_text[65];
         DSD_FPRINTF(stderr, " Key: %s;",
                     dsd_secret_format_byte_hex(key_text, sizeof key_text, opts->show_keys, aes_key, sizeof(aes_key)));
+        /* The same first-output discard (TS 1-D 5.3.3.1). */
         const int nblocks = (ctx->total_bytes + 15) / 16;
-        uint8_t ks_bytes[NXDN_DCALL_MAX_BYTES];
+        uint8_t ks_bytes[NXDN_DCALL_MAX_BYTES + 16];
         DSD_MEMSET(ks_bytes, 0, sizeof(ks_bytes));
-        aes_ofb_keystream_output(state->aes_ivR, aes_key, ks_bytes, DSD_AES_KEY_256, nblocks);
-        DSD_UNPACK_ARRAY_TO_BITS(ks_bytes, ks, (size_t)nblocks * 16U);
+        aes_ofb_keystream_output(state->aes_ivR, aes_key, ks_bytes, DSD_AES_KEY_256, nblocks + 1);
+        dsd_unpack_bytes_to_bits(ks_bytes + 16, sizeof(ks_bytes) - 16U, ks, sizeof(ks), (size_t)nblocks * 16U);
     }
 
     for (int i = 0; i < ctx->total_bits; i++) {

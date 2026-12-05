@@ -438,10 +438,12 @@ write_data_payload_frame(uint8_t* bits, uint8_t message_type, uint8_t pf_num, ui
     }
 }
 
+/* Encrypt @p plain with the stub keystream from byte @p skip on: an NXDN data call's DES/AES OFB keystream starts at
+   the second output block (TS 1-D 5.3.2.1 e-iv to e-vi), so the decoder skips one block (8 or 16 bytes). */
 static void
-xor_payload(uint8_t* out, const uint8_t* plain, size_t len, uint8_t (*ks_byte)(size_t)) {
+xor_payload(uint8_t* out, const uint8_t* plain, size_t len, size_t skip, uint8_t (*ks_byte)(size_t)) {
     for (size_t i = 0U; i < len; i++) {
-        out[i] = (uint8_t)(plain[i] ^ ks_byte(i));
+        out[i] = (uint8_t)(plain[i] ^ ks_byte(skip + i));
     }
 }
 
@@ -1606,7 +1608,7 @@ test_sdcall_des_data_decrypts_and_resets(void) {
     NXDN_Elements_Content_decode(opts, state, header_bits, sizeof(header_bits));
     state->data_header_format[0] = 3U;
 
-    xor_payload(encrypted, plain, sizeof(encrypted), des_stub_byte);
+    xor_payload(encrypted, plain, sizeof(encrypted), 8U, des_stub_byte);
     write_data_payload_frame(first_bits, 0x39U, 1U, 1U, encrypted, 8U);
     write_data_payload_frame(final_bits, 0x39U, 0U, 0U, encrypted + 8U, 8U);
     NXDN_Elements_Content_decode(opts, state, first_bits, sizeof(first_bits));
@@ -1616,7 +1618,7 @@ test_sdcall_des_data_decrypts_and_resets(void) {
     rc |= expect_int("sdcall-des-calls", g_des_calls, 1);
     rc |= expect_u64("sdcall-des-mi", (uint64_t)g_des_mi, 0ULL);
     rc |= expect_u64("sdcall-des-key", (uint64_t)g_des_key, des_key);
-    rc |= expect_int("sdcall-des-len", g_des_len, 2);
+    rc |= expect_int("sdcall-des-len", g_des_len, 3); /* two blocks of 16 octets, after the one discarded */
     rc |= expect_string("sdcall-des-event", dsd_event_staged_text(state, 0), "Unknown Data Call Format: 1234;");
     rc |= expect_string("sdcall-des-watchdog", g_datacall_event, "DATA CALL SRC: 4660; TGT: 17767;");
     rc |= expect_int("sdcall-des-src", (int)g_datacall_src, 0x1234);
@@ -2008,7 +2010,7 @@ test_dcall_aes_data_decrypts_with_manual_key_and_iv(void) {
     NXDN_Elements_Content_decode(opts, state, header_bits, sizeof(header_bits));
     state->data_header_format[0] = 3U;
 
-    xor_payload(encrypted, plain, sizeof(encrypted), aes_stub_byte);
+    xor_payload(encrypted, plain, sizeof(encrypted), 16U, aes_stub_byte);
     write_data_payload_frame(first_bits, 0x0BU, 1U, 1U, encrypted, 8U);
     write_data_payload_frame(final_bits, 0x0BU, 0U, 0U, encrypted + 8U, 8U);
     NXDN_Elements_Content_decode(opts, state, first_bits, sizeof(first_bits));
@@ -2027,7 +2029,7 @@ test_dcall_aes_data_decrypts_with_manual_key_and_iv(void) {
     int rc = 0;
     rc |= expect_int("dcall-aes-calls", g_aes_calls, 1);
     rc |= expect_int("dcall-aes-key-size", g_aes_key_size, DSD_AES_KEY_256);
-    rc |= expect_int("dcall-aes-blocks", g_aes_blocks, 1);
+    rc |= expect_int("dcall-aes-blocks", g_aes_blocks, 2); /* one block of 16 octets, after the one discarded */
     rc |= expect_bytes("dcall-aes-key", g_aes_key, expected_key, sizeof(expected_key));
     rc |= expect_contains("dcall-aes-reveal-full-key", output,
                           "Key: 0102030405060708111213141516171821222324252627280000000000000000;");
