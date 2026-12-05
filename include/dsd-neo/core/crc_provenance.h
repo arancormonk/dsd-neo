@@ -10,8 +10,10 @@
  * `dsd_state::event_crc_invalid`, `dsd_state::data_header_crc_invalid`, `dsd_call_snapshot::crc_invalid` and
  * `Event_History::crc_invalid` hold these bits. Zero means no check is known to have failed or been bypassed; it is
  * not a verification guarantee for every protocol. Any non-zero value means the content is not verified, which is
- * what every gate tests (location files, strict-mode publication). Only renderers tell the bits apart, and a failure
- * outranks RAS: a transmission that carries both renders as a failure.
+ * what every gate tests (location files, strict-mode publication). One gate tells the bits apart: an MNIS LRRP
+ * report whose own CRC32 matched has its position admitted, anonymous, only when its data headers' verdict and its
+ * packet's scope are exactly DSD_CRC_RAS_UNVERIFIED (dmr_block.c, discussion #980). Otherwise only renderers tell them
+ * apart, and a failure outranks RAS: a transmission that carries both renders as a failure.
  *
  * The bits accumulate. A writer ORs its bits in and never clears another writer's, so a failure later in a RAS
  * transmission escalates it rather than replacing it.
@@ -35,7 +37,9 @@ enum {
     DSD_CRC_FAILED = 0x01U,
     /**
      * The standard CRC could not be verified because `-F` accepted the DMR burst as Motorola RAS. RAS systems alter
-     * the check on purpose, so this is not evidence of corruption, but nothing vouches for the content either.
+     * the check on purpose, so this is not evidence of corruption, but nothing vouches for the content either: no
+     * position comes from it, except an MNIS LRRP report whose own CRC32 matched behind RAS-accepted data headers,
+     * which is admitted anonymous (dmr_block.c, discussion #980).
      * Rendered `[RAS]`, with the row's ordinary severity. The received identity notes nothing on it, except the
      * Capacity Max marker (see <dsd-neo/core/received_identity.h>).
      */

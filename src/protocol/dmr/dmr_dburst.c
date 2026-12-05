@@ -840,7 +840,6 @@ static void
 dmr_dburst_handle_usbd(dmr_data_burst_ctx* ctx) {
     int b;
     int k2;
-    int i2;
     uint8_t tail4 = 0;
     uint8_t pl_bytes[11];
 
@@ -860,11 +859,15 @@ dmr_dburst_handle_usbd(dmr_data_burst_ctx* ctx) {
         tail4 = (uint8_t)((tail4 << 1) | (ctx->dmr_pdu_bits[4 + 88 + k2] & 1));
     }
 
-    DSD_FPRINTF(stderr, " - Payload: ");
-    for (i2 = 0; i2 < 11; i2++) {
-        DSD_FPRINTF(stderr, "[%02X]", pl_bytes[i2]);
+    // The raw payload can hold a position (a LIP report) and is printed before its CRC gate, so like every raw dump it
+    // prints only with -Z.
+    if (ctx->opts->payload == 1) {
+        DSD_FPRINTF(stderr, " - Payload: ");
+        for (int i2 = 0; i2 < 11; i2++) {
+            DSD_FPRINTF(stderr, "[%02X]", pl_bytes[i2]);
+        }
+        DSD_FPRINTF(stderr, "[%1X]", tail4 & 0xF);
     }
-    DSD_FPRINTF(stderr, "[%1X]", tail4 & 0xF);
 
     // Strict CRC publishes no failed DMR data, the same gate dmr_block.c applies; -F decodes it marked.
     const int crc_rejected =
@@ -938,6 +941,7 @@ dmr_dburst_dispatch_by_type(dmr_data_burst_ctx* ctx) {
             // Its scan activity evidence waits for the MBC it heads (dmr_block_type2_dispatch()).
             ctx->state->dmr_mbc_header_proven[ctx->slot] = (uint8_t)dmr_dburst_proves_content(ctx);
             ctx->state->data_header_crc_invalid[ctx->slot] = ctx->crc_flags;
+            ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0U; // it is no MNIS packet's header
             // An MBC header begins no data packet: a data block after it binds to no data header (issue #800).
             DSD_MEMSET(&ctx->state->dmr_data_origin[ctx->slot & 1U], 0, sizeof(ctx->state->dmr_data_origin[0]));
             dmr_block_assembler(ctx->opts, ctx->state, ctx->dmr_pdu, ctx->pdu_len, ctx->databurst, 2);

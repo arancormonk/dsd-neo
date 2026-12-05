@@ -544,6 +544,7 @@ static void
 dmr_dheader_reset_irrecoverable(dsd_state* state, uint8_t slot) {
     state->data_header_valid[slot] = 0;
     state->data_header_crc_invalid[slot] = 0;
+    state->dmr_mnis_header_seq[slot & 1U] = 0;
     DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "%s", "");
     state->data_p_head[slot] = 0;
     state->data_conf_data[slot] = 0;
@@ -630,6 +631,61 @@ dmr_dheader_set_armed(dsd_state* state, uint8_t slot, const dmr_dheader_fields* 
     }
 }
 
+/* A slot's next burst is one TDMA frame (two 144-symbol bursts) after its last (TS 102 361-1 §4.2). The grid's slips
+   move a burst by a few symbols either way; a burst missed in between moves it a whole frame. */
+#define DMR_SLOT_NEXT_BURST_SYMBOLS 288U
+#define DMR_SLOT_POSITION_TOLERANCE 12U
+
+/* 1 when the current burst is the slot's next one after the burst taken at @p clock, on the same carrier (@p carrier)
+   and symbol timeline (@p epoch): no burst, decoded or not, was on the slot in between. */
+static int
+dmr_block_is_slot_next_burst(const dsd_state* state, uint64_t clock, uint32_t epoch, uint32_t carrier) {
+    if (epoch != state->symbol_clock_epoch || carrier != state->carrier_seq) {
+        return 0;
+    }
+    const uint64_t since = state->symbol_clock - clock;
+    return since >= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS - DMR_SLOT_POSITION_TOLERANCE)
+           && since <= (uint64_t)(DMR_SLOT_NEXT_BURST_SYMBOLS + DMR_SLOT_POSITION_TOLERANCE);
+}
+
+/* Sets the slot's MNIS header sequence to @p value, taken at this burst (dsd_state::dmr_mnis_clock). */
+static void
+dmr_mnis_seq_set(dsd_state* state, uint8_t slot, uint8_t value) {
+    const uint8_t idx = slot & 1U;
+    state->dmr_mnis_header_seq[idx] = value;
+    state->dmr_mnis_clock[idx] = state->symbol_clock;
+    state->dmr_mnis_epoch[idx] = state->symbol_clock_epoch;
+    state->dmr_mnis_carrier[idx] = state->carrier_seq;
+}
+
+/* Whether the current burst is the slot's next one after the MNIS sequence's last burst. */
+static int
+dmr_mnis_seq_is_next_burst(const dsd_state* state, uint8_t slot) {
+    const uint8_t idx = slot & 1U;
+    return dmr_block_is_slot_next_burst(state, state->dmr_mnis_clock[idx], state->dmr_mnis_epoch[idx],
+                                        state->dmr_mnis_carrier[idx]);
+}
+
+/* The MNIS header sequence after this header (dsd_state::dmr_mnis_header_seq): an armed, unconfirmed standard header
+   (DPF 2) with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) starts it; exactly one Motorola MNIS extension
+   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it as the slot's next burst, before any data block
+   (dmr_block_assembler() ends it at a block, and keeps it only while each block is the slot's next burst); any other
+   header ends it, a second extension included. The bursts of one packet are consecutive on its slot, so any other
+   burst there, decoded or missed, voice or signalling, breaks the sequence by its position. This is the sequence of the
+   captured MNIS LRRP packets (lwvmobile/dsd-fme#283). */
+static void
+dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
+    const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
+    const int armed = state->data_header_valid[slot] == 1U;
+    if (f->dpf != 15) {
+        dmr_mnis_seq_set(state, slot, (uint8_t)(armed && f->dpf == 2 && f->sap == 9));
+        return;
+    }
+    const int completes =
+        seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10 && dmr_mnis_seq_is_next_burst(state, slot);
+    dmr_mnis_seq_set(state, slot, completes ? 2U : 0U);
+}
+
 void
 dmr_dheader(dsd_opts* opts, dsd_state* state, uint8_t dheader[], uint8_t dheader_bits[], uint32_t CRCCorrect,
             uint32_t IrrecoverableErrors) {
@@ -672,7 +728,9 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
         state->dmr_lrrp_source[slot] = f.source;
         state->dmr_lrrp_target[slot] = f.target;
         state->dmr_data_target_is_group[slot] = (uint8_t)(f.gi == 1);
-        state->dmr_data_checked_group[slot] = (uint8_t)(f.gi == 1);
+        // The qualifier is a checked one only when this header's own check passed (a RAS or failed header under -F
+        // says nothing a position may rely on).
+        state->dmr_data_checked_group[slot] = (uint8_t)(crc_flags == 0U && f.gi == 1);
         // The assembly's first fragment: where a position report it carries was heard (spec 2.3 step 3), and the
         // burst its blocks must share (dmr_data_header_binds()).
         dsd_position_origin_capture(opts, state, &state->dmr_data_origin[slot & 1U]);
@@ -702,6 +760,7 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     dmr_dheader_handle_by_format(opts, state, dheader, dheader_bits, slot, &f);
     dmr_dheader_sanitize_blocks(state, slot);
     dmr_dheader_set_armed(state, slot, &f);
+    dmr_dheader_note_mnis_seq(state, slot, &f);
     if (f.dpf != 1 && f.dpf != 15) {
         DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Data Call - %s TGT: %d SRC: %d ",
                      f.sap_string, f.target, f.source);
@@ -1164,6 +1223,11 @@ typedef struct {
     /* Type 1: the end (exclusive) of the octets the packet CRC32 covers in dmr_pdu_sf (dmr_block_type1_update_crc()),
        0 when none was computed. No payload decoder reads past it (issue #800, fail closed). */
     uint16_t crc_end;
+    /* Type 1: the CRC32 was computed over Motorola's compressed MNIS span (dmr_block_type1_update_crc()). */
+    uint8_t mnis_span;
+    /* Type 1: the packet is the one case whose LRRP position is admitted, anonymous, although a header of it was
+       RAS-accepted (dmr_block_type1_ras_header_exception(), discussion #980). */
+    uint8_t ras_header_exception;
     uint8_t dmr_pdu_sf_bits[8 * 24 * 129];
     uint8_t mbc_crc_good[2];
 } dmr_block_assembler_ctx;
@@ -1282,6 +1346,7 @@ dmr_block_type1_update_crc(dmr_block_assembler_ctx* ctx, uint16_t ctr) {
     // This proprietary span is corroborated by node-dmr-lib DataBlock.getBuffer() and the
     // untouched LRRP packet in lwvmobile/dsd-fme#283 (wire CRC 0FE81D14). ETSI does not define
     // MNIS syntax; applying the ordinary span here was the reason for the old blanket bypass.
+    ctx->mnis_span = (uint8_t)mnis;
     const uint16_t skip = mnis ? 3U : 0U;
     const uint16_t overhead = mnis ? 8U : 4U;
     if (ctr < overhead) {
@@ -1415,12 +1480,39 @@ dmr_block_type1_checked_len(const dmr_block_assembler_ctx* ctx, uint16_t start, 
     return (end > start) ? (uint16_t)(end - start) : 0U;
 }
 
+/* An MNIS LRRP report (service 0x11). Returns 1 when its position was admitted anonymous, so its notice must name no
+   radio either (discussion #980). */
+static uint8_t
+dmr_block_type1_mnis_lrrp(dmr_block_assembler_ctx* ctx, uint16_t len, uint32_t msrc, uint32_t mdst) {
+    const uint8_t pdu_crc_ok = (uint8_t)(ctx->state->event_crc_invalid[ctx->slot] == 0);
+    // A clean packet's checks cover everything; the RAS-header exception covers the position only, read under the
+    // strict layout, and never the header's radio IDs.
+    const dmr_lrrp_checks checks = {
+        .position_ok = (uint8_t)(pdu_crc_ok || ctx->ras_header_exception),
+        .source_ok = pdu_crc_ok,
+        .strict_layout = (uint8_t)(!pdu_crc_ok && ctx->ras_header_exception),
+    };
+    dsd_position_fix fix;
+    dsd_position_fix_init(&fix);
+    // A document too short to read leaves the slot string alone: start from none, so no earlier packet's summary (and
+    // the radio it named) reaches this notice.
+    ctx->state->dmr_lrrp_gps[ctx->slot][0] = '\0';
+    const int admitted =
+        dmr_lrrp_checked(ctx->opts, ctx->state, len, msrc, mdst, ctx->state->dmr_pdu_sf[ctx->slot] + 7, &checks, &fix);
+    if (ctx->state->dmr_lrrp_gps[ctx->slot][0] == '\0') {
+        DSD_SNPRINTF(ctx->state->dmr_lrrp_gps[ctx->slot], sizeof(ctx->state->dmr_lrrp_gps[ctx->slot]),
+                     "MNIS SRC: %u; DST: %u; ", msrc, mdst);
+    }
+    return (uint8_t)(admitted && (fix.flags & (uint16_t)DSD_POS_FLAG_SOURCE_UNVERIFIED) != 0U);
+}
+
 static void
 dmr_block_type1_handle_mnis_payload(dmr_block_assembler_ctx* ctx, uint16_t len, uint8_t mnis_type, uint32_t msrc,
                                     uint32_t mdst, uint16_t mnis_ip_id) {
+    // Whether the notice must name no radio: an LRRP position admitted anonymous (discussion #980).
+    uint8_t anonymous = 0U;
     if (mnis_type == 0x11) {
-        uint8_t pdu_crc_ok = (uint8_t)(ctx->state->event_crc_invalid[ctx->slot] == 0);
-        dmr_lrrp(ctx->opts, ctx->state, len, msrc, mdst, ctx->state->dmr_pdu_sf[ctx->slot] + 7, pdu_crc_ok);
+        anonymous = dmr_block_type1_mnis_lrrp(ctx, len, msrc, mdst);
     } else if (mnis_type == 0x33) {
         // ARS records are length prefixed; a fixed dump window would run past the record
         // into the block trailer and render it as random-looking text.
@@ -1461,11 +1553,18 @@ dmr_block_type1_handle_mnis_payload(dmr_block_assembler_ctx* ctx, uint16_t len, 
         notice[--notice_len] = '\0';
     }
     DSD_SNPRINTF(notice + notice_len, sizeof(notice) - notice_len, " IP ID: %04X;", mnis_ip_id);
+    // An anonymous report's notice names no radio either: its row, -J line and frame-log line carry the position only.
+    const uint64_t obs_source = anonymous ? 0U : (uint64_t)ctx->state->dmr_lrrp_source[ctx->slot];
+    const uint64_t obs_target = anonymous ? 0U : (uint64_t)ctx->state->dmr_lrrp_target[ctx->slot];
     const dsd_call_observation observation =
-        dsd_call_observation_data(ctx->state->lastsynctype, ctx->slot, (uint64_t)ctx->state->dmr_lrrp_source[ctx->slot],
-                                  (uint64_t)ctx->state->dmr_lrrp_target[ctx->slot]);
+        dsd_call_observation_data(ctx->state->lastsynctype, ctx->slot, obs_source, obs_target);
     (void)dsd_event_emit_data_notice_classified(ctx->opts, ctx->state, ctx->slot, &observation,
                                                 dmr_block_type1_mnis_event_category(mnis_type), notice);
+    // The terminal's slot line prints the slot string beside the label of the radio its call names: an anonymous
+    // position stays off it, in its notice alone.
+    if (anonymous) {
+        ctx->state->dmr_lrrp_gps[ctx->slot][0] = '\0';
+    }
 }
 
 static void
@@ -1589,6 +1688,22 @@ dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
     }
 }
 
+/* The one packet whose LRRP position is admitted although a header of it was RAS-accepted (discussion #980): a Motorola
+   MNIS packet opened by its two-header sequence (dsd_state::dmr_mnis_header_seq), unconfirmed (no block CRC-9 or
+   serial number in play), not encrypted, whose CRC32 matched over the MNIS span by the standard computation, and whose
+   only unverified checks are its headers' own RAS acceptances: the scope it was dispatched in (@p outer_scope) held
+   nothing. The headers' fields stay unverified, so the position is admitted anonymous (dmr_lrrp_checked()). */
+static uint8_t
+dmr_block_type1_ras_header_exception(const dmr_block_assembler_ctx* ctx, uint8_t crc_invalid, uint8_t outer_scope,
+                                     uint8_t enc_check) {
+    const dsd_state* state = ctx->state;
+    const uint8_t slot = ctx->slot;
+    return (uint8_t)(outer_scope == 0U && enc_check == 0U && ctx->crc_correct && ctx->mnis_span
+                     && state->data_conf_data[slot] == 0U && state->dmr_mnis_header_seq[slot & 1U] == 2U
+                     && state->data_header_crc_invalid[slot] == DSD_CRC_RAS_UNVERIFIED
+                     && crc_invalid == DSD_CRC_RAS_UNVERIFIED);
+}
+
 static void
 dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     const uint8_t crc_invalid =
@@ -1600,6 +1715,7 @@ dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     const uint8_t saved_crc_invalid = ctx->state->event_crc_invalid[ctx->slot];
     ctx->state->event_crc_invalid[ctx->slot] |= crc_invalid;
     uint8_t enc_check = dmr_block_type1_encryption_required(ctx);
+    ctx->ras_header_exception = dmr_block_type1_ras_header_exception(ctx, crc_invalid, saved_crc_invalid, enc_check);
     uint8_t decrypted_pdu = enc_check ? 0 : 1;
 
     if (enc_check) {
@@ -1642,6 +1758,7 @@ dmr_block_type1_clear_header_state(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_sap[ctx->slot] = 0;
     ctx->state->data_header_valid[ctx->slot] = 0;
     ctx->state->data_header_crc_invalid[ctx->slot] = 0;
+    ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0;
     ctx->state->data_conf_data[ctx->slot] = 0;
     ctx->state->data_block_poc[ctx->slot] = 0;
     ctx->state->data_header_dd_format[ctx->slot] = 0;
@@ -1653,6 +1770,13 @@ dmr_block_type1_clear_header_state(dmr_block_assembler_ctx* ctx) {
 static void
 dmr_block_assembler_handle_type1(dmr_block_assembler_ctx* ctx) {
     uint16_t ctr = 0;
+    // A data block before the MNIS extension ends the MNIS header sequence, and one that is not the slot's next burst
+    // after the packet's last ends it too (dmr_dheader_note_mnis_seq()).
+    const uint8_t mnis_seq = ctx->state->dmr_mnis_header_seq[ctx->slot & 1U];
+    if (mnis_seq != 0U) {
+        const int keeps = mnis_seq == 2U && dmr_mnis_seq_is_next_burst(ctx->state, ctx->slot);
+        dmr_mnis_seq_set(ctx->state, ctx->slot, keeps ? 2U : 0U);
+    }
     dmr_block_type1_append_bytes(ctx, &ctr);
     if (!dmr_block_type1_complete(ctx)) {
         return;
@@ -1904,6 +2028,7 @@ dmr_block_assembler_reset_type1(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_sap[ctx->slot] = 0;
     ctx->state->data_header_valid[ctx->slot] = 0;
     ctx->state->data_header_crc_invalid[ctx->slot] = 0;
+    ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0;
     ctx->state->data_conf_data[ctx->slot] = 0;
     ctx->state->data_p_head[ctx->slot] = 0;
     ctx->state->data_block_poc[ctx->slot] = 0;
@@ -1923,6 +2048,7 @@ dmr_block_assembler_reset_type2(dmr_block_assembler_ctx* ctx) {
     ctx->state->data_header_sap[ctx->slot] = 0;
     ctx->state->data_header_valid[ctx->slot] = 0;
     ctx->state->data_header_crc_invalid[ctx->slot] = 0;
+    ctx->state->dmr_mnis_header_seq[ctx->slot & 1U] = 0;
     ctx->state->data_conf_data[ctx->slot] = 0;
     ctx->state->data_p_head[ctx->slot] = 0;
     ctx->state->data_header_dd_format[ctx->slot] = 0;
@@ -1942,11 +2068,6 @@ dmr_block_assembler_finalize(dmr_block_assembler_ctx* ctx) {
     }
 }
 
-/* A slot's next burst is one TDMA frame (two 144-symbol bursts) after its last (TS 102 361-1 §4.2). The grid's slips
-   move a burst by a few symbols either way; a burst missed in between moves it a whole frame. */
-#define DMR_MBC_NEXT_BURST_SYMBOLS 288U
-#define DMR_MBC_POSITION_TOLERANCE 12U
-
 static void
 dmr_block_mbc_arm(dsd_state* state, uint8_t slot) {
     state->dmr_mbc_armed[slot] = 1;
@@ -1959,13 +2080,9 @@ dmr_block_mbc_arm(dsd_state* state, uint8_t slot) {
    symbol timeline. */
 static int
 dmr_block_mbc_is_next_burst(const dsd_state* state, uint8_t slot) {
-    if (!state->dmr_mbc_armed[slot] || state->dmr_mbc_epoch[slot] != state->symbol_clock_epoch
-        || state->dmr_mbc_carrier[slot] != state->carrier_seq) {
-        return 0;
-    }
-    const uint64_t since = state->symbol_clock - state->dmr_mbc_clock[slot];
-    return since >= (uint64_t)(DMR_MBC_NEXT_BURST_SYMBOLS - DMR_MBC_POSITION_TOLERANCE)
-           && since <= (uint64_t)(DMR_MBC_NEXT_BURST_SYMBOLS + DMR_MBC_POSITION_TOLERANCE);
+    return state->dmr_mbc_armed[slot]
+           && dmr_block_is_slot_next_burst(state, state->dmr_mbc_clock[slot], state->dmr_mbc_epoch[slot],
+                                           state->dmr_mbc_carrier[slot]);
 }
 
 /* An MBC is consecutive bursts on one slot of one carrier (TS 102 361-1 §7.4.0): its header (data type 4) arms the

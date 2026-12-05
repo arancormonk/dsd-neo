@@ -7,6 +7,7 @@
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
 #include <dsd-neo/core/events.h>
+#include <dsd-neo/core/file_io.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/position.h>
@@ -120,7 +121,7 @@ send_unknown(dsd_opts* opts, dsd_state* state, int header_ok, int payload_ok, in
 
 static int
 count_location_rows(const char* path) {
-    FILE* file = fopen(path, "rb");
+    FILE* file = dsd_fopen_private(path, "rb");
     if (file == NULL) {
         return -1;
     }
@@ -144,7 +145,7 @@ test_mnis_location_file(dsd_opts* opts, dsd_state* state) {
         return 1;
     }
     if (dsd_close(fd) != 0) {
-        remove(path);
+        dsd_remove_file(path);
         return 1;
     }
     DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", path);
@@ -166,7 +167,7 @@ test_mnis_location_file(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -879,7 +880,7 @@ test_sap3_lrrp_location_rows(dsd_opts* opts, dsd_state* state) {
     opts->lrrp_extra_port_count = 0;
     opts->lrrp_extra_ports[0] = 0;
     opts->dmr_crc_relaxed_default = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1088,7 +1089,7 @@ test_position_origin_across_retune(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1309,7 +1310,7 @@ test_impossible_padding_gives_no_position(dsd_opts* opts, dsd_state* state) {
         }
     }
     opts->lrrp_file_output = 0;
-    if (remove(path) != 0) {
+    if (dsd_remove_file(path) != 0) {
         rc = 1;
     }
     return rc;
@@ -1383,6 +1384,739 @@ test_confirmed_127_blocks(dsd_opts* opts, dsd_state* state) {
     }
     state->currentslot = 0;
     free(payload);
+    return rc;
+}
+
+/* Discussion #980: how each header of the captured MNIS LRRP packet arrives. */
+enum { HDR_FAILED = 0, HDR_CHECKED = 1, HDR_RAS = 2 };
+
+static void
+send_header_as(dsd_opts* opts, dsd_state* state, const uint8_t bytes[12], int how) {
+    if (how == HDR_RAS) {
+        send_ras_header(opts, state, bytes);
+        return;
+    }
+    uint8_t copy[12];
+    DSD_MEMCPY(copy, bytes, sizeof copy);
+    state->symbol_clock += 288U; // the slot's next burst, as send_burst_bits() sends the RAS one
+    header(opts, state, copy, how);
+}
+
+/* One data block of an MNIS case, as the slot's next burst. */
+static void
+send_case_block(dsd_opts* opts, dsd_state* state, uint8_t block[12]) {
+    state->symbol_clock += 288U;
+    dmr_block_assembler(opts, state, block, 12, 0x07, 1);
+}
+
+typedef struct {
+    int std;            // the standard header (DPF 2, SAP 9, target 100, source 1090)
+    int ext;            // the MNIS extension (DPF 15, SAP 1, MFID 0x10)
+    int corrupt;        // flip a payload octet the CRC32 covers
+    int ext_mfid;       // the extension's MFID (0x10 Motorola)
+    int std_byte0;      // replace the standard header's first octet (-1: 0x02, unconfirmed DPF 2, pad bit clear)
+    int std_byte1;      // replace its second octet (-1: SAP 9 and the pad count's low bits)
+    int second_ext;     // send the extension twice
+    int block_first;    // send the first data block before the extension
+    int encrypted;      // mark the slot's packet data encrypted
+    uint8_t outer;      // the scope the blocks are dispatched in
+    const uint8_t* doc; // replace the document at stored octet 7 (NULL: the captured one)
+    size_t doc_len;     // its length, at most 35 (35: its last octet is the one the CRC32 leaves out)
+    uint8_t service;    // the MNIS service octet (0x11 LRRP, 0x01 LOCN)
+    uint8_t ext_opcode; // the extension's opcode (0x02 compressed data)
+    int pad_delta;      // added to the pad count the document leaves
+    int air_ts2;        // the single-slot lane carries air slot 2 (decoded on lane 0)
+    int enc_phead;      // a Motorola encryption P_HEAD (RC4, key loaded) before (1) or after (2) the extension
+    int interrupt;      // another burst on the slot: a checked terminator (1) or a PI header (2) before the extension,
+                        // an idle burst after it (3); a burst the decoder missed before the extension (4)
+    int slip;           // symbols the extension arrives late, within a slot's grid slip
+    int timeline;       // before the extension, at the next burst's spacing: a new symbol timeline (1) or carrier (2)
+} mnis_ras_case;
+
+/* A checked group-call terminator (TG 2002, SRC 1001: RS(12,9) under the terminator mask), a PI header or an idle
+   burst on slot 1: each ends the packet being sent there. */
+static void
+send_interrupting_burst(dsd_opts* opts, dsd_state* state, int kind) {
+    uint8_t word[12] = {0, 0, 0, 0, 7, 0xD2, 0, 3, 0xE9, 0, 0, 0};
+    uint8_t databurst = 0x09;
+    if (kind == 1) {
+        dmr_test_encode_rs_12_9(word, word + 9);
+        for (size_t i = 9; i < 12; ++i) {
+            word[i] ^= 0x99U;
+        }
+        databurst = 0x02;
+    } else if (kind == 2) {
+        DSD_MEMSET(word, 0, sizeof word);
+        databurst = 0x00;
+    } else {
+        DSD_MEMSET(word, 0, sizeof word);
+    }
+    uint8_t bits[96];
+    dsd_unpack_bytes_to_bits(word, sizeof word, bits, sizeof bits, sizeof word);
+    state->currentslot = 0;
+    send_burst_bits(opts, state, bits, k_no_reserved, databurst);
+    state->currentslot = 0;
+}
+
+/* Encrypts octets 3 to 32 of a 46-octet MNIS packet in place with the RC4 keystream the decoder uses for it
+   (dmr_block_crypto.c): key 0123456789, MI 11223344, 256 octets dropped. */
+static void
+rc4_encrypt_mnis(uint8_t pdu[46], size_t pad) {
+    static const uint8_t iv[9] = {0x01, 0x23, 0x45, 0x67, 0x89, 0x11, 0x22, 0x33, 0x44};
+    uint8_t stream[64];
+    const int len = 46 - 4 - (int)pad - 3;
+    assert(len > 0 && (size_t)len <= sizeof stream);
+    rc4_block_output(256, 9, len, iv, stream);
+    for (int i = 0; i < len; ++i) {
+        pdu[3 + i] ^= stream[i];
+    }
+}
+
+/* A whole LRRP response with POINT_2D (11.25 N, 45 E) that fits the three blocks alone (stored octets 7-30), for a
+   packet whose extension header stores nothing. */
+static const uint8_t k_lrrp_short[24] = {0x07, 22,   0x22, 0x00, 0x66, 0x10, 0,    0,    0,    0x20, 0,    0,
+                                         0,    0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38};
+
+/* A DPF 15 extension of another MFID stores nothing, so the three blocks alone are the packet: here they are built to
+   look like an MNIS LRRP packet anyway (Motorola's prefix and compressed span, a whole report and a matching CRC32).
+   Returns the number of notices it added. */
+static uint64_t
+send_mnis_lookalike(dsd_opts* opts, dsd_state* state, int std_how, int ext_how) {
+    uint8_t pdu[36] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32};
+    DSD_MEMCPY(pdu + 7, k_lrrp_short, sizeof k_lrrp_short);
+    uint8_t span[32];
+    DSD_MEMCPY(span, pdu + 3, 28U); // octets 3-30; octet 31 is the one Motorola's CRC32 leaves out
+    crc32(span, 32U);
+    DSD_MEMCPY(pdu + 32, span + 28, 4U);
+    const uint8_t hdr[12] = {0x02, 0x91, 0, 0, 0x64, 0, 0x04, 0x42, 0x84, 0, 0, 0};
+    const uint8_t ext[12] = {0x1F, 0x68, 0x02, 0x01, 0x11, 0xF7, 0x32, 0, 0, 0, 0, 0};
+    const uint64_t before = state->event_history_s[0].push_seq;
+    send_header_as(opts, state, hdr, std_how);
+    send_header_as(opts, state, ext, ext_how);
+    for (size_t b = 0; b < 3U; ++b) {
+        send_case_block(opts, state, pdu + b * 12U);
+    }
+    return state->event_history_s[0].push_seq - before;
+}
+
+/* The captured packet of send_captured_mnis() with its headers sent as the case says. Stored, it is the extension's
+   first ten octets and the three blocks: the document at octets 7-32, pad octets 33-41 (41 is the octet Motorola's
+   CRC32 leaves out) and the CRC32 at 42-45. A replaced document moves the pad count with it and gets its CRC32
+   recomputed over Motorola's span. Returns the number of notices the packet added. */
+static uint64_t
+send_mnis_ras_case(dsd_opts* opts, dsd_state* state, const mnis_ras_case* c) {
+    uint8_t pdu[46] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x0D, 0x18, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71,
+                       0xCF, 0x51, 0x49, 0x22, 0x23, 0x00, 0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56,
+                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0F, 0xE8, 0x1D, 0x14};
+    size_t pad = 9U;
+    pdu[2] = c->ext_opcode;
+    pdu[4] = c->service;
+    if (c->doc != NULL) {
+        assert(c->doc_len >= 2U && c->doc_len <= 35U);
+        DSD_MEMSET(pdu + 7, 0, 35U);
+        DSD_MEMCPY(pdu + 7, c->doc, c->doc_len);
+        pad = 35U - c->doc_len;
+    }
+    if (c->enc_phead) {
+        rc4_encrypt_mnis(pdu, pad); // the CRC32 covers the ciphertext
+    }
+    if (c->ext_opcode != 0x02U) {
+        // Not Motorola's compressed span: the CRC32 matches over the standard span instead.
+        crc32(pdu, sizeof pdu);
+    } else if (c->doc != NULL || c->service != 0x11U || c->enc_phead) {
+        uint8_t span[42];
+        DSD_MEMCPY(span, pdu + 3, 38U); // octets 3-40
+        crc32(span, sizeof span);
+        DSD_MEMCPY(pdu + 42, span + 38, 4U);
+    }
+    const int padded = (int)pad + c->pad_delta;
+    assert(padded >= 0 && padded < 32);
+    pad = (size_t)padded;
+    uint8_t hdr[12] = {(uint8_t)(0x02U | ((pad & 0x10U) ? 0x10U : 0U)),
+                       (uint8_t)(0x90U | (pad & 0x0FU)),
+                       0,
+                       0,
+                       0x64,
+                       0,
+                       0x04,
+                       0x42,
+                       (uint8_t)(c->enc_phead ? 0x85U : 0x84U),
+                       0,
+                       0,
+                       0};
+    // RC4 (ALG 1, ENC 1), key ID 0x2A, MI 11223344; the key is loaded, so the packet is decrypted.
+    const uint8_t enc[12] = {0x3F, 0x10, 0x11, 0x2A, 0, 0, 0x11, 0x22, 0x33, 0x44, 0, 0};
+    if (c->std_byte0 >= 0) {
+        hdr[0] = (uint8_t)c->std_byte0;
+    }
+    if (c->std_byte1 >= 0) {
+        hdr[1] = (uint8_t)c->std_byte1;
+    }
+    uint8_t ext[12] = {0};
+    DSD_MEMCPY(ext, pdu, 10U);
+    ext[1] = (uint8_t)c->ext_mfid;
+    if (c->corrupt) {
+        pdu[20] ^= 0x01U;
+    }
+    const uint64_t before = state->event_history_s[0].push_seq;
+    state->dmr_mono_rx_slot = c->air_ts2 ? (uint8_t)DSD_DMR_MONO_RX_TS2 : (uint8_t)DSD_DMR_MONO_RX_NONE;
+    state->R = c->enc_phead ? 0x0123456789ULL : 0ULL;
+    send_header_as(opts, state, hdr, c->std);
+    if (c->block_first) {
+        send_case_block(opts, state, pdu + 10);
+    }
+    if (c->interrupt == 1 || c->interrupt == 2) {
+        send_interrupting_burst(opts, state, c->interrupt);
+    } else if (c->interrupt == 4) {
+        state->symbol_clock += 288U;
+    }
+    state->symbol_clock += (uint64_t)c->slip;
+    if (c->timeline == 1) {
+        state->symbol_clock_epoch++;
+    } else if (c->timeline == 2) {
+        state->carrier_seq++;
+    }
+    if (c->enc_phead == 1) {
+        send_header_as(opts, state, enc, HDR_CHECKED);
+    }
+    send_header_as(opts, state, ext, c->ext);
+    if (c->second_ext) {
+        send_header_as(opts, state, ext, c->ext);
+    }
+    if (c->enc_phead == 2) {
+        send_header_as(opts, state, enc, HDR_CHECKED);
+    }
+    if (c->encrypted) {
+        state->dmr_so = 0x100; // what an encryption header leaves (dmr_block_type1_encryption_required())
+    }
+    if (c->interrupt == 3) {
+        send_interrupting_burst(opts, state, c->interrupt);
+    }
+    const uint8_t saved = state->event_crc_invalid[0];
+    state->event_crc_invalid[0] = c->outer;
+    // After a block sent early the extension starts the packet's assembly again: all three blocks follow it.
+    for (size_t b = 0; b < 3U; ++b) {
+        send_case_block(opts, state, pdu + 10 + b * 12U);
+    }
+    state->event_crc_invalid[0] = saved;
+    state->dmr_so = 0;
+    state->R = 0;
+    state->dmr_mono_rx_slot = (uint8_t)DSD_DMR_MONO_RX_NONE;
+    return state->event_history_s[0].push_seq - before;
+}
+
+static mnis_ras_case
+mnis_ras_case_default(void) {
+    mnis_ras_case c;
+    DSD_MEMSET(&c, 0, sizeof c);
+    c.std = HDR_RAS;
+    c.ext = HDR_CHECKED;
+    c.ext_mfid = 0x10;
+    c.std_byte0 = -1;
+    c.std_byte1 = -1;
+    c.service = 0x11;
+    c.ext_opcode = 0x02;
+    return c;
+}
+
+/* Whether a line of a file holds @p needle and, when @p also is not NULL, that too. -1 when it cannot be read. */
+static int
+file_has_line(const char* path, const char* needle, const char* also) {
+    FILE* f = dsd_fopen_private(path, "rb");
+    if (f == NULL) {
+        return -1;
+    }
+    char line[4096];
+    int found = 0;
+    while (!found && fgets(line, sizeof line, f) != NULL) {
+        found = strstr(line, needle) != NULL && (also == NULL || strstr(line, also) != NULL);
+    }
+    fclose(f);
+    return found;
+}
+
+static int
+file_contains(const char* path, const char* needle) {
+    return file_has_line(path, needle, NULL);
+}
+
+/* Discussion #980: LRRP documents for the captured packet's layout. A response (type 0x07) with a request ID and a
+   POINT_2D (11.25 N, 45 E) followed by opaque one-octet tokens, whole up to stored octet 40, the last one the CRC32
+   covers; the same one octet longer, so its last octet is the one the CRC32 leaves out (two trailer values); and a
+   document whose first token is unknown, so only a resync guess finds its point. */
+static const uint8_t k_lrrp_to_40[34] = {0x07, 32,   0x22, 0x00, 0x66, 0x10, 0,    0,    0,    0x20, 0,    0,
+                                         0,    0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38,
+                                         0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38};
+static const uint8_t k_locn_report[34] = {'A', '1', '2', '3', '4', '5', '6', '0', '7', '0', '8', '2',
+                                          '6', 'N', '2', '2', '3', '0', '.', '0', '0', '0', '0', 'E',
+                                          '0', '4', '5', '0', '0', '.', '0', '0', '0', '0'};
+static const uint8_t k_lrrp_guess[14] = {0x07, 12, 0xFE, 0x22, 0x00, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0};
+
+/* Discussion #980: the captured document with an unknown type octet (only the position-token fallback reads it), and
+   the captured document behind a two-octet envelope (only the wrapped-document search finds it). */
+static const uint8_t k_unknown_type_doc[26] = {0x42, 0x18, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71,
+                                               0xCF, 0x51, 0x49, 0x22, 0x23, 0x00, 0x0F, 0xA0, 0x02,
+                                               0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56, 0x00};
+static const uint8_t k_wrapped_doc[28] = {0x42, 0x00, 0x0D, 0x18, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36,
+                                          0x71, 0xCF, 0x51, 0x49, 0x22, 0x23, 0x00, 0x0F, 0xA0, 0x02,
+                                          0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56, 0x00};
+/* k_lrrp_to_40 one octet longer, so its last octet is the one the CRC32 leaves out (two values of it). */
+static const uint8_t k_lrrp_to_41_38[35] = {0x07, 33,   0x22, 0x00, 0x66, 0x10, 0,    0,    0,    0x20, 0,    0,
+                                            0,    0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38,
+                                            0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38};
+static const uint8_t k_lrrp_to_41_00[35] = {0x07, 33,   0x22, 0x00, 0x66, 0x10, 0,    0,    0,    0x20, 0,    0,
+                                            0,    0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38,
+                                            0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x00};
+/* k_lrrp_to_40 whose point is followed by a token the parser does not know, inside its declared length. */
+static const uint8_t k_token_after[34] = {0x07, 32,   0x22, 0x00, 0x66, 0x10, 0,    0,    0,    0x20, 0,    0,
+                                          0,    0xFE, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38,
+                                          0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38, 0x38};
+/* The captured document declaring one octet more than the payload holds. */
+static const uint8_t k_incomplete[26] = {0x0D, 0x19, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71, 0xCF, 0x51, 0x49, 0x22,
+                                         0x23, 0x00, 0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56, 0x00};
+
+/* The -L, -J and frame-log files of the discussion #980 cases. */
+typedef struct {
+    char loc[DSD_TEST_PATH_MAX];
+    char log[DSD_TEST_PATH_MAX];
+    char frame[DSD_TEST_PATH_MAX];
+} ras980_files;
+
+/* Admitted, anonymous: either header or both RAS-accepted. The slot string, which the terminal prints beside the label
+   of the radio the slot's call names, is left empty. */
+static int
+ras980_admitted_modes(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
+    static const int admitted_modes[][2] = {{HDR_RAS, HDR_CHECKED}, {HDR_CHECKED, HDR_RAS}, {HDR_RAS, HDR_RAS}};
+    int rc = 0;
+    for (size_t m = 0; m < sizeof admitted_modes / sizeof admitted_modes[0]; ++m) {
+        mnis_ras_case c = mnis_ras_case_default();
+        c.std = admitted_modes[m][0];
+        c.ext = admitted_modes[m][1];
+        const int rows_before = count_location_rows(f->loc);
+        const uint64_t added = send_mnis_ras_case(opts, state, &c);
+        const Event_History* row = newest_row(state, 0);
+        const dsd_position_fix kept = newest_kept_position(state);
+        const int ok = added == 1U && row->crc_invalid == DSD_CRC_RAS_UNVERIFIED && row->pos.valid == 1U
+                       && row->pos.anonymous == 1U && (row->pos.flags & DSD_POS_FLAG_SOURCE_UNVERIFIED) != 0U
+                       && (row->pos.flags & DSD_POS_FLAG_TARGET_GROUP) == 0U && row->source_id == 0U
+                       && row->target_id == 0U && strstr(row->event_string, "LRRP: (") != NULL
+                       && strstr(row->event_string, "IP ID: F732") != NULL && strstr(row->event_string, "1090") == NULL
+                       && strstr(row->gps_s, "1090") == NULL && kept.kind == DSD_POS_DMR_LRRP && kept.source_id == 0U
+                       && kept.target_id == 0U && count_location_rows(f->loc) == rows_before + 1
+                       && state->dmr_lrrp_gps[0][0] == '\0';
+        if (!ok) {
+            DSD_FPRINTF(stderr,
+                        "\n#980 admitted case %zu: added %llu crc %02X pos %u anon %u flags %04X src %u tgt %u\n %s\n",
+                        m, (unsigned long long)added, row->crc_invalid, row->pos.valid, row->pos.anonymous,
+                        row->pos.flags, row->source_id, row->target_id, row->event_string);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The admitted variant @p a of ras980_admitted_variants(). */
+static mnis_ras_case
+ras980_admitted_variant(int a) {
+    mnis_ras_case c = mnis_ras_case_default();
+    c.air_ts2 = a == 0;
+    if (a == 1) {
+        c.doc = k_lrrp_to_40;
+        c.doc_len = sizeof k_lrrp_to_40;
+        c.pad_delta = -1; // no pad octets: octet 41, the one the CRC32 leaves out, is left over
+    } else if (a == 2) {
+        c.slip = 8;
+    } else if (a == 3) {
+        c.std = HDR_CHECKED;
+        c.ext = HDR_RAS;
+        c.std_byte0 = 0x82; // group target, unconfirmed DPF 2
+    }
+    return c;
+}
+
+/* A report from air slot 2 on the single-slot decoder's one lane, and a document that ends at the last octet the CRC32
+   covers, are admitted the same way, on lane 0. An extension a few symbols late (the slot grid's slip) is still the
+   slot's next burst. A checked group header with a RAS-accepted extension gives a fix that keeps no group qualifier
+   either. */
+static int
+ras980_admitted_variants(dsd_opts* opts, dsd_state* state) {
+    static const char* const variants[] = {"air slot 2", "document to octet 40", "extension 8 symbols late",
+                                           "checked group header"};
+    int rc = 0;
+    for (int a = 0; a < 4; ++a) {
+        const mnis_ras_case c = ras980_admitted_variant(a);
+        const uint64_t added = send_mnis_ras_case(opts, state, &c);
+        const Event_History* row = newest_row(state, 0);
+        const dsd_position_fix kept = newest_kept_position(state);
+        const int ok = added == 1U && row->pos.valid == 1U && row->pos.anonymous == 1U && row->source_id == 0U
+                       && strstr(row->event_string, "LRRP: (") != NULL
+                       && (row->pos.flags & DSD_POS_FLAG_TARGET_GROUP) == 0U
+                       && (kept.flags & DSD_POS_FLAG_TARGET_GROUP) == 0U && kept.target_id == 0U
+                       && (a != 1 || (row->pos.lat_e7 == 112500000 && row->pos.lon_e7 == 450000000));
+        if (!ok) {
+            DSD_FPRINTF(stderr, "\n#980 admitted %s: added %llu pos %u flags %04X (%d, %d)\n %s\n", variants[a],
+                        (unsigned long long)added, row->pos.valid, row->pos.flags, row->pos.lat_e7, row->pos.lon_e7,
+                        row->event_string);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* The location file names no radio for the admitted reports, and the -J log never pairs their coordinates with the
+   header's IDs. The frame log's line for them names no radio either. */
+static int
+ras980_files_name_no_radio(dsd_opts* opts, const ras980_files* f) {
+    dsd_frame_log_close(opts);
+    if (file_contains(f->loc, "\t00001090\t") != 0 || file_contains(f->loc, "\t00000000\t") != 1
+        || file_contains(f->log, "LRRP SRC: 1090; (") != 0 || file_has_line(f->log, "[RAS]", "LRRP: (") != 1
+        || file_has_line(f->frame, "src=0 dst=0", "LRRP: (") != 1 || file_has_line(f->frame, "1090", "LRRP: (") != 0) {
+        DSD_FPRINTF(stderr, "\n#980: an anonymous report's radio ID reached -L or -J\n");
+        return 1;
+    }
+    return 0;
+}
+
+/* Withheld case @p w: the case, what it is in *what, and in *notice the notice its completed packet gives, its report
+   with the position withheld, so each case reaches the check it names (NULL: none assembles). */
+static mnis_ras_case
+ras980_withheld_case(int w, const char** what, const char** notice) {
+    mnis_ras_case c = mnis_ras_case_default();
+    *notice = "Position suppressed (";
+    switch (w) {
+        case 0: c.corrupt = 1, *what = "covered octet changed"; break;
+        case 1: c.std = HDR_FAILED, *what = "standard header failed"; break;
+        case 2: c.ext = HDR_FAILED, *what = "extension failed"; break;
+        case 3:
+            // Its octets are not stored, so the blocks alone are not an MNIS packet (send_mnis_lookalike()).
+            c.ext_mfid = 0x68, *notice = "Unknown PDU Format", *what = "extension of another MFID";
+            break;
+        case 4: c.second_ext = 1, *what = "duplicate extension"; break;
+        case 5: c.block_first = 1, *what = "block before the extension"; break;
+        case 6: c.std_byte0 = 0x01, *what = "response header (DPF 1)"; break;
+        case 7: c.std_byte0 = 0x03, *what = "confirmed header (DPF 3)"; break;
+        case 8: c.std_byte1 = 0x49, *what = "standard header SAP 4"; break;
+        case 9: c.encrypted = 1, *notice = "ENC PDU", *what = "encrypted packet"; break;
+        case 10: c.outer = DSD_CRC_RAS_UNVERIFIED, *what = "outer RAS scope"; break;
+        case 11: c.outer = DSD_CRC_FAILED, *what = "outer failed scope"; break;
+        case 12: c.doc = k_unknown_type_doc, c.doc_len = sizeof k_unknown_type_doc, *what = "unknown type"; break;
+        case 13: c.doc = k_wrapped_doc, c.doc_len = sizeof k_wrapped_doc, *what = "wrapped document"; break;
+        case 14: c.ext_opcode = 0x01, *what = "extension of another opcode"; break;
+        case 15: c.pad_delta = 1, *what = "pad count one higher"; break;
+        case 16: c.enc_phead = 1, *what = "decrypted, encryption header first"; break;
+        case 17:
+            // A DPF 15 header after the extension drops the extension's stored octets: nothing assembles.
+            c.enc_phead = 2, *notice = NULL, *what = "decrypted, encryption header last";
+            break;
+        case 18: c.service = 0x01, c.doc = k_locn_report, c.doc_len = sizeof k_locn_report, *what = "MNIS LOCN"; break;
+        case 19:
+            c.doc = k_lrrp_to_41_38, c.doc_len = sizeof k_lrrp_to_41_38;
+            *what = "document needing the uncovered octet (38)";
+            break;
+        case 20:
+            c.doc = k_lrrp_to_41_00, c.doc_len = sizeof k_lrrp_to_41_00;
+            *what = "document needing the uncovered octet (00)";
+            break;
+        case 21: c.doc = k_incomplete, c.doc_len = sizeof k_incomplete, *what = "incomplete document"; break;
+        case 22: c.doc = k_lrrp_guess, c.doc_len = sizeof k_lrrp_guess, *what = "resync guess"; break;
+        case 23: c.interrupt = 1, *what = "terminator before the extension"; break;
+        case 24: c.interrupt = 2, *what = "PI header before the extension"; break;
+        case 25: c.interrupt = 3, *what = "idle burst before the blocks"; break;
+        case 26: c.interrupt = 4, *what = "burst missed before the extension"; break;
+        case 27: c.timeline = 1, *what = "new symbol timeline before the extension"; break;
+        case 28: c.timeline = 2, *what = "new carrier before the extension"; break;
+        default:
+            c.doc = k_token_after, c.doc_len = sizeof k_token_after, *what = "unknown token after the point";
+            break;
+    }
+    return c;
+}
+
+/* Withheld: the position stays suppressed and nothing reaches -L. */
+static int
+ras980_withheld(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
+    int rc = 0;
+    for (int w = 0; w < 30; ++w) {
+        const char* what = NULL;
+        const char* notice = NULL;
+        const mnis_ras_case c = ras980_withheld_case(w, &what, &notice);
+        const int rows_before = count_location_rows(f->loc);
+        const uint64_t kept_before = newest_kept_position(state).seq;
+        const uint64_t added = send_mnis_ras_case(opts, state, &c);
+        const Event_History* row = newest_row(state, 0);
+        if (count_location_rows(f->loc) != rows_before || newest_kept_position(state).seq != kept_before
+            || (added > 0U && row->pos.valid != 0U)) {
+            DSD_FPRINTF(stderr, "\n#980 withheld case '%s': a position was used\n %s\n", what, row->event_string);
+            rc = 1;
+        }
+        if (notice != NULL ? (added == 0U || strstr(row->event_string, notice) == NULL) : added != 0U) {
+            DSD_FPRINTF(stderr, "\n#980 withheld case '%s': not the notice expected (%s)\n %s\n", what,
+                        notice != NULL ? notice : "none", row->event_string);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* An extension of another MFID stores nothing: behind a RAS header, blocks built to look like an MNIS LRRP packet still
+   give no position (only a Motorola extension starts the header sequence); with clean headers they do. */
+static int
+ras980_lookalike(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
+    int rc = 0;
+    for (int clean = 0; clean < 2; ++clean) {
+        const int rows_before = count_location_rows(f->loc);
+        const uint64_t added = send_mnis_lookalike(opts, state, clean ? HDR_CHECKED : HDR_RAS, HDR_CHECKED);
+        const Event_History* row = newest_row(state, 0);
+        if (added != 1U || row->pos.valid != (uint8_t)clean || count_location_rows(f->loc) != rows_before + clean) {
+            DSD_FPRINTF(stderr, "\n#980 extension of another MFID, clean %d: %s\n", clean, row->event_string);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* A clean packet is unchanged: credited to the header's radio. The layout cases are withheld by the strict layout
+   alone: with clean headers the same documents give a position. So are the token after the point, and the decrypted
+   packet (its ciphertext decrypts to the captured report). */
+static int
+ras980_clean_controls(dsd_opts* opts, dsd_state* state) {
+    int rc = 0;
+    mnis_ras_case clean = mnis_ras_case_default();
+    clean.std = HDR_CHECKED;
+    (void)send_mnis_ras_case(opts, state, &clean);
+    const Event_History* row = newest_row(state, 0);
+    if (row->crc_invalid != 0U || row->pos.valid != 1U || row->pos.anonymous != 0U || row->source_id != 1090U
+        || strstr(row->event_string, "LRRP SRC: 1090; (") == NULL
+        || strstr(state->dmr_lrrp_gps[0], "LRRP SRC: 1090; (") == NULL) {
+        DSD_FPRINTF(stderr, "\n#980 clean packet: %s\n", row->event_string);
+        rc = 1;
+    }
+
+    static const struct {
+        const char* name;
+        const uint8_t* doc;
+        size_t doc_len;
+    } controls[] = {
+        {"unknown type", k_unknown_type_doc, sizeof k_unknown_type_doc},
+        {"wrapped", k_wrapped_doc, sizeof k_wrapped_doc},
+        {"unknown token after the point", k_token_after, sizeof k_token_after},
+        {"decrypted, encryption header first", NULL, 0U},
+    };
+
+    for (size_t d = 0; d < sizeof controls / sizeof controls[0]; ++d) {
+        mnis_ras_case c = mnis_ras_case_default();
+        c.std = HDR_CHECKED;
+        c.doc = controls[d].doc;
+        c.doc_len = controls[d].doc_len;
+        c.enc_phead = controls[d].doc == NULL ? 1 : 0;
+        const uint64_t added = send_mnis_ras_case(opts, state, &c);
+        row = newest_row(state, 0);
+        if (added != 1U || row->crc_invalid != 0U || row->pos.valid != 1U) {
+            DSD_FPRINTF(stderr, "\n#980 clean control, %s: no position\n %s\n", controls[d].name, row->event_string);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* Discussion #980: on a RAS system the data headers' CRCs are keyed, so -F accepts them as RAS. The captured MNIS
+   LRRP packet's own CRC32 still matches: its position is used, anonymous (the headers' radio IDs are never checked),
+   under the strict layout. Every other combination keeps the position withheld. */
+static int
+test_mnis_lrrp_ras_header_anonymous(dsd_opts* opts, dsd_state* state) {
+    ras980_files f;
+    int fd = dsd_test_mkstemp(f.loc, sizeof f.loc, "dmr-980-lrrp");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    fd = dsd_test_mkstemp(f.log, sizeof f.log, "dmr-980-log");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    fd = dsd_test_mkstemp(f.frame, sizeof f.frame, "dmr-980-frame");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    DSD_SNPRINTF(opts->frame_log_file, sizeof opts->frame_log_file, "%s", f.frame);
+    DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", f.loc);
+    DSD_SNPRINTF(opts->event_out_file, sizeof opts->event_out_file, "%s", f.log);
+    opts->lrrp_file_output = 1;
+    opts->aggressive_framesync = 0; // -F: the only mode that accepts a RAS header
+    opts->dmr_crc_relaxed_default = 1;
+    opts->payload = 0;
+    state->currentslot = 0;
+    // A timeline and carrier that are not the zero a reset leaves (the timeline cases move them on).
+    state->symbol_clock_epoch = 7U;
+    state->carrier_seq = 11U;
+    if (dsd_position_feed_start(state) != 0) {
+        return 1;
+    }
+    int rc = ras980_admitted_modes(opts, state, &f);
+    rc |= ras980_admitted_variants(opts, state);
+    rc |= ras980_files_name_no_radio(opts, &f);
+    rc |= ras980_withheld(opts, state, &f);
+    rc |= ras980_lookalike(opts, state, &f);
+    rc |= ras980_clean_controls(opts, state);
+    opts->lrrp_file_output = 0;
+    opts->event_out_file[0] = '\0';
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    dsd_frame_log_close(opts);
+    opts->frame_log_file[0] = '\0';
+    if (dsd_remove_file(f.loc) != 0 || dsd_remove_file(f.log) != 0 || dsd_remove_file(f.frame) != 0) {
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Discussion #980: a report the RAS-header exception would admit prints its details (time, motion) only once its
+   position was admitted: a point admission refuses, (0, 0), prints that it was suppressed and its heading only with -Z.
+   A clean packet's refused report prints them as before. */
+static int
+test_ras_refused_report_details(dsd_opts* opts, dsd_state* state) {
+    static const uint8_t doc[15] = {0x07, 13, 0x22, 0x00, 0x66, 0, 0, 0, 0, 0, 0, 0, 0, 0x56, 0x28};
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 1;
+    state->currentslot = 0;
+    int rc = 0;
+    // 0: RAS header; 1: RAS header with -Z; 2: clean headers.
+    for (int m = 0; m < 3; ++m) {
+        mnis_ras_case c = mnis_ras_case_default();
+        c.std = m == 2 ? HDR_CHECKED : HDR_RAS;
+        c.doc = doc;
+        c.doc_len = sizeof doc;
+        opts->payload = m == 1 ? 1 : 0;
+        dsd_test_capture_stderr cap;
+        if (dsd_test_capture_stderr_begin(&cap, "dmr-980-details") != 0) {
+            return 1;
+        }
+        const uint64_t added = send_mnis_ras_case(opts, state, &c);
+        dsd_test_capture_stderr_end(&cap);
+        static char out[32768];
+        if (dsd_test_capture_stderr_read(&cap, out, sizeof out) != 0) {
+            return 1;
+        }
+        const int track = strstr(out, "LRRP Track: 80") != NULL;
+        const int suppressed = strstr(out, "Position: (suppressed; not usable)") != NULL;
+        if (added != 1U || newest_row(state, 0)->pos.valid != 0U || !suppressed || track != (m != 0)) {
+            DSD_FPRINTF(stderr, "\n#980 refused report, mode %d: added %llu suppressed %d track %d\n%s\n", m,
+                        (unsigned long long)added, suppressed, track, out);
+            rc = 1;
+        }
+    }
+    opts->payload = 0;
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    return rc;
+}
+
+/* The captured MNIS LRRP document as a confirmed packet (DPF 3): four rate-1/2 blocks of ten data octets after the
+   extension, the document at stored octets 7-32 and thirteen pad octets, Motorola's CRC32 over octets 3-44. @p std_how
+   is how the standard header arrives, @p ras_block the block whose CRC-9 fails and is RAS-accepted (-1: none). */
+static uint64_t
+send_confirmed_mnis(dsd_opts* opts, dsd_state* state, int std_how, int ras_block) {
+    uint8_t pdu[50] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x0D, 0x18, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71,
+                       0xCF, 0x51, 0x49, 0x22, 0x23, 0x00, 0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56};
+    uint8_t span[46];
+    DSD_MEMCPY(span, pdu + 3, 42U); // octets 3-44
+    crc32(span, sizeof span);
+    DSD_MEMCPY(pdu + 46, span + 42, 4U);
+    const uint8_t hdr[12] = {0x03, 0x9D, 0, 0, 0x64, 0, 0x04, 0x42, 0x85, 0, 0, 0};
+    uint8_t ext[12] = {0};
+    DSD_MEMCPY(ext, pdu, 10U);
+    const uint64_t before = state->event_history_s[0].push_seq;
+    send_header_as(opts, state, hdr, std_how);
+    send_header_as(opts, state, ext, HDR_CHECKED);
+    for (size_t b = 0; b < 4U; ++b) {
+        const int ras = (int)b == ras_block;
+        send_confirmed_block(opts, state, (uint8_t)b, pdu + 10U + b * 10U, !ras, ras);
+    }
+    return state->event_history_s[0].push_seq - before;
+}
+
+/* Discussion #980, the rule's limits (D3): a confirmed MNIS LRRP packet, and a compressed UDP/IPv4 LRRP packet, keep
+   their positions withheld when a header or a block was RAS-accepted; the same confirmed packet clean is credited. */
+static int
+test_ras_lrrp_outside_the_exception(dsd_opts* opts, dsd_state* state) {
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 1;
+    opts->payload = 0;
+    state->currentslot = 0;
+    int rc = 0;
+
+    static const struct {
+        int std_how;
+        int ras_block;
+        uint8_t flags;
+    } confirmed[] = {
+        {HDR_CHECKED, -1, 0U},
+        {HDR_CHECKED, 1, DSD_CRC_RAS_UNVERIFIED},
+        {HDR_RAS, -1, DSD_CRC_RAS_UNVERIFIED},
+    };
+
+    for (size_t i = 0; i < sizeof confirmed / sizeof confirmed[0]; ++i) {
+        const uint64_t added = send_confirmed_mnis(opts, state, confirmed[i].std_how, confirmed[i].ras_block);
+        const Event_History* row = newest_row(state, 0);
+        const int clean = confirmed[i].flags == 0U;
+        const int ok =
+            added == 1U && row->crc_invalid == confirmed[i].flags
+            && (clean ? row->pos.valid == 1U && row->pos.anonymous == 0U && row->source_id == 1090U
+                      : row->pos.valid == 0U && strstr(row->event_string, "Position suppressed (RAS)") != NULL);
+        if (!ok) {
+            DSD_FPRINTF(stderr, "\n#980 confirmed MNIS %zu: added %llu crc %02X pos %u\n %s\n", i,
+                        (unsigned long long)added, row->crc_invalid, row->pos.valid, row->event_string);
+            rc = 1;
+        }
+    }
+    // Compressed UDP/IPv4 on the LRRP port (POINT_2D 11.25 N, 45 E) behind a RAS-accepted header.
+    static const uint8_t lrrp_doc[] = {0x07, 11, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0};
+    uint8_t pdu[36] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
+    DSD_MEMCPY(pdu + 7, lrrp_doc, sizeof lrrp_doc);
+    const uint8_t poc = (uint8_t)(sizeof pdu - 4U - 7U - sizeof lrrp_doc);
+    const uint8_t hdr[12] = {0x02, (uint8_t)(0x30U | (poc & 0x0FU)), 0, 0, 42, 0, 0, 24, 0x83, 0, 0, 0};
+    crc32(pdu, sizeof pdu);
+    const uint64_t before = state->event_history_s[0].push_seq;
+    send_ras_header(opts, state, hdr);
+    for (size_t b = 0; b < 3U; ++b) {
+        dmr_block_assembler(opts, state, pdu + b * 12U, 12, 0x07, 1);
+    }
+    const Event_History* row = newest_row(state, 0);
+    if (state->event_history_s[0].push_seq != before + 1U || row->crc_invalid != DSD_CRC_RAS_UNVERIFIED
+        || row->pos.valid != 0U || strstr(row->event_string, "Position suppressed (RAS)") == NULL) {
+        DSD_FPRINTF(stderr, "\n#980 compressed UDP LRRP behind a RAS header: pos %u\n %s\n", row->pos.valid,
+                    row->event_string);
+        rc = 1;
+    }
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    return rc;
+}
+
+/* A data header's group qualifier counts as checked only when the header's own check passed: under -F a RAS-accepted
+   or failed group header leaves none, and a clean proprietary extension keeps the one its standard header set. */
+static int
+test_checked_group_needs_checked_header(dsd_opts* opts, dsd_state* state) {
+    const uint8_t group_hdr[12] = {0x82, 0x90, 0, 0, 0x64, 0, 0x04, 0x42, 0x82, 0, 0, 0};
+    const uint8_t ext[12] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0, 0, 0, 0, 0};
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 1;
+    state->currentslot = 0;
+    int rc = 0;
+    for (int how = 0; how < 3; ++how) {
+        send_header_as(opts, state, group_hdr, HDR_CHECKED);
+        const uint8_t clean = state->dmr_data_checked_group[0];
+        send_header_as(opts, state, ext, HDR_CHECKED);
+        const uint8_t after_ext = state->dmr_data_checked_group[0];
+        if (how == 0) {
+            if (clean != 1U || after_ext != 1U) {
+                DSD_FPRINTF(stderr, "\nchecked group: clean header %u, after its extension %u\n", clean, after_ext);
+                rc = 1;
+            }
+            continue;
+        }
+        send_header_as(opts, state, group_hdr, how == 1 ? HDR_RAS : HDR_FAILED);
+        if (state->dmr_data_target_is_group[0] != 1U || state->dmr_data_checked_group[0] != 0U) {
+            DSD_FPRINTF(stderr, "\nchecked group after a %s group header: %u (G/I %u)\n", how == 1 ? "RAS" : "failed",
+                        state->dmr_data_checked_group[0], state->dmr_data_target_is_group[0]);
+            rc = 1;
+        }
+    }
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
     return rc;
 }
 
@@ -1503,7 +2237,7 @@ main(void) {
     send_udt(opts, state, 1, 0);
     expect_event(state, 1, 1, 1, 1, "HELLO");
 
-    FILE* log = fopen(path, "rb");
+    FILE* log = dsd_fopen_private(path, "rb");
     assert(log);
     char line[4096];
     unsigned marked = 0;
@@ -1525,7 +2259,7 @@ main(void) {
     // its admitted position, so it adds its GPS line (issue #800).
     assert(marked + ras + clean > 0U);
     assert(marked == 11 && ras == 1 && clean == 10 && marked_text == 3);
-    assert(remove(path) == 0);
+    assert(dsd_remove_file(path) == 0);
     opts->event_out_file[0] = '\0';
     test_ras_data_provenance(opts, state);
     test_ras_voice_row();
@@ -1540,6 +2274,10 @@ main(void) {
     rc |= test_mnis_long_lrrp_document(opts, state);
     rc |= test_impossible_padding_gives_no_position(opts, state);
     rc |= test_lrrp_summary_motion(opts, state);
+    rc |= test_mnis_lrrp_ras_header_anonymous(opts, state);
+    rc |= test_ras_refused_report_details(opts, state);
+    rc |= test_checked_group_needs_checked_header(opts, state);
+    rc |= test_ras_lrrp_outside_the_exception(opts, state);
     rc |= test_confirmed_127_blocks(opts, state);
     rc |= test_t3_mbc_grant_channel_provenance(opts, state);
     rc |= test_t3_cmove_appended_block(opts, state);

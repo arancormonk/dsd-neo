@@ -2947,7 +2947,10 @@ suite runs under this compiler.
   `DSD_CRC_FAILED` (1, a check failed; the value P25 and DMR scopes have always ORed in) and `DSD_CRC_RAS_UNVERIFIED`
   (2, DMR content `-F` accepted only as a RAS signature, `dmr_ras_signature()`). The bits accumulate per transmission and are
   never cleared by another writer. Every gate tests `!= 0` (not verified: `-L` rows, strict publication), so RAS stays
-  out of location files; only renderers tell the bits apart, through `dsd_crc_marker()` (`[CRC ERR] ` outranks
+  out of location files. One gate tells the bits apart: `dmr_block_type1_ras_header_exception()` admits an MNIS LRRP
+  report whose own CRC32 matched only when both its header verdict and its packet scope are exactly
+  `DSD_CRC_RAS_UNVERIFIED`, anonymous (below under position producers); a nonzero test in its place would widen which
+  positions reach `-L`. Otherwise only renderers tell the bits apart, through `dsd_crc_marker()` (`[CRC ERR] ` outranks
   `[RAS] `) and `dsd_crc_is_failed()` (the only bit that raises severity to WARNING). `watchdog_event_mark_crc()` swaps
   a row's marker given the bits it was rendered with, so a failure reaching a committed `[RAS]` row through enrichment
   replaces the marker in place and a scan channel labelled `[RAS]` is never stripped; `-J` keeps the marker each line
@@ -2986,7 +2989,10 @@ suite runs under this compiler.
   service decoder or gives a position, and its notice says `IP Fragment; not decoded;`, `Incomplete Datagram; not
   decoded;` or `Truncated UDP;`. An ICMP message's data is decoded as a datagram only for the error types that quote
   the invoking datagram (`decode_ip_pdu_icmp_quotes_datagram()`: 3, 4, 5, 11, 12); an Echo Request or Reply (or any
-  other type) carries opaque data, so a report copied into it is never one (test `DMR_LIP_CARRIERS`). The compressed
+  other type) carries opaque data, so a report copied into it is never one (test `DMR_LIP_CARRIERS`). An ICMP message's
+  own notice carries its own summary (`ICMP Type: N; Code: N;`, `ICMP; Truncated;` for a header cut short;
+  `decode_ip_pdu_note_icmp()`), written after any quoted datagram's notice: it never repeats the text a quoted datagram
+  or an earlier packet left in the slot string, which would put that report under the ICMP sender's IDs. The compressed
   path passes the data header's LLIDs as the radios and a NULL IPv4 header (9361/49198 then print the LLIDs), and
   appends the decoder's slot string to its notice. TS 102 361-3
   leaves SPID/DPID 95-127 to the manufacturer with a per-radio linkage (table 7.17 note 2), so no index is mapped by
@@ -3845,13 +3851,33 @@ suite runs under this compiler.
   address does not say group). Per kind, position check / source check:
   - DMR LRRP and LOCN (`dmr_pdu.c`), LIP over UDT or UDP and binary UDT NMEA (`dsd_gps.c`): the data packet's header,
     CRC32 and block CRCs, or the UDT's CRCs, and not RAS / the same packet (its source, target and G/I bit as the
-    checked standard header gave them: `dmr_data_checked_group`, which an MNIS DPF 15 header leaves alone; a UDT
+    checked standard header gave them: `dmr_data_checked_group`, set only by a standard header whose own check passed
+    (not a RAS or failed one under `-F`) and which an MNIS DPF 15 header leaves alone; a UDT
     report takes the UDT header's source, destination and I/G bit as a `dsd_gps_address`, LIP over UDP the
     datagram's source and destination, qualified as a group like LRRP's). LRRP
     reads its numeric fields as variable-length (uintvar, ufloatvar, sfloatvar) and decodes tokens 0x51, 0x53, 0x55,
     0x67, 0x69, 0x6B, 0x6C and document type 0x13 (of several shapes the lowest rank gives the position, but a shape
     at exactly 0, 0 never displaces another); a token without a confirmed layout (0x50, 0x52, 0x54, 0x68, 0x6A, unknown) ends the position
-    parse, and a resync-guessed position is never published. Every caller hands `dmr_lrrp()` its whole checked payload
+    parse, and a resync-guessed position is never published. The one position taken from content `-F` let through
+    (discussion #980): an MNIS LRRP report (`dmr_block_type1_handle_mnis_payload()`) whose packet the header sequence
+    `dsd_state::dmr_mnis_header_seq` opened (recorded in `dmr_dheader_classified()`: an armed, unconfirmed DPF 2 header
+    with SAP 9, then exactly one MNIS extension, DPF 15, SAP 1, MFID 0x10, before any data block, the extension and
+    each block the slot's next burst after the packet's last by the symbol clock, as an MBC continuation is
+    (`dmr_block_is_slot_next_burst()`, `dsd_state::dmr_mnis_clock`); any other header, a block before the extension, an
+    MBC header, a reset, or any burst on the slot in between, decoded or missed, ends it), that is not encrypted, whose CRC32 matched over the MNIS span, and whose
+    scope is exactly its headers' own RAS acceptance (`dmr_block_type1_ras_header_exception()`: the scope it was
+    dispatched in held nothing, the header verdict and the packet scope are both `DSD_CRC_RAS_UNVERIFIED`). It goes
+    through `dmr_lrrp_checked()` (`dmr_pdu_internal.h`) with the position check passed, the source check failed and the
+    strict layout (a report or response type at the payload's first octet, no wrapped-document search, no position
+    token fallback for another type, the whole document, every token parsed), so it is admitted anonymous
+    (`DSD_POS_FLAG_SOURCE_UNVERIFIED`, both IDs 0): the summary reads `LRRP: (lat, lon)`, the notice's observation
+    names no radio and keeps the `IP ID`, `-L` writes `00000000`, and the slot string `dsd_state::dmr_lrrp_gps` is
+    cleared after the notice, so the terminal's D XTRA line never prints the fix beside the slot call's source label.
+    Its report details (time, motion) print without `-Z` only once its position was admitted
+    (`dmr_lrrp_print_details()`). The radio IDs come from the RAS-accepted headers
+    (an MNIS extension's association with its standard header is itself weak), so no radio is credited. Every other
+    caller goes through `dmr_lrrp()`, which passes its `pdu_crc_ok` as both verdicts. Every caller hands `dmr_lrrp()`
+    its whole checked payload
     (an MNIS one of any length; only the console echo of a LOCN report's text is bounded), and a position comes only
     from the whole declared document: one that declares more than the payload holds gives none (`Position suppressed
     (incomplete document)`), since the shape that ranks highest may be in the part missing. The LRRP summary (the
@@ -3872,8 +3898,9 @@ suite runs under this compiler.
   - DMR USBD LIP (`dmr_dburst.c`): the burst CRC and an MS-sourced repeater-mode data sync (`dmr_burst_origin`,
     `dmr_data_burst_handler_origin()`): a BS-sourced burst is a Poll Request (no position), a direct-mode or unknown
     one is not decoded. The source is an 8-bit hash (`SOURCE_HASHED`): its own anonymous notice
-    `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. `lip_parse_short_report()` and its text and `-L` helpers are
-    shared with TETRA.
+    `USBD LIP Poll Response; SRC(Hash): NNN;`, never `-L`. The console's raw payload bytes after the `USBD - Service`
+    banner print only with `-Z` (`dmr_dburst_handle_usbd()` prints them before the CRC gate). `lip_parse_short_report()`
+    and its text and `-L` helpers are shared with TETRA.
   - DMR embedded GPS (`dmr_embedded_gps()`): the embedded LC checksum (`WEAK_CHECK`) / a checked, non-RAS full LC of
     the same transmission named the call's source (`dmr_lc_attribution[slot]`, learned in `dmr_flco.c` bound to the
     transmission and the reception, cleared at every voice LC header and carrier change), else unverified; the
@@ -23888,8 +23915,8 @@ Qt Quick frontend (`src/ui/qt`):
   `LRRP Radius:`, `LRRP Alt Accuracy:`, `LRRP Speed:`, `LRRP Track:`), `LOCN` with the MNIS `LOCN Text:` report text,
   `NMEA` with the checked sentences' `NMEA:` line, LIP, `Location Service` with the P25 SAP 48 plain text
   (`P25 Location Service Text:`), `Position`, APRS and D-PRS, Cellocator, D-STAR `_UNK:` blocks, and every USBD
-  payload line (`USBD - Service`), printed without `-Z`: fail closed, a reserved or manufacturer-specific service's
-  bytes are not known to hold no position). As a backstop, a line no label covers still goes when it matches
+  payload line (`USBD - Service`; its raw bytes print only with `-Z`, but older logs hold them without it): fail
+  closed, a reserved or manufacturer-specific service's bytes are not known to hold no position). As a backstop, a line no label covers still goes when it matches
   `kPositionShapes` (raw RMC/GGA/GLL/GNS/VTG sentences, `$$CRC`, the LOCN hemisphere form, the D-PRS
   `ddmm.hhN?dddmm.hhE` form), holds a pair of decimal degrees with at least four places (not followed by a unit), or a
   degrees-and-minutes pair (the minutes' fraction optional, as the NMEA parser reads it); no shape exempts anything.

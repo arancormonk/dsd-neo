@@ -66,6 +66,7 @@ dmr_slot_reset_blocks(dsd_state* state, uint8_t slot) {
     state->dmr_data_checked_group[idx] = 0;
     state->data_header_valid[idx] = 0;
     state->data_header_crc_invalid[idx] = 0;
+    state->dmr_mnis_header_seq[idx] = 0;
     state->data_header_format[idx] = 7;
     state->data_header_sap[idx] = 0;
     state->data_dbsn_expected[idx] = 0;

@@ -1586,6 +1586,7 @@ init_state_codec2_and_events(dsd_state* state) {
     state->event_history_s = init_calloc(2, sizeof(Event_History_I));
     DSD_MEMSET(state->event_crc_invalid, 0, sizeof(state->event_crc_invalid));
     DSD_MEMSET(state->data_header_crc_invalid, 0, sizeof(state->data_header_crc_invalid));
+    DSD_MEMSET(state->dmr_mnis_header_seq, 0, sizeof(state->dmr_mnis_header_seq));
 
     /* Required: the event log writer (write_event_to_log_file()) indexes the ring without checking it, so a state
        without one refuses to start. The slots are set up only when it exists -- &event_history_s[1] of a NULL ring is

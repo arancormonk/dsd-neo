@@ -665,8 +665,8 @@ Windows console runs:
   `-J`; a reacquired transmission that merges into the row appends its `Reacquired:` continuation with
   the merged row's marker. A DMR embedded talker alias or GPS LC whose checksum failed is never applied, and a
   talker alias, position or text is added only to a call of the protocol that sent it.
-  A `-L` location file never receives a position decoded from a PDU that would carry either marker
-  (see `-L`).
+  A `-L` location file never receives a position decoded from a PDU that would carry either marker, except the
+  anonymous MNIS LRRP position described under `-F` (see `-L`).
 
   ```text
   2026-04-30 09:12:04 [Fire Dispatch] P25p1 TGT: 00050061; SRC: 00001234;
@@ -730,7 +730,8 @@ does.
     USBD bursts without a repeater-mode sync (not decoded as a position).
   - A report whose check failed, or that `-F` accepted as RAS. It still prints, with `Position: (suppressed; CRC ERR)`
     or `(suppressed; RAS)` in place of the coordinates, and nothing else of the report (its text, time, speed,
-    heading, error or reason) unless `-Z` is on (see `-F`).
+    heading, error or reason) unless `-Z` is on (see `-F`). The one exception is a Motorola MNIS LRRP report whose own
+    packet CRC passed although its data headers were accepted as RAS: it is written with source `00000000` (see `-F`).
   - A report with no fix or an impossible position: a latitude past 90 or a longitude past 180 degrees (by any digit
     of its fraction, however far down), minutes of 60
     or more, exactly 0, 0, UDT NMEA with Q=0, an L3Harris update marked no fix or GPS not enabled, an NMEA GGA whose
@@ -2831,7 +2832,19 @@ setting, shown apart from what is received, and it is off by default: then the o
   still acts on its grants, payload and voice, but no system broadcast in it is applied: no WACN/SYSID/NAC, control
   channel, site or LRA, channel identifier (IDEN) table or trust, secondary control channel, neighbour, system services,
   system time or protection parameters come from it. P25 Phase 1 TSBK and trunking MBT always need their CRCs.
-  Positions never come from content `-F` let through. A DMR or P25 data report (LRRP, LOCN, LIP, UDT NMEA, ASCII
+  Positions never come from content `-F` let through, with one exception. On a system with Restricted Access to System
+  the data headers of a Motorola MNIS location (LRRP) report can carry a keyed check, so `-F` accepts them as RAS, while
+  the packet's own CRC32 can still match the standard computation over every octet the position is read from. The
+  decoder recomputes that CRC32 for each packet, and when it matches, the position is used if the packet is an
+  unconfirmed, unencrypted MNIS packet (a standard header with SAP 9, then exactly one MNIS extension header, before any
+  data block, with no other burst on the slot between its headers and blocks), only its headers were accepted as RAS,
+  and its LRRP document starts the payload as a report or response, is whole and parses token by token to its declared
+  end. The radio IDs come from the unverified headers, so the position is anonymous: the notice keeps `[RAS]` and its
+  `IP ID`, reads `LRRP: (lat, lon)` and names no radio in History, `-J`, the frame log or the API, and `-L` writes
+  source `00000000`. The terminal UI shows it in its event history, not on the slot's line beside the call's radio. A
+  report of that kind whose position is refused (a point at 0, 0, for one) prints its details only with `-Z`. Any other
+  report, an MNIS LOCN report, a confirmed or encrypted packet and IPv4 or compressed UDP LRRP included, keeps its
+  position withheld. Otherwise a DMR or P25 data report (LRRP, LOCN, LIP, UDT NMEA, ASCII
   NMEA) or a DMR embedded GPS LC whose check failed, or that was accepted as RAS, still prints, and its data notice is
   kept marked `[CRC ERR]` or `[RAS]`, but without coordinates (`Position: (suppressed; CRC ERR)`) or any other part
   of the report (an MNIS LOCN report's text, a time, speed, heading, position error or reason; an LRRP report's notice

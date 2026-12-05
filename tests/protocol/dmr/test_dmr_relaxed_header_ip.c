@@ -24,6 +24,7 @@
 #include <string.h>
 #include "dmr_abs_params.h"
 #include "dmr_ars.h"
+#include "dmr_pdu_internal.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -298,6 +299,21 @@ dmr_lrrp(dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, uint32
     (void)dest;
     (void)DMR_PDU;
     (void)pdu_crc_ok;
+}
+
+int
+// NOLINTNEXTLINE(misc-use-internal-linkage)
+dmr_lrrp_checked(const dsd_opts* opts, dsd_state* state, uint16_t len, uint32_t source, uint32_t dest,
+                 const uint8_t* DMR_PDU, const dmr_lrrp_checks* checks, dsd_position_fix* admitted_fix) {
+    (void)opts;
+    (void)state;
+    (void)len;
+    (void)source;
+    (void)dest;
+    (void)DMR_PDU;
+    (void)checks;
+    (void)admitted_fix;
+    return 0;
 }
 
 void
