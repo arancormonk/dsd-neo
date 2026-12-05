@@ -100,7 +100,12 @@ packet must append exactly one location row, while the CRC32-failed packet must 
 The same vector behind a RAS-accepted standard header, extension or both must append one row with source
 `00000000` and an anonymous notice (discussion #980); the cases that change any one condition of that
 exception (header sequence, another burst on the slot between the packet's bursts or one the decoder missed,
-opcode, confirmed or decrypted packet, outer scope, document layout or length) must append none. Each case that
+opcode, an RC4-decrypted packet, outer scope, document layout or length) must append none. The confirmed,
+Basic Privacy encrypted packet the RAS system in discussion #980 sends (standard header, BP encryption header and
+MNIS header all RAS-accepted, rate-1/2 blocks through the burst handler) is admitted the same way; a block accepted
+as RAS or failed, a DBSN out of position, a retry, a fragment, a failed header, an encryption header that is not BP
+or follows the MNIS one, no key and every other BP key keep it without a position. A separate check walks the BP key
+table: no pair of keys turns an LRRP report or response type into another under the MNIS service octet. Each case that
 reaches payload dispatch must still complete its packet and give its notice with the position withheld, so it fails on
 the condition it names: a ciphertext that decrypts to the report gives a position with clean headers. Blocks that look
 like an MNIS packet behind another MFID's extension give none, behind a RAS header or clean: only an admitted MNIS

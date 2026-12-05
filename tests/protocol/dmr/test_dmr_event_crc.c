@@ -3,6 +3,7 @@
 
 /* Issue #496: exercise real header/assembler/service/event-log paths, not emitter stubs. */
 #include <assert.h>
+#include <dsd-neo/core/bp.h>
 #include <dsd-neo/core/call_channel.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
@@ -2304,39 +2305,38 @@ ras980_withheld_case(int w, const char** what, const char** notice) {
         case 4: c.second_ext = 1, *notice = NULL, *what = "duplicate extension"; break;
         case 5: c.block_first = 1, *notice = NULL, *what = "block before the extension"; break;
         case 6: c.sack = 1, *notice = "DATA RESP", *what = "response header (DPF 1)"; break;
-        case 7: c.std_byte0 = 0x03, *what = "confirmed header (DPF 3)"; break;
-        case 8: c.std_byte1 = 0x49, *what = "standard header SAP 4"; break;
-        case 9: c.encrypted = 1, *notice = "ENC PDU", *what = "encrypted packet"; break;
-        case 10: c.outer = DSD_CRC_RAS_UNVERIFIED, *what = "outer RAS scope"; break;
-        case 11: c.outer = DSD_CRC_FAILED, *what = "outer failed scope"; break;
-        case 12: c.doc = k_unknown_type_doc, c.doc_len = sizeof k_unknown_type_doc, *what = "unknown type"; break;
-        case 13: c.doc = k_wrapped_doc, c.doc_len = sizeof k_wrapped_doc, *what = "wrapped document"; break;
-        case 14: c.ext_opcode = 0x01, *what = "extension of another opcode"; break;
-        case 15: c.pad_delta = 1, *what = "pad count one higher"; break;
-        case 16: c.enc_phead = 1, *what = "decrypted, encryption header first"; break;
-        case 17:
+        case 7: c.std_byte1 = 0x49, *what = "standard header SAP 4"; break;
+        case 8: c.encrypted = 1, *notice = "ENC PDU", *what = "encrypted packet"; break;
+        case 9: c.outer = DSD_CRC_RAS_UNVERIFIED, *what = "outer RAS scope"; break;
+        case 10: c.outer = DSD_CRC_FAILED, *what = "outer failed scope"; break;
+        case 11: c.doc = k_unknown_type_doc, c.doc_len = sizeof k_unknown_type_doc, *what = "unknown type"; break;
+        case 12: c.doc = k_wrapped_doc, c.doc_len = sizeof k_wrapped_doc, *what = "wrapped document"; break;
+        case 13: c.ext_opcode = 0x01, *what = "extension of another opcode"; break;
+        case 14: c.pad_delta = 1, *what = "pad count one higher"; break;
+        case 15: c.enc_phead = 1, *what = "RC4-decrypted, encryption header first"; break;
+        case 16:
             // A DPF 15 header after the extension drops the extension's stored octets: nothing assembles.
-            c.enc_phead = 2, *notice = NULL, *what = "decrypted, encryption header last";
+            c.enc_phead = 2, *notice = NULL, *what = "RC4-decrypted, encryption header last";
             break;
-        case 18: c.service = 0x01, c.doc = k_locn_report, c.doc_len = sizeof k_locn_report, *what = "MNIS LOCN"; break;
-        case 19:
+        case 17: c.service = 0x01, c.doc = k_locn_report, c.doc_len = sizeof k_locn_report, *what = "MNIS LOCN"; break;
+        case 18:
             c.doc = k_lrrp_to_41_38, c.doc_len = sizeof k_lrrp_to_41_38;
             *what = "document needing the uncovered octet (38)";
             break;
-        case 20:
+        case 19:
             c.doc = k_lrrp_to_41_00, c.doc_len = sizeof k_lrrp_to_41_00;
             *what = "document needing the uncovered octet (00)";
             break;
-        case 21: c.doc = k_incomplete, c.doc_len = sizeof k_incomplete, *what = "incomplete document"; break;
-        case 22: c.doc = k_lrrp_guess, c.doc_len = sizeof k_lrrp_guess, *what = "resync guess"; break;
+        case 20: c.doc = k_incomplete, c.doc_len = sizeof k_incomplete, *what = "incomplete document"; break;
+        case 21: c.doc = k_lrrp_guess, c.doc_len = sizeof k_lrrp_guess, *what = "resync guess"; break;
         // A burst that is not the packet's next on its slot drops the packet (dmr_data_packet_continuity_refusal()):
         // nothing assembles.
-        case 23: c.interrupt = 1, *notice = NULL, *what = "terminator before the extension"; break;
-        case 24: c.interrupt = 2, *notice = NULL, *what = "PI header before the extension"; break;
-        case 25: c.interrupt = 3, *notice = NULL, *what = "idle burst before the blocks"; break;
-        case 26: c.interrupt = 4, *notice = NULL, *what = "burst missed before the extension"; break;
-        case 27: c.timeline = 1, *notice = NULL, *what = "new symbol timeline before the extension"; break;
-        case 28: c.timeline = 2, *notice = NULL, *what = "new carrier before the extension"; break;
+        case 22: c.interrupt = 1, *notice = NULL, *what = "terminator before the extension"; break;
+        case 23: c.interrupt = 2, *notice = NULL, *what = "PI header before the extension"; break;
+        case 24: c.interrupt = 3, *notice = NULL, *what = "idle burst before the blocks"; break;
+        case 25: c.interrupt = 4, *notice = NULL, *what = "burst missed before the extension"; break;
+        case 26: c.timeline = 1, *notice = NULL, *what = "new symbol timeline before the extension"; break;
+        case 27: c.timeline = 2, *notice = NULL, *what = "new carrier before the extension"; break;
         default:
             c.doc = k_token_after, c.doc_len = sizeof k_token_after, *what = "unknown token after the point";
             break;
@@ -2348,7 +2348,7 @@ ras980_withheld_case(int w, const char** what, const char** notice) {
 static int
 ras980_withheld(dsd_opts* opts, dsd_state* state, const ras980_files* f) {
     int rc = 0;
-    for (int w = 0; w < 30; ++w) {
+    for (int w = 0; w < 29; ++w) {
         const char* what = NULL;
         const char* notice = NULL;
         const mnis_ras_case c = ras980_withheld_case(w, &what, &notice);
@@ -2520,33 +2520,275 @@ test_ras_refused_report_details(dsd_opts* opts, dsd_state* state) {
     return rc;
 }
 
-/* The captured MNIS LRRP document as a confirmed packet (DPF 3): four rate-1/2 blocks of ten data octets after the
-   extension, the document at stored octets 7-32 and thirteen pad octets, Motorola's CRC32 over octets 3-44. @p std_how
-   is how the standard header arrives, @p ras_block the block whose CRC-9 fails and is RAS-accepted (-1: none). */
-static uint64_t
-send_confirmed_mnis(dsd_opts* opts, dsd_state* state, int std_how, int ras_block) {
-    uint8_t pdu[50] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x0D, 0x18, 0x23, 0x41, 0x34, 0x1F, 0x9A, 0x36, 0x71,
-                       0xCF, 0x51, 0x49, 0x22, 0x23, 0x00, 0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56};
+/* How a block of a confirmed MNIS case arrives (send_confirmed_mnis_case()). */
+enum { BLK_OK = 0, BLK_RAS = 1, BLK_FAILED = 2, BLK_DBSN = 3 };
+
+/* Discussion #980: a confirmed MNIS LRRP packet, as the RAS system's radios send it. The headers are sent as the case
+   says, the blocks through the burst handler as confirmed rate-1/2 blocks with their DBSN and CRC-9. */
+typedef struct {
+    int std;       // the standard header (DPF 3, SAP 9, target 100, source 1090), HDR_*
+    int enc;       // the Motorola encryption header before the MNIS one, HDR_*; -1: none
+    int enc_after; // send the encryption header after the MNIS one instead
+    uint8_t enc2;  // the encryption header's third octet: ALG (bits 1-3) and ENC (bits 4-7); 0x01 is BP, ENC 1
+    uint8_t enc0;  // its first octet: SAP 9, DPF 15 (0x9F)
+    int ext;       // the MNIS header, HDR_*
+    uint8_t key;   // the BP key index the sender encrypted with (0: clear)
+    uint8_t rx;    // the BP key index the decoder holds, forced (0: none)
+    int blk[4];    // BLK_* for each block
+    uint8_t fsn;   // the header's FSN octet (0x08: a whole message)
+    uint8_t f;     // the Full Message Flag (1: a first try)
+} conf_mnis_case;
+
+static conf_mnis_case
+conf_mnis_case_default(void) {
+    conf_mnis_case c;
+    DSD_MEMSET(&c, 0, sizeof c);
+    c.std = HDR_RAS;
+    c.enc = HDR_RAS;
+    c.enc2 = 0x01U;
+    c.enc0 = 0x9FU;
+    c.ext = HDR_RAS;
+    c.key = 77U;
+    c.rx = 77U;
+    c.fsn = 0x08U;
+    c.f = 1U;
+    return c;
+}
+
+/* XORs octets 3-32 of the stored packet with the BP keystream of key index @p key, as dmr_block_crypto.c does: the two
+   octets of BPK[key], high first, from octet 3 (data_ks_start of an MNIS header, dmr_block.c). */
+static void
+bp_xor_mnis(uint8_t pdu[50], uint8_t key) {
+    const uint8_t stream[2] = {(uint8_t)(BPK[key] >> 8U), (uint8_t)(BPK[key] & 0xFFU)};
+    for (size_t i = 0; i < 30U; ++i) {
+        pdu[3U + i] ^= stream[i % 2U];
+    }
+}
+
+/* The captured MNIS LRRP document (lwvmobile/dsd-fme#283) at stored octets 7-32 of a 50-octet confirmed packet: the
+   MNIS header's ten octets, four blocks of ten, thirteen pad octets (33-45; 45 is the octet Motorola's CRC32 leaves out)
+   and the CRC32 at 46-49 over octets 3-44, computed on what is sent (the ciphertext of an encrypted one). */
+static void
+build_conf_mnis(uint8_t pdu[50], uint8_t key) {
+    static const uint8_t plain[33] = {0x1F, 0x10, 0x02, 0x01, 0x11, 0xF7, 0x32, 0x0D, 0x18, 0x23, 0x41,
+                                      0x34, 0x1F, 0x9A, 0x36, 0x71, 0xCF, 0x51, 0x49, 0x22, 0x23, 0x00,
+                                      0x0F, 0xA0, 0x02, 0x0E, 0x21, 0x26, 0x6C, 0x00, 0x25, 0x56, 0x00};
+    DSD_MEMSET(pdu, 0, 50U);
+    DSD_MEMCPY(pdu, plain, sizeof plain);
+    if (key != 0U) {
+        bp_xor_mnis(pdu, key);
+    }
     uint8_t span[46];
     DSD_MEMCPY(span, pdu + 3, 42U); // octets 3-44
     crc32(span, sizeof span);
     DSD_MEMCPY(pdu + 46, span + 42, 4U);
-    // FSN 1000: a confirmed whole message (TS 102 361-1 table 9.38).
-    const uint8_t hdr[12] = {0x03, 0x9D, 0, 0, 0x64, 0, 0x04, 0x42, 0x85, 0x08, 0, 0};
+}
+
+/* Sends block @p b of @p pdu as @p how says: a DBSN out of position carries data position 3 at position @p b. */
+static void
+send_conf_mnis_block(dsd_opts* opts, dsd_state* state, const uint8_t pdu[50], size_t b, int how) {
+    const uint8_t dbsn = (how == BLK_DBSN) ? (uint8_t)((b + 2U) & 3U) : (uint8_t)b;
+    send_confirmed_block(opts, state, dbsn, pdu + 10U + b * 10U, how == BLK_OK || how == BLK_DBSN, how == BLK_RAS);
+}
+
+/* Sends the confirmed MNIS case @p c; returns the number of notices it added. */
+static uint64_t
+send_confirmed_mnis_case(dsd_opts* opts, dsd_state* state, const conf_mnis_case* c) {
+    uint8_t pdu[50];
+    build_conf_mnis(pdu, c->key);
+    const uint8_t bf = (uint8_t)(5U + (c->enc >= 0 ? 1U : 0U)); // the headers after the first, and four blocks
+    const uint8_t hdr[12] = {0x03, 0x9D, 0, 0, 0x64, 0, 0x04, 0x42, (uint8_t)((c->f ? 0x80U : 0U) | bf), c->fsn, 0, 0};
+    const uint8_t enc[12] = {c->enc0, 0x10, c->enc2, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     uint8_t ext[12] = {0};
     DSD_MEMCPY(ext, pdu, 10U);
+    state->M = c->rx != 0U ? 1 : 0;
+    state->K = c->rx;
     const uint64_t before = state->event_history_s[0].push_seq;
-    send_header_as(opts, state, hdr, std_how);
-    send_header_as(opts, state, ext, HDR_CHECKED);
-    for (size_t b = 0; b < 4U; ++b) {
-        const int ras = (int)b == ras_block;
-        send_confirmed_block(opts, state, (uint8_t)b, pdu + 10U + b * 10U, !ras, ras);
+    send_header_as(opts, state, hdr, c->std);
+    if (c->enc >= 0 && !c->enc_after) {
+        send_header_as(opts, state, enc, c->enc);
     }
+    send_header_as(opts, state, ext, c->ext);
+    if (c->enc >= 0 && c->enc_after) {
+        send_header_as(opts, state, enc, c->enc);
+    }
+    for (size_t b = 0; b < 4U; ++b) {
+        send_conf_mnis_block(opts, state, pdu, b, c->blk[b]);
+    }
+    state->dmr_so = 0;
+    state->M = 0;
+    state->K = 0;
     return state->event_history_s[0].push_seq - before;
 }
 
-/* Discussion #980, the rule's limits (D3): a confirmed MNIS LRRP packet, and a compressed UDP/IPv4 LRRP packet, keep
-   their positions withheld when a header or a block was RAS-accepted; the same confirmed packet clean is credited. */
+/* What a confirmed MNIS case gives (conf_mnis_expect()). */
+enum { CONF_ADMITTED = 0, CONF_CREDITED = 1, CONF_WITHHELD = 2, CONF_NO_POSITION = 3 };
+
+/* Checks that the case @p what added what @p want says: an anonymous position, a credited one, a report whose
+   position is withheld, or no position at all (no notice, an encrypted notice, another notice). */
+static int
+conf_mnis_expect(dsd_state* state, const char* what, uint64_t added, int want, int rows_before, const char* loc) {
+    const Event_History* row = newest_row(state, 0);
+    const int rows = count_location_rows(loc) - rows_before;
+    int ok = 0;
+    if (want == CONF_ADMITTED) {
+        ok = added == 1U && row->crc_invalid == DSD_CRC_RAS_UNVERIFIED && row->pos.valid == 1U
+             && row->pos.anonymous == 1U && row->source_id == 0U && row->target_id == 0U
+             && strstr(row->event_string, "LRRP: (") != NULL && strstr(row->event_string, "IP ID: F732") != NULL
+             && strstr(row->event_string, "1090") == NULL && rows == 1;
+    } else if (want == CONF_CREDITED) {
+        ok = added == 1U && row->crc_invalid == 0U && row->pos.valid == 1U && row->source_id == 1090U && rows == 1;
+    } else if (want == CONF_WITHHELD) {
+        ok = added == 1U && row->pos.valid == 0U && strstr(row->event_string, "Position suppressed (") != NULL
+             && rows == 0;
+    } else {
+        ok = (added == 0U || row->pos.valid == 0U) && rows == 0;
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "\n#980 confirmed MNIS, %s: added %llu crc %02X pos %u anon %u rows %d\n %s\n", what,
+                    (unsigned long long)added, row->crc_invalid, row->pos.valid, row->pos.anonymous, rows,
+                    row->event_string);
+        return 1;
+    }
+    return 0;
+}
+
+/* Sends @p c and checks it gives @p want. */
+static int
+run_conf_mnis_case(dsd_opts* opts, dsd_state* state, const conf_mnis_case* c, const char* what, int want,
+                   const char* loc) {
+    const int rows_before = count_location_rows(loc);
+    const uint64_t added = send_confirmed_mnis_case(opts, state, c);
+    return conf_mnis_expect(state, what, added, want, rows_before, loc);
+}
+
+/* The confirmed MNIS case @p i of test_confirmed_mnis_ras_cases(), what it is in *what and what it gives in *want. */
+static conf_mnis_case
+conf_mnis_case_at(int i, const char** what, int* want) {
+    conf_mnis_case c = conf_mnis_case_default();
+    *want = CONF_WITHHELD;
+    switch (i) {
+        case 0: *want = CONF_ADMITTED, *what = "BP, all three headers RAS (the reporter's packets)"; break;
+        case 1:
+            c.enc = HDR_CHECKED, c.ext = HDR_CHECKED, *want = CONF_ADMITTED, *what = "BP, standard header RAS";
+            break;
+        case 2: c.std = HDR_CHECKED, c.enc = HDR_CHECKED, *want = CONF_ADMITTED, *what = "BP, MNIS header RAS"; break;
+        case 3: c.enc = -1, c.key = 0, c.rx = 0, *want = CONF_ADMITTED, *what = "clear, headers RAS"; break;
+        case 4:
+            c.std = HDR_CHECKED, c.enc = HDR_CHECKED, c.ext = HDR_CHECKED, *want = CONF_CREDITED;
+            *what = "BP, every header checked";
+            break;
+        case 5: c.blk[0] = BLK_RAS, *what = "first block RAS"; break;
+        // The last block's RAS mark is also the scope the burst dispatcher completes the packet in.
+        case 6: c.blk[3] = BLK_RAS, *what = "last block RAS"; break;
+        case 7: c.blk[1] = BLK_FAILED, *what = "middle block failed"; break;
+        case 8: c.blk[2] = BLK_DBSN, *want = CONF_NO_POSITION, *what = "DBSN out of position"; break;
+        case 9: c.f = 0U, *want = CONF_NO_POSITION, *what = "a retry (F 0)"; break;
+        case 10: c.fsn = 0x00U, *want = CONF_NO_POSITION, *what = "a first fragment"; break;
+        case 11: c.std = HDR_FAILED, *what = "standard header failed"; break;
+        case 12: c.enc = HDR_FAILED, *what = "encryption header failed"; break;
+        case 13: c.rx = 0, *want = CONF_NO_POSITION, *what = "no key: an encrypted notice"; break;
+        case 14: c.enc_after = 1, *want = CONF_NO_POSITION, *what = "encryption header after the MNIS one"; break;
+        case 15: c.enc2 = 0x11U, *want = CONF_NO_POSITION, *what = "encryption header ALG 1 (RC4, no key)"; break;
+        case 16: c.enc2 = 0x00U, *want = CONF_NO_POSITION, *what = "ENC 0: the ciphertext is no MNIS LRRP"; break;
+        case 17: c.enc0 = 0x8FU, *what = "encryption header of SAP 8"; break;
+        case 18: c.enc = -1, *want = CONF_NO_POSITION, *what = "encrypted, no encryption header"; break;
+        default: c.rx = 78U, *want = CONF_NO_POSITION, *what = "another BP key"; break;
+    }
+    return c;
+}
+
+/* Discussion #980, the reporter's packets: confirmed MNIS LRRP behind a Motorola Basic Privacy encryption header, every
+   header RAS-accepted, every block CRC-9 standard, the CRC32 matching over the ciphertext. With the key the position is
+   used, anonymous; it stays withheld for a RAS-accepted or failed block, a failed header, an encryption header that is
+   not BP (or comes after the MNIS one), and the same packet's wrong keys. A clear confirmed packet behind RAS headers
+   is admitted too. */
+static int
+test_confirmed_mnis_ras_cases(dsd_opts* opts, dsd_state* state, const char* loc) {
+    int rc = 0;
+    for (int i = 0; i < 20; ++i) {
+        const char* what = NULL;
+        int want = 0;
+        const conf_mnis_case c = conf_mnis_case_at(i, &what, &want);
+        rc |= run_conf_mnis_case(opts, state, &c, what, want, loc);
+    }
+    return rc;
+}
+
+/* Every key but the sender's leaves the packet without a position: it decrypts to no MNIS LRRP report that parses. A
+   check of this fixture; test_bp_wrong_key_keeps_no_response() checks the key table itself. */
+static int
+test_confirmed_mnis_every_other_bp_key(dsd_opts* opts, dsd_state* state, const char* loc) {
+    int rc = 0;
+    for (unsigned k = 1U; k < 256U && rc == 0; ++k) {
+        conf_mnis_case c = conf_mnis_case_default();
+        c.rx = (uint8_t)k;
+        if (BPK[k] == 0U || BPK[k] == BPK[c.key]) {
+            continue;
+        }
+        char what[48];
+        DSD_SNPRINTF(what, sizeof what, "decoder key %u", k);
+        rc |= run_conf_mnis_case(opts, state, &c, what, CONF_NO_POSITION, loc);
+    }
+    return rc;
+}
+
+/* Discussion #980, the confirmed and Basic Privacy MNIS cases, with -F and a location file. */
+static int
+test_ras_confirmed_bp_mnis(dsd_opts* opts, dsd_state* state) {
+    char loc[DSD_TEST_PATH_MAX];
+    int fd = dsd_test_mkstemp(loc, sizeof loc, "dmr-980-conf");
+    assert(fd >= 0 && dsd_close(fd) == 0);
+    DSD_SNPRINTF(opts->lrrp_out_file, sizeof opts->lrrp_out_file, "%s", loc);
+    opts->lrrp_file_output = 1;
+    opts->aggressive_framesync = 0;
+    opts->dmr_crc_relaxed_default = 1;
+    opts->payload = 0;
+    state->currentslot = 0;
+    int rc = test_confirmed_mnis_ras_cases(opts, state, loc);
+    rc |= test_confirmed_mnis_every_other_bp_key(opts, state, loc);
+    opts->lrrp_file_output = 0;
+    opts->aggressive_framesync = 1;
+    opts->dmr_crc_relaxed_default = 0;
+    if (dsd_remove_file(loc) != 0) {
+        rc = 1;
+    }
+    return rc;
+}
+
+/* The LRRP types dmr_lrrp_classify_type() (dmr_pdu.c) reads as a report or response. */
+static int
+lrrp_type_is_response(uint8_t type) {
+    return type == 0x07U || type == 0x0BU || type == 0x0DU || type == 0x11U || type == 0x13U || type == 0x15U;
+}
+
+/* Discussion #980: a BP-encrypted MNIS packet holds its service octet at stored octet 4 and its document type at 7,
+   under the second and the first octet of the two-octet keystream (decryption starts at octet 3). For every pair of
+   distinct BP keys, a genuine LRRP report or response sent under one never decrypts under the other to service 0x11
+   and a report or response type: no wrong key gets an encrypted report past the type check. */
+static int
+test_bp_wrong_key_keeps_no_response(void) {
+    for (unsigned a = 1U; a < 256U; ++a) {
+        for (unsigned b = 1U; b < 256U; ++b) {
+            if (BPK[a] == 0U || BPK[b] == 0U || BPK[a] == BPK[b]) {
+                continue;
+            }
+            const uint16_t d = (uint16_t)(BPK[a] ^ BPK[b]);
+            for (unsigned t = 0U; t < 256U; ++t) {
+                if ((d & 0xFFU) == 0U && lrrp_type_is_response((uint8_t)t)
+                    && lrrp_type_is_response((uint8_t)(t ^ (d >> 8U)))) {
+                    DSD_FPRINTF(stderr, "\n#980: BP keys %u and %u map response type %02X to %02X\n", a, b, t,
+                                t ^ (d >> 8U));
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Discussion #980, the rule's limits: compressed UDP/IPv4 LRRP behind a RAS-accepted header keeps its position
+   withheld. */
 static int
 test_ras_lrrp_outside_the_exception(dsd_opts* opts, dsd_state* state) {
     opts->aggressive_framesync = 0;
@@ -2554,31 +2796,6 @@ test_ras_lrrp_outside_the_exception(dsd_opts* opts, dsd_state* state) {
     opts->payload = 0;
     state->currentslot = 0;
     int rc = 0;
-
-    static const struct {
-        int std_how;
-        int ras_block;
-        uint8_t flags;
-    } confirmed[] = {
-        {HDR_CHECKED, -1, 0U},
-        {HDR_CHECKED, 1, DSD_CRC_RAS_UNVERIFIED},
-        {HDR_RAS, -1, DSD_CRC_RAS_UNVERIFIED},
-    };
-
-    for (size_t i = 0; i < sizeof confirmed / sizeof confirmed[0]; ++i) {
-        const uint64_t added = send_confirmed_mnis(opts, state, confirmed[i].std_how, confirmed[i].ras_block);
-        const Event_History* row = newest_row(state, 0);
-        const int clean = confirmed[i].flags == 0U;
-        const int ok =
-            added == 1U && row->crc_invalid == confirmed[i].flags
-            && (clean ? row->pos.valid == 1U && row->pos.anonymous == 0U && row->source_id == 1090U
-                      : row->pos.valid == 0U && strstr(row->event_string, "Position suppressed (RAS)") != NULL);
-        if (!ok) {
-            DSD_FPRINTF(stderr, "\n#980 confirmed MNIS %zu: added %llu crc %02X pos %u\n %s\n", i,
-                        (unsigned long long)added, row->crc_invalid, row->pos.valid, row->event_string);
-            rc = 1;
-        }
-    }
     // Compressed UDP/IPv4 on the LRRP port (POINT_2D 11.25 N, 45 E) behind a RAS-accepted header.
     static const uint8_t lrrp_doc[] = {0x07, 11, 0x22, 0, 0x66, 0x10, 0, 0, 0, 0x20, 0, 0, 0};
     uint8_t pdu[36] = {0x00, 0x20, 0x00, 0x3F, 0x00, 0x0F, 0xA1};
@@ -2796,6 +3013,8 @@ main(void) {
     rc |= test_ras_refused_report_details(opts, state);
     rc |= test_checked_group_needs_checked_header(opts, state);
     rc |= test_ras_lrrp_outside_the_exception(opts, state);
+    rc |= test_ras_confirmed_bp_mnis(opts, state);
+    rc |= test_bp_wrong_key_keeps_no_response();
     rc |= test_confirmed_127_blocks(opts, state);
     rc |= test_t3_mbc_grant_channel_provenance(opts, state);
     rc |= test_t3_cmove_appended_block(opts, state);

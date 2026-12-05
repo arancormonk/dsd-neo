@@ -17,7 +17,7 @@ void dmr_sd_pdu_process(dsd_opts* opts, dsd_state* state, uint16_t len, const ui
                         uint8_t packet_crc_valid);
 
 /* What the checks of the packet carrying an LRRP document covered. position_ok: a check covered every octet the
- * position is read from. source_ok: a check covered the source, the target and the target's group qualifier the caller
+ * position is read from (for a Basic Privacy packet, the ciphertext octet each one was decrypted from alone). source_ok: a check covered the source, the target and the target's group qualifier the caller
  * passes; without it an admitted report is anonymous (DSD_POS_FLAG_SOURCE_UNVERIFIED) and its summary names no radio.
  * strict_layout: the position is taken only from a report or response document that starts the payload, is whole and
  * parses token by token to its declared end (for a packet whose own checks did not cover its length: discussion

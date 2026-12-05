@@ -2857,15 +2857,18 @@ setting, shown apart from what is received, and it is off by default: then the o
   the data headers of a Motorola MNIS location (LRRP) report can carry a keyed check, so `-F` accepts them as RAS, while
   the packet's own CRC32 can still match the standard computation over every octet the position is read from. The
   decoder recomputes that CRC32 for each packet, and when it matches, the position is used if the packet is an
-  unconfirmed, unencrypted MNIS packet (a standard header with SAP 9, then exactly one MNIS extension header, before any
-  data block, with no other burst on the slot between its headers and blocks), only its headers were accepted as RAS,
-  and its LRRP document starts the payload as a report or response, is whole and parses token by token to its declared
-  end. The radio IDs come from the unverified headers, so the position is anonymous: the notice keeps `[RAS]` and its
+  MNIS packet (a standard header with SAP 9, unconfirmed or confirmed, then exactly one MNIS extension header, before
+  any data block, with no other burst on the slot between its headers and blocks), only its headers were accepted as
+  RAS (every block of a confirmed packet passed its own CRC-9), and its LRRP document starts the payload as a report
+  or response, is whole and parses token by token to its declared end. The packet is either not encrypted, or has
+  Motorola's Basic Privacy encryption header (ENC 1, algorithm 0) just before the MNIS one and was decrypted with the
+  BP key: BP changes each octet alone, so the CRC32 over the ciphertext still covers every octet read, and a wrong key
+  leaves no report that parses. The radio IDs come from the unverified headers, so the position is anonymous: the notice keeps `[RAS]` and its
   `IP ID`, reads `LRRP: (lat, lon)` and names no radio in History, `-J`, the frame log or the API, and `-L` writes
   source `00000000`. The terminal UI shows it in its event history, not on the slot's line beside the call's radio. A
   report of that kind whose position is refused (a point at 0, 0, for one) prints its details only with `-Z`. Any other
-  report, an MNIS LOCN report, a confirmed or encrypted packet and IPv4 or compressed UDP LRRP included, keeps its
-  position withheld. Otherwise a DMR or P25 data report (LRRP, LOCN, LIP, UDT NMEA, ASCII
+  report, an MNIS LOCN report, a packet encrypted any other way (RC4, DES, AES), a confirmed packet with a block
+  accepted as RAS and IPv4 or compressed UDP LRRP included, keeps its position withheld. Otherwise a DMR or P25 data report (LRRP, LOCN, LIP, UDT NMEA, ASCII
   NMEA) or a DMR embedded GPS LC whose check failed, or that was accepted as RAS, still prints, and its data notice is
   kept marked `[CRC ERR]` or `[RAS]`, but without coordinates (`Position: (suppressed; CRC ERR)`) or any other part
   of the report (an MNIS LOCN report's text, a time, speed, heading, position error or reason; an LRRP report's notice

@@ -861,7 +861,8 @@ dmr_dheader_ext_admit(dsd_state* state, uint8_t slot, const uint8_t dheader[], c
     }
 }
 
-static void dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f);
+static void dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f,
+                                      const uint8_t dheader_bits[]);
 
 /* A proprietary header (DPF 15) continues the packet armed on its slot only when that packet admits it
    (dmr_dheader_ext_refusal()); otherwise the packet ends there. Joining no packet (a standard header missed, or a
@@ -883,14 +884,29 @@ dmr_dheader_proprietary(dsd_state* state, uint8_t slot, const uint8_t dheader[],
         const char* refusal = dmr_dheader_ext_refusal(state, slot, kind);
         if (refusal == NULL) {
             dmr_dheader_ext_admit(state, slot, dheader, dheader_bits, crc_flags, f, kind);
-            dmr_dheader_note_mnis_seq(state, slot, f);
+            dmr_dheader_note_mnis_seq(state, slot, f, dheader_bits);
             return;
         }
         DSD_FPRINTF(stderr, "\n Slot %d - Proprietary header %s; packet dropped;", slot + 1, refusal);
         dmr_data_packet_drop(state, slot);
     }
-    dmr_dheader_note_mnis_seq(state, slot, f);
+    dmr_dheader_note_mnis_seq(state, slot, f, dheader_bits);
     dmr_dheader_ext_vendor_fields(state, slot, dheader_bits, f, kind);
+}
+
+/* The values of dsd_state::dmr_mnis_header_seq (dmr_dheader_note_mnis_seq()). */
+enum {
+    DMR_MNIS_SEQ_NONE = 0,      // no MNIS packet's headers on the slot
+    DMR_MNIS_SEQ_HEADER = 1,    // its standard header
+    DMR_MNIS_SEQ_CLEAR = 2,     // and its MNIS extension: complete, a clear packet
+    DMR_MNIS_SEQ_BP_HEADER = 3, // its standard header and a Basic Privacy encryption header
+    DMR_MNIS_SEQ_BP = 4,        // and its MNIS extension: complete, a packet BP must decrypt
+};
+
+/* Whether @p seq is a complete MNIS header sequence. */
+static int
+dmr_mnis_seq_complete(uint8_t seq) {
+    return seq == DMR_MNIS_SEQ_CLEAR || seq == DMR_MNIS_SEQ_BP;
 }
 
 /* Sets the slot's MNIS header sequence to @p value. */
@@ -899,24 +915,45 @@ dmr_mnis_seq_set(dsd_state* state, uint8_t slot, uint8_t value) {
     state->dmr_mnis_header_seq[slot & 1U] = value;
 }
 
-/* The MNIS header sequence after this header (dsd_state::dmr_mnis_header_seq): an armed, unconfirmed standard header
-   (DPF 2) with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) starts it; exactly one Motorola MNIS extension
-   (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it, before any data block (dmr_block_assembler() ends it
-   at a block before the extension); any other header ends it, a second extension included. The extension kept the
-   arming only as the packet's next burst on its slot, and each block joins only as the next one after it
-   (dmr_data_packet_continuity_refusal()), so any other burst there, decoded or missed, voice or signalling, drops the
-   packet and the sequence with it (dmr_data_packet_drop()). This is the sequence of the captured MNIS LRRP packets
-   (lwvmobile/dsd-fme#283). */
+/* Whether a proprietary header is the Motorola encryption header of the captured MNIS LRRP packets (discussion #980):
+   MFID 0x10, SAP 9, ENC 1 and ALG 0, Basic Privacy (the fields dmr_dheader_handle_moto_enc() reads). */
+static int
+dmr_dheader_is_moto_bp_header(const dmr_dheader_fields* f, const uint8_t dheader_bits[]) {
+    const uint8_t enc = (uint8_t)convert_bits_into_output(&dheader_bits[20], 4);
+    const uint8_t alg = (uint8_t)convert_bits_into_output(&dheader_bits[17], 3);
+    return f->p_mfid == 0x10 && f->p_sap == 9 && enc == 1U && alg == 0U;
+}
+
+/* The MNIS header sequence after this header (dsd_state::dmr_mnis_header_seq): an armed standard header, unconfirmed
+   (DPF 2) or confirmed (DPF 3), with SAP 9 (proprietary packet data, TS 102 361-1 table 9.31) starts it; exactly one
+   Motorola MNIS extension (DPF 15, SAP 1, MFID 0x10) that kept the arming completes it, before any data block
+   (dmr_block_assembler() ends it at a block before the extension). Between the two, one Motorola Basic Privacy
+   encryption header (dmr_dheader_is_moto_bp_header()) that kept the arming may come, and the packet is then one BP
+   must decrypt. Any other header ends it, a second extension of either kind, another encryption header or the reverse
+   order included. Each header kept the arming only as the packet's next burst on its slot, and each block joins only as
+   the next one after it (dmr_data_packet_continuity_refusal()), so any other burst there, decoded or missed, voice or
+   signalling, drops the packet and the sequence with it (dmr_data_packet_drop()). These are the sequences of the
+   captured MNIS packets (lwvmobile/dsd-fme#283; discussion #980). */
 static void
-dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f) {
+dmr_dheader_note_mnis_seq(dsd_state* state, uint8_t slot, const dmr_dheader_fields* f, const uint8_t dheader_bits[]) {
     const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
     const int armed = state->data_header_valid[slot] == 1U;
     if (f->dpf != 15) {
-        dmr_mnis_seq_set(state, slot, (uint8_t)(armed && f->dpf == 2 && f->sap == 9));
+        const int starts = armed && (f->dpf == 2 || f->dpf == 3) && f->sap == 9;
+        dmr_mnis_seq_set(state, slot, starts ? DMR_MNIS_SEQ_HEADER : DMR_MNIS_SEQ_NONE);
         return;
     }
-    const int completes = seq == 1U && armed && f->p_sap == 1 && f->p_mfid == 0x10;
-    dmr_mnis_seq_set(state, slot, completes ? 2U : 0U);
+    uint8_t next = DMR_MNIS_SEQ_NONE;
+    if (armed && f->p_sap == 1 && f->p_mfid == 0x10) {
+        if (seq == DMR_MNIS_SEQ_HEADER) {
+            next = DMR_MNIS_SEQ_CLEAR;
+        } else if (seq == DMR_MNIS_SEQ_BP_HEADER) {
+            next = DMR_MNIS_SEQ_BP;
+        }
+    } else if (armed && seq == DMR_MNIS_SEQ_HEADER && dmr_dheader_is_moto_bp_header(f, dheader_bits)) {
+        next = DMR_MNIS_SEQ_BP_HEADER;
+    }
+    dmr_mnis_seq_set(state, slot, next);
 }
 
 void
@@ -987,7 +1024,7 @@ dmr_dheader_classified(dsd_opts* opts, dsd_state* state, uint8_t* dheader, uint8
     dmr_dheader_handle_by_format(opts, state, dheader, slot, &f);
     dmr_dheader_sanitize_blocks(state, slot);
     dmr_dheader_set_armed(state, slot, &f);
-    dmr_dheader_note_mnis_seq(state, slot, &f);
+    dmr_dheader_note_mnis_seq(state, slot, &f, dheader_bits);
     if (f.dpf != 1) {
         DSD_SNPRINTF(state->dmr_lrrp_gps[slot], sizeof(state->dmr_lrrp_gps[slot]), "Data Call - %s TGT: %d SRC: %d ",
                      f.sap_string, f.target, f.source);
@@ -1951,17 +1988,25 @@ dmr_block_type1_handle_sap(dmr_block_assembler_ctx* ctx) {
 }
 
 /* The one packet whose LRRP position is admitted although a header of it was RAS-accepted (discussion #980): a Motorola
-   MNIS packet opened by its two-header sequence (dsd_state::dmr_mnis_header_seq), unconfirmed (no block CRC-9 or
-   serial number in play), not encrypted, whose CRC32 matched over the MNIS span by the standard computation, and whose
-   only unverified checks are its headers' own RAS acceptances: the scope it was dispatched in (@p outer_scope) held
-   nothing. The headers' fields stay unverified, so the position is admitted anonymous (dmr_lrrp_checked()). */
+   MNIS packet opened by a complete header sequence (dsd_state::dmr_mnis_header_seq), whose CRC32 matched over the MNIS
+   span by the standard computation, and whose only unverified checks are its headers' own RAS acceptances: the scope it
+   was dispatched in (@p outer_scope) held nothing, and a confirmed packet's every block CRC-9 passed (a RAS-accepted or
+   failed one keeps it out). A clear sequence needs a packet that was not encrypted (@p enc_check 0). A Basic Privacy
+   sequence needs the packet decrypted, by BP (@p decrypted): BP XORs each octet with a two-octet pattern, so each octet
+   the payload decoders read is its own CRC32-checked ciphertext octet, and a wrong key leaves no MNIS LRRP report that
+   parses (dmr_lrrp_checked()'s strict layout). The headers' fields stay unverified, so the position is admitted
+   anonymous. */
 static uint8_t
 dmr_block_type1_ras_header_exception(const dmr_block_assembler_ctx* ctx, uint8_t crc_invalid, uint8_t outer_scope,
-                                     uint8_t enc_check) {
+                                     uint8_t enc_check, uint8_t decrypted) {
     const dsd_state* state = ctx->state;
     const uint8_t slot = ctx->slot;
-    return (uint8_t)(outer_scope == 0U && enc_check == 0U && ctx->crc_correct && ctx->mnis_span
-                     && state->data_conf_data[slot] == 0U && state->dmr_mnis_header_seq[slot & 1U] == 2U
+    const uint8_t seq = state->dmr_mnis_header_seq[slot & 1U];
+    const uint8_t alg = (slot == 0U) ? state->payload_algid : state->payload_algidR;
+    const int clear = seq == DMR_MNIS_SEQ_CLEAR && enc_check == 0U;
+    const int bp = seq == DMR_MNIS_SEQ_BP && enc_check == 1U && decrypted == 1U && alg == 0U;
+    return (uint8_t)(outer_scope == 0U && (clear || bp) && ctx->crc_correct && ctx->mnis_span
+                     && dmr_block_type1_block_crc_flags(state, slot) == 0U
                      && state->data_header_crc_invalid[slot] == DSD_CRC_RAS_UNVERIFIED
                      && crc_invalid == DSD_CRC_RAS_UNVERIFIED);
 }
@@ -1977,13 +2022,16 @@ dmr_block_type1_process_payload(dmr_block_assembler_ctx* ctx) {
     const uint8_t saved_crc_invalid = ctx->state->event_crc_invalid[ctx->slot];
     ctx->state->event_crc_invalid[ctx->slot] |= crc_invalid;
     uint8_t enc_check = dmr_block_type1_encryption_required(ctx);
-    ctx->ras_header_exception = dmr_block_type1_ras_header_exception(ctx, crc_invalid, saved_crc_invalid, enc_check);
     uint8_t decrypted_pdu = enc_check ? 0 : 1;
 
     if (enc_check) {
         dmr_block_type1_decrypt_pdu(ctx->opts, ctx->state, ctx->slot, dmr_block_type1_received_octets(ctx),
                                     &decrypted_pdu);
     }
+    // Decided after decryption, which it requires of a BP packet; the CRC32 verdict was taken before it, on what was
+    // received.
+    ctx->ras_header_exception =
+        dmr_block_type1_ras_header_exception(ctx, crc_invalid, saved_crc_invalid, enc_check, decrypted_pdu);
     if (enc_check == 1 && decrypted_pdu == 0) {
         dmr_block_type1_handle_encrypted_notice(ctx);
     } else {
@@ -2092,9 +2140,9 @@ dmr_block_assembler_handle_type1(dmr_block_assembler_ctx* ctx) {
     // A data block before the MNIS extension ends the MNIS header sequence (dmr_dheader_note_mnis_seq()); a block of an
     // armed packet got here only as the slot's next burst after the packet's last (dmr_block_joins_packet()).
     const uint8_t mnis_seq = ctx->state->dmr_mnis_header_seq[ctx->slot & 1U];
-    if (mnis_seq != 0U) {
-        const int keeps = mnis_seq == 2U && ctx->state->data_header_valid[ctx->slot] == 1U;
-        dmr_mnis_seq_set(ctx->state, ctx->slot, keeps ? 2U : 0U);
+    if (mnis_seq != DMR_MNIS_SEQ_NONE) {
+        const int keeps = dmr_mnis_seq_complete(mnis_seq) && ctx->state->data_header_valid[ctx->slot] == 1U;
+        dmr_mnis_seq_set(ctx->state, ctx->slot, keeps ? mnis_seq : DMR_MNIS_SEQ_NONE);
     }
     dmr_block_type1_append_bytes(ctx, &ctr);
     if (!dmr_block_type1_complete(ctx)) {

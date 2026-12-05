@@ -1652,11 +1652,12 @@ struct dsd_state {
     // DMR header-chain DSD_CRC_* bits (failed, or RAS-accepted), retained until the protocol resets the assembly.
     uint8_t data_header_crc_invalid[2];
     /* DMR, per slot: how far the header sequence of a Motorola MNIS packet has got, as its headers were parsed
-       (dmr_dheader_classified()): 1 after an armed, unconfirmed standard header (DPF 2) with SAP 9, 2 once exactly one
-       bound MNIS extension (DPF 15, SAP 1, MFID 0x10) followed it before any data block, each the slot's next burst
-       after the last (no other burst, decoded or missed, on the slot in between); 0 otherwise. Only a packet at 2 whose
-       every block was the slot's next burst may have its LRRP position admitted while a header of it was RAS-accepted
-       (dmr_block.c, discussion #980). */
+       (dmr_dheader_classified(); the DMR_MNIS_SEQ_* values in dmr_block.c): 1 after an armed standard header,
+       unconfirmed (DPF 2) or confirmed (DPF 3), with SAP 9; 3 once a Motorola Basic Privacy encryption header followed
+       it; 2 (clear) or 4 (BP) once exactly one bound MNIS extension (DPF 15, SAP 1, MFID 0x10) followed either, before
+       any data block, each the slot's next burst after the last (no other burst, decoded or missed, on the slot in
+       between); 0 otherwise. Only a packet at 2 or 4 whose every block was the slot's next burst may have its LRRP
+       position admitted while a header of it was RAS-accepted (dmr_block.c, discussion #980). */
     uint8_t dmr_mnis_header_seq[2];
     /* The last call epoch each slot's call state gave out (src/core/util/call_state.c), kept on the state across the
        call-state extension's life: a new extension (another engine run on this state) goes on from it, so an epoch is
