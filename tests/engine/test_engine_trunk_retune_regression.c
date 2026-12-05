@@ -130,37 +130,51 @@ dsd_receive_filters_enabled(const dsd_opts* opts) {
     return opts && opts->receive.filters[DSD_RECEIVE_NAC].enabled;
 }
 
+#ifdef USE_RADIO
 static int g_rtl_tagged_tune_calls = 0;
 static uint64_t g_rtl_last_request_id = 0U;
+#endif
 static int g_rtl_pending_active = 0;
+#ifdef USE_RADIO
 static int g_rtl_external_landings = 0;       /* rtl_stream_apply_pending_retune_profile_for_target() calls */
 static int g_rtl_external_landing_moved = -1; /* the last one's peer_moved */
+#endif
 static int g_rtl_pending_cqpsk = -1;
 static int g_rtl_pending_symbol_rate_hz = 0;
 static int g_rtl_pending_symbol_levels = 0;
 static int g_rtl_pending_channel_profile = -1;
 static int g_rtl_pending_ted_sps = 0;
 static int g_rtl_pending_ted_override = 0;
+#ifdef USE_RADIO
 static int g_rtl_pending_tuner_gain_is_set = 0;
 static int g_rtl_pending_tuner_gain_tenth_db = 0;
 static int g_rtl_pending_tuner_gain_is_auto = 0;
 static int g_rtl_pending_tuner_autogain_is_set = 0;
 static int g_rtl_pending_tuner_autogain_on = 0;
+#endif
 static uint32_t g_rtl_pending_target_freq_hz = 0;
 static int g_rtl_analog_prepare_calls = 0;
+#ifdef USE_RADIO
 static int g_rtl_analog_prepare_rc = 0;
 static rtl_stream_retune_analog_profile g_rtl_analog_prepared;
 static uint32_t g_rtl_analog_prepared_target_hz = 0U;
+#endif
 /* What the stub stream answers for whether outstanding work lands a family (issue #583), and the cqpsk_explicit
  * argument of the last digital-family output-rate query (-1: none). */
 static int g_rtl_family_landing_after_pending = 0;
+#ifdef USE_RADIO
 static int g_rtl_rate_for_family_explicit = -1;
+#endif
 /* How often that answer was read, and 1 to have the analog work it reports fail right after the next read, so any later
  * read answers 0 (issue #583). */
+#ifdef USE_RADIO
 static int g_rtl_after_pending_reads = 0;
+#endif
 static int g_rtl_after_pending_fails_after_read = 0;
+#ifdef USE_RADIO
 /* The output rate the stub predicts for the digital family's landing. */
 static int g_rtl_digital_family_rate_hz = 48000;
+#endif
 /* The complex rate the stub's front end runs at (rtl_stream_get_complex_rate_hz(), issue #806). */
 static int g_rtl_complex_rate_hz = 48000;
 /* Whether the scan row the retune is for was timed for the digital family's landing, until a preparation spends it
@@ -747,6 +761,7 @@ rtl_stream_tune(RtlSdrContext* ctx, uint32_t center_freq_hz) {
     return g_rtl_tune_result;
 }
 
+#ifdef USE_RADIO
 /* Owner tunes supersede a manual tune still pending (issue #671). */
 static int g_manual_tune_supersedes;
 static int g_manual_tune_owner_takeovers;
@@ -762,6 +777,7 @@ void
 dsd_engine_manual_tune_owner_takes_over(void) {
     g_manual_tune_owner_takeovers++;
 }
+#endif
 
 /* No manual tune is ever noted here (dsd_engine_tuner_free_for_protocol()). */
 int
@@ -775,12 +791,14 @@ dsd_engine_manual_tune_operator_walk_noted(void) {
     return 0;
 }
 
+#ifdef USE_RADIO
 int
 rtl_stream_tune_tagged(RtlSdrContext* ctx, uint32_t center_freq_hz, uint64_t request_id) {
     g_rtl_tagged_tune_calls++;
     g_rtl_last_request_id = request_id;
     return rtl_stream_tune(ctx, center_freq_hz);
 }
+#endif
 
 int
 rtl_stream_get_last_applied_freq(uint32_t* out_freq_hz) {
@@ -854,6 +872,7 @@ rtl_stream_set_symbol_profile(int symbol_rate_hz, int levels, int channel_profil
     return 0;
 }
 
+#ifdef USE_RADIO
 void
 rtl_stream_prepare_retune_profile_for_target_with_gain(uint32_t target_freq_hz, int cqpsk_enable, int symbol_rate_hz,
                                                        int levels, int channel_profile, int ted_sps,
@@ -924,16 +943,19 @@ rtl_stream_prepare_retune_digital_decode_for_target(uint32_t target_freq_hz) {
     g_rtl_retune_digital_marks++;
     g_rtl_retune_digital_over_profile = g_rtl_pending_active && g_rtl_pending_target_freq_hz == target_freq_hz;
 }
+#endif
 
 void
 rtl_stream_clear_pending_retune_profile(void) {
     g_rtl_pending_active = 0;
     g_rtl_pending_target_freq_hz = 0;
+#ifdef USE_RADIO
     g_rtl_pending_tuner_gain_is_set = 0;
     g_rtl_pending_tuner_gain_tenth_db = 0;
     g_rtl_pending_tuner_gain_is_auto = 0;
     g_rtl_pending_tuner_autogain_is_set = 0;
     g_rtl_pending_tuner_autogain_on = 0;
+#endif
 }
 
 int
@@ -992,7 +1014,9 @@ rtl_stream_family_landing_after_pending(void) {
     if (g_mid_tune) {
         g_mid_tune();
     }
+#ifdef USE_RADIO
     g_rtl_after_pending_reads++;
+#endif
     const int answer = g_rtl_family_landing_after_pending;
     if (g_rtl_after_pending_fails_after_read) {
         g_rtl_after_pending_fails_after_read = 0;
@@ -1001,6 +1025,7 @@ rtl_stream_family_landing_after_pending(void) {
     return answer;
 }
 
+#ifdef USE_RADIO
 unsigned int
 rtl_stream_output_rate_for_family(int family, int cqpsk_enable, int symbol_rate_hz, int cqpsk_explicit) {
     (void)cqpsk_enable;
@@ -1011,6 +1036,7 @@ rtl_stream_output_rate_for_family(int family, int cqpsk_enable, int symbol_rate_
     }
     return 48000U;
 }
+#endif
 
 int
 rtl_stream_get_request_rate_hz(void) {

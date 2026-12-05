@@ -78,7 +78,9 @@ static uint64_t g_request;
 static dsd_trunk_tune_result g_result;
 static int g_cc_refusals; /* the next park or control-channel tunes the backend refuses, whatever g_result says */
 static int g_entry_tunes;
-static int g_entry_result;
+#ifdef USE_RADIO
+static int g_entry_result; /* what the frequency entry's tune (entry_leg()) returns */
+#endif
 
 enum { k_entry_hz = 860000000, k_p25_cc_hz = 851000000, k_p25_vc_hz = 852000000, k_dmr_cc_hz = 451000000 };
 
@@ -205,7 +207,9 @@ setup(void) {
     g_request = 0U;
     g_frequency = 0;
     g_result = DSD_TRUNK_TUNE_RESULT_OK;
+#ifdef USE_RADIO
     g_entry_result = RTL_STREAM_TUNE_OK;
+#endif
     dsd_trunk_tuning_requests_reset();
     p25_sm_init_ctx(p25_sm_get_ctx(), &g_opts, &g_state);
     dsd_engine_frame_sync_hooks_install();

@@ -30,11 +30,13 @@ jobs:
     uses: ./.github/workflows/ci-changes.yml # zizmor: ignore[self-repository]
 
   # Runs on every event, except known prose-only PRs. The `neither` variant is the
-  # only configuration in CI that leaves USE_RADIO undefined, so it is the only
-  # job that can catch a symbol referenced from outside its `#ifdef USE_RADIO`
+  # only configuration in CI that runs the tests with USE_RADIO undefined, so it is
+  # the job that catches a symbol referenced from outside its `#ifdef USE_RADIO`
   # guard — and it has to do that on the pull request, not on the push that
   # follows it. Every variant runs ctest as well as building, because a
-  # radio-off *test* failure is invisible to a build-only job.
+  # radio-off *test* failure is invisible to a build-only job. The same
+  # configuration is built with Clang, whose warnings GCC lacks, by
+  # `Linux • Debug • build (radio off, clang)` (clang-radio-off-build).
   #
   # The arm64 leg reruns the `both` variant on a native arm64 runner: it is the
   # only leg where `char` is unsigned and the only one that executes the NEON
@@ -1072,6 +1074,138 @@ jobs:
             # The resulting binary targets an ISA the runner lacks, so it is never run.
             cmake --build build/avx512 -j
             test -x build/avx512/apps/dsd-cli/dsd-neo
+          '
+
+  clang-radio-off-build:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.native_needed != 'false') }}
+    # The only Clang build without the radio pipeline (USE_RADIO undefined); backend-matrix
+    # (neither) builds that configuration with GCC only. Clang 23 reports what GCC does not
+    # here: a static global written but never read (-Wunused-but-set-global), such as test
+    # state only radio cases read, and an unused static inline function. The Ubuntu
+    # runner's Clang predates that warning, so the build runs under the Arch toolchain,
+    # whose pacman -Syu installs the current Clang on every run. A new Clang release can
+    # therefore fail this job on an unrelated pull request; fix its findings at their cause.
+    #
+    # Build only: backend-matrix (neither) runs the radio-off tests. It builds the default
+    # target and every dsd-neo_bench_* target the configuration defines, which the default
+    # target leaves out (EXCLUDE_FROM_ALL).
+    name: Linux • Debug • build (radio off, clang)
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ci-worker-13
+      cancel-in-progress: false
+      queue: max
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Docker Hub credentials
+        id: dockerhub
+        # Dependabot and fork PRs get no Docker Hub secrets. The login is then skipped
+        # and the pull goes out anonymously.
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Docker Hub secrets are not set for this run; pulling anonymously."
+          fi
+
+      - name: Login to Docker Hub (optional)
+        # The Arch toolchain image below is pulled with `docker` inside a step, so it
+        # needs a login of its own.
+        if: steps.dockerhub.outputs.available == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ env.DOCKERHUB_TOKEN }}
+
+      # One wrapper call: every call installs the toolchain into a fresh container. The
+      # wrapper does not pass the job's CC or CXX into the container, so the compilers are
+      # chosen inside it.
+      - name: Build under Arch toolchain (dev-debug, radio off, clang)
+        env:
+          CI_ARCH_EXTRA_PACKAGES: expat
+        run: |
+          bash tools/ci_arch_toolchain.sh bash -lc '
+            set -euxo pipefail
+            export CC=clang CXX=clang++
+            clang --version
+
+            source tools/ci-dependency-pins.env
+            tools/fetch-pinned-git.sh https://github.com/arancormonk/mbelib-neo "$MBELIB_NEO_SHA" /tmp/mbelib-neo
+            cmake -S /tmp/mbelib-neo -B /tmp/mbelib-neo/build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DMBELIB_ENABLE_NATIVE=OFF -DBUILD_SHARED_LIBS=ON \
+              -DCMAKE_INSTALL_PREFIX="$DEPS_PREFIX"
+            cmake --build /tmp/mbelib-neo/build -j
+            cmake --install /tmp/mbelib-neo/build
+
+            log=$(mktemp)
+            cmake --preset dev-debug -G Ninja \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+              -DDSD_ENABLE_RTLSDR=OFF -DDSD_REQUIRE_RTLSDR=OFF \
+              -DDSD_ENABLE_SOAPYSDR=OFF -DDSD_REQUIRE_SOAPYSDR=OFF \
+              -DDSD_ENABLE_AIRSPY=OFF -DDSD_REQUIRE_AIRSPY=OFF 2>&1 | tee "$log"
+            grep -Fx "set(CMAKE_C_COMPILER_ID \"Clang\")" build/dev-debug/CMakeFiles/[0-9]*/CMakeCCompiler.cmake
+            grep -Fx "set(CMAKE_CXX_COMPILER_ID \"Clang\")" build/dev-debug/CMakeFiles/[0-9]*/CMakeCXXCompiler.cmake
+            grep -F "Radio pipeline available: OFF" "$log"
+
+            # The project compile options must reject a static global that is written but
+            # never read (-Wunused-but-set-global); a Clang or a warning set without it would
+            # let this job pass without checking anything. The probe is compiled with the
+            # options of a real compile command from this build.
+            probe_dir=$(mktemp -d)
+            python3 - build/dev-debug/compile_commands.json "$probe_dir" <<"PY"
+          import json
+          import pathlib
+          import shlex
+          import subprocess
+          import sys
+
+          database, probe_dir = sys.argv[1], pathlib.Path(sys.argv[2])
+          entry = next(
+              e
+              for e in json.loads(pathlib.Path(database).read_text())
+              if e["file"].endswith("/src/dsp/dsd_symbol.c") and "/dsd-neo_dsp.dir/" in e["output"]
+          )
+          probe = probe_dir / "probe.c"
+          probe.write_text(
+              "static int probe_written;\nvoid probe_write(void);\nvoid probe_write(void) { probe_written = 1; }\n"
+          )
+          args = iter(shlex.split(entry["command"]))
+          command = []
+          for arg in args:
+              if arg in ("-MD", "-MMD"):
+                  continue
+              if arg in ("-MT", "-MF", "-o", "-c"):
+                  next(args)
+                  continue
+              command.append(arg)
+          command += ["-o", str(probe_dir / "probe.o"), "-c", str(probe)]
+          result = subprocess.run(command, cwd=entry["directory"], capture_output=True, text=True)
+          sys.stdout.write(result.stdout + result.stderr)
+          if result.returncode == 0 or "-Wunused-but-set-global" not in result.stderr:
+              sys.exit("::error::the project options do not reject a write-only static global (-Wunused-but-set-global)")
+          PY
+
+            mapfile -t benches < <(ninja -C build/dev-debug -t targets all \
+              | sed -n "s/^\(dsd-neo_bench_[A-Za-z0-9_]*\): .*/\1/p")
+            for name in dsd-neo_bench_analog_record dsd-neo_bench_dsp dsd-neo_bench_p25_12 \
+              dsd-neo_bench_speech_agc dsd-neo_bench_tetra_sysinfo_move dsd-neo_bench_tetra_viterbi; do
+              printf "%s\n" "${benches[@]}" | grep -qx "$name"
+            done
+            cmake --build --preset dev-debug -j "$(nproc)" --target all "${benches[@]}"
           '
 
   semgrep:

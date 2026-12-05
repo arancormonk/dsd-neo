@@ -18877,10 +18877,25 @@ target_include_directories(
         ${PROJECT_SOURCE_DIR}/include
         ${PROJECT_SOURCE_DIR}/src/protocol/tetra
 )
-target_link_libraries(
-    dsd-neo_bench_tetra_sysinfo_move
-    PRIVATE dsd-neo_proto_tetra dsd-neo_test_support
-)
+# The TETRA LIP reports reach core's GPS decoders, whose object also holds a caller of the DMR text decoder: one group,
+# as for the TETRA tests above, so a linker that reads archives once in order (GNU ld) finds it after core.
+if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_bench_tetra_sysinfo_move
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_proto_tetra
+            dsd-neo_core
+            dsd-neo_proto_dmr
+            "-Wl,--end-group"
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_bench_tetra_sysinfo_move
+        PRIVATE dsd-neo_proto_tetra dsd-neo_test_support
+    )
+endif()
 
 # The air signalling test encrypts its blocks with the TEA, TB5 and TA61 wrappers.
 target_link_libraries(dsd-neo_test_tetra_air_signalling PRIVATE dsd-neo_crypto)

@@ -1957,7 +1957,9 @@ dsd_symbol_analog_block_reset(dsd_state* state) {
     dsd_analog_sink_break(state);
 }
 
-/* Drop a part-collected analog block: the samples after it do not follow on from it. */
+#ifdef USE_RADIO
+/* Drop a part-collected analog block: the samples after it do not follow on from it. Only the radio stream paths
+   (USE_RADIO) drop one. */
 static inline void
 symbol_drop_analog_block(dsd_state* state) {
     if (state->analog_sample_counter > 0) {
@@ -1965,6 +1967,7 @@ symbol_drop_analog_block(dsd_state* state) {
         dsd_analog_sink_break(state);
     }
 }
+#endif
 
 /* Before a sample joins the analog block: a block starting notes what it begins under (symbol_analog_block_begin()), a
    block filling checks the sample's rate against its own (symbol_analog_block_track_rate()). */
