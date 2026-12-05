@@ -379,6 +379,30 @@ main(void) {
     assert(g_cap.id == DSD_APP_CMD_TG_HOLD_SET);
     assert(cap_u32() == 0U);
 
+    /* 'k' holds only an ID a hold can name, the choice TG_HOLD_TOGGLE makes: an M17 destination is a callsign address,
+       however small its encoding (1 is a one-letter callsign), so it holds nothing, and with no hold shown it sends
+       nothing: a release there could clear a hold another frontend has queued. */
+    cap_reset();
+    state->tg_hold = 0;
+    seed_voice_call(state, 0, DSD_SYNC_M17_STR_POS, 1U);
+    assert(dsd_terminal_handle_input(opts, state, DSD_KEY_TG_HOLD1) == 1);
+    assert(g_cap.calls == 0);
+
+    /* A private call whose callee is not known yet is held by its caller, as the policy holds it by either party. */
+    cap_reset();
+    state->tg_hold = 0;
+    {
+        dsd_call_observation observation = {0};
+        observation.protocol = DSD_SYNC_NXDN_POS;
+        observation.slot = 0;
+        observation.kind = DSD_CALL_KIND_PRIVATE_VOICE;
+        observation.ota_source_id = 4242U;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    }
+    assert(dsd_terminal_handle_input(opts, state, DSD_KEY_TG_HOLD1) == 1);
+    assert(g_cap.id == DSD_APP_CMD_TG_HOLD_SET);
+    assert(cap_u32() == 4242U);
+
     /* 'l' should set hold from slot-2 TG when no hold is active. */
     cap_reset();
     state->tg_hold = 0;
@@ -398,7 +422,8 @@ main(void) {
     assert(g_cap.id == DSD_APP_CMD_TG_HOLD_SET);
     assert(cap_u32() == 3003U);
 
-    /* Standard-addressing ProVoice falls back to the source LID when no target is published. */
+    /* A standard-addressing ProVoice group call with no target is not held by its source LID: the audio gate judges a
+       group call by its target, so that hold muted the very call. With nothing to hold, the key sends nothing. */
     cap_reset();
     state->tg_hold = 0;
     seed_voice_call_ids(state, 1, DSD_SYNC_PROVOICE_POS, 0U, 4004U);
@@ -407,8 +432,7 @@ main(void) {
     opts->frame_nxdn96 = 0;
     opts->frame_provoice = 1;
     assert(dsd_terminal_handle_input(opts, state, DSD_KEY_TG_HOLD2) == 1);
-    assert(g_cap.id == DSD_APP_CMD_TG_HOLD_SET);
-    assert(cap_u32() == 4004U);
+    assert(g_cap.calls == 0);
 
     /* Crypto-affecting hotkeys should post the expected command intents. */
     cap_reset();

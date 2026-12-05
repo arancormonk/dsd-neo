@@ -23,6 +23,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/string_utils.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/core/udp_comp_ports.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
@@ -696,6 +697,24 @@ cli_parse_rigctl_port(const char* value, dsd_opts* opts, int* out_exit_rc) {
         return 0;
     }
     opts->rigctlportno = port == 0 ? 4532 : (int)port;
+    return 1;
+}
+
+/* -I: a talkgroup or radio ID to hold, 0..16777215 (0: no hold). The value was stored from a long into the uint32
+   hold, so -I -1 held 4294967295 and a value past 32 bits wrapped, on LP64, to an unrelated ID or to no hold. */
+static int
+cli_parse_tg_hold(const char* value, dsd_state* state, int* out_exit_rc) {
+    long tg = 0;
+    if (!cli_parse_long_option("-I", value, 10, &tg, out_exit_rc)) {
+        return 0;
+    }
+    if (tg < 0 || (unsigned long)tg > DSD_TG_HOLD_ID_MAX) {
+        LOG_ERROR("Invalid -I value \"%s\" (expected a talkgroup or radio ID 1..%u, or 0 for no hold)\n", value,
+                  (unsigned)DSD_TG_HOLD_ID_MAX);
+        cli_set_exit_rc(out_exit_rc, 1);
+        return 0;
+    }
+    state->tg_hold = (uint32_t)tg;
     return 1;
 }
 
@@ -3425,7 +3444,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             state->m17dat[49] = '\0';                                                                                  \
             break;                                                                                                     \
         case 'I':                                                                                                      \
-            DSD_CLI_PARSE_LONG_OR_RETURN("-I", optarg, 10, state->tg_hold);                                            \
+            if (!cli_parse_tg_hold(optarg, state, out_exit_rc)) {                                                      \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             LOG_INFO("NOTICE: TG Hold set to %u \n", state->tg_hold);                                                  \
             break;                                                                                                     \
         case '8':                                                                                                      \

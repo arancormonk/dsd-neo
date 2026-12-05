@@ -1146,7 +1146,7 @@ static const api_command_desc k_commands[] = {
              "{mode:0=level|1=auto|2=noise,level,margin_db}"),
 
     API_I32("rigctl_set_mod_bw", DSD_APP_CMD_RIGCTL_SET_MOD_BW, "{value:Hz}"),
-    API_U32("tg_hold_set", DSD_APP_CMD_TG_HOLD_SET, "{value:talkgroup}"),
+    API_U32("tg_hold_set", DSD_APP_CMD_TG_HOLD_SET, "{value:talkgroup or radio ID 1..16777215, 0 releases}"),
     API_KIND("hangtime_set", DSD_APP_CMD_HANGTIME_SET, submit_double, "{value:seconds}"),
     API_I32_RANGE("slot_pref_set", DSD_APP_CMD_SLOT_PREF_SET, 0, 2, "{value:0=slot 1|1=slot 2|2=auto}"),
     API_I32("slots_onoff_set", DSD_APP_CMD_SLOTS_ONOFF_SET, "{value:mask}"),

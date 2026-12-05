@@ -13,6 +13,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -316,6 +317,10 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
     /* Same preference order the event layer uses: the OTA id when one decoded, the
        policy-resolved id otherwise. Text-only targets stay 0. */
     out->tg_id = (call.ota_target_id != 0U) ? call.ota_target_id : call.policy_target_id;
+    /* What a Hold of this call sends, as TG_HOLD_TOGGLE and the terminal's hold keys choose it: the admitted target
+       (a P25 patch call's member, not its shown supergroup), the caller of a private call whose callee is not known;
+       never a callsign family's address or a number past 24 bits. */
+    out->hold_id = dsd_tg_hold_id_of_snapshot(&call, state->ea_mode);
 
     /* The staged row is the event layer's (the P25 watchdog commits it from its own thread): read it under the
        history transaction. dsd_call_state_get() above takes the same lock itself, so not around that. */

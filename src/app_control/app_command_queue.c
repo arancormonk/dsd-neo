@@ -50,6 +50,7 @@
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <dsd-neo/core/time_format.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/crypto/dmr_keystream.h>
@@ -2986,15 +2987,23 @@ ui_cmd_handle_rigctl_set_mod_bw(dsd_opts* opts, dsd_state* state, const struct d
     return UI_CMD_APPLY_COMPLETED;
 }
 
+/* 0 releases the hold. A number past 24 bits is no talkgroup or radio ID any decoder reports (<dsd-neo/core/tg_hold.h>):
+   it is refused and the hold already set is kept, so no entry point can narrow it into another ID. */
 static int
 ui_cmd_handle_tg_hold_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     uint32_t tg = 0;
     (void)opts;
-    if (state && ui_cmd_parse_u32_payload(c, &tg)) {
-        svc_set_tg_hold(state, tg);
-        ui_set_toast(state, 3, "Applied: TG Hold -> %u", tg);
+    if (!state || !ui_cmd_parse_u32_payload(c, &tg)) {
+        return UI_CMD_APPLY_COMPLETED;
     }
-    return 1;
+    if (tg != 0U && !dsd_tg_hold_id_valid(tg)) {
+        ui_set_toast(state, 4, "Refused: TG Hold %u is not a talkgroup or radio ID (1 to %u)", tg,
+                     (unsigned)DSD_TG_HOLD_ID_MAX);
+        return UI_CMD_APPLY_FAILED;
+    }
+    svc_set_tg_hold(state, tg);
+    ui_set_toast(state, 3, "Applied: TG Hold -> %u", tg);
+    return UI_CMD_APPLY_COMPLETED;
 }
 
 static int
