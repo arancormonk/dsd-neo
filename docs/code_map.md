@@ -4621,8 +4621,8 @@ suite runs under this compiler.
     (`dsd_tg_policy_decision_only_radio_blocks()`): P25 `p25_voice_start_apply_identity()` (the companion slot is
     untouched) and DMR resident members. TETRA never re-judges the call it follows, and
     NXDN only refuses (never releases) on a repeat. A new grant naming a blocked radio is refused everywhere; the
-    per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve except for a blocked
-    radio or an active Hold (`edacs_all_call_policy_ok()`).
+    per-frame gates then mute a radio learned mid-call. EDACS all-calls keep their `-W` reprieve for a refusal by the
+    allow list alone: a blocking row for 0, a blocked radio or an active Hold still refuse (`edacs_all_call_policy_ok()`).
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
     source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
@@ -4646,12 +4646,21 @@ suite runs under this compiler.
   preferred slot (`dsd_dmr_slot_holds()`, from each slot's active call; a matching slot keeps the mute it came in with,
   and the slot switches still mute last), the Capacity Plus rest-channel and XPT free-channel Hold hops
   (`dmr_slco_tg_hold_not_on_slot()`), the forced P_CLEAR (`dmr_cspdu_pf0_p_clear_from_hold()`, the clearing slot's own
-  call) and the scan Hold check (`dsd_scan_tg_hold_call_active()`). The NXDN Type-C source fallback is the evaluators'
-  own: NXDN Type-C admission and its held call take the policy decision's `tg_hold_match`. Type-D admission matches a
-  busy message by its target alone (it names no source). EDACS judges an individual call's assignment and channel
-  update with both decoded parties, with the one source its publication carries (`edacs_call_source()`: 0x800 is no
-  source), and never clears the Hold around a tune decision, so tuning agrees with the audio gate; an all-call names
-  no talkgroup and so matches no Hold, and its `-W` reprieve never lifts one. Tests:
+  call, and none while the companion slot carries a call of the Hold too), the scan Hold check
+  (`dsd_scan_tg_hold_call_active()`) and the scan's activity check, which counts a private call of no known callee from
+  the held radio (`scan_activity_numeric_allows()`). The NXDN Type-C source fallback is the evaluators'
+  own, not part of the Hold takeover: NXDN Type-C admission (`nxdn_vcall_assgn_matches_hold()`) and its held call
+  (`nxdn_held_call_matches_hold()`) match the Hold by the call's parties, as the audio gate judges the call. Type-D
+  admission matches a busy message by its target alone (it names no source). EDACS judges an individual call's
+  assignment and channel update with both decoded parties, with the one source its publication carries
+  (`edacs_call_source()`: every caller passes a decoded LID, so 0x800 is radio 2048), and never clears the Hold
+  around a tune decision, so tuning agrees with the audio gate; an all-call names no talkgroup and so matches no
+  Hold, and its `-W` reprieve never lifts one. What a Hold can name is
+  `<dsd-neo/core/tg_hold.h>`: 1 to 16777215 on every writer (`-I`, `TG_HOLD_SET`, the terminal prompt, the
+  frontends), and never a callsign family's call (`dsd_tg_hold_id_of_call()`: an M17 target is a 48-bit address).
+  Decided limit: under a Hold the callsign families are not the held call, so D-STAR and YSF voice, judged as
+  talkgroup 0 by the audio gate, is muted; M17 voice is outside the gate and plays; the scan's activity check counts
+  all three. Tests:
   `CORE_AUDIO2_HELPERS` (`test_ss3_hold_matches_private_call_by_either_party`), `DMR_FLCO_PRIVACY_MODES`
   (`test_completed_slco_hold_on_slot_by_either_private_party`), `DMR_GRANT_POLICY`
   (`test_p_clear_hold_matches_private_call_by_either_party`), `NXDN_GRANT_TUNE_MATRIX`
@@ -4711,7 +4720,8 @@ suite runs under this compiler.
   release (`tg_listen_blocked_slots()`), the talkgroup
   Hold check, the LCW 0x44 (Group Voice Channel Update - Explicit) Hold prefilter
   (`p25_lcw_format_44_hold_blocks_grant()`: a Hold on a current member of the patch whose supergroup the update names
-  leaves the update to the state machine, which follows it; a Hold on any other group refuses it there) and
+  leaves the update to the state machine, which decides it (an encryption lockout's clear-grant reprobe included); a
+  Hold on any other group refuses it there; membership only, `dsd_p25_patch_is_current_member()`) and
   conventional trunk-scan activity. The Hold check (`dsd_scan_tg_hold_call_active()`, every frame)
   answers through `dsd_p25_patch_admits_hold()`: ADMIT ranks a matching Hold first, so the held supergroup or current
   member is admitted exactly when the supergroup has no final reason and the held candidate may itself be followed,
@@ -15042,11 +15052,14 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
   - Ledger: `nxdn_preempts()` describes the held call (`dsd_tg_policy_describe_followed_call()`, start `follow_m`; a
     Type-D one by its target alone) before `dsd_tg_policy_should_preempt()`, with the candidate's route
     `requires_tuner_retune`; a held call whose identity is not known is never preempted, only displaced by Hold. Hold
-    displaces a held call that is not of it: a Type-C candidate matches by its policy decision's `tg_hold_match` (a
-    private call by either party, a group by its talkgroup or its source fallback), a Type-D busy message by its target,
-    and the held call is judged as its admission was (`nxdn_held_call_matches_hold()`), so a receiver on a private call
-    of the held radio stays for another call of that radio; a duplicate assignment matching Hold reads as an
-    assignment (`nxdn_vcall_assgn_matches_hold()`). An
+    displaces a held call that is not of it: a Type-C candidate matches by its own parties
+    (`nxdn_vcall_assgn_matches_hold()`: a private call by either party, a group by its talkgroup, never by the
+    source-row fallback that admission applies, since the audio gate judges the call by its parties; #1008), a Type-D
+    busy message by its target, and the held call is judged the same way (`nxdn_held_call_matches_hold()`), so a
+    receiver on a private call of the held radio stays for another call of that radio; a duplicate assignment matching
+    Hold reads as an assignment. Limit: an assignment on the same carrier to the same callee repeats the held call,
+    whose caller is left alone until the new transmission's VCALL names it, so for that moment a Hold on the old
+    caller still protects the call. An
     accepted tune notes the followed call (`nxdn_note_follow()`): a follow that was no preemption first clears the
     ledger, so a call left there (the engine's hangtime return) does not read as a takeover; a preemption commits its
     cooldown (`dsd_tg_policy_commit_preemption()`); a Type-D busy message repeated past the voice window for the call
@@ -16344,7 +16357,8 @@ Private per-protocol modules worth knowing about:
   machine's voice flag for that slot only, so a busy companion slot keeps the carrier, zero hangtime included, unless
   the clear is forced: a clear whose slot's own call matches TG Hold (`dsd_tg_policy_hold_matches()`: a private call by
   either party; `dmr_cspdu_pf0_p_clear_from_hold()`, reasons 4 and
-  5) overrides the busy companion and returns to the control channel. Its slot release (`dmr_sm_release_slot()`, run
+  5) overrides the busy companion and returns to the control channel, unless the companion slot carries a call of the
+  Hold too. Its slot release (`dmr_sm_release_slot()`, run
   before a forced return too, so a return the tuner defers or refuses leaves the slot retired,
   `test_p_clear_deferred_return_retires_the_slot()`) also retires what would name a later transmission on that slot:
   its record, Capacity Plus seed and status-acquisition bit, its place in the carrier's acquisition
@@ -23015,17 +23029,39 @@ Qt Quick frontend (`src/ui/qt`):
   (`Text.WordWrap`). Cells are whole pixels, centred, so a cell's border is never lost to the list's clip in tier 5.
   Tests: `tst_monitor_call_actions.qml` (`test_phone_grid`, `test_toggles_show_checked`), `tst_monitor_compact.qml`.
 - Monitor Hold TG and the typed hold (`holdTalkgroupButton` in `qml/MonitorScreen.qml`, `qml/TgHoldSheet.qml`): Hold TG
-  is a `commandToggle` while a hold is set, while a press waits for the engine's state (`OutlineButton.pressPending`),
-  or while the hero has an ID the decoder can hold; it then releases, or holds the hero (a call that ended up to 3 s
-  ago included). With none of those it is a plain button that opens `TgHoldSheet` (no checked state, nothing sent).
-  The decision reads only what a press does not flip (never `shownChecked`), so a second quick press still releases.
+  is a `commandToggle` while it shows held (a hold set, or a hold press the engine has not read back) or while the hero
+  has an ID the decoder can hold; it then releases, or holds the hero (a call that ended up to 3 s ago included).
+  With neither it is a plain button that opens `TgHoldSheet` (no checked state, nothing sent), so a release press
+  still waiting is followed by the form, never by a checked "hold" of nothing. The click reads what the press did
+  (`OutlineButton.pressToggled`, `pressFromChecked`), never the state it flipped to, and a tap whose action or ID
+  changed under the finger is dropped (`pressKey`). Shown held, it is named "Release hold on n" with the ID held, or
+  the one a waiting press asked for. A tap leaves the focus where it was, so the form returns it to Hold TG.
   Every Hold (hero, the other slot's menu, History) sends the decoder's holdable ID, `slotNHoldId`
-  (`dsd_app_slot_call::hold_id`) or History's `holdId` role, from `dsd_tg_hold_id_of_call()`
-  (`<dsd-neo/core/tg_hold.h>`): 1 to 16777215 and never a callsign family's (an M17 call's 48-bit address reached
-  `holdTalkgroup(unsigned int)` cut to its low 32 bits). The session menu's Hold talkgroup (while running) opens the
-  same form filled with the held ID. The form takes ASCII digits only, parses the whole text (1 to 16777215) before
-  the uint bridge, keeps its text and says so when `holdTalkgroup()` queues nothing, reads the applied hold from
-  `metrics.heldTg`, asks before Cancel drops a typed ID, and closes with anything it asked when the session stops. The
+  (`dsd_app_slot_call::hold_id`, `dsd_tg_hold_id_of_snapshot()`, the choice `TG_HOLD_TOGGLE` and the terminal's
+  `k`/`l` make: the admitted policy target, a P25 patch call's member rather than its shown supergroup; with no target,
+  a private call's caller only, since the audio gate judges a group call by its target and a hold on a standard
+  ProVoice call's source muted it; an EDACS all-call none, #1009) or History's `holdId` role (its target, else a private
+  row's caller), never a callsign family's (an M17 call's 48-bit address reached `holdTalkgroup(unsigned int)` cut to
+  its low 32 bits). The other slot's menu closes when its call, its kind, its holdable ID or the hold set changes, and
+  every Release (Hold TG, the form, History) drops a tap whose hold changed under the finger (`pressKey`); the form's
+  Release names the live hold. A press not queued, waiting when the session stops or changes state, or answered by
+  any new reading of the held ID shows the engine's state again (`cancelPress()`). A refused entry keeps the field
+  focused and the soft keyboard up (`PlexTextField.hidesKeyboardOnEnter`; limit: Android's own Done handling hides the
+  keyboard before QML sees the entry, so there a tap on the field brings it back). The other slot's menu reads its
+  Release with its own description.
+  Decided limits: a P25 patch call is held by the member it was admitted for, so if that member leaves the patch
+  during the call the hold no longer matches it (as `TG_HOLD_TOGGLE` already behaved; the membership check lives in
+  the policy layer); History holds the row's target as recorded, so a P25 patch call's row holds its supergroup, not the
+  member Monitor holds (both follow the patch); a press's wait ends at the engine's first reading of the hold, so
+  after two quick presses whose readbacks arrive one by one the button shows the first readback.
+  The session menu's Hold talkgroup (while running) opens the
+  same form filled with the held ID. The field has no validator: what is typed or committed stays, and the form parses
+  the whole text (ASCII digits, 1 to 16777215) before the uint bridge, so a ninth digit or a full-width digit a Hold
+  tap commits is refused, never dropped into a shorter, valid ID. Hold commits the composing word without ending the
+  field's editing (`GradientButton.finishesEditing`). The form keeps its text and says so, the line scrolled into
+  view, when `holdTalkgroup()` queues nothing, reads the applied hold from `metrics.heldTg`, asks before Cancel drops a typed
+  ID, and closes with anything it asked on any change of the session's running or state. Limit: the host publishes
+  no session identity, so a session replaced between two readings that both say running is not seen. The
   hero's idle line names the hold ("waiting for ID n…", dropping words before the number to fit; speech hears it
   whole). Tests: `tst_tg_hold_sheet.qml`, `tst_monitor_call_actions.qml`, `tst_monitor_other_slot.qml`,
   `tst_history_hold.qml`, `tst_back_modals.qml` (`test_session_menu_routes`), `tst_main_session_tools.qml`
