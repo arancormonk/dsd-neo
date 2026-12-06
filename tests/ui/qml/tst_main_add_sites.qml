@@ -108,6 +108,37 @@ Item {
             verify(screen.notice.indexOf("Some imported files could not be removed; they are in Imports.") > 0, screen.notice);
         }
 
+        // A site removed from the card while sites were chosen is offered again on review, not silently left out.
+        function test_a_removed_sibling_is_reviewed_again() {
+            verify(savedSystems.add({name: "County — Site 11", sourceType: "usb", freqMhz: "851.5", decodeFlag: "-ft",
+                                     trunking: true, rrSid: 7, rrSiteId: 71, siteName: "Site 11", groupCsvPath: listPath}));
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            compare(screen.addTarget.savedSiteIds.length, 2);
+            verify(savedSystems.remove(1));
+            app.saveAddedSites({ok: true, rows: [newSite(72, "Site 12")], adoptedPaths: []});
+            compare(savedSystems.count, 1, "saved against a card that lost a site");
+            compare(screen.notice, "The system changed while you were choosing sites. Review them again.");
+            compare(screen.addTarget.savedSiteIds, [70], "the removed site is not offered again");
+        }
+
+        // The talkgroup list the new sites reuse must still be readable when they are saved.
+        function test_a_reused_list_that_went_is_reviewed_again() {
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            compare(screen.addTarget.reuseGroupPath, listPath);
+            // A folder where the file was: the list can no longer be read.
+            verify(testContext.blockPath(listPath, true), "could not take the list's file away");
+            try {
+                app.saveAddedSites({ok: true, rows: [newSite(71, "Site 11")], adoptedPaths: []});
+                compare(savedSystems.count, 1, "saved with a list that is gone");
+                compare(screen.notice, "The system changed while you were choosing sites. Review them again.");
+                compare(screen.addTarget.reuseGroupPath, "", "a list that is gone is still reused");
+            } finally {
+                verify(testContext.blockPath(listPath, false), "could not put the list's file back");
+            }
+        }
+
         function test_a_changed_card_is_reviewed_again() {
             app.openAddSites(0);
             var screen = findChild(app, "radioReferenceScreen");

@@ -293,10 +293,13 @@ class ImportedFilesModel : public QAbstractListModel {
     /**
      * @brief Whether row @p row's file is the talkgroup list (-G) or channel map (-C) the running session uses, as its
      * latest published options name them. The session writes its talkgroup list as the user edits it, so such a file
-     * is neither removed nor updated from a picked file until the session stops: a removed one would come back
-     * outside the library at the next edit. False while no session runs, and for a row out of range.
+     * is not removed until the session stops: a removed one would come back outside the library at the next edit (Update
+     * from file of it stays allowed: it replaces the file in place for the session to reload). False while no session
+     * runs, and for a row out of range. The scan's configured talkgroup list counts too (published_session_files()).
      */
     Q_INVOKABLE bool usedBySession(int row) const;
+    /** @brief Whether @p path is a library row whose file can be read now (#962: Add sites reuses one). */
+    Q_INVOKABLE bool rowFileReadable(const QString& path) const;
     Q_INVOKABLE QVariantMap targetPreview(const QString& path) const;
 
     /** @brief One library row as a field map. */

@@ -1496,6 +1496,15 @@ ImportedFilesModel::canRemove(int row) const {
 }
 
 bool
+ImportedFilesModel::rowFileReadable(const QString& path) const {
+    if (rowForPath(path) < 0) {
+        return false;
+    }
+    QFile file(path);
+    return QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly);
+}
+
+bool
 ImportedFilesModel::usedBySession(int row) const {
     if (row < 0 || row >= m_rows.size() || !decoderBusy()) {
         return false;

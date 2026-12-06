@@ -2533,7 +2533,7 @@ Window {
         for (var sibling of siblings) {
             var site = savedSystems.get(sibling);
             savedIds.push(site.rrSiteId);
-            if (reuse === null && (site.groupCsvPath || "").length > 0 && importedFiles.rowForPath(site.groupCsvPath) >= 0)
+            if (reuse === null && (site.groupCsvPath || "").length > 0 && importedFiles.rowFileReadable(site.groupCsvPath))
                 reuse = site;
         }
         return {
@@ -2578,7 +2578,11 @@ Window {
         var row = savedSystems.rowForUid(target.leadUid);
         var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
         var added = null;
-        if (current !== null && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath)
+        // The card as the sites were chosen against: its group, its saved sites (one removed meanwhile is offered
+        // again on review) and the talkgroup list the new sites use, still readable.
+        var unchanged = current !== null && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
+            && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",");
+        if (unchanged)
             added = savedSystems.addSitesLike(target.leadUid, target.groupKey, result.rows || []);
         if (added === null || added.ok !== true) {
             var cleaned = radioReference.discardImport(result.adoptedPaths || []);
