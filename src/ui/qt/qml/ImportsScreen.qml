@@ -705,7 +705,8 @@ Item {
         readonly property var usedBy: visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
         // The running session's talkgroup list or channel map: removed, the session would write it back outside the
         // library at its next talkgroup edit.
-        readonly property bool sessionFile: visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow)
+        // Read again when the session starts or stops (decoderHost.sessionState) while the sheet is open.
+        readonly property bool sessionFile: (decoderHost.sessionState, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
 
         ReadableText {
             id: removeTitle

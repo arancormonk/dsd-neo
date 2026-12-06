@@ -135,6 +135,12 @@ Item {
             verify(line !== null && line.visible, "the remove confirmation does not say the session uses the file");
             compare(line.text, "Stop listening to remove this file.");
             verify(!findChild(sheet, "importsRemoveFileButton").enabled, "Remove file must be off while listening");
+            // The session stops while the sheet is open (the notification's Stop): it says so at once.
+            decoderHost.stop();
+            tryVerify(function () { return !line.visible; }, 2000, "the sheet still says to stop listening");
+            verify(findChild(sheet, "importsRemoveFileButton").enabled, "Remove file stayed off after the stop");
+            verify(decoderHost.start([]), "the fixture host starts again");
+            tryVerify(function () { return line.visible; }, 2000, "the sheet missed the new session");
             sheet.visible = false;
 
             tc.screen.notice = "";
