@@ -388,12 +388,17 @@ Item {
         screen.plan = radioReference.buildImportPlan(screen.selectedSites, options);
     }
 
+    // The selection by site index, built once per change: every site row and
+    // Select all read it, and a scan of the list from each of hundreds of rows
+    // made one tap cost the square of the site count (#962).
+    readonly property var selectedSet: {
+        var set = {};
+        for (var index of screen.selectedSites)
+            set[index] = true;
+        return set;
+    }
     function siteSelected(index) {
-        for (var i = 0; i < screen.selectedSites.length; i++) {
-            if (screen.selectedSites[i] === index)
-                return true;
-        }
-        return false;
+        return screen.selectedSet[index] === true;
     }
 
     // Add sites (#962): a site already on the card, by RadioReference's site
@@ -460,7 +465,7 @@ Item {
     }
     // The shown rows Select all would add: not picked yet, not saved.
     readonly property var addableRows: screen.shownRows.filter(function (row) {
-        return !screen.siteSaved(row.index) && screen.selectedSites.indexOf(row.index) < 0;
+        return !screen.siteSaved(row.index) && !screen.siteSelected(row.index);
     })
     readonly property int eligibleSites: {
         var count = 0;
