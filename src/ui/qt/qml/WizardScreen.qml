@@ -798,6 +798,17 @@ Item {
         });
         var keySource = encryptionEditor.keepingKey ? retainedKeySourceUid : "";
         var keyGone = encryptionEditor.keepingKey && savedSystems.rowForUid(keySource) < 0;
+        // Every site as it will be saved, not only the first one the tune
+        // step checked: a later site keeps its own decoder, which this source
+        // may not run (#962).
+        for (var site of keyGone ? [] : sites) {
+            var refusal = sessionArgs.savedRowError(site, keySource);
+            if (refusal.length > 0) {
+                csvNotice = Util.fill(qsTr("%1 cannot start as saved: %2"), [site.siteName || site.name, refusal]);
+                csvNoticeIsProblem = true;
+                return;
+            }
+        }
         var first = keyGone ? -1 : savedSystems.addAll(sites, keySource);
         if (first < 0) {
             csvNotice = keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : qsTr("Could not save this imported system.");

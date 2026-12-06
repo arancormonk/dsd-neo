@@ -220,6 +220,37 @@ Item {
             compare(savedSystems.get(0).rrSid, 0);
             compare(savedSystems.get(0).rrSiteId, 0);
         }
+        // #962 (B6): every site is checked as it will be saved, not only the
+        // first one the tune step shows. Two TETRA sites on a TCP audio
+        // source, the first switched to a decoder audio can run: the second
+        // keeps -fT, which audio cannot decode, so nothing is saved.
+        function test_batch_checks_every_site_as_saved() {
+            savedSystems.add({
+                name: "Audio",
+                sourceType: "tcp",
+                host: "127.0.0.1",
+                port: 7355,
+                decodeFlag: "-f1"
+            });
+            loader.item.openForEdit(0);
+            var first = site(16863, "390.0125");
+            var second = site(48391, "390.0375");
+            first.decodeFlag = "-fT";
+            second.decodeFlag = "-fT";
+            // An import's rows carry no source: the wizard's applies to all.
+            delete first.sourceType;
+            delete second.sourceType;
+            loader.item.applyRadioReference({
+                ok: true,
+                rows: [first, second]
+            });
+            loader.item.pickDecodeFlag("-f1");
+            loader.item.commit();
+            compare(savedSystems.count, 1, "a site that cannot start was saved");
+            verify(loader.item.csvNotice.indexOf("Site 48391 cannot start as saved: ") === 0, loader.item.csvNotice);
+            verify(loader.item.csvNoticeIsProblem);
+        }
+
         function test_batch_first_site_edit_is_not_lost() {
             loader.item.applyRadioReference({
                 ok: true,
@@ -273,7 +304,8 @@ Item {
             });
             loader.item.commit();
             compare(savedSystems.count, 0, "the sites before the refused one stayed saved");
-            compare(loader.item.csvNotice, "Could not save this imported system.");
+            // #962: the per-site start check names the site before the store refuses it.
+            verify(loader.item.csvNotice.indexOf("Site 70001 cannot start as saved: ") === 0, loader.item.csvNotice);
             verify(loader.item.csvNoticeIsProblem);
         }
 

@@ -8950,6 +8950,9 @@ class Setup : public QObject {
         m_app_prefs = app_prefs;
         auto* session_args = new dsd_qt::SessionArgsBuilder(app_prefs, engine);
         session_args->setSavedSystems(saved_systems);
+        // #962: as qt_ui.cpp does, Add sites holds every row it builds to the start check.
+        saved_systems->setSavedRowCheck(
+            [session_args](const QVariantMap& system) { return session_args->savedRowError(system); });
         // Issue #924: as qt_ui.cpp does, a Signal search start checks the ranges of the published `signalSearch`
         // model (setSignalSearchModel()) against an Airspy app receiver.
         session_args->setSearchRanges([ctx]() {
