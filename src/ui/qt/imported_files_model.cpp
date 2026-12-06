@@ -1531,7 +1531,26 @@ ImportedFilesModel::usedBySession(int row) const {
 
 bool
 ImportedFilesModel::remove(int row) {
-    if (!canRemove(row)) {
+    return canRemove(row) && removeRow(row);
+}
+
+bool
+ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
+    bool all = true;
+    // By path, not by index: each removal shifts the rows after it. A file an import has just adopted is named by no
+    // saved system or session yet, so the removal guards (canRemove()) do not apply to it.
+    for (const QString& path : paths) {
+        const int row = rowForPath(path);
+        if (row >= 0 && !removeRow(row)) {
+            all = false;
+        }
+    }
+    return all;
+}
+
+bool
+ImportedFilesModel::removeRow(int row) {
+    if (row < 0 || row >= m_rows.size()) {
         return false;
     }
     const auto item = m_rows.at(row);

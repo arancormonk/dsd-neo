@@ -286,6 +286,12 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE bool remove(int row);
     /**
+     * @brief Take back the rows an import adopted moments ago (@p paths, as it returned them), when the caller's own
+     * save then failed (#962). remove() without its guards: no saved system or session names such a file yet. False
+     * when a file would not go; it then stays listed in Imports.
+     */
+    bool takeBackAdopted(const QStringList& paths);
+    /**
      * @brief Whether row @p row can be removed now: not a target list while the decoder runs, nor a file the running
      * session uses (usedBySession()).
      */
@@ -370,6 +376,8 @@ class ImportedFilesModel : public QAbstractListModel {
     QVariantMap bundleRequest(const QString& reference, const QString& fileName, const QString& type,
                               const QVariantMap& companions, const ImportTarget& target) const;
     bool decoderBusy() const;
+    /** remove()'s work on row @p row, without its guards. */
+    bool removeRow(int row);
     /** The paths a new file must not take: every talkgroup-export reservation and every path a row names. */
     QSet<QString> takenPaths() const;
     /**

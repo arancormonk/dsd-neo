@@ -1815,21 +1815,6 @@ write_staging(const QString& path, const QString& text) {
 
 } // namespace
 
-void
-RadioReferenceModel::unwindImport(const QStringList& paths) {
-    if (m_importedFiles == nullptr) {
-        return;
-    }
-    /* By path, not by the index the adopt returned: each remove() shifts the
-     * ones after it. */
-    for (const QString& path : paths) {
-        const int row = m_importedFiles->rowForPath(path);
-        if (row >= 0) {
-            m_importedFiles->remove(row);
-        }
-    }
-}
-
 /*
  * A batch (#962): one talkgroup file for every site, or the reused list, and each site's channel map, adopted together
  * with one library index save, all or nothing. The result names the adopted files (adoptedPaths), so a caller whose own
@@ -1957,14 +1942,7 @@ RadioReferenceModel::discardImport(const QStringList& paths) {
     if (m_importedFiles == nullptr) {
         return paths.isEmpty();
     }
-    bool all = true;
-    for (const QString& path : paths) {
-        const int row = m_importedFiles->rowForPath(path);
-        if (row >= 0 && !m_importedFiles->remove(row)) {
-            all = false;
-        }
-    }
-    return all;
+    return m_importedFiles->takeBackAdopted(paths);
 }
 
 QVariantMap
@@ -1982,56 +1960,49 @@ RadioReferenceModel::performImport(const QVariantMap& plan, const QString& syste
 
     /* json_store_path() is string concatenation and creates nothing, unlike
      * json_store_save_array() which mkpaths its parent. */
-    const QString dir = staging_dir_path();
-    if (!QDir().mkpath(dir)) {
+    if (!QDir().mkpath(staging_dir_path())) {
+        return result;
+    }
+    const QTemporaryDir staging(staging_dir_path() + QStringLiteral("/import-XXXXXX"));
+    if (!staging.isValid()) {
         return result;
     }
 
     QVariantMap origin;
     origin.insert(QStringLiteral("origin"), QStringLiteral("radioreference"));
     origin.insert(QStringLiteral("rrSid"), m_sid);
-    origin.insert(QStringLiteral("rrSiteIds"), plan.value(QStringLiteral("siteIds")).toString());
     origin.insert(QStringLiteral("rrPartialEnc"), plan.value(QStringLiteral("partialEncAsDe"), true).toBool());
     origin.insert(QStringLiteral("rrEncryptionPolicy"), plan.value(QStringLiteral("encryptionPolicy")));
+    const QString siteIds = plan.value(QStringLiteral("siteIds")).toString();
+    const QString name = systemName.isEmpty() ? tr("RadioReference") : systemName;
 
-    static const struct {
-        const char* planKey;
-        const char* staging;
-        const char* type;
-        const char* resultKey;
-    } kFiles[] = {
-        {"groupCsvText", kStagingGroup, "group", "groupCsvPath"},
-        {"chanCsvText", kStagingChan, "chan", "chanCsvPath"},
-    };
-
-    /* An import is one unit: the caller is told it failed and never saves a
-     * system, so a file adopted before the failure would be a library row
-     * nothing references and nothing ever prunes - and every retry would add
-     * another "<System> group (2).csv". */
-    QStringList adopted;
-    for (const auto& spec : kFiles) {
-        const QString text = plan.value(QLatin1String(spec.planKey)).toString();
+    /* An import is one unit: the caller is told it failed and never saves a system, so a file adopted before the
+     * failure would be a library row nothing references and nothing ever prunes - and every retry would add another
+     * "<System> group (2).csv". Both files are adopted together, all or none, with no removal to undo (#962: a
+     * removal is refused while a session is starting). */
+    QVariantList files;
+    QStringList keys;
+    for (const char* kind : {"group", "chan"}) {
+        const QString text = plan.value(QStringLiteral("%1CsvText").arg(QLatin1String(kind))).toString();
         if (text.isEmpty()) {
             continue;
         }
-        const QString path = dir + QLatin1Char('/') + QLatin1String(spec.staging);
-        if (!write_staging(path, text)) {
-            unwindImport(adopted);
+        if (!stageBatchFile(staging.path(), QLatin1String(kind), text, name, origin, siteIds, &files)) {
             return result;
         }
-        origin.insert(QStringLiteral("rrKind"), QLatin1String(spec.type));
-        const QString name =
-            QStringLiteral("%1 %2.csv")
-                .arg(systemName.isEmpty() ? tr("RadioReference") : systemName, QLatin1String(spec.type));
-        const QVariantMap imported = m_importedFiles->importGeneratedFile(path, name, QLatin1String(spec.type), origin);
-        QFile::remove(path);
-        if (!imported.value(QStringLiteral("ok")).toBool()) {
-            unwindImport(adopted);
+        keys.append(QStringLiteral("%1CsvPath").arg(QLatin1String(kind)));
+    }
+    if (!files.isEmpty()) {
+        const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
+        if (!adopted.value(QStringLiteral("ok")).toBool()) {
             result.insert(QStringLiteral("error"), QStringLiteral("import"));
+            result.insert(QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed")));
             return result;
         }
-        adopted.append(imported.value(QStringLiteral("path")).toString());
-        result.insert(QLatin1String(spec.resultKey), imported.value(QStringLiteral("path")));
+        const QStringList paths = adopted.value(QStringLiteral("paths")).toStringList();
+        for (qsizetype i = 0; i < keys.size(); i++) {
+            result.insert(keys.at(i), paths.value(i));
+        }
     }
 
     result.insert(QStringLiteral("ok"), true);
@@ -2105,6 +2076,9 @@ RadioReferenceModel::refreshRow(int row) {
     /* Replaces whatever system the RadioReference screen had loaded: one client,
      * one system at a time, and a refresh is started from the library rather
      * than from that screen. */
+    /* The baseline before any request goes out: a write that lands after this (the decoder learning an alias while
+     * the requests run) is a change the refresh must not overwrite. */
+    const QVariantMap snapshot = m_importedFiles->refreshSnapshot(row);
     loadSystem(sid);
     if (m_systemPending == 0) {
         /* Nothing was queued; beginFetch() has already reported why. */
@@ -2113,7 +2087,7 @@ RadioReferenceModel::refreshRow(int row) {
     /* After loadSystem(), because the startBatch() inside it clears this. */
     m_refreshRow = row;
     m_refreshPath = entry.value(QStringLiteral("path")).toString();
-    m_refreshSnapshot = m_importedFiles->refreshSnapshot(row);
+    m_refreshSnapshot = snapshot;
     m_refreshKind = entry.value(QStringLiteral("rrKind")).toString();
     m_refreshEncryptionPolicy =
         entry

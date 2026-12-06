@@ -1260,6 +1260,13 @@ test_scan_fallback_list_kept_while_listening() {
     // neither while the host does not know the session state yet.
     host.phase = dsd_qt::DecoderHost::Starting;
     expect("starting: a talkgroup list is held", !model.canRemove(model.rowForPath(configuredPath)));
+    // A file an import adopted moments ago is named by nothing yet: an import that fails after it takes it back even
+    // while a session starts (#962).
+    const QVariantMap adopted = model.importGeneratedFile(configured, "Adopted groups.csv", "group", QVariantMap());
+    const QString adoptedPath = adopted.value("path").toString();
+    expect("starting: the just-adopted file is held from the user", !model.canRemove(model.rowForPath(adoptedPath)));
+    expect("starting: the import takes it back",
+           model.takeBackAdopted({adoptedPath}) && model.rowForPath(adoptedPath) < 0 && !QFile::exists(adoptedPath));
     host.phase = -1;
     host.known = false;
     expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(rowPath)));

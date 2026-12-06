@@ -533,13 +533,7 @@ class RadioReferenceModel : public QObject {
     bool generateFiles(const QList<dsd_rr_site>& chosen, int encryptionPolicy, QVariantMap* plan,
                        QVariantList* warnings) const;
 
-    /**
-     * @brief Take back the library rows an import had already adopted.
-     *
-     * An import is one unit: performImport() reports failure and the caller
-     * never saves a system, so a file adopted before the failure would be a row
-     * nothing references and nothing prunes.
-     */
+    /** @brief A batch preview (#962): each site's plan without the talkgroups, the system's list once. */
     QVariantMap buildSiteImportPlans(const QVariantList& siteIndexes, const QVariantMap& options);
     /** @brief One plan over @p selected; the talkgroup list only when @p withTalkgroups (a batch builds it once). */
     QVariantMap buildPlanFor(const std::vector<size_t>& selected, const QVariantMap& options,
@@ -561,7 +555,6 @@ class RadioReferenceModel : public QObject {
     /** @brief Write @p text into @p dir and append its importGeneratedFiles() entry to @p files; false on a write error. */
     static bool stageBatchFile(const QString& dir, const QString& kind, const QString& text, const QString& systemName,
                                QVariantMap origin, const QString& siteIds, QVariantList* files);
-    void unwindImport(const QStringList& paths);
 
     /**
      * @brief Retire the batch in flight after a failure: cancel its requests, drop their replies (the generation
