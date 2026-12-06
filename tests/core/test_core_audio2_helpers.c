@@ -2391,6 +2391,83 @@ test_ss3_hold_respects_policy_mute(void) {
     return rc;
 }
 
+static void
+observe_ss3_call(dsd_state* state, uint8_t slot, dsd_call_kind kind, uint64_t target, uint64_t source) {
+    const dsd_call_observation call = {.protocol = DSD_SYNC_DMR_BS_VOICE_POS,
+                                       .slot = slot,
+                                       .kind = kind,
+                                       .ota_target_id = target,
+                                       .policy_target_id = target,
+                                       .ota_source_id = source,
+                                       .observed_m = 1.0};
+    (void)dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN);
+}
+
+/* A hold matches a slot as the talkgroup policy does: a private call by either party, a group call by its talkgroup
+   only. Slot 1 carries a private call from radio 1001 to radio 2002, slot 2 a group call on 222 that radio 1001 talks
+   on. A matching slot keeps the mute it came in with (crypto) and is the preferred slot. */
+static int
+test_ss3_hold_matches_private_call_by_either_party(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    int rc = 0;
+    static const uint32_t holds[] = {1001U, 2002U};
+    for (size_t h = 0; h < sizeof(holds) / sizeof(holds[0]); h++) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        opts->slot1_on = opts->slot2_on = 1;
+        opts->slot_preference = 2;
+        observe_ss3_call(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, 2002U, 1001U);
+        observe_ss3_call(state, 1U, DSD_CALL_KIND_GROUP_VOICE, 222U, 1001U);
+        state->tg_hold = holds[h];
+        int encL = 0;
+        int encR = 0;
+        const int pref = dsd_dmr_apply_tg_hold_ss3(opts, state, 2002U, 222U, &encL, &encR);
+        rc |= expect_int(h == 0 ? "caller held: private slot plays" : "callee held: private slot plays", encL, 0);
+        rc |= expect_int("a group call whose source is held is muted", encR, 1);
+        rc |= expect_int("the held private slot is preferred", pref, 0);
+
+        encL = 1;
+        encR = 0;
+        (void)dsd_dmr_apply_tg_hold_ss3(opts, state, 2002U, 222U, &encL, &encR);
+        rc |= expect_int("a held private slot keeps its crypto mute", encL, 1);
+        dsd_state_ext_free_all(state);
+    }
+
+    // The whole mix: the held caller's private call plays; with the slot switched off it stays silent.
+    for (int slot_on = 1; slot_on >= 0; --slot_on) {
+        DSD_MEMSET(opts, 0, sizeof(*opts));
+        DSD_MEMSET(state, 0, sizeof(*state));
+        reset_gate_capture();
+        reset_sink_capture();
+        opts->audio_out = 1;
+        opts->audio_out_type = 8;
+        opts->pulse_digi_out_channels = 2;
+        opts->slot1_on = slot_on;
+        opts->slot2_on = 1;
+        opts->slot_preference = 2;
+        state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+        state->dmrburstL = 16;
+        state->tg_hold = 1001U;
+        observe_ss3_call(state, 0U, DSD_CALL_KIND_PRIVATE_VOICE, 2002U, 1001U);
+        state->s_l4[0][0] = 1234;
+        playSynthesizedVoiceSS3(opts, state);
+        rc |= expect_int(slot_on ? "the held caller's private call plays"
+                                 : "a held call on a switched-off slot is silent",
+                         g_udp_blast_calls, slot_on ? 3 : 0);
+        dsd_state_ext_free_all(state);
+    }
+    reset_gate_capture();
+    free(opts);
+    free(state);
+    return rc;
+}
+
 /* Issue #658: voice a decoder synthesized and gated itself (M17's Codec2) plays through the mono mixers with its verdict
    settled. Talkgroup policy, the record policy and the FDMA crypto rules (a stale NXDN cipher with no key here) never
    mute it. Each whole 160-sample frame goes out once, expanded to the stream's channel count in its sample format, and
@@ -2674,6 +2751,7 @@ main(void) {
     rc |= test_mono_mixers_follow_the_playing_slot_switch();
     rc |= test_mono_short_mixer_plays_only_a_staged_frame();
     rc |= test_ss3_hold_respects_policy_mute();
+    rc |= test_ss3_hold_matches_private_call_by_either_party();
     rc |= test_silent_s16_helper();
     rc |= test_dmr_mixes_stamp_only_fresh_audible_slots();
     rc |= test_fdma_mixers_stamp_what_they_play();

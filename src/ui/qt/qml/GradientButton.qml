@@ -20,6 +20,10 @@ Item {
     // commit that word and then recheck this before acting; otherwise the
     // button is disabled exactly as before.
     property bool inputValid: true
+    // Whether the press also ends the field's editing (OutlineButton's): false
+    // for a form that refuses what was typed and keeps the field and keyboard
+    // for the correction, dismissing them itself once it takes the entry.
+    property bool finishesEditing: true
     enabled: inputValid || Navigation.composing
     // Held while the button has active focus: Qt refuses to drop activeFocusOnTab
     // from the active focus item (and warns), so a focused button that disables or
@@ -40,7 +44,7 @@ Item {
             return;
         // Finish the keyboard's word and the field's editing before the action
         // reads the form; the validity bindings re-evaluate on the spot.
-        Navigation.commitComposing(true);
+        Navigation.commitComposing(control.finishesEditing);
         if (inputValid)
             clicked();
     }

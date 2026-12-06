@@ -1793,6 +1793,18 @@ dsd_neo_add_public_header_smoke_test(
   CXX
 )
 dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_tg_hold
+  HEADERS_PUBLIC_CORE_TG_HOLD
+  dsd-neo/core/tg_hold.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_core_tg_hold_cxx
+  HEADERS_PUBLIC_CORE_TG_HOLD_CXX
+  dsd-neo/core/tg_hold.h
+  CXX
+)
+dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_core_analog_mode
   HEADERS_PUBLIC_CORE_ANALOG_MODE
   dsd-neo/core/analog_mode.h

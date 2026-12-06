@@ -3288,7 +3288,9 @@ channel is delayed.
     whether it is air interface encrypted. A voice call the listener cannot decrypt (end-to-end encryption, or air
     encryption without a `--tetra-key` for the carrier the call is on: an 80-bit key covers every carrier, a TEA1
     reduced key its own) is locked out instead of followed, and a followed call that turns out so is left.
-- Hold talkgroup: `-I <dec>`
+- Hold talkgroup: `-I <dec>`, a talkgroup or radio ID from 1 to 16777215 (24 bits, the widest ID any decoder
+  reports), or `0` for no hold. A negative number, one past 16777215 or anything not a number is an error that stops
+  the start. A group call is held by its talkgroup, a private call by either radio.
 - rigctl over TCP: `-U <port>` (SDR++ default 4532; `0` is the default too, and a port over 65535 is an error)
   - When the radio software confirms a tune to another frequency (a trunked call followed, a return to the control
     channel, a `-Y` step, a frequency you enter, or a return the trunking watchdog makes), DSD-neo drops the audio it

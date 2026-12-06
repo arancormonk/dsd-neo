@@ -1372,6 +1372,48 @@ test_manual_tune_queue_semantics(void) {
     return rc;
 }
 
+/* TG_HOLD_SET takes 0 (release) or an ID from 1 to 16777215. A number past 24 bits is no talkgroup or radio ID any
+   decoder reports: it is refused with a toast and the hold already set is kept, so the API or a frontend can never
+   narrow it into another ID. */
+static int
+test_tg_hold_set_range(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    init_test_context(opts, state);
+
+    rc |= expect_int("hold queues", post_u32(DSD_APP_CMD_TG_HOLD_SET, 0xFFFFFFU), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("hold drains", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_u64("largest 24-bit id held", state->tg_hold, 0xFFFFFFULL);
+    rc |= expect_int("a hold applied is no failed command", dsd_app_command_test_last_failed(), 0);
+
+    static const uint32_t refused[] = {0x1000000U, 0x7FFFFFFFU, 0xFFFFFFFFU};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        state->ui_msg[0] = '\0';
+        rc |= expect_int("refused hold still queues", post_u32(DSD_APP_CMD_TG_HOLD_SET, refused[i]),
+                         DSD_APP_COMMAND_SUBMIT_QUEUED);
+        rc |= expect_int("refused hold drains", dsd_app_drain_cmds(opts, state), 1);
+        rc |= expect_u64("refused hold keeps the hold", state->tg_hold, 0xFFFFFFULL);
+        rc |= expect_contains("refused hold toast", state->ui_msg, "Refused: TG Hold");
+        rc |= expect_int("a refused hold is a failed command", dsd_app_command_test_last_failed(), 1);
+    }
+
+    rc |= expect_int("release queues", post_u32(DSD_APP_CMD_TG_HOLD_SET, 0U), DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("release drains", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_u64("release clears the hold", state->tg_hold, 0ULL);
+    rc |= expect_int("a release is no failed command", dsd_app_command_test_last_failed(), 0);
+
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
 static int
 test_setter_coalescing_preserves_fifo_boundaries(void) {
     int rc = 0;
@@ -34651,6 +34693,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_scoped_mode_commands_and_config();
     rc |= test_command_api();
     rc |= test_manual_tune_queue_semantics();
+    rc |= test_tg_hold_set_range();
     rc |= test_setter_coalescing_preserves_fifo_boundaries();
     rc |= test_visibility_and_queue_overflow();
     rc |= test_key_and_runtime_state_commands();

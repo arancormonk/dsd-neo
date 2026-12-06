@@ -326,7 +326,7 @@ Item {
             var sheet = historyLoader.item;
             var uid = callHistory.pushWithRecordings([{id: "t-1", path: root.pathA, fileName: "A.wav", folderUid: "u1",
                 start: 1700000000, durationMs: 60000, rate: 8000, bytes: 96000, failed: false, available: true}]);
-            sheet.open({uid: uid, name: "Dispatch", tg: 1001, when: 1700000000, systemUid: "test-system"});
+            sheet.open({uid: uid, name: "Dispatch", tg: 1001, holdId: 1001, when: 1700000000, systemUid: "test-system"});
             waitForRendering(sheet);
             var time = item(sheet, "recordingTime");
             var bar = item(sheet, "recordingSeekBar");
@@ -374,7 +374,7 @@ Item {
             var sheet = historyLoader.item;
             var uid = callHistory.pushWithRecordings([{id: "t-1", path: root.pathA, fileName: "A.wav", folderUid: "u1",
                 start: 1700000000, durationMs: 60000, rate: 8000, bytes: 96000, failed: false, available: true}]);
-            sheet.open({uid: uid, name: "Dispatch", tg: 1001, when: 1700000000, systemUid: "test-system"});
+            sheet.open({uid: uid, name: "Dispatch", tg: 1001, holdId: 1001, when: 1700000000, systemUid: "test-system"});
             waitForRendering(sheet);
             var time = item(sheet, "recordingTime");
             var bar = item(sheet, "recordingSeekBar");

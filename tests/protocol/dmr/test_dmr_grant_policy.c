@@ -2643,6 +2643,68 @@ test_duplex_grant_direction(dsd_opts* opts, dsd_state* st, uint16_t lpcn, long f
     return rc;
 }
 
+/* A P_CLEAR on the slot of the followed call while the companion slot shows voice: the clear forces the return to the
+   control channel when Hold matches the clearing slot's own call. Returns how many returns the clear made. */
+static int
+p_clear_hold_return_count(dsd_opts* o, dsd_state* s, int private_call, uint32_t hold, uint32_t companion_tg) {
+    uint8_t bits[256];
+    uint8_t bytes[48];
+    const uint16_t lpcn = 0x0010;
+    const uint32_t target = private_call ? 2002U : 5500U;
+    init_env(o, s);
+    s->trunk_chan_map[lpcn] = 852012500L;
+    s->last_vc_sync_time = dsd_decode_time() - 10;
+    build_grant(bits, bytes, private_call ? 48U : 49U, lpcn, target, 1001U, 1U);
+    dmr_cspdu(o, s, bits, bytes, 1U, 0U);
+    if (o->trunk_is_tuned != 1) {
+        dsd_state_ext_free_all(s);
+        return -1;
+    }
+    s->currentslot = 1;
+    seed_voice_call(s, 1U, private_call ? DSD_CALL_KIND_PRIVATE_VOICE : DSD_CALL_KIND_GROUP_VOICE, target, 1001U);
+    if (companion_tg != 0U) {
+        seed_voice_call(s, 0U, DSD_CALL_KIND_GROUP_VOICE, companion_tg, 3003U);
+    }
+    s->tg_hold = hold;
+    s->dmrburstL = 16;
+    s->dmrburstR = 16;
+    g_return_to_cc_result_calls = 0;
+    dsd_trunk_tuning_hooks_set((dsd_trunk_tuning_hooks){
+        .tune_to_freq_request = test_tune_request,
+        .tune_to_cc_request = test_tune_request,
+        .return_to_cc_request = result_return_to_cc,
+    });
+    build_p_clear(bits, bytes, private_call ? 0U : 1U, target);
+    dmr_cspdu(o, s, bits, bytes, 1U, 0U);
+    install_trunk_tuning_hooks();
+    const int returns = g_return_to_cc_result_calls;
+    dsd_state_ext_free_all(s);
+    return returns;
+}
+
+/* Hold matches the clearing slot's call as the talkgroup policy does: a private call by either party (caller or
+   callee), a group call by its talkgroup and never by the radio talking on it. */
+static int
+test_p_clear_hold_matches_private_call_by_either_party(dsd_opts* opts, dsd_state* st) {
+    int rc = 0;
+    rc |= expect_true("p_clear hold on the private caller forces release",
+                      p_clear_hold_return_count(opts, st, 1, 1001U, 0U) == 1);
+    rc |= expect_true("p_clear hold on the private callee forces release",
+                      p_clear_hold_return_count(opts, st, 1, 2002U, 0U) == 1);
+    rc |= expect_true("p_clear hold on neither party does not", p_clear_hold_return_count(opts, st, 1, 3003U, 0U) == 0);
+    rc |=
+        expect_true("p_clear hold on the group forces release", p_clear_hold_return_count(opts, st, 0, 5500U, 0U) == 1);
+    rc |= expect_true("p_clear hold on a group's talker does not",
+                      p_clear_hold_return_count(opts, st, 0, 1001U, 0U) == 0);
+    /* The companion slot carries a call of the Hold too (group 1001 while 1001's private call clears): the carrier is
+       still wanted, so the clear forces no return. */
+    rc |= expect_true("p_clear keeps the carrier for a held companion call",
+                      p_clear_hold_return_count(opts, st, 1, 1001U, 1001U) == 0);
+    rc |= expect_true("p_clear with an unheld companion call still forces release",
+                      p_clear_hold_return_count(opts, st, 1, 1001U, 4004U) == 1);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -3507,6 +3569,7 @@ main(void) {
     rc |= test_con_plus_unfollowed_reassignment_ends_follow(opts, st);
     rc |= test_con_plus_data_follow_is_tracked(opts, st);
     rc |= test_con_plus_voice_grant_repeat_keeps_lc_call(opts, st);
+    rc |= test_p_clear_hold_matches_private_call_by_either_party(opts, st);
     if (rc == 0) {
         printf("DMR_GRANT_POLICY: OK\n");
     }

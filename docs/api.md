@@ -539,7 +539,7 @@ avoids and call skips, as an import does.
 | `scanner_toggle` | – |
 | `payload_toggle` | – |
 | `p25_ga_toggle` | – |
-| `tg_hold_toggle` | `{value:slot 0\|1}` |
+| `tg_hold_toggle` | `{value:slot 0\|1}` (releases a hold, else holds the slot's call when it has a talkgroup or radio ID; an M17, D-STAR or YSF call has none) |
 | `lpf_toggle` | – |
 | `hpf_toggle` | – |
 | `pbf_toggle` | – |
@@ -653,7 +653,7 @@ avoids and call skips, as an import does.
 | `airspy_enable_input` | – |
 | `rtl_set_sql_setting` | `{mode:0=level\|1=auto\|2=noise,level,margin_db}` |
 | `rigctl_set_mod_bw` | `{value:Hz}` |
-| `tg_hold_set` | `{value:talkgroup}` |
+| `tg_hold_set` | `{value:talkgroup or radio ID 1..16777215, 0 releases}`. A value that does not fit 32 bits is `invalid_params` and nothing is queued; 16777216 to 4294967295 is queued, then refused by the decoder with a notice (`status.message`) and the hold kept |
 | `hangtime_set` | `{value:seconds}` |
 | `slot_pref_set` | `{value:0=slot 1\|1=slot 2\|2=auto}` |
 | `slots_onoff_set` | `{value:mask}` |

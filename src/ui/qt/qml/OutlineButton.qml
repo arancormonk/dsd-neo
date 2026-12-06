@@ -59,6 +59,19 @@ Rectangle {
     property bool commandToggle: false
     property bool asked: false
     readonly property bool shownChecked: pendingToggle.running ? asked : checked
+    // What the last activation did, read by a click handler whose action depends
+    // on it: whether it toggled (checkable and a command toggle at the press),
+    // and the state it toggled from. The click comes after the flip, so
+    // shownChecked there is already the state asked for.
+    property bool pressToggled: false
+    property bool pressFromChecked: false
+    // A toggle press whose state the engine has not read back yet.
+    readonly property bool pressWaiting: pendingToggle.running
+    // Drop the state a press asked for and show `checked` again: for a command
+    // that was not queued, or a session that ended before its readback.
+    function cancelPress() {
+        pendingToggle.stop();
+    }
     onCheckedChanged: pendingToggle.stop()
     Timer {
         id: pendingToggle
@@ -94,7 +107,9 @@ Rectangle {
         Navigation.commitComposing(control.finishesEditing);
         if (!inputValid)
             return;
-        if (checkable && commandToggle) {
+        pressToggled = checkable && commandToggle;
+        if (pressToggled) {
+            pressFromChecked = shownChecked;
             asked = !shownChecked;
             pendingToggle.restart();
         }

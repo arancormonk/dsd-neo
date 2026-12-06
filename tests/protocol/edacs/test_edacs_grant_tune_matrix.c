@@ -29,6 +29,7 @@
 #include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/core/talkgroup_policy.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <dsd-neo/dsp/analog_audio.h>
 #include <dsd-neo/dsp/rate_converter.h>
 #include <dsd-neo/platform/audio.h>
@@ -1555,6 +1556,178 @@ edacs_run_radio_policy_cases(void) {
                                blocked ? "a blocked radio's grant is not tuned" : "the grant is tuned");
         }
     }
+    return rc;
+}
+
+/* Set by a case that wants an explicit row for 0 (mode B) in the policy store edacs_hold_message_tunes() sets up. */
+static int g_blocked_row_zero = 0;
+/* Set by a case that wants the radio list to turn recording off for the message's source (mode A, record off). */
+static int g_record_off_source = 0;
+
+typedef enum {
+    EDACS_HOLD_STANDARD_ASSIGNMENT = 0,
+    EDACS_HOLD_STANDARD_UPDATE,
+    EDACS_HOLD_EA_ASSIGNMENT,
+    EDACS_HOLD_STANDARD_ALL_CALL,
+    EDACS_HOLD_EA_ALL_CALL,
+} edacs_hold_message;
+
+/* Whether one digital voice message under Hold @p hold (0 none) tunes its channel. Individual calls go from @p source
+   to @p target; an all-call names @p source alone. */
+static int
+edacs_hold_message_tunes(edacs_hold_message message, int target, int source, uint32_t hold, int allow_list) {
+    const int ea = message == EDACS_HOLD_EA_ASSIGNMENT || message == EDACS_HOLD_EA_ALL_CALL;
+    edacs_setup_state_fixture(ea);
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_tune_private_calls = 1;
+    g_opts.trunk_use_allow_list = allow_list;
+    g_state.tg_hold = hold;
+    if (g_blocked_row_zero) {
+        dsd_tg_policy_entry row;
+        if (dsd_tg_policy_make_exact_entry(0U, "B", "BLOCKED ALL", DSD_TG_POLICY_SOURCE_IMPORTED, &row) != 0
+            || dsd_tg_policy_append_exact(&g_state, &row) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: could not seed a blocking row for 0\n");
+            return -1;
+        }
+    }
+    if (g_record_off_source && dsd_test_install_radio_policy(&g_state, (uint32_t)source, "A", 1, 0, 1) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: could not seed a record-off radio row\n");
+        return -1;
+    }
+    switch (message) {
+        case EDACS_HOLD_STANDARD_ASSIGNMENT:
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_individual_msg1(9, target, 1),
+                                      (unsigned long long int)source);
+            break;
+        case EDACS_HOLD_STANDARD_UPDATE:
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_channel_update_individual_msg1(3, 9, target),
+                                      (unsigned long long int)source);
+            break;
+        case EDACS_HOLD_EA_ASSIGNMENT:
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_icall_msg1(target),
+                                      edacs_extended_icall_msg2(9, source));
+            break;
+        case EDACS_HOLD_STANDARD_ALL_CALL:
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(9, 1, source),
+                                      edacs_standard_all_call_msg2(source));
+            break;
+        case EDACS_HOLD_EA_ALL_CALL:
+        default:
+            edacs_process_valid_frame(&g_opts, &g_state, edacs_extended_all_call_msg1(9, 1, 0),
+                                      (unsigned long long int)source);
+            break;
+    }
+    const int tuned = g_vc_tune_count == 1 && g_last_vc_freq == g_state.trunk_lcn_freq[8];
+    g_state.tg_hold = 0U;
+    return tuned;
+}
+
+/* Tuning applies Hold as the audio gate does: an individual call (assignment or channel update, standard or EA) is
+   held by either party, its caller or its callee, and refused when neither is held. An all-call names no talkgroup:
+   no Hold matches it, not even on its source, and the allow list's reprieve for it never lifts a Hold. */
+static int
+edacs_run_tg_hold_tune_cases(void) {
+    static const struct {
+        edacs_hold_message message;
+        const char* name;
+        int target;
+        int source;
+    } individual[] = {
+        {EDACS_HOLD_STANDARD_ASSIGNMENT, "hold-standard-assignment", 4321, 1234},
+        {EDACS_HOLD_STANDARD_UPDATE, "hold-standard-update", 4321, 1234},
+        {EDACS_HOLD_EA_ASSIGNMENT, "hold-ea-assignment", 654321, 45678},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(individual) / sizeof(individual[0]); i++) {
+        const int target = individual[i].target;
+        const int source = individual[i].source;
+        const char* name = individual[i].name;
+        rc |= edacs_expect(edacs_hold_message_tunes(individual[i].message, target, source, 0U, 0) == 1, name, "no-hold",
+                           "tuned without a hold");
+        rc |= edacs_expect(edacs_hold_message_tunes(individual[i].message, target, source, (uint32_t)source, 0) == 1,
+                           name, "caller", "a held caller's call is tuned");
+        rc |= edacs_expect(edacs_hold_message_tunes(individual[i].message, target, source, (uint32_t)target, 0) == 1,
+                           name, "callee", "a held callee's call is tuned");
+        rc |= edacs_expect(edacs_hold_message_tunes(individual[i].message, target, source, 999U, 0) == 0
+                               && g_vc_tune_count == 0,
+                           name, "neither", "a call of neither held party is not tuned");
+    }
+
+    static const struct {
+        edacs_hold_message message;
+        const char* name;
+        int source;
+    } all_calls[] = {
+        {EDACS_HOLD_STANDARD_ALL_CALL, "hold-standard-all-call", 1010},
+        {EDACS_HOLD_EA_ALL_CALL, "hold-ea-all-call", 0x4567},
+    };
+
+    for (size_t i = 0; i < sizeof(all_calls) / sizeof(all_calls[0]); i++) {
+        for (int allow_list = 0; allow_list <= 1; allow_list++) {
+            const edacs_hold_message message = all_calls[i].message;
+            const int source = all_calls[i].source;
+            const char* result = allow_list ? "allow-list" : "no-allow-list";
+            rc |= edacs_expect(edacs_hold_message_tunes(message, 0, source, 0U, allow_list) == 1, all_calls[i].name,
+                               result, "an all-call is tuned without a hold");
+            rc |= edacs_expect(edacs_hold_message_tunes(message, 0, source, 999U, allow_list) == 0
+                                   && g_vc_tune_count == 0,
+                               all_calls[i].name, result, "an all-call is not tuned under a hold");
+            rc |= edacs_expect(edacs_hold_message_tunes(message, 0, source, (uint32_t)source, allow_list) == 0
+                                   && g_vc_tune_count == 0,
+                               all_calls[i].name, result, "an all-call's source does not match a hold");
+        }
+    }
+
+    /* Source 0x800 is radio 2048 (every caller passes a decoded LID): a hold on it tunes its call, and the call is
+       published with it, so the audio gate judges the same radio. */
+    rc |= edacs_expect(edacs_hold_message_tunes(EDACS_HOLD_STANDARD_ASSIGNMENT, 4321, 0x800, 0x800U, 0) == 1,
+                       "hold-standard-source-0x800", "caller", "a held radio 2048's call is tuned");
+    rc |= edacs_expect_recent(9, DSD_CALL_KIND_PRIVATE_VOICE, 4321U, 0x800U,
+                              EDACS_IS_VOICE | EDACS_IS_INDIVIDUAL | EDACS_IS_DIGITAL, "hold-standard-source-0x800",
+                              "state");
+    rc |= edacs_expect(edacs_hold_message_tunes(EDACS_HOLD_STANDARD_ASSIGNMENT, 4321, 0x800, 4321U, 0) == 1,
+                       "hold-standard-source-0x800", "callee", "the held callee's call is tuned");
+
+    /* The all-call reprieve lifts an allow-list refusal alone: an explicit row for 0 whose mode blocks it keeps the
+       all-call refused under -W, as the audio gate then mutes it. */
+    for (int ea = 0; ea <= 1; ea++) {
+        const edacs_hold_message message = ea ? EDACS_HOLD_EA_ALL_CALL : EDACS_HOLD_STANDARD_ALL_CALL;
+        const char* name = ea ? "all-call-blocked-row-ea" : "all-call-blocked-row-standard";
+        /* 1 tuned to the call's channel, 0 not tuned, -1 a fixture that could not be set up: compared exactly, so a
+           fixture failure never reads as either outcome. */
+        g_blocked_row_zero = 1;
+        rc |= edacs_expect(edacs_hold_message_tunes(message, 0, ea ? 0x4567 : 1010, 0U, 1) == 0 && g_vc_tune_count == 0,
+                           name, "allow-list", "an all-call a blocking row names is not tuned");
+        g_blocked_row_zero = 0;
+        rc |= edacs_expect(edacs_hold_message_tunes(message, 0, ea ? 0x4567 : 1010, 0U, 1) == 1, name, "no-row",
+                           "an all-call the allow list alone refuses is tuned");
+        /* A media restriction denies no tuning: a sender whose radio row turns recording off is still followed. */
+        g_record_off_source = 1;
+        rc |= edacs_expect(edacs_hold_message_tunes(message, 0, ea ? 0x4567 : 1010, 0U, 1) == 1, name, "record-off",
+                           "an all-call from a radio that is not recorded is tuned");
+        g_record_off_source = 0;
+    }
+    return rc;
+}
+
+/* An all-call on the channel a private grant just used continues that call's state, which can keep the grant's target:
+   it still offers no hold (dsd_tg_hold_id_of_snapshot()), neither that target nor its sender, as it matches none. */
+static int
+edacs_run_all_call_offers_no_hold_case(void) {
+    int rc = 0;
+    edacs_setup_state_fixture(0);
+    g_opts.trunk_tune_group_calls = 1;
+    g_opts.trunk_tune_private_calls = 1;
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_individual_msg1(9, 4321, 1), 1234ULL);
+    edacs_process_valid_frame(&g_opts, &g_state, edacs_standard_all_call_msg1(9, 1, 1234),
+                              edacs_standard_all_call_msg2(1234));
+    dsd_call_snapshot call = {0};
+    const int have = dsd_call_state_get(&g_state, 0U, &call) > 0;
+    rc |= edacs_expect(have && (call.service_options & EDACS_IS_ALL_CALL) != 0U, "all-call-hold-id", "state",
+                       "the channel's call is the all-call");
+    rc |= edacs_expect(dsd_tg_hold_id_of_snapshot(&call, g_state.ea_mode) == 0U, "all-call-hold-id", "hold",
+                       "an all-call offers no hold");
     return rc;
 }
 
@@ -4623,6 +4796,8 @@ main(void) {
     rc |= edacs_run_extended_state_cases();
     rc |= edacs_run_status_lcn_cases();
     rc |= edacs_run_radio_policy_cases();
+    rc |= edacs_run_tg_hold_tune_cases();
+    rc |= edacs_run_all_call_offers_no_hold_case();
     rc |= edacs_run_helper_contract_cases();
     rc |= edacs_run_analog_loop_helper_cases();
     rc |= test_edacs_analog_media_honors_talkgroup_policy();

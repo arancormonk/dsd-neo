@@ -184,8 +184,14 @@ scan_activity_numeric_allows(const dsd_opts* opts, const dsd_state* state,
                              const dsd_trunk_scan_activity_identity* identity) {
     const uint32_t source = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_SOURCE) ? identity->source : 0U;
     if ((identity->known & DSD_SCAN_ACTIVITY_KNOWN_TARGET) == 0U || identity->target == 0U) {
-        /* An anonymous report never passes a talkgroup Hold or the allow list (fail closed); the radio list acts once
-           the radio is known. */
+        /* A private call whose callee is not known yet, from the held radio, is the Hold's (the policy holds a private
+           call by either party, and the audio gate plays it): its activity counts, unless the radio list blocks it. */
+        const int is_private = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_PARTY) != 0U && identity->is_private != 0;
+        if (is_private && source != 0U && dsd_tg_policy_hold_matches(state->tg_hold, 1, source, 0U)) {
+            return !dsd_tg_policy_radio_blocked(state, source);
+        }
+        /* Any other anonymous report never passes a talkgroup Hold or the allow list (fail closed); the radio list
+           acts once the radio is known. */
         return state->tg_hold == 0U && opts->trunk_use_allow_list != 1 && !dsd_tg_policy_radio_blocked(state, source);
     }
     const int encrypted = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_ENCRYPTED) ? identity->encrypted : 0;
@@ -344,17 +350,18 @@ dsd_scan_voice_probe(const dsd_opts* opts, const dsd_state* state, dsd_scan_voic
 /* Whether call @p call is the held talkgroup's (@p hold, the state's Hold). A P25 group call on a live patch's
  * supergroup is the held one when the patch resolver's admission picks the held talkgroup
  * (dsd_p25_patch_admits_hold(): no evaluation for a Hold the patch does not carry, at most two otherwise, since the
- * check runs every frame). Any other call is held by its remapped policy target, the OTA target standing in when no
- * remap applies. */
+ * check runs every frame). Any other call is held as the policy layer holds it (dsd_tg_policy_hold_matches()): by its
+ * remapped policy target, the OTA target standing in when no remap applies, and a private call by either end. */
 static int
-scan_tg_hold_matches_call(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call, uint64_t hold) {
+scan_tg_hold_matches_call(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call) {
     const uint32_t sg = scan_voice_call_patch_sg(state, call);
     if (sg != 0U) {
         const uint32_t source = call->ota_source_id > UINT32_MAX ? 0U : (uint32_t)call->ota_source_id;
         return dsd_p25_patch_admits_hold(opts, state, sg, source);
     }
     const uint64_t target = call->policy_target_id != 0U ? call->policy_target_id : call->ota_target_id;
-    return hold == target;
+    return dsd_tg_policy_hold_matches(state->tg_hold, call->kind == DSD_CALL_KIND_PRIVATE_VOICE, call->ota_source_id,
+                                      target);
 }
 
 /* Whether call @p call may stand for a talkgroup Hold on the scan row on air (issue #890 F7): a call of the row's family
@@ -375,7 +382,6 @@ dsd_scan_tg_hold_call_active(const dsd_opts* opts, const dsd_state* state) {
     if (!state || state->tg_hold == 0U) {
         return 0;
     }
-    const uint64_t hold = (uint64_t)state->tg_hold;
     for (int slot_i = 0; slot_i < DSD_CALL_STATE_SLOT_COUNT; slot_i++) {
         dsd_call_snapshot call;
         /* dsd_call_state_get() fills the whole snapshot on success; a failed get skips the slot. */
@@ -390,11 +396,7 @@ dsd_scan_tg_hold_call_active(const dsd_opts* opts, const dsd_state* state) {
             || dsd_scan_activity_protocol_is_callsign(call.protocol) || !scan_tg_hold_call_on_row(opts, state, &call)) {
             continue;
         }
-        if (scan_tg_hold_matches_call(opts, state, &call, hold)) {
-            return 1;
-        }
-        /* A private call is held by either end, exactly as the policy layer holds it. */
-        if (call.kind == DSD_CALL_KIND_PRIVATE_VOICE && hold == call.ota_source_id) {
+        if (scan_tg_hold_matches_call(opts, state, &call)) {
             return 1;
         }
     }

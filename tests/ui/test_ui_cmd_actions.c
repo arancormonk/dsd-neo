@@ -711,13 +711,15 @@ test_trunk_actions(void) {
     rc |= !seed_voice_call_ids(&state, 0, DSD_SYNC_PROVOICE_POS, 0U, 2346U);
     cmd = cmd_slot(DSD_APP_CMD_TG_HOLD_TOGGLE, 0);
     dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
-    rc |= expect_int("tg hold provoice slot 0 source fallback", (int)state.tg_hold, 2346);
+    /* A ProVoice group call with no target is not held by its source: the audio gate judges a group call by its target,
+       so that hold muted the very call. */
+    rc |= expect_int("tg hold provoice slot 0 group call offers no source hold", (int)state.tg_hold, 0);
 
     state.tg_hold = 0;
     rc |= !seed_voice_call_ids(&state, 1, DSD_SYNC_PROVOICE_POS, 0U, 3456U);
     cmd = cmd_slot(DSD_APP_CMD_TG_HOLD_TOGGLE, 1);
     dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
-    rc |= expect_int("tg hold provoice slot 1 source fallback", (int)state.tg_hold, 3456);
+    rc |= expect_int("tg hold provoice slot 1 group call offers no source hold", (int)state.tg_hold, 0);
 
     state.tg_hold = 0;
     opts.frame_provoice = 0;
@@ -734,6 +736,34 @@ test_trunk_actions(void) {
     dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
     rc |= expect_int("tg hold slot 1 nxdn fallback", (int)state.tg_hold, 5678);
     opts.frame_nxdn96 = 0;
+
+    /* Only an ID a hold can name. M17's destination is a 48-bit callsign address: its low 32 bits (0x9ABCDEF0 here)
+       or a small encoding (a one-letter callsign) used to become the hold, an unrelated ID. A number past 24 bits is
+       no talkgroup or radio ID either. The hold already set is kept. */
+    static const struct {
+        int protocol;
+        uint64_t target;
+        const char* tag;
+    } unholdable[] = {
+        {DSD_SYNC_M17_LSF_POS, 0x123456789ABCDEF0ULL & 0xFFFFFFFFFFFFULL, "tg hold refuses an M17 address"},
+        {DSD_SYNC_M17_STR_POS, 1U, "tg hold refuses a small M17 address"},
+        {DSD_SYNC_DMR_BS_VOICE_POS, 0x1000000U, "tg hold refuses a number past 24 bits"},
+    };
+
+    for (size_t i = 0; i < sizeof unholdable / sizeof unholdable[0]; i++) {
+        state.tg_hold = 0;
+        rc |= !seed_voice_call(&state, 0, unholdable[i].protocol, unholdable[i].target);
+        cmd = cmd_slot(DSD_APP_CMD_TG_HOLD_TOGGLE, 0);
+        dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
+        rc |= expect_int(unholdable[i].tag, (int)state.tg_hold, 0);
+    }
+    state.tg_hold = 0;
+    rc |= !seed_voice_call(&state, 0, DSD_SYNC_DMR_BS_VOICE_POS, 0xFFFFFFU);
+    cmd = cmd_slot(DSD_APP_CMD_TG_HOLD_TOGGLE, 0);
+    dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
+    rc |= expect_int("tg hold takes the largest 24-bit id", (int)state.tg_hold, 0xFFFFFF);
+    dispatch_one(dsd_app_actions_trunk, &opts, &state, &cmd);
+    rc |= expect_int("tg hold largest id clears", (int)state.tg_hold, 0);
 
     cmd.id = DSD_APP_CMD_SCANNER_TOGGLE;
     cmd.n = 0;

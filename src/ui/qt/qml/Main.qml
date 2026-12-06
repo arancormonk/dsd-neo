@@ -3354,6 +3354,11 @@ Window {
             if (mainRoot.sessionScanList && metrics.scanListCount > 1)
                 items.push({text: qsTr("Scan lists"), key: "scanLists", objectName: "sessionMenuScanLists"});
             items.push({text: qsTr("Talkgroups"), key: "talkgroups", objectName: "sessionMenuTalkgroups"});
+            // A talkgroup or radio ID typed to hold, at any time: on a busy
+            // system Hold TG holds the call on screen instead, and here a hold
+            // changes without being released first.
+            if (decoderHost.running)
+                items.push({text: qsTr("Hold talkgroup"), key: "tgHold", objectName: "sessionMenuTgHold"});
             items.push({text: qsTr("Activity"), key: "activity", objectName: "sessionMenuActivity"});
             // Issue #800: every protocol can carry positions, so always offered.
             items.push({text: qsTr("Map"), key: "map", objectName: "sessionMenuMap"});
@@ -3383,6 +3388,8 @@ Window {
                 sessionScanLists.open();
             else if (key === "talkgroups")
                 mainRoot.talkgroupsOpen = true;
+            else if (key === "tgHold")
+                monitor.openTgHold();
             else if (key === "history" || key === "settings" || key === "activity")
                 mainRoot.sessionDestination = key;
             else if (key === "diagnostics")

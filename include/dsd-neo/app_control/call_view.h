@@ -140,6 +140,7 @@ typedef struct {
     uint64_t src_id;     /**< OTA source id; 0 when none decoded. */
     double started_m;    /**< Exact monotonic epoch start for ACTIVE and ENDED lines; 0 on other lines. */
     uint32_t elapsed_ms; /**< Since the epoch started; frozen at the end for ENDED. */
+    uint32_t hold_id; /**< What a Hold of this call sends (dsd_tg_hold_id_of_snapshot(), not of @c tg_id); 0: none. */
     uint16_t kid;
     uint8_t algid;
     uint8_t kind; /**< dsd_call_kind of the call: a frontend words a private call or speech of no known kind apart. */

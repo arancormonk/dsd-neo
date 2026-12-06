@@ -20,6 +20,7 @@
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/p25_patch.h>
+#include <dsd-neo/core/p25_patch_policy.h>
 #include <dsd-neo/core/position.h>
 #include <dsd-neo/core/position_attribution.h>
 #include <dsd-neo/core/state.h>
@@ -507,9 +508,13 @@ p25_lcw_update_primary_control_channel(p25_lcw_ctx* ctx, uint32_t wacn, uint16_t
     }
 }
 
+/* Whether Hold rules the update out before the trunk state machine judges it: a Hold on neither its group nor a current
+   member of the patch that group is the supergroup of. Membership only: whether a held member's patch grant is
+   followed (its encryption lockout, a clear-grant reprobe) is the state machine's patch-aware evaluation to decide. */
 static int
 p25_lcw_format_44_hold_blocks_grant(const p25_lcw_ctx* ctx, uint16_t group) {
-    return ctx->state->tg_hold != 0 && ctx->state->tg_hold != group;
+    const uint32_t hold = ctx->state->tg_hold;
+    return hold != 0U && hold != group && !dsd_p25_patch_is_current_member(ctx->state, group, hold);
 }
 
 static void

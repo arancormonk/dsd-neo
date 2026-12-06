@@ -139,6 +139,7 @@ MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m)
 
     out.tg_text = QString::fromUtf8(view.tg_text);
     out.tg_id = static_cast<qulonglong>(view.tg_id);
+    out.hold_id = static_cast<qulonglong>(view.hold_id);
     out.src_text = QString::fromUtf8(view.src_text);
     out.tg_label = QString::fromUtf8(view.tg_label);
     out.src_label = QString::fromUtf8(view.src_label);

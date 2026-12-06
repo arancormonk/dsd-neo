@@ -994,15 +994,29 @@ dmr_cspdu_pf0_p_clear_from_data(const dsd_opts* opts, const dsd_state* state, in
     return clear;
 }
 
+/* Whether slot @p slot's active call is the Hold's, judged as the talkgroup policy judges it: a private call by either
+   party, a group call by its talkgroup. */
 static int
-dmr_cspdu_pf0_p_clear_from_hold(const dsd_state* state, int clear) {
+dmr_cspdu_slot_call_holds(const dsd_state* state, int slot) {
     dsd_call_snapshot call;
-    if (state->tg_hold == 0 || state->currentslot < 0 || state->currentslot >= DSD_CALL_STATE_SLOT_COUNT
-        || dsd_call_state_get(state, (uint8_t)state->currentslot, &call) <= 0 || call.phase != DSD_CALL_PHASE_ACTIVE) {
-        return clear;
+    if (slot < 0 || slot >= DSD_CALL_STATE_SLOT_COUNT || dsd_call_state_get(state, (uint8_t)slot, &call) <= 0
+        || call.phase != DSD_CALL_PHASE_ACTIVE) {
+        return 0;
     }
     const uint64_t target = call.policy_target_id != 0U ? call.policy_target_id : call.ota_target_id;
-    if ((uint64_t)state->tg_hold == target) {
+    return dsd_tg_policy_hold_matches(state->tg_hold, call.kind == DSD_CALL_KIND_PRIVATE_VOICE, call.ota_source_id,
+                                      target);
+}
+
+/* A clear of the held call forces the return to the control channel, unless the companion slot carries a call of the
+   Hold too: that one is still wanted on this carrier. */
+static int
+dmr_cspdu_pf0_p_clear_from_hold(const dsd_state* state, int clear) {
+    if (state->tg_hold == 0 || state->currentslot < 0 || state->currentslot >= DSD_CALL_STATE_SLOT_COUNT) {
+        return clear;
+    }
+    if (dmr_cspdu_slot_call_holds(state, state->currentslot)
+        && !dmr_cspdu_slot_call_holds(state, 1 - state->currentslot)) {
         clear = state->currentslot == 0 ? 4 : 5;
     }
     return clear;

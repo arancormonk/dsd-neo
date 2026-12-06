@@ -7,6 +7,10 @@ ModalSheet {
     property var record: ({})
     readonly property string rowUid: record.systemUid || ""
     readonly property double rowTg: record.tg || 0
+    // What the row's Hold sends (CallHistoryModel "holdId"): its talkgroup or
+    // radio ID, 0 where no hold can name it (an M17 callsign address, a number
+    // past 24 bits, a row of unknown protocol). Hold is offered on this only.
+    readonly property double rowHoldId: record.holdId || 0
     // Who the call was to (CallHistoryModel "gi"): 0 a talkgroup, 1 a radio
     // (a private call), -1 not known (issue #800).
     readonly property int rowGi: record.gi === 0 || record.gi === 1 ? record.gi : -1
@@ -15,8 +19,8 @@ ModalSheet {
     // Explore or a manual tune keeps the session's UID for the calls heard
     // before it, but those are no longer what the receiver is on.
     readonly property bool singleSystemSession: metrics.scanKind === 0 && !metrics.operatorTuned
-    readonly property bool canHold: decoderHost.running && metrics.optionsKnown && singleSystemSession && rowTg > 0 && rowUid.length > 0 && rowUid === callHistory.sessionUid
-    readonly property bool heldHere: metrics.heldTg > 0 && metrics.heldTg === rowTg
+    readonly property bool canHold: decoderHost.running && metrics.optionsKnown && singleSystemSession && rowHoldId > 0 && rowUid.length > 0 && rowUid === callHistory.sessionUid
+    readonly property bool heldHere: metrics.heldTg > 0 && metrics.heldTg === rowHoldId
     // Issue #809: false where the receiver takes no hold (Signal search, which
     // refuses receiver commands): the Hold button and its reason are hidden.
     property bool showHold: true
@@ -212,13 +216,18 @@ ModalSheet {
         id: holdButton
         objectName: "historyHoldButton"
         width: parent.width
-        visible: sheet.showHold && sheet.rowTg > 0
+        visible: sheet.showHold && sheet.rowHoldId > 0
         // A private call holds its radio, as the monitor's does; never called a talkgroup.
-        text: sheet.heldHere ? qsTr("Release hold") : sheet.rowGi === 1 ? qsTr("Hold radio %1").arg(Util.idText(sheet.rowTg))
-            : sheet.rowGi === 0 ? qsTr("Hold TG %1").arg(Util.idText(sheet.rowTg)) : qsTr("Hold %1").arg(Util.idText(sheet.rowTg))
+        // The ID the press sends (rowHoldId), which is the row's target unless only the caller of a private call is known.
+        text: sheet.heldHere ? qsTr("Release hold") : sheet.rowGi === 1 ? qsTr("Hold radio %1").arg(Util.idText(sheet.rowHoldId))
+            : sheet.rowGi === 0 ? qsTr("Hold TG %1").arg(Util.idText(sheet.rowHoldId)) : qsTr("Hold %1").arg(Util.idText(sheet.rowHoldId))
         enabled: decoderHost.running && (sheet.canHold || sheet.heldHere)
+        // A readback under the finger that turns Hold into Release (or back) drops the tap.
+        pressKey: function () {
+            return (sheet.heldHere ? "release " : "hold ") + sheet.rowHoldId;
+        }
         onClicked: {
-            if (commands.holdTalkgroup(sheet.heldHere ? 0 : sheet.rowTg))
+            if (commands.holdTalkgroup(sheet.heldHere ? 0 : sheet.rowHoldId))
                 sheet.visible = false;
         }
     }

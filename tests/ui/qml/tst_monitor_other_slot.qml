@@ -44,6 +44,8 @@ Item {
             testContext.setMetric("slot2CallName", "Fireground");
             testContext.setMetric("slot1TgId", 456);
             testContext.setMetric("slot2TgId", 1234567);
+            testContext.setMetric("slot1HoldId", 456);
+            testContext.setMetric("slot2HoldId", 1234567);
             testContext.setMetric("heldTg", 0);
             testContext.setMetric("persistTgLockouts", true);
         }
@@ -54,6 +56,7 @@ Item {
                 testContext.setMetric("slot" + slot + "CallState", 0);
                 testContext.setMetric("slot" + slot + "CallName", "");
                 testContext.setMetric("slot" + slot + "TgId", 0);
+                testContext.setMetric("slot" + slot + "HoldId", 0);
             }
             testContext.setMetric("slot2CallKind", 0);
             testContext.setMetric("leadSlot", 0);
@@ -85,7 +88,7 @@ Item {
             compare(hold.text, "Hold TG 1234567");
             var description = item("actionMenuDescription0");
             verify(description.visible);
-            compare(description.text, "Only this talkgroup is heard; the other slot goes quiet");
+            compare(description.text, "Only group calls to this ID and private calls with this radio are heard");
             verify(hold.enabled);
             mouseClick(hold);
             compare(testContext.holdCalls(), 1);
@@ -95,6 +98,8 @@ Item {
             openMenu();
             hold = item("otherSlotHold");
             compare(hold.text, "Release hold");
+            // Read with its own description, not the Hold's.
+            compare(item("actionMenuDescription0").text, "Calls to other talkgroups and radios are heard again");
             mouseClick(hold);
             compare(testContext.holdCalls(), 2);
             compare(testContext.lastHoldTg(), 0);
@@ -106,7 +111,7 @@ Item {
             var menu = openMenu();
             var hold = item("otherSlotHold");
             compare(hold.text, "Hold radio 1234567");
-            compare(item("actionMenuDescription0").text, "Only calls with this radio are heard; the other slot goes quiet");
+            compare(item("actionMenuDescription0").text, "Only group calls to this ID and private calls with this radio are heard");
             verify(hold.enabled);
             var avoid = item("otherSlotAvoid");
             verify(!avoid.enabled);
@@ -119,12 +124,75 @@ Item {
         }
         function test_hold_requires_numeric_talkgroup() {
             testContext.setMetric("slot2TgId", 0);
+            testContext.setMetric("slot2HoldId", 0);
             testContext.setMetric("heldTg", 456);
             var menu = openMenu();
             verify(!item("otherSlotHold").enabled);
             menu.activate(0);
             compare(testContext.holdCalls(), 0);
             verify(menu.visible);
+        }
+        // The menu holds the decoder's holdable ID, never the shown target: a call shown as 1234567 that the decoder
+        // cannot hold (an M17 address, say) offers no Hold, and nothing is sent.
+        function test_unholdable_target_offers_no_hold() {
+            testContext.setMetric("slot2HoldId", 0);
+            var menu = openMenu();
+            verify(!item("otherSlotHold").enabled);
+            menu.activate(0);
+            compare(testContext.holdCalls(), 0);
+        }
+        // The menu names and sends the decoder's holdable ID, never the shown target (a P25 patch call shown as its
+        // supergroup is held by the member it was admitted for).
+        function test_hold_sends_the_hold_id() {
+            testContext.setMetric("slot2HoldId", 4321);
+            var menu = openMenu();
+            compare(item("otherSlotHold").text, "Hold TG 4321");
+            menu.activate(0);
+            compare(testContext.holdCalls(), 1);
+            compare(testContext.lastHoldTg(), 4321);
+        }
+        // A change of the admitted ID alone (the shown supergroup kept, another member admitted) closes the menu: its
+        // Hold would send an ID it no longer names.
+        function test_menu_closes_when_only_the_hold_id_changes() {
+            testContext.setMetric("slot2HoldId", 100);
+            var menu = openMenu();
+            testContext.setMetric("slot2HoldId", 101);
+            verify(!menu.visible);
+            menu.activate(0);
+            compare(testContext.holdCalls(), 0);
+        }
+        // Any hold set while the menu is open closes it, whatever its ID, and so does a change of the call's kind.
+        function test_menu_closes_on_any_hold_or_kind_change() {
+            var menu = openMenu();
+            testContext.setMetric("heldTg", 777);
+            verify(!menu.visible);
+            testContext.setMetric("heldTg", 0);
+            menu = openMenu();
+            testContext.setMetric("slot2CallKind", 3);
+            verify(!menu.visible);
+            // Any change of kind, private or not (a voice call replaced by data on the same ID).
+            testContext.setMetric("slot2CallKind", 0);
+            menu = openMenu();
+            testContext.setMetric("slot2CallKind", 5);
+            verify(!menu.visible);
+            menu.activate(0);
+            compare(testContext.holdCalls(), 0);
+        }
+        // A hold changed while the menu is open (from the API, the session menu) closes it, so a stale Release hold
+        // never clears the new hold, and a stale Hold never replaces it.
+        function test_menu_closes_when_the_hold_changes() {
+            testContext.setMetric("heldTg", 1234567);
+            var menu = openMenu();
+            compare(item("otherSlotHold").text, "Release hold");
+            testContext.setMetric("heldTg", 777);
+            verify(!menu.visible);
+            menu.activate(0);
+            compare(testContext.holdCalls(), 0);
+            testContext.setMetric("heldTg", 0);
+            menu = openMenu();
+            compare(item("otherSlotHold").text, "Hold TG 1234567");
+            testContext.setMetric("heldTg", 1234567);
+            verify(!menu.visible);
         }
         function test_avoid_targets_captured_slot_data() {
             return [
@@ -186,6 +254,7 @@ Item {
                 compare(monitor.otherSlot, 1);
             } else if (data.tag === "talkgroup-changed") {
                 testContext.setMetric("slot2TgId", 7654321);
+                testContext.setMetric("slot2HoldId", 7654321);
                 compare(monitor.otherSlot, 2);
             } else {
                 testContext.setMetric("slot2CallState", 1);

@@ -17,6 +17,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/core/tg_hold.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -403,15 +404,18 @@ cb_tg_hold(void* v, int ok, int tg) {
     if (!c) {
         return;
     }
-    if (ok) {
-        int adjusted = 0;
-        int tg_safe = clamp_int_with_notice("TG Hold", tg, 0, 2147483647, &adjusted);
-        uint32_t t = (uint32_t)tg_safe;
-        (void)dsd_app_command_set_u32(DSD_APP_CMD_TG_HOLD_SET, t);
-        if (!adjusted) {
-            ui_statusf("Applying TG Hold: %u", t);
-        }
+    if (!ok) {
+        return;
     }
+    /* Refused, not clamped: a bound in place of the typed number would hold an ID nobody asked for. */
+    if (tg < 0 || (unsigned)tg > DSD_TG_HOLD_ID_MAX) {
+        ui_statusf("TG Hold refused: %d is not a talkgroup or radio ID (1..%u, 0 releases)", tg,
+                   (unsigned)DSD_TG_HOLD_ID_MAX);
+        return;
+    }
+    const uint32_t t = (uint32_t)tg;
+    (void)dsd_app_command_set_u32(DSD_APP_CMD_TG_HOLD_SET, t);
+    ui_statusf("Applying TG Hold: %u", t);
 }
 
 void

@@ -42,6 +42,10 @@ Item {
     property bool sitesAvailable: false
     signal openSites
     signal openSessionMenu
+    // The session menu's Hold talkgroup: the form to type an ID, filled with the one held.
+    function openTgHold() {
+        tgHoldSheet.openSheet();
+    }
     // Issue #800: the control the session menu opens from, which takes the
     // focus back when a screen the menu pushed (the map) is left.
     readonly property Item sessionOptions: sessionOptionsButton
@@ -129,6 +133,11 @@ Item {
     readonly property string heroTg: heroSlot === 1 ? metrics.slot1TgText : heroSlot === 2 ? metrics.slot2TgText : ""
     readonly property string heroSrc: heroSlot === 1 ? metrics.slot1SrcText : heroSlot === 2 ? metrics.slot2SrcText : ""
     readonly property double heroTgId: heroSlot === 1 ? metrics.slot1TgId : heroSlot === 2 ? metrics.slot2TgId : 0
+    // What a Hold of the hero sends: its talkgroup or radio ID, 0 where no hold
+    // can name the call (an M17 callsign address, a number past 24 bits; the
+    // decoder's rule, MetricsModel::slot1HoldId()). Never heroTgId, whose M17
+    // address holdTalkgroup()'s unsigned int would cut to an unrelated ID.
+    readonly property double heroHoldId: heroSlot === 1 ? metrics.slot1HoldId : heroSlot === 2 ? metrics.slot2HoldId : 0
     // Issue #773: a private call headlines its other party under a PRIVATE tag, and a
     // call no party named headlines its protocol ("TETRA call").
     readonly property int heroKind: heroSlot === 1 ? metrics.slot1CallKind : heroSlot === 2 ? metrics.slot2CallKind : 0
@@ -197,6 +206,7 @@ Item {
     readonly property string otherName: otherSlot === 1 ? metrics.slot1CallName : otherSlot === 2 ? metrics.slot2CallName : ""
     readonly property string otherTg: otherSlot === 1 ? metrics.slot1TgText : otherSlot === 2 ? metrics.slot2TgText : ""
     readonly property double otherTgId: otherSlot === 1 ? metrics.slot1TgId : otherSlot === 2 ? metrics.slot2TgId : 0
+    readonly property double otherHoldId: otherSlot === 1 ? metrics.slot1HoldId : otherSlot === 2 ? metrics.slot2HoldId : 0
     readonly property bool otherEnc: otherSlot === 1 ? metrics.slot1CallEnc : otherSlot === 2 ? metrics.slot2CallEnc : false
     readonly property int otherKind: otherSlot === 1 ? metrics.slot1CallKind : otherSlot === 2 ? metrics.slot2CallKind : 0
     readonly property string otherTgLabel: otherSlot === 1 ? metrics.slot1TgLabel : otherSlot === 2 ? metrics.slot2TgLabel : ""
@@ -274,6 +284,30 @@ Item {
     // run inverted against the live session.
     readonly property bool muted: metrics ? metrics.audioMuted : false
     readonly property bool holding: metrics ? metrics.heldTg > 0 : false
+    readonly property double heldId: metrics ? metrics.heldTg || 0 : 0
+    // The hero's idle line in @p width: what it waits for. A locked carrier
+    // means the site is there and quiet; only the absence of one is "no
+    // signal". Under a hold the quiet is the held ID's, so the line names it
+    // ("ID": the number carries no group or radio type), losing its words
+    // before its number, as the paused scan header does: the number is the
+    // line's reason to exist, and elision would cut it first. Speech has no
+    // width, so it hears the whole line.
+    function heroWaitingLine(width) {
+        if (!metrics.carrierLock)
+            return qsTr("waiting for signal…");
+        if (!screen.holding)
+            return qsTr("waiting for a call…");
+        var id = Util.idText(screen.heldId);
+        if (!isFinite(width))
+            return qsTr("waiting for ID %1…").arg(id);
+        // Read so a text-size change re-fits the line.
+        var font = heroWaitingMetrics.font;
+        for (var text of [qsTr("waiting for ID %1…").arg(id), qsTr("waiting for %1…").arg(id), qsTr("ID %1").arg(id)]) {
+            if (heroWaitingMetrics.advanceWidth(text) <= width)
+                return text;
+        }
+        return id;
+    }
     // Issue #644: a hold a frequency entry set is held too; the Hold toggle
     // releases it as it releases any hold.
     readonly property bool scanHeld: metrics ? metrics.scanHold === true || metrics.scanEntryHold === true : false
@@ -1380,9 +1414,10 @@ Item {
             SpeechPacer {
                 id: heroSpeech
                 shown: !hero.Accessible.ignored
-                step: screen.speechStep
+                // The idle line names the held ID: a new hold is heard at once, not at the next paced reading.
+                step: screen.speechStep + "|" + screen.heldId
                 read: function () {
-                    return [screen.heroSlot === 0 ? heroWaitingText.text : screen.heroHeadline,
+                    return [screen.heroSlot === 0 ? screen.heroWaitingLine(Number.POSITIVE_INFINITY) : screen.heroHeadline,
                         heroSubline.visible ? screen.heroSublineSpeech() : ""].filter(function (part) {
                         return part.length > 0;
                     }).join(", ");
@@ -1471,9 +1506,12 @@ Item {
                         height: parent.height
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight
-                        // A locked carrier means the site is there and quiet; only the
-                        // absence of one is "no signal".
-                        text: metrics.carrierLock ? qsTr("waiting for a call…") : qsTr("waiting for signal…")
+                        text: screen.heroWaitingLine(width)
+                        // Measures the held line's forms (heroWaitingLine()).
+                        FontMetrics {
+                            id: heroWaitingMetrics
+                            font: heroWaitingText.font
+                        }
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(20)
                         color: Theme.textSubdued
@@ -3622,11 +3660,13 @@ Item {
         objectName: "otherSlotMenu"
         property int menuSlot: 0
         property double menuTgId: 0
+        // What the menu's Hold sends (screen.otherHoldId): 0 where no hold can name the call.
+        property double menuHoldId: 0
         property bool menuPersist: false
         readonly property bool persistTgLockouts: metrics.persistTgLockouts
         property bool menuHeld: false
         property bool menuPrivate: false
-        readonly property bool heldHere: menuTgId > 0 && menuHeld
+        readonly property bool heldHere: menuHoldId > 0 && menuHeld
         title: qsTr("Slot %1").arg(menuSlot)
         onPersistTgLockoutsChanged: {
             if (visible && persistTgLockouts !== menuPersist)
@@ -3636,27 +3676,39 @@ Item {
         function openForOtherSlot() {
             menuSlot = screen.otherSlot;
             menuTgId = screen.otherTgId;
+            menuHoldId = screen.otherHoldId;
             menuPrivate = screen.otherPrivate;
             menuPersist = metrics.persistTgLockouts;
-            menuHeld = metrics.heldTg === menuTgId;
+            menuHeldTg = metrics.heldTg || 0;
+            menuKind = screen.otherKind;
+            menuHeld = metrics.heldTg === menuHoldId;
             open();
         }
+        // The menu acts on what it showed: a change of the call, its kind, the ID its Hold sends, or the hold set (a
+        // hold changed elsewhere meanwhile) closes it, so a stale Hold or Release hold never replaces or clears another.
+        // The hold the menu opened with, whatever its ID: any change of it closes the menu.
+        property double menuHeldTg: 0
+        property int menuKind: 0
+        readonly property double heldTgNow: metrics.heldTg || 0
+        onHeldTgNowChanged: closeIfCallChanged()
         function closeIfCallChanged() {
-            if (visible && (screen.otherSlot !== menuSlot || screen.otherTgId !== menuTgId || !screen.otherActive))
+            if (visible && (screen.otherSlot !== menuSlot || screen.otherTgId !== menuTgId || screen.otherHoldId !== menuHoldId || screen.otherKind !== menuKind || heldTgNow !== menuHeldTg || !screen.otherActive))
                 visible = false;
         }
         Connections {
             target: screen
             function onOtherSlotChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherTgIdChanged() { otherSlotMenu.closeIfCallChanged(); }
+            function onOtherHoldIdChanged() { otherSlotMenu.closeIfCallChanged(); }
+            function onOtherKindChanged() { otherSlotMenu.closeIfCallChanged(); }
             function onOtherActiveChanged() { otherSlotMenu.closeIfCallChanged(); }
         }
         actions: [
             {
                 objectName: "otherSlotHold",
-                text: heldHere ? qsTr("Release hold") : menuPrivate ? qsTr("Hold radio %1").arg(Util.idText(menuTgId)) : qsTr("Hold TG %1").arg(Util.idText(menuTgId)),
-                description: menuPrivate ? qsTr("Only calls with this radio are heard; the other slot goes quiet") : qsTr("Only this talkgroup is heard; the other slot goes quiet"),
-                enabled: decoderHost.running && (heldHere || menuTgId > 0)
+                text: heldHere ? qsTr("Release hold") : menuHoldId <= 0 ? (menuPrivate ? qsTr("Hold radio") : qsTr("Hold TG")) : menuPrivate ? qsTr("Hold radio %1").arg(Util.idText(menuHoldId)) : qsTr("Hold TG %1").arg(Util.idText(menuHoldId)),
+                description: heldHere ? qsTr("Calls to other talkgroups and radios are heard again") : qsTr("Only group calls to this ID and private calls with this radio are heard"),
+                enabled: decoderHost.running && (heldHere || menuHoldId > 0)
             },
             {
                 objectName: "otherSlotAvoid",
@@ -3667,7 +3719,7 @@ Item {
         ]
         onTriggered: function (index) {
             if (index === 0)
-                commands.holdTalkgroup(heldHere ? 0 : menuTgId);
+                commands.holdTalkgroup(heldHere ? 0 : menuHoldId);
             else if (index === 1)
                 commands.lockoutSlot(menuSlot === 2 ? 1 : 0);
         }
@@ -3710,6 +3762,13 @@ Item {
     // #672: the avoided channels with Put back, over the monitor like the squelch editor.
     ScanAvoidSheet {
         id: scanAvoidSheet
+        z: 10
+    }
+
+    // A talkgroup or radio ID typed to hold: from Hold TG when no call on
+    // screen can be held, and from the session menu (openTgHold()).
+    TgHoldSheet {
+        id: tgHoldSheet
         z: 10
     }
 
@@ -3809,17 +3868,48 @@ Item {
                 height: liveActions.cellHeight
                 maximumLineCount: liveActions.labelLines
                 wrapMode: Text.WordWrap
+                // Three actions, decided from the state the button shows at the press: shown held (a hold set, or
+                // a hold press the engine has not read back) releases; else a hero the decoder can hold is held; else
+                // the press opens the form to type an ID. Only the first two are a toggle: the form's opener is a
+                // plain button, so opening it reports no checked state and sends nothing. The click reads what the
+                // press did (pressToggled, pressFromChecked), never the state it flipped to. A tap whose action or
+                // ID changed under the finger (a call arriving) is dropped (pressKey).
+                readonly property bool toggles: shownChecked || screen.heroHoldId > 0
+                // The ID a hold press asked for, named while it waits for the engine's state; else the ID held.
+                property double askedId: 0
+                readonly property double shownHeldId: pressWaiting && asked ? askedId : screen.heldId
+                pressKey: function () {
+                    return holdTalkgroupButton.shownChecked ? "release " + holdTalkgroupButton.shownHeldId : screen.heroHoldId > 0 ? "hold " + screen.heroHoldId : "form";
+                }
                 // A private call holds its radio: the decoder's hold matches either party of a private call.
                 text: screen.heroPrivate ? qsTr("Hold") : qsTr("Hold TG")
-                accessibleName: screen.heroPrivate ? qsTr("Hold calls with radio %1").arg(Util.idText(screen.heroTgId)) : qsTr("Hold this talkgroup")
-                checkable: true
+                accessibleName: shownChecked ? qsTr("Release hold on %1").arg(Util.idText(shownHeldId)) : !toggles ? qsTr("Hold a talkgroup by number") : screen.heroPrivate ? qsTr("Hold calls with radio %1").arg(Util.idText(screen.heroHoldId)) : qsTr("Hold this talkgroup")
+                checkable: toggles
                 checked: screen.holding
-                commandToggle: true
-                // Callsigns and dial strings have no numeric talkgroup to hold.
-                enabled: decoderHost.running && (screen.holding || screen.heroTgId > 0)
-                // The state the press asked for (issue #782), not the engine's: a second press before the engine's
-                // state arrives is read as a release, so it sends one.
-                onClicked: commands.holdTalkgroup(holdTalkgroupButton.shownChecked ? screen.heroTgId : 0)
+                commandToggle: toggles
+                enabled: decoderHost.running
+                onClicked: {
+                    if (!pressToggled) {
+                        tgHoldSheet.openSheet(holdTalkgroupButton);
+                        return;
+                    }
+                    askedId = pressFromChecked ? 0 : screen.heroHoldId;
+                    // A command not queued (no session) shows the engine's state again at once.
+                    if (!commands.holdTalkgroup(askedId))
+                        cancelPress();
+                }
+                // A press waiting on a session that stops or changes state shows that session's end, not the press;
+                // and any reading of the held ID (another ID as well as on or off) is the decoder's answer, so the
+                // next press acts on it.
+                Connections {
+                    target: decoderHost
+                    function onRunningChanged() { holdTalkgroupButton.cancelPress(); }
+                    function onSessionStateChanged() { holdTalkgroupButton.cancelPress(); }
+                }
+                Connections {
+                    target: screen
+                    function onHeldIdChanged() { holdTalkgroupButton.cancelPress(); }
+                }
             }
 
             OutlineButton {

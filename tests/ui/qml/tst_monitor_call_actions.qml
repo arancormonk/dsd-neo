@@ -34,6 +34,7 @@ Item {
                 testContext.setMetric("slot" + slot + "CallState", 2);
                 testContext.setMetric("slot" + slot + "CallName", "Dispatch");
                 testContext.setMetric("slot" + slot + "TgId", 4000 + slot);
+                testContext.setMetric("slot" + slot + "HoldId", 4000 + slot);
             }
             Ui.Theme.fontScale = 1;
         }
@@ -46,6 +47,7 @@ Item {
                 testContext.setMetric("slot" + slot + "CallState", 0);
                 testContext.setMetric("slot" + slot + "CallName", "");
                 testContext.setMetric("slot" + slot + "TgId", 0);
+                testContext.setMetric("slot" + slot + "HoldId", 0);
             }
             testContext.setMetric("leadSlot", 0);
             testContext.setMetric("heldTg", 0);

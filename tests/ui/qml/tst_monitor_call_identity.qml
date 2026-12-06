@@ -38,6 +38,8 @@ Item {
             testContext.setMetric(p + "CallName", call.name || "");
             testContext.setMetric(p + "TgText", call.tg || "");
             testContext.setMetric(p + "TgId", call.id || 0);
+            // What the decoder offers to hold (slot1HoldId): the numeric ID, none for a callsign family.
+            testContext.setMetric(p + "HoldId", call.holdId !== undefined ? call.holdId : call.protocol === "M17" ? 0 : call.id || 0);
             testContext.setMetric(p + "TgLabel", call.tgLabel || "");
             testContext.setMetric(p + "SrcText", call.src || "");
             testContext.setMetric(p + "ProtocolLabel", call.protocol || "");
@@ -51,6 +53,7 @@ Item {
                 for (var field of ["CallName", "TgText", "TgLabel", "SrcText", "ProtocolLabel", "Channel"])
                     testContext.setMetric(p + field, "");
                 testContext.setMetric(p + "TgId", 0);
+                testContext.setMetric(p + "HoldId", 0);
                 testContext.setMetric(p + "CallEnc", false);
             }
             testContext.setMetric("leadSlot", 0);
@@ -202,8 +205,13 @@ Item {
             mouseClick(hold);
             compare(testContext.holdCalls(), 1);
             compare(testContext.lastHoldTg(), 2001234);
+            // Shown held while the press waits: the next press releases, and is named so.
+            compare(hold.accessibleName, "Release hold on 2001234");
             mouseClick(avoid);
             compare(testContext.lockoutSlotCalls(), 0);
+            // The engine reads back the hold, then its release, ending the wait.
+            testContext.setMetric("heldTg", 2001234);
+            testContext.setMetric("heldTg", 0);
             setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, src: "100702", protocol: "DMR"});
             compare(hold.text, "Hold TG");
             compare(hold.accessibleName, "Hold this talkgroup");

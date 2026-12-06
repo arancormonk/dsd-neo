@@ -4342,10 +4342,47 @@ test_group_empty_export_guards_its_file(void) {
     return rc;
 }
 
+/* The Hold rule: a private call by either party, any other call by its target; never a group call by its source. The
+   evaluators agree with it. */
+static int
+test_hold_matches_rule(void) {
+    int rc = 0;
+    rc |= expect_true("no hold matches nothing", dsd_tg_policy_hold_matches(0U, 1, 0U, 0U) == 0);
+    rc |= expect_true("private caller held", dsd_tg_policy_hold_matches(1001U, 1, 1001U, 2002U) == 1);
+    rc |= expect_true("private callee held", dsd_tg_policy_hold_matches(2002U, 1, 1001U, 2002U) == 1);
+    rc |= expect_true("private neither held", dsd_tg_policy_hold_matches(3003U, 1, 1001U, 2002U) == 0);
+    rc |= expect_true("group held", dsd_tg_policy_hold_matches(500U, 0, 1001U, 500U) == 1);
+    rc |= expect_true("group talker not held", dsd_tg_policy_hold_matches(1001U, 0, 1001U, 500U) == 0);
+    rc |= expect_true("wide target never matches its low bits",
+                      dsd_tg_policy_hold_matches(1001U, 1, 0U, ((uint64_t)1U << 40U) | 1001U) == 0);
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* st = (dsd_state*)calloc(1, sizeof(*st));
+    if (!opts || !st) {
+        free_test_state(st);
+        free(opts);
+        return 1;
+    }
+    opts->trunk_tune_group_calls = 1;
+    opts->trunk_tune_private_calls = 1;
+    dsd_tg_policy_decision decision;
+    st->tg_hold = 1001U;
+    rc |= expect_true("private caller decision",
+                      dsd_tg_policy_evaluate_private_call(opts, st, 1001U, 2002U, 0, 0, &decision) == 0
+                          && decision.tg_hold_match == 1 && decision.tune_allowed == 1);
+    rc |= expect_true("group talker decision",
+                      dsd_tg_policy_evaluate_group_call(opts, st, 500U, 1001U, 0, 0, &decision) == 0
+                          && decision.tg_hold_match == 0 && decision.tune_allowed == 0);
+    free_test_state(st);
+    free(opts);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     rc |= test_learn_exact();
+    rc |= test_hold_matches_rule();
     rc |= test_snapshot_chain_identity();
     rc |= test_captured_selection();
     rc |= test_set_fields_remove_bounds();

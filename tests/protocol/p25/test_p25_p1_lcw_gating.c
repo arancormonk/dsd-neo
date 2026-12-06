@@ -10,6 +10,7 @@
  */
 
 #include <dsd-neo/core/call_state.h>
+#include <dsd-neo/core/enc_lockout.h>
 #include <dsd-neo/core/events.h>
 #include <dsd-neo/core/gps.h>
 #include <dsd-neo/core/opts.h>
@@ -861,6 +862,76 @@ test_talker_end_takes_its_talkgroup_from_the_call_it_ends(void) {
     return rc;
 }
 
+/* A Group Voice Channel Update - Explicit (0x44) under Hold, with explicit retune on: the grant is judged patch-aware, as
+   the trunk state machine judges every group grant. A Hold on a current member WG of the patch whose supergroup the
+   update names follows it; a Hold on a group the patch does not carry does not. */
+static int
+test_explicit_update_follows_held_patch_member(void) {
+    /* Enumerators: constant expressions for the static table below in every C11 compiler (MSVC included). */
+    enum { sg = 0x2345, member = 0x0456 };
+
+    /* lockout: the supergroup carries an encryption lockout and the update announces clear service: the state
+       machine plans its clear-grant reprobe for a held member as for a held supergroup, so the prefilter leaves the
+       update to it (membership only). */
+    static const struct {
+        const char* tag;
+        uint32_t hold;
+        int lockout;
+        int tunes;
+    } cases[] = {
+        {"0x44 held patch member follows its supergroup", (uint32_t)member, 0, 1},
+        {"0x44 held supergroup follows", (uint32_t)sg, 0, 1},
+        {"0x44 hold on a group outside the patch no tune", 0x0789U, 0, 0},
+        {"0x44 held member of a locked-out supergroup reaches the reprobe", (uint32_t)member, 1, 1},
+        {"0x44 held locked-out supergroup reaches the reprobe", (uint32_t)sg, 1, 1},
+    };
+
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* st = (dsd_state*)calloc(1, sizeof *st);
+    if (!opts || !st) {
+        free(opts);
+        free(st);
+        return 1;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state_ext_free_all(st);
+        DSD_MEMSET(opts, 0, sizeof *opts);
+        DSD_MEMSET(st, 0, sizeof *st);
+        opts->trunk_enable = 1;
+        opts->p25_lcw_retune = 1;
+        opts->trunk_tune_group_calls = 1;
+        st->p25_cc_freq = 851000000;
+        st->p25_iden_fdma[1].base_freq = 851000000 / 5;
+        st->p25_iden_fdma[1].chan_type = 0;
+        st->p25_iden_fdma[1].chan_spac = 100;
+        st->p25_iden_fdma[1].trust = 2;
+        st->p25_iden_fdma[1].populated = 1;
+        st->p25_chan_tdma_explicit[1] = 1;
+        p25_sm_init_ctx(p25_sm_get_ctx(), opts, st);
+        p25_patch_update(st, sg, 1, 1);
+        p25_patch_add_wgid(st, sg, member);
+        if (cases[i].lockout && dsd_enc_lockout_note(st, (uint32_t)sg, 1, 0x84, 0x1234) != 1) {
+            DSD_FPRINTF(stderr, "FAIL: %s: lockout not armed\n", cases[i].tag);
+            rc = 1;
+        }
+        st->tg_hold = cases[i].hold;
+
+        uint8_t lcw[72];
+        DSD_MEMSET(lcw, 0, sizeof lcw);
+        set_bits_msb(lcw, 0, 8, 0x44);
+        set_bits_msb(lcw, 24, 16, (unsigned)sg);
+        set_bits_msb(lcw, 40, 16, 0x100AU);
+        g_tunes = 0;
+        p25_lcw(opts, st, lcw, 0);
+        rc |= expect_eq_int(cases[i].tag, g_tunes, cases[i].tunes);
+    }
+    dsd_state_ext_free_all(st);
+    free(opts);
+    free(st);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1050,6 +1121,7 @@ main(void) {
     rc |= test_lcgrgr_from_tdulc_records_without_voice_start();
     rc |= test_lcw_identities_go_only_to_the_p25_call();
     rc |= test_talker_end_takes_its_talkgroup_from_the_call_it_ends();
+    rc |= test_explicit_update_follows_held_patch_member();
 
     dsd_state_ext_free_all(&st);
     return rc;

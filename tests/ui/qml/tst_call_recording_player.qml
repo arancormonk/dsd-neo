@@ -68,7 +68,7 @@ Item {
         }
         function openWith(list) {
             var uid = callHistory.pushWithRecordings(list);
-            sheet().open({uid: uid, name: "Dispatch", tg: 1001, when: 1700000000, systemUid: "test-system"});
+            sheet().open({uid: uid, name: "Dispatch", tg: 1001, holdId: 1001, when: 1700000000, systemUid: "test-system"});
             waitForRendering(sheet());
             return uid;
         }
@@ -134,7 +134,7 @@ Item {
         }
 
         function test_no_recording_no_block() {
-            sheet().open({name: "Dispatch", tg: 1001});
+            sheet().open({name: "Dispatch", tg: 1001, holdId: 1001});
             verify(!item("historyRecording").visible, "a row without a uid shows no recording");
             sheet().visible = false;
             openWith([]);
@@ -531,10 +531,10 @@ Item {
         }
 
         function test_duration_line_counts_seconds() {
-            sheet().open({name: "Dispatch", tg: 1001, durationSecs: 1});
+            sheet().open({name: "Dispatch", tg: 1001, holdId: 1001, durationSecs: 1});
             verify(sheet().detailLines.indexOf("Duration: 1 second") >= 0, "one second is singular");
             sheet().visible = false;
-            sheet().open({name: "Dispatch", tg: 1001, durationSecs: 3});
+            sheet().open({name: "Dispatch", tg: 1001, holdId: 1001, durationSecs: 3});
             verify(sheet().detailLines.indexOf("Duration: 3 seconds") >= 0);
         }
 
@@ -1067,7 +1067,7 @@ Item {
 
         // The row with @p uid opened, as History opens it.
         function openRow(uid) {
-            sheet().open({uid: uid, name: "Dispatch", tg: 1001, when: 1700000000, systemUid: "test-system"});
+            sheet().open({uid: uid, name: "Dispatch", tg: 1001, holdId: 1001, when: 1700000000, systemUid: "test-system"});
             waitForRendering(sheet());
         }
         // A playlist item of @p recording, as History's playlist builds one.
@@ -2158,7 +2158,7 @@ Item {
             compare(recordings.calls().filter(function (call) { return call.name === "deleteRecordingChecked"; }).length, 0, "nothing deleted");
             press("recordingDelete");
             verify(confirm.visible && confirm.target.path === pathB, "Delete on B asks for B");
-            sheet().open({uid: callHistory.pushWithRecordings([rec("t-3", pathC, 4000)]), name: "Dispatch", tg: 1001, when: 1700000000, systemUid: "test-system"});
+            sheet().open({uid: callHistory.pushWithRecordings([rec("t-3", pathC, 4000)]), name: "Dispatch", tg: 1001, holdId: 1001, when: 1700000000, systemUid: "test-system"});
             verify(!confirm.visible && confirm.target === null, "opened again for another call: ended too");
         }
 

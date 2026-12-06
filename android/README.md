@@ -428,6 +428,18 @@ checked frame of a two-slot protocol and goes on a retune, a scan step, a decode
 change or a P25 Phase 1 frame; an FDMA carrier shows it only for a call on the other
 slot.
 
+**Hold TG** holds the talkgroup of the call on screen: only its calls are followed
+and heard until you tap it again to release the hold. With no call on screen that can
+be held, it opens **Hold talkgroup**, where you type a talkgroup or radio ID (1 to
+16777215) and tap **Hold**. The same form is in the session menu (**Hold talkgroup**)
+at any time, filled with the ID held, to hold another one without releasing first or
+to **Release hold**. A radio ID holds that radio's private calls. While a hold is set
+and the site is quiet, the monitor reads **waiting for ID 1234…**. A hold lasts for
+the session: stopping, or a new session, clears it. It does not pause a scan, and
+it pauses site roaming. M17, D-STAR and YSF calls are addressed by callsign, so they
+offer no hold, and a hold set mutes D-STAR and YSF calls; M17 calls and conventional
+analog audio still play.
+
 **Skip** leaves this call without changing the talkgroup list. On P25 a group-call
 skip lasts while the receiver keeps seeing the talkgroup's call: control-channel
 grant updates, or the call on the voice channel it is parked on for the other slot.
@@ -3423,8 +3435,8 @@ History offers no **Hold TG**, even for calls heard before.
 
 The other active slot's **SLOT n** strip has its own **Skip** and a **More actions**
 menu with **Hold TG** (**Hold radio** on a private call) and **Avoid TG**/**Lock out** (off on a
-private call). Holding that talkgroup replaces any
-existing hold and silences the other slot; **Release hold** clears it. The menu closes
+private call). Holding that ID replaces any existing hold; only group calls to it and
+private calls with that radio are heard then, on either slot; **Release hold** clears it. The menu closes
 if its slot or talkgroup changes or the call ends.
 
 The hero stays on the earliest-started identified active call when the other slot

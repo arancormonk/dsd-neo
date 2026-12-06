@@ -7940,6 +7940,63 @@ test_rigctl_port_range(void) {
     return test_rc;
 }
 
+/* -I holds a talkgroup or radio ID from 1 to 16777215 (24 bits), or 0 for no hold, and refuses anything else with a
+   message naming the option. The value used to be stored from a long into the uint32 hold: -1 held 4294967295, and a
+   value past 32 bits wrapped on LP64 (4294967296 held nothing, 4294967297 held 1). */
+static int
+test_tg_hold_range(void) {
+    int test_rc = 0;
+    static const char* const refused[] = {"-1",         "16777216", "4294967295", "4294967296",
+                                          "4294967297", "12x",      "",           "99999999999999999999999"};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        const char* const args[] = {"dsd-neo", "-I", refused[i], NULL};
+        am_cli_run run;
+        if (am_cli_parse(args, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.rc != DSD_PARSE_ERROR || run.exit_rc != 1 || !strstr(run.err, "-I") || run.state->tg_hold != 0U) {
+            DSD_FPRINTF(stderr, "-I '%s': rc=%d exit_rc=%d hold=%u\n%s\n", refused[i], run.rc, run.exit_rc,
+                        (unsigned)run.state->tg_hold, run.err);
+            test_rc = 1;
+        }
+        am_cli_free(&run);
+    }
+
+    static const struct {
+        const char* value;
+        uint32_t hold;
+    } accepted[] = {{"0", 0U}, {"1", 1U}, {"65535", 65535U}, {"16777215", 16777215U}};
+
+    for (size_t i = 0; i < sizeof accepted / sizeof accepted[0]; i++) {
+        const char* const args[] = {"dsd-neo", "-I", accepted[i].value, NULL};
+        am_cli_run run;
+        if (am_cli_parse(args, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.rc != DSD_PARSE_CONTINUE || run.state->tg_hold != accepted[i].hold) {
+            DSD_FPRINTF(stderr, "-I %s: rc=%d hold=%u\n%s\n", accepted[i].value, run.rc, (unsigned)run.state->tg_hold,
+                        run.err);
+            test_rc = 1;
+        }
+        am_cli_free(&run);
+    }
+
+    /* A later -I 0 clears a hold an earlier -I set: zero is stored, not only accepted. */
+    {
+        const char* const args[] = {"dsd-neo", "-I", "123", "-I", "0", NULL};
+        am_cli_run run;
+        if (am_cli_parse(args, 0, &run) != 0) {
+            return 1;
+        }
+        if (run.rc != DSD_PARSE_CONTINUE || run.state->tg_hold != 0U) {
+            DSD_FPRINTF(stderr, "-I 123 -I 0: rc=%d hold=%u\n%s\n", run.rc, (unsigned)run.state->tg_hold, run.err);
+            test_rc = 1;
+        }
+        am_cli_free(&run);
+    }
+    return test_rc;
+}
+
 /* -fM is the AM preset on every IQ radio input: the analog monitor with the AM detector. */
 static int
 test_f_am_preset_on_iq_inputs(void) {
@@ -14989,6 +15046,7 @@ main(void) {
     rc |= test_compatibility_short_options_use_current_facilities();
     rc |= test_numeric_options_reject_trailing_junk();
     rc |= test_rigctl_port_range();
+    rc |= test_tg_hold_range();
     rc |= test_H_loads_aes256_key_for_both_slots();
     rc |= test_H_zero_key_arms_dmr_decryption();
     rc |= test_H_loading_is_silent_with_or_without_show_keys();

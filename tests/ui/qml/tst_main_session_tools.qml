@@ -413,8 +413,8 @@ Item {
         // row fires, so without the shared return Back left no item focused and Tab did nothing.
         function test_session_menu_return_data() {
             return [{tag: "Radio"}, {tag: "Sites"}, {tag: "Spectrum"}, {tag: "ScanLists"}, {tag: "Talkgroups"},
-                    {tag: "Activity"}, {tag: "Map"}, {tag: "History"}, {tag: "Settings"}, {tag: "Diagnostics"},
-                    {tag: "Edit"}];
+                    {tag: "TgHold"}, {tag: "Activity"}, {tag: "Map"}, {tag: "History"}, {tag: "Settings"},
+                    {tag: "Diagnostics"}, {tag: "Edit"}];
         }
         function openFromSessionMenu(tag) {
             var monitor = findChild(app, "monitorScreen");

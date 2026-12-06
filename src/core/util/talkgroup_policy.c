@@ -2193,7 +2193,7 @@ tg_policy_group_set_hold_state(const dsd_state* state, uint32_t tg, dsd_tg_polic
     }
 
     out->tg_hold_active = (state && state->tg_hold != 0) ? 1 : 0;
-    out->tg_hold_match = (out->tg_hold_active && state->tg_hold == tg) ? 1 : 0;
+    out->tg_hold_match = (out->tg_hold_active && dsd_tg_policy_hold_matches(state->tg_hold, 0, 0U, tg)) ? 1 : 0;
     local_hold_mismatch = out->tg_hold_active && !out->tg_hold_match;
 
     if (hold_mismatch) {
@@ -2214,7 +2214,7 @@ tg_policy_private_set_hold_state(const dsd_state* state, uint32_t src, uint32_t 
     }
 
     out->tg_hold_active = (state && state->tg_hold != 0) ? 1 : 0;
-    out->tg_hold_match = (out->tg_hold_active && (state->tg_hold == src || state->tg_hold == dst)) ? 1 : 0;
+    out->tg_hold_match = (out->tg_hold_active && dsd_tg_policy_hold_matches(state->tg_hold, 1, src, dst)) ? 1 : 0;
     local_hold_mismatch = out->tg_hold_active && !out->tg_hold_match;
 
     if (hold_mismatch) {

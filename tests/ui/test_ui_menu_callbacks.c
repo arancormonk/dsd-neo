@@ -714,10 +714,27 @@ test_typed_callbacks_clamp_and_cancel(void) {
     rc |= expect_int("setmod clamped", cmd_i32(), 25000);
     rc |= expect_int("setmod adjusted status", strstr(g_status, "adjusted") != NULL, 1);
 
+    /* A typed hold outside 0..16777215 is refused, never clamped: a bound would hold an ID nobody typed (-7 used to
+       release the hold, and a number past 24 bits to hold 2147483647). */
     reset_capture();
     cb_tg_hold(&ctx, 1, -7);
+    rc |= expect_int("negative tg hold sends nothing", g_cmd.calls, 0);
+    rc |= expect_int("negative tg hold refused status", strstr(g_status, "refused") != NULL, 1);
+
+    reset_capture();
+    cb_tg_hold(&ctx, 1, 16777216);
+    rc |= expect_int("tg hold past 24 bits sends nothing", g_cmd.calls, 0);
+    rc |= expect_int("tg hold past 24 bits refused status", strstr(g_status, "refused") != NULL, 1);
+
+    reset_capture();
+    cb_tg_hold(&ctx, 1, 16777215);
     rc |= expect_int("tg hold command", g_cmd.id, DSD_APP_CMD_TG_HOLD_SET);
-    rc |= expect_int("tg hold clamped", (int)cmd_u32(), 0);
+    rc |= expect_int("tg hold largest id", (int)cmd_u32(), 16777215);
+
+    reset_capture();
+    cb_tg_hold(&ctx, 1, 0);
+    rc |= expect_int("tg hold zero releases", g_cmd.id, DSD_APP_CMD_TG_HOLD_SET);
+    rc |= expect_int("tg hold zero value", (int)cmd_u32(), 0);
 
     reset_capture();
     cb_hangtime(&ctx, 1, -1.25);

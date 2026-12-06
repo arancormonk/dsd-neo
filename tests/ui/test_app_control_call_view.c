@@ -19,6 +19,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/core/sync_patterns.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/runtime/receive_policy.h>
 #include <stdint.h>
@@ -114,6 +115,86 @@ test_active_call_reports_identity(void) {
     assert(view.started_m == 10.0);
     assert(view.elapsed_ms >= 1900U && view.elapsed_ms <= 2100U);
     destroy_state(state);
+}
+
+/* hold_id is what a frontend's Hold sends: the call's ID when a hold can name it. An M17 call's target is its 48-bit
+   callsign address, which a frontend's 32-bit hold command used to cut to an unrelated low ID; a number past 24 bits
+   is no talkgroup or radio ID. Both give 0, while tg_id keeps the number for display. */
+static void
+test_hold_id_names_only_holdable_ids(void) {
+    static const struct {
+        uint64_t target;
+        int protocol;
+        uint32_t hold_id;
+    } cases[] = {
+        {51023U, DSD_SYNC_DMR_BS_VOICE_POS, 51023U},
+        {0xFFFFFFU, DSD_SYNC_DMR_BS_VOICE_POS, 0xFFFFFFU},
+        {0x1000000U, DSD_SYNC_DMR_BS_VOICE_POS, 0U},
+        {0x9ABCDEF01234ULL, DSD_SYNC_M17_LSF_POS, 0U},
+        {7U, DSD_SYNC_M17_LSF_POS, 0U},
+        {1234U, DSD_SYNC_P25P1_POS, 1234U},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(cases[i].protocol, 0U, 99U, cases[i].target);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        observation.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.tg_id == cases[i].target);
+        assert(view.hold_id == cases[i].hold_id);
+        destroy_state(state);
+    }
+}
+
+/* hold_id is the choice every live-call Hold makes (dsd_tg_hold_id_of_snapshot()): a private call whose callee is not
+   known yet is held by its caller; a call admitted for its policy target (a P25 patch call admitted for member 100 of
+   supergroup 200) is held by that target, while tg_id keeps showing the over-the-air supergroup. */
+static void
+test_hold_id_follows_the_admitted_identity(void) {
+    dsd_state* state = make_state();
+    dsd_call_observation private_call = dsd_call_observation_data(DSD_SYNC_NXDN_POS, 0U, 4242U, 0U);
+    private_call.kind = DSD_CALL_KIND_PRIVATE_VOICE;
+    private_call.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &private_call, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    dsd_app_slot_call view;
+    dsd_app_slot_call_view(state, 0U, 10.5, &view);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+    assert(view.tg_id == 0U);
+    assert(view.hold_id == 4242U);
+    destroy_state(state);
+
+    state = make_state();
+    dsd_call_observation patch = dsd_call_observation_data(DSD_SYNC_P25P1_POS, 0U, 77U, 200U);
+    patch.kind = DSD_CALL_KIND_GROUP_VOICE;
+    patch.policy_target_id = 100U;
+    patch.observed_m = 10.0;
+    assert(dsd_call_state_observe(state, &patch, DSD_CALL_BOUNDARY_BEGIN) > 0);
+    dsd_app_slot_call_view(state, 0U, 10.5, &view);
+    assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+    assert(view.tg_id == 200U);
+    assert(view.hold_id == 100U);
+    destroy_state(state);
+
+    /* A ProVoice group call with no target offers no hold: not its source (the audio gate judges a group call by its
+       target, so that hold muted the very call), and an EDACS all-call, published so, matches no Hold at all. */
+    for (int all_call = 0; all_call <= 1; all_call++) {
+        state = make_state();
+        dsd_call_observation provoice = dsd_call_observation_data(DSD_SYNC_PROVOICE_POS, 0U, 1010U, 0U);
+        provoice.kind = DSD_CALL_KIND_GROUP_VOICE;
+        provoice.service_options = (uint16_t)(EDACS_IS_VOICE | EDACS_IS_DIGITAL | (all_call ? EDACS_IS_ALL_CALL : 0));
+        provoice.has_service_metadata = 1U;
+        provoice.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &provoice, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.hold_id == 0U);
+        destroy_state(state);
+    }
 }
 
 static void
@@ -1368,6 +1449,8 @@ main(void) {
     test_idle_slot_reports_none();
     test_active_call_reports_identity();
     test_tg_id_falls_back_to_policy_target_id();
+    test_hold_id_names_only_holdable_ids();
+    test_hold_id_follows_the_admitted_identity();
     test_target_text_used_verbatim();
     test_source_text_used_verbatim();
     test_roaming_home_identity_shown();
