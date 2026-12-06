@@ -552,12 +552,13 @@ class RadioReferenceModel : public QObject {
     /** @brief rr_site_place() for the loaded system's sites @p siteIds (comma-joined TrsSite.siteId). */
     QVariantMap planPlace(const QString& siteIds) const;
     QVariantMap performSiteImports(const QVariantMap& plan, const QString& systemName);
-    /** @brief One batch site's saved-system fields, adopting its channel map (its path appended to @p adopted). */
-    QVariantMap batchRow(const QVariantMap& plan, const QString& systemName, const QString& groupPath,
-                         QVariantMap origin, QStringList* adopted);
-    /** @brief Write @p text to staging and adopt it into the library as @p kind; its path, or empty on failure. */
-    QString adoptGeneratedText(const QString& text, const QString& kind, const QString& name,
-                               const QVariantMap& origin);
+    /** @brief The batch's saved-system rows over the adopted @p paths (the group file first when @p generatesGroup). */
+    QVariantMap batchRows(const QString& systemName, const QStringList& paths, bool generatesGroup) const;
+    /** @brief A batch site's name, "<systemName> — <site>". */
+    static QString batchRowName(const QVariantMap& site, const QString& systemName);
+    /** @brief Write @p text into @p dir and append its importGeneratedFiles() entry to @p files; false on a write error. */
+    static bool stageBatchFile(const QString& dir, const QString& kind, const QString& text, const QString& systemName,
+                               QVariantMap origin, const QString& siteIds, QVariantList* files);
     void unwindImport(const QStringList& paths);
 
     /** @brief Regenerate and commit the pending refresh. GUI thread only. */
