@@ -22,6 +22,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSet>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QString>
@@ -59,6 +60,7 @@
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qflags.h>
@@ -1206,6 +1208,47 @@ test_session_files_kept_while_listening() {
     for (const QString& path : {groupPath, chanPath, otherPath}) {
         expect("stopped: removed", model.remove(model.rowForPath(path)));
     }
+}
+
+/* While a -Y row or trunk-scan target with its own talkgroup list is on air, the session's configured list is not in
+ * its options, but the session takes it up again (and writes it) when the row ends: it stays in Imports too. */
+void
+test_scan_fallback_list_kept_while_listening() {
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    QTemporaryDir fixtures;
+    const auto configured = fixtures.filePath("configured-groups.csv");
+    const auto row = fixtures.filePath("row-groups.csv");
+    expect("fallback: fixtures",
+           write_file(configured, "id,mode,name\n123,A,Dispatch\n") && write_file(row, "id,mode,name\n456,A,Row\n"));
+    const QString configuredPath =
+        importAndWait(model, configured, "configured-groups.csv", "group").value("path").toString();
+    const QString rowPath = importAndWait(model, row, "row-groups.csv", "group").value("path").toString();
+    auto opts = std::make_unique<dsd_opts>();
+    auto* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+    expect("fallback: state", state != nullptr);
+    if (state == nullptr) {
+        return;
+    }
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", configuredPath.toUtf8().constData());
+    expect("fallback: a scan scope", dsd_scan_mode_enter(opts.get(), state, DSD_SCAN_MODE_P25) == 0);
+    // The row on air brings its own list.
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", rowPath.toUtf8().constData());
+    dsd_app_telemetry_publish_opts_snapshot(opts.get());
+    dsd_app_telemetry_publish_snapshot(state);
+    host.running = true;
+    expect("fallback: the row's list is in use", model.usedBySession(model.rowForPath(rowPath)));
+    expect("fallback: the configured list is in use too",
+           model.usedBySession(model.rowForPath(configuredPath)) && !model.canRemove(model.rowForPath(configuredPath)));
+    host.running = false;
+    dsd_scan_mode_leave(opts.get(), state);
+    dsd_app_telemetry_publish_snapshot(state);
+    publishSessionFiles(QString(), QString());
+    for (const QString& path : {configuredPath, rowPath}) {
+        expect("fallback: removed once stopped", model.remove(model.rowForPath(path)));
+    }
+    dsd_state_ext_free_all(state);
+    free(state);
 }
 
 /* Wait, two seconds at most, until another thread is blocked on the managed-file lock or @p done is set. */
@@ -2765,6 +2808,24 @@ test_generated_batch_adopt() {
     expect("batch: listed with provenance",
            model.count() == 3 && model.get(model.rowForPath(paths.value(0))).value("rrSid") == 7101);
     expect("batch: indexed", indexedAccepted(paths.value(0)) == 1 && indexedAccepted(paths.value(2)) == 1);
+    expect("batch: a listed batch leaves nothing journaled", journal().isEmpty());
+
+    // The app stops after a file was published and before the index listed it: the file was journaled before the move,
+    // so the next load removes it.
+    {
+        QTemporaryDir staging;
+        const QString staged = staging.filePath("staged.csv");
+        expect("batch: staged copy", write_file(staged, chanABytes));
+        QString orphan;
+        const QDir library(dsd_qt::ImportedFilesModel::libraryRoot());
+        expect("batch: published with the journal",
+               dsd_qt::ImportService::publish(staged, library, QStringLiteral("Orphan chan.csv"), QSet<QString>(),
+                                              &orphan, true));
+        expect("batch: journaled before any index lists it",
+               QFile::exists(orphan) && journal().contains(QDir::cleanPath(QFileInfo(orphan).absoluteFilePath())));
+        const dsd_qt::ImportedFilesModel reloaded(&host);
+        expect("batch: the next load removes the unlisted file", !QFile::exists(orphan) && journal().isEmpty());
+    }
 
     // A file that fails after the first was published: nothing listed, nothing left.
     const int rowsBefore = model.count();
@@ -4595,6 +4656,7 @@ main(int argc, char** argv) {
     test_failed_update_leaves_the_file(true);
     test_remove_finishes_on_retry();
     test_session_files_kept_while_listening();
+    test_scan_fallback_list_kept_while_listening();
     test_publish_avoids_indexed_paths();
     test_async_import_outcomes();
     test_async_replace_stale();

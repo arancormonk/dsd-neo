@@ -33,6 +33,7 @@
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 
 #include <dsd-neo/core/dmr_key_map.h>
@@ -87,16 +88,37 @@ busy_failure() {
     return result;
 }
 
-/* The running session's talkgroup list and channel map, as the options it last published name them. */
+/* A fixed-size C path field as text, never reading past @p capacity. */
+QString
+bounded_text(const char* text, size_t capacity) {
+    const char* end = std::find(text, text + capacity, '\0');
+    return QString::fromUtf8(text, static_cast<qsizetype>(end - text));
+}
+
+/*
+ * The running session's talkgroup list and channel map, as the options it last published name them, and the talkgroup
+ * list it is configured with: while a -Y row or a trunk-scan target with its own list is on air, that list stands in
+ * for the configured one, which the session takes up again (and writes) when the row ends.
+ */
 QStringList
 published_session_files() {
     const dsd_opts* opts = dsd_app_get_latest_opts_snapshot();
     QStringList files;
-    if (opts != nullptr) {
-        for (const char* path : {opts->group_in_file, opts->chan_in_file}) {
-            if (path[0] != '\0') {
-                files.append(QString::fromUtf8(path));
-            }
+    if (opts == nullptr) {
+        return files;
+    }
+    for (const char* path : {opts->group_in_file, opts->chan_in_file}) {
+        if (path[0] != '\0') {
+            files.append(QString::fromUtf8(path));
+        }
+    }
+    const dsd_state* state = dsd_app_get_latest_snapshot();
+    if (state != nullptr) {
+        auto configured = std::make_unique<dsd_scan_settings>();
+        dsd_app_snapshot_configured_mode(opts, state, configured.get());
+        const QString group = bounded_text(configured->group_in_file, sizeof configured->group_in_file);
+        if (!group.isEmpty() && !files.contains(group)) {
+            files.append(group);
         }
     }
     return files;
@@ -208,9 +230,11 @@ stage_single_file(const ImportJob& job, const QString& reference, const QString&
  * @p reserved. Returns the error ("" on success) and the published path.
  */
 QString
-publish_new_file(const QString& staged, const QString& name, const QSet<QString>& reserved, QString* published) {
+publish_new_file(const QString& staged, const QString& name, const QSet<QString>& reserved, QString* published,
+                 bool journal = false) {
     const QDir dir(ImportedFilesModel::libraryRoot());
-    if (!QDir().mkpath(dir.absolutePath()) || !ImportService::publish(staged, dir, name, reserved, published)) {
+    if (!QDir().mkpath(dir.absolutePath())
+        || !ImportService::publish(staged, dir, name, reserved, published, journal)) {
         return QStringLiteral("local");
     }
     return {};
@@ -1264,9 +1288,17 @@ ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
         taken.insert(row.path);
         published.append(std::move(row));
     }
-    // One index save for the whole call: a batch is listed whole or not at all.
+    // One index save for the whole call: a batch is listed whole or not at all. Each file was journaled before it was
+    // published, so one the app never got to list is the next load's to remove; once listed, the journal lets go.
     if (failed.isEmpty() && !appendRows(published)) {
         failed = failure(QStringLiteral("save"));
+    }
+    if (failed.isEmpty()) {
+        QStringList listed;
+        for (const Row& row : std::as_const(published)) {
+            listed.append(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
+        }
+        (void)ImportService::journalRemove(listed);
     }
     if (!failed.isEmpty()) {
         failed.insert(QStringLiteral("cleanupFailed"), !discardPublished(published));
@@ -1302,7 +1334,7 @@ ImportedFilesModel::publishGenerated(const QVariantMap& file, const QSet<QString
             const QString name = staged.value(QStringLiteral("name")).toString();
             QString path;
             const QString error =
-                publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, taken, &path);
+                publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, taken, &path, true);
             if (!error.isEmpty()) {
                 result = failure(error);
                 result.insert(QStringLiteral("name"), name);
@@ -1320,15 +1352,16 @@ ImportedFilesModel::publishGenerated(const QVariantMap& file, const QSet<QString
 bool
 ImportedFilesModel::discardPublished(const QList<Row>& rows) const {
     QStringList left;
+    QStringList removed;
     for (const Row& row : rows) {
-        if (!m_removeFile(row.path)) {
-            left.append(row.path);
-        }
+        (m_removeFile(row.path) ? removed : left).append(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
     }
+    (void)ImportService::journalRemove(removed);
     if (left.isEmpty()) {
         return true;
     }
-    // No row names these, so nothing else would ever delete them: the next load removes them (recoverJournal()).
+    // No row names these, so nothing else would ever delete them: the next load removes them (recoverJournal()). They
+    // were journaled before they were published; this makes sure.
     if (!ImportService::journalAdd(left)) {
         LOG_WARN("Imports: %lld generated file(s) could not be removed or recorded for removal\n",
                  static_cast<long long>(left.size()));
