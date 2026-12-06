@@ -17,7 +17,6 @@
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -48,14 +47,18 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/radioreference.h>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <qqml.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <system_error>
 #include <utility>
 #include "../test_support/qt_test_paths.h"
 
@@ -1323,8 +1326,13 @@ test_refresh_survives_a_row_removed_mid_flight(void) {
 
 bool
 write_bytes(const QString& path, const QByteArray& bytes) {
-    QFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    FILE* file = dsd_fopen_private(path.toUtf8().constData(), "wb");
+    if (file == nullptr) {
+        return false;
+    }
+    const bool written =
+        fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), file) == static_cast<size_t>(bytes.size());
+    return (fclose(file) == 0) && written;
 }
 
 /* Update library row @p path from the picked file @p source (Update from file), and wait for its answer. */
@@ -1434,6 +1442,23 @@ test_refresh_leaves_a_changed_file_alone(void) {
     expect_str("changed: the list is still from RadioReference",
                h.library.get(h.library.rowForPath(written)).value(QStringLiteral("origin")).toString(),
                QStringLiteral("radioreference"));
+
+    // An edit that keeps the size and lands within the filesystem's timestamp resolution: one mode changed in place.
+    const QString kept = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        QByteArray bytes = read_stored(path);
+        const qsizetype mode = bytes.indexOf(",A,");
+        expect("changed: the list has a mode to change", mode >= 0);
+        // The timestamp at the filesystem's own precision, put back exactly.
+        const std::filesystem::path file(path.toStdString());
+        std::error_code error;
+        const auto stamp = std::filesystem::last_write_time(file, error);
+        expect("changed: the timestamp is read", !error);
+        bytes[mode + 1] = 'B';
+        expect("changed: rewritten in place", write_bytes(path, bytes));
+        std::filesystem::last_write_time(file, stamp, error);
+        expect("changed: the old timestamp is put back", !error);
+    });
+    expect("changed: the same-size edit stays", read_stored(kept).contains(",B,"));
 }
 
 /**

@@ -12,6 +12,7 @@
 
 #include <QByteArray>
 #include <QChar>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice> // IWYU pragma: keep
@@ -391,7 +392,22 @@ place_bundle_files(const QVariantMap& staged, QStringList* created) {
     return {};
 }
 
-/* The identity of the file at @p path (dsd_path_file_identity()) as a map; kind 0 when it cannot be read. */
+/* The SHA-256 of the file at @p path, hex; empty when it cannot be read whole. */
+QString
+file_digest(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QString();
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return hash.addData(&file) ? QString::fromLatin1(hash.result().toHex()) : QString();
+}
+
+/*
+ * The identity of the file at @p path (dsd_path_file_identity()) and its content's digest, as a map; kind 0 when it
+ * cannot be read. The digest catches a rewrite that keeps the size and lands within the filesystem's timestamp
+ * resolution (a talkgroup's mode changed in place, for one).
+ */
 QVariantMap
 file_identity(const QString& path) {
     dsd_file_identity_t id{};
@@ -399,7 +415,8 @@ file_identity(const QString& path) {
     return {{QStringLiteral("kind"), id.kind},
             {QStringLiteral("size"), static_cast<qlonglong>(id.size)},
             {QStringLiteral("mtimeS"), static_cast<qlonglong>(id.mtime_s)},
-            {QStringLiteral("mtimeNs"), id.mtime_ns}};
+            {QStringLiteral("mtimeNs"), id.mtime_ns},
+            {QStringLiteral("sha256"), id.kind != 0 ? file_digest(path) : QString()}};
 }
 
 /* Whether the file at @p path still has the identity @p expected (file_identity()); true when nothing is expected.
