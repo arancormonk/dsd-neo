@@ -296,6 +296,20 @@ class ReferenceLog {
 class TestHost : public dsd_qt::DecoderHost {
   public:
     bool running = false;
+    // A session state other than isRunning()'s Running/Idle (Starting), and whether the host knows it yet.
+    int phase = -1;
+    bool known = true;
+
+    SessionState
+    sessionState() const override {
+        return phase >= 0 ? static_cast<SessionState>(phase) : DecoderHost::sessionState();
+    }
+
+    bool
+    sessionStateKnown() const override {
+        return known;
+    }
+
     /* Whether the host has DSD-neo's file browser (#830), which confines the companions a CSV finds by path. */
     bool browser = false;
     // The live answer, apart from the cached phase: Android's reads Idle until its first refresh().
@@ -1242,6 +1256,14 @@ test_scan_fallback_list_kept_while_listening() {
            model.usedBySession(model.rowForPath(configuredPath)) && !model.canRemove(model.rowForPath(configuredPath)));
     host.running = false;
     dsd_scan_mode_leave(opts.get(), state);
+    // A session coming up has not published its options yet: no talkgroup list or channel map goes meanwhile, and
+    // neither while the host does not know the session state yet.
+    host.phase = dsd_qt::DecoderHost::Starting;
+    expect("starting: a talkgroup list is held", !model.canRemove(model.rowForPath(configuredPath)));
+    host.phase = -1;
+    host.known = false;
+    expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(rowPath)));
+    host.known = true;
     dsd_app_telemetry_publish_snapshot(state);
     publishSessionFiles(QString(), QString());
     for (const QString& path : {configuredPath, rowPath}) {

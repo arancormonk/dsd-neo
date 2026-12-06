@@ -97,13 +97,15 @@ unique_import_destination(const QDir& dir, const QString& fileName, const QSet<Q
     // path whose file is gone (a removal whose index save failed) would otherwise be published to again under another
     // case, and the reserving row's retried removal would delete the new file. On one that keeps case this only skips
     // a name that differs from a reserved one by case alone.
+    // Unicode normalization too: a volume that ignores it (macOS) names "Café" and "Cafe" + U+0301 the same file.
+    const auto key = [](const QString& path) { return path.normalized(QString::NormalizationForm_C).toCaseFolded(); };
     QSet<QString> folded;
     for (const QString& path : reserved) {
-        folded.insert(path.toCaseFolded());
+        folded.insert(key(path));
     }
     const auto taken = [&](const QString& candidate) {
         const QFileInfo info(dir.filePath(candidate));
-        return info.exists() || info.isSymLink() || folded.contains(dir.absoluteFilePath(candidate).toCaseFolded());
+        return info.exists() || info.isSymLink() || folded.contains(key(dir.absoluteFilePath(candidate)));
     };
     if (!taken(fileName)) {
         return dir.filePath(fileName);

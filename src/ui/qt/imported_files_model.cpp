@@ -427,13 +427,17 @@ identity_holds(const QVariantMap& expected, const QString& path) {
         return true;
     }
     const QVariantMap now = file_identity(path);
-    return now.value(QStringLiteral("kind")).toInt() != 0 && now == expected;
+    // A file whose content could not be read matches nothing either: its digest is no evidence it is unchanged.
+    return now.value(QStringLiteral("kind")).toInt() != 0 && !now.value(QStringLiteral("sha256")).toString().isEmpty()
+           && now == expected;
 }
 
 /* A failed batch adopt's removal of a file it published: true once the file is gone. */
 bool
 remove_published(const QString& path) {
-    return QFile::remove(path) || !QFileInfo::exists(path);
+    // Gone only when confirmed absent: a lookup that fails (a folder that cannot be searched for now) keeps the file's
+    // journal entry for the next load.
+    return QFile::remove(path) || json_store_definitely_missing(path);
 }
 
 /* A replace's move: the staged copy over the stored file, in one rename. */
@@ -1506,7 +1510,17 @@ ImportedFilesModel::rowFileReadable(const QString& path) const {
 
 bool
 ImportedFilesModel::usedBySession(int row) const {
-    if (row < 0 || row >= m_rows.size() || !decoderBusy()) {
+    if (row < 0 || row >= m_rows.size()) {
+        return false;
+    }
+    // A session coming up, or one the host has not learned the state of yet, may not have published the options that
+    // name its files: every talkgroup list and channel map counts as its until they are known.
+    const bool sessionUnknown =
+        m_host != nullptr && (!m_host->sessionStateKnown() || m_host->sessionState() == DecoderHost::Starting);
+    if (sessionUnknown && (m_rows[row].type == QLatin1String("group") || m_rows[row].type == QLatin1String("chan"))) {
+        return true;
+    }
+    if (!decoderBusy()) {
         return false;
     }
     // What the running decoder reads and, for its talkgroup list, writes.
@@ -1748,7 +1762,7 @@ settle_leftover_file(const QString& path, const QStringList& rowPaths, const QSt
     const QString canonical = QFileInfo(path).canonicalFilePath();
     const bool kept =
         rowPaths.contains(path) || named.contains(path) || (!canonical.isEmpty() && named.contains(canonical));
-    return kept || QFile::remove(path) || !QFileInfo::exists(path);
+    return kept || QFile::remove(path) || json_store_definitely_missing(path);
 }
 } // namespace
 
