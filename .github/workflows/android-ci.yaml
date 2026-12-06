@@ -865,7 +865,7 @@ jobs:
           tools/check_android_elf_alignment.sh "${libs[@]}"
           # arm64-v8a only: any other ABI directory means androiddeployqt was
           # not restricted to the supported ABI.
-          if find "$workdir/lib" -mindepth 1 -maxdepth 1 -type d ! -name 'arm64-v8a' | grep -q .; then
+          if grep -q . < <(find "$workdir/lib" -mindepth 1 -maxdepth 1 -type d ! -name 'arm64-v8a'); then
             echo "APK contains ABIs other than arm64-v8a" >&2
             exit 1
           fi
@@ -885,8 +885,7 @@ jobs:
           # write extractNativeLibs=true into the merged manifest. Anything
           # else here means the manifest and the lib entries disagree.
           aapt2="${ANDROID_SDK_ROOT:?ANDROID_SDK_ROOT is not set}/build-tools/$ANDROID_BUILD_TOOLS_VERSION/aapt2"
-          if ! "$aapt2" dump xmltree "$APK_PATH" --file AndroidManifest.xml \
-            | grep -q 'extractNativeLibs([x0-9a-f]*)=true'; then
+          if ! grep -q 'extractNativeLibs([x0-9a-f]*)=true' < <("$aapt2" dump xmltree "$APK_PATH" --file AndroidManifest.xml); then
             echo "APK manifest does not set extractNativeLibs=true while its libs are compressed" >&2
             exit 1
           fi
@@ -907,17 +906,17 @@ jobs:
           perms=$("$aapt2" dump permissions "$APK_PATH")
           bad=0
           for name in MANAGE_EXTERNAL_STORAGE INTERNET ACCESS_NETWORK_STATE; do
-            if ! printf '%s\n' "$perms" | grep -qxF "uses-permission: name='android.permission.$name'"; then
+            if ! grep -qxF "uses-permission: name='android.permission.$name'" <<<"$perms"; then
               echo "ERROR: the APK does not declare $name" >&2
               bad=1
             fi
           done
           read_line="uses-permission: name='android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='32'"
-          if ! printf '%s\n' "$perms" | grep -qxF "$read_line"; then
+          if ! grep -qxF "$read_line" <<<"$perms"; then
             echo "ERROR: the APK does not declare READ_EXTERNAL_STORAGE up to API 32" >&2
             bad=1
           fi
-          if printf '%s\n' "$perms" | grep -qF 'WRITE_EXTERNAL_STORAGE'; then
+          if grep -qF 'WRITE_EXTERNAL_STORAGE' <<<"$perms"; then
             echo "ERROR: the APK declares WRITE_EXTERNAL_STORAGE" >&2
             bad=1
           fi
@@ -976,12 +975,12 @@ jobs:
           # androiddeployqt substitutes the CMake target name into android:label
           # and drops android:icon entirely, and the app installs as
           # "dsd-neo-app" with the stock Android robot.
-          if ! printf '%s\n' "$badging" | grep -qxF "application-label:'DSD-neo'"; then
+          if ! grep -qxF "application-label:'DSD-neo'" <<<"$badging"; then
             echo "ERROR: unexpected launcher label" >&2
             printf '%s\n' "$badging" | grep '^application-label' >&2 || true
             exit 1
           fi
-          if ! printf '%s\n' "$badging" | grep -qE "^application-icon-[0-9]+:'[^']"; then
+          if ! grep -qE "^application-icon-[0-9]+:'[^']" <<<"$badging"; then
             echo "ERROR: the APK declares no launcher icon" >&2
             exit 1
           fi
@@ -1014,7 +1013,7 @@ jobs:
             string/fatal_error_msg
           )
           for res in "${required[@]}"; do
-            if ! printf '%s\n' "$names" | grep -qxF "$res"; then
+            if ! grep -qxF "$res" <<<"$names"; then
               echo "ERROR: missing resource in the APK: $res" >&2
               exit 1
             fi
@@ -1213,12 +1212,12 @@ jobs:
           # self-signed, and -strict turns signerSelfSigned into a nonzero exit.
           verify_out=$(jarsigner -verify -verbose:summary "$AAB_PATH" 2>&1)
           printf '%s\n' "$verify_out"
-          if ! printf '%s\n' "$verify_out" | grep -qF 'jar verified.'; then
+          if ! grep -qF 'jar verified.' <<<"$verify_out"; then
             echo "ERROR: the AAB is unsigned; Play rejects it on upload" >&2
             exit 1
           fi
           entries=$(unzip -Z1 "$AAB_PATH")
-          if ! printf '%s\n' "$entries" | grep -qxF 'base/manifest/AndroidManifest.xml'; then
+          if ! grep -qxF 'base/manifest/AndroidManifest.xml' <<<"$entries"; then
             echo "ERROR: the AAB has no base module manifest" >&2
             exit 1
           fi
@@ -1234,8 +1233,7 @@ jobs:
           # APKs store libs uncompressed and delta updates stay small. The base
           # manifest is proto-encoded; the attribute value is the
           # length-prefixed string "false", hence the \x1a\x05 bytes.
-          if ! unzip -p "$AAB_PATH" base/manifest/AndroidManifest.xml \
-            | grep -aqF $'extractNativeLibs\x1a\x05false'; then
+          if ! grep -aqF $'extractNativeLibs\x1a\x05false' < <(unzip -p "$AAB_PATH" base/manifest/AndroidManifest.xml); then
             echo "ERROR: the AAB base manifest does not set extractNativeLibs=false; Play updates would ship near-full downloads" >&2
             exit 1
           fi
@@ -1368,7 +1366,7 @@ jobs:
             ${{ steps.aab_attest_sbom.outcome }}
         run: |
           set -euo pipefail
-          if printf '%s\n' "${OUTCOMES}" | grep -qw 'failure'; then
+          if grep -qw 'failure' <<<"${OUTCOMES}"; then
             echo "AAB_OK=false" >> "$GITHUB_OUTPUT"
           else
             echo "AAB_OK=true" >> "$GITHUB_OUTPUT"

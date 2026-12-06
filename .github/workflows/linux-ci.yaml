@@ -1485,7 +1485,7 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if printf '%s' "$probe_out" | grep -qi 'down due to maintenance'; then
+          if grep -qi 'down due to maintenance' <<<"$probe_out"; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=AUR update skipped::aur.archlinux.org is in maintenance mode; the AUR package was not updated for this run."
             exit 0
@@ -1694,7 +1694,7 @@ jobs:
             echo "available=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if printf '%s' "$probe_out" | grep -qi 'down due to maintenance'; then
+          if grep -qi 'down due to maintenance' <<<"$probe_out"; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::warning title=AUR release update skipped::aur.archlinux.org is in maintenance mode; ${GITHUB_REF_NAME} was NOT published to the AUR. Re-run this job or update the package manually once maintenance lifts."
             exit 0

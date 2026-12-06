@@ -841,7 +841,7 @@ jobs:
           add_rpath() {
             local bin="$1"
             local rpath="$2"
-            if ! list_rpaths "$bin" | grep -Fxq "$rpath"; then
+            if ! grep -Fxq "$rpath" < <(list_rpaths "$bin"); then
               install_name_tool -add_rpath "$rpath" "$bin"
             fi
           }
