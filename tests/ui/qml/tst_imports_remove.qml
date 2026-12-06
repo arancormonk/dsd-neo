@@ -140,6 +140,15 @@ Item {
             verify(decoderHost.start([]), "the fixture host starts again");
             tryVerify(function () { return line.visible; }, 2000, "the sheet missed the new session");
             sheet.visible = false;
+            // Stopped on screen while the service still stops: held, and released once it is idle, with no signal.
+            decoderHost.stop();
+            testContext.setEngineBusy(true);
+            sheet.visible = true;
+            verify(line.visible, "a stopping service does not hold the file");
+            testContext.setEngineBusy(false);
+            tryVerify(function () { return !line.visible; }, 3000, "the sheet missed the service going idle");
+            sheet.visible = false;
+            verify(decoderHost.start([]), "the fixture host starts once more");
 
             tc.screen.notice = "";
             var actions = findChild(tc.screen, "importsActionSheet");

@@ -279,6 +279,14 @@ class ImportOnlyHost : public dsd_qt::DecoderHost {
         return m_running;
     }
 
+    /* #962: the live answer apart from the session state, as Android's service still stopping behind Failed. */
+    bool engine = false;
+
+    bool
+    engineBusy() const override {
+        return engine;
+    }
+
     QString
     statusText() const override {
         return QString();
@@ -7229,6 +7237,14 @@ class Setup : public QObject {
      * useLifecycleHost(). Production reads it as a CONSTANT, so set it before
      * loading the screen under test.
      */
+    /* #962: the hosts' live engine-busy answer, set with no session-state signal (Android's service stopping behind a
+     * screen that already reads Failed). */
+    Q_INVOKABLE void
+    setEngineBusy(bool busy) {
+        m_import_host->engine = busy;
+        m_initializing_host->engine = busy;
+    }
+
     Q_INVOKABLE void
     setScreenPolicySupported(bool supported) {
         m_import_host->screenPolicy = supported;

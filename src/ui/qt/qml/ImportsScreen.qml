@@ -722,7 +722,17 @@ Item {
         // The running session's talkgroup list or channel map: removed, the session would write it back outside the
         // library at its next talkgroup edit.
         // Read again when the session starts or stops (decoderHost.sessionState) while the sheet is open.
-        readonly property bool sessionFile: (decoderHost.sessionState, decoderHost.sessionStateKnown, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
+        readonly property bool sessionFile: (decoderHost.sessionState, decoderHost.sessionStateKnown, sessionRecheck.ticks, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
+        // A service still stopping behind a screen that already reads Failed (Android) says nothing when it ends: the
+        // sheet asks again each second while it holds the file.
+        Timer {
+            id: sessionRecheck
+            property int ticks: 0
+            interval: 1000
+            repeat: true
+            running: removeSheet.visible && removeSheet.sessionFile
+            onTriggered: ticks++
+        }
 
         ReadableText {
             id: removeTitle

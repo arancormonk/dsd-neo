@@ -155,6 +155,21 @@ Item {
             verify(screen.cardGone, "the import is not blocked");
         }
 
+        // The card's first site no longer in the group (an edit ended its RadioReference link): the card is found by its
+        // group all the same and reviewed again with its new lead.
+        function test_a_lead_that_left_the_group_is_reviewed_again() {
+            verify(savedSystems.add({name: "County — Site 11", sourceType: "usb", freqMhz: "851.5", decodeFlag: "-ft",
+                                     trunking: true, rrSid: 7, rrSiteId: 71, siteName: "Site 11", groupCsvPath: listPath}));
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            verify(savedSystems.update(0, {freqMhz: "851.9875"}));
+            compare(savedSystems.siteGroupKey(0), "", "the edit did not end the lead's link");
+            app.saveAddedSites({ok: true, rows: [newSite(72, "Site 12")], adoptedPaths: []});
+            compare(screen.notice, "The system changed while you were choosing sites. Review them again.");
+            compare(screen.addTarget.leadUid, savedSystems.get(1).uid, "the card's other site is not the target");
+            verify(!screen.cardGone, "a card that still has a site was taken as gone");
+        }
+
         // The talkgroup list the new sites reuse must still be readable when they are saved.
         function test_a_reused_list_that_went_is_reviewed_again() {
             app.openAddSites(0);

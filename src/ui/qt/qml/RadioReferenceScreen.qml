@@ -148,7 +148,7 @@ Item {
         //
         // Assigned once rather than cleared and then filled: every write to
         // selectedSites runs refreshPlan(), and that builds both CSVs.
-        screen.selectedSites = (radioReference.trunked && screen.siteList.length === 1 && !screen.siteSaved(0)) ? [0] : [];
+        screen.selectedSites = radioReference.trunked ? screen.loneEligibleSite() : [];
         screen.refreshPlan();
         screen.openedSelection = screen.selectionState();
     }
@@ -420,6 +420,18 @@ Item {
         return screen.selectedSet[index] === true;
     }
 
+    // The one site to offer, ticked as the system loads: a lone site, or under
+    // Add sites the one site not yet on the card (#962). [] when there are
+    // more, or none.
+    function loneEligibleSite() {
+        var eligible = [];
+        for (var i = 0; i < radioReference.sites.length && eligible.length < 2; i++) {
+            if (!screen.siteSaved(i))
+                eligible.push(i);
+        }
+        return eligible.length === 1 ? eligible : [];
+    }
+
     // Add sites (#962): a site already on the card, by RadioReference's site
     // id (the RF number can repeat).
     function siteSaved(index) {
@@ -669,8 +681,13 @@ Item {
         var reload = target.rrSid !== screen.addTarget.rrSid;
         screen.addTarget = target;
         if (reload) {
+            // The reason nothing was saved stays on screen through the reload.
+            var notice = screen.notice;
+            var problem = screen.noticeIsProblem;
             screen.selectedSites = [];
             screen.loadAddTarget();
+            screen.notice = notice;
+            screen.noticeIsProblem = problem;
             return;
         }
         screen.selectedSites = screen.selectedSites.filter(function (index) {

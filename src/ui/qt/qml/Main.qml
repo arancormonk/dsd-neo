@@ -2575,12 +2575,17 @@ Window {
     // Save the sites an Add sites import made (#962), or take its files back.
     function saveAddedSites(result) {
         var target = radioReferenceScreen.addTarget;
-        // The card by its lead, else by its group: a lead removed meanwhile leaves the card to its other sites.
-        var row = savedSystems.rowForUid(target.leadUid);
+        // The card by its lead, else by its group: a lead removed meanwhile, or no longer in the group (an edit that
+        // ended its RadioReference link), leaves the card to its other sites.
+        // With nothing left in the group, the lead's own group if it is in one (the card moved to another receiver).
+        var leadRow = savedSystems.rowForUid(target.leadUid);
+        var row = leadRow >= 0 && savedSystems.siteGroupKey(leadRow) === target.groupKey ? leadRow : -1;
         for (var i = 0; row < 0 && i < savedSystems.count; i++) {
             if (savedSystems.siteGroupKey(i) === target.groupKey)
                 row = i;
         }
+        if (row < 0 && leadRow >= 0 && savedSystems.siteGroupKey(leadRow).length > 0)
+            row = leadRow;
         var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
         var added = null;
         // The card as the sites were chosen against: its group, its saved sites (one removed meanwhile is offered

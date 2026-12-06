@@ -802,8 +802,10 @@ Item {
             tryVerify(function () { return tc.screen.systemLoaded })
             verify(tc.screen.siteSaved(0), "the saved site was not marked")
             verify(!tc.screen.siteSaved(1), "a site with the same RF number was marked saved")
+            // The one site not on the card is ticked as the system loads; a tap on the saved one changes nothing.
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             tc.screen.toggleSite(0)
-            compare(tc.screen.selectedSites.length, 0, "a saved site took a tap")
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "a saved site took a tap")
             // A saved row is read, not operated: plain text to a screen reader and no Tab stop.
             var rows = []
             for (var row of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
@@ -823,6 +825,24 @@ Item {
             verify(!findChild(tc.screen, "radioReferenceSourcePanel").visible, "Add sites showed the search")
             verify(!findChild(tc.screen, "radioReferenceBackToResults").visible, "Add sites offered All systems")
             compare(findChild(tc.screen, "radioReferenceImportButton").text, "Review · 1 new sites")
+        }
+
+        // #962 Add sites: the one site not on the card is ticked as the system loads.
+        function test_add_sites_ticks_the_lone_unsaved_site() {
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 102, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "the one site to add was not ticked")
+            // The card changes to another system: the reason nothing was saved stays through the reload.
+            tc.screen.notice = "The system changed while you were choosing sites. Review them again."
+            tc.screen.noticeIsProblem = true
+            tc.screen.retarget({leadUid: "lead", rrSid: 6674, groupKey: "6674|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""})
+            compare(tc.screen.notice, "The system changed while you were choosing sites. Review them again.")
         }
 
         // #962 Add sites: a lone site already saved is not picked, and a card
