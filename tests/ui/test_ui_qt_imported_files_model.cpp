@@ -1235,11 +1235,14 @@ test_session_files_kept_while_listening() {
 
     // Add sites reuses a list only while it is a regular file it can open: never a link left at its path.
     expect("readable: a library list", model.rowFileReadable(otherPath));
+#ifndef Q_OS_WIN
+    // QFile::link() makes a filesystem link here (a shell shortcut on Windows, which is a regular file).
     const QString moved = otherPath + QStringLiteral(".moved");
     expect("readable: moved aside", QFile::rename(otherPath, moved));
     const bool linked = QFile::link(moved, otherPath);
-    expect("readable: a link at the path is not reused", !linked || !model.rowFileReadable(otherPath));
+    expect("readable: a link at the path is not reused", linked && !model.rowFileReadable(otherPath));
     expect("readable: put back", (!linked || QFile::remove(otherPath)) && QFile::rename(moved, otherPath));
+#endif
 
     // Stopped: the files are the library's alone again.
     expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));

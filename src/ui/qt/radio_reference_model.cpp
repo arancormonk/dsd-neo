@@ -1670,6 +1670,7 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
     QVariantList plans;
     QVariantList siteLines;
     QSet<int> seen;
+    QSet<int> siteIds;
     for (const auto& index : siteIndexes) {
         bool valid = false;
         const int row = index.toInt(&valid);
@@ -1682,6 +1683,16 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
             continue;
         }
         seen.insert(row);
+        // Each site is saved as its own system, known by its RadioReference id: one without an id, or with another
+        // site's, could neither join a card nor be told apart from it.
+        const int siteId = m_siteData.items[row].site_db_id;
+        if (siteId <= 0 || siteIds.contains(siteId)) {
+            QVariantMap unusable = plan_base_map(m_protocol, m_systemDetails);
+            unusable.insert(QStringLiteral("blockedReason"),
+                            tr("RadioReference gives this site no id of its own, so it cannot be saved as a site."));
+            return batch_blocked(unusable, site_label(m_siteData.items[row]));
+        }
+        siteIds.insert(siteId);
         QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
         if (!plan.value(QStringLiteral("ok")).toBool()) {
             return batch_blocked(plan, site_label(m_siteData.items[row]));

@@ -866,6 +866,17 @@ test_batch_names_the_blocking_site() {
     const auto plan = h.model.buildImportPlan({0, last}, {{"eachSite", true}});
     expect("a site with no frequency blocks the batch", !plan.value("ok").toBool());
     expect_str("the blocking site is named", plan.value("blockedSite").toString(), QStringLiteral("Yankton SD"));
+
+    // A site with another site's RadioReference id cannot be saved as a site of its own: the batch names it before
+    // any file is written.
+    Harness twin;
+    twin.fake.replaceFrom = QByteArrayLiteral("<siteId xsi:type=\"xsd:int\">23581<");
+    twin.fake.replaceTo = QByteArrayLiteral("<siteId xsi:type=\"xsd:int\">16863<");
+    twin.model.loadSystem(6673);
+    pump(twin.model);
+    const auto twins = twin.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    expect("a site with another's id blocks the batch", !twins.value("ok").toBool());
+    expect_str("and is named", twins.value("blockedSite").toString(), QStringLiteral("Linn Co Simulcast"));
     expect("its reason is given and it is no question", !plan.value("blockedReason").toString().isEmpty());
 
     // A site RadioReference gives no description is named by its number. The fake replaces one span, so it takes the
@@ -1538,7 +1549,7 @@ test_refresh_leaves_a_changed_file_alone(void) {
         const qsizetype mode = bytes.indexOf(",A,");
         expect("changed: the list has a mode to change", mode >= 0);
         // The timestamp at the filesystem's own precision, put back exactly.
-        const std::filesystem::path file(path.toStdString());
+        const std::filesystem::path file = QFileInfo(path).filesystemFilePath();
         std::error_code error;
         const auto stamp = std::filesystem::last_write_time(file, error);
         expect("changed: the timestamp is read", !error);
