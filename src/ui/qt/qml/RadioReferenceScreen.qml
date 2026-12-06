@@ -89,6 +89,8 @@ Item {
     // The last preview. Recomputed on every selection or option change rather
     // than bound, because building it runs both generators.
     property var plan: ({})
+    // A preview of one saved system per site (#962).
+    readonly property bool batchPlan: plan.batch === true
 
     // Transient outcome line under the header; magenta when it reports a problem.
     property string notice: ""
@@ -291,7 +293,7 @@ Item {
     // the session needs, then the files the import writes, or that it writes
     // none (issue #803: an empty "Generated files:" list read as a failure).
     function reviewText() {
-        if (screen.planField("batch", false))
+        if (screen.batchPlan)
             return screen.batchReviewText();
         var sites = screen.selectedSites.map(function (index) {
             return screen.siteList[index] ? screen.siteList[index].descr : "";
@@ -1587,7 +1589,7 @@ Item {
                     // answer is chosen for all of them.
                     DisclosureRow {
                         objectName: "radioReferenceSimulcastChoice"
-                        visible: screen.isP25 && screen.planField("batch", false)
+                        visible: screen.isP25 && screen.batchPlan
                         title: screen.simulcastChoices()[screen.simulcastOverride + 1]
                         subtitle: qsTr("%1 of %2 selected sites are simulcast (LSM/QPSK) on RadioReference").arg(screen.planField("simulcastCount", 0)).arg(screen.planField("siteCount", 0))
                         showDivider: screen.isEdacs
@@ -1598,7 +1600,7 @@ Item {
 
                     ToggleRow {
                         objectName: "radioReferenceSimulcastRow"
-                        visible: screen.isP25 && !screen.planField("batch", false)
+                        visible: screen.isP25 && !screen.batchPlan
                         title: qsTr("Simulcast (LSM/QPSK)")
                         subtitle: screen.recordSimulcast ? qsTr("Detected from the RadioReference site record") : qsTr("Turn on if standard P25 never locks here")
                         checked: screen.simulcast
@@ -1648,7 +1650,7 @@ Item {
                         visible: screen.planOk()
                         text: {
                             var parts = [];
-                            if (screen.planField("batch", false)) {
+                            if (screen.batchPlan) {
                                 parts.push(qsTr("%1 sites").arg(screen.planField("siteCount", 0)));
                                 parts.push(screen.planField("decodeFlags", []).map(function (flag) {
                                     return Util.decodeLabel(flag);
@@ -1683,7 +1685,7 @@ Item {
                         // lists no talkgroups) still follows calls: it does
                         // more than tune.
                         text: {
-                            if (screen.planField("batch", false))
+                            if (screen.batchPlan)
                                 return screen.batchFilesText();
                             var files = [];
                             if (screen.planField("groupCsvText", "").length > 0)
@@ -1743,7 +1745,7 @@ Item {
                     }
 
                     Repeater {
-                        model: screen.planField("batch", false) ? screen.batchWarnings() : screen.planWarnings()
+                        model: screen.batchPlan ? screen.batchWarnings() : screen.planWarnings()
 
                         ReadableText {
                             id: warningLine
