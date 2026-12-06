@@ -707,6 +707,9 @@ Item {
         // takes off a card. SavedSystemsModel::clearPathProvenance()'s rule: any field naming a RadioReference file, and
         // any field but the talkgroup list naming one of the user's own.
         function sitesUsingFile(fromRadioReference) {
+            // Only while the sheet shows the warning: the scan reads every saved system.
+            if (!removeSheet.visible || removeSheet.usedBy.length === 0)
+                return 0;
             var path = importedFiles.get(screen.actionRow).path;
             var count = 0;
             for (var i = 0; i < savedSystems.count; i++) {

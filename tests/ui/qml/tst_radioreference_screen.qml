@@ -838,6 +838,14 @@ Item {
             testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
             tryVerify(function () { return tc.screen.systemLoaded })
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "the one site to add was not ticked")
+            // A client that toggles a check box rather than pressing it unticks it too.
+            var rows = []
+            for (var divider of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                rows.push(divider.parent)
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"), "the row offers no Toggle")
+            compare(tc.screen.selectedSites.length, 0, "Toggle did not untick the site")
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"))
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "Toggle did not tick it again")
             // The card changes to another system: the reason nothing was saved stays through the reload.
             tc.screen.notice = "The system changed while you were choosing sites. Review them again."
             tc.screen.noticeIsProblem = true

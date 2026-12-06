@@ -56,6 +56,15 @@ Item {
     // reuseName}; Main fills it (openForAddSites()).
     property var addTarget: null
     readonly property bool addMode: addTarget !== null
+    // The card's saved site ids as a set, built once per target: hundreds of
+    // rows and every plan rebuild ask it (#962).
+    property var savedIdSet: ({})
+    onAddTargetChanged: {
+        var set = {};
+        for (var id of (addTarget ? addTarget.savedSiteIds : []))
+            set[id] = true;
+        savedIdSet = set;
+    }
     // Add sites whose card was removed while sites were chosen: the import is blocked.
     property bool cardGone: false
     // The wizard's Edit opened this screen: it edits one saved system, so a
@@ -439,7 +448,7 @@ Item {
             return false;
         // The model's list, not the siteList binding, which a siteList handler can read before it follows.
         var site = radioReference.sites[index];
-        return site !== undefined && screen.addTarget.savedSiteIds.indexOf(site.siteId) >= 0;
+        return site !== undefined && screen.savedIdSet[site.siteId] === true;
     }
 
     // A tap adds or removes a site, or a repeater; under the wizard's Edit a
@@ -1503,6 +1512,8 @@ Item {
                             Accessible.checkable: !saved
                             Accessible.checked: chosen
                             Accessible.onPressAction: choose()
+                            // A client that toggles a check box instead of pressing it.
+                            Accessible.onToggleAction: choose()
                             function choose() {
                                 if (!radioReference.busy && !siteRow.saved && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
@@ -1655,7 +1666,8 @@ Item {
                         objectName: "radioReferenceSimulcastChoice"
                         visible: screen.isP25 && screen.batchPlan
                         title: screen.simulcastChoices()[screen.simulcastOverride + 1]
-                        subtitle: qsTr("%1 of %2 selected sites are simulcast (LSM/QPSK) on RadioReference").arg(screen.planField("simulcastCount", 0)).arg(screen.planField("siteCount", 0))
+                        // Counts of a batch that built; a blocked one has none to give.
+                        subtitle: screen.planOk() ? qsTr("%1 of %2 selected sites are simulcast (LSM/QPSK) on RadioReference").arg(screen.planField("simulcastCount", 0)).arg(screen.planField("siteCount", 0)) : ""
                         showDivider: screen.isEdacs
                         onTapped: simulcastChoiceSheet.open(qsTr("Simulcast (LSM/QPSK)"), screen.simulcastChoices(), function (index) {
                             screen.simulcastOverride = index - 1;
