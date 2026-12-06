@@ -1313,7 +1313,7 @@ Item {
                     spacing: 0
 
                     MicroLabel {
-                        text: radioReference.conventional ? qsTr("Repeaters") : qsTr("Site")
+                        text: radioReference.conventional ? qsTr("Repeaters") : screen.siteMultiSelect ? qsTr("Sites") : qsTr("Site")
                         leftPadding: Theme.cardPadding
                         bottomPadding: 6
                     }
