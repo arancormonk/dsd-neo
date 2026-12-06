@@ -116,7 +116,8 @@ Item {
 
         // The running session's talkgroup list stays while it listens: the session writes it at each talkgroup edit
         // and would bring a removed file back outside the library. The remove confirmation says why and its button
-        // is off, Update from file asks for no pick, and nothing lets go of the file. Stopped, it removes as usual.
+        // is off, and nothing lets go of the file; Update from file still asks for a pick (it replaces the file in
+        // place, discussion #748). Stopped, it removes as usual.
         function test_session_file_stays_while_listening() {
             var source = testContext.writeFixtureCsv("listening.csv", "id,mode,name\n1001,A,Dispatch\n");
             var imported = testContext.importNow(source, "group");
@@ -141,9 +142,10 @@ Item {
             actions.visible = true;
             findChild(actions, "updateFromFileButton").clicked();
             verify(!actions.visible);
-            compare(tc.screen.notice, "Stop listening to replace this file.");
-            verify(tc.screen.noticeIsProblem);
-            verify(!tc.screen.importActive, "no pick is asked for");
+            compare(tc.screen.notice, "");
+            var request = testContext.lastDocumentRequest();
+            compare(request.kind, "open", "Update from file asks for a pick");
+            testContext.answerDocumentCancelled(request.id);
             compare(savedSystems.systemsReferencingPath(path), ["Listening system"]);
             verify(importedFiles.rowForPath(path) >= 0 && testContext.fileExists(path), "the file must stay");
 

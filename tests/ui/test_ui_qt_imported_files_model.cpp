@@ -1154,9 +1154,9 @@ publishSessionFiles(const QString& group, const QString& chan) {
     dsd_app_telemetry_publish_opts_snapshot(opts.get());
 }
 
-/* Imports refuses to remove, or to update from a picked file, the talkgroup list or channel map the running session
- * uses: the decoder keeps writing its list, and would recreate a removed file outside the library. Its talkgroup edits
- * still land, and once the session stops the file can go. */
+/* Imports refuses to remove the talkgroup list or channel map the running session uses: the decoder keeps writing its
+ * list, and would recreate a removed file outside the library. Update from file still replaces it in place for the
+ * session to reload (discussion #748), its talkgroup edits still land, and once the session stops the file can go. */
 void
 test_session_files_kept_while_listening() {
     TestHost host;
@@ -1187,15 +1187,16 @@ test_session_files_kept_while_listening() {
            !model.canRemove(model.rowForPath(chanPath)) && !model.remove(model.rowForPath(chanPath)));
     expect("in use: another list can", model.canRemove(model.rowForPath(otherPath)));
     const QVariantMap replaced = importAndWait(model, update, "update.csv", "group", groupPath);
-    expect("in use: an update from a picked file is refused",
-           !replaced.value("ok").toBool() && replaced.value("error") == "busy"
-               && replaced.value("detail") == "Stop listening to replace this file.");
+    expect("in use: an update from a picked file replaces it in place",
+           replaced.value("ok").toBool() && replaced.value("path").toString() == groupPath
+               && read_file(groupPath).contains("456,A,Picked"));
+    expect("in use: the session reloads the update", dsd_tg_policy_reload_group_file(decoder.opts, decoder.state) == 0);
 
     // The session's talkgroup edit lands in the file, which is still the library's.
-    expect("in use: the decoder changes a talkgroup", dsd_tg_policy_set_mode(decoder.state, 123, 123, "B") == 0);
+    expect("in use: the decoder changes a talkgroup", dsd_tg_policy_set_mode(decoder.state, 456, 456, "B") == 0);
     expect("in use: and writes its list", decoder.save() == 0);
     expect("in use: the file and its row stay",
-           QFile::exists(groupPath) && model.rowForPath(groupPath) >= 0 && read_file(groupPath).contains("123,B"));
+           QFile::exists(groupPath) && model.rowForPath(groupPath) >= 0 && read_file(groupPath).contains("456,B"));
     expect("in use: the channel map stays", QFile::exists(chanPath) && model.rowForPath(chanPath) >= 0);
 
     // Stopped: the files are the library's alone again.

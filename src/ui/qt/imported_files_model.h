@@ -377,7 +377,7 @@ class ImportedFilesModel : public QAbstractListModel {
     bool cleanupBlocked() const;
     /** Whether replacing a row of @p type must wait: the running engine writes talkgroup lists, reads target lists. */
     bool replacementBusy(const QString& type) const;
-    /** Why the user's own bytes cannot replace row @p row now ("busy", with its detail), else empty. */
+    /** Why the user's own bytes cannot replace row @p row now ("busy", a target list while the engine runs), else empty. */
     QVariantMap userReplaceRefusal(int row) const;
     /** beginImport()'s answer when it refuses at once, else empty with @p target filled. */
     QVariantMap importRefusal(const QString& type, const QString& replacePath, ImportTarget* target) const;

@@ -592,13 +592,6 @@ Item {
             text: qsTr("Update from file")
             onClicked: {
                 actionSheet.visible = false;
-                // The running session writes its own talkgroup list and reads its channel map: no pick is asked for
-                // a file it uses (the library refuses one too).
-                if (importedFiles.usedBySession(screen.actionRow)) {
-                    screen.notice = qsTr("Stop listening to replace this file.");
-                    screen.noticeIsProblem = true;
-                    return;
-                }
                 screen.notice = "";
                 screen.pendingRow = screen.actionRow;
                 screen.importPickedFile();

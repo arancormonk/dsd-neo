@@ -816,15 +816,10 @@ ImportedFilesModel::replacementBusy(const QString& type) const {
 
 QVariantMap
 ImportedFilesModel::userReplaceRefusal(int row) const {
-    if (replacementBusy(m_rows[row].type)) {
-        return busy_failure();
-    }
-    if (usedBySession(row)) {
-        QVariantMap result = failure(QStringLiteral("busy"));
-        result.insert(QStringLiteral("detail"), tr("Stop listening to replace this file."));
-        return result;
-    }
-    return {};
+    // The running session's own talkgroup list or channel map can still be replaced: the file stays at its path in
+    // the library, and the Imports screen asks the session to reload it (discussion #748). Only removing it is held
+    // back while the session runs (canRemove()).
+    return replacementBusy(m_rows[row].type) ? busy_failure() : QVariantMap();
 }
 
 QVariantMap
