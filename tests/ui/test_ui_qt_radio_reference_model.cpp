@@ -1825,6 +1825,47 @@ test_site_without_a_marked_control_channel(void) {
                row_count(plan.value(QStringLiteral("chanCsvText")).toString()), 9 /* header + 8 */);
 }
 
+/**
+ * @brief A system load that could not submit all four of its requests loads nothing.
+ *
+ * The client refuses a request when its queue is full. Without one of the four a load would still finish on the
+ * replies that were accepted and show a system with no sites or no talkgroups; the whole load is retired instead,
+ * its late replies are dropped, and a retry loads the system.
+ */
+void
+test_partly_submitted_load_is_retired(void) {
+    Harness h;
+    ReplyCounter counter(&h.model);
+    int submitted = 0;
+    {
+        HeldTransfers held(h.fake);
+        // The worker holds the first request; the queue behind it takes 128 (the client's RR_QUEUE_MAX).
+        h.model.loadCountySystems(1);
+        submitted++;
+        expect("partial: the worker holds a request", held.waitForTransfer());
+        for (int queued = 0; queued < 126; queued++) {
+            h.model.loadCountySystems(1);
+            submitted++;
+        }
+        // Room for the details and the sites; the talkgroups are refused.
+        h.model.loadSystem(6673);
+        submitted += 2;
+        expect("partial: retired at once", !h.model.busy());
+        expect_str("partial: says why", h.model.errorText(),
+                   QStringLiteral("The RadioReference request could not be started."));
+    }
+    await_replies(counter, submitted);
+    expect("partial: no system was loaded", h.model.sites().isEmpty() && h.model.systemDetails().isEmpty());
+    expect("partial: still idle", !h.model.busy());
+    expect_str("partial: the error stays", h.model.errorText(),
+               QStringLiteral("The RadioReference request could not be started."));
+
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("partial: a retry loads the system", !h.model.sites().isEmpty() && !h.model.systemDetails().isEmpty());
+    expect_str("partial: and clears the error", h.model.errorText(), QString());
+}
+
 void
 test_error_and_cancel(void) {
     Harness h;
@@ -2565,6 +2606,7 @@ main(int argc, char** argv) {
     test_talkgroup_preview_matches_the_file();
     test_site_without_a_marked_control_channel();
     test_error_and_cancel();
+    test_partly_submitted_load_is_retired();
     test_results_and_loaded_system_stay_exclusive();
     test_edit_retires_the_check_in_flight();
     test_edit_drops_a_late_auth_failure();

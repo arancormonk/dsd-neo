@@ -561,6 +561,12 @@ class RadioReferenceModel : public QObject {
                                QVariantMap origin, const QString& siteIds, QVariantList* files);
     void unwindImport(const QStringList& paths);
 
+    /**
+     * @brief Retire the batch in flight after a failure: cancel its requests, drop their replies (the generation
+     * moves on, so finishSystemLoad() never runs on part of a system), and settle busy. Leaves the error as set.
+     */
+    void dropBatchReplies();
+
     /** @brief Regenerate and commit the pending refresh. GUI thread only. */
     void completeRefresh();
     /** @brief The pending refresh's channel map, from the sites it records (matched by siteId); false with the error

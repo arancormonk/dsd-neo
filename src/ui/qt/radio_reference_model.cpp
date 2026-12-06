@@ -1110,14 +1110,31 @@ RadioReferenceModel::loadSystem(int sid) {
 
     for (const auto& call : calls) {
         Request* request = beginFetch(call.kind);
-        if (request == nullptr) {
+        const quint64 id = request != nullptr ? call.fetch(m_client, &request->auth, sid, &onFetchDone, request) : 0U;
+        if (request != nullptr) {
+            endFetch(id, request);
+        }
+        if (id == 0U) {
+            /* The system is the four together: without one of them a load would look complete with no sites or no
+             * talkgroups. beginFetch() or endFetch() has said why; the ones already submitted are retired. */
+            dropBatchReplies();
             return;
         }
-        const quint64 id = call.fetch(m_client, &request->auth, sid, &onFetchDone, request);
-        endFetch(id, request);
-        if (id != 0U) {
-            m_systemPending++;
-        }
+        m_systemPending++;
+    }
+}
+
+void
+RadioReferenceModel::dropBatchReplies() {
+    m_systemPending = 0;
+    for (const quint64 id : m_pendingIds) {
+        (void)dsd_rr_cancel(m_client, id);
+    }
+    m_pendingIds.clear();
+    m_generation++;
+    if (m_outstanding > 0) {
+        m_outstanding = 0;
+        Q_EMIT busyChanged();
     }
 }
 
@@ -1285,16 +1302,7 @@ RadioReferenceModel::applyReply(const Reply& reply) {
          * a system assembled from whatever happened to arrive on top of the
          * error. Bump the generation to drop them, and settle the busy state
          * here because the decrements that would have done it never run. */
-        m_systemPending = 0;
-        for (const quint64 id : m_pendingIds) {
-            (void)dsd_rr_cancel(m_client, id);
-        }
-        m_pendingIds.clear();
-        m_generation++;
-        if (m_outstanding > 0) {
-            m_outstanding = 0;
-            Q_EMIT busyChanged();
-        }
+        dropBatchReplies();
         /* A refusal of credentials since edited (a fetch an edit left running)
          * blames values that were never sent with the new ones: it settles the
          * batch and says nothing. */
