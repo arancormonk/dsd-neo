@@ -365,7 +365,8 @@ back, the message says the result was not received.
 
 Removing a talkgroup list you saved from Imports clears it from the systems that
 use it and keeps their RadioReference site details. Removing a RadioReference
-file still clears the site details of the systems that use it.
+file still clears the site details of the systems that use it, which for the
+talkgroup list a multi-site import shares is every site of that import.
 
 ## The two-mode UI
 
@@ -3628,8 +3629,11 @@ own card's More menu unpins it.
 
 ### Saved RadioReference sites
 
-The Qt import screen can import each selected trunked site as a separate saved system. Each site uses its own
-recorded simulcast setting unless an explicit override is chosen. Home groups
+The Qt import screen ticks one or several trunked sites (**Select all** ticks every one), and two or more are
+saved as one system per site, sharing one talkgroup list. Each site uses its own recorded simulcast setting
+unless one answer is chosen for every site. **Add sites…** in a card's More menu, or **+ Add sites from
+RadioReference** in its site chooser, adds more sites of that system to the card with the card's receiver and
+settings ([Adding sites to a saved system](../docs/radioreference-import.md#adding-sites-to-a-saved-system)). Home groups
 these rows behind one button on the card, **1 site** or **N sites**. **Use my location** orders sites by distance
 and names the nearest eligible saved site. Distances use miles or the metric preference; location accuracy and missing
 site coordinates are explained. Avoided sites and sites without coordinates are excluded from
