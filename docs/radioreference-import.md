@@ -257,8 +257,8 @@ Editing a saved site's frequency, decode flag or CSV selections clears what it k
 its grouping IDs, avoid, site name, location and place. So does removing a library file it uses, or
 replacing a file RadioReference made with your own (**Update from file**). That includes a talkgroup list
 the sites of an import share: removing it, or replacing it with your own, clears every site that uses it
-from the card, and Imports names those systems before removing it. Add the sites again with Add sites to
-put them back on the card; **Refresh from
+from the card, and Imports says so before removing it. To put a site back, edit it and choose **Import
+from RadioReference…** for its site, which restores its identity; Add sites adds new systems instead; **Refresh from
 RadioReference** keeps them, and so does updating a file you picked yourself, such as a key list. An
 edit that re-imports the site keeps the new import's details, and a name made from the site ("System —
 Site") follows a renamed site. Renaming or avoiding a site preserves them. Older imports with provenance
