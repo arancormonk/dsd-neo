@@ -62,6 +62,7 @@
 #include "qml_gc_policy.h"
 #include "radio_reference_model.h"
 #include "teardown_trace_capture.h"
+#include "text_order.h"
 
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
 #error "DSD_NEO_TEST_RR_FIXTURE_DIR must be defined by the build"
@@ -853,7 +854,6 @@ test_mixed_simulcast_qml_plan() {
     if (!screen) {
         return;
     }
-    screen->setProperty("eachSite", true);
     for (const QVariantList& selection : {QVariantList{ordinary, simulcast}, QVariantList{simulcast, ordinary}}) {
         screen->setProperty("selectedSites", selection);
         QMetaObject::invokeMethod(screen.get(), "refreshPlan");
@@ -867,6 +867,73 @@ test_mixed_simulcast_qml_plan() {
                    flag.contains("-mq") == expected && flag.contains("-ft") != expected);
         }
     }
+}
+
+/* #962 (D1, D10): the production screen over the live model. Select all picks every site, the batch preview counts
+ * its files and the simulcast sites, and the simulcast choice forces every site or follows each record again. */
+void
+test_batch_screen_with_live_model() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty("radioReference", &h.model);
+    engine.rootContext()->setContextProperty("prefs", &h.prefs);
+    engine.rootContext()->setContextProperty("decoderHost", &h.host);
+    dsd_qt::TextOrder textOrder;
+    engine.rootContext()->setContextProperty("textOrder", &textOrder);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
+    std::unique_ptr<QObject> screen(component.create());
+    expect("batch: production screen loads", screen != nullptr);
+    if (!screen) {
+        return;
+    }
+    const int sites = h.model.sites().size();
+    QMetaObject::invokeMethod(screen.get(), "selectShown");
+    auto plan = screen->property("plan").toMap();
+    expect("batch: Select all picks every site", screen->property("selectedSites").toList().size() == sites);
+    expect("batch: one system per site", screen->property("eachSite").toBool() && plan.value("batch").toBool());
+    expect_int("batch: every site in the preview", plan.value("siteCount").toInt(), sites);
+    QObject* choice = screen->findChild<QObject*>(QStringLiteral("radioReferenceSimulcastChoice"));
+    QObject* toggle = screen->findChild<QObject*>(QStringLiteral("radioReferenceSimulcastRow"));
+    expect("batch: the simulcast choice replaces the toggle", choice != nullptr && toggle != nullptr
+                                                                  && choice->property("visible").toBool()
+                                                                  && !toggle->property("visible").toBool());
+    if (choice != nullptr) {
+        expect_str("batch: follows each record", choice->property("title").toString(),
+                   QStringLiteral("Follow each site's record"));
+        expect("batch: the simulcast sites are counted",
+               choice->property("subtitle")
+                   .toString()
+                   .startsWith(QString::number(plan.value("simulcastCount").toInt()) + QStringLiteral(" of ")));
+    }
+    auto flagsWith = [&](const char* flag) {
+        int count = 0;
+        for (const auto& site : screen->property("plan").toMap().value("sites").toList()) {
+            count += site.toMap().value("decodeFlag").toString().contains(QLatin1String(flag)) ? 1 : 0;
+        }
+        return count;
+    };
+    const int recordSimulcast = plan.value("simulcastCount").toInt();
+    expect("batch: the fixture mixes simulcast and standard sites", recordSimulcast > 0 && recordSimulcast < sites);
+    expect_int("batch: each site follows its record", flagsWith("-mq"), recordSimulcast);
+    screen->setProperty("simulcastOverride", 1);
+    expect_int("batch: simulcast at every site", flagsWith("-mq"), sites);
+    screen->setProperty("simulcastOverride", 0);
+    expect_int("batch: standard P25 at every site", flagsWith("-mq"), 0);
+    screen->setProperty("simulcastOverride", -1);
+    expect_int("batch: back to each record", flagsWith("-mq"), recordSimulcast);
+    QVariant files;
+    QMetaObject::invokeMethod(screen.get(), "batchFilesText", Q_RETURN_ARG(QVariant, files));
+    expect_str("batch: the files are counted", files.toString(),
+               QStringLiteral("Generates: %1 channel maps · 1 talkgroup list for every site").arg(sites));
+    QVariant review;
+    QMetaObject::invokeMethod(screen.get(), "reviewText", Q_RETURN_ARG(QVariant, review));
+    expect("batch: the review says what is saved",
+           review.toString().endsWith(QStringLiteral("Saves %1 systems on one card.").arg(sites)));
+    QMetaObject::invokeMethod(screen.get(), "clearSelection");
+    expect("batch: Clear empties the selection", screen->property("selectedSites").toList().isEmpty());
 }
 
 /** @brief The ids of a place list (`states` by stid, `counties` by ctid), in order. */
@@ -2221,6 +2288,7 @@ main(int argc, char** argv) {
     test_batch_stale_token_refused();
     test_batch_reuses_a_saved_list();
     test_batch_names_the_blocking_site();
+    test_batch_screen_with_live_model();
     test_per_site_import_carries_its_place();
     test_single_state_import_has_its_state();
     test_conventional_import_counties_of_the_chosen_repeaters();
