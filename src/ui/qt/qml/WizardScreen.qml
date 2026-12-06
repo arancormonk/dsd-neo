@@ -63,6 +63,7 @@ Item {
     // Reaching the tune step shows a refused gain or PPM that a source change
     // brought into view (see revealRefusedTuning()).
     onStepChanged: {
+        saveProblem = "";
         Navigation.clearInput(wizard.Window.window);
         if (step === 1)
             revealRefusedTuning();
@@ -306,6 +307,16 @@ Item {
         var type = context.target === "keys" ? (context.keyFormat === "hex" ? "keysHex" : "keysDec") : context.target;
         csvImport.pick(type, context);
     }
+    // Why Save did not save, on the name step where Save is (#962): the tune
+    // step's notice line is not on screen there. Cleared by a step change
+    // and by every open.
+    property string saveProblem: ""
+    function showSaveProblem(text) {
+        csvNotice = text;
+        csvNoticeIsProblem = true;
+        saveProblem = text;
+        announceProblem(saveProblemLine, text);
+    }
     function showCsvProblem(text) {
         csvNotice = text;
         csvNoticeIsProblem = true;
@@ -411,6 +422,7 @@ Item {
         srcCsvPath = "";
         csvNotice = "";
         csvNoticeIsProblem = false;
+        saveProblem = "";
         // Onboarding's network path asked for a network source on purpose.
         if (!preferNetwork)
             prefillFromAppReceiver();
@@ -493,6 +505,7 @@ Item {
         srcCsvPath = "";
         csvNotice = "";
         csvNoticeIsProblem = false;
+        saveProblem = "";
         if (detection) {
             decodeFlag = detection.decodeFlag || "";
             trunking = false;
@@ -562,6 +575,7 @@ Item {
         srcCsvPath = sys.srcCsvPath;
         csvNotice = "";
         csvNoticeIsProblem = false;
+        saveProblem = "";
         wizardAirspy.resetText();
         revealRefusedTuning();
         bwChoice.reload();
@@ -804,15 +818,13 @@ Item {
         for (var site of keyGone ? [] : sites) {
             var refusal = sessionArgs.savedRowError(site, keySource);
             if (refusal.length > 0) {
-                csvNotice = Util.fill(qsTr("%1 cannot start as saved: %2"), [site.siteName || site.name, refusal]);
-                csvNoticeIsProblem = true;
+                showSaveProblem(Util.fill(qsTr("%1 cannot start as saved: %2"), [site.siteName || site.name, refusal]));
                 return;
             }
         }
         var first = keyGone ? -1 : savedSystems.addAll(sites, keySource);
         if (first < 0) {
-            csvNotice = keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : qsTr("Could not save this imported system.");
-            csvNoticeIsProblem = true;
+            showSaveProblem(keyGone ? qsTr("The retained key is unavailable. Choose Replace or Clear before saving.") : qsTr("Could not save this imported system."));
             return;
         }
         wizard.saved(first);
@@ -869,15 +881,13 @@ Item {
             if (sys.name === editOpenedName.trim())
                 delete sys.name;
             if (!savedSystems.update(editRow, sys)) {
-                csvNotice = qsTr("Could not save the system.");
-                csvNoticeIsProblem = true;
+                showSaveProblem(qsTr("Could not save the system."));
                 return;
             }
             wizard.saved(editRow);
         } else {
             if (!savedSystems.add(sys)) {
-                csvNotice = qsTr("Could not save the system.");
-                csvNoticeIsProblem = true;
+                showSaveProblem(qsTr("Could not save the system."));
                 return;
             }
             wizard.saved(savedSystems.count - 1);
@@ -2113,6 +2123,19 @@ Item {
                     font.pixelSize: Theme.fontSize(13)
                     color: Theme.textSubdued
                     wrapMode: Text.Wrap
+                }
+
+                ReadableText {
+                    id: saveProblemLine
+                    objectName: "wizardSaveProblem"
+                    width: parent.width
+                    visible: wizard.saveProblem.length > 0
+                    text: wizard.saveProblem
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    color: Theme.magenta
+                    wrapMode: Text.Wrap
+                    Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
                 }
             }
         }

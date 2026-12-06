@@ -245,10 +245,21 @@ Item {
                 rows: [first, second]
             });
             loader.item.pickDecodeFlag("-f1");
-            loader.item.commit();
+            // Save from the name step, as the user does.
+            loader.item.step = 2;
+            var save = findChild(loader.item, "wizardContinue");
+            verify(save.enabled, "Save is not offered");
+            save.clicked();
             compare(savedSystems.count, 1, "a site that cannot start was saved");
             verify(loader.item.csvNotice.indexOf("Site 48391 cannot start as saved: ") === 0, loader.item.csvNotice);
             verify(loader.item.csvNoticeIsProblem);
+            // Shown where Save is, on the name step.
+            compare(loader.item.step, 2);
+            var line = findChild(loader.item, "wizardSaveProblem");
+            verify(line !== null && line.visible, "the refusal is not shown on the name step");
+            compare(line.text, loader.item.csvNotice);
+            loader.item.step = 1;
+            verify(!line.visible, "the refusal outlived the step");
         }
 
         function test_batch_first_site_edit_is_not_lost() {
