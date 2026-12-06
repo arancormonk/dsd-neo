@@ -11,6 +11,7 @@ Item {
     SignalSpy { id: starts; target: sheet; signalName: "startSite" }
     SignalSpy { id: switches; target: sheet; signalName: "restartSite" }
     SignalSpy { id: accountOpened; target: sheet; signalName: "openRadioReferenceAccount" }
+    SignalSpy { id: sitesAdded; target: sheet; signalName: "addSites" }
     TestCase {
         name: "SiteChooserSheet"
         when: windowShown
@@ -38,6 +39,27 @@ Item {
             testContext.useLifecycleHost(false)
             while (savedSystems.count) savedSystems.remove(0)
             testContext.resetPins()
+        }
+        // #962: Add sites from RadioReference sits under the sites of a trunked RadioReference card and asks for the
+        // import on it; it is not offered without RadioReference or when the card's first site does not trunk, and
+        // is disabled while an update runs.
+        function test_add_sites_action() {
+            var add = findChild(sheet, "siteAddSites")
+            verify(add !== null)
+            verify(!add.visible, "the sites saved by init() do not trunk")
+            savedSystems.update(0, {trunking: true})
+            sheet.openFor(0)
+            add = findChild(sheet, "siteAddSites")
+            verify(add.visible && add.enabled)
+            compare(add.text, "+ Add sites from RadioReference")
+            sitesAdded.clear()
+            add.clicked()
+            compare(sitesAdded.count, 1)
+            compare(sitesAdded.signalArguments[0][0], 0)
+            verify(rrPlaces.updateFromRadioReference(["elsewhere"]), "an update runs")
+            verify(!add.enabled, "disabled while an update runs")
+            testContext.setRadioReference("available", false)
+            verify(!add.visible, "not offered without RadioReference")
         }
         function test_distance_units_update_live() {
             var north = findChild(sheet, "siteChoice0")

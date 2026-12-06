@@ -37,8 +37,21 @@ Item {
     signal addSystem
     signal importSystem
     signal chooseSites(int row)
+    // Add sites (#962) to the card of a row; Main opens the import, or the
+    // account screen when signed out.
+    signal addSites(int row)
     // Update from RadioReference needs the account: signed out, Main opens it.
     signal openRadioReferenceAccount
+
+    // Whether a card's menu offers Add sites (#962): RadioReference is built in
+    // and the card is a site group whose lead row (the first of its group, not
+    // the member the card shows) trunks.
+    function addSitesOffered(row) {
+        if (!radioReference.available || savedSystems.siteGroupKey(row).length === 0)
+            return false;
+        var siblings = savedSystems.siblingRows(row);
+        return siblings.length > 0 && savedSystems.get(siblings[0]).trunking === true;
+    }
     signal playSystem(int row)
     signal editSystem(int row)
     // Tap starts exploring with what was used last; long-press changes it. Same
@@ -1962,6 +1975,15 @@ Item {
             var items = [{text: qsTr("Edit"), key: "edit", objectName: "editSavedSystemButton"}];
             if (hasSites === true || savedSystems.siblingRows(row).length > 1)
                 items.push({text: qsTr("Sites"), key: "sites", objectName: "sitesSavedSystemButton"});
+            // #962: more sites of this card's system, from RadioReference.
+            if (screen.addSitesOffered(row))
+                items.push({text: qsTr("Add sites…"), key: "addSites", objectName: "addSitesSavedSystemButton",
+                    enabled: function () {
+                        return !rrPlaces.updating && !radioReference.busy;
+                    },
+                    description: function () {
+                        return rrPlaces.updating ? qsTr("Available when the running update ends") : "";
+                    }});
             items.push(screen.pinAction("system", systemUid, "pinSavedSystemButton"));
             if (rrLinked === true && radioReference.available)
                 items.push({text: qsTr("Update from RadioReference"), key: "rrUpdate", objectName: "updateSavedSystemButton",
@@ -1984,6 +2006,8 @@ Item {
                 screen.editSystem(row);
             else if (key === "sites")
                 screen.chooseSites(row);
+            else if (key === "addSites")
+                screen.addSites(row);
             else if (key === "pin")
                 screen.togglePin("system", systemUid, actions[index].pinned);
             else if (key === "rrUpdate")

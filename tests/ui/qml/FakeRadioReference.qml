@@ -41,6 +41,10 @@ QtObject {
     property int passwordCommits: 0
     property int imports: 0
     property int savedRow: -2
+    // Add sites (#962): the system last loaded, and the files discardImport() was asked to take back.
+    property int loadedSid: 0
+    property var discarded: []
+    property bool discardOk: true
 
     function setPassword(value) {
         passwordCommits++;
@@ -92,6 +96,7 @@ QtObject {
         sites = [];
     }
     function loadSystem(sid) {
+        loadedSid = sid;
         systemDetails = {sid: sid, name: "County radio", typeDescr: "Project 25", protocolToken: "p25"};
         sites = [{siteNumber: 1, descr: "Central", freqCount: 1,
                   controlFreqMhz: "851.0125", freqMhz: "851.0125", simulcast: false, colorCode: ""}];
@@ -107,5 +112,9 @@ QtObject {
         return {ok: true, name: name, freqMhz: plan.freqMhz,
                 decodeFlag: plan.decodeFlag, trunking: plan.trunking,
                 rrSid: systemDetails.sid, rrSiteId: 1};
+    }
+    function discardImport(paths) {
+        discarded = discarded.concat(paths);
+        return discardOk;
     }
 }
