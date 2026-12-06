@@ -86,6 +86,14 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Replace how a failed batch adopt removes its files (tests: a removal that fails). */
     void setRemoveFile(RemoveFile removeFile);
 
+    /** The files a running session uses: its talkgroup list (-G) and channel map (-C) paths, empty ones skipped. */
+    using SessionFiles = std::function<QStringList()>;
+    /**
+     * @brief Replace how usedBySession() reads the running session's files (tests); null restores the default, the
+     * options the decoder last published (dsd_app_get_latest_opts_snapshot()).
+     */
+    void setSessionFiles(SessionFiles sessionFiles);
+
     /** What must let go of a library file's old meaning before the user's own bytes replace it; false refuses. */
     using BeforeUserReplace = std::function<bool(const QString& path)>;
     /**
@@ -258,7 +266,18 @@ class ImportedFilesModel : public QAbstractListModel {
      * to clear, before this call.
      */
     Q_INVOKABLE bool remove(int row);
+    /**
+     * @brief Whether row @p row can be removed now: not a target list while the decoder runs, nor a file the running
+     * session uses (usedBySession()).
+     */
     Q_INVOKABLE bool canRemove(int row) const;
+    /**
+     * @brief Whether row @p row's file is the talkgroup list (-G) or channel map (-C) the running session uses, as its
+     * latest published options name them. The session writes its talkgroup list as the user edits it, so such a file
+     * is neither removed nor updated from a picked file until the session stops: a removed one would come back
+     * outside the library at the next edit. False while no session runs, and for a row out of range.
+     */
+    Q_INVOKABLE bool usedBySession(int row) const;
     Q_INVOKABLE QVariantMap targetPreview(const QString& path) const;
 
     /** @brief One library row as a field map. */
@@ -337,6 +356,8 @@ class ImportedFilesModel : public QAbstractListModel {
     bool cleanupBlocked() const;
     /** Whether replacing a row of @p type must wait: the running engine writes talkgroup lists, reads target lists. */
     bool replacementBusy(const QString& type) const;
+    /** Why the user's own bytes cannot replace row @p row now ("busy", with its detail), else empty. */
+    QVariantMap userReplaceRefusal(int row) const;
     /** beginImport()'s answer when it refuses at once, else empty with @p target filled. */
     QVariantMap importRefusal(const QString& type, const QString& replacePath, ImportTarget* target) const;
     /** Answer a request at once, through a queued importFinished(), under a fresh id. */
@@ -460,6 +481,7 @@ class ImportedFilesModel : public QAbstractListModel {
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
     RemoveFile m_removeFile;
+    SessionFiles m_sessionFiles;
     BeforeUserReplace m_beforeUserReplace;
     QList<Row> m_rows;
     QStringList m_pruned_paths;

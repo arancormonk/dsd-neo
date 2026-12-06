@@ -34,8 +34,10 @@ Item {
         }
 
         function cleanup() {
+            testContext.setSessionFiles([]);
+            testContext.useLifecycleHost(false);
             for (var i = savedSystems.count - 1; i >= 0; i--) {
-                if (savedSystems.get(i).name === "Order system")
+                if (savedSystems.get(i).name === "Order system" || savedSystems.get(i).name === "Listening system")
                     savedSystems.remove(i);
             }
             for (var j = scanLists.count - 1; j >= 0; j--) {
@@ -110,6 +112,45 @@ Item {
             compare(tc.screen.actionRow, -1);
             compare(importedFiles.rowForPath(path), -1);
             verify(!testContext.fileExists(path), "the file must be deleted");
+        }
+
+        // The running session's talkgroup list stays while it listens: the session writes it at each talkgroup edit
+        // and would bring a removed file back outside the library. The remove confirmation says why and its button
+        // is off, Update from file asks for no pick, and nothing lets go of the file. Stopped, it removes as usual.
+        function test_session_file_stays_while_listening() {
+            var source = testContext.writeFixtureCsv("listening.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var imported = testContext.importNow(source, "group");
+            verify(imported.ok, "the fixture did not import");
+            var path = imported.path;
+            verify(savedSystems.add({name: "Listening system", sourceType: "usb", groupCsvPath: path}));
+            testContext.useLifecycleHost(true, false, true);
+            verify(decoderHost.start([]), "the fixture host starts");
+            testContext.setSessionFiles([path]);
+
+            tc.screen.actionRow = importedFiles.rowForPath(path);
+            var sheet = findChild(tc.screen, "importsRemoveSheet");
+            sheet.visible = true;
+            var line = findChild(sheet, "importsRemoveSessionFile");
+            verify(line !== null && line.visible, "the remove confirmation does not say the session uses the file");
+            compare(line.text, "Stop listening to remove this file.");
+            verify(!findChild(sheet, "importsRemoveFileButton").enabled, "Remove file must be off while listening");
+            sheet.visible = false;
+
+            tc.screen.notice = "";
+            var actions = findChild(tc.screen, "importsActionSheet");
+            actions.visible = true;
+            findChild(actions, "updateFromFileButton").clicked();
+            verify(!actions.visible);
+            compare(tc.screen.notice, "Stop listening to replace this file.");
+            verify(tc.screen.noticeIsProblem);
+            verify(!tc.screen.importActive, "no pick is asked for");
+            compare(savedSystems.systemsReferencingPath(path), ["Listening system"]);
+            verify(importedFiles.rowForPath(path) >= 0 && testContext.fileExists(path), "the file must stay");
+
+            decoderHost.stop();
+            removeFile(path);
+            compare(tc.screen.notice, "Removed");
+            verify(!testContext.fileExists(path), "the file must be deleted once the session stopped");
         }
 
         // A list that uses the file for its fallback talkgroups is named before the removal, and keeps running

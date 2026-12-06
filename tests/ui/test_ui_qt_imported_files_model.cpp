@@ -74,6 +74,7 @@ extern "C" {
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include "../../src/app_control/snapshot_internal.h"
 #include "backup_archive.h"
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
@@ -1142,6 +1143,69 @@ struct DecoderList {
 
     bool loaded = false;
 };
+
+/* The session's own files, as the decoder publishes them: @p group as its talkgroup list (-G) and @p chan as its
+ * channel map (-C), empty for none. */
+void
+publishSessionFiles(const QString& group, const QString& chan) {
+    auto opts = std::make_unique<dsd_opts>();
+    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", group.toUtf8().constData());
+    DSD_SNPRINTF(opts->chan_in_file, sizeof opts->chan_in_file, "%s", chan.toUtf8().constData());
+    dsd_app_telemetry_publish_opts_snapshot(opts.get());
+}
+
+/* Imports refuses to remove, or to update from a picked file, the talkgroup list or channel map the running session
+ * uses: the decoder keeps writing its list, and would recreate a removed file outside the library. Its talkgroup edits
+ * still land, and once the session stops the file can go. */
+void
+test_session_files_kept_while_listening() {
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    QTemporaryDir fixtures;
+    const auto groups = fixtures.filePath("session-groups.csv");
+    const auto map = fixtures.filePath("session-map.csv");
+    const auto other = fixtures.filePath("other-groups.csv");
+    const auto update = fixtures.filePath("update.csv");
+    expect("in use: fixtures", write_file(groups, "id,mode,name\n123,A,Dispatch\n")
+                                   && write_file(map, "channel,frequency\n1,851012500\n")
+                                   && write_file(other, "id,mode,name\n789,A,Other\n")
+                                   && write_file(update, "id,mode,name\n456,A,Picked\n"));
+    const QString groupPath = importAndWait(model, groups, "session-groups.csv", "group").value("path").toString();
+    const QString chanPath = importAndWait(model, map, "session-map.csv", "chan").value("path").toString();
+    const QString otherPath = importAndWait(model, other, "other-groups.csv", "group").value("path").toString();
+    DecoderList decoder(groupPath);
+    expect("in use: the decoder loads its list", decoder.loaded);
+    publishSessionFiles(groupPath, chanPath);
+    host.running = true;
+
+    const int groupRow = model.rowForPath(groupPath);
+    expect("in use: the session's files read as in use", model.usedBySession(groupRow)
+                                                             && model.usedBySession(model.rowForPath(chanPath))
+                                                             && !model.usedBySession(model.rowForPath(otherPath)));
+    expect("in use: the talkgroup list cannot be removed", !model.canRemove(groupRow) && !model.remove(groupRow));
+    expect("in use: nor the channel map",
+           !model.canRemove(model.rowForPath(chanPath)) && !model.remove(model.rowForPath(chanPath)));
+    expect("in use: another list can", model.canRemove(model.rowForPath(otherPath)));
+    const QVariantMap replaced = importAndWait(model, update, "update.csv", "group", groupPath);
+    expect("in use: an update from a picked file is refused",
+           !replaced.value("ok").toBool() && replaced.value("error") == "busy"
+               && replaced.value("detail") == "Stop listening to replace this file.");
+
+    // The session's talkgroup edit lands in the file, which is still the library's.
+    expect("in use: the decoder changes a talkgroup", dsd_tg_policy_set_mode(decoder.state, 123, 123, "B") == 0);
+    expect("in use: and writes its list", decoder.save() == 0);
+    expect("in use: the file and its row stay",
+           QFile::exists(groupPath) && model.rowForPath(groupPath) >= 0 && read_file(groupPath).contains("123,B"));
+    expect("in use: the channel map stays", QFile::exists(chanPath) && model.rowForPath(chanPath) >= 0);
+
+    // Stopped: the files are the library's alone again.
+    host.running = false;
+    expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
+    publishSessionFiles(QString(), QString());
+    for (const QString& path : {groupPath, chanPath, otherPath}) {
+        expect("stopped: removed", model.remove(model.rowForPath(path)));
+    }
+}
 
 /* Wait, two seconds at most, until another thread is blocked on the managed-file lock or @p done is set. */
 void
@@ -4529,6 +4593,7 @@ main(int argc, char** argv) {
     test_failed_update_leaves_the_file(false);
     test_failed_update_leaves_the_file(true);
     test_remove_finishes_on_retry();
+    test_session_files_kept_while_listening();
     test_publish_avoids_indexed_paths();
     test_async_import_outcomes();
     test_async_replace_stale();

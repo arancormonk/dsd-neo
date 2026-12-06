@@ -29,6 +29,7 @@
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/managed_file.h>
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
@@ -84,6 +85,34 @@ busy_failure() {
     auto result = failure(QStringLiteral("busy"));
     result.insert(QStringLiteral("detail"), ImportedFilesModel::tr("Stop the decoder before replacing target files."));
     return result;
+}
+
+/* The running session's talkgroup list and channel map, as the options it last published name them. */
+QStringList
+published_session_files() {
+    const dsd_opts* opts = dsd_app_get_latest_opts_snapshot();
+    QStringList files;
+    if (opts != nullptr) {
+        for (const char* path : {opts->group_in_file, opts->chan_in_file}) {
+            if (path[0] != '\0') {
+                files.append(QString::fromUtf8(path));
+            }
+        }
+    }
+    return files;
+}
+
+/* Whether the stored path @p path names the file @p session, a path the running session's options hold. */
+bool
+same_file(const QString& path, const QString& session) {
+    if (session.isEmpty()) {
+        return false;
+    }
+    if (QDir::cleanPath(session) == QDir::cleanPath(path)) {
+        return true;
+    }
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    return !canonical.isEmpty() && QFileInfo(session).canonicalFilePath() == canonical;
 }
 
 /* The managed-file lock (<dsd-neo/core/managed_file.h>) for one replacement of a row's file: the decoder rewrites and
@@ -372,6 +401,11 @@ ImportedFilesModel::setReplaceFile(ReplaceFile replaceFile) {
 void
 ImportedFilesModel::setRemoveFile(RemoveFile removeFile) {
     m_removeFile = std::move(removeFile);
+}
+
+void
+ImportedFilesModel::setSessionFiles(SessionFiles sessionFiles) {
+    m_sessionFiles = std::move(sessionFiles);
 }
 
 void
@@ -759,6 +793,19 @@ ImportedFilesModel::replacementBusy(const QString& type) const {
 }
 
 QVariantMap
+ImportedFilesModel::userReplaceRefusal(int row) const {
+    if (replacementBusy(m_rows[row].type)) {
+        return busy_failure();
+    }
+    if (usedBySession(row)) {
+        QVariantMap result = failure(QStringLiteral("busy"));
+        result.insert(QStringLiteral("detail"), tr("Stop listening to replace this file."));
+        return result;
+    }
+    return {};
+}
+
+QVariantMap
 ImportedFilesModel::importRefusal(const QString& type, const QString& replacePath, ImportTarget* target) const {
     const int row = replacePath.isEmpty() ? -1 : rowForPath(replacePath);
     QVariantMap result;
@@ -771,8 +818,8 @@ ImportedFilesModel::importRefusal(const QString& type, const QString& replacePat
     } else if (!replacePath.isEmpty() && m_rows[row].type != type) {
         result = failure(QStringLiteral("path"));
         result.insert(QStringLiteral("detail"), tr("Cannot replace this imported file."));
-    } else if (row >= 0 && replacementBusy(type)) {
-        result = busy_failure();
+    } else if (row >= 0 && !userReplaceRefusal(row).isEmpty()) {
+        result = userReplaceRefusal(row);
     } else {
         *target = row >= 0 ? ImportTarget{m_rows[row].path, m_rows[row].revision, type, false}
                            : ImportTarget{QString(), 0, type, false};
@@ -982,8 +1029,8 @@ ImportedFilesModel::commitReplacement(const QVariantMap& staged, const ImportTar
     const int row = currentRow(target);
     QVariantMap result = failure(QStringLiteral("stale"));
     if (row >= 0) {
-        result = !target.refresh && replacementBusy(target.type) ? busy_failure()
-                                                                 : replaceRowFile(row, staged, target.refresh);
+        const QVariantMap refusal = target.refresh ? QVariantMap() : userReplaceRefusal(row);
+        result = !refusal.isEmpty() ? refusal : replaceRowFile(row, staged, target.refresh);
     }
     if (!result.value(QStringLiteral("ok")).toBool()) {
         result.insert(QStringLiteral("name"), staged.value(QStringLiteral("name")).toString());
@@ -1004,8 +1051,8 @@ ImportedFilesModel::commitBundle(const QVariantMap& staged, const ImportTarget& 
     QVariantMap result;
     if (!target.path.isEmpty() && row < 0) {
         result = failure(QStringLiteral("stale"));
-    } else if (row >= 0 && replacementBusy(target.type)) {
-        result = busy_failure();
+    } else if (row >= 0 && !userReplaceRefusal(row).isEmpty()) {
+        result = userReplaceRefusal(row);
     } else {
         QStringList created;
         const QString error = place_bundle_files(staged, &created);
@@ -1334,7 +1381,18 @@ ImportedFilesModel::canRemove(int row) const {
     if (row < 0 || row >= m_rows.size()) {
         return false;
     }
-    return m_rows[row].type != "trunkTargets" || !decoderBusy();
+    return (m_rows[row].type != "trunkTargets" || !decoderBusy()) && !usedBySession(row);
+}
+
+bool
+ImportedFilesModel::usedBySession(int row) const {
+    if (row < 0 || row >= m_rows.size() || !decoderBusy()) {
+        return false;
+    }
+    // What the running decoder reads and, for its talkgroup list, writes.
+    const QStringList files = m_sessionFiles ? m_sessionFiles() : published_session_files();
+    const QString& path = m_rows[row].path;
+    return std::any_of(files.cbegin(), files.cend(), [&path](const QString& file) { return same_file(path, file); });
 }
 
 bool

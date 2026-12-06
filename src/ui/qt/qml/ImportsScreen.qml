@@ -592,6 +592,13 @@ Item {
             text: qsTr("Update from file")
             onClicked: {
                 actionSheet.visible = false;
+                // The running session writes its own talkgroup list and reads its channel map: no pick is asked for
+                // a file it uses (the library refuses one too).
+                if (importedFiles.usedBySession(screen.actionRow)) {
+                    screen.notice = qsTr("Stop listening to replace this file.");
+                    screen.noticeIsProblem = true;
+                    return;
+                }
                 screen.notice = "";
                 screen.pendingRow = screen.actionRow;
                 screen.importPickedFile();
@@ -703,6 +710,9 @@ Item {
         readonly property var listsUsingFile: visible && screen.actionRow >= 0 ? scanLists.listsTargetingPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var listsFallingBack: visible && screen.actionRow >= 0 ? scanLists.listsFallingBackOnPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var usedBy: visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
+        // The running session's talkgroup list or channel map: removed, the session would write it back outside the
+        // library at its next talkgroup edit.
+        readonly property bool sessionFile: visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow)
 
         ReadableText {
             id: removeTitle
@@ -750,16 +760,25 @@ Item {
             wrapMode: Text.Wrap
             color: Theme.textSecondary
         }
+        ReadableText {
+            objectName: "importsRemoveSessionFile"
+            width: parent.width
+            visible: removeSheet.sessionFile
+            text: qsTr("Stop listening to remove this file.")
+            wrapMode: Text.Wrap
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSize(14)
+        }
         OutlineButton {
             width: parent.width
             objectName: "importsRemoveFileButton"
-            enabled: removeSheet.profilesUsingFile.length === 0
+            enabled: removeSheet.profilesUsingFile.length === 0 && !removeSheet.sessionFile
             text: qsTr("Remove file")
             onClicked: {
                 removeSheet.visible = false;
                 var path = importedFiles.get(screen.actionRow).path;
                 if (!importedFiles.canRemove(screen.actionRow)) {
-                    screen.notice = qsTr("Stop the decoder before removing target CSVs.");
+                    screen.notice = importedFiles.usedBySession(screen.actionRow) ? qsTr("Stop listening to remove this file.") : qsTr("Stop the decoder before removing target CSVs.");
                     screen.noticeIsProblem = true;
                     return;
                 }

@@ -5250,6 +5250,14 @@ class Setup : public QObject {
         m_talkgroups->refresh(m_talkgroup_opts.get(), m_talkgroup_state.get());
     }
 
+    /* The running session's talkgroup list and channel map as the library reads them (ImportedFilesModel::
+     * usedBySession(), which asks only while its host runs); an empty list goes back to the published options. */
+    Q_INVOKABLE void
+    setSessionFiles(const QStringList& paths) {
+        m_imported_files->setSessionFiles(paths.isEmpty() ? dsd_qt::ImportedFilesModel::SessionFiles()
+                                                          : [paths]() { return paths; });
+    }
+
     /* Issue #903: a scan row with its own talkgroup list on air (persistence scope "scan"), or none. */
     Q_INVOKABLE void
     setTalkgroupScanScope(bool on) {
