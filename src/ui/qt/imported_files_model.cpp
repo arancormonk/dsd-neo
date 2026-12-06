@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <memory>
 #include <qflags.h>
 #include <utility>
 #include "imported_files_model.h"
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QChar>
 #include <QCryptographicHash>
 #include <QDir>
@@ -392,31 +394,40 @@ place_bundle_files(const QVariantMap& staged, QStringList* created) {
     return {};
 }
 
-/* The SHA-256 of the file at @p path, hex; empty when it cannot be read whole. */
-QString
-file_digest(const QString& path) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return QString();
-    }
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    return hash.addData(&file) ? QString::fromLatin1(hash.result().toHex()) : QString();
-}
-
 /*
- * The identity of the file at @p path (dsd_path_file_identity()) and its content's digest, as a map; kind 0 when it
- * cannot be read. The digest catches a rewrite that keeps the size and lands within the filesystem's timestamp
- * resolution (a talkgroup's mode changed in place, for one).
+ * The identity of the regular file at @p path (dsd_file_stream_identity()) and its content's SHA-256, both from one open
+ * of it, as a map; kind 0 when it cannot be opened as a regular file or read whole. The digest catches a rewrite that
+ * keeps the size and lands within the filesystem's timestamp resolution (a talkgroup's mode changed in place); reading
+ * both through one stream means a file replaced meanwhile cannot lend its time to another's bytes, and a FIFO or
+ * device put at the path is never opened to wait on.
  */
 QVariantMap
 file_identity(const QString& path) {
     dsd_file_identity_t id{};
-    (void)dsd_path_file_identity(path.toUtf8().constData(), &id);
+    QString digest;
+    FILE* file = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    if (file != nullptr) {
+        if (dsd_file_stream_identity(file, &id) == 0) {
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            char buffer[65536];
+            size_t got = 0;
+            while ((got = fread(buffer, 1, sizeof buffer, file)) > 0) {
+                hash.addData(QByteArrayView(buffer, static_cast<qsizetype>(got)));
+            }
+            if (ferror(file) == 0) {
+                digest = QString::fromLatin1(hash.result().toHex());
+            }
+        }
+        (void)fclose(file);
+    }
+    if (digest.isEmpty()) {
+        id = dsd_file_identity_t{};
+    }
     return {{QStringLiteral("kind"), id.kind},
             {QStringLiteral("size"), static_cast<qlonglong>(id.size)},
             {QStringLiteral("mtimeS"), static_cast<qlonglong>(id.mtime_s)},
             {QStringLiteral("mtimeNs"), id.mtime_ns},
-            {QStringLiteral("sha256"), id.kind != 0 ? file_digest(path) : QString()}};
+            {QStringLiteral("sha256"), digest}};
 }
 
 /* Whether the file at @p path still has the identity @p expected (file_identity()); true when nothing is expected.
