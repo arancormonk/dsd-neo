@@ -663,25 +663,29 @@ test_conventional_system(void) {
     expect("shared repeater frequencies are reported", warned(uncapped, QStringLiteral("share a frequency")));
 }
 
+/** @brief The library rows of @p kind ("chan" or "group"). */
+int
+library_rows_of(const dsd_qt::ImportedFilesModel& library, const QString& kind) {
+    int count = 0;
+    for (int i = 0; i < library.rowCount(); ++i) {
+        count += library.get(i).value(QStringLiteral("type")).toString() == kind ? 1 : 0;
+    }
+    return count;
+}
+
 void
 test_per_site_import() {
     Harness h;
     h.model.loadSystem(6673);
     pump(h.model);
+    const int groupsBefore = library_rows_of(h.library, "group");
+    const int chansBefore = library_rows_of(h.library, "chan");
     const auto plan = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
     expect("multi site plan valid", plan.value("ok").toBool());
+    expect("multi site plan is a batch", plan.value("batch").toBool());
     const auto result = h.model.performImport(plan, "SARA", -1);
     const auto rows = result.value("rows").toList();
     expect("multi site import succeeds", result.value("ok").toBool());
-    const int beforeRollback = h.library.rowCount();
-    auto broken = plan;
-    auto plans = broken.value("plans").toList();
-    if (plans.size() > 1) {
-        plans[1] = QVariantMap{{"ok", false}};
-        broken.insert("plans", plans);
-        expect("batch failure reported", !h.model.performImport(broken, "Failed batch", -1).value("ok").toBool());
-        expect_int("batch failure retires adopted files", h.library.rowCount(), beforeRollback);
-    }
     expect("invalid batch selection rejected",
            !h.model.buildImportPlan({-1, 0}, {{"eachSite", true}}).value("ok").toBool());
     expect_int("multi site import returns N rows", rows.size(), 2);
@@ -695,8 +699,113 @@ test_per_site_import() {
         expect("second site has position", rows[1].toMap().value("hasSitePos").toBool());
         const auto sentinel = h.model.buildImportPlan({h.model.sites().size() - 1}, {});
         expect("sentinel site lacks position", !sentinel.value("hasSitePos").toBool());
-        expect("site-specific files", rows[0].toMap().value("chanCsvPath") != rows[1].toMap().value("chanCsvPath"));
+        expect("site-specific channel maps",
+               rows[0].toMap().value("chanCsvPath") != rows[1].toMap().value("chanCsvPath"));
+        /* #962: the talkgroups are the system's, so the batch shares one list. */
+        expect("one shared talkgroup list",
+               !rows[0].toMap().value("groupCsvPath").toString().isEmpty()
+                   && rows[0].toMap().value("groupCsvPath") == rows[1].toMap().value("groupCsvPath"));
+        expect_str("batch row named after its site", rows[1].toMap().value("name").toString(),
+                   QStringLiteral("SARA — ") + rows[1].toMap().value("siteName").toString());
     }
+    expect_int("one group file in the library", library_rows_of(h.library, "group") - groupsBefore, 1);
+    expect_int("a channel map per site", library_rows_of(h.library, "chan") - chansBefore, 2);
+    expect_int("adopted paths name every file", result.value("adoptedPaths").toList().size(), 3);
+    const auto group = h.library.get(h.library.rowForPath(rows.value(0).toMap().value("groupCsvPath").toString()));
+    expect_str("the shared list records every site of the batch", group.value("rrSiteIds").toString(),
+               QStringLiteral("16863,23581"));
+}
+
+/* #962: a batch preview hands QML no CSV text, and the talkgroup list is generated once whatever the site count. */
+void
+test_batch_preview_is_compact() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    QVariantList all;
+    for (int i = 0; i < h.model.sites().size() - 1; ++i) {
+        all.append(i);
+    }
+    const auto plan = h.model.buildImportPlan(all, {{"eachSite", true}});
+    expect("all-sites batch valid", plan.value("ok").toBool());
+    expect("no channel map text in the preview", !plan.contains("chanCsvText"));
+    expect("no talkgroup text in the preview", !plan.contains("groupCsvText"));
+    expect("no per-site plans in the preview", !plan.contains("plans"));
+    const auto sites = plan.value("sites").toList();
+    expect_int("a line per site", sites.size(), all.size());
+    expect_int("site count", plan.value("siteCount").toInt(), all.size());
+    expect("a generated talkgroup list", plan.value("groupGenerated").toBool());
+    expect_int("channel maps counted", plan.value("chanMapCount").toInt(), all.size());
+    bool texts = false;
+    for (const auto& site : sites) {
+        texts = texts || site.toMap().contains("chanCsvText") || site.toMap().contains("groupCsvText");
+    }
+    expect("site lines carry no CSV text", !texts);
+    int simulcast = 0;
+    for (const auto& site : sites) {
+        simulcast += site.toMap().value("simulcast").toBool() ? 1 : 0;
+    }
+    expect_int("simulcast sites counted", plan.value("simulcastCount").toInt(), simulcast);
+    expect_int("site ids on the picker rows", h.model.sites().value(0).toMap().value("siteId").toInt(), 16863);
+}
+
+/* #962: only the latest preview imports; an older token names texts that are gone. */
+void
+test_batch_stale_token_refused() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const auto older = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    const auto newer = h.model.buildImportPlan({0, 2}, {{"eachSite", true}});
+    const int before = h.library.rowCount();
+    const auto stale = h.model.performImport(older, "SARA", -1);
+    expect("an older batch preview is refused", !stale.value("ok").toBool());
+    expect_str("as stale state", stale.value("error").toString(), QStringLiteral("state"));
+    expect_int("nothing adopted for a stale preview", h.library.rowCount(), before);
+    expect("the current preview imports", h.model.performImport(newer, "SARA", -1).value("ok").toBool());
+}
+
+/* #962 Add sites: a batch that reuses a saved list generates and adopts no talkgroup file. */
+void
+test_batch_reuses_a_saved_list() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const auto first = h.model.performImport(h.model.buildImportPlan({0}, {}), "SARA", -1);
+    const QString saved = first.value("groupCsvPath").toString();
+    expect("the card's list exists", !saved.isEmpty());
+    const int groups = library_rows_of(h.library, "group");
+    const int chans = library_rows_of(h.library, "chan");
+    const auto plan = h.model.buildImportPlan({1, 2}, {{"eachSite", true}, {"reuseGroupPath", saved}});
+    expect("reuse plan valid", plan.value("ok").toBool());
+    expect("reuse is said", plan.value("groupReused").toBool() && !plan.value("groupGenerated").toBool());
+    const auto result = h.model.performImport(plan, "SARA", -1);
+    const auto rows = result.value("rows").toList();
+    expect("reuse import succeeds", result.value("ok").toBool() && rows.size() == 2);
+    for (const auto& row : rows) {
+        expect_str("each new site uses the saved list", row.toMap().value("groupCsvPath").toString(), saved);
+    }
+    expect_int("no new group file", library_rows_of(h.library, "group"), groups);
+    expect("the reused list is never an adopted path", !result.value("adoptedPaths").toList().contains(saved));
+    expect("discarding the batch keeps the reused list",
+           h.model.discardImport(result.value("adoptedPaths").toStringList()) && h.library.rowForPath(saved) >= 0);
+    expect_int("discarding took the channel maps back", library_rows_of(h.library, "chan"), chans);
+}
+
+/* #962 (D10): a site that cannot be built blocks the batch and is named. */
+void
+test_batch_names_the_blocking_site() {
+    Harness h;
+    h.fake.replaceFrom = QByteArrayLiteral(">855.7375<");
+    h.fake.replaceTo = QByteArrayLiteral(">0<");
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const int last = h.model.sites().size() - 1;
+    const auto plan = h.model.buildImportPlan({0, last}, {{"eachSite", true}});
+    expect("a site with no frequency blocks the batch", !plan.value("ok").toBool());
+    expect_str("the blocking site is named", plan.value("blockedSite").toString(), QStringLiteral("Yankton SD"));
+    expect("its reason is given", !plan.value("blockedReason").toString().isEmpty());
+    expect("a blocked batch is not a question", !plan.value("awaitingSelection").toBool());
 }
 
 void
@@ -749,7 +858,7 @@ test_mixed_simulcast_qml_plan() {
         screen->setProperty("selectedSites", selection);
         QMetaObject::invokeMethod(screen.get(), "refreshPlan");
         const auto plan = screen->property("plan").toMap();
-        const auto plans = plan.value("plans").toList();
+        const auto plans = plan.value("sites").toList();
         expect("mixed per-site QML plan valid", plan.value("ok").toBool() && plans.size() == 2);
         for (int i = 0; i < plans.size(); ++i) {
             const auto flag = plans[i].toMap().value("decodeFlag").toString();
@@ -788,21 +897,17 @@ test_per_site_import_carries_its_place() {
     h.model.loadSystem(6673);
     pump(h.model);
     const QVariantMap plan = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
-    const QVariantList plans = plan.value("plans").toList();
-    expect_int("place: two per-site plans", plans.size(), 2);
-    if (plans.size() != 2) {
-        return;
-    }
-    const QVariantMap johnson = plans[0].toMap().value("place").toMap();
+    expect_int("place: two sites in the batch", plan.value("sites").toList().size(), 2);
+    const QVariantMap johnson = h.model.buildImportPlan({0}, {}).value("place").toMap();
     expect("place: Johnson county only", place_ids(johnson, "counties", "ctid") == QList<int>{836});
     expect("place: SARA's three states are candidates", place_candidates(johnson) == (QList<int>{19, 17, 46}));
     expect("place: no state before the county is linked", place_ids(johnson, "states", "stid").isEmpty());
     expect("place: no county name yet",
            !johnson.value("counties").toList().value(0).toMap().contains(QStringLiteral("name")));
     expect("place: the Linn site has its own county",
-           place_ids(plans[1].toMap().value("place").toMap(), "counties", "ctid") == QList<int>{841});
+           place_ids(h.model.buildImportPlan({1}, {}).value("place").toMap(), "counties", "ctid") == QList<int>{841});
 
-    const QVariantMap result = h.model.performImport(plan, "SARA", -1);
+    const QVariantMap result = h.model.performImport(h.model.buildImportPlan({0, 1}, {{"eachSite", true}}), "SARA", -1);
     const QVariantList rows = result.value("rows").toList();
     expect_int("place: batch rows", rows.size(), 2);
     if (rows.size() == 2) {
@@ -2112,6 +2217,10 @@ main(int argc, char** argv) {
     test_conventional_system();
     test_import_lands_in_the_library();
     test_per_site_import();
+    test_batch_preview_is_compact();
+    test_batch_stale_token_refused();
+    test_batch_reuses_a_saved_list();
+    test_batch_names_the_blocking_site();
     test_per_site_import_carries_its_place();
     test_single_state_import_has_its_state();
     test_conventional_import_counties_of_the_chosen_repeaters();
