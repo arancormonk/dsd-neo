@@ -179,7 +179,8 @@ class ImportService : public QObject {
 
     /*
      * The commit journal: directories a commit creates, recorded before it creates them and dropped once the index that
-     * names them is saved. Paths are stored clean and absolute. The Qt thread writes it; the file is replaced whole, so
+     * names them is saved, and library files a failed batch adopt could not remove (the library's next load removes
+     * them). Paths are stored clean and absolute. The Qt thread writes it; the file is replaced whole, so
      * journalEntries() may also read it on the import worker (the revision cleanup does).
      */
 

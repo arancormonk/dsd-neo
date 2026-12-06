@@ -2646,6 +2646,107 @@ test_startup_cleanup_asks_the_live_engine() {
     }
 }
 
+/* One generated file for importGeneratedFiles(): @p source adopted as @p fileName, from RadioReference system 7101. */
+QVariantMap
+generatedEntry(const QString& source, const QString& fileName, const QString& type) {
+    return {{"sourcePath", source},
+            {"fileName", fileName},
+            {"type", type},
+            {"origin", QVariantMap{{"origin", "radioreference"}, {"rrSid", 7101}, {"rrKind", type}}}};
+}
+
+/* Whether the index on disk names any of @p paths. */
+bool
+anyIndexed(const QStringList& paths) {
+    for (const QString& path : paths) {
+        if (indexedAccepted(path) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A batch adopt publishes every file and saves the index once, all or none: a failure at any file or at the save
+ * removes what the call published, and a file its cleanup cannot remove is journaled for the next load to remove. */
+void
+test_generated_batch_adopt() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    QTemporaryDir source;
+    const QString group = source.filePath("group.csv");
+    const QString chanA = source.filePath("chan-a.csv");
+    const QString chanB = source.filePath("chan-b.csv");
+    const QByteArray groupBytes("DEC,Mode,Name\n101,A,Dispatch\n");
+    const QByteArray chanABytes("channel,frequency\n1,851012500\n");
+    const QByteArray chanBBytes("channel,frequency\n1,852012500\n");
+    expect("batch: fixtures",
+           write_file(group, groupBytes) && write_file(chanA, chanABytes) && write_file(chanB, chanBBytes));
+    dsd_qt::ImportedFilesModel model(&host);
+    const int before = storedFileCount();
+
+    // Success: one row per file, in order, and every file in the index.
+    const QVariantMap ok = model.importGeneratedFiles({generatedEntry(group, "Batch group.csv", "group"),
+                                                       generatedEntry(chanA, "Batch chan.csv", "chan"),
+                                                       generatedEntry(chanB, "Batch chan.csv", "chan")});
+    const QStringList paths = ok.value("paths").toStringList();
+    const QVariantList rows = ok.value("rows").toList();
+    expect("batch: adopted", ok.value("ok").toBool() && paths.size() == 3 && rows.size() == 3);
+    expect("batch: rows in order", rows.value(0).toMap().value("path") == paths.value(0)
+                                       && rows.value(1).toMap().value("type") == "chan"
+                                       && rows.value(2).toMap().value("path") == paths.value(2));
+    expect("batch: a name taken in the batch moves on", paths.value(1) != paths.value(2));
+    expect("batch: bytes", read_file(paths.value(0)) == groupBytes && read_file(paths.value(1)) == chanABytes
+                               && read_file(paths.value(2)) == chanBBytes);
+    expect("batch: listed with provenance",
+           model.count() == 3 && model.get(model.rowForPath(paths.value(0))).value("rrSid") == 7101);
+    expect("batch: indexed", indexedAccepted(paths.value(0)) == 1 && indexedAccepted(paths.value(2)) == 1);
+
+    // A file that fails after the first was published: nothing listed, nothing left.
+    const int rowsBefore = model.count();
+    const QVariantMap missing =
+        model.importGeneratedFiles({generatedEntry(group, "Late group.csv", "group"),
+                                    generatedEntry(source.filePath("gone.csv"), "Late chan.csv", "chan")});
+    expect("batch: a later file's failure fails the batch",
+           !missing.value("ok").toBool() && missing.value("error") == "read");
+    expect("batch: its cleanup finished", !missing.value("cleanupFailed").toBool());
+    expect("batch: nothing listed", model.count() == rowsBefore && storedFileCount() == before + 3);
+
+    // The one index save fails: every published file goes.
+    expect("batch: block the index", blockIndex());
+    const QVariantMap unsaved = model.importGeneratedFiles(
+        {generatedEntry(group, "Unsaved group.csv", "group"), generatedEntry(chanA, "Unsaved chan.csv", "chan")});
+    expect("batch: unblock the index", unblockIndex());
+    expect("batch: an unsaved index fails the batch",
+           !unsaved.value("ok").toBool() && unsaved.value("error") == "save");
+    expect("batch: and takes back its files",
+           !unsaved.value("cleanupFailed").toBool() && model.count() == rowsBefore && storedFileCount() == before + 3);
+
+    // The cleanup cannot remove a file: reported, journaled, and gone at the next load.
+    QStringList refused;
+    model.setRemoveFile([&refused](const QString& path) {
+        refused.append(path);
+        return false;
+    });
+    expect("batch: block the index again", blockIndex());
+    const QVariantMap stuck = model.importGeneratedFiles({generatedEntry(group, "Stuck group.csv", "group")});
+    expect("batch: unblock the index again", unblockIndex());
+    expect("batch: a failed cleanup is reported", !stuck.value("ok").toBool() && stuck.value("cleanupFailed").toBool());
+    const QString leftover = refused.value(0);
+    expect("batch: the leftover is on disk, unlisted, and journaled",
+           refused.size() == 1 && QFile::exists(leftover) && model.rowForPath(leftover) < 0 && !anyIndexed({leftover})
+               && journal().contains(leftover));
+    {
+        const dsd_qt::ImportedFilesModel reloaded(&host);
+        expect("batch: the next load removes the leftover", !QFile::exists(leftover) && journal().isEmpty());
+        expect("batch: and keeps the adopted files",
+               reloaded.count() == rowsBefore && read_file(paths.value(0)) == groupBytes);
+    }
+    expect("batch: the published files survive", anyIndexed(paths));
+    for (const QString& path : paths) {
+        model.remove(model.rowForPath(path));
+    }
+}
+
 /* The commit journal after a crash: the next load removes the journaled directories the index does not reference and
    keeps the ones it does; a journal that cannot be read deletes nothing. */
 void
@@ -4451,6 +4552,7 @@ main(int argc, char** argv) {
     test_startup_cleanup_asks_the_live_engine();
     test_reason_under_ascii_logging();
     test_journal_recovery();
+    test_generated_batch_adopt();
     test_journal_recovery_keeps_named_revisions();
     test_cleanup_keeps_revisions_other_rows_reach();
 #ifndef _WIN32

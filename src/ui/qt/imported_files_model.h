@@ -81,6 +81,11 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Replace how a replace moves its file (tests: a move that fails, or does something first). */
     void setReplaceFile(ReplaceFile replaceFile);
 
+    /** How a failed batch adopt takes back a file it published: true once the file is gone. */
+    using RemoveFile = std::function<bool(const QString& path)>;
+    /** @brief Replace how a failed batch adopt removes its files (tests: a removal that fails). */
+    void setRemoveFile(RemoveFile removeFile);
+
     /** What must let go of a library file's old meaning before the user's own bytes replace it; false refuses. */
     using BeforeUserReplace = std::function<bool(const QString& path)>;
     /**
@@ -210,6 +215,22 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE QVariantMap importGeneratedFile(const QString& sourcePath, const QString& fileName, const QString& type,
                                                 const QVariantMap& origin);
+
+    /**
+     * @brief Adopt several generated files at once, all or none: importGeneratedFile() for each, with one index save.
+     *
+     * Every file is staged, checked and published in order under a free name (one the files before it in the call
+     * have not taken), then the index is saved once with a row for each. A file that fails, or the save, fails the
+     * call: every file it published is removed again and no row is added. A file that cleanup cannot remove is
+     * recorded in the commit journal, and the next load removes it unless something names it by then.
+     *
+     * @param files Each a map {sourcePath, fileName, type, origin}, as importGeneratedFile()'s parameters.
+     * @return {ok: true, rows: [importGeneratedFile()'s result for each file, in order], paths: [each stored path]},
+     *         or {ok: false, error, cleanupFailed} with error as importGeneratedFile()'s (the failing file's name, type
+     *         and detail included when one failed, "save" when the index could not be saved); cleanupFailed is true
+     *         when a published file could not be removed.
+     */
+    Q_INVOKABLE QVariantMap importGeneratedFiles(const QVariantList& files);
 
     /**
      * @brief Replace a generated row's file in place, keeping its stored path.
@@ -403,6 +424,15 @@ class ImportedFilesModel : public QAbstractListModel {
 
     /** @brief Append @p row, saved first: false, with nothing changed, when the index cannot be saved. */
     bool appendRow(Row row);
+    /** @brief Append @p rows with one index save, all or none, as appendRow(). */
+    bool appendRows(QList<Row> rows);
+    /**
+     * Stage the generated file @p file ({sourcePath, fileName, type, origin}) and publish it under a name outside
+     * @p taken, at once on the calling thread: {ok, path} with @p row filled (not yet listed), else the failure.
+     */
+    QVariantMap publishGenerated(const QVariantMap& file, const QSet<QString>& taken, Row* row);
+    /** Remove the files of @p rows a failed batch adopt published; false when one is left (it is then journaled). */
+    bool discardPublished(const QList<Row>& rows) const;
     /** @brief Take @p next, which replaced row @p row, as the library, and notify. */
     void applyReplacement(int row, QList<Row> next);
     static Row newRow(const QString& path, const QString& type, int accepted, int skipped, const QVariantMap& origin);
@@ -414,7 +444,9 @@ class ImportedFilesModel : public QAbstractListModel {
      * @brief Settle the commit journal a crash left (load() only, before the prune): remove each journaled directory
      * that @p rows do not reference (a row's bundle root, or a revision its primary reaches), that holds no file
      * kept_library_files() keeps (a typed path field names it, or any row's stored CSV reaches it), and that lies
-     * under imports/bundles/ with an owned name. A journal that cannot be read deletes nothing and is set aside; a
+     * under imports/bundles/ with an owned name. A journaled file directly in the library folder, one a failed
+     * importGeneratedFiles() could not take back, is removed unless a row or a kept reference names it, and stays
+     * journaled when it will not delete. A journal that cannot be read deletes nothing and is set aside; a
      * store or stored file that cannot be read deletes nothing and keeps the journal. load() skips it while
      * cleanupBlocked(), which keeps the journal for the next start.
      */
@@ -427,6 +459,7 @@ class ImportedFilesModel : public QAbstractListModel {
     DecoderHost* m_host = nullptr;
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
+    RemoveFile m_removeFile;
     BeforeUserReplace m_beforeUserReplace;
     QList<Row> m_rows;
     QStringList m_pruned_paths;
