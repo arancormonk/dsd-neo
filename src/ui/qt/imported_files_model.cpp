@@ -1459,8 +1459,13 @@ ImportedFilesModel::rowFileReadable(const QString& path) const {
     if (rowForPath(path) < 0) {
         return false;
     }
-    QFile file(path);
-    return QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly);
+    // A regular file, opened as the decoder would read it: never a link or a FIFO left at the path.
+    FILE* file = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    (void)fclose(file);
+    return true;
 }
 
 bool
@@ -1475,7 +1480,8 @@ ImportedFilesModel::usedBySession(int row) const {
      * targets that are not on air and of its configured settings to come back to: a removed one would be written back
      * outside the library. Which files those are is not all published, so none goes until the session stops.
      */
-    return decoderBusy() || (m_host != nullptr && !m_host->sessionStateKnown());
+    // The host's live answer too: Android's service can still be stopping while the screen already shows Failed.
+    return decoderBusy() || (m_host != nullptr && (!m_host->sessionStateKnown() || m_host->engineBusy()));
 }
 
 bool
@@ -1506,7 +1512,8 @@ ImportedFilesModel::removeRow(int row) {
     // The file goes before the row (issue #801). A file that will not go keeps its row, so the removal can be tried
     // again; a row whose index save fails after it names a file already gone, which a retry finishes and the next
     // load prunes. Dropping the row first could leave a copy, keys included, that no row names and nothing deletes.
-    if (!QFile::remove(item.path) && QFileInfo::exists(item.path)) {
+    // Gone only when confirmed: a lookup that fails (a folder that cannot be searched for now) keeps the row to retry.
+    if (!remove_published(item.path)) {
         return false;
     }
     if (!item.bundleRoot.isEmpty()) {

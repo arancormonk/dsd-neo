@@ -703,13 +703,18 @@ Item {
         readonly property var listsUsingFile: visible && screen.actionRow >= 0 ? scanLists.listsTargetingPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var listsFallingBack: visible && screen.actionRow >= 0 ? scanLists.listsFallingBackOnPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var usedBy: visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
-        // The saved systems using the file that are RadioReference sites (#962): the ones a removal takes off a card.
-        function sitesUsingFile() {
+        // The saved systems using the file that are RadioReference sites and lose that on removal (#962): the ones it
+        // takes off a card. SavedSystemsModel::clearPathProvenance()'s rule: any field naming a RadioReference file, and
+        // any field but the talkgroup list naming one of the user's own.
+        function sitesUsingFile(fromRadioReference) {
             var path = importedFiles.get(screen.actionRow).path;
             var count = 0;
             for (var i = 0; i < savedSystems.count; i++) {
                 var system = savedSystems.get(i);
-                if (system.rrSiteId > 0 && [system.chanCsvPath, system.groupCsvPath, system.keyCsvPath, system.p25BandplanCsvPath, system.srcCsvPath].indexOf(path) >= 0)
+                var fields = [system.chanCsvPath, system.keyCsvPath, system.p25BandplanCsvPath, system.srcCsvPath];
+                if (fromRadioReference)
+                    fields.push(system.groupCsvPath);
+                if (system.rrSiteId > 0 && fields.indexOf(path) >= 0)
                     count++;
             }
             return count;
@@ -744,12 +749,12 @@ Item {
                 // The removal's own test of a RadioReference file (an origin, or a system id).
                 var fromRadioReference = screen.actionRow >= 0 && importedFiles.fromRadioReference(screen.actionRow);
                 // Only the systems that are RadioReference sites leave a card; a manual one just loses the file.
-                var sites = fromRadioReference ? removeSheet.sitesUsingFile() : 0;
+                var sites = removeSheet.sitesUsingFile(fromRadioReference);
                 if (sites === 0)
                     return line;
                 if (sites === count)
-                    return line + " " + (count === 1 ? qsTr("It came from RadioReference, so that system also loses its RadioReference site details and leaves its card.") : qsTr("It came from RadioReference, so those systems also lose their RadioReference site details and leave their card."));
-                return line + " " + (sites === 1 ? qsTr("It came from RadioReference, so the RadioReference site among them loses its site details and leaves its card.") : qsTr("It came from RadioReference, so the %1 RadioReference sites among them lose their site details and leave their card.").arg(sites));
+                    return line + " " + (count === 1 ? qsTr("That system also loses its RadioReference site details and leaves its card.") : qsTr("Those systems also lose their RadioReference site details and leave their card."));
+                return line + " " + (sites === 1 ? qsTr("The RadioReference site among them also loses its site details and leaves its card.") : qsTr("The %1 RadioReference sites among them also lose their site details and leave their card.").arg(sites));
             }
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(13)

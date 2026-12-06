@@ -1226,6 +1226,20 @@ test_session_files_kept_while_listening() {
     host.known = false;
     expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
     host.known = true;
+    // The screen already reads Failed while the service still stops (Android): the live answer holds them too.
+    host.phase = dsd_qt::DecoderHost::Failed;
+    host.engine = true;
+    expect("stopping behind Failed: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
+    host.engine = false;
+    host.phase = -1;
+
+    // Add sites reuses a list only while it is a regular file it can open: never a link left at its path.
+    expect("readable: a library list", model.rowFileReadable(otherPath));
+    const QString moved = otherPath + QStringLiteral(".moved");
+    expect("readable: moved aside", QFile::rename(otherPath, moved));
+    const bool linked = QFile::link(moved, otherPath);
+    expect("readable: a link at the path is not reused", !linked || !model.rowFileReadable(otherPath));
+    expect("readable: put back", (!linked || QFile::remove(otherPath)) && QFile::rename(moved, otherPath));
 
     // Stopped: the files are the library's alone again.
     expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
