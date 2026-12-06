@@ -552,6 +552,8 @@ class RadioReferenceModel : public QObject {
     /** @brief rr_site_place() for the loaded system's sites @p siteIds (comma-joined TrsSite.siteId). */
     QVariantMap planPlace(const QString& siteIds) const;
     QVariantMap performSiteImports(const QVariantMap& plan, const QString& systemName);
+    /** @brief Stage the batch's talkgroup list (when @p generatesGroup) and channel maps into @p dir as @p files. */
+    bool stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup, QVariantList* files) const;
     /** @brief The batch's saved-system rows over the adopted @p paths (the group file first when @p generatesGroup). */
     QVariantMap batchRows(const QString& systemName, const QStringList& paths, bool generatesGroup) const;
     /** @brief A batch site's name, "<systemName> — <site>". */

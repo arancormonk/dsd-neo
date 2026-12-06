@@ -1835,31 +1835,10 @@ RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& 
     if (!staging.isValid()) {
         return failed;
     }
-    const QVariantMap first = m_batchPlans.constFirst().toMap();
-    QStringList siteIds;
-    for (const QVariant& item : std::as_const(m_batchPlans)) {
-        siteIds.append(item.toMap().value(QStringLiteral("siteIds")).toString());
-    }
-    const QVariantMap origin{
-        {QStringLiteral("origin"), QStringLiteral("radioreference")},
-        {QStringLiteral("rrSid"), m_sid},
-        {QStringLiteral("rrPartialEnc"), first.value(QStringLiteral("partialEncAsDe"), true).toBool()},
-        {QStringLiteral("rrEncryptionPolicy"), first.value(QStringLiteral("encryptionPolicy"))}};
     QVariantList files;
     const bool generatesGroup = m_batchGroupReuse.isEmpty() && !m_batchGroupText.isEmpty();
-    if (generatesGroup
-        && !stageBatchFile(staging.path(), QStringLiteral("group"), m_batchGroupText, systemName, origin,
-                           siteIds.join(QLatin1Char(',')), &files)) {
+    if (!stageBatchFiles(staging.path(), systemName, generatesGroup, &files)) {
         return failed;
-    }
-    for (const QVariant& item : std::as_const(m_batchPlans)) {
-        const QVariantMap site = item.toMap();
-        const QString text = site.value(QStringLiteral("chanCsvText")).toString();
-        if (!text.isEmpty()
-            && !stageBatchFile(staging.path(), QStringLiteral("chan"), text, batchRowName(site, systemName), origin,
-                               site.value(QStringLiteral("siteIds")).toString(), &files)) {
-            return failed;
-        }
     }
     QStringList paths;
     if (!files.isEmpty()) {
@@ -1870,6 +1849,36 @@ RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& 
         paths = adopted.value(QStringLiteral("paths")).toStringList();
     }
     return batchRows(systemName, paths, generatesGroup);
+}
+
+bool
+RadioReferenceModel::stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup,
+                                     QVariantList* files) const {
+    const QVariantMap first = m_batchPlans.constFirst().toMap();
+    QStringList siteIds;
+    for (const QVariant& item : std::as_const(m_batchPlans)) {
+        siteIds.append(item.toMap().value(QStringLiteral("siteIds")).toString());
+    }
+    const QVariantMap origin{
+        {QStringLiteral("origin"), QStringLiteral("radioreference")},
+        {QStringLiteral("rrSid"), m_sid},
+        {QStringLiteral("rrPartialEnc"), first.value(QStringLiteral("partialEncAsDe"), true).toBool()},
+        {QStringLiteral("rrEncryptionPolicy"), first.value(QStringLiteral("encryptionPolicy"))}};
+    if (generatesGroup
+        && !stageBatchFile(dir, QStringLiteral("group"), m_batchGroupText, systemName, origin,
+                           siteIds.join(QLatin1Char(',')), files)) {
+        return false;
+    }
+    for (const QVariant& item : std::as_const(m_batchPlans)) {
+        const QVariantMap site = item.toMap();
+        const QString text = site.value(QStringLiteral("chanCsvText")).toString();
+        if (!text.isEmpty()
+            && !stageBatchFile(dir, QStringLiteral("chan"), text, batchRowName(site, systemName), origin,
+                               site.value(QStringLiteral("siteIds")).toString(), files)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 QVariantMap
