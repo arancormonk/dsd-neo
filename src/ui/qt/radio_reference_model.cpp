@@ -1598,13 +1598,20 @@ RadioReferenceModel::planPlace(const QString& siteIds) const {
 
 namespace {
 
+/** @brief A site as the preview names it: RadioReference's description, else "Site <number>". */
+QString
+site_label(const dsd_rr_site& site) {
+    const QString descr = field(site.descr).trimmed();
+    return descr.isEmpty() ? RadioReferenceModel::tr("Site %1").arg(site.site_number) : descr;
+}
+
 /** @brief One batch site's line for QML: what the review shows, never a CSV text (#962). */
 QVariantMap
 batch_site_summary(const QVariantMap& plan, const dsd_rr_site& site, int row) {
     return QVariantMap{{QStringLiteral("index"), row},
                        {QStringLiteral("siteId"), site.site_db_id},
                        {QStringLiteral("siteNumber"), site.site_number},
-                       {QStringLiteral("siteName"), field(site.descr)},
+                       {QStringLiteral("siteName"), site_label(site)},
                        {QStringLiteral("freqMhz"), plan.value(QStringLiteral("freqMhz"))},
                        {QStringLiteral("decodeFlag"), plan.value(QStringLiteral("decodeFlag"))},
                        {QStringLiteral("simulcast"), dsd_rr_site_is_simulcast(&site) != 0},
@@ -1677,7 +1684,7 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
         seen.insert(row);
         const QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
         if (!plan.value(QStringLiteral("ok")).toBool()) {
-            return batch_blocked(plan, field(m_siteData.items[row].descr));
+            return batch_blocked(plan, site_label(m_siteData.items[row]));
         }
         siteLines.append(batch_site_summary(plan, m_siteData.items[row], row));
         plans.append(plan);
@@ -1734,6 +1741,11 @@ RadioReferenceModel::buildImportPlan(const QVariantList& siteIndexes, const QVar
     if (trunked() && options.value(QStringLiteral("eachSite")).toBool()) {
         return buildSiteImportPlans(siteIndexes, options);
     }
+    // A newer preview that is no batch retires the last batch's token and texts with it.
+    m_batchPlans.clear();
+    m_batchGroupText.clear();
+    m_batchGroupReuse.clear();
+    m_batchToken++;
     return buildPlanFor(selected_indexes(siteIndexes), options, true);
 }
 
@@ -1846,7 +1858,10 @@ RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& 
     if (!files.isEmpty()) {
         const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
         if (!adopted.value(QStringLiteral("ok")).toBool()) {
-            return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("import")}};
+            // A file the library could not take back is journaled; its next load removes it.
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("import")},
+                    {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
         }
         paths = adopted.value(QStringLiteral("paths")).toStringList();
     }

@@ -330,23 +330,26 @@ Item {
             text += "\n" + screen.simulcastChoices()[screen.simulcastOverride + 1];
         if (screen.isTetra)
             text += "\n\n" + screen.tetraNote;
-        text += "\n\n" + screen.batchFilesText();
+        text += "\n\n" + screen.batchFilesText(true);
         return text + "\n\n" + (screen.addMode ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.addTarget.title) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
     }
 
     // The files a batch writes, counted apart: one channel map per site that
     // has channel numbers, one talkgroup list for all of them or the saved one
     // it reuses (a TETRA batch can write none).
-    function batchFilesText() {
+    // @a inReview: the review names a reused list in its own talkgroup line.
+    function batchFilesText(inReview) {
         var files = [];
         var maps = screen.planField("chanMapCount", 0);
         if (maps > 0)
             files.push(maps === 1 ? qsTr("1 channel map") : qsTr("%1 channel maps").arg(maps));
-        if (screen.planField("groupReused", false))
-            files.push(qsTr("the talkgroup list %1 uses").arg(screen.addTarget.reuseName));
-        else if (screen.planField("groupGenerated", false))
+        if (screen.planField("groupGenerated", false))
             files.push(qsTr("1 talkgroup list for every site"));
-        return files.length > 0 ? qsTr("Generates: %1").arg(files.join(" · ")) : qsTr("No files are generated.");
+        var text = files.length > 0 ? qsTr("Generates: %1").arg(files.join(" · ")) : qsTr("No files are generated.");
+        // A reused list is no file this import writes.
+        if (screen.planField("groupReused", false) && inReview !== true)
+            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+        return text;
     }
 
     // Each site's own warnings, prefixed with the site, after the system's.
@@ -604,6 +607,9 @@ Item {
         var result = radioReference.performImport(screen.plan, screen.addMode ? screen.addTarget.title : screen.systemName(), -1);
         if (result.ok !== true) {
             screen.notice = result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
+            // A batch whose rollback left files behind: the library removes them at its next start (#962).
+            if (result.cleanupFailed === true)
+                screen.notice += " " + qsTr("Some of them could not be removed yet; they are removed the next time DSD-neo starts.");
             screen.noticeIsProblem = true;
             return;
         }

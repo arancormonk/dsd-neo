@@ -818,6 +818,13 @@ test_batch_stale_token_refused() {
     expect_str("as stale state", stale.value("error").toString(), QStringLiteral("state"));
     expect_int("nothing adopted for a stale preview", h.library.rowCount(), before);
     expect("the current preview imports", h.model.performImport(newer, "SARA", -1).value("ok").toBool());
+
+    // A newer preview of one site retires the batch too.
+    const auto batch = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    (void)h.model.buildImportPlan({0}, {});
+    const int library = h.library.rowCount();
+    expect("a batch preview older than a single-site one is refused",
+           !h.model.performImport(batch, "SARA", -1).value("ok").toBool() && h.library.rowCount() == library);
 }
 
 /* #962 Add sites: a batch that reuses a saved list generates and adopts no talkgroup file. */
@@ -859,6 +866,24 @@ test_batch_names_the_blocking_site() {
     const auto plan = h.model.buildImportPlan({0, last}, {{"eachSite", true}});
     expect("a site with no frequency blocks the batch", !plan.value("ok").toBool());
     expect_str("the blocking site is named", plan.value("blockedSite").toString(), QStringLiteral("Yankton SD"));
+    expect("its reason is given and it is no question", !plan.value("blockedReason").toString().isEmpty());
+
+    // A site RadioReference gives no description is named by its number. The fake replaces one span, so it takes the
+    // site's record from its description to its one frequency.
+    const QByteArray sitesXml = read_fixture(QStringLiteral("trs_sites_p25.xml"));
+    const qsizetype from = sitesXml.indexOf(">Yankton SD<");
+    const qsizetype to = sitesXml.indexOf(">855.7375<", from);
+    expect("the fixture's site record", from >= 0 && to > from);
+    Harness unnamed;
+    unnamed.fake.replaceFrom = sitesXml.mid(from, to - from + 10);
+    unnamed.fake.replaceTo =
+        QByteArray(unnamed.fake.replaceFrom).replace(">Yankton SD<", "><").replace(">855.7375<", ">0<");
+    unnamed.model.loadSystem(6673);
+    pump(unnamed.model);
+    const QString number = unnamed.model.sites().value(last).toMap().value("siteNumber").toString();
+    const auto noName = unnamed.model.buildImportPlan({0, last}, {{"eachSite", true}});
+    expect_str("a site with no description is named by its number", noName.value("blockedSite").toString(),
+               QStringLiteral("Site ") + number);
     expect("its reason is given", !plan.value("blockedReason").toString().isEmpty());
     expect("a blocked batch is not a question", !plan.value("awaitingSelection").toBool());
 }
@@ -979,7 +1004,7 @@ test_batch_screen_with_live_model() {
     screen->setProperty("simulcastOverride", -1);
     expect_int("batch: back to each record", flagsWith("-mq"), recordSimulcast);
     QVariant files;
-    QMetaObject::invokeMethod(screen.get(), "batchFilesText", Q_RETURN_ARG(QVariant, files));
+    QMetaObject::invokeMethod(screen.get(), "batchFilesText", Q_RETURN_ARG(QVariant, files), Q_ARG(QVariant, false));
     expect_str("batch: the files are counted", files.toString(),
                QStringLiteral("Generates: %1 channel maps · 1 talkgroup list for every site").arg(sites));
     QVariant review;
