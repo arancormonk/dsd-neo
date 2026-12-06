@@ -1023,6 +1023,24 @@ Item {
             compare(line.detail, "Showing names until a location arrives");
         }
 
+        // #962 (B10): a trunked system whose RadioReference identity is only on its library file is told to import
+        // the site again; a refresh rewrites the file and cannot give the saved system a site.
+        function test_ungrouped_rr_row_is_told_to_import_again() {
+            var csv = testContext.writeFixtureCsv("legacy-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var file = importedFiles.importGeneratedFile(csv, "Legacy group.csv", "group",
+                                                         {origin: "radioreference", rrSid: 7002, rrSiteIds: "81", rrKind: "group", rrEncryptionPolicy: 1});
+            verify(file.ok, "the fixture did not import");
+            try {
+                add("Legacy", {trunking: true, groupCsvPath: file.path});
+                settle();
+                var hint = findChild(entryTitled("Legacy"), "savedSystemRefreshHint");
+                verify(hint !== null && hint.visible, "the hint is shown");
+                compare(hint.text, "Import this site again from RadioReference to enable site grouping");
+            } finally {
+                importedFiles.remove(importedFiles.rowForPath(file.path));
+            }
+        }
+
         // a11y2 A: with a screen reader the rows are positional, and a part one card has and the row's next card
         // lacks (the section heading, the place and receiver lines, the refresh hint, the site button, Play) is held,
         // never hidden: still visible (a show or hide made Android's bridge fetch the scroll body, with every card

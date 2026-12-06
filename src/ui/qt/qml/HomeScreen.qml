@@ -1588,7 +1588,7 @@ Item {
                                 width: parent.width - 2 * Theme.cardPadding
                                 visible: shown || entry.positional
                                 opacity: shown ? 1 : 0
-                                text: qsTr("Refresh from RadioReference to enable site grouping")
+                                text: qsTr("Import this site again from RadioReference to enable site grouping")
                                 wrapMode: Text.Wrap
                                 color: Theme.textSecondary
                                 font.pixelSize: Theme.fontSize(12)
