@@ -1682,11 +1682,13 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
             continue;
         }
         seen.insert(row);
-        const QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
+        QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
         if (!plan.value(QStringLiteral("ok")).toBool()) {
             return batch_blocked(plan, site_label(m_siteData.items[row]));
         }
         siteLines.append(batch_site_summary(plan, m_siteData.items[row], row));
+        // The name the review shows is the one the rows and their files take, a site with no description included.
+        plan.insert(QStringLiteral("siteName"), site_label(m_siteData.items[row]));
         plans.append(plan);
     }
     if (plans.isEmpty()) {
@@ -2175,6 +2177,13 @@ RadioReferenceModel::refreshGroupText(QString* text) {
      * and the listening policy alone, so a site added to it later keeps its refresh when the sites it was first
      * imported with are retired. The policy is the answer the original import was given, read back from provenance:
      * the UI default would silently re-block every partly-encrypted talkgroup for a user who had turned it off. */
+    if (m_protocol == DSD_RR_PROTO_UNSUPPORTED) {
+        /* A system whose type did not resolve (the type tables failed, or RadioReference now lists one this build
+         * cannot decode) has no ID ceiling the writer can hold the list to: the stored list stays. */
+        setError(ParseError,
+                 tr("RadioReference did not say what kind of system this is now, so the stored copy was kept."));
+        return false;
+    }
     dsd_rr_warning_list generated;
     DSD_MEMSET(&generated, 0, sizeof(generated));
     char* out = nullptr;

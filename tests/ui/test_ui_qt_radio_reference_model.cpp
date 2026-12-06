@@ -881,6 +881,21 @@ test_batch_names_the_blocking_site() {
     unnamed.model.loadSystem(6673);
     pump(unnamed.model);
     const QString number = unnamed.model.sites().value(last).toMap().value("siteNumber").toString();
+    // One with a frequency is imported under that name too: the rows and files take what the review showed.
+    Harness labelled;
+    labelled.fake.replaceFrom = QByteArrayLiteral(">Yankton SD<");
+    labelled.fake.replaceTo = QByteArrayLiteral("><");
+    labelled.model.loadSystem(6673);
+    pump(labelled.model);
+    const auto named =
+        labelled.model.performImport(labelled.model.buildImportPlan({0, last}, {{"eachSite", true}}), "SARA", -1);
+    const QString label =
+        QStringLiteral("Site ") + labelled.model.sites().value(last).toMap().value("siteNumber").toString();
+    expect_str("an unnamed site's row is named by its number",
+               named.value("rows").toList().value(1).toMap().value("name").toString(),
+               QStringLiteral("SARA — ") + label);
+    expect_str("and its site name too", named.value("rows").toList().value(1).toMap().value("siteName").toString(),
+               label);
     const auto noName = unnamed.model.buildImportPlan({0, last}, {{"eachSite", true}});
     expect_str("a site with no description is named by its number", noName.value("blockedSite").toString(),
                QStringLiteral("Site ") + number);
@@ -1711,6 +1726,16 @@ test_group_refresh_follows_the_system(void) {
     expect_str("system: and keeps the list", h.model.errorText(),
                QStringLiteral("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored "
                               "copy was kept."));
+
+    // A system whose type no longer resolves has no ID limit to write the list to: the stored list is kept.
+    const QString unresolved = adopt(QStringLiteral("group"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 1}});
+    const QByteArray stored = read_stored(unresolved);
+    h.fake.replaceFrom = QByteArrayLiteral("SARA Network</sName><sType xsi:type=\"xsd:int\">8<");
+    h.fake.replaceTo = QByteArrayLiteral("SARA Network</sName><sType xsi:type=\"xsd:int\">999<");
+    expect("system: an unresolved type is not refreshed", !refresh(unresolved) && read_stored(unresolved) == stored);
+    expect_str("system: and says why", h.model.errorText(),
+               QStringLiteral("RadioReference did not say what kind of system this is now, so the stored copy was "
+                              "kept."));
     h.fake.replaceFrom.clear();
 }
 
