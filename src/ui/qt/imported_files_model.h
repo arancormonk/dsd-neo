@@ -81,6 +81,11 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Replace how a replace moves its file (tests: a move that fails, or does something first). */
     void setReplaceFile(ReplaceFile replaceFile);
 
+    /** How a failed batch adopt takes back a file it published: true once the file is gone. */
+    using RemoveFile = std::function<bool(const QString& path)>;
+    /** @brief Replace how a failed batch adopt removes its files (tests: a removal that fails). */
+    void setRemoveFile(RemoveFile removeFile);
+
     /** What must let go of a library file's old meaning before the user's own bytes replace it; false refuses. */
     using BeforeUserReplace = std::function<bool(const QString& path)>;
     /**
@@ -212,6 +217,22 @@ class ImportedFilesModel : public QAbstractListModel {
                                                 const QVariantMap& origin);
 
     /**
+     * @brief Adopt several generated files at once, all or none: importGeneratedFile() for each, with one index save.
+     *
+     * Every file is staged, checked and published in order under a free name (one the files before it in the call
+     * have not taken), then the index is saved once with a row for each. A file that fails, or the save, fails the
+     * call: every file it published is removed again and no row is added. A file that cleanup cannot remove is
+     * recorded in the commit journal, and the next load removes it unless something names it by then.
+     *
+     * @param files Each a map {sourcePath, fileName, type, origin}, as importGeneratedFile()'s parameters.
+     * @return {ok: true, rows: [importGeneratedFile()'s result for each file, in order], paths: [each stored path]},
+     *         or {ok: false, error, cleanupFailed} with error as importGeneratedFile()'s (the failing file's name, type
+     *         and detail included when one failed, "save" when the index could not be saved); cleanupFailed is true
+     *         when a published file could not be removed.
+     */
+    Q_INVOKABLE QVariantMap importGeneratedFiles(const QVariantList& files);
+
+    /**
      * @brief Replace a generated row's file in place, keeping its stored path.
      *
      * The path is preserved so saved systems pointing at it stay valid, and the
@@ -225,6 +246,25 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE QVariantMap refreshGeneratedFile(int row, const QString& sourcePath);
 
+    /**
+     * @brief Row @p row as a later refreshGeneratedFile() must still find it: its stored path, revision and
+     * RadioReference provenance, and its file's identity (dsd_path_file_identity(): size and modification time).
+     *
+     * A refresh fetches for a while, and meanwhile the row can be updated from a file, removed and its name taken by
+     * another import, or its file rewritten by a running session's talkgroup edit. Taken when the refresh starts.
+     *
+     * @return {path, revision, origin, rrSid, rrKind, identity}; empty for a row out of range.
+     */
+    QVariantMap refreshSnapshot(int row) const;
+
+    /**
+     * @brief refreshGeneratedFile() for the row @p snapshot (refreshSnapshot()) describes, only while it is still that:
+     * the row at its path has the same revision and RadioReference provenance, and its file the same identity, checked
+     * again under the managed-file lock just before the move. Otherwise nothing changes and the result is
+     * {ok: false, error: "changed"}; "path" when no row holds the path any more.
+     */
+    QVariantMap refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath);
+
     Q_INVOKABLE QVariantMap channelProfiles(int row) const;
     /**
      * @brief Delete the stored file and its bundle folder, then the row. Persists immediately.
@@ -237,7 +277,26 @@ class ImportedFilesModel : public QAbstractListModel {
      * to clear, before this call.
      */
     Q_INVOKABLE bool remove(int row);
+    /**
+     * @brief Take back the rows an import adopted moments ago (@p paths, as it returned them), when the caller's own
+     * save then failed (#962). remove() without its guards: no saved system or session names such a file yet. False
+     * when a file would not go; it then stays listed in Imports.
+     */
+    bool takeBackAdopted(const QStringList& paths);
+    /**
+     * @brief Whether row @p row can be removed now: not a target list while the decoder runs, nor a talkgroup list or
+     * channel map while a session runs (usedBySession()).
+     */
     Q_INVOKABLE bool canRemove(int row) const;
+    /**
+     * @brief Whether row @p row is a talkgroup list or channel map held from removal because a session runs, starts or
+     * stops, or the host does not know the session state yet (#962). The decoder writes its talkgroup list as it goes,
+     * and a scan keeps other targets' lists to come back to; a removed one would come back outside the library. Update
+     * from file stays allowed: it replaces the file in place for the session to reload. False for any other row.
+     */
+    Q_INVOKABLE bool usedBySession(int row) const;
+    /** @brief Whether @p path is a library row whose file can be read now (#962: Add sites reuses one). */
+    Q_INVOKABLE bool rowFileReadable(const QString& path) const;
     Q_INVOKABLE QVariantMap targetPreview(const QString& path) const;
 
     /** @brief One library row as a field map. */
@@ -298,6 +357,8 @@ class ImportedFilesModel : public QAbstractListModel {
         bool refresh = false;
         /* A channel map or target list: built with its companions, as a bundle. */
         bool bundle = false;
+        /* A guarded refresh: the file's identity (refreshSnapshot()) its move must still find; empty for none. */
+        QVariantMap identity = {};
     };
 
     QVariantMap companionDetails(const QVariantMap& requiredDetails) const;
@@ -306,6 +367,10 @@ class ImportedFilesModel : public QAbstractListModel {
     QVariantMap bundleRequest(const QString& reference, const QString& fileName, const QString& type,
                               const QVariantMap& companions, const ImportTarget& target) const;
     bool decoderBusy() const;
+    /** remove()'s work on row @p row, without its guards. */
+    bool removeRow(int row);
+    /** The paths a new file must not take: every talkgroup-export reservation and every path a row names. */
+    QSet<QString> takenPaths() const;
     /**
      * Whether a cleanup must delete nothing: no host, or a decoder this UI sees or the host's live answer says is
      * starting or running. The live answer matters at startup, where Android's cached phase reads Idle until its first
@@ -314,6 +379,8 @@ class ImportedFilesModel : public QAbstractListModel {
     bool cleanupBlocked() const;
     /** Whether replacing a row of @p type must wait: the running engine writes talkgroup lists, reads target lists. */
     bool replacementBusy(const QString& type) const;
+    /** Why the user's own bytes cannot replace row @p row now ("busy", a target list while the engine runs), else empty. */
+    QVariantMap userReplaceRefusal(int row) const;
     /** beginImport()'s answer when it refuses at once, else empty with @p target filled. */
     QVariantMap importRefusal(const QString& type, const QString& replacePath, ImportTarget* target) const;
     /** Answer a request at once, through a queued importFinished(), under a fresh id. */
@@ -401,6 +468,15 @@ class ImportedFilesModel : public QAbstractListModel {
 
     /** @brief Append @p row, saved first: false, with nothing changed, when the index cannot be saved. */
     bool appendRow(Row row);
+    /** @brief Append @p rows with one index save, all or none, as appendRow(). */
+    bool appendRows(QList<Row> rows);
+    /**
+     * Stage the generated file @p file ({sourcePath, fileName, type, origin}) and publish it under a name outside
+     * @p taken, at once on the calling thread: {ok, path} with @p row filled (not yet listed), else the failure.
+     */
+    QVariantMap publishGenerated(const QVariantMap& file, const QSet<QString>& taken, Row* row);
+    /** Remove the files of @p rows a failed batch adopt published; false when one is left (it is then journaled). */
+    bool discardPublished(const QList<Row>& rows) const;
     /** @brief Take @p next, which replaced row @p row, as the library, and notify. */
     void applyReplacement(int row, QList<Row> next);
     static Row newRow(const QString& path, const QString& type, int accepted, int skipped, const QVariantMap& origin);
@@ -412,7 +488,9 @@ class ImportedFilesModel : public QAbstractListModel {
      * @brief Settle the commit journal a crash left (load() only, before the prune): remove each journaled directory
      * that @p rows do not reference (a row's bundle root, or a revision its primary reaches), that holds no file
      * kept_library_files() keeps (a typed path field names it, or any row's stored CSV reaches it), and that lies
-     * under imports/bundles/ with an owned name. A journal that cannot be read deletes nothing and is set aside; a
+     * under imports/bundles/ with an owned name. A journaled file directly in the library folder, one a failed
+     * importGeneratedFiles() could not take back, is removed unless a row or a kept reference names it, and stays
+     * journaled when it will not delete. A journal that cannot be read deletes nothing and is set aside; a
      * store or stored file that cannot be read deletes nothing and keeps the journal. load() skips it while
      * cleanupBlocked(), which keeps the journal for the next start.
      */
@@ -425,6 +503,7 @@ class ImportedFilesModel : public QAbstractListModel {
     DecoderHost* m_host = nullptr;
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
+    RemoveFile m_removeFile;
     BeforeUserReplace m_beforeUserReplace;
     QList<Row> m_rows;
     QStringList m_pruned_paths;

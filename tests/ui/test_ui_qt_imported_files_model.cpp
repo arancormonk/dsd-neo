@@ -22,6 +22,7 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
+#include <QSet>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QString>
@@ -74,6 +75,7 @@ extern "C" {
 #include <dsd-neo/engine/trunk_scan.h>
 #include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
+#include "../../src/app_control/snapshot_internal.h"
 #include "backup_archive.h"
 #include "csv_bundle_import.h"
 #include "decoder_host.h"
@@ -293,6 +295,20 @@ class ReferenceLog {
 class TestHost : public dsd_qt::DecoderHost {
   public:
     bool running = false;
+    // A session state other than isRunning()'s Running/Idle (Starting), and whether the host knows it yet.
+    int phase = -1;
+    bool known = true;
+
+    SessionState
+    sessionState() const override {
+        return phase >= 0 ? static_cast<SessionState>(phase) : DecoderHost::sessionState();
+    }
+
+    bool
+    sessionStateKnown() const override {
+        return known;
+    }
+
     /* Whether the host has DSD-neo's file browser (#830), which confines the companions a CSV finds by path. */
     bool browser = false;
     // The live answer, apart from the cached phase: Android's reads Idle until its first refresh().
@@ -1143,6 +1159,100 @@ struct DecoderList {
     bool loaded = false;
 };
 
+/* Imports refuses to remove any talkgroup list or channel map while a session runs (#962): the decoder keeps writing its
+ * list, a scan keeps other targets' lists to come back to, and a removed one would be recreated outside the library.
+ * Other kinds stay removable. Update from file still replaces the session's list in place for it to reload (discussion
+ * #748), its talkgroup edits still land, and once the session stops the files can go. */
+void
+test_session_files_kept_while_listening() {
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    QTemporaryDir fixtures;
+    const auto groups = fixtures.filePath("session-groups.csv");
+    const auto map = fixtures.filePath("session-map.csv");
+    const auto other = fixtures.filePath("other-groups.csv");
+    const auto aliases = fixtures.filePath("aliases.csv");
+    const auto update = fixtures.filePath("update.csv");
+    expect("in use: fixtures",
+           write_file(groups, "id,mode,name\n123,A,Dispatch\n") && write_file(map, "channel,frequency\n1,851012500\n")
+               && write_file(other, "id,mode,name\n789,A,Other\n") && write_file(aliases, "id,name\n1001,Unit 1\n")
+               && write_file(update, "id,mode,name\n456,A,Picked\n"));
+    const QString groupPath = importAndWait(model, groups, "session-groups.csv", "group").value("path").toString();
+    const QString chanPath = importAndWait(model, map, "session-map.csv", "chan").value("path").toString();
+    const QString otherPath = importAndWait(model, other, "other-groups.csv", "group").value("path").toString();
+    const QString aliasPath = importAndWait(model, aliases, "aliases.csv", "src").value("path").toString();
+    expect("in use: an alias list imports", !aliasPath.isEmpty());
+    DecoderList decoder(groupPath);
+    expect("in use: the decoder loads its list", decoder.loaded);
+    host.running = true;
+
+    const int groupRow = model.rowForPath(groupPath);
+    expect("in use: talkgroup lists and channel maps are held",
+           model.usedBySession(groupRow) && model.usedBySession(model.rowForPath(chanPath))
+               && model.usedBySession(model.rowForPath(otherPath)));
+    expect("in use: the talkgroup list cannot be removed", !model.canRemove(groupRow) && !model.remove(groupRow));
+    expect("in use: nor the channel map",
+           !model.canRemove(model.rowForPath(chanPath)) && !model.remove(model.rowForPath(chanPath)));
+    expect("in use: nor another list, which a scan target could come back to",
+           !model.canRemove(model.rowForPath(otherPath)));
+    expect("in use: another kind can go",
+           aliasPath.isEmpty()
+               || (!model.usedBySession(model.rowForPath(aliasPath)) && model.canRemove(model.rowForPath(aliasPath))));
+    const QVariantMap replaced = importAndWait(model, update, "update.csv", "group", groupPath);
+    expect("in use: an update from a picked file replaces it in place",
+           replaced.value("ok").toBool() && replaced.value("path").toString() == groupPath
+               && read_file(groupPath).contains("456,A,Picked"));
+    expect("in use: the session reloads the update", dsd_tg_policy_reload_group_file(decoder.opts, decoder.state) == 0);
+
+    // The session's talkgroup edit lands in the file, which is still the library's.
+    expect("in use: the decoder changes a talkgroup", dsd_tg_policy_set_mode(decoder.state, 456, 456, "B") == 0);
+    expect("in use: and writes its list", decoder.save() == 0);
+    expect("in use: the file and its row stay",
+           QFile::exists(groupPath) && model.rowForPath(groupPath) >= 0 && read_file(groupPath).contains("456,B"));
+    expect("in use: the channel map stays", QFile::exists(chanPath) && model.rowForPath(chanPath) >= 0);
+
+    // A session coming up, or one the host does not know the state of yet, holds them too.
+    host.running = false;
+    host.phase = dsd_qt::DecoderHost::Starting;
+    expect("starting: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
+    // A file an import adopted moments ago is named by nothing yet: an import that fails after it takes it back even
+    // while a session starts.
+    const QVariantMap adopted = model.importGeneratedFile(other, "Adopted groups.csv", "group", QVariantMap());
+    const QString adoptedPath = adopted.value("path").toString();
+    expect("starting: the just-adopted file is held from the user", !model.canRemove(model.rowForPath(adoptedPath)));
+    expect("starting: the import takes it back",
+           model.takeBackAdopted({adoptedPath}) && model.rowForPath(adoptedPath) < 0 && !QFile::exists(adoptedPath));
+    host.phase = -1;
+    host.known = false;
+    expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
+    host.known = true;
+    // The screen already reads Failed while the service still stops (Android): the live answer holds them too.
+    host.phase = dsd_qt::DecoderHost::Failed;
+    host.engine = true;
+    expect("stopping behind Failed: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
+    host.engine = false;
+    host.phase = -1;
+
+    // Add sites reuses a list only while it is a regular file it can open: never a link left at its path.
+    expect("readable: a library list", model.rowFileReadable(otherPath));
+#ifndef Q_OS_WIN
+    // QFile::link() makes a filesystem link here (a shell shortcut on Windows, which is a regular file).
+    const QString moved = otherPath + QStringLiteral(".moved");
+    expect("readable: moved aside", QFile::rename(otherPath, moved));
+    const bool linked = QFile::link(moved, otherPath);
+    expect("readable: a link at the path is not reused", linked && !model.rowFileReadable(otherPath));
+    expect("readable: put back", (!linked || QFile::remove(otherPath)) && QFile::rename(moved, otherPath));
+#endif
+
+    // Stopped: the files are the library's alone again.
+    expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
+    for (const QString& path : {groupPath, chanPath, otherPath, aliasPath}) {
+        if (!path.isEmpty()) {
+            expect("stopped: removed", model.remove(model.rowForPath(path)));
+        }
+    }
+}
+
 /* Wait, two seconds at most, until another thread is blocked on the managed-file lock or @p done is set. */
 void
 wait_for_lock_waiter(const std::atomic<bool>& done) {
@@ -1510,6 +1620,35 @@ makeImportsReadOnly() {
 void
 makeImportsWritable() {
     QFile::setPermissions(importsDirPath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+}
+
+/* A removal whose index save failed leaves its row naming a path whose file is gone. An import of the same name
+ * before the retry must take another path: two rows sharing one file would let the retry delete the new file. */
+void
+test_publish_avoids_indexed_paths() {
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    // One document name in two folders: a picked file keeps the name its provider gives it.
+    QTemporaryDir fixtures;
+    QTemporaryDir others;
+    const auto first = fixtures.filePath("reserved.csv");
+    const auto second = others.filePath("reserved.csv");
+    const QByteArray secondBytes("id,mode,name\n456,A,Second\n");
+    expect("reserved: fixtures", write_file(first, "id,mode,name\n123,A,First\n") && write_file(second, secondBytes));
+    const auto path = importAndWait(model, first, "reserved.csv", "group").value("path").toString();
+    expect("reserved: block the index", blockIndex());
+    expect("reserved: an unsaved removal is reported", !model.remove(model.rowForPath(path)));
+    expect("reserved: unblock the index", unblockIndex());
+    expect("reserved: the old row still names the path", model.rowForPath(path) >= 0 && !QFile::exists(path));
+    const QVariantMap again = importAndWait(model, second, "reserved.csv", "group");
+    const QString newPath = again.value("path").toString();
+    expect("reserved: the same name imports", again.value("ok").toBool());
+    expect("reserved: under a path no row names", newPath != path && !newPath.isEmpty());
+    expect("reserved: the old path holds nothing", !QFile::exists(path));
+    expect("reserved: the new file holds its bytes", read_file(newPath) == secondBytes);
+    expect("reserved: the retry finishes", model.remove(model.rowForPath(path)));
+    expect("reserved: the new row and file stay", model.rowForPath(newPath) >= 0 && read_file(newPath) == secondBytes);
+    model.remove(model.rowForPath(newPath));
 }
 
 void
@@ -2614,6 +2753,125 @@ test_startup_cleanup_asks_the_live_engine() {
         expect("a start that finds the decoder stopped reclaims the revision", !QFileInfo::exists(orphan));
         expect("and settles the journal", !QFileInfo::exists(unsaved) && journal().isEmpty());
         model.remove(0);
+    }
+}
+
+/* One generated file for importGeneratedFiles(): @p source adopted as @p fileName, from RadioReference system 7101. */
+QVariantMap
+generatedEntry(const QString& source, const QString& fileName, const QString& type) {
+    return {{"sourcePath", source},
+            {"fileName", fileName},
+            {"type", type},
+            {"origin", QVariantMap{{"origin", "radioreference"}, {"rrSid", 7101}, {"rrKind", type}}}};
+}
+
+/* Whether the index on disk names any of @p paths. */
+bool
+anyIndexed(const QStringList& paths) {
+    for (const QString& path : paths) {
+        if (indexedAccepted(path) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A batch adopt publishes every file and saves the index once, all or none: a failure at any file or at the save
+ * removes what the call published, and a file its cleanup cannot remove is journaled for the next load to remove. */
+void
+test_generated_batch_adopt() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    QTemporaryDir source;
+    const QString group = source.filePath("group.csv");
+    const QString chanA = source.filePath("chan-a.csv");
+    const QString chanB = source.filePath("chan-b.csv");
+    const QByteArray groupBytes("DEC,Mode,Name\n101,A,Dispatch\n");
+    const QByteArray chanABytes("channel,frequency\n1,851012500\n");
+    const QByteArray chanBBytes("channel,frequency\n1,852012500\n");
+    expect("batch: fixtures",
+           write_file(group, groupBytes) && write_file(chanA, chanABytes) && write_file(chanB, chanBBytes));
+    dsd_qt::ImportedFilesModel model(&host);
+    const int before = storedFileCount();
+
+    // Success: one row per file, in order, and every file in the index.
+    const QVariantMap ok = model.importGeneratedFiles({generatedEntry(group, "Batch group.csv", "group"),
+                                                       generatedEntry(chanA, "Batch chan.csv", "chan"),
+                                                       generatedEntry(chanB, "Batch chan.csv", "chan")});
+    const QStringList paths = ok.value("paths").toStringList();
+    const QVariantList rows = ok.value("rows").toList();
+    expect("batch: adopted", ok.value("ok").toBool() && paths.size() == 3 && rows.size() == 3);
+    expect("batch: rows in order", rows.value(0).toMap().value("path") == paths.value(0)
+                                       && rows.value(1).toMap().value("type") == "chan"
+                                       && rows.value(2).toMap().value("path") == paths.value(2));
+    expect("batch: a name taken in the batch moves on", paths.value(1) != paths.value(2));
+    expect("batch: bytes", read_file(paths.value(0)) == groupBytes && read_file(paths.value(1)) == chanABytes
+                               && read_file(paths.value(2)) == chanBBytes);
+    expect("batch: listed with provenance",
+           model.count() == 3 && model.get(model.rowForPath(paths.value(0))).value("rrSid") == 7101);
+    expect("batch: indexed", indexedAccepted(paths.value(0)) == 1 && indexedAccepted(paths.value(2)) == 1);
+    expect("batch: a listed batch leaves nothing journaled", journal().isEmpty());
+
+    // The app stops after a file was published and before the index listed it: the file was journaled before the move,
+    // so the next load removes it.
+    {
+        QTemporaryDir staging;
+        const QString staged = staging.filePath("staged.csv");
+        expect("batch: staged copy", write_file(staged, chanABytes));
+        QString orphan;
+        const QDir library(dsd_qt::ImportedFilesModel::libraryRoot());
+        expect("batch: published with the journal",
+               dsd_qt::ImportService::publish(staged, library, QStringLiteral("Orphan chan.csv"), QSet<QString>(),
+                                              &orphan, true));
+        expect("batch: journaled before any index lists it",
+               QFile::exists(orphan) && journal().contains(QDir::cleanPath(QFileInfo(orphan).absoluteFilePath())));
+        const dsd_qt::ImportedFilesModel reloaded(&host);
+        expect("batch: the next load removes the unlisted file", !QFile::exists(orphan) && journal().isEmpty());
+    }
+
+    // A file that fails after the first was published: nothing listed, nothing left.
+    const int rowsBefore = model.count();
+    const QVariantMap missing =
+        model.importGeneratedFiles({generatedEntry(group, "Late group.csv", "group"),
+                                    generatedEntry(source.filePath("gone.csv"), "Late chan.csv", "chan")});
+    expect("batch: a later file's failure fails the batch",
+           !missing.value("ok").toBool() && missing.value("error") == "read");
+    expect("batch: its cleanup finished", !missing.value("cleanupFailed").toBool());
+    expect("batch: nothing listed", model.count() == rowsBefore && storedFileCount() == before + 3);
+
+    // The one index save fails: every published file goes.
+    expect("batch: block the index", blockIndex());
+    const QVariantMap unsaved = model.importGeneratedFiles(
+        {generatedEntry(group, "Unsaved group.csv", "group"), generatedEntry(chanA, "Unsaved chan.csv", "chan")});
+    expect("batch: unblock the index", unblockIndex());
+    expect("batch: an unsaved index fails the batch",
+           !unsaved.value("ok").toBool() && unsaved.value("error") == "save");
+    expect("batch: and takes back its files",
+           !unsaved.value("cleanupFailed").toBool() && model.count() == rowsBefore && storedFileCount() == before + 3);
+
+    // The cleanup cannot remove a file: reported, journaled, and gone at the next load.
+    QStringList refused;
+    model.setRemoveFile([&refused](const QString& path) {
+        refused.append(path);
+        return false;
+    });
+    expect("batch: block the index again", blockIndex());
+    const QVariantMap stuck = model.importGeneratedFiles({generatedEntry(group, "Stuck group.csv", "group")});
+    expect("batch: unblock the index again", unblockIndex());
+    expect("batch: a failed cleanup is reported", !stuck.value("ok").toBool() && stuck.value("cleanupFailed").toBool());
+    const QString leftover = refused.value(0);
+    expect("batch: the leftover is on disk, unlisted, and journaled",
+           refused.size() == 1 && QFile::exists(leftover) && model.rowForPath(leftover) < 0 && !anyIndexed({leftover})
+               && journal().contains(leftover));
+    {
+        const dsd_qt::ImportedFilesModel reloaded(&host);
+        expect("batch: the next load removes the leftover", !QFile::exists(leftover) && journal().isEmpty());
+        expect("batch: and keeps the adopted files",
+               reloaded.count() == rowsBefore && read_file(paths.value(0)) == groupBytes);
+    }
+    expect("batch: the published files survive", anyIndexed(paths));
+    for (const QString& path : paths) {
+        model.remove(model.rowForPath(path));
     }
 }
 
@@ -4399,6 +4657,8 @@ main(int argc, char** argv) {
     test_failed_update_leaves_the_file(false);
     test_failed_update_leaves_the_file(true);
     test_remove_finishes_on_retry();
+    test_session_files_kept_while_listening();
+    test_publish_avoids_indexed_paths();
     test_async_import_outcomes();
     test_async_replace_stale();
     test_group_replace_busy();
@@ -4421,6 +4681,7 @@ main(int argc, char** argv) {
     test_startup_cleanup_asks_the_live_engine();
     test_reason_under_ascii_logging();
     test_journal_recovery();
+    test_generated_batch_adopt();
     test_journal_recovery_keeps_named_revisions();
     test_cleanup_keeps_revisions_other_rows_reach();
 #ifndef _WIN32

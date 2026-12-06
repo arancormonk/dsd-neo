@@ -152,11 +152,17 @@ ModalSheet {
     // Update from RadioReference needs the account: signed out, the sheet
     // closes and Main opens it.
     signal openRadioReferenceAccount
+    // Add sites (#962) to this card; Main closes the sheet and opens the import.
+    signal addSites(int row)
     // A site with no coordinates: Update from RadioReference reads the sites
     // again (re-importing one used to add a second copy of it).
     readonly property bool missingPositions: (revision, rows.some(function (row) {
         return !savedSystems.get(row).hasSitePos;
     }))
+    // Add sites (#962): RadioReference built in, and the card a site group
+    // whose lead row (the first of the group) trunks.
+    readonly property bool addSitesOffered: (revision, radioReference.available && groupRow >= 0 && savedSystems.siteGroupKey(groupRow).length > 0
+                                             && savedSystems.get(savedSystems.siblingRows(groupRow)[0]).trunking === true)
     // An update this sheet started, whose summary it then shows.
     property bool rrUpdateStarted: false
     // Where the keyboard is in this sheet, kept as it moves: a site's row (by
@@ -749,6 +755,17 @@ ModalSheet {
                 onClicked: sheet.stopAndSwitch(siteRow.row)
             }
         }
+    }
+    // #962: more sites of this system, from RadioReference, under the ones
+    // saved; the dashed shape Home's Add a system uses.
+    DashedActionButton {
+        objectName: "siteAddSites"
+        width: parent.width
+        visible: sheet.addSitesOffered
+        enabled: !rrPlaces.updating && !radioReference.busy
+        opacity: enabled ? 1 : 0.5
+        text: qsTr("+ Add sites from RadioReference")
+        onClicked: sheet.addSites(sheet.groupRow)
     }
     OutlineButton {
         width: parent.width

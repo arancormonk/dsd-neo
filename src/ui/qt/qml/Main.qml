@@ -2509,7 +2509,106 @@ Window {
         cancelPendingRestart("navigate");
         mainRoot.radioReferenceFromWizard = fromWizard;
         radioReferenceScreen.reset();
+        // The wizard's Edit imports one site onto the system it edits.
+        radioReferenceScreen.editing = fromWizard && wizard.editRow >= 0;
         mainRoot.radioReferenceOpen = true;
+    }
+
+    /**
+     * Add sites (#962): what the import needs about the saved card of @a row,
+     * read from its lead row (the first of its group), or null for a row in
+     * no RadioReference site group or one whose lead does not trunk. The
+     * talkgroup list new sites reuse is the first of the group's rows that has
+     * one in the library; with none, the import generates one.
+     */
+    function addSitesTarget(row) {
+        var siblings = row >= 0 ? savedSystems.siblingRows(row) : [];
+        if (siblings.length === 0)
+            return null;
+        var lead = savedSystems.get(siblings[0]);
+        if (lead.trunking !== true || !(lead.rrSid > 0))
+            return null;
+        var reuse = null;
+        var savedIds = [];
+        for (var sibling of siblings) {
+            var site = savedSystems.get(sibling);
+            savedIds.push(site.rrSiteId);
+            if (reuse === null && (site.groupCsvPath || "").length > 0 && importedFiles.rowFileReadable(site.groupCsvPath))
+                reuse = site;
+        }
+        return {
+            leadUid: lead.uid,
+            rrSid: lead.rrSid,
+            groupKey: savedSystems.siteGroupKey(siblings[0]),
+            title: savedSystems.siteGroupTitle(siblings[0]),
+            savedSiteIds: savedIds,
+            reuseGroupPath: reuse ? reuse.groupCsvPath : "",
+            reuseName: reuse ? reuse.name : ""
+        };
+    }
+
+    // Whether the card of @a row can take sites now: RadioReference built in,
+    // a trunked site group, and no other RadioReference work under way.
+    function canAddSites(row) {
+        return radioReference.available && !mainRoot.wizardOpen && !rrPlaces.updating && !radioReference.busy && addSitesTarget(row) !== null;
+    }
+
+    /**
+     * Open the import on the card of @a row to add sites to it (#962). Signed
+     * out, the account screen opens instead, as for Update from RadioReference:
+     * sign in, then Add sites again. Nothing here starts or retunes a session,
+     * and a GPS roam on its way keeps going ("navigate").
+     */
+    function openAddSites(row) {
+        if (!mainRoot.canAddSites(row))
+            return;
+        siteChooser.visible = false;
+        if (!radioReference.credentialsReady) {
+            mainRoot.radioReferenceAccountOpen = true;
+            return;
+        }
+        var target = mainRoot.addSitesTarget(row);
+        mainRoot.openRadioReference(false);
+        radioReferenceScreen.openForAddSites(target);
+    }
+
+    // Save the sites an Add sites import made (#962), or take its files back.
+    function saveAddedSites(result) {
+        var target = radioReferenceScreen.addTarget;
+        // The card by its lead, else by its group: a lead removed meanwhile, or no longer in the group (an edit that
+        // ended its RadioReference link), leaves the card to its other sites.
+        // With nothing left in the group, the lead's own group if it is in one (the card moved to another receiver).
+        var leadRow = savedSystems.rowForUid(target.leadUid);
+        var row = leadRow >= 0 && savedSystems.siteGroupKey(leadRow) === target.groupKey ? leadRow : -1;
+        for (var i = 0; row < 0 && i < savedSystems.count; i++) {
+            if (savedSystems.siteGroupKey(i) === target.groupKey)
+                row = i;
+        }
+        if (row < 0 && leadRow >= 0 && savedSystems.siteGroupKey(leadRow).length > 0)
+            row = leadRow;
+        var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
+        var added = null;
+        // The card as the sites were chosen against: its group, its saved sites (one removed meanwhile is offered
+        // again on review) and the talkgroup list the new sites use, still readable.
+        var unchanged = current !== null && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
+            && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",");
+        if (unchanged)
+            added = savedSystems.addSitesLike(target.leadUid, target.groupKey, result.rows || []);
+        if (added === null || added.ok !== true) {
+            var cleaned = radioReference.discardImport(result.adoptedPaths || []);
+            var message = added === null ? (current === null ? qsTr("That system is no longer saved, so no sites were added.") : qsTr("The system changed while you were choosing sites. Review them again.")) : added.message;
+            radioReferenceScreen.showAddFailure(cleaned ? message : message + " " + qsTr("Some imported files could not be removed; they are in Imports."));
+            if (current !== null)
+                radioReferenceScreen.retarget(current);
+            else
+                radioReferenceScreen.retarget(null);
+            return;
+        }
+        mainRoot.radioReferenceOpen = false;
+        Qt.inputMethod.hide();
+        mainRoot.openSiteChooser(savedSystems.rowForUid(target.leadUid));
+        // After openFor(), which clears the chooser's notice.
+        siteChooser.notice = added.count === 1 ? qsTr("Added 1 site.") : qsTr("Added %1 sites.").arg(added.count);
     }
 
     /**
@@ -2690,6 +2789,9 @@ Window {
             onOpenRadioReferenceAccount: mainRoot.radioReferenceAccountOpen = true
             onChooseSites: function (row) {
                 mainRoot.openSiteChooser(row);
+            }
+            onAddSites: function (row) {
+                mainRoot.openAddSites(row);
             }
             onPlaySystem: function (row) {
                 mainRoot.startSystem(row);
@@ -3581,6 +3683,9 @@ Window {
             mainRoot.radioReferenceFromWizard = false;
             wizard.applyRadioReference(result);
         }
+        onSitesImported: function (result) {
+            mainRoot.saveAddedSites(result);
+        }
     }
 
     SiteChooserSheet {
@@ -3611,6 +3716,9 @@ Window {
                 siteRoaming.forgetSiteChoice();
         }
         onOpenRadioReferenceAccount: mainRoot.radioReferenceAccountOpen = true
+        onAddSites: function (row) {
+            mainRoot.openAddSites(row);
+        }
     }
 
     ModalSheet {

@@ -1983,34 +1983,62 @@ SessionArgsBuilder::resolved(const QVariantMap& system, const SessionArgPrefs& p
     return input;
 }
 
+bool
+SessionArgsBuilder::resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error) const {
+    if (m_systems && !input->contains(QStringLiteral("encKeyValue"))) {
+        const QString source = keySourceUid.isEmpty() ? input->value(QStringLiteral("uid")).toString() : keySourceUid;
+        input->insert(QStringLiteral("encKeyValue"), m_systems->keyValueForUid(source));
+    }
+    const QString profile = input->value(QStringLiteral("decryptionProfileUid")).toString();
+    if (profile.isEmpty()) {
+        return true;
+    }
+    QString profileError;
+    const QVariantMap configuration = m_profiles ? m_profiles->configuration(profile, &profileError) : QVariantMap();
+    if (!profileError.isEmpty() || configuration.isEmpty()) {
+        if (error) {
+            *error = SessionArgsError::KeyType;
+        }
+        return false;
+    }
+    for (auto i = configuration.cbegin(); i != configuration.cend(); ++i) {
+        input->insert(i.key(), i.value());
+    }
+    return true;
+}
+
 QStringList
 SessionArgsBuilder::buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const {
     QVariantMap input = resolved(system, prefs);
-    if (m_systems && !input.contains(QStringLiteral("encKeyValue"))) {
-        input.insert(QStringLiteral("encKeyValue"),
-                     m_systems->keyValueForUid(input.value(QStringLiteral("uid")).toString()));
-    }
-    const QString profile = input.value(QStringLiteral("decryptionProfileUid")).toString();
-    if (!profile.isEmpty()) {
-        QString profileError;
-        if (!m_profiles) {
-            if (error) {
-                *error = SessionArgsError::KeyType;
-            }
-            return {};
-        }
-        const auto configuration = m_profiles->configuration(profile, &profileError);
-        if (!profileError.isEmpty() || configuration.isEmpty()) {
-            if (error) {
-                *error = SessionArgsError::KeyType;
-            }
-            return {};
-        }
-        for (auto i = configuration.cbegin(); i != configuration.cend(); ++i) {
-            input.insert(i.key(), i.value());
-        }
+    if (!resolveEncryption(&input, QString(), error)) {
+        return {};
     }
     return session_args_build(input, prefs, error);
+}
+
+QString
+session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    SessionArgPrefs asSaved = prefs;
+    asSaved.appReceiver = AppReceiver();
+    QVariantMap input = system;
+    input.remove(QStringLiteral("appReceiver"));
+    SessionArgsError error = SessionArgsError::None;
+    QString message;
+    (void)session_args_build(input, asSaved, &error, &message);
+    if (error == SessionArgsError::None) {
+        return QString();
+    }
+    return message.isEmpty() ? session_args_error_text(error) : message;
+}
+
+QString
+SessionArgsBuilder::savedRowError(const QVariantMap& system, const QString& keySourceUid) const {
+    QVariantMap input = system;
+    SessionArgsError error = SessionArgsError::None;
+    if (!resolveEncryption(&input, keySourceUid, &error)) {
+        return session_args_error_text(error);
+    }
+    return session_args_saved_row_error(input, session_args_prefs(m_prefs));
 }
 
 /* The category the start screen maps a refusal by; empty for None. Every key and profile refusal not named here is

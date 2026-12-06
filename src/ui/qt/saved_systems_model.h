@@ -221,6 +221,40 @@ class SavedSystemsModel : public QAbstractListModel {
      */
     Q_INVOKABLE int addAll(const QVariantList& systems, const QString& keySourceUid);
 
+    /** Why a row about to be saved would not start as saved (its own receiver, its key and profile resolved), or empty
+     *  when it would: SessionArgsBuilder::savedRowError(). The map can carry the row's private key ("encKeyValue");
+     *  it stays in C++. */
+    using SavedRowCheck = std::function<QString(const QVariantMap& system)>;
+    /** @brief The start check addSitesLike() holds every row it builds to. Without one it adds nothing. */
+    void setSavedRowCheck(SavedRowCheck check);
+
+    /**
+     * @brief Add RadioReference sites to the site group of saved system @p leadUid (issue #962, Add sites), each a new
+     * row built from that lead row, all in one save or none.
+     *
+     * The lead must still exist and still be in group @p leadGroupKey (site_group_key(), as the caller read it). Each of
+     * @p sites is what an import gives per site: {freqMhz, decodeFlag, trunking, chanCsvPath, groupCsvPath, rrSid,
+     * rrSiteId, siteName, siteLat, siteLon, hasSitePos, place}; any other key is ignored. Every rrSid must be the
+     * lead's, every rrSiteId positive, distinct and not already in the group.
+     *
+     * A new row takes from the lead its receiver and tuner (sourceType, host, port, filePath, rtlSerial, airspy, gainDb,
+     * ppm, hangtime, bandwidthKhz, biasTee), extraArgs, rememberTalkgroups, its key list, key type, force key and
+     * decryption profile, its band plan and radio alias list, and its private key by addAll()'s retained-key rule (the
+     * lead is the key source only when it holds one). Never its uid, name, avoid, last heard, DMR Tier III channels or
+     * radioSettings (those belong to the site they were set on). From its site: the name "<group title> — <siteName>"
+     * (site_group_title() of the lead), the frequency, decode flag, trunking, channel map, talkgroup list,
+     * RadioReference ids, site name, position and place. Every row must pass the start check (setSavedRowCheck())
+     * before anything is saved, then all are appended as addAll() appends them.
+     *
+     * @return {ok: true, first: <first new row>, count: <rows added>}, or {ok: false, error, message, site}: error
+     *         "lead-changed" (the lead is gone or no longer in @p leadGroupKey), "invalid-site" (no sites, a site that is
+     *         no map, a site id that is not positive or repeats, or a site of another system), "already-saved" (a site
+     *         already in the group), "start-refused" (a row the start check refuses) or "not-saved" (the save failed);
+     *         message the sentence to show and site the site it names, empty when none. Nothing is saved then.
+     */
+    Q_INVOKABLE QVariantMap addSitesLike(const QString& leadUid, const QString& leadGroupKey,
+                                         const QVariantList& sites);
+
     /**
      * @brief Replace one system's fields. Unknown keys are ignored. Persists first; false leaves the row as it was.
      *
@@ -282,6 +316,11 @@ class SavedSystemsModel : public QAbstractListModel {
     /** @brief The rows of @p row's site group (groupKey()), in row order; empty for a row in no group. nearestRow()
      *         and siteCount() read the same group. */
     Q_INVOKABLE QVariantList siblingRows(int row) const;
+    /** @brief Row @p row's site group key (groupKey()) for QML; empty out of range or for a row in no group. */
+    Q_INVOKABLE QString siteGroupKey(int row) const;
+    /** @brief The title of row @p row's site group: site_group_title() of the group's lead, its first row in row order
+     *         (siblingRows()); empty out of range or for a row in no group. */
+    Q_INVOKABLE QString siteGroupTitle(int row) const;
     /** @brief The rows whose groupKey() is @p key, in row order; empty for an empty key. */
     QVariantList groupRows(const QString& key) const;
     /** @brief Whether GPS roaming (#786) may start row @p row, read from its own fields (site_roamable()); false out of
@@ -474,6 +513,12 @@ class SavedSystemsModel : public QAbstractListModel {
     bool newRow(const QVariant& system, int keySource, Row* row) const;
     /** Adopt @p added's replay copies, save the rows with it appended, insert it as one range: its first row or -1. */
     int appendRows(const QList<Row>& added);
+    /** addSitesLike()'s check of row @p lead (-1: gone) against @p expectedKey and of the ids of @p sites: its refusal,
+     *  empty when the sites can be built. */
+    QVariantMap addSitesRefusal(int lead, const QString& expectedKey, const QVariantList& sites) const;
+    /** addSitesLike()'s rows, one per site, built from row @p lead and passed by the start check; false with
+     *  @p refusal set when one cannot be. */
+    bool buildSitesLike(int lead, const QVariantList& sites, QList<Row>* added, QVariantMap* refusal) const;
     /** Keep @p previous's names and links for the same ids in @p row's place, then run the place-name fill on it when
      *  its ids differ from @p previous's or it still lacks a name. */
     void fillPlaceNames(Row& row, const QVariantMap& previous) const;
@@ -495,6 +540,7 @@ class SavedSystemsModel : public QAbstractListModel {
     QList<Row> m_rows;
     QPointer<ReplayStore> m_replays;
     PlaceNameFill m_placeNames;
+    SavedRowCheck m_savedRowCheck;
     bool m_storeLoaded = true;
     /* The one real clock, in ms since the Unix epoch, that touch() stamps lastHeard from and realtimeNowMs() ages it
        against. */

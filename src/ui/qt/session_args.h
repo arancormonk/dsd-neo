@@ -434,6 +434,15 @@ bool session_args_app_receiver_overridden(const QVariantMap& map);
  */
 SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
                                               QString* message = nullptr);
+/**
+ * @brief Why saved system @p system would not start as it is saved, or empty when it would (issue #962, B6): the whole
+ * build (session_args_build()) on its own receiver. The app receiver of @p prefs, which a start puts in place of a
+ * radio's, is no part of what is saved, so it is left out (and a map marked "appReceiver" is read as its own fields);
+ * every other app-wide default of @p prefs applies. @p system carries its key and profile resolved as a start resolves
+ * them (SessionArgsBuilder::savedRowError() does that). The sentence is the start's own: session_args_error_text(),
+ * or a refusal's own sentence where the build gives one (AirspyFrequency).
+ */
+QString session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs);
 /** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
  *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
@@ -549,6 +558,15 @@ class SessionArgsBuilder : public QObject {
      * bandwidthChoices, as the start result carries them.
      */
     Q_INVOKABLE QVariantMap preflightError(const QVariantMap& map) const;
+    /**
+     * @brief Why @p system, a row about to be saved, would not start as saved, or empty when it would (issue #962,
+     * B6): session_args_saved_row_error() with the live prefs, on the row's own receiver, its key and decryption
+     * profile resolved as a start resolves them. A map without "encKeyValue" takes the private key of saved system
+     * @p keySourceUid when one is named (the retained key addAll() copies from that row), else of its own "uid". Only
+     * the refusal's sentence comes back, never key material. The wizard checks each merged row of a per-site batch with
+     * it before addAll(); SavedSystemsModel::addSitesLike() checks each row it builds through it.
+     */
+    Q_INVOKABLE QString savedRowError(const QVariantMap& system, const QString& keySourceUid = QString()) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */
@@ -610,6 +628,9 @@ class SessionArgsBuilder : public QObject {
   private:
     /* @p prefs: the operation's one snapshot, its recording folder set by the caller. */
     QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const;
+    /* @p input with its private key (when it carries no "encKeyValue": saved system @p keySourceUid's, else its own
+       uid's) and its decryption profile's configuration; false, with @p error set, when the profile cannot be read. */
+    bool resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error) const;
     /* @p system with the app receiver of @p prefs applied and, for a Signal search, its ranges. */
     QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
     /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight

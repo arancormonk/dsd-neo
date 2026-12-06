@@ -58,6 +58,7 @@ Item {
     SignalSpy { id: played; target: home; signalName: "playSystem" }
     SignalSpy { id: accountOpened; target: home; signalName: "openRadioReferenceAccount" }
     SignalSpy { id: sitesChosen; target: home; signalName: "chooseSites" }
+    SignalSpy { id: sitesAdded; target: home; signalName: "addSites" }
 
     TestCase {
         name: "HomeSystemsSearchSort"
@@ -612,6 +613,46 @@ Item {
         // screen. When the update ends, the open menu's Update enables in place and runs.
         // Without RadioReference in this build neither the place notice (line and action) nor the card menu's
         // Update is offered.
+        // #962: a trunked RadioReference card's menu offers Add sites, which asks Main for the import on that card;
+        // a manual card, a card whose first site does not trunk, and a build without RadioReference get none. It is
+        // disabled while an update runs.
+        function test_add_sites_in_the_card_menu() {
+            site("County", 1, undefined, undefined, {trunking: true});
+            add("Manual", {trunking: true});
+            site("Repeater", 2, undefined, undefined, {trunking: false});
+            settle();
+            sitesAdded.clear();
+            var menu = item("savedSystemManageSheet");
+            var county = entryTitled("County");
+            home.manageCard(county.leadUid, "County", county.rrLinked);
+            tryCompare(menu, "visible", true);
+            var addSites = item("addSitesSavedSystemButton", menu);
+            compare(addSites.text, "Add sites…");
+            verify(addSites.enabled);
+            tap(addSites);
+            tryCompare(menu, "visible", false);
+            compare(sitesAdded.count, 1);
+            compare(sitesAdded.signalArguments[0][0], savedSystems.rowForUid(county.leadUid));
+            for (var title of ["Manual", "Repeater"]) {
+                home.manageCard(entryTitled(title).leadUid, title, entryTitled(title).rrLinked);
+                tryCompare(menu, "visible", true);
+                compare(findChild(menu, "addSitesSavedSystemButton"), null, "no Add sites for " + title);
+                menu.visible = false;
+            }
+            verify(rrPlaces.updateFromRadioReference(["elsewhere"]), "an update runs");
+            home.manageCard(county.leadUid, "County", county.rrLinked);
+            tryCompare(menu, "visible", true);
+            verify(!item("addSitesSavedSystemButton", menu).enabled, "disabled while an update runs");
+            menu.visible = false;
+            testContext.finishRrPlacesUpdate(1, 0);
+            testContext.setRadioReference("available", false);
+            home.manageCard(county.leadUid, "County", county.rrLinked);
+            tryCompare(menu, "visible", true);
+            compare(findChild(menu, "addSitesSavedSystemButton"), null, "none without RadioReference");
+            menu.visible = false;
+            testContext.setRadioReference("available", true);
+        }
+
         function test_update_hidden_without_radioreference() {
             site("County", 1);
             settle();
@@ -1021,6 +1062,24 @@ Item {
             settle();
             wait(20);
             compare(line.detail, "Showing names until a location arrives");
+        }
+
+        // #962 (B10): a trunked system whose RadioReference identity is only on its library file is told to import
+        // the site again; a refresh rewrites the file and cannot give the saved system a site.
+        function test_ungrouped_rr_row_is_told_to_import_again() {
+            var csv = testContext.writeFixtureCsv("legacy-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var file = importedFiles.importGeneratedFile(csv, "Legacy group.csv", "group",
+                                                         {origin: "radioreference", rrSid: 7002, rrSiteIds: "81", rrKind: "group", rrEncryptionPolicy: 1});
+            verify(file.ok, "the fixture did not import");
+            try {
+                add("Legacy", {trunking: true, groupCsvPath: file.path});
+                settle();
+                var hint = findChild(entryTitled("Legacy"), "savedSystemRefreshHint");
+                verify(hint !== null && hint.visible, "the hint is shown");
+                compare(hint.text, "Import this site again from RadioReference to enable site grouping");
+            } finally {
+                importedFiles.remove(importedFiles.rowForPath(file.path));
+            }
         }
 
         // a11y2 A: with a screen reader the rows are positional, and a part one card has and the row's next card

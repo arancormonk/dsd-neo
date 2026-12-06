@@ -176,11 +176,15 @@ ImportService::journalPath() {
 
 bool
 ImportService::publish(const QString& staged, const QDir& dir, const QString& name, const QSet<QString>& reserved,
-                       QString* published) {
+                       QString* published, bool journal) {
     QSet<QString> skipped = reserved;
     for (int attempt = 0; attempt < kPublishAttempts; attempt++) {
         const QString destination = unique_import_destination(dir, name, skipped);
         if (destination.isEmpty()) {
+            break;
+        }
+        const QString claimed = QDir::cleanPath(QFileInfo(destination).absoluteFilePath());
+        if (journal && !journalAdd({claimed})) {
             break;
         }
         int sourceLeft = 0;
@@ -188,7 +192,11 @@ ImportService::publish(const QString& staged, const QDir& dir, const QString& na
             *published = destination;
             return true;
         }
-        if (errno != EEXIST) {
+        const int moveError = errno;
+        if (journal) {
+            (void)journalRemove({claimed});
+        }
+        if (moveError != EEXIST) {
             break;
         }
         skipped.insert(dir.absoluteFilePath(QFileInfo(destination).fileName()));

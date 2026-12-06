@@ -17,12 +17,12 @@
 #include <QByteArray>
 #include <QChar>
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QLatin1String>
@@ -45,12 +45,20 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/radioreference.h>
+#include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <qqml.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <system_error>
 #include <utility>
 #include "../test_support/qt_test_paths.h"
 
@@ -62,6 +70,7 @@
 #include "qml_gc_policy.h"
 #include "radio_reference_model.h"
 #include "teardown_trace_capture.h"
+#include "text_order.h"
 
 #ifndef DSD_NEO_TEST_RR_FIXTURE_DIR
 #error "DSD_NEO_TEST_RR_FIXTURE_DIR must be defined by the build"
@@ -162,6 +171,45 @@ struct Fake {
     QByteArray replaceTo;
     /* More rewrites of the same kind, each applied after the one above. */
     QList<QPair<QByteArray, QByteArray>> replacements;
+    /* While held, every transfer waits on the client's worker before it is served, so a case can act between a
+     * request and its reply while the event loop runs (the waiting transfers count in `waiting`). */
+    std::mutex gate;
+    std::condition_variable gateChanged;
+    bool held = false;
+    int waiting = 0;
+};
+
+/* Hold every transfer of @p fake until release() (or the end of the scope). */
+class HeldTransfers {
+  public:
+    explicit HeldTransfers(Fake& fake) : m_fake(fake) {
+        const std::lock_guard<std::mutex> lock(m_fake.gate);
+        m_fake.held = true;
+    }
+
+    ~HeldTransfers() { release(); }
+
+    HeldTransfers(const HeldTransfers&) = delete;
+    HeldTransfers& operator=(const HeldTransfers&) = delete;
+
+    void
+    release() {
+        {
+            const std::lock_guard<std::mutex> lock(m_fake.gate);
+            m_fake.held = false;
+        }
+        m_fake.gateChanged.notify_all();
+    }
+
+    /* Whether a transfer is waiting at the gate (up to five seconds for one to get there). */
+    bool
+    waitForTransfer() {
+        std::unique_lock<std::mutex> lock(m_fake.gate);
+        return m_fake.gateChanged.wait_for(lock, std::chrono::seconds(5), [this]() { return m_fake.waiting > 0; });
+    }
+
+  private:
+    Fake& m_fake;
 };
 
 QByteArray
@@ -273,6 +321,13 @@ int
 fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
     auto* fake = static_cast<Fake*>(ctx);
     DSD_MEMSET(resp, 0, sizeof(*resp));
+    {
+        std::unique_lock<std::mutex> lock(fake->gate);
+        fake->waiting++;
+        fake->gateChanged.notify_all();
+        fake->gateChanged.wait(lock, [fake]() { return !fake->held; });
+        fake->waiting--;
+    }
     fake->calls++;
     fake->lastRequest = QByteArray(req->body, static_cast<int>(req->body_len));
     if (fake->failWith != DSD_RR_OK) {
@@ -663,25 +718,29 @@ test_conventional_system(void) {
     expect("shared repeater frequencies are reported", warned(uncapped, QStringLiteral("share a frequency")));
 }
 
+/** @brief The library rows of @p kind ("chan" or "group"). */
+int
+library_rows_of(const dsd_qt::ImportedFilesModel& library, const QString& kind) {
+    int count = 0;
+    for (int i = 0; i < library.rowCount(); ++i) {
+        count += library.get(i).value(QStringLiteral("type")).toString() == kind ? 1 : 0;
+    }
+    return count;
+}
+
 void
 test_per_site_import() {
     Harness h;
     h.model.loadSystem(6673);
     pump(h.model);
+    const int groupsBefore = library_rows_of(h.library, "group");
+    const int chansBefore = library_rows_of(h.library, "chan");
     const auto plan = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
     expect("multi site plan valid", plan.value("ok").toBool());
-    const auto result = h.model.performImport(plan, "SARA", -1);
+    expect("multi site plan is a batch", plan.value("batch").toBool());
+    const auto result = h.model.performImport(plan, "Test System", -1);
     const auto rows = result.value("rows").toList();
     expect("multi site import succeeds", result.value("ok").toBool());
-    const int beforeRollback = h.library.rowCount();
-    auto broken = plan;
-    auto plans = broken.value("plans").toList();
-    if (plans.size() > 1) {
-        plans[1] = QVariantMap{{"ok", false}};
-        broken.insert("plans", plans);
-        expect("batch failure reported", !h.model.performImport(broken, "Failed batch", -1).value("ok").toBool());
-        expect_int("batch failure retires adopted files", h.library.rowCount(), beforeRollback);
-    }
     expect("invalid batch selection rejected",
            !h.model.buildImportPlan({-1, 0}, {{"eachSite", true}}).value("ok").toBool());
     expect_int("multi site import returns N rows", rows.size(), 2);
@@ -695,8 +754,202 @@ test_per_site_import() {
         expect("second site has position", rows[1].toMap().value("hasSitePos").toBool());
         const auto sentinel = h.model.buildImportPlan({h.model.sites().size() - 1}, {});
         expect("sentinel site lacks position", !sentinel.value("hasSitePos").toBool());
-        expect("site-specific files", rows[0].toMap().value("chanCsvPath") != rows[1].toMap().value("chanCsvPath"));
+        expect("site-specific channel maps",
+               rows[0].toMap().value("chanCsvPath") != rows[1].toMap().value("chanCsvPath"));
+        /* #962: the talkgroups are the system's, so the batch shares one list. */
+        expect("one shared talkgroup list",
+               !rows[0].toMap().value("groupCsvPath").toString().isEmpty()
+                   && rows[0].toMap().value("groupCsvPath") == rows[1].toMap().value("groupCsvPath"));
+        expect_str("batch row named after its site", rows[1].toMap().value("name").toString(),
+                   QStringLiteral("Test System — ") + rows[1].toMap().value("siteName").toString());
     }
+    expect_int("one group file in the library", library_rows_of(h.library, "group") - groupsBefore, 1);
+    expect_int("a channel map per site", library_rows_of(h.library, "chan") - chansBefore, 2);
+    expect_int("adopted paths name every file", result.value("adoptedPaths").toList().size(), 3);
+    const auto group = h.library.get(h.library.rowForPath(rows.value(0).toMap().value("groupCsvPath").toString()));
+    expect_str("the shared list records every site of the batch", group.value("rrSiteIds").toString(),
+               QStringLiteral("%1,%2")
+                   .arg(rows.value(0).toMap().value("rrSiteId").toInt())
+                   .arg(rows.value(1).toMap().value("rrSiteId").toInt()));
+}
+
+/* #962: a batch preview hands QML no CSV text, and the talkgroup list is generated once whatever the site count. */
+void
+test_batch_preview_is_compact() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    QVariantList all;
+    for (int i = 0; i < h.model.sites().size() - 1; ++i) {
+        all.append(i);
+    }
+    const auto plan = h.model.buildImportPlan(all, {{"eachSite", true}});
+    expect("all-sites batch valid", plan.value("ok").toBool());
+    expect("no channel map text in the preview", !plan.contains("chanCsvText"));
+    expect("no talkgroup text in the preview", !plan.contains("groupCsvText"));
+    expect("no per-site plans in the preview", !plan.contains("plans"));
+    const auto sites = plan.value("sites").toList();
+    expect_int("a line per site", sites.size(), all.size());
+    expect_int("site count", plan.value("siteCount").toInt(), all.size());
+    expect("a generated talkgroup list", plan.value("groupGenerated").toBool());
+    expect_int("channel maps counted", plan.value("chanMapCount").toInt(), all.size());
+    bool texts = false;
+    for (const auto& site : sites) {
+        texts = texts || site.toMap().contains("chanCsvText") || site.toMap().contains("groupCsvText");
+    }
+    expect("site lines carry no CSV text", !texts);
+    int simulcast = 0;
+    for (const auto& site : sites) {
+        simulcast += site.toMap().value("simulcast").toBool() ? 1 : 0;
+    }
+    expect_int("simulcast sites counted", plan.value("simulcastCount").toInt(), simulcast);
+    expect_int("site ids on the picker rows", h.model.sites().value(0).toMap().value("siteId").toInt(),
+               h.model.buildImportPlan({0}, {}).value("rrSiteId").toInt());
+}
+
+/* #962: only the latest preview imports; an older token names texts that are gone. */
+void
+test_batch_stale_token_refused() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const auto older = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    const auto newer = h.model.buildImportPlan({0, 2}, {{"eachSite", true}});
+    const int before = h.library.rowCount();
+    const auto stale = h.model.performImport(older, "Test System", -1);
+    expect("an older batch preview is refused", !stale.value("ok").toBool());
+    expect_str("as stale state", stale.value("error").toString(), QStringLiteral("state"));
+    expect_int("nothing adopted for a stale preview", h.library.rowCount(), before);
+    expect("the current preview imports", h.model.performImport(newer, "Test System", -1).value("ok").toBool());
+
+    // A newer preview of one site retires the batch too.
+    const auto batch = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    (void)h.model.buildImportPlan({0}, {});
+    const int library = h.library.rowCount();
+    expect("a batch preview older than a single-site one is refused",
+           !h.model.performImport(batch, "Test System", -1).value("ok").toBool() && h.library.rowCount() == library);
+}
+
+/* #962 Add sites: a batch that reuses a saved list generates and adopts no talkgroup file. */
+void
+test_batch_reuses_a_saved_list() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const auto first = h.model.performImport(h.model.buildImportPlan({0}, {}), "Test System", -1);
+    const QString saved = first.value("groupCsvPath").toString();
+    expect("the card's list exists", !saved.isEmpty());
+    const int groups = library_rows_of(h.library, "group");
+    const int chans = library_rows_of(h.library, "chan");
+    const auto plan = h.model.buildImportPlan({1, 2}, {{"eachSite", true}, {"reuseGroupPath", saved}});
+    expect("reuse plan valid", plan.value("ok").toBool());
+    expect("reuse is said", plan.value("groupReused").toBool() && !plan.value("groupGenerated").toBool());
+    const auto result = h.model.performImport(plan, "Test System", -1);
+    const auto rows = result.value("rows").toList();
+    expect("reuse import succeeds", result.value("ok").toBool() && rows.size() == 2);
+    for (const auto& row : rows) {
+        expect_str("each new site uses the saved list", row.toMap().value("groupCsvPath").toString(), saved);
+    }
+    expect_int("no new group file", library_rows_of(h.library, "group"), groups);
+    expect("the reused list is never an adopted path", !result.value("adoptedPaths").toList().contains(saved));
+    expect("discarding the batch keeps the reused list",
+           h.model.discardImport(result.value("adoptedPaths").toStringList()) && h.library.rowForPath(saved) >= 0);
+    expect_int("discarding took the channel maps back", library_rows_of(h.library, "chan"), chans);
+}
+
+/* The P25 fixture's last site: its description and, from the record's description to its first frequency, the span the
+ * fake can replace to change both (it replaces one span). Read from the fixture, so no tower is named here. */
+struct FixtureSite {
+    QString descr;
+    QByteArray span;
+    QByteArray freq;
+};
+
+FixtureSite
+last_fixture_site() {
+    Harness plain;
+    plain.model.loadSystem(6673);
+    pump(plain.model);
+    FixtureSite site;
+    site.descr = plain.model.sites().value(plain.model.sites().size() - 1).toMap().value("descr").toString();
+    const QByteArray xml = read_fixture(QStringLiteral("trs_sites_p25.xml"));
+    const QByteArray name = ">" + site.descr.toUtf8() + "<";
+    const QByteArray freqTag("<freq xsi:type=\"xsd:decimal\">");
+    const qsizetype from = xml.indexOf(name);
+    const qsizetype freqAt = from >= 0 ? xml.indexOf(freqTag, from) : -1;
+    const qsizetype freqEnd = freqAt >= 0 ? xml.indexOf('<', freqAt + freqTag.size()) : -1;
+    expect("the fixture's last site record", from >= 0 && freqAt > from && freqEnd > freqAt);
+    if (freqEnd > freqAt && freqAt > from) {
+        site.span = xml.mid(from, freqEnd - from);
+        site.freq = xml.mid(freqAt + freqTag.size(), freqEnd - freqAt - freqTag.size());
+    }
+    return site;
+}
+
+/* #962 (D10): a site that cannot be built blocks the batch and is named. */
+void
+test_batch_names_the_blocking_site() {
+    const FixtureSite fixture = last_fixture_site();
+    QByteArray noFreq = fixture.span;
+    noFreq.chop(fixture.freq.size());
+    noFreq += "0";
+
+    Harness h;
+    h.fake.replaceFrom = fixture.span;
+    h.fake.replaceTo = noFreq;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const int last = h.model.sites().size() - 1;
+    const auto plan = h.model.buildImportPlan({0, last}, {{"eachSite", true}});
+    expect("a site with no frequency blocks the batch", !plan.value("ok").toBool());
+    expect_str("the blocking site is named", plan.value("blockedSite").toString(), fixture.descr);
+    expect("its reason is given", !plan.value("blockedReason").toString().isEmpty());
+    expect("a blocked batch is not a question", !plan.value("awaitingSelection").toBool());
+
+    // A site with another site's RadioReference id cannot be saved as a site of its own: the batch names it before
+    // any file is written.
+    const QVariantList sites = h.model.sites();
+    const QByteArray idTag("<siteId xsi:type=\"xsd:int\">");
+    Harness twin;
+    twin.fake.replaceFrom = idTag + QByteArray::number(sites.value(1).toMap().value("siteId").toInt()) + "<";
+    twin.fake.replaceTo = idTag + QByteArray::number(sites.value(0).toMap().value("siteId").toInt()) + "<";
+    twin.model.loadSystem(6673);
+    pump(twin.model);
+    const auto twins = twin.model.buildImportPlan({0, 1}, {{"eachSite", true}});
+    expect("a site with another's id blocks the batch", !twins.value("ok").toBool());
+    expect_str("and is named", twins.value("blockedSite").toString(), sites.value(1).toMap().value("descr").toString());
+    expect("its reason is given and it is no question",
+           !twins.value("blockedReason").toString().isEmpty() && !twins.value("awaitingSelection").toBool());
+
+    // A site RadioReference gives no description is named by its number.
+    QByteArray noNameNoFreq = noFreq;
+    noNameNoFreq.replace(">" + fixture.descr.toUtf8() + "<", "><");
+    Harness unnamed;
+    unnamed.fake.replaceFrom = fixture.span;
+    unnamed.fake.replaceTo = noNameNoFreq;
+    unnamed.model.loadSystem(6673);
+    pump(unnamed.model);
+    const QString number = unnamed.model.sites().value(last).toMap().value("siteNumber").toString();
+    const auto noName = unnamed.model.buildImportPlan({0, last}, {{"eachSite", true}});
+    expect_str("a site with no description is named by its number", noName.value("blockedSite").toString(),
+               QStringLiteral("Site ") + number);
+    expect("its reason is given and it is no question",
+           !noName.value("blockedReason").toString().isEmpty() && !noName.value("awaitingSelection").toBool());
+
+    // One with a frequency is imported under that name too: the rows and files take what the review showed.
+    Harness labelled;
+    labelled.fake.replaceFrom = ">" + fixture.descr.toUtf8() + "<";
+    labelled.fake.replaceTo = QByteArrayLiteral("><");
+    labelled.model.loadSystem(6673);
+    pump(labelled.model);
+    const auto named = labelled.model.performImport(labelled.model.buildImportPlan({0, last}, {{"eachSite", true}}),
+                                                    "Test System", -1);
+    const QString label = QStringLiteral("Site ") + number;
+    expect_str("an unnamed site's row is named by its number",
+               named.value("rows").toList().value(1).toMap().value("name").toString(),
+               QStringLiteral("Test System — ") + label);
+    expect_str("and its site name too", named.value("rows").toList().value(1).toMap().value("siteName").toString(),
+               label);
 }
 
 void
@@ -744,12 +997,11 @@ test_mixed_simulcast_qml_plan() {
     if (!screen) {
         return;
     }
-    screen->setProperty("eachSite", true);
     for (const QVariantList& selection : {QVariantList{ordinary, simulcast}, QVariantList{simulcast, ordinary}}) {
         screen->setProperty("selectedSites", selection);
         QMetaObject::invokeMethod(screen.get(), "refreshPlan");
         const auto plan = screen->property("plan").toMap();
-        const auto plans = plan.value("plans").toList();
+        const auto plans = plan.value("sites").toList();
         expect("mixed per-site QML plan valid", plan.value("ok").toBool() && plans.size() == 2);
         for (int i = 0; i < plans.size(); ++i) {
             const auto flag = plans[i].toMap().value("decodeFlag").toString();
@@ -758,6 +1010,122 @@ test_mixed_simulcast_qml_plan() {
                    flag.contains("-mq") == expected && flag.contains("-ft") != expected);
         }
     }
+}
+
+/* #962 (D1, D10): the production screen over the live model. Select all picks every site, the batch preview counts
+ * its files and the simulcast sites, and the simulcast choice forces every site or follows each record again. */
+void
+test_batch_screen_with_live_model() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty("radioReference", &h.model);
+    engine.rootContext()->setContextProperty("prefs", &h.prefs);
+    engine.rootContext()->setContextProperty("decoderHost", &h.host);
+    dsd_qt::TextOrder textOrder;
+    engine.rootContext()->setContextProperty("textOrder", &textOrder);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
+    std::unique_ptr<QObject> screen(component.create());
+    expect("batch: production screen loads", screen != nullptr);
+    if (!screen) {
+        return;
+    }
+    const int sites = h.model.sites().size();
+    QMetaObject::invokeMethod(screen.get(), "selectShown");
+    auto plan = screen->property("plan").toMap();
+    expect("batch: Select all picks every site", screen->property("selectedSites").toList().size() == sites);
+    expect("batch: one system per site", screen->property("eachSite").toBool() && plan.value("batch").toBool());
+    expect_int("batch: every site in the preview", plan.value("siteCount").toInt(), sites);
+    QObject* choice = screen->findChild<QObject*>(QStringLiteral("radioReferenceSimulcastChoice"));
+    QObject* toggle = screen->findChild<QObject*>(QStringLiteral("radioReferenceSimulcastRow"));
+    expect("batch: the simulcast choice replaces the toggle", choice != nullptr && toggle != nullptr
+                                                                  && choice->property("visible").toBool()
+                                                                  && !toggle->property("visible").toBool());
+    if (choice != nullptr) {
+        expect_str("batch: follows each record", choice->property("title").toString(),
+                   QStringLiteral("Follow each site's record"));
+        expect("batch: the simulcast sites are counted",
+               choice->property("subtitle")
+                   .toString()
+                   .startsWith(QString::number(plan.value("simulcastCount").toInt()) + QStringLiteral(" of ")));
+    }
+    auto flagsWith = [&](const char* flag) {
+        int count = 0;
+        for (const auto& site : screen->property("plan").toMap().value("sites").toList()) {
+            count += site.toMap().value("decodeFlag").toString().contains(QLatin1String(flag)) ? 1 : 0;
+        }
+        return count;
+    };
+    const int recordSimulcast = plan.value("simulcastCount").toInt();
+    expect("batch: the fixture mixes simulcast and standard sites", recordSimulcast > 0 && recordSimulcast < sites);
+    expect_int("batch: each site follows its record", flagsWith("-mq"), recordSimulcast);
+    screen->setProperty("simulcastOverride", 1);
+    expect_int("batch: simulcast at every site", flagsWith("-mq"), sites);
+    screen->setProperty("simulcastOverride", 0);
+    expect_int("batch: standard P25 at every site", flagsWith("-mq"), 0);
+    screen->setProperty("simulcastOverride", -1);
+    expect_int("batch: back to each record", flagsWith("-mq"), recordSimulcast);
+    QVariant files;
+    QMetaObject::invokeMethod(screen.get(), "batchFilesText", Q_RETURN_ARG(QVariant, files), Q_ARG(QVariant, false));
+    expect_str("batch: the files are counted", files.toString(),
+               QStringLiteral("Generates: %1 channel maps · 1 talkgroup list for every site").arg(sites));
+    QVariant review;
+    QMetaObject::invokeMethod(screen.get(), "reviewText", Q_RETURN_ARG(QVariant, review));
+    expect("batch: the review says what is saved",
+           review.toString().endsWith(QStringLiteral("Saves %1 systems on one card.").arg(sites)));
+    QMetaObject::invokeMethod(screen.get(), "clearSelection");
+    expect("batch: Clear empties the selection", screen->property("selectedSites").toList().isEmpty());
+
+    // Add sites with every site already on the card: nothing to select and no prompt to select one.
+    QVariantList allIds;
+    for (const auto& site : h.model.sites()) {
+        allIds.append(site.toMap().value("siteId"));
+    }
+    screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
+                                                 {"rrSid", 6673},
+                                                 {"groupKey", "6673|usb"},
+                                                 {"title", "Test System"},
+                                                 {"savedSiteIds", allIds},
+                                                 {"reuseGroupPath", ""},
+                                                 {"reuseName", ""}});
+    QMetaObject::invokeMethod(screen.get(), "refreshPlan");
+    const auto allSaved = screen->property("plan").toMap();
+    expect("batch: every site saved asks for no selection",
+           allSaved.value("blockedReason").toString().isEmpty() && !allSaved.value("ok").toBool());
+}
+
+/* #962 Add sites on a system with one site not yet on the card: the screen ticks it as the system loads and the preview
+ * of that site is ready to review at once. */
+void
+test_add_sites_lone_site_preview() {
+    Harness h;
+    qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty("radioReference", &h.model);
+    engine.rootContext()->setContextProperty("prefs", &h.prefs);
+    engine.rootContext()->setContextProperty("decoderHost", &h.host);
+    dsd_qt::TextOrder textOrder;
+    engine.rootContext()->setContextProperty("textOrder", &textOrder);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
+    std::unique_ptr<QObject> screen(component.create());
+    expect("lone: production screen loads", screen != nullptr);
+    if (!screen) {
+        return;
+    }
+    screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
+                                                 {"rrSid", 12574},
+                                                 {"groupKey", "12574|usb"},
+                                                 {"title", "Cap+"},
+                                                 {"savedSiteIds", QVariantList{999999}},
+                                                 {"reuseGroupPath", ""},
+                                                 {"reuseName", ""}});
+    h.model.loadSystem(12574);
+    pump(h.model);
+    expect_int("lone: the one site is ticked", screen->property("selectedSites").toList().size(), 1);
+    const auto plan = screen->property("plan").toMap();
+    expect("lone: its preview is ready", plan.value("ok").toBool() && plan.value("batch").toBool());
 }
 
 /** @brief The ids of a place list (`states` by stid, `counties` by ctid), in order. */
@@ -788,21 +1156,18 @@ test_per_site_import_carries_its_place() {
     h.model.loadSystem(6673);
     pump(h.model);
     const QVariantMap plan = h.model.buildImportPlan({0, 1}, {{"eachSite", true}});
-    const QVariantList plans = plan.value("plans").toList();
-    expect_int("place: two per-site plans", plans.size(), 2);
-    if (plans.size() != 2) {
-        return;
-    }
-    const QVariantMap johnson = plans[0].toMap().value("place").toMap();
+    expect_int("place: two sites in the batch", plan.value("sites").toList().size(), 2);
+    const QVariantMap johnson = h.model.buildImportPlan({0}, {}).value("place").toMap();
     expect("place: Johnson county only", place_ids(johnson, "counties", "ctid") == QList<int>{836});
     expect("place: SARA's three states are candidates", place_candidates(johnson) == (QList<int>{19, 17, 46}));
     expect("place: no state before the county is linked", place_ids(johnson, "states", "stid").isEmpty());
     expect("place: no county name yet",
            !johnson.value("counties").toList().value(0).toMap().contains(QStringLiteral("name")));
     expect("place: the Linn site has its own county",
-           place_ids(plans[1].toMap().value("place").toMap(), "counties", "ctid") == QList<int>{841});
+           place_ids(h.model.buildImportPlan({1}, {}).value("place").toMap(), "counties", "ctid") == QList<int>{841});
 
-    const QVariantMap result = h.model.performImport(plan, "SARA", -1);
+    const QVariantMap result =
+        h.model.performImport(h.model.buildImportPlan({0, 1}, {{"eachSite", true}}), "Test System", -1);
     const QVariantList rows = result.value("rows").toList();
     expect_int("place: batch rows", rows.size(), 2);
     if (rows.size() == 2) {
@@ -971,7 +1336,7 @@ test_refresh_replaces_a_row_in_place(void) {
                QStringLiteral("42099,42100"));
 
     expect("import ok",
-           h.model.performImport(plan, QStringLiteral("Linn County REC"), -1).value(QStringLiteral("ok")).toBool());
+           h.model.performImport(plan, QStringLiteral("Test System"), -1).value(QStringLiteral("ok")).toBool());
 
     const int chanRow = row_of_type(h.library, QStringLiteral("chan"));
     expect("a channel map row exists", chanRow >= 0);
@@ -1056,7 +1421,7 @@ test_refresh_survives_a_row_removed_mid_flight(void) {
     const QVariantMap plan = h.model.buildImportPlan(QVariantList{0, 1}, QVariantMap());
     expect("a plan built", plan.value(QStringLiteral("ok")).toBool());
     expect("import ok",
-           h.model.performImport(plan, QStringLiteral("Linn County REC"), -1).value(QStringLiteral("ok")).toBool());
+           h.model.performImport(plan, QStringLiteral("Test System"), -1).value(QStringLiteral("ok")).toBool());
 
     const int chanRow = row_of_type(h.library, QStringLiteral("chan"));
     const int groupRow = row_of_type(h.library, QStringLiteral("group"));
@@ -1096,6 +1461,143 @@ test_refresh_survives_a_row_removed_mid_flight(void) {
     pump(h.model);
     expect("a refresh of a removed row reports failure", !finished.value(QStringLiteral("ok")).toBool());
     expect_int("nothing was written back", h.library.rowCount(), 0);
+}
+
+bool
+write_bytes(const QString& path, const QByteArray& bytes) {
+    FILE* file = dsd_fopen_private(path.toUtf8().constData(), "wb");
+    if (file == nullptr) {
+        return false;
+    }
+    const bool written =
+        fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), file) == static_cast<size_t>(bytes.size());
+    return (fclose(file) == 0) && written;
+}
+
+/* Update library row @p path from the picked file @p source (Update from file), and wait for its answer. */
+QVariantMap
+update_from_file(dsd_qt::ImportedFilesModel& library, const QString& path, const QString& source) {
+    QVariantMap answer;
+    int want = -1;
+    bool answered = false;
+    const QMetaObject::Connection connection = QObject::connect(&library, &dsd_qt::ImportedFilesModel::importFinished,
+                                                                &library, [&](int id, const QVariantMap& result) {
+                                                                    if (id == want) {
+                                                                        answer = result;
+                                                                        answered = true;
+                                                                    }
+                                                                });
+    const QString type = library.get(library.rowForPath(path)).value(QStringLiteral("type")).toString();
+    want = library.beginImport(QUrl::fromLocalFile(source).toString(), QFileInfo(source).fileName(), type,
+                               QVariantMap(), path);
+    QElapsedTimer timer;
+    timer.start();
+    while (!answered && timer.elapsed() < 15000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    QObject::disconnect(connection);
+    expect("the update from a file answered", answered);
+    return answer;
+}
+
+/**
+ * @brief A refresh installs nothing over a file that changed while it fetched.
+ *
+ * The library stays usable for the whole fetch: the row can be updated from a file, removed and its name taken by
+ * another import, or its file rewritten by a running session's talkgroup edit. Each is the newer file, so the refresh
+ * reports that it left the file alone and changes nothing (the screen then sends no reload).
+ */
+void
+test_refresh_leaves_a_changed_file_alone(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+
+    Harness h;
+    h.model.loadSystem(12244);
+    pump(h.model);
+    const QVariantMap plan = h.model.buildImportPlan(QVariantList{0, 1}, QVariantMap());
+    QTemporaryDir fixtures;
+    const QString pickedGroup = fixtures.filePath(QStringLiteral("picked-group.csv"));
+    const QString pickedChan = fixtures.filePath(QStringLiteral("picked-chan.csv"));
+    const QByteArray groupBytes("DEC,Mode,Name\n7001,A,Picked\n");
+    const QByteArray chanBytes("channel,frequency\n1,851012500\n");
+    expect("changed: fixtures", write_bytes(pickedGroup, groupBytes) && write_bytes(pickedChan, chanBytes));
+
+    QVariantMap finished;
+    int finishes = 0;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&](int, const QVariantMap& result) {
+                         finished = result;
+                         finishes++;
+                     });
+    /* A fresh import's stored path of @p type, refreshed with @p meanwhile run between the request and its reply. */
+    const auto refreshAround = [&](const QString& type, const std::function<void(const QString&)>& meanwhile) {
+        expect("changed: import ok",
+               h.model.performImport(plan, QStringLiteral("Test System"), -1).value(QStringLiteral("ok")).toBool());
+        QString path;
+        for (int row = h.library.rowCount() - 1; row >= 0 && path.isEmpty(); row--) {
+            if (h.library.get(row).value(QStringLiteral("type")).toString() == type) {
+                path = h.library.get(row).value(QStringLiteral("path")).toString();
+            }
+        }
+        finishes = 0;
+        HeldTransfers held(h.fake);
+        expect("changed: the refresh starts", h.model.refreshRow(h.library.rowForPath(path)));
+        meanwhile(path);
+        held.release();
+        pump(h.model);
+        expect_int("changed: one answer", finishes, 1);
+        expect("changed: reported as not refreshed",
+               !finished.value(QStringLiteral("ok")).toBool() && finished.value(QStringLiteral("error")) == "changed");
+        expect_str("changed: the reason", h.model.errorText(),
+                   QStringLiteral("The file changed while it was refreshing, so it was left as it is."));
+        return path;
+    };
+
+    // Update from file while the refresh fetched: the user's bytes stay, and the file stays theirs.
+    const QString updated = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        expect("changed: the update lands", update_from_file(h.library, path, pickedGroup).value("ok").toBool());
+    });
+    expect("changed: the update's bytes stay", read_stored(updated) == groupBytes);
+    expect_str("changed: the update stays the user's",
+               h.library.get(h.library.rowForPath(updated)).value(QStringLiteral("origin")).toString(), QString());
+
+    // Removed, and another file imported under its name.
+    const QString reused = refreshAround(QStringLiteral("chan"), [&](const QString& path) {
+        expect("changed: removed", h.library.remove(h.library.rowForPath(path)));
+        const QVariantMap again = h.library.importGeneratedFile(pickedChan, QFileInfo(path).fileName(),
+                                                                QStringLiteral("chan"), QVariantMap());
+        expect("changed: the name is taken again", again.value(QStringLiteral("path")).toString() == path);
+    });
+    expect("changed: the new file's bytes stay", read_stored(reused) == chanBytes);
+    expect_str("changed: the new file is the user's",
+               h.library.get(h.library.rowForPath(reused)).value(QStringLiteral("origin")).toString(), QString());
+
+    // The running session wrote a talkgroup edit into the list.
+    const QByteArray edited("DEC,Mode,Name\n101,B,Edited by the session\n");
+    const QString written = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        expect("changed: the session writes its list", write_bytes(path, edited));
+    });
+    expect("changed: the session's edit stays", read_stored(written) == edited);
+    expect_str("changed: the list is still from RadioReference",
+               h.library.get(h.library.rowForPath(written)).value(QStringLiteral("origin")).toString(),
+               QStringLiteral("radioreference"));
+
+    // An edit that keeps the size and lands within the filesystem's timestamp resolution: one mode changed in place.
+    const QString kept = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        QByteArray bytes = read_stored(path);
+        const qsizetype mode = bytes.indexOf(",A,");
+        expect("changed: the list has a mode to change", mode >= 0);
+        // The timestamp at the filesystem's own precision, put back exactly.
+        const std::filesystem::path file = QFileInfo(path).filesystemFilePath();
+        std::error_code error;
+        const auto stamp = std::filesystem::last_write_time(file, error);
+        expect("changed: the timestamp is read", !error);
+        bytes[mode + 1] = 'B';
+        expect("changed: rewritten in place", write_bytes(path, bytes));
+        std::filesystem::last_write_time(file, stamp, error);
+        expect("changed: the old timestamp is put back", !error);
+    });
+    expect("changed: the same-size edit stays", read_stored(kept).contains(",B,"));
 }
 
 /**
@@ -1233,6 +1735,125 @@ test_refresh_keeps_a_group_list_when_no_id_is_usable(void) {
                QStringLiteral("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored "
                               "copy was kept."));
     expect("no-id: the stored list is byte-identical", read_stored(path) == before);
+}
+
+/**
+ * @brief A talkgroup list refreshes from the system and its listening policy alone.
+ *
+ * Talkgroups belong to the system, so a list keeps its refresh when every site it was imported with is retired (a
+ * site added later may still use it), and a list that recorded no site refreshes too. A channel map still needs its
+ * own sites. Each list keeps the policy its import was given: the explicit one, or for an older row the partial-
+ * encryption answer it recorded.
+ */
+void
+test_group_refresh_follows_the_system(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    QMap<int, QString> expected;
+    for (const int policy : {1, 2, 3}) {
+        expected.insert(policy, h.model.buildImportPlan(QVariantList{0}, QVariantMap{{"encryptionPolicy", policy}})
+                                    .value(QStringLiteral("groupCsvText"))
+                                    .toString());
+    }
+    expect("system: the policies write different lists", !expected.value(1).isEmpty()
+                                                             && expected.value(1) != expected.value(2)
+                                                             && expected.value(2) != expected.value(3));
+
+    QTemporaryDir fixtures;
+    const QString stale = fixtures.filePath(QStringLiteral("stale-group.csv"));
+    const QString staleMap = fixtures.filePath(QStringLiteral("stale-chan.csv"));
+    const QByteArray mapBytes("channel,frequency\n1,851012500\n");
+    expect("system: fixtures", write_bytes(stale, "DEC,Mode,Name\n1,A,Old\n") && write_bytes(staleMap, mapBytes));
+    /* A row of @p kind from system 6673 that recorded the sites @p siteIds (none listed any more) and @p policy. */
+    const auto adopt = [&](const QString& kind, const QString& siteIds, const QVariantMap& policy) {
+        QVariantMap origin{{"origin", "radioreference"}, {"rrSid", 6673}, {"rrKind", kind}, {"rrSiteIds", siteIds}};
+        origin.insert(policy);
+        const QVariantMap adopted = h.library.importGeneratedFile(
+            kind == QLatin1String("chan") ? staleMap : stale, QStringLiteral("Retired %1.csv").arg(kind), kind, origin);
+        expect("system: adopted", adopted.value(QStringLiteral("ok")).toBool());
+        return adopted.value(QStringLiteral("path")).toString();
+    };
+    QVariantMap finished;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&finished](int, const QVariantMap& result) { finished = result; });
+    const auto refresh = [&](const QString& path) {
+        finished.clear();
+        expect("system: the refresh starts", h.model.refreshRow(h.library.rowForPath(path)));
+        pump(h.model);
+        return finished.value(QStringLiteral("ok")).toBool();
+    };
+
+    const struct {
+        const char* what;
+        QString siteIds;
+        QVariantMap policy;
+        int expect;
+    } lists[] = {
+        {"system: retired sites, policy kept enabled", QStringLiteral("900001,900002"), {{"rrEncryptionPolicy", 1}}, 1},
+        {"system: retired sites, partial encryption excluded",
+         QStringLiteral("900001"),
+         {{"rrEncryptionPolicy", 3}},
+         3},
+        {"system: an older row that kept partly encrypted talkgroups",
+         QStringLiteral("900001"),
+         {{"rrPartialEnc", false}},
+         2},
+        {"system: an older row that blocked them", QStringLiteral("900001"), {{"rrPartialEnc", true}}, 3},
+        {"system: no site recorded", QString(), {{"rrEncryptionPolicy", 2}}, 2},
+    };
+
+    for (const auto& list : lists) {
+        const QString path = adopt(QStringLiteral("group"), list.siteIds, list.policy);
+        expect(list.what, refresh(path) && read_stored(path) == expected.value(list.expect).toUtf8());
+    }
+
+    // A channel map whose sites are all retired keeps its bytes and says why.
+    const QString map = adopt(QStringLiteral("chan"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 3}});
+    expect("system: a retired channel map is not refreshed", !refresh(map) && read_stored(map) == mapBytes);
+    expect_str("system: and says why", h.model.errorText(),
+               QStringLiteral("RadioReference no longer lists the site this file was built from."));
+
+    // No talkgroup with a usable ID: the stored list is kept.
+    const QString kept = adopt(QStringLiteral("group"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 3}});
+    const QByteArray before = read_stored(kept);
+    h.fake.replaceFrom = QByteArrayLiteral("<tgDec xsi:type=\"xsd:int\">");
+    h.fake.replaceTo = QByteArrayLiteral("<tgDec xsi:type=\"xsd:int\">99999999999");
+    expect("system: nothing writable is not refreshed", !refresh(kept) && read_stored(kept) == before);
+    expect_str("system: and keeps the list", h.model.errorText(),
+               QStringLiteral("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored "
+                              "copy was kept."));
+
+    // A row that does not say which kind of file it is, or says another kind than it is, is not refreshed: the kind
+    // picks which file's text replaces it.
+    for (const QVariantMap& origin :
+         {QVariantMap{{"origin", "radioreference"}, {"rrSid", 6673}},
+          QVariantMap{{"origin", "radioreference"}, {"rrSid", 6673}, {"rrKind", "chan"}, {"rrSiteIds", "900001"}}}) {
+        const QVariantMap unknown =
+            h.library.importGeneratedFile(stale, QStringLiteral("Unknown kind.csv"), QStringLiteral("group"), origin);
+        expect("system: a row of unknown kind is adopted", unknown.value("ok").toBool());
+        const int unknownRow = h.library.rowForPath(unknown.value("path").toString());
+        expect("system: a row of unknown kind is not refreshed", !h.model.refreshRow(unknownRow));
+    }
+
+    // A system whose type no longer resolves has no ID limit to write the list to: the stored list is kept.
+    const QString unresolved = adopt(QStringLiteral("group"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 1}});
+    const QByteArray stored = read_stored(unresolved);
+    // The system's type number, from its name to its type in the details record (read from the fixture), made one
+    // RadioReference has no type for.
+    const QByteArray details = read_fixture(QStringLiteral("trs_details_p25.xml"));
+    const qsizetype nameAt = details.indexOf("<sName");
+    const qsizetype typeEnd = details.indexOf("</sType>", nameAt);
+    expect("system: the details record", nameAt >= 0 && typeEnd > nameAt);
+    h.fake.replaceFrom = details.mid(nameAt, typeEnd - nameAt);
+    h.fake.replaceTo = h.fake.replaceFrom.left(h.fake.replaceFrom.lastIndexOf('>') + 1) + "999";
+    expect("system: an unresolved type is not refreshed", !refresh(unresolved) && read_stored(unresolved) == stored);
+    expect_str("system: and says why", h.model.errorText(),
+               QStringLiteral("RadioReference did not say what kind of system this is now, so the stored copy was "
+                              "kept."));
+    h.fake.replaceFrom.clear();
 }
 
 /**
@@ -1394,6 +2015,47 @@ test_site_without_a_marked_control_channel(void) {
     /* Capacity Plus expands each RadioReference LCN into the LSN pair 2n-1, 2n. */
     expect_int("four frequencies become eight LSN rows",
                row_count(plan.value(QStringLiteral("chanCsvText")).toString()), 9 /* header + 8 */);
+}
+
+/**
+ * @brief A system load that could not submit all four of its requests loads nothing.
+ *
+ * The client refuses a request when its queue is full. Without one of the four a load would still finish on the
+ * replies that were accepted and show a system with no sites or no talkgroups; the whole load is retired instead,
+ * its late replies are dropped, and a retry loads the system.
+ */
+void
+test_partly_submitted_load_is_retired(void) {
+    Harness h;
+    ReplyCounter counter(&h.model);
+    int submitted = 0;
+    {
+        HeldTransfers held(h.fake);
+        // The worker holds the first request; the queue behind it takes 128 (the client's RR_QUEUE_MAX).
+        h.model.loadCountySystems(1);
+        submitted++;
+        expect("partial: the worker holds a request", held.waitForTransfer());
+        for (int queued = 0; queued < 126; queued++) {
+            h.model.loadCountySystems(1);
+            submitted++;
+        }
+        // Room for the details and the sites; the talkgroups are refused.
+        h.model.loadSystem(6673);
+        submitted += 2;
+        expect("partial: retired at once", !h.model.busy());
+        expect_str("partial: says why", h.model.errorText(),
+                   QStringLiteral("The RadioReference request could not be started."));
+    }
+    await_replies(counter, submitted);
+    expect("partial: no system was loaded", h.model.sites().isEmpty() && h.model.systemDetails().isEmpty());
+    expect("partial: still idle", !h.model.busy());
+    expect_str("partial: the error stays", h.model.errorText(),
+               QStringLiteral("The RadioReference request could not be started."));
+
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("partial: a retry loads the system", !h.model.sites().isEmpty() && !h.model.systemDetails().isEmpty());
+    expect_str("partial: and clears the error", h.model.errorText(), QString());
 }
 
 void
@@ -2112,6 +2774,12 @@ main(int argc, char** argv) {
     test_conventional_system();
     test_import_lands_in_the_library();
     test_per_site_import();
+    test_batch_preview_is_compact();
+    test_batch_stale_token_refused();
+    test_batch_reuses_a_saved_list();
+    test_batch_names_the_blocking_site();
+    test_batch_screen_with_live_model();
+    test_add_sites_lone_site_preview();
     test_per_site_import_carries_its_place();
     test_single_state_import_has_its_state();
     test_conventional_import_counties_of_the_chosen_repeaters();
@@ -2121,14 +2789,17 @@ main(int argc, char** argv) {
     test_mixed_simulcast_qml_plan();
     test_refresh_replaces_a_row_in_place();
     test_refresh_survives_a_row_removed_mid_flight();
+    test_refresh_leaves_a_changed_file_alone();
     test_site_numbers_are_ambiguous();
     test_refresh_uses_the_recorded_tower();
     test_refresh_keeps_a_group_list_when_no_id_is_usable();
     test_refresh_of_a_tetra_group_list();
+    test_group_refresh_follows_the_system();
     test_tetra_system_token();
     test_talkgroup_preview_matches_the_file();
     test_site_without_a_marked_control_channel();
     test_error_and_cancel();
+    test_partly_submitted_load_is_retired();
     test_results_and_loaded_system_stay_exclusive();
     test_edit_retires_the_check_in_flight();
     test_edit_drops_a_late_auth_failure();

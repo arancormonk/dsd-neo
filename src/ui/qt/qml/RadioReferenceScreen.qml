@@ -24,6 +24,9 @@ Item {
     // chanCsvPath, groupCsvPath}. chanCsvPath is absent when no channel map was
     // generated, which is a valid outcome — see the one-repeater case below.
     signal imported(var result)
+    // Add sites (#962): performImport()'s batch result for the saved card in
+    // addTarget. Main saves the rows; this screen saves nothing.
+    signal sitesImported(var result)
 
     // 0 = zip code, 1 = browse, 2 = system ID.
     property int sourceMode: 0
@@ -41,18 +44,41 @@ Item {
     property string browseCountyName: ""
 
     // Indexes into radioReference.sites, in selection order — that is what
-    // buildImportPlan() takes. One entry for a trunked system; a conventional
-    // networked import selects several repeaters.
+    // buildImportPlan() takes. The first is the site the wizard's tune step
+    // shows when several are imported.
     property var selectedSites: []
     property string siteSearch: ""
     property int planRevision: 0
     property int reviewedRevision: -1
-    property bool eachSite: false
     property bool accountEditorOpen: false
-    onEachSiteChanged: {
-        selectedSites = [];
-        refreshPlan();
+    // Add sites (#962): the saved card this visit adds sites to, or null.
+    // {leadUid, rrSid, groupKey, title, savedSiteIds, reuseGroupPath,
+    // reuseName}; Main fills it (openForAddSites()).
+    property var addTarget: null
+    readonly property bool addMode: addTarget !== null
+    // The card's saved site ids as a set, built once per target: hundreds of
+    // rows and every plan rebuild ask it (#962).
+    property var savedIdSet: ({})
+    onAddTargetChanged: {
+        var set = {};
+        for (var id of (addTarget ? addTarget.savedSiteIds : []))
+            set[id] = true;
+        savedIdSet = set;
     }
+    // Add sites whose card was removed while sites were chosen: the import is blocked.
+    property bool cardGone: false
+    // The wizard's Edit opened this screen: it edits one saved system, so a
+    // trunked list picks one site and a tap replaces it.
+    property bool editing: false
+    // One saved system per site: several sites picked, or Add sites (#962).
+    readonly property bool eachSite: batchSelection(selectedSites)
+    // The same, read directly: a selectedSites handler runs before the
+    // binding above has caught up with the new selection.
+    function batchSelection(sites) {
+        return radioReference.trunked && !screen.editing && (screen.addMode || sites.length > 1);
+    }
+    // The trunked list ticks several sites; under Edit it picks one.
+    readonly property bool siteMultiSelect: radioReference.conventional || (radioReference.trunked && !editing)
 
     // Import options. The two overrides are tri-state: -1 follows what the
     // RadioReference record says, 0 and 1 are the user's own answer. Without
@@ -64,12 +90,18 @@ Item {
     ChoiceSheet {
         id: encryptionPolicyChoices
     }
+    ChoiceSheet {
+        id: simulcastChoiceSheet
+        choiceObjectNamePrefix: "radioReferenceSimulcastChoice"
+    }
     property int simulcastOverride: -1
     property int eskOverride: -1
 
     // The last preview. Recomputed on every selection or option change rather
     // than bound, because building it runs both generators.
     property var plan: ({})
+    // A preview of one saved system per site (#962).
+    readonly property bool batchPlan: plan.batch === true
 
     // Transient outcome line under the header; magenta when it reports a problem.
     property string notice: ""
@@ -125,7 +157,7 @@ Item {
         //
         // Assigned once rather than cleared and then filled: every write to
         // selectedSites runs refreshPlan(), and that builds both CSVs.
-        screen.selectedSites = (radioReference.trunked && screen.siteList.length === 1) ? [0] : [];
+        screen.selectedSites = radioReference.trunked ? screen.loneEligibleSite() : [];
         screen.refreshPlan();
         screen.openedSelection = screen.selectionState();
     }
@@ -174,7 +206,12 @@ Item {
     readonly property bool recordEsk: radioReference.systemDetails.esk === true
     readonly property bool esk: screen.eskOverride >= 0 ? screen.eskOverride === 1 : screen.recordEsk
 
-    onSimulcastChanged: screen.refreshPlan()
+    // A batch follows each site's own record unless overridden, so the first
+    // site's record changing rebuilds nothing there.
+    onSimulcastChanged: {
+        if (!screen.batchSelection(screen.selectedSites))
+            screen.refreshPlan();
+    }
     onSimulcastOverrideChanged: screen.refreshPlan()
     onEskChanged: screen.refreshPlan()
     onSelectedSitesChanged: screen.refreshPlan()
@@ -210,7 +247,9 @@ Item {
             screen.sourceMode = 0;
         screen.accountEditorOpen = false;
         screen.siteSearch = "";
-        screen.eachSite = false;
+        screen.addTarget = null;
+        screen.cardGone = false;
+        screen.editing = false;
         countrySheet.searchText = "";
         stateSheet.searchText = "";
         countySheet.searchText = "";
@@ -266,6 +305,8 @@ Item {
     // the session needs, then the files the import writes, or that it writes
     // none (issue #803: an empty "Generated files:" list read as a failure).
     function reviewText() {
+        if (screen.batchPlan)
+            return screen.batchReviewText();
         var sites = screen.selectedSites.map(function (index) {
             return screen.siteList[index] ? screen.siteList[index].descr : "";
         }).join("\n");
@@ -286,34 +327,136 @@ Item {
         return text + "\n\n" + (files.length > 0 ? qsTr("Generated files:") + "\n" + files.join("\n") : qsTr("No files are generated."));
     }
 
+    // The batch's review (#962): every site, the talkgroup list it uses, the
+    // modulation choice and what is saved where.
+    function batchReviewText() {
+        var sites = screen.planField("sites", []).map(function (site) {
+            return site.siteName;
+        }).join("\n");
+        var text = screen.systemName() + "\n" + screen.typeDescr + "\n" + qsTr("%1 sites:").arg(screen.planField("siteCount", 0)) + "\n" + sites + "\n\n";
+        if (screen.planField("groupReused", false))
+            text += qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+        else
+            text += screen.encryptionPolicies[screen.encryptionPolicy - 1] + (screen.encryptionPolicy === 1 ? qsTr("\nCalls follow listening policy and available keys.") : qsTr("\nExcluded talkgroups cannot play even their unencrypted calls."));
+        if (screen.isP25)
+            text += "\n" + screen.simulcastChoices()[screen.simulcastOverride + 1];
+        if (screen.isTetra)
+            text += "\n\n" + screen.tetraNote;
+        text += "\n\n" + screen.batchFilesText(true);
+        return text + "\n\n" + (screen.addMode ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.addTarget.title) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
+    }
+
+    // The files a batch writes, counted apart: one channel map per site that
+    // has channel numbers, one talkgroup list for all of them or the saved one
+    // it reuses (a TETRA batch can write none).
+    // @a inReview: the review names a reused list in its own talkgroup line.
+    function batchFilesText(inReview) {
+        var files = [];
+        var maps = screen.planField("chanMapCount", 0);
+        if (maps > 0)
+            files.push(maps === 1 ? qsTr("1 channel map") : qsTr("%1 channel maps").arg(maps));
+        if (screen.planField("groupGenerated", false))
+            files.push(qsTr("1 talkgroup list for every site"));
+        var text = files.length > 0 ? qsTr("Generates: %1").arg(files.join(" · ")) : qsTr("No files are generated.");
+        // A reused list is no file this import writes.
+        if (screen.planField("groupReused", false) && inReview !== true)
+            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+        return text;
+    }
+
+    // Each site's own warnings, prefixed with the site, after the system's.
+    function batchWarnings() {
+        var lines = screen.planWarnings().slice();
+        for (var site of screen.planField("sites", [])) {
+            for (var warning of (site.warnings || []))
+                lines.push(Util.fill(qsTr("Site %1 · %2: %3"), [site.siteNumber, site.siteName, warning]));
+        }
+        return lines;
+    }
+
+    // A mixed P25 batch (#962): each site's own record, or one answer for all.
+    function simulcastChoices() {
+        return [qsTr("Follow each site's record"), qsTr("Standard P25 at every site"), qsTr("Simulcast at every site")];
+    }
+
     function refreshPlan() {
         planRevision++;
         if (!screen.rrLive()) {
             screen.plan = ({});
             return;
         }
+        // Add sites (#962) adds trunked sites; a system RadioReference no
+        // longer lists as one, or that lists no site, has none to add.
+        if (screen.addMode && screen.cardGone) {
+            screen.plan = ({
+                    "blockedReason": qsTr("That system is no longer saved, so no sites can be added to it.")
+                });
+            return;
+        }
+        // Every site already on the card: nothing to select, and the count line says so; no prompt to select one.
+        if (screen.addMode && screen.systemLoaded && radioReference.trunked && radioReference.sites.length > 0 && screen.countEligibleSites() === 0) {
+            screen.plan = ({});
+            return;
+        }
+        if (screen.addMode && screen.systemLoaded && (!radioReference.trunked || radioReference.sites.length === 0)) {
+            screen.plan = ({
+                    "blockedReason": radioReference.trunked ? qsTr("RadioReference lists no sites for this system.") : qsTr("This system is no longer a trunked system on RadioReference, so sites cannot be added to it.")
+                });
+            return;
+        }
         var options = {
-            "eachSite": screen.eachSite,
+            "eachSite": screen.batchSelection(screen.selectedSites),
             "encryptionPolicy": screen.encryptionPolicy,
             "esk": screen.esk
         };
         if (screen.simulcastOverride >= 0)
             options.simulcast = screen.simulcastOverride === 1;
+        if (screen.addMode && screen.addTarget.reuseGroupPath.length > 0)
+            options.reuseGroupPath = screen.addTarget.reuseGroupPath;
         screen.plan = radioReference.buildImportPlan(screen.selectedSites, options);
     }
 
+    // The selection by site index, built once per change: every site row and
+    // Select all read it, and a scan of the list from each of hundreds of rows
+    // made one tap cost the square of the site count (#962).
+    readonly property var selectedSet: {
+        var set = {};
+        for (var index of screen.selectedSites)
+            set[index] = true;
+        return set;
+    }
     function siteSelected(index) {
-        for (var i = 0; i < screen.selectedSites.length; i++) {
-            if (screen.selectedSites[i] === index)
-                return true;
-        }
-        return false;
+        return screen.selectedSet[index] === true;
     }
 
-    // A trunked import is one site, so a tap replaces the selection; a
-    // conventional one is a set of repeaters, so a tap adds or removes.
+    // The one site to offer, ticked as the system loads: a lone site, or under
+    // Add sites the one site not yet on the card (#962). [] when there are
+    // more, or none.
+    function loneEligibleSite() {
+        var eligible = [];
+        for (var i = 0; i < radioReference.sites.length && eligible.length < 2; i++) {
+            if (!screen.siteSaved(i))
+                eligible.push(i);
+        }
+        return eligible.length === 1 ? eligible : [];
+    }
+
+    // Add sites (#962): a site already on the card, by RadioReference's site
+    // id (the RF number can repeat).
+    function siteSaved(index) {
+        if (!screen.addMode)
+            return false;
+        // The model's list, not the siteList binding, which a siteList handler can read before it follows.
+        var site = radioReference.sites[index];
+        return site !== undefined && screen.savedIdSet[site.siteId] === true;
+    }
+
+    // A tap adds or removes a site, or a repeater; under the wizard's Edit a
+    // trunked tap replaces the one site. A saved site takes no tap.
     function toggleSite(index) {
-        if (!radioReference.conventional && !screen.eachSite) {
+        if (screen.siteSaved(index))
+            return;
+        if (!screen.siteMultiSelect) {
             screen.selectedSites = [index];
             return;
         }
@@ -352,6 +495,54 @@ Item {
             });
         }
         return rows;
+    }
+
+    // The rows the site search shows.
+    readonly property var shownRows: {
+        var query = textOrder.fold(screen.siteSearch.trim());
+        return screen.siteRows.filter(function (row) {
+            return textOrder.fold(String(row.site.descr)).indexOf(query) >= 0;
+        });
+    }
+    // The shown rows Select all would add: not picked yet, not saved.
+    readonly property var addableRows: screen.shownRows.filter(function (row) {
+        return !screen.siteSaved(row.index) && !screen.siteSelected(row.index);
+    })
+    readonly property int eligibleSites: (screen.siteList, screen.addTarget, screen.countEligibleSites())
+    // Counted directly where a handler needs it: a siteList handler runs before the binding above follows the list.
+    function countEligibleSites() {
+        var count = 0;
+        for (var i = 0; i < radioReference.sites.length; i++)
+            count += screen.siteSaved(i) ? 0 : 1;
+        return count;
+    }
+
+    // Adds the shown sites after the ones picked, which keep their order:
+    // the first pick is the one the wizard shows. One assignment, one plan.
+    function selectShown() {
+        var next = screen.selectedSites.slice();
+        for (var row of screen.addableRows)
+            next.push(row.index);
+        screen.selectedSites = next;
+    }
+
+    function clearSelection() {
+        screen.selectedSites = [];
+    }
+
+    // The line under Select all / Clear.
+    function selectionText() {
+        var count = screen.selectedSites.length;
+        if (screen.addMode) {
+            if (screen.eligibleSites === 0)
+                return qsTr("Every site RadioReference lists for this system is saved.");
+            if (count === 0)
+                return qsTr("Select the sites to add to %1.").arg(screen.addTarget.title);
+            return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.addTarget.title);
+        }
+        if (count <= 1)
+            return qsTr("Select one site, or several to save each as its own system on one card.");
+        return qsTr("%1 sites selected. Each is saved as its own system on one card.").arg(count);
     }
 
     function clearNotice() {
@@ -451,16 +642,73 @@ Item {
             return;
         // -1: this screen never writes a saved system. The wizard owns that, and
         // it is the half that knows whether it is editing a row or adding one.
-        var result = radioReference.performImport(screen.plan, screen.systemName(), -1);
+        var result = radioReference.performImport(screen.plan, screen.addMode ? screen.addTarget.title : screen.systemName(), -1);
         if (result.ok !== true) {
             screen.notice = result.error === "import" ? qsTr("The generated files could not be added to your library.") : qsTr("The import could not be completed.");
+            // A batch whose rollback left files behind: the library removes them at its next start (#962).
+            if (result.cleanupFailed === true)
+                screen.notice += " " + qsTr("Some of them could not be removed yet; they are removed the next time DSD-neo starts.");
             screen.noticeIsProblem = true;
+            return;
+        }
+        if (screen.addMode) {
+            screen.sitesImported(result);
             return;
         }
         zipField.text = "";
         sidField.text = "";
         screen.sourceMode = 0;
         screen.imported(result);
+    }
+
+    /**
+     * Open on a saved card's system to add sites to it (#962). @a target is
+     * Main's {leadUid, rrSid, groupKey, title, savedSiteIds, reuseGroupPath,
+     * reuseName}. Call after reset().
+     */
+    function openForAddSites(target) {
+        screen.addTarget = target;
+        screen.loadAddTarget();
+    }
+
+    function loadAddTarget() {
+        screen.clearNotice();
+        if (screen.rrLive() && screen.addMode)
+            radioReference.loadSystem(screen.addTarget.rrSid);
+    }
+
+    // The card changed while sites were chosen (#962): take it as it is now.
+    // Sites it has saved since leave the selection; another system (its
+    // first site re-imported meanwhile) is loaded afresh.
+    function retarget(target) {
+        // The card is gone: nothing to add sites to any more, so nothing to review.
+        if (target === null) {
+            screen.cardGone = true;
+            screen.refreshPlan();
+            return;
+        }
+        var reload = target.rrSid !== screen.addTarget.rrSid;
+        screen.addTarget = target;
+        if (reload) {
+            // The reason nothing was saved stays on screen through the reload.
+            var notice = screen.notice;
+            var problem = screen.noticeIsProblem;
+            screen.selectedSites = [];
+            screen.loadAddTarget();
+            screen.notice = notice;
+            screen.noticeIsProblem = problem;
+            return;
+        }
+        screen.selectedSites = screen.selectedSites.filter(function (index) {
+            return !screen.siteSaved(index);
+        });
+        screen.refreshPlan();
+    }
+
+    // Main could not save the sites; the screen stays on them for another try.
+    function showAddFailure(message) {
+        screen.notice = message;
+        screen.noticeIsProblem = true;
     }
 
     Rectangle {
@@ -620,7 +868,7 @@ Item {
             anchors.left: back.right
             anchors.leftMargin: 14
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("RadioReference")
+            text: screen.addMode ? qsTr("Add sites") : qsTr("RadioReference")
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(22)
             font.weight: Font.Bold
@@ -762,7 +1010,7 @@ Item {
                 objectName: "radioReferenceSourcePanel"
 
                 width: parent.width
-                visible: radioReference.credentialsReady && !screen.systemLoaded
+                visible: radioReference.credentialsReady && !screen.systemLoaded && !screen.addMode
                 height: sourceColumn.height + 2 * Theme.cardPadding
 
                 Column {
@@ -924,7 +1172,7 @@ Item {
                 objectName: "radioReferenceSystemList"
 
                 width: parent.width
-                visible: radioReference.systems.length > 0 && !screen.systemLoaded
+                visible: radioReference.systems.length > 0 && !screen.systemLoaded && !screen.addMode
                 height: systemsColumn.height + Theme.cardPadding + 4
 
                 Column {
@@ -1005,7 +1253,8 @@ Item {
 
                 width: parent.width
                 height: Math.max(48, Theme.fontSize(14) + 24)
-                visible: screen.systemLoaded
+                // Add sites (#962) came for one system: Back closes instead.
+                visible: screen.systemLoaded && !screen.addMode
                 opacity: radioReference.busy ? 0.5 : 1.0
 
                 Row {
@@ -1038,6 +1287,17 @@ Item {
                         backToResults.goBack();
                     }
                 }
+            }
+
+            // Add sites (#962) loads one system and has no search to go back to:
+            // a load that failed is tried again from here.
+            OutlineButton {
+                objectName: "radioReferenceAddRetry"
+                width: parent.width
+                visible: screen.addMode && !screen.systemLoaded && !radioReference.busy && radioReference.credentialsReady
+                enabled: !radioReference.busy
+                text: qsTr("Try again")
+                onClicked: screen.loadAddTarget()
             }
 
             // ---- The system ----
@@ -1125,7 +1385,7 @@ Item {
                     spacing: 0
 
                     MicroLabel {
-                        text: radioReference.conventional ? qsTr("Repeaters") : qsTr("Site")
+                        text: radioReference.conventional ? qsTr("Repeaters") : screen.siteMultiSelect ? qsTr("Sites") : qsTr("Site")
                         leftPadding: Theme.cardPadding
                         bottomPadding: 6
                     }
@@ -1149,23 +1409,44 @@ Item {
                         height: 10
                     }
 
-                    // Inset like the search field above it: full card width,
-                    // its outline ran into the card's edges and read as a row.
-                    OutlineButton {
-                        // Named so UI_QT_QML_CALL_LISTS can reach it with findChild().
-                        objectName: "radioReferenceEachSiteButton"
-
-                        width: parent.width - 2 * Theme.cardPadding
+                    // Several sites at once (#962): Select all (the shown ones while
+                    // the search filters) and Clear, inset like the search field.
+                    Row {
+                        objectName: "radioReferenceSelectRow"
                         x: Theme.cardPadding
-                        visible: radioReference.trunked
-                        text: (screen.eachSite ? "✓ " : "") + qsTr("Import each selected site as its own system")
-                        onClicked: screen.eachSite = !screen.eachSite
+                        width: parent.width - 2 * Theme.cardPadding
+                        spacing: 10
+                        visible: radioReference.trunked && !screen.editing && radioReference.sites.length > 1
+
+                        OutlineButton {
+                            objectName: "radioReferenceSelectAll"
+                            width: (parent.width - parent.spacing) / 2
+                            enabled: !radioReference.busy && screen.addableRows.length > 0
+                            text: screen.siteSearch.trim().length > 0 ? qsTr("Select %1 shown").arg(screen.addableRows.length) : qsTr("Select all")
+                            onClicked: screen.selectShown()
+                        }
+                        OutlineButton {
+                            objectName: "radioReferenceClearSelection"
+                            width: (parent.width - parent.spacing) / 2
+                            enabled: !radioReference.busy && screen.selectedSites.length > 0
+                            text: qsTr("Clear")
+                            onClicked: screen.clearSelection()
+                        }
                     }
 
-                    Item {
+                    ReadableText {
+                        objectName: "radioReferenceSiteCount"
                         width: parent.width
-                        height: 4
-                        visible: radioReference.trunked
+                        leftPadding: Theme.cardPadding
+                        rightPadding: Theme.cardPadding
+                        topPadding: 8
+                        bottomPadding: 6
+                        visible: radioReference.trunked && !screen.editing
+                        text: screen.selectionText()
+                        font.family: Theme.sans
+                        font.pixelSize: Theme.fontSize(12)
+                        color: Theme.textSubdued
+                        wrapMode: Text.Wrap
                     }
 
                     // Two things a conventional import has to say, because
@@ -1204,12 +1485,7 @@ Item {
                     }
 
                     Repeater {
-                        model: {
-                            var query = textOrder.fold(screen.siteSearch.trim());
-                            return screen.siteRows.filter(function (row) {
-                                return textOrder.fold(String(row.site.descr)).indexOf(query) >= 0;
-                            });
-                        }
+                        model: screen.shownRows
 
                         Item {
                             id: siteRow
@@ -1219,22 +1495,27 @@ Item {
                             required property var modelData
 
                             readonly property bool chosen: screen.siteSelected(siteRow.modelData.index)
+                            // Add sites (#962): already on the card, so not offered.
+                            readonly property bool saved: screen.siteSaved(siteRow.modelData.index)
 
                             width: sitesColumn.width
                             height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
-                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy) || activeFocus
-                            Accessible.role: radioReference.conventional || screen.eachSite ? Accessible.CheckBox : Accessible.RadioButton
+                            // A site already on the card (#962) is read, not operated: no Tab stop.
+                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !saved) || activeFocus
+                            Accessible.role: saved ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
                             Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
                             Accessible.focusable: navigationAllowed && visible
                             // The site's lines as shown (issue #782): its number and its frequencies.
                             Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(siteLabels)
                             readonly property bool navigationAllowed: Navigation.allows(siteRow)
                             Accessible.ignored: !navigationAllowed || !visible
-                            Accessible.checkable: true
+                            Accessible.checkable: !saved
                             Accessible.checked: chosen
                             Accessible.onPressAction: choose()
+                            // A client that toggles a check box instead of pressing it.
+                            Accessible.onToggleAction: choose()
                             function choose() {
-                                if (!radioReference.busy && Navigation.allows(siteRow) && siteRow.visible)
+                                if (!radioReference.busy && !siteRow.saved && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
                             }
                             Keys.onPressed: function (event) {
@@ -1265,7 +1546,7 @@ Item {
                                     font.family: Theme.sans
                                     font.pixelSize: Theme.fontSize(15)
                                     font.weight: Font.DemiBold
-                                    color: siteRow.chosen ? Theme.cyan : Theme.textPrimary
+                                    color: siteRow.saved ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
                                     wrapMode: Text.Wrap
                                 }
 
@@ -1288,6 +1569,8 @@ Item {
                                         var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
                                         if (site.controlFreqMhz.length > 0)
                                             line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
+                                        if (siteRow.saved)
+                                            line = qsTr("Saved") + " · " + line;
                                         return line;
                                     }
                                     textFormat: Text.PlainText
@@ -1309,7 +1592,8 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 18
                                 height: 18
-                                radius: radioReference.conventional || screen.eachSite ? 3 : 9
+                                visible: !siteRow.saved
+                                radius: screen.siteMultiSelect ? 3 : 9
                                 color: siteRow.chosen ? Theme.cyan : "transparent"
                                 border.width: 1
                                 border.color: siteRow.chosen ? Theme.cyan : Theme.controlBorder
@@ -1366,6 +1650,8 @@ Item {
 
                     DisclosureRow {
                         objectName: "radioReferencePartialEncRow"
+                        // Add sites that reuses the card's list (#962) generates none.
+                        visible: !(screen.addMode && screen.addTarget.reuseGroupPath.length > 0)
                         title: screen.encryptionPolicies[screen.encryptionPolicy - 1]
                         subtitle: screen.encryptionPolicy === 1 ? qsTr("Individual calls follow your listening policy and available decryption keys.") : qsTr("Exclude these talkgroups entirely, including their unencrypted calls. Adding keys will not unblock them.")
                         showDivider: screen.isP25 || screen.isEdacs
@@ -1374,9 +1660,23 @@ Item {
                         })
                     }
 
+                    // A batch (#962): each site follows its own record unless one
+                    // answer is chosen for all of them.
+                    DisclosureRow {
+                        objectName: "radioReferenceSimulcastChoice"
+                        visible: screen.isP25 && screen.batchPlan
+                        title: screen.simulcastChoices()[screen.simulcastOverride + 1]
+                        // Counts of a batch that built; a blocked one has none to give.
+                        subtitle: screen.planOk() ? qsTr("%1 of %2 selected sites are simulcast (LSM/QPSK) on RadioReference").arg(screen.planField("simulcastCount", 0)).arg(screen.planField("siteCount", 0)) : ""
+                        showDivider: screen.isEdacs
+                        onTapped: simulcastChoiceSheet.open(qsTr("Simulcast (LSM/QPSK)"), screen.simulcastChoices(), function (index) {
+                            screen.simulcastOverride = index - 1;
+                        }, screen.simulcastOverride + 1)
+                    }
+
                     ToggleRow {
                         objectName: "radioReferenceSimulcastRow"
-                        visible: screen.isP25
+                        visible: screen.isP25 && !screen.batchPlan
                         title: qsTr("Simulcast (LSM/QPSK)")
                         subtitle: screen.recordSimulcast ? qsTr("Detected from the RadioReference site record") : qsTr("Turn on if standard P25 never locks here")
                         checked: screen.simulcast
@@ -1426,6 +1726,15 @@ Item {
                         visible: screen.planOk()
                         text: {
                             var parts = [];
+                            if (screen.batchPlan) {
+                                parts.push(qsTr("%1 sites").arg(screen.planField("siteCount", 0)));
+                                parts.push(screen.planField("decodeFlags", []).map(function (flag) {
+                                    return Util.decodeLabel(flag);
+                                }).join(", "));
+                                if (screen.planField("trunking", false))
+                                    parts.push(qsTr("trunked"));
+                                return parts.join(" · ");
+                            }
                             var freq = screen.planField("freqMhz", "");
                             if (freq.length > 0)
                                 parts.push(freq + " MHz");
@@ -1452,6 +1761,8 @@ Item {
                         // lists no talkgroups) still follows calls: it does
                         // more than tune.
                         text: {
+                            if (screen.batchPlan)
+                                return screen.batchFilesText();
                             var files = [];
                             if (screen.planField("groupCsvText", "").length > 0)
                                 files.push(qsTr("talkgroup list"));
@@ -1478,7 +1789,8 @@ Item {
 
                         width: parent.width
                         visible: screen.planBlockedReason().length > 0
-                        text: screen.planBlockedReason()
+                        // A batch names the site that blocks it (#962).
+                        text: screen.planField("blockedSite", "").length > 0 ? Util.fill(qsTr("%1: %2"), [screen.planField("blockedSite", ""), screen.planBlockedReason()]) : screen.planBlockedReason()
                         font.family: Theme.sans
                         font.pixelSize: Theme.fontSize(13)
                         color: screen.planAwaitingSelection() ? Theme.textSubdued : Theme.magenta
@@ -1509,7 +1821,7 @@ Item {
                     }
 
                     Repeater {
-                        model: screen.planWarnings()
+                        model: screen.batchPlan ? screen.batchWarnings() : screen.planWarnings()
 
                         ReadableText {
                             id: warningLine
@@ -1547,7 +1859,7 @@ Item {
         // Disabled rather than hidden: a button that vanishes when a site is
         // deselected reads as the screen breaking.
         enabled: !radioReference.busy && screen.planOk() && screen.planBlockedReason().length === 0
-        text: qsTr("Review import · %1 selected").arg(screen.selectedSites.length)
+        text: screen.addMode ? qsTr("Review · %1 new sites").arg(screen.selectedSites.length) : qsTr("Review import · %1 selected").arg(screen.selectedSites.length)
         onClicked: {
             screen.reviewedRevision = screen.planRevision;
             reviewSheet.visible = true;

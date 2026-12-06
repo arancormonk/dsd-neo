@@ -61,7 +61,8 @@ for lib in "$airspy" "$rtlsdr"; do
 done
 [[ $failed -eq 0 ]] || exit 1
 
-if undefined_symbols "$airspy" | grep -Eq '(^|[[:space:]])_?usleep(@.*)?$'; then
+# Not piped: under pipefail a grep -q that stops reading early can fail the pipe with SIGPIPE (SC2337).
+if grep -Eq '(^|[[:space:]])_?usleep(@.*)?$' < <(undefined_symbols "$airspy"); then
   echo "$airspy: built with the libairspy transfer patch"
 else
   echo "ERROR: $airspy does not import usleep(): it was not built with" \

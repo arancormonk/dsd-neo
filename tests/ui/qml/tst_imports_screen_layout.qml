@@ -656,6 +656,63 @@ Item {
             }
         }
 
+        // #962: a talkgroup list the sites of one import share can be used by
+        // hundreds of saved systems, so past three the removal names a count;
+        // one from RadioReference says the systems leave their card too.
+        function test_remove_names_a_shared_list_by_count() {
+            var csv = testContext.writeFixtureCsv("shared-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var result = importedFiles.importGeneratedFile(csv, "Test System group.csv", "group",
+                                                           {origin: "radioreference", rrSid: 7001, rrSiteIds: "71,72,73,74", rrKind: "group", rrEncryptionPolicy: 1});
+            verify(result.ok, "the fixture did not import");
+            var before = savedSystems.count;
+            try {
+                // Three RadioReference sites and one manual system use the list.
+                for (var i = 0; i < 4; i++)
+                    verify(savedSystems.add(Object.assign({name: "Test System — Site " + i, sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft", trunking: true, groupCsvPath: result.path},
+                                                          i < 3 ? {rrSid: 7001, rrSiteId: 71 + i, siteName: "Site " + i} : {})));
+                kindTc.screen.actionRow = importedFiles.rowForPath(result.path);
+                var removeSheet = findChild(kindTc.screen, "importsRemoveSheet");
+                removeSheet.visible = true;
+                var usedBy = findChild(removeSheet, "removeUsedBy");
+                compare(usedBy.text, "Used by 4 saved systems — removing clears it from them. The 3 RadioReference sites among them also lose their site details and leave their card.");
+                removeSheet.visible = false;
+                while (savedSystems.count > before + 1)
+                    savedSystems.remove(savedSystems.count - 1);
+                removeSheet.visible = true;
+                compare(usedBy.text, "Used by Test System — Site 0 — removing clears it from that system. That system also loses its RadioReference site details and leaves its card.");
+
+                removeSheet.visible = false;
+            } finally {
+                kindTc.screen.actionRow = -1;
+                while (savedSystems.count > before)
+                    savedSystems.remove(savedSystems.count - 1);
+                importedFiles.remove(importedFiles.rowForPath(result.path));
+            }
+        }
+
+        // #962: a file of the user's own takes a RadioReference site off its card too unless it is the site's talkgroup
+        // list (SavedSystemsModel::clearPathProvenance()), and the warning says so for an alias list.
+        function test_remove_warns_for_a_site_using_a_users_file() {
+            var csv = testContext.writeFixtureCsv("users-aliases.csv", "id,name\n1001,Unit 1\n");
+            var result = testContext.importNamed(csv, "Users aliases.csv", "src");
+            verify(result.ok, "the fixture did not import");
+            var before = savedSystems.count;
+            try {
+                verify(savedSystems.add({name: "County — Site 1", sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft", trunking: true,
+                                         rrSid: 7003, rrSiteId: 91, siteName: "Site 1", srcCsvPath: result.path}));
+                kindTc.screen.actionRow = importedFiles.rowForPath(result.path);
+                var removeSheet = findChild(kindTc.screen, "importsRemoveSheet");
+                removeSheet.visible = true;
+                compare(findChild(removeSheet, "removeUsedBy").text, "Used by County — Site 1 — removing clears it from that system. That system also loses its RadioReference site details and leaves its card.");
+                removeSheet.visible = false;
+            } finally {
+                kindTc.screen.actionRow = -1;
+                while (savedSystems.count > before)
+                    savedSystems.remove(savedSystems.count - 1);
+                importedFiles.remove(importedFiles.rowForPath(result.path));
+            }
+        }
+
         // #831 B3: a screen reader names the Imports sheets by what they are
         // for, not by the "Dialog" every unnamed sheet reads as.
         function test_sheets_have_accessible_names() {

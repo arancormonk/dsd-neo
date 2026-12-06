@@ -5,13 +5,16 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <memory>
 #include <qflags.h>
 #include <utility>
 #include "imported_files_model.h"
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QChar>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice> // IWYU pragma: keep
@@ -175,14 +178,15 @@ stage_single_file(const ImportJob& job, const QString& reference, const QString&
 }
 
 /*
- * Move @p staged into the library under a free form of @p name, never over an existing file. Returns the error ("" on
- * success) and the published path.
+ * Move @p staged into the library under a free form of @p name, never over an existing file nor onto a path of
+ * @p reserved. Returns the error ("" on success) and the published path.
  */
 QString
-publish_new_file(const QString& staged, const QString& name, QString* published) {
+publish_new_file(const QString& staged, const QString& name, const QSet<QString>& reserved, QString* published,
+                 bool journal = false) {
     const QDir dir(ImportedFilesModel::libraryRoot());
     if (!QDir().mkpath(dir.absolutePath())
-        || !ImportService::publish(staged, dir, name, reserved_exports(), published)) {
+        || !ImportService::publish(staged, dir, name, reserved, published, journal)) {
         return QStringLiteral("local");
     }
     return {};
@@ -339,6 +343,74 @@ place_bundle_files(const QVariantMap& staged, QStringList* created) {
     return {};
 }
 
+/*
+ * The identity of the regular file at @p path (dsd_file_stream_identity()) and its content's SHA-256, both from one open
+ * of it, as a map; kind 0 when it cannot be opened as a regular file or read whole. The digest catches a rewrite that
+ * keeps the size and lands within the filesystem's timestamp resolution (a talkgroup's mode changed in place); reading
+ * both through one stream means a file replaced meanwhile cannot lend its time to another's bytes, and a FIFO or
+ * device put at the path is never opened to wait on. With @p against, a file whose size or time already differ from
+ * it is not read at all (its map then carries no digest): the refresh is refused either way, and the check runs under
+ * the managed-file lock the decoder's talkgroup writes wait on.
+ */
+QVariantMap
+file_identity(const QString& path, const QVariantMap* against = nullptr) {
+    dsd_file_identity_t id{};
+    QString digest;
+    FILE* file = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    bool metadataHolds = true;
+    if (file != nullptr && dsd_file_stream_identity(file, &id) == 0) {
+        metadataHolds =
+            against == nullptr
+            || (against->value(QStringLiteral("kind")).toInt() == id.kind
+                && against->value(QStringLiteral("size")).toLongLong() == static_cast<qlonglong>(id.size)
+                && against->value(QStringLiteral("mtimeS")).toLongLong() == static_cast<qlonglong>(id.mtime_s)
+                && against->value(QStringLiteral("mtimeNs")).toLongLong() == id.mtime_ns);
+        if (metadataHolds) {
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            char buffer[65536];
+            size_t got = 0;
+            while ((got = fread(buffer, 1, sizeof buffer, file)) > 0) {
+                hash.addData(QByteArrayView(buffer, static_cast<qsizetype>(got)));
+            }
+            if (ferror(file) == 0) {
+                digest = QString::fromLatin1(hash.result().toHex());
+            }
+        }
+    }
+    if (file != nullptr) {
+        (void)fclose(file);
+    }
+    if (digest.isEmpty() && metadataHolds) {
+        id = dsd_file_identity_t{};
+    }
+    return {{QStringLiteral("kind"), id.kind},
+            {QStringLiteral("size"), static_cast<qlonglong>(id.size)},
+            {QStringLiteral("mtimeS"), static_cast<qlonglong>(id.mtime_s)},
+            {QStringLiteral("mtimeNs"), id.mtime_ns},
+            {QStringLiteral("sha256"), digest}};
+}
+
+/* Whether the file at @p path still has the identity @p expected (file_identity()); true when nothing is expected.
+   An identity that could not be read matches nothing, so a refresh begun over an unreadable file never installs. */
+bool
+identity_holds(const QVariantMap& expected, const QString& path) {
+    if (expected.isEmpty()) {
+        return true;
+    }
+    const QVariantMap now = file_identity(path, &expected);
+    // A file whose content could not be read matches nothing either: its digest is no evidence it is unchanged.
+    return now.value(QStringLiteral("kind")).toInt() != 0 && !now.value(QStringLiteral("sha256")).toString().isEmpty()
+           && now == expected;
+}
+
+/* A failed batch adopt's removal of a file it published: true once the file is gone. */
+bool
+remove_published(const QString& path) {
+    // Gone only when confirmed absent: a lookup that fails (a folder that cannot be searched for now) keeps the file's
+    // journal entry for the next load.
+    return QFile::remove(path) || json_store_definitely_missing(path);
+}
+
 /* A replace's move: the staged copy over the stored file, in one rename. */
 int
 replace_with_staged(const QString& staged, const QString& path) {
@@ -348,12 +420,13 @@ replace_with_staged(const QString& staged, const QString& path) {
 } // namespace
 
 ImportedFilesModel::ImportedFilesModel(DecoderHost* host, ImportService* imports, QObject* parent)
-    : QAbstractListModel(parent), m_host(host), m_imports(imports), m_replaceFile(&replace_with_staged) {
+    : QAbstractListModel(parent), m_host(host), m_imports(imports), m_replaceFile(&replace_with_staged),
+      m_removeFile(&remove_published) {
     load();
 }
 
 ImportedFilesModel::ImportedFilesModel(DecoderHost* host, QObject* parent)
-    : QAbstractListModel(parent), m_host(host), m_replaceFile(&replace_with_staged) {
+    : QAbstractListModel(parent), m_host(host), m_replaceFile(&replace_with_staged), m_removeFile(&remove_published) {
     m_imports = new ImportService(host ? host->importTransport() : std::make_shared<DocumentImportTransport>(), this);
     load();
 }
@@ -361,6 +434,11 @@ ImportedFilesModel::ImportedFilesModel(DecoderHost* host, QObject* parent)
 void
 ImportedFilesModel::setReplaceFile(ReplaceFile replaceFile) {
     m_replaceFile = std::move(replaceFile);
+}
+
+void
+ImportedFilesModel::setRemoveFile(RemoveFile removeFile) {
+    m_removeFile = std::move(removeFile);
 }
 
 void
@@ -577,19 +655,42 @@ ImportedFilesModel::fromRadioReference(int row) const {
 
 bool
 ImportedFilesModel::appendRow(Row row) {
-    row.revision = m_revision + 1;
+    return appendRows({std::move(row)});
+}
+
+bool
+ImportedFilesModel::appendRows(QList<Row> rows) {
+    if (rows.isEmpty()) {
+        return true;
+    }
     auto next = m_rows;
-    next.append(std::move(row));
+    quint64 nextRevision = m_revision;
+    for (Row& row : rows) {
+        row.revision = ++nextRevision;
+        next.append(std::move(row));
+    }
     if (!saveRows(next)) {
         return false;
     }
-    m_revision++;
-    beginInsertRows(QModelIndex(), count(), count());
+    m_revision = nextRevision;
+    beginInsertRows(QModelIndex(), count(), static_cast<int>(next.size()) - 1);
     m_rows = std::move(next);
     endInsertRows();
     Q_EMIT countChanged();
     Q_EMIT entriesChanged();
     return true;
+}
+
+QSet<QString>
+ImportedFilesModel::takenPaths() const {
+    // A row can name a path whose file is gone (a removal whose index save failed, until its retry): a new file there
+    // would be that row's too, and the row's removal would delete it.
+    QSet<QString> taken = reserved_exports();
+    for (const Row& row : m_rows) {
+        taken.insert(row.path);
+        taken.insert(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
+    }
+    return taken;
 }
 
 bool
@@ -725,6 +826,14 @@ ImportedFilesModel::replacementBusy(const QString& type) const {
 }
 
 QVariantMap
+ImportedFilesModel::userReplaceRefusal(int row) const {
+    // The running session's own talkgroup list or channel map can still be replaced: the file stays at its path in
+    // the library, and the Imports screen asks the session to reload it (discussion #748). Only removing it is held
+    // back while the session runs (canRemove()).
+    return replacementBusy(m_rows[row].type) ? busy_failure() : QVariantMap();
+}
+
+QVariantMap
 ImportedFilesModel::importRefusal(const QString& type, const QString& replacePath, ImportTarget* target) const {
     const int row = replacePath.isEmpty() ? -1 : rowForPath(replacePath);
     QVariantMap result;
@@ -737,8 +846,8 @@ ImportedFilesModel::importRefusal(const QString& type, const QString& replacePat
     } else if (!replacePath.isEmpty() && m_rows[row].type != type) {
         result = failure(QStringLiteral("path"));
         result.insert(QStringLiteral("detail"), tr("Cannot replace this imported file."));
-    } else if (row >= 0 && replacementBusy(type)) {
-        result = busy_failure();
+    } else if (row >= 0 && !userReplaceRefusal(row).isEmpty()) {
+        result = userReplaceRefusal(row);
     } else {
         *target = row >= 0 ? ImportTarget{m_rows[row].path, m_rows[row].revision, type, false}
                            : ImportTarget{QString(), 0, type, false};
@@ -920,7 +1029,7 @@ ImportedFilesModel::commitNewFile(const QVariantMap& staged, const QVariantMap& 
     const QString name = staged.value(QStringLiteral("name")).toString();
     const QString type = staged.value(QStringLiteral("type")).toString();
     QString path;
-    QString error = publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, &path);
+    QString error = publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, takenPaths(), &path);
     if (error.isEmpty()) {
         Row row = newRow(path, type, staged.value(QStringLiteral("accepted")).toInt(),
                          staged.value(QStringLiteral("skipped")).toInt(), origin);
@@ -948,8 +1057,12 @@ ImportedFilesModel::commitReplacement(const QVariantMap& staged, const ImportTar
     const int row = currentRow(target);
     QVariantMap result = failure(QStringLiteral("stale"));
     if (row >= 0) {
-        result = !target.refresh && replacementBusy(target.type) ? busy_failure()
-                                                                 : replaceRowFile(row, staged, target.refresh);
+        const QVariantMap refusal = target.refresh ? QVariantMap() : userReplaceRefusal(row);
+        QVariantMap replacement = staged;
+        if (!target.identity.isEmpty()) {
+            replacement.insert(QStringLiteral("identity"), target.identity);
+        }
+        result = !refusal.isEmpty() ? refusal : replaceRowFile(row, replacement, target.refresh);
     }
     if (!result.value(QStringLiteral("ok")).toBool()) {
         result.insert(QStringLiteral("name"), staged.value(QStringLiteral("name")).toString());
@@ -970,8 +1083,8 @@ ImportedFilesModel::commitBundle(const QVariantMap& staged, const ImportTarget& 
     QVariantMap result;
     if (!target.path.isEmpty() && row < 0) {
         result = failure(QStringLiteral("stale"));
-    } else if (row >= 0 && replacementBusy(target.type)) {
-        result = busy_failure();
+    } else if (row >= 0 && !userReplaceRefusal(row).isEmpty()) {
+        result = userReplaceRefusal(row);
     } else {
         QStringList created;
         const QString error = place_bundle_files(staged, &created);
@@ -1086,21 +1199,24 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
     }
     int moved = -1;
     int moveErrno = 0;
+    bool changed = false;
     {
         // The move is one step for the decoder's group list writer: its check and rewrite of the session's list never
-        // straddle it (issue #748).
+        // straddle it (issue #748). A guarded refresh finds the file as it began, or installs nothing: a talkgroup
+        // edit the session wrote meanwhile is the newer list.
         const ManagedFileLock lock;
-        moved = m_replaceFile(staged.value(QStringLiteral("staged")).toString(), stored.path);
+        changed = !identity_holds(staged.value(QStringLiteral("identity")).toMap(), stored.path);
+        moved = changed ? -1 : m_replaceFile(staged.value(QStringLiteral("staged")).toString(), stored.path);
         moveErrno = errno;
         if (moved == 0) {
             dsd_managed_file_step_reached(DSD_MANAGED_FILE_STEP_INSTALLED);
         }
     }
     if (moved != 0) {
-        const bool noSpace = moveErrno == ENOSPC;
+        const bool noSpace = !changed && moveErrno == ENOSPC;
         if (saveRows(m_rows)) {
             discard_created(created);
-            QVariantMap result = failure(QStringLiteral("local"));
+            QVariantMap result = failure(changed ? QStringLiteral("changed") : QStringLiteral("local"));
             result.insert(QStringLiteral("noSpace"), noSpace);
             return result;
         }
@@ -1128,8 +1244,116 @@ ImportedFilesModel::applyReplacement(int row, QList<Row> next) {
 QVariantMap
 ImportedFilesModel::importGeneratedFile(const QString& sourcePath, const QString& fileName, const QString& type,
                                         const QVariantMap& origin) {
-    return importNow(sourcePath, fileName, QFileInfo(sourcePath).fileName(), type,
-                     ImportTarget{QString(), 0, type, false}, origin);
+    const QVariantMap file{{QStringLiteral("sourcePath"), sourcePath},
+                           {QStringLiteral("fileName"), fileName},
+                           {QStringLiteral("type"), type},
+                           {QStringLiteral("origin"), origin}};
+    QVariantMap result = importGeneratedFiles({file});
+    if (result.value(QStringLiteral("ok")).toBool()) {
+        return result.value(QStringLiteral("rows")).toList().value(0).toMap();
+    }
+    result.remove(QStringLiteral("cleanupFailed"));
+    if (!result.contains(QStringLiteral("name"))) {
+        result.insert(QStringLiteral("name"), sanitized_import_name(fileName, QFileInfo(sourcePath).fileName()));
+        result.insert(QStringLiteral("type"), type);
+    }
+    return result;
+}
+
+QVariantMap
+ImportedFilesModel::importGeneratedFiles(const QVariantList& files) {
+    QSet<QString> taken = takenPaths();
+    QList<Row> published;
+    QVariantMap failed;
+    for (const QVariant& file : files) {
+        Row row;
+        const QVariantMap staged = publishGenerated(file.toMap(), taken, &row);
+        if (!staged.value(QStringLiteral("ok")).toBool()) {
+            failed = staged;
+            break;
+        }
+        taken.insert(row.path);
+        published.append(std::move(row));
+    }
+    // One index save for the whole call: a batch is listed whole or not at all. Each file was journaled before it was
+    // published, so one the app never got to list is the next load's to remove; once listed, the journal lets go.
+    if (failed.isEmpty() && !appendRows(published)) {
+        failed = failure(QStringLiteral("save"));
+    }
+    if (failed.isEmpty()) {
+        QStringList listed;
+        for (const Row& row : std::as_const(published)) {
+            listed.append(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
+        }
+        (void)ImportService::journalRemove(listed);
+    }
+    if (!failed.isEmpty()) {
+        failed.insert(QStringLiteral("cleanupFailed"), !discardPublished(published));
+        return failed;
+    }
+    QVariantList rows;
+    QStringList paths;
+    for (qsizetype i = m_rows.size() - published.size(); i < m_rows.size(); i++) {
+        rows.append(rowResult(m_rows.at(i)));
+        paths.append(m_rows.at(i).path);
+    }
+    return {{QStringLiteral("ok"), true}, {QStringLiteral("rows"), rows}, {QStringLiteral("paths"), paths}};
+}
+
+QVariantMap
+ImportedFilesModel::publishGenerated(const QVariantMap& file, const QSet<QString>& taken, Row* row) {
+    const QString sourcePath = file.value(QStringLiteral("sourcePath")).toString();
+    const QString fileName = file.value(QStringLiteral("fileName")).toString();
+    const QString type = file.value(QStringLiteral("type")).toString();
+    QVariantMap result = failure(QStringLiteral("local"));
+    if (!m_imports) {
+        return result;
+    }
+    m_imports->runNow(
+        [&](const ImportJob& job) {
+            return stage_single_file(job, sourcePath, fileName, QFileInfo(sourcePath).fileName(), type);
+        },
+        [&](qint64, const QVariantMap& staged, bool) {
+            if (!staged.value(QStringLiteral("ok")).toBool()) {
+                result = commitStaged(staged, false, ImportTarget{QString(), 0, type, false}, QVariantMap());
+                return;
+            }
+            const QString name = staged.value(QStringLiteral("name")).toString();
+            QString path;
+            const QString error =
+                publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, taken, &path, true);
+            if (!error.isEmpty()) {
+                result = failure(error);
+                result.insert(QStringLiteral("name"), name);
+                result.insert(QStringLiteral("type"), type);
+                return;
+            }
+            *row =
+                newRow(path, type, staged.value(QStringLiteral("accepted")).toInt(),
+                       staged.value(QStringLiteral("skipped")).toInt(), file.value(QStringLiteral("origin")).toMap());
+            result = {{QStringLiteral("ok"), true}, {QStringLiteral("path"), path}};
+        });
+    return result;
+}
+
+bool
+ImportedFilesModel::discardPublished(const QList<Row>& rows) const {
+    QStringList left;
+    QStringList removed;
+    for (const Row& row : rows) {
+        (m_removeFile(row.path) ? removed : left).append(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
+    }
+    (void)ImportService::journalRemove(removed);
+    if (left.isEmpty()) {
+        return true;
+    }
+    // No row names these, so nothing else would ever delete them: the next load removes them (recoverJournal()). They
+    // were journaled before they were published; this makes sure.
+    if (!ImportService::journalAdd(left)) {
+        LOG_WARN("Imports: %lld generated file(s) could not be removed or recorded for removal\n",
+                 static_cast<long long>(left.size()));
+    }
+    return false;
 }
 
 QVariantMap
@@ -1142,6 +1366,43 @@ ImportedFilesModel::refreshGeneratedFile(int row, const QString& sourcePath) {
     // The path is preserved so saved systems referencing it stay valid, and the
     // copy is validated before the stored file is touched: a refresh that fetched
     // a fault page or a truncated body must leave the working copy as it was.
+    return importNow(sourcePath, stored.name, QFileInfo(sourcePath).fileName(), stored.type, target, QVariantMap());
+}
+
+QVariantMap
+ImportedFilesModel::refreshSnapshot(int row) const {
+    if (row < 0 || row >= m_rows.size()) {
+        return {};
+    }
+    const Row& stored = m_rows.at(row);
+    return {{QStringLiteral("path"), stored.path},
+            {QStringLiteral("revision"), static_cast<qulonglong>(stored.revision)},
+            {QStringLiteral("origin"), stored.origin},
+            {QStringLiteral("rrSid"), stored.rrSid},
+            {QStringLiteral("rrKind"), stored.rrKind},
+            {QStringLiteral("identity"), file_identity(stored.path)}};
+}
+
+QVariantMap
+ImportedFilesModel::refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath) {
+    const int row = rowForPath(snapshot.value(QStringLiteral("path")).toString());
+    if (row < 0) {
+        return failure(QStringLiteral("path"));
+    }
+    const Row& stored = m_rows.at(row);
+    // Updated from a file, or removed and its name taken by another import: the row is no longer the one the refresh
+    // began for, and its file is someone else's to keep.
+    if (stored.revision != snapshot.value(QStringLiteral("revision")).toULongLong()
+        || stored.origin != snapshot.value(QStringLiteral("origin")).toString()
+        || stored.rrSid != snapshot.value(QStringLiteral("rrSid")).toInt()
+        || stored.rrKind != snapshot.value(QStringLiteral("rrKind")).toString() || !rowFromRadioReference(stored)) {
+        return failure(QStringLiteral("changed"));
+    }
+    ImportTarget target{stored.path, stored.revision, stored.type, true};
+    target.identity = snapshot.value(QStringLiteral("identity")).toMap();
+    if (target.identity.isEmpty()) {
+        target.identity = QVariantMap{{QStringLiteral("kind"), 0}};
+    }
     return importNow(sourcePath, stored.name, QFileInfo(sourcePath).fileName(), stored.type, target, QVariantMap());
 }
 
@@ -1201,19 +1462,69 @@ ImportedFilesModel::canRemove(int row) const {
     if (row < 0 || row >= m_rows.size()) {
         return false;
     }
-    return m_rows[row].type != "trunkTargets" || !decoderBusy();
+    return (m_rows[row].type != "trunkTargets" || !decoderBusy()) && !usedBySession(row);
+}
+
+bool
+ImportedFilesModel::rowFileReadable(const QString& path) const {
+    if (rowForPath(path) < 0) {
+        return false;
+    }
+    // A regular file, opened as the decoder would read it: never a link or a FIFO left at the path.
+    FILE* file = dsd_fopen_existing_regular_file(path.toUtf8().constData(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    (void)fclose(file);
+    return true;
+}
+
+bool
+ImportedFilesModel::usedBySession(int row) const {
+    if (row < 0 || row >= m_rows.size()
+        || (m_rows[row].type != QLatin1String("group") && m_rows[row].type != QLatin1String("chan"))) {
+        return false;
+    }
+    /*
+     * Any talkgroup list or channel map, while a session runs, starts or stops, or while the host does not know its
+     * state yet. The decoder writes its talkgroup list as calls are edited and learned, and a scan keeps the lists of
+     * targets that are not on air and of its configured settings to come back to: a removed one would be written back
+     * outside the library. Which files those are is not all published, so none goes until the session stops.
+     */
+    // The host's live answer too: Android's service can still be stopping while the screen already shows Failed.
+    return decoderBusy() || (m_host != nullptr && (!m_host->sessionStateKnown() || m_host->engineBusy()));
 }
 
 bool
 ImportedFilesModel::remove(int row) {
-    if (!canRemove(row)) {
+    return canRemove(row) && removeRow(row);
+}
+
+bool
+ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
+    bool all = true;
+    // By path, not by index: each removal shifts the rows after it. A file an import has just adopted is named by no
+    // saved system or session yet, so the removal guards (canRemove()) do not apply to it.
+    for (const QString& path : paths) {
+        const int row = rowForPath(path);
+        if (row >= 0 && !removeRow(row)) {
+            all = false;
+        }
+    }
+    return all;
+}
+
+bool
+ImportedFilesModel::removeRow(int row) {
+    if (row < 0 || row >= m_rows.size()) {
         return false;
     }
     const auto item = m_rows.at(row);
     // The file goes before the row (issue #801). A file that will not go keeps its row, so the removal can be tried
     // again; a row whose index save fails after it names a file already gone, which a retry finishes and the next
     // load prunes. Dropping the row first could leave a copy, keys included, that no row names and nothing deletes.
-    if (!QFile::remove(item.path) && QFileInfo::exists(item.path)) {
+    // Gone only when confirmed: a lookup that fails (a folder that cannot be searched for now) keeps the row to retry.
+    if (!remove_published(item.path)) {
         return false;
     }
     if (!item.bundleRoot.isEmpty()) {
@@ -1421,6 +1732,24 @@ journaled_dir_referenced(const QString& dir, const QList<BundleRevisions>& bundl
     }
     return false;
 }
+
+/* Whether the journal entry @p entry is a file a failed batch adopt could not take back: a path directly in the
+   library folder that is no directory (importGeneratedFiles() publishes there, and journals only such a file). */
+bool
+journaled_leftover_file(const QString& entry) {
+    const QFileInfo info(entry);
+    return !info.isDir() && QDir::cleanPath(info.absolutePath()) == QDir::cleanPath(ImportedFilesModel::libraryRoot());
+}
+
+/* Settle the journaled leftover file @p path: removed unless a row or a kept reference names it. False when it stays
+   to be tried again at the next load. */
+bool
+settle_leftover_file(const QString& path, const QStringList& rowPaths, const QStringList& named) {
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    const bool kept =
+        rowPaths.contains(path) || named.contains(path) || (!canonical.isEmpty() && named.contains(canonical));
+    return kept || QFile::remove(path) || json_store_definitely_missing(path);
+}
 } // namespace
 
 QList<LibraryFile>
@@ -1453,13 +1782,21 @@ ImportedFilesModel::recoverJournal(const QList<Row>& rows) {
         return;
     }
     QList<BundleRevisions> bundles;
+    QStringList rowPaths;
     for (const Row& row : rows) {
+        rowPaths.append(row.path);
         if (!row.bundleRoot.isEmpty()) {
             bundles.append(BundleRevisions{row.path, row.bundleRoot, row.type});
         }
     }
     QStringList settled;
     for (const QString& dir : entries) {
+        if (journaled_leftover_file(dir)) {
+            if (settle_leftover_file(dir, rowPaths, named)) {
+                settled.append(dir);
+            }
+            continue;
+        }
         const bool owned = owned_bundle_root(dir) || owned_bundle_revision(dir);
         // A crash between a commit's journal entry and its index save left this; nothing names it, so it goes.
         const bool unnamed = !journaled_dir_referenced(dir, bundles) && !holds_named_file(dir, named);

@@ -359,20 +359,20 @@ Item {
             tryVerify(function () { return !bandplan.visible }, 2000, "a TETRA system was told to import a P25 band plan")
         }
 
-        // The per-site button and the conventional notes under the search
-        // field are spaced and inset like the card's other controls: the
-        // button ran full card width, flush against the field, and read as a
-        // site row rather than a control.
+        // The Select all / Clear row and the conventional notes under the
+        // search field are spaced and inset like the card's other controls: a
+        // control run full card width, flush against the field, read as a site
+        // row rather than a control.
         function test_22_the_controls_under_the_site_search_are_spaced() {
             loadTetraSystem(2)
             var search = findChild(tc.screen, "radioReferenceSiteSearch")
-            var each = findChild(tc.screen, "radioReferenceEachSiteButton")
+            var each = findChild(tc.screen, "radioReferenceSelectRow")
             verify(search !== null && each !== null)
             tryVerify(function () { return each.visible })
             verify(each.y >= search.y + search.height + 10,
-                   "the per-site button touches the search field: " + each.y + " < " + (search.y + search.height + 10))
-            compare(each.x, search.x, "the per-site button is not inset like the search field")
-            compare(each.width, search.width, "the per-site button is not as wide as the search field")
+                   "the select row touches the search field: " + each.y + " < " + (search.y + search.height + 10))
+            compare(each.x, search.x, "the select row is not inset like the search field")
+            compare(each.width, search.width, "the select row is not as wide as the search field")
             // A site row is the card's full width; its divider stays inside the
             // card's content padding, edge to edge with the search field.
             var divider = findChild(tc.screen, "radioReferenceSiteDivider")
@@ -391,6 +391,21 @@ Item {
             verify(count.y >= search.y + search.height + 10, "the repeater count touches the search field")
         }
 
+        // Every item under @p item named @p name, in tree order.
+        function findChildrenNamed(item, name) {
+            var out = []
+            var walk = function (at) {
+                if (!at)
+                    return
+                if (at.objectName === name)
+                    out.push(at)
+                for (var child of (at.children || []))
+                    walk(child)
+            }
+            walk(item)
+            return out
+        }
+
         function initTestCase() {
             tc.screen = screenLoader.item
             verify(tc.screen !== null, "RadioReferenceScreen.qml failed to load")
@@ -401,7 +416,8 @@ Item {
         // loaded would hand the next one a screen it never set up.
         function init() {
             previousRrUsername = prefs.rrUsername;
-            tc.screen.eachSite = false
+            tc.screen.addTarget = null
+            tc.screen.editing = false
             testContext.setLocationSupported(false)
             testContext.setRadioReference("hasAppKey", false)
             testContext.setRadioReference("buildHasAppKey", false)
@@ -538,7 +554,8 @@ Item {
 
         function test_fresh_visit_resets_filters_and_multi_site_mode() {
             tc.screen.siteSearch = "old site";
-            tc.screen.eachSite = true;
+            tc.screen.editing = true;
+            tc.screen.addTarget = {leadUid: "u", rrSid: 1, groupKey: "k", title: "T", savedSiteIds: [], reuseGroupPath: "", reuseName: ""};
             var sheets = ["radioReferenceCountrySheet", "radioReferenceStateSheet", "radioReferenceCountySheet"];
             for (var name of sheets) {
                 var search = findChild(findChild(tc.screen, name), "browseSearch");
@@ -547,7 +564,8 @@ Item {
             }
             tc.screen.reset();
             compare(tc.screen.siteSearch, "");
-            compare(tc.screen.eachSite, false);
+            compare(tc.screen.editing, false);
+            compare(tc.screen.addTarget, null);
             for (var name of sheets)
                 compare(findChild(findChild(tc.screen, name), "browseSearch").text, "");
         }
@@ -710,19 +728,146 @@ Item {
             verify(!county.enabled, "county browsing was offered before a state was chosen")
         }
 
-        // A trunked system takes one site: a second tap moves the choice rather
-        // than adding to it, because the generator uses only the first.
+        // #962: a trunked list ticks several sites; two or more save one system
+        // per site, so the per-site mode follows the selection.
         function test_per_site_operation_allows_multiple_trunked_sites() {
-            tc.screen.eachSite = true
+            loadTwoSiteSystem()
             tc.screen.toggleSite(0)
+            compare(tc.screen.eachSite, false, "one site is one ordinary system")
             tc.screen.toggleSite(1)
             compare(tc.screen.selectedSites.length, 2)
+            compare(tc.screen.eachSite, true, "two sites are saved one system each")
             tc.screen.toggleSite(0)
             compare(tc.screen.selectedSites.length, 1)
             compare(tc.screen.selectedSites[0], 1)
         }
 
-        function test_03_a_trunked_system_selects_one_site() {
+        // #962: Select all adds the shown sites after the ones picked (their
+        // order kept: the first is the one the wizard shows), "Select N shown"
+        // while the search filters; Clear empties the selection.
+        function test_select_all_and_clear() {
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 102, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" },
+                                              { "siteNumber": 3, "siteId": 103, "descr": "Alpine", "freqCount": 2, "controlFreqMhz": "853.5", "simulcast": false, "freqMhz": "853.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            var all = findChild(tc.screen, "radioReferenceSelectAll")
+            var clear = findChild(tc.screen, "radioReferenceClearSelection")
+            var count = findChild(tc.screen, "radioReferenceSiteCount")
+            tryVerify(function () { return all.visible && all.enabled })
+            verify(!clear.enabled, "Clear was offered with nothing selected")
+            compare(all.text, "Select all")
+            tc.screen.toggleSite(1)
+            tc.screen.siteSearch = "alp"
+            compare(all.text, "Select 2 shown")
+            all.clicked()
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1, 0, 2]), "hidden pick and its order lost")
+            verify(!all.enabled, "Select shown stayed on with every shown site picked")
+            compare(count.text, "3 sites selected. Each is saved as its own system on one card.")
+            tc.screen.siteSearch = "zzz"
+            compare(all.text, "Select 0 shown")
+            verify(!all.enabled)
+            verify(tc.screen.selectedSites.length === 3, "filtering changed the selection")
+            clear.clicked()
+            compare(tc.screen.selectedSites.length, 0)
+            tc.screen.siteSearch = "bra"
+            compare(tc.screen.selectedSites.length, 0, "filtering down to one match picked it")
+        }
+
+        // #962: the wizard's Edit imports one site onto the system it edits, so
+        // a trunked tap replaces the site and there is no Select all.
+        function test_edit_selects_one_trunked_site() {
+            tc.screen.editing = true
+            loadTwoSiteSystem()
+            tc.screen.toggleSite(0)
+            tc.screen.toggleSite(1)
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
+            compare(tc.screen.eachSite, false)
+            verify(!findChild(tc.screen, "radioReferenceSelectRow").visible)
+        }
+
+        // #962 Add sites: the sites already on the card are marked and take no
+        // tap, Select all skips them, and the find stage is gone.
+        function test_add_sites_marks_saved_sites() {
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 1, "siteId": 102, "descr": "Alpha East", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            verify(tc.screen.siteSaved(0), "the saved site was not marked")
+            verify(!tc.screen.siteSaved(1), "a site with the same RF number was marked saved")
+            // The one site not on the card is ticked as the system loads; a tap on the saved one changes nothing.
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
+            tc.screen.toggleSite(0)
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "a saved site took a tap")
+            // A saved row is read, not operated: plain text to a screen reader and no Tab stop.
+            var rows = []
+            for (var row of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                rows.push(row.parent)
+            verify(rows.length === 2, "two site rows")
+            compare(rows[0].Accessible.role, Accessible.StaticText)
+            verify(!rows[0].activeFocusOnTab, "a saved row is a Tab stop")
+            compare(rows[1].Accessible.role, Accessible.CheckBox)
+            // Behind the review sheet it is no node a screen reader can focus.
+            var review = openReview()
+            compare(rows[0].Accessible.role, Accessible.Pane)
+            closeReview(review)
+            findChild(tc.screen, "radioReferenceSelectAll").clicked()
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
+            compare(tc.screen.eachSite, true, "Add sites saves one system per site even for one")
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "1 new site selected. They use Test System's receiver and settings.")
+            verify(!findChild(tc.screen, "radioReferenceSourcePanel").visible, "Add sites showed the search")
+            verify(!findChild(tc.screen, "radioReferenceBackToResults").visible, "Add sites offered All systems")
+            compare(findChild(tc.screen, "radioReferenceImportButton").text, "Review · 1 new sites")
+        }
+
+        // #962 Add sites: the one site not on the card is ticked as the system loads.
+        function test_add_sites_ticks_the_lone_unsaved_site() {
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 102, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "the one site to add was not ticked")
+            // A client that toggles a check box rather than pressing it unticks it too.
+            var rows = []
+            for (var divider of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                rows.push(divider.parent)
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"), "the row offers no Toggle")
+            compare(tc.screen.selectedSites.length, 0, "Toggle did not untick the site")
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"))
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "Toggle did not tick it again")
+            // The card changes to another system: the reason nothing was saved stays through the reload.
+            tc.screen.notice = "The system changed while you were choosing sites. Review them again."
+            tc.screen.noticeIsProblem = true
+            tc.screen.retarget({leadUid: "lead", rrSid: 6674, groupKey: "6674|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""})
+            compare(tc.screen.notice, "The system changed while you were choosing sites. Review them again.")
+        }
+
+        // #962 Add sites: a lone site already saved is not picked, and a card
+        // with every site saved says so.
+        function test_add_sites_lone_saved_site() {
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(tc.screen.selectedSites.length, 0, "the lone saved site was picked")
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "Every site RadioReference lists for this system is saved.")
+        }
+
+        function test_03_a_trunked_system_selects_one_site_under_edit() {
             testContext.setRadioReference("hasAppKey", true)
             testContext.setRadioReference("credentialsReady", true)
             testContext.setRadioReference("systemDetails", {
@@ -752,10 +897,13 @@ Item {
             verify(count !== null, "the repeater count line is missing")
             verify(!count.visible, "a trunked system offered a repeater count")
 
+            // #962: under the wizard's Edit a trunked system takes one site: a
+            // second tap moves the choice.
+            tc.screen.editing = true
             tc.screen.toggleSite(0)
             compare(tc.screen.selectedSites.length, 1)
             tc.screen.toggleSite(1)
-            compare(tc.screen.selectedSites.length, 1, "a trunked system accepted a second site")
+            compare(tc.screen.selectedSites.length, 1, "an edit accepted a second site")
             compare(tc.screen.selectedSites[0], 1, "the second tap did not move the choice")
 
             // The simulcast toggle is pre-set from the chosen site's own record

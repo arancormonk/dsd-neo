@@ -159,14 +159,60 @@ and the browse picks do not carry over. A finished import clears the query.
 
 ## Saved sites in Qt and Android
 
-For trunked systems, enable **Import each selected site as its own system**, select the sites, and
-import. The setup wizard saves one row per site with its own frequency and CSV files, using the source
-and tuner settings you choose. Frequency, protocol and channel/group CSV edits in that wizard apply to
-the first site; the other sites retain their individual import settings. The sites are saved together:
-if the save fails, none of them is added and Save can be tried again without making copies. A site whose
-frequency, protocol or channel/group CSV you edited is saved without its RadioReference site, position
-and place. A single-site import records the same site identity. Identity uses RadioReference's database
-site ID, not the RF site number.
+A trunked system's sites are ticked, one or several. One site is imported as one saved system, named
+after the system. Two or more are saved as one system per site, grouped on one card on Home, which is
+what [GPS roaming](#gps-roaming-android) switches between. **Select all** ticks every site (**Select N
+shown** while the site search filters the list, adding only the sites shown to those already ticked) and
+**Clear** unticks them all. The first site ticked is the one the setup wizard shows.
+
+The setup wizard saves one row per site with its own frequency and channel map, using the source and
+tuner settings you choose. Frequency, protocol and channel/group CSV edits in that wizard apply to the
+first site; the other sites retain their individual import settings. Before saving, the wizard checks that
+every site would start as saved on that source; a site that would not (a TETRA site on an audio source,
+say) is named with the reason, and nothing is saved. The sites are saved together: if the save fails,
+none of them is added and Save can be tried again without making copies. A site whose frequency, protocol
+or channel/group CSV you edited is saved without its RadioReference site, position and place. A
+single-site import records the same site identity. Identity uses RadioReference's database site ID, not
+the RF site number.
+
+The talkgroups are the system's, not a site's: RadioReference lists them for the whole system, and its
+talkgroup record names no site. So the sites of one import share one talkgroup list, `<System> group.csv`,
+and each site keeps its own channel map, `<System> — <Site> chan.csv`. A talkgroup you change while
+listening to one of them changes for all of them. An import of all 300 sites of a statewide system is 300
+channel maps and one talkgroup list.
+
+The preview describes the whole batch: the decode modes, the channel maps and the talkgroup list it
+generates, the system's warnings once and each site's own warnings under the site's name. A site that
+cannot be imported (one that lists no frequency to start on, say) blocks the import and is named. For a
+P25 system with both simulcast and standard sites, **Simulcast (LSM/QPSK)** is a choice: **Follow each
+site's record** (the default), **Standard P25 at every site** or **Simulcast at every site**.
+
+Under the wizard's **Edit**, **Import from RadioReference…** updates the one system being edited, so it
+takes one site, and a tap moves the choice. To add sites to a saved system, use **Add sites** (below).
+
+### Adding sites to a saved system
+
+**Add sites…** in a system card's **More** menu, and **+ Add sites from RadioReference** at the foot of its
+site chooser, add more sites of the same system to that card without going through the setup wizard. They
+are offered for a trunked system whose sites came from RadioReference, in a build with RadioReference
+support, and are unavailable while an Update from RadioReference or another RadioReference request runs.
+Signed out, the account screen opens instead; sign in, then choose Add sites again.
+
+The import screen opens on that system. Sites already on the card read **Saved** and cannot be ticked, and
+Select all leaves them out; the same site saved for another receiver is still offered. The new sites take
+the card's receiver and settings from its first site: the source and the device, gain, PPM, hang time,
+bandwidth, bias tee, extra decoder arguments, the key list, single key and decryption profile, the P25
+band plan, the alias list and whether talkgroup changes are remembered. They do not take its avoid
+setting, its Tier III channel overrides or the radio controls you saved while listening to it (squelch,
+modulation, a decode mode), which belong to that site. They use the card's talkgroup list, the first one a
+site of the card has, so they decode with the same talkgroups and your changes to them; only when no site
+of the card has one is a list generated, and then the listening-policy choice is offered. Each new site is
+named "<Card> — <Site>".
+
+Every new site is checked to start as saved before anything is saved, and the sites are added together or
+not at all. If the card changed while you were choosing (a site was removed or another talkgroup list was
+attached), nothing is added and the screen asks you to review again. When the sites are added, the card's
+site chooser opens with "Added N sites.", and GPS roaming can switch to them from then on.
 
 An import fills the wizard's **Channel map** and **Talkgroups** rows with the files it generated. When it
 generates none for a row (a TETRA system that lists no talkgroups, a single conventional repeater), that
@@ -209,12 +255,15 @@ During a lookup the nearest-site action is disabled. A failed refresh labels any
 
 Editing a saved site's frequency, decode flag or CSV selections clears what it kept from RadioReference:
 its grouping IDs, avoid, site name, location and place. So does removing a library file it uses, or
-replacing a file RadioReference made with your own (**Update from file**); **Refresh from
+replacing a file RadioReference made with your own (**Update from file**). That includes a talkgroup list
+the sites of an import share: removing it, or replacing it with your own, clears every site that uses it
+from the card, and Imports says so before removing it. To put a site back, edit it and choose **Import
+from RadioReference…** for its site, which restores its identity; Add sites adds new systems instead; **Refresh from
 RadioReference** keeps them, and so does updating a file you picked yourself, such as a key list. An
 edit that re-imports the site keeps the new import's details, and a name made from the site ("System —
 Site") follows a renamed site. Renaming or avoiding a site preserves them. Older imports with provenance
-only on the library file show **Refresh from RadioReference to enable site grouping** and stay
-ungrouped; re-import the site to create the saved-row identity. Refreshing only a library CSV cannot
+only on the library file show **Import this site again from RadioReference to enable site grouping** and
+stay ungrouped; re-importing the site creates the saved-row identity, which a refresh of the file cannot. Refreshing only a library CSV cannot
 infer which saved row represents which site. Manual rows never group.
 
 ### GPS roaming (Android)
@@ -668,8 +717,15 @@ browser reports that no imports were found there.
 
 - The staging copy is validated **before** the stored copy is touched, so a fault page or a
   truncated response cannot destroy working local data.
-- Sites are matched by RadioReference `siteId`, not by position and not by RF site number: the site
-  list is free to be reordered, and a system can number several sites the same.
+- A channel map's sites are matched by RadioReference `siteId`, not by position and not by RF site
+  number: the site list is free to be reordered, and a system can number several sites the same. In the
+  app (Qt and Android), a talkgroup list is rebuilt from the system and its recorded listening policy
+  alone, since talkgroups are the system's: it still refreshes after every site it was first imported
+  with has gone from RadioReference. The terminal UI still needs one of those sites listed.
+- In the app (Qt and Android), a file that changes while its refresh is fetching (**Update from file**, a
+  removal and a new file under the same name, or the running session saving a talkgroup change into it)
+  is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
+  to take RadioReference's copy. The terminal UI's refresh does not check this.
 - A refreshed file is pushed into a running session only when that session is actually using it.
   The terminal and the app send the session a reload naming the refreshed file, and the decoder
   decides when it applies it: it reloads the file only if it is the channel map or group list in use

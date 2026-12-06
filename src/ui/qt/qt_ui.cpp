@@ -186,6 +186,17 @@ wire_decryption_profiles(QQmlApplicationEngine& engine, DecoderHost* host, Saved
     return decryptionProfiles;
 }
 
+/* The builder reads the saved systems' private keys for a start, and Add sites (issue #962) holds every row it builds
+   to the builder's start check, as saved: the systems model knows nothing of the prefs or profiles it reads. */
+static void
+wire_saved_systems(SessionArgsBuilder* sessionArgs, SavedSystemsModel* systems) {
+    sessionArgs->setSavedSystems(systems);
+    const QPointer<SessionArgsBuilder> guarded(sessionArgs);
+    systems->setSavedRowCheck([guarded](const QVariantMap& system) {
+        return guarded.isNull() ? QStringLiteral("Its settings could not be checked.") : guarded->savedRowError(system);
+    });
+}
+
 // A library file replaced with the user's own bytes no longer describes the RadioReference site the saved
 // systems naming it came from; they let go of that before the bytes are installed.
 static void
@@ -548,7 +559,7 @@ ui_load(QQmlApplicationEngine& engine, DecoderHost* host) {
     auto* sessionArgs = new SessionArgsBuilder(prefs, &engine);
     auto* systems = new SavedSystemsModel(&engine);
     auto* replays = load_replays(host, imports, systems, restoreOutcome.outcome, &engine);
-    sessionArgs->setSavedSystems(systems);
+    wire_saved_systems(sessionArgs, systems);
 
     // WP-S1: persisted lists and the pre-start validation facade.
     auto* scanLists = new ScanListsModel(&engine);

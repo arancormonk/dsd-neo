@@ -112,6 +112,16 @@ test_unique() {
     reserved.insert(dir.absoluteFilePath(reservedName));
     CHECK(unique_import_destination(dir, reservedName, reserved)
           == dir.filePath(QStringLiteral("talkgroups-1234 (2).csv")));
+    // A reserved name is taken in any case: on a filesystem that ignores case, another case is the same file.
+    QSet<QString> reservedCounty;
+    reservedCounty.insert(dir.absoluteFilePath(QStringLiteral("County.csv")));
+    CHECK(unique_import_destination(dir, QStringLiteral("county.csv"), reservedCounty)
+          == dir.filePath(QStringLiteral("county (2).csv")));
+    // And in either Unicode normalization form: "Café" composed is reserved, "Cafe" + U+0301 is taken.
+    QSet<QString> reservedCafe;
+    reservedCafe.insert(dir.absoluteFilePath(QStringLiteral("Caf\u00e9.csv")));
+    CHECK(unique_import_destination(dir, QStringLiteral("Cafe\u0301.csv"), reservedCafe)
+          == dir.filePath(QStringLiteral("Cafe\u0301 (2).csv")));
 
     // A name holding "%1" keeps it: the number is filled in once, not into the name.
     touch(dir, QStringLiteral("rate%1.csv"));

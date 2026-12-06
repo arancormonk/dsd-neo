@@ -40,6 +40,7 @@
 #include <QtGlobal>
 
 #include <functional>
+#include <vector>
 
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
@@ -321,14 +322,20 @@ class RadioReferenceModel : public QObject {
      * @param siteIndexes Indexes into sites(). A list, not an index, because a
      *                    Conventional Networked import selects several repeaters;
      *                    a trunked protocol selects one site, or builds one plan per site
-     *                    when options.eachSite is true.
-     * @param options     eachSite, partialEncAsDe, simulcast, esk. simulcast and esk default
-     *                    to what the RadioReference record says when absent.
+     *                    when options.eachSite is true (a batch, #962).
+     * @param options     eachSite, partialEncAsDe, simulcast, esk, reuseGroupPath. simulcast and esk
+     *                    default to what the RadioReference record says when absent; a batch
+     *                    with reuseGroupPath (Add sites) generates no talkgroup list and uses that one.
      * @return {ok, protocol, protocolName, conventional, scanList, siteCount,
      *          decodeFlag, trunking, freqMhz, groupCsvText, chanCsvText, chanNeed,
      *          warnings, blockedReason, awaitingSelection}. awaitingSelection marks
      *          the one blocked plan that is a question rather than a refusal (no
      *          site picked yet), so a frontend can say so without the error styling.
+     *          A batch carries no CSV text: {batch, token, sites[{index, siteId, siteNumber,
+     *          siteName, freqMhz, decodeFlag, simulcast, chanMap, warnings}], warnings (the
+     *          system's, once), chanMapCount, simulcastCount, decodeFlags, groupGenerated,
+     *          groupReused, blockedSite} over the first site's fields; the texts stay in
+     *          the model until performImport() takes the current token.
      */
     Q_INVOKABLE QVariantMap buildImportPlan(const QVariantList& siteIndexes, const QVariantMap& options);
 
@@ -339,11 +346,19 @@ class RadioReferenceModel : public QObject {
      * @param systemName Name for the saved system.
      * @param savedRow   Existing saved-system row to update, or -1 for a new one.
      * @return The saved-system field map for QML to merge into a wizard-shaped
-     *         map, plus {ok, error}; a per-site batch returns {ok, error, rows}.
+     *         map, plus {ok, error}; a per-site batch returns {ok, error, rows, adoptedPaths}:
+     *         one talkgroup file shared by every row (or the reused list), each row its own
+     *         channel map; a stale token is {ok: false, error: "state"}.
      *         Every single-site row carries the RR database IDs and position.
      *         Never calls savedSystems.add() itself.
      */
     Q_INVOKABLE QVariantMap performImport(const QVariantMap& plan, const QString& systemName, int savedRow);
+
+    /**
+     * @brief Take back library files a batch import adopted (its result's adoptedPaths), after the caller's own
+     *        save failed (#962). Never pass a reused list. False when a file could not be removed; it stays in Imports.
+     */
+    Q_INVOKABLE bool discardImport(const QStringList& paths);
 
     /**
      * @brief Re-fetch a generated library row and replace its file in place.
@@ -518,21 +533,43 @@ class RadioReferenceModel : public QObject {
     bool generateFiles(const QList<dsd_rr_site>& chosen, int encryptionPolicy, QVariantMap* plan,
                        QVariantList* warnings) const;
 
-    /**
-     * @brief Take back the library rows an import had already adopted.
-     *
-     * An import is one unit: performImport() reports failure and the caller
-     * never saves a system, so a file adopted before the failure would be a row
-     * nothing references and nothing prunes.
-     */
+    /** @brief A batch preview (#962): each site's plan without the talkgroups, the system's list once. */
     QVariantMap buildSiteImportPlans(const QVariantList& siteIndexes, const QVariantMap& options);
+    /** @brief One plan over @p selected; the talkgroup list only when @p withTalkgroups (a batch builds it once). */
+    QVariantMap buildPlanFor(const std::vector<size_t>& selected, const QVariantMap& options,
+                             bool withTalkgroups) const;
+    /** @brief The batch's one talkgroup list under @p encryptionPolicy, and its warnings; false on a generator failure. */
+    bool batchGroupText(int encryptionPolicy, QString* text, QVariantList* warnings) const;
+    /** @brief What QML gets for a batch: the first plan's fields with no CSV text, each site's line, the counts. */
+    QVariantMap batchSummary(const QVariantList& plans, const QVariantList& siteLines,
+                             const QVariantList& systemWarnings) const;
     /** @brief rr_site_place() for the loaded system's sites @p siteIds (comma-joined TrsSite.siteId). */
     QVariantMap planPlace(const QString& siteIds) const;
     QVariantMap performSiteImports(const QVariantMap& plan, const QString& systemName);
-    void unwindImport(const QStringList& paths);
+    /** @brief Stage the batch's talkgroup list (when @p generatesGroup) and channel maps into @p dir as @p files. */
+    bool stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup, QVariantList* files) const;
+    /** @brief The batch's saved-system rows over the adopted @p paths (the group file first when @p generatesGroup). */
+    QVariantMap batchRows(const QString& systemName, const QStringList& paths, bool generatesGroup) const;
+    /** @brief A batch site's name, "<systemName> — <site>". */
+    static QString batchRowName(const QVariantMap& site, const QString& systemName);
+    /** @brief Write @p text into @p dir and append its importGeneratedFiles() entry to @p files; false on a write error. */
+    static bool stageBatchFile(const QString& dir, const QString& kind, const QString& text, const QString& systemName,
+                               QVariantMap origin, const QString& siteIds, QVariantList* files);
+
+    /**
+     * @brief Retire the batch in flight after a failure: cancel its requests, drop their replies (the generation
+     * moves on, so finishSystemLoad() never runs on part of a system), and settle busy. Leaves the error as set.
+     */
+    void dropBatchReplies();
 
     /** @brief Regenerate and commit the pending refresh. GUI thread only. */
     void completeRefresh();
+    /** @brief The pending refresh's channel map, from the sites it records (matched by siteId); false with the error
+     *         set when none is listed any more or nothing could be generated. */
+    bool refreshChanText(QString* text);
+    /** @brief The pending refresh's talkgroup list, from the system's talkgroups and the stored listening policy
+     *         only; false with the error set when no talkgroup is writable (the stored copy is kept). */
+    bool refreshGroupText(QString* text);
 
     /** @brief Report a refresh outcome and forget the pending state. */
     void endRefresh(const QVariantMap& result);
@@ -581,6 +618,12 @@ class RadioReferenceModel : public QObject {
     QVariantList m_sites;
     QVariantMap m_systemDetails;
     QVariantMap m_talkgroupSummary;
+    /* The last batch preview (#962): each site's plan with its channel-map text, the batch's one talkgroup text or the
+     * saved list it reuses, and the token the preview handed QML. performImport() takes only the current token. */
+    QVariantList m_batchPlans;
+    QString m_batchGroupText;
+    QString m_batchGroupReuse;
+    qulonglong m_batchToken = 0;
 
     /* The fetched C data, kept because the generators read the structs, not the
      * QVariant views. Freed here and nowhere else. */
@@ -604,6 +647,9 @@ class RadioReferenceModel : public QObject {
      * meanwhile shifts every later index down and completing on the index would
      * overwrite a different file in place. */
     QString m_refreshPath;
+    /* The row as the refresh found it (ImportedFilesModel::refreshSnapshot()): the commit installs only over that
+     * row and file, never over an update from a file, a same-name import or a session's talkgroup edit made since. */
+    QVariantMap m_refreshSnapshot;
     QString m_refreshKind;
     /* Every site to regenerate from, as TrsSite.siteId in selection order.
      * siteId and never the RF site number: a system numbers several sites the

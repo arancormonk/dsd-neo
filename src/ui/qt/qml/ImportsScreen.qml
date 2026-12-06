@@ -703,6 +703,39 @@ Item {
         readonly property var listsUsingFile: visible && screen.actionRow >= 0 ? scanLists.listsTargetingPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var listsFallingBack: visible && screen.actionRow >= 0 ? scanLists.listsFallingBackOnPath(importedFiles.get(screen.actionRow).path) : []
         readonly property var usedBy: visible && screen.actionRow >= 0 ? savedSystems.systemsReferencingPath(importedFiles.get(screen.actionRow).path) : []
+        // The saved systems using the file that are RadioReference sites and lose that on removal (#962): the ones it
+        // takes off a card. SavedSystemsModel::clearPathProvenance()'s rule: any field naming a RadioReference file, and
+        // any field but the talkgroup list naming one of the user's own.
+        function sitesUsingFile(fromRadioReference) {
+            // Only while the sheet shows the warning: the scan reads every saved system.
+            if (!removeSheet.visible || removeSheet.usedBy.length === 0)
+                return 0;
+            var path = importedFiles.get(screen.actionRow).path;
+            var count = 0;
+            for (var i = 0; i < savedSystems.count; i++) {
+                var system = savedSystems.get(i);
+                var fields = [system.chanCsvPath, system.keyCsvPath, system.p25BandplanCsvPath, system.srcCsvPath];
+                if (fromRadioReference)
+                    fields.push(system.groupCsvPath);
+                if (system.rrSiteId > 0 && fields.indexOf(path) >= 0)
+                    count++;
+            }
+            return count;
+        }
+        // The running session's talkgroup list or channel map: removed, the session would write it back outside the
+        // library at its next talkgroup edit.
+        // Read again when the session starts or stops (decoderHost.sessionState) while the sheet is open.
+        readonly property bool sessionFile: (decoderHost.sessionState, decoderHost.sessionStateKnown, sessionRecheck.ticks, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
+        // A service still stopping behind a screen that already reads Failed (Android) says nothing when it ends: the
+        // sheet asks again each second while it holds the file.
+        Timer {
+            id: sessionRecheck
+            property int ticks: 0
+            interval: 1000
+            repeat: true
+            running: removeSheet.visible && removeSheet.sessionFile
+            onTriggered: ticks++
+        }
 
         ReadableText {
             id: removeTitle
@@ -717,8 +750,25 @@ Item {
 
         ReadableText {
             width: parent.width
+            objectName: "removeUsedBy"
             visible: removeSheet.usedBy.length > 0
-            text: removeSheet.usedBy.length === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", "))
+            // A talkgroup list a multi-site import shares (#962) can be used by
+            // hundreds of sites: past three, a count. A RadioReference file
+            // takes the sites' RadioReference details with it, so they leave
+            // their card.
+            text: {
+                var count = removeSheet.usedBy.length;
+                var line = count === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : count <= 3 ? qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", ")) : qsTr("Used by %1 saved systems — removing clears it from them.").arg(count);
+                // The removal's own test of a RadioReference file (an origin, or a system id).
+                var fromRadioReference = screen.actionRow >= 0 && importedFiles.fromRadioReference(screen.actionRow);
+                // Only the systems that are RadioReference sites leave a card; a manual one just loses the file.
+                var sites = removeSheet.sitesUsingFile(fromRadioReference);
+                if (sites === 0)
+                    return line;
+                if (sites === count)
+                    return line + " " + (count === 1 ? qsTr("That system also loses its RadioReference site details and leaves its card.") : qsTr("Those systems also lose their RadioReference site details and leave their card."));
+                return line + " " + (sites === 1 ? qsTr("The RadioReference site among them also loses its site details and leaves its card.") : qsTr("The %1 RadioReference sites among them also lose their site details and leave their card.").arg(sites));
+            }
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(13)
             color: Theme.textSubdued
@@ -750,16 +800,25 @@ Item {
             wrapMode: Text.Wrap
             color: Theme.textSecondary
         }
+        ReadableText {
+            objectName: "importsRemoveSessionFile"
+            width: parent.width
+            visible: removeSheet.sessionFile
+            text: qsTr("Stop listening to remove this file.")
+            wrapMode: Text.Wrap
+            color: Theme.textSecondary
+            font.pixelSize: Theme.fontSize(14)
+        }
         OutlineButton {
             width: parent.width
             objectName: "importsRemoveFileButton"
-            enabled: removeSheet.profilesUsingFile.length === 0
+            enabled: removeSheet.profilesUsingFile.length === 0 && !removeSheet.sessionFile
             text: qsTr("Remove file")
             onClicked: {
                 removeSheet.visible = false;
                 var path = importedFiles.get(screen.actionRow).path;
                 if (!importedFiles.canRemove(screen.actionRow)) {
-                    screen.notice = qsTr("Stop the decoder before removing target CSVs.");
+                    screen.notice = importedFiles.usedBySession(screen.actionRow) ? qsTr("Stop listening to remove this file.") : qsTr("Stop the decoder before removing target CSVs.");
                     screen.noticeIsProblem = true;
                     return;
                 }

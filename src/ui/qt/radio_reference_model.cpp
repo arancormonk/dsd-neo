@@ -4,6 +4,7 @@
  */
 
 #include <QSet>
+#include <QTemporaryDir>
 #include <algorithm>
 #include <utility>
 #include "radio_reference_model.h"
@@ -1109,14 +1110,31 @@ RadioReferenceModel::loadSystem(int sid) {
 
     for (const auto& call : calls) {
         Request* request = beginFetch(call.kind);
-        if (request == nullptr) {
+        const quint64 id = request != nullptr ? call.fetch(m_client, &request->auth, sid, &onFetchDone, request) : 0U;
+        if (request != nullptr) {
+            endFetch(id, request);
+        }
+        if (id == 0U) {
+            /* The system is the four together: without one of them a load would look complete with no sites or no
+             * talkgroups. beginFetch() or endFetch() has said why; the ones already submitted are retired. */
+            dropBatchReplies();
             return;
         }
-        const quint64 id = call.fetch(m_client, &request->auth, sid, &onFetchDone, request);
-        endFetch(id, request);
-        if (id != 0U) {
-            m_systemPending++;
-        }
+        m_systemPending++;
+    }
+}
+
+void
+RadioReferenceModel::dropBatchReplies() {
+    m_systemPending = 0;
+    for (const quint64 id : m_pendingIds) {
+        (void)dsd_rr_cancel(m_client, id);
+    }
+    m_pendingIds.clear();
+    m_generation++;
+    if (m_outstanding > 0) {
+        m_outstanding = 0;
+        Q_EMIT busyChanged();
     }
 }
 
@@ -1136,6 +1154,9 @@ RadioReferenceModel::clearSystem() {
     m_sites.clear();
     m_systemDetails.clear();
     m_talkgroupSummary.clear();
+    m_batchPlans.clear();
+    m_batchGroupText.clear();
+    m_batchGroupReuse.clear();
     Q_EMIT systemChanged();
 }
 
@@ -1281,16 +1302,7 @@ RadioReferenceModel::applyReply(const Reply& reply) {
          * a system assembled from whatever happened to arrive on top of the
          * error. Bump the generation to drop them, and settle the busy state
          * here because the decrements that would have done it never run. */
-        m_systemPending = 0;
-        for (const quint64 id : m_pendingIds) {
-            (void)dsd_rr_cancel(m_client, id);
-        }
-        m_pendingIds.clear();
-        m_generation++;
-        if (m_outstanding > 0) {
-            m_outstanding = 0;
-            Q_EMIT busyChanged();
-        }
+        dropBatchReplies();
         /* A refusal of credentials since edited (a fetch an edit left running)
          * blames values that were never sent with the new ones: it settles the
          * batch and says nothing. */
@@ -1334,6 +1346,9 @@ RadioReferenceModel::finishSystemLoad() {
         /* siteNumber, never siteId: two database rows can share one RF site, and
          * siteId means nothing to a user. */
         row.insert(QStringLiteral("siteNumber"), site.site_number);
+        /* The database id, for matching a loaded site against saved ones (#962: Add sites marks those already on the
+         * card); never shown. */
+        row.insert(QStringLiteral("siteId"), site.site_db_id);
         row.insert(QStringLiteral("descr"), field(site.descr));
         row.insert(QStringLiteral("zoneNumber"), site.zone_number);
         row.insert(QStringLiteral("zoneDescr"), field(site.zone_descr));
@@ -1581,50 +1596,180 @@ RadioReferenceModel::planPlace(const QString& siteIds) const {
     return rr_site_place(countyIds, m_systemDetails.value(QStringLiteral("stateIds")).toList());
 }
 
+namespace {
+
+/** @brief A site as the preview names it: RadioReference's description, else "Site <number>". */
+QString
+site_label(const dsd_rr_site& site) {
+    const QString descr = field(site.descr).trimmed();
+    return descr.isEmpty() ? RadioReferenceModel::tr("Site %1").arg(site.site_number) : descr;
+}
+
+/** @brief One batch site's line for QML: what the review shows, never a CSV text (#962). */
+QVariantMap
+batch_site_summary(const QVariantMap& plan, const dsd_rr_site& site, int row) {
+    return QVariantMap{{QStringLiteral("index"), row},
+                       {QStringLiteral("siteId"), site.site_db_id},
+                       {QStringLiteral("siteNumber"), site.site_number},
+                       {QStringLiteral("siteName"), site_label(site)},
+                       {QStringLiteral("freqMhz"), plan.value(QStringLiteral("freqMhz"))},
+                       {QStringLiteral("decodeFlag"), plan.value(QStringLiteral("decodeFlag"))},
+                       {QStringLiteral("simulcast"), dsd_rr_site_is_simulcast(&site) != 0},
+                       {QStringLiteral("chanMap"), !plan.value(QStringLiteral("chanCsvText")).toString().isEmpty()},
+                       {QStringLiteral("warnings"), plan.value(QStringLiteral("warnings"))}};
+}
+
+/** @brief A blocked batch preview naming the site that blocks it, or none (an empty name). */
+QVariantMap
+batch_blocked(QVariantMap plan, const QString& siteName) {
+    plan.insert(QStringLiteral("ok"), false);
+    plan.insert(QStringLiteral("batch"), true);
+    plan.insert(QStringLiteral("blockedSite"), siteName);
+    plan.remove(QStringLiteral("chanCsvText"));
+    plan.remove(QStringLiteral("groupCsvText"));
+    return plan;
+}
+
+} // namespace
+
+bool
+RadioReferenceModel::batchGroupText(int encryptionPolicy, QString* text, QVariantList* warnings) const {
+    dsd_rr_warning_list generated;
+    DSD_MEMSET(&generated, 0, sizeof(generated));
+    char* groupText = nullptr;
+    size_t groupLen = 0;
+    const bool ok = m_talkgroupData.count == 0
+                    || dsd_rr_generate_group_csv_with_policy(m_protocol, m_talkgroupData.items, m_talkgroupData.count,
+                                                             static_cast<dsd_rr_encrypted_tg_policy>(encryptionPolicy),
+                                                             &groupText, &groupLen, &generated)
+                           == 0;
+    if (ok && groupText != nullptr) {
+        *text = QString::fromUtf8(groupText, static_cast<qsizetype>(groupLen));
+    }
+    free(groupText);
+    *warnings = to_warning_list(generated);
+    dsd_rr_warning_list_free(&generated);
+    return ok;
+}
+
+/*
+ * One saved system per site (#962). Each site's plan is built without the talkgroups, which are the system's and the
+ * same for every site: the list is generated once for the whole batch, or not at all when the batch reuses a saved
+ * system's list (options.reuseGroupPath). The CSV texts stay here; QML gets a summary and the token performImport()
+ * checks, so a selection change copies no file text into QML.
+ */
 QVariantMap
 RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const QVariantMap& options) {
+    m_batchPlans.clear();
+    m_batchGroupText.clear();
+    m_batchGroupReuse.clear();
+    m_batchToken++;
+    QVariantMap single = options;
+    single.remove(QStringLiteral("eachSite"));
+    single.remove(QStringLiteral("reuseGroupPath"));
     QVariantList plans;
-    QVariantMap singleOptions = options;
-    singleOptions.remove("eachSite");
+    QVariantList siteLines;
     QSet<int> seen;
+    QSet<int> siteIds;
     for (const auto& index : siteIndexes) {
         bool valid = false;
         const int row = index.toInt(&valid);
         if (!valid || row < 0 || row >= static_cast<int>(m_siteData.count)) {
-            return {{"ok", false}, {"blockedReason", tr("Select valid sites.")}};
+            QVariantMap invalid = plan_base_map(m_protocol, m_systemDetails);
+            invalid.insert(QStringLiteral("blockedReason"), tr("Select valid sites."));
+            return batch_blocked(invalid, QString());
         }
         if (seen.contains(row)) {
             continue;
         }
         seen.insert(row);
-        auto plan = buildImportPlan({row}, singleOptions);
-        if (!plan.value("ok").toBool()) {
-            return plan;
+        // Each site is saved as its own system, known by its RadioReference id: one without an id, or with another
+        // site's, could neither join a card nor be told apart from it.
+        const int siteId = m_siteData.items[row].site_db_id;
+        if (siteId <= 0 || siteIds.contains(siteId)) {
+            QVariantMap unusable = plan_base_map(m_protocol, m_systemDetails);
+            unusable.insert(QStringLiteral("blockedReason"),
+                            tr("RadioReference gives this site no id of its own, so it cannot be saved as a site."));
+            return batch_blocked(unusable, site_label(m_siteData.items[row]));
         }
+        siteIds.insert(siteId);
+        QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
+        if (!plan.value(QStringLiteral("ok")).toBool()) {
+            return batch_blocked(plan, site_label(m_siteData.items[row]));
+        }
+        siteLines.append(batch_site_summary(plan, m_siteData.items[row], row));
+        // The name the review shows is the one the rows and their files take, a site with no description included.
+        plan.insert(QStringLiteral("siteName"), site_label(m_siteData.items[row]));
         plans.append(plan);
     }
     if (plans.isEmpty()) {
-        return buildImportPlan({}, singleOptions);
+        return batch_blocked(buildPlanFor({}, single, false), QString());
     }
-    auto result = plans[0].toMap();
-    result.insert("plans", plans);
-    result.insert("siteCount", plans.size());
+    QVariantList systemWarnings;
+    const QString reuse = options.value(QStringLiteral("reuseGroupPath")).toString();
+    if (reuse.isEmpty()
+        && !batchGroupText(plans[0].toMap().value(QStringLiteral("encryptionPolicy")).toInt(), &m_batchGroupText,
+                           &systemWarnings)) {
+        m_batchGroupText.clear();
+    }
+    m_batchGroupReuse = reuse;
+    m_batchPlans = plans;
+    return batchSummary(plans, siteLines, systemWarnings);
+}
+
+QVariantMap
+RadioReferenceModel::batchSummary(const QVariantList& plans, const QVariantList& siteLines,
+                                  const QVariantList& systemWarnings) const {
+    QVariantMap result = plans[0].toMap();
+    result.remove(QStringLiteral("chanCsvText"));
+    result.remove(QStringLiteral("groupCsvText"));
+    int chanMaps = 0;
+    int simulcast = 0;
+    QStringList flags;
+    for (const QVariant& site : siteLines) {
+        const QVariantMap map = site.toMap();
+        chanMaps += map.value(QStringLiteral("chanMap")).toBool() ? 1 : 0;
+        simulcast += map.value(QStringLiteral("simulcast")).toBool() ? 1 : 0;
+        const QString flag = map.value(QStringLiteral("decodeFlag")).toString();
+        if (!flags.contains(flag)) {
+            flags.append(flag);
+        }
+    }
+    result.insert(QStringLiteral("batch"), true);
+    result.insert(QStringLiteral("token"), m_batchToken);
+    result.insert(QStringLiteral("siteCount"), siteLines.size());
+    result.insert(QStringLiteral("sites"), siteLines);
+    result.insert(QStringLiteral("warnings"), systemWarnings);
+    result.insert(QStringLiteral("chanMapCount"), chanMaps);
+    result.insert(QStringLiteral("simulcastCount"), simulcast);
+    result.insert(QStringLiteral("decodeFlags"), flags);
+    result.insert(QStringLiteral("groupGenerated"), !m_batchGroupText.isEmpty());
+    result.insert(QStringLiteral("groupReused"), !m_batchGroupReuse.isEmpty());
+    result.insert(QStringLiteral("blockedSite"), QString());
     return result;
 }
 
 QVariantMap
 RadioReferenceModel::buildImportPlan(const QVariantList& siteIndexes, const QVariantMap& options) {
-    if (trunked() && options.value("eachSite").toBool()) {
+    if (trunked() && options.value(QStringLiteral("eachSite")).toBool()) {
         return buildSiteImportPlans(siteIndexes, options);
     }
+    // A newer preview that is no batch retires the last batch's token and texts with it.
+    m_batchPlans.clear();
+    m_batchGroupText.clear();
+    m_batchGroupReuse.clear();
+    m_batchToken++;
+    return buildPlanFor(selected_indexes(siteIndexes), options, true);
+}
 
+QVariantMap
+RadioReferenceModel::buildPlanFor(const std::vector<size_t>& selected, const QVariantMap& options,
+                                  bool withTalkgroups) const {
     dsd_rr_system_info info;
     fill_system_info(m_protocol, m_recordSaysEsk, &info);
 
     dsd_rr_import_options opts = {-1, -1, 1, DSD_RR_TG_POLICY_LEGACY};
     fill_import_options(options, &opts);
-
-    const std::vector<size_t> selected = selected_indexes(siteIndexes);
 
     dsd_rr_import_plan plan;
     DSD_MEMSET(&plan, 0, sizeof(plan));
@@ -1632,7 +1777,8 @@ RadioReferenceModel::buildImportPlan(const QVariantList& siteIndexes, const QVar
 
     QVariantMap map = plan_base_map(m_protocol, m_systemDetails);
     if (dsd_rr_import_plan_build(&info, m_siteData.items, m_siteData.count, selected.data(), selected.size(),
-                                 m_talkgroupData.items, m_talkgroupData.count, &opts, &plan)
+                                 withTalkgroups ? m_talkgroupData.items : nullptr,
+                                 withTalkgroups ? m_talkgroupData.count : 0U, &opts, &plan)
         != 0) {
         /* A hard builder failure is the same class of failure the generator
          * already reported this way. */
@@ -1680,51 +1826,139 @@ write_staging(const QString& path, const QString& text) {
 
 } // namespace
 
-void
-RadioReferenceModel::unwindImport(const QStringList& paths) {
-    if (m_importedFiles == nullptr) {
-        return;
-    }
-    /* By path, not by the index the adopt returned: each remove() shifts the
-     * ones after it. */
-    for (const QString& path : paths) {
-        const int row = m_importedFiles->rowForPath(path);
-        if (row >= 0) {
-            m_importedFiles->remove(row);
-        }
-    }
-}
-
-// Batch adoption is atomic: on failure retire every file already adopted.
+/*
+ * A batch (#962): one talkgroup file for every site, or the reused list, and each site's channel map, adopted together
+ * with one library index save, all or nothing. The result names the adopted files (adoptedPaths), so a caller whose own
+ * save then fails can take them back too, and never a reused list.
+ */
 QVariantMap
 RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& systemName) {
-
-    QVariantList rows;
-    QStringList adopted;
-    if (!plan.value("ok").toBool()) {
-        return {{"ok", false}, {"error", "state"}};
+    const auto failed = []() {
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("state")}};
+    };
+    if (m_importedFiles == nullptr || !plan.value(QStringLiteral("ok")).toBool() || m_batchPlans.isEmpty()
+        || plan.value(QStringLiteral("token")).toULongLong() != m_batchToken) {
+        return failed();
     }
-    for (const auto& item : plan.value("plans").toList()) {
-        auto single = item.toMap();
-        single.remove("plans");
-        const auto result = performImport(single, systemName + " — " + single.value("siteName").toString(), -1);
-        if (!result.value("ok").toBool()) {
-            unwindImport(adopted);
-            return result;
+    if (!QDir().mkpath(staging_dir_path())) {
+        return failed();
+    }
+    const QTemporaryDir staging(staging_dir_path() + QStringLiteral("/batch-XXXXXX"));
+    if (!staging.isValid()) {
+        return failed();
+    }
+    QVariantList files;
+    const bool generatesGroup = m_batchGroupReuse.isEmpty() && !m_batchGroupText.isEmpty();
+    if (!stageBatchFiles(staging.path(), systemName, generatesGroup, &files)) {
+        return failed();
+    }
+    QStringList paths;
+    if (!files.isEmpty()) {
+        const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
+        if (!adopted.value(QStringLiteral("ok")).toBool()) {
+            // A file the library could not take back is journaled; its next load removes it.
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("error"), QStringLiteral("import")},
+                    {QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed"))}};
         }
-        for (const char* key : {"chanCsvPath", "groupCsvPath"}) {
-            if (!result.value(key).toString().isEmpty()) {
-                adopted.append(result.value(key).toString());
+        paths = adopted.value(QStringLiteral("paths")).toStringList();
+    }
+    return batchRows(systemName, paths, generatesGroup);
+}
+
+bool
+RadioReferenceModel::stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup,
+                                     QVariantList* files) const {
+    const QVariantMap first = m_batchPlans.constFirst().toMap();
+    QStringList siteIds;
+    for (const QVariant& item : std::as_const(m_batchPlans)) {
+        siteIds.append(item.toMap().value(QStringLiteral("siteIds")).toString());
+    }
+    const QVariantMap origin{
+        {QStringLiteral("origin"), QStringLiteral("radioreference")},
+        {QStringLiteral("rrSid"), m_sid},
+        {QStringLiteral("rrPartialEnc"), first.value(QStringLiteral("partialEncAsDe"), true).toBool()},
+        {QStringLiteral("rrEncryptionPolicy"), first.value(QStringLiteral("encryptionPolicy"))}};
+    if (generatesGroup
+        && !stageBatchFile(dir, QStringLiteral("group"), m_batchGroupText, systemName, origin,
+                           siteIds.join(QLatin1Char(',')), files)) {
+        return false;
+    }
+    for (const QVariant& item : std::as_const(m_batchPlans)) {
+        const QVariantMap site = item.toMap();
+        const QString text = site.value(QStringLiteral("chanCsvText")).toString();
+        if (!text.isEmpty()
+            && !stageBatchFile(dir, QStringLiteral("chan"), text, batchRowName(site, systemName), origin,
+                               site.value(QStringLiteral("siteIds")).toString(), files)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+QVariantMap
+RadioReferenceModel::batchRows(const QString& systemName, const QStringList& paths, bool generatesGroup) const {
+    int next = 0;
+    const QString groupPath = generatesGroup ? paths.value(next++) : m_batchGroupReuse;
+    QVariantList rows;
+    for (const QVariant& item : std::as_const(m_batchPlans)) {
+        const QVariantMap site = item.toMap();
+        QVariantMap row{{QStringLiteral("ok"), true},
+                        {QStringLiteral("error"), QString()},
+                        {QStringLiteral("name"), batchRowName(site, systemName)},
+                        {QStringLiteral("savedRow"), -1},
+                        {QStringLiteral("groupCsvPath"), groupPath},
+                        {QStringLiteral("chanCsvPath"), QString()}};
+        if (!site.value(QStringLiteral("chanCsvText")).toString().isEmpty()) {
+            row.insert(QStringLiteral("chanCsvPath"), paths.value(next++));
+        }
+        for (const char* key : {"freqMhz", "decodeFlag", "trunking", "rrSid", "rrSiteId", "siteName", "siteLat",
+                                "siteLon", "hasSitePos", "place"}) {
+            if (site.contains(QLatin1String(key))) {
+                row.insert(QLatin1String(key), site.value(QLatin1String(key)));
             }
         }
-        rows.append(result);
+        rows.append(row);
     }
-    return {{"ok", !rows.isEmpty()}, {"rows", rows}, {"error", rows.isEmpty() ? "state" : ""}};
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("error"), QString()},
+            {QStringLiteral("rows"), rows},
+            {QStringLiteral("adoptedPaths"), paths}};
+}
+
+QString
+RadioReferenceModel::batchRowName(const QVariantMap& site, const QString& systemName) {
+    return systemName + QStringLiteral(" — ") + site.value(QStringLiteral("siteName")).toString();
+}
+
+bool
+RadioReferenceModel::stageBatchFile(const QString& dir, const QString& kind, const QString& text,
+                                    const QString& systemName, QVariantMap origin, const QString& siteIds,
+                                    QVariantList* files) {
+    const QString path = dir + QStringLiteral("/%1-%2.csv").arg(kind).arg(files->size());
+    if (!write_staging(path, text)) {
+        return false;
+    }
+    origin.insert(QStringLiteral("rrKind"), kind);
+    origin.insert(QStringLiteral("rrSiteIds"), siteIds);
+    files->append(QVariantMap{{QStringLiteral("sourcePath"), path},
+                              {QStringLiteral("fileName"), QStringLiteral("%1 %2.csv").arg(systemName, kind)},
+                              {QStringLiteral("type"), kind},
+                              {QStringLiteral("origin"), origin}});
+    return true;
+}
+
+bool
+RadioReferenceModel::discardImport(const QStringList& paths) {
+    if (m_importedFiles == nullptr) {
+        return paths.isEmpty();
+    }
+    return m_importedFiles->takeBackAdopted(paths);
 }
 
 QVariantMap
 RadioReferenceModel::performImport(const QVariantMap& plan, const QString& systemName, int savedRow) {
-    if (plan.contains("plans")) {
+    if (plan.value(QStringLiteral("batch")).toBool()) {
         return performSiteImports(plan, systemName);
     }
 
@@ -1737,56 +1971,49 @@ RadioReferenceModel::performImport(const QVariantMap& plan, const QString& syste
 
     /* json_store_path() is string concatenation and creates nothing, unlike
      * json_store_save_array() which mkpaths its parent. */
-    const QString dir = staging_dir_path();
-    if (!QDir().mkpath(dir)) {
+    if (!QDir().mkpath(staging_dir_path())) {
+        return result;
+    }
+    const QTemporaryDir staging(staging_dir_path() + QStringLiteral("/import-XXXXXX"));
+    if (!staging.isValid()) {
         return result;
     }
 
     QVariantMap origin;
     origin.insert(QStringLiteral("origin"), QStringLiteral("radioreference"));
     origin.insert(QStringLiteral("rrSid"), m_sid);
-    origin.insert(QStringLiteral("rrSiteIds"), plan.value(QStringLiteral("siteIds")).toString());
     origin.insert(QStringLiteral("rrPartialEnc"), plan.value(QStringLiteral("partialEncAsDe"), true).toBool());
     origin.insert(QStringLiteral("rrEncryptionPolicy"), plan.value(QStringLiteral("encryptionPolicy")));
+    const QString siteIds = plan.value(QStringLiteral("siteIds")).toString();
+    const QString name = systemName.isEmpty() ? tr("RadioReference") : systemName;
 
-    static const struct {
-        const char* planKey;
-        const char* staging;
-        const char* type;
-        const char* resultKey;
-    } kFiles[] = {
-        {"groupCsvText", kStagingGroup, "group", "groupCsvPath"},
-        {"chanCsvText", kStagingChan, "chan", "chanCsvPath"},
-    };
-
-    /* An import is one unit: the caller is told it failed and never saves a
-     * system, so a file adopted before the failure would be a library row
-     * nothing references and nothing ever prunes - and every retry would add
-     * another "<System> group (2).csv". */
-    QStringList adopted;
-    for (const auto& spec : kFiles) {
-        const QString text = plan.value(QLatin1String(spec.planKey)).toString();
+    /* An import is one unit: the caller is told it failed and never saves a system, so a file adopted before the
+     * failure would be a library row nothing references and nothing ever prunes - and every retry would add another
+     * "<System> group (2).csv". Both files are adopted together, all or none, with no removal to undo (#962: a
+     * removal is refused while a session is starting). */
+    QVariantList files;
+    QStringList keys;
+    for (const char* kind : {"group", "chan"}) {
+        const QString text = plan.value(QStringLiteral("%1CsvText").arg(QLatin1String(kind))).toString();
         if (text.isEmpty()) {
             continue;
         }
-        const QString path = dir + QLatin1Char('/') + QLatin1String(spec.staging);
-        if (!write_staging(path, text)) {
-            unwindImport(adopted);
+        if (!stageBatchFile(staging.path(), QLatin1String(kind), text, name, origin, siteIds, &files)) {
             return result;
         }
-        origin.insert(QStringLiteral("rrKind"), QLatin1String(spec.type));
-        const QString name =
-            QStringLiteral("%1 %2.csv")
-                .arg(systemName.isEmpty() ? tr("RadioReference") : systemName, QLatin1String(spec.type));
-        const QVariantMap imported = m_importedFiles->importGeneratedFile(path, name, QLatin1String(spec.type), origin);
-        QFile::remove(path);
-        if (!imported.value(QStringLiteral("ok")).toBool()) {
-            unwindImport(adopted);
+        keys.append(QStringLiteral("%1CsvPath").arg(QLatin1String(kind)));
+    }
+    if (!files.isEmpty()) {
+        const QVariantMap adopted = m_importedFiles->importGeneratedFiles(files);
+        if (!adopted.value(QStringLiteral("ok")).toBool()) {
             result.insert(QStringLiteral("error"), QStringLiteral("import"));
+            result.insert(QStringLiteral("cleanupFailed"), adopted.value(QStringLiteral("cleanupFailed")));
             return result;
         }
-        adopted.append(imported.value(QStringLiteral("path")).toString());
-        result.insert(QLatin1String(spec.resultKey), imported.value(QStringLiteral("path")));
+        const QStringList paths = adopted.value(QStringLiteral("paths")).toStringList();
+        for (qsizetype i = 0; i < keys.size(); i++) {
+            result.insert(keys.at(i), paths.value(i));
+        }
     }
 
     result.insert(QStringLiteral("ok"), true);
@@ -1838,7 +2065,14 @@ RadioReferenceModel::refreshRow(int row) {
     }
     const int sid = entry.value(QStringLiteral("rrSid")).toInt();
     const QList<int> wanted = site_ids_of(entry);
-    if (sid <= 0 || wanted.isEmpty()) {
+    /* A talkgroup list is the system's and its listening policy's alone (completeRefresh()): only a channel map
+     * needs the sites it was built from. */
+    const QString kind = entry.value(QStringLiteral("rrKind")).toString();
+    const bool isChan = kind == QLatin1String("chan");
+    /* The recorded kind must name the row's own type: it picks which generator's text replaces the file. */
+    const bool kindKnown =
+        (isChan || kind == QLatin1String("group")) && entry.value(QStringLiteral("type")).toString() == kind;
+    if (sid <= 0 || !kindKnown || (isChan && wanted.isEmpty())) {
         setError(ConfigError,
                  tr("This file does not record which system it came from. Import it again to refresh it."));
         return false;
@@ -1857,6 +2091,9 @@ RadioReferenceModel::refreshRow(int row) {
     /* Replaces whatever system the RadioReference screen had loaded: one client,
      * one system at a time, and a refresh is started from the library rather
      * than from that screen. */
+    /* The baseline before any request goes out: a write that lands after this (the decoder learning an alias while
+     * the requests run) is a change the refresh must not overwrite. */
+    const QVariantMap snapshot = m_importedFiles->refreshSnapshot(row);
     loadSystem(sid);
     if (m_systemPending == 0) {
         /* Nothing was queued; beginFetch() has already reported why. */
@@ -1865,6 +2102,7 @@ RadioReferenceModel::refreshRow(int row) {
     /* After loadSystem(), because the startBatch() inside it clears this. */
     m_refreshRow = row;
     m_refreshPath = entry.value(QStringLiteral("path")).toString();
+    m_refreshSnapshot = snapshot;
     m_refreshKind = entry.value(QStringLiteral("rrKind")).toString();
     m_refreshEncryptionPolicy =
         entry
@@ -1881,18 +2119,15 @@ RadioReferenceModel::endRefresh(const QVariantMap& result) {
     const int row = m_refreshRow;
     m_refreshRow = -1;
     m_refreshPath.clear();
+    m_refreshSnapshot.clear();
     m_refreshKind.clear();
     m_refreshSiteIds.clear();
     m_refreshEncryptionPolicy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
     Q_EMIT refreshFinished(row, result);
 }
 
-void
-RadioReferenceModel::completeRefresh() {
-    QVariantMap result;
-    result.insert(QStringLiteral("ok"), false);
-    result.insert(QStringLiteral("error"), QStringLiteral("open"));
-
+bool
+RadioReferenceModel::refreshChanText(QString* text) {
     /* Matched by siteId, never by index: RadioReference is free to reorder
      * getTrsSites, and an index would refresh the wrong repeater. Never by the RF
      * site number either - a system numbers several sites the same. A site that
@@ -1908,31 +2143,75 @@ RadioReferenceModel::completeRefresh() {
     }
     if (chosen.isEmpty()) {
         setError(ServerError, tr("RadioReference no longer lists the site this file was built from."));
-        endRefresh(result);
-        return;
+        return false;
     }
 
     QVariantMap plan;
     QVariantList warnings;
-    /* The answer the original import was given, read back from provenance: the
-     * UI default would silently re-block every partly-encrypted talkgroup for a
-     * user who had turned it off. */
     if (!generateFiles(chosen, m_refreshEncryptionPolicy, &plan, &warnings)) {
         setError(ParseError, tr("The refreshed data could not be turned into a file."));
-        endRefresh(result);
-        return;
+        return false;
     }
+    *text = plan.value(QStringLiteral("chanCsvText")).toString();
+    if (text->isEmpty()) {
+        setError(ParseError, tr("RadioReference has no data for this file any more."));
+        return false;
+    }
+    return true;
+}
 
-    const bool isChan = (m_refreshKind == QLatin1String("chan"));
-    const QString text = plan.value(isChan ? QStringLiteral("chanCsvText") : QStringLiteral("groupCsvText")).toString();
-    if (text.isEmpty()) {
+bool
+RadioReferenceModel::refreshGroupText(QString* text) {
+    /* Talkgroups belong to the system, not to a site: the list is built from the system's talkgroups and categories
+     * and the listening policy alone, so a site added to it later keeps its refresh when the sites it was first
+     * imported with are retired. The policy is the answer the original import was given, read back from provenance:
+     * the UI default would silently re-block every partly-encrypted talkgroup for a user who had turned it off. */
+    if (m_protocol == DSD_RR_PROTO_UNSUPPORTED) {
+        /* A system whose type did not resolve (the type tables failed, or RadioReference now lists one this build
+         * cannot decode) has no ID ceiling the writer can hold the list to: the stored list stays. */
+        setError(ParseError,
+                 tr("RadioReference did not say what kind of system this is now, so the stored copy was kept."));
+        return false;
+    }
+    dsd_rr_warning_list generated;
+    DSD_MEMSET(&generated, 0, sizeof(generated));
+    char* out = nullptr;
+    size_t len = 0;
+    const int rc =
+        m_talkgroupData.count == 0
+            ? 0
+            : dsd_rr_generate_group_csv_with_policy(m_protocol, m_talkgroupData.items, m_talkgroupData.count,
+                                                    static_cast<dsd_rr_encrypted_tg_policy>(m_refreshEncryptionPolicy),
+                                                    &out, &len, &generated);
+    dsd_rr_warning_list_free(&generated);
+    if (rc != 0) {
+        setError(ParseError, tr("The refreshed data could not be turned into a file."));
+        return false;
+    }
+    if (out == nullptr) {
         /* The writer skips every talkgroup it cannot give an ID, so a list can
          * come back empty while RadioReference still lists talkgroups; the
          * stored copy is kept either way, and the message says which. */
-        setError(ParseError, (!isChan && m_talkgroupData.count > 0)
+        setError(ParseError, m_talkgroupData.count > 0
                                  ? tr("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so "
                                       "the stored copy was kept.")
                                  : tr("RadioReference has no data for this file any more."));
+        return false;
+    }
+    *text = QString::fromUtf8(out, static_cast<int>(len));
+    free(out);
+    return true;
+}
+
+void
+RadioReferenceModel::completeRefresh() {
+    QVariantMap result;
+    result.insert(QStringLiteral("ok"), false);
+    result.insert(QStringLiteral("error"), QStringLiteral("open"));
+
+    const bool isChan = (m_refreshKind == QLatin1String("chan"));
+    QString text;
+    if (!(isChan ? refreshChanText(&text) : refreshGroupText(&text))) {
         endRefresh(result);
         return;
     }
@@ -1961,9 +2240,11 @@ RadioReferenceModel::completeRefresh() {
 
     /* Path preserved and staging pre-validated, so a fault page or a truncated
      * body leaves the stored copy byte-identical. */
-    result = m_importedFiles->refreshGeneratedFile(target, path);
+    result = m_importedFiles->refreshGeneratedFile(m_refreshSnapshot, path);
     QFile::remove(path);
-    if (!result.value(QStringLiteral("ok")).toBool()) {
+    if (result.value(QStringLiteral("error")).toString() == QLatin1String("changed")) {
+        setError(ConfigError, tr("The file changed while it was refreshing, so it was left as it is."));
+    } else if (!result.value(QStringLiteral("ok")).toBool()) {
         setError(ParseError, tr("The refreshed file could not be read back, so the stored copy was kept."));
     }
     endRefresh(result);

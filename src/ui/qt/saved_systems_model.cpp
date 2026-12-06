@@ -12,6 +12,7 @@
 #include "site_groups.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -446,6 +447,11 @@ SavedSystemsModel::validPlace(const QVariant& raw) {
 void
 SavedSystemsModel::setPlaceNameCache(PlaceNameFill fill) {
     m_placeNames = std::move(fill);
+}
+
+void
+SavedSystemsModel::setSavedRowCheck(SavedRowCheck check) {
+    m_savedRowCheck = std::move(check);
 }
 
 bool
@@ -1159,6 +1165,160 @@ SavedSystemsModel::appendRows(const QList<Row>& added) {
     return first;
 }
 
+namespace {
+
+/* The fields a site added to a group takes from the group's lead row (addSitesLike()): its receiver and tuner, its
+   options, files and encryption. Never its identity, recency, avoid, Tier III channels or radio controls. */
+const QStringList&
+lead_copied_fields() {
+    static const QStringList fields{QStringLiteral("sourceType"),
+                                    QStringLiteral("host"),
+                                    QStringLiteral("port"),
+                                    QStringLiteral("filePath"),
+                                    QStringLiteral("rtlSerial"),
+                                    QStringLiteral("airspy"),
+                                    QStringLiteral("gainDb"),
+                                    QStringLiteral("ppm"),
+                                    QStringLiteral("hangtime"),
+                                    QStringLiteral("bandwidthKhz"),
+                                    QStringLiteral("biasTee"),
+                                    QStringLiteral("extraArgs"),
+                                    QStringLiteral("rememberTalkgroups"),
+                                    QStringLiteral("keyCsvPath"),
+                                    QStringLiteral("keyCsvHex"),
+                                    QStringLiteral("encKeyType"),
+                                    QStringLiteral("encForceKey"),
+                                    QStringLiteral("decryptionProfileUid"),
+                                    QStringLiteral("p25BandplanCsvPath"),
+                                    QStringLiteral("srcCsvPath")};
+    return fields;
+}
+
+/* The fields it takes from its own site, as an import gives them. */
+const QStringList&
+site_fields() {
+    static const QStringList fields{
+        QStringLiteral("freqMhz"),     QStringLiteral("decodeFlag"),   QStringLiteral("trunking"),
+        QStringLiteral("chanCsvPath"), QStringLiteral("groupCsvPath"), QStringLiteral("rrSid"),
+        QStringLiteral("rrSiteId"),    QStringLiteral("siteName"),     QStringLiteral("siteLat"),
+        QStringLiteral("siteLon"),     QStringLiteral("hasSitePos"),   QStringLiteral("place")};
+    return fields;
+}
+
+/* addSitesLike()'s refusal: @p code, the sentence for it (naming @p site where it can, with the start check's
+   @p reason for "start-refused") and the site. */
+QVariantMap
+add_sites_refused(const QString& code, const QString& site, const QString& reason = QString()) {
+    QString message;
+    if (code == QLatin1String("lead-changed")) {
+        message = QCoreApplication::translate("SavedSystemsModel",
+                                              "This system was removed or changed. Open it again to add sites.");
+    } else if (code == QLatin1String("already-saved")) {
+        message = QCoreApplication::translate("SavedSystemsModel", "%1 is already saved on this card.").arg(site);
+    } else if (code == QLatin1String("start-refused")) {
+        message = site.isEmpty()
+                      ? QCoreApplication::translate("SavedSystemsModel", "A new site cannot be added. %1").arg(reason)
+                      : QCoreApplication::translate("SavedSystemsModel", "%1 cannot be added. %2").arg(site, reason);
+    } else if (code == QLatin1String("not-saved")) {
+        message = QCoreApplication::translate("SavedSystemsModel", "Could not save the new sites.");
+    } else {
+        message = QCoreApplication::translate("SavedSystemsModel",
+                                              "The chosen sites do not match this system. Load its sites again.");
+    }
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("error"), code},
+            {QStringLiteral("message"), message},
+            {QStringLiteral("site"), site}};
+}
+
+} // namespace
+
+QVariantMap
+SavedSystemsModel::addSitesRefusal(int lead, const QString& expectedKey, const QVariantList& sites) const {
+    if (lead < 0 || expectedKey.isEmpty() || groupKey(lead) != expectedKey) {
+        return add_sites_refused(QStringLiteral("lead-changed"), QString());
+    }
+    if (sites.isEmpty()) {
+        return add_sites_refused(QStringLiteral("invalid-site"), QString());
+    }
+    QSet<int> saved;
+    for (const QVariant& row : groupRows(expectedKey)) {
+        saved.insert(m_rows.at(row.toInt()).rrSiteId);
+    }
+    QSet<int> seen;
+    for (const QVariant& value : sites) {
+        const QVariantMap site = value.toMap();
+        const QString name = site.value(QStringLiteral("siteName")).toString();
+        const int sid = stored_int_or(site.value(QStringLiteral("rrSid")), 0);
+        const int id = stored_int_or(site.value(QStringLiteral("rrSiteId")), 0);
+        if (value.typeId() != QMetaType::QVariantMap || sid != m_rows.at(lead).rrSid || id <= 0 || seen.contains(id)) {
+            return add_sites_refused(QStringLiteral("invalid-site"), name);
+        }
+        if (saved.contains(id)) {
+            return add_sites_refused(QStringLiteral("already-saved"), name);
+        }
+        seen.insert(id);
+    }
+    return {};
+}
+
+bool
+SavedSystemsModel::buildSitesLike(int lead, const QVariantList& sites, QList<Row>* added, QVariantMap* refusal) const {
+    const Row& from = m_rows.at(lead);
+    const QVariantMap leadFields = mapFromRow(from);
+    const QString title = site_group_title(leadFields);
+    // addAll()'s retained-key rule copies a private key; a lead without one is no key source (it would be refused).
+    const int keySource = !from.encKeyType.isEmpty() && !from.encKeyValue.isEmpty() ? lead : -1;
+    for (const QVariant& value : sites) {
+        const QVariantMap site = value.toMap();
+        const QString name = site.value(QStringLiteral("siteName")).toString();
+        QVariantMap system;
+        for (const QString& field : lead_copied_fields()) {
+            system.insert(field, leadFields.value(field));
+        }
+        for (const QString& field : site_fields()) {
+            if (site.contains(field)) {
+                system.insert(field, site.value(field));
+            }
+        }
+        system.insert(QStringLiteral("name"), name.isEmpty() ? title : title + QStringLiteral(" — ") + name);
+        Row row;
+        if (!newRow(system, keySource, &row)) {
+            *refusal = add_sites_refused(QStringLiteral("invalid-site"), name);
+            return false;
+        }
+        // The check judges the row as a start of it would run: its private key included, which stays in C++.
+        QVariantMap checked = mapFromRow(row);
+        checked.insert(QStringLiteral("encKeyValue"), row.encKeyValue);
+        const QString reason =
+            m_savedRowCheck ? m_savedRowCheck(checked)
+                            : QCoreApplication::translate("SavedSystemsModel", "Its settings could not be checked.");
+        if (!reason.isEmpty()) {
+            *refusal = add_sites_refused(QStringLiteral("start-refused"), name, reason);
+            return false;
+        }
+        added->append(row);
+    }
+    return true;
+}
+
+QVariantMap
+SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QVariantList& sites) {
+    const int lead = rowForUid(leadUid);
+    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, sites);
+    QList<Row> added;
+    if (!refusal.isEmpty() || !buildSitesLike(lead, sites, &added, &refusal)) {
+        return refusal;
+    }
+    const int first = appendRows(added);
+    if (first < 0) {
+        return add_sites_refused(QStringLiteral("not-saved"), QString());
+    }
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("first"), first},
+            {QStringLiteral("count"), static_cast<int>(added.size())}};
+}
+
 bool
 SavedSystemsModel::update(int row, const QVariantMap& system) {
     if (row < 0 || row >= m_rows.size() || !radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
@@ -1328,6 +1488,17 @@ SavedSystemsModel::groupKey(int row) const {
     return site_group_key(at.rrSid, receiver_identity(at.sourceType, at.host, at.port,
                                                       at.airspy.value(QStringLiteral("serial")).toString(),
                                                       at.rtlSerial, at.filePath));
+}
+
+QString
+SavedSystemsModel::siteGroupKey(int row) const {
+    return groupKey(row);
+}
+
+QString
+SavedSystemsModel::siteGroupTitle(int row) const {
+    const QVariantList rows = siblingRows(row);
+    return rows.isEmpty() ? QString() : site_group_title(mapFromRow(m_rows.at(rows.constFirst().toInt())));
 }
 
 QVariantList

@@ -104,10 +104,14 @@ class ImportService : public QObject {
      * dsd_rename_noreplace() claims the name, so a name taken in between moves on to the next one (a bounded number of
      * tries). @p dir must exist on the staging folder's volume.
      *
+     * With @p journal, each name is recorded in the commit journal before the move claims it, and dropped again when
+     * the move fails: a file a batch publishes before its index is saved is then the next load's to remove should the
+     * app stop in between (ImportedFilesModel::importGeneratedFiles() drops the entries once the index names them).
+     *
      * @return true with @p published set, else false (no free name, or the move failed); @p staged is then left.
      */
     static bool publish(const QString& staged, const QDir& dir, const QString& name, const QSet<QString>& reserved,
-                        QString* published);
+                        QString* published, bool journal = false);
 
     /**
      * @brief Queue a request: @p stage runs on the worker (requests run one at a time, in order), then @p commit on
@@ -179,7 +183,8 @@ class ImportService : public QObject {
 
     /*
      * The commit journal: directories a commit creates, recorded before it creates them and dropped once the index that
-     * names them is saved. Paths are stored clean and absolute. The Qt thread writes it; the file is replaced whole, so
+     * names them is saved, and library files a failed batch adopt could not remove (the library's next load removes
+     * them). Paths are stored clean and absolute. The Qt thread writes it; the file is replaced whole, so
      * journalEntries() may also read it on the import worker (the revision cleanup does).
      */
 
