@@ -56,6 +56,7 @@
 #include "dsd-neo/core/safe_api.h"
 #include "saved_systems_model.h"
 #include "session_args.h"
+#include "test_ui_qt_session_args_add_sites.h"
 #include "test_ui_qt_session_args_receiver.h"
 
 using dsd_qt::session_args_build;
@@ -3404,6 +3405,7 @@ main(int argc, char** argv) {
     test_dmr_channels_never_follow_links();
     test_dmr_channels_path_too_long();
     g_failures += session_args_receiver_tests();
+    g_failures += session_args_add_sites_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;

@@ -6082,6 +6082,7 @@ if(DSD_ENABLE_QT_UI)
         dsd-neo_test_ui_qt_session_args
         ui/test_ui_qt_session_args.cpp
         ui/test_ui_qt_session_args_receiver.cpp
+        ui/test_ui_qt_session_args_add_sites.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/site_groups.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/saved_systems_model.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/qt/local_day_watch.cpp
