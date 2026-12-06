@@ -24011,12 +24011,16 @@ Qt Quick frontend (`src/ui/qt`):
   `test_startup_prune_keeps_a_user_file_site`, `test_startup_keeps_paths_it_cannot_check`),
   `UI_QT_SCAN_LIST_ROUNDTRIP` (`checkFallbackPathsClear`), `UI_QT_QML_CALL_LISTS` (`tst_imports_remove.qml`).
 - #962: `importGeneratedFiles(files)` adopts several generated files with one index save, all or none; a file its
-  cleanup cannot remove is journaled and the next load removes it unless something names it. Publishing never takes a
-  path an index row still names. `usedBySession(row)` (the running session's `-G` or `-C` file, from the latest
-  published options) makes `canRemove()` false; Update from file of it stays allowed (it replaces the file in place for
-  the session to reload). A RadioReference refresh takes `refreshSnapshot(row)` (revision, provenance, file identity)
-  when it starts and `refreshGeneratedFile(snapshot, path)` refuses with `changed` unless all still match under the
-  managed-file lock. A talkgroup list refreshes from the system and its stored policy alone (no listed site needed); a
+  cleanup cannot remove is journaled and the next load removes it unless something names it; each file is journaled
+  before the move claims its name (`ImportService::publish(..., journal)`) and let go once the index lists it (the
+  library folder has one writer, and recovery runs at load before any import). Publishing never takes a path an index
+  row still names, compared without case and Unicode normalization. `usedBySession(row)` holds every talkgroup list and
+  channel map from removal while a session runs, starts or stops, or its state is unknown (a scan comes back to other
+  targets' lists, which are not all published), so `canRemove()` is false for them; Update from file stays allowed (it
+  replaces the file in place for the session to reload), and `takeBackAdopted()` takes back what an import just adopted
+  without that guard. A RadioReference refresh takes `refreshSnapshot(row)` (revision, provenance, and the file's
+  identity and SHA-256 from one open) before its requests go out, and `refreshGeneratedFile(snapshot, path)` refuses
+  with `changed` unless all still match under the managed-file lock. A talkgroup list refreshes from the system and its stored policy alone (no listed site needed); a
   channel map still matches its sites by id. `RadioReferenceModel::loadSystem()` retires the whole load when any of
   its four requests is refused.
 - Replacing a library file in place (discussion #748): an update (`beginImport()` with the row's `replacePath`, Update

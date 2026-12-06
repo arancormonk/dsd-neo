@@ -86,14 +86,6 @@ class ImportedFilesModel : public QAbstractListModel {
     /** @brief Replace how a failed batch adopt removes its files (tests: a removal that fails). */
     void setRemoveFile(RemoveFile removeFile);
 
-    /** The files a running session uses: its talkgroup list (-G) and channel map (-C) paths, empty ones skipped. */
-    using SessionFiles = std::function<QStringList()>;
-    /**
-     * @brief Replace how usedBySession() reads the running session's files (tests); null restores the default, the
-     * options the decoder last published (dsd_app_get_latest_opts_snapshot()).
-     */
-    void setSessionFiles(SessionFiles sessionFiles);
-
     /** What must let go of a library file's old meaning before the user's own bytes replace it; false refuses. */
     using BeforeUserReplace = std::function<bool(const QString& path)>;
     /**
@@ -292,16 +284,15 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     bool takeBackAdopted(const QStringList& paths);
     /**
-     * @brief Whether row @p row can be removed now: not a target list while the decoder runs, nor a file the running
-     * session uses (usedBySession()).
+     * @brief Whether row @p row can be removed now: not a target list while the decoder runs, nor a talkgroup list or
+     * channel map while a session runs (usedBySession()).
      */
     Q_INVOKABLE bool canRemove(int row) const;
     /**
-     * @brief Whether row @p row's file is the talkgroup list (-G) or channel map (-C) the running session uses, as its
-     * latest published options name them. The session writes its talkgroup list as the user edits it, so such a file
-     * is not removed until the session stops: a removed one would come back outside the library at the next edit (Update
-     * from file of it stays allowed: it replaces the file in place for the session to reload). False while no session
-     * runs, and for a row out of range. The scan's configured talkgroup list counts too (published_session_files()).
+     * @brief Whether row @p row is a talkgroup list or channel map held from removal because a session runs, starts or
+     * stops, or the host does not know the session state yet (#962). The decoder writes its talkgroup list as it goes,
+     * and a scan keeps other targets' lists to come back to; a removed one would come back outside the library. Update
+     * from file stays allowed: it replaces the file in place for the session to reload. False for any other row.
      */
     Q_INVOKABLE bool usedBySession(int row) const;
     /** @brief Whether @p path is a library row whose file can be read now (#962: Add sites reuses one). */
@@ -513,7 +504,6 @@ class ImportedFilesModel : public QAbstractListModel {
     QPointer<ImportService> m_imports;
     ReplaceFile m_replaceFile;
     RemoveFile m_removeFile;
-    SessionFiles m_sessionFiles;
     BeforeUserReplace m_beforeUserReplace;
     QList<Row> m_rows;
     QStringList m_pruned_paths;

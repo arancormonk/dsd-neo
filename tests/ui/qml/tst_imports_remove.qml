@@ -34,7 +34,6 @@ Item {
         }
 
         function cleanup() {
-            testContext.setSessionFiles([]);
             testContext.useLifecycleHost(false);
             for (var i = savedSystems.count - 1; i >= 0; i--) {
                 if (savedSystems.get(i).name === "Order system" || savedSystems.get(i).name === "Listening system")
@@ -126,7 +125,6 @@ Item {
             verify(savedSystems.add({name: "Listening system", sourceType: "usb", groupCsvPath: path}));
             testContext.useLifecycleHost(true, false, true);
             verify(decoderHost.start([]), "the fixture host starts");
-            testContext.setSessionFiles([path]);
 
             tc.screen.actionRow = importedFiles.rowForPath(path);
             var sheet = findChild(tc.screen, "importsRemoveSheet");

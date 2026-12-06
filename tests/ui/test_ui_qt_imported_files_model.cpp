@@ -60,7 +60,6 @@
 #include <dsd-neo/crypto/backup_seal.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/sockets.h>
-#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <initializer_list> // IWYU pragma: keep -- braced range-for lists require this header.
 #include <qflags.h>
@@ -1160,19 +1159,10 @@ struct DecoderList {
     bool loaded = false;
 };
 
-/* The session's own files, as the decoder publishes them: @p group as its talkgroup list (-G) and @p chan as its
- * channel map (-C), empty for none. */
-void
-publishSessionFiles(const QString& group, const QString& chan) {
-    auto opts = std::make_unique<dsd_opts>();
-    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", group.toUtf8().constData());
-    DSD_SNPRINTF(opts->chan_in_file, sizeof opts->chan_in_file, "%s", chan.toUtf8().constData());
-    dsd_app_telemetry_publish_opts_snapshot(opts.get());
-}
-
-/* Imports refuses to remove the talkgroup list or channel map the running session uses: the decoder keeps writing its
- * list, and would recreate a removed file outside the library. Update from file still replaces it in place for the
- * session to reload (discussion #748), its talkgroup edits still land, and once the session stops the file can go. */
+/* Imports refuses to remove any talkgroup list or channel map while a session runs (#962): the decoder keeps writing its
+ * list, a scan keeps other targets' lists to come back to, and a removed one would be recreated outside the library.
+ * Other kinds stay removable. Update from file still replaces the session's list in place for it to reload (discussion
+ * #748), its talkgroup edits still land, and once the session stops the files can go. */
 void
 test_session_files_kept_while_listening() {
     TestHost host;
@@ -1181,27 +1171,33 @@ test_session_files_kept_while_listening() {
     const auto groups = fixtures.filePath("session-groups.csv");
     const auto map = fixtures.filePath("session-map.csv");
     const auto other = fixtures.filePath("other-groups.csv");
+    const auto aliases = fixtures.filePath("aliases.csv");
     const auto update = fixtures.filePath("update.csv");
-    expect("in use: fixtures", write_file(groups, "id,mode,name\n123,A,Dispatch\n")
-                                   && write_file(map, "channel,frequency\n1,851012500\n")
-                                   && write_file(other, "id,mode,name\n789,A,Other\n")
-                                   && write_file(update, "id,mode,name\n456,A,Picked\n"));
+    expect("in use: fixtures",
+           write_file(groups, "id,mode,name\n123,A,Dispatch\n") && write_file(map, "channel,frequency\n1,851012500\n")
+               && write_file(other, "id,mode,name\n789,A,Other\n") && write_file(aliases, "id,name\n1001,Unit 1\n")
+               && write_file(update, "id,mode,name\n456,A,Picked\n"));
     const QString groupPath = importAndWait(model, groups, "session-groups.csv", "group").value("path").toString();
     const QString chanPath = importAndWait(model, map, "session-map.csv", "chan").value("path").toString();
     const QString otherPath = importAndWait(model, other, "other-groups.csv", "group").value("path").toString();
+    const QString aliasPath = importAndWait(model, aliases, "aliases.csv", "src").value("path").toString();
+    expect("in use: an alias list imports", !aliasPath.isEmpty());
     DecoderList decoder(groupPath);
     expect("in use: the decoder loads its list", decoder.loaded);
-    publishSessionFiles(groupPath, chanPath);
     host.running = true;
 
     const int groupRow = model.rowForPath(groupPath);
-    expect("in use: the session's files read as in use", model.usedBySession(groupRow)
-                                                             && model.usedBySession(model.rowForPath(chanPath))
-                                                             && !model.usedBySession(model.rowForPath(otherPath)));
+    expect("in use: talkgroup lists and channel maps are held",
+           model.usedBySession(groupRow) && model.usedBySession(model.rowForPath(chanPath))
+               && model.usedBySession(model.rowForPath(otherPath)));
     expect("in use: the talkgroup list cannot be removed", !model.canRemove(groupRow) && !model.remove(groupRow));
     expect("in use: nor the channel map",
            !model.canRemove(model.rowForPath(chanPath)) && !model.remove(model.rowForPath(chanPath)));
-    expect("in use: another list can", model.canRemove(model.rowForPath(otherPath)));
+    expect("in use: nor another list, which a scan target could come back to",
+           !model.canRemove(model.rowForPath(otherPath)));
+    expect("in use: another kind can go",
+           aliasPath.isEmpty()
+               || (!model.usedBySession(model.rowForPath(aliasPath)) && model.canRemove(model.rowForPath(aliasPath))));
     const QVariantMap replaced = importAndWait(model, update, "update.csv", "group", groupPath);
     expect("in use: an update from a picked file replaces it in place",
            replaced.value("ok").toBool() && replaced.value("path").toString() == groupPath
@@ -1215,69 +1211,29 @@ test_session_files_kept_while_listening() {
            QFile::exists(groupPath) && model.rowForPath(groupPath) >= 0 && read_file(groupPath).contains("456,B"));
     expect("in use: the channel map stays", QFile::exists(chanPath) && model.rowForPath(chanPath) >= 0);
 
-    // Stopped: the files are the library's alone again.
+    // A session coming up, or one the host does not know the state of yet, holds them too.
     host.running = false;
-    expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
-    publishSessionFiles(QString(), QString());
-    for (const QString& path : {groupPath, chanPath, otherPath}) {
-        expect("stopped: removed", model.remove(model.rowForPath(path)));
-    }
-}
-
-/* While a -Y row or trunk-scan target with its own talkgroup list is on air, the session's configured list is not in
- * its options, but the session takes it up again (and writes it) when the row ends: it stays in Imports too. */
-void
-test_scan_fallback_list_kept_while_listening() {
-    TestHost host;
-    dsd_qt::ImportedFilesModel model(&host);
-    QTemporaryDir fixtures;
-    const auto configured = fixtures.filePath("configured-groups.csv");
-    const auto row = fixtures.filePath("row-groups.csv");
-    expect("fallback: fixtures",
-           write_file(configured, "id,mode,name\n123,A,Dispatch\n") && write_file(row, "id,mode,name\n456,A,Row\n"));
-    const QString configuredPath =
-        importAndWait(model, configured, "configured-groups.csv", "group").value("path").toString();
-    const QString rowPath = importAndWait(model, row, "row-groups.csv", "group").value("path").toString();
-    auto opts = std::make_unique<dsd_opts>();
-    auto* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
-    expect("fallback: state", state != nullptr);
-    if (state == nullptr) {
-        return;
-    }
-    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", configuredPath.toUtf8().constData());
-    expect("fallback: a scan scope", dsd_scan_mode_enter(opts.get(), state, DSD_SCAN_MODE_P25) == 0);
-    // The row on air brings its own list.
-    DSD_SNPRINTF(opts->group_in_file, sizeof opts->group_in_file, "%s", rowPath.toUtf8().constData());
-    dsd_app_telemetry_publish_opts_snapshot(opts.get());
-    dsd_app_telemetry_publish_snapshot(state);
-    host.running = true;
-    expect("fallback: the row's list is in use", model.usedBySession(model.rowForPath(rowPath)));
-    expect("fallback: the configured list is in use too",
-           model.usedBySession(model.rowForPath(configuredPath)) && !model.canRemove(model.rowForPath(configuredPath)));
-    host.running = false;
-    dsd_scan_mode_leave(opts.get(), state);
-    // A session coming up has not published its options yet: no talkgroup list or channel map goes meanwhile, and
-    // neither while the host does not know the session state yet.
     host.phase = dsd_qt::DecoderHost::Starting;
-    expect("starting: a talkgroup list is held", !model.canRemove(model.rowForPath(configuredPath)));
+    expect("starting: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
     // A file an import adopted moments ago is named by nothing yet: an import that fails after it takes it back even
-    // while a session starts (#962).
-    const QVariantMap adopted = model.importGeneratedFile(configured, "Adopted groups.csv", "group", QVariantMap());
+    // while a session starts.
+    const QVariantMap adopted = model.importGeneratedFile(other, "Adopted groups.csv", "group", QVariantMap());
     const QString adoptedPath = adopted.value("path").toString();
     expect("starting: the just-adopted file is held from the user", !model.canRemove(model.rowForPath(adoptedPath)));
     expect("starting: the import takes it back",
            model.takeBackAdopted({adoptedPath}) && model.rowForPath(adoptedPath) < 0 && !QFile::exists(adoptedPath));
     host.phase = -1;
     host.known = false;
-    expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(rowPath)));
+    expect("unknown: a talkgroup list is held", !model.canRemove(model.rowForPath(otherPath)));
     host.known = true;
-    dsd_app_telemetry_publish_snapshot(state);
-    publishSessionFiles(QString(), QString());
-    for (const QString& path : {configuredPath, rowPath}) {
-        expect("fallback: removed once stopped", model.remove(model.rowForPath(path)));
+
+    // Stopped: the files are the library's alone again.
+    expect("stopped: the list can go", model.canRemove(model.rowForPath(groupPath)));
+    for (const QString& path : {groupPath, chanPath, otherPath, aliasPath}) {
+        if (!path.isEmpty()) {
+            expect("stopped: removed", model.remove(model.rowForPath(path)));
+        }
     }
-    dsd_state_ext_free_all(state);
-    free(state);
 }
 
 /* Wait, two seconds at most, until another thread is blocked on the managed-file lock or @p done is set. */
@@ -4685,7 +4641,6 @@ main(int argc, char** argv) {
     test_failed_update_leaves_the_file(true);
     test_remove_finishes_on_retry();
     test_session_files_kept_while_listening();
-    test_scan_fallback_list_kept_while_listening();
     test_publish_avoids_indexed_paths();
     test_async_import_outcomes();
     test_async_replace_stale();

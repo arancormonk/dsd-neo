@@ -32,11 +32,9 @@
 #include <dsd-neo/app_control/trunk_scan_validate.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/managed_file.h>
-#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
-#include <dsd-neo/runtime/scan_mode.h>
 #include <dsd-neo/runtime/scan_options.h>
 
 #include <dsd-neo/core/dmr_key_map.h>
@@ -89,55 +87,6 @@ busy_failure() {
     auto result = failure(QStringLiteral("busy"));
     result.insert(QStringLiteral("detail"), ImportedFilesModel::tr("Stop the decoder before replacing target files."));
     return result;
-}
-
-/* A fixed-size C path field as text, never reading past @p capacity. */
-QString
-bounded_text(const char* text, size_t capacity) {
-    const char* end = std::find(text, text + capacity, '\0');
-    return QString::fromUtf8(text, static_cast<qsizetype>(end - text));
-}
-
-/*
- * The running session's talkgroup list and channel map, as the options it last published name them, and the talkgroup
- * list it is configured with: while a -Y row or a trunk-scan target with its own list is on air, that list stands in
- * for the configured one, which the session takes up again (and writes) when the row ends.
- */
-QStringList
-published_session_files() {
-    const dsd_opts* opts = dsd_app_get_latest_opts_snapshot();
-    QStringList files;
-    if (opts == nullptr) {
-        return files;
-    }
-    for (const char* path : {opts->group_in_file, opts->chan_in_file}) {
-        if (path[0] != '\0') {
-            files.append(QString::fromUtf8(path));
-        }
-    }
-    const dsd_state* state = dsd_app_get_latest_snapshot();
-    if (state != nullptr) {
-        auto configured = std::make_unique<dsd_scan_settings>();
-        dsd_app_snapshot_configured_mode(opts, state, configured.get());
-        const QString group = bounded_text(configured->group_in_file, sizeof configured->group_in_file);
-        if (!group.isEmpty() && !files.contains(group)) {
-            files.append(group);
-        }
-    }
-    return files;
-}
-
-/* Whether the stored path @p path names the file @p session, a path the running session's options hold. */
-bool
-same_file(const QString& path, const QString& session) {
-    if (session.isEmpty()) {
-        return false;
-    }
-    if (QDir::cleanPath(session) == QDir::cleanPath(path)) {
-        return true;
-    }
-    const QString canonical = QFileInfo(path).canonicalFilePath();
-    return !canonical.isEmpty() && QFileInfo(session).canonicalFilePath() == canonical;
 }
 
 /* The managed-file lock (<dsd-neo/core/managed_file.h>) for one replacement of a row's file: the decoder rewrites and
@@ -479,11 +428,6 @@ ImportedFilesModel::setReplaceFile(ReplaceFile replaceFile) {
 void
 ImportedFilesModel::setRemoveFile(RemoveFile removeFile) {
     m_removeFile = std::move(removeFile);
-}
-
-void
-ImportedFilesModel::setSessionFiles(SessionFiles sessionFiles) {
-    m_sessionFiles = std::move(sessionFiles);
 }
 
 void
@@ -1521,23 +1465,17 @@ ImportedFilesModel::rowFileReadable(const QString& path) const {
 
 bool
 ImportedFilesModel::usedBySession(int row) const {
-    if (row < 0 || row >= m_rows.size()) {
+    if (row < 0 || row >= m_rows.size()
+        || (m_rows[row].type != QLatin1String("group") && m_rows[row].type != QLatin1String("chan"))) {
         return false;
     }
-    // A session coming up, or one the host has not learned the state of yet, may not have published the options that
-    // name its files: every talkgroup list and channel map counts as its until they are known.
-    const bool sessionUnknown =
-        m_host != nullptr && (!m_host->sessionStateKnown() || m_host->sessionState() == DecoderHost::Starting);
-    if (sessionUnknown && (m_rows[row].type == QLatin1String("group") || m_rows[row].type == QLatin1String("chan"))) {
-        return true;
-    }
-    if (!decoderBusy()) {
-        return false;
-    }
-    // What the running decoder reads and, for its talkgroup list, writes.
-    const QStringList files = m_sessionFiles ? m_sessionFiles() : published_session_files();
-    const QString& path = m_rows[row].path;
-    return std::any_of(files.cbegin(), files.cend(), [&path](const QString& file) { return same_file(path, file); });
+    /*
+     * Any talkgroup list or channel map, while a session runs, starts or stops, or while the host does not know its
+     * state yet. The decoder writes its talkgroup list as calls are edited and learned, and a scan keeps the lists of
+     * targets that are not on air and of its configured settings to come back to: a removed one would be written back
+     * outside the library. Which files those are is not all published, so none goes until the session stops.
+     */
+    return decoderBusy() || (m_host != nullptr && !m_host->sessionStateKnown());
 }
 
 bool
