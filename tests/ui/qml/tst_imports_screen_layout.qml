@@ -656,6 +656,37 @@ Item {
             }
         }
 
+        // #962: a talkgroup list the sites of one import share can be used by
+        // hundreds of saved systems, so past three the removal names a count;
+        // one from RadioReference says the systems leave their card too.
+        function test_remove_names_a_shared_list_by_count() {
+            var csv = testContext.writeFixtureCsv("shared-groups.csv", "id,mode,name\n1001,A,Dispatch\n");
+            var result = importedFiles.importGeneratedFile(csv, "Test System group.csv", "group",
+                                                           {origin: "radioreference", rrSid: 7001, rrSiteIds: "71,72,73,74", rrKind: "group", rrEncryptionPolicy: 1});
+            verify(result.ok, "the fixture did not import");
+            var before = savedSystems.count;
+            try {
+                for (var i = 0; i < 4; i++)
+                    verify(savedSystems.add({name: "Test System — Site " + i, sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft", trunking: true, groupCsvPath: result.path}));
+                kindTc.screen.actionRow = importedFiles.rowForPath(result.path);
+                var removeSheet = findChild(kindTc.screen, "importsRemoveSheet");
+                removeSheet.visible = true;
+                var usedBy = findChild(removeSheet, "removeUsedBy");
+                compare(usedBy.text, "Used by 4 saved systems — removing clears it from them. It came from RadioReference, so those systems also lose their RadioReference site details and leave their card.");
+                removeSheet.visible = false;
+                while (savedSystems.count > before + 1)
+                    savedSystems.remove(savedSystems.count - 1);
+                removeSheet.visible = true;
+                compare(usedBy.text, "Used by Test System — Site 0 — removing clears it from that system. It came from RadioReference, so that system also loses its RadioReference site details and leaves its card.");
+                removeSheet.visible = false;
+            } finally {
+                kindTc.screen.actionRow = -1;
+                while (savedSystems.count > before)
+                    savedSystems.remove(savedSystems.count - 1);
+                importedFiles.remove(importedFiles.rowForPath(result.path));
+            }
+        }
+
         // #831 B3: a screen reader names the Imports sheets by what they are
         // for, not by the "Dialog" every unnamed sheet reads as.
         function test_sheets_have_accessible_names() {

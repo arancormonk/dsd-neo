@@ -727,8 +727,18 @@ Item {
 
         ReadableText {
             width: parent.width
+            objectName: "removeUsedBy"
             visible: removeSheet.usedBy.length > 0
-            text: removeSheet.usedBy.length === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", "))
+            // A talkgroup list a multi-site import shares (#962) can be used by
+            // hundreds of sites: past three, a count. A RadioReference file
+            // takes the sites' RadioReference details with it, so they leave
+            // their card.
+            text: {
+                var count = removeSheet.usedBy.length;
+                var line = count === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : count <= 3 ? qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", ")) : qsTr("Used by %1 saved systems — removing clears it from them.").arg(count);
+                var fromRadioReference = screen.actionRow >= 0 && importedFiles.get(screen.actionRow).origin === "radioreference";
+                return fromRadioReference ? line + " " + (count === 1 ? qsTr("It came from RadioReference, so that system also loses its RadioReference site details and leaves its card.") : qsTr("It came from RadioReference, so those systems also lose their RadioReference site details and leave their card.")) : line;
+            }
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(13)
             color: Theme.textSubdued
