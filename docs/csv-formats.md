@@ -41,7 +41,9 @@ row shows how many entries loaded ("412 talkgroups · 3 rows skipped"); a file w
 reads "Empty list", and it loads as an empty list. While a session is running, "Update from file" and
 **Refresh from RadioReference** of a talkgroup list or channel map also send the new file to the session, which
 reloads it if it is the file the session uses (the notice adds "sent to the running session"); a file the session
-does not use is left alone. To change the files of a running session, open the monitor's session menu and choose
+does not use is left alone. A refresh whose file changed while it was fetching (the session saved a talkgroup change
+into it, say) leaves the file as it is and says so. The talkgroup list or channel map the running session uses cannot
+be removed until the session stops. To change the files of a running session, open the monitor's session menu and choose
 **Edit saved system**; saving applies the files that changed to the live session immediately, including clearing a
 field to "None" — that unloads the channel map, talkgroup list, keys, or source ID list from the running session. A
 talkgroup list chosen there (an imported file) whose rows all fail to load, or that cannot be read, is not loaded: the

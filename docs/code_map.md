@@ -23521,7 +23521,21 @@ Qt Quick frontend (`src/ui/qt`):
   ids, position and `place` are copied only while those fields still match the import (`place` without a site id for
   a conventional multi-repeater import). `tetraRateError()` holds the wizard's tune
   step for `-fT` on an Airspy or off 72 kHz, and a source switch to an Airspy keeps `-fT` (issue #803;
-  `tst_wizard_sites.qml`, `tst_wizard_decode_chip.qml`, `tst_radioreference_screen.qml`). See
+  `tst_wizard_sites.qml`, `tst_wizard_decode_chip.qml`, `tst_radioreference_screen.qml`). Issue #962: a trunked site
+  list is multi-select (`siteMultiSelect`; single-select only under the wizard's Edit, `editing`), and two or more
+  sites, or Add sites, make a batch (`batchSelection()`, `eachSite`). `buildSiteImportPlans()` builds each site's plan
+  without the talkgroups (`buildPlanFor(..., false)`), generates the system's talkgroup list once
+  (`batchGroupText()`) unless `options.reuseGroupPath` names a saved list, keeps the plans and texts in the model
+  (`m_batchPlans`, `m_batchGroupText`) and hands QML a summary with no CSV text (`batchSummary()`: `batch`, `token`,
+  `sites[]` with each site's own warnings, `chanMapCount`, `simulcastCount`, `decodeFlags`, `groupGenerated`,
+  `groupReused`, `blockedSite`); `performImport()` takes only the current token and adopts the batch's one talkgroup
+  file and its channel maps with one `ImportedFilesModel::importGeneratedFiles()` (`adoptedPaths` in the result,
+  never a reused list; `discardImport()` takes them back). Picker rows carry `siteId`. The screen's add mode
+  (`addTarget`, `openForAddSites()`) hides the Find stage, marks sites already on the card (`siteSaved()`, by
+  `siteId`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
+  opens it (`openAddSites()`, the account screen when signed out) and saves through
+  `SavedSystemsModel::addSitesLike()` (`saveAddedSites()`), re-reading the target first. `commitSites()` checks each
+  merged site with `SessionArgsBuilder::savedRowError(site, keySource)` before `addAll()`. See
   `docs/radioreference-import.md`. Nearby import uses `DecoderHost` request IDs and
   generation retirement; Android's `LocationSupport.kt` owns coarse permission, fix
   acquisition and geocoding, with `decoder_host_android` polling terminal results. A permission prompt Android closed
@@ -23825,7 +23839,14 @@ Qt Quick frontend (`src/ui/qt`):
   `refreshSites` run, before their save, on a place whose ids are new. `refreshSites(refreshes)` is Update from
   RadioReference's metadata-only write: by uid, only to a row still on the refresh's `rrSid`/`rrSiteId`, the site name
   (renaming a generated name as `update` does), position and place; one save, one `dataChanged` span and
-  `sitesChanged`, the count of rows still on their site, or -1 with nothing changed. `addAll(rows, keySourceUid)`
+  `sitesChanged`, the count of rows still on their site, or -1 with nothing changed. `addSitesLike(leadUid, groupKey, sites)`
+  (#962) appends sites to a group without the wizard: the lead must still be in `groupKey`'s group, the site ids
+  positive, distinct, of the lead's `rrSid` and not in the group; each row copies the lead's receiver, tuner, extra
+  arguments, key list, key type, force key, decryption profile, band plan, alias list and remember-talkgroups (its
+  private key by the retained-key rule, only when it holds one), never its uid, avoid, last heard, `dmrChannels` or
+  `radioSettings`; every row passes `setSavedRowCheck()`'s check (`savedRowError()`, wired in `qt_ui.cpp`; without one
+  nothing is added); one append, all or none. `siteGroupKey(row)` and `siteGroupTitle(row)` give QML the key and the
+  lead's title. `addAll(rows, keySourceUid)`
   saves a per-site import: every row is checked first (as `add`, and with a key source as `addWithKeyFrom`, which
   `add` and `addWithKeyFrom` call), takes a fresh UID, has its replay copy adopted, then one save and one `rowsInserted`
   range; it returns the first new row or -1 with nothing inserted and no signal (a copy adopted before a failed save
@@ -23989,6 +24010,15 @@ Qt Quick frontend (`src/ui/qt`):
   `UI_QT_BACKUP_ARCHIVE` (`test_startup_clears_missing_library_paths_twice`,
   `test_startup_prune_keeps_a_user_file_site`, `test_startup_keeps_paths_it_cannot_check`),
   `UI_QT_SCAN_LIST_ROUNDTRIP` (`checkFallbackPathsClear`), `UI_QT_QML_CALL_LISTS` (`tst_imports_remove.qml`).
+- #962: `importGeneratedFiles(files)` adopts several generated files with one index save, all or none; a file its
+  cleanup cannot remove is journaled and the next load removes it unless something names it. Publishing never takes a
+  path an index row still names. `usedBySession(row)` (the running session's `-G` or `-C` file, from the latest
+  published options) makes `canRemove()` false; Update from file of it stays allowed (it replaces the file in place for
+  the session to reload). A RadioReference refresh takes `refreshSnapshot(row)` (revision, provenance, file identity)
+  when it starts and `refreshGeneratedFile(snapshot, path)` refuses with `changed` unless all still match under the
+  managed-file lock. A talkgroup list refreshes from the system and its stored policy alone (no listed site needed); a
+  channel map still matches its sites by id. `RadioReferenceModel::loadSystem()` retires the whole load when any of
+  its four requests is refused.
 - Replacing a library file in place (discussion #748): an update (`beginImport()` with the row's `replacePath`, Update
   from file) and `refreshGeneratedFile()` (RadioReference refresh) validate the staged copy on the import worker first
   (#832), then the commit's `replaceRowFile()` saves the index and moves the copy over the stored file with
