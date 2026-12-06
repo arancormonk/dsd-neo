@@ -653,15 +653,15 @@ ImportedFilesModel::appendRows(QList<Row> rows) {
         return true;
     }
     auto next = m_rows;
-    quint64 revision = m_revision;
+    quint64 nextRevision = m_revision;
     for (Row& row : rows) {
-        row.revision = ++revision;
+        row.revision = ++nextRevision;
         next.append(std::move(row));
     }
     if (!saveRows(next)) {
         return false;
     }
-    m_revision = revision;
+    m_revision = nextRevision;
     beginInsertRows(QModelIndex(), count(), static_cast<int>(next.size()) - 1);
     m_rows = std::move(next);
     endInsertRows();

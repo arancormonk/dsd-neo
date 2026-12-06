@@ -232,7 +232,7 @@ class SavedSystemsModel : public QAbstractListModel {
      * @brief Add RadioReference sites to the site group of saved system @p leadUid (issue #962, Add sites), each a new
      * row built from that lead row, all in one save or none.
      *
-     * The lead must still exist and still be in group @p groupKey (site_group_key(), as the caller read it). Each of
+     * The lead must still exist and still be in group @p leadGroupKey (site_group_key(), as the caller read it). Each of
      * @p sites is what an import gives per site: {freqMhz, decodeFlag, trunking, chanCsvPath, groupCsvPath, rrSid,
      * rrSiteId, siteName, siteLat, siteLon, hasSitePos, place}; any other key is ignored. Every rrSid must be the
      * lead's, every rrSiteId positive, distinct and not already in the group.
@@ -247,12 +247,13 @@ class SavedSystemsModel : public QAbstractListModel {
      * before anything is saved, then all are appended as addAll() appends them.
      *
      * @return {ok: true, first: <first new row>, count: <rows added>}, or {ok: false, error, message, site}: error
-     *         "lead-changed" (the lead is gone or no longer in @p groupKey), "invalid-site" (no sites, a site that is
+     *         "lead-changed" (the lead is gone or no longer in @p leadGroupKey), "invalid-site" (no sites, a site that is
      *         no map, a site id that is not positive or repeats, or a site of another system), "already-saved" (a site
      *         already in the group), "start-refused" (a row the start check refuses) or "not-saved" (the save failed);
      *         message the sentence to show and site the site it names, empty when none. Nothing is saved then.
      */
-    Q_INVOKABLE QVariantMap addSitesLike(const QString& leadUid, const QString& groupKey, const QVariantList& sites);
+    Q_INVOKABLE QVariantMap addSitesLike(const QString& leadUid, const QString& leadGroupKey,
+                                         const QVariantList& sites);
 
     /**
      * @brief Replace one system's fields. Unknown keys are ignored. Persists first; false leaves the row as it was.

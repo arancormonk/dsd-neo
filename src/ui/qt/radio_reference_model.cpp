@@ -1661,7 +1661,7 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
     single.remove(QStringLiteral("eachSite"));
     single.remove(QStringLiteral("reuseGroupPath"));
     QVariantList plans;
-    QVariantList sites;
+    QVariantList siteLines;
     QSet<int> seen;
     for (const auto& index : siteIndexes) {
         bool valid = false;
@@ -1679,7 +1679,7 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
         if (!plan.value(QStringLiteral("ok")).toBool()) {
             return batch_blocked(plan, field(m_siteData.items[row].descr));
         }
-        sites.append(batch_site_summary(plan, m_siteData.items[row], row));
+        siteLines.append(batch_site_summary(plan, m_siteData.items[row], row));
         plans.append(plan);
     }
     if (plans.isEmpty()) {
@@ -1694,11 +1694,11 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
     }
     m_batchGroupReuse = reuse;
     m_batchPlans = plans;
-    return batchSummary(plans, sites, systemWarnings);
+    return batchSummary(plans, siteLines, systemWarnings);
 }
 
 QVariantMap
-RadioReferenceModel::batchSummary(const QVariantList& plans, const QVariantList& sites,
+RadioReferenceModel::batchSummary(const QVariantList& plans, const QVariantList& siteLines,
                                   const QVariantList& systemWarnings) const {
     QVariantMap result = plans[0].toMap();
     result.remove(QStringLiteral("chanCsvText"));
@@ -1706,7 +1706,7 @@ RadioReferenceModel::batchSummary(const QVariantList& plans, const QVariantList&
     int chanMaps = 0;
     int simulcast = 0;
     QStringList flags;
-    for (const QVariant& site : sites) {
+    for (const QVariant& site : siteLines) {
         const QVariantMap map = site.toMap();
         chanMaps += map.value(QStringLiteral("chanMap")).toBool() ? 1 : 0;
         simulcast += map.value(QStringLiteral("simulcast")).toBool() ? 1 : 0;
@@ -1717,8 +1717,8 @@ RadioReferenceModel::batchSummary(const QVariantList& plans, const QVariantList&
     }
     result.insert(QStringLiteral("batch"), true);
     result.insert(QStringLiteral("token"), m_batchToken);
-    result.insert(QStringLiteral("siteCount"), sites.size());
-    result.insert(QStringLiteral("sites"), sites);
+    result.insert(QStringLiteral("siteCount"), siteLines.size());
+    result.insert(QStringLiteral("sites"), siteLines);
     result.insert(QStringLiteral("warnings"), systemWarnings);
     result.insert(QStringLiteral("chanMapCount"), chanMaps);
     result.insert(QStringLiteral("simulcastCount"), simulcast);
@@ -1823,22 +1823,24 @@ RadioReferenceModel::unwindImport(const QStringList& paths) {
  */
 QVariantMap
 RadioReferenceModel::performSiteImports(const QVariantMap& plan, const QString& systemName) {
-    const QVariantMap failed{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("state")}};
+    const auto failed = []() {
+        return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("state")}};
+    };
     if (m_importedFiles == nullptr || !plan.value(QStringLiteral("ok")).toBool() || m_batchPlans.isEmpty()
         || plan.value(QStringLiteral("token")).toULongLong() != m_batchToken) {
-        return failed;
+        return failed();
     }
     if (!QDir().mkpath(staging_dir_path())) {
-        return failed;
+        return failed();
     }
-    QTemporaryDir staging(staging_dir_path() + QStringLiteral("/batch-XXXXXX"));
+    const QTemporaryDir staging(staging_dir_path() + QStringLiteral("/batch-XXXXXX"));
     if (!staging.isValid()) {
-        return failed;
+        return failed();
     }
     QVariantList files;
     const bool generatesGroup = m_batchGroupReuse.isEmpty() && !m_batchGroupText.isEmpty();
     if (!stageBatchFiles(staging.path(), systemName, generatesGroup, &files)) {
-        return failed;
+        return failed();
     }
     QStringList paths;
     if (!files.isEmpty()) {

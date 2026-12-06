@@ -547,7 +547,7 @@ class RadioReferenceModel : public QObject {
     /** @brief The batch's one talkgroup list under @p encryptionPolicy, and its warnings; false on a generator failure. */
     bool batchGroupText(int encryptionPolicy, QString* text, QVariantList* warnings) const;
     /** @brief What QML gets for a batch: the first plan's fields with no CSV text, each site's line, the counts. */
-    QVariantMap batchSummary(const QVariantList& plans, const QVariantList& sites,
+    QVariantMap batchSummary(const QVariantList& plans, const QVariantList& siteLines,
                              const QVariantList& systemWarnings) const;
     /** @brief rr_site_place() for the loaded system's sites @p siteIds (comma-joined TrsSite.siteId). */
     QVariantMap planPlace(const QString& siteIds) const;

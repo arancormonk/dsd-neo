@@ -1303,9 +1303,9 @@ SavedSystemsModel::buildSitesLike(int lead, const QVariantList& sites, QList<Row
 }
 
 QVariantMap
-SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& groupKey, const QVariantList& sites) {
+SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QVariantList& sites) {
     const int lead = rowForUid(leadUid);
-    QVariantMap refusal = addSitesRefusal(lead, groupKey, sites);
+    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, sites);
     QList<Row> added;
     if (!refusal.isEmpty() || !buildSitesLike(lead, sites, &added, &refusal)) {
         return refusal;
