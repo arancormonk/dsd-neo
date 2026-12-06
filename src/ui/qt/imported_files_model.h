@@ -306,6 +306,8 @@ class ImportedFilesModel : public QAbstractListModel {
     QVariantMap bundleRequest(const QString& reference, const QString& fileName, const QString& type,
                               const QVariantMap& companions, const ImportTarget& target) const;
     bool decoderBusy() const;
+    /** The paths a new file must not take: every talkgroup-export reservation and every path a row names. */
+    QSet<QString> takenPaths() const;
     /**
      * Whether a cleanup must delete nothing: no host, or a decoder this UI sees or the host's live answer says is
      * starting or running. The live answer matters at startup, where Android's cached phase reads Idle until its first

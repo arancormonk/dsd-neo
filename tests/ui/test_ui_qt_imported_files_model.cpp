@@ -1512,6 +1512,35 @@ makeImportsWritable() {
     QFile::setPermissions(importsDirPath(), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 }
 
+/* A removal whose index save failed leaves its row naming a path whose file is gone. An import of the same name
+ * before the retry must take another path: two rows sharing one file would let the retry delete the new file. */
+void
+test_publish_avoids_indexed_paths() {
+    TestHost host;
+    dsd_qt::ImportedFilesModel model(&host);
+    // One document name in two folders: a picked file keeps the name its provider gives it.
+    QTemporaryDir fixtures;
+    QTemporaryDir others;
+    const auto first = fixtures.filePath("reserved.csv");
+    const auto second = others.filePath("reserved.csv");
+    const QByteArray secondBytes("id,mode,name\n456,A,Second\n");
+    expect("reserved: fixtures", write_file(first, "id,mode,name\n123,A,First\n") && write_file(second, secondBytes));
+    const auto path = importAndWait(model, first, "reserved.csv", "group").value("path").toString();
+    expect("reserved: block the index", blockIndex());
+    expect("reserved: an unsaved removal is reported", !model.remove(model.rowForPath(path)));
+    expect("reserved: unblock the index", unblockIndex());
+    expect("reserved: the old row still names the path", model.rowForPath(path) >= 0 && !QFile::exists(path));
+    const QVariantMap again = importAndWait(model, second, "reserved.csv", "group");
+    const QString newPath = again.value("path").toString();
+    expect("reserved: the same name imports", again.value("ok").toBool());
+    expect("reserved: under a path no row names", newPath != path && !newPath.isEmpty());
+    expect("reserved: the old path holds nothing", !QFile::exists(path));
+    expect("reserved: the new file holds its bytes", read_file(newPath) == secondBytes);
+    expect("reserved: the retry finishes", model.remove(model.rowForPath(path)));
+    expect("reserved: the new row and file stay", model.rowForPath(newPath) >= 0 && read_file(newPath) == secondBytes);
+    model.remove(model.rowForPath(newPath));
+}
+
 void
 test_async_import_outcomes() {
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
@@ -4399,6 +4428,7 @@ main(int argc, char** argv) {
     test_failed_update_leaves_the_file(false);
     test_failed_update_leaves_the_file(true);
     test_remove_finishes_on_retry();
+    test_publish_avoids_indexed_paths();
     test_async_import_outcomes();
     test_async_replace_stale();
     test_group_replace_busy();

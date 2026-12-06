@@ -175,14 +175,13 @@ stage_single_file(const ImportJob& job, const QString& reference, const QString&
 }
 
 /*
- * Move @p staged into the library under a free form of @p name, never over an existing file. Returns the error ("" on
- * success) and the published path.
+ * Move @p staged into the library under a free form of @p name, never over an existing file nor onto a path of
+ * @p reserved. Returns the error ("" on success) and the published path.
  */
 QString
-publish_new_file(const QString& staged, const QString& name, QString* published) {
+publish_new_file(const QString& staged, const QString& name, const QSet<QString>& reserved, QString* published) {
     const QDir dir(ImportedFilesModel::libraryRoot());
-    if (!QDir().mkpath(dir.absolutePath())
-        || !ImportService::publish(staged, dir, name, reserved_exports(), published)) {
+    if (!QDir().mkpath(dir.absolutePath()) || !ImportService::publish(staged, dir, name, reserved, published)) {
         return QStringLiteral("local");
     }
     return {};
@@ -592,6 +591,18 @@ ImportedFilesModel::appendRow(Row row) {
     return true;
 }
 
+QSet<QString>
+ImportedFilesModel::takenPaths() const {
+    // A row can name a path whose file is gone (a removal whose index save failed, until its retry): a new file there
+    // would be that row's too, and the row's removal would delete it.
+    QSet<QString> taken = reserved_exports();
+    for (const Row& row : m_rows) {
+        taken.insert(row.path);
+        taken.insert(QDir::cleanPath(QFileInfo(row.path).absoluteFilePath()));
+    }
+    return taken;
+}
+
 bool
 ImportedFilesModel::decoderBusy() const {
     return m_host && (m_host->sessionActive() || m_host->transitioning());
@@ -920,7 +931,7 @@ ImportedFilesModel::commitNewFile(const QVariantMap& staged, const QVariantMap& 
     const QString name = staged.value(QStringLiteral("name")).toString();
     const QString type = staged.value(QStringLiteral("type")).toString();
     QString path;
-    QString error = publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, &path);
+    QString error = publish_new_file(staged.value(QStringLiteral("staged")).toString(), name, takenPaths(), &path);
     if (error.isEmpty()) {
         Row row = newRow(path, type, staged.value(QStringLiteral("accepted")).toInt(),
                          staged.value(QStringLiteral("skipped")).toInt(), origin);
