@@ -2588,10 +2588,8 @@ Window {
             var cleaned = radioReference.discardImport(result.adoptedPaths || []);
             var message = added === null ? (current === null ? qsTr("That system is no longer saved, so no sites were added.") : qsTr("The system changed while you were choosing sites. Review them again.")) : added.message;
             radioReferenceScreen.showAddFailure(cleaned ? message : message + " " + qsTr("Some imported files could not be removed; they are in Imports."));
-            if (current !== null) {
-                radioReferenceScreen.addTarget = current;
-                radioReferenceScreen.refreshPlan();
-            }
+            if (current !== null)
+                radioReferenceScreen.retarget(current);
             return;
         }
         mainRoot.radioReferenceOpen = false;

@@ -122,6 +122,21 @@ Item {
             compare(screen.addTarget.savedSiteIds, [70], "the removed site is not offered again");
         }
 
+        // A site saved to the card while it was ticked leaves the selection when the screen takes the card again.
+        function test_a_site_saved_meanwhile_leaves_the_selection() {
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            fake.sites = [{siteNumber: 1, siteId: 70, descr: "Site 10", freqCount: 1, controlFreqMhz: "851.0125", freqMhz: "851.0125", simulcast: false, colorCode: ""},
+                          {siteNumber: 2, siteId: 71, descr: "Site 11", freqCount: 1, controlFreqMhz: "852.5", freqMhz: "852.5", simulcast: false, colorCode: ""},
+                          {siteNumber: 3, siteId: 72, descr: "Site 12", freqCount: 1, controlFreqMhz: "853.5", freqMhz: "853.5", simulcast: false, colorCode: ""}];
+            screen.selectedSites = [1, 2];
+            verify(savedSystems.add({name: "County — Site 11", sourceType: "usb", freqMhz: "852.5", decodeFlag: "-ft",
+                                     trunking: true, rrSid: 7, rrSiteId: 71, siteName: "Site 11", groupCsvPath: listPath}));
+            app.saveAddedSites({ok: true, rows: [newSite(71, "Site 11"), newSite(72, "Site 12")], adoptedPaths: []});
+            compare(savedSystems.count, 2, "saved a site already on the card");
+            compare(screen.selectedSites, [2], "the site saved meanwhile is still ticked");
+        }
+
         // The talkgroup list the new sites reuse must still be readable when they are saved.
         function test_a_reused_list_that_went_is_reviewed_again() {
             app.openAddSites(0);

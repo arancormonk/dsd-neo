@@ -639,6 +639,23 @@ Item {
             radioReference.loadSystem(screen.addTarget.rrSid);
     }
 
+    // The card changed while sites were chosen (#962): take it as it is now.
+    // Sites it has saved since leave the selection; another system (its
+    // first site re-imported meanwhile) is loaded afresh.
+    function retarget(target) {
+        var reload = target.rrSid !== screen.addTarget.rrSid;
+        screen.addTarget = target;
+        if (reload) {
+            screen.selectedSites = [];
+            screen.loadAddTarget();
+            return;
+        }
+        screen.selectedSites = screen.selectedSites.filter(function (index) {
+            return !screen.siteSaved(index);
+        });
+        screen.refreshPlan();
+    }
+
     // Main could not save the sites; the screen stays on them for another try.
     function showAddFailure(message) {
         screen.notice = message;

@@ -706,7 +706,7 @@ Item {
         // The running session's talkgroup list or channel map: removed, the session would write it back outside the
         // library at its next talkgroup edit.
         // Read again when the session starts or stops (decoderHost.sessionState) while the sheet is open.
-        readonly property bool sessionFile: (decoderHost.sessionState, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
+        readonly property bool sessionFile: (decoderHost.sessionState, decoderHost.sessionStateKnown, visible && screen.actionRow >= 0 && importedFiles.usedBySession(screen.actionRow))
 
         ReadableText {
             id: removeTitle
@@ -730,7 +730,8 @@ Item {
             text: {
                 var count = removeSheet.usedBy.length;
                 var line = count === 1 ? qsTr("Used by %1 — removing clears it from that system.").arg(removeSheet.usedBy[0]) : count <= 3 ? qsTr("Used by %1 — removing clears it from those systems.").arg(removeSheet.usedBy.join(", ")) : qsTr("Used by %1 saved systems — removing clears it from them.").arg(count);
-                var fromRadioReference = screen.actionRow >= 0 && importedFiles.get(screen.actionRow).origin === "radioreference";
+                // The removal's own test of a RadioReference file (an origin, or a system id).
+                var fromRadioReference = screen.actionRow >= 0 && importedFiles.fromRadioReference(screen.actionRow);
                 return fromRadioReference ? line + " " + (count === 1 ? qsTr("It came from RadioReference, so that system also loses its RadioReference site details and leaves its card.") : qsTr("It came from RadioReference, so those systems also lose their RadioReference site details and leave their card.")) : line;
             }
             font.family: Theme.sans
