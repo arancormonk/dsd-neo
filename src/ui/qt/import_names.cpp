@@ -93,9 +93,17 @@ sanitized_import_name(const QString& providerName, const QString& hint) {
 
 QString
 unique_import_destination(const QDir& dir, const QString& fileName, const QSet<QString>& reserved) {
+    // Reserved names are compared without case too: on a filesystem that ignores case (Windows, macOS), a reserved
+    // path whose file is gone (a removal whose index save failed) would otherwise be published to again under another
+    // case, and the reserving row's retried removal would delete the new file. On one that keeps case this only skips
+    // a name that differs from a reserved one by case alone.
+    QSet<QString> folded;
+    for (const QString& path : reserved) {
+        folded.insert(path.toCaseFolded());
+    }
     const auto taken = [&](const QString& candidate) {
         const QFileInfo info(dir.filePath(candidate));
-        return info.exists() || info.isSymLink() || reserved.contains(dir.absoluteFilePath(candidate));
+        return info.exists() || info.isSymLink() || folded.contains(dir.absoluteFilePath(candidate).toCaseFolded());
     };
     if (!taken(fileName)) {
         return dir.filePath(fileName);
