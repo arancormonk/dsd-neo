@@ -233,8 +233,8 @@ Item {
                 decodeFlag: "-f1"
             });
             loader.item.openForEdit(0);
-            var first = site(16863, "390.0125");
-            var second = site(48391, "390.0375");
+            var first = site(71001, "390.0125");
+            var second = site(71002, "390.0375");
             first.decodeFlag = "-fT";
             second.decodeFlag = "-fT";
             // An import's rows carry no source: the wizard's applies to all.
@@ -251,7 +251,7 @@ Item {
             verify(save.enabled, "Save is not offered");
             save.clicked();
             compare(savedSystems.count, 1, "a site that cannot start was saved");
-            verify(loader.item.csvNotice.indexOf("Site 48391 cannot start as saved: ") === 0, loader.item.csvNotice);
+            verify(loader.item.csvNotice.indexOf("Site 71002 cannot start as saved: ") === 0, loader.item.csvNotice);
             verify(loader.item.csvNoticeIsProblem);
             // Shown where Save is, on the name step.
             compare(loader.item.step, 2);
