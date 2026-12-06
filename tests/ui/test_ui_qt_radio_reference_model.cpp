@@ -1574,6 +1574,97 @@ test_refresh_keeps_a_group_list_when_no_id_is_usable(void) {
 }
 
 /**
+ * @brief A talkgroup list refreshes from the system and its listening policy alone.
+ *
+ * Talkgroups belong to the system, so a list keeps its refresh when every site it was imported with is retired (a
+ * site added later may still use it), and a list that recorded no site refreshes too. A channel map still needs its
+ * own sites. Each list keeps the policy its import was given: the explicit one, or for an older row the partial-
+ * encryption answer it recorded.
+ */
+void
+test_group_refresh_follows_the_system(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    QMap<int, QString> expected;
+    for (const int policy : {1, 2, 3}) {
+        expected.insert(policy, h.model.buildImportPlan(QVariantList{0}, QVariantMap{{"encryptionPolicy", policy}})
+                                    .value(QStringLiteral("groupCsvText"))
+                                    .toString());
+    }
+    expect("system: the policies write different lists", !expected.value(1).isEmpty()
+                                                             && expected.value(1) != expected.value(2)
+                                                             && expected.value(2) != expected.value(3));
+
+    QTemporaryDir fixtures;
+    const QString stale = fixtures.filePath(QStringLiteral("stale-group.csv"));
+    const QString staleMap = fixtures.filePath(QStringLiteral("stale-chan.csv"));
+    const QByteArray mapBytes("channel,frequency\n1,851012500\n");
+    expect("system: fixtures", write_bytes(stale, "DEC,Mode,Name\n1,A,Old\n") && write_bytes(staleMap, mapBytes));
+    /* A row of @p kind from system 6673 that recorded the sites @p siteIds (none listed any more) and @p policy. */
+    const auto adopt = [&](const QString& kind, const QString& siteIds, const QVariantMap& policy) {
+        QVariantMap origin{{"origin", "radioreference"}, {"rrSid", 6673}, {"rrKind", kind}, {"rrSiteIds", siteIds}};
+        origin.insert(policy);
+        const QVariantMap adopted = h.library.importGeneratedFile(
+            kind == QLatin1String("chan") ? staleMap : stale, QStringLiteral("Retired %1.csv").arg(kind), kind, origin);
+        expect("system: adopted", adopted.value(QStringLiteral("ok")).toBool());
+        return adopted.value(QStringLiteral("path")).toString();
+    };
+    QVariantMap finished;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&finished](int, const QVariantMap& result) { finished = result; });
+    const auto refresh = [&](const QString& path) {
+        finished.clear();
+        expect("system: the refresh starts", h.model.refreshRow(h.library.rowForPath(path)));
+        pump(h.model);
+        return finished.value(QStringLiteral("ok")).toBool();
+    };
+
+    const struct {
+        const char* what;
+        QString siteIds;
+        QVariantMap policy;
+        int expect;
+    } lists[] = {
+        {"system: retired sites, policy kept enabled", QStringLiteral("900001,900002"), {{"rrEncryptionPolicy", 1}}, 1},
+        {"system: retired sites, partial encryption excluded",
+         QStringLiteral("900001"),
+         {{"rrEncryptionPolicy", 3}},
+         3},
+        {"system: an older row that kept partly encrypted talkgroups",
+         QStringLiteral("900001"),
+         {{"rrPartialEnc", false}},
+         2},
+        {"system: an older row that blocked them", QStringLiteral("900001"), {{"rrPartialEnc", true}}, 3},
+        {"system: no site recorded", QString(), {{"rrEncryptionPolicy", 2}}, 2},
+    };
+
+    for (const auto& list : lists) {
+        const QString path = adopt(QStringLiteral("group"), list.siteIds, list.policy);
+        expect(list.what, refresh(path) && read_stored(path) == expected.value(list.expect).toUtf8());
+    }
+
+    // A channel map whose sites are all retired keeps its bytes and says why.
+    const QString map = adopt(QStringLiteral("chan"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 3}});
+    expect("system: a retired channel map is not refreshed", !refresh(map) && read_stored(map) == mapBytes);
+    expect_str("system: and says why", h.model.errorText(),
+               QStringLiteral("RadioReference no longer lists the site this file was built from."));
+
+    // No talkgroup with a usable ID: the stored list is kept.
+    const QString kept = adopt(QStringLiteral("group"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 3}});
+    const QByteArray before = read_stored(kept);
+    h.fake.replaceFrom = QByteArrayLiteral("<tgDec xsi:type=\"xsd:int\">");
+    h.fake.replaceTo = QByteArrayLiteral("<tgDec xsi:type=\"xsd:int\">99999999999");
+    expect("system: nothing writable is not refreshed", !refresh(kept) && read_stored(kept) == before);
+    expect_str("system: and keeps the list", h.model.errorText(),
+               QStringLiteral("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored "
+                              "copy was kept."));
+    h.fake.replaceFrom.clear();
+}
+
+/**
  * @brief A TETRA system's group-only refresh succeeds (new feature).
  *
  * TETRA has no channel map, so its only file is the talkgroup list, and the
@@ -2469,6 +2560,7 @@ main(int argc, char** argv) {
     test_refresh_uses_the_recorded_tower();
     test_refresh_keeps_a_group_list_when_no_id_is_usable();
     test_refresh_of_a_tetra_group_list();
+    test_group_refresh_follows_the_system();
     test_tetra_system_token();
     test_talkgroup_preview_matches_the_file();
     test_site_without_a_marked_control_channel();

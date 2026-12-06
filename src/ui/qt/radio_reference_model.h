@@ -563,6 +563,12 @@ class RadioReferenceModel : public QObject {
 
     /** @brief Regenerate and commit the pending refresh. GUI thread only. */
     void completeRefresh();
+    /** @brief The pending refresh's channel map, from the sites it records (matched by siteId); false with the error
+     *         set when none is listed any more or nothing could be generated. */
+    bool refreshChanText(QString* text);
+    /** @brief The pending refresh's talkgroup list, from the system's talkgroups and the stored listening policy
+     *         only; false with the error set when no talkgroup is writable (the stored copy is kept). */
+    bool refreshGroupText(QString* text);
 
     /** @brief Report a refresh outcome and forget the pending state. */
     void endRefresh(const QVariantMap& result);

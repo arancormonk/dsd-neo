@@ -2047,7 +2047,10 @@ RadioReferenceModel::refreshRow(int row) {
     }
     const int sid = entry.value(QStringLiteral("rrSid")).toInt();
     const QList<int> wanted = site_ids_of(entry);
-    if (sid <= 0 || wanted.isEmpty()) {
+    /* A talkgroup list is the system's and its listening policy's alone (completeRefresh()): only a channel map
+     * needs the sites it was built from. */
+    const bool isChan = entry.value(QStringLiteral("rrKind")).toString() == QLatin1String("chan");
+    if (sid <= 0 || (isChan && wanted.isEmpty())) {
         setError(ConfigError,
                  tr("This file does not record which system it came from. Import it again to refresh it."));
         return false;
@@ -2098,12 +2101,8 @@ RadioReferenceModel::endRefresh(const QVariantMap& result) {
     Q_EMIT refreshFinished(row, result);
 }
 
-void
-RadioReferenceModel::completeRefresh() {
-    QVariantMap result;
-    result.insert(QStringLiteral("ok"), false);
-    result.insert(QStringLiteral("error"), QStringLiteral("open"));
-
+bool
+RadioReferenceModel::refreshChanText(QString* text) {
     /* Matched by siteId, never by index: RadioReference is free to reorder
      * getTrsSites, and an index would refresh the wrong repeater. Never by the RF
      * site number either - a system numbers several sites the same. A site that
@@ -2119,31 +2118,68 @@ RadioReferenceModel::completeRefresh() {
     }
     if (chosen.isEmpty()) {
         setError(ServerError, tr("RadioReference no longer lists the site this file was built from."));
-        endRefresh(result);
-        return;
+        return false;
     }
 
     QVariantMap plan;
     QVariantList warnings;
-    /* The answer the original import was given, read back from provenance: the
-     * UI default would silently re-block every partly-encrypted talkgroup for a
-     * user who had turned it off. */
     if (!generateFiles(chosen, m_refreshEncryptionPolicy, &plan, &warnings)) {
         setError(ParseError, tr("The refreshed data could not be turned into a file."));
-        endRefresh(result);
-        return;
+        return false;
     }
+    *text = plan.value(QStringLiteral("chanCsvText")).toString();
+    if (text->isEmpty()) {
+        setError(ParseError, tr("RadioReference has no data for this file any more."));
+        return false;
+    }
+    return true;
+}
 
-    const bool isChan = (m_refreshKind == QLatin1String("chan"));
-    const QString text = plan.value(isChan ? QStringLiteral("chanCsvText") : QStringLiteral("groupCsvText")).toString();
-    if (text.isEmpty()) {
+bool
+RadioReferenceModel::refreshGroupText(QString* text) {
+    /* Talkgroups belong to the system, not to a site: the list is built from the system's talkgroups and categories
+     * and the listening policy alone, so a site added to it later keeps its refresh when the sites it was first
+     * imported with are retired. The policy is the answer the original import was given, read back from provenance:
+     * the UI default would silently re-block every partly-encrypted talkgroup for a user who had turned it off. */
+    dsd_rr_warning_list generated;
+    DSD_MEMSET(&generated, 0, sizeof(generated));
+    char* out = nullptr;
+    size_t len = 0;
+    const int rc =
+        m_talkgroupData.count == 0
+            ? 0
+            : dsd_rr_generate_group_csv_with_policy(m_protocol, m_talkgroupData.items, m_talkgroupData.count,
+                                                    static_cast<dsd_rr_encrypted_tg_policy>(m_refreshEncryptionPolicy),
+                                                    &out, &len, &generated);
+    dsd_rr_warning_list_free(&generated);
+    if (rc != 0) {
+        setError(ParseError, tr("The refreshed data could not be turned into a file."));
+        return false;
+    }
+    if (out == nullptr) {
         /* The writer skips every talkgroup it cannot give an ID, so a list can
          * come back empty while RadioReference still lists talkgroups; the
          * stored copy is kept either way, and the message says which. */
-        setError(ParseError, (!isChan && m_talkgroupData.count > 0)
+        setError(ParseError, m_talkgroupData.count > 0
                                  ? tr("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so "
                                       "the stored copy was kept.")
                                  : tr("RadioReference has no data for this file any more."));
+        return false;
+    }
+    *text = QString::fromUtf8(out, static_cast<int>(len));
+    free(out);
+    return true;
+}
+
+void
+RadioReferenceModel::completeRefresh() {
+    QVariantMap result;
+    result.insert(QStringLiteral("ok"), false);
+    result.insert(QStringLiteral("error"), QStringLiteral("open"));
+
+    const bool isChan = (m_refreshKind == QLatin1String("chan"));
+    QString text;
+    if (!(isChan ? refreshChanText(&text) : refreshGroupText(&text))) {
         endRefresh(result);
         return;
     }
