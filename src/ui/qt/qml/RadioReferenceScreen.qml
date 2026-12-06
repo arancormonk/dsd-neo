@@ -375,6 +375,11 @@ Item {
         }
         // Add sites (#962) adds trunked sites; a system RadioReference no
         // longer lists as one, or that lists no site, has none to add.
+        // Every site already on the card: nothing to select, and the count line says so; no prompt to select one.
+        if (screen.addMode && screen.systemLoaded && radioReference.trunked && screen.siteList.length > 0 && screen.eligibleSites === 0) {
+            screen.plan = ({});
+            return;
+        }
         if (screen.addMode && screen.systemLoaded && (!radioReference.trunked || screen.siteList.length === 0)) {
             screen.plan = ({
                     "blockedReason": radioReference.trunked ? qsTr("RadioReference lists no sites for this system.") : qsTr("This system is no longer a trunked system on RadioReference, so sites cannot be added to it.")
@@ -1451,8 +1456,9 @@ Item {
 
                             width: sitesColumn.width
                             height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
-                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy) || activeFocus
-                            Accessible.role: screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
+                            // A site already on the card (#962) is read, not operated: no Tab stop.
+                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !saved) || activeFocus
+                            Accessible.role: saved ? Accessible.StaticText : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
                             Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
                             Accessible.focusable: navigationAllowed && visible
                             // The site's lines as shown (issue #782): its number and its frequencies.

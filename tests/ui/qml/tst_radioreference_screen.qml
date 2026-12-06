@@ -391,6 +391,21 @@ Item {
             verify(count.y >= search.y + search.height + 10, "the repeater count touches the search field")
         }
 
+        // Every item under @p item named @p name, in tree order.
+        function findChildrenNamed(item, name) {
+            var out = []
+            var walk = function (at) {
+                if (!at)
+                    return
+                if (at.objectName === name)
+                    out.push(at)
+                for (var child of (at.children || []))
+                    walk(child)
+            }
+            walk(item)
+            return out
+        }
+
         function initTestCase() {
             tc.screen = screenLoader.item
             verify(tc.screen !== null, "RadioReferenceScreen.qml failed to load")
@@ -789,6 +804,14 @@ Item {
             verify(!tc.screen.siteSaved(1), "a site with the same RF number was marked saved")
             tc.screen.toggleSite(0)
             compare(tc.screen.selectedSites.length, 0, "a saved site took a tap")
+            // A saved row is read, not operated: plain text to a screen reader and no Tab stop.
+            var rows = []
+            for (var row of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                rows.push(row.parent)
+            verify(rows.length === 2, "two site rows")
+            compare(rows[0].Accessible.role, Accessible.StaticText)
+            verify(!rows[0].activeFocusOnTab, "a saved row is a Tab stop")
+            compare(rows[1].Accessible.role, Accessible.CheckBox)
             findChild(tc.screen, "radioReferenceSelectAll").clicked()
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             compare(tc.screen.eachSite, true, "Add sites saves one system per site even for one")

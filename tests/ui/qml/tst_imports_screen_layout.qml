@@ -666,13 +666,15 @@ Item {
             verify(result.ok, "the fixture did not import");
             var before = savedSystems.count;
             try {
+                // Three RadioReference sites and one manual system use the list.
                 for (var i = 0; i < 4; i++)
-                    verify(savedSystems.add({name: "Test System — Site " + i, sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft", trunking: true, groupCsvPath: result.path}));
+                    verify(savedSystems.add(Object.assign({name: "Test System — Site " + i, sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-ft", trunking: true, groupCsvPath: result.path},
+                                                          i < 3 ? {rrSid: 7001, rrSiteId: 71 + i, siteName: "Site " + i} : {})));
                 kindTc.screen.actionRow = importedFiles.rowForPath(result.path);
                 var removeSheet = findChild(kindTc.screen, "importsRemoveSheet");
                 removeSheet.visible = true;
                 var usedBy = findChild(removeSheet, "removeUsedBy");
-                compare(usedBy.text, "Used by 4 saved systems — removing clears it from them. It came from RadioReference, so those systems also lose their RadioReference site details and leave their card.");
+                compare(usedBy.text, "Used by 4 saved systems — removing clears it from them. It came from RadioReference, so the 3 RadioReference sites among them lose their site details and leave their card.");
                 removeSheet.visible = false;
                 while (savedSystems.count > before + 1)
                     savedSystems.remove(savedSystems.count - 1);

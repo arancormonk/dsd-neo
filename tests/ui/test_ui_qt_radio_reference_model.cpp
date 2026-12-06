@@ -1028,6 +1028,23 @@ test_batch_screen_with_live_model() {
            review.toString().endsWith(QStringLiteral("Saves %1 systems on one card.").arg(sites)));
     QMetaObject::invokeMethod(screen.get(), "clearSelection");
     expect("batch: Clear empties the selection", screen->property("selectedSites").toList().isEmpty());
+
+    // Add sites with every site already on the card: nothing to select and no prompt to select one.
+    QVariantList allIds;
+    for (const auto& site : h.model.sites()) {
+        allIds.append(site.toMap().value("siteId"));
+    }
+    screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
+                                                 {"rrSid", 6673},
+                                                 {"groupKey", "6673|usb"},
+                                                 {"title", "SARA"},
+                                                 {"savedSiteIds", allIds},
+                                                 {"reuseGroupPath", ""},
+                                                 {"reuseName", ""}});
+    QMetaObject::invokeMethod(screen.get(), "refreshPlan");
+    const auto allSaved = screen->property("plan").toMap();
+    expect("batch: every site saved asks for no selection",
+           allSaved.value("blockedReason").toString().isEmpty() && !allSaved.value("ok").toBool());
 }
 
 /** @brief The ids of a place list (`states` by stid, `counties` by ctid), in order. */
