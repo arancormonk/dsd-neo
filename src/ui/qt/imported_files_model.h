@@ -254,6 +254,25 @@ class ImportedFilesModel : public QAbstractListModel {
      */
     Q_INVOKABLE QVariantMap refreshGeneratedFile(int row, const QString& sourcePath);
 
+    /**
+     * @brief Row @p row as a later refreshGeneratedFile() must still find it: its stored path, revision and
+     * RadioReference provenance, and its file's identity (dsd_path_file_identity(): size and modification time).
+     *
+     * A refresh fetches for a while, and meanwhile the row can be updated from a file, removed and its name taken by
+     * another import, or its file rewritten by a running session's talkgroup edit. Taken when the refresh starts.
+     *
+     * @return {path, revision, origin, rrSid, rrKind, identity}; empty for a row out of range.
+     */
+    QVariantMap refreshSnapshot(int row) const;
+
+    /**
+     * @brief refreshGeneratedFile() for the row @p snapshot (refreshSnapshot()) describes, only while it is still that:
+     * the row at its path has the same revision and RadioReference provenance, and its file the same identity, checked
+     * again under the managed-file lock just before the move. Otherwise nothing changes and the result is
+     * {ok: false, error: "changed"}; "path" when no row holds the path any more.
+     */
+    QVariantMap refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath);
+
     Q_INVOKABLE QVariantMap channelProfiles(int row) const;
     /**
      * @brief Delete the stored file and its bundle folder, then the row. Persists immediately.
@@ -338,6 +357,8 @@ class ImportedFilesModel : public QAbstractListModel {
         bool refresh = false;
         /* A channel map or target list: built with its companions, as a bundle. */
         bool bundle = false;
+        /* A guarded refresh: the file's identity (refreshSnapshot()) its move must still find; empty for none. */
+        QVariantMap identity = {};
     };
 
     QVariantMap companionDetails(const QVariantMap& requiredDetails) const;

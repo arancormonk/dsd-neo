@@ -639,6 +639,9 @@ class RadioReferenceModel : public QObject {
      * meanwhile shifts every later index down and completing on the index would
      * overwrite a different file in place. */
     QString m_refreshPath;
+    /* The row as the refresh found it (ImportedFilesModel::refreshSnapshot()): the commit installs only over that
+     * row and file, never over an update from a file, a same-name import or a session's talkgroup edit made since. */
+    QVariantMap m_refreshSnapshot;
     QString m_refreshKind;
     /* Every site to regenerate from, as TrsSite.siteId in selection order.
      * siteId and never the RF site number: a system numbers several sites the

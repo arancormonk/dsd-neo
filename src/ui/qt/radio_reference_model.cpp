@@ -2059,6 +2059,7 @@ RadioReferenceModel::refreshRow(int row) {
     /* After loadSystem(), because the startBatch() inside it clears this. */
     m_refreshRow = row;
     m_refreshPath = entry.value(QStringLiteral("path")).toString();
+    m_refreshSnapshot = m_importedFiles->refreshSnapshot(row);
     m_refreshKind = entry.value(QStringLiteral("rrKind")).toString();
     m_refreshEncryptionPolicy =
         entry
@@ -2075,6 +2076,7 @@ RadioReferenceModel::endRefresh(const QVariantMap& result) {
     const int row = m_refreshRow;
     m_refreshRow = -1;
     m_refreshPath.clear();
+    m_refreshSnapshot.clear();
     m_refreshKind.clear();
     m_refreshSiteIds.clear();
     m_refreshEncryptionPolicy = DSD_RR_TG_EXCLUDE_FULL_AND_PARTIAL;
@@ -2155,9 +2157,11 @@ RadioReferenceModel::completeRefresh() {
 
     /* Path preserved and staging pre-validated, so a fault page or a truncated
      * body leaves the stored copy byte-identical. */
-    result = m_importedFiles->refreshGeneratedFile(target, path);
+    result = m_importedFiles->refreshGeneratedFile(m_refreshSnapshot, path);
     QFile::remove(path);
-    if (!result.value(QStringLiteral("ok")).toBool()) {
+    if (result.value(QStringLiteral("error")).toString() == QLatin1String("changed")) {
+        setError(ConfigError, tr("The file changed while it was refreshing, so it was left as it is."));
+    } else if (!result.value(QStringLiteral("ok")).toBool()) {
         setError(ParseError, tr("The refreshed file could not be read back, so the stored copy was kept."));
     }
     endRefresh(result);

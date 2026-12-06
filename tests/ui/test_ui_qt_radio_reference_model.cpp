@@ -23,6 +23,7 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QLatin1String>
@@ -45,9 +46,13 @@
 #include <QVariantMap>
 #include <QtGlobal>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/radioreference.h>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <qqml.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -163,6 +168,45 @@ struct Fake {
     QByteArray replaceTo;
     /* More rewrites of the same kind, each applied after the one above. */
     QList<QPair<QByteArray, QByteArray>> replacements;
+    /* While held, every transfer waits on the client's worker before it is served, so a case can act between a
+     * request and its reply while the event loop runs (the waiting transfers count in `waiting`). */
+    std::mutex gate;
+    std::condition_variable gateChanged;
+    bool held = false;
+    int waiting = 0;
+};
+
+/* Hold every transfer of @p fake until release() (or the end of the scope). */
+class HeldTransfers {
+  public:
+    explicit HeldTransfers(Fake& fake) : m_fake(fake) {
+        const std::lock_guard<std::mutex> lock(m_fake.gate);
+        m_fake.held = true;
+    }
+
+    ~HeldTransfers() { release(); }
+
+    HeldTransfers(const HeldTransfers&) = delete;
+    HeldTransfers& operator=(const HeldTransfers&) = delete;
+
+    void
+    release() {
+        {
+            const std::lock_guard<std::mutex> lock(m_fake.gate);
+            m_fake.held = false;
+        }
+        m_fake.gateChanged.notify_all();
+    }
+
+    /* Whether a transfer is waiting at the gate (up to five seconds for one to get there). */
+    bool
+    waitForTransfer() {
+        std::unique_lock<std::mutex> lock(m_fake.gate);
+        return m_fake.gateChanged.wait_for(lock, std::chrono::seconds(5), [this]() { return m_fake.waiting > 0; });
+    }
+
+  private:
+    Fake& m_fake;
 };
 
 QByteArray
@@ -274,6 +318,13 @@ int
 fake_perform(void* ctx, const dsd_rr_request* req, dsd_rr_response* resp) {
     auto* fake = static_cast<Fake*>(ctx);
     DSD_MEMSET(resp, 0, sizeof(*resp));
+    {
+        std::unique_lock<std::mutex> lock(fake->gate);
+        fake->waiting++;
+        fake->gateChanged.notify_all();
+        fake->gateChanged.wait(lock, [fake]() { return !fake->held; });
+        fake->waiting--;
+    }
     fake->calls++;
     fake->lastRequest = QByteArray(req->body, static_cast<int>(req->body_len));
     if (fake->failWith != DSD_RR_OK) {
@@ -1268,6 +1319,121 @@ test_refresh_survives_a_row_removed_mid_flight(void) {
     pump(h.model);
     expect("a refresh of a removed row reports failure", !finished.value(QStringLiteral("ok")).toBool());
     expect_int("nothing was written back", h.library.rowCount(), 0);
+}
+
+bool
+write_bytes(const QString& path, const QByteArray& bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+}
+
+/* Update library row @p path from the picked file @p source (Update from file), and wait for its answer. */
+QVariantMap
+update_from_file(dsd_qt::ImportedFilesModel& library, const QString& path, const QString& source) {
+    QVariantMap answer;
+    int want = -1;
+    bool answered = false;
+    const QMetaObject::Connection connection = QObject::connect(&library, &dsd_qt::ImportedFilesModel::importFinished,
+                                                                &library, [&](int id, const QVariantMap& result) {
+                                                                    if (id == want) {
+                                                                        answer = result;
+                                                                        answered = true;
+                                                                    }
+                                                                });
+    const QString type = library.get(library.rowForPath(path)).value(QStringLiteral("type")).toString();
+    want = library.beginImport(QUrl::fromLocalFile(source).toString(), QFileInfo(source).fileName(), type,
+                               QVariantMap(), path);
+    QElapsedTimer timer;
+    timer.start();
+    while (!answered && timer.elapsed() < 15000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    QObject::disconnect(connection);
+    expect("the update from a file answered", answered);
+    return answer;
+}
+
+/**
+ * @brief A refresh installs nothing over a file that changed while it fetched.
+ *
+ * The library stays usable for the whole fetch: the row can be updated from a file, removed and its name taken by
+ * another import, or its file rewritten by a running session's talkgroup edit. Each is the newer file, so the refresh
+ * reports that it left the file alone and changes nothing (the screen then sends no reload).
+ */
+void
+test_refresh_leaves_a_changed_file_alone(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+
+    Harness h;
+    h.model.loadSystem(12244);
+    pump(h.model);
+    const QVariantMap plan = h.model.buildImportPlan(QVariantList{0, 1}, QVariantMap());
+    QTemporaryDir fixtures;
+    const QString pickedGroup = fixtures.filePath(QStringLiteral("picked-group.csv"));
+    const QString pickedChan = fixtures.filePath(QStringLiteral("picked-chan.csv"));
+    const QByteArray groupBytes("DEC,Mode,Name\n7001,A,Picked\n");
+    const QByteArray chanBytes("channel,frequency\n1,851012500\n");
+    expect("changed: fixtures", write_bytes(pickedGroup, groupBytes) && write_bytes(pickedChan, chanBytes));
+
+    QVariantMap finished;
+    int finishes = 0;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&](int, const QVariantMap& result) {
+                         finished = result;
+                         finishes++;
+                     });
+    /* A fresh import's stored path of @p type, refreshed with @p meanwhile run between the request and its reply. */
+    const auto refreshAround = [&](const QString& type, const std::function<void(const QString&)>& meanwhile) {
+        expect("changed: import ok",
+               h.model.performImport(plan, QStringLiteral("Linn County REC"), -1).value(QStringLiteral("ok")).toBool());
+        QString path;
+        for (int row = h.library.rowCount() - 1; row >= 0 && path.isEmpty(); row--) {
+            if (h.library.get(row).value(QStringLiteral("type")).toString() == type) {
+                path = h.library.get(row).value(QStringLiteral("path")).toString();
+            }
+        }
+        finishes = 0;
+        HeldTransfers held(h.fake);
+        expect("changed: the refresh starts", h.model.refreshRow(h.library.rowForPath(path)));
+        meanwhile(path);
+        held.release();
+        pump(h.model);
+        expect_int("changed: one answer", finishes, 1);
+        expect("changed: reported as not refreshed",
+               !finished.value(QStringLiteral("ok")).toBool() && finished.value(QStringLiteral("error")) == "changed");
+        expect_str("changed: the reason", h.model.errorText(),
+                   QStringLiteral("The file changed while it was refreshing, so it was left as it is."));
+        return path;
+    };
+
+    // Update from file while the refresh fetched: the user's bytes stay, and the file stays theirs.
+    const QString updated = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        expect("changed: the update lands", update_from_file(h.library, path, pickedGroup).value("ok").toBool());
+    });
+    expect("changed: the update's bytes stay", read_stored(updated) == groupBytes);
+    expect_str("changed: the update stays the user's",
+               h.library.get(h.library.rowForPath(updated)).value(QStringLiteral("origin")).toString(), QString());
+
+    // Removed, and another file imported under its name.
+    const QString reused = refreshAround(QStringLiteral("chan"), [&](const QString& path) {
+        expect("changed: removed", h.library.remove(h.library.rowForPath(path)));
+        const QVariantMap again = h.library.importGeneratedFile(pickedChan, QFileInfo(path).fileName(),
+                                                                QStringLiteral("chan"), QVariantMap());
+        expect("changed: the name is taken again", again.value(QStringLiteral("path")).toString() == path);
+    });
+    expect("changed: the new file's bytes stay", read_stored(reused) == chanBytes);
+    expect_str("changed: the new file is the user's",
+               h.library.get(h.library.rowForPath(reused)).value(QStringLiteral("origin")).toString(), QString());
+
+    // The running session wrote a talkgroup edit into the list.
+    const QByteArray edited("DEC,Mode,Name\n101,B,Edited by the session\n");
+    const QString written = refreshAround(QStringLiteral("group"), [&](const QString& path) {
+        expect("changed: the session writes its list", write_bytes(path, edited));
+    });
+    expect("changed: the session's edit stays", read_stored(written) == edited);
+    expect_str("changed: the list is still from RadioReference",
+               h.library.get(h.library.rowForPath(written)).value(QStringLiteral("origin")).toString(),
+               QStringLiteral("radioreference"));
 }
 
 /**
@@ -2298,6 +2464,7 @@ main(int argc, char** argv) {
     test_mixed_simulcast_qml_plan();
     test_refresh_replaces_a_row_in_place();
     test_refresh_survives_a_row_removed_mid_flight();
+    test_refresh_leaves_a_changed_file_alone();
     test_site_numbers_are_ambiguous();
     test_refresh_uses_the_recorded_tower();
     test_refresh_keeps_a_group_list_when_no_id_is_usable();

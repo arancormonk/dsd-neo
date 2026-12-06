@@ -367,6 +367,28 @@ place_bundle_files(const QVariantMap& staged, QStringList* created) {
     return {};
 }
 
+/* The identity of the file at @p path (dsd_path_file_identity()) as a map; kind 0 when it cannot be read. */
+QVariantMap
+file_identity(const QString& path) {
+    dsd_file_identity_t id{};
+    (void)dsd_path_file_identity(path.toUtf8().constData(), &id);
+    return {{QStringLiteral("kind"), id.kind},
+            {QStringLiteral("size"), static_cast<qlonglong>(id.size)},
+            {QStringLiteral("mtimeS"), static_cast<qlonglong>(id.mtime_s)},
+            {QStringLiteral("mtimeNs"), id.mtime_ns}};
+}
+
+/* Whether the file at @p path still has the identity @p expected (file_identity()); true when nothing is expected.
+   An identity that could not be read matches nothing, so a refresh begun over an unreadable file never installs. */
+bool
+identity_holds(const QVariantMap& expected, const QString& path) {
+    if (expected.isEmpty()) {
+        return true;
+    }
+    const QVariantMap now = file_identity(path);
+    return now.value(QStringLiteral("kind")).toInt() != 0 && now == expected;
+}
+
 /* A failed batch adopt's removal of a file it published: true once the file is gone. */
 bool
 remove_published(const QString& path) {
@@ -1030,7 +1052,11 @@ ImportedFilesModel::commitReplacement(const QVariantMap& staged, const ImportTar
     QVariantMap result = failure(QStringLiteral("stale"));
     if (row >= 0) {
         const QVariantMap refusal = target.refresh ? QVariantMap() : userReplaceRefusal(row);
-        result = !refusal.isEmpty() ? refusal : replaceRowFile(row, staged, target.refresh);
+        QVariantMap replacement = staged;
+        if (!target.identity.isEmpty()) {
+            replacement.insert(QStringLiteral("identity"), target.identity);
+        }
+        result = !refusal.isEmpty() ? refusal : replaceRowFile(row, replacement, target.refresh);
     }
     if (!result.value(QStringLiteral("ok")).toBool()) {
         result.insert(QStringLiteral("name"), staged.value(QStringLiteral("name")).toString());
@@ -1167,21 +1193,24 @@ ImportedFilesModel::replaceRowFile(int row, const QVariantMap& staged, bool refr
     }
     int moved = -1;
     int moveErrno = 0;
+    bool changed = false;
     {
         // The move is one step for the decoder's group list writer: its check and rewrite of the session's list never
-        // straddle it (issue #748).
+        // straddle it (issue #748). A guarded refresh finds the file as it began, or installs nothing: a talkgroup
+        // edit the session wrote meanwhile is the newer list.
         const ManagedFileLock lock;
-        moved = m_replaceFile(staged.value(QStringLiteral("staged")).toString(), stored.path);
+        changed = !identity_holds(staged.value(QStringLiteral("identity")).toMap(), stored.path);
+        moved = changed ? -1 : m_replaceFile(staged.value(QStringLiteral("staged")).toString(), stored.path);
         moveErrno = errno;
         if (moved == 0) {
             dsd_managed_file_step_reached(DSD_MANAGED_FILE_STEP_INSTALLED);
         }
     }
     if (moved != 0) {
-        const bool noSpace = moveErrno == ENOSPC;
+        const bool noSpace = !changed && moveErrno == ENOSPC;
         if (saveRows(m_rows)) {
             discard_created(created);
-            QVariantMap result = failure(QStringLiteral("local"));
+            QVariantMap result = failure(changed ? QStringLiteral("changed") : QStringLiteral("local"));
             result.insert(QStringLiteral("noSpace"), noSpace);
             return result;
         }
@@ -1322,6 +1351,43 @@ ImportedFilesModel::refreshGeneratedFile(int row, const QString& sourcePath) {
     // The path is preserved so saved systems referencing it stay valid, and the
     // copy is validated before the stored file is touched: a refresh that fetched
     // a fault page or a truncated body must leave the working copy as it was.
+    return importNow(sourcePath, stored.name, QFileInfo(sourcePath).fileName(), stored.type, target, QVariantMap());
+}
+
+QVariantMap
+ImportedFilesModel::refreshSnapshot(int row) const {
+    if (row < 0 || row >= m_rows.size()) {
+        return {};
+    }
+    const Row& stored = m_rows.at(row);
+    return {{QStringLiteral("path"), stored.path},
+            {QStringLiteral("revision"), static_cast<qulonglong>(stored.revision)},
+            {QStringLiteral("origin"), stored.origin},
+            {QStringLiteral("rrSid"), stored.rrSid},
+            {QStringLiteral("rrKind"), stored.rrKind},
+            {QStringLiteral("identity"), file_identity(stored.path)}};
+}
+
+QVariantMap
+ImportedFilesModel::refreshGeneratedFile(const QVariantMap& snapshot, const QString& sourcePath) {
+    const int row = rowForPath(snapshot.value(QStringLiteral("path")).toString());
+    if (row < 0) {
+        return failure(QStringLiteral("path"));
+    }
+    const Row& stored = m_rows.at(row);
+    // Updated from a file, or removed and its name taken by another import: the row is no longer the one the refresh
+    // began for, and its file is someone else's to keep.
+    if (stored.revision != snapshot.value(QStringLiteral("revision")).toULongLong()
+        || stored.origin != snapshot.value(QStringLiteral("origin")).toString()
+        || stored.rrSid != snapshot.value(QStringLiteral("rrSid")).toInt()
+        || stored.rrKind != snapshot.value(QStringLiteral("rrKind")).toString() || !rowFromRadioReference(stored)) {
+        return failure(QStringLiteral("changed"));
+    }
+    ImportTarget target{stored.path, stored.revision, stored.type, true};
+    target.identity = snapshot.value(QStringLiteral("identity")).toMap();
+    if (target.identity.isEmpty()) {
+        target.identity = QVariantMap{{QStringLiteral("kind"), 0}};
+    }
     return importNow(sourcePath, stored.name, QFileInfo(sourcePath).fileName(), stored.type, target, QVariantMap());
 }
 
