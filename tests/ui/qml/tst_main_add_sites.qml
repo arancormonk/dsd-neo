@@ -137,6 +137,24 @@ Item {
             compare(screen.selectedSites, [2], "the site saved meanwhile is still ticked");
         }
 
+        // The card's first site removed meanwhile: the card is found by its group and reviewed again with its new lead;
+        // removed whole, the import is blocked.
+        function test_a_removed_lead_is_reviewed_again() {
+            verify(savedSystems.add({name: "County — Site 11", sourceType: "usb", freqMhz: "851.5", decodeFlag: "-ft",
+                                     trunking: true, rrSid: 7, rrSiteId: 71, siteName: "Site 11", groupCsvPath: listPath}));
+            app.openAddSites(0);
+            var screen = findChild(app, "radioReferenceScreen");
+            verify(savedSystems.remove(0));
+            app.saveAddedSites({ok: true, rows: [newSite(72, "Site 12")], adoptedPaths: []});
+            compare(savedSystems.count, 1);
+            compare(screen.notice, "The system changed while you were choosing sites. Review them again.");
+            compare(screen.addTarget.leadUid, savedSystems.get(0).uid, "the card's new lead is not the target");
+            verify(savedSystems.remove(0));
+            app.saveAddedSites({ok: true, rows: [newSite(72, "Site 12")], adoptedPaths: []});
+            compare(screen.notice, "That system is no longer saved, so no sites were added.");
+            verify(screen.cardGone, "the import is not blocked");
+        }
+
         // The talkgroup list the new sites reuse must still be readable when they are saved.
         function test_a_reused_list_that_went_is_reviewed_again() {
             app.openAddSites(0);

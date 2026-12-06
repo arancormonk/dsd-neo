@@ -812,6 +812,10 @@ Item {
             compare(rows[0].Accessible.role, Accessible.StaticText)
             verify(!rows[0].activeFocusOnTab, "a saved row is a Tab stop")
             compare(rows[1].Accessible.role, Accessible.CheckBox)
+            // Behind the review sheet it is no node a screen reader can focus.
+            var review = openReview()
+            compare(rows[0].Accessible.role, Accessible.Pane)
+            closeReview(review)
             findChild(tc.screen, "radioReferenceSelectAll").clicked()
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             compare(tc.screen.eachSite, true, "Add sites saves one system per site even for one")

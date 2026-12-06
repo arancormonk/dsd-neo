@@ -1047,6 +1047,38 @@ test_batch_screen_with_live_model() {
            allSaved.value("blockedReason").toString().isEmpty() && !allSaved.value("ok").toBool());
 }
 
+/* #962 Add sites on a system with one site not yet on the card: the screen ticks it as the system loads and the preview
+ * of that site is ready to review at once. */
+void
+test_add_sites_lone_site_preview() {
+    Harness h;
+    qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty("radioReference", &h.model);
+    engine.rootContext()->setContextProperty("prefs", &h.prefs);
+    engine.rootContext()->setContextProperty("decoderHost", &h.host);
+    dsd_qt::TextOrder textOrder;
+    engine.rootContext()->setContextProperty("textOrder", &textOrder);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
+    std::unique_ptr<QObject> screen(component.create());
+    expect("lone: production screen loads", screen != nullptr);
+    if (!screen) {
+        return;
+    }
+    screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
+                                                 {"rrSid", 12574},
+                                                 {"groupKey", "12574|usb"},
+                                                 {"title", "Cap+"},
+                                                 {"savedSiteIds", QVariantList{999999}},
+                                                 {"reuseGroupPath", ""},
+                                                 {"reuseName", ""}});
+    h.model.loadSystem(12574);
+    pump(h.model);
+    expect_int("lone: the one site is ticked", screen->property("selectedSites").toList().size(), 1);
+    const auto plan = screen->property("plan").toMap();
+    expect("lone: its preview is ready", plan.value("ok").toBool() && plan.value("batch").toBool());
+}
+
 /** @brief The ids of a place list (`states` by stid, `counties` by ctid), in order. */
 QList<int>
 place_ids(const QVariantMap& place, const char* list, const char* id) {
@@ -2679,6 +2711,7 @@ main(int argc, char** argv) {
     test_batch_reuses_a_saved_list();
     test_batch_names_the_blocking_site();
     test_batch_screen_with_live_model();
+    test_add_sites_lone_site_preview();
     test_per_site_import_carries_its_place();
     test_single_state_import_has_its_state();
     test_conventional_import_counties_of_the_chosen_repeaters();

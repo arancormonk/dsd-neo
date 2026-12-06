@@ -56,6 +56,8 @@ Item {
     // reuseName}; Main fills it (openForAddSites()).
     property var addTarget: null
     readonly property bool addMode: addTarget !== null
+    // Add sites whose card was removed while sites were chosen: the import is blocked.
+    property bool cardGone: false
     // The wizard's Edit opened this screen: it edits one saved system, so a
     // trunked list picks one site and a tap replaces it.
     property bool editing: false
@@ -237,6 +239,7 @@ Item {
         screen.accountEditorOpen = false;
         screen.siteSearch = "";
         screen.addTarget = null;
+        screen.cardGone = false;
         screen.editing = false;
         countrySheet.searchText = "";
         stateSheet.searchText = "";
@@ -375,12 +378,18 @@ Item {
         }
         // Add sites (#962) adds trunked sites; a system RadioReference no
         // longer lists as one, or that lists no site, has none to add.
+        if (screen.addMode && screen.cardGone) {
+            screen.plan = ({
+                    "blockedReason": qsTr("That system is no longer saved, so no sites can be added to it.")
+                });
+            return;
+        }
         // Every site already on the card: nothing to select, and the count line says so; no prompt to select one.
-        if (screen.addMode && screen.systemLoaded && radioReference.trunked && screen.siteList.length > 0 && screen.eligibleSites === 0) {
+        if (screen.addMode && screen.systemLoaded && radioReference.trunked && radioReference.sites.length > 0 && screen.countEligibleSites() === 0) {
             screen.plan = ({});
             return;
         }
-        if (screen.addMode && screen.systemLoaded && (!radioReference.trunked || screen.siteList.length === 0)) {
+        if (screen.addMode && screen.systemLoaded && (!radioReference.trunked || radioReference.sites.length === 0)) {
             screen.plan = ({
                     "blockedReason": radioReference.trunked ? qsTr("RadioReference lists no sites for this system.") : qsTr("This system is no longer a trunked system on RadioReference, so sites cannot be added to it.")
                 });
@@ -416,7 +425,8 @@ Item {
     function siteSaved(index) {
         if (!screen.addMode)
             return false;
-        var site = screen.siteList[index];
+        // The model's list, not the siteList binding, which a siteList handler can read before it follows.
+        var site = radioReference.sites[index];
         return site !== undefined && screen.addTarget.savedSiteIds.indexOf(site.siteId) >= 0;
     }
 
@@ -477,9 +487,11 @@ Item {
     readonly property var addableRows: screen.shownRows.filter(function (row) {
         return !screen.siteSaved(row.index) && !screen.siteSelected(row.index);
     })
-    readonly property int eligibleSites: {
+    readonly property int eligibleSites: (screen.siteList, screen.addTarget, screen.countEligibleSites())
+    // Counted directly where a handler needs it: a siteList handler runs before the binding above follows the list.
+    function countEligibleSites() {
         var count = 0;
-        for (var i = 0; i < screen.siteList.length; i++)
+        for (var i = 0; i < radioReference.sites.length; i++)
             count += screen.siteSaved(i) ? 0 : 1;
         return count;
     }
@@ -648,6 +660,12 @@ Item {
     // Sites it has saved since leave the selection; another system (its
     // first site re-imported meanwhile) is loaded afresh.
     function retarget(target) {
+        // The card is gone: nothing to add sites to any more, so nothing to review.
+        if (target === null) {
+            screen.cardGone = true;
+            screen.refreshPlan();
+            return;
+        }
         var reload = target.rrSid !== screen.addTarget.rrSid;
         screen.addTarget = target;
         if (reload) {
@@ -1458,7 +1476,7 @@ Item {
                             height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
                             // A site already on the card (#962) is read, not operated: no Tab stop.
                             activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !saved) || activeFocus
-                            Accessible.role: saved ? Accessible.StaticText : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
+                            Accessible.role: saved ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
                             Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
                             Accessible.focusable: navigationAllowed && visible
                             // The site's lines as shown (issue #782): its number and its frequencies.
