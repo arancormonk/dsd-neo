@@ -1776,6 +1776,18 @@ test_group_refresh_follows_the_system(void) {
                QStringLiteral("None of the talkgroups RadioReference lists has an ID dsd-neo can use, so the stored "
                               "copy was kept."));
 
+    // A row that does not say which kind of file it is, or says another kind than it is, is not refreshed: the kind
+    // picks which file's text replaces it.
+    for (const QVariantMap& origin :
+         {QVariantMap{{"origin", "radioreference"}, {"rrSid", 6673}},
+          QVariantMap{{"origin", "radioreference"}, {"rrSid", 6673}, {"rrKind", "chan"}, {"rrSiteIds", "16863"}}}) {
+        const QVariantMap unknown =
+            h.library.importGeneratedFile(stale, QStringLiteral("Unknown kind.csv"), QStringLiteral("group"), origin);
+        expect("system: a row of unknown kind is adopted", unknown.value("ok").toBool());
+        const int unknownRow = h.library.rowForPath(unknown.value("path").toString());
+        expect("system: a row of unknown kind is not refreshed", !h.model.refreshRow(unknownRow));
+    }
+
     // A system whose type no longer resolves has no ID limit to write the list to: the stored list is kept.
     const QString unresolved = adopt(QStringLiteral("group"), QStringLiteral("900001"), {{"rrEncryptionPolicy", 1}});
     const QByteArray stored = read_stored(unresolved);

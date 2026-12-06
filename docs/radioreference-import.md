@@ -718,13 +718,14 @@ browser reports that no imports were found there.
 - The staging copy is validated **before** the stored copy is touched, so a fault page or a
   truncated response cannot destroy working local data.
 - A channel map's sites are matched by RadioReference `siteId`, not by position and not by RF site
-  number: the site list is free to be reordered, and a system can number several sites the same. A
-  talkgroup list is the system's, so it is rebuilt from the system and its recorded listening policy
-  alone: it still refreshes after every site it was first imported with has gone from RadioReference.
-- A file that changes while its refresh is fetching (**Update from file**, a removal and a new file under
-  the same name, or the running session saving a talkgroup change into it) is left as it is: "The file
-  changed while it was refreshing, so it was left as it is." Refresh it again to take RadioReference's
-  copy.
+  number: the site list is free to be reordered, and a system can number several sites the same. In the
+  app (Qt and Android), a talkgroup list is rebuilt from the system and its recorded listening policy
+  alone, since talkgroups are the system's: it still refreshes after every site it was first imported
+  with has gone from RadioReference. The terminal UI still needs one of those sites listed.
+- In the app (Qt and Android), a file that changes while its refresh is fetching (**Update from file**, a
+  removal and a new file under the same name, or the running session saving a talkgroup change into it)
+  is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
+  to take RadioReference's copy. The terminal UI's refresh does not check this.
 - A refreshed file is pushed into a running session only when that session is actually using it.
   The terminal and the app send the session a reload naming the refreshed file, and the decoder
   decides when it applies it: it reloads the file only if it is the channel map or group list in use

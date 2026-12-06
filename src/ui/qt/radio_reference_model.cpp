@@ -2056,8 +2056,12 @@ RadioReferenceModel::refreshRow(int row) {
     const QList<int> wanted = site_ids_of(entry);
     /* A talkgroup list is the system's and its listening policy's alone (completeRefresh()): only a channel map
      * needs the sites it was built from. */
-    const bool isChan = entry.value(QStringLiteral("rrKind")).toString() == QLatin1String("chan");
-    if (sid <= 0 || (isChan && wanted.isEmpty())) {
+    const QString kind = entry.value(QStringLiteral("rrKind")).toString();
+    const bool isChan = kind == QLatin1String("chan");
+    /* The recorded kind must name the row's own type: it picks which generator's text replaces the file. */
+    const bool kindKnown =
+        (isChan || kind == QLatin1String("group")) && entry.value(QStringLiteral("type")).toString() == kind;
+    if (sid <= 0 || !kindKnown || (isChan && wanted.isEmpty())) {
         setError(ConfigError,
                  tr("This file does not record which system it came from. Import it again to refresh it."));
         return false;
