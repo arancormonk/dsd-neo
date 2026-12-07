@@ -852,7 +852,7 @@ Item {
         // neither Saved nor offered, saved id or not. It reads like a saved row,
         // with its reason, and takes no tick, Select all or count.
         function test_add_sites_shows_a_shared_id_apart() {
-            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 900100, groupKey: "900100|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
             testContext.setRadioReference("sites", [
                                               { "siteNumber": 1, "siteId": 101, "idShared": true, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
                                               { "siteNumber": 2, "siteId": 101, "idShared": true, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" },
@@ -860,7 +860,7 @@ Item {
                                               { "siteNumber": 4, "siteId": 104, "descr": "Delta", "freqCount": 2, "controlFreqMhz": "854.5", "simulcast": false, "freqMhz": "854.5", "colorCode": "" }
                                           ])
             testContext.setRadioReference("credentialsReady", true)
-            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            testContext.setRadioReference("systemDetails", { "sid": 900100, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
             tryVerify(function () { return tc.screen.systemLoaded })
             verify(!tc.screen.siteSaved(0) && !tc.screen.siteSaved(1), "a shared id was marked saved")
             verify(tc.screen.siteShared(0) && tc.screen.siteShared(1))
@@ -902,10 +902,10 @@ Item {
                     rows.push(divider.parent.node)
                 return rows
             }
-            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 900100, groupKey: "900100|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
             testContext.setRadioReference("sites", sites)
             testContext.setRadioReference("credentialsReady", true)
-            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            testContext.setRadioReference("systemDetails", { "sid": 900100, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
             tryVerify(function () { return tc.screen.systemLoaded })
             compare(tc.screen.eligibleSites, 1)
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([4]), "the one site Add sites can take was not ticked")
@@ -946,19 +946,37 @@ Item {
             compare(tc.screen.selectedSites.length, 0, "a shared repeater took a tap")
         }
 
+        // An ordinary import of a system whose every site shares its ID with
+        // another has nothing to offer: it says so, rather than asking for a
+        // selection no tap can make. A conventional list says it of repeaters.
+        function test_no_site_can_be_imported() {
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 201, "idShared": true, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 201, "idShared": true, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("systemDetails", { "sid": 900100, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(tc.screen.eligibleSites, 0)
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "No site RadioReference lists for this system can be imported.")
+            compare(tc.screen.noImportableSiteReason(), "Every site RadioReference lists for this system shares its ID with another, so none can be imported.")
+            testContext.setRadioReference("conventional", true)
+            testContext.setRadioReference("trunked", false)
+            compare(tc.screen.noImportableSiteReason(), "Every repeater RadioReference lists for this system shares its ID with another, so none can be imported.")
+        }
+
         // Leaving Add sites (its card set to null, as a new visit does) reads no
         // field of the card that is gone: the lines that name it follow the card
         // itself, not the add mode bound to it, which can lag behind it.
         function test_add_sites_left_reads_no_card() {
             failOnWarning(/TypeError/)
-            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "/lists/shared.csv", reuseName: "Test System"}
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 900100, groupKey: "900100|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "/lists/shared.csv", reuseName: "Test System"}
             testContext.setRadioReference("sites", [
                                               { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
                                               { "siteNumber": 2, "siteId": 102, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" },
                                               { "siteNumber": 3, "siteId": 103, "descr": "Charlie", "freqCount": 2, "controlFreqMhz": "853.5", "simulcast": false, "freqMhz": "853.5", "colorCode": "" }
                                           ])
             testContext.setRadioReference("credentialsReady", true)
-            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            testContext.setRadioReference("systemDetails", { "sid": 900100, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
             tryVerify(function () { return tc.screen.systemLoaded })
             compare(findChild(tc.screen, "radioReferenceSiteCount").text, "Select the sites to add to Test System.")
             tc.screen.addTarget = null

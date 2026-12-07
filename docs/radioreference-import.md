@@ -160,7 +160,9 @@ and the browse picks do not carry over. A finished import clears the query.
 RadioReference identifies each site by a database site ID, and an import records it so a later refresh or update
 finds the same site. A site whose ID RadioReference also lists for another site of the system cannot be told apart
 from that site, so it is not imported, in the app or the terminal UI: "RadioReference lists another site with this
-site's id, so it cannot be told apart." The same holds for a conventional repeater. A site with no ID imports, and
+site's id, so it cannot be told apart." The same holds for a conventional repeater. Such a site reads
+**Cannot be told apart** in the site list and cannot be ticked; when every site of a system reads so, the screen
+says that none can be imported. A site with no ID imports, and
 is recorded as having none (0): it takes its county from the import, but no later update can find it, and a channel
 map that includes it cannot be refreshed (its channels would be lost).
 

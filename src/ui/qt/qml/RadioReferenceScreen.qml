@@ -399,6 +399,14 @@ Item {
                 });
             return;
         }
+        // No site any import can take: the reason, not a prompt to select one.
+        var none = screen.noImportableSiteReason();
+        if (none.length > 0) {
+            screen.plan = ({
+                    "blockedReason": none
+                });
+            return;
+        }
         // No site left to offer (each on the card, or one Add sites cannot tell apart): nothing to select, and the
         // count line says which; no prompt to select one.
         if (screen.addMode && screen.systemLoaded && radioReference.trunked && radioReference.sites.length > 0 && screen.countEligibleSites() === 0) {
@@ -421,6 +429,14 @@ Item {
         if (screen.addMode && screen.addTarget.reuseGroupPath.length > 0)
             options.reuseGroupPath = screen.addTarget.reuseGroupPath;
         screen.plan = radioReference.buildImportPlan(screen.selectedSites, options);
+    }
+
+    // Why an ordinary import has nothing to offer, or "": every listed site
+    // shares its RadioReference ID with another, so no import takes any.
+    function noImportableSiteReason() {
+        if (screen.addMode || radioReference.sites.length === 0 || screen.countEligibleSites() > 0)
+            return "";
+        return radioReference.conventional ? qsTr("Every repeater RadioReference lists for this system shares its ID with another, so none can be imported.") : qsTr("Every site RadioReference lists for this system shares its ID with another, so none can be imported.");
     }
 
     // The selection by site index, built once per change: every site row and
@@ -578,6 +594,8 @@ Item {
                 return qsTr("Select the sites to add to %1.").arg(screen.cardField("title"));
             return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.cardField("title"));
         }
+        if (screen.noImportableSiteReason().length > 0)
+            return qsTr("No site RadioReference lists for this system can be imported.");
         if (count <= 1)
             return qsTr("Select one site, or several to save each as its own system on one card.");
         return qsTr("%1 sites selected. Each is saved as its own system on one card.").arg(count);
