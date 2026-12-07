@@ -435,14 +435,31 @@ rr_plan_join_site_ids(const dsd_rr_site* sites, const size_t* chosen, size_t cho
     size_t len = 0;
     out[0] = '\0';
     for (size_t i = 0; i < chosen_count; i++) {
-        const int n = DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (i == 0U) ? "" : ",", sites[chosen[i]].site_db_id);
-        if (n <= 0 || (size_t)n >= out_sz - len) {
+        const int id = sites[chosen[i]].site_db_id;
+        /* An id of 0 or less is no id: recording it would let a refresh match whatever site carries it. */
+        const int n = (id > 0) ? DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (len == 0U) ? "" : ",", id) : 0;
+        if (n < 0 || (size_t)n >= out_sz - len) {
             out[0] = '\0';
             return -1;
         }
         len += (size_t)n;
         if (!conventional) {
             break;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Whether any of the first @p used chosen sites (the ones the plan records: every repeater, or a trunked import's
+ * first site) carries an id another listed site shares. Such a site cannot be told apart from its twin by id, so an
+ * import of it would record an identity a later refresh or place update could resolve to the other record.
+ */
+static int
+rr_plan_site_id_shared(const dsd_rr_site* sites, size_t site_count, const size_t* chosen, size_t used) {
+    for (size_t i = 0; i < used; i++) {
+        if (dsd_rr_site_id_count(sites, site_count, sites[chosen[i]].site_db_id) > 1U) {
+            return 1;
         }
     }
     return 0;
@@ -640,6 +657,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
 
     rr_plan_site_label(sites, idx, chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
 
+    const int shared_id = rr_plan_site_id_shared(sites, site_count, idx, info->conventional ? chosen_count : 1U);
     dsd_rr_site* chosen_sites = rr_plan_copy_sites(sites, idx, chosen_count);
     free(idx);
     if (chosen_sites == NULL) {
@@ -656,7 +674,25 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
     }
     rr_plan_finish(plan, info, &chosen_sites[0], options);
     free(chosen_sites);
+    if (shared_id) {
+        /* Refused after generation, like a site with no frequency: a terminal talkgroup-list refresh reads the
+         * generated list whatever the verdict, and an import never goes ahead on a plan that is not ok. */
+        return rr_plan_block(plan, "RadioReference lists another site with this site's id, so it cannot be told "
+                                   "apart.");
+    }
     return 0;
+}
+
+size_t
+dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int site_db_id) {
+    size_t n = 0;
+    if (sites == NULL || site_db_id <= 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < site_count; i++) {
+        n += (sites[i].site_db_id == site_db_id) ? 1U : 0U;
+    }
+    return n;
 }
 
 void

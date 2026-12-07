@@ -1296,17 +1296,24 @@ rr_refresh_parse_site_ids(const char* text, int* out, size_t out_cap) {
  * rest of the selection, and the surviving ids keep their STORED order, which is
  * what the conventional channel-map generator numbers its rows by.
  *
+ * An id RadioReference now lists on more than one site cannot say which of them
+ * the file was built from (dsd_rr_site_id_count()): it still matches its first
+ * record, and @p shared counts it, so the caller can refuse a channel map before
+ * anything is replaced.
+ *
  * @return Number of indexes written into @p selected.
  */
 static size_t
 rr_refresh_match_sites(const dsd_rr_site_list* sites, const int* ids, size_t id_count, size_t* selected,
-                       size_t selected_cap) {
+                       size_t selected_cap, size_t* shared) {
     size_t n = 0;
 
+    *shared = 0;
     if (sites == NULL || sites->items == NULL || ids == NULL || selected == NULL) {
         return 0;
     }
     for (size_t k = 0; k < id_count && n < selected_cap; k++) {
+        *shared += (dsd_rr_site_id_count(sites->items, sites->count, ids[k]) > 1U) ? 1U : 0U;
         for (size_t i = 0; i < sites->count; i++) {
             if (sites->items[i].site_db_id == ids[k]) {
                 selected[n] = i;
@@ -1334,13 +1341,17 @@ rr_refresh_match_sites(const dsd_rr_site_list* sites, const int* ids, size_t id_
  * second, near-duplicate generation path, and a refresh happens once per user
  * action rather than once per frame.
  *
+ * A site id another site now shares (@p shared) leaves the site label empty, so
+ * the sidecar keeps the one it has rather than naming a record the id cannot
+ * tell apart from its twin. Only a talkgroup list gets this far with one.
+ *
  * @return 0 with a heap copy in *out_text, -1 when the plan could not be built,
  *         -2 when the kind's text is absent or empty, -3 when RadioReference
  *         still lists talkgroups but none of them could be written.
  */
 static int
-rr_refresh_regenerate(RrWizardCore* w, const size_t* selected, size_t selected_count, int is_chan, char** out_text,
-                      size_t* out_len) {
+rr_refresh_regenerate(RrWizardCore* w, const size_t* selected, size_t selected_count, int is_chan, int shared,
+                      char** out_text, size_t* out_len) {
     /* The mandatory initialiser: a zeroed struct would mean "force simulcast and
      * ESK off", not "follow the record". */
     dsd_rr_import_options options = {-1, -1, w->refresh.partial_enc_as_de, DSD_RR_TG_POLICY_LEGACY};
@@ -1366,7 +1377,7 @@ rr_refresh_regenerate(RrWizardCore* w, const size_t* selected, size_t selected_c
         dsd_rr_import_plan_free(&plan);
         return -1;
     }
-    (void)DSD_SNPRINTF(w->refresh.site_label, sizeof(w->refresh.site_label), "%s", plan.site_label);
+    (void)DSD_SNPRINTF(w->refresh.site_label, sizeof(w->refresh.site_label), "%s", shared ? "" : plan.site_label);
     src = is_chan ? plan.chan_csv_text : plan.group_csv_text;
     len = is_chan ? plan.chan_csv_len : plan.group_csv_len;
     if (src == NULL || len == 0U) {
@@ -1409,9 +1420,13 @@ rr_refresh_touch_provenance(const RrWizardCore* w) {
     /* The label the regeneration just resolved, so a file imported before the
      * label existed stops showing a blank site column - and a site RR has since
      * renamed shows its new name. The FILE is not renamed to match: a stored
-     * path is what a [trunking] config reference points at. */
-    DSD_STRNCPY(prov.site_label, w->refresh.site_label, sizeof prov.site_label - 1U);
-    prov.site_label[sizeof prov.site_label - 1U] = '\0';
+     * path is what a [trunking] config reference points at. An empty label is
+     * one the regeneration could not vouch for (rr_refresh_regenerate()): the
+     * stored one stays. */
+    if (w->refresh.site_label[0] != '\0') {
+        DSD_STRNCPY(prov.site_label, w->refresh.site_label, sizeof prov.site_label - 1U);
+        prov.site_label[sizeof prov.site_label - 1U] = '\0';
+    }
     prov.imported_at = (long long)dsd_realtime_time();
     (void)dsd_app_import_provenance_write(w->refresh.path, &prov);
 }
@@ -1497,14 +1512,22 @@ rr_refresh_complete(RrWizardCore* w) {
     size_t len = 0;
     const int is_chan = (strcmp(w->refresh.kind, "chan") == 0);
 
+    size_t shared = 0;
     const size_t selected_count = rr_refresh_match_sites(&w->sites, w->refresh.site_ids, w->refresh.site_id_count,
-                                                         selected, RR_REFRESH_MAX_SITE_IDS);
+                                                         selected, RR_REFRESH_MAX_SITE_IDS, &shared);
     if (selected_count == 0U) {
         rr_refresh_fail(w, "RadioReference no longer lists the site this file was built from.");
         return;
     }
+    /* A channel map is its sites' frequencies: one built from either twin would be a guess. A talkgroup list is the
+     * system's, so it still refreshes. */
+    if (is_chan && shared > 0U) {
+        rr_refresh_fail(w, "RadioReference now lists more than one site with this file's id, so it was not "
+                           "refreshed.");
+        return;
+    }
 
-    const int gen_rc = rr_refresh_regenerate(w, selected, selected_count, is_chan, &text, &len);
+    const int gen_rc = rr_refresh_regenerate(w, selected, selected_count, is_chan, shared > 0U, &text, &len);
     if (gen_rc == -1) {
         rr_refresh_fail(w, "The refreshed data could not be turned into a file.");
         return;
@@ -3049,6 +3072,7 @@ rr_wizard_core_stem_for_test(const char* system_name, const char* site_label, ch
 size_t
 rr_wizard_core_refresh_match_sites_for_test(const dsd_rr_site_list* sites, const int* ids, size_t id_count,
                                             size_t* selected, size_t selected_cap) {
-    return rr_refresh_match_sites(sites, ids, id_count, selected, selected_cap);
+    size_t shared = 0;
+    return rr_refresh_match_sites(sites, ids, id_count, selected, selected_cap, &shared);
 }
 #endif

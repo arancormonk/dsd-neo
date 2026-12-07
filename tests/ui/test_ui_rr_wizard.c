@@ -1853,6 +1853,73 @@ test_import_stem_names_the_site(void) {
     expect("an empty system still yields a stem", strcmp(stem, "radioreference") == 0);
 }
 
+/*
+ * A fixture's sites body with the first site whose id is @p from renumbered to @p to, so two records share @p to.
+ * The ids must be the same length: the replacement is made in place.
+ */
+static char*
+sites_with_shared_id(const char* leaf, const char* from, const char* to) {
+    char* body = NULL;
+    size_t len = 0;
+    char needle[32];
+    if (strlen(from) != strlen(to) || read_fixture(leaf, &body, &len) != 0) {
+        return NULL;
+    }
+    (void)DSD_SNPRINTF(needle, sizeof(needle), ">%s</siteId>", from);
+    char* at = strstr(body, needle);
+    if (at == NULL) {
+        free(body);
+        return NULL;
+    }
+    DSD_MEMCPY(at + 1, to, strlen(to));
+    return body;
+}
+
+/*
+ * A site id RadioReference lists twice cannot say which record a file was built from: a fresh import of either twin
+ * is refused, so it never records an id a later refresh would resolve to the other one.
+ */
+static void
+test_import_refuses_a_shared_site_id(void) {
+    static wiz_case c;
+    char scratch[DSD_TEST_PATH_MAX];
+    static const char k_reason[] = "RadioReference lists another site with this site's id, so it cannot be told apart.";
+    char* sites = sites_with_shared_id("trs_sites_p25.xml", "23581", "16863");
+    expect("shared id: the sites body is built", sites != NULL);
+    if (sites == NULL || dsd_test_mkdtemp(scratch, sizeof(scratch), "dsdneo_rr_twin") == NULL) {
+        free(sites);
+        return;
+    }
+    if (!wiz_case_open(&c)) {
+        free(sites);
+        expect_scratch_removed(scratch);
+        return;
+    }
+    c.fake.sites_body = sites;
+    g_hook_apply_count = 0;
+    g_stub_opts_published = 0;
+    if (!drive_sid_to_system(&c, "6673")) {
+        expect("shared id: reached the system stage", 0);
+        wiz_case_close(&c);
+        free(sites);
+        expect_scratch_removed(scratch);
+        return;
+    }
+    rr_wizard_core_set_imports_dir_for_test(c.core, scratch);
+    const dsd_rr_import_plan* p = rr_wizard_core_plan(c.core);
+    expect("shared id: the first twin is refused", p != NULL && p->ok == 0 && strcmp(p->blocked_reason, k_reason) == 0);
+    rr_wizard_core_toggle_site(c.core, 1); /* the second twin */
+    p = rr_wizard_core_plan(c.core);
+    expect("shared id: the second twin is refused",
+           p != NULL && p->ok == 0 && strcmp(p->blocked_reason, k_reason) == 0);
+    expect_ll("shared id: the import is refused", (long long)rr_wizard_core_import_now(c.core), -1);
+    expect("shared id: the refusal is said", strcmp(rr_wizard_core_error_text(c.core), k_reason) == 0);
+    expect_ll("shared id: nothing applied", (long long)g_hook_apply_count, 0);
+    wiz_case_close(&c);
+    free(sites);
+    expect_scratch_removed(scratch); /* nothing was written there */
+}
+
 static void
 test_import_now_happy_path(void) {
     static imp_case ic;
@@ -3393,6 +3460,82 @@ test_refresh_is_abandoned_by_the_next_batch(void) {
     ref_case_close(&rc);
 }
 
+/*
+ * A channel map whose id RadioReference now lists on two sites is refused before anything is replaced or reloaded:
+ * either twin's frequencies would be a guess.
+ */
+static void
+test_refresh_refuses_a_channel_map_whose_id_is_now_shared(void) {
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "36085,36087", 1);
+    char* sites = sites_with_shared_id("trs_sites_dmr_conv.xml", "32979", "36085");
+    expect("shared chan: the sites body is built", sites != NULL);
+    if (sites == NULL || !ref_case_open(&rc, "iowa chan.csv", k_b1_want, strlen(k_b1_want), &prov)) {
+        free(sites);
+        return;
+    }
+    rc.c.fake.sites_body = sites;
+    sentinel_take(rc.csv_path);
+    if (!ref_drive(&rc)) {
+        expect("shared chan: refresh finished", 0);
+    } else {
+        expect("shared chan: lands on the error step", rr_wizard_core_step(rc.c.core) == RR_STEP_ERROR);
+        expect("shared chan: says why",
+               strcmp(rr_wizard_core_error_text(rc.c.core), "RadioReference now lists more than one site with this "
+                                                            "file's id, so it was not refreshed.")
+                   == 0);
+        expect_file_matches("shared chan: stored bytes untouched", rc.csv_path, g_sentinel_csv, g_sentinel_len);
+        expect_ll("shared chan: no reload posted", (long long)rc.c.h.n_post_import, 0);
+        dsd_rr_provenance after;
+        DSD_MEMSET(&after, 0, sizeof(after));
+        expect_ll("shared chan: sidecar still readable", (long long)dsd_rr_provenance_read(rc.csv_path, &after), 0);
+        expect_ll("shared chan: sidecar timestamp untouched", after.imported_at, 1700000000LL);
+        expect_ll("shared chan: no temp left behind", (long long)count_temp_files(rc.scratch), 0);
+    }
+    sentinel_free();
+    ref_case_close(&rc);
+    free(sites);
+}
+
+/*
+ * A talkgroup list is the system's, so it still refreshes and reloads when its recorded site id is now shared; the
+ * sidecar keeps its own site label rather than naming either twin.
+ */
+static void
+test_refresh_keeps_a_group_list_whose_id_is_now_shared(void) {
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "group", 6673, "16863", 1);
+    (void)DSD_SNPRINTF(prov.site_label, sizeof(prov.site_label), "%s", "Stored label");
+    char* sites = sites_with_shared_id("trs_sites_p25.xml", "23581", "16863");
+    expect("shared group: the sites body is built", sites != NULL);
+    if (sites == NULL
+        || !ref_case_open(&rc, "sara group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
+                          strlen("DEC,Mode,Name (generated from RadioReference)\n"), &prov)) {
+        free(sites);
+        return;
+    }
+    rc.c.fake.sites_body = sites;
+    if (!ref_drive(&rc)) {
+        expect("shared group: refresh finished", 0);
+    } else {
+        expect("shared group: refresh succeeded", rr_wizard_core_step(rc.c.core) == RR_STEP_IDLE);
+        expect_file_contains("shared group: the list was regenerated", rc.csv_path,
+                             "\n52007,DE,RESERVOIR RANGRS,Coralville\n");
+        expect_ll("shared group: one reload posted", (long long)rc.c.h.n_post_import, 1);
+        expect_ll("shared group: posted as a group list reload", (long long)rc.c.h.last_post_cmd,
+                  (long long)DSD_APP_CMD_IMPORT_GROUP_LIST_RELOAD);
+        dsd_rr_provenance after;
+        DSD_MEMSET(&after, 0, sizeof(after));
+        expect_ll("shared group: sidecar still readable", (long long)dsd_rr_provenance_read(rc.csv_path, &after), 0);
+        expect("shared group: the stored label stays", strcmp(after.site_label, "Stored label") == 0);
+        expect("shared group: the sidecar timestamp moved", after.imported_at > 1700000000LL);
+    }
+    ref_case_close(&rc);
+    free(sites);
+}
+
 static void
 test_refresh_match_sites_helper(void) {
     /* A plain wizard case, not a ref_case: this exercises the matcher against a
@@ -3468,6 +3611,7 @@ main(void) {
     test_cancel_mid_system_load();
     test_batch_fault_retires_the_load();
     test_import_stem_names_the_site();
+    test_import_refuses_a_shared_site_id();
     test_import_now_happy_path();
     test_import_now_stays_on_the_site_list();
     test_import_now_same_sid_overwrites_in_place();
@@ -3501,6 +3645,8 @@ main(void) {
     test_refresh_tolerates_a_null_push_hook();
     test_refresh_staging_rejects_an_empty_map();
     test_refresh_is_abandoned_by_the_next_batch();
+    test_refresh_refuses_a_channel_map_whose_id_is_now_shared();
+    test_refresh_keeps_a_group_list_whose_id_is_now_shared();
     test_refresh_match_sites_helper();
 
     if (g_failures == 0) {

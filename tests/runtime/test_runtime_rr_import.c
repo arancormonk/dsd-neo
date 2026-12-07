@@ -829,6 +829,120 @@ test_plan_site_ids_large_selection(void) {
     dsd_rr_import_plan_free(&plan);
 }
 
+/*
+ * A site id is a database key; a system that lists one twice is malformed, and neither record can be told apart from
+ * the other by id. An import of either would record an identity a later refresh or place update resolves to the
+ * first record, so the plan is refused. The files are still generated, as for any refusal after generation.
+ */
+static void
+test_plan_shared_site_id(void) {
+    dsd_rr_site_freq freqs[3];
+    freq_set(&freqs[0], 1, 851012500LL, "d", NULL);
+    freq_set(&freqs[1], 1, 852012500LL, "d", NULL);
+    freq_set(&freqs[2], 1, 853012500LL, "d", NULL);
+    dsd_rr_site sites[3];
+    site_init(&sites[0], &freqs[0], 1U);
+    site_init(&sites[1], &freqs[1], 1U);
+    site_init(&sites[2], &freqs[2], 1U);
+    sites[0].site_db_id = 900001;
+    sites[1].site_db_id = 900001;
+    sites[2].site_db_id = 900002;
+    dsd_rr_talkgroup tgs[1];
+    tg_set(&tgs[0], 100U, "Dispatch", "", 0);
+
+    expect_size("a shared id counts twice", dsd_rr_site_id_count(sites, 3U, 900001), 2U);
+    expect_size("a unique id counts once", dsd_rr_site_id_count(sites, 3U, 900002), 1U);
+    expect_size("an unlisted id counts none", dsd_rr_site_id_count(sites, 3U, 900003), 0U);
+    expect_size("id 0 is no id", dsd_rr_site_id_count(sites, 3U, 0), 0U);
+    expect_size("a NULL list counts none", dsd_rr_site_id_count(NULL, 3U, 900001), 0U);
+
+    dsd_rr_system_info info;
+    info_set(&info, DSD_RR_PROTO_P25, 0);
+    dsd_rr_import_options options = {-1, -1, 1, DSD_RR_TG_POLICY_LEGACY};
+    dsd_rr_import_plan plan;
+
+    /* The second twin alone: the record the id would resolve to later is the first. */
+    const size_t second[] = {1U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("second twin builds", dsd_rr_import_plan_build(&info, sites, 3U, second, 1U, tgs, 1U, &options, &plan) == 0);
+    expect("second twin refused", plan.ok == 0 && plan.awaiting_selection == 0);
+    expect_str("second twin reason", plan.blocked_reason,
+               "RadioReference lists another site with this site's id, so it cannot be told apart.");
+    expect("second twin's talkgroups still generated", plan.group_csv_text != NULL && plan.group_csv_len > 0U);
+    dsd_rr_import_plan_free(&plan);
+
+    /* The first twin is no better: the id names both. */
+    const size_t first[] = {0U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("first twin builds", dsd_rr_import_plan_build(&info, sites, 3U, first, 1U, tgs, 1U, &options, &plan) == 0);
+    expect("first twin refused", plan.ok == 0);
+    dsd_rr_import_plan_free(&plan);
+
+    /* A trunked import uses its first site only, so a twin after it is no part of the plan. */
+    const size_t unique_first[] = {2U, 1U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("unique first builds",
+           dsd_rr_import_plan_build(&info, sites, 3U, unique_first, 2U, tgs, 1U, &options, &plan) == 0);
+    expect("unique first ok", plan.ok == 1);
+    expect_str("unique first recorded", plan.site_ids, "900002");
+    dsd_rr_import_plan_free(&plan);
+
+    /* Every chosen repeater is recorded, so a twin anywhere in a conventional selection refuses it. */
+    info_set(&info, DSD_RR_PROTO_DMR_CONV, 0);
+    const size_t repeaters[] = {2U, 1U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("conventional twin builds",
+           dsd_rr_import_plan_build(&info, sites, 3U, repeaters, 2U, NULL, 0U, &options, &plan) == 0);
+    expect("conventional twin refused", plan.ok == 0);
+    expect_str("conventional twin reason", plan.blocked_reason,
+               "RadioReference lists another site with this site's id, so it cannot be told apart.");
+    dsd_rr_import_plan_free(&plan);
+    const size_t lone[] = {2U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("conventional unique builds",
+           dsd_rr_import_plan_build(&info, sites, 3U, lone, 1U, NULL, 0U, &options, &plan) == 0);
+    expect("conventional unique ok", plan.ok == 1);
+    dsd_rr_import_plan_free(&plan);
+}
+
+/* An id of 0 or less is no id: never recorded, so a refresh never looks it up, and two such sites are no twins. */
+static void
+test_plan_site_id_zero_not_recorded(void) {
+    dsd_rr_site_freq freqs[3];
+    freq_set(&freqs[0], 1, 451012500LL, "", NULL);
+    freq_set(&freqs[1], 1, 452012500LL, "", NULL);
+    freq_set(&freqs[2], 1, 453012500LL, "", NULL);
+    dsd_rr_site sites[3];
+    site_init(&sites[0], &freqs[0], 1U);
+    site_init(&sites[1], &freqs[1], 1U);
+    site_init(&sites[2], &freqs[2], 1U);
+    sites[0].site_db_id = 0;
+    sites[1].site_db_id = 0;
+    sites[2].site_db_id = 900002;
+
+    dsd_rr_system_info info;
+    info_set(&info, DSD_RR_PROTO_DMR_CONV, 0);
+    dsd_rr_import_options options = {-1, -1, 1, DSD_RR_TG_POLICY_LEGACY};
+    dsd_rr_import_plan plan;
+
+    const size_t mixed[] = {0U, 2U, 1U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("mixed ids build", dsd_rr_import_plan_build(&info, sites, 3U, mixed, 3U, NULL, 0U, &options, &plan) == 0);
+    expect("two id-less repeaters are no twins", plan.ok == 1);
+    expect_str("only the real id recorded", plan.site_ids, "900002");
+    expect("the id-less repeaters still generate", plan.site_count == 3);
+    dsd_rr_import_plan_free(&plan);
+
+    info_set(&info, DSD_RR_PROTO_P25, 0);
+    const size_t first[] = {0U};
+    DSD_MEMSET(&plan, 0, sizeof(plan));
+    expect("id-less site builds",
+           dsd_rr_import_plan_build(&info, sites, 3U, first, 1U, NULL, 0U, &options, &plan) == 0);
+    expect("id-less site ok", plan.ok == 1);
+    expect_str("id-less site records nothing", plan.site_ids, "");
+    dsd_rr_import_plan_free(&plan);
+}
+
 static void
 test_plan_site_ids_overflow(void) {
     /* site_ids is 2048 bytes, so 341 five-digit ids fit. A truncated join would
@@ -1081,6 +1195,8 @@ main(void) {
     test_plan_awaiting_a_selection_is_not_a_refusal();
     test_plan_site_ids_large_selection();
     test_plan_site_ids_overflow();
+    test_plan_shared_site_id();
+    test_plan_site_id_zero_not_recorded();
     test_tetra_kind();
     test_tetra_no_channel_map();
     test_plan_tetra();

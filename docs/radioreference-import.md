@@ -157,6 +157,12 @@ A zip code or system ID you typed stays in its field when you leave the screen (
 Back) and is there on the next visit, with the zip or system ID tab still selected; a loaded system
 and the browse picks do not carry over. A finished import clears the query.
 
+RadioReference identifies each site by a database site ID, and an import records it so a later refresh or update
+finds the same site. A site whose ID RadioReference also lists for another site of the system cannot be told apart
+from that site, so it is not imported, in the app or the terminal UI: "RadioReference lists another site with this
+site's id, so it cannot be told apart." The same holds for a conventional repeater. A site with no ID imports, but
+records none.
+
 ## Saved sites in Qt and Android
 
 A trunked system's sites are ticked, one or several. One site is imported as one saved system, named
@@ -725,6 +731,10 @@ browser reports that no imports were found there.
   app (Qt and Android), a talkgroup list is rebuilt from the system and its recorded listening policy
   alone, since talkgroups are the system's: it still refreshes after every site it was first imported
   with has gone from RadioReference. The terminal UI still needs one of those sites listed.
+- A site ID that RadioReference now lists for more than one site cannot say which of them a file was built
+  from. A channel-map refresh is then refused before anything is replaced or reloaded: "RadioReference now lists
+  more than one site with this file's id, so it was not refreshed." A talkgroup list still refreshes and reloads;
+  in the terminal UI its sidecar keeps the site label it had rather than taking either site's name.
 - In the app (Qt and Android), a file that changes while its refresh is fetching (**Update from file**, a
   removal and a new file under the same name, or the running session saving a talkgroup change into it)
   is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
