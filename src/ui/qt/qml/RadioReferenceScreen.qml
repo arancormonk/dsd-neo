@@ -393,7 +393,8 @@ Item {
                 });
             return;
         }
-        // Every site already on the card: nothing to select, and the count line says so; no prompt to select one.
+        // No site left to offer (each on the card, or one Add sites cannot tell apart): nothing to select, and the
+        // count line says which; no prompt to select one.
         if (screen.addMode && screen.systemLoaded && radioReference.trunked && radioReference.sites.length > 0 && screen.countEligibleSites() === 0) {
             screen.plan = ({});
             return;
@@ -435,26 +436,41 @@ Item {
     function loneEligibleSite() {
         var eligible = [];
         for (var i = 0; i < radioReference.sites.length && eligible.length < 2; i++) {
-            if (!screen.siteSaved(i))
+            if (!screen.siteUnavailable(i))
                 eligible.push(i);
         }
         return eligible.length === 1 ? eligible : [];
     }
 
     // Add sites (#962): a site already on the card, by RadioReference's site
-    // id (the RF number can repeat).
+    // id (the RF number can repeat). An id another listed site shares names
+    // neither of them, so such a site is never Saved (siteShared()).
     function siteSaved(index) {
         if (!screen.addMode)
             return false;
         // The model's list, not the siteList binding, which a siteList handler can read before it follows.
         var site = radioReference.sites[index];
-        return site !== undefined && screen.savedIdSet[site.siteId] === true;
+        return site !== undefined && site.idShared !== true && screen.savedIdSet[site.siteId] === true;
+    }
+
+    // Add sites: a site whose RadioReference id another listed site shares
+    // cannot be told apart from it, saved or not, so it is not offered.
+    function siteShared(index) {
+        if (!screen.addMode)
+            return false;
+        var site = radioReference.sites[index];
+        return site !== undefined && site.idShared === true;
+    }
+
+    // Add sites: a site that takes no tick, Select all or count.
+    function siteUnavailable(index) {
+        return screen.siteSaved(index) || screen.siteShared(index);
     }
 
     // A tap adds or removes a site, or a repeater; under the wizard's Edit a
-    // trunked tap replaces the one site. A saved site takes no tap.
+    // trunked tap replaces the one site. A site Add sites does not offer takes no tap.
     function toggleSite(index) {
-        if (screen.siteSaved(index))
+        if (screen.siteUnavailable(index))
             return;
         if (!screen.siteMultiSelect) {
             screen.selectedSites = [index];
@@ -504,17 +520,25 @@ Item {
             return textOrder.fold(String(row.site.descr)).indexOf(query) >= 0;
         });
     }
-    // The shown rows Select all would add: not picked yet, not saved.
+    // The shown rows Select all would add: not picked yet, offered.
     readonly property var addableRows: screen.shownRows.filter(function (row) {
-        return !screen.siteSaved(row.index) && !screen.siteSelected(row.index);
+        return !screen.siteUnavailable(row.index) && !screen.siteSelected(row.index);
     })
     readonly property int eligibleSites: (screen.siteList, screen.addTarget, screen.countEligibleSites())
     // Counted directly where a handler needs it: a siteList handler runs before the binding above follows the list.
     function countEligibleSites() {
         var count = 0;
         for (var i = 0; i < radioReference.sites.length; i++)
-            count += screen.siteSaved(i) ? 0 : 1;
+            count += screen.siteUnavailable(i) ? 0 : 1;
         return count;
+    }
+    // Add sites: whether every site is on the card, rather than some not offered for another reason.
+    function everySiteSaved() {
+        for (var i = 0; i < radioReference.sites.length; i++) {
+            if (!screen.siteSaved(i))
+                return false;
+        }
+        return true;
     }
 
     // Adds the shown sites after the ones picked, which keep their order:
@@ -535,7 +559,7 @@ Item {
         var count = screen.selectedSites.length;
         if (screen.addMode) {
             if (screen.eligibleSites === 0)
-                return qsTr("Every site RadioReference lists for this system is saved.");
+                return screen.everySiteSaved() ? qsTr("Every site RadioReference lists for this system is saved.") : qsTr("No other site RadioReference lists for this system can be added.");
             if (count === 0)
                 return qsTr("Select the sites to add to %1.").arg(screen.addTarget.title);
             return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.addTarget.title);
@@ -700,7 +724,7 @@ Item {
             return;
         }
         screen.selectedSites = screen.selectedSites.filter(function (index) {
-            return !screen.siteSaved(index);
+            return !screen.siteUnavailable(index);
         });
         screen.refreshPlan();
     }
@@ -1497,25 +1521,28 @@ Item {
                             readonly property bool chosen: screen.siteSelected(siteRow.modelData.index)
                             // Add sites (#962): already on the card, so not offered.
                             readonly property bool saved: screen.siteSaved(siteRow.modelData.index)
+                            // Add sites: its id names another site too, so not offered either.
+                            readonly property bool shared: screen.siteShared(siteRow.modelData.index)
+                            readonly property bool unavailable: saved || shared
 
                             width: sitesColumn.width
                             height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
                             // A site already on the card (#962) is read, not operated: no Tab stop.
-                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !saved) || activeFocus
-                            Accessible.role: saved ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
+                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !unavailable) || activeFocus
+                            Accessible.role: unavailable ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
                             Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
                             Accessible.focusable: navigationAllowed && visible
                             // The site's lines as shown (issue #782): its number and its frequencies.
                             Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(siteLabels)
                             readonly property bool navigationAllowed: Navigation.allows(siteRow)
                             Accessible.ignored: !navigationAllowed || !visible
-                            Accessible.checkable: !saved
+                            Accessible.checkable: !unavailable
                             Accessible.checked: chosen
                             Accessible.onPressAction: choose()
                             // A client that toggles a check box instead of pressing it.
                             Accessible.onToggleAction: choose()
                             function choose() {
-                                if (!radioReference.busy && !siteRow.saved && Navigation.allows(siteRow) && siteRow.visible)
+                                if (!radioReference.busy && !siteRow.unavailable && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
                             }
                             Keys.onPressed: function (event) {
@@ -1546,7 +1573,7 @@ Item {
                                     font.family: Theme.sans
                                     font.pixelSize: Theme.fontSize(15)
                                     font.weight: Font.DemiBold
-                                    color: siteRow.saved ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
+                                    color: siteRow.unavailable ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
                                     wrapMode: Text.Wrap
                                 }
 
@@ -1571,6 +1598,8 @@ Item {
                                             line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
                                         if (siteRow.saved)
                                             line = qsTr("Saved") + " · " + line;
+                                        else if (siteRow.shared)
+                                            line = qsTr("Cannot be told apart") + " · " + line;
                                         return line;
                                     }
                                     textFormat: Text.PlainText
@@ -1592,7 +1621,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 18
                                 height: 18
-                                visible: !siteRow.saved
+                                visible: !siteRow.unavailable
                                 radius: screen.siteMultiSelect ? 3 : 9
                                 color: siteRow.chosen ? Theme.cyan : "transparent"
                                 border.width: 1

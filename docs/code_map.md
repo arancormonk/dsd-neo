@@ -23530,9 +23530,13 @@ Qt Quick frontend (`src/ui/qt`):
   `sites[]` with each site's own warnings, `chanMapCount`, `simulcastCount`, `decodeFlags`, `groupGenerated`,
   `groupReused`, `blockedSite`); `performImport()` takes only the current token and adopts the batch's one talkgroup
   file and its channel maps with one `ImportedFilesModel::importGeneratedFiles()` (`adoptedPaths` in the result,
-  never a reused list; `discardImport()` takes them back). Picker rows carry `siteId`. The screen's add mode
-  (`addTarget`, `openForAddSites()`) hides the Find stage, marks sites already on the card (`siteSaved()`, by
-  `siteId`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
+  never a reused list; `discardImport()` takes them back). Picker rows carry `siteId` and `idShared`. A site id is
+  usable only when it occurs once in the loaded list (`dsd_rr_site_id_count()`; 0 or less is no id, never recorded or
+  looked up): the C planner refuses a plan whose recorded sites carry a shared id, the channel-map refresh
+  (`refreshChanText()`), `RrPlaceService`'s update and the terminal refresh refuse or skip a stored id that now
+  matches twice. The screen's add mode (`addTarget`, `openForAddSites()`) hides the Find stage, marks sites already on
+  the card (`siteSaved()`, by `siteId`), shows a shared id as "Cannot be told apart" (`siteShared()`; neither is
+  offered, `siteUnavailable()`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
   opens it (`openAddSites()`, the account screen when signed out) and saves through
   `SavedSystemsModel::addSitesLike()` (`saveAddedSites()`), re-reading the target first. `commitSites()` checks each
   merged site with `SessionArgsBuilder::savedRowError(site, keySource)` before `addAll()`. See

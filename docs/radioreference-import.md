@@ -208,7 +208,10 @@ support, and are unavailable while an Update from RadioReference or another Radi
 Signed out, the account screen opens instead; sign in, then choose Add sites again.
 
 The import screen opens on that system. Sites already on the card read **Saved** and cannot be ticked, and
-Select all leaves them out; the same site saved for another receiver is still offered. The new sites take
+Select all leaves them out; the same site saved for another receiver is still offered. A site whose site ID
+RadioReference lists for another site too reads **Cannot be told apart**, whether or not the card holds that ID:
+it cannot be ticked, Select all and the count leave it out, and when no other site is left the screen says "No other
+site RadioReference lists for this system can be added." The new sites take
 the card's receiver and settings from its first site: the source and the device, gain, PPM, hang time,
 bandwidth, bias tee, extra decoder arguments, the key list, single key and decryption profile, the P25
 band plan, the alias list and whether talkgroup changes are remembered. They do not take its avoid
@@ -376,7 +379,8 @@ those systems. For each saved RadioReference site it re-reads the site's name, p
 missing place names. It changes nothing else: frequencies, files, keys, avoids and the order you added systems in
 stay as they are, and a name that was made from the site (the "System — Site" form) follows a renamed site. It
 counts systems as Listen shows them: a system with several sites is one, so updating a 35-site system reads
-"Updating 1 of 1" and "Updated 1 system." A site RadioReference no longer lists is left alone; a system it did not
+"Updating 1 of 1" and "Updated 1 system." A site RadioReference no longer lists, or now lists twice under one site
+ID, is left alone; a system it did not
 answer for, or none of whose sites it could update, is counted as "could not be reached". It needs
 your RadioReference account: signed out, it opens the account screen instead. **Cancel** stops it and keeps what
 it had saved. A site you edited (frequency, decode flag or a CSV file) no longer links to RadioReference, so the

@@ -1152,6 +1152,62 @@ test_counts_are_cards() {
     expect_int("cards: one read for both", h.fake.count("getTrsSites:6673"), 2);
 }
 
+/** @brief The site ids of a sites fixture, in record order, so a case names no real site. */
+QList<int>
+fixture_site_ids(const QString& leaf) {
+    QList<int> ids;
+    const QByteArray xml = read_fixture(leaf);
+    const QByteArray tag("<siteId xsi:type=\"xsd:int\">");
+    for (qsizetype at = xml.indexOf(tag); at >= 0; at = xml.indexOf(tag, at + 1)) {
+        const qsizetype start = at + tag.size();
+        ids.append(xml.mid(start, xml.indexOf('<', start) - start).toInt());
+    }
+    return ids;
+}
+
+/* A site whose id RadioReference now lists twice cannot be told which record is its own: it is left as it is and
+ * counted as not updated, while a sibling with an id of its own updates. A card with an updated sibling counts as
+ * updated; a card holding only the shared id counts as not reached. */
+void
+test_update_leaves_a_shared_id_alone() {
+    clear_store();
+    const QList<int> ids = fixture_site_ids(QStringLiteral("trs_sites_p25.xml"));
+    expect("shared: the fixture lists three sites", ids.size() >= 3);
+    if (ids.size() < 3) {
+        return;
+    }
+    const QByteArray tag("<siteId xsi:type=\"xsd:int\">");
+    Harness h;
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.siteEdits = {{tag + QByteArray::number(ids[1]) + "<", tag + QByteArray::number(ids[0]) + "<"}};
+    }
+    const QVariantMap place = county_place(999, {19});
+    h.systems.add(site_row("Test System — Shared", 6673, ids[0], "Shared", place));
+    h.systems.add(site_row("Test System — Sibling", 6673, ids[2], "Old sibling"));
+    h.systems.add(on_receiver(site_row("Test System — Alone", 6673, ids[0], "Alone", place), "10.0.0.2"));
+    Finished finished;
+    record_finished(h.service, &finished);
+    QStringList uids;
+    for (int row = 0; row < 3; row++) {
+        uids.append(h.systems.get(row).value("uid").toString());
+    }
+    expect("shared: started", h.service.updateFromRadioReference(uids));
+    settle(h);
+    for (const int row : {0, 2}) {
+        const QVariantMap kept = h.systems.get(row);
+        expect_str("shared: the site name stays", kept.value("siteName").toString(), row == 0 ? "Shared" : "Alone");
+        expect("shared: the position stays", qAbs(kept.value("siteLat").toDouble() - 41.0) < 1e-9
+                                                 && qAbs(kept.value("siteLon").toDouble() + 91.0) < 1e-9);
+        expect_int("shared: the county stays", county_of(kept.value("place").toMap()).value("ctid").toInt(), 999);
+    }
+    const QString sibling = h.systems.get(1).value("siteName").toString();
+    expect("shared: the sibling updates", !sibling.isEmpty() && sibling != QLatin1String("Old sibling"));
+    expect_int("shared: finished once", finished.count, 1);
+    expect_int("shared: the card with the sibling is updated", finished.updated, 1);
+    expect_int("shared: the card with only the shared id is not reached", finished.unreachable, 1);
+}
+
 /* The uids of every row of a card the notice counts, in row order: a card with any unplaced row brings all of its
  * rows; a placed card, and a row an update cannot place, bring none. */
 void
@@ -1420,6 +1476,7 @@ main(int argc, char** argv) {
     test_sign_out_clears_the_cache();
     test_update_refreshes_sites();
     test_update_skips_moved_and_counts_unlisted();
+    test_update_leaves_a_shared_id_alone();
     test_update_skips_reimported_site();
     test_update_failure_counts_only_current_rows();
     test_update_names_count_only_current_rows();

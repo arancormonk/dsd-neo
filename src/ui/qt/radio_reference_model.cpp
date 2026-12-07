@@ -1349,6 +1349,10 @@ RadioReferenceModel::finishSystemLoad() {
         /* The database id, for matching a loaded site against saved ones (#962: Add sites marks those already on the
          * card); never shown. */
         row.insert(QStringLiteral("siteId"), site.site_db_id);
+        /* Another listed site has this id, so neither can be told apart by it (dsd_rr_site_id_count()): Add sites
+         * shows the row as unavailable rather than as Saved, and an import of it is refused. */
+        row.insert(QStringLiteral("idShared"),
+                   dsd_rr_site_id_count(m_siteData.items, m_siteData.count, site.site_db_id) > 1U);
         row.insert(QStringLiteral("descr"), field(site.descr));
         row.insert(QStringLiteral("zoneNumber"), site.zone_number);
         row.insert(QStringLiteral("zoneDescr"), field(site.zone_descr));
@@ -1501,7 +1505,12 @@ selected_indexes(const QVariantList& siteIndexes) {
     return out;
 }
 
-/** @brief Comma-joined site ids (an import's `site_ids`, a library row's `rrSiteIds`), blanks and repeats dropped. */
+/**
+ * @brief Comma-joined site ids (an import's `site_ids`, a library row's `rrSiteIds`), blanks and repeats dropped.
+ *
+ * An id of 0 or less is no id (dsd_rr_site_id_count()), so it is dropped too: looked up, it would match whatever site
+ * RadioReference gives no id.
+ */
 QList<int>
 site_ids_in(const QString& joined) {
     QList<int> out;
@@ -1509,7 +1518,7 @@ site_ids_in(const QString& joined) {
     for (const QString& part : parts) {
         bool ok = false;
         const int value = part.trimmed().toInt(&ok);
-        if (ok && !out.contains(value)) {
+        if (ok && value > 0 && !out.contains(value)) {
             out.append(value);
         }
     }
@@ -1670,7 +1679,6 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
     QVariantList plans;
     QVariantList siteLines;
     QSet<int> seen;
-    QSet<int> siteIds;
     for (const auto& index : siteIndexes) {
         bool valid = false;
         const int row = index.toInt(&valid);
@@ -1683,16 +1691,15 @@ RadioReferenceModel::buildSiteImportPlans(const QVariantList& siteIndexes, const
             continue;
         }
         seen.insert(row);
-        // Each site is saved as its own system, known by its RadioReference id: one without an id, or with another
-        // site's, could neither join a card nor be told apart from it.
-        const int siteId = m_siteData.items[row].site_db_id;
-        if (siteId <= 0 || siteIds.contains(siteId)) {
+        // Each site is saved as its own system, known by its RadioReference id: one without an id could not join a
+        // card. One whose id another listed site shares cannot be told apart from it, which the planner refuses
+        // (dsd_rr_import_plan_build()), so the plan below names it.
+        if (m_siteData.items[row].site_db_id <= 0) {
             QVariantMap unusable = plan_base_map(m_protocol, m_systemDetails);
             unusable.insert(QStringLiteral("blockedReason"),
                             tr("RadioReference gives this site no id of its own, so it cannot be saved as a site."));
             return batch_blocked(unusable, site_label(m_siteData.items[row]));
         }
-        siteIds.insert(siteId);
         QVariantMap plan = buildPlanFor({static_cast<size_t>(row)}, single, false);
         if (!plan.value(QStringLiteral("ok")).toBool()) {
             return batch_blocked(plan, site_label(m_siteData.items[row]));
@@ -1792,10 +1799,14 @@ RadioReferenceModel::buildPlanFor(const std::vector<size_t>& selected, const QVa
      * a row of another site then clears that site's place instead of keeping it (SavedSystemsModel::update()). */
     const bool placed = plan.protocol != DSD_RR_PROTO_UNSUPPORTED && plan.site_count > 0;
     map.insert(QStringLiteral("place"), placed ? planPlace(field(plan.site_ids)) : QVariantMap());
-    if (plan.site_count == 1 && !selected.empty() && selected[0] < m_siteData.count) {
-        const auto& site = m_siteData.items[selected[0]];
+    // The site the builder took: the first in-range index, as rr_plan_select_sites() skips the rest.
+    const auto taken =
+        std::find_if(selected.cbegin(), selected.cend(), [this](size_t index) { return index < m_siteData.count; });
+    if (plan.site_count == 1 && taken != selected.cend()) {
+        const auto& site = m_siteData.items[*taken];
         map.insert("rrSid", m_sid);
-        map.insert("rrSiteId", site.site_db_id);
+        // An id of 0 or less is no id: the row records none, as the plan's site_ids does.
+        map.insert("rrSiteId", site.site_db_id > 0 ? site.site_db_id : 0);
         map.insert("siteName", field(site.descr));
         const bool positioned = site.has_position && site_position_valid(site.lat, site.lon);
         map.insert("hasSitePos", positioned);
@@ -2131,9 +2142,18 @@ RadioReferenceModel::refreshChanText(QString* text) {
     /* Matched by siteId, never by index: RadioReference is free to reorder
      * getTrsSites, and an index would refresh the wrong repeater. Never by the RF
      * site number either - a system numbers several sites the same. A site that
-     * is gone is dropped rather than shifting the rest of the list. */
+     * is gone is dropped rather than shifting the rest of the list. An id
+     * RadioReference now lists on more than one site cannot say which of them
+     * the map was built from, so the refresh stops before anything is replaced. */
+    if (std::any_of(m_refreshSiteIds.cbegin(), m_refreshSiteIds.cend(), [this](int wanted) {
+            return dsd_rr_site_id_count(m_siteData.items, m_siteData.count, wanted) > 1U;
+        })) {
+        setError(ServerError,
+                 tr("RadioReference now lists more than one site with this file's id, so it was not refreshed."));
+        return false;
+    }
     QList<dsd_rr_site> chosen;
-    for (const int wanted : m_refreshSiteIds) {
+    for (const int wanted : std::as_const(m_refreshSiteIds)) {
         for (size_t i = 0; i < m_siteData.count; i++) {
             if (m_siteData.items[i].site_db_id == wanted) {
                 chosen.append(m_siteData.items[i]);
