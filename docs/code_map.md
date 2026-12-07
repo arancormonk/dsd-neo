@@ -24680,8 +24680,17 @@ Qt Quick frontend (`src/ui/qt`):
     unchanged format; save-time key errors name the key (`Key "Dispatch" (ID 1): ...`).
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `session_args_profile_compatible()` and the
     legacy migration's `protocolFor()`.
+  - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,
+    one to save again), never "Choose one encryption key type.": `SessionArgsBuilder::savedRowError()` returns it;
+    `build()` and `start()` carry it in `profileError` beside the unchanged `error` "encryption" and `category` "item",
+    and `Main.startErrorText()` shows it after the system's name (every other encryption refusal keeps its wording);
+    `CommandBridge::applyDecryptionProfile()` answers `{requestId, error}`, queuing nothing for such a profile, and the
+    key sheet shows `error` with nothing pending (`DecryptionApplyFlow.begin(id, context, refusal)`). A profile made for
+    another protocol than the decode mode is `SessionArgsError::ProfileProtocol`, its sentence also in `profileError`.
   - Tests: `UI_QT_DECRYPTION_PROFILES` (entry table, format change, named errors, normalisation, AES-256 through the
-    hex importer, restore recompile, `-mq`), `UI_QT_CONTROLLER` (`test_spaced_direct_profile_applies_live()`).
+    hex importer, restore recompile, `-mq`, `test_profile_refusal_reaches_start()`), `UI_QT_CONTROLLER`
+    (`test_spaced_direct_profile_applies_live()`, `test_unusable_profile_queues_nothing()`),
+    `tst_session_initialized.qml` and `tst_key_sheet.qml` (`test_unusable_profile_*`).
   - QML: `DecryptionProfileEditor.qml`'s key dialog lists `keyKinds()` (the choice kept by id, `kindId`) and gates
     "Use this key" on `keyEntryError()` (`inputValid`, so the #718 composing gate holds). It places the message with
     two narrower calls: the ID alone as a one-digit scalar with no other keys (`idError`) and the key without the other
