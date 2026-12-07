@@ -1016,9 +1016,11 @@ test_shared_site_id_is_refused() {
     expect("another repeater still imports", conv.model.buildImportPlan({2}, {}).value("ok").toBool());
 }
 
-/* An id of 0 or less is no id: an import records none, so no later lookup can match it to another site. */
+/* An id of 0 or less is no id: no twin of another id-less site, never looked up, so the row names no site and the
+ * channel map, which records it as it is, is refused a refresh instead of being rebuilt from fewer sites. The import
+ * still takes the site's county, read from the record it used. */
 void
-test_site_id_zero_is_not_recorded() {
+test_site_id_zero_is_never_looked_up() {
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
     const QByteArray tag("<siteId xsi:type=\"xsd:int\">");
     const auto edit = shared_id_edit(6673, 0, 0);
@@ -1029,13 +1031,47 @@ test_site_id_zero_is_not_recorded() {
     expect("an id-less site is no twin", !h.model.sites().value(0).toMap().value("idShared").toBool());
     const auto plan = h.model.buildImportPlan({0}, {});
     expect("an id-less site imports", plan.value("ok").toBool());
-    expect_str("it records no site id", plan.value("siteIds").toString(), QString());
-    expect_int("and the row no site", plan.value("rrSiteId").toInt(), 0);
+    expect_str("its site id is recorded as it is", plan.value("siteIds").toString(), QStringLiteral("0"));
+    expect_int("and the row names no site", plan.value("rrSiteId").toInt(), 0);
+    {
+        Harness plain;
+        plain.model.loadSystem(6673);
+        pump(plain.model);
+        const QVariantMap place = plain.model.buildImportPlan({0}, {}).value("place").toMap();
+        expect("the site keeps its county", !place.isEmpty() && plan.value("place").toMap() == place);
+    }
     const auto result = h.model.performImport(plan, "Test System", -1);
     expect("the import succeeds", result.value("ok").toBool());
     const int chanRow = row_of_type(h.library, QStringLiteral("chan"));
     expect("its channel map is in the library", chanRow >= 0);
-    expect_str("and records no site id", h.library.get(chanRow).value("rrSiteIds").toString(), QString());
+    expect_str("and records the id as it is", h.library.get(chanRow).value("rrSiteIds").toString(),
+               QStringLiteral("0"));
+    const int calls = h.fake.calls;
+    expect("its channel map is refused a refresh", !h.model.refreshRow(chanRow));
+    expect_str(
+        "which says why", h.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("before any request", h.fake.calls, calls);
+
+    // A conventional map of two repeaters, the second without an id: rebuilt from the first alone, the second's
+    // channels would be lost, so the refresh is refused too.
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    Harness conv;
+    conv.fake.replacements.append({shared_id_edit(12244, 1, 1).first, tag + "0<"});
+    conv.model.loadSystem(12244);
+    pump(conv.model);
+    const auto repeaters = conv.model.buildImportPlan({0, 1}, {});
+    const QStringList recorded = repeaters.value("siteIds").toString().split(QLatin1Char(','));
+    expect("both repeaters recorded, the second as 0",
+           recorded.size() == 2 && recorded.value(1) == QStringLiteral("0") && recorded.value(0).toInt() > 0);
+    expect("the repeaters import", conv.model.performImport(repeaters, "Test System", -1).value("ok").toBool());
+    const int mapRow = row_of_type(conv.library, QStringLiteral("chan"));
+    const int before = conv.fake.calls;
+    expect("the repeaters' map is refused a refresh", mapRow >= 0 && !conv.model.refreshRow(mapRow));
+    expect_str(
+        "which says why", conv.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("before any request", conv.fake.calls, before);
 }
 
 /* A single import takes its site's id, name and position from the site the builder took, past an invalid index. */
@@ -3023,7 +3059,7 @@ main(int argc, char** argv) {
     test_batch_reuses_a_saved_list();
     test_batch_names_the_blocking_site();
     test_shared_site_id_is_refused();
-    test_site_id_zero_is_not_recorded();
+    test_site_id_zero_is_never_looked_up();
     test_single_import_skips_an_invalid_leading_index();
     test_refresh_refused_when_its_id_turned_shared();
     test_add_sites_shows_shared_ids_apart();

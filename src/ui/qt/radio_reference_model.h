@@ -544,7 +544,8 @@ class RadioReferenceModel : public QObject {
     QVariantMap batchSummary(const QVariantList& plans, const QVariantList& siteLines,
                              const QVariantList& systemWarnings) const;
     /** @brief rr_site_place() for the loaded system's sites @p siteIds (comma-joined TrsSite.siteId). */
-    QVariantMap planPlace(const QString& siteIds) const;
+    QVariantMap planPlace(const std::vector<size_t>& selected, int siteCount) const;
+    static QString refreshProvenanceRefusal(const QVariantMap& entry);
     QVariantMap performSiteImports(const QVariantMap& plan, const QString& systemName);
     /** @brief Stage the batch's talkgroup list (when @p generatesGroup) and channel maps into @p dir as @p files. */
     bool stageBatchFiles(const QString& dir, const QString& systemName, bool generatesGroup, QVariantList* files) const;

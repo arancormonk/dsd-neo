@@ -105,9 +105,10 @@ typedef struct {
     /**
      * Comma-joined dsd_rr_site::site_db_id, selection order. NEVER site_number:
      * that RF number repeats within a system (radioreference.h:197-198) and a
-     * refresh matches on exactly these ids. An id of 0 or less is no id and is
-     * left out. A join that would not fit is a blocked_reason, never a silent
-     * truncation.
+     * refresh matches on exactly these ids. An id of 0 or less is recorded as it
+     * is, so the list still tells one selection from another; it is no id to
+     * look up, so a channel-map refresh refuses a list that holds one. A join
+     * that would not fit is a blocked_reason, never a silent truncation.
      *
      * Sized so no real system can reach that refusal: 2048 bytes holds 341
      * five-digit ids, and only a CONVENTIONAL import joins more than one (a

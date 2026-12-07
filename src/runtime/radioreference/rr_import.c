@@ -435,10 +435,10 @@ rr_plan_join_site_ids(const dsd_rr_site* sites, const size_t* chosen, size_t cho
     size_t len = 0;
     out[0] = '\0';
     for (size_t i = 0; i < chosen_count; i++) {
-        const int id = sites[chosen[i]].site_db_id;
-        /* An id of 0 or less is no id: recording it would let a refresh match whatever site carries it. */
-        const int n = (id > 0) ? DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (len == 0U) ? "" : ",", id) : 0;
-        if (n < 0 || (size_t)n >= out_sz - len) {
+        /* Every chosen site, an id of 0 or less included: the list tells one selection from another, and a
+         * channel-map refresh refuses one that holds such an id rather than rebuilding it from fewer sites. */
+        const int n = DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (i == 0U) ? "" : ",", sites[chosen[i]].site_db_id);
+        if (n <= 0 || (size_t)n >= out_sz - len) {
             out[0] = '\0';
             return -1;
         }

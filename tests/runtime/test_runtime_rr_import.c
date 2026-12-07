@@ -905,9 +905,10 @@ test_plan_shared_site_id(void) {
     dsd_rr_import_plan_free(&plan);
 }
 
-/* An id of 0 or less is no id: never recorded, so a refresh never looks it up, and two such sites are no twins. */
+/* An id of 0 or less is no id, so two such sites are no twins; it is still recorded, so the list tells one selection
+ * from another (a channel-map refresh refuses a list that holds one). */
 static void
-test_plan_site_id_zero_not_recorded(void) {
+test_plan_site_id_zero_recorded(void) {
     dsd_rr_site_freq freqs[3];
     freq_set(&freqs[0], 1, 451012500LL, "", NULL);
     freq_set(&freqs[1], 1, 452012500LL, "", NULL);
@@ -929,7 +930,7 @@ test_plan_site_id_zero_not_recorded(void) {
     DSD_MEMSET(&plan, 0, sizeof(plan));
     expect("mixed ids build", dsd_rr_import_plan_build(&info, sites, 3U, mixed, 3U, NULL, 0U, &options, &plan) == 0);
     expect("two id-less repeaters are no twins", plan.ok == 1);
-    expect_str("only the real id recorded", plan.site_ids, "900002");
+    expect_str("every repeater recorded, in order", plan.site_ids, "0,900002,0");
     expect("the id-less repeaters still generate", plan.site_count == 3);
     dsd_rr_import_plan_free(&plan);
 
@@ -939,7 +940,7 @@ test_plan_site_id_zero_not_recorded(void) {
     expect("id-less site builds",
            dsd_rr_import_plan_build(&info, sites, 3U, first, 1U, NULL, 0U, &options, &plan) == 0);
     expect("id-less site ok", plan.ok == 1);
-    expect_str("id-less site records nothing", plan.site_ids, "");
+    expect_str("id-less site recorded as it is", plan.site_ids, "0");
     dsd_rr_import_plan_free(&plan);
 }
 
@@ -1196,7 +1197,7 @@ main(void) {
     test_plan_site_ids_large_selection();
     test_plan_site_ids_overflow();
     test_plan_shared_site_id();
-    test_plan_site_id_zero_not_recorded();
+    test_plan_site_id_zero_recorded();
     test_tetra_kind();
     test_tetra_no_channel_map();
     test_plan_tetra();

@@ -3052,6 +3052,39 @@ test_refresh_needs_a_parsable_site_id(void) {
     ref_case_close(&rc);
 }
 
+/* A channel map that records a site RadioReference gave no id (0) cannot be rebuilt whole: refreshing it from the other
+ * sites would drop that site's channels, so it is refused before any request. A talkgroup list is the system's and is
+ * not held to its sites. */
+static void
+test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
+    static const char k_msg[] =
+        "This channel map includes a site RadioReference gives no id, so it cannot be refreshed.";
+    static const char* const k_ids[] = {"900001,0", "0"};
+    for (size_t i = 0; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
+        static ref_case rc;
+        dsd_rr_provenance prov;
+        ref_prov(&prov, "chan", 9340, k_ids[i], 1);
+        if (!ref_case_open(&rc, "id-less chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+            return;
+        }
+        expect_ll("id-less: the refresh is refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path),
+                  -1);
+        expect("id-less: and says why", strcmp(rr_wizard_core_error_text(rc.c.core), k_msg) == 0);
+        expect_ll("id-less: no request went out", (long long)rc.c.fake.calls, 0);
+        ref_case_close(&rc);
+    }
+    static ref_case group;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "group", 6673, "0", 1);
+    if (!ref_case_open(&group, "id-less group.csv", "DEC,Mode,Name\n", strlen("DEC,Mode,Name\n"), &prov)) {
+        return;
+    }
+    (void)rr_wizard_core_begin_refresh(group.c.core, group.csv_path);
+    expect("id-less: a talkgroup list is not held to its sites",
+           strcmp(rr_wizard_core_error_text(group.c.core), k_msg) != 0);
+    ref_case_close(&group);
+}
+
 static void
 test_refresh_needs_credentials(void) {
     static ref_case rc;
@@ -3665,6 +3698,7 @@ main(void) {
     test_import_now_keeps_files_when_apply_is_rejected();
     test_refresh_needs_a_sidecar();
     test_refresh_needs_a_parsable_site_id();
+    test_refresh_refuses_a_channel_map_with_an_id_less_site();
     test_refresh_needs_credentials();
     test_refresh_matches_sites_by_database_id();
     test_refresh_fills_in_a_missing_site_label();

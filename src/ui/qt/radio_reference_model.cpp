@@ -3,6 +3,7 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
+#include <QHash>
 #include <QSet>
 #include <QTemporaryDir>
 #include <algorithm>
@@ -1340,6 +1341,11 @@ RadioReferenceModel::finishSystemLoad() {
     m_recordSaysSimulcast = false;
 
     QVariantList rows;
+    // How many listed sites carry each id, counted once for the whole list (dsd_rr_site_id_count()'s rule).
+    QHash<int, int> idUses;
+    for (size_t i = 0; i < m_siteData.count; i++) {
+        idUses[m_siteData.items[i].site_db_id]++;
+    }
     for (size_t i = 0; i < m_siteData.count; i++) {
         const dsd_rr_site& site = m_siteData.items[i];
         QVariantMap row;
@@ -1351,8 +1357,7 @@ RadioReferenceModel::finishSystemLoad() {
         row.insert(QStringLiteral("siteId"), site.site_db_id);
         /* Another listed site has this id, so neither can be told apart by it (dsd_rr_site_id_count()): Add sites
          * shows the row as unavailable rather than as Saved, and an import of it is refused. */
-        row.insert(QStringLiteral("idShared"),
-                   dsd_rr_site_id_count(m_siteData.items, m_siteData.count, site.site_db_id) > 1U);
+        row.insert(QStringLiteral("idShared"), site.site_db_id > 0 && idUses.value(site.site_db_id) > 1);
         row.insert(QStringLiteral("descr"), field(site.descr));
         row.insert(QStringLiteral("zoneNumber"), site.zone_number);
         row.insert(QStringLiteral("zoneDescr"), field(site.zone_descr));
@@ -1590,16 +1595,20 @@ plan_into_map(const dsd_rr_import_plan& plan, QVariantMap* map) {
 } // namespace
 
 QVariantMap
-RadioReferenceModel::planPlace(const QString& siteIds) const {
+RadioReferenceModel::planPlace(const std::vector<size_t>& selected, int siteCount) const {
     /* The counties of the sites the plan really took (a conventional list's chosen repeaters, never every county the
-     * system lists), matched by site id: an index could name another tower. */
+     * system lists): the in-range indexes, repeats dropped, in order, as rr_plan_select_sites() takes them, up to the
+     * plan's site count. By index, not by site id: these are this load's records, and a site with no id or one another
+     * site shares still has its own county. */
     QList<int> countyIds;
-    for (const int siteId : site_ids_in(siteIds)) {
-        for (size_t i = 0; i < m_siteData.count; i++) {
-            if (m_siteData.items[i].site_db_id == siteId) {
-                countyIds.append(m_siteData.items[i].county_id);
-                break;
-            }
+    std::vector<size_t> taken;
+    for (const size_t index : selected) {
+        if (static_cast<int>(taken.size()) >= siteCount) {
+            break;
+        }
+        if (index < m_siteData.count && std::find(taken.cbegin(), taken.cend(), index) == taken.cend()) {
+            taken.push_back(index);
+            countyIds.append(m_siteData.items[index].county_id);
         }
     }
     return rr_site_place(countyIds, m_systemDetails.value(QStringLiteral("stateIds")).toList());
@@ -1798,7 +1807,7 @@ RadioReferenceModel::buildPlanFor(const std::vector<size_t>& selected, const QVa
     /* Always present, empty when RadioReference sent no county or state for the sites taken: saving the import onto
      * a row of another site then clears that site's place instead of keeping it (SavedSystemsModel::update()). */
     const bool placed = plan.protocol != DSD_RR_PROTO_UNSUPPORTED && plan.site_count > 0;
-    map.insert(QStringLiteral("place"), placed ? planPlace(field(plan.site_ids)) : QVariantMap());
+    map.insert(QStringLiteral("place"), placed ? planPlace(selected, plan.site_count) : QVariantMap());
     // The site the builder took: the first in-range index, as rr_plan_select_sites() skips the rest.
     const auto taken =
         std::find_if(selected.cbegin(), selected.cend(), [this](size_t index) { return index < m_siteData.count; });
@@ -2062,7 +2071,42 @@ site_ids_of(const QVariantMap& entry) {
     return site_ids_in(entry.value(QStringLiteral("rrSiteIds")).toString());
 }
 
+/* Whether every entry of a library row's rrSiteIds is a site id (a whole number above 0). A channel map built with a
+   site RadioReference gave no id cannot be rebuilt whole: refreshing it would drop that site's channels. */
+bool
+site_ids_complete(const QVariantMap& entry) {
+    const QString joined = entry.value(QStringLiteral("rrSiteIds")).toString();
+    if (joined.trimmed().isEmpty()) {
+        return true; // none recorded at all: the caller's "does not record" case
+    }
+    const QStringList parts = joined.split(QLatin1Char(','));
+    return std::all_of(parts.cbegin(), parts.cend(), [](const QString& part) {
+        bool ok = false;
+        return part.trimmed().toInt(&ok) > 0 && ok;
+    });
+}
+
 } // namespace
+
+/* Why a library row's provenance cannot drive a refresh, or empty when it can. */
+QString
+RadioReferenceModel::refreshProvenanceRefusal(const QVariantMap& entry) {
+    const int sid = entry.value(QStringLiteral("rrSid")).toInt();
+    /* A talkgroup list is the system's and its listening policy's alone (completeRefresh()): only a channel map
+     * needs the sites it was built from. */
+    const QString kind = entry.value(QStringLiteral("rrKind")).toString();
+    const bool isChan = kind == QLatin1String("chan");
+    /* The recorded kind must name the row's own type: it picks which generator's text replaces the file. */
+    const bool kindKnown =
+        (isChan || kind == QLatin1String("group")) && entry.value(QStringLiteral("type")).toString() == kind;
+    if (sid > 0 && isChan && kindKnown && !site_ids_complete(entry)) {
+        return tr("This channel map includes a site RadioReference gives no id, so it cannot be refreshed.");
+    }
+    if (sid <= 0 || !kindKnown || (isChan && site_ids_of(entry).isEmpty())) {
+        return tr("This file does not record which system it came from. Import it again to refresh it.");
+    }
+    return QString();
+}
 
 bool
 RadioReferenceModel::refreshRow(int row) {
@@ -2076,16 +2120,9 @@ RadioReferenceModel::refreshRow(int row) {
     }
     const int sid = entry.value(QStringLiteral("rrSid")).toInt();
     const QList<int> wanted = site_ids_of(entry);
-    /* A talkgroup list is the system's and its listening policy's alone (completeRefresh()): only a channel map
-     * needs the sites it was built from. */
-    const QString kind = entry.value(QStringLiteral("rrKind")).toString();
-    const bool isChan = kind == QLatin1String("chan");
-    /* The recorded kind must name the row's own type: it picks which generator's text replaces the file. */
-    const bool kindKnown =
-        (isChan || kind == QLatin1String("group")) && entry.value(QStringLiteral("type")).toString() == kind;
-    if (sid <= 0 || !kindKnown || (isChan && wanted.isEmpty())) {
-        setError(ConfigError,
-                 tr("This file does not record which system it came from. Import it again to refresh it."));
+    const QString refusal = refreshProvenanceRefusal(entry);
+    if (!refusal.isEmpty()) {
+        setError(ConfigError, refusal);
         return false;
     }
     if (!credentialsReady()) {

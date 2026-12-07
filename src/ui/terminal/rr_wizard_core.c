@@ -1287,6 +1287,31 @@ rr_refresh_parse_site_ids(const char* text, int* out, size_t out_cap) {
 }
 
 /**
+ * @brief Whether every entry of a provenance site_ids field is a site id (a whole number above 0).
+ *
+ * A channel map lists the frequencies of each site it was built from. A site RadioReference gave no id cannot be found
+ * again, so a map that records one cannot be rebuilt whole: refreshing it would drop that site's channels.
+ */
+static int
+rr_refresh_site_ids_complete(const char* text) {
+    char scratch[sizeof(((dsd_rr_provenance*)0)->site_ids)];
+    char* saveptr = NULL;
+    int any = 0;
+
+    if (text == NULL || DSD_SNPRINTF(scratch, sizeof scratch, "%s", text) <= 0) {
+        return 0;
+    }
+    for (const char* tok = dsd_strtok_r(scratch, ",", &saveptr); tok != NULL; tok = dsd_strtok_r(NULL, ",", &saveptr)) {
+        int value = 0;
+        if (dsd_parse_int_strict(tok, 10, 1, INT_MAX, &value) != 0) {
+            return 0;
+        }
+        any = 1;
+    }
+    return any;
+}
+
+/**
  * @brief Turn stored site database ids into indexes into the fetched site list.
  *
  * Matched by site_db_id, never by index: RadioReference is free to reorder
@@ -2951,6 +2976,25 @@ rr_refresh_record(RrWizardCore* w, const char* csv_path, const dsd_rr_provenance
     (void)DSD_SNPRINTF(w->refresh.path, sizeof w->refresh.path, "%s", csv_path);
 }
 
+/*
+ * Why a stored file's provenance cannot drive a refresh, or NULL when it can. The kind filter is the one
+ * rr_library_classify() applies, restated because rr_wizard_core_begin_refresh() is a public entry point the browser
+ * is not the only way to reach: rr_refresh_complete() treats every kind that is not "chan" as the group half, so an
+ * empty, truncated or future third kind would have the user's stored file overwritten with a regenerated talkgroup
+ * list. A channel map that records a site RadioReference gave no id cannot be rebuilt whole.
+ */
+static const char*
+rr_refresh_provenance_refusal(const dsd_rr_provenance* prov) {
+    const int is_chan = strcmp(prov->kind, "chan") == 0;
+    if (prov->sid <= 0 || (!is_chan && strcmp(prov->kind, "group") != 0)) {
+        return k_msg_no_provenance;
+    }
+    if (is_chan && prov->site_ids[0] != '\0' && !rr_refresh_site_ids_complete(prov->site_ids)) {
+        return "This channel map includes a site RadioReference gives no id, so it cannot be refreshed.";
+    }
+    return NULL;
+}
+
 int
 rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
     dsd_rr_provenance prov;
@@ -2964,22 +3008,15 @@ rr_wizard_core_begin_refresh(RrWizardCore* w, const char* csv_path) {
         rr_core_fail(w, k_rr_err_write);
         return -1;
     }
-    if (dsd_app_import_provenance_read(csv_path, &prov) != 0 || prov.sid <= 0) {
+    if (dsd_app_import_provenance_read(csv_path, &prov) != 0) {
         rr_core_fail(w, k_msg_no_provenance);
         return -1;
     }
-    /* The same filter rr_library_classify() applies, restated because this is a
-       public entry point the browser is not the only way to reach:
-       rr_refresh_complete() treats every kind that is not "chan" as the group
-       half, so an empty, truncated or future third kind would have the user's
-       stored file overwritten with a regenerated talkgroup list. */
-    if (strcmp(prov.kind, "chan") != 0 && strcmp(prov.kind, "group") != 0) {
-        rr_core_fail(w, k_msg_no_provenance);
-        return -1;
-    }
-    const size_t id_count = rr_refresh_parse_site_ids(prov.site_ids, ids, RR_REFRESH_MAX_SITE_IDS);
-    if (id_count == 0U) {
-        rr_core_fail(w, k_msg_no_provenance);
+    const char* refusal = rr_refresh_provenance_refusal(&prov);
+    const size_t id_count =
+        (refusal == NULL) ? rr_refresh_parse_site_ids(prov.site_ids, ids, RR_REFRESH_MAX_SITE_IDS) : 0U;
+    if (refusal != NULL || id_count == 0U) {
+        rr_core_fail(w, (refusal != NULL) ? refusal : k_msg_no_provenance);
         return -1;
     }
     if (!rr_refresh_creds_ready(w)) {
