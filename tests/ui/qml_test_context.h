@@ -1608,12 +1608,27 @@ class CommandRecorder : public QObject {
         return m_last_key_request;
     }
 
-    Q_INVOKABLE QString
-    applyDecryptionProfile(const QString&, int scope, const QVariantMap& context) {
+    /* As CommandBridge::applyDecryptionProfile(): a profile the profiles model cannot configure is refused with its
+       own sentence and no request; setKeyAccepted(false) is the queue refusing one, with no sentence. */
+    Q_INVOKABLE QVariantMap
+    applyDecryptionProfile(const QString& uid, int scope, const QVariantMap& context) {
         m_last_profile_scope = scope;
         m_last_profile_target = context.value(QStringLiteral("target")).toString();
+        QString error;
+        if (m_profiles != nullptr && m_profiles->configuration(uid, &error).isEmpty()) {
+            return {{QStringLiteral("requestId"), QString()}, {QStringLiteral("error"), error}};
+        }
+        if (!m_key_accepted) {
+            return {{QStringLiteral("requestId"), QString()}, {QStringLiteral("error"), QString()}};
+        }
         m_last_key_request = QString::number(m_next_key_request++);
-        return m_last_key_request;
+        return {{QStringLiteral("requestId"), m_last_key_request}, {QStringLiteral("error"), QString()}};
+    }
+
+    /** @brief The profiles applyDecryptionProfile() reads, as the app's bridge reads them. */
+    void
+    setDecryptionProfiles(dsd_qt::DecryptionProfileProvider* profiles) {
+        m_profiles = profiles;
     }
 
     /** @brief The scope the last applyDecryptionProfile() sent (0 session defaults, 1 scan target); -1 for none. */
@@ -2626,6 +2641,7 @@ class CommandRecorder : public QObject {
     int m_key_apply_calls = 0;
     int m_last_profile_scope = -1;
     QString m_last_profile_target;
+    dsd_qt::DecryptionProfileProvider* m_profiles = nullptr;
     bool m_key_payload_valid = false;
     bool m_key_accepted = true;
     int m_last_force_mode = -1;
@@ -9082,6 +9098,7 @@ class Setup : public QObject {
             [saved_systems](const QString& path) { return saved_systems->invalidatePathProvenance(path); });
         starter->setDecryptionProfiles(profiles);
         session_args->setDecryptionProfiles(profiles);
+        m_commands->setDecryptionProfiles(profiles);
         ctx->setContextProperty(QStringLiteral("decryptionProfiles"), profiles);
         ctx->setContextProperty(QStringLiteral("scanListStarter"), starter);
         m_scan_list_starter = starter;

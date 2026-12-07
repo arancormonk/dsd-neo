@@ -106,7 +106,15 @@ class CommandBridge : public QObject {
     Q_INVOKABLE QVariantMap decryptionContext(const QString& targetId, const QString& keyEpoch) const;
     Q_INVOKABLE QString applyDecryptionDraft(const QString& type, const QString& value, bool forceChanged, int force,
                                              const QVariantMap& context);
-    Q_INVOKABLE QString applyDecryptionProfile(const QString& uid, int scope, const QVariantMap& context);
+    /**
+     * @brief Apply saved decryption profile @p uid live, to session defaults (@p scope 0) or the scan target of
+     *        @p context (1).
+     * @return {"requestId", "error"}: the queued request's ID, or empty when nothing was queued. When the profile
+     *         cannot be used (its key file is gone, the profile is gone, it must be saved again, a vendor keystream),
+     *         "error" is the profile's own sentence and nothing is queued; empty for a request the queue refused.
+     *         Never key material.
+     */
+    Q_INVOKABLE QVariantMap applyDecryptionProfile(const QString& uid, int scope, const QVariantMap& context);
     Q_INVOKABLE QString applyDmrKeyMap(const QString& path, int scope, const QVariantMap& context);
     Q_INVOKABLE bool setTalkgroupSelection(bool listening, const QString& context, unsigned int generation,
                                            const QVariantList& rows);

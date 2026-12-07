@@ -2205,12 +2205,56 @@ test_spaced_direct_profile_applies_live() {
     dsd_qt::CommandBridge bridge;
     bridge.setDecryptionProfiles(&profiles);
     const QVariantMap context = bridge.decryptionContext(QString(), QStringLiteral("0"));
-    check(!bridge.applyDecryptionProfile("live-direct", DSD_APP_KEY_SCOPE_DEFAULTS, context).isEmpty());
+    const QVariantMap applied = bridge.applyDecryptionProfile("live-direct", DSD_APP_KEY_SCOPE_DEFAULTS, context);
+    check(!applied.value("requestId").toString().isEmpty() && applied.value("error").toString().isEmpty());
     check(dsd_app_drain_cmds(&opts, &state) == 1);
     dsd_app_decryption_result result = {};
     check(dsd_app_decryption_result_get(&result) && result.status == DSD_APP_KEY_APPLIED);
     check(state.K1 == 0x1A1A1A1A1A1A1A1AULL && state.K2 == state.K1 && state.K3 == state.K1 && state.K4 == state.K1);
     check(state.aes_key_segments[0] == 4 && state.aes_key_loaded[0]);
+    dsd_app_frontend_runtime_stop();
+    freeState(&state);
+}
+
+/* A profile whose compiled key file is gone cannot be applied live: no request ID, nothing queued, and the profile's
+   own sentence for the key sheet to show, not a request left pending. */
+static void
+test_unusable_profile_queues_nothing() {
+    static dsd_opts opts;
+    static dsd_state state;
+    initOpts(&opts);
+    initState(&state);
+    dsd_app_frontend_runtime_start(&opts, &state);
+    dsd_qt::DecryptionProfilesModel profiles;
+    const QVariantMap key{{"uid", "live-key"},
+                          {"label", "Gone"},
+                          {"keyId", 9},
+                          {"kind", "aes128"},
+                          {"material", "00112233445566778899AABBCCDDEEFF"}};
+    check(profiles
+              .saveProfile({{"uid", "live-file-gone"},
+                            {"label", "Live file gone"},
+                            {"protocol", "p25"},
+                            {"mode", "automatic"},
+                            {"keys", QVariantList{key}}})
+              .value("ok")
+              .toBool());
+    QString error;
+    const QString keys = profiles.configuration("live-file-gone", &error).value("keysHexCsvPath").toString();
+    check(error.isEmpty() && !keys.isEmpty() && QFile::remove(keys));
+    dsd_qt::CommandBridge bridge;
+    bridge.setDecryptionProfiles(&profiles);
+    const QVariantMap context = bridge.decryptionContext(QString(), QStringLiteral("0"));
+    const QVariantMap refused = bridge.applyDecryptionProfile("live-file-gone", DSD_APP_KEY_SCOPE_DEFAULTS, context);
+    check(refused.value("requestId").toString().isEmpty());
+    check(refused.value("error").toString()
+          == QStringLiteral("A profile file is missing. Edit the profile and reselect its key source."));
+    check(dsd_app_drain_cmds(&opts, &state) == 0);
+    const QVariantMap missing = bridge.applyDecryptionProfile("no-such-profile", DSD_APP_KEY_SCOPE_DEFAULTS, context);
+    check(missing.value("requestId").toString().isEmpty()
+          && missing.value("error").toString()
+                 == QStringLiteral("The decryption profile is missing. Select another profile."));
+    check(dsd_app_drain_cmds(&opts, &state) == 0);
     dsd_app_frontend_runtime_stop();
     freeState(&state);
 }
@@ -3054,6 +3098,7 @@ main(int argc, char** argv) {
     test_usb_request_record();
     test_usb_refusal_record();
     test_spaced_direct_profile_applies_live();
+    test_unusable_profile_queues_nothing();
     static dsd_opts opts;
     static dsd_state state;
     initOpts(&opts);

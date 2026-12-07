@@ -527,6 +527,42 @@ Item {
                 verify(decryptionProfiles.removeProfile(profileUid).ok);
             }
         }
+        // A profile whose key file is gone is not sent: the notice is the
+        // profile's own reason, nothing waits for the decoder, and Apply stays
+        // usable once the profile is mended. A request the queue refused
+        // keeps its own advice.
+        function test_unusable_profile_apply_says_why() {
+            var keys = testContext.writeFixtureCsv("key-sheet-profile-keys.csv", "1,0123456789\n");
+            verify(keys.length > 0);
+            var saved = decryptionProfiles.saveProfile({label: "Keys gone", protocol: "p25", mode: "automatic", keySource: "csv", legacyCsvPath: keys, legacyCsvHex: true});
+            verify(saved.ok, JSON.stringify(saved));
+            var flow = findChild(sheet, "decryptionApplyFlow");
+            var notice = findChild(sheet, "keySheetNotice");
+            try {
+                sheet.selectedProfileUid = saved.uid;
+                var apply = visualText(sheet, "Apply profile to session defaults");
+                verify(apply !== null);
+                var before = commands.lastDecryptionRequest();
+                verify(testContext.blockPath(keys, true));
+                try {
+                    apply.activate();
+                } finally {
+                    verify(testContext.blockPath(keys, false));
+                }
+                compare(notice.text, "A profile file is missing. Edit the profile and reselect its key source.");
+                compare(flow.pending, false);
+                compare(commands.lastDecryptionRequest(), before, "nothing was sent to the decoder");
+                verify(apply.enabled, "Apply is not held for a request that was never made");
+                verify(sheet.visible);
+                commands.setKeyAccepted(false);
+                apply.activate();
+                compare(notice.text, "The request was not queued. Wait for any pending change, then try again.");
+                compare(flow.pending, false);
+            } finally {
+                sheet.visible = false;
+                verify(decryptionProfiles.removeProfile(saved.uid).ok);
+            }
+        }
         // #831: an apply still waiting for the decoder is reported, through
         // the Monitor screen too, after its sheet closed.
         function test_apply_reported_while_pending() {
