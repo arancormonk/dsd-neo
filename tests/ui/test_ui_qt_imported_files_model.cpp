@@ -2875,6 +2875,74 @@ test_generated_batch_adopt() {
     }
 }
 
+/* #962: taking back a failed Add sites' files saves the index once and notifies once, whatever their number. A file
+ * that will not go keeps its row; an index that will not save keeps every row, with the files already gone, until a
+ * retry finishes it (issue #801's order: files before rows). */
+void
+test_take_back_in_one_save() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    TestHost host;
+    QTemporaryDir source;
+    const QString chan = source.filePath("chan.csv");
+    expect("take back: fixture", write_file(chan, "channel,frequency\n1,851012500\n"));
+    dsd_qt::ImportedFilesModel model(&host);
+    QVariantList entries;
+    for (int i = 0; i < 5; i++) {
+        entries.append(generatedEntry(chan, QStringLiteral("Take back %1.csv").arg(i), "chan"));
+    }
+    const QStringList paths = model.importGeneratedFiles(entries).value("paths").toStringList();
+    expect("take back: five adopted", paths.size() == 5);
+    if (paths.size() != 5) {
+        return;
+    }
+    const int count = model.count();
+    const QString stuck = paths.at(2);
+    // Each removal looks at the index on disk first: a file removed earlier in the call that the index no longer
+    // lists means the index was saved between files.
+    QStringList removed;
+    bool savedBetween = false;
+    model.setRemoveFile([&stuck, &removed, &savedBetween](const QString& path) {
+        for (const QString& earlier : std::as_const(removed)) {
+            savedBetween = savedBetween || indexedAccepted(earlier) < 0;
+        }
+        if (path == stuck || !(QFile::remove(path) || !QFile::exists(path))) {
+            return false;
+        }
+        removed.append(path);
+        return true;
+    });
+    QSignalSpy counted(&model, &dsd_qt::ImportedFilesModel::countChanged);
+    QSignalSpy entriesSpy(&model, &dsd_qt::ImportedFilesModel::entriesChanged);
+    const QStringList first{paths.at(0), paths.at(1), paths.at(2)};
+    expect("take back: a file that will not go is reported", !model.takeBackAdopted(first));
+    expect("take back: no index save between files", !savedBetween);
+    expect("take back: one change notice for the rows that went", counted.count() == 1 && entriesSpy.count() == 1);
+    expect("take back: the two removable files and rows are gone",
+           !QFile::exists(paths.at(0)) && !QFile::exists(paths.at(1)) && model.rowForPath(paths.at(0)) < 0
+               && model.rowForPath(paths.at(1)) < 0 && model.count() == count - 2);
+    expect("take back: the stuck file keeps its row, on disk too",
+           QFile::exists(stuck) && model.rowForPath(stuck) >= 0 && indexedAccepted(stuck) >= 0
+               && indexedAccepted(paths.at(0)) < 0 && indexedAccepted(paths.at(1)) < 0);
+
+    // An index that will not save: the files go first, every row stays listed, nothing is announced.
+    counted.clear();
+    entriesSpy.clear();
+    const auto store = dsd_qt::json_store_path("imported_files.json");
+    expect("take back: move the index", QFile::rename(store, store + ".held"));
+    expect("take back: block the index save", QDir().mkdir(store));
+    const QStringList rest{paths.at(3), paths.at(4)};
+    expect("take back: an unsaved index is reported", !model.takeBackAdopted(rest));
+    expect("take back: the files went first", !QFile::exists(paths.at(3)) && !QFile::exists(paths.at(4)));
+    expect("take back: every row stays listed",
+           model.rowForPath(paths.at(3)) >= 0 && model.rowForPath(paths.at(4)) >= 0 && model.count() == count - 2);
+    expect("take back: nothing is announced", counted.isEmpty() && entriesSpy.isEmpty());
+    expect("take back: unblock the index save", QDir().rmdir(store) && QFile::rename(store + ".held", store));
+    expect("take back: the retry finishes", model.takeBackAdopted(rest));
+    expect("take back: the retry announces once", counted.count() == 1 && entriesSpy.count() == 1);
+    expect("take back: those rows are gone", model.rowForPath(paths.at(3)) < 0 && model.rowForPath(paths.at(4)) < 0
+                                                 && model.count() == count - 4 && indexedAccepted(paths.at(3)) < 0);
+}
+
 /* The commit journal after a crash: the next load removes the journaled directories the index does not reference and
    keeps the ones it does; a journal that cannot be read deletes nothing. */
 void
@@ -4682,6 +4750,7 @@ main(int argc, char** argv) {
     test_reason_under_ascii_logging();
     test_journal_recovery();
     test_generated_batch_adopt();
+    test_take_back_in_one_save();
     test_journal_recovery_keeps_named_revisions();
     test_cleanup_keeps_revisions_other_rows_reach();
 #ifndef _WIN32

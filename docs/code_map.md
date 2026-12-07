@@ -23530,9 +23530,16 @@ Qt Quick frontend (`src/ui/qt`):
   `sites[]` with each site's own warnings, `chanMapCount`, `simulcastCount`, `decodeFlags`, `groupGenerated`,
   `groupReused`, `blockedSite`); `performImport()` takes only the current token and adopts the batch's one talkgroup
   file and its channel maps with one `ImportedFilesModel::importGeneratedFiles()` (`adoptedPaths` in the result,
-  never a reused list; `discardImport()` takes them back). Picker rows carry `siteId`. The screen's add mode
-  (`addTarget`, `openForAddSites()`) hides the Find stage, marks sites already on the card (`siteSaved()`, by
-  `siteId`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
+  never a reused list; `discardImport()` takes them back). Picker rows carry `siteId` and `idShared`. A site id is
+  usable only when it occurs once in the loaded list (`dsd_rr_site_id_count()`; 0 or less is no id, recorded as it is
+  but never looked up: `dsd_rr_site_ids_complete()` is false for a list holding one, an empty or non-digit field or an id twice,
+  so a channel map recording one refuses a refresh in Qt and the terminal and `dsd_app_import_path_conflicts()` takes
+  it as no proof of a re-import; `planPlace()` takes counties from the selected records, not by id): the C planner refuses a plan whose recorded sites carry a shared id, the channel-map refresh
+  (`refreshChanText()`), `RrPlaceService`'s update and the terminal refresh refuse or skip a stored id that now
+  matches twice. The screen's add mode (`addTarget`, `openForAddSites()`) hides the Find stage, marks sites already on
+  the card (`siteSaved()`, by `siteId`), shows a shared id as "Cannot be told apart" in any import
+  (`siteShared()`) and, in add mode, an id of 0 as "No RadioReference ID" (`siteNoId()`; none of them is offered,
+  `siteUnavailable()`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
   opens it (`openAddSites()`, the account screen when signed out) and saves through
   `SavedSystemsModel::addSitesLike()` (`saveAddedSites()`), re-reading the target first. `commitSites()` checks each
   merged site with `SessionArgsBuilder::savedRowError(site, keySource)` before `addAll()`. See
@@ -24013,12 +24020,15 @@ Qt Quick frontend (`src/ui/qt`):
 - #962: `importGeneratedFiles(files)` adopts several generated files with one index save, all or none; a file its
   cleanup cannot remove is journaled and the next load removes it unless something names it; each file is journaled
   before the move claims its name (`ImportService::publish(..., journal)`) and let go once the index lists it (the
-  library folder has one writer, and recovery runs at load before any import). Publishing never takes a path an index
+  library folder has one writer, and recovery runs at load before any import). That rewrites the journal once per file,
+  kept by decision: journaling a batch in one write would need one staging lifetime across every rename and a
+  reservation list with its own rollback (about 60 ms of a 191 ms 300-site save, 500 ms of 1.37 s at 1000 sites, debug). Publishing never takes a path an index
   row still names, compared without case and Unicode normalization. `usedBySession(row)` holds every talkgroup list and
   channel map from removal while a session runs, starts or stops, or its state is unknown (a scan comes back to other
   targets' lists, which are not all published), so `canRemove()` is false for them; Update from file stays allowed (it
   replaces the file in place for the session to reload), and `takeBackAdopted()` takes back what an import just adopted
-  without that guard. A RadioReference refresh takes `refreshSnapshot(row)` (revision, provenance, and the file's
+  without that guard: files first (a file that will not go keeps its row), then the rows whose files went with one
+  index save and one change notice (`removeListedRows()`; `UI_QT_IMPORTED_FILES` `test_take_back_in_one_save`). A RadioReference refresh takes `refreshSnapshot(row)` (revision, provenance, and the file's
   identity and SHA-256 from one open) before its requests go out, and `refreshGeneratedFile(snapshot, path)` refuses
   with `changed` unless all still match under the managed-file lock. A talkgroup list refreshes from the system and its stored policy alone (no listed site needed); a
   channel map still matches its sites by id. `RadioReferenceModel::loadSystem()` retires the whole load when any of
@@ -24677,8 +24687,17 @@ Qt Quick frontend (`src/ui/qt`):
     unchanged format; save-time key errors name the key (`Key "Dispatch" (ID 1): ...`).
   - `-mq` (P25 Simulcast) reads as P25 in `Util.decryptionProtocol()`, `session_args_profile_compatible()` and the
     legacy migration's `protocolFor()`.
+  - A profile that cannot be used says why with `configuration()`'s own sentence (a key file gone, the profile gone,
+    one to save again), never "Choose one encryption key type.": `SessionArgsBuilder::savedRowError()` returns it;
+    `build()` and `start()` carry it in `profileError` beside the unchanged `error` "encryption" and `category` "item",
+    and `Main.startErrorText()` shows it after the system's name (every other encryption refusal keeps its wording);
+    `CommandBridge::applyDecryptionProfile()` answers `{requestId, error}`, queuing nothing for such a profile, and the
+    key sheet shows `error` with nothing pending (`DecryptionApplyFlow.begin(id, context, refusal)`). A profile made for
+    another protocol than the decode mode is `SessionArgsError::ProfileProtocol`, its sentence also in `profileError`.
   - Tests: `UI_QT_DECRYPTION_PROFILES` (entry table, format change, named errors, normalisation, AES-256 through the
-    hex importer, restore recompile, `-mq`), `UI_QT_CONTROLLER` (`test_spaced_direct_profile_applies_live()`).
+    hex importer, restore recompile, `-mq`, `test_profile_refusal_reaches_start()`), `UI_QT_CONTROLLER`
+    (`test_spaced_direct_profile_applies_live()`, `test_unusable_profile_queues_nothing()`),
+    `tst_session_initialized.qml` and `tst_key_sheet.qml` (`test_unusable_profile_*`).
   - QML: `DecryptionProfileEditor.qml`'s key dialog lists `keyKinds()` (the choice kept by id, `kindId`) and gates
     "Use this key" on `keyEntryError()` (`inputValid`, so the #718 composing gate holds). It places the message with
     two narrower calls: the ID alone as a one-digit scalar with no other keys (`idError`) and the key without the other
@@ -27621,8 +27640,10 @@ gate as well (Call details' reason, the key sheet's Apply note). Test: `tst_read
 nothing), and it also makes a root with no accessible properties a bare node (`Client`, nameless, no actions). So a
 delegate that is a control keeps its accessible node on a child that fills it, never on the root, and gates that
 child itself (`Accessible.ignored`, name, description and focusable from `Navigation.allows()` and `visible`), as
-`plexComboRow` does: `CallRow`, the Map List's rows, Imports' file cards and the file browser's entries, each with a
-`node` property naming that child. The row's text sits inside the node (what a screen reader reaches is the text's
+`plexComboRow` does: `CallRow`, the Map List's rows, Imports' file cards, the file browser's entries and
+RadioReference's site rows, each with a `node` property naming that child. A site row's `Loader` makes only the node
+that applies (`radioReferenceSiteNode`): a site to pick (check box or radio button, Press and Toggle) or a site Add
+sites does not offer (static text, a `Pane` while unreachable), which has no action handler and no Tab stop. The row's text sits inside the node (what a screen reader reaches is the text's
 own ancestor chain), the node is sized by binding to the row, not anchored (anchored, a list that put a reader's place
 back measured new rows before their text and landed a row off), and the root gates its own flag as well, so a cover
 with no re-layout leaves nothing of it. The keyboard lands on the node too: it is the row's Tab stop and carries the

@@ -37,6 +37,7 @@
 #include <qflags.h>
 #include <utility>
 #include "../test_support/qt_test_paths.h"
+#include "decoder_host.h"
 #include "decryption_profiles_model.h"
 #include "json_store.h"
 #include "saved_systems_model.h"
@@ -1020,6 +1021,95 @@ test_simulcast_preset_is_p25(dsd_qt::DecryptionProfilesModel& profiles, dsd_qt::
     system.insert("decryptionProfileUid", "dmr-only");
     const auto refused = builder.build(system);
     check(!refused.value("ok").toBool() && refused.value("error").toString() == "encryption");
+    // The mismatch is named as such, not as a key type to choose, and the start screen reads it as the profile's.
+    const QString mismatch =
+        QStringLiteral("The decryption profile is for another protocol. Choose a profile for this system's protocol.");
+    check(refused.value("errorText").toString() == mismatch && refused.value("profileError").toString() == mismatch);
+    check(builder.savedRowError(system) == mismatch);
+}
+
+/* A host that records whether a start reached it. */
+class StartHost : public dsd_qt::DecoderHost {
+  public:
+    bool started = false;
+
+    bool
+    isRunning() const override {
+        return false;
+    }
+
+    QString
+    statusText() const override {
+        return {};
+    }
+
+    bool
+    start(const QStringList&) override {
+        started = true;
+        return true;
+    }
+
+    void
+    stop() override {}
+};
+
+/* A saved system whose decryption profile cannot be used is refused with the profile's own sentence (its key file is
+   gone, the profile is gone), in "profileError" beside the encryption error the start screen maps; the row check of
+   Add sites and the wizard shows that sentence. A key refusal that is not the profile's carries none. */
+static void
+test_profile_refusal_reaches_start(dsd_qt::DecryptionProfilesModel& profiles, dsd_qt::SavedSystemsModel& systems) {
+    const QVariantMap key{{"uid", "key-gone"},
+                          {"label", "Gone"},
+                          {"keyId", 5},
+                          {"kind", "aes128"},
+                          {"material", "00112233445566778899AABBCCDDEEFF"}};
+    check(profiles
+              .saveProfile({{"uid", "file-gone"},
+                            {"label", "File gone"},
+                            {"protocol", "p25"},
+                            {"mode", "automatic"},
+                            {"keys", QVariantList{key}}})
+              .value("ok")
+              .toBool());
+    QString error;
+    const QString keys = profiles.configuration("file-gone", &error).value("keysHexCsvPath").toString();
+    check(error.isEmpty() && !keys.isEmpty() && QFile::remove(keys));
+    const QString fileGone = QStringLiteral("A profile file is missing. Edit the profile and reselect its key source.");
+    const QVariantMap system{{"uid", "00000000-0000-4000-8000-00000000f11e"},
+                             {"name", "Profiled"},
+                             {"sourceType", "rtltcp"},
+                             {"host", "127.0.0.1"},
+                             {"port", 1234},
+                             {"freqMhz", "851.5"},
+                             {"decodeFlag", "-ft"},
+                             {"decryptionProfileUid", "file-gone"}};
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    builder.setSavedSystems(&systems);
+    builder.setDecryptionProfiles(&profiles);
+    check(builder.savedRowError(system) == fileGone);
+    const QVariantMap built = builder.build(system);
+    check(!built.value("ok").toBool() && built.value("error").toString() == "encryption"
+          && built.value("category").toString() == "item" && built.value("profileError").toString() == fileGone);
+    StartHost host;
+    const QVariantMap started = builder.start(system, &host, QStringLiteral("saved"));
+    check(!started.value("ok").toBool() && !started.value("started").toBool() && !host.started);
+    check(started.value("error").toString() == "encryption" && started.value("category").toString() == "item"
+          && started.value("profileError").toString() == fileGone);
+
+    QVariantMap gone = system;
+    gone.insert("decryptionProfileUid", "no-such-profile");
+    check(builder.build(gone).value("profileError").toString()
+          == "The decryption profile is missing. Select another profile.");
+    check(builder.savedRowError(gone) == "The decryption profile is missing. Select another profile.");
+
+    QVariantMap direct = system;
+    direct.remove("decryptionProfileUid");
+    direct.insert("encKeyType", "basic");
+    direct.insert("encKeyValue", "999");
+    const QVariantMap keyRefused = builder.build(direct);
+    check(!keyRefused.value("ok").toBool() && keyRefused.value("error").toString() == "encryption"
+          && !keyRefused.contains("profileError"));
+    check(builder.build(direct).value("errorText").toString() == "Enter a basic key from 0 to 255.");
 }
 
 int
@@ -1120,6 +1210,7 @@ main(int argc, char** argv) {
     test_hex_normalisation(profiles);
     test_aes256_profile_imports(profiles);
     test_simulcast_preset_is_p25(profiles, systems);
+    test_profile_refusal_reaches_start(profiles, systems);
     test_analog_scan_entries_hold_no_profile(profiles, systems, scans, entry);
     test_simplex_scan_entries_hold_no_profile(profiles, systems, scans);
     dsd_neo_log_set_tap(captureWarning, nullptr);

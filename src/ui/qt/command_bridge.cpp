@@ -1239,15 +1239,19 @@ CommandBridge::applyDecryptionDraft(const QString& type, const QString& value, b
                             DSD_APP_KEY_SCOPE_DEFAULTS, context);
 }
 
-QString
+QVariantMap
 CommandBridge::applyDecryptionProfile(const QString& uid, int scope, const QVariantMap& context) {
+    const auto refused = [](const QString& error) { return QVariantMap{{"requestId", QString()}, {"error", error}}; };
     if (!m_profiles) {
-        return {};
+        return refused({});
     }
     QString error;
     const auto config = m_profiles->configuration(uid, &error);
-    if (!error.isEmpty() || config.isEmpty() || config.value("decryptionSelectionMode").toString() == "vendor") {
-        return {};
+    if (!error.isEmpty() || config.isEmpty()) {
+        return refused(error);
+    }
+    if (config.value("decryptionSelectionMode").toString() == "vendor") {
+        return refused(tr("Vendor keystream profiles require Stop and a new standalone session."));
     }
     const QString type = config.value("encKeyType").toString();
     const int source = config.value("decryptionSelectionMode").toString() == "automatic" ? DSD_APP_KEY_SOURCE_COLLECTION
@@ -1269,7 +1273,7 @@ CommandBridge::applyDecryptionProfile(const QString& uid, int scope, const QVari
     if (!request.isEmpty()) {
         m_profiles->retainForSession(uid);
     }
-    return request;
+    return {{"requestId", request}, {"error", QString()}};
 }
 
 QString

@@ -16,11 +16,13 @@
 
 #include "rr_internal.h"
 
+#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -435,6 +437,9 @@ rr_plan_join_site_ids(const dsd_rr_site* sites, const size_t* chosen, size_t cho
     size_t len = 0;
     out[0] = '\0';
     for (size_t i = 0; i < chosen_count; i++) {
+        /* Every chosen site, an id of 0 or less included, in its place: a list holding one is not complete
+         * (dsd_rr_site_ids_complete()), so a channel-map refresh refuses it rather than rebuilding it from fewer
+         * sites, and the terminal takes it as no proof of a re-import. */
         const int n = DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (i == 0U) ? "" : ",", sites[chosen[i]].site_db_id);
         if (n <= 0 || (size_t)n >= out_sz - len) {
             out[0] = '\0';
@@ -443,6 +448,21 @@ rr_plan_join_site_ids(const dsd_rr_site* sites, const size_t* chosen, size_t cho
         len += (size_t)n;
         if (!conventional) {
             break;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Whether any of the first @p used chosen sites (the ones the plan records: every repeater, or a trunked import's
+ * first site) carries an id another listed site shares. Such a site cannot be told apart from its twin by id, so an
+ * import of it would record an identity a later refresh or place update could resolve to the other record.
+ */
+static int
+rr_plan_site_id_shared(const dsd_rr_site* sites, size_t site_count, const size_t* chosen, size_t used) {
+    for (size_t i = 0; i < used; i++) {
+        if (dsd_rr_site_id_count(sites, site_count, sites[chosen[i]].site_db_id) > 1U) {
+            return 1;
         }
     }
     return 0;
@@ -532,7 +552,7 @@ rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites
 
 static void
 rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const dsd_rr_site* first_site,
-               const dsd_rr_import_options* options) {
+               const dsd_rr_import_options* options, int shared_id) {
     /* chan_need == 2 means trunking cannot resolve a voice grant without the
      * map. The generator reports "no rows" as a valid outcome, so without this
      * the preview reads as a clean success and the import produces a system
@@ -561,7 +581,11 @@ rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const d
 
     plan->tune_hz = dsd_rr_tune_frequency_hz(plan->protocol, first_site, &plan->warnings);
     (void)dsd_rr_hz_to_mhz_text(plan->tune_hz, plan->freq_mhz, sizeof(plan->freq_mhz));
-    if (plan->tune_hz <= 0) {
+    if (shared_id) {
+        /* Refused after generation, like a site with no frequency: a terminal talkgroup-list refresh reads the
+         * generated list whatever the verdict, and an import never goes ahead on a plan that is not ok. */
+        (void)rr_plan_block(plan, "RadioReference lists another site with this site's id, so it cannot be told apart.");
+    } else if (plan->tune_hz <= 0) {
         (void)rr_plan_block(plan, "This site lists no frequency to start on, so the session would have nothing "
                                   "to tune.");
     } else {
@@ -640,6 +664,7 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
 
     rr_plan_site_label(sites, idx, chosen_count, info->conventional, plan->site_label, sizeof(plan->site_label));
 
+    const int shared_id = rr_plan_site_id_shared(sites, site_count, idx, info->conventional ? chosen_count : 1U);
     dsd_rr_site* chosen_sites = rr_plan_copy_sites(sites, idx, chosen_count);
     free(idx);
     if (chosen_sites == NULL) {
@@ -654,9 +679,78 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         free(chosen_sites);
         return rr_plan_block(plan, "The channel map could not be generated.");
     }
-    rr_plan_finish(plan, info, &chosen_sites[0], options);
+    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
     free(chosen_sites);
     return 0;
+}
+
+size_t
+dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int site_db_id) {
+    size_t n = 0;
+    if (sites == NULL || site_db_id <= 0) {
+        return 0;
+    }
+    for (size_t i = 0; i < site_count; i++) {
+        n += (sites[i].site_db_id == site_db_id) ? 1U : 0U;
+    }
+    return n;
+}
+
+/* dsd_rr_site_ids_complete()'s walk over @p site_ids, each id kept in @p seen to refuse a repeat: a list naming one
+   site twice (written when two records shared an id) cannot be matched back to two sites. */
+static int
+rr_site_ids_walk(const char* site_ids, int* seen, size_t* count) {
+    size_t n = 0;
+    for (const char* field = site_ids;;) {
+        const char* comma = strchr(field, ',');
+        const size_t len = (comma != NULL) ? (size_t)(comma - field) : strlen(field);
+        char digits[16];
+        int value = 0;
+        if (len == 0U || len >= sizeof(digits)) {
+            return 0;
+        }
+        DSD_MEMCPY(digits, field, len);
+        digits[len] = '\0';
+        /* Digits only: the parser would let a leading space or sign through, which no recorded list holds. */
+        if (strspn(digits, "0123456789") != len || dsd_parse_int_strict(digits, 10, 1, INT_MAX, &value) != 0) {
+            return 0;
+        }
+        for (size_t k = 0; k < n; k++) {
+            if (seen[k] == value) {
+                return 0;
+            }
+        }
+        seen[n] = value;
+        n++;
+        if (comma == NULL) {
+            break;
+        }
+        field = comma + 1;
+    }
+    *count = n;
+    return 1;
+}
+
+int
+dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+    size_t n = 0;
+    if (count != NULL) {
+        *count = 0;
+    }
+    if (site_ids == NULL || site_ids[0] == '\0') {
+        return 0;
+    }
+    /* Every field holds at least one digit and a comma, so this bounds the ids the list can hold. */
+    int* seen = (int*)calloc(strlen(site_ids) / 2U + 1U, sizeof(*seen));
+    if (seen == NULL) {
+        return 0;
+    }
+    const int complete = rr_site_ids_walk(site_ids, seen, &n);
+    free(seen);
+    if (complete && count != NULL) {
+        *count = n;
+    }
+    return complete;
 }
 
 void

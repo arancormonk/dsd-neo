@@ -245,6 +245,38 @@ Item {
             compare(savedSystems.getByUid(uid).lastHeard, 0);
             compare(prefs.lastStartedUid, "");
         }
+        // A decryption profile whose key file is gone: the start says so,
+        // with the profile's own repair, not the source's.
+        function test_unusable_profile_start_error() {
+            var keys = testContext.writeFixtureCsv("start-profile-keys.csv", "1,0123456789\n");
+            verify(keys.length > 0);
+            verify(decryptionProfiles.saveProfile({
+                uid: "start-keys-gone",
+                label: "Keys gone",
+                protocol: "p25",
+                mode: "automatic",
+                keySource: "csv",
+                legacyCsvPath: keys,
+                legacyCsvHex: true
+            }).ok);
+            savedSystems.update(0, {
+                decryptionProfileUid: "start-keys-gone"
+            });
+            verify(testContext.blockPath(keys, true));
+            app.startSystem(0);
+            verify(testContext.blockPath(keys, false));
+            compare(app.startError, "“First” cannot start: A profile file is missing. Edit the profile and reselect its key source.");
+            compare(decoderHost.running, false);
+            savedSystems.update(0, {
+                decryptionProfileUid: "",
+                encKeyType: "basic",
+                encKeyValue: "invalid"
+            });
+            verify(decryptionProfiles.removeProfile("start-keys-gone").ok);
+            // Any other encryption refusal keeps the source's wording.
+            app.startSystem(0);
+            compare(app.startError, "“First” has an invalid decryption configuration. Edit the source to correct it.");
+        }
         // Issue #524: an AM system whose own bandwidth is unset runs at the app-wide
         // default, which a change in Settings can move below what AM filters.
         function test_am_bandwidth_from_the_app_default() {

@@ -396,8 +396,9 @@ ModalSheet {
                 sheet.notice = qsTr("Vendor keystream profiles require Stop and a new standalone session.");
                 return;
             }
-            var id = commands.applyDecryptionProfile(sheet.selectedProfileUid, sheet.profileScope, sheet.context);
-            applyFlow.begin(id, sheet.context);
+            // A profile that cannot be used queues nothing and says why.
+            var applied = commands.applyDecryptionProfile(sheet.selectedProfileUid, sheet.profileScope, sheet.context);
+            applyFlow.begin(applied.requestId || "", sheet.context, applied.error || "");
             sheet.notice = applyFlow.message;
         }
     }

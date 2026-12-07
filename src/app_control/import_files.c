@@ -201,6 +201,10 @@ dsd_app_import_path_conflicts(const char* path, int sid, const char* site_ids) {
         return 1; /* no readable sidecar: a hand-made user file, never overwritten */
     }
     /* Same system AND same sites: a re-import of this very file, which overwrites in place so a config reference keeps
-       pointing at it. */
-    return (prov.sid == sid && site_ids != NULL && strcmp(prov.site_ids, site_ids) == 0) ? 0 : 1;
+       pointing at it. Only a list that names every site proves that: one holding a site with no id (0) is the same for
+       any id-less repeater in that place, so it gets a file of its own. */
+    return (prov.sid == sid && site_ids != NULL && dsd_rr_site_ids_complete(site_ids, NULL)
+            && strcmp(prov.site_ids, site_ids) == 0)
+               ? 0
+               : 1;
 }

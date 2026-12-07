@@ -1502,16 +1502,63 @@ ImportedFilesModel::remove(int row) {
 
 bool
 ImportedFilesModel::takeBackAdopted(const QStringList& paths) {
+    // A file an import has just adopted is named by no saved system or session yet, so the removal guards
+    // (canRemove()) do not apply to it. Files go before rows, as in removeRow() (issue #801), and a file that will not
+    // go keeps its row. The rows whose files went leave with one index save and one change notice: a failed Add sites
+    // can take back hundreds of channel maps, and a save per file took seconds.
     bool all = true;
-    // By path, not by index: each removal shifts the rows after it. A file an import has just adopted is named by no
-    // saved system or session yet, so the removal guards (canRemove()) do not apply to it.
+    QSet<int> gone;
     for (const QString& path : paths) {
         const int row = rowForPath(path);
-        if (row >= 0 && !removeRow(row)) {
-            all = false;
+        if (row < 0 || gone.contains(row)) {
+            continue;
         }
+        const Row& item = m_rows.at(row);
+        if (!m_removeFile(item.path)) {
+            all = false;
+            continue;
+        }
+        if (!item.bundleRoot.isEmpty()) {
+            remove_bundle_root(item.bundleRoot);
+        }
+        gone.insert(row);
     }
-    return all;
+    return removeListedRows(gone) && all;
+}
+
+/* Drop @p rows from the index with one save, then from the model, last range first so the earlier indexes hold. A
+   save that fails leaves every row listed, naming files already gone: a retry or the next load finishes it. */
+bool
+ImportedFilesModel::removeListedRows(const QSet<int>& rows) {
+    if (rows.isEmpty()) {
+        return true;
+    }
+    QList<int> sorted(rows.cbegin(), rows.cend());
+    std::sort(sorted.begin(), sorted.end());
+    auto next = m_rows;
+    for (qsizetype i = sorted.size(); i-- > 0;) {
+        next.removeAt(sorted.at(i));
+    }
+    if (!saveRows(next)) {
+        return false;
+    }
+    m_revision++;
+    qsizetype end = sorted.size();
+    while (end > 0) {
+        const int last = sorted.at(end - 1);
+        int first = last;
+        end--;
+        while (end > 0 && sorted.at(end - 1) == first - 1) {
+            first--;
+            end--;
+        }
+        beginRemoveRows(QModelIndex(), first, last);
+        m_rows.remove(first, last - first + 1);
+        endRemoveRows();
+    }
+    Q_EMIT countChanged();
+    Q_EMIT entriesChanged();
+    return true;
 }
 
 bool

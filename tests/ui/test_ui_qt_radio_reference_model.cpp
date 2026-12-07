@@ -65,6 +65,7 @@
 #include "app_prefs.h"
 #include "decoder_host.h"
 #include "imported_files_model.h"
+#include "json_store.h"
 #include "key_gate.h"
 #include "location_requests.h"
 #include "qml_gc_policy.h"
@@ -886,6 +887,22 @@ last_fixture_site() {
     return site;
 }
 
+const QString kSharedIdReason(
+    QStringLiteral("RadioReference lists another site with this site's id, so it cannot be told apart."));
+
+/* The fake's rewrite that gives site @p from of system @p sid the RadioReference id of site @p to, so the two share
+ * it. Both ids are read from the fixture. */
+QPair<QByteArray, QByteArray>
+shared_id_edit(int sid, int from, int to) {
+    Harness plain;
+    plain.model.loadSystem(sid);
+    pump(plain.model);
+    const QVariantList sites = plain.model.sites();
+    const QByteArray tag("<siteId xsi:type=\"xsd:int\">");
+    return {tag + QByteArray::number(sites.value(from).toMap().value("siteId").toInt()) + "<",
+            tag + QByteArray::number(sites.value(to).toMap().value("siteId").toInt()) + "<"};
+}
+
 /* #962 (D10): a site that cannot be built blocks the batch and is named. */
 void
 test_batch_names_the_blocking_site() {
@@ -917,9 +934,11 @@ test_batch_names_the_blocking_site() {
     pump(twin.model);
     const auto twins = twin.model.buildImportPlan({0, 1}, {{"eachSite", true}});
     expect("a site with another's id blocks the batch", !twins.value("ok").toBool());
-    expect_str("and is named", twins.value("blockedSite").toString(), sites.value(1).toMap().value("descr").toString());
-    expect("its reason is given and it is no question",
-           !twins.value("blockedReason").toString().isEmpty() && !twins.value("awaitingSelection").toBool());
+    // The id names both records, so the first selected one already cannot be told apart.
+    expect_str("and the first selected twin is named", twins.value("blockedSite").toString(),
+               sites.value(0).toMap().value("descr").toString());
+    expect_str("its reason is given", twins.value("blockedReason").toString(), kSharedIdReason);
+    expect("and it is no question", !twins.value("awaitingSelection").toBool());
 
     // A site RadioReference gives no description is named by its number.
     QByteArray noNameNoFreq = noFreq;
@@ -950,6 +969,268 @@ test_batch_names_the_blocking_site() {
                QStringLiteral("Test System — ") + label);
     expect_str("and its site name too", named.value("rows").toList().value(1).toMap().value("siteName").toString(),
                label);
+}
+
+/*
+ * A RadioReference site id is a database key, and every later lookup (a refresh, an Update from RadioReference)
+ * finds a site by it. A site whose id another listed site shares cannot be told apart from it, so it is refused
+ * whichever entry point imports it; on main, importing the second twin saved the first twin's county and identity.
+ */
+void
+test_shared_site_id_is_refused() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    Harness h;
+    h.fake.replacements.append(shared_id_edit(6673, 1, 0));
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const QVariantList sites = h.model.sites();
+    expect("both twins are marked",
+           sites.value(0).toMap().value("idShared").toBool() && sites.value(1).toMap().value("idShared").toBool());
+    expect("another site is not", !sites.value(2).toMap().value("idShared").toBool());
+
+    const auto single = h.model.buildImportPlan({1}, {});
+    expect("the second twin alone is refused", !single.value("ok").toBool());
+    expect_str("with the reason", single.value("blockedReason").toString(), kSharedIdReason);
+    expect("which is no question", !single.value("awaitingSelection").toBool());
+    expect("and it imports nothing", !h.model.performImport(single, "Test System", -1).value("ok").toBool());
+    expect_int("no file was adopted", h.library.rowCount(), 0);
+
+    const auto batch = h.model.buildImportPlan({1}, {{"eachSite", true}});
+    expect("the second twin as a site of its own is refused", !batch.value("ok").toBool());
+    expect_str("and named", batch.value("blockedSite").toString(), sites.value(1).toMap().value("descr").toString());
+    expect_str("with the reason", batch.value("blockedReason").toString(), kSharedIdReason);
+
+    const auto other = h.model.buildImportPlan({2}, {});
+    expect("a site with an id of its own still imports", other.value("ok").toBool());
+
+    // Every chosen repeater is recorded, so a conventional twin is refused the same way. The fixture's first two
+    // repeaters are in different counties on different frequencies, so importing the second under the first's id
+    // would save the wrong county.
+    Harness conv;
+    conv.fake.replacements.append(shared_id_edit(9340, 1, 0));
+    conv.model.loadSystem(9340);
+    pump(conv.model);
+    const auto repeater = conv.model.buildImportPlan({1}, {});
+    expect("the second repeater twin is refused", !repeater.value("ok").toBool());
+    expect_str("with the reason", repeater.value("blockedReason").toString(), kSharedIdReason);
+    expect("so are both twins together", !conv.model.buildImportPlan({0, 1}, {}).value("ok").toBool());
+    expect("another repeater still imports", conv.model.buildImportPlan({2}, {}).value("ok").toBool());
+}
+
+/* An id of 0 or less is no id: no twin of another id-less site, never looked up, so the row names no site and the
+ * channel map, which records it as it is, is refused a refresh instead of being rebuilt from fewer sites. The import
+ * still takes the site's county, read from the record it used. */
+void
+test_site_id_zero_is_never_looked_up() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    const QByteArray tag("<siteId xsi:type=\"xsd:int\">");
+    const auto edit = shared_id_edit(6673, 0, 0);
+    Harness h;
+    h.fake.replacements.append({edit.first, tag + "0<"});
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("an id-less site is no twin", !h.model.sites().value(0).toMap().value("idShared").toBool());
+    const auto plan = h.model.buildImportPlan({0}, {});
+    expect("an id-less site imports", plan.value("ok").toBool());
+    expect_str("its site id is recorded as it is", plan.value("siteIds").toString(), QStringLiteral("0"));
+    expect_int("and the row names no site", plan.value("rrSiteId").toInt(), 0);
+    {
+        Harness plain;
+        plain.model.loadSystem(6673);
+        pump(plain.model);
+        const QVariantMap place = plain.model.buildImportPlan({0}, {}).value("place").toMap();
+        expect("the site keeps its county", !place.isEmpty() && plan.value("place").toMap() == place);
+    }
+    const auto result = h.model.performImport(plan, "Test System", -1);
+    expect("the import succeeds", result.value("ok").toBool());
+    const int chanRow = row_of_type(h.library, QStringLiteral("chan"));
+    expect("its channel map is in the library", chanRow >= 0);
+    expect_str("and records the id as it is", h.library.get(chanRow).value("rrSiteIds").toString(),
+               QStringLiteral("0"));
+    const int calls = h.fake.calls;
+    expect("its channel map is refused a refresh", !h.model.refreshRow(chanRow));
+    expect_str(
+        "which says why", h.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("before any request", h.fake.calls, calls);
+
+    // A conventional map of two repeaters, the second without an id: rebuilt from the first alone, the second's
+    // channels would be lost, so the refresh is refused too.
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    Harness conv;
+    conv.fake.replacements.append({shared_id_edit(12244, 1, 1).first, tag + "0<"});
+    conv.model.loadSystem(12244);
+    pump(conv.model);
+    const auto repeaters = conv.model.buildImportPlan({0, 1}, {});
+    const QStringList recorded = repeaters.value("siteIds").toString().split(QLatin1Char(','));
+    expect("both repeaters recorded, the second as 0",
+           recorded.size() == 2 && recorded.value(1) == QStringLiteral("0") && recorded.value(0).toInt() > 0);
+    expect("the repeaters import", conv.model.performImport(repeaters, "Test System", -1).value("ok").toBool());
+    const int mapRow = row_of_type(conv.library, QStringLiteral("chan"));
+    const int before = conv.fake.calls;
+    expect("the repeaters' map is refused a refresh", mapRow >= 0 && !conv.model.refreshRow(mapRow));
+    expect_str(
+        "which says why", conv.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("before any request", conv.fake.calls, before);
+
+    // A damaged index whose list holds a NUL ("<id>\\u0000,900009") is no complete list: the C check would stop at the
+    // NUL and pass the first id alone.
+    const QString store = dsd_qt::json_store_path(QStringLiteral("imported_files.json"));
+    QByteArray index;
+    {
+        QFile file(store);
+        expect("damaged: the index reads", file.open(QIODevice::ReadOnly));
+        index = file.readAll();
+    }
+    const QByteArray recordedIds = "\"" + repeaters.value("siteIds").toString().toUtf8() + "\"";
+    const QByteArray damagedIds = "\"" + recorded.value(0).toUtf8() + "\\u0000,900009\"";
+    expect("damaged: the list is in the index", index.contains(recordedIds));
+    index.replace(recordedIds, damagedIds);
+    {
+        QFile file(store);
+        expect("damaged: the index is rewritten",
+               file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(index) == index.size());
+    }
+    Harness damaged;
+    damaged.model.loadSystem(12244);
+    pump(damaged.model);
+    const int damagedRow = row_of_type(damaged.library, QStringLiteral("chan"));
+    expect("damaged: the list keeps its NUL",
+           damagedRow >= 0 && damaged.library.get(damagedRow).value("rrSiteIds").toString().contains(QChar(u'\0')));
+    const int damagedCalls = damaged.fake.calls;
+    expect("damaged: the map is refused a refresh", damagedRow >= 0 && !damaged.model.refreshRow(damagedRow));
+    expect_str(
+        "damaged: which says why", damaged.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("damaged: before any request", damaged.fake.calls, damagedCalls);
+}
+
+/* A single import takes its site's id, name and position from the site the builder took, past an invalid index. */
+void
+test_single_import_skips_an_invalid_leading_index() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const QVariantMap site = h.model.sites().value(2).toMap();
+    const QVariantMap direct = h.model.buildImportPlan({2}, {});
+    for (const QVariantList& selection : {QVariantList{-1, 2}, QVariantList{h.model.sites().size(), 2}}) {
+        const QVariantMap plan = h.model.buildImportPlan(selection, {});
+        expect("the valid site is imported", plan.value("ok").toBool());
+        expect_int("with its id", plan.value("rrSiteId").toInt(), site.value("siteId").toInt());
+        expect_str("its name", plan.value("siteName").toString(), site.value("descr").toString());
+        expect("and its position",
+               plan.value("hasSitePos").toBool() == direct.value("hasSitePos").toBool()
+                   && qAbs(plan.value("siteLat").toDouble() - direct.value("siteLat").toDouble()) < 1e-9
+                   && qAbs(plan.value("siteLon").toDouble() - direct.value("siteLon").toDouble()) < 1e-9);
+    }
+}
+
+/* A channel map imported while its id was unique is not refreshed once RadioReference lists a second site with it. */
+void
+test_refresh_refused_when_its_id_turned_shared() {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    // The first record takes the imported site's id, so a first match would rebuild the map from the other tower.
+    const auto edit = shared_id_edit(6673, 0, 1);
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    expect("the import succeeds",
+           h.model.performImport(h.model.buildImportPlan({1}, {}), "Test System", -1).value("ok").toBool());
+    const int chanRow = row_of_type(h.library, QStringLiteral("chan"));
+    expect("a channel map row exists", chanRow >= 0);
+    if (chanRow < 0) {
+        return;
+    }
+    const QString path = h.library.get(chanRow).value(QStringLiteral("path")).toString();
+    const QByteArray before = read_stored(path);
+    QVariantMap finished;
+    QObject::connect(&h.model, &dsd_qt::RadioReferenceModel::refreshFinished, &h.model,
+                     [&finished](int, const QVariantMap& result) { finished = result; });
+
+    h.fake.replacements.append(edit);
+    expect("the refresh starts", h.model.refreshRow(chanRow));
+    pump(h.model);
+    expect("the refresh is refused", !finished.value(QStringLiteral("ok")).toBool());
+    expect_str("and says why", h.model.errorText(),
+               QStringLiteral("RadioReference now lists more than one site with this file's id, so it was not "
+                              "refreshed."));
+    expect("the stored file is untouched", read_stored(path) == before);
+
+    // The same file refreshes again once the id names one site.
+    h.fake.replacements.clear();
+    finished.clear();
+    expect("the second refresh starts", h.model.refreshRow(chanRow));
+    pump(h.model);
+    expect("a unique id still refreshes", finished.value(QStringLiteral("ok")).toBool());
+}
+
+/* Add sites on a card that holds an id from before RadioReference listed it twice: both twins read as not told apart,
+ * not Saved, and neither Select all nor the counts take them. */
+void
+test_add_sites_shows_shared_ids_apart() {
+    Harness h;
+    h.fake.replacements.append(shared_id_edit(6673, 1, 0));
+    qmlRegisterSingletonInstance("DsdNeo", 1, 0, "PressGate", dsd_qt::PressGate::instance());
+    QQmlEngine engine;
+    engine.rootContext()->setContextProperty("radioReference", &h.model);
+    engine.rootContext()->setContextProperty("prefs", &h.prefs);
+    engine.rootContext()->setContextProperty("decoderHost", &h.host);
+    dsd_qt::TextOrder textOrder;
+    engine.rootContext()->setContextProperty("textOrder", &textOrder);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(DSD_QML_UI_DIR "/RadioReferenceScreen.qml")));
+    std::unique_ptr<QObject> screen(component.create());
+    expect("shared ids: production screen loads", screen != nullptr);
+    if (!screen) {
+        return;
+    }
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const QVariantList sites = h.model.sites();
+    const int sharedId = sites.value(0).toMap().value("siteId").toInt();
+    auto target = [](const QVariantList& ids) {
+        return QVariantMap{{"leadUid", "lead"},      {"rrSid", 6673},       {"groupKey", "6673|usb"},
+                           {"title", "Test System"}, {"savedSiteIds", ids}, {"reuseGroupPath", ""},
+                           {"reuseName", ""}};
+    };
+    screen->setProperty("addTarget", target({sharedId}));
+    QMetaObject::invokeMethod(screen.get(), "refreshPlan");
+    auto call = [&](const char* name, int index) {
+        QVariant out;
+        QMetaObject::invokeMethod(screen.get(), name, Q_RETURN_ARG(QVariant, out), Q_ARG(QVariant, index));
+        return out.toBool();
+    };
+    expect("shared ids: neither twin is Saved", !call("siteSaved", 0) && !call("siteSaved", 1));
+    expect("shared ids: both are not told apart", call("siteShared", 0) && call("siteShared", 1));
+    expect("shared ids: another site is offered", !call("siteUnavailable", 2));
+    const int offered = sites.size() - 2;
+    expect_int("shared ids: the twins are not counted", screen->property("eligibleSites").toInt(), offered);
+    QMetaObject::invokeMethod(screen.get(), "toggleSite", Q_ARG(QVariant, 1));
+    expect("shared ids: a twin takes no tap", screen->property("selectedSites").toList().isEmpty());
+    QMetaObject::invokeMethod(screen.get(), "selectShown");
+    const QVariantList picked = screen->property("selectedSites").toList();
+    expect_int("shared ids: Select all leaves the twins out", picked.size(), offered);
+    expect("shared ids: neither twin is picked", !picked.contains(0) && !picked.contains(1));
+    QVariant text;
+    QMetaObject::invokeMethod(screen.get(), "selectionText", Q_RETURN_ARG(QVariant, text));
+    expect("shared ids: the count line counts the offered sites",
+           text.toString().startsWith(QStringLiteral("%1 new sites selected.").arg(offered)));
+
+    // Every other site on the card: nothing is offered, and the line does not claim every site is saved.
+    QVariantList others;
+    for (int i = 2; i < sites.size(); i++) {
+        others.append(sites.value(i).toMap().value("siteId"));
+    }
+    screen->setProperty("selectedSites", QVariantList());
+    screen->setProperty("addTarget", target(others));
+    QMetaObject::invokeMethod(screen.get(), "refreshPlan");
+    expect_int("shared ids: nothing left to offer", screen->property("eligibleSites").toInt(), 0);
+    QMetaObject::invokeMethod(screen.get(), "selectionText", Q_RETURN_ARG(QVariant, text));
+    expect_str("shared ids: the line says none can be added", text.toString(),
+               QStringLiteral("No other site RadioReference lists for this system can be added."));
+    const auto plan = screen->property("plan").toMap();
+    expect("shared ids: and asks for no selection",
+           plan.value("blockedReason").toString().isEmpty() && !plan.value("ok").toBool());
 }
 
 void
@@ -1498,6 +1779,37 @@ update_from_file(dsd_qt::ImportedFilesModel& library, const QString& path, const
     QObject::disconnect(connection);
     expect("the update from a file answered", answered);
     return answer;
+}
+
+/* A file that cannot be read has no identity to hold a refresh to, so it is refused before any request with a
+ * reason the user can act on, never "The file changed while it was refreshing" after four requests. Both kinds. */
+void
+test_refresh_of_an_unreadable_file_is_refused_at_once(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    Harness h;
+    h.model.loadSystem(12244);
+    pump(h.model);
+    expect("unreadable: import ok", h.model
+                                        .performImport(h.model.buildImportPlan(QVariantList{0, 1}, QVariantMap()),
+                                                       QStringLiteral("Test System"), -1)
+                                        .value(QStringLiteral("ok"))
+                                        .toBool());
+    for (const QString& type : {QStringLiteral("chan"), QStringLiteral("group")}) {
+        const int row = row_of_type(h.library, type);
+        expect("unreadable: the row exists", row >= 0);
+        if (row < 0) {
+            continue;
+        }
+        const QString path = h.library.get(row).value(QStringLiteral("path")).toString();
+        expect("unreadable: the file is removed behind the library", QFile::remove(path));
+        const int calls = h.fake.calls;
+        expect("unreadable: the refresh is refused", !h.model.refreshRow(row));
+        expect_str("unreadable: and says why", h.model.errorText(),
+                   QStringLiteral("This file could not be read, so it was not refreshed. Check that it is still there "
+                                  "and try again."));
+        expect_int("unreadable: no request went out", h.fake.calls, calls);
+        expect("unreadable: nothing is pending", !h.model.busy());
+    }
 }
 
 /**
@@ -2778,6 +3090,11 @@ main(int argc, char** argv) {
     test_batch_stale_token_refused();
     test_batch_reuses_a_saved_list();
     test_batch_names_the_blocking_site();
+    test_shared_site_id_is_refused();
+    test_site_id_zero_is_never_looked_up();
+    test_single_import_skips_an_invalid_leading_index();
+    test_refresh_refused_when_its_id_turned_shared();
+    test_add_sites_shows_shared_ids_apart();
     test_batch_screen_with_live_model();
     test_add_sites_lone_site_preview();
     test_per_site_import_carries_its_place();
@@ -2790,6 +3107,7 @@ main(int argc, char** argv) {
     test_refresh_replaces_a_row_in_place();
     test_refresh_survives_a_row_removed_mid_flight();
     test_refresh_leaves_a_changed_file_alone();
+    test_refresh_of_an_unreadable_file_is_refused_at_once();
     test_site_numbers_are_ambiguous();
     test_refresh_uses_the_recorded_tower();
     test_refresh_keeps_a_group_list_when_no_id_is_usable();

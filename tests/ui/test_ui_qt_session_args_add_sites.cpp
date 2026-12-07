@@ -330,6 +330,10 @@ test_profile_lead() {
     expect("profile: a DMR site under a P25 profile is refused",
            !refused.value("ok").toBool() && refused.value("error") == "start-refused"
                && refused.value("site") == "Harbor" && refused.value("message").toString().startsWith("Harbor"));
+    expect("profile: the refusal names the protocol mismatch, not a key type to choose",
+           refused.value("message").toString().contains(
+               "The decryption profile is for another protocol. Choose a profile for this system's protocol.")
+               && !refused.value("message").toString().contains("Choose one encryption key type."));
     expect("profile: and nothing is saved", model.count() == 1);
     const QVariantMap result = model.addSitesLike(leadUid, key, {site(12, "South", "-ft")});
     expect("profile: a P25 site is added", result.value("ok").toBool() && model.count() == 2

@@ -9,9 +9,11 @@ Item {
     property string message: ""
     readonly property bool pending: requestId.length > 0
     signal completed(bool success)
-    function begin(id, context) {
+    // @p refusal: why nothing was queued when the request itself said so (a
+    // profile that cannot be used); without one, the queue refused it.
+    function begin(id, context, refusal) {
         if (!id.length) {
-            message = qsTr("The request was not queued. Wait for any pending change, then try again.");
+            message = refusal ? refusal : qsTr("The request was not queued. Wait for any pending change, then try again.");
             return false;
         }
         requestId = id;

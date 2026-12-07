@@ -219,12 +219,15 @@ enum class SessionArgsError {
     ReceiverArgsAppExtras,
     /* Issue #924 (R4#5): an Airspy asked to tune outside its 24 to 1700 MHz: the system's frequency, or an enabled
        Signal search range. */
-    AirspyFrequency
+    AirspyFrequency,
+    /* A decryption profile that resolves but is made for another protocol than the system's decode mode
+       (session_args_profile_compatible()). */
+    ProfileProtocol
 };
 
 /* The last SessionArgsError value. A value added after it takes its place here, and session_args_error_text() then
  * needs its text: a static_assert there holds the text table to this value. */
-constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::AirspyFrequency;
+constexpr SessionArgsError SessionArgsErrorLast = SessionArgsError::ProfileProtocol;
 
 /**
  * @brief Whether @p serial can name an RTL-SDR in an `rtl:serial=` spec: dsd_rtl_serial_is_valid() (1 to 127 printable
@@ -518,11 +521,15 @@ class SessionArgsBuilder : public QObject {
     /**
      * @brief Validate one saved-system field map without returning key-bearing argv.
      * @return {"ok": bool, "error": category, "errorText": sentence}, and for "am-bandwidth" "bandwidthChoices":
-     *         session_args_am_bandwidth_choices().
+     *         session_args_am_bandwidth_choices(). A refusal the system's decryption profile makes ("error"
+     *         "encryption") also carries "profileError": the profile's own sentence (DecryptionProfileProvider::
+     *         configuration(): a missing key file, a missing profile, one to save again) or the protocol mismatch's;
+     *         left out when the profile gave none.
      */
     Q_INVOKABLE QVariantMap build(const QVariantMap& system) const;
     /**
-     * Resolve retained keys and start entirely in C++; adds a non-secret "started" boolean.
+     * Resolve retained keys and start entirely in C++; adds a non-secret "started" boolean. A refusal carries
+     * build()'s fields, "profileError" among them.
      *
      * @p kind is what the start is (issue #708): "saved" for a saved system, which records into its own folder;
      * "explore" or "search" for Explore and Signal search, which share one. The map alone cannot tell: an edited
@@ -563,8 +570,9 @@ class SessionArgsBuilder : public QObject {
      * B6): session_args_saved_row_error() with the live prefs, on the row's own receiver, its key and decryption
      * profile resolved as a start resolves them. A map without "encKeyValue" takes the private key of saved system
      * @p keySourceUid when one is named (the retained key addAll() copies from that row), else of its own "uid". Only
-     * the refusal's sentence comes back, never key material. The wizard checks each merged row of a per-site batch with
-     * it before addAll(); SavedSystemsModel::addSitesLike() checks each row it builds through it.
+     * the refusal's sentence comes back, never key material: for a profile that cannot be used, the profile's own.
+     * The wizard checks each merged row of a per-site batch with it before addAll(); SavedSystemsModel::addSitesLike()
+     * checks each row it builds through it.
      */
     Q_INVOKABLE QString savedRowError(const QVariantMap& system, const QString& keySourceUid = QString()) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
@@ -626,22 +634,30 @@ class SessionArgsBuilder : public QObject {
     void extraArgsSetPrerollChanged();
 
   private:
-    /* @p prefs: the operation's one snapshot, its recording folder set by the caller. */
-    QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const;
+    /* @p prefs: the operation's one snapshot, its recording folder set by the caller. @p profileError, when given: the
+       sentence of a decryption profile that cannot be used (resolveEncryption()), else cleared. */
+    QStringList buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error,
+                          QString* profileError = nullptr) const;
     /* @p input with its private key (when it carries no "encKeyValue": saved system @p keySourceUid's, else its own
-       uid's) and its decryption profile's configuration; false, with @p error set, when the profile cannot be read. */
-    bool resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error) const;
+       uid's) and its decryption profile's configuration; false, with @p error set, when the profile cannot be read.
+       @p profileError, when given, is cleared, then set to the profile's own sentence for why it cannot be used
+       (empty when the provider gave none). */
+    bool resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error,
+                           QString* profileError = nullptr) const;
     /* @p system with the app receiver of @p prefs applied and, for a Signal search, its ranges. */
     QVariantMap resolved(const QVariantMap& system, const SessionArgPrefs& prefs) const;
     /* The start check's verdict for @p system (resolved()): validationResult() with its owner and, for a preflight
-       refusal, its own sentence. */
-    static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs);
+       refusal, its own sentence. "profileError": @p profileError (resolveEncryption()'s sentence), or for
+       ProfileProtocol its text; left out when empty. */
+    static QVariantMap verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs,
+                               const QString& profileError = QString());
     /* start()'s build: with the session's call recording folder when @p host can record it (@p recording set, the
        folder's session begun). @p channelsUid: prepareDmrChannels()' answer for a saved system's start, else empty. */
-    /* @p prefs: the start's snapshot, given the recording folder its final build ran with. */
+    /* @p prefs: the start's snapshot, given the recording folder its final build ran with. @p profileError: the last
+       build's (buildArgs()). */
     QStringList buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
-                              const QString& kind, SessionArgsError* error, bool* recording,
-                              QString* channelsUid) const;
+                              const QString& kind, SessionArgsError* error, bool* recording, QString* channelsUid,
+                              QString* profileError) const;
     /* A saved system's start: @p input with its DMR Tier III channels' file written and named. Writes nothing, and
        drops a file an earlier start left, when it has none. A file that cannot be written names none: the start goes
        on without the channels, and a notice (json_store_post_notice()) says so.

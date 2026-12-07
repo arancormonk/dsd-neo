@@ -563,10 +563,11 @@ RrPlaceService::refreshSystemRows(int sid, const QList<SiteRecord>& sites) {
             continue;
         }
         const int siteId = m_update.siteOf.value(uid).rrSiteId;
-        const auto site = std::find_if(sites.cbegin(), sites.cend(),
-                                       [siteId](const SiteRecord& record) { return record.siteId == siteId; });
-        if (site == sites.cend()) {
-            /* RadioReference no longer lists it: left as it is, and counted. */
+        const auto matches = [siteId](const SiteRecord& record) { return record.siteId == siteId; };
+        const auto site = std::find_if(sites.cbegin(), sites.cend(), matches);
+        /* RadioReference no longer lists it, or now lists another site with its id, so the reply cannot say which
+         * record is this row's: left as it is, and counted. */
+        if (site == sites.cend() || std::count_if(site, sites.cend(), matches) > 1) {
             outcome.failed.append(uid);
             continue;
         }

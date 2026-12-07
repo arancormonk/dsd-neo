@@ -56,6 +56,12 @@ Item {
     // reuseName}; Main fills it (openForAddSites()).
     property var addTarget: null
     readonly property bool addMode: addTarget !== null
+    // A field of the Add sites card, "" without one. Read from the card itself
+    // wherever a binding shows it: addMode, bound to the card, can still read
+    // true while a binding runs on the card set to null.
+    function cardField(key) {
+        return screen.addTarget !== null ? screen.addTarget[key] : "";
+    }
     // The card's saved site ids as a set, built once per target: hundreds of
     // rows and every plan rebuild ask it (#962).
     property var savedIdSet: ({})
@@ -335,7 +341,7 @@ Item {
         }).join("\n");
         var text = screen.systemName() + "\n" + screen.typeDescr + "\n" + qsTr("%1 sites:").arg(screen.planField("siteCount", 0)) + "\n" + sites + "\n\n";
         if (screen.planField("groupReused", false))
-            text += qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+            text += qsTr("Talkgroups: the list %1 uses").arg(screen.cardField("reuseName"));
         else
             text += screen.encryptionPolicies[screen.encryptionPolicy - 1] + (screen.encryptionPolicy === 1 ? qsTr("\nCalls follow listening policy and available keys.") : qsTr("\nExcluded talkgroups cannot play even their unencrypted calls."));
         if (screen.isP25)
@@ -343,7 +349,7 @@ Item {
         if (screen.isTetra)
             text += "\n\n" + screen.tetraNote;
         text += "\n\n" + screen.batchFilesText(true);
-        return text + "\n\n" + (screen.addMode ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.addTarget.title) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
+        return text + "\n\n" + (screen.addTarget !== null ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.cardField("title")) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
     }
 
     // The files a batch writes, counted apart: one channel map per site that
@@ -360,7 +366,7 @@ Item {
         var text = files.length > 0 ? qsTr("Generates: %1").arg(files.join(" · ")) : qsTr("No files are generated.");
         // A reused list is no file this import writes.
         if (screen.planField("groupReused", false) && inReview !== true)
-            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.cardField("reuseName"));
         return text;
     }
 
@@ -393,7 +399,16 @@ Item {
                 });
             return;
         }
-        // Every site already on the card: nothing to select, and the count line says so; no prompt to select one.
+        // No site any import can take: the reason, not a prompt to select one.
+        var none = screen.noImportableSiteReason();
+        if (none.length > 0) {
+            screen.plan = ({
+                    "blockedReason": none
+                });
+            return;
+        }
+        // No site left to offer (each on the card, or one Add sites cannot tell apart): nothing to select, and the
+        // count line says which; no prompt to select one.
         if (screen.addMode && screen.systemLoaded && radioReference.trunked && radioReference.sites.length > 0 && screen.countEligibleSites() === 0) {
             screen.plan = ({});
             return;
@@ -416,6 +431,14 @@ Item {
         screen.plan = radioReference.buildImportPlan(screen.selectedSites, options);
     }
 
+    // Why an ordinary import has nothing to offer, or "": every listed site
+    // shares its RadioReference ID with another, so no import takes any.
+    function noImportableSiteReason() {
+        if (screen.addMode || radioReference.sites.length === 0 || screen.countEligibleSites() > 0)
+            return "";
+        return radioReference.conventional ? qsTr("Every repeater RadioReference lists for this system shares its ID with another, so none can be imported.") : qsTr("Every site RadioReference lists for this system shares its ID with another, so none can be imported.");
+    }
+
     // The selection by site index, built once per change: every site row and
     // Select all read it, and a scan of the list from each of hundreds of rows
     // made one tap cost the square of the site count (#962).
@@ -435,26 +458,49 @@ Item {
     function loneEligibleSite() {
         var eligible = [];
         for (var i = 0; i < radioReference.sites.length && eligible.length < 2; i++) {
-            if (!screen.siteSaved(i))
+            if (!screen.siteUnavailable(i))
                 eligible.push(i);
         }
         return eligible.length === 1 ? eligible : [];
     }
 
     // Add sites (#962): a site already on the card, by RadioReference's site
-    // id (the RF number can repeat).
+    // id (the RF number can repeat). An id another listed site shares names
+    // neither of them, so such a site is never Saved (siteShared()).
     function siteSaved(index) {
         if (!screen.addMode)
             return false;
         // The model's list, not the siteList binding, which a siteList handler can read before it follows.
         var site = radioReference.sites[index];
-        return site !== undefined && screen.savedIdSet[site.siteId] === true;
+        return site !== undefined && site.idShared !== true && screen.savedIdSet[site.siteId] === true;
+    }
+
+    // A site whose RadioReference id another listed site shares cannot be
+    // told apart from it, saved or not: no import takes it, so it is not
+    // offered.
+    function siteShared(index) {
+        var site = radioReference.sites[index];
+        return site !== undefined && site.idShared === true;
+    }
+
+    // Add sites: a site RadioReference gives no id (0) cannot join the card,
+    // so it is not offered there. An ordinary import still takes one.
+    function siteNoId(index) {
+        if (!screen.addMode)
+            return false;
+        var site = radioReference.sites[index];
+        return site !== undefined && !(site.siteId > 0);
+    }
+
+    // A site that takes no tick, Select all or count.
+    function siteUnavailable(index) {
+        return screen.siteSaved(index) || screen.siteShared(index) || screen.siteNoId(index);
     }
 
     // A tap adds or removes a site, or a repeater; under the wizard's Edit a
-    // trunked tap replaces the one site. A saved site takes no tap.
+    // trunked tap replaces the one site. A site Add sites does not offer takes no tap.
     function toggleSite(index) {
-        if (screen.siteSaved(index))
+        if (screen.siteUnavailable(index))
             return;
         if (!screen.siteMultiSelect) {
             screen.selectedSites = [index];
@@ -504,17 +550,25 @@ Item {
             return textOrder.fold(String(row.site.descr)).indexOf(query) >= 0;
         });
     }
-    // The shown rows Select all would add: not picked yet, not saved.
+    // The shown rows Select all would add: not picked yet, offered.
     readonly property var addableRows: screen.shownRows.filter(function (row) {
-        return !screen.siteSaved(row.index) && !screen.siteSelected(row.index);
+        return !screen.siteUnavailable(row.index) && !screen.siteSelected(row.index);
     })
     readonly property int eligibleSites: (screen.siteList, screen.addTarget, screen.countEligibleSites())
     // Counted directly where a handler needs it: a siteList handler runs before the binding above follows the list.
     function countEligibleSites() {
         var count = 0;
         for (var i = 0; i < radioReference.sites.length; i++)
-            count += screen.siteSaved(i) ? 0 : 1;
+            count += screen.siteUnavailable(i) ? 0 : 1;
         return count;
+    }
+    // Add sites: whether every site is on the card, rather than some not offered for another reason.
+    function everySiteSaved() {
+        for (var i = 0; i < radioReference.sites.length; i++) {
+            if (!screen.siteSaved(i))
+                return false;
+        }
+        return true;
     }
 
     // Adds the shown sites after the ones picked, which keep their order:
@@ -533,13 +587,15 @@ Item {
     // The line under Select all / Clear.
     function selectionText() {
         var count = screen.selectedSites.length;
-        if (screen.addMode) {
+        if (screen.addTarget !== null) {
             if (screen.eligibleSites === 0)
-                return qsTr("Every site RadioReference lists for this system is saved.");
+                return screen.everySiteSaved() ? qsTr("Every site RadioReference lists for this system is saved.") : qsTr("No other site RadioReference lists for this system can be added.");
             if (count === 0)
-                return qsTr("Select the sites to add to %1.").arg(screen.addTarget.title);
-            return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.addTarget.title);
+                return qsTr("Select the sites to add to %1.").arg(screen.cardField("title"));
+            return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.cardField("title"));
         }
+        if (screen.noImportableSiteReason().length > 0)
+            return qsTr("No site RadioReference lists for this system can be imported.");
         if (count <= 1)
             return qsTr("Select one site, or several to save each as its own system on one card.");
         return qsTr("%1 sites selected. Each is saved as its own system on one card.").arg(count);
@@ -700,7 +756,7 @@ Item {
             return;
         }
         screen.selectedSites = screen.selectedSites.filter(function (index) {
-            return !screen.siteSaved(index);
+            return !screen.siteUnavailable(index);
         });
         screen.refreshPlan();
     }
@@ -1489,114 +1545,208 @@ Item {
 
                         Item {
                             id: siteRow
-                            // Issue #902: its reach for the keyboard (PressGate).
-                            readonly property bool inReach: Navigation.allows(siteRow) && siteRow.visible
 
                             required property var modelData
 
                             readonly property bool chosen: screen.siteSelected(siteRow.modelData.index)
                             // Add sites (#962): already on the card, so not offered.
                             readonly property bool saved: screen.siteSaved(siteRow.modelData.index)
+                            // Its id names another site too, so no import takes it.
+                            readonly property bool shared: screen.siteShared(siteRow.modelData.index)
+                            // Add sites: no RadioReference id, so it cannot join the card.
+                            readonly property bool noId: screen.siteNoId(siteRow.modelData.index)
+                            readonly property bool unavailable: saved || shared || noId
+                            readonly property bool navigationAllowed: Navigation.allows(siteRow)
+                            // The row's accessible node and keyboard stop: a site to pick, or a
+                            // site Add sites does not offer. Only the one that applies exists, so
+                            // a row that takes no pick carries no press or toggle action, which Qt
+                            // offers for any item with the handler whatever its role.
+                            readonly property Item node: siteNode.item
 
                             width: sitesColumn.width
-                            height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
-                            // A site already on the card (#962) is read, not operated: no Tab stop.
-                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !saved) || activeFocus
-                            Accessible.role: saved ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
-                            Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
-                            Accessible.focusable: navigationAllowed && visible
-                            // The site's lines as shown (issue #782): its number and its frequencies.
-                            Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(siteLabels)
-                            readonly property bool navigationAllowed: Navigation.allows(siteRow)
+                            height: Math.max(Theme.minimumTouchSize, (siteNode.item ? siteNode.item.linesHeight : 0) + 24)
+                            // The root gates itself too, as CallRow does: covered, nothing of it is in the tree.
                             Accessible.ignored: !navigationAllowed || !visible
-                            Accessible.checkable: !saved
-                            Accessible.checked: chosen
-                            Accessible.onPressAction: choose()
-                            // A client that toggles a check box instead of pressing it.
-                            Accessible.onToggleAction: choose()
+                            // A focus given to the row is passed on to its node.
+                            onActiveFocusChanged: {
+                                if (activeFocus && siteRow.node)
+                                    siteRow.node.forceActiveFocus();
+                            }
                             function choose() {
-                                if (!radioReference.busy && !siteRow.saved && Navigation.allows(siteRow) && siteRow.visible)
+                                if (!radioReference.busy && !siteRow.unavailable && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
                             }
-                            Keys.onPressed: function (event) {
-                                if (Navigation.activationPress(event, Window.activeFocusItem))
-                                    choose();
-                            }
-                            Keys.onReleased: function (event) {
-                                Navigation.activationRelease(event);
-                            }
-                            FocusFrame {}
-                            Column {
-                                id: siteLabels
-                                anchors.left: parent.left
-                                anchors.right: siteMark.left
-                                anchors.leftMargin: Theme.cardPadding
-                                anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 3
 
-                                Text {
-                                    width: parent.width
-                                    // A conventional repeater has no meaningful
-                                    // site number — the value is a DMR-ID-like
-                                    // identifier — so it is named, not numbered.
-                                    text: radioReference.conventional ? siteRow.modelData.site.descr : Util.fill(qsTr("Site %1 · %2"), [siteRow.modelData.site.siteNumber, siteRow.modelData.site.descr])
-                                    // RadioReference's own words, this line and the next.
-                                    textFormat: Text.PlainText
-                                    font.family: Theme.sans
-                                    font.pixelSize: Theme.fontSize(15)
-                                    font.weight: Font.DemiBold
-                                    color: siteRow.saved ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
-                                    wrapMode: Text.Wrap
-                                }
+                            // Sized by binding to the row, not anchored.
+                            Loader {
+                                id: siteNode
+                                width: siteRow.width
+                                height: siteRow.height
+                                sourceComponent: siteRow.unavailable ? unavailableSiteNode : selectableSiteNode
+                            }
 
-                                Text {
-                                    width: parent.width
-                                    // The colour code is shown to help pick a
-                                    // repeater and goes into no file: dsd_opts
-                                    // has no field for it, because DMR reads it
-                                    // off air.
-                                    text: {
-                                        var site = siteRow.modelData.site;
-                                        if (radioReference.conventional) {
-                                            var parts = [];
-                                            if (site.freqMhz.length > 0)
-                                                parts.push(site.freqMhz + " MHz");
-                                            if (site.colorCode.length > 0)
-                                                parts.push(qsTr("CC %1").arg(site.colorCode));
-                                            return parts.join(" · ");
-                                        }
-                                        var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
-                                        if (site.controlFreqMhz.length > 0)
-                                            line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
-                                        if (siteRow.saved)
-                                            line = qsTr("Saved") + " · " + line;
-                                        return line;
+                            // The site's lines, inside whichever node the row has.
+                            Component {
+                                id: siteLinesComponent
+
+                                Column {
+                                    spacing: 3
+
+                                    Text {
+                                        width: parent.width
+                                        // A conventional repeater has no meaningful
+                                        // site number — the value is a DMR-ID-like
+                                        // identifier — so it is named, not numbered.
+                                        text: radioReference.conventional ? siteRow.modelData.site.descr : Util.fill(qsTr("Site %1 · %2"), [siteRow.modelData.site.siteNumber, siteRow.modelData.site.descr])
+                                        // RadioReference's own words, this line and the next.
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.sans
+                                        font.pixelSize: Theme.fontSize(15)
+                                        font.weight: Font.DemiBold
+                                        color: siteRow.unavailable ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
+                                        wrapMode: Text.Wrap
                                     }
-                                    textFormat: Text.PlainText
-                                    font.family: Theme.sans
-                                    font.pixelSize: Theme.fontSize(12)
-                                    color: Theme.textSubdued
-                                    wrapMode: Text.Wrap
+
+                                    Text {
+                                        width: parent.width
+                                        // The colour code is shown to help pick a
+                                        // repeater and goes into no file: dsd_opts
+                                        // has no field for it, because DMR reads it
+                                        // off air.
+                                        text: {
+                                            var site = siteRow.modelData.site;
+                                            if (radioReference.conventional) {
+                                                var parts = [];
+                                                if (site.freqMhz.length > 0)
+                                                    parts.push(site.freqMhz + " MHz");
+                                                if (site.colorCode.length > 0)
+                                                    parts.push(qsTr("CC %1").arg(site.colorCode));
+                                                if (siteRow.shared)
+                                                    parts.unshift(qsTr("Cannot be told apart"));
+                                                return parts.join(" · ");
+                                            }
+                                            var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
+                                            if (site.controlFreqMhz.length > 0)
+                                                line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
+                                            if (siteRow.saved)
+                                                line = qsTr("Saved") + " · " + line;
+                                            else if (siteRow.shared)
+                                                line = qsTr("Cannot be told apart") + " · " + line;
+                                            else if (siteRow.noId)
+                                                line = qsTr("No RadioReference ID") + " · " + line;
+                                            return line;
+                                        }
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.sans
+                                        font.pixelSize: Theme.fontSize(12)
+                                        color: Theme.textSubdued
+                                        wrapMode: Text.Wrap
+                                    }
                                 }
                             }
 
-                            // A filled dot rather than a checkbox: this UI has no
-                            // checkbox component, and the chosen row's title
-                            // already turns cyan.
-                            Rectangle {
-                                id: siteMark
+                            // A site to pick: a check box, or a radio button under the wizard's Edit.
+                            Component {
+                                id: selectableSiteNode
 
-                                anchors.right: parent.right
-                                anchors.rightMargin: Theme.cardPadding
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 18
-                                height: 18
-                                visible: !siteRow.saved
-                                radius: screen.siteMultiSelect ? 3 : 9
-                                color: siteRow.chosen ? Theme.cyan : "transparent"
-                                border.width: 1
-                                border.color: siteRow.chosen ? Theme.cyan : Theme.controlBorder
+                                Item {
+                                    id: pickNode
+                                    objectName: "radioReferenceSiteNode"
+
+                                    // The row the node stands for (tests reach a row's state through it).
+                                    readonly property Item row: siteRow
+                                    readonly property real linesHeight: pickLines.item ? pickLines.item.implicitHeight : 0
+                                    readonly property bool navigationAllowed: Navigation.allows(pickNode)
+                                    // Issue #902: its reach for the keyboard (PressGate).
+                                    readonly property bool inReach: navigationAllowed && visible
+
+                                    activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy) || activeFocus
+                                    Accessible.role: screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
+                                    Accessible.name: !navigationAllowed || !visible ? "" : siteRow.modelData.site.descr
+                                    Accessible.focusable: navigationAllowed && visible
+                                    // The site's lines as shown (issue #782): its number and its frequencies.
+                                    Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(pickLines.item)
+                                    Accessible.ignored: !navigationAllowed || !visible
+                                    Accessible.checkable: true
+                                    Accessible.checked: siteRow.chosen
+                                    Accessible.onPressAction: siteRow.choose()
+                                    // A client that toggles a check box instead of pressing it.
+                                    Accessible.onToggleAction: siteRow.choose()
+                                    Keys.onPressed: function (event) {
+                                        if (Navigation.activationPress(event, Window.activeFocusItem))
+                                            siteRow.choose();
+                                    }
+                                    Keys.onReleased: function (event) {
+                                        Navigation.activationRelease(event);
+                                    }
+                                    FocusFrame {}
+                                    Loader {
+                                        id: pickLines
+                                        anchors.left: parent.left
+                                        anchors.right: pickMark.left
+                                        anchors.leftMargin: Theme.cardPadding
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        sourceComponent: siteLinesComponent
+                                    }
+
+                                    // A filled dot rather than a checkbox: this UI has no
+                                    // checkbox component, and the chosen row's title
+                                    // already turns cyan.
+                                    Rectangle {
+                                        id: pickMark
+
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: Theme.cardPadding
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 18
+                                        height: 18
+                                        radius: screen.siteMultiSelect ? 3 : 9
+                                        color: siteRow.chosen ? Theme.cyan : "transparent"
+                                        border.width: 1
+                                        border.color: siteRow.chosen ? Theme.cyan : Theme.controlBorder
+                                    }
+
+                                    GatedTapHandler {
+                                        enabled: !radioReference.busy
+                                        onAllowedTap: siteRow.choose()
+                                    }
+                                }
+                            }
+
+                            // A site Add sites does not offer (on the card, or not told apart):
+                            // read, not operated. No action, no Tab stop, no mark.
+                            Component {
+                                id: unavailableSiteNode
+
+                                Item {
+                                    id: readNode
+                                    objectName: "radioReferenceSiteNode"
+
+                                    // The row the node stands for (tests reach a row's state through it).
+                                    readonly property Item row: siteRow
+                                    readonly property real linesHeight: readLines.item ? readLines.item.implicitHeight : 0
+                                    readonly property bool navigationAllowed: Navigation.allows(readNode)
+                                    readonly property bool inReach: navigationAllowed && visible
+
+                                    activeFocusOnTab: false
+                                    // Qt keeps a static text focusable with a SetFocus action: a Pane while unreachable.
+                                    Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
+                                    Accessible.name: !navigationAllowed || !visible ? "" : siteRow.modelData.site.descr
+                                    Accessible.focusable: navigationAllowed && visible
+                                    Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(readLines.item)
+                                    Accessible.ignored: !navigationAllowed || !visible
+                                    Loader {
+                                        id: readLines
+                                        // The same width as a selectable row's lines, so the text wraps alike.
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: Theme.cardPadding
+                                        anchors.rightMargin: Theme.cardPadding + 18 + 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        sourceComponent: siteLinesComponent
+                                    }
+                                }
                             }
 
                             // Inset on both sides to the card's content: the
@@ -1613,11 +1763,6 @@ Item {
                                 anchors.rightMargin: Theme.cardPadding
                                 height: 1
                                 color: Theme.divider
-                            }
-
-                            GatedTapHandler {
-                                enabled: !radioReference.busy
-                                onAllowedTap: siteRow.choose()
                             }
                         }
                     }
@@ -1651,7 +1796,7 @@ Item {
                     DisclosureRow {
                         objectName: "radioReferencePartialEncRow"
                         // Add sites that reuses the card's list (#962) generates none.
-                        visible: !(screen.addMode && screen.addTarget.reuseGroupPath.length > 0)
+                        visible: screen.cardField("reuseGroupPath").length === 0
                         title: screen.encryptionPolicies[screen.encryptionPolicy - 1]
                         subtitle: screen.encryptionPolicy === 1 ? qsTr("Individual calls follow your listening policy and available decryption keys.") : qsTr("Exclude these talkgroups entirely, including their unencrypted calls. Adding keys will not unblock them.")
                         showDivider: screen.isP25 || screen.isEdacs

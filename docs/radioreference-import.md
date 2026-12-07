@@ -157,6 +157,15 @@ A zip code or system ID you typed stays in its field when you leave the screen (
 Back) and is there on the next visit, with the zip or system ID tab still selected; a loaded system
 and the browse picks do not carry over. A finished import clears the query.
 
+RadioReference identifies each site by a database site ID, and an import records it so a later refresh or update
+finds the same site. A site whose ID RadioReference also lists for another site of the system cannot be told apart
+from that site, so it is not imported, in the app or the terminal UI: "RadioReference lists another site with this
+site's id, so it cannot be told apart." The same holds for a conventional repeater. Such a site reads
+**Cannot be told apart** in the site list and cannot be ticked; when every site of a system reads so, the screen
+says that none can be imported. A site with no ID imports, and
+is recorded as having none (0): it takes its county from the import, but no later update can find it, and a channel
+map that includes it cannot be refreshed (its channels would be lost).
+
 ## Saved sites in Qt and Android
 
 A trunked system's sites are ticked, one or several. One site is imported as one saved system, named
@@ -179,7 +188,10 @@ The talkgroups are the system's, not a site's: RadioReference lists them for the
 talkgroup record names no site. So the sites of one import share one talkgroup list, `<System> group.csv`,
 and each site keeps its own channel map, `<System> — <Site> chan.csv`. A talkgroup you change while
 listening to one of them changes for all of them. An import of all 300 sites of a statewide system is 300
-channel maps and one talkgroup list.
+channel maps and one talkgroup list. The app notes each file before it writes it, so files left behind by an
+app stopped in the middle of an import are removed the next time it starts. That note is rewritten once per
+file: on a synthetic 300-site system the save took 191 ms, about 60 ms of it the notes, and at 1000 sites
+1.37 s, about 500 ms of it the notes (a debug build).
 
 The preview describes the whole batch: the decode modes, the channel maps and the talkgroup list it
 generates, the system's warnings once and each site's own warnings under the site's name. A site that
@@ -199,7 +211,12 @@ support, and are unavailable while an Update from RadioReference or another Radi
 Signed out, the account screen opens instead; sign in, then choose Add sites again.
 
 The import screen opens on that system. Sites already on the card read **Saved** and cannot be ticked, and
-Select all leaves them out; the same site saved for another receiver is still offered. The new sites take
+Select all leaves them out; the same site saved for another receiver is still offered. A site whose site ID
+RadioReference lists for another site too reads **Cannot be told apart**, whether or not the card holds that ID:
+it cannot be ticked, Select all and the count leave it out, and when no other site is left the screen says "No other
+site RadioReference lists for this system can be added." (Such a site reads the same in any import, trunked or
+conventional, since no import takes it.) A site RadioReference gives no ID reads **No RadioReference ID** here and
+is left out the same way: with no ID it cannot join the card. The new sites take
 the card's receiver and settings from its first site: the source and the device, gain, PPM, hang time,
 bandwidth, bias tee, extra decoder arguments, the key list, single key and decryption profile, the P25
 band plan, the alias list and whether talkgroup changes are remembered. They do not take its avoid
@@ -367,7 +384,8 @@ those systems. For each saved RadioReference site it re-reads the site's name, p
 missing place names. It changes nothing else: frequencies, files, keys, avoids and the order you added systems in
 stay as they are, and a name that was made from the site (the "System — Site" form) follows a renamed site. It
 counts systems as Listen shows them: a system with several sites is one, so updating a 35-site system reads
-"Updating 1 of 1" and "Updated 1 system." A site RadioReference no longer lists is left alone; a system it did not
+"Updating 1 of 1" and "Updated 1 system." A site RadioReference no longer lists, or now lists twice under one site
+ID, is left alone; a system it did not
 answer for, or none of whose sites it could update, is counted as "could not be reached". It needs
 your RadioReference account: signed out, it opens the account screen instead. **Cancel** stops it and keeps what
 it had saved. A site you edited (frequency, decode flag or a CSV file) no longer links to RadioReference, so the
@@ -461,7 +479,10 @@ The names are derived from the system name and the site, and are deterministic �
 group.csv` and `<system> - <site> chan.csv`. Re-importing the *same site of the same system* overwrites
 in place, so any config that references the path stays valid; importing a *different* site writes a new
 pair beside it, which is how one statewide system ends up stored once per county. A conventional import
-of several repeaters is named `<N> repeaters` rather than for a place.
+of several repeaters is named `<N> repeaters` rather than for a place. An import that includes a site with no
+RadioReference ID is never taken as a re-import of a file already there (another repeater with no ID would
+record the same sites), so it gets a name of its own. A channel map that records more sites than a refresh
+can match (341) is refused a refresh rather than rebuilt from part of them.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name — another system, or a file of your own
@@ -722,10 +743,17 @@ browser reports that no imports were found there.
   app (Qt and Android), a talkgroup list is rebuilt from the system and its recorded listening policy
   alone, since talkgroups are the system's: it still refreshes after every site it was first imported
   with has gone from RadioReference. The terminal UI still needs one of those sites listed.
+- A site ID that RadioReference now lists for more than one site cannot say which of them a file was built
+  from. A channel-map refresh is then refused before anything is replaced or reloaded: "RadioReference now lists
+  more than one site with this file's id, so it was not refreshed." A talkgroup list still refreshes and reloads;
+  in the terminal UI its sidecar keeps the site label it had rather than taking either site's name.
 - In the app (Qt and Android), a file that changes while its refresh is fetching (**Update from file**, a
   removal and a new file under the same name, or the running session saving a talkgroup change into it)
   is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
   to take RadioReference's copy. The terminal UI's refresh does not check this.
+- In the app, a file that is missing or cannot be read is not refreshed, and nothing is fetched: "This file could
+  not be read, so it was not refreshed. Check that it is still there and try again." The library row and what
+  references it stay as they are, since the problem may pass.
 - A refreshed file is pushed into a running session only when that session is actually using it.
   The terminal and the app send the session a reload naming the refreshed file, and the decoder
   decides when it applies it: it reloads the file only if it is the channel map or group list in use
