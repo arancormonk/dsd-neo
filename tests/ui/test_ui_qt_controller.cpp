@@ -2220,8 +2220,10 @@ test_spaced_direct_profile_applies_live() {
    own sentence for the key sheet to show, not a request left pending. */
 static void
 test_unusable_profile_queues_nothing() {
-    static dsd_opts opts;
-    static dsd_state state;
+    const auto optsHolder = std::make_unique<dsd_opts>();
+    const auto stateHolder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *optsHolder;
+    dsd_state& state = *stateHolder;
     initOpts(&opts);
     initState(&state);
     dsd_app_frontend_runtime_start(&opts, &state);
