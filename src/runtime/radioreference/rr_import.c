@@ -549,7 +549,7 @@ rr_plan_generate_files(dsd_rr_import_plan* plan, const dsd_rr_site* chosen_sites
 
 static void
 rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const dsd_rr_site* first_site,
-               const dsd_rr_import_options* options) {
+               const dsd_rr_import_options* options, int shared_id) {
     /* chan_need == 2 means trunking cannot resolve a voice grant without the
      * map. The generator reports "no rows" as a valid outcome, so without this
      * the preview reads as a clean success and the import produces a system
@@ -578,7 +578,11 @@ rr_plan_finish(dsd_rr_import_plan* plan, const dsd_rr_system_info* info, const d
 
     plan->tune_hz = dsd_rr_tune_frequency_hz(plan->protocol, first_site, &plan->warnings);
     (void)dsd_rr_hz_to_mhz_text(plan->tune_hz, plan->freq_mhz, sizeof(plan->freq_mhz));
-    if (plan->tune_hz <= 0) {
+    if (shared_id) {
+        /* Refused after generation, like a site with no frequency: a terminal talkgroup-list refresh reads the
+         * generated list whatever the verdict, and an import never goes ahead on a plan that is not ok. */
+        (void)rr_plan_block(plan, "RadioReference lists another site with this site's id, so it cannot be told apart.");
+    } else if (plan->tune_hz <= 0) {
         (void)rr_plan_block(plan, "This site lists no frequency to start on, so the session would have nothing "
                                   "to tune.");
     } else {
@@ -672,14 +676,8 @@ dsd_rr_import_plan_build(const dsd_rr_system_info* info, const dsd_rr_site* site
         free(chosen_sites);
         return rr_plan_block(plan, "The channel map could not be generated.");
     }
-    rr_plan_finish(plan, info, &chosen_sites[0], options);
+    rr_plan_finish(plan, info, &chosen_sites[0], options, shared_id);
     free(chosen_sites);
-    if (shared_id) {
-        /* Refused after generation, like a site with no frequency: a terminal talkgroup-list refresh reads the
-         * generated list whatever the verdict, and an import never goes ahead on a plan that is not ok. */
-        return rr_plan_block(plan, "RadioReference lists another site with this site's id, so it cannot be told "
-                                   "apart.");
-    }
     return 0;
 }
 
