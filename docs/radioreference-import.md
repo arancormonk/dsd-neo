@@ -179,7 +179,10 @@ The talkgroups are the system's, not a site's: RadioReference lists them for the
 talkgroup record names no site. So the sites of one import share one talkgroup list, `<System> group.csv`,
 and each site keeps its own channel map, `<System> — <Site> chan.csv`. A talkgroup you change while
 listening to one of them changes for all of them. An import of all 300 sites of a statewide system is 300
-channel maps and one talkgroup list.
+channel maps and one talkgroup list. The app notes each file before it writes it, so files left behind by an
+app stopped in the middle of an import are removed the next time it starts. That note is rewritten once per
+file: on a synthetic 300-site system the save took 191 ms, about 60 ms of it the notes, and at 1000 sites
+1.37 s, about 500 ms of it the notes (a debug build).
 
 The preview describes the whole batch: the decode modes, the channel maps and the talkgroup list it
 generates, the system's warnings once and each site's own warnings under the site's name. A site that
