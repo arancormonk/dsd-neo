@@ -2897,12 +2897,25 @@ test_take_back_in_one_save() {
     }
     const int count = model.count();
     const QString stuck = paths.at(2);
-    model.setRemoveFile(
-        [&stuck](const QString& path) { return path != stuck && (QFile::remove(path) || !QFile::exists(path)); });
+    // Each removal looks at the index on disk first: a file removed earlier in the call that the index no longer
+    // lists means the index was saved between files.
+    QStringList removed;
+    bool savedBetween = false;
+    model.setRemoveFile([&stuck, &removed, &savedBetween](const QString& path) {
+        for (const QString& earlier : std::as_const(removed)) {
+            savedBetween = savedBetween || indexedAccepted(earlier) < 0;
+        }
+        if (path == stuck || !(QFile::remove(path) || !QFile::exists(path))) {
+            return false;
+        }
+        removed.append(path);
+        return true;
+    });
     QSignalSpy counted(&model, &dsd_qt::ImportedFilesModel::countChanged);
     QSignalSpy entriesSpy(&model, &dsd_qt::ImportedFilesModel::entriesChanged);
     const QStringList first{paths.at(0), paths.at(1), paths.at(2)};
     expect("take back: a file that will not go is reported", !model.takeBackAdopted(first));
+    expect("take back: no index save between files", !savedBetween);
     expect("take back: one change notice for the rows that went", counted.count() == 1 && entriesSpy.count() == 1);
     expect("take back: the two removable files and rows are gone",
            !QFile::exists(paths.at(0)) && !QFile::exists(paths.at(1)) && model.rowForPath(paths.at(0)) < 0
