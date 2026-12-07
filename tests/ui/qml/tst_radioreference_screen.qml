@@ -806,18 +806,39 @@ Item {
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             tc.screen.toggleSite(0)
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]), "a saved site took a tap")
-            // A saved row is read, not operated: plain text to a screen reader and no Tab stop.
+            // A saved row is read, not operated: plain text to a screen reader, no Tab stop and no action. Qt offers
+            // Press and Toggle for any item with their handlers, whatever its role, so the saved row's node has none.
             var rows = []
             for (var row of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
-                rows.push(row.parent)
+                rows.push(row.parent.node)
             verify(rows.length === 2, "two site rows")
+            compare(rows[0].objectName, "radioReferenceSiteNode")
             compare(rows[0].Accessible.role, Accessible.StaticText)
             verify(!rows[0].activeFocusOnTab, "a saved row is a Tab stop")
             compare(rows[1].Accessible.role, Accessible.CheckBox)
-            // Behind the review sheet it is no node a screen reader can focus.
+            var saved = testContext.accessibleNode(rows[0])
+            verify(saved.inTree, "the saved row is not in the tree")
+            compare(saved.name, "Alpha")
+            verify(saved.description.indexOf("Saved · ") >= 0, "the saved row does not say so: " + saved.description)
+            verify(saved.actions.indexOf("Press") < 0 && saved.actions.indexOf("Toggle") < 0,
+                   "the saved row offers " + saved.actions)
+            // Behind the review sheet it is no node a screen reader can reach or focus.
             var review = openReview()
             compare(rows[0].Accessible.role, Accessible.Pane)
+            var covered = testContext.accessibleNode(rows[0])
+            verify(!covered.inTree, "the covered saved row is in the tree")
+            compare(covered.name, "")
+            compare(covered.description, "")
+            verify(covered.actions.indexOf(testContext.setFocusAction) < 0, "the covered saved row offers " + covered.actions)
             closeReview(review)
+            var back = testContext.accessibleNode(rows[0])
+            verify(back.inTree && back.name === "Alpha" && back.description.indexOf("Saved · ") >= 0,
+                   "the saved row did not come back")
+            // The selectable row still toggles once the sheet is gone.
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"), "the selectable row offers no Toggle")
+            compare(tc.screen.selectedSites.length, 0, "Toggle did not untick the site")
+            verify(testContext.accessibleDoAction(rows[1], "Toggle"))
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             findChild(tc.screen, "radioReferenceSelectAll").clicked()
             compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([1]))
             compare(tc.screen.eachSite, true, "Add sites saves one system per site even for one")
@@ -825,6 +846,41 @@ Item {
             verify(!findChild(tc.screen, "radioReferenceSourcePanel").visible, "Add sites showed the search")
             verify(!findChild(tc.screen, "radioReferenceBackToResults").visible, "Add sites offered All systems")
             compare(findChild(tc.screen, "radioReferenceImportButton").text, "Review · 1 new sites")
+        }
+
+        // Add sites: a site whose RadioReference id another listed site shares is
+        // neither Saved nor offered, saved id or not. It reads like a saved row,
+        // with its reason, and takes no tick, Select all or count.
+        function test_add_sites_shows_a_shared_id_apart() {
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "idShared": true, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 101, "idShared": true, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" },
+                                              { "siteNumber": 3, "siteId": 103, "descr": "Charlie", "freqCount": 2, "controlFreqMhz": "853.5", "simulcast": false, "freqMhz": "853.5", "colorCode": "" },
+                                              { "siteNumber": 4, "siteId": 104, "descr": "Delta", "freqCount": 2, "controlFreqMhz": "854.5", "simulcast": false, "freqMhz": "854.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            verify(!tc.screen.siteSaved(0) && !tc.screen.siteSaved(1), "a shared id was marked saved")
+            verify(tc.screen.siteShared(0) && tc.screen.siteShared(1))
+            compare(tc.screen.eligibleSites, 2)
+            var rows = []
+            for (var divider of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                rows.push(divider.parent.node)
+            compare(rows.length, 4)
+            for (var i = 0; i < 2; i++) {
+                var node = testContext.accessibleNode(rows[i])
+                compare(rows[i].Accessible.role, Accessible.StaticText)
+                verify(!rows[i].activeFocusOnTab, "a shared row is a Tab stop")
+                verify(node.description.indexOf("Cannot be told apart · ") >= 0, "the reason is not given: " + node.description)
+                verify(node.actions.indexOf("Press") < 0 && node.actions.indexOf("Toggle") < 0, "a shared row offers " + node.actions)
+            }
+            tc.screen.toggleSite(1)
+            compare(tc.screen.selectedSites.length, 0, "a shared site took a tap")
+            findChild(tc.screen, "radioReferenceSelectAll").clicked()
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([2, 3]))
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "2 new sites selected. They use Test System's receiver and settings.")
         }
 
         // #962 Add sites: the one site not on the card is ticked as the system loads.
@@ -841,7 +897,7 @@ Item {
             // A client that toggles a check box rather than pressing it unticks it too.
             var rows = []
             for (var divider of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
-                rows.push(divider.parent)
+                rows.push(divider.parent.node)
             verify(testContext.accessibleDoAction(rows[1], "Toggle"), "the row offers no Toggle")
             compare(tc.screen.selectedSites.length, 0, "Toggle did not untick the site")
             verify(testContext.accessibleDoAction(rows[1], "Toggle"))

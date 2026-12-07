@@ -737,8 +737,9 @@ Item {
             var siteRow = null;
             (function walk(node) {
                 for (var child of node.children) {
-                    // A site not chosen yet: choosing the chosen one again changes nothing.
-                    if (!siteRow && child.chosen === false && child.modelData !== undefined && child.modelData.site !== undefined)
+                    // A site not chosen yet (choosing the chosen one again changes nothing), by the node that takes
+                    // the keyboard.
+                    if (!siteRow && child.objectName === "radioReferenceSiteNode" && child.row.chosen === false)
                         siteRow = child;
                     else
                         walk(child);
@@ -805,15 +806,7 @@ Item {
             tryVerify(function () {
                 return screen.systemLoaded;
             });
-            var siteRow = null;
-            (function walk(node) {
-                for (var child of node.children) {
-                    if (!siteRow && child.modelData !== undefined && child.modelData.site !== undefined)
-                        siteRow = child;
-                    else
-                        walk(child);
-                }
-            })(screen);
+            var siteRow = item(screen, "radioReferenceSiteNode");
             verify(siteRow !== null, "a site row exists");
             holdsTabStopWhileBusy("Site row", siteRow, screen);
         }

@@ -27637,8 +27637,10 @@ gate as well (Call details' reason, the key sheet's Apply note). Test: `tst_read
 nothing), and it also makes a root with no accessible properties a bare node (`Client`, nameless, no actions). So a
 delegate that is a control keeps its accessible node on a child that fills it, never on the root, and gates that
 child itself (`Accessible.ignored`, name, description and focusable from `Navigation.allows()` and `visible`), as
-`plexComboRow` does: `CallRow`, the Map List's rows, Imports' file cards and the file browser's entries, each with a
-`node` property naming that child. The row's text sits inside the node (what a screen reader reaches is the text's
+`plexComboRow` does: `CallRow`, the Map List's rows, Imports' file cards, the file browser's entries and
+RadioReference's site rows, each with a `node` property naming that child. A site row's `Loader` makes only the node
+that applies (`radioReferenceSiteNode`): a site to pick (check box or radio button, Press and Toggle) or a site Add
+sites does not offer (static text, a `Pane` while unreachable), which has no action handler and no Tab stop. The row's text sits inside the node (what a screen reader reaches is the text's
 own ancestor chain), the node is sized by binding to the row, not anchored (anchored, a list that put a reader's place
 back measured new rows before their text and landed a row off), and the root gates its own flag as well, so a cover
 with no re-layout leaves nothing of it. The keyboard lands on the node too: it is the row's Tab stop and carries the

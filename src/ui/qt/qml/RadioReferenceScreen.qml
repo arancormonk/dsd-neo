@@ -1513,8 +1513,6 @@ Item {
 
                         Item {
                             id: siteRow
-                            // Issue #902: its reach for the keyboard (PressGate).
-                            readonly property bool inReach: Navigation.allows(siteRow) && siteRow.visible
 
                             required property var modelData
 
@@ -1524,108 +1522,193 @@ Item {
                             // Add sites: its id names another site too, so not offered either.
                             readonly property bool shared: screen.siteShared(siteRow.modelData.index)
                             readonly property bool unavailable: saved || shared
+                            readonly property bool navigationAllowed: Navigation.allows(siteRow)
+                            // The row's accessible node and keyboard stop: a site to pick, or a
+                            // site Add sites does not offer. Only the one that applies exists, so
+                            // a row that takes no pick carries no press or toggle action, which Qt
+                            // offers for any item with the handler whatever its role.
+                            readonly property Item node: siteNode.item
 
                             width: sitesColumn.width
-                            height: Math.max(Theme.minimumTouchSize, siteLabels.implicitHeight + 24)
-                            // A site already on the card (#962) is read, not operated: no Tab stop.
-                            activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy && !unavailable) || activeFocus
-                            Accessible.role: unavailable ? (!navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText) : screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
-                            Accessible.name: !navigationAllowed || !visible ? "" : modelData.site.descr
-                            Accessible.focusable: navigationAllowed && visible
-                            // The site's lines as shown (issue #782): its number and its frequencies.
-                            Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(siteLabels)
-                            readonly property bool navigationAllowed: Navigation.allows(siteRow)
+                            height: Math.max(Theme.minimumTouchSize, (siteNode.item ? siteNode.item.linesHeight : 0) + 24)
+                            // The root gates itself too, as CallRow does: covered, nothing of it is in the tree.
                             Accessible.ignored: !navigationAllowed || !visible
-                            Accessible.checkable: !unavailable
-                            Accessible.checked: chosen
-                            Accessible.onPressAction: choose()
-                            // A client that toggles a check box instead of pressing it.
-                            Accessible.onToggleAction: choose()
+                            // A focus given to the row is passed on to its node.
+                            onActiveFocusChanged: {
+                                if (activeFocus && siteRow.node)
+                                    siteRow.node.forceActiveFocus();
+                            }
                             function choose() {
                                 if (!radioReference.busy && !siteRow.unavailable && Navigation.allows(siteRow) && siteRow.visible)
                                     screen.toggleSite(modelData.index);
                             }
-                            Keys.onPressed: function (event) {
-                                if (Navigation.activationPress(event, Window.activeFocusItem))
-                                    choose();
-                            }
-                            Keys.onReleased: function (event) {
-                                Navigation.activationRelease(event);
-                            }
-                            FocusFrame {}
-                            Column {
-                                id: siteLabels
-                                anchors.left: parent.left
-                                anchors.right: siteMark.left
-                                anchors.leftMargin: Theme.cardPadding
-                                anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 3
 
-                                Text {
-                                    width: parent.width
-                                    // A conventional repeater has no meaningful
-                                    // site number — the value is a DMR-ID-like
-                                    // identifier — so it is named, not numbered.
-                                    text: radioReference.conventional ? siteRow.modelData.site.descr : Util.fill(qsTr("Site %1 · %2"), [siteRow.modelData.site.siteNumber, siteRow.modelData.site.descr])
-                                    // RadioReference's own words, this line and the next.
-                                    textFormat: Text.PlainText
-                                    font.family: Theme.sans
-                                    font.pixelSize: Theme.fontSize(15)
-                                    font.weight: Font.DemiBold
-                                    color: siteRow.unavailable ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
-                                    wrapMode: Text.Wrap
-                                }
+                            // Sized by binding to the row, not anchored.
+                            Loader {
+                                id: siteNode
+                                width: siteRow.width
+                                height: siteRow.height
+                                sourceComponent: siteRow.unavailable ? unavailableSiteNode : selectableSiteNode
+                            }
 
-                                Text {
-                                    width: parent.width
-                                    // The colour code is shown to help pick a
-                                    // repeater and goes into no file: dsd_opts
-                                    // has no field for it, because DMR reads it
-                                    // off air.
-                                    text: {
-                                        var site = siteRow.modelData.site;
-                                        if (radioReference.conventional) {
-                                            var parts = [];
-                                            if (site.freqMhz.length > 0)
-                                                parts.push(site.freqMhz + " MHz");
-                                            if (site.colorCode.length > 0)
-                                                parts.push(qsTr("CC %1").arg(site.colorCode));
-                                            return parts.join(" · ");
-                                        }
-                                        var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
-                                        if (site.controlFreqMhz.length > 0)
-                                            line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
-                                        if (siteRow.saved)
-                                            line = qsTr("Saved") + " · " + line;
-                                        else if (siteRow.shared)
-                                            line = qsTr("Cannot be told apart") + " · " + line;
-                                        return line;
+                            // The site's lines, inside whichever node the row has.
+                            Component {
+                                id: siteLinesComponent
+
+                                Column {
+                                    spacing: 3
+
+                                    Text {
+                                        width: parent.width
+                                        // A conventional repeater has no meaningful
+                                        // site number — the value is a DMR-ID-like
+                                        // identifier — so it is named, not numbered.
+                                        text: radioReference.conventional ? siteRow.modelData.site.descr : Util.fill(qsTr("Site %1 · %2"), [siteRow.modelData.site.siteNumber, siteRow.modelData.site.descr])
+                                        // RadioReference's own words, this line and the next.
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.sans
+                                        font.pixelSize: Theme.fontSize(15)
+                                        font.weight: Font.DemiBold
+                                        color: siteRow.unavailable ? Theme.textSubdued : siteRow.chosen ? Theme.cyan : Theme.textPrimary
+                                        wrapMode: Text.Wrap
                                     }
-                                    textFormat: Text.PlainText
-                                    font.family: Theme.sans
-                                    font.pixelSize: Theme.fontSize(12)
-                                    color: Theme.textSubdued
-                                    wrapMode: Text.Wrap
+
+                                    Text {
+                                        width: parent.width
+                                        // The colour code is shown to help pick a
+                                        // repeater and goes into no file: dsd_opts
+                                        // has no field for it, because DMR reads it
+                                        // off air.
+                                        text: {
+                                            var site = siteRow.modelData.site;
+                                            if (radioReference.conventional) {
+                                                var parts = [];
+                                                if (site.freqMhz.length > 0)
+                                                    parts.push(site.freqMhz + " MHz");
+                                                if (site.colorCode.length > 0)
+                                                    parts.push(qsTr("CC %1").arg(site.colorCode));
+                                                return parts.join(" · ");
+                                            }
+                                            var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
+                                            if (site.controlFreqMhz.length > 0)
+                                                line += " · " + qsTr("control %1 MHz").arg(site.controlFreqMhz);
+                                            if (siteRow.saved)
+                                                line = qsTr("Saved") + " · " + line;
+                                            else if (siteRow.shared)
+                                                line = qsTr("Cannot be told apart") + " · " + line;
+                                            return line;
+                                        }
+                                        textFormat: Text.PlainText
+                                        font.family: Theme.sans
+                                        font.pixelSize: Theme.fontSize(12)
+                                        color: Theme.textSubdued
+                                        wrapMode: Text.Wrap
+                                    }
                                 }
                             }
 
-                            // A filled dot rather than a checkbox: this UI has no
-                            // checkbox component, and the chosen row's title
-                            // already turns cyan.
-                            Rectangle {
-                                id: siteMark
+                            // A site to pick: a check box, or a radio button under the wizard's Edit.
+                            Component {
+                                id: selectableSiteNode
 
-                                anchors.right: parent.right
-                                anchors.rightMargin: Theme.cardPadding
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 18
-                                height: 18
-                                visible: !siteRow.unavailable
-                                radius: screen.siteMultiSelect ? 3 : 9
-                                color: siteRow.chosen ? Theme.cyan : "transparent"
-                                border.width: 1
-                                border.color: siteRow.chosen ? Theme.cyan : Theme.controlBorder
+                                Item {
+                                    id: pickNode
+                                    objectName: "radioReferenceSiteNode"
+
+                                    // The row the node stands for (tests reach a row's state through it).
+                                    readonly property Item row: siteRow
+                                    readonly property real linesHeight: pickLines.item ? pickLines.item.implicitHeight : 0
+                                    readonly property bool navigationAllowed: Navigation.allows(pickNode)
+                                    // Issue #902: its reach for the keyboard (PressGate).
+                                    readonly property bool inReach: navigationAllowed && visible
+
+                                    activeFocusOnTab: (navigationAllowed && visible && !radioReference.busy) || activeFocus
+                                    Accessible.role: screen.siteMultiSelect ? Accessible.CheckBox : Accessible.RadioButton
+                                    Accessible.name: !navigationAllowed || !visible ? "" : siteRow.modelData.site.descr
+                                    Accessible.focusable: navigationAllowed && visible
+                                    // The site's lines as shown (issue #782): its number and its frequencies.
+                                    Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(pickLines.item)
+                                    Accessible.ignored: !navigationAllowed || !visible
+                                    Accessible.checkable: true
+                                    Accessible.checked: siteRow.chosen
+                                    Accessible.onPressAction: siteRow.choose()
+                                    // A client that toggles a check box instead of pressing it.
+                                    Accessible.onToggleAction: siteRow.choose()
+                                    Keys.onPressed: function (event) {
+                                        if (Navigation.activationPress(event, Window.activeFocusItem))
+                                            siteRow.choose();
+                                    }
+                                    Keys.onReleased: function (event) {
+                                        Navigation.activationRelease(event);
+                                    }
+                                    FocusFrame {}
+                                    Loader {
+                                        id: pickLines
+                                        anchors.left: parent.left
+                                        anchors.right: pickMark.left
+                                        anchors.leftMargin: Theme.cardPadding
+                                        anchors.rightMargin: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        sourceComponent: siteLinesComponent
+                                    }
+
+                                    // A filled dot rather than a checkbox: this UI has no
+                                    // checkbox component, and the chosen row's title
+                                    // already turns cyan.
+                                    Rectangle {
+                                        id: pickMark
+
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: Theme.cardPadding
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 18
+                                        height: 18
+                                        radius: screen.siteMultiSelect ? 3 : 9
+                                        color: siteRow.chosen ? Theme.cyan : "transparent"
+                                        border.width: 1
+                                        border.color: siteRow.chosen ? Theme.cyan : Theme.controlBorder
+                                    }
+
+                                    GatedTapHandler {
+                                        enabled: !radioReference.busy
+                                        onAllowedTap: siteRow.choose()
+                                    }
+                                }
+                            }
+
+                            // A site Add sites does not offer (on the card, or not told apart):
+                            // read, not operated. No action, no Tab stop, no mark.
+                            Component {
+                                id: unavailableSiteNode
+
+                                Item {
+                                    id: readNode
+                                    objectName: "radioReferenceSiteNode"
+
+                                    // The row the node stands for (tests reach a row's state through it).
+                                    readonly property Item row: siteRow
+                                    readonly property real linesHeight: readLines.item ? readLines.item.implicitHeight : 0
+                                    readonly property bool navigationAllowed: Navigation.allows(readNode)
+                                    readonly property bool inReach: navigationAllowed && visible
+
+                                    activeFocusOnTab: false
+                                    // Qt keeps a static text focusable with a SetFocus action: a Pane while unreachable.
+                                    Accessible.role: !navigationAllowed || !visible ? Accessible.Pane : Accessible.StaticText
+                                    Accessible.name: !navigationAllowed || !visible ? "" : siteRow.modelData.site.descr
+                                    Accessible.focusable: navigationAllowed && visible
+                                    Accessible.description: !navigationAllowed || !visible ? "" : Util.shownText(readLines.item)
+                                    Accessible.ignored: !navigationAllowed || !visible
+                                    Loader {
+                                        id: readLines
+                                        // The same width as a selectable row's lines, so the text wraps alike.
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: Theme.cardPadding
+                                        anchors.rightMargin: Theme.cardPadding + 18 + 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        sourceComponent: siteLinesComponent
+                                    }
+                                }
                             }
 
                             // Inset on both sides to the card's content: the
@@ -1642,11 +1725,6 @@ Item {
                                 anchors.rightMargin: Theme.cardPadding
                                 height: 1
                                 color: Theme.divider
-                            }
-
-                            GatedTapHandler {
-                                enabled: !radioReference.busy
-                                onAllowedTap: siteRow.choose()
                             }
                         }
                     }
