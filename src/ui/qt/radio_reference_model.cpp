@@ -2105,6 +2105,16 @@ RadioReferenceModel::refreshRow(int row) {
     /* The baseline before any request goes out: a write that lands after this (the decoder learning an alias while
      * the requests run) is a change the refresh must not overwrite. */
     const QVariantMap snapshot = m_importedFiles->refreshSnapshot(row);
+    /* A file that is missing or cannot be read whole has no identity to hold the refresh to, so the install would
+     * refuse it as changed after every request had gone out. Said now, with no request: the failure may pass, and
+     * removing the file would clear what saved systems and scan lists reference. */
+    const QVariantMap identity = snapshot.value(QStringLiteral("identity")).toMap();
+    if (identity.value(QStringLiteral("kind")).toInt() == 0
+        || identity.value(QStringLiteral("sha256")).toString().isEmpty()) {
+        setError(ConfigError, tr("This file could not be read, so it was not refreshed. Check that it is still there "
+                                 "and try again."));
+        return false;
+    }
     loadSystem(sid);
     if (m_systemPending == 0) {
         /* Nothing was queued; beginFetch() has already reported why. */

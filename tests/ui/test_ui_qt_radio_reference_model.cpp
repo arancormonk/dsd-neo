@@ -1713,6 +1713,37 @@ update_from_file(dsd_qt::ImportedFilesModel& library, const QString& path, const
     return answer;
 }
 
+/* A file that cannot be read has no identity to hold a refresh to, so it is refused before any request with a
+ * reason the user can act on, never "The file changed while it was refreshing" after four requests. Both kinds. */
+void
+test_refresh_of_an_unreadable_file_is_refused_at_once(void) {
+    QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
+    Harness h;
+    h.model.loadSystem(12244);
+    pump(h.model);
+    expect("unreadable: import ok", h.model
+                                        .performImport(h.model.buildImportPlan(QVariantList{0, 1}, QVariantMap()),
+                                                       QStringLiteral("Test System"), -1)
+                                        .value(QStringLiteral("ok"))
+                                        .toBool());
+    for (const QString& type : {QStringLiteral("chan"), QStringLiteral("group")}) {
+        const int row = row_of_type(h.library, type);
+        expect("unreadable: the row exists", row >= 0);
+        if (row < 0) {
+            continue;
+        }
+        const QString path = h.library.get(row).value(QStringLiteral("path")).toString();
+        expect("unreadable: the file is removed behind the library", QFile::remove(path));
+        const int calls = h.fake.calls;
+        expect("unreadable: the refresh is refused", !h.model.refreshRow(row));
+        expect_str("unreadable: and says why", h.model.errorText(),
+                   QStringLiteral("This file could not be read, so it was not refreshed. Check that it is still there "
+                                  "and try again."));
+        expect_int("unreadable: no request went out", h.fake.calls, calls);
+        expect("unreadable: nothing is pending", !h.model.busy());
+    }
+}
+
 /**
  * @brief A refresh installs nothing over a file that changed while it fetched.
  *
@@ -3008,6 +3039,7 @@ main(int argc, char** argv) {
     test_refresh_replaces_a_row_in_place();
     test_refresh_survives_a_row_removed_mid_flight();
     test_refresh_leaves_a_changed_file_alone();
+    test_refresh_of_an_unreadable_file_is_refused_at_once();
     test_site_numbers_are_ambiguous();
     test_refresh_uses_the_recorded_tower();
     test_refresh_keeps_a_group_list_when_no_id_is_usable();

@@ -743,6 +743,9 @@ browser reports that no imports were found there.
   removal and a new file under the same name, or the running session saving a talkgroup change into it)
   is left as it is: "The file changed while it was refreshing, so it was left as it is." Refresh it again
   to take RadioReference's copy. The terminal UI's refresh does not check this.
+- In the app, a file that is missing or cannot be read is not refreshed, and nothing is fetched: "This file could
+  not be read, so it was not refreshed. Check that it is still there and try again." The library row and what
+  references it stay as they are, since the problem may pass.
 - A refreshed file is pushed into a running session only when that session is actually using it.
   The terminal and the app send the session a reload naming the refreshed file, and the decoder
   decides when it applies it: it reloads the file only if it is the channel map or group list in use
