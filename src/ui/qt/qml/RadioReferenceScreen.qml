@@ -459,18 +459,26 @@ Item {
         return site !== undefined && site.idShared !== true && screen.savedIdSet[site.siteId] === true;
     }
 
-    // Add sites: a site whose RadioReference id another listed site shares
-    // cannot be told apart from it, saved or not, so it is not offered.
+    // A site whose RadioReference id another listed site shares cannot be
+    // told apart from it, saved or not: no import takes it, so it is not
+    // offered.
     function siteShared(index) {
-        if (!screen.addMode)
-            return false;
         var site = radioReference.sites[index];
         return site !== undefined && site.idShared === true;
     }
 
-    // Add sites: a site that takes no tick, Select all or count.
+    // Add sites: a site RadioReference gives no id (0) cannot join the card,
+    // so it is not offered there. An ordinary import still takes one.
+    function siteNoId(index) {
+        if (!screen.addMode)
+            return false;
+        var site = radioReference.sites[index];
+        return site !== undefined && !(site.siteId > 0);
+    }
+
+    // A site that takes no tick, Select all or count.
     function siteUnavailable(index) {
-        return screen.siteSaved(index) || screen.siteShared(index);
+        return screen.siteSaved(index) || screen.siteShared(index) || screen.siteNoId(index);
     }
 
     // A tap adds or removes a site, or a repeater; under the wizard's Edit a
@@ -1525,9 +1533,11 @@ Item {
                             readonly property bool chosen: screen.siteSelected(siteRow.modelData.index)
                             // Add sites (#962): already on the card, so not offered.
                             readonly property bool saved: screen.siteSaved(siteRow.modelData.index)
-                            // Add sites: its id names another site too, so not offered either.
+                            // Its id names another site too, so no import takes it.
                             readonly property bool shared: screen.siteShared(siteRow.modelData.index)
-                            readonly property bool unavailable: saved || shared
+                            // Add sites: no RadioReference id, so it cannot join the card.
+                            readonly property bool noId: screen.siteNoId(siteRow.modelData.index)
+                            readonly property bool unavailable: saved || shared || noId
                             readonly property bool navigationAllowed: Navigation.allows(siteRow)
                             // The row's accessible node and keyboard stop: a site to pick, or a
                             // site Add sites does not offer. Only the one that applies exists, so
@@ -1593,6 +1603,8 @@ Item {
                                                     parts.push(site.freqMhz + " MHz");
                                                 if (site.colorCode.length > 0)
                                                     parts.push(qsTr("CC %1").arg(site.colorCode));
+                                                if (siteRow.shared)
+                                                    parts.unshift(qsTr("Cannot be told apart"));
                                                 return parts.join(" · ");
                                             }
                                             var line = site.freqCount === 1 ? qsTr("1 frequency") : qsTr("%1 frequencies").arg(site.freqCount);
@@ -1602,6 +1614,8 @@ Item {
                                                 line = qsTr("Saved") + " · " + line;
                                             else if (siteRow.shared)
                                                 line = qsTr("Cannot be told apart") + " · " + line;
+                                            else if (siteRow.noId)
+                                                line = qsTr("No RadioReference ID") + " · " + line;
                                             return line;
                                         }
                                         textFormat: Text.PlainText

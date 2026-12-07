@@ -883,6 +883,69 @@ Item {
             compare(findChild(tc.screen, "radioReferenceSiteCount").text, "2 new sites selected. They use Test System's receiver and settings.")
         }
 
+        // A site whose RadioReference id another site shares cannot be imported
+        // in any mode, so the ordinary picker does not offer it either, and says
+        // why on a conventional row too. Under Add sites a site RadioReference
+        // gives no id (0) cannot join the card: it is not offered, not ticked as
+        // the lone site left, and says why; an ordinary import still takes it.
+        function test_sites_that_cannot_be_imported_are_not_offered() {
+            var sites = [
+                        { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                        { "siteNumber": 2, "siteId": 102, "idShared": true, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "1" },
+                        { "siteNumber": 3, "siteId": 102, "idShared": true, "descr": "Charlie", "freqCount": 2, "controlFreqMhz": "853.5", "simulcast": false, "freqMhz": "853.5", "colorCode": "1" },
+                        { "siteNumber": 4, "siteId": 0, "descr": "Delta", "freqCount": 2, "controlFreqMhz": "854.5", "simulcast": false, "freqMhz": "854.5", "colorCode": "" },
+                        { "siteNumber": 5, "siteId": 105, "descr": "Echo", "freqCount": 2, "controlFreqMhz": "855.5", "simulcast": false, "freqMhz": "855.5", "colorCode": "" }
+                    ]
+            var rowsNow = function () {
+                var rows = []
+                for (var divider of findChildrenNamed(tc.screen, "radioReferenceSiteDivider"))
+                    rows.push(divider.parent.node)
+                return rows
+            }
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
+            testContext.setRadioReference("sites", sites)
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(tc.screen.eligibleSites, 1)
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([4]), "the one site Add sites can take was not ticked")
+            var rows = rowsNow()
+            compare(rows.length, 5)
+            var noId = testContext.accessibleNode(rows[3])
+            compare(rows[3].Accessible.role, Accessible.StaticText)
+            verify(noId.description.indexOf("No RadioReference ID · ") >= 0, "the reason is not given: " + noId.description)
+            verify(noId.actions.indexOf("Toggle") < 0, "an id-less row offers " + noId.actions)
+            tc.screen.toggleSite(3)
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([4]), "an id-less site took a tap")
+            findChild(tc.screen, "radioReferenceSelectAll").clicked()
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([4]))
+
+            // An ordinary import: the twins are not offered, the id-less site is.
+            tc.screen.addTarget = null
+            tc.screen.selectedSites = []
+            rows = rowsNow()
+            for (var i = 1; i <= 2; i++) {
+                var twin = testContext.accessibleNode(rows[i])
+                compare(rows[i].Accessible.role, Accessible.StaticText)
+                verify(twin.description.indexOf("Cannot be told apart · ") >= 0, "the reason is not given: " + twin.description)
+            }
+            tc.screen.toggleSite(1)
+            compare(tc.screen.selectedSites.length, 0, "a shared site took a tap")
+            compare(rows[3].Accessible.role, Accessible.CheckBox)
+            tc.screen.toggleSite(3)
+            compare(JSON.stringify(tc.screen.selectedSites), JSON.stringify([3]), "an ordinary import refused an id-less site")
+
+            // A conventional list says why too.
+            tc.screen.selectedSites = []
+            testContext.setRadioReference("conventional", true)
+            testContext.setRadioReference("trunked", false)
+            rows = rowsNow()
+            var repeater = testContext.accessibleNode(rows[1])
+            verify(repeater.description.indexOf("Cannot be told apart · 852.5 MHz") >= 0, "the repeater's reason is not given: " + repeater.description)
+            tc.screen.toggleSite(1)
+            compare(tc.screen.selectedSites.length, 0, "a shared repeater took a tap")
+        }
+
         // Leaving Add sites (its card set to null, as a new visit does) reads no
         // field of the card that is gone: the lines that name it follow the card
         // itself, not the add mode bound to it, which can lag behind it.
