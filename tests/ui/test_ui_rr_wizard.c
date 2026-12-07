@@ -3065,7 +3065,7 @@ test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
     for (size_t i = 0; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
         static ref_case rc;
         dsd_rr_provenance prov;
-        ref_prov(&prov, "chan", 9340, k_ids[i], 1);
+        ref_prov(&prov, "chan", 900200, k_ids[i], 1);
         if (!ref_case_open(&rc, "id-less chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
             return;
         }
@@ -3111,7 +3111,7 @@ static void
 test_refresh_refuses_a_channel_map_past_the_matcher(void) {
     static ref_case rc;
     dsd_rr_provenance prov;
-    ref_prov(&prov, "chan", 9340, "", 1);
+    ref_prov(&prov, "chan", 900200, "", 1);
     size_t len = 0;
     /* One more than the matcher's 341 (RR_REFRESH_MAX_SITE_IDS); four-digit ids keep the list inside the sidecar. */
     for (int i = 0; i < 342 && len + 8U < sizeof(prov.site_ids); i++) {
