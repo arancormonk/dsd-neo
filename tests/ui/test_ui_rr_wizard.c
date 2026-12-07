@@ -1853,25 +1853,47 @@ test_import_stem_names_the_site(void) {
     expect("an empty system still yields a stem", strcmp(stem, "radioreference") == 0);
 }
 
+/* The value of the @p nth (0-based) "</siteId>" element in @p body: where it starts, and its length in *len. */
+static char*
+nth_site_id(char* body, int nth, size_t* len) {
+    char* end = body;
+    for (int i = 0; i <= nth; i++) {
+        end = strstr(i == 0 ? end : end + 1, "</siteId>");
+        if (end == NULL) {
+            return NULL;
+        }
+    }
+    char* start = end;
+    while (start > body && start[-1] != '>') {
+        start--;
+    }
+    *len = (size_t)(end - start);
+    return start;
+}
+
 /*
- * A fixture's sites body with the first site whose id is @p from renumbered to @p to, so two records share @p to.
- * The ids must be the same length: the replacement is made in place.
+ * A fixture's sites body with its site @p renumber (0-based, in document order) given site @p keep's id, read from
+ * the fixture, so two records share it; the shared id goes to @p shared. The two ids must be the same length: the
+ * replacement is made in place.
  */
 static char*
-sites_with_shared_id(const char* leaf, const char* from, const char* to) {
+sites_with_shared_id(const char* leaf, int keep, int renumber, char* shared, size_t shared_size) {
     char* body = NULL;
     size_t len = 0;
-    char needle[32];
-    if (strlen(from) != strlen(to) || read_fixture(leaf, &body, &len) != 0) {
+    size_t keep_len = 0;
+    size_t renumber_len = 0;
+    if (read_fixture(leaf, &body, &len) != 0) {
         return NULL;
     }
-    (void)DSD_SNPRINTF(needle, sizeof(needle), ">%s</siteId>", from);
-    char* at = strstr(body, needle);
-    if (at == NULL) {
+    const char* kept = nth_site_id(body, keep, &keep_len);
+    char* renumbered = nth_site_id(body, renumber, &renumber_len);
+    if (kept == NULL || renumbered == NULL || keep_len != renumber_len || keep_len == 0U || keep_len >= shared_size) {
         free(body);
         return NULL;
     }
-    DSD_MEMCPY(at + 1, to, strlen(to));
+    DSD_MEMCPY(renumbered, kept, keep_len);
+    DSD_MEMCPY(shared, kept, keep_len);
+    shared[keep_len] = '\0';
     return body;
 }
 
@@ -1884,7 +1906,8 @@ test_import_refuses_a_shared_site_id(void) {
     static wiz_case c;
     char scratch[DSD_TEST_PATH_MAX];
     static const char k_reason[] = "RadioReference lists another site with this site's id, so it cannot be told apart.";
-    char* sites = sites_with_shared_id("trs_sites_p25.xml", "23581", "16863");
+    char shared[16];
+    char* sites = sites_with_shared_id("trs_sites_p25.xml", 0, 1, shared, sizeof(shared));
     expect("shared id: the sites body is built", sites != NULL);
     if (sites == NULL || dsd_test_mkdtemp(scratch, sizeof(scratch), "dsdneo_rr_twin") == NULL) {
         free(sites);
@@ -3468,8 +3491,16 @@ static void
 test_refresh_refuses_a_channel_map_whose_id_is_now_shared(void) {
     static ref_case rc;
     dsd_rr_provenance prov;
-    ref_prov(&prov, "chan", 9340, "36085,36087", 1);
-    char* sites = sites_with_shared_id("trs_sites_dmr_conv.xml", "32979", "36085");
+    // The map was built from the fixture's third and first repeaters; the second now takes the third's id.
+    char shared[16];
+    char* sites = sites_with_shared_id("trs_sites_dmr_conv.xml", 2, 1, shared, sizeof(shared));
+    size_t first_len = 0;
+    const char* first = sites != NULL ? nth_site_id(sites, 0, &first_len) : NULL;
+    char recorded[40] = "";
+    if (first != NULL) {
+        (void)DSD_SNPRINTF(recorded, sizeof(recorded), "%s,%.*s", shared, (int)first_len, first);
+    }
+    ref_prov(&prov, "chan", 9340, recorded, 1);
     expect("shared chan: the sites body is built", sites != NULL);
     if (sites == NULL || !ref_case_open(&rc, "test chan.csv", k_b1_want, strlen(k_b1_want), &prov)) {
         free(sites);
@@ -3506,9 +3537,10 @@ static void
 test_refresh_keeps_a_group_list_whose_id_is_now_shared(void) {
     static ref_case rc;
     dsd_rr_provenance prov;
-    ref_prov(&prov, "group", 6673, "16863", 1);
+    char shared[16];
+    char* sites = sites_with_shared_id("trs_sites_p25.xml", 0, 1, shared, sizeof(shared));
+    ref_prov(&prov, "group", 6673, sites != NULL ? shared : "", 1);
     (void)DSD_SNPRINTF(prov.site_label, sizeof(prov.site_label), "%s", "Stored label");
-    char* sites = sites_with_shared_id("trs_sites_p25.xml", "23581", "16863");
     expect("shared group: the sites body is built", sites != NULL);
     if (sites == NULL
         || !ref_case_open(&rc, "test group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
