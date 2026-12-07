@@ -56,6 +56,12 @@ Item {
     // reuseName}; Main fills it (openForAddSites()).
     property var addTarget: null
     readonly property bool addMode: addTarget !== null
+    // A field of the Add sites card, "" without one. Read from the card itself
+    // wherever a binding shows it: addMode, bound to the card, can still read
+    // true while a binding runs on the card set to null.
+    function cardField(key) {
+        return screen.addTarget !== null ? screen.addTarget[key] : "";
+    }
     // The card's saved site ids as a set, built once per target: hundreds of
     // rows and every plan rebuild ask it (#962).
     property var savedIdSet: ({})
@@ -335,7 +341,7 @@ Item {
         }).join("\n");
         var text = screen.systemName() + "\n" + screen.typeDescr + "\n" + qsTr("%1 sites:").arg(screen.planField("siteCount", 0)) + "\n" + sites + "\n\n";
         if (screen.planField("groupReused", false))
-            text += qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+            text += qsTr("Talkgroups: the list %1 uses").arg(screen.cardField("reuseName"));
         else
             text += screen.encryptionPolicies[screen.encryptionPolicy - 1] + (screen.encryptionPolicy === 1 ? qsTr("\nCalls follow listening policy and available keys.") : qsTr("\nExcluded talkgroups cannot play even their unencrypted calls."));
         if (screen.isP25)
@@ -343,7 +349,7 @@ Item {
         if (screen.isTetra)
             text += "\n\n" + screen.tetraNote;
         text += "\n\n" + screen.batchFilesText(true);
-        return text + "\n\n" + (screen.addMode ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.addTarget.title) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
+        return text + "\n\n" + (screen.addTarget !== null ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.cardField("title")) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
     }
 
     // The files a batch writes, counted apart: one channel map per site that
@@ -360,7 +366,7 @@ Item {
         var text = files.length > 0 ? qsTr("Generates: %1").arg(files.join(" · ")) : qsTr("No files are generated.");
         // A reused list is no file this import writes.
         if (screen.planField("groupReused", false) && inReview !== true)
-            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.addTarget.reuseName);
+            text += "\n" + qsTr("Talkgroups: the list %1 uses").arg(screen.cardField("reuseName"));
         return text;
     }
 
@@ -557,12 +563,12 @@ Item {
     // The line under Select all / Clear.
     function selectionText() {
         var count = screen.selectedSites.length;
-        if (screen.addMode) {
+        if (screen.addTarget !== null) {
             if (screen.eligibleSites === 0)
                 return screen.everySiteSaved() ? qsTr("Every site RadioReference lists for this system is saved.") : qsTr("No other site RadioReference lists for this system can be added.");
             if (count === 0)
-                return qsTr("Select the sites to add to %1.").arg(screen.addTarget.title);
-            return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.addTarget.title);
+                return qsTr("Select the sites to add to %1.").arg(screen.cardField("title"));
+            return (count === 1 ? qsTr("1 new site selected.") : qsTr("%1 new sites selected.").arg(count)) + " " + qsTr("They use %1's receiver and settings.").arg(screen.cardField("title"));
         }
         if (count <= 1)
             return qsTr("Select one site, or several to save each as its own system on one card.");
@@ -1758,7 +1764,7 @@ Item {
                     DisclosureRow {
                         objectName: "radioReferencePartialEncRow"
                         // Add sites that reuses the card's list (#962) generates none.
-                        visible: !(screen.addMode && screen.addTarget.reuseGroupPath.length > 0)
+                        visible: screen.cardField("reuseGroupPath").length === 0
                         title: screen.encryptionPolicies[screen.encryptionPolicy - 1]
                         subtitle: screen.encryptionPolicy === 1 ? qsTr("Individual calls follow your listening policy and available decryption keys.") : qsTr("Exclude these talkgroups entirely, including their unencrypted calls. Adding keys will not unblock them.")
                         showDivider: screen.isP25 || screen.isEdacs

@@ -883,6 +883,25 @@ Item {
             compare(findChild(tc.screen, "radioReferenceSiteCount").text, "2 new sites selected. They use Test System's receiver and settings.")
         }
 
+        // Leaving Add sites (its card set to null, as a new visit does) reads no
+        // field of the card that is gone: the lines that name it follow the card
+        // itself, not the add mode bound to it, which can lag behind it.
+        function test_add_sites_left_reads_no_card() {
+            failOnWarning(/TypeError/)
+            tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "/lists/shared.csv", reuseName: "Test System"}
+            testContext.setRadioReference("sites", [
+                                              { "siteNumber": 1, "siteId": 101, "descr": "Alpha", "freqCount": 2, "controlFreqMhz": "851.0125", "simulcast": false, "freqMhz": "851.0125", "colorCode": "" },
+                                              { "siteNumber": 2, "siteId": 102, "descr": "Bravo", "freqCount": 2, "controlFreqMhz": "852.5", "simulcast": false, "freqMhz": "852.5", "colorCode": "" },
+                                              { "siteNumber": 3, "siteId": 103, "descr": "Charlie", "freqCount": 2, "controlFreqMhz": "853.5", "simulcast": false, "freqMhz": "853.5", "colorCode": "" }
+                                          ])
+            testContext.setRadioReference("credentialsReady", true)
+            testContext.setRadioReference("systemDetails", { "sid": 6673, "name": "Test System", "typeDescr": "Project 25", "flavorDescr": "Phase II" })
+            tryVerify(function () { return tc.screen.systemLoaded })
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "Select the sites to add to Test System.")
+            tc.screen.addTarget = null
+            compare(findChild(tc.screen, "radioReferenceSiteCount").text, "Select one site, or several to save each as its own system on one card.")
+        }
+
         // #962 Add sites: the one site not on the card is ticked as the system loads.
         function test_add_sites_ticks_the_lone_unsaved_site() {
             tc.screen.addTarget = {leadUid: "lead", rrSid: 6673, groupKey: "6673|usb", title: "Test System", savedSiteIds: [101], reuseGroupPath: "", reuseName: ""}
