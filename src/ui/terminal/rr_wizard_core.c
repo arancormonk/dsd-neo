@@ -234,6 +234,9 @@ typedef struct {
     int partial_enc_as_de;
     int site_ids[RR_REFRESH_MAX_SITE_IDS];
     size_t site_id_count;
+    /* The sidecar records more sites than site_ids holds (an id-less one, or past the cap): the matcher cannot vouch
+     * for the whole list, so a regenerated label must not replace the stored one. */
+    int ids_partial;
     /* Filled by the regeneration, which is where the plan builder resolves it;
      * copied into the sidecar so a file imported before the label existed stops
      * showing a blank site column. */
@@ -1341,9 +1344,10 @@ rr_refresh_match_sites(const dsd_rr_site_list* sites, const int* ids, size_t id_
  * second, near-duplicate generation path, and a refresh happens once per user
  * action rather than once per frame.
  *
- * A site id another site now shares (@p shared) leaves the site label empty, so
- * the sidecar keeps the one it has rather than naming a record the id cannot
- * tell apart from its twin. Only a talkgroup list gets this far with one.
+ * A site id another site now shares, or a recorded list the matcher could not
+ * read whole (@p shared), leaves the site label empty, so the sidecar keeps the
+ * one it has rather than naming sites the match cannot vouch for. Only a
+ * talkgroup list gets this far with either.
  *
  * @return 0 with a heap copy in *out_text, -1 when the plan could not be built,
  *         -2 when the kind's text is absent or empty, -3 when RadioReference
@@ -1527,7 +1531,8 @@ rr_refresh_complete(RrWizardCore* w) {
         return;
     }
 
-    const int gen_rc = rr_refresh_regenerate(w, selected, selected_count, is_chan, shared > 0U, &text, &len);
+    const int gen_rc = rr_refresh_regenerate(w, selected, selected_count, is_chan,
+                                             shared > 0U || w->refresh.ids_partial != 0, &text, &len);
     if (gen_rc == -1) {
         rr_refresh_fail(w, "The refreshed data could not be turned into a file.");
         return;
@@ -2944,6 +2949,11 @@ rr_refresh_record(RrWizardCore* w, const char* csv_path, const dsd_rr_provenance
     DSD_STRNCPY(w->refresh.kind, prov->kind, sizeof w->refresh.kind - 1U);
     w->refresh.sid = prov->sid;
     w->refresh.partial_enc_as_de = prov->partial_enc_as_de;
+    size_t fields = (prov->site_ids[0] != '\0') ? 1U : 0U;
+    for (const char* c = prov->site_ids; *c != '\0'; c++) {
+        fields += (*c == ',') ? 1U : 0U;
+    }
+    w->refresh.ids_partial = (id_count < fields) ? 1 : 0;
     w->refresh.site_id_count = id_count;
     for (size_t i = 0; i < id_count; i++) {
         w->refresh.site_ids[i] = ids[i];

@@ -696,15 +696,11 @@ dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int site_db_id
     return n;
 }
 
-int
-dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+/* dsd_rr_site_ids_complete()'s walk over @p site_ids, each id kept in @p seen to refuse a repeat: a list naming one
+   site twice (written when two records shared an id) cannot be matched back to two sites. */
+static int
+rr_site_ids_walk(const char* site_ids, int* seen, size_t* count) {
     size_t n = 0;
-    if (count != NULL) {
-        *count = 0;
-    }
-    if (site_ids == NULL || site_ids[0] == '\0') {
-        return 0;
-    }
     for (const char* field = site_ids;;) {
         const char* comma = strchr(field, ',');
         const size_t len = (comma != NULL) ? (size_t)(comma - field) : strlen(field);
@@ -719,16 +715,42 @@ dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
         if (strspn(digits, "0123456789") != len || dsd_parse_int_strict(digits, 10, 1, INT_MAX, &value) != 0) {
             return 0;
         }
+        for (size_t k = 0; k < n; k++) {
+            if (seen[k] == value) {
+                return 0;
+            }
+        }
+        seen[n] = value;
         n++;
         if (comma == NULL) {
             break;
         }
         field = comma + 1;
     }
+    *count = n;
+    return 1;
+}
+
+int
+dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+    size_t n = 0;
     if (count != NULL) {
+        *count = 0;
+    }
+    if (site_ids == NULL || site_ids[0] == '\0') {
+        return 0;
+    }
+    /* Every field holds at least one digit and a comma, so this bounds the ids the list can hold. */
+    int* seen = (int*)calloc(strlen(site_ids) / 2U + 1U, sizeof(*seen));
+    if (seen == NULL) {
+        return 0;
+    }
+    const int complete = rr_site_ids_walk(site_ids, seen, &n);
+    free(seen);
+    if (complete && count != NULL) {
         *count = n;
     }
-    return 1;
+    return complete;
 }
 
 void

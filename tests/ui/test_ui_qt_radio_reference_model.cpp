@@ -65,6 +65,7 @@
 #include "app_prefs.h"
 #include "decoder_host.h"
 #include "imported_files_model.h"
+#include "json_store.h"
 #include "key_gate.h"
 #include "location_requests.h"
 #include "qml_gc_policy.h"
@@ -1072,6 +1073,37 @@ test_site_id_zero_is_never_looked_up() {
         "which says why", conv.model.errorText(),
         QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
     expect_int("before any request", conv.fake.calls, before);
+
+    // A damaged index whose list holds a NUL ("<id>\\u0000,900009") is no complete list: the C check would stop at the
+    // NUL and pass the first id alone.
+    const QString store = dsd_qt::json_store_path(QStringLiteral("imported_files.json"));
+    QByteArray index;
+    {
+        QFile file(store);
+        expect("damaged: the index reads", file.open(QIODevice::ReadOnly));
+        index = file.readAll();
+    }
+    const QByteArray recordedIds = "\"" + repeaters.value("siteIds").toString().toUtf8() + "\"";
+    const QByteArray damagedIds = "\"" + recorded.value(0).toUtf8() + "\\u0000,900009\"";
+    expect("damaged: the list is in the index", index.contains(recordedIds));
+    index.replace(recordedIds, damagedIds);
+    {
+        QFile file(store);
+        expect("damaged: the index is rewritten",
+               file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(index) == index.size());
+    }
+    Harness damaged;
+    damaged.model.loadSystem(12244);
+    pump(damaged.model);
+    const int damagedRow = row_of_type(damaged.library, QStringLiteral("chan"));
+    expect("damaged: the list keeps its NUL",
+           damagedRow >= 0 && damaged.library.get(damagedRow).value("rrSiteIds").toString().contains(QChar(u'\0')));
+    const int damagedCalls = damaged.fake.calls;
+    expect("damaged: the map is refused a refresh", damagedRow >= 0 && !damaged.model.refreshRow(damagedRow));
+    expect_str(
+        "damaged: which says why", damaged.model.errorText(),
+        QStringLiteral("This channel map includes a site RadioReference gives no id, so it cannot be refreshed."));
+    expect_int("damaged: before any request", damaged.fake.calls, damagedCalls);
 }
 
 /* A single import takes its site's id, name and position from the site the builder took, past an invalid index. */

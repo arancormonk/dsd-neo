@@ -201,8 +201,9 @@ size_t dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int sit
 /**
  * @brief Whether a recorded site list (a plan's or a sidecar's `site_ids`) names every one of its sites.
  *
- * True only when every comma-separated field is a whole number above 0, with no empty field (a leading, trailing or
- * doubled comma) and no other text. A list holding an id of 0 or less, or one that was damaged, cannot be matched back
+ * True only when every comma-separated field is a whole number above 0 written in digits, with no empty field (a
+ * leading, trailing or doubled comma), no other text and no id twice (a list written when two records shared an id
+ * names one site where there were two). A list holding an id of 0 or less, or one that was damaged, cannot be matched back
  * to its sites whole: a channel map rebuilt from it would lose sites, and two different selections can record the same
  * list, so it is no proof that a stored file is the same import either.
  *

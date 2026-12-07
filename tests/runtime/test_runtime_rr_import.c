@@ -950,8 +950,8 @@ test_site_ids_complete(void) {
     size_t count = 99;
     expect("one id", dsd_rr_site_ids_complete("16", &count) == 1 && count == 1U);
     expect("three ids", dsd_rr_site_ids_complete("900001,900002,7", &count) == 1 && count == 3U);
-    static const char* const k_incomplete[] = {"",   "0",    "1,0", "-4", "1,,2",       ",1",
-                                               "1,", "1, 2", "+3",  "1a", "99999999999"};
+    static const char* const k_incomplete[] = {"",     "0",  "1,0", "-4",          "1,,2",  ",1",   "1,",
+                                               "1, 2", "+3", "1a",  "99999999999", "41,41", "7,8,7"};
     for (size_t i = 0; i < sizeof(k_incomplete) / sizeof(k_incomplete[0]); i++) {
         count = 99;
         expect("an incomplete list", dsd_rr_site_ids_complete(k_incomplete[i], &count) == 0 && count == 0U);

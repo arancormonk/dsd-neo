@@ -1891,7 +1891,9 @@ sites_with_shared_id(const char* leaf, int keep, int renumber, char* shared, siz
         free(body);
         return NULL;
     }
-    DSD_MEMCPY(renumbered, kept, keep_len);
+    if (renumbered != kept) {
+        DSD_MEMCPY(renumbered, kept, keep_len);
+    }
     DSD_MEMCPY(shared, kept, keep_len);
     shared[keep_len] = '\0';
     return body;
@@ -3082,6 +3084,7 @@ test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
     char recorded[40] = "";
     (void)DSD_SNPRINTF(recorded, sizeof(recorded), "%s,0", listed);
     ref_prov(&prov, "group", 6673, recorded, 1);
+    (void)DSD_SNPRINTF(prov.site_label, sizeof(prov.site_label), "%s", "Stored label");
     free(sites);
     if (!ref_case_open(&group, "id-less group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
                        strlen("DEC,Mode,Name (generated from RadioReference)\n"), &prov)) {
@@ -3094,6 +3097,11 @@ test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
         expect_file_contains("id-less: the list was regenerated", group.csv_path,
                              "DEC,Mode,Name,Category,(generated from RadioReference)\n");
         expect_ll("id-less: and reloaded", (long long)group.c.h.n_post_import, 1);
+        /* The match read only the listed site, so it cannot name the list's sites: the stored label stays. */
+        dsd_rr_provenance after;
+        DSD_MEMSET(&after, 0, sizeof(after));
+        expect_ll("id-less: sidecar readable", (long long)dsd_rr_provenance_read(group.csv_path, &after), 0);
+        expect("id-less: the stored label stays", strcmp(after.site_label, "Stored label") == 0);
     }
     ref_case_close(&group);
 }

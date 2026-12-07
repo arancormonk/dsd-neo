@@ -2076,8 +2076,10 @@ site_ids_of(const QVariantMap& entry) {
 bool
 site_ids_complete(const QVariantMap& entry) {
     const QString joined = entry.value(QStringLiteral("rrSiteIds")).toString();
-    // None recorded at all is the caller's "does not record" case.
-    return joined.isEmpty() || dsd_rr_site_ids_complete(joined.toUtf8().constData(), nullptr) != 0;
+    // None recorded at all is the caller's "does not record" case. A NUL inside (a damaged index) would end the C
+    // string early and hide the fields after it, so it makes the list incomplete.
+    return joined.isEmpty()
+           || (!joined.contains(QChar(u'\0')) && dsd_rr_site_ids_complete(joined.toUtf8().constData(), nullptr) != 0);
 }
 
 } // namespace
