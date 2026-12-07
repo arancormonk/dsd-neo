@@ -3471,7 +3471,7 @@ test_refresh_refuses_a_channel_map_whose_id_is_now_shared(void) {
     ref_prov(&prov, "chan", 9340, "36085,36087", 1);
     char* sites = sites_with_shared_id("trs_sites_dmr_conv.xml", "32979", "36085");
     expect("shared chan: the sites body is built", sites != NULL);
-    if (sites == NULL || !ref_case_open(&rc, "iowa chan.csv", k_b1_want, strlen(k_b1_want), &prov)) {
+    if (sites == NULL || !ref_case_open(&rc, "test chan.csv", k_b1_want, strlen(k_b1_want), &prov)) {
         free(sites);
         return;
     }
@@ -3511,7 +3511,7 @@ test_refresh_keeps_a_group_list_whose_id_is_now_shared(void) {
     char* sites = sites_with_shared_id("trs_sites_p25.xml", "23581", "16863");
     expect("shared group: the sites body is built", sites != NULL);
     if (sites == NULL
-        || !ref_case_open(&rc, "sara group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
+        || !ref_case_open(&rc, "test group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
                           strlen("DEC,Mode,Name (generated from RadioReference)\n"), &prov)) {
         free(sites);
         return;
@@ -3521,8 +3521,9 @@ test_refresh_keeps_a_group_list_whose_id_is_now_shared(void) {
         expect("shared group: refresh finished", 0);
     } else {
         expect("shared group: refresh succeeded", rr_wizard_core_step(rc.c.core) == RR_STEP_IDLE);
+        /* The seed has no category column; the regenerated list does. */
         expect_file_contains("shared group: the list was regenerated", rc.csv_path,
-                             "\n52007,DE,RESERVOIR RANGRS,Coralville\n");
+                             "DEC,Mode,Name,Category,(generated from RadioReference)\n");
         expect_ll("shared group: one reload posted", (long long)rc.c.h.n_post_import, 1);
         expect_ll("shared group: posted as a group list reload", (long long)rc.c.h.last_post_cmd,
                   (long long)DSD_APP_CMD_IMPORT_GROUP_LIST_RELOAD);

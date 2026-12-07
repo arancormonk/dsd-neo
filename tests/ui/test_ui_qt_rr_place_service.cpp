@@ -1185,7 +1185,7 @@ test_update_leaves_a_shared_id_alone() {
     const QVariantMap place = county_place(999, {19});
     h.systems.add(site_row("Test System — Shared", 6673, ids[0], "Shared", place));
     h.systems.add(site_row("Test System — Sibling", 6673, ids[2], "Old sibling"));
-    h.systems.add(on_receiver(site_row("Test System — Alone", 6673, ids[0], "Alone", place), "10.0.0.2"));
+    h.systems.add(on_receiver(site_row("Test System — Alone", 6673, ids[0], "Alone", place), "receiver-b.example"));
     Finished finished;
     record_finished(h.service, &finished);
     QStringList uids;
