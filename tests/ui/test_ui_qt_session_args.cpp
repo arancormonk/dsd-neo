@@ -2129,8 +2129,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is an Airspy frequency outside its range",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::AirspyFrequency);
+    expect("the last error value is a decryption profile made for another protocol",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::ProfileProtocol);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }

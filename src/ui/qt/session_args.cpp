@@ -1155,6 +1155,8 @@ constexpr SessionArgsErrorText k_error_texts[] = {
      "the app receiver can't apply. Fix them in Settings, or set Receiver to As saved."},
     {SessionArgsError::AirspyFrequency, "An Airspy tunes 24 to 1700 MHz. Choose another receiver, or a frequency in "
                                         "that range."},
+    {SessionArgsError::ProfileProtocol,
+     "The decryption profile is for another protocol. Choose a profile for this system's protocol."},
 };
 
 constexpr std::size_t k_error_text_count = sizeof k_error_texts / sizeof k_error_texts[0];
@@ -1869,7 +1871,7 @@ build_session_args(const QVariantMap& input, const SessionArgPrefs& prefs, Sessi
         return fail(SessionArgsError::Hangtime);
     }
     if (!session_args_profile_compatible(system)) {
-        return fail(SessionArgsError::KeyType);
+        return fail(SessionArgsError::ProfileProtocol);
     }
     const QString keyType = system.value(QStringLiteral("encKeyType")).toString();
     const QString keyValue = system.value(QStringLiteral("encKeyValue")).toString();
@@ -1984,7 +1986,11 @@ SessionArgsBuilder::resolved(const QVariantMap& system, const SessionArgPrefs& p
 }
 
 bool
-SessionArgsBuilder::resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error) const {
+SessionArgsBuilder::resolveEncryption(QVariantMap* input, const QString& keySourceUid, SessionArgsError* error,
+                                      QString* profileError) const {
+    if (profileError != nullptr) {
+        profileError->clear();
+    }
     if (m_systems && !input->contains(QStringLiteral("encKeyValue"))) {
         const QString source = keySourceUid.isEmpty() ? input->value(QStringLiteral("uid")).toString() : keySourceUid;
         input->insert(QStringLiteral("encKeyValue"), m_systems->keyValueForUid(source));
@@ -1993,11 +1999,14 @@ SessionArgsBuilder::resolveEncryption(QVariantMap* input, const QString& keySour
     if (profile.isEmpty()) {
         return true;
     }
-    QString profileError;
-    const QVariantMap configuration = m_profiles ? m_profiles->configuration(profile, &profileError) : QVariantMap();
-    if (!profileError.isEmpty() || configuration.isEmpty()) {
+    QString refusal;
+    const QVariantMap configuration = m_profiles ? m_profiles->configuration(profile, &refusal) : QVariantMap();
+    if (!refusal.isEmpty() || configuration.isEmpty()) {
         if (error) {
             *error = SessionArgsError::KeyType;
+        }
+        if (profileError != nullptr) {
+            *profileError = std::move(refusal);
         }
         return false;
     }
@@ -2008,9 +2017,10 @@ SessionArgsBuilder::resolveEncryption(QVariantMap* input, const QString& keySour
 }
 
 QStringList
-SessionArgsBuilder::buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error) const {
+SessionArgsBuilder::buildArgs(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error,
+                              QString* profileError) const {
     QVariantMap input = resolved(system, prefs);
-    if (!resolveEncryption(&input, QString(), error)) {
+    if (!resolveEncryption(&input, QString(), error, profileError)) {
         return {};
     }
     return session_args_build(input, prefs, error);
@@ -2035,8 +2045,9 @@ QString
 SessionArgsBuilder::savedRowError(const QVariantMap& system, const QString& keySourceUid) const {
     QVariantMap input = system;
     SessionArgsError error = SessionArgsError::None;
-    if (!resolveEncryption(&input, keySourceUid, &error)) {
-        return session_args_error_text(error);
+    QString profileError;
+    if (!resolveEncryption(&input, keySourceUid, &error, &profileError)) {
+        return profileError.isEmpty() ? session_args_error_text(error) : profileError;
     }
     return session_args_saved_row_error(input, session_args_prefs(m_prefs));
 }
@@ -2120,13 +2131,21 @@ validationResult(SessionArgsError error, const QString& message = QString(), con
 }
 
 QVariantMap
-SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs) {
+SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, const SessionArgPrefs& prefs,
+                            const QString& profileError) {
     // A preflight refusal's own sentence (AirspyFrequency names the frequency and the item).
     QString message;
     if (error == SessionArgsError::None || session_args_preflight_error(system, prefs, &message) != error) {
         message.clear();
     }
-    return validationResult(error, message, session_args_error_owner(error, system, prefs));
+    QVariantMap result = validationResult(error, message, session_args_error_owner(error, system, prefs));
+    // Why the system's decryption profile cannot serve it, which the profile and not the key fields fixes: the start
+    // screen shows it in place of its general encryption sentence.
+    const QString profile = error == SessionArgsError::ProfileProtocol ? session_args_error_text(error) : profileError;
+    if (error != SessionArgsError::None && !profile.isEmpty()) {
+        result.insert(QStringLiteral("profileError"), profile);
+    }
+    return result;
 }
 
 QVariantMap
@@ -2134,8 +2153,9 @@ SessionArgsBuilder::build(const QVariantMap& system) const {
     SessionArgsError error = SessionArgsError::None;
     const SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
-    (void)buildArgs(input, prefs, &error);
-    return verdict(error, input, prefs);
+    QString profileError;
+    (void)buildArgs(input, prefs, &error, &profileError);
+    return verdict(error, input, prefs, profileError);
 }
 
 namespace {
@@ -2229,15 +2249,15 @@ SessionArgsBuilder::prepareDmrChannels(QVariantMap* input) const {
 
 QStringList
 SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* prefs, const DecoderHost* host,
-                                  const QString& kind, SessionArgsError* error, bool* recording,
-                                  QString* channelsUid) const {
-    QStringList args = buildArgs(system, *prefs, error);
+                                  const QString& kind, SessionArgsError* error, bool* recording, QString* channelsUid,
+                                  QString* profileError) const {
+    QStringList args = buildArgs(system, *prefs, error, profileError);
     // Discussion #900 F3: a saved system starts with its own Tier III channels; Explore and a search with none.
     QVariantMap input = system;
     channelsUid->clear();
     if (*error == SessionArgsError::None && kind == QLatin1String("saved")) {
         *channelsUid = prepareDmrChannels(&input);
-        args = buildArgs(input, *prefs, error);
+        args = buildArgs(input, *prefs, error, profileError);
     }
     *recording = *error == SessionArgsError::None && host != nullptr && m_recordingSessions != nullptr;
     if (*recording) {
@@ -2253,7 +2273,7 @@ SessionArgsBuilder::buildForStart(const QVariantMap& system, SessionArgPrefs* pr
         // extra -P with no storage is the app's own extra options').
         prefs->recordingFolder = folder;
         prefs->recordingUnavailable = folder.isEmpty();
-        args = buildArgs(input, *prefs, error);
+        args = buildArgs(input, *prefs, error, profileError);
     }
     return args;
 }
@@ -2291,11 +2311,12 @@ SessionArgsBuilder::startSession(const QVariantMap& system, DecoderHost* host, c
     SessionArgsError error = SessionArgsError::None;
     bool recording = false;
     QString channelsUid;
+    QString profileError;
     // Issue #924: one prefs snapshot for the whole start: the receiver it runs on, every build and the verdict.
     SessionArgPrefs prefs = session_args_prefs(m_prefs);
     const QVariantMap input = resolved(system, prefs);
-    const QStringList args = buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid);
-    auto result = verdict(error, input, prefs);
+    const QStringList args = buildForStart(input, &prefs, host, kind, &error, &recording, &channelsUid, &profileError);
+    auto result = verdict(error, input, prefs, profileError);
     // Noted only for a start that goes to the host: the build with the folder can still refuse it, as a scan list's can.
     const bool asked = error == SessionArgsError::None && host != nullptr;
     if (!args.isEmpty()) {

@@ -2275,6 +2275,10 @@ Window {
             return qsTr("“%1” has an invalid PPM correction. Edit the source to correct it.").arg(name);
         if (built.error === "hangtime")
             return qsTr("Enter hang time in seconds from 0 to 30.");
+        // A decryption profile that cannot be used says why itself: the fix
+        // is in the profile, not in the source.
+        if (built.error === "encryption" && built.profileError)
+            return Util.fill(qsTr("“%1” cannot start: %2"), [name, built.profileError]);
         if (built.error === "encryption")
             return qsTr("“%1” has an invalid decryption configuration. Edit the source to correct it.").arg(name);
         if (built.error === "unsafe-option")
