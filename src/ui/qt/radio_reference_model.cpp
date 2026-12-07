@@ -2076,14 +2076,8 @@ site_ids_of(const QVariantMap& entry) {
 bool
 site_ids_complete(const QVariantMap& entry) {
     const QString joined = entry.value(QStringLiteral("rrSiteIds")).toString();
-    if (joined.trimmed().isEmpty()) {
-        return true; // none recorded at all: the caller's "does not record" case
-    }
-    const QStringList parts = joined.split(QLatin1Char(','));
-    return std::all_of(parts.cbegin(), parts.cend(), [](const QString& part) {
-        bool ok = false;
-        return part.trimmed().toInt(&ok) > 0 && ok;
-    });
+    // None recorded at all is the caller's "does not record" case.
+    return joined.isEmpty() || dsd_rr_site_ids_complete(joined.toUtf8().constData(), nullptr) != 0;
 }
 
 } // namespace

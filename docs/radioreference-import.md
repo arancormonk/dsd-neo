@@ -212,7 +212,9 @@ The import screen opens on that system. Sites already on the card read **Saved**
 Select all leaves them out; the same site saved for another receiver is still offered. A site whose site ID
 RadioReference lists for another site too reads **Cannot be told apart**, whether or not the card holds that ID:
 it cannot be ticked, Select all and the count leave it out, and when no other site is left the screen says "No other
-site RadioReference lists for this system can be added." The new sites take
+site RadioReference lists for this system can be added." (Such a site reads the same in any import, trunked or
+conventional, since no import takes it.) A site RadioReference gives no ID reads **No RadioReference ID** here and
+is left out the same way: with no ID it cannot join the card. The new sites take
 the card's receiver and settings from its first site: the source and the device, gain, PPM, hang time,
 bandwidth, bias tee, extra decoder arguments, the key list, single key and decryption profile, the P25
 band plan, the alias list and whether talkgroup changes are remembered. They do not take its avoid
@@ -475,7 +477,10 @@ The names are derived from the system name and the site, and are deterministic â
 group.csv` and `<system> - <site> chan.csv`. Re-importing the *same site of the same system* overwrites
 in place, so any config that references the path stays valid; importing a *different* site writes a new
 pair beside it, which is how one statewide system ends up stored once per county. A conventional import
-of several repeaters is named `<N> repeaters` rather than for a place.
+of several repeaters is named `<N> repeaters` rather than for a place. An import that includes a site with no
+RadioReference ID is never taken as a re-import of a file already there (another repeater with no ID would
+record the same sites), so it gets a name of its own. A channel map that records more sites than a refresh
+can match (341) is refused a refresh rather than rebuilt from part of them.
 
 The system name is cut to 40 bytes and the site to 24, so a long system name cannot squeeze the site
 out of the name. Anything else already holding a candidate name â€” another system, or a file of your own

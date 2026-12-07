@@ -1287,31 +1287,6 @@ rr_refresh_parse_site_ids(const char* text, int* out, size_t out_cap) {
 }
 
 /**
- * @brief Whether every entry of a provenance site_ids field is a site id (a whole number above 0).
- *
- * A channel map lists the frequencies of each site it was built from. A site RadioReference gave no id cannot be found
- * again, so a map that records one cannot be rebuilt whole: refreshing it would drop that site's channels.
- */
-static int
-rr_refresh_site_ids_complete(const char* text) {
-    char scratch[sizeof(((dsd_rr_provenance*)0)->site_ids)];
-    char* saveptr = NULL;
-    int any = 0;
-
-    if (text == NULL || DSD_SNPRINTF(scratch, sizeof scratch, "%s", text) <= 0) {
-        return 0;
-    }
-    for (const char* tok = dsd_strtok_r(scratch, ",", &saveptr); tok != NULL; tok = dsd_strtok_r(NULL, ",", &saveptr)) {
-        int value = 0;
-        if (dsd_parse_int_strict(tok, 10, 1, INT_MAX, &value) != 0) {
-            return 0;
-        }
-        any = 1;
-    }
-    return any;
-}
-
-/**
  * @brief Turn stored site database ids into indexes into the fetched site list.
  *
  * Matched by site_db_id, never by index: RadioReference is free to reorder
@@ -2989,8 +2964,13 @@ rr_refresh_provenance_refusal(const dsd_rr_provenance* prov) {
     if (prov->sid <= 0 || (!is_chan && strcmp(prov->kind, "group") != 0)) {
         return k_msg_no_provenance;
     }
-    if (is_chan && prov->site_ids[0] != '\0' && !rr_refresh_site_ids_complete(prov->site_ids)) {
+    size_t recorded = 0;
+    if (is_chan && prov->site_ids[0] != '\0' && !dsd_rr_site_ids_complete(prov->site_ids, &recorded)) {
         return "This channel map includes a site RadioReference gives no id, so it cannot be refreshed.";
+    }
+    if (is_chan && recorded > RR_REFRESH_MAX_SITE_IDS) {
+        /* Matched only up to the matcher's capacity, the rest of its sites would go unchecked and their channels lost. */
+        return "This channel map records more sites than a refresh can match, so it cannot be refreshed.";
     }
     return NULL;
 }

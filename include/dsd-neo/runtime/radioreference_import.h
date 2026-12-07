@@ -106,9 +106,10 @@ typedef struct {
      * Comma-joined dsd_rr_site::site_db_id, selection order. NEVER site_number:
      * that RF number repeats within a system (radioreference.h:197-198) and a
      * refresh matches on exactly these ids. An id of 0 or less is recorded as it
-     * is, so the list still tells one selection from another; it is no id to
-     * look up, so a channel-map refresh refuses a list that holds one. A join
-     * that would not fit is a blocked_reason, never a silent truncation.
+     * is; it is no id to look up, so a list that holds one is not complete
+     * (dsd_rr_site_ids_complete()): a channel-map refresh refuses it, and the
+     * terminal never takes it as proof of a re-import. A join that would not
+     * fit is a blocked_reason, never a silent truncation.
      *
      * Sized so no real system can reach that refusal: 2048 bytes holds 341
      * five-digit ids, and only a CONVENTIONAL import joins more than one (a
@@ -196,6 +197,19 @@ void dsd_rr_import_plan_free(dsd_rr_import_plan* plan);
  * @return The number of matching sites; 0 for a NULL list or an id <= 0.
  */
 size_t dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int site_db_id);
+
+/**
+ * @brief Whether a recorded site list (a plan's or a sidecar's `site_ids`) names every one of its sites.
+ *
+ * True only when every comma-separated field is a whole number above 0, with no empty field (a leading, trailing or
+ * doubled comma) and no other text. A list holding an id of 0 or less, or one that was damaged, cannot be matched back
+ * to its sites whole: a channel map rebuilt from it would lose sites, and two different selections can record the same
+ * list, so it is no proof that a stored file is the same import either.
+ *
+ * @param count Receives the number of fields when the list is complete; 0 otherwise. May be NULL.
+ * @return 1 when complete, 0 otherwise (an empty or NULL list included).
+ */
+int dsd_rr_site_ids_complete(const char* site_ids, size_t* count);
 
 /**
  * @brief The frequency a session built from this plan should start on.

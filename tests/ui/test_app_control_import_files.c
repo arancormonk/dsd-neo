@@ -419,6 +419,11 @@ test_provenance_and_conflicts(const char* dir) {
     rc |= expect_int("conflict: this same import", dsd_app_import_path_conflicts(path, 7, "1,2"), 0);
     rc |= expect_int("conflict: another system", dsd_app_import_path_conflicts(path, 8, "1,2"), 1);
     rc |= expect_int("conflict: other sites of this system", dsd_app_import_path_conflicts(path, 7, "3"), 1);
+    /* A list holding a site with no id (0) is the same for any id-less repeater in that place: no proof that the
+       stored file is this import, so it is a conflict even when the lists match. */
+    fill_prov(&prov, "chan", 7, "1,0");
+    rc |= expect_int("conflict: an id-less list recorded", dsd_app_import_provenance_write(path, &prov), 0);
+    rc |= expect_int("conflict: an id-less list proves nothing", dsd_app_import_path_conflicts(path, 7, "1,0"), 1);
     rc |= expect_int("delete the import", dsd_app_import_remove(path), 1);
     return rc;
 }

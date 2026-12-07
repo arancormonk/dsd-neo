@@ -16,11 +16,13 @@
 
 #include "rr_internal.h"
 
+#include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -435,8 +437,9 @@ rr_plan_join_site_ids(const dsd_rr_site* sites, const size_t* chosen, size_t cho
     size_t len = 0;
     out[0] = '\0';
     for (size_t i = 0; i < chosen_count; i++) {
-        /* Every chosen site, an id of 0 or less included: the list tells one selection from another, and a
-         * channel-map refresh refuses one that holds such an id rather than rebuilding it from fewer sites. */
+        /* Every chosen site, an id of 0 or less included, in its place: a list holding one is not complete
+         * (dsd_rr_site_ids_complete()), so a channel-map refresh refuses it rather than rebuilding it from fewer
+         * sites, and the terminal takes it as no proof of a re-import. */
         const int n = DSD_SNPRINTF(out + len, out_sz - len, "%s%d", (i == 0U) ? "" : ",", sites[chosen[i]].site_db_id);
         if (n <= 0 || (size_t)n >= out_sz - len) {
             out[0] = '\0';
@@ -691,6 +694,41 @@ dsd_rr_site_id_count(const dsd_rr_site* sites, size_t site_count, int site_db_id
         n += (sites[i].site_db_id == site_db_id) ? 1U : 0U;
     }
     return n;
+}
+
+int
+dsd_rr_site_ids_complete(const char* site_ids, size_t* count) {
+    size_t n = 0;
+    if (count != NULL) {
+        *count = 0;
+    }
+    if (site_ids == NULL || site_ids[0] == '\0') {
+        return 0;
+    }
+    for (const char* field = site_ids;;) {
+        const char* comma = strchr(field, ',');
+        const size_t len = (comma != NULL) ? (size_t)(comma - field) : strlen(field);
+        char digits[16];
+        int value = 0;
+        if (len == 0U || len >= sizeof(digits)) {
+            return 0;
+        }
+        DSD_MEMCPY(digits, field, len);
+        digits[len] = '\0';
+        /* Digits only: the parser would let a leading space or sign through, which no recorded list holds. */
+        if (strspn(digits, "0123456789") != len || dsd_parse_int_strict(digits, 10, 1, INT_MAX, &value) != 0) {
+            return 0;
+        }
+        n++;
+        if (comma == NULL) {
+            break;
+        }
+        field = comma + 1;
+    }
+    if (count != NULL) {
+        *count = n;
+    }
+    return 1;
 }
 
 void

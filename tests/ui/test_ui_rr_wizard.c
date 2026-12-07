@@ -3059,7 +3059,7 @@ static void
 test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
     static const char k_msg[] =
         "This channel map includes a site RadioReference gives no id, so it cannot be refreshed.";
-    static const char* const k_ids[] = {"900001,0", "0"};
+    static const char* const k_ids[] = {"900001,0", "0", "900001,,900003", "900001,"};
     for (size_t i = 0; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
         static ref_case rc;
         dsd_rr_provenance prov;
@@ -3073,16 +3073,52 @@ test_refresh_refuses_a_channel_map_with_an_id_less_site(void) {
         expect_ll("id-less: no request went out", (long long)rc.c.fake.calls, 0);
         ref_case_close(&rc);
     }
+    /* A talkgroup list recording a listed site and an id-less one still refreshes and reloads. */
     static ref_case group;
     dsd_rr_provenance prov;
-    ref_prov(&prov, "group", 6673, "0", 1);
-    if (!ref_case_open(&group, "id-less group.csv", "DEC,Mode,Name\n", strlen("DEC,Mode,Name\n"), &prov)) {
+    char listed[16] = "";
+    /* Renumbering the first site to its own id leaves the body as it is: this only reads that id. */
+    char* sites = sites_with_shared_id("trs_sites_p25.xml", 0, 0, listed, sizeof(listed));
+    char recorded[40] = "";
+    (void)DSD_SNPRINTF(recorded, sizeof(recorded), "%s,0", listed);
+    ref_prov(&prov, "group", 6673, recorded, 1);
+    free(sites);
+    if (!ref_case_open(&group, "id-less group.csv", "DEC,Mode,Name (generated from RadioReference)\n",
+                       strlen("DEC,Mode,Name (generated from RadioReference)\n"), &prov)) {
         return;
     }
-    (void)rr_wizard_core_begin_refresh(group.c.core, group.csv_path);
-    expect("id-less: a talkgroup list is not held to its sites",
-           strcmp(rr_wizard_core_error_text(group.c.core), k_msg) != 0);
+    if (!ref_drive(&group)) {
+        expect("id-less: the talkgroup refresh finished", 0);
+    } else {
+        expect("id-less: a talkgroup list still refreshes", rr_wizard_core_step(group.c.core) == RR_STEP_IDLE);
+        expect_file_contains("id-less: the list was regenerated", group.csv_path,
+                             "DEC,Mode,Name,Category,(generated from RadioReference)\n");
+        expect_ll("id-less: and reloaded", (long long)group.c.h.n_post_import, 1);
+    }
     ref_case_close(&group);
+}
+
+/* A channel map recording more sites than the refresh matcher holds would be matched only in part: refused. */
+static void
+test_refresh_refuses_a_channel_map_past_the_matcher(void) {
+    static ref_case rc;
+    dsd_rr_provenance prov;
+    ref_prov(&prov, "chan", 9340, "", 1);
+    size_t len = 0;
+    /* One more than the matcher's 341 (RR_REFRESH_MAX_SITE_IDS); four-digit ids keep the list inside the sidecar. */
+    for (int i = 0; i < 342 && len + 8U < sizeof(prov.site_ids); i++) {
+        len += (size_t)DSD_SNPRINTF(prov.site_ids + len, sizeof(prov.site_ids) - len, "%s%d", (i == 0) ? "" : ",",
+                                    1000 + i);
+    }
+    if (!ref_case_open(&rc, "long chan.csv", k_chan_header, strlen(k_chan_header), &prov)) {
+        return;
+    }
+    expect_ll("long: the refresh is refused", (long long)rr_wizard_core_begin_refresh(rc.c.core, rc.csv_path), -1);
+    expect("long: and says why",
+           strcmp(rr_wizard_core_error_text(rc.c.core),
+                  "This channel map records more sites than a refresh can match, so it cannot be refreshed.")
+               == 0);
+    ref_case_close(&rc);
 }
 
 static void
@@ -3699,6 +3735,7 @@ main(void) {
     test_refresh_needs_a_sidecar();
     test_refresh_needs_a_parsable_site_id();
     test_refresh_refuses_a_channel_map_with_an_id_less_site();
+    test_refresh_refuses_a_channel_map_past_the_matcher();
     test_refresh_needs_credentials();
     test_refresh_matches_sites_by_database_id();
     test_refresh_fills_in_a_missing_site_label();

@@ -944,6 +944,22 @@ test_plan_site_id_zero_recorded(void) {
     dsd_rr_import_plan_free(&plan);
 }
 
+/* A recorded site list is complete only when every field is a whole number above 0, with no empty field. */
+static void
+test_site_ids_complete(void) {
+    size_t count = 99;
+    expect("one id", dsd_rr_site_ids_complete("16", &count) == 1 && count == 1U);
+    expect("three ids", dsd_rr_site_ids_complete("900001,900002,7", &count) == 1 && count == 3U);
+    static const char* const k_incomplete[] = {"",   "0",    "1,0", "-4", "1,,2",       ",1",
+                                               "1,", "1, 2", "+3",  "1a", "99999999999"};
+    for (size_t i = 0; i < sizeof(k_incomplete) / sizeof(k_incomplete[0]); i++) {
+        count = 99;
+        expect("an incomplete list", dsd_rr_site_ids_complete(k_incomplete[i], &count) == 0 && count == 0U);
+    }
+    expect("no list", dsd_rr_site_ids_complete(NULL, NULL) == 0);
+    expect("no count wanted", dsd_rr_site_ids_complete("5", NULL) == 1);
+}
+
 static void
 test_plan_site_ids_overflow(void) {
     /* site_ids is 2048 bytes, so 341 five-digit ids fit. A truncated join would
@@ -1198,6 +1214,7 @@ main(void) {
     test_plan_site_ids_overflow();
     test_plan_shared_site_id();
     test_plan_site_id_zero_recorded();
+    test_site_ids_complete();
     test_tetra_kind();
     test_tetra_no_channel_map();
     test_plan_tetra();
