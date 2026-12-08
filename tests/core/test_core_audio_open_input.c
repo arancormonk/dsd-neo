@@ -145,6 +145,7 @@ __wrap_dsd_fseek64(FILE* fp, int64_t offset, int whence) {
 }
 
 dsd_audio_stream* __wrap_dsd_audio_open_input(const dsd_audio_params* params);
+dsd_audio_stream* __wrap_dsd_audio_open_output(const dsd_audio_params* params);
 void __wrap_dsd_audio_close(dsd_audio_stream* stream);
 
 dsd_audio_stream*
@@ -160,8 +161,21 @@ __wrap_dsd_audio_open_input(const dsd_audio_params* params) {
     return (dsd_audio_stream*)&g_streams[index];
 }
 
+/* The device the last output open asked for (issue #947): the digital voice stream's, opened last. */
+static char g_opened_output[DSD_AUDIO_DEVICE_NAME_MAX + 64];
+static uintptr_t g_output_stream;
+
+dsd_audio_stream*
+__wrap_dsd_audio_open_output(const dsd_audio_params* params) {
+    DSD_SNPRINTF(g_opened_output, sizeof g_opened_output, "%s", (params && params->device) ? params->device : "");
+    return (dsd_audio_stream*)&g_output_stream;
+}
+
 void
 __wrap_dsd_audio_close(dsd_audio_stream* stream) {
+    if (stream == (dsd_audio_stream*)&g_output_stream) {
+        return;
+    }
     g_close_count++;
     device_log("close", stream_index(stream));
 }
@@ -527,16 +541,20 @@ expect_startup_opens(dsd_opts* opts, const char* label, const char* name) {
    pulse:NAME`) and from an input switch; one byte more is refused, naming the limit, and opens nothing. */
 static void
 test_device_names_reach_the_backend_whole(void) {
-    static dsd_opts opts;
-    static dsd_state state;
-    DSD_MEMSET(&opts, 0, sizeof opts);
-    DSD_MEMSET(&state, 0, sizeof state);
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    opts.pulse_digi_rate_in = 48000;
-    opts.pulse_digi_in_channels = 1;
-    opts.wav_sample_rate = 48000;
-    opts.tcp_sockfd = DSD_INVALID_SOCKET;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* const state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        g_failures++;
+        return;
+    }
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    opts->pulse_digi_rate_in = 48000;
+    opts->pulse_digi_in_channels = 1;
+    opts->wav_sample_rate = 48000;
+    opts->tcp_sockfd = DSD_INVALID_SOCKET;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
 
     static const size_t lengths[] = {99U, 100U, 255U, DSD_AUDIO_DEVICE_NAME_MAX};
     char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
@@ -544,32 +562,32 @@ test_device_names_reach_the_backend_whole(void) {
     for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
         make_name(name, lengths[i], (int)i);
         DSD_SNPRINTF(label, sizeof label, "a %zu-byte name at startup", lengths[i]);
-        expect_startup_opens(&opts, label, name);
+        expect_startup_opens(opts, label, name);
         DSD_SNPRINTF(label, sizeof label, "a %zu-byte name through a switch", lengths[i]);
         g_opened_device[0] = '\0';
-        expect_int(label, switch_to_pulse(&opts, &state, name), DSD_AUDIO_INPUT_SWITCHED);
+        expect_int(label, switch_to_pulse(opts, state, name), DSD_AUDIO_INPUT_SWITCHED);
         expect_int("the switch opened the whole name", strcmp(g_opened_device, name), 0);
-        expect_int("the switch kept the whole name", strcmp(opts.pa_input_idx, name), 0);
+        expect_int("the switch kept the whole name", strcmp(opts->pa_input_idx, name), 0);
     }
-    expect_startup_opens(&opts, "a name holding ':'", "Receiver:USB Audio:00");
-    expect_startup_opens(&opts, "a UTF-8 name",
+    expect_startup_opens(opts, "a name holding ':'", "Receiver:USB Audio:00");
+    expect_startup_opens(opts, "a UTF-8 name",
                          "R\xc3\xa9"
                          "cepteur \xe2\x80\x94 \xe6\x97\xa0\xe7\xba\xbf");
     g_opened_device[0] = '\0';
-    expect_int("a ':' name through a switch", switch_to_pulse(&opts, &state, "Receiver:USB"), DSD_AUDIO_INPUT_SWITCHED);
+    expect_int("a ':' name through a switch", switch_to_pulse(opts, state, "Receiver:USB"), DSD_AUDIO_INPUT_SWITCHED);
     expect_int("the switch opened the ':' name", strcmp(g_opened_device, "Receiver:USB"), 0);
-    expect_int("named for the ':' device", strcmp(opts.audio_in_dev, "pulse:Receiver:USB"), 0);
+    expect_int("named for the ':' device", strcmp(opts->audio_in_dev, "pulse:Receiver:USB"), 0);
 
     make_name(name, DSD_AUDIO_DEVICE_NAME_MAX + 1U, 7);
-    DSD_SNPRINTF(opts.pa_input_idx, sizeof opts.pa_input_idx, "%s", "mic");
+    DSD_SNPRINTF(opts->pa_input_idx, sizeof opts->pa_input_idx, "%s", "mic");
     g_last_error[0] = '\0';
-    expect_int("a 512-byte name is refused at startup", parse_audio_input_string(&opts, name), -1);
+    expect_int("a 512-byte name is refused at startup", parse_audio_input_string(opts, name), -1);
     expect_int("the refusal names the limit", strstr(g_last_error, "511 bytes") != NULL, 1);
-    expect_int("the refusal keeps the device", strcmp(opts.pa_input_idx, "mic"), 0);
+    expect_int("the refusal keeps the device", strcmp(opts->pa_input_idx, "mic"), 0);
     const int opens = g_open_count;
-    expect_int("a 512-byte name is refused by a switch", switch_to_pulse(&opts, &state, name), DSD_AUDIO_INPUT_KEPT);
+    expect_int("a 512-byte name is refused by a switch", switch_to_pulse(opts, state, name), DSD_AUDIO_INPUT_KEPT);
     expect_int("the refused switch opened nothing", g_open_count, opens);
-    expect_int("the refused switch keeps the device", strcmp(opts.pa_input_idx, "mic"), 0);
+    expect_int("the refused switch keeps the device", strcmp(opts->pa_input_idx, "mic"), 0);
 
     /* The switch says the device limit in bytes, whatever the request's length: a name of 2,048 bytes met the path's
        limit first ("longer than 2047 characters"), and a UTF-8 name is counted in bytes, not characters. */
@@ -577,8 +595,7 @@ test_device_names_reach_the_backend_whole(void) {
     DSD_MEMSET(longest, 'L', 2048);
     longest[2048] = '\0';
     g_last_error[0] = '\0';
-    expect_int("a 2,048-byte name is refused by a switch", switch_to_pulse(&opts, &state, longest),
-               DSD_AUDIO_INPUT_KEPT);
+    expect_int("a 2,048-byte name is refused by a switch", switch_to_pulse(opts, state, longest), DSD_AUDIO_INPUT_KEPT);
     expect_int("naming the device limit in bytes",
                strstr(g_last_error, "Pulse device name is longer than 511 bytes") != NULL, 1);
     static char wide[DSD_AUDIO_DEVICE_NAME_MAX + 8];
@@ -588,11 +605,74 @@ test_device_names_reach_the_backend_whole(void) {
         wide[i + 2U] = '\0';
     }
     g_last_error[0] = '\0';
-    expect_int("a 512-byte name of 256 characters is refused", switch_to_pulse(&opts, &state, wide),
+    expect_int("a 512-byte name of 256 characters is refused", switch_to_pulse(opts, state, wide),
                DSD_AUDIO_INPUT_KEPT);
     expect_int("its limit in bytes", strstr(g_last_error, "longer than 511 bytes") != NULL, 1);
     expect_int("the refused switches opened nothing", g_open_count, opens);
-    closeAudioInDevice(&opts);
+    closeAudioInDevice(opts);
+    free(opts);
+    free(state);
+}
+
+/* `-o pulse:NAME` as startup reads it (parse_audio_output_string() on what follows `pulse`) opens the output by that
+   name, whole: issue #947 cut it at 99 bytes and at its first ':'. */
+static void
+expect_output_opens(dsd_opts* opts, const char* label, const char* name) {
+    char spec[DSD_AUDIO_DEVICE_NAME_MAX + 64];
+    DSD_SNPRINTF(spec, sizeof spec, "pulse:%s", name);
+    char before[sizeof spec];
+    DSD_SNPRINTF(before, sizeof before, "%s", spec);
+    opts->pa_output_idx[0] = '\0';
+    g_opened_output[0] = '\0';
+    if (parse_audio_output_string(opts, spec + 5) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: the name was refused\n", label);
+        g_failures++;
+        return;
+    }
+    expect_int("the output spec is left as it was", strcmp(spec, before) == 0, 1);
+    dsd_state* const state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    expect_int("the output open succeeds", state != NULL && openAudioOutput(opts, state) == 0, 1);
+    free(state);
+    if (strcmp(g_opened_output, name) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: opened \"%s\"\n", label, g_opened_output);
+        g_failures++;
+    }
+    closeAudioOutput(opts);
+}
+
+/* Issue #947: an output device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes reaches the backend whole; one byte more
+   is refused, naming the limit, and changes nothing. */
+static void
+test_output_device_names_reach_the_backend_whole(void) {
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    if (!opts) {
+        g_failures++;
+        return;
+    }
+    opts->pulse_digi_rate_out = 8000;
+    opts->pulse_digi_out_channels = 2;
+    opts->pulse_raw_out_channels = 1;
+    opts->audio_out = 1;
+    static const size_t lengths[] = {99U, 100U, 255U, DSD_AUDIO_DEVICE_NAME_MAX};
+    char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    char label[64];
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
+        make_name(name, lengths[i], (int)i + 3);
+        DSD_SNPRINTF(label, sizeof label, "a %zu-byte output name", lengths[i]);
+        expect_output_opens(opts, label, name);
+    }
+    expect_output_opens(opts, "an output name holding ':'", "Speaker:USB Audio:00");
+    expect_output_opens(opts, "a UTF-8 output name",
+                        "Haut-parleur \xc3\xa9"
+                        "cran \xe2\x80\x94 \xe6\x89\xac\xe5\xa3\xb0\xe5\x99\xa8");
+
+    make_name(name, DSD_AUDIO_DEVICE_NAME_MAX + 1U, 9);
+    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", "speaker");
+    g_last_error[0] = '\0';
+    expect_int("a 512-byte output name is refused", parse_audio_output_string(opts, name), -1);
+    expect_int("the output refusal names the limit", strstr(g_last_error, "511 bytes") != NULL, 1);
+    expect_int("the output refusal keeps the device", strcmp(opts->pa_output_idx, "speaker"), 0);
+    free(opts);
 }
 
 int
@@ -641,6 +721,7 @@ main(void) {
     free(opts);
     test_switches_to_pulse();
     test_device_names_reach_the_backend_whole();
+    test_output_device_names_reach_the_backend_whole();
     if (g_failures) {
         return 1;
     }

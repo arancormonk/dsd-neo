@@ -313,18 +313,32 @@ validate_rtl_serial_entry(const dsdcfg_schema_entry_t* entry, const char* val, d
     return 1;
 }
 
-/* pulse_source (and its alias pulse_input) names the input device whole: a name longer than the field is refused by the
-   loader (it keeps the previous value), never cut to another device's. */
+/* [input] pulse_source and [output] pulse_sink (and their aliases pulse_input, pulse_output) name a device whole,
+   literally: a name longer than the field refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED), never cut to
+   another device's. */
 static int
-validate_pulse_source_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+is_pulse_device_key(const dsdcfg_schema_entry_t* entry) {
+    if (strcmp(entry->section, "input") == 0) {
+        return strcmp(entry->key, "pulse_source") == 0 || strcmp(entry->key, "pulse_input") == 0;
+    }
+    if (strcmp(entry->section, "output") == 0) {
+        return strcmp(entry->key, "pulse_sink") == 0 || strcmp(entry->key, "pulse_output") == 0;
+    }
+    return 0;
+}
+
+static_assert(sizeof(dsdneoUserConfig::pulse_input) == sizeof(dsdneoUserConfig::pulse_output),
+              "the input and output device names share one limit");
+
+static int
+validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
                             int line_num, const char* diag_section, const char* diag_key) {
-    if (strcmp(entry->section, "input") != 0
-        || (strcmp(entry->key, "pulse_source") != 0 && strcmp(entry->key, "pulse_input") != 0)) {
+    if (!is_pulse_device_key(entry)) {
         return 0;
     }
     if (strlen(val) >= sizeof(dsdneoUserConfig::pulse_input)) {
         char msg[128];
-        DSD_SNPRINTF(msg, sizeof msg, "Device name is longer than %zu bytes; the previous value is kept",
+        DSD_SNPRINTF(msg, sizeof msg, "Device name is longer than %zu bytes; the config is not loaded",
                      sizeof(dsdneoUserConfig::pulse_input) - 1U);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
     }
@@ -388,7 +402,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_trunk_scan_lists_off_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
-           || validate_pulse_source_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }
 
@@ -1366,9 +1380,10 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
         if (invalid) {
             /* Never quoted, nor any part of it read as a key: it can be a credential (issue #931). Reported against
                the file it is in, an included one too. */
-            char msg[128];
+            char msg[192];
             DSD_SNPRINTF(msg, sizeof msg,
-                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole",
+                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
+                         "pulse_source or pulse_sink line fails the whole load)",
                          sizeof line - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);

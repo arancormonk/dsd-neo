@@ -546,8 +546,15 @@ void closeAudioInDevice(dsd_opts* opts);
  * @return 0, or -1 when the name is refused.
  */
 int parse_audio_input_string(dsd_opts* opts, const char* input);
-/** @brief Parse audio output device string and update opts. */
-void parse_audio_output_string(dsd_opts* opts, char* input);
+/**
+ * @brief Set the output device (dsd_opts::pa_output_idx) from what follows `pulse` in an output spec (`-o pulse:NAME`),
+ * as parse_audio_input_string() sets the input device: everything after the one ':' is the name, whole, @p input is
+ * not changed, an empty name keeps the configured device, and a name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes is
+ * refused, logged naming the limit, and changes nothing.
+ *
+ * @return 0, or -1 when the name is refused.
+ */
+int parse_audio_output_string(dsd_opts* opts, const char* input);
 
 #ifdef __cplusplus
 }

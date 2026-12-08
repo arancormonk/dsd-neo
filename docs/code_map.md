@@ -13853,6 +13853,21 @@ Notes:
   written or counted) and drops under its lock; the TCP and stdin readers drop by byte count from a stream that loses
   nothing (a socket or pipe pushes back), stopping at an error, the end or a cap and keeping the rest. Tests:
   `PLATFORM_AUDIO_PORTAUDIO_RECOVERY`, `PLATFORM_AUDIO_AAUDIO`, `PLATFORM_AUDIO_PULSE_HELPERS`, `IO_UDP_INPUT`.
+- Device names (issue #947 B1): `DSD_AUDIO_DEVICE_NAME_MAX` (511 bytes, `platform/audio.h`) is the one limit on an
+  input device name, checked where a name is given (`parse_audio_input_string()` for `-i pulse:NAME`, the config
+  loader and validator for `pulse_source`, a live config apply, the `PULSE_IN_SET` command, the API's `pulse_in_set`,
+  the input switch) and refused, never cut. The output device name is held to the same limit
+  (`parse_audio_output_string()` for `-o pulse:NAME`, `pulse_sink`, a live config apply, `svc_set_pulse_output()` and
+  the `PULSE_OUT_SET` command, the API's `pulse_out_set`). The enumerations mark a device whose own name is longer
+  `name_too_long` (empty name), which the terminal chooser and the startup picker list as not selectable. The config
+  keys hold the name literally. A config naming a longer one, or whose device key sits on a line the reader drops whole
+  (its first token read, `dropped_line_refuses_config()`), fails the whole load with
+  `DSD_USER_CONFIG_DEVICE_NAME_REFUSED` (`device_value_refuses_config()`; includes and profile overlays too, and
+  `dsd_user_config_apply_key()` refuses the key): startup stops (`bootstrap_handle_failed_user_config_load()`; a
+  `--validate-config` run validates instead), a live load submits nothing (`dsd_app_config_load_submit()`). A save of
+  a name the loader would not read back unchanged (`user_config_device_name_survives()`: a line break, a `#` or `;`
+  outside quotes on the written line, or no terminator within the field) fails before the file is touched
+  (`dsd_user_config_save_atomic()`). An empty `PULSE_OUT_SET` name is the default device, as for the input.
 - Network audio/input backends live in `src/io/audio_backends/` (`udp_input.c`, `tcp_input.c`, `udp_audio.c`,
   `m17_udp.c`, `udp_bind.c`). `udp_input_read_sample_wait()` gives up after a timeout with no sample, so the decoder can
   apply a queued command while the input is silent (issue #634). The UDP input counts packets, bytes and dropped samples

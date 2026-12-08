@@ -9519,6 +9519,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             "LINKER:--wrap=dsd_stat_path"
             "LINKER:--wrap=dsd_dup"
             "LINKER:--wrap=dsd_audio_open_input"
+            "LINKER:--wrap=dsd_audio_open_output"
             "LINKER:--wrap=dsd_audio_close"
     )
     add_test(

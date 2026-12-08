@@ -3284,16 +3284,19 @@ apply_cmd_io_and_import_pulse_io(dsd_opts* opts, dsd_state* state, const struct 
         case DSD_APP_CMD_PULSE_OUT_SET: {
             int result = UI_CMD_APPLY_COMPLETED;
             if (state && c->n > 0) {
-                char name[256] = {0};
-                size_t n = c->n < sizeof(name) ? c->n : sizeof(name) - 1;
-                DSD_MEMCPY(name, c->data, n);
-                name[n] = '\0';
+                char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
+                if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
+                    ui_set_toast(state, 4, "Failed: Pulse output name is longer than %d bytes",
+                                 DSD_AUDIO_DEVICE_NAME_MAX);
+                    return UI_CMD_APPLY_FAILED;
+                }
                 int rc = svc_set_pulse_output(opts, name);
                 result = ui_cmd_apply_status_from_service_rc(rc);
+                const char* shown = name[0] ? name : "default device";
                 if (rc == 0) {
-                    ui_set_toast(state, 3, "Applied: Pulse output -> %s", name);
+                    ui_set_toast(state, 3, "Applied: Pulse output -> %s", shown);
                 } else {
-                    ui_set_toast(state, 4, "Failed: Pulse output -> %s", name);
+                    ui_set_toast(state, 4, "Failed: Pulse output -> %s", shown);
                 }
             }
             return result;
@@ -5229,12 +5232,20 @@ apply_cfg_pulse_out_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUs
         return 0;
     }
 
+    /* The device the spec names (everything after `pulse:`, as parse_audio_output_string() reads it), or the default.
+       A name too long for the output is refused before the running output closes: it keeps playing where it did. */
+    const int named = strncmp(opts->audio_out_dev, "pulse", 5) == 0 && opts->audio_out_dev[5] == ':'
+                      && opts->audio_out_dev[6] != '\0';
+    if (named && strlen(opts->audio_out_dev + 6) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Config: the Pulse output name is longer than %d bytes; the output stays\n",
+                  DSD_AUDIO_DEVICE_NAME_MAX);
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", old_audio_out_dev);
+        ui_set_toast(state, 5, "Config applied, audio output unchanged: its name is too long (see log)");
+        return -1;
+    }
     closeAudioOutput(opts);
-    if (strncmp(opts->audio_out_dev, "pulse", 5) == 0 && opts->audio_out_dev[5] == ':'
-        && opts->audio_out_dev[6] != '\0') {
-        char tmp[128] = {0};
-        DSD_SNPRINTF(tmp, sizeof tmp, "%s", opts->audio_out_dev + 6);
-        parse_audio_output_string(opts, tmp);
+    if (named) {
+        (void)parse_audio_output_string(opts, opts->audio_out_dev + 5);
     } else {
         opts->pa_output_idx[0] = '\0';
     }
@@ -9767,6 +9778,22 @@ cfg_rtl_selector_valid(const dsdneoUserConfig* cfg) {
     return !cfg->rtl_serial_invalid && (cfg->rtl_serial[0] == '\0' || dsd_rtl_serial_is_valid(cfg->rtl_serial));
 }
 
+/* The device names @p cfg carries, terminated in their fields: a config handed over whole
+   (dsd_app_command_apply_config()) never passed the loader, which holds a name to DSD_AUDIO_DEVICE_NAME_MAX bytes and
+   refuses a config naming a longer one (DSD_USER_CONFIG_DEVICE_NAME_REFUSED). 0 with the key's name in *@p field. */
+static int
+cfg_pulse_names_valid(const dsdneoUserConfig* cfg, const char** field) {
+    if (cfg->has_input && !memchr(cfg->pulse_input, '\0', sizeof cfg->pulse_input)) {
+        *field = "pulse_source";
+        return 0;
+    }
+    if (cfg->has_output && !memchr(cfg->pulse_output, '\0', sizeof cfg->pulse_output)) {
+        *field = "pulse_sink";
+        return 0;
+    }
+    return 1;
+}
+
 static int
 cfg_airspy_settings_valid(const dsdneoUserConfig* cfg) {
     if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_AIRSPY) {
@@ -10425,6 +10452,25 @@ cfg_check_input_over_running_radio(const dsd_opts* opts, dsd_state* state, const
     return UI_CMD_APPLY_FAILED;
 }
 
+/* The devices @p cfg selects by name, checked before anything changes: the RTL-SDR's serial (cfg_rtl_selector_valid())
+   and the Pulse input and output names (cfg_pulse_names_valid()). UI_CMD_APPLY_COMPLETED, or UI_CMD_APPLY_FAILED with
+   the toast saying why. */
+static int
+cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
+    if (!cfg_rtl_selector_valid(cfg)) {
+        ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
+        return UI_CMD_APPLY_FAILED;
+    }
+    const char* refused_field = NULL;
+    if (!cfg_pulse_names_valid(cfg, &refused_field)) {
+        LOG_WARN("Config not applied: its %s is longer than %d bytes; the running device stays.\n", refused_field,
+                 DSD_AUDIO_DEVICE_NAME_MAX);
+        ui_set_toast(state, 5, "Config not applied: %s was refused (see log)", refused_field);
+        return UI_CMD_APPLY_FAILED;
+    }
+    return UI_CMD_APPLY_COMPLETED;
+}
+
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is
    loaded here, not installed: @p groups receives it (one reference), for cfg_begin_apply() to install once the calls of
    a scan the config stops have ended under the list they were heard with. @p groups stays NULL otherwise, and on any
@@ -10435,8 +10481,7 @@ cfg_prepare_runtime_apply(const dsd_opts* opts, dsd_state* state, const dsdneoUs
     if (!cfg_airspy_settings_valid(cfg)) {
         return UI_CMD_APPLY_INVALID_PAYLOAD;
     }
-    if (!cfg_rtl_selector_valid(cfg)) {
-        ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
+    if (cfg_check_device_selectors(state, cfg) != UI_CMD_APPLY_COMPLETED) {
         return UI_CMD_APPLY_FAILED;
     }
     const int stream_rc = cfg_check_fixed_stream_input(opts, state, cfg, loaded_file);

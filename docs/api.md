@@ -666,7 +666,7 @@ avoids and call skips, as an import does.
 | `tone_filter_set` | `{mode:0\|1\|2,list,keep_list}` |
 | `receive_set` | `{kind:0..4,enabled:0\|1,allow,block,names}` |
 | `scan_row_edit` | `{scanner,session,row,mode,target_id,field,action,squelch_db,squelch_mode,squelch_margin_db,width_hz,tone_mode,tone_list,gain_db,receive:{kind,enabled,allow,block,names}}` |
-| `pulse_out_set` | `{value:name, <=99 bytes}` |
+| `pulse_out_set` | `{value:name, <=511 bytes}` |
 | `pulse_in_set` | `{value:name, <=511 bytes}` |
 | `input_vol_set` | `{value:mult 1..16}` |
 | `lrrp_set_home` | – |

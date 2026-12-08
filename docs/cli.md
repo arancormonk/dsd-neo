@@ -245,7 +245,9 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 
 ## Outputs (`-o`)
 
-- PulseAudio: `-o pulse` or a specific sink like `-o pulse:alsa_output.pci-0000_0d_00.3.analog-stereo`
+- PulseAudio: `-o pulse` or a specific sink like `-o pulse:alsa_output.pci-0000_0d_00.3.analog-stereo`. As for
+  `-i`, everything after `pulse:` is the sink's name, `:` included, up to 511 bytes; a longer one is refused, here, in
+  a config's `pulse_sink`, in the Pulse output command and in the API's `pulse_out_set`, never cut to another sink's.
 - Null (no audio): `-o null`
 - UDP audio out (raw PCM): `-o udp[:host:port]` (default 127.0.0.1:23456). See `docs/network-audio.md`.
 - M17 UDP/IP frame out: `-o m17udp[:host:port]` (default 127.0.0.1:17000)

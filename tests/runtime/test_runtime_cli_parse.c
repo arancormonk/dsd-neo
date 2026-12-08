@@ -22,6 +22,7 @@
 #include <dsd-neo/crypto/ecdsa.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/io/iq_types.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -142,6 +143,63 @@ parse_args_capture_stderr(int argc, char** argv, dsd_opts* opts, dsd_state* stat
     }
     (void)remove(cap.path);
     return rc;
+}
+
+/* Issue #947: `-i pulse:NAME` and `-o pulse:NAME` through the CLI. A name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes,
+   ':' and all, is kept whole, and startup's reading of the spec (parse_audio_input_string(),
+   parse_audio_output_string()) takes it whole; one byte more, or a 2,048-byte name, is refused at the option, exit
+   status 1, naming the limit (a 2,048-byte one said only "-i value is too long"). */
+static int
+test_pulse_device_names_through_the_cli(void) {
+    int fail = 0;
+    static char spec[2048 + 16];
+    static const size_t lengths[] = {DSD_AUDIO_DEVICE_NAME_MAX, DSD_AUDIO_DEVICE_NAME_MAX + 1U, 2048U};
+    for (int out = 0; out < 2; out++) {
+        for (size_t k = 0; k < sizeof lengths / sizeof lengths[0]; k++) {
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            initOpts(opts);
+            initState(state);
+            const size_t len = lengths[k];
+            DSD_MEMCPY(spec, "pulse:", 6);
+            for (size_t i = 0; i < len; i++) {
+                spec[6 + i] = (i % 50U == 49U) ? ':' : (char)('a' + (int)(i % 26U));
+            }
+            spec[6 + len] = '\0';
+            char arg0[] = "dsd-neo";
+            char opt[] = "-i";
+            opt[1] = out ? 'o' : 'i';
+            char* argv[] = {arg0, opt, spec, NULL};
+            int argc_effective = 0;
+            int exit_rc = -1;
+            static char err[8192];
+            const int rc = parse_args_capture_stderr(3, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
+            if (len <= DSD_AUDIO_DEVICE_NAME_MAX) {
+                const char* dev = out ? opts->audio_out_dev : opts->audio_in_dev;
+                const int took =
+                    rc != DSD_PARSE_ERROR && strcmp(dev, spec) == 0
+                    && (out ? parse_audio_output_string(opts, dev + 5) : parse_audio_input_string(opts, dev + 5)) == 0
+                    && strcmp(out ? opts->pa_output_idx : opts->pa_input_idx, spec + 6) == 0;
+                if (!took) {
+                    DSD_FPRINTF(stderr, "%s pulse:<%zu bytes>: not taken whole (rc=%d)\n", opt, len, rc);
+                    fail = 1;
+                }
+            } else if (rc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, "longer than 511 bytes") == NULL) {
+                DSD_FPRINTF(stderr, "%s pulse:<%zu bytes>: rc=%d exit=%d stderr=\"%.200s\"\n", opt, len, rc, exit_rc,
+                            err);
+                fail = 1;
+            }
+            freeState(state);
+            free(opts);
+            free(state);
+        }
+    }
+    return fail;
 }
 
 /* --rtl-list asks the CLI to list the RTL-SDR dongles (apps/dsd-cli/main.c) and takes no value. */
@@ -2528,6 +2586,70 @@ test_bootstrap_validate_config_accepts_external_path(void) {
     freeState(state);
     free(opts);
     free(state);
+    return test_rc;
+}
+
+/* Issue #947: a DSD_NEO_CONFIG naming a Pulse device the loader refuses stops a start, but --validate-config opens no
+   device: it validates the file it names (exit 0 for a valid one), or, given no file, the refused config itself, which
+   the validator reports as an error (exit 1, from the validation, not the start's refusal). Its command line is parsed
+   as any other first: an unknown option fails it (exit 1), as it does whatever the config holds; it validated the file
+   and exited 0. */
+static int
+test_bootstrap_validate_config_runs_despite_refused_env_config(void) {
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    static char ini[1024];
+    DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"%s\"\n", name);
+    char refused_path[1024];
+    char good_path[1024];
+    if (test_create_temp_ini_in_tmpdir_with_contents(ini, refused_path, sizeof refused_path) != 0) {
+        return 1;
+    }
+    if (test_create_temp_ini_in_tmpdir_with_contents("[input]\nsource = \"pulse\"\n", good_path, sizeof good_path)
+        != 0) {
+        (void)remove(refused_path);
+        return 1;
+    }
+    int test_rc = 0;
+    for (int run = 0; run < 3; run++) {
+        const int own = run == 1;
+        const int bogus = run == 2;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            test_rc = 1;
+            break;
+        }
+        initOpts(opts);
+        initState(state);
+        (void)dsd_test_setenv("DSD_NEO_CONFIG", refused_path, 1);
+        (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+        char arg0[] = "dsd-neo";
+        char arg1[] = "--validate-config";
+        char arg3[] = "--bogus";
+        char* argv[] = {arg0, arg1, good_path, arg3, NULL};
+        const int argc = own ? 2 : (bogus ? 4 : 3);
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int rc = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &exit_rc);
+        const int want_rc = bogus ? DSD_BOOTSTRAP_ERROR : DSD_BOOTSTRAP_EXIT;
+        const int want_exit = (own || bogus) ? 1 : 0;
+        if (rc != want_rc || exit_rc != want_exit) {
+            DSD_FPRINTF(stderr, "validate %s with a refused DSD_NEO_CONFIG: rc=%d exit_rc=%d (want rc %d, exit %d)\n",
+                        own ? "of that config" : (bogus ? "with an unknown option" : "of another file"), rc, exit_rc,
+                        want_rc, want_exit);
+            test_rc = 1;
+        }
+        (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    (void)remove(refused_path);
+    (void)remove(good_path);
     return test_rc;
 }
 
@@ -14059,6 +14181,113 @@ test_bootstrap_config_read_error_reported(void) {
 #endif
 }
 
+/* Issue #947: a start from a config whose pulse_source or pulse_sink the loader refuses stops, saying why, exit status
+   1: a name longer than 511 bytes, a line too long for the loader or holding a NUL byte whose first word is the key,
+   and a profile's overlay of one. The bootstrap fails before the engine runs, so no device opens (main() returns
+   with the bootstrap's status), autosave is off, and the file is left byte for byte as it was. Such a config loaded
+   with the name dropped, or marked refused for the engine to refuse, and a config naming no device opened the default
+   one in its place. */
+static int
+test_bootstrap_refused_device_name_stops_the_start(void) {
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    static char ini[16384];
+    static char back[16384];
+    static char err[8192];
+    int rc = 0;
+    for (int form = 0; form < 6; form++) {
+        const char* profile = form == 5 ? "p" : NULL;
+        size_t len = 0U;
+        switch (form) {
+            case 0:
+                len =
+                    (size_t)DSD_SNPRINTF(ini, sizeof ini, "[input]\nsource = \"pulse\"\npulse_source = \"%s\"\n", name);
+                break;
+            case 1: len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"%s\"\n", name); break;
+            case 2:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[input]\npulse_source%9000s= \"Receiver\"\n", "");
+                break;
+            case 3:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"Speaker#x\"\n");
+                ini[len - 4] = '\0'; /* "Speaker" NUL "x": the line holds a NUL byte */
+                break;
+            case 4:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\n  PULSE_OUTPUT = \"%s%s\"\n", name, name);
+                break;
+            default:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini,
+                                           "[input]\nsource = \"pulse\"\n\n[profile.p]\n"
+                                           "input.pulse_source = \"%s\"\n",
+                                           name);
+                break;
+        }
+        char cfg_path[1024] = "";
+        if (test_create_temp_ini_with_contents("", cfg_path, sizeof cfg_path) != 0) {
+            return 1;
+        }
+        FILE* fp = dsd_fopen_private(cfg_path, "wb");
+        if (!fp || fwrite(ini, 1, len, fp) != len) {
+            if (fp) {
+                fclose(fp);
+            }
+            (void)remove(cfg_path);
+            return 1;
+        }
+        fclose(fp);
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            (void)remove(cfg_path);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+        (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+        char arg0[] = "dsd-neo";
+        char opt_config[] = "--config";
+        char opt_profile[] = "--profile";
+        char profile_name[] = "p";
+        char* argv[] = {arg0, opt_config, cfg_path, opt_profile, profile_name, NULL};
+        const int argc = profile ? 5 : 3;
+        int argc_effective = 0;
+        int exit_rc = -1;
+        int boot = -101;
+        dsd_test_capture_stderr cap;
+        err[0] = '\0';
+        if (dsd_test_capture_stderr_begin(&cap, "runtime_cli_refused_device") == 0) {
+            boot = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &exit_rc);
+            if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, err, sizeof err) != 0) {
+                boot = -102;
+            }
+            (void)remove(cap.path);
+        }
+        size_t back_len = 0U;
+        FILE* in = dsd_fopen_existing_regular_file(cfg_path, "rb");
+        if (in) {
+            back_len = fread(back, 1, sizeof back, in);
+            fclose(in);
+        }
+        const int untouched = in != NULL && back_len == len && memcmp(back, ini, len) == 0;
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, "not loaded: it names a Pulse device") == NULL
+            || strstr(err, "the config is refused whole") == NULL || state->config_autosave_enabled != 0
+            || !untouched) {
+            DSD_FPRINTF(stderr, "refused device form %d: bootstrap rc=%d exit=%d autosave=%d untouched=%d\n%.400s\n",
+                        form, boot, exit_rc, state->config_autosave_enabled, untouched, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+        (void)remove(cfg_path);
+    }
+    return rc;
+}
+
 /* Issue #888: the command line's --rdio-unknown-talkgroup wins over the config's, 0 included, which turns a config's
    positive value off for the run; the config saved from that run leaves the key out. --print-config shows a positive
    value and omits an effective 0. -h lists the option. */
@@ -15388,6 +15617,7 @@ int
 main(void) {
     int rc = 0;
     rc |= test_default_decoder_set_is_auto();
+    rc |= test_pulse_device_names_through_the_cli();
     rc |= test_modulation_lock_holds_in_either_order();
     rc |= test_api_options();
     rc |= test_m17_encoder_digital_output_rates();
@@ -15430,6 +15660,7 @@ main(void) {
     rc |= test_bootstrap_rejects_too_long_explicit_config_path();
     rc |= test_bootstrap_guard_rejects_invalid_arguments();
     rc |= test_bootstrap_validate_config_accepts_external_path();
+    rc |= test_bootstrap_validate_config_runs_despite_refused_env_config();
     rc |= test_bootstrap_validate_config_strict_warning_exits_two();
     rc |= test_bootstrap_warns_unreachable_names();
     rc |= test_bootstrap_validate_config_reports_trunk_scan_diagnostics();
@@ -15621,6 +15852,7 @@ main(void) {
     rc |= test_print_config_leaves_out_credentials();
     rc |= test_bootstrap_steps_over_option_values();
     rc |= test_bootstrap_config_read_error_reported();
+    rc |= test_bootstrap_refused_device_name_stops_the_start();
     rc |= test_rdio_credentials_too_long_refused();
     rc |= test_rejected_long_option_value_not_echoed();
     rc |= test_config_am_on_pcm_input_falls_back();

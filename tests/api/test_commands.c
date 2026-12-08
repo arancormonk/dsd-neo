@@ -545,21 +545,25 @@ main(void) {
         assert(!is_ok(resp) && strcmp(error_code(resp), "unknown_command") == 0);
         dsd_json_free(resp);
     }
-    /* Issue #947 B1: pulse_in_set takes a device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes (it took 99); a longer
-       one is invalid, never cut. */
-    for (size_t len = DSD_AUDIO_DEVICE_NAME_MAX; len <= DSD_AUDIO_DEVICE_NAME_MAX + 1U; len++) {
-        char params[DSD_AUDIO_DEVICE_NAME_MAX + 32];
-        char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
-        DSD_MEMSET(name, 'r', len);
-        name[len] = '\0';
-        DSD_SNPRINTF(params, sizeof params, "{\"value\":\"%s\"}", name);
-        resp = execute("pulse_in_set", params);
-        if (len <= DSD_AUDIO_DEVICE_NAME_MAX) {
-            assert(is_ok(resp));
-        } else {
-            assert(!is_ok(resp) && strcmp(error_code(resp), "invalid_params") == 0);
+    /* Issue #947: pulse_in_set and pulse_out_set take a device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes (they
+       took 99); a longer one is invalid, never cut, and the message names the limit. */
+    for (int out = 0; out < 2; out++) {
+        for (size_t len = DSD_AUDIO_DEVICE_NAME_MAX; len <= DSD_AUDIO_DEVICE_NAME_MAX + 1U; len++) {
+            char params[DSD_AUDIO_DEVICE_NAME_MAX + 32];
+            char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+            DSD_MEMSET(name, 'r', len);
+            name[len] = '\0';
+            DSD_SNPRINTF(params, sizeof params, "{\"value\":\"%s\"}", name);
+            resp = execute(out ? "pulse_out_set" : "pulse_in_set", params);
+            if (len <= DSD_AUDIO_DEVICE_NAME_MAX) {
+                assert(is_ok(resp));
+            } else {
+                const char* message = dsd_json_as_str(dsd_json_obj_get(dsd_json_obj_get(resp, "error"), "message"));
+                assert(!is_ok(resp) && strcmp(error_code(resp), "invalid_params") == 0);
+                assert(message != NULL && strcmp(message, "the device name is longer than 511 bytes") == 0);
+            }
+            dsd_json_free(resp);
         }
-        dsd_json_free(resp);
     }
     for (size_t i = 0; i < root->count; i++) {
         const char* name = dsd_json_as_str(dsd_json_obj_get(root->items[i], "name"));

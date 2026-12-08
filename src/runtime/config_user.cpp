@@ -145,6 +145,16 @@ read_line_put(char* line, size_t line_size, size_t* used, int c, int* invalid) {
     line[(*used)++] = (char)c;
 }
 
+/* End a line read whole: @p line terminated after its @p used bytes, or, when it turned @p invalid and the caller cannot
+   tell (no @p invalid_out), left empty; *@p invalid_out told. */
+static void
+read_line_finish(char* line, size_t used, int invalid, int* invalid_out) {
+    line[(invalid && !invalid_out) ? 0U : used] = '\0';
+    if (invalid_out) {
+        *invalid_out = invalid;
+    }
+}
+
 int
 user_config_read_line(FILE* stream, char* line, size_t line_size, int* invalid_out) {
     if (invalid_out) {
@@ -177,10 +187,7 @@ user_config_read_line(FILE* stream, char* line, size_t line_size, int* invalid_o
         line[0] = '\0'; /* a read error, not the end: no part of the line is kept (issue #931) */
         return -1;
     }
-    line[invalid ? 0U : used] = '\0';
-    if (invalid_out) {
-        *invalid_out = invalid;
-    }
+    read_line_finish(line, used, invalid, invalid_out);
     return 1;
 }
 
@@ -223,6 +230,37 @@ user_config_strip_wrapping_quotes(char* val) {
         DSD_MEMMOVE(val, val + 1, val_len - 2U);
         val[val_len - 2U] = '\0';
     }
+}
+
+int
+user_config_device_name_survives(const char* key, const char* name, size_t name_size) {
+    if (!key || !name || name_size == 0U || memchr(name, '\0', name_size) == NULL) {
+        return 0;
+    }
+    if (name[0] == '\0') {
+        return 1;
+    }
+    /* An LF ends the physical line (user_config_read_line()); every other byte stays in it, a CR before anything but
+       an LF included, and the closing quote always follows the name. */
+    if (strchr(name, '\n') != NULL) {
+        return 0;
+    }
+    /* The line the writer writes, read back as the loader reads it: its comment strip, trim and quote strip. */
+    char line[8192];
+    const int n = DSD_SNPRINTF(line, sizeof line, "%s = \"%s\"", key, name);
+    if (n < 0 || static_cast<size_t>(n) >= sizeof line) {
+        return 0;
+    }
+    user_config_strip_inline_comment(line);
+    user_config_trim_ascii_whitespace(line);
+    char* eq = strchr(line, '=');
+    if (!eq) {
+        return 0;
+    }
+    char* val = eq + 1;
+    user_config_trim_ascii_whitespace(val);
+    user_config_strip_wrapping_quotes(val);
+    return strcmp(val, name) == 0;
 }
 
 void
@@ -859,9 +897,35 @@ config_replace_temp_file(const char* tmp, const char* save_path) {
     return 0;
 }
 
+/* Whether every device name @p cfg would save reads back unchanged (user_config_device_name_survives()): one that
+   would not fails the save, the file at @p path left as it was, the log naming the key, so a later load never opens
+   another device, or none, in place of the one the session ran. */
+static int
+config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
+    const char* field = NULL;
+    /* The names the writer writes: [input]'s with a Pulse source (render_input_section()), [output]'s always. */
+    if (cfg->has_input && cfg->input_source == DSDCFG_INPUT_PULSE
+        && !user_config_device_name_survives("pulse_source", cfg->pulse_input, sizeof cfg->pulse_input)) {
+        field = "pulse_source";
+    } else if (cfg->has_output
+               && !user_config_device_name_survives("pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output)) {
+        field = "pulse_sink";
+    }
+    if (!field) {
+        return 1;
+    }
+    LOG_WARN("WARNING: Config not saved to %s: its %s cannot be written so that it reads back unchanged (a line break, "
+             "or a quote and a comment character the loader would cut it at); the file is left as it was.\n",
+             path, field);
+    return 0;
+}
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
+        return -1;
+    }
+    if (!config_device_names_survive(path, cfg)) {
         return -1;
     }
 
@@ -1036,11 +1100,26 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     }
 }
 
+/* pulse_source or pulse_sink (@p key): the name, literally, quoted. A save never gets here with a name the loader would
+   not read back unchanged (config_device_names_survive() refuses it first); --print-config leaves such a name out,
+   saying so, rather than print a line that reads as another name. */
+static void
+render_device_name(FILE* out, const char* key, const char* name, size_t name_size) {
+    if (name[0] == '\0') {
+        return;
+    }
+    if (!user_config_device_name_survives(key, name, name_size)) {
+        LOG_WARN("WARNING: %s is left out: the config cannot hold its name as it is (a line break, or a quote and a "
+                 "comment character the loader would cut it at).\n",
+                 key);
+        return;
+    }
+    DSD_FPRINTF(out, "%s = \"%s\"\n", key, name);
+}
+
 static void
 render_input_pulse(FILE* out, const dsdneoUserConfig* cfg) {
-    if (cfg->pulse_input[0]) {
-        DSD_FPRINTF(out, "pulse_source = \"%s\"\n", cfg->pulse_input);
-    }
+    render_device_name(out, "pulse_source", cfg->pulse_input, sizeof cfg->pulse_input);
 }
 
 /* An rtl_serial the loader refused, saved as a value it refuses again: the input it named stays refused on the next
@@ -1224,9 +1303,7 @@ render_output_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_OUTPUT_NULL: DSD_FPRINTF(out, "backend = \"null\"\n"); break;
         default: break;
     }
-    if (cfg->pulse_output[0]) {
-        DSD_FPRINTF(out, "pulse_sink = \"%s\"\n", cfg->pulse_output);
-    }
+    render_device_name(out, "pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output);
     if (cfg->frontend_kind_is_set) {
         DSD_FPRINTF(out, "frontend = \"%s\"\n", frontend_kind_to_ini_name(cfg->frontend_kind));
     }
@@ -2500,9 +2577,10 @@ snapshot_pcm_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUs
         if (opts->audio_in_dev[5] == ':') {
             dev = opts->audio_in_dev + 6;
         }
-        if (dev && *dev) {
+        /* Whole: every way a name reaches the input holds it to DSD_AUDIO_DEVICE_NAME_MAX, so one that does not fit
+           was never opened, and is not saved cut to another name. */
+        if (dev && *dev && strlen(dev) < sizeof cfg->pulse_input) {
             DSD_SNPRINTF(cfg->pulse_input, sizeof cfg->pulse_input, "%s", dev);
-            cfg->pulse_input[sizeof cfg->pulse_input - 1] = '\0';
         }
         snapshot_pcm_squelch_values(opts, state, cfg);
     } else {
@@ -2564,9 +2642,9 @@ snapshot_output_config(const dsd_opts* opts, dsdneoUserConfig* cfg) {
         if (opts->audio_out_dev[5] == ':') {
             dev = opts->audio_out_dev + 6;
         }
-        if (dev && *dev) {
+        /* As the input's. */
+        if (dev && *dev && strlen(dev) < sizeof cfg->pulse_output) {
             DSD_SNPRINTF(cfg->pulse_output, sizeof cfg->pulse_output, "%s", dev);
-            cfg->pulse_output[sizeof cfg->pulse_output - 1] = '\0';
         }
     } else if (strcmp(opts->audio_out_dev, "null") == 0) {
         cfg->output_backend = DSDCFG_OUTPUT_NULL;

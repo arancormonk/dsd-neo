@@ -8,7 +8,6 @@
 #include <dsd-neo/app_control/rtl_device_view.h>
 #include <dsd-neo/app_control/rtl_gain_view.h>
 #include <dsd-neo/core/airspy_config.h>
-#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/audio_input_switch.h>
 #include <dsd-neo/core/channel_mode.h>
 #include <dsd-neo/core/constants.h>
@@ -41,6 +40,7 @@
 #include <dsd-neo/io/rtl_device.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/udp_socket_connect.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/input_backlog.h>
@@ -669,15 +669,15 @@ svc_set_dsp_output_file(dsd_opts* opts, const char* filename) {
 // Pulse/UDP helpers ---------------------------------------------------------
 int
 svc_set_pulse_output(dsd_opts* opts, const char* index) {
-    if (!opts || !index) {
+    /* A name too long for the output is refused before anything changes, never cut. */
+    if (!opts || !index || strlen(index) > DSD_AUDIO_DEVICE_NAME_MAX) {
         return -1;
     }
     DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
     opts->audio_out_type = 0;
-    // supply only the part after 'pulse:' to parser
-    char tmp[128];
-    DSD_SNPRINTF(tmp, sizeof tmp, "%s", index);
-    parse_audio_output_string(opts, tmp);
+    /* A bare device name (the chooser's, pulse_out_set's), stored whole: it is no `pulse:` spec, so a leading ':' is
+       part of the name. "" names the default device, as the input command takes it. */
+    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", index);
     return 0;
 }
 

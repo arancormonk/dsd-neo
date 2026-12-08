@@ -513,6 +513,11 @@ struct dsd_opts {
     uint8_t iq_replay_active;     /* 1 while replay stream is active */
     uint8_t iq_replay_rate_mode;  /* DSD_IQ_REPLAY_RATE_* */
     uint8_t iq_capture_format;    /* DSD_IQ_FORMAT_* */
+    /* During an I/Q replay, the channel centre in Hz the samples being decoded were captured on: the replay batch tag's,
+       which a recorded RETUNE moves (issue #575). 0 when none. The decoder thread writes it from the read path, as it
+       does rtl_pwr, a live read never does, and every stop of the RTL stream clears it. rtlsdr_center_freq keeps the
+       capture's opening centre meanwhile; read the tuned frequency through dsd_opts_tuned_freq_hz(). */
+    uint32_t iq_replay_center_freq;
     /* A run-time re-plan of an I/Q replay's rate chain (issue #701): app-control sets it, with the pending flag, for
        the one stream start that reopens the replay where the stopped one left it (rtl_stream_replay_checkpoint()), and
        clears it after that start. The stream start reads it from its copy of the options. */
@@ -526,18 +531,13 @@ struct dsd_opts {
     uint8_t iq_replay_freq_set;
     uint32_t iq_replay_freq_hz;
     dsd_real_if_settings real_if;
-    /* During an I/Q replay, the channel centre in Hz the samples being decoded were captured on: the replay batch tag's,
-       which a recorded RETUNE moves (issue #575). 0 when none. The decoder thread writes it from the read path, as it
-       does rtl_pwr, a live read never does, and every stop of the RTL stream clears it. rtlsdr_center_freq keeps the
-       capture's opening centre meanwhile; read the tuned frequency through dsd_opts_tuned_freq_hz(). Placed after
-       real_if so the struct packs as tightly beside the 512-byte input device name below (issue #947). */
-    uint32_t iq_replay_center_freq;
 
     // Strings and paths (large trailing arrays)
     /* The Pulse/PortAudio input device by name ("" is the default), whole: one longer than DSD_AUDIO_DEVICE_NAME_MAX is
        refused where it is given, never cut. */
     char pa_input_idx[DSD_AUDIO_DEVICE_NAME_MAX + 1];
-    char pa_output_idx[100];
+    /* The output device by name, held to the same limit. */
+    char pa_output_idx[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     char wav_out_dir[512];
     char rdio_api_key[256];
     char rr_username[128]; // RadioReference account; mirrored from config, never the password

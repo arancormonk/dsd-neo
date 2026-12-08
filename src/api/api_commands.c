@@ -41,8 +41,11 @@
 #include "api_internal.h"
 #include "json.h"
 
+#define API_STR_(x) #x
+#define API_XSTR(x) API_STR_(x)
+
 /* Status codes the submitters return besides the queue's own (dsd_app_command_submit_status). */
-enum { API_INVALID_PARAMS = -2, API_NO_MEMORY = -3, API_QUEUE_FULL = -4 };
+enum { API_INVALID_PARAMS = -2, API_NO_MEMORY = -3, API_QUEUE_FULL = -4, API_DEVICE_NAME_TOO_LONG = -5 };
 
 typedef struct api_command_desc api_command_desc;
 
@@ -274,6 +277,17 @@ submit_string(const api_command_desc* d, const dsd_json_node* params, uint64_t* 
         return API_INVALID_PARAMS;
     }
     return dsd_app_command_set_string(d->cmd_id, s);
+}
+
+/* A device name command (pulse_in_set, pulse_out_set): submit_string(), but a name longer than the longest a device is
+   opened by (d->max, DSD_AUDIO_DEVICE_NAME_MAX) is refused as such, with its own message, never cut. */
+static int
+submit_device_name(const api_command_desc* d, const dsd_json_node* params, uint64_t* request_id) {
+    const char* s = dsd_json_as_str(dsd_json_obj_get(params, "value"));
+    if (s != NULL && strlen(s) > (size_t)d->max) {
+        return API_DEVICE_NAME_TOO_LONG;
+    }
+    return submit_string(d, params, request_id);
 }
 
 /* A string command whose value may be left out: without one it goes as the action (the group list reload's configured
@@ -996,6 +1010,8 @@ submit_config_meta(const api_command_desc* d, const dsd_json_node* params, uint6
 #define API_STR(name, id, max_len, doc)      {name, id, submit_string, 0, max_len, doc}
 /* The same with the value optional (submit_string_opt()). */
 #define API_STR_OPT(name, id, max_len, doc)  {name, id, submit_string_opt, 0, max_len, doc}
+/* A device name (submit_device_name()): at most max_len bytes, a longer one refused with its own message. */
+#define API_DEVICE(name, id, max_len, doc)   {name, id, submit_device_name, 0, max_len, doc}
 
 /* Ordered to follow include/dsd-neo/app_control/commands.h. */
 static const api_command_desc k_commands[] = {
@@ -1164,8 +1180,8 @@ static const api_command_desc k_commands[] = {
              "{scanner,session,row,mode,target_id,field,action,squelch_db,squelch_mode,squelch_margin_db,width_hz,"
              "tone_mode,tone_list,gain_db,receive:{kind,enabled,allow,block,names}}"),
 
-    API_STR("pulse_out_set", DSD_APP_CMD_PULSE_OUT_SET, 99, "{value:name, <=99 bytes}"),
-    API_STR("pulse_in_set", DSD_APP_CMD_PULSE_IN_SET, DSD_AUDIO_DEVICE_NAME_MAX, "{value:name, <=511 bytes}"),
+    API_DEVICE("pulse_out_set", DSD_APP_CMD_PULSE_OUT_SET, DSD_AUDIO_DEVICE_NAME_MAX, "{value:name, <=511 bytes}"),
+    API_DEVICE("pulse_in_set", DSD_APP_CMD_PULSE_IN_SET, DSD_AUDIO_DEVICE_NAME_MAX, "{value:name, <=511 bytes}"),
 
     API_I32("input_vol_set", DSD_APP_CMD_INPUT_VOL_SET, "{value:mult 1..16}"),
 
@@ -1301,6 +1317,9 @@ dsd_api_command_execute(const dsd_json_node* request, dsd_json_buf* out) {
         response_request(&w, desc, request_id);
     } else if (rc == API_INVALID_PARAMS) {
         dsd_api_response_error(&w, "invalid_params", "missing, out-of-range or over-long parameters");
+    } else if (rc == API_DEVICE_NAME_TOO_LONG) {
+        dsd_api_response_error(&w, "invalid_params",
+                               "the device name is longer than " API_XSTR(DSD_AUDIO_DEVICE_NAME_MAX) " bytes");
     } else if (rc == API_QUEUE_FULL) {
         dsd_api_response_error(&w, "queue_full", "the command queue is full; nothing was submitted, try again");
     } else if (rc == API_NO_MEMORY) {

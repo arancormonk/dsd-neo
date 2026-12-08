@@ -552,7 +552,9 @@ typedef struct dsdneoUserConfig {
        src/runtime/config_retained_input.c. */
     int has_input;
     dsdneoUserInputSource input_source;
-    /* [input] pulse_source: the input device by name, whole; one longer than DSD_AUDIO_DEVICE_NAME_MAX is refused. */
+    /* [input] pulse_source: the input device by name, whole, read and saved literally. A config naming one longer than
+       DSD_AUDIO_DEVICE_NAME_MAX does not load at all (DSD_USER_CONFIG_DEVICE_NAME_REFUSED); a save of a name the
+       loader would not read back unchanged fails (user_config_device_name_survives()). */
     char pulse_input[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     /* The RTL-SDR the input opens: rtl_serial, a USB serial (dsd_rtl_serial_is_valid(); DSD_RTL_SERIAL_MAX + 1 bytes),
        wins over rtl_device, the index, which names it only while rtl_serial is "". rtl_device_is_set and
@@ -623,7 +625,8 @@ typedef struct dsdneoUserConfig {
     /* [output] */
     int has_output;
     dsdneoUserOutputBackend output_backend;
-    char pulse_output[256];
+    /* [output] pulse_sink: the output device by name, held as pulse_input is the input's. */
+    char pulse_output[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     dsd_frontend_kind frontend_kind;
     int frontend_kind_is_set;
     int terminal_mouse_wheel;        /* terminal wheel steps -Y/trunk-scan channels */
@@ -804,20 +807,33 @@ int dsd_user_imports_dir_create(void);
  *
  * On error (missing/unreadable file or parse error), cfg is zeroed: it holds the reset defaults and nothing of the file
  * or its includes. A read error in the file or in any file it includes fails the whole load (issue #931), with
- * DSD_USER_CONFIG_READ_ERROR; the failing file is logged once.
+ * DSD_USER_CONFIG_READ_ERROR; the failing file is logged once. A refused device name in any of them fails it too, with
+ * DSD_USER_CONFIG_DEVICE_NAME_REFUSED.
  *
  * @param path Path to the INI file.
  * @param cfg [out] Destination user config.
- * @return 0 on success; DSD_USER_CONFIG_READ_ERROR on a read error; other non-zero on other errors.
+ * @return 0 on success; DSD_USER_CONFIG_READ_ERROR on a read error; DSD_USER_CONFIG_DEVICE_NAME_REFUSED on a refused
+ *         device name; other non-zero on other errors.
  */
 int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 
 /** dsd_user_config_load() / dsd_user_config_load_profile() result: a read error part way through the file or an
     include (the file is unreadable, not missing). */
-#define DSD_USER_CONFIG_READ_ERROR (-3)
+#define DSD_USER_CONFIG_READ_ERROR          (-3)
+
+/** dsd_user_config_load() / dsd_user_config_load_profile() result (issue #947): the config, an include or the profile
+    loaded names a Pulse device the loader refuses, so nothing of it is loaded: a pulse_source or pulse_sink (or alias,
+    or a profile's `input.pulse_source` / `output.pulse_sink`) longer than DSD_AUDIO_DEVICE_NAME_MAX bytes, or such a
+    key on a line too long for the loader to read or holding a NUL byte. The key is logged, never its value. A start
+    stops on it, and a live load applies nothing. */
+#define DSD_USER_CONFIG_DEVICE_NAME_REFUSED (-5)
 
 /**
  * @brief Atomically write cfg to the given path (for interactive save).
+ *
+ * A config whose pulse_source or pulse_sink the loader would not read back unchanged (a line break in it, a '#' or ';'
+ * outside quotes on the written line, which the loader's comment strip cuts at, or no terminator within its field) is
+ * not saved: the file at @p path is left as it was, and the log says which key.
  *
  * @param path Destination path for the INI file.
  * @param cfg User config to persist.
@@ -857,7 +873,10 @@ int dsd_user_config_apply_section(dsdneoUserConfig* cfg, const char* section);
  * ignores it.
  *
  * @return 1 when @p cfg, @p section and @p key are valid handles and both
- *         names are shorter than 64 bytes, 0 otherwise.
+ *         names are shorter than 64 bytes, 0 otherwise, and 0 for a
+ *         pulse_source or pulse_sink (or alias) value longer than
+ *         DSD_AUDIO_DEVICE_NAME_MAX, which refuses a loaded config whole
+ *         (DSD_USER_CONFIG_DEVICE_NAME_REFUSED).
  */
 int dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char* key, const char* value);
 
@@ -1126,7 +1145,7 @@ int dsd_config_expand_path(const char* input, char* output, size_t output_size);
  * @param path Path to INI file.
  * @param profile_name Profile name (NULL for base config only).
  * @param cfg [out] Destination user config.
- * @return 0 on success; non-zero on error.
+ * @return 0 on success; non-zero on error, with the results dsd_user_config_load() gives.
  */
 int dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoUserConfig* cfg);
 

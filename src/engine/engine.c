@@ -1218,7 +1218,9 @@ static int
 dsd_engine_setup_parse_simple_outputs(dsd_opts* opts) {
     if (strncmp(opts->audio_out_dev, "pulse", 5) == 0) {
         opts->audio_out_type = 0;
-        parse_audio_output_string(opts, opts->audio_out_dev + 5);
+        if (parse_audio_output_string(opts, opts->audio_out_dev + 5) != 0) {
+            return -1;
+        }
     }
     if (strncmp(opts->audio_out_dev, "null", 4) == 0) {
         opts->audio_out_type = 9;

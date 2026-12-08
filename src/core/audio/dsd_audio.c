@@ -33,14 +33,12 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
-#include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/core/voice_chain.h>
 #include <dsd-neo/dsp/resampler.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/pcm_stream.h>
 #include <dsd-neo/platform/platform.h>
-#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
@@ -908,18 +906,25 @@ parse_audio_input_string(dsd_opts* opts, const char* input) {
     return 0;
 }
 
-void
-parse_audio_output_string(dsd_opts* opts, char* input) {
-    const char* curr;
-    char* saveptr = NULL;
-    curr = dsd_strtok_r(input, ":", &saveptr);
-    if (curr != NULL) {
-        DSD_STRNCPY(opts->pa_output_idx, curr, 99);
-        opts->pa_output_idx[99] = '\0';
-        DSD_FPRINTF(stderr, "\n");
-        DSD_FPRINTF(stderr, "Audio Output Device: %s; ", opts->pa_output_idx);
-        DSD_FPRINTF(stderr, "\n");
+int
+parse_audio_output_string(dsd_opts* opts, const char* input) {
+    if (!opts || !input) {
+        return -1;
     }
+    /* Everything after the one ':' is the device's name, whole: a Pulse sink name may itself hold ':'. */
+    const char* name = input[0] == ':' ? input + 1 : input;
+    if (name[0] == '\0') {
+        return 0;
+    }
+    if (strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Audio output device name is longer than %d bytes: %.40s...\n", DSD_AUDIO_DEVICE_NAME_MAX, name);
+        return -1;
+    }
+    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", name);
+    DSD_FPRINTF(stderr, "\n");
+    DSD_FPRINTF(stderr, "Audio Output Device: %s; ", opts->pa_output_idx);
+    DSD_FPRINTF(stderr, "\n");
+    return 0;
 }
 
 static float

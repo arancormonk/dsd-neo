@@ -42,8 +42,10 @@ We use a minimal INI-style format:
   introduced by either character.
 - Lines: at most 8191 bytes each, not counting the line ending (LF or CRLF, read
   alike). A longer line, or one holding a NUL byte, is ignored whole, with a
-  warning that quotes none of it; `--validate-config` reports it as an error
-  against the file it is in, an included one too. A read error part way through
+  warning that quotes none of it (a `pulse_source` or `pulse_sink` line
+  instead fails the whole load, its key alone read, wherever its `=` is);
+  `--validate-config` reports it as an error against the file it is in,
+  an included one too. A read error part way through
   any file of a load (the config, an include, a profile) fails the whole load:
   nothing of it is used, and the file is named once. `--validate-config` reports
   it as an error.
@@ -394,7 +396,7 @@ the session; they never write the process environment.
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
 | `source` | ENUM | Input source type (`pulse|rtl|rtltcp|soapy|airspy|file|tcp|udp|iqtcp|iqudp`) | `pulse` |
-| `pulse_source` | STRING | PulseAudio source device, up to 511 bytes (longer is refused) | (empty) |
+| `pulse_source` | STRING | PulseAudio source device, up to 511 bytes (a longer one refuses the whole config) | (empty) |
 | `pulse_input` | STRING | Deprecated read alias for `pulse_source` | (empty) |
 | `rtl_device` | INT (0-255) | RTL-SDR device index. Indexes follow USB enumeration and can change between boots; `rtl_serial` names a dongle that keeps its place | `0` |
 | `rtl_serial` | STRING | The RTL-SDR's USB serial, exactly as `dsd-neo --rtl-list` shows it (case and spaces count; no prefix match). It wins over `rtl_device` and builds the spec `rtl:serial=<sn>:...`, so a serial of digits (`1090`) stays a serial. Up to 127 printable characters with no `:` or `"` and no space at either end; always quote it (`rtl_serial = "00000001"`), since `#` and `;` outside quotes start a comment. A serial outside that rule is refused, never cut or trimmed: the load warns, `--validate-config` reports an error, a live apply is refused, and the RTL-SDR input does not start (it never opens `rtl_device`'s index instead); a save of such a config writes `rtl_serial = ":"`, which stays refused until it names the dongle. A save of a session writes the serial when the running spec names one, else `rtl_device`; a config naming both keeps `rtl_device` beside the serial through a save, as the fallback a cleared serial selects. Like the other `[input]` keys it builds the input only with `rtl_freq` set. Under a running I/Q replay, a patch naming `rtl_device` alone selects that index and drops a retained serial, and one naming neither key keeps it | (empty) |
@@ -436,7 +438,7 @@ the session; they never write the process environment.
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
 | `backend` | ENUM | Audio output backend (`pulse|null`) | `pulse` |
-| `pulse_sink` | STRING | PulseAudio sink device | (empty) |
+| `pulse_sink` | STRING | PulseAudio sink device, up to 511 bytes (a longer one refuses the whole config) | (empty) |
 | `pulse_output` | STRING | Deprecated read alias for `pulse_sink` | (empty) |
 | `frontend` | ENUM | Frontend implementation (`none|terminal`); deprecated `native` values load as `none` | `none` |
 | `terminal_mouse_wheel` | BOOL | Terminal mouse wheel steps channels while a `-Y` or `--trunk-scan` list runs (Menu -> Display -> Mouse wheel steps channels) | `false` |
@@ -795,7 +797,30 @@ Output format:
 
 - **PulseAudio (`source = "pulse"`)**: Use `pulse_source` to specify
   a particular input device. The older `pulse_input` spelling remains a
-  read-only compatibility alias.
+  read-only compatibility alias. A device name (`pulse_source`, and
+  `[output] pulse_sink`) is read literally, `%` and all, up to 511 bytes.
+  A config that names a longer one, or whose `pulse_source` or `pulse_sink`
+  line is longer than the 8191 bytes a line may hold or holds a NUL byte,
+  is refused whole, whatever its `source` and `backend` say: the key of such
+  a line is its first word after any indent (spaces, tabs or other
+  whitespace), up to whitespace or `=`, wherever the `=` is. Limit: a key
+  that starts past the first 8191 bytes of its line, after an indent that
+  long, is not seen, and the line is ignored like any other overlong line.
+  The same holds for an alias, an include, and a profile's
+  `input.pulse_source` or `output.pulse_sink`. The log names the key, never
+  the value. A start stops with that reason (exit status 1), opening no
+  device and saving nothing; a live load (Config > Load, a profile) applies
+  nothing, keeps the running input and output and the autosave target, and
+  the command fails; `--validate-config` reports an error (it runs even when
+  `DSD_NEO_CONFIG` names such a config, since it opens no device). A save
+  writes a name literally, quoted, when the loader reads its line back
+  unchanged: a tab, `#`, `;` and `"` inside the quotes, `%`, and spaces at
+  either end are kept, so `"50% ; mix"` and `"Receiver#2"` survive. Limit: a
+  name holding a line break, or one that puts a `#` or `;` outside quotes on
+  the written line (after an odd number of `"` in the name, as in
+  `Receiver"#1`), which the loader cuts at, cannot be written: the save
+  fails, saying so in the log, and leaves the file as it was (the exit
+  autosave too, with a warning), and `--print-config` leaves the key out.
 
 - **TCP (`source = "tcp"`)**: Set `tcp_host` (port optional) to switch
   the input to TCP PCM audio (raw PCM16LE mono). Sample rate uses the

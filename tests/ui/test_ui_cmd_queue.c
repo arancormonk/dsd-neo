@@ -4850,29 +4850,36 @@ test_config_apply_pulse_device_is_a_new_stream(void) {
 static int
 test_pulse_device_names_whole(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts_heap = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state_heap = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts_heap || !state_heap) {
+        free(opts_heap);
+        free(state_heap);
+        return expect_true("fixture allocated", 0);
+    }
+    dsd_opts* const opts_p = opts_heap;
+    dsd_state* const state_p = state_heap;
     static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
     for (size_t i = 0; i < DSD_AUDIO_DEVICE_NAME_MAX; i++) {
         name[i] = (i % 40U == 39U) ? ':' : (char)('a' + (int)(i % 26U));
     }
     name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
 
-    init_test_context(&opts, &state);
-    opts.audio_in_type = AUDIO_IN_PULSE;
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    init_test_context(opts_p, state_p);
+    opts_p->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts_p->audio_in_dev, sizeof opts_p->audio_in_dev, "%s", "pulse");
     arm_open_audio_input_stub(1, 0);
     post_string(DSD_APP_CMD_PULSE_IN_SET, name);
-    rc |= expect_int("511-byte pulse command drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("511-byte pulse command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("511-byte pulse command opened", g_open_audio_input_calls, 1);
-    rc |= expect_str("511-byte pulse command device", opts.pa_input_idx, name);
+    rc |= expect_str("511-byte pulse command device", opts_p->pa_input_idx, name);
 
     name[DSD_AUDIO_DEVICE_NAME_MAX] = 'z';
     name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
     post_string(DSD_APP_CMD_PULSE_IN_SET, name);
-    rc |= expect_int("512-byte pulse command drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("512-byte pulse command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("512-byte pulse command opened nothing", g_open_audio_input_calls, 1);
-    rc |= expect_contains("512-byte pulse command refused", state.ui_msg, "longer than 511 bytes");
+    rc |= expect_contains("512-byte pulse command refused", state_p->ui_msg, "longer than 511 bytes");
     name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
 
     dsdneoUserConfig cfg;
@@ -4881,16 +4888,127 @@ test_pulse_device_names_whole(void) {
     cfg.input_source = DSDCFG_INPUT_PULSE;
     DSD_SNPRINTF(cfg.pulse_input, sizeof cfg.pulse_input, "%s", "Receiver:USB Audio");
     rc |= expect_true("':' device config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("':' device config drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("':' device config device", opts.pa_input_idx, "Receiver:USB Audio");
-    rc |= expect_str("':' device config input", opts.audio_in_dev, "pulse:Receiver:USB Audio");
+    rc |= expect_int("':' device config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':' device config device", opts_p->pa_input_idx, "Receiver:USB Audio");
+    rc |= expect_str("':' device config input", opts_p->audio_in_dev, "pulse:Receiver:USB Audio");
     DSD_SNPRINTF(cfg.pulse_input, sizeof cfg.pulse_input, "%s", name);
     rc |= expect_true("511-byte device config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("511-byte device config drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("511-byte device config device", opts.pa_input_idx, name);
+    rc |= expect_int("511-byte device config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("511-byte device config device", opts_p->pa_input_idx, name);
     rc |= expect_int("both config devices opened", g_open_audio_input_calls, 3);
     arm_open_audio_input_stub(0, 0);
-    freeState(&state);
+
+    /* The output: the command and a config apply set the sink by its whole name, ':' and all (the command cut it at
+       255 bytes, the parser at 99 and at its first ':', a config apply at 127); 512 bytes are refused. */
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
+    rc |= expect_int("511-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("511-byte pulse output command device", opts_p->pa_output_idx, name);
+    rc |= expect_contains("511-byte pulse output command applied", state_p->ui_msg, "Applied: Pulse output");
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = 'z';
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, name);
+    rc |= expect_int("512-byte pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_contains("512-byte pulse output command refused", state_p->ui_msg, "longer than 511 bytes");
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+    rc |= expect_str("512-byte pulse output command keeps the device", opts_p->pa_output_idx, name);
+    /* An empty name is the default device, as for the input: it kept the sink picked before. */
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, "");
+    rc |= expect_int("empty pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("the empty name is the default device", opts_p->pa_output_idx, "");
+    rc |= expect_contains("the default device applied", state_p->ui_msg, "Applied: Pulse output -> default device");
+
+    /* A bare name from the command (the chooser's, pulse_out_set's) is the name, a leading ':' included: only a
+       `pulse:` spec has a ':' before the name. The input switch stores its bare name the same way. */
+    post_string(DSD_APP_CMD_PULSE_OUT_SET, ":USB");
+    rc |= expect_int("':'-led pulse output command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':'-led pulse output name kept whole", opts_p->pa_output_idx, ":USB");
+    arm_open_audio_input_stub(1, 0);
+    post_string(DSD_APP_CMD_PULSE_IN_SET, ":USB");
+    rc |= expect_int("':'-led pulse input command drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':'-led pulse input name kept whole", opts_p->pa_input_idx, ":USB");
+    arm_open_audio_input_stub(0, 0);
+
+    opts_p->audio_out_type = 0;
+    DSD_SNPRINTF(opts_p->audio_out_dev, sizeof opts_p->audio_out_dev, "%s", "pulse");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_output = 1;
+    cfg.output_backend = DSDCFG_OUTPUT_PULSE;
+    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", "Speaker:USB Audio");
+    rc |= expect_true("':' sink config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("':' sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("':' sink config device", opts_p->pa_output_idx, "Speaker:USB Audio");
+    name[0] = 'Q';
+    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", name);
+    rc |= expect_true("511-byte sink config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("511-byte sink config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("511-byte sink config device", opts_p->pa_output_idx, name);
+    closeAudioOutput(opts_p);
+    freeState(state_p);
+    free(opts_heap);
+    free(state_heap);
+    return rc;
+}
+#endif
+
+#ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+/* Issue #947: a live load of a file whose pulse_source or pulse_sink the loader refuses (512 bytes; the same with the
+   source or backend omitted, and as a profile's overlay) applies nothing: the load fails before anything reaches the
+   decoder, the named input and output stay, nothing opens, the other settings it holds do not apply, and the autosave
+   keeps its target. Such a file loaded with the name dropped and switched to the default device, or, marked refused,
+   reached the decoder's own checks. */
+static int
+test_config_load_with_a_refused_device_name_keeps_the_stream(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_refused_device") != 0) {
+        free(opts);
+        free(state);
+        return expect_true("refused device fixture", 0);
+    }
+    static char ini[1400];
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    for (int variant = 0; variant < 6; variant++) {
+        const int out = variant & 1;
+        const int omitted = (variant >> 1) == 1;
+        const int profile = (variant >> 1) == 2;
+        DSD_SNPRINTF(
+            ini, sizeof ini, "[mode]\ndecode = \"dmr\"\n%s%s%s%s = \"%s\"\n", out ? "[output]\n" : "[input]\n",
+            omitted ? "" : (out ? "backend = \"pulse\"\n" : "source = \"pulse\"\n"), profile ? "\n[profile.p]\n" : "",
+            profile ? (out ? "output.pulse_sink" : "input.pulse_source") : (out ? "pulse_sink" : "pulse_source"), name);
+        rc |= write_file_bytes("refused.ini", ini, strlen(ini));
+        init_test_context(opts, state);
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse:Receiver");
+        DSD_SNPRINTF(opts->pa_input_idx, sizeof opts->pa_input_idx, "%s", "Receiver");
+        opts->audio_out_type = 0;
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse:Speaker");
+        DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", "Speaker");
+        state->config_autosave_enabled = 1;
+        DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+        const int mode_before = opts->frame_dmr;
+        arm_open_audio_input_stub(1, 0);
+        const int submit_rc = profile ? dsd_app_config_load_profile_submit("refused.ini", "p")
+                                      : dsd_app_config_load_submit("refused.ini");
+        rc |= expect_int("refused device config: the load fails", submit_rc, -1);
+        rc |= expect_int("refused device config: nothing reaches the decoder", dsd_app_drain_cmds(opts, state), 0);
+        rc |= expect_int("nothing opened", g_open_audio_input_calls, 0);
+        arm_open_audio_input_stub(0, 0);
+        rc |= expect_str("the named input stays", opts->audio_in_dev, "pulse:Receiver");
+        rc |= expect_str("its device stays", opts->pa_input_idx, "Receiver");
+        rc |= expect_str("the named output stays", opts->audio_out_dev, "pulse:Speaker");
+        rc |= expect_str("its sink stays", opts->pa_output_idx, "Speaker");
+        rc |= expect_int("the file's other settings do not apply", opts->frame_dmr, mode_before);
+        rc |= expect_str("the autosave target stays", state->config_autosave_path, "session.ini");
+        rc |= expect_int("the autosave stays on", state->config_autosave_enabled, 1);
+        freeState(state);
+    }
+    (void)remove("refused.ini");
+    rc |= expect_int("refused device temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    free(opts);
+    free(state);
     return rc;
 }
 #endif
@@ -14384,18 +14502,27 @@ write_stereo_wav(const char* path) {
 static int
 test_config_stereo_wav_says_why(void) {
     int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
+    dsd_opts* opts_heap = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state_heap = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts_heap || !state_heap) {
+        free(opts_heap);
+        free(state_heap);
+        return expect_true("fixture allocated", 0);
+    }
+    dsd_opts* const opts_p = opts_heap;
+    dsd_state* const state_p = state_heap;
     static dsdneoUserConfig cfg;
     dsd_test_temp_cwd cwd;
     if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_stereo_wav") != 0) {
+        free(opts_heap);
+        free(state_heap);
         return expect_true("stereo wav temp directory", 0);
     }
     rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
     rc |= write_stereo_wav("stereo.wav");
-    init_test_context(&opts, &state);
+    init_test_context(opts_p, state_p);
     (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
-    rc |= expect_int("stereo config: wav drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("stereo config: wav drained", dsd_app_drain_cmds(opts_p, state_p), 1);
 
     DSD_MEMSET(&cfg, 0, sizeof cfg);
     cfg.has_input = 1;
@@ -14403,8 +14530,8 @@ test_config_stereo_wav_says_why(void) {
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "stereo.wav");
     g_config_wav_log[0] = '\0';
     rc |= expect_true("stereo config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("stereo config drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("the wav plays on", opts.audio_in_dev, "voice.wav");
+    rc |= expect_int("stereo config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("the wav plays on", opts_p->audio_in_dev, "voice.wav");
 #ifdef USE_RADIO
     rc |=
         expect_str("the config says why", g_config_wav_log,
@@ -14418,42 +14545,42 @@ test_config_stereo_wav_says_why(void) {
        config is in force and the input that ran before runs on. Autosave was off here: it stays off for the session,
        which the status line has no need to say. */
     rc |= expect_int("the stereo config fails", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_str("the status line says so", state.ui_msg,
+    rc |= expect_str("the status line says so", state_p->ui_msg,
                      "Config applied except its input, which did not open; previous input kept (see log)");
-    rc |= expect_int("autosave off for the session", state.config_autosave_off_session, 1);
+    rc |= expect_int("autosave off for the session", state_p->config_autosave_off_session, 1);
     /* A restart-only setting the same config stages still waits, and says so beside the input's failure, in the toast
        and the log. The input's message took the toast alone, and the log said nothing of the restart. */
-    opts.frontend_kind = DSD_FRONTEND_NONE;
+    opts_p->frontend_kind = DSD_FRONTEND_NONE;
     cfg.frontend_kind_is_set = 1;
     cfg.frontend_kind = DSD_FRONTEND_TERMINAL;
     g_restart_log[0] = '\0';
     rc |= expect_true("stereo config with a restart queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("stereo config with a restart drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("stereo config with a restart drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("the stereo config with a restart fails", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_str("the status line says both", state.ui_msg,
+    rc |= expect_str("the status line says both", state_p->ui_msg,
                      "Config applied except its input, which did not open; previous input kept (see log); restart to "
                      "use the new frontend");
     rc |= expect_str("the log says what waits", g_restart_log, "Config applied; restart to use the new frontend.\n");
     cfg.frontend_kind_is_set = 0;
     cfg.frontend_kind = DSD_FRONTEND_NONE;
-    opts.frontend_kind = DSD_FRONTEND_NONE;
+    opts_p->frontend_kind = DSD_FRONTEND_NONE;
     dsd_app_config_load_payload* load = (dsd_app_config_load_payload*)calloc(1, sizeof *load);
     rc |= expect_true("stereo load payload allocated", load != NULL);
     if (load) {
         DSD_MEMCPY(&load->config, &cfg, sizeof cfg);
         load->autosave.autosave_enabled = 1;
         DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "stereo.ini");
-        state.config_autosave_off_session = 0;
-        state.config_autosave_enabled = 1;
-        DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "%s", "session.ini");
+        state_p->config_autosave_off_session = 0;
+        state_p->config_autosave_enabled = 1;
+        DSD_SNPRINTF(state_p->config_autosave_path, sizeof state_p->config_autosave_path, "%s", "session.ini");
         rc |= expect_true("stereo load queued", dsd_app_command_load_config(load) > 0);
-        rc |= expect_int("stereo load drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("stereo load drained", dsd_app_drain_cmds(opts_p, state_p), 1);
         rc |= expect_int("the stereo load fails", dsd_app_command_test_last_failed(), 1);
-        rc |= expect_str("the load's wav plays on", opts.audio_in_dev, "voice.wav");
-        rc |= expect_str("the autosave target stays", state.config_autosave_path, "session.ini");
-        rc |= expect_int("autosave off", state.config_autosave_enabled, 0);
-        rc |= expect_int("for the session", state.config_autosave_off_session, 1);
-        rc |= expect_str("the load says what happened", state.ui_msg,
+        rc |= expect_str("the load's wav plays on", opts_p->audio_in_dev, "voice.wav");
+        rc |= expect_str("the autosave target stays", state_p->config_autosave_path, "session.ini");
+        rc |= expect_int("autosave off", state_p->config_autosave_enabled, 0);
+        rc |= expect_int("for the session", state_p->config_autosave_off_session, 1);
+        rc |= expect_str("the load says what happened", state_p->ui_msg,
                          "Config loaded except its input, which did not open; autosave off for this session (see "
                          "log)");
         /* A load whose input and recording both fail says both failed: the input's message took the toast alone, so the
@@ -14469,14 +14596,14 @@ test_config_stereo_wav_says_why(void) {
         DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "second.ini");
         g_config_wav_log[0] = '\0';
         rc |= expect_true("input and recording load queued", dsd_app_command_load_config(load) > 0);
-        rc |= expect_int("input and recording load drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("input and recording load drained", dsd_app_drain_cmds(opts_p, state_p), 1);
         rc |= expect_int("the input and recording load fails", dsd_app_command_test_last_failed(), 1);
-        rc |= expect_str("the status line says both failed", state.ui_msg,
+        rc |= expect_str("the status line says both failed", state_p->ui_msg,
                          "Config loaded except its input and other failed settings; previous input kept (see log)");
-        rc |= expect_int("autosave stays off past both", state.config_autosave_enabled, 0);
-        rc |= expect_str("the autosave target stays past both", state.config_autosave_path, "session.ini");
-        state.config_autosave_off_session = 0;
-        state.config_autosave_enabled = 0;
+        rc |= expect_int("autosave stays off past both", state_p->config_autosave_enabled, 0);
+        rc |= expect_str("the autosave target stays past both", state_p->config_autosave_path, "session.ini");
+        state_p->config_autosave_off_session = 0;
+        state_p->config_autosave_enabled = 0;
         free(load);
     }
     /* Issue #947: an M17 .rrc file is headerless audio whatever its first bytes, as `-i` reads it: a config naming one
@@ -14487,43 +14614,43 @@ test_config_stereo_wav_says_why(void) {
        headerless file opens at. It ran at the configured 96 kHz. */
     cfg.file_sample_rate = 96000;
     rc |= expect_true("rrc config queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("rrc config drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("the rrc runs", opts.audio_in_dev, "stereo.rrc");
+    rc |= expect_int("rrc config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("the rrc runs", opts_p->audio_in_dev, "stereo.rrc");
     short first = 0;
     rc |= expect_int("the rrc read raw",
-                     opts.audio_in_file != NULL && sf_read_short(opts.audio_in_file, &first, 1) == 1, 1);
+                     opts_p->audio_in_file != NULL && sf_read_short(opts_p->audio_in_file, &first, 1) == 1, 1);
     rc |= expect_int("its header read as a sample", (unsigned short)first, (unsigned)('R' | ('I' << 8)));
-    rc |= expect_int("the rrc runs at 48 kHz", opts.wav_sample_rate, 48000);
-    rc |= expect_int("its file is read at 48 kHz", opts.audio_in_file_info->samplerate, 48000);
-    rc |= expect_int("the configured raw rate is kept", opts.wav_header_replaced_rate, 96000);
+    rc |= expect_int("the rrc runs at 48 kHz", opts_p->wav_sample_rate, 48000);
+    rc |= expect_int("its file is read at 48 kHz", opts_p->audio_in_file_info->samplerate, 48000);
+    rc |= expect_int("the configured raw rate is kept", opts_p->wav_header_replaced_rate, 96000);
     /* A save (Save current, the exit autosave) writes the configured raw rate, not the .rrc file's 48 kHz, which the
        next start then opened every headerless file at. */
     static dsdneoUserConfig rrc_saved;
     DSD_MEMSET(&rrc_saved, 0, sizeof rrc_saved);
-    dsd_snapshot_opts_to_user_config(&opts, &state, &rrc_saved);
+    dsd_snapshot_opts_to_user_config(opts_p, state_p, &rrc_saved);
     rc |= expect_int("a save writes the configured raw rate", rrc_saved.file_sample_rate, 96000);
     cfg.file_sample_rate = 0;
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "voice.wav");
     rc |= expect_true("back to the wav queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("back to the wav drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_str("the wav runs again", opts.audio_in_dev, "voice.wav");
+    rc |= expect_int("back to the wav drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_str("the wav runs again", opts_p->audio_in_dev, "voice.wav");
     (void)remove("stereo.rrc");
     /* A staged file rate (a config's file_sample_rate staged while another input ran) is the rate every later
        headerless file opens at, and the one a save writes: over the raw rate a headerless file opened at it replaced,
        which a save wrote, so the next start played that file at the raw rate. */
     static const unsigned char k_raw[8] = {0};
     rc |= write_file_bytes("staged.pcm", k_raw, sizeof k_raw);
-    opts.staged_file_sample_rate = 96000;
+    opts_p->staged_file_sample_rate = 96000;
     (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "staged.pcm");
-    rc |= expect_int("headerless file at the staged rate drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_int("it opens at the staged rate", opts.wav_sample_rate, 96000);
-    rc |= expect_int("the raw rate is kept aside", opts.wav_header_replaced_rate, 48000);
+    rc |= expect_int("headerless file at the staged rate drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_int("it opens at the staged rate", opts_p->wav_sample_rate, 96000);
+    rc |= expect_int("the raw rate is kept aside", opts_p->wav_header_replaced_rate, 48000);
     DSD_MEMSET(&rrc_saved, 0, sizeof rrc_saved);
-    dsd_snapshot_opts_to_user_config(&opts, &state, &rrc_saved);
+    dsd_snapshot_opts_to_user_config(opts_p, state_p, &rrc_saved);
     rc |= expect_int("a save writes the staged rate", rrc_saved.file_sample_rate, 96000);
-    opts.staged_file_sample_rate = 0;
+    opts_p->staged_file_sample_rate = 0;
     (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
-    rc |= expect_int("back to the wav after the staged file drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("back to the wav after the staged file drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     (void)remove("staged.pcm");
 
     /* A symbol capture (.bin, .raw, .sym) is read as symbols, as `-i` and the input switch read it, never probed as
@@ -14540,14 +14667,14 @@ test_config_stereo_wav_says_why(void) {
         rc |= write_stereo_wav(k_symbol_files[i].path);
         DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", k_symbol_files[i].path);
         rc |= expect_true("symbol config queued", dsd_app_command_apply_config(&cfg) > 0);
-        rc |= expect_int("symbol config drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("symbol config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
         rc |= expect_int("the symbol config applies", dsd_app_command_test_last_failed(), 0);
-        rc |= expect_str("the symbol capture runs", opts.audio_in_dev, k_symbol_files[i].path);
-        rc |= expect_int("read as symbols", opts.audio_in_type, k_symbol_files[i].type);
-        rc |= expect_int("through the symbol file", opts.symbolfile != NULL && opts.audio_in_file == NULL, 1);
+        rc |= expect_str("the symbol capture runs", opts_p->audio_in_dev, k_symbol_files[i].path);
+        rc |= expect_int("read as symbols", opts_p->audio_in_type, k_symbol_files[i].type);
+        rc |= expect_int("through the symbol file", opts_p->symbolfile != NULL && opts_p->audio_in_file == NULL, 1);
         (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
-        rc |= expect_int("back to the wav from symbols drained", dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_int("the wav runs after symbols", opts.audio_in_type, AUDIO_IN_WAV);
+        rc |= expect_int("back to the wav from symbols drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+        rc |= expect_int("the wav runs after symbols", opts_p->audio_in_type, AUDIO_IN_WAV);
         (void)remove(k_symbol_files[i].path);
     }
     /* Loads one after another, no switch between them: a running symbol capture is a file input a load replaces like
@@ -14559,34 +14686,35 @@ test_config_stereo_wav_says_why(void) {
     rc |= write_file_bytes("second.bin", k_second, sizeof k_second);
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "first.bin");
     rc |= expect_true("first capture queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("first capture drained", dsd_app_drain_cmds(&opts, &state), 1);
-    rc |= expect_int("the first capture runs", opts.audio_in_type, AUDIO_IN_SYMBOL_BIN);
+    rc |= expect_int("first capture drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+    rc |= expect_int("the first capture runs", opts_p->audio_in_type, AUDIO_IN_SYMBOL_BIN);
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "second.bin");
     rc |= expect_true("second capture queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("second capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("second capture drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("the second capture applies", dsd_app_command_test_last_failed(), 0);
-    rc |= expect_str("the second capture is named", opts.audio_in_dev, "second.bin");
-    rc |= expect_int("and is the one read", opts.symbolfile != NULL && fgetc(opts.symbolfile) == (int)k_second[0], 1);
+    rc |= expect_str("the second capture is named", opts_p->audio_in_dev, "second.bin");
+    rc |= expect_int("and is the one read", opts_p->symbolfile != NULL && fgetc(opts_p->symbolfile) == (int)k_second[0],
+                     1);
     /* The refused WAV's file_sample_rate stages nothing: the next headerless file opens at the rate staged before. It
        was staged anyway, the capture not being a WAV the reopen kept. */
-    const int staged_before = opts.staged_file_sample_rate;
+    const int staged_before = opts_p->staged_file_sample_rate;
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "stereo.wav");
     cfg.file_sample_rate = 96000;
     rc |= expect_true("stereo after a capture queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("stereo after a capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("stereo after a capture drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("the stereo wav after a capture fails", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_str("the capture runs on", opts.audio_in_dev, "second.bin");
-    rc |= expect_int("still as symbols", opts.audio_in_type == AUDIO_IN_SYMBOL_BIN && opts.symbolfile != NULL, 1);
-    rc |= expect_int("the staged rate stays", opts.staged_file_sample_rate, staged_before);
+    rc |= expect_str("the capture runs on", opts_p->audio_in_dev, "second.bin");
+    rc |= expect_int("still as symbols", opts_p->audio_in_type == AUDIO_IN_SYMBOL_BIN && opts_p->symbolfile != NULL, 1);
+    rc |= expect_int("the staged rate stays", opts_p->staged_file_sample_rate, staged_before);
     cfg.file_sample_rate = 0;
     DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "voice.wav");
     rc |= expect_true("wav after a capture queued", dsd_app_command_apply_config(&cfg) > 0);
-    rc |= expect_int("wav after a capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("wav after a capture drained", dsd_app_drain_cmds(opts_p, state_p), 1);
     rc |= expect_int("the wav after a capture applies", dsd_app_command_test_last_failed(), 0);
-    rc |= expect_str("the wav is named", opts.audio_in_dev, "voice.wav");
-    rc |= expect_int("the wav is read", opts.audio_in_type == AUDIO_IN_WAV && opts.audio_in_file != NULL, 1);
-    rc |= expect_int("the capture is closed", opts.symbolfile == NULL, 1);
-    rc |= expect_int("its pacing ended", state.use_throttle, 0);
+    rc |= expect_str("the wav is named", opts_p->audio_in_dev, "voice.wav");
+    rc |= expect_int("the wav is read", opts_p->audio_in_type == AUDIO_IN_WAV && opts_p->audio_in_file != NULL, 1);
+    rc |= expect_int("the capture is closed", opts_p->symbolfile == NULL, 1);
+    rc |= expect_int("its pacing ended", state_p->use_throttle, 0);
     (void)remove("first.bin");
     (void)remove("second.bin");
 #if !DSD_PLATFORM_WIN_NATIVE
@@ -14601,8 +14729,8 @@ test_config_stereo_wav_says_why(void) {
         DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "locked.wav");
         g_config_wav_log[0] = '\0';
         rc |= expect_true("locked config queued", dsd_app_command_apply_config(&cfg) > 0);
-        rc |= expect_int("locked config drained", dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_str("the wav plays on past an unreadable one", opts.audio_in_dev, "voice.wav");
+        rc |= expect_int("locked config drained", dsd_app_drain_cmds(opts_p, state_p), 1);
+        rc |= expect_str("the wav plays on past an unreadable one", opts_p->audio_in_dev, "voice.wav");
         char want[256];
         DSD_SNPRINTF(want, sizeof want, "Config: failed to open file input locked.wav: %s\n", strerror(EACCES));
         rc |= expect_str("the config says the system's reason", g_config_wav_log, want);
@@ -14610,8 +14738,10 @@ test_config_stereo_wav_says_why(void) {
     (void)chmod("locked.wav", 0600);
     (void)remove("locked.wav");
 #endif
-    closeAudioInDevice(&opts);
-    freeState(&state);
+    closeAudioInDevice(opts_p);
+    freeState(state_p);
+    free(opts_heap);
+    free(state_heap);
     (void)remove("voice.wav");
     (void)remove("stereo.wav");
     rc |= expect_int("stereo wav temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
@@ -35322,6 +35452,7 @@ cmd_queue_behaviour_cases(void) {
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
     rc |= test_pulse_device_names_whole();
+    rc |= test_config_load_with_a_refused_device_name_keeps_the_stream();
     rc |= test_tcp_connect_clears_received_tone();
     rc |= test_rigctl_reconnect_key_uses_the_connect_service();
     rc |= test_fixed_tuning_refuses_rigctl_connect();
