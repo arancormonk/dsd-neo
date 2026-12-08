@@ -49,35 +49,41 @@ prompt_int(const char* q, int def_val, int min_val, int max_val) {
     return (int)v;
 }
 
+/* List @p devices (the first @p count initialized ones) under @p heading and ask for one: the picked device's name, or
+   NULL for the default. A device whose name is too long to open by (dsd_audio_device::name_too_long) is listed without a
+   number, so it cannot be picked. */
+static const char*
+bootstrap_pick_device(const dsd_audio_device* devices, const char* heading, const char* question) {
+    int pickable[16] = {0}; /* the devices[] index of each number offered, from 1 */
+    int n = 0;
+    DSD_FPRINTF(stderr, "\n%s:\n", heading);
+    DSD_FPRINTF(stderr, "  0) Default\n");
+    for (int i = 0; i < 16 && devices[i].initialized; i++) {
+        if (devices[i].name_too_long) {
+            DSD_FPRINTF(stderr, "  -) %s (name too long to open)\n", devices[i].description);
+            continue;
+        }
+        pickable[n++] = i;
+        DSD_FPRINTF(stderr, "  %d) %s (%s)\n", n, devices[i].name, devices[i].description);
+    }
+    const int sel = prompt_int(question, 0, 0, n);
+    return sel <= 0 ? NULL : devices[pickable[sel - 1]].name;
+}
+
 void
 dsd_bootstrap_choose_audio_output(dsd_opts* opts) {
     dsd_audio_device ins[16];
     dsd_audio_device outs[16];
-    int n_out = 0;
 
     if (dsd_audio_enumerate_devices(ins, outs, 16) < 0) {
         LOG_WARN("WARNING: Audio device query failed; using default output.\n");
         DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
         return;
     }
-    for (int i = 0; i < 16; i++) {
-        if (outs[i].initialized) {
-            n_out++;
-        } else {
-            break;
-        }
-    }
-
-    DSD_FPRINTF(stderr, "\nOutput Sinks:\n");
-    DSD_FPRINTF(stderr, "  0) Default\n");
-    for (int i = 0; i < n_out; i++) {
-        DSD_FPRINTF(stderr, "  %d) %s (%s)\n", i + 1, outs[i].name, outs[i].description);
-    }
-    int sel_out = prompt_int("Select output sink", 0, 0, n_out);
-    if (sel_out <= 0) {
+    const char* name = bootstrap_pick_device(outs, "Output Sinks", "Select output sink");
+    if (name == NULL) {
         DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
     } else {
-        const char* name = outs[sel_out - 1].name;
         DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "pulse:%s", name);
     }
 }
@@ -86,31 +92,16 @@ void
 dsd_bootstrap_choose_audio_input(dsd_opts* opts) {
     dsd_audio_device ins[16];
     dsd_audio_device outs[16];
-    int n_in = 0;
 
     if (dsd_audio_enumerate_devices(ins, outs, 16) < 0) {
         LOG_WARN("WARNING: Audio device query failed; using default input.\n");
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
         return;
     }
-    for (int i = 0; i < 16; i++) {
-        if (ins[i].initialized) {
-            n_in++;
-        } else {
-            break;
-        }
-    }
-
-    DSD_FPRINTF(stderr, "\nInput Sources:\n");
-    DSD_FPRINTF(stderr, "  0) Default\n");
-    for (int i = 0; i < n_in; i++) {
-        DSD_FPRINTF(stderr, "  %d) %s (%s)\n", i + 1, ins[i].name, ins[i].description);
-    }
-    int sel_in = prompt_int("Select input source", 0, 0, n_in);
-    if (sel_in <= 0) {
+    const char* name = bootstrap_pick_device(ins, "Input Sources", "Select input source");
+    if (name == NULL) {
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
     } else {
-        const char* name = ins[sel_in - 1].name;
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "pulse:%s", name);
     }
 }

@@ -238,7 +238,7 @@ static int
 switch_open_pulse(dsd_opts* opts, const char* device, int device_given) {
     char configured[sizeof opts->pa_input_idx];
     if (device_given && strlen(device) >= sizeof configured) {
-        LOG_ERROR("Input switch: the Pulse device name is longer than %zu characters\n", sizeof configured - 1U);
+        LOG_ERROR("Input switch: the Pulse device name is longer than %zu bytes\n", sizeof configured - 1U);
         return -1;
     }
     DSD_MEMCPY(configured, opts->pa_input_idx, sizeof configured);
@@ -415,8 +415,14 @@ switch_copy_request_path(const dsd_audio_input_request* req, char* path, size_t 
     if (!req->path || (!file_kind && req->kind != DSD_AUDIO_INPUT_PULSE)) {
         return 0;
     }
+    /* A Pulse device name is held to the device limit, said as that limit before the path's (the name a switch
+       opens, never cut: switch_open_pulse()). */
+    if (req->kind == DSD_AUDIO_INPUT_PULSE && strlen(req->path) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Input switch: the Pulse device name is longer than %d bytes\n", DSD_AUDIO_DEVICE_NAME_MAX);
+        return -1;
+    }
     if (strlen(req->path) >= path_size) {
-        LOG_ERROR("Input switch: the path is longer than %zu characters\n", path_size - 1U);
+        LOG_ERROR("Input switch: the path is longer than %zu bytes\n", path_size - 1U);
         return -1;
     }
     if (file_kind && switch_path_reads_as_input_spec(req->path)) {
@@ -440,7 +446,7 @@ switch_copy_request_strings(const dsd_audio_input_request* req, char* path, size
     }
     if (req->host && req->host[0] != '\0') {
         if (strlen(req->host) >= host_size) {
-            LOG_ERROR("Input switch: the host name is longer than %zu characters\n", host_size - 1U);
+            LOG_ERROR("Input switch: the host name is longer than %zu bytes\n", host_size - 1U);
             return -1;
         }
         DSD_SNPRINTF(host, host_size, "%s", req->host);

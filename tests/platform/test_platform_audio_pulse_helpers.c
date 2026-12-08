@@ -1131,6 +1131,33 @@ test_pulse_enum_callbacks_and_guards(void) {
     assert(devices[0].is_output == 0);
     assert(devices[0].initialized == 1);
 
+    /* Issue #947 B1: a name of DSD_AUDIO_DEVICE_NAME_MAX bytes is listed whole; one longer is not cut to fit (it
+       would open another device, or none): the device is listed with no name, marked name_too_long. */
+    static char long_name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(long_name, 'n', DSD_AUDIO_DEVICE_NAME_MAX);
+    long_name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+    dsd_audio_device more[3];
+    DSD_MEMSET(more, 0, sizeof(more));
+    ctx.devices = more;
+    ctx.max_count = 3;
+    ctx.current = 0;
+    source.name = long_name;
+    pa_source_enum_cb(NULL, &source, 0, &ctx);
+    assert(strcmp(more[0].name, long_name) == 0 && more[0].name_too_long == 0);
+    long_name[DSD_AUDIO_DEVICE_NAME_MAX] = 'n';
+    long_name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    sink.name = long_name;
+    pa_source_enum_cb(NULL, &source, 0, &ctx);
+    pa_sink_enum_cb(NULL, &sink, 0, &ctx);
+    assert(ctx.current == 3);
+    assert(more[1].name[0] == '\0' && more[1].name_too_long == 1 && more[1].initialized == 1);
+    assert(strcmp(more[1].description, "source description") == 0);
+    assert(more[2].name[0] == '\0' && more[2].name_too_long == 1 && more[2].is_output == 1);
+
+    ctx.devices = devices;
+    ctx.max_count = 1;
+    ctx.current = 1;
+
     assert(pulse_enum_op_done(NULL) == 1);
     op = (pa_operation*)0x1;
     enum_context no_outputs = {NULL, 1, 0};

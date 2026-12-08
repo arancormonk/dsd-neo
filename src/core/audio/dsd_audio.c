@@ -544,18 +544,25 @@ dsd_drain_audio_output(dsd_opts* opts) {
     }
 }
 
-void
-parse_audio_input_string(dsd_opts* opts, char* input) {
-    const char* curr;
-    char* saveptr = NULL;
-    curr = dsd_strtok_r(input, ":", &saveptr);
-    if (curr != NULL) {
-        DSD_STRNCPY(opts->pa_input_idx, curr, 99);
-        opts->pa_input_idx[99] = '\0';
-        DSD_FPRINTF(stderr, "\n");
-        DSD_FPRINTF(stderr, "Audio Input Device: %s; ", opts->pa_input_idx);
-        DSD_FPRINTF(stderr, "\n");
+int
+parse_audio_input_string(dsd_opts* opts, const char* input) {
+    if (!opts || !input) {
+        return -1;
     }
+    /* Everything after the one ':' is the device's name, whole: a Pulse source name may itself hold ':'. */
+    const char* name = input[0] == ':' ? input + 1 : input;
+    if (name[0] == '\0') {
+        return 0;
+    }
+    if (strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Audio input device name is longer than %d bytes: %.40s...\n", DSD_AUDIO_DEVICE_NAME_MAX, name);
+        return -1;
+    }
+    DSD_SNPRINTF(opts->pa_input_idx, sizeof opts->pa_input_idx, "%s", name);
+    DSD_FPRINTF(stderr, "\n");
+    DSD_FPRINTF(stderr, "Audio Input Device: %s; ", opts->pa_input_idx);
+    DSD_FPRINTF(stderr, "\n");
+    return 0;
 }
 
 void

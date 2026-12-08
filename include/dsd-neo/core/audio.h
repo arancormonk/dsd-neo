@@ -477,8 +477,16 @@ int openAudioInDevice(dsd_opts* opts, dsd_state* state);
 /** @brief Close all input resources owned by the active input device. */
 void closeAudioInDevice(dsd_opts* opts);
 
-/** @brief Parse audio input device string and update opts. */
-void parse_audio_input_string(dsd_opts* opts, char* input);
+/**
+ * @brief Set the input device (dsd_opts::pa_input_idx) from what follows `pulse` in an input spec (`-i pulse:NAME`).
+ *
+ * @p input is "" or ":NAME"; everything after the one ':' is the name, whole, `:` included, and @p input is not
+ * changed. An empty name keeps the configured device. A name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes is refused,
+ * logged naming the limit, and changes nothing.
+ *
+ * @return 0, or -1 when the name is refused.
+ */
+int parse_audio_input_string(dsd_opts* opts, const char* input);
 /** @brief Parse audio output device string and update opts. */
 void parse_audio_output_string(dsd_opts* opts, char* input);
 

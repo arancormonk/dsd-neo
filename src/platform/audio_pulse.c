@@ -472,6 +472,27 @@ pa_enum_state_cb(pa_context* c, void* userdata) {
     }
 }
 
+/* A device's index, name and description as the server lists them. A name longer than the longest one a stream can be
+   opened by (DSD_AUDIO_DEVICE_NAME_MAX) is not copied, cut, as another device's name: the device is marked
+   name_too_long, with an empty name. */
+static void
+pulse_enum_fill_device(dsd_audio_device* dev, uint32_t index, const char* name, const char* description) {
+    dev->index = (int)index;
+    dev->name[0] = '\0';
+    dev->name_too_long = 0;
+    if (name != NULL && strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        dev->name_too_long = 1;
+    } else if (name != NULL) {
+        DSD_SNPRINTF(dev->name, sizeof(dev->name), "%s", name);
+    }
+    if (description) {
+        DSD_STRNCPY(dev->description, description, sizeof(dev->description) - 1);
+        dev->description[sizeof(dev->description) - 1] = '\0';
+    } else {
+        dev->description[0] = '\0';
+    }
+}
+
 static void
 pa_sink_enum_cb(pa_context* c, const pa_sink_info* info, int eol, void* userdata) {
     enum_context* ctx = userdata;
@@ -486,15 +507,7 @@ pa_sink_enum_cb(pa_context* c, const pa_sink_info* info, int eol, void* userdata
     }
 
     dsd_audio_device* dev = &ctx->devices[ctx->current];
-    dev->index = (int)info->index;
-    DSD_STRNCPY(dev->name, info->name, sizeof(dev->name) - 1);
-    dev->name[sizeof(dev->name) - 1] = '\0';
-    if (info->description) {
-        DSD_STRNCPY(dev->description, info->description, sizeof(dev->description) - 1);
-        dev->description[sizeof(dev->description) - 1] = '\0';
-    } else {
-        dev->description[0] = '\0';
-    }
+    pulse_enum_fill_device(dev, info->index, info->name, info->description);
     dev->is_input = 0;
     dev->is_output = 1;
     dev->initialized = 1;
@@ -515,15 +528,7 @@ pa_source_enum_cb(pa_context* c, const pa_source_info* info, int eol, void* user
     }
 
     dsd_audio_device* dev = &ctx->devices[ctx->current];
-    dev->index = (int)info->index;
-    DSD_STRNCPY(dev->name, info->name, sizeof(dev->name) - 1);
-    dev->name[sizeof(dev->name) - 1] = '\0';
-    if (info->description) {
-        DSD_STRNCPY(dev->description, info->description, sizeof(dev->description) - 1);
-        dev->description[sizeof(dev->description) - 1] = '\0';
-    } else {
-        dev->description[0] = '\0';
-    }
+    pulse_enum_fill_device(dev, info->index, info->name, info->description);
     dev->is_input = 1;
     dev->is_output = 0;
     dev->initialized = 1;
@@ -712,7 +717,8 @@ dsd_audio_list_devices(void) {
         }
         printf("=======[ Output Device #%d ]=======\n", i + 1);
         printf("Description: %s\n", outputs[i].description);
-        printf("Name: %s\n", outputs[i].name);
+        printf("Name: %s\n",
+               outputs[i].name_too_long ? "(longer than 511 bytes: cannot be opened by name)" : outputs[i].name);
         printf("Index: %d\n", outputs[i].index);
         printf("\n");
     }
@@ -724,7 +730,8 @@ dsd_audio_list_devices(void) {
         }
         printf("=======[ Input Device #%d ]=======\n", i + 1);
         printf("Description: %s\n", inputs[i].description);
-        printf("Name: %s\n", inputs[i].name);
+        printf("Name: %s\n",
+               inputs[i].name_too_long ? "(longer than 511 bytes: cannot be opened by name)" : inputs[i].name);
         printf("Index: %d\n", inputs[i].index);
         printf("\n");
     }

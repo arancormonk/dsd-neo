@@ -12,6 +12,7 @@
 #include <dsd-neo/runtime/log.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -214,6 +215,41 @@ test_input_selection_defaults_and_clamps(void) {
 
     return rc;
 }
+
+/* A device whose name is too long to open by (the backend's is longer than DSD_AUDIO_DEVICE_NAME_MAX bytes) is listed
+   without a number: the numbers count only the devices that can be opened, so "1" and "2" pick the two around it, and
+   nothing picks it, as the default or as a cut name. */
+static int
+test_too_long_name_is_not_pickable(void) {
+    int rc = 0;
+    dsd_opts* const opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    if (!opts) {
+        return 1;
+    }
+
+    reset_devices();
+    g_inputs[2] = g_inputs[1];
+    DSD_MEMSET(&g_inputs[1], 0, sizeof g_inputs[1]);
+    g_inputs[1].initialized = 1;
+    g_inputs[1].name_too_long = 1;
+    DSD_SNPRINTF(g_inputs[1].description, sizeof g_inputs[1].description, "%s", "Long Name Input");
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    rc |= with_stdin_text("2\n", dsd_bootstrap_choose_audio_input, opts);
+    rc |= expect_str("input-after-long-name", opts->audio_in_dev, "pulse:input-two");
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    rc |= with_stdin_text("3\n", dsd_bootstrap_choose_audio_input, opts);
+    rc |= expect_str("input-long-name-not-counted", opts->audio_in_dev, "pulse:input-two");
+
+    reset_devices();
+    g_outputs[0].name[0] = '\0';
+    g_outputs[0].name_too_long = 1;
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    rc |= with_stdin_text("1\n", dsd_bootstrap_choose_audio_output, opts);
+    rc |= expect_str("output-long-name-skipped", opts->audio_out_dev, "pulse:output-two");
+
+    free(opts);
+    return rc;
+}
 #endif
 
 static int
@@ -244,6 +280,7 @@ main(void) {
 #if !defined(_WIN32)
     rc |= test_output_selection_defaults_and_clamps();
     rc |= test_input_selection_defaults_and_clamps();
+    rc |= test_too_long_name_is_not_pickable();
 #else
     DSD_FPRINTF(stderr, "stdin redirection coverage skipped on Windows\n");
 #endif

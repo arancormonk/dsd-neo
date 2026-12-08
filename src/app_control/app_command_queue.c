@@ -70,6 +70,7 @@
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
@@ -747,6 +748,23 @@ ui_cmd_copy_payload_path(const struct dsd_app_command* c, char* out, size_t out_
     const char* end = (const char*)memchr(c->data, '\0', c->n);
     const size_t len = end ? (size_t)(end - (const char*)c->data) : c->n;
     if (len == 0 || len >= out_sz) {
+        return 0;
+    }
+    DSD_MEMCPY(out, c->data, len);
+    out[len] = '\0';
+    return 1;
+}
+
+/* A device name payload, whole ("" names the default device): one that does not fit @p out, or that the queue cut short,
+   would name another device than the one asked for, so it is refused. 1 with the name in @p out, else 0. */
+static int
+ui_cmd_copy_payload_device(const struct dsd_app_command* c, char* out, size_t out_sz) {
+    if (!c || !out || out_sz == 0 || c->payload_truncated) {
+        return 0;
+    }
+    const char* end = (const char*)memchr(c->data, '\0', c->n);
+    const size_t len = end ? (size_t)(end - (const char*)c->data) : c->n;
+    if (len >= out_sz) {
         return 0;
     }
     DSD_MEMCPY(out, c->data, len);
@@ -3283,10 +3301,11 @@ apply_cmd_io_and_import_pulse_io(dsd_opts* opts, dsd_state* state, const struct 
             if (!state || c->n == 0) {
                 return UI_CMD_APPLY_COMPLETED;
             }
-            char name[256] = {0};
-            size_t n = c->n < sizeof(name) ? c->n : sizeof(name) - 1;
-            DSD_MEMCPY(name, c->data, n);
-            name[n] = '\0';
+            char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
+            if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
+                ui_set_toast(state, 4, "Failed: Pulse input name is longer than %d bytes", DSD_AUDIO_DEVICE_NAME_MAX);
+                return UI_CMD_APPLY_FAILED;
+            }
             if (ui_input_switch_refused(opts, state)) {
                 return UI_CMD_APPLY_UNSUPPORTED;
             }
@@ -5101,16 +5120,15 @@ apply_cfg_pulse_in_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUse
         return CFG_REOPEN_NOTHING;
     }
 
-    /* The device the spec names (its first ':' field, as parse_audio_input_string() reads it), or the default. */
-    char device[128] = {0};
-    if (strncmp(opts->audio_in_dev, "pulse", 5) == 0 && opts->audio_in_dev[5] == ':' && opts->audio_in_dev[6] != '\0') {
-        DSD_SNPRINTF(device, sizeof device, "%s", opts->audio_in_dev + 6);
-        char* colon = strchr(device, ':');
-        if (colon) {
-            *colon = '\0';
-        }
+    /* The device the spec names (everything after `pulse:`, as parse_audio_input_string() reads it), or the default. A
+       name too long for the input is refused (svc_set_pulse_input() keeps the running input), never cut. */
+    const char* device = "";
+    if (strncmp(opts->audio_in_dev, "pulse", 5) == 0 && opts->audio_in_dev[5] == ':') {
+        device = opts->audio_in_dev + 6;
     }
-    const int rc = svc_set_pulse_input(opts, state, device);
+    char device_copy[sizeof opts->audio_in_dev];
+    DSD_SNPRINTF(device_copy, sizeof device_copy, "%s", device);
+    const int rc = svc_set_pulse_input(opts, state, device_copy);
     if (rc != DSD_AUDIO_INPUT_SWITCHED) {
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", old_audio_in_dev);
         LOG_ERROR("Config: failed to open PulseAudio input\n");

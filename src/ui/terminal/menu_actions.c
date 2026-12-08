@@ -1450,7 +1450,7 @@ io_stop_symbol_saving(void* vctx) {
 }
 
 static void
-free_pulse_choice_lists(const char** labels, const char** names, char** bufs, int n) {
+free_pulse_choice_lists(const char** labels, const char** names, char** bufs, unsigned char* too_long, int n) {
     for (int i = 0; i < n; i++) {
         free((void*)names[i]);
         free(bufs[i]);
@@ -1458,6 +1458,7 @@ free_pulse_choice_lists(const char** labels, const char** names, char** bufs, in
     free((void*)labels);
     free((void*)names);
     free((void*)bufs);
+    free(too_long);
 }
 
 static void
@@ -1477,10 +1478,9 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
     const char** labels = (const char**)calloc(kMaxPulseDevices, sizeof(char*));
     const char** names = (const char**)calloc(kMaxPulseDevices, sizeof(char*));
     char** bufs = (char**)calloc(kMaxPulseDevices, sizeof(char*));
-    if (!labels || !names || !bufs) {
-        free((void*)labels);
-        free((void*)names);
-        free((void*)bufs);
+    unsigned char* too_long = (unsigned char*)calloc(kMaxPulseDevices, sizeof(unsigned char));
+    if (!labels || !names || !bufs || !too_long) {
+        free_pulse_choice_lists(labels, names, bufs, too_long, 0);
         ui_statusf("Out of memory");
         return;
     }
@@ -1494,8 +1494,17 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
         if (!bufs[n]) {
             continue;
         }
-        int name_len = (int)strnlen(dev->name, 511);
         int desc_len = (int)strnlen(dev->description, 255);
+        if (dev->name_too_long) {
+            /* No name to open it by (the backend's is longer than any input or output takes): listed, never picked. */
+            DSD_SNPRINTF(bufs[n], 768, "[%d] %.*s (name too long to open)", dev->index, desc_len, dev->description);
+            labels[n] = bufs[n];
+            names[n] = NULL;
+            too_long[n] = 1U;
+            n++;
+            continue;
+        }
+        int name_len = (int)strnlen(dev->name, DSD_AUDIO_DEVICE_NAME_MAX);
         DSD_SNPRINTF(bufs[n], 768, "[%d] %.*s - %.*s", dev->index, name_len, dev->name, desc_len, dev->description);
         labels[n] = bufs[n];
         names[n] = dsd_strdup(dev->name);
@@ -1503,16 +1512,14 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
     }
 
     if (n == 0) {
-        free((void*)labels);
-        free((void*)names);
-        free((void*)bufs);
+        free_pulse_choice_lists(labels, names, bufs, too_long, 0);
         ui_statusf("%s", empty_msg);
         return;
     }
 
     PulseSelCtx* pctx = (PulseSelCtx*)calloc(1, sizeof(PulseSelCtx));
     if (!pctx) {
-        free_pulse_choice_lists(labels, names, bufs, n);
+        free_pulse_choice_lists(labels, names, bufs, too_long, n);
         ui_statusf("Out of memory");
         return;
     }
@@ -1520,6 +1527,7 @@ io_set_pulse_device_common(void* vctx, int is_input, const char* chooser_title, 
     pctx->labels = labels;
     pctx->names = names;
     pctx->bufs = bufs;
+    pctx->too_long = too_long;
     pctx->n = n;
     ui_chooser_start_owned(chooser_title, labels, n, 0, on_done, pctx, pulse_sel_ctx_dispose);
 }

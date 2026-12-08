@@ -20,6 +20,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <stdint.h>
@@ -542,6 +543,22 @@ main(void) {
     for (size_t i = 0; i < 2; ++i) {
         resp = execute(i ? "signal_search_control" : "signal_search_start", "{}");
         assert(!is_ok(resp) && strcmp(error_code(resp), "unknown_command") == 0);
+        dsd_json_free(resp);
+    }
+    /* Issue #947 B1: pulse_in_set takes a device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes (it took 99); a longer
+       one is invalid, never cut. */
+    for (size_t len = DSD_AUDIO_DEVICE_NAME_MAX; len <= DSD_AUDIO_DEVICE_NAME_MAX + 1U; len++) {
+        char params[DSD_AUDIO_DEVICE_NAME_MAX + 32];
+        char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+        DSD_MEMSET(name, 'r', len);
+        name[len] = '\0';
+        DSD_SNPRINTF(params, sizeof params, "{\"value\":\"%s\"}", name);
+        resp = execute("pulse_in_set", params);
+        if (len <= DSD_AUDIO_DEVICE_NAME_MAX) {
+            assert(is_ok(resp));
+        } else {
+            assert(!is_ok(resp) && strcmp(error_code(resp), "invalid_params") == 0);
+        }
         dsd_json_free(resp);
     }
     for (size_t i = 0; i < root->count; i++) {

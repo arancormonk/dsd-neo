@@ -321,6 +321,13 @@ apply_input_source_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* v
             cfg->input_source = source;
         }
     } else if (strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0) {
+        /* A name cut to fit would name another device, or none: one too long is refused. */
+        if (strlen(val) >= sizeof cfg->pulse_input) {
+            const char* field = key_lc; /* pulse_source, or its alias pulse_input */
+            LOG_WARN("Config: invalid %s; longer than %zu bytes, keeping previous/default value\n", field,
+                     sizeof cfg->pulse_input - 1U);
+            return;
+        }
         copy_text_value(cfg->pulse_input, sizeof cfg->pulse_input, val);
     }
 }

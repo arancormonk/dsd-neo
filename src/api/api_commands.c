@@ -28,6 +28,7 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/input_spec.h>
 
@@ -1164,7 +1165,7 @@ static const api_command_desc k_commands[] = {
              "tone_mode,tone_list,gain_db,receive:{kind,enabled,allow,block,names}}"),
 
     API_STR("pulse_out_set", DSD_APP_CMD_PULSE_OUT_SET, 99, "{value:name, <=99 bytes}"),
-    API_STR("pulse_in_set", DSD_APP_CMD_PULSE_IN_SET, 99, "{value:name, <=99 bytes}"),
+    API_STR("pulse_in_set", DSD_APP_CMD_PULSE_IN_SET, DSD_AUDIO_DEVICE_NAME_MAX, "{value:name, <=511 bytes}"),
 
     API_I32("input_vol_set", DSD_APP_CMD_INPUT_VOL_SET, "{value:mult 1..16}"),
 

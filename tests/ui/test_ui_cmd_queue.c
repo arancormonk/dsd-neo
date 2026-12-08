@@ -4806,6 +4806,58 @@ test_config_apply_pulse_device_is_a_new_stream(void) {
 }
 #endif
 
+#ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+/* Issue #947 B1: a Pulse device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes, ':' and all, reaches the open whole,
+   from the input switch command and from a config apply; the command cut it at 255 bytes, and a config apply at 127
+   and at its first ':'. One byte more is refused and opens nothing. */
+static int
+test_pulse_device_names_whole(void) {
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    for (size_t i = 0; i < DSD_AUDIO_DEVICE_NAME_MAX; i++) {
+        name[i] = (i % 40U == 39U) ? ':' : (char)('a' + (int)(i % 26U));
+    }
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+
+    init_test_context(&opts, &state);
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    arm_open_audio_input_stub(1, 0);
+    post_string(DSD_APP_CMD_PULSE_IN_SET, name);
+    rc |= expect_int("511-byte pulse command drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("511-byte pulse command opened", g_open_audio_input_calls, 1);
+    rc |= expect_str("511-byte pulse command device", opts.pa_input_idx, name);
+
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = 'z';
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    post_string(DSD_APP_CMD_PULSE_IN_SET, name);
+    rc |= expect_int("512-byte pulse command drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("512-byte pulse command opened nothing", g_open_audio_input_calls, 1);
+    rc |= expect_contains("512-byte pulse command refused", state.ui_msg, "longer than 511 bytes");
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_PULSE;
+    DSD_SNPRINTF(cfg.pulse_input, sizeof cfg.pulse_input, "%s", "Receiver:USB Audio");
+    rc |= expect_true("':' device config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("':' device config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("':' device config device", opts.pa_input_idx, "Receiver:USB Audio");
+    rc |= expect_str("':' device config input", opts.audio_in_dev, "pulse:Receiver:USB Audio");
+    DSD_SNPRINTF(cfg.pulse_input, sizeof cfg.pulse_input, "%s", name);
+    rc |= expect_true("511-byte device config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("511-byte device config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("511-byte device config device", opts.pa_input_idx, name);
+    rc |= expect_int("both config devices opened", g_open_audio_input_calls, 3);
+    arm_open_audio_input_stub(0, 0);
+    freeState(&state);
+    return rc;
+}
+#endif
+
 /* A config apply carrying only a [mode], drained on this thread as the decoder drains it. */
 static int
 submit_config_mode(dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode mode, const char* label) {
@@ -34807,6 +34859,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_without_decode_keeps_file_timing();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
+    rc |= test_pulse_device_names_whole();
     rc |= test_tcp_connect_clears_received_tone();
     rc |= test_rigctl_reconnect_key_uses_the_connect_service();
     rc |= test_fixed_tuning_refuses_rigctl_connect();

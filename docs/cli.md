@@ -76,7 +76,11 @@ for a serial that is a plain number), and asks again, saying what to enter, when
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
-- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values)
+- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). Everything after `pulse:` is the
+  name, `:` included (`-i pulse:Receiver:USB` opens `Receiver:USB`). A name may be up to 511 bytes; a longer one is
+  refused, here, in a config's `pulse_source`, in the input switch and in the API's `pulse_in_set`, never cut to
+  another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
+  cannot be opened by name.
 - WAV file: `-i file.wav` (48 kHz mono). For other rates (e.g., DSDPlus 96 kHz): add `-s 96000`.
   Persisted discriminator captures that were historically saved as headerless PCM16LE with a `.wav` suffix remain
   replayable at the configured rate. Remove that mislabeled-file fallback after those captures are migrated or their

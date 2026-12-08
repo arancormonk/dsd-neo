@@ -18,6 +18,7 @@
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/platform.h>
 
 /* Include schema types first (before extern "C" for C++ compat) */
@@ -551,7 +552,8 @@ typedef struct dsdneoUserConfig {
        src/runtime/config_retained_input.c. */
     int has_input;
     dsdneoUserInputSource input_source;
-    char pulse_input[256];
+    /* [input] pulse_source: the input device by name, whole; one longer than DSD_AUDIO_DEVICE_NAME_MAX is refused. */
+    char pulse_input[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     /* The RTL-SDR the input opens: rtl_serial, a USB serial (dsd_rtl_serial_is_valid(); DSD_RTL_SERIAL_MAX + 1 bytes),
        wins over rtl_device, the index, which names it only while rtl_serial is "". rtl_device_is_set and
        rtl_serial_is_set say the config names the key: a patch merges the two into a retained [input] as one choice

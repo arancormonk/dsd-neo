@@ -11,6 +11,7 @@
  */
 
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_schema.h>
 #include <errno.h>
@@ -2053,6 +2054,47 @@ test_rdio_credential_length_validation(void) {
     return rc;
 }
 
+/* Issue #947 B1: [input] pulse_source (and its alias pulse_input) holds a device name of up to
+ * DSD_AUDIO_DEVICE_NAME_MAX bytes, ':' and all, whole; the loader kept 255. One byte more is an error naming the limit,
+ * and the loader keeps the previous value rather than a cut name. */
+int
+test_pulse_source_length(void) {
+    int rc = 0;
+    for (const char* key : {"pulse_source", "pulse_input"}) {
+        for (size_t len :
+             {(size_t)255U, (size_t)256U, (size_t)DSD_AUDIO_DEVICE_NAME_MAX, (size_t)DSD_AUDIO_DEVICE_NAME_MAX + 1U}) {
+            std::string value(len, 'r');
+            value.replace(0, 13, "Receiver:USB:");
+            const std::string ini = std::string("[input]\nsource = \"pulse\"\n") + key + " = \"" + value + "\"\n";
+            char path[DSD_TEST_PATH_MAX];
+            if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+                return 1;
+            }
+            const bool fits = len <= DSD_AUDIO_DEVICE_NAME_MAX;
+            dsdcfg_diagnostics_t diags;
+            DSD_MEMSET(&diags, 0, sizeof(diags));
+            (void)dsd_user_config_validate(path, &diags);
+            bool ok = diags.count == (fits ? 0 : 1);
+            for (int i = 0; i < diags.count; i++) {
+                ok = ok && diags.items[i].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[i].key, key) == 0
+                     && strstr(diags.items[i].message, "511 bytes") != nullptr;
+            }
+            static dsdneoUserConfig cfg;
+            DSD_MEMSET(&cfg, 0, sizeof cfg);
+            ok = ok && dsd_user_config_load(path, &cfg) == 0;
+            ok = ok && strcmp(cfg.pulse_input, fits ? value.c_str() : "") == 0;
+            if (!ok) {
+                DSD_FPRINTF(stderr, "FAIL: %s of %zu bytes: %d diagnostic(s), loaded %zu bytes\n", key, len,
+                            diags.count, strlen(cfg.pulse_input));
+                rc = 1;
+            }
+            dsdcfg_diags_free(&diags);
+            (void)remove(path);
+        }
+    }
+    return rc;
+}
+
 /* Issue #888: [recording] rdio_unknown_talkgroup (0..2147483647) is refused outside its range, as the analog talkgroup
  * is: an ERROR, never the schema walk's clamping warning. */
 int
@@ -2816,6 +2858,7 @@ main(void) {
     rc |= test_rdio_analog_validation();
     rc |= test_rdio_system_by_frequency_validation();
     rc |= test_rdio_credential_length_validation();
+    rc |= test_pulse_source_length();
     rc |= test_config_line_too_long_validation();
     rc |= test_config_line_invalid_validation();
     rc |= test_config_include_after_long_indent_validation();

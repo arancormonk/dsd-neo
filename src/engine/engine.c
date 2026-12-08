@@ -1169,13 +1169,13 @@ dsd_engine_setup_parse_rtl_input(dsd_opts* opts, dsd_state* state) {
 #endif
 }
 
-static void
+static int
 dsd_engine_setup_parse_pulse_input(dsd_opts* opts) {
     if (!dsd_opts_audio_in_dev_is_pulse_spec(opts->audio_in_dev)) {
-        return;
+        return 0;
     }
     opts->audio_in_type = AUDIO_IN_PULSE;
-    parse_audio_input_string(opts, opts->audio_in_dev + 5);
+    return parse_audio_input_string(opts, opts->audio_in_dev + 5);
 }
 
 static int
@@ -1408,7 +1408,9 @@ dsd_engine_setup_io(dsd_opts* opts, dsd_state* state) {
     if (dsd_engine_setup_parse_rtl_input(opts, state) != 0) {
         return -1;
     }
-    dsd_engine_setup_parse_pulse_input(opts);
+    if (dsd_engine_setup_parse_pulse_input(opts) != 0) {
+        return -1;
+    }
     /* The squelch the receiver opens with: the analog default on an analog channel of a radio input while no squelch
        was set (issue #899), from the decoder the CLI and a config left; and the AM monitor's notice. */
     (void)dsd_squelch_analog_default_sync(opts, state);

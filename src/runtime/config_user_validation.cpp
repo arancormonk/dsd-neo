@@ -313,6 +313,24 @@ validate_rtl_serial_entry(const dsdcfg_schema_entry_t* entry, const char* val, d
     return 1;
 }
 
+/* pulse_source (and its alias pulse_input) names the input device whole: a name longer than the field is refused by the
+   loader (it keeps the previous value), never cut to another device's. */
+static int
+validate_pulse_source_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                            int line_num, const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->section, "input") != 0
+        || (strcmp(entry->key, "pulse_source") != 0 && strcmp(entry->key, "pulse_input") != 0)) {
+        return 0;
+    }
+    if (strlen(val) >= sizeof(dsdneoUserConfig::pulse_input)) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Device name is longer than %zu bytes; the previous value is kept",
+                     sizeof(dsdneoUserConfig::pulse_input) - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    }
+    return 1;
+}
+
 /* A path the loader cannot expand, or whose expansion does not fit its key (user_config_path_capacity()), is refused
    by the loader (it keeps the previous value), never cut short. */
 static int
@@ -370,6 +388,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_trunk_scan_lists_off_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_pulse_source_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }
 
