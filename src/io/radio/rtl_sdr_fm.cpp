@@ -33,6 +33,7 @@
 #include <dsd-neo/dsp/iq_resampler.h>
 #include <dsd-neo/dsp/live_iq_step.h>
 #include <dsd-neo/dsp/nfm_noise_squelch.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/dsp/resampler.h>
 #include <dsd-neo/dsp/simd_stats.h>
 #include <dsd-neo/dsp/snr_bias.h>
@@ -43,6 +44,7 @@
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <dsd-neo/io/iq_replay_opts.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/rate_plan.h>
 #include <dsd-neo/io/rtl_demod_config.h>
@@ -6799,6 +6801,127 @@ rtl_stream_consume_cqpsk_reacquire_pending(struct demod_state* d) {
     return 1;
 }
 
+/* The channel a receiver's IF recording carries (issue #947): the IF converter's flat band, in Hz, set when an IF
+ * replay opens and 0 for every other stream. An analog channel wider than it would take noise the converter shapes,
+ * which the auto and noise squelches' models do not describe (they would open on idle noise), so such a channel is
+ * refused, as one the DSP rate cannot filter is. */
+static std::atomic<int> g_real_if_band_hz{0};
+
+/* Last retune refused for an analog width (kind, width, landed demod rate), so a hop loop the device keeps settling on
+ * the same rate does not repeat the message; a retune that lands re-arms it. */
+static std::atomic<uint64_t> g_retune_width_refusal_logged{0};
+
+/* Last refused analog request (live, or attached to a retune target), so a caller repeating the same request does not
+ * repeat the message. An accepted analog request re-arms it. */
+static std::atomic<uint64_t> g_analog_request_refusal_logged{0};
+
+/* Last refused retune analog profile (kind, width, demod rate), so a scanner revisiting the same target does not
+ * repeat the message on every pass. */
+static std::atomic<uint64_t> g_retune_analog_refusal_logged{0};
+
+/* Publish the IF band (0: none). Another band re-arms the once-per-refusal logs above, whose keys (kind, width, rate)
+ * do not name it: the same width refused on the next recording is refused for that recording's band, and says so. */
+static void
+stream_set_real_if_band(int band_hz) {
+    if (g_real_if_band_hz.exchange(band_hz, std::memory_order_relaxed) != band_hz) {
+        g_retune_width_refusal_logged.store(0, std::memory_order_relaxed);
+        g_analog_request_refusal_logged.store(0, std::memory_order_relaxed);
+        g_retune_analog_refusal_logged.store(0, std::memory_order_relaxed);
+    }
+}
+
+/* The M17 encoder's monitor (-fZ): an FM channel of the fixed WIDE profile, whatever the analog settings say. */
+static const int kM17EncoderMonitorWidthHz = 16000;
+
+/* Whether the stream's channel filter is on by default (demod_state::channel_lpf_default_enable): DSD_NEO_CHANNEL_LPF
+ * when set, else on from a 20 kHz DSP bandwidth. Decided at the open, for the stream's life; read by a request's check
+ * on its caller's thread. */
+static std::atomic<int> g_channel_lpf_default{1};
+
+/* The channel a monitor's running filter passes at complex rate @p rate_hz (0: not known yet), as
+ * rtl_demod_apply_analog_channel() designs it and the width view reads it: an explicit width (@p requested_hz, or the
+ * AM default) its own; the unset NFM default its 16 kHz design where the rate realizes it, else the passband of the
+ * legacy WIDE plan that runs instead; the M17 encoder's monitor (@p m17_encoder) that WIDE plan always, 16 kHz at
+ * 48 kHz and narrower at low rates (dsd_channel_lpf_legacy_wide_width_hz()). */
+static int
+rtl_stream_filtered_monitor_width_hz(int kind, int requested_hz, int m17_encoder, int rate_hz) {
+    if (m17_encoder) {
+        return rate_hz > 0 ? dsd_channel_lpf_legacy_wide_width_hz(rate_hz) : kM17EncoderMonitorWidthHz;
+    }
+    const int width_hz = dsd_analog_width_effective_hz(kind, requested_hz);
+    if (requested_hz > 0 || rate_hz <= 0 || dsd_analog_width_realizable(width_hz, rate_hz)) {
+        return width_hz;
+    }
+    return dsd_channel_lpf_legacy_wide_width_hz(rate_hz);
+}
+
+/* A monitor (@p monitor, its label) running without its channel filter takes the whole DSP band at @p rate_hz: whether
+ * that fits the IF band @p band_hz (@p band_text), with the fix in @p err when not. */
+static int
+rtl_stream_whole_band_fits_if_band(const char* monitor, int m17_encoder, int rate_hz, int band_hz,
+                                   const char* band_text, char* err, size_t err_size) {
+    if (rate_hz > 0 && rate_hz <= band_hz) {
+        return 1;
+    }
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (cfg && cfg->channel_lpf_is_set) {
+        DSD_SNPRINTF(err, err_size,
+                     "%s on an IF recording needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off; unset "
+                     "DSD_NEO_CHANNEL_LPF",
+                     monitor);
+        return 0;
+    }
+    char rate_text[DSD_ANALOG_WIDTH_TEXT_MAX];
+    (void)dsd_analog_width_format(rate_hz, rate_text, sizeof rate_text);
+    DSD_SNPRINTF(
+        err, err_size,
+        "%s runs without its channel filter below a 20 kHz DSP bandwidth and takes all %s of it, wider than the "
+        "%s of channel the IF recording carries; %s",
+        monitor, rate_text, band_text,
+        m17_encoder ? "set a DSP bandwidth of 20 kHz or more" : "set --nfm-bandwidth-hz, which turns the filter on");
+    return 0;
+}
+
+/* The part of the DSP band an analog monitor takes on an IF replay, held to the band the recording carries
+ * (issue #947): its channel while the channel filter runs, the whole DSP band at @p rate_hz while it does not. An
+ * explicit width (or the AM default) turns the filter on; the unset NFM default and the M17 encoder's monitor
+ * (@p m17_encoder, the fixed 16 kHz WIDE profile) run it as the stream's default says (g_channel_lpf_default). Past
+ * the band the noise in the channel is not the noise the auto and noise squelches model. @p width_hz: 0 for the
+ * kind's default; @p rate_hz: the complex rate the channel filter runs at, or 0 for none known yet. Always fits with no
+ * IF band; @p err says why not. */
+static int
+rtl_stream_monitor_fits_if_band(int kind, int width_hz, int m17_encoder, int rate_hz, char* err, size_t err_size) {
+    const int band_hz = g_real_if_band_hz.load(std::memory_order_relaxed);
+    if (band_hz <= 0 || (!m17_encoder && !dsd_analog_demod_is_valid(kind))) {
+        return 1;
+    }
+    const char* monitor = m17_encoder ? "The M17 encoder's monitor" : dsd_analog_demod_label(kind);
+    const int requested_hz = m17_encoder ? 0 : rtl_demod_analog_requested_width_hz(kind, width_hz);
+    char band_text[DSD_ANALOG_WIDTH_TEXT_MAX];
+    (void)dsd_analog_width_format(band_hz, band_text, sizeof band_text);
+    if (requested_hz <= 0 && !g_channel_lpf_default.load(std::memory_order_relaxed)) {
+        return rtl_stream_whole_band_fits_if_band(monitor, m17_encoder, rate_hz, band_hz, band_text, err, err_size);
+    }
+    const int effective_hz = rtl_stream_filtered_monitor_width_hz(kind, requested_hz, m17_encoder, rate_hz);
+    if (effective_hz <= band_hz) {
+        return 1;
+    }
+    char width_text[DSD_ANALOG_WIDTH_TEXT_MAX];
+    (void)dsd_analog_width_format(effective_hz, width_text, sizeof width_text);
+    if (m17_encoder) {
+        DSD_SNPRINTF(err, err_size,
+                     "The M17 encoder's monitor takes a %s FM channel, wider than the %s of channel the IF recording "
+                     "carries",
+                     width_text, band_text);
+    } else {
+        DSD_SNPRINTF(err, err_size,
+                     "%s bandwidth %s is wider than the %s of channel the IF recording carries; set %s to %d or less",
+                     monitor, width_text, band_text,
+                     kind == DSD_ANALOG_DEMOD_AM ? "--am-bandwidth-hz" : "--nfm-bandwidth-hz", band_hz);
+    }
+    return 0;
+}
+
 /* Identifies one refused analog profile (kind, width, demod rate) for the once-per-refusal logs below; never 0. */
 static uint64_t
 rtl_stream_analog_refusal_key(int kind, int width_hz, int rate_hz) {
@@ -6811,7 +6934,10 @@ rtl_stream_analog_refusal_key(int kind, int width_hz, int rate_hz) {
  * default always runs; @p err gets the validator's text otherwise. */
 static int
 rtl_stream_analog_channel_fits_rate(int kind, int width_hz, int rate_hz, char* err, size_t err_size) {
-    return rtl_demod_check_analog_channel(kind, width_hz, rate_hz, err, err_size) == 0 ? 1 : 0;
+    return rtl_demod_check_analog_channel(kind, width_hz, rate_hz, err, err_size) == 0
+                   && rtl_stream_monitor_fits_if_band(kind, width_hz, 0, rate_hz, err, err_size)
+               ? 1
+               : 0;
 }
 
 /* Whether a retune the device settled on the demod rate now in demod_state lands the running analog monitor on a
@@ -7066,10 +7192,6 @@ controller_refuse_retune_for_capture(int refusal, const CaptureSettingsSnapshot*
 
 /* The return code of a retune refused for its analog width (controller_refuse_retune_for_analog_width()). */
 static const int kRetuneRefusedForAnalogWidth = -1;
-
-/* Last retune refused for an analog width (kind, width, landed demod rate), so a hop loop the device keeps settling on
- * the same rate does not repeat the message; a retune that lands re-arms it. */
-static std::atomic<uint64_t> g_retune_width_refusal_logged{0};
 
 /* Hold a retune to the demod rate the device settled on (controller_retune_keeps_analog_width()) before it finalizes:
  * one that would run the analog monitor's explicit width at a rate that cannot realize it is refused, as a live request
@@ -9804,6 +9926,33 @@ stream_open_replay_play_options(const dsd_opts* opts, const char* replay_path, d
     return 0;
 }
 
+/* A digital mode that needs more channel than an IF recording carries (@p band_hz) warns and runs (issue #947), by the
+ * guidance the I/Q stream gives for its rate (decoders are known to decode from 25 kHz under TETRA, 16 kHz for a
+ * 12.5 kHz channel's modes, 12 kHz for NXDN48 or dPMR alone). An analog channel wider than the band is refused instead
+ * (rtl_stream_monitor_fits_if_band()). Said at each stream start; a mode switch that keeps the stream does not repeat it. */
+static void
+stream_note_real_if_band(const dsd_opts* opts, int band_hz) {
+    /* An analog monitor, the M17 encoder's included, is held to the band at the start instead. */
+    if (dsd_opts_is_analog_family(opts) || dsd_opts_runs_m17_encoder(opts)) {
+        return;
+    }
+    const char* family = "a 12.5 kHz digital channel";
+    int need_hz = 16000;
+    if (opts->frame_tetra == 1) {
+        family = "TETRA";
+        need_hz = 25000;
+    } else if (dsd_opts_decodes_narrow_only(opts)) {
+        family = "NXDN48 or dPMR";
+        need_hz = 12000;
+    }
+    if (band_hz < need_hz) {
+        LOG_WARN(
+            "WARNING: IQ replay: %s needs about %d Hz of channel, and the IF recording carries %d Hz (an IF of f Hz "
+            "at a rate of fs carries at most 2 x min(f, fs/2 - f), less the filter's edge); decoding may fail.\n",
+            family, need_hz, band_hz);
+    }
+}
+
 static int
 stream_open_prepare_replay_config(dsd_opts* opts, RadioSourceKind source_kind, dsd_iq_replay_config* replay_cfg,
                                   int* replay_cfg_loaded, int* out_dsp_bw_hz) {
@@ -9820,7 +9969,9 @@ stream_open_prepare_replay_config(dsd_opts* opts, RadioSourceKind source_kind, d
         return -1;
     }
     char err_buf[256];
-    int rc = dsd_iq_replay_read_metadata(replay_path, replay_cfg, err_buf, sizeof(err_buf));
+    dsd_iq_replay_open_opts open_opts;
+    dsd_iq_replay_open_opts_from(opts, &open_opts);
+    int rc = dsd_iq_replay_read_metadata_with(replay_path, &open_opts, replay_cfg, err_buf, sizeof(err_buf));
     if (rc != DSD_IQ_OK) {
         LOG_ERROR("IQ replay metadata error: %s\n", err_buf[0] ? err_buf : "unknown error");
         return -1;
@@ -9828,6 +9979,12 @@ stream_open_prepare_replay_config(dsd_opts* opts, RadioSourceKind source_kind, d
     /* From here the parsed metadata may own allocations (its event list), so the caller clears it whether or not the
        replay goes on to start. */
     *replay_cfg_loaded = 1;
+    if (replay_cfg->open_opts.real_if) {
+        const int band_hz =
+            (int)dsd_real_if_usable_hz(replay_cfg->sample_rate_hz, replay_cfg->open_opts.if_settings.if_hz);
+        stream_set_real_if_band(band_hz);
+        stream_note_real_if_band(opts, band_hz);
+    }
     if (stream_open_replay_play_options(opts, replay_path, replay_cfg) != 0) {
         return -1;
     }
@@ -10052,6 +10209,26 @@ squelch_device_hash(const char* spec) {
     return h;
 }
 
+/* The device part of the auto squelch's floor context for the stream @p opts opens: its input spec's key
+   (squelch_device_hash()), and for the replay of a receiver's IF recording (issue #947) also the IF, its spectrum and
+   the channel read, which pick another signal out of the same file: a floor learned on one channel is not another's. */
+static uint32_t
+squelch_device_key(const dsd_opts* opts) {
+    uint32_t h = squelch_device_hash(opts ? opts->audio_in_dev : NULL);
+    /* The IF settings stay in the options when the input moves to a live receiver; only a replay reads them. */
+    if (!opts || !opts->iq_replay_real_if || !radio_source_is_iq_replay(opts)) {
+        return h;
+    }
+    const uint32_t fields[4] = {0x49465245U /* "IFRE" */, opts->real_if.if_hz, opts->real_if.inverted,
+                                opts->real_if.lane};
+    for (uint32_t v : fields) {
+        for (int k = 0; k < 4; k++) {
+            h = squelch_device_hash_byte(h, (unsigned char)((v >> (8 * k)) & 0xFFU));
+        }
+    }
+    return h;
+}
+
 #if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
 /* The open's input ring fails to initialize, before the stream's internals exist (rtl_stream_test_fail_input_ring_init()). */
 static int g_test_fail_input_ring_init = 0;
@@ -10083,7 +10260,7 @@ stream_open_release_pipeline(int controller_made) {
 
 static int
 stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rtl_stream_start_gate* start_gate) {
-    g_squelch_device_hash.store(squelch_device_hash(opts ? opts->audio_in_dev : NULL), std::memory_order_relaxed);
+    g_squelch_device_hash.store(squelch_device_key(opts), std::memory_order_relaxed);
     dongle_init(&dongle);
     rtl_demod_init_for_mode(&demod, &output, opts, demod_base_rate_hz);
     output_init(&output);
@@ -10108,6 +10285,7 @@ stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rt
     input_ring_enable_space_notify(&input_ring, 0);
     controller_init(&controller);
     rtl_demod_config_from_env_and_opts(&demod, opts);
+    g_channel_lpf_default.store(demod.channel_lpf_default_enable ? 1 : 0, std::memory_order_relaxed);
     /* The squelch gate the session opens with (issue #899): the one the decoder resolved for this start. A start with
        none (rtl_stream_start(): a caller with no decoder loop to write the gate) runs the options' own from the first
        block, resolved as for a channel with no scan row on air: a closed start would wait for a write that never
@@ -10561,7 +10739,10 @@ rtl_stream_start_analog_refusal(int* out_kind, int* out_width_hz, int* out_rate_
 static int
 stream_open_finalize_analog_channel(const dsd_opts* opts) {
     char err[DSD_ANALOG_ERROR_TEXT_MAX];
-    if (rtl_demod_finalize_analog_channel(&demod, opts, err, sizeof err) != 0) {
+    if (rtl_demod_finalize_analog_channel(&demod, opts, err, sizeof err) != 0
+        || (opts && dsd_opts_is_analog_family(opts)
+            && !rtl_stream_monitor_fits_if_band(opts->analog_demod, dsd_opts_analog_width_hz(opts), 0,
+                                                demod.complex_rate, err, sizeof err))) {
         LOG_ERROR("%s.\n", err);
         if (opts) {
             g_start_analog_refused_kind.store(opts->analog_demod, std::memory_order_relaxed);
@@ -10569,6 +10750,12 @@ stream_open_finalize_analog_channel(const dsd_opts* opts) {
             g_start_analog_refused_rate_hz.store(demod.complex_rate, std::memory_order_relaxed);
             g_start_analog_refused.store(1, std::memory_order_relaxed);
         }
+        return -1;
+    }
+    /* No analog width to record for the caller: the encoder's monitor has none of its own. */
+    if (opts && dsd_opts_runs_m17_encoder(opts)
+        && !rtl_stream_monitor_fits_if_band(DSD_ANALOG_DEMOD_FM, 0, 1, demod.complex_rate, err, sizeof err)) {
+        LOG_ERROR("%s.\n", err);
         return -1;
     }
     return 0;
@@ -11326,11 +11513,13 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
 
     g_replay_plan_in_force = ReplayPlanInForce{};
     g_replay_last_checkpoint_valid = 0;
+    stream_set_real_if_band(0); /* an IF replay's open sets it again */
     const int prepared =
         source_kind == RADIO_SOURCE_NET_IQ
             ? stream_open_prepare_net_config(opts, &replay_cfg, &replay_cfg_loaded, &replay_dsp_bw_hz)
             : stream_open_prepare_replay_config(opts, source_kind, &replay_cfg, &replay_cfg_loaded, &replay_dsp_bw_hz);
     if (prepared != 0) {
+        stream_set_real_if_band(0);
         return -1;
     }
     if (stream_open_configure_pipeline_state(opts, source_kind, &replay_cfg, replay_cfg_loaded, replay_dsp_bw_hz,
@@ -11344,6 +11533,8 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
         if (g_stream) {
             (void)dsd_rtl_stream_soft_stop();
         }
+        /* A failure before the pipeline made g_stream has no stop to clear the band the prepare published. */
+        stream_set_real_if_band(0);
         return -1;
     }
     if (replay_cfg_loaded && replay_cfg.resume) {
@@ -11460,6 +11651,8 @@ dsd_rtl_stream_soft_stop(void) {
         g_replay_last_checkpoint_valid = 1;
     }
     g_replay_plan_in_force = ReplayPlanInForce{};
+    /* The band was the stopped IF replay's: with no stream, no request is held to it (issue #947). */
+    stream_set_real_if_band(0);
     stream_destroy_device();
     rtl_perf_shutdown();
     stream_destroy_internals();
@@ -11485,14 +11678,18 @@ rtl_stream_replay_replan_check(const dsd_opts* opts, uint32_t* out_dsp_rate_hz, 
     return rtl_stream_replay_replan_check_request(opts, &req, out_dsp_rate_hz, out_resampled, why, why_size);
 }
 
-/* The rate plan @p req gives the replay of @p path, its metadata read afresh. 0, or -1 with the reason in @p why. */
+/* The rate plan @p req gives the replay of @p path, its metadata read afresh as @p opts asks. 0, or -1 with the reason
+   in @p why. */
 static int
-stream_replay_plan_for_request(const char* path, const rtl_stream_replay_request* req, int uplink,
+stream_replay_plan_for_request(const dsd_opts* opts, const char* path, const rtl_stream_replay_request* req,
                                dsd_iq_replay_rate_plan* plan, char* why, size_t why_size) {
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
     char err[256] = {0};
-    if (dsd_iq_replay_read_metadata(path, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
+    dsd_iq_replay_open_opts open_opts;
+    dsd_iq_replay_open_opts_from(opts, &open_opts);
+    const int uplink = opts->tetra_uplink != 0;
+    if (dsd_iq_replay_read_metadata_with(path, &open_opts, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
         if (why && why_size > 0U) {
             DSD_SNPRINTF(why, why_size, "%s", err[0] ? err : "its metadata cannot be read");
         }
@@ -11529,7 +11726,7 @@ rtl_stream_replay_replan_check_request(const dsd_opts* opts, const rtl_stream_re
     dsd_iq_replay_rate_plan plan;
     if (!opts || !req || !path || path[0] == '\0' || !g_replay_plan_in_force.valid || !stream_is_replay_active()) {
         verdict = RTL_STREAM_REPLAN_NO_REPLAY;
-    } else if (stream_replay_plan_for_request(path, req, opts->tetra_uplink != 0, &plan, why, why_size) != 0) {
+    } else if (stream_replay_plan_for_request(opts, path, req, &plan, why, why_size) != 0) {
         verdict = RTL_STREAM_REPLAN_REFUSED;
     } else {
         dsp_rate_hz = plan.complex_rate_hz;
@@ -13859,17 +14056,14 @@ rtl_stream_apply_analog_profile_params(int family, int kind, int width_hz, int n
     rtl_stream_publish_demod_profile_snapshot();
 }
 
-/* Last refused analog request (live, or attached to a retune target), so a caller repeating the same request does not
- * repeat the message. An accepted analog request re-arms it. */
-static std::atomic<uint64_t> g_analog_request_refusal_logged{0};
-
 static int
 rtl_stream_check_analog_request(int family, int kind, int width_hz, int rate_hz, char* err, size_t err_size) {
     if (family != DSD_RX_FAMILY_ANALOG) {
         DSD_SNPRINTF(err, err_size, "unknown receive family %d", family);
         return -1;
     }
-    if (rtl_demod_check_analog_channel(kind, width_hz, rate_hz, err, err_size) != 0) {
+    if (rtl_demod_check_analog_channel(kind, width_hz, rate_hz, err, err_size) != 0
+        || !rtl_stream_monitor_fits_if_band(kind, width_hz, 0, rate_hz, err, err_size)) {
         return -1;
     }
     return 0;
@@ -15315,10 +15509,6 @@ rtl_stream_apply_retune_gain_profile(const RtlRetuneProfile* profile) {
         rtl_stream_restore_retune_autogain(profile);
     }
 }
-
-/* Last refused retune analog profile (kind, width, demod rate), so a scanner revisiting the same target does not
- * repeat the message on every pass. */
-static std::atomic<uint64_t> g_retune_analog_refusal_logged{0};
 
 /* A retune profile carries an analog width that was checked when it was queued, against the rate running then, or
  * against no rate at all when no stream was running. The retune lands on the rate that holds now (rate_out is final
@@ -21044,6 +21234,11 @@ rtl_stream_test_squelch_plumbing(void) {
 extern "C" uint32_t
 rtl_stream_test_squelch_device_hash(const char* spec) {
     return squelch_device_hash(spec);
+}
+
+extern "C" uint32_t
+rtl_stream_test_squelch_device_key(const dsd_opts* opts) {
+    return squelch_device_key(opts);
 }
 
 extern "C" void

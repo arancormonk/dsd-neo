@@ -19,6 +19,7 @@
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/iq_replay_checkpoint.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/platform/platform.h>
@@ -522,6 +523,14 @@ struct dsd_opts {
        clears it after that start. The stream start reads it from its copy of the options. */
     uint8_t iq_replay_resume_pending;
     dsd_iq_replay_checkpoint iq_replay_resume;
+    /* A WAV replay of a receiver's real IF output (issue #947): --iq-replay-if marks the recording as one, and real_if
+       says how to read it (--if-hz, --if-spectrum, --if-channel). */
+    uint8_t iq_replay_real_if;
+    /* --iq-replay-freq: the WAV recording's centre (the receiver's tuned frequency for an IF recording), which wins over
+       what the recording says. iq_replay_freq_set is 1 when it was given; a value of 0 then means unknown. */
+    uint8_t iq_replay_freq_set;
+    uint32_t iq_replay_freq_hz;
+    dsd_real_if_settings real_if;
 
     // Strings and paths (large trailing arrays)
     char pa_input_idx[100];
@@ -980,6 +989,14 @@ dsd_opts_audio_in_dev_is_symbol_capture(const char* dev) {
                 || strncmp(extension, ".sym", 4) == 0))
                ? 1
                : 0;
+}
+
+/** Whether the session decodes only the 6.25 kHz modes (NXDN48, dPMR): nothing wider, analog included. */
+static inline int
+dsd_opts_decodes_narrow_only(const dsd_opts* opts) {
+    return (opts->frame_nxdn48 || opts->frame_dpmr) && !opts->analog_only && !opts->frame_dmr && !opts->frame_p25p1
+           && !opts->frame_p25p2 && !opts->frame_nxdn96 && !opts->frame_ysf && !opts->frame_dstar && !opts->frame_x2tdma
+           && !opts->frame_m17 && !opts->frame_provoice;
 }
 
 /** Whether @p dev names a radio input: an RTL-SDR, rtl_tcp, Airspy, SoapySDR, I/Q replay or I/Q stream spec. */

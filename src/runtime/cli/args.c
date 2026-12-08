@@ -32,6 +32,7 @@
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <dsd-neo/io/iq_replay_opts.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/iq_wav.h>
 #include <dsd-neo/platform/audio.h>
@@ -47,6 +48,7 @@
 #include <dsd-neo/runtime/colors.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/decode_mode.h>
+#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
@@ -63,6 +65,7 @@
 
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <unistd.h>
+#include "dsd-neo/core/real_if_settings.h"
 #endif
 
 // Local helpers --------------------------------------------------------------
@@ -1237,6 +1240,128 @@ cli_refuse_tuning_on_iq_stream(const dsd_opts* opts, int seen, int parse_rc, int
     return parse_rc;
 }
 
+/* A receiver's real IF input as the command line describes it (issue #947), before it is checked. */
+typedef struct {
+    int iq_replay_if;
+    const char* iq_replay_freq;
+    const char* if_hz;
+    const char* if_spectrum;
+    const char* if_channel;
+} cli_real_if_args;
+
+/* Whether an IF option's value is another option (none of them takes a value starting with '-'): its own value was left
+   out, and what it holds (an API token, a key) is not echoed. Logs the refusal. The prescan already refuses a separate
+   value that starts with '-'; this catches the --option=value form. */
+static int
+cli_real_if_value_missing(const char* option, const char* value) {
+    if (value[0] == '-') {
+        LOG_ERROR("%s requires a value (it is followed by another option)\n", option);
+        return 1;
+    }
+    return 0;
+}
+
+/* --if-spectrum and --if-channel into @p out: 0, or -1 with the reason logged. */
+static int
+cli_apply_real_if_words(const cli_real_if_args* a, dsd_real_if_settings* out) {
+    if ((a->if_spectrum && cli_real_if_value_missing("--if-spectrum", a->if_spectrum))
+        || (a->if_channel && cli_real_if_value_missing("--if-channel", a->if_channel))) {
+        return -1;
+    }
+    if (a->if_spectrum) {
+        if (strcmp(a->if_spectrum, "upright") == 0 || strcmp(a->if_spectrum, "inverted") == 0) {
+            out->inverted = a->if_spectrum[0] == 'i' ? 1U : 0U;
+        } else {
+            LOG_ERROR("--if-spectrum: '%s' is not upright or inverted\n", a->if_spectrum);
+            return -1;
+        }
+    }
+    if (a->if_channel) {
+        if (strcmp(a->if_channel, "mix") == 0) {
+            out->lane = (uint8_t)DSD_REAL_IF_SETTINGS_LANE_MIX;
+        } else if (strcmp(a->if_channel, "left") == 0) {
+            out->lane = (uint8_t)DSD_REAL_IF_SETTINGS_LANE_LEFT;
+        } else if (strcmp(a->if_channel, "right") == 0) {
+            out->lane = (uint8_t)DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+        } else {
+            LOG_ERROR("--if-channel: '%s' is not mix, left or right\n", a->if_channel);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* --iq-replay-freq into @p opts: "0" for unknown, else a frequency as typed elsewhere (MHz, or a unit). */
+static int
+cli_apply_replay_freq(dsd_opts* opts, const char* text) {
+    if (cli_real_if_value_missing("--iq-replay-freq", text)) {
+        return -1;
+    }
+    uint32_t hz = 0U;
+    if (strcmp(text, "0") != 0) {
+        const int rc = dsd_parse_freq_entry_hz(text, &hz);
+        if (rc != DSD_FREQ_ENTRY_OK) {
+            const char* why = dsd_freq_entry_result_text(rc);
+            LOG_ERROR("--iq-replay-freq: '%s' %s\n", text, why[0] ? why : "is not a frequency");
+            return -1;
+        }
+    }
+    opts->iq_replay_freq_set = 1;
+    opts->iq_replay_freq_hz = hz;
+    return 0;
+}
+
+/* What the IF options need: a replay for --iq-replay-if and --iq-replay-freq (@p have_replay: --iq-replay or --iq-info
+ * was given), and --iq-replay-if for --if-*. 0, or -1 with the reason logged. */
+static int
+cli_check_real_if_needs(const cli_real_if_args* a, int have_replay) {
+    if ((a->iq_replay_if || a->iq_replay_freq) && !have_replay) {
+        LOG_ERROR("%s describes the recording --iq-replay plays; give --iq-replay too\n",
+                  a->iq_replay_if ? "--iq-replay-if" : "--iq-replay-freq");
+        return -1;
+    }
+    const char* if_word = a->if_hz ? "--if-hz"
+                                   : (a->if_spectrum  ? "--if-spectrum"
+                                      : a->if_channel ? "--if-channel"
+                                                      : NULL);
+    if (if_word && !a->iq_replay_if) {
+        LOG_ERROR("%s describes a receiver's IF output: use it with --iq-replay-if\n", if_word);
+        return -1;
+    }
+    return 0;
+}
+
+/* Check the IF options and store them (issue #947). 0, or -1 with the reason logged. */
+static int
+cli_apply_real_if_args(dsd_opts* opts, const cli_real_if_args* a, int have_replay) {
+    if (cli_check_real_if_needs(a, have_replay) != 0) {
+        return -1;
+    }
+    dsd_real_if_settings settings = opts->real_if;
+    if (a->if_hz) {
+        if (cli_real_if_value_missing("--if-hz", a->if_hz)) {
+            return -1;
+        }
+        const uint32_t hz = dsd_parse_freq_hz(a->if_hz);
+        if (hz == 0U) {
+            LOG_ERROR("--if-hz: '%s' is not a frequency (Hz, or a number with k)\n", a->if_hz);
+            return -1;
+        }
+        settings.if_hz = hz;
+    }
+    if (cli_apply_real_if_words(a, &settings) != 0) {
+        return -1;
+    }
+    if (a->iq_replay_freq && cli_apply_replay_freq(opts, a->iq_replay_freq) != 0) {
+        return -1;
+    }
+    opts->real_if = settings;
+    if (a->iq_replay_if) {
+        opts->iq_replay_real_if = 1;
+    }
+    return 0;
+}
+
 static int
 cli_set_iqreplay_audio_dev(dsd_opts* opts, const char* path) {
     if (!opts || !path) {
@@ -1260,14 +1385,26 @@ cli_log_iq_replay_wav_summary(const dsd_iq_replay_config* cfg, uint64_t effectiv
     const uint64_t frames = effective_bytes / 8U;
     const double seconds = cfg->sample_rate_hz ? (double)frames / (double)cfg->sample_rate_hz : 0.0;
     char centre[96];
-    if (w->center_source != DSD_IQ_WAV_FROM_NONE) {
+    const int real_if = cfg->open_opts.real_if;
+    if (w->center_source == DSD_IQ_WAV_FROM_OPTION && w->center_frequency_hz == 0U) {
+        DSD_SNPRINTF(centre, sizeof(centre), "%s", "centre unknown (--iq-replay-freq 0)");
+    } else if (w->center_source != DSD_IQ_WAV_FROM_NONE) {
         DSD_SNPRINTF(centre, sizeof(centre), "centre %.6f MHz (%s)", (double)w->center_frequency_hz / 1000000.0,
                      dsd_iq_wav_source_name(w->center_source));
     } else {
-        DSD_SNPRINTF(centre, sizeof(centre), "%s", "centre unknown (no auxi chunk, none in the file name)");
+        DSD_SNPRINTF(centre, sizeof(centre), "%s",
+                     real_if ? "centre unknown (the recording gives none; give it with --iq-replay-freq)"
+                             : "centre unknown (no auxi chunk, none in the file name)");
     }
-    LOG_INFO("IQ replay: WAV %s, 2-channel %s, %u Hz, ~%.1f s, %s.\n", dsd_iq_wav_container_name(w->container),
-             dsd_iq_wav_encoding_name(w->encoding), cfg->sample_rate_hz, seconds, centre);
+    LOG_INFO("IQ replay: WAV %s, %u-channel %s, %u Hz, ~%.1f s, %s.\n", dsd_iq_wav_container_name(w->container),
+             (unsigned)w->channels, dsd_iq_wav_encoding_name(w->encoding), cfg->sample_rate_hz, seconds, centre);
+    if (real_if) {
+        const dsd_real_if_settings* ifs = &cfg->open_opts.if_settings;
+        LOG_INFO("IQ replay: a receiver's IF output at %u Hz, %s spectrum, %s%s; mixed to complex baseband.\n",
+                 (unsigned)ifs->if_hz, ifs->inverted ? "inverted" : "upright",
+                 w->channels == 1U ? "one channel" : "channel ",
+                 w->channels == 1U ? "" : dsd_real_if_settings_lane_name(ifs->lane));
+    }
     if (truncated) {
         LOG_WARN("IQ replay: the WAV header declares %" PRIu64 " data bytes, more than the file holds (a truncated "
                  "recording); replaying the %" PRIu64 " whole frames present.\n",
@@ -1506,6 +1643,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
 }
 
 #define DSD_PARSE_ARGS_PRESCAN_BLOCK()                                                                                 \
+    cli_real_if_args real_if_cli = {0, NULL, NULL, NULL, NULL};                                                        \
     for (int i = 1, arg_advance = 1; i < argc; i += arg_advance) {                                                     \
         arg_advance = 1;                                                                                               \
         if (argv[i] == NULL) {                                                                                         \
@@ -1792,6 +1930,62 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         }                                                                                                              \
         if (strcmp(argv[i], "--iq-loop") == 0) {                                                                       \
             iq_loop_cli = 1;                                                                                           \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--iq-replay-if") == 0) {                                                                  \
+            real_if_cli.iq_replay_if = 1;                                                                              \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--iq-replay-freq") == 0) {                                                                \
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {                                                              \
+                LOG_ERROR("--iq-replay-freq requires a value\n");                                                      \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            real_if_cli.iq_replay_freq = DSD_PARSE_ARGS_NEXT_ARG();                                                    \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strncmp(argv[i], "--iq-replay-freq=", 17) == 0) {                                                          \
+            real_if_cli.iq_replay_freq = argv[i] + 17;                                                                 \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--if-hz") == 0) {                                                                         \
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {                                                              \
+                LOG_ERROR("--if-hz requires a value\n");                                                               \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            real_if_cli.if_hz = DSD_PARSE_ARGS_NEXT_ARG();                                                             \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strncmp(argv[i], "--if-hz=", 8) == 0) {                                                                    \
+            real_if_cli.if_hz = argv[i] + 8;                                                                           \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--if-spectrum") == 0) {                                                                   \
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {                                                              \
+                LOG_ERROR("--if-spectrum requires a value\n");                                                         \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            real_if_cli.if_spectrum = DSD_PARSE_ARGS_NEXT_ARG();                                                       \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strncmp(argv[i], "--if-spectrum=", 14) == 0) {                                                             \
+            real_if_cli.if_spectrum = argv[i] + 14;                                                                    \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strcmp(argv[i], "--if-channel") == 0) {                                                                    \
+            if (i + 1 >= argc || argv[i + 1][0] == '-') {                                                              \
+                LOG_ERROR("--if-channel requires a value\n");                                                          \
+                cli_set_exit_rc(out_exit_rc, 1);                                                                       \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            real_if_cli.if_channel = DSD_PARSE_ARGS_NEXT_ARG();                                                        \
+            continue;                                                                                                  \
+        }                                                                                                              \
+        if (strncmp(argv[i], "--if-channel=", 13) == 0) {                                                              \
+            real_if_cli.if_channel = argv[i] + 13;                                                                     \
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--tetra-uplink") == 0) {                                                                  \
@@ -2746,6 +2940,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     if (iq_loop_cli) {                                                                                                 \
         opts->iq_replay_loop = 1;                                                                                      \
     }                                                                                                                  \
+    if (cli_apply_real_if_args(opts, &real_if_cli, iq_replay_cli != NULL || iq_info_cli != NULL) != 0) {               \
+        cli_set_exit_rc(out_exit_rc, 1);                                                                               \
+        return DSD_PARSE_ERROR;                                                                                        \
+    }                                                                                                                  \
     if (iq_replay_rate_cli) {                                                                                          \
         if (strcmp(iq_replay_rate_cli, "fast") == 0) {                                                                 \
             opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;                                                       \
@@ -2768,7 +2966,9 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         dsd_iq_replay_config info_cfg;                                                                                 \
         DSD_MEMSET(&info_cfg, 0, sizeof(info_cfg));                                                                    \
         char err_buf[256] = {0};                                                                                       \
-        int rc = dsd_iq_replay_read_metadata(iq_info_cli, &info_cfg, err_buf, sizeof(err_buf));                        \
+        dsd_iq_replay_open_opts info_open_opts;                                                                        \
+        dsd_iq_replay_open_opts_from(opts, &info_open_opts);                                                           \
+        int rc = dsd_iq_replay_read_metadata_with(iq_info_cli, &info_open_opts, &info_cfg, err_buf, sizeof(err_buf));  \
         if (rc != DSD_IQ_OK) {                                                                                         \
             LOG_ERROR("--iq-info: %s\n", err_buf[0] ? err_buf : "failed to parse metadata");                           \
             cli_set_exit_rc(out_exit_rc, 1);                                                                           \
@@ -2790,7 +2990,10 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
     dsd_iq_replay_config replay_cfg;                                                                                   \
     DSD_MEMSET(&replay_cfg, 0, sizeof(replay_cfg));                                                                    \
     char err_buf[256] = {0};                                                                                           \
-    int rc = dsd_iq_replay_open(opts->iq_replay_path, &replay_cfg, NULL, err_buf, sizeof(err_buf));                    \
+    dsd_iq_replay_open_opts replay_open_opts;                                                                          \
+    dsd_iq_replay_open_opts_from(opts, &replay_open_opts);                                                             \
+    int rc =                                                                                                           \
+        dsd_iq_replay_open_with(opts->iq_replay_path, &replay_open_opts, &replay_cfg, NULL, err_buf, sizeof(err_buf)); \
     if (rc != DSD_IQ_OK) {                                                                                             \
         LOG_ERROR("--iq-replay: %s\n", err_buf[0] ? err_buf : "failed to parse metadata");                             \
         cli_set_exit_rc(out_exit_rc, 1);                                                                               \

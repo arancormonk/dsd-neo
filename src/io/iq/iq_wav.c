@@ -96,6 +96,7 @@ dsd_iq_wav_source_name(dsd_iq_wav_source source) {
     switch (source) {
         case DSD_IQ_WAV_FROM_AUXI: return "auxi chunk";
         case DSD_IQ_WAV_FROM_FILE_NAME: return "file name";
+        case DSD_IQ_WAV_FROM_OPTION: return "--iq-replay-freq";
         default: return "none";
     }
 }
@@ -190,6 +191,79 @@ dsd_iq_wav_frames_to_cf32(dsd_iq_wav_encoding encoding, const void* src, size_t 
         case DSD_IQ_WAV_ENC_F32: wav_f32_to_f32(p, n, dst); break;
         case DSD_IQ_WAV_ENC_F64: wav_f64_samples_to_f32(p, n, dst); break;
         default: DSD_MEMSET(dst, 0, n * sizeof(float)); break;
+    }
+}
+
+/* An IF lane's 32-bit float sample (issue #947), by the rule a 64-bit one already follows (wav_f64_to_f32()): NaN reads
+   0, and infinities and magnitudes above DSD_IQ_WAV_F64_CLAMP are clamped to it. Classified on the bits, so the checks
+   hold under fast-math. */
+static float
+wav_if_f32_sample(const uint8_t* p) {
+    const uint32_t bits = le32(p);
+    const uint32_t magnitude = bits & 0x7FFFFFFFU;
+    if ((magnitude >> 23) == 0xFFU) {
+        return (magnitude & 0x007FFFFFU) != 0U
+                   ? 0.0f
+                   : ((bits >> 31) != 0U ? (float)-DSD_IQ_WAV_F64_CLAMP : (float)DSD_IQ_WAV_F64_CLAMP);
+    }
+    float clamp = (float)DSD_IQ_WAV_F64_CLAMP;
+    uint32_t clamp_bits = 0;
+    DSD_MEMCPY(&clamp_bits, &clamp, sizeof(clamp_bits));
+    if (magnitude > clamp_bits) {
+        return (bits >> 31) != 0U ? -clamp : clamp;
+    }
+    float value = 0.0f;
+    DSD_MEMCPY(&value, &bits, sizeof(value));
+    return value;
+}
+
+/* One sample of @p encoding at @p p as a float: signed PCM by its full scale, floats by the IF contract. */
+static float
+wav_if_sample(dsd_iq_wav_encoding encoding, const uint8_t* p) {
+    float v = 0.0f;
+    switch (encoding) {
+        case DSD_IQ_WAV_ENC_S16: wav_s16_to_f32(p, 1U, &v); break;
+        case DSD_IQ_WAV_ENC_S24: wav_s24_to_f32(p, 1U, &v); break;
+        case DSD_IQ_WAV_ENC_S32: wav_s32_to_f32(p, 1U, &v); break;
+        case DSD_IQ_WAV_ENC_F32: v = wav_if_f32_sample(p); break;
+        case DSD_IQ_WAV_ENC_F64: v = wav_f64_to_f32(p); break;
+        case DSD_IQ_WAV_ENC_U8:
+        default: v = 0.0f; break;
+    }
+    return v;
+}
+
+static size_t
+wav_encoding_bytes(dsd_iq_wav_encoding encoding) {
+    switch (encoding) {
+        case DSD_IQ_WAV_ENC_U8: return 1U;
+        case DSD_IQ_WAV_ENC_S16: return 2U;
+        case DSD_IQ_WAV_ENC_S24: return 3U;
+        case DSD_IQ_WAV_ENC_S32:
+        case DSD_IQ_WAV_ENC_F32: return 4U;
+        case DSD_IQ_WAV_ENC_F64: return 8U;
+        default: return 0U;
+    }
+}
+
+void
+dsd_iq_wav_frames_to_if_lanes(dsd_iq_wav_encoding encoding, uint16_t channels, const void* src, size_t frames,
+                              float* dst) {
+    if (!src || !dst || frames == 0U) {
+        return;
+    }
+    const size_t bytes = wav_encoding_bytes(encoding);
+    if (bytes == 0U || encoding == DSD_IQ_WAV_ENC_U8 || (channels != 1U && channels != 2U)) {
+        DSD_MEMSET(dst, 0, frames * 2U * sizeof(float));
+        return;
+    }
+    const uint8_t* p = (const uint8_t*)src;
+    const size_t frame_bytes = bytes * (size_t)channels;
+    for (size_t i = 0; i < frames; i++) {
+        const uint8_t* f = p + i * frame_bytes;
+        const float left = wav_if_sample(encoding, f);
+        dst[i * 2U] = left;
+        dst[i * 2U + 1U] = channels == 2U ? wav_if_sample(encoding, f + bytes) : left;
     }
 }
 
@@ -459,6 +533,7 @@ dsd_iq_wav_start_from_name(const char* path, char* out, size_t out_size) {
 typedef struct {
     FILE* fp;
     const char* path;
+    int real_if; /* reading a receiver's real IF recording: 1 or 2 channels, no 8-bit samples (issue #947) */
     uint64_t file_size;
     uint64_t walk_end;
     uint64_t container_end; /* 8 + the RIFF or ds64 size; UINT64_MAX for a RIFF that runs to the end of the file */
@@ -747,24 +822,50 @@ wav_fmt_encoding(const wav_walk* w, uint16_t tag, uint16_t bits, dsd_iq_wav_info
     return DSD_IQ_ERR_UNSUPPORTED_FMT;
 }
 
-/* The frame layout I/Q replay reads: 2 channels of @p bits bits in a @p block_align-byte frame, at a rate above 0. */
+/* The frame layout an IF recording takes: 1 or 2 channels of more than 8 valid bits (issue #947). An 8-bit recording,
+   or 8 valid bits padded into a wider sample, keeps too little of a weak signal beside the noise to be worth reading;
+   a 12-bit converter's samples in a 16-bit container are read. */
 static int
-wav_fmt_layout(const wav_walk* w, uint16_t channels, uint16_t bits, uint16_t block_align, uint32_t rate, char* err_buf,
-               size_t err_buf_size) {
-    if (channels == 1U) {
+wav_fmt_layout_real_if(const wav_walk* w, uint16_t channels, uint16_t bits, char* err_buf, size_t err_buf_size) {
+    if (channels != 1U && channels != 2U) {
+        wav_set_error(err_buf, err_buf_size, "WAV '%s' has %u channels: an IF recording has 1 or 2", w->path,
+                      (unsigned)channels);
+        return DSD_IQ_ERR_UNSUPPORTED_FMT;
+    }
+    if (bits <= 8U) {
+        wav_set_error(
+            err_buf, err_buf_size,
+            "WAV '%s': %u-bit samples; an IF recording is read at more than 8 bits (16, 24 or 32, or as float)",
+            w->path, (unsigned)bits);
+        return DSD_IQ_ERR_UNSUPPORTED_FMT;
+    }
+    return DSD_IQ_OK;
+}
+
+/* The frame layout I/Q replay reads: 2 channels of @p bits bits in a @p block_align-byte frame, at a rate above 0 (an IF
+   recording: 1 or 2 channels). */
+static int
+wav_fmt_layout(const wav_walk* w, uint16_t channels, uint16_t bits, uint16_t valid_bits, uint16_t block_align,
+               uint32_t rate, char* err_buf, size_t err_buf_size) {
+    if (w->real_if) {
+        const int rc = wav_fmt_layout_real_if(w, channels, valid_bits, err_buf, err_buf_size);
+        if (rc != DSD_IQ_OK) {
+            return rc;
+        }
+    } else if (channels == 1U) {
         wav_set_error(err_buf, err_buf_size,
                       "WAV '%s' has 1 channel: I/Q replay needs 2 (I, then Q); decode an audio WAV with -i '%s'",
                       w->path, w->path);
         return DSD_IQ_ERR_UNSUPPORTED_FMT;
     }
-    if (channels != 2U) {
+    if (!w->real_if && channels != 2U) {
         wav_set_error(err_buf, err_buf_size, "WAV '%s' has %u channels: I/Q replay needs exactly 2 (I, then Q)",
                       w->path, (unsigned)channels);
         return DSD_IQ_ERR_UNSUPPORTED_FMT;
     }
-    if ((unsigned)block_align != 2U * (unsigned)bits / 8U) {
-        wav_set_error(err_buf, err_buf_size, "WAV '%s': block align %u does not match 2 channels of %u bits", w->path,
-                      (unsigned)block_align, (unsigned)bits);
+    if ((unsigned)block_align != (unsigned)channels * (unsigned)bits / 8U) {
+        wav_set_error(err_buf, err_buf_size, "WAV '%s': block align %u does not match %u channel%s of %u bits", w->path,
+                      (unsigned)block_align, (unsigned)channels, channels == 1U ? "" : "s", (unsigned)bits);
         return DSD_IQ_ERR_INVALID_META;
     }
     if (rate == 0U) {
@@ -792,11 +893,12 @@ wav_parse_fmt(const wav_walk* w, dsd_iq_wav_info* info, char* err_buf, size_t er
         rc = wav_fmt_encoding(w, tag, bits, info, err_buf, err_buf_size);
     }
     if (rc == DSD_IQ_OK) {
-        rc = wav_fmt_layout(w, channels, bits, block_align, rate, err_buf, err_buf_size);
+        rc = wav_fmt_layout(w, channels, bits, valid_bits, block_align, rate, err_buf, err_buf_size);
     }
     if (rc != DSD_IQ_OK) {
         return rc;
     }
+    info->channels = channels;
     info->bits_per_sample = bits;
     info->valid_bits = valid_bits;
     info->block_align = block_align;
@@ -897,7 +999,9 @@ wav_apply_metadata(const wav_walk* w, const char* path, dsd_iq_wav_info* info) {
     if (w->have_auxi_center) {
         info->center_frequency_hz = w->auxi_center_hz;
         info->center_source = DSD_IQ_WAV_FROM_AUXI;
-    } else if (dsd_iq_wav_center_from_name(path, &info->center_frequency_hz)) {
+    } else if (!w->real_if && dsd_iq_wav_center_from_name(path, &info->center_frequency_hz)) {
+        /* Not for an IF recording (issue #947): a frequency in its name (..._12kHz.wav) names the IF, not the
+           receiver's tuned frequency. */
         info->center_source = DSD_IQ_WAV_FROM_FILE_NAME;
     }
     if (w->have_auxi_start) {
@@ -908,14 +1012,15 @@ wav_apply_metadata(const wav_walk* w, const char* path, dsd_iq_wav_info* info) {
     }
 }
 
-int
-dsd_iq_wav_read_info(const char* path, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size) {
+static int
+wav_read_info(const char* path, int real_if, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size) {
     if (!path || !out) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
     wav_walk w;
     DSD_MEMSET(&w, 0, sizeof(w));
     w.path = path;
+    w.real_if = real_if;
     int rc = wav_open_and_size(path, &w.fp, &w.file_size, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         return rc;
@@ -958,4 +1063,14 @@ dsd_iq_wav_read_info(const char* path, dsd_iq_wav_info* out, char* err_buf, size
     wav_apply_metadata(&w, path, &info);
     *out = info;
     return DSD_IQ_OK;
+}
+
+int
+dsd_iq_wav_read_info(const char* path, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size) {
+    return wav_read_info(path, 0, out, err_buf, err_buf_size);
+}
+
+int
+dsd_iq_wav_read_info_real_if(const char* path, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size) {
+    return wav_read_info(path, 1, out, err_buf, err_buf_size);
 }

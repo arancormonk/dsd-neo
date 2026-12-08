@@ -23,6 +23,7 @@
 #include <dsd-neo/io/iq_net_spec.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "dsd-neo/runtime/input_ring.h"
 
 /* The stream's discontinuity boundary for a reconnect or a resume (@p reason: RTL_STREAM_GAP_REASON_NET_RECONNECT or
  * _NET_RESUME), run on the reader thread with no lock held, before the first sample after it is written. */

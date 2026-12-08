@@ -2017,6 +2017,8 @@ int rtl_stream_test_squelch_plumbing(void);
 /* The device part of the auto squelch's floor context for input spec @p spec (NULL: none), as a stream open stores it
  * (issue #899 B12). */
 uint32_t rtl_stream_test_squelch_device_hash(const char* spec);
+/* The squelch floor's device key a stream opened with @p opts uses: the spec's, and an IF recording's IF settings. */
+uint32_t rtl_stream_test_squelch_device_key(const dsd_opts* opts);
 
 /* The I/Q capture's source_args for a local dongle at @p index whose verified serial is @p serial (NULL: not known). */
 void rtl_stream_test_capture_rtl_usb_args(int index, const char* serial, char* out, size_t out_size);

@@ -60,7 +60,8 @@ internal object UsbReceiverKind {
 
     /** Long options that take no value. `k_skip_exact_no_arg`. */
     private val LONG_NO_VALUE: Set<String> = setOf(
-        "--airspy-list", "--rtl-list", "--auto-ppm", "--rtltcp-autotune", "--iq-loop", "--tetra-uplink",
+        "--airspy-list", "--rtl-list", "--auto-ppm", "--rtltcp-autotune", "--iq-loop", "--iq-replay-if",
+        "--tetra-uplink",
         "--rdio-api-delete-after-upload", "--enc-lockout", "--enc-follow", "--tg-lockout-session",
         "--tg-lockout-persist", "--no-config", "--print-config", "--interactive-setup", "--dump-config-template",
         "--strict-config", "--list-profiles", "--no-force-key", "--no-decryption-keys", "--dmr-tg-key-clear",
@@ -111,7 +112,7 @@ internal object UsbReceiverKind {
 
     /** Long options that take the next argument only when it does not start with '-'. `k_skip_exact_next_nonopt`. */
     private val LONG_NEXT_NON_OPTION: Set<String> = setOf(
-        "--config", "--validate-config",
+        "--config", "--validate-config", "--iq-replay-freq", "--if-hz", "--if-spectrum", "--if-channel",
     )
 
     /** Long options given with their value attached ("--name=value"), as prefixes. `k_skip_prefix`. */
@@ -121,7 +122,8 @@ internal object UsbReceiverKind {
         "--airspy-lna-agc=", "--airspy-mixer-agc=", "--airspy-bias-tee=", "--lrrp-extra-port=", "--dmr-udp-comp-port=",
         "--rtl-udp-control=", "--rtl-udp-control-bind=", "--api=", "--api-bind=", "--api-token=", "--api-token-file=",
         "--iq-capture=", "--iq-capture-format=", "--iq-capture-max-mb=", "--symbol-capture-format=", "--iq-replay=",
-        "--iq-replay-rate=", "--iq-info=", "--tetra-net=", "--tetra-key=", "--dmr-baofeng-pc5=", "--dmr-csi-ee72=",
+        "--iq-replay-rate=", "--iq-replay-freq=", "--if-hz=", "--if-spectrum=", "--if-channel=", "--iq-info=",
+        "--tetra-net=", "--tetra-key=", "--dmr-baofeng-pc5=", "--dmr-csi-ee72=",
         "--dmr-vertex-ks-csv=", "--dmr-tg-key-csv=", "--dmr-chan-overrides=", "--p25-bandplan=", "--src-csv=",
         "--p25-bandplan-export=",
         "--dmr-force-algid=", "--m17-signature-public-key=", "--m17-scrambler-key=", "--m17-aes-key=",

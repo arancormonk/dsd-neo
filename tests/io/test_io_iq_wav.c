@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dsd-neo/core/real_if_settings.h"
 #include "dsd-neo/core/safe_api.h"
 #include "sparse_file.h"
 #include "test_support.h"
@@ -70,10 +71,14 @@ expect_contains(const char* label, const char* text, const char* want) {
     return 0;
 }
 
+/* @p got within a relative 1e-6 of @p want, and finite: a NaN or an infinity fails, read from the exponent bits (a NaN
+   passes any tolerance, its comparisons being false, and under -ffast-math isfinite() may fold to true). */
 static int
 expect_float(const char* label, size_t index, float got, double want) {
     const double tol = 1e-6 + fabs(want) * 1e-6;
-    if (fabs((double)got - want) > tol) {
+    uint32_t bits = 0x7F800000U;
+    DSD_MEMCPY(&bits, &got, sizeof bits);
+    if ((bits & 0x7F800000U) == 0x7F800000U || fabs((double)got - want) > tol) {
         DSD_FPRINTF(stderr, "FAIL: %s [%zu]: got=%.9g want=%.9g\n", label, index, (double)got, want);
         return 1;
     }
@@ -261,7 +266,7 @@ wb_auxi(wav_bytes* b, unsigned year, unsigned month, unsigned day, unsigned hour
 /* ---- Files ------------------------------------------------------------------------------------------------------- */
 
 static char g_dir[DSD_TEST_PATH_MAX];
-static char g_made[64][96];
+static char g_made[96][96];
 static size_t g_made_count = 0;
 
 /* A path for @p name in the test's directory, recorded for removal. */
@@ -1492,9 +1497,10 @@ read_stream(FILE* fp, char* out, size_t out_size) {
 static char g_info_out[8192];
 static char g_info_err[8192];
 
-/* --iq-info for the WAV @p name: its standard output and error text in g_info_out and g_info_err. */
+/* --iq-info for the WAV @p name, as if the file were @p file_size bytes (0: its own size): its standard output and
+   error text in g_info_out and g_info_err. */
 static int
-run_iq_info(const char* name, const char* display) {
+run_iq_info_sized(const char* name, const char* display, uint64_t file_size) {
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
     char err[512] = {0};
@@ -1509,7 +1515,8 @@ run_iq_info(const char* name, const char* display) {
     FILE* out = tmpfile();
     FILE* errf = tmpfile();
     if (out && errf) {
-        rc |= expect_int(name, dsd_iq_info_print(&cfg, display, (uint64_t)st.st_size, out, errf), DSD_IQ_OK);
+        const uint64_t size = file_size != 0U ? file_size : (uint64_t)st.st_size;
+        rc |= expect_int(name, dsd_iq_info_print(&cfg, display, size, out, errf), DSD_IQ_OK);
         rc |= expect_int(name, read_stream(out, g_info_out, sizeof(g_info_out)), 0);
         rc |= expect_int(name, read_stream(errf, g_info_err, sizeof(g_info_err)), 0);
     } else {
@@ -1522,6 +1529,35 @@ run_iq_info(const char* name, const char* display) {
         fclose(errf);
     }
     dsd_iq_replay_config_clear(&cfg);
+    return rc;
+}
+
+static int
+run_iq_info(const char* name, const char* display) {
+    return run_iq_info_sized(name, display, 0U);
+}
+
+/* --iq-info says a WAV is replay compatible only when the replay's open takes it: an unfinalized WAV whose data runs to
+   the end of the file is read as 30 days of 48 kHz frames at most (the timeline limit), so one frame more reads "no",
+   with the reason. The file is small; its size is given as the replay would find it. */
+static int
+test_iq_info_timeline_limit(void) {
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof(b));
+    wb_id(&b, "RIFF");
+    wb_u32(&b, 0xFFFFFFFFU);
+    wb_id(&b, "WAVE");
+    wb_fmt(&b, 1, 2, 48000, 16);
+    wb_data_header(&b, 0xFFFFFFFFU);
+    wb_s16_frames(&b, 4, 0);
+    int rc = expect_int("timeline WAV", write_wav("span.wav", &b), 0);
+    wb_free(&b);
+    const uint64_t frames = 48000ULL * DSD_IQ_REPLAY_MAX_TIMELINE_S;
+    rc |= run_iq_info_sized("span.wav", "span.wav", 44U + frames * 4U);
+    rc |= expect_true("30 days of frames replay", strstr(g_info_out, "Replay compatible:   yes") != NULL);
+    rc |= run_iq_info_sized("span.wav", "span.wav", 44U + (frames + 1U) * 4U);
+    rc |= expect_true("one frame more does not", strstr(g_info_out, "Replay compatible:   no") != NULL);
+    rc |= expect_true("and says why", strstr(g_info_err, "runs past 30 days") != NULL);
     return rc;
 }
 
@@ -1698,6 +1734,463 @@ test_sniff(void) {
     return rc;
 }
 
+/* ---- A receiver's real IF recordings (issue #947) ------------------------------------------------------------------ */
+
+static dsd_iq_replay_open_opts
+if_opts(void) {
+    dsd_iq_replay_open_opts o;
+    DSD_MEMSET(&o, 0, sizeof o);
+    o.real_if = 1;
+    dsd_real_if_settings_default(&o.if_settings);
+    return o;
+}
+
+/* A PCM 16-bit WAV of @p channels channels holding @p samples (frames x channels) at @p rate. */
+static int
+write_s16_wav(const char* name, unsigned channels, uint32_t rate, const int16_t* samples, size_t count) {
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof b);
+    wb_riff_header(&b);
+    wb_fmt(&b, 1U, channels, rate, 16U);
+    wb_data_header(&b, (uint32_t)(count * 2U));
+    for (size_t i = 0; i < count; i++) {
+        wb_u16(&b, (unsigned)(uint16_t)samples[i]);
+    }
+    wb_finish_riff(&b);
+    const int rc = write_wav(name, &b);
+    wb_free(&b);
+    return rc;
+}
+
+/* Open @p name with @p o and read every frame's two lanes into @p out (room for @p cap floats): the float count. */
+static size_t
+read_if_lanes(const char* name, const dsd_iq_replay_open_opts* o, float* out, size_t cap, dsd_iq_replay_config* cfg) {
+    DSD_MEMSET(cfg, 0, sizeof *cfg);
+    dsd_iq_replay_source* src = NULL;
+    char err[512] = {0};
+    if (dsd_iq_replay_open_with(tpath(name), o, cfg, &src, err, sizeof err) != DSD_IQ_OK || !src) {
+        DSD_FPRINTF(stderr, "FAIL: open %s: %s\n", name, err);
+        return 0U;
+    }
+    uint8_t bytes[256];
+    size_t len = 0;
+    const int rc = read_all(src, bytes, sizeof bytes, 3U, &len);
+    dsd_iq_replay_close(src);
+    const size_t n = len / sizeof(float) < cap ? len / sizeof(float) : cap;
+    for (size_t i = 0; rc == DSD_IQ_OK && i < n; i++) {
+        out[i] = f32_at(bytes, i);
+    }
+    return rc == DSD_IQ_OK ? n : 0U;
+}
+
+/* A mono IF recording in a BW64 container, read three bytes into its first frame and then sought to frame 5: the
+   seek lands on frame 5 of the one-channel data (two bytes a frame on disk, not a stereo stride), and both lanes repeat
+   its sample, then frame 6's. */
+static int
+test_real_if_bw64_mono_seek(void) {
+    enum { kFrames = 12 };
+
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof(b));
+    wb_id(&b, "BW64");
+    wb_u32(&b, 0xFFFFFFFFU);
+    wb_id(&b, "WAVE");
+    wb_id(&b, "ds64");
+    wb_u32(&b, 28);
+    const size_t riff_size_at = b.len;
+    wb_u64(&b, 0);                      /* riffSize, patched */
+    wb_u64(&b, 2U * (uint64_t)kFrames); /* dataSize */
+    wb_u64(&b, kFrames);                /* sampleCount */
+    wb_u32(&b, 0);                      /* tableLength */
+    wb_fmt(&b, 1, 1, 48000, 16);
+    wb_data_header(&b, 0xFFFFFFFFU);
+    for (int i = 0; i < kFrames; i++) {
+        wb_u16(&b, (unsigned)(uint16_t)(int16_t)(1000 * i - 5000));
+    }
+    const uint64_t riff_size = (uint64_t)b.len - 8U;
+    for (int k = 0; k < 8; k++) {
+        b.p[riff_size_at + (size_t)k] = (uint8_t)(riff_size >> (8 * k));
+    }
+    int rc = expect_int("IF BW64 write", write_wav("if_bw64.wav", &b), 0);
+    wb_free(&b);
+    const dsd_iq_replay_open_opts o = if_opts();
+    dsd_iq_replay_config cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    dsd_iq_replay_source* src = NULL;
+    char err[512] = {0};
+    rc |= expect_int("IF BW64 open", dsd_iq_replay_open_with(tpath("if_bw64.wav"), &o, &cfg, &src, err, sizeof err),
+                     DSD_IQ_OK);
+    if (!src) {
+        return 1;
+    }
+    rc |= expect_int("IF BW64 container", (int)cfg.wav.container, DSD_IQ_WAV_CONTAINER_BW64);
+    rc |= expect_int("IF BW64 channels", cfg.wav.channels, 1);
+    uint8_t buf[64];
+    size_t got = 0;
+    rc |= expect_int("IF BW64 split read", dsd_iq_replay_read(src, buf, 3, &got), DSD_IQ_OK);
+    rc |= expect_u64("IF BW64 split read size", got, 3);
+    rc |= expect_int("IF BW64 seek to frame 5", dsd_iq_replay_seek(src, (uint64_t)8U * 5U), DSD_IQ_OK);
+    rc |= expect_int("IF BW64 read at frame 5", dsd_iq_replay_read(src, buf, 16, &got), DSD_IQ_OK);
+    rc |= expect_u64("IF BW64 read at frame 5 size", got, 16);
+    for (size_t i = 0; i < 4U && got == 16U; i++) {
+        const int frame = 5 + (int)(i / 2U);
+        rc |= expect_float("IF BW64 lanes after the seek", i, f32_at(buf, i), (double)(1000 * frame - 5000) / 32768.0);
+    }
+    dsd_iq_replay_close(src);
+    dsd_iq_replay_config_clear(&cfg);
+    return rc;
+}
+
+static int
+test_real_if_pcm(void) {
+    int rc = 0;
+    const dsd_iq_replay_open_opts o = if_opts();
+    const int16_t mono[4] = {1000, -2000, 32767, -32768};
+    rc |= expect_int("IF mono write", write_s16_wav("if_mono.wav", 1U, 48000U, mono, 4U), 0);
+    dsd_iq_replay_config cfg;
+    float lanes[16];
+    size_t n = read_if_lanes("if_mono.wav", &o, lanes, 16U, &cfg);
+    rc |= expect_int("IF mono floats", (int)n, 8);
+    rc |= expect_int("IF mono channels", cfg.wav.channels, 1);
+    rc |= expect_u64("IF mono logical bytes", cfg.data_bytes, 32U);
+    rc |= expect_int("IF mono kept as IF", cfg.open_opts.real_if, 1);
+    for (size_t i = 0; i < 4U && n == 8U; i++) {
+        rc |= expect_float("IF mono left", i, lanes[i * 2U], (double)mono[i] / 32768.0);
+        rc |= expect_float("IF mono right repeats it", i, lanes[i * 2U + 1U], (double)mono[i] / 32768.0);
+    }
+    dsd_iq_replay_config_clear(&cfg);
+
+    const int16_t stereo[6] = {100, -300, 2000, 4000, -8000, 16000};
+    rc |= expect_int("IF stereo write", write_s16_wav("if_stereo.wav", 2U, 48000U, stereo, 6U), 0);
+    n = read_if_lanes("if_stereo.wav", &o, lanes, 16U, &cfg);
+    rc |= expect_int("IF stereo floats", (int)n, 6);
+    for (size_t i = 0; i < 6U && n == 6U; i++) {
+        rc |= expect_float("IF stereo lane", i, lanes[i], (double)stereo[i] / 32768.0);
+    }
+    dsd_iq_replay_config_clear(&cfg);
+
+    /* Without --iq-replay-if a one-channel WAV stays refused (it may be audio) and a two-channel one stays I/Q. */
+    char err[512] = {0};
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("mono without the flag", dsd_iq_replay_open(tpath("if_mono.wav"), &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("mono without the flag: why", err, "has 1 channel: I/Q replay needs 2");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("stereo without the flag", dsd_iq_replay_open(tpath("if_stereo.wav"), &cfg, NULL, err, sizeof err),
+                     DSD_IQ_OK);
+    rc |= expect_int("stereo without the flag is I/Q", cfg.open_opts.real_if, 0);
+    dsd_iq_replay_config_clear(&cfg);
+    return rc;
+}
+
+static int
+test_real_if_refusals(void) {
+    int rc = 0;
+    const dsd_iq_replay_open_opts o = if_opts();
+    char err[512] = {0};
+    dsd_iq_replay_config cfg;
+
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof b);
+    wb_riff_header(&b);
+    wb_fmt(&b, 1U, 1U, 48000U, 8U);
+    wb_data_header(&b, 4U);
+    wb_u32(&b, 0x80808080U);
+    wb_finish_riff(&b);
+    rc |= expect_int("IF u8 write", write_wav("if_u8.wav", &b), 0);
+    wb_free(&b);
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF u8 refused", dsd_iq_replay_open_with(tpath("if_u8.wav"), &o, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("IF u8: why", err, "8-bit samples");
+
+    const int16_t three[6] = {0, 0, 0, 0, 0, 0};
+    DSD_MEMSET(&b, 0, sizeof b);
+    wb_riff_header(&b);
+    wb_fmt(&b, 1U, 3U, 48000U, 16U);
+    wb_data_header(&b, 12U);
+    for (size_t i = 0; i < 6U; i++) {
+        wb_u16(&b, (unsigned)(uint16_t)three[i]);
+    }
+    wb_finish_riff(&b);
+    rc |= expect_int("IF three channels write", write_wav("if_three.wav", &b), 0);
+    wb_free(&b);
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF three channels refused",
+                     dsd_iq_replay_open_with(tpath("if_three.wav"), &o, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("IF three channels: why", err, "an IF recording has 1 or 2");
+
+    /* A 16 kHz recording cannot carry a 12 kHz IF: the open refuses it, and the metadata still reads (--iq-info). */
+    const int16_t quiet[4] = {0, 0, 0, 0};
+    rc |= expect_int("IF 16 kHz write", write_s16_wav("if_16k.wav", 1U, 16000U, quiet, 4U), 0);
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF 16 kHz open refused",
+                     dsd_iq_replay_open_with(tpath("if_16k.wav"), &o, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("IF 16 kHz: why", err, "a 12000 Hz IF cannot be read from a 16000 Hz recording");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF 16 kHz metadata",
+                     dsd_iq_replay_read_metadata_with(tpath("if_16k.wav"), &o, &cfg, err, sizeof err), DSD_IQ_OK);
+    dsd_iq_replay_config_clear(&cfg);
+
+    /* A dsd-neo capture with a sidecar (written by test_sidecar_seek()) records itself. */
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF on a sidecar capture",
+                     dsd_iq_replay_open_with(tpath("raw.iq.json"), &o, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("IF on a sidecar capture: why", err, "is a dsd-neo I/Q capture");
+    dsd_iq_replay_open_opts centre;
+    DSD_MEMSET(&centre, 0, sizeof centre);
+    centre.center_set = 1;
+    centre.center_hz = 851000000U;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("centre on a sidecar capture",
+                     dsd_iq_replay_open_with(tpath("raw.iq.json"), &centre, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("centre on a sidecar capture: why", err, "records its own");
+    return rc;
+}
+
+/* One float WAV frame per value, both channels the value, in 32 or 64 bits. */
+static int
+write_float_wav(const char* name, unsigned bits, const double* values, size_t count) {
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof b);
+    wb_riff_header(&b);
+    wb_fmt(&b, 3U, 2U, 48000U, bits);
+    wb_data_header(&b, (uint32_t)(count * 2U * bits / 8U));
+    for (size_t i = 0; i < count * 2U; i++) {
+        if (bits == 32U) {
+            const float f = (float)values[i / 2U];
+            uint32_t u = 0;
+            DSD_MEMCPY(&u, &f, sizeof u);
+            wb_u32(&b, u);
+        } else {
+            uint64_t u = 0;
+            DSD_MEMCPY(&u, &values[i / 2U], sizeof u);
+            wb_u64(&b, u);
+        }
+    }
+    wb_finish_riff(&b);
+    const int rc = write_wav(name, &b);
+    wb_free(&b);
+    return rc;
+}
+
+static int
+test_real_if_floats(void) {
+    int rc = 0;
+    const dsd_iq_replay_open_opts o = if_opts();
+    const double values[6] = {NAN, INFINITY, -INFINITY, 2.0e6, -2.0e6, 0.25};
+    const double want[6] = {0.0, 1.0e6, -1.0e6, 1.0e6, -1.0e6, 0.25};
+    const unsigned widths[2] = {32U, 64U};
+    for (size_t w = 0; w < 2U; w++) {
+        char name[32];
+        DSD_SNPRINTF(name, sizeof name, "if_f%u.wav", widths[w]);
+        rc |= expect_int("IF float write", write_float_wav(name, widths[w], values, 6U), 0);
+        dsd_iq_replay_config cfg;
+        float lanes[16];
+        const size_t n = read_if_lanes(name, &o, lanes, 16U, &cfg);
+        rc |= expect_int("IF float count", (int)n, 12);
+        for (size_t i = 0; i < 12U && n == 12U; i++) {
+            /* NaN must read 0: a NaN passed through would fail no tolerance check, so the zero is checked exactly. */
+            if (i / 2U == 0U) {
+                uint32_t bits = 1U;
+                DSD_MEMCPY(&bits, &lanes[i], sizeof bits);
+                rc |= expect_true(widths[w] == 32U ? "IF f32 NaN reads 0" : "IF f64 NaN reads 0", bits == 0U);
+                continue;
+            }
+            /* expect_float() fails a NaN or an infinity, which would otherwise pass the tolerance. */
+            rc |= expect_float(widths[w] == 32U ? "IF f32 lane" : "IF f64 lane", i, lanes[i], want[i / 2U]);
+        }
+        dsd_iq_replay_config_clear(&cfg);
+    }
+    return rc;
+}
+
+/* An IF recording's file name names its IF, not the receiver's frequency: it is not read for the centre, while its
+   start time still is. --iq-replay-freq gives the centre (0: unknown), for an I/Q WAV too. */
+static int
+test_real_if_centre(void) {
+    int rc = 0;
+    const int16_t frames[4] = {0, 0, 0, 0};
+    const char* name = "SDRSharp_20261015_123456Z_851MHz_12kHz.wav";
+    rc |= expect_int("IF name write", write_s16_wav(name, 2U, 48000U, frames, 4U), 0);
+    dsd_iq_replay_open_opts o = if_opts();
+    dsd_iq_replay_config cfg;
+    char err[512] = {0};
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF name open", dsd_iq_replay_open_with(tpath(name), &o, &cfg, NULL, err, sizeof err), DSD_IQ_OK);
+    rc |= expect_int("IF name: no centre", (int)cfg.wav.center_source, DSD_IQ_WAV_FROM_NONE);
+    rc |= expect_u64("IF name: centre 0", cfg.center_frequency_hz, 0U);
+    rc |= expect_str("IF name: start time kept", cfg.capture_started_utc, "2026-10-15T12:34:56Z");
+    dsd_iq_replay_config_clear(&cfg);
+
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("I/Q name open", dsd_iq_replay_open(tpath(name), &cfg, NULL, err, sizeof err), DSD_IQ_OK);
+    rc |= expect_u64("I/Q name: the last token", cfg.center_frequency_hz, 12000U);
+    dsd_iq_replay_config_clear(&cfg);
+
+    o.center_set = 1;
+    o.center_hz = 851012500U;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |=
+        expect_int("IF centre given", dsd_iq_replay_open_with(tpath(name), &o, &cfg, NULL, err, sizeof err), DSD_IQ_OK);
+    rc |= expect_u64("IF centre given: value", cfg.center_frequency_hz, 851012500U);
+    rc |= expect_int("IF centre given: source", (int)cfg.wav.center_source, DSD_IQ_WAV_FROM_OPTION);
+    rc |= expect_str("IF centre given: named", dsd_iq_wav_source_name(cfg.wav.center_source), "--iq-replay-freq");
+    dsd_iq_replay_config_clear(&cfg);
+
+    dsd_iq_replay_open_opts iq_centre;
+    DSD_MEMSET(&iq_centre, 0, sizeof iq_centre);
+    iq_centre.center_set = 1;
+    iq_centre.center_hz = 0U;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("I/Q centre 0", dsd_iq_replay_open_with(tpath(name), &iq_centre, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_OK);
+    rc |= expect_u64("I/Q centre 0: unknown", cfg.center_frequency_hz, 0U);
+    rc |= expect_int("I/Q centre 0: an explicit unknown", (int)cfg.wav.center_source, DSD_IQ_WAV_FROM_OPTION);
+    dsd_iq_replay_config_clear(&cfg);
+    return rc;
+}
+
+/* 24- and 32-bit signed IF recordings unpack by their full scale, one channel and two. */
+static int
+test_real_if_wide_pcm(void) {
+    int rc = 0;
+    const dsd_iq_replay_open_opts o = if_opts();
+    const int32_t v24[4] = {4194304, -2097152, 8388607, -8388608};
+    const int32_t v32[4] = {1073741824, -536870912, 2147483647, (-2147483647 - 1)};
+    for (unsigned bits = 24U; bits <= 32U; bits += 8U) {
+        const int32_t* v = bits == 24U ? v24 : v32;
+        const double full = bits == 24U ? 8388608.0 : 2147483648.0;
+        for (unsigned channels = 1U; channels <= 2U; channels++) {
+            wav_bytes b;
+            DSD_MEMSET(&b, 0, sizeof b);
+            wb_riff_header(&b);
+            wb_fmt(&b, 1U, channels, 48000U, bits);
+            wb_data_header(&b, (uint32_t)(4U * bits / 8U));
+            for (size_t i = 0; i < 4U; i++) {
+                const uint32_t u = (uint32_t)v[i];
+                wb_u8(&b, u & 0xFFU);
+                wb_u8(&b, (u >> 8) & 0xFFU);
+                wb_u8(&b, (u >> 16) & 0xFFU);
+                if (bits == 32U) {
+                    wb_u8(&b, (u >> 24) & 0xFFU);
+                }
+            }
+            wb_finish_riff(&b);
+            char name[32];
+            DSD_SNPRINTF(name, sizeof name, "if_s%u_%uch.wav", bits, channels);
+            rc |= expect_int("IF wide PCM write", write_wav(name, &b), 0);
+            wb_free(&b);
+            dsd_iq_replay_config cfg;
+            float lanes[16];
+            const size_t n = read_if_lanes(name, &o, lanes, 16U, &cfg);
+            const size_t frames = 4U / channels;
+            rc |= expect_int("IF wide PCM floats", (int)n, (int)(frames * 2U));
+            for (size_t f = 0; f < frames && n == frames * 2U; f++) {
+                const double left = (double)v[f * channels] / full;
+                const double right = (double)v[f * channels + channels - 1U] / full;
+                rc |= expect_float(bits == 24U ? "IF s24 left" : "IF s32 left", f, lanes[f * 2U], left);
+                rc |= expect_float(bits == 24U ? "IF s24 right" : "IF s32 right", f, lanes[f * 2U + 1U], right);
+            }
+            dsd_iq_replay_config_clear(&cfg);
+        }
+    }
+    return rc;
+}
+
+/* A mono IF recording opened through a sidecar that names it as its data file: read as an IF recording (the WAV's header
+   describes it, the sidecar's events are ignored), with the centre override, through the metadata read and the open. */
+static int
+test_real_if_through_sidecar(void) {
+    int rc = 0;
+    const int16_t mono[4] = {1200, -2400, 4800, -9600};
+    rc |= expect_int("IF sidecar WAV write", write_s16_wav("if_side.wav", 1U, 48000U, mono, 4U), 0);
+    char json[4096];
+    fill_template(json, sizeof json, kEventsSidecar, "if_side.wav");
+    rc |= expect_int("IF sidecar write", write_text("if_side.wav.json", json), 0);
+    dsd_iq_replay_open_opts o = if_opts();
+    o.center_set = 1;
+    o.center_hz = 851012500U;
+    dsd_iq_replay_config cfg;
+    char err[512] = {0};
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF through the sidecar: metadata",
+                     dsd_iq_replay_read_metadata_with(tpath("if_side.wav.json"), &o, &cfg, err, sizeof err), DSD_IQ_OK);
+    rc |= expect_int("IF through the sidecar: metadata channels", cfg.wav.channels, 1);
+    dsd_iq_replay_config_clear(&cfg);
+    float lanes[16];
+    const size_t n = read_if_lanes("if_side.wav.json", &o, lanes, 16U, &cfg);
+    rc |= expect_int("IF through the sidecar: floats", (int)n, 8);
+    rc |= expect_int("IF through the sidecar: no events", (int)cfg.event_count, 0);
+    rc |= expect_u64("IF through the sidecar: the centre override", cfg.center_frequency_hz, 851012500U);
+    for (size_t i = 0; i < 4U && n == 8U; i++) {
+        rc |= expect_float("IF through the sidecar: left", i, lanes[i * 2U], (double)mono[i] / 32768.0);
+        rc |=
+            expect_float("IF through the sidecar: right repeats it", i, lanes[i * 2U + 1U], (double)mono[i] / 32768.0);
+    }
+    dsd_iq_replay_config_clear(&cfg);
+    return rc;
+}
+
+/* The public IF reader itself never takes a centre from the file name; its start time it still takes. */
+static int
+test_real_if_reader_name(void) {
+    int rc = 0;
+    const int16_t frames[2] = {0, 0};
+    const char* name = "dispatch_20261015_123456Z_851MHz_12kHz.wav";
+    rc |= expect_int("IF reader name write", write_s16_wav(name, 1U, 48000U, frames, 2U), 0);
+    dsd_iq_wav_info info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    char err[512] = {0};
+    rc |=
+        expect_int("IF reader name read", dsd_iq_wav_read_info_real_if(tpath(name), &info, err, sizeof err), DSD_IQ_OK);
+    rc |= expect_int("IF reader name: no centre", (int)info.center_source, DSD_IQ_WAV_FROM_NONE);
+    rc |= expect_u64("IF reader name: centre 0", info.center_frequency_hz, 0U);
+    rc |= expect_int("IF reader name: start time from the name", (int)info.start_source, DSD_IQ_WAV_FROM_FILE_NAME);
+    return rc;
+}
+
+/* An EXTENSIBLE recording with 8 valid bits in a 16-bit sample has an 8-bit recording's precision: refused for IF, while
+   I/Q replay reads such a recording as it always did. An unknown IF channel is refused by the open's check. */
+static int
+test_real_if_valid_bits_and_lane(void) {
+    int rc = 0;
+    wav_bytes b;
+    DSD_MEMSET(&b, 0, sizeof b);
+    wb_riff_header(&b);
+    wb_fmt_ext(&b, 1U, 48000U, 16U, 8U, 0);
+    wb_data_header(&b, 8U);
+    wb_u32(&b, 0x01000100U);
+    wb_u32(&b, 0x02000200U);
+    wb_finish_riff(&b);
+    rc |= expect_int("IF ext8 write", write_wav("if_ext8.wav", &b), 0);
+    wb_free(&b);
+    const dsd_iq_replay_open_opts o = if_opts();
+    dsd_iq_replay_config cfg;
+    char err[512] = {0};
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF ext8 refused", dsd_iq_replay_open_with(tpath("if_ext8.wav"), &o, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_UNSUPPORTED_FMT);
+    rc |= expect_contains("IF ext8: why", err, "8-bit samples");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("I/Q ext8 still read", dsd_iq_replay_open(tpath("if_ext8.wav"), &cfg, NULL, err, sizeof err),
+                     DSD_IQ_OK);
+    dsd_iq_replay_config_clear(&cfg);
+
+    dsd_iq_replay_open_opts bad = if_opts();
+    bad.if_settings.lane = 3U;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int("IF unknown channel refused",
+                     dsd_iq_replay_open_with(tpath("if_stereo.wav"), &bad, &cfg, NULL, err, sizeof err),
+                     DSD_IQ_ERR_INVALID_ARG);
+    rc |= expect_contains("IF unknown channel: why", err, "unknown IF channel 3");
+    return rc;
+}
+
 int
 main(void) {
     if (!dsd_test_mkdtemp(g_dir, sizeof(g_dir), "dsdneo_iq_wav")) {
@@ -1721,8 +2214,18 @@ main(void) {
     rc |= test_center_and_start_sources();
     rc |= test_sidecar_beside_wav();
     rc |= test_iq_info();
+    rc |= test_iq_info_timeline_limit();
     rc |= test_container_end();
     rc |= test_large_unfinalized();
+    rc |= test_real_if_pcm();
+    rc |= test_real_if_refusals();
+    rc |= test_real_if_floats();
+    rc |= test_real_if_centre();
+    rc |= test_real_if_reader_name();
+    rc |= test_real_if_wide_pcm();
+    rc |= test_real_if_through_sidecar();
+    rc |= test_real_if_bw64_mono_seek();
+    rc |= test_real_if_valid_bits_and_lane();
 
     const char* files[sizeof(g_made) / sizeof(g_made[0]) + 1U];
     for (size_t i = 0; i < g_made_count; i++) {

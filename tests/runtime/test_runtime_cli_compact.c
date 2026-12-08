@@ -902,6 +902,12 @@ test_option_arity_matches_the_parser(void) {
         {"--iq-replay", DSD_CLI_LONG_NEXT},
         {"--api-token", DSD_CLI_LONG_NEXT},
         {"--config", DSD_CLI_LONG_NEXT_NON_OPTION},
+        /* Issue #947: an IF recording's settings never start with '-', so an option after one is no value of it. */
+        {"--iq-replay-freq", DSD_CLI_LONG_NEXT_NON_OPTION},
+        {"--if-hz", DSD_CLI_LONG_NEXT_NON_OPTION},
+        {"--if-spectrum", DSD_CLI_LONG_NEXT_NON_OPTION},
+        {"--if-channel", DSD_CLI_LONG_NEXT_NON_OPTION},
+        {"--if-channel=right", DSD_CLI_LONG_ALONE},
         {"--squelch-analog-default", DSD_CLI_LONG_NEXT},
         {"--squelch-analog-default=noise+10", DSD_CLI_LONG_ALONE},
         {"--airspy-list", DSD_CLI_LONG_ALONE},
@@ -927,11 +933,12 @@ test_option_arity_matches_the_parser(void) {
         const char* arg;
         int optional;
     } values[] = {
-        {"--config", 1},    {"--validate-config", 1},
-        {"--api", 0},       {"--api-bind", 0},
-        {"--tetra-key", 0}, {"--tetra-net", 0},
-        {"--squelch", 0},   {"--config=x.ini", 0},
-        {"--api-token", 0}, {"--rtl-udp-control-bind", 0},
+        {"--config", 1},     {"--validate-config", 1},
+        {"--api", 0},        {"--api-bind", 0},
+        {"--tetra-key", 0},  {"--tetra-net", 0},
+        {"--squelch", 0},    {"--config=x.ini", 0},
+        {"--api-token", 0},  {"--rtl-udp-control-bind", 0},
+        {"--if-channel", 0}, {"--if-hz", 0},
         {"--no-such", 0},
     };
 
@@ -985,6 +992,8 @@ test_long_option_span(void) {
     char short_opt[] = "-o";
     char api[] = "--api";
     char validate[] = "--validate-config";
+    char if_channel[] = "--if-channel";
+    char right[] = "right";
 
     struct {
         char* argv[4];
@@ -1009,6 +1018,10 @@ test_long_option_span(void) {
         {{a0, short_opt, path, NULL}, 3, 1, 0},
         {{a0, dashes, path, NULL}, 3, 1, 0},
         {{a0, key, path, NULL}, 3, 3, 0},
+        /* Issue #947: "--if-channel -- --config x.ini" leaves the "--" to end the options. */
+        {{a0, if_channel, dashes, config}, 4, 1, 1},
+        {{a0, if_channel, right, NULL}, 3, 1, 2},
+        {{a0, if_channel, key, NULL}, 3, 1, 1},
     };
 
     int rc = 0;

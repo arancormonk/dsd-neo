@@ -63,6 +63,7 @@
 #include <dsd-neo/io/control.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/iq_replay.h>
+#include <dsd-neo/io/iq_replay_opts.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/rigctl_client.h>
 #include <dsd-neo/io/rtl_stream_c.h>
@@ -801,14 +802,6 @@ dsd_engine_setup_parse_rtltcp_input(dsd_opts* opts) {
 }
 
 #ifdef USE_RADIO
-/* Whether the session decodes only the 6.25 kHz modes (NXDN48, dPMR): nothing wider, analog included. */
-static int
-iq_stream_decodes_narrow_only(const dsd_opts* opts) {
-    return (opts->frame_nxdn48 || opts->frame_dpmr) && !opts->analog_only && !opts->frame_dmr && !opts->frame_p25p1
-           && !opts->frame_p25p2 && !opts->frame_nxdn96 && !opts->frame_ysf && !opts->frame_dstar && !opts->frame_x2tdma
-           && !opts->frame_m17 && !opts->frame_provoice;
-}
-
 /* The lowest stream rate each decode family is known to decode from (issue #743): TETRA's 25 kHz channel needs 25 kHz
    from a sending program that centres it exactly (36 kHz when its centring is approximate), a 12.5 kHz channel's modes
    16 kHz, and the 6.25 kHz ones (NXDN48, dPMR) 12 kHz. The widest family the session decodes sets it, named as the
@@ -823,7 +816,7 @@ iq_stream_min_rate_hz(const dsd_opts* opts, const char** out_family) {
         *out_family = opts->analog_demod == DSD_ANALOG_DEMOD_AM ? "an analog AM channel" : "an analog FM channel";
         return 16000U;
     }
-    if (iq_stream_decodes_narrow_only(opts)) {
+    if (dsd_opts_decodes_narrow_only(opts)) {
         *out_family = "NXDN48 or dPMR";
         return 12000U;
     }
@@ -5752,7 +5745,9 @@ dsd_engine_decode_clock_enter_replay(dsd_opts* opts, dsd_state* state) {
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
     char err[256] = {0};
-    if (dsd_iq_replay_read_metadata(path, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
+    dsd_iq_replay_open_opts open_opts;
+    dsd_iq_replay_open_opts_from(opts, &open_opts);
+    if (dsd_iq_replay_read_metadata_with(path, &open_opts, &cfg, err, sizeof(err)) != DSD_IQ_OK) {
         LOG_ERROR("IQ replay metadata error: %s\n", err[0] ? err : "unknown error");
         return -1;
     }

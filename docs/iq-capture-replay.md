@@ -3,8 +3,10 @@
 This guide covers `dsd-neo` RF/baseband I/Q capture and replay, and raw I/Q that another program streams over the
 network (see [Raw I/Q Over The Network](#raw-iq-over-the-network)).
 
-Capture writes a raw I/Q data file plus a metadata sidecar. Replay reads that metadata/data pair, or a two-channel WAV
-I/Q recording made by other SDR software, and feeds the same RTL demodulation path used by live radio input.
+Capture writes a raw I/Q data file plus a metadata sidecar. Replay reads that metadata/data pair, a two-channel WAV
+I/Q recording made by other SDR software, or a WAV recording of a receiver's IF output (see
+[Replaying A Receiver's IF Output](#replaying-a-receivers-if-output)), and feeds the same RTL demodulation path used by
+live radio input.
 
 ## Quick Commands
 
@@ -23,6 +25,13 @@ dsd-neo -fT --iq-replay SDRSharp_20261015_123456Z_426700000Hz_IQ.wav
 - `--iq-capture-max-mb <n>`: size limit in MiB (`0` means unlimited). Decode continues after capture writer stops.
 - `--iq-replay <path>`: replay a capture file pair, or a two-channel WAV I/Q recording (see
   [Replaying WAV I/Q Recordings From Other SDR Software](#replaying-wav-iq-recordings-from-other-sdr-software)).
+- `--iq-replay-if`: the WAV given to `--iq-replay` (or `--iq-info`) is a receiver's real IF output, one or two
+  channels, not I/Q. `--if-hz <Hz>` (default 12000), `--if-spectrum <upright|inverted>` (default `upright`) and
+  `--if-channel <mix|left|right>` (default `mix`) say how to read it; see
+  [Replaying A Receiver's IF Output](#replaying-a-receivers-if-output).
+- `--iq-replay-freq <frequency>`: the WAV recording's centre (for an IF recording, the frequency the receiver was tuned
+  to), in MHz or with a unit (`851.0125`, `851012500Hz`); `0` means unknown. It wins over the `auxi` chunk and the
+  file name. A dsd-neo capture with a sidecar records its own centre and refuses it.
 - `--iq-replay-rate <fast|realtime>`: replay pacing mode (default `fast`).
 - `--iq-loop`: loop replay at EOF.
   Without it, a replay ends once the decoder has read everything the capture delivered. A capture that cannot be read to
@@ -229,11 +238,12 @@ What it reads:
 
 The centre frequency comes from, in order:
 
-1. An `auxi` chunk (the layout SDR#, HDSDR and SDRuno write): its centre frequency field.
-2. The file name: the last `_`-separated token of the name, without its `.wav` extension, that reads as a number with
+1. `--iq-replay-freq`, when given: its frequency, or with `0` an unknown centre, whatever the file says.
+2. An `auxi` chunk (the layout SDR#, HDSDR and SDRuno write): its centre frequency field.
+3. The file name: the last `_`-separated token of the name, without its `.wav` extension, that reads as a number with
    a `Hz`, `kHz` or `MHz` unit (any case) and is a whole number of hertz: `426700000Hz`, `426.7MHz`, `426700kHz`, as
    SDR#, SDR++ and SDRuno name their recordings.
-3. Otherwise the centre is unknown. The replay still runs and loops; nothing tunes, and only what needs the tuned
+4. Otherwise the centre is unknown. The replay still runs and loops; nothing tunes, and only what needs the tuned
    frequency goes without it. TETRA, for one, publishes a call to the event history only once the tuned frequency
    shows the recording is on the carrier the call was allocated: with no centre it decodes the call's signalling and
    speech but records no call. Renaming the file to carry its centre (`..._426700000Hz.wav`) supplies one.
@@ -281,6 +291,75 @@ of the file as above; a finished plain RIFF cannot describe more than 4 GiB.
 
 At start the replay logs what it found, for example `IQ replay: WAV RIFF, 2-channel PCM 24-bit, 50000 Hz, ~1.5 s,
 centre 467.913000 MHz (auxi chunk).`, or `centre unknown (no auxi chunk, none in the file name)`.
+
+## Replaying A Receiver's IF Output
+
+Some receivers can send their IF, the signal before demodulation, as a real audio stream. Icom's radios use a 12 kHz
+IF for it (the IC-R8600, IC-7300, IC-705, IC-9700, IC-7610 and others; which ports carry it, and how wide it is,
+differ by model). On the IC-R8600 each port is set on its own, `SET > Connectors > USB (Front)`, `USB (Rear)`, `LAN` or
+the rear `[AF/IF]` jack, `Output Select = IF`; its USB ports are a USB audio device. The two USB ports and the
+`[AF/IF]` jack each have an `IF Output Level` (0 to 100 %, 50 % by default) that sets how strongly the IF reaches them:
+a silent or very quiet recording points there (the manual gives the LAN port no such setting). On a USB port, leave
+`AF SQL` at `OFF (OPEN)` and the beep and speech output off while recording: Icom describes both as AF settings on its
+other radios, and the IC-R8600 manual does not say whether they touch the IF. The IF skips the
+filtering the AF output gets for listening, which is what breaks digital decoding. A recording of it (Audacity, `parec`,
+`arecord`) replays with `--iq-replay-if`:
+
+```bash
+dsd-neo --iq-info r8600_if.wav --iq-replay-if
+dsd-neo -f1 --iq-replay r8600_if.wav --iq-replay-if --iq-replay-freq 851.0125
+dsd-neo -fs --iq-replay r8600_if.wav --iq-replay-if --if-spectrum inverted --if-channel left
+```
+
+What it reads: a WAV of one or two channels, 16-, 24- or 32-bit PCM or 32- or 64-bit float (RIFF, RF64 or BW64), as
+described under [Replaying WAV I/Q Recordings](#replaying-wav-iq-recordings-from-other-sdr-software). 8-bit samples, and
+8 valid bits padded into a wider sample, are refused. A float sample that is NaN reads 0, and one that is infinite or past 1e6 in magnitude is clamped to 1e6, for
+32- and 64-bit floats alike. The flag is needed: without it a one-channel WAV stays refused (it may be audio for `-i`)
+and a two-channel WAV is read as I/Q.
+
+How it is read: each frame's IF is taken from the channel `--if-channel` names (`mix`, the average of both, which suits
+a receiver that sends the same IF on both; `left` or `right` when only one carries it; a one-channel recording has only
+the one). It is mixed down from `--if-hz` to 0 Hz, low-passed and, for an inverted IF, conjugated, then runs through the
+same front end as an I/Q recording at the recording's rate: every demodulator works as on an SDR, CQPSK and the analog
+monitor included. With m the nearer of the IF and the band edge (fs/2 - IF), the low-pass is flat to within 0.1 dB up
+to m - min(2 kHz, m / 6) either side of 0 Hz and at least 70 dB down from m, which takes out the IF's mirror image and
+the sound card's DC. At 48 kHz with a 12 kHz IF it is flat to +/-10 kHz and 70 dB down from +/-12 kHz: a 20 kHz
+channel, enough for the 12.5 kHz digital modes and narrow FM. A TETRA carrier (25 kHz) does not fit, and a wide analog
+or EDACS channel may already be cut by the radio's own IF filter.
+
+A digital mode that needs more channel than that band warns and runs, by the guidance an I/Q stream's rate gets (25
+kHz for TETRA, 16 kHz for the 12.5 kHz modes, 12 kHz for NXDN48 or dPMR alone): `WARNING: IQ replay: TETRA needs about
+25000 Hz of channel, and the IF recording carries 20000 Hz (...); decoding may fail.` The warning comes at each start of
+the replay; a mode switch that keeps it running does not repeat it. An analog channel wider than the band is refused
+(`NFM bandwidth 25 kHz is wider than the 20 kHz of channel the IF recording carries; set --nfm-bandwidth-hz to 20000 or
+less.`), at the default width too: at the start, and on a width or mode change the running replay takes as it is. A
+monitor running without its channel filter takes the whole DSP band instead, which must then fit: the filter is off
+under `DSD_NEO_CHANNEL_LPF=0`, and by default below a 20 kHz DSP bandwidth for the unset NFM width (an explicit
+`--nfm-bandwidth-hz` turns it on). A change that re-plans the replay (a
+mode or DSP bandwidth change that moves its rate, a loaded config) is checked when the replay reopens: if the
+recording cannot carry the width, the reopen is refused and the replay resumes on its previous chain from about where it
+stopped. An IF that carries less than the 16 kHz NFM default (one far from a quarter of the rate) needs
+`--nfm-bandwidth-hz` set at the start for the analog monitor: the width controls do not offer a narrower default for a
+switch from a digital mode. The M17 encoder's monitor (`-fZ`) has no width setting: it takes a 16 kHz FM channel, or
+the whole DSP band where its filter is off, so it is refused on an IF recording that carries less (`The M17 encoder's
+monitor takes a 16 kHz FM channel, wider than the 15 kHz of channel the IF recording carries.`). Past the band, or with no channel
+filter, the noise in the channel is no longer the noise the auto and noise squelches model, and they would open on
+it.
+Record at 48 kHz: the USB audio codec the IC-R8600 uses guarantees its passband only to 0.454 of the rate (its own
+filter's stopband starts at 0.563), so at 44.1 kHz the band above the IF narrows and at 32 kHz it is cut. A rate and IF that leave less than 8 kHz of channel are refused;
+`--iq-info` says why (`IF band: none: ...`).
+
+Orientation: an upright IF has an RF signal above the tuned frequency above the IF; an inverted one has it below.
+Receivers differ: the IC-7300's is upright, while Icom documents the IC-7610's as inverted (one report says the
+IC-7760's is too). Icom does not document the IC-R8600's orientation, which stereo channel carries its IF, or the IF's
+width. An inverted IF read as upright turns every symbol's sign: the decoders that try both polarities may still
+decode it; others stay silent. To find it, tune the receiver a few kHz below a steady carrier, record, and replay with
+the terminal UI's Spectrum Analyzer open: on an upright IF the carrier sits at a positive offset.
+
+The centre: an IF recording's file name names its IF, not the receiver's frequency, so it is not read for the centre
+(the start time in it still is). Give the receiver's frequency with `--iq-replay-freq`, or the recording's `auxi`
+chunk gives it; otherwise it is unknown, as for an I/Q recording without one. The level meter measures the channels
+the IF is read from, before they are mixed, and its advice names the receiver's IF output level.
 
 ## Rate Chain And Resampling
 

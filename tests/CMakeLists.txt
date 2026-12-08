@@ -136,6 +136,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
         dsp/test_dsp_pcm_noise_squelch.c
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
+        io/test_io_iq_wav.c
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
@@ -186,6 +187,7 @@ elseif(MSVC)
         dsp/test_dsp_pcm_noise_squelch.c
         dsp/test_dsp_symbol_replay.c
         io/test_io_input_level_metrics.c
+        io/test_io_iq_wav.c
         io/test_io_rtl_replay_eof_and_cf32.cpp
         io/test_io_signal_measure.cpp
         protocol/m17/test_m17_state_dispatch.c
@@ -24893,6 +24895,220 @@ if(DSD_HAS_RADIO)
                 FIXTURES_REQUIRED IQ_WAV_FIXTURES
         )
     endif()
+    # A receiver's real IF recordings (issue #947): the IQ_WAV_FIXTURES tool writes 48 kHz fixtures as a 12 kHz IF
+    # (if/, see docs/testing.md). Each must decode what the fixture's own I/Q run decodes, exactly as often and with the same
+    # identities (measured against the I/Q run: DMR 51 colour code 1 CSBKs, P25 C4FM 5 voice channel users of group 1
+    # source 1, CQPSK 18 grant updates of group 1 on channel 1, Phase 2 8 MAC_IDLEs and the site's scrambling code).
+    set(_dsd_if_dir "${_dsd_iq_wav_dir}/if")
+    function(
+        dsd_neo_add_if_decode_test
+        test_name
+        wav
+        mode
+        expected
+        min_matches
+    )
+        set(_extra)
+        if(ARGC GREATER 5)
+            list(APPEND _extra ${ARGN})
+        endif()
+        add_test(
+            NAME ${test_name}
+            COMMAND
+                ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+                "-DMODE=--iq-replay-if ${mode}"
+                "-DFIXTURE=${_dsd_if_dir}/${wav}" "-DEXPECTED=${expected}"
+                "-DMIN_MATCHES=${min_matches}" "-DMAX_MATCHES=${min_matches}"
+                ${_extra} -P "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+        )
+        set_tests_properties(
+            ${test_name}
+            PROPERTIES
+                LABELS "iq-decode"
+                TIMEOUT 120
+                FIXTURES_REQUIRED IQ_WAV_FIXTURES
+        )
+    endfunction()
+    # A one-channel recording whose name carries its start time: decoded on the capture's clock (12:34:56 UTC), so
+    # the decode clock read the recording as an IF one too.
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_DMR
+        dmr_voice_20261015_123456Z_mono.wav
+        -fs
+        "Capacity Plus Channel Status"
+        42
+        "-DEXPECTED2=12:34:5[6-8] Sync: -DMR [^\n]*Color Code=01 \\| CSBK"
+        -DMIN_MATCHES2=51
+        -DMAX_MATCHES2=51
+        "-DEXPECTED3=decoding inverted polarity"
+        "-DNOT_EXPECTED=\\| VC[1-6]|DMR RAS \\(Restricted Access to System\\) detected|CLIP"
+    )
+    set_tests_properties(DECODE_IQ_IF_DMR PROPERTIES ENVIRONMENT "TZ=UTC0")
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_DMR_INVERTED
+        dmr_voice_20261015_123456Z_mono_inv.wav
+        "-fs --if-spectrum inverted"
+        "Capacity Plus Channel Status"
+        42
+        "-DEXPECTED2=Sync: -DMR [^\n]*Color Code=01 \\| CSBK"
+        -DMIN_MATCHES2=51
+        -DMAX_MATCHES2=51
+        "-DEXPECTED3=a receiver's IF output at 12000 Hz, inverted spectrum, one channel"
+        "-DNOT_EXPECTED=Sync: \\+DMR"
+    )
+    # The one-channel summary line names the recording as the start prints it.
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_SUMMARY
+        dmr_voice_20261015_123456Z_mono.wav
+        -fs
+        "IQ replay: WAV RIFF, 1-channel PCM 16-bit, 48000 Hz, ~2\\.0 s, centre unknown \\(the recording gives none. give it with --iq-replay-freq\\)"
+        1
+    )
+    # The IF on the right channel only, inverted: read from the right it decodes; from the left, silence, nothing.
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_P25P1_C4FM_RIGHT_INVERTED
+        p25p1_c4fm_vc_right_inv.wav
+        "-f1 --if-spectrum inverted --if-channel right --iq-replay-freq 851.0125"
+        "Group Voice Channel User - Group 1 Source 1"
+        5
+        "-DEXPECTED2=a receiver's IF output at 12000 Hz, inverted spectrum, channel right"
+        "-DEXPECTED3=centre 851\\.012500 MHz \\(--iq-replay-freq\\)"
+    )
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_P25P1_C4FM_WRONG_CHANNEL
+        p25p1_c4fm_vc_right_inv.wav
+        "-f1 --if-spectrum inverted --if-channel left"
+        "a receiver's IF output at 12000 Hz, inverted spectrum, channel left"
+        1
+        "-DNOT_EXPECTED=Group Voice Channel User"
+        # ... over the whole recording: the replay read it to its end.
+        "-DEXPECTED2=IQ replay: end of capture after 144000 samples"
+        -DMIN_MATCHES2=1
+        -DMAX_MATCHES2=1
+    )
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_P25P1_CQPSK_SIMULCAST_INVERTED
+        p25p1_cqpsk_cc_simulcast_mono_inv.wav
+        "-f1 -mq --if-spectrum inverted"
+        "Group Voice Channel Grant Update - Implicit"
+        18
+        "-DEXPECTED2=Channel 1 \\[00AB\\] Group 1 \\[20182\\]"
+        -DMIN_MATCHES2=18
+    )
+    # Phase 2 from a 32-bit float stereo recording with the IF on both channels, read as their mix.
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_P25P2_CC_F32
+        p25p2_cc_both.wav
+        -f2
+        "P25p2 SACCH  MAC_IDLE"
+        8
+        "-DEXPECTED2=P25p2 scrambling code recovered: WACN BEE00 SYSID 164 NAC 161"
+    )
+    # --iq-info describes an IF recording and its IF band.
+    add_test(
+        NAME IQ_INFO_IF_WAV
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DMODE=--iq-replay-if --iq-info \"${_dsd_if_dir}/p25p2_cc_both.wav\""
+            "-DFIXTURE="
+            "-DEXPECTED=Format: +WAV recording of a receiver's IF output \\(RIFF container\\).*Sample encoding: +IEEE float 32-bit, 2 channels.*IF: +12000 Hz, upright spectrum, channel mix.*IF band: +20\\.0 kHz of channel around the IF.*Center frequency: +unknown \\(the recording gives none. give it with --iq-replay-freq\\).*Replay compatible: +yes"
+            "-DNOT_EXPECTED=WARNING" -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+    )
+    set_tests_properties(
+        IQ_INFO_IF_WAV
+        PROPERTIES
+            LABELS "iq-decode"
+            TIMEOUT 60
+            FIXTURES_REQUIRED IQ_WAV_FIXTURES
+    )
+    # --iq-replay-freq 0 is an explicit unknown, named as one even where the auxi chunk gives a centre (whose start time
+    # still stands).
+    add_test(
+        NAME IQ_INFO_WAV_CENTRE_CLEARED
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DMODE=--iq-replay-freq 0 --iq-info \"${_dsd_iq_wav_dir}/scbs_s24/tetra_scbs_50k_s24.wav\""
+            "-DFIXTURE="
+            "-DEXPECTED=Center frequency: +unknown \\(--iq-replay-freq 0\\).*Start time: +2026-10-15T12:34:56Z \\(auxi chunk\\)"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+    )
+    set_tests_properties(
+        IQ_INFO_WAV_CENTRE_CLEARED
+        PROPERTIES
+            LABELS "iq-decode"
+            TIMEOUT 60
+            FIXTURES_REQUIRED IQ_WAV_FIXTURES
+    )
+    # A digital mode wider than the IF band warns and runs; an analog channel wider than it is refused before the
+    # replay starts (its noise would not be the noise the squelches model), at an explicit width and at the default.
+    dsd_neo_add_if_decode_test(
+        DECODE_IQ_IF_TETRA_WARNS
+        dmr_voice_20261015_123456Z_mono.wav
+        -fT
+        "WARNING: IQ replay: TETRA needs about 25000 Hz of channel, and the IF recording carries 20000 Hz"
+        1
+        # ... and runs: the replay reads the recording to its end.
+        "-DEXPECTED2=IQ replay: end of capture after 96000 samples"
+        -DMIN_MATCHES2=1
+        -DMAX_MATCHES2=1
+    )
+    foreach(
+        _if_refusal
+        IN
+        ITEMS
+            "WIDE|-fA --nfm-bandwidth-hz 25000|NFM bandwidth 25 kHz is wider than the 20 kHz of channel the IF recording carries. set --nfm-bandwidth-hz to 20000 or less"
+            "NARROW_IF|-fA --if-hz 5000|NFM bandwidth 16 kHz is wider than the 8.333 kHz of channel the IF recording carries. set --nfm-bandwidth-hz to 8333 or less"
+            "NO_CHANNEL_FILTER|-fA|NFM on an IF recording needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off. unset DSD_NEO_CHANNEL_LPF"
+            # The M17 encoder's monitor is an FM channel of the fixed WIDE profile, 16 kHz, held to the band the same way.
+            "M17_ENCODER_NARROW_IF|-fZ --if-hz 5000|The M17 encoder's monitor takes a 16 kHz FM channel, wider than the 8.333 kHz of channel the IF recording carries"
+            "M17_ENCODER_NO_CHANNEL_FILTER|-fZ|The M17 encoder's monitor on an IF recording needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off. unset DSD_NEO_CHANNEL_LPF"
+    )
+        string(REPLACE "|" ";" _if_fields "${_if_refusal}")
+        list(GET _if_fields 0 _if_name)
+        list(GET _if_fields 1 _if_args)
+        list(GET _if_fields 2 _if_message)
+        add_test(
+            NAME DECODE_IQ_IF_ANALOG_REFUSED_${_if_name}
+            COMMAND
+                ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+                "-DMODE=${_if_args} --iq-replay-if"
+                "-DFIXTURE=${_dsd_if_dir}/nfm_burst_synth_mono.wav"
+                "-DEXPECTED=${_if_message}" -DEXPECTED_RC=1
+                "-DNOT_EXPECTED=Starting IQ replay reader" -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+        )
+        set_tests_properties(
+            DECODE_IQ_IF_ANALOG_REFUSED_${_if_name}
+            PROPERTIES
+                LABELS "iq-decode;analog"
+                TIMEOUT 60
+                FIXTURES_REQUIRED IQ_WAV_FIXTURES
+        )
+    endforeach()
+    set_tests_properties(
+        DECODE_IQ_IF_ANALOG_REFUSED_NO_CHANNEL_FILTER
+        DECODE_IQ_IF_ANALOG_REFUSED_M17_ENCODER_NO_CHANNEL_FILTER
+        PROPERTIES ENVIRONMENT "DSD_NEO_CHANNEL_LPF=0"
+    )
+    # --iq-info of an IF the recording cannot carry (23 kHz at 48 kHz leaves 1 kHz to the band edge): not replayable,
+    # and why, though the rate itself plans.
+    add_test(
+        NAME IQ_INFO_IF_WAV_NO_BAND
+        COMMAND
+            ${CMAKE_COMMAND} "-DDSD_BIN=$<TARGET_FILE:dsd-neo>"
+            "-DMODE=--iq-replay-if --if-hz 23000 --iq-info \"${_dsd_if_dir}/p25p2_cc_both.wav\""
+            "-DFIXTURE="
+            "-DEXPECTED=IF band: +none: the IF is too close to 0 Hz or to half the sample rate.*at 48 kHz as recorded.*Replay compatible: +no"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+    )
+    set_tests_properties(
+        IQ_INFO_IF_WAV_NO_BAND
+        PROPERTIES
+            LABELS "iq-decode"
+            TIMEOUT 60
+            FIXTURES_REQUIRED IQ_WAV_FIXTURES
+    )
     # Raw I/Q over the network end to end (issue #743): committed fixtures, converted to what a sending program writes,
     # sent at real time to -i iqtcp: / -i iqudp: (tests/iq_net_decode_check.py). TCP: the 50 kHz cs16 capture in
     # SDR++'s 1024-byte writes, the 72 kHz call as cf32 with its FREQ (published on its carrier), the 48254 Hz WAV as
@@ -26866,6 +27082,66 @@ if(DSD_HAS_RADIO)
                 0
             )
         endforeach()
+        # The noise squelches calibrate on the noise the front end shapes; a receiver's IF recording adds the IF
+        # converter's filter in front (issue #947). On the same burst as an IF recording they must still open on the
+        # carrier alone: the gated writes stay in the I/Q run's range (measured: auto 14 and 14, noise 12 and 13).
+        if(DEFINED _dsd_if_dir)
+            # The level squelch compares the channel's power with a fixed dBFS: the burst opens it at -17 dBFS and
+            # not at -16, from the capture and from its IF recording alike, so the converter's gain leaves the level
+            # within half a dB.
+            dsd_neo_add_iq_determinism_test(
+                DECODE_IQ_IF_ANALOG_SQL_LEVEL_OPENS
+                "${_dsd_if_dir}/nfm_burst_synth_mono.wav"
+                "-fA --squelch -17 --iq-replay-if"
+                "sink:free;sink:free+realtime"
+                "REPLAY SINK: stream=0 rate=48000 channels=1 async=1 writes=1[1-6] "
+                0
+                0
+                0
+            )
+            dsd_neo_add_iq_determinism_test(
+                DECODE_IQ_IF_ANALOG_SQL_LEVEL_STAYS_SHUT
+                "${_dsd_if_dir}/nfm_burst_synth_mono.wav"
+                "-fA --squelch -16 --iq-replay-if"
+                "sink:free;sink:free+realtime"
+                "REPLAY SINK: stream=0 rate=48000 channels=1 async=1 writes=0 "
+                0
+                0
+                0
+            )
+            set_tests_properties(
+                DECODE_IQ_IF_ANALOG_SQL_LEVEL_OPENS
+                DECODE_IQ_IF_ANALOG_SQL_LEVEL_STAYS_SHUT
+                PROPERTIES FIXTURES_REQUIRED IQ_WAV_FIXTURES
+            )
+            # At the default 16 kHz channel, and at 20 kHz, the widest the recording carries, where the channel reaches
+            # the edge of the converter's flat band (measured at 20 kHz: auto 14 and 14, noise 13 and 13).
+            foreach(_sql_kind AUTO NOISE)
+                string(TOLOWER "${_sql_kind}" _sql_word)
+                foreach(_sql_width "" 20000)
+                    set(_sql_name DECODE_IQ_IF_ANALOG_SQL_${_sql_kind}_NFM)
+                    set(_sql_width_args "")
+                    if(_sql_width)
+                        set(_sql_name ${_sql_name}_20K)
+                        set(_sql_width_args " --nfm-bandwidth-hz ${_sql_width}")
+                    endif()
+                    dsd_neo_add_iq_determinism_test(
+                        ${_sql_name}
+                        "${_dsd_if_dir}/nfm_burst_synth_mono.wav"
+                        "-fA --squelch ${_sql_word}${_sql_width_args} --iq-replay-if"
+                        "sink:free;sink:free+realtime"
+                        "monitor_samples=359[0-9][0-9] .*REPLAY SINK: stream=0 rate=48000 channels=1 async=1 writes=1[1-6] "
+                        0
+                        0
+                        0
+                    )
+                    set_tests_properties(
+                        ${_sql_name}
+                        PROPERTIES FIXTURES_REQUIRED IQ_WAV_FIXTURES
+                    )
+                endforeach()
+            endforeach()
+        endif()
         dsd_neo_add_iq_determinism_test(
             DECODE_IQ_NXDN48_AFTER_RETUNE_AUTO_DETERMINISM_STALLED_SINK
             nxdn48_after_retune
@@ -27794,6 +28070,39 @@ if(DSD_HAS_RADIO)
         ""
         "${_analog_off_path}"
     )
+    # The same tone from a receiver's 12 kHz IF recording (issue #947), one channel, the right of two, and float on
+    # both: the converter's gain of 2 and its filter leave the level the I/Q run measures, to the same +/-0.2 dB.
+    if(DEFINED _dsd_if_dir)
+        foreach(
+            _if_case
+            IN
+            ITEMS
+                "MONO;nfm_tone_synth_mono.wav;"
+                "RIGHT;nfm_tone_synth_right.wav;--if-channel right"
+                "BOTH_F32;nfm_tone_synth_both.wav;"
+        )
+            list(GET _if_case 0 _if_name)
+            list(GET _if_case 1 _if_wav)
+            list(GET _if_case 2 _if_extra)
+            add_test(
+                NAME DECODE_IQ_IF_ANALOG_NFM_TONE_FIXED50_${_if_name}
+                COMMAND
+                    ${CMAKE_COMMAND}
+                    "-DDSD_BIN=$<TARGET_FILE:dsd-neo_test_analog_replay>"
+                    "-DMODE=${_analog_nfm_tone_fixed50} --iq-replay-if ${_if_extra}"
+                    "-DFIXTURE=${_dsd_if_dir}/${_if_wav}"
+                    "-DEXPECTED=ANALOG AUDIO OK" -P
+                    "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+            )
+            set_tests_properties(
+                DECODE_IQ_IF_ANALOG_NFM_TONE_FIXED50_${_if_name}
+                PROPERTIES
+                    LABELS "iq-decode;analog"
+                    TIMEOUT 120
+                    FIXTURES_REQUIRED IQ_WAV_FIXTURES
+            )
+        endforeach()
+    endif()
     foreach(_deemph off 50 nfm)
         string(TOUPPER "${_deemph}" _deemph_name)
         dsd_neo_add_analog_replay_test(

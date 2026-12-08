@@ -41,6 +41,8 @@ typedef enum DSD_ATTR_PACKED dsd_input_level_source {
     DSD_INPUT_LEVEL_SOURCE_AIRSPY_CF32 = 6,
     /** Raw I/Q another program sends over the network (`iqtcp:` / `iqudp:`, issue #743): the sender's own samples. */
     DSD_INPUT_LEVEL_SOURCE_NET_IQ = 7,
+    /** A receiver's real IF output (issue #947): the channels that carry the IF, before it is mixed to baseband. */
+    DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF = 8,
 } dsd_input_level_source;
 
 typedef struct dsd_input_level_snapshot {

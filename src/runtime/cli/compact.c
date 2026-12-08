@@ -60,6 +60,7 @@ static const char* const k_skip_exact_no_arg[] = {
     "--auto-ppm",
     "--rtltcp-autotune",
     "--iq-loop",
+    "--iq-replay-if",
     "--tetra-uplink",
     "--rdio-api-delete-after-upload",
     "--enc-lockout",
@@ -196,11 +197,11 @@ static const char* const k_skip_exact_next_nonnull[] = {
     "--iq-replay",  "--iq-replay-rate",    "--iq-info",
 };
 
-/* Bootstrap's own options, which take the next argument only when it does not start with '-' (bootstrap.c), so
-   "--config --print-config" loads the default config and prints it. */
+/* Options that take the next argument only when it does not start with '-': bootstrap's own (bootstrap.c), so
+   "--config --print-config" loads the default config and prints it, and an IF recording's settings, none of which
+   starts with '-' (args.c refuses each without its value), so "--if-channel -- --config x.ini" ends the options. */
 static const char* const k_skip_exact_next_nonopt[] = {
-    "--config",
-    "--validate-config",
+    "--config", "--validate-config", "--iq-replay-freq", "--if-hz", "--if-spectrum", "--if-channel",
 };
 
 /* Of those, the ones that do without a value: each then reads its default path (bootstrap.c). */
@@ -236,6 +237,10 @@ static const char* const k_skip_prefix[] = {
     "--symbol-capture-format=",
     "--iq-replay=",
     "--iq-replay-rate=",
+    "--iq-replay-freq=",
+    "--if-hz=",
+    "--if-spectrum=",
+    "--if-channel=",
     "--iq-info=",
     "--tetra-net=",
     "--tetra-key=",

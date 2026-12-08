@@ -45,6 +45,7 @@
 
 #ifdef USE_CODEC2
 #include <codec2/codec2.h>
+#include "dsd-neo/core/real_if_settings.h"
 #endif
 
 // Small helpers to efficiently set fixed-width strings
@@ -302,6 +303,23 @@ init_opts_decoder_and_input_defaults(dsd_opts* opts) {
     opts->input_upsample_prev_valid = 0;
 }
 
+/* I/Q capture and replay: nothing requested, a replay reads as it always has. */
+static void
+init_opts_iq_defaults(dsd_opts* opts) {
+    opts->iq_capture_requested = 0;
+    opts->iq_replay_requested = 0;
+    opts->iq_replay_loop = 0;
+    opts->iq_replay_active = 0;
+    opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;
+    opts->iq_replay_center_freq = 0U;
+    opts->iq_replay_resume_pending = 0;
+    DSD_MEMSET(&opts->iq_replay_resume, 0, sizeof opts->iq_replay_resume);
+    opts->iq_replay_real_if = 0;
+    opts->iq_replay_freq_set = 0;
+    opts->iq_replay_freq_hz = 0U;
+    dsd_real_if_settings_default(&opts->real_if);
+}
+
 static void
 init_opts_runtime_and_network_defaults(dsd_opts* opts) {
     DSD_SNPRINTF(opts->output_name, sizeof opts->output_name, "%s", "AUTO");
@@ -321,14 +339,7 @@ init_opts_runtime_and_network_defaults(dsd_opts* opts) {
     opts->dmr_crc_relaxed_default = 0;
     opts->dmr_debug_burst = 0;
     opts->dmr_debug_unsynced = 0;
-    opts->iq_capture_requested = 0;
-    opts->iq_replay_requested = 0;
-    opts->iq_replay_loop = 0;
-    opts->iq_replay_active = 0;
-    opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;
-    opts->iq_replay_center_freq = 0U;
-    opts->iq_replay_resume_pending = 0;
-    DSD_MEMSET(&opts->iq_replay_resume, 0, sizeof opts->iq_replay_resume);
+    init_opts_iq_defaults(opts);
     opts->iq_capture_format = 1; /* DSD_IQ_FORMAT_CU8 */
     opts->iq_capture_max_bytes = 0;
     opts->iq_capture_path[0] = '\0';

@@ -7,9 +7,12 @@
 # first payload match pass silently.
 #
 # Expected -D inputs: DSD_BIN, MODE, FIXTURE, EXPECTED; optional NOT_EXPECTED,
-# MIN_MATCHES (minimum number of non-overlapping EXPECTED matches),
-# EXPECTED2/MIN_MATCHES2 and EXPECTED3/MIN_MATCHES3 (further payloads the same
-# run must print, at least as often; a MIN_MATCHESn of its own defaults to 1),
+# MIN_MATCHES (minimum number of non-overlapping EXPECTED matches), MAX_MATCHES
+# (at most that many), EXPECTED_RC (the exit code the run must end with, 0 by
+# default: a refusal's case gives 1),
+# EXPECTED2/MIN_MATCHES2/MAX_MATCHES2 and EXPECTED3/MIN_MATCHES3/MAX_MATCHES3
+# (further payloads the same run must print, at least as often and, given a
+# MAX_MATCHESn, at most that often; a MIN_MATCHESn of its own defaults to 1),
 # EVENT_EXPECTED with WORK_DIR (a regex the run's event history must match),
 # EVENT_COUNT_REGEX with EVENT_COUNT, each refused without the other (with
 # EVENT_EXPECTED: the event history must hold exactly EVENT_COUNT
@@ -147,10 +150,13 @@ if(
 )
     message(FATAL_ERROR "iq_decode_check: sanitizer report detected:\n${_all}")
 endif()
-if(NOT "${_rc}" STREQUAL "0")
+if(NOT DEFINED EXPECTED_RC OR "${EXPECTED_RC}" STREQUAL "")
+    set(EXPECTED_RC 0)
+endif()
+if(NOT "${_rc}" STREQUAL "${EXPECTED_RC}")
     message(
         FATAL_ERROR
-        "iq_decode_check: dsd-neo exited with '${_rc}' (expected 0)\n${_all}"
+        "iq_decode_check: dsd-neo exited with '${_rc}' (expected ${EXPECTED_RC})\n${_all}"
     )
 endif()
 if(NOT _reference_value STREQUAL "")
@@ -193,6 +199,21 @@ if(DEFINED MIN_MATCHES AND NOT "${MIN_MATCHES}" STREQUAL "")
         )
     endif()
 endif()
+if(DEFINED MAX_MATCHES AND NOT "${MAX_MATCHES}" STREQUAL "")
+    if(NOT "${MAX_MATCHES}" MATCHES "^[0-9]+$")
+        message(
+            FATAL_ERROR
+            "iq_decode_check: MAX_MATCHES must be a whole number"
+        )
+    endif()
+    dsd_test_count_regex_matches(_expected_max_count "${EXPECTED}" "${_all}")
+    if(_expected_max_count GREATER MAX_MATCHES)
+        message(
+            FATAL_ERROR
+            "iq_decode_check: payload /${EXPECTED}/ matched ${_expected_max_count} times, expected at most ${MAX_MATCHES}\n${_all}"
+        )
+    endif()
+endif()
 
 foreach(_n 2 3)
     if(DEFINED EXPECTED${_n} AND NOT "${EXPECTED${_n}}" STREQUAL "")
@@ -212,6 +233,14 @@ foreach(_n 2 3)
                 FATAL_ERROR
                 "iq_decode_check: payload /${EXPECTED${_n}}/ matched ${_count} times, expected at least ${_min}\n${_all}"
             )
+        endif()
+        if(DEFINED MAX_MATCHES${_n} AND NOT "${MAX_MATCHES${_n}}" STREQUAL "")
+            if(_count GREATER MAX_MATCHES${_n})
+                message(
+                    FATAL_ERROR
+                    "iq_decode_check: payload /${EXPECTED${_n}}/ matched ${_count} times, expected at most ${MAX_MATCHES${_n}}\n${_all}"
+                )
+            endif()
         endif()
     endif()
 endforeach()

@@ -26,6 +26,7 @@
 #include <complex>
 #include <dsd-neo/core/constants.h>
 #include <dsd-neo/dsp/iq_resampler.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/dsp/simd_widen.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_net.h>
@@ -478,6 +479,10 @@ struct rtl_device {
        the demodulator (issue #701). Made at open, before the reader starts, freed after it is joined; only the reader
        thread uses it between. NULL when the capture runs at its own rate. */
     dsd_iq_resampler* replay_resampler = nullptr;
+    /* A receiver's IF recording (issue #947): the reader hands two float lanes per frame, and this turns them into
+       complex baseband before anything else sees them. Made at open, freed after the reader is joined, used only by
+       the reader thread between; NULL for an I/Q capture. */
+    dsd_real_if* replay_real_if = nullptr;
     /* Where the reader stood after the last capture chunk it handed the demodulator (issue #701): a run-time re-plan
        reopens the replay there (rtl_device_replay_checkpoint()). Written by the reader thread only, read once it is
        joined; at open, the point the replay opened at. */
@@ -1603,6 +1608,79 @@ replay_cf32_level_source(const rtl_device* s) {
                                                                : DSD_INPUT_LEVEL_SOURCE_SOAPY_CF32;
 }
 
+/* How much a lane's reading needs the operator, classified as the published reading is (dsd_input_level_classify(),
+ * with no LOW threshold): clipping, then running hot, then anything else. */
+static int
+replay_real_if_level_rank(const dsd_input_level_snapshot* l) {
+    dsd_input_level_snapshot classified = *l;
+    dsd_input_level_classify(&classified, 0.0);
+    if (classified.status == DSD_INPUT_LEVEL_CLIPPING) {
+        return 2;
+    }
+    return classified.status == DSD_INPUT_LEVEL_HOT ? 1 : 0;
+}
+
+/* Lane @p lane of an IF chunk's @p frames frames of two float lanes at @p raw, measured from @p scratch (frames floats). */
+static int
+replay_real_if_lane_level(const uint8_t* raw, size_t frames, size_t lane, float* scratch,
+                          dsd_input_level_snapshot* out) {
+    for (size_t i = 0; i < frames; i++) {
+        DSD_MEMCPY(&scratch[i], raw + (i * 2U + lane) * sizeof(float), sizeof(float));
+    }
+    return dsd_input_level_metrics_from_cf32(scratch, frames, DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF, out);
+}
+
+/* The level of an IF recording's chunk (issue #947), @p frames frames of two float lanes at @p raw, measured on each
+ * channel the replay reads, before they are mixed, each with its own mean taken off: two channels with opposite offsets
+ * read as the silence they mix to. Under mix the peak and clipping are the channel's that needs the operator more
+ * (clipping, then hot, then the higher peak, then the higher RMS), so a clipping channel shows beside a louder, cleaner
+ * one, and the RMS is the stronger channel's, so a channel holding only an offset (a high peak, no signal) does not read
+ * a healthy IF on the other as quiet. A one-channel recording, whose sample both lanes repeat, is measured once.
+ * @p scratch holds frames floats. */
+static int
+replay_real_if_level(const struct rtl_device* s, const uint8_t* raw, size_t frames, float* scratch,
+                     dsd_input_level_snapshot* out) {
+    const dsd_real_if_params* params = dsd_real_if_get_params(s->replay_real_if);
+    const int stereo = s->replay_cfg.wav.channels == 2U;
+    const int mix = stereo && params && params->lane == DSD_REAL_IF_LANE_MIX;
+    const size_t first = (stereo && params && params->lane == DSD_REAL_IF_LANE_RIGHT) ? 1U : 0U;
+    if (replay_real_if_lane_level(raw, frames, first, scratch, out) != 0) {
+        return -1;
+    }
+    dsd_input_level_snapshot other;
+    if (!mix || replay_real_if_lane_level(raw, frames, 1U, scratch, &other) != 0) {
+        return 0;
+    }
+    const int rank_gap = replay_real_if_level_rank(&other) - replay_real_if_level_rank(out);
+    const double peak_gap = other.peak_dbfs - out->peak_dbfs;
+    const double stronger_rms_dbfs = other.rms_dbfs > out->rms_dbfs ? other.rms_dbfs : out->rms_dbfs;
+    if (rank_gap > 0
+        || (rank_gap == 0 && (peak_gap > 1e-9 || (peak_gap >= -1e-9 && other.rms_dbfs > out->rms_dbfs + 1e-9)))) {
+        *out = other;
+    }
+    out->rms_dbfs = stronger_rms_dbfs;
+    return 0;
+}
+
+/* The level of a cf32 replay chunk (a WAV recording's, an IF one's included) of @p raw_bytes bytes at @p raw_block. */
+static int
+replay_cf32_level(const struct rtl_device* s, const uint8_t* raw_block, size_t raw_bytes, float* scratch_f32,
+                  size_t scratch_cap_f32, dsd_input_level_snapshot* out) {
+    if (!scratch_f32 || (raw_bytes & 7U) != 0U
+        || strcmp(s->replay_cfg.capture_stage, "post_driver_cf32_pre_ring") != 0) {
+        return -1;
+    }
+    size_t float_count = raw_bytes / sizeof(float);
+    if (float_count == 0U || float_count > scratch_cap_f32) {
+        return -1;
+    }
+    if (s->replay_real_if) {
+        return replay_real_if_level(s, raw_block, float_count / 2U, scratch_f32, out);
+    }
+    DSD_MEMCPY(scratch_f32, raw_block, float_count * sizeof(float));
+    return dsd_input_level_metrics_from_cf32(scratch_f32, float_count, replay_cf32_level_source(s), out);
+}
+
 static inline int
 rtl_prepare_replay_input_level_snapshot(const struct rtl_device* s, const uint8_t* raw_block, size_t raw_bytes,
                                         float* scratch_f32, size_t scratch_cap_f32, dsd_input_level_snapshot* out) {
@@ -1627,16 +1705,7 @@ rtl_prepare_replay_input_level_snapshot(const struct rtl_device* s, const uint8_
                                                  DSD_INPUT_LEVEL_SOURCE_SOAPY_CS16, out);
     }
     if (s->replay_cfg.format == DSD_IQ_FORMAT_CF32) {
-        if (!scratch_f32 || (raw_bytes & 7U) != 0U
-            || strcmp(s->replay_cfg.capture_stage, "post_driver_cf32_pre_ring") != 0) {
-            return -1;
-        }
-        size_t float_count = raw_bytes / sizeof(float);
-        if (float_count == 0U || float_count > scratch_cap_f32) {
-            return -1;
-        }
-        DSD_MEMCPY(scratch_f32, raw_block, float_count * sizeof(float));
-        return dsd_input_level_metrics_from_cf32(scratch_f32, float_count, replay_cf32_level_source(s), out);
+        return replay_cf32_level(s, raw_block, raw_bytes, scratch_f32, scratch_cap_f32, out);
     }
     return -1;
 }
@@ -2856,6 +2925,22 @@ replay_convert_cu8_to_f32(const struct rtl_device* s, const uint8_t* in, size_t 
     return (int)out_pos;
 }
 
+/* A receiver's IF recording (issue #947): @p frames frames of two float lanes at @p in become complex baseband at
+ * @p out, through a small aligned copy, since the reader's bytes need not be float-aligned. */
+static void
+replay_convert_real_if(dsd_real_if* conv, const uint8_t* in, size_t frames, float* out) {
+    float lanes[512];
+    const size_t step = sizeof(lanes) / sizeof(lanes[0]) / 2U;
+    while (frames > 0U) {
+        const size_t n = frames < step ? frames : step;
+        DSD_MEMCPY(lanes, in, n * 2U * sizeof(float));
+        (void)dsd_real_if_process(conv, lanes, n, out);
+        in += n * 8U;
+        out += n * 2U;
+        frames -= n;
+    }
+}
+
 static int
 replay_convert_cf32_to_f32(const struct rtl_device* s, const uint8_t* in, size_t in_bytes, float* out_f32,
                            size_t out_cap_f32, int* io_phase) {
@@ -2870,6 +2955,10 @@ replay_convert_cf32_to_f32(const struct rtl_device* s, const uint8_t* in, size_t
     size_t float_count = complex_count * 2U;
     if (float_count > out_cap_f32) {
         return -1;
+    }
+    if (s->replay_real_if) {
+        replay_convert_real_if(s->replay_real_if, in, complex_count, out_f32);
+        return (int)float_count;
     }
 
     if (strcmp(s->replay_cfg.capture_stage, "post_driver_cf32_pre_ring") != 0) {
@@ -3359,6 +3448,10 @@ replay_handle_empty_read(struct rtl_device* s, replay_thread_io_state* io) {
     }
     replay_restore_initial_state(s);
     replay_clear_resampler(s);
+    if (s->replay_real_if) {
+        /* Each pass starts at the recording's first frame, with the converter's phase and filter as at the open. */
+        dsd_real_if_reset(s->replay_real_if, 0U);
+    }
     *io->phase = 0;
     *io->have_carry = 0;
     *io->carry_byte = 0;
@@ -11183,6 +11276,71 @@ rtl_device_replay_checkpoint(const struct rtl_device* dev, dsd_iq_replay_checkpo
     return 0;
 }
 
+/* The converter for a receiver's IF recording opened as @p cfg (issue #947), at frame 0; NULL with the reason logged
+ * when its rate cannot carry the IF. */
+static dsd_real_if*
+replay_create_real_if(const dsd_iq_replay_config* cfg, const char* open_path) {
+    dsd_real_if_params params;
+    DSD_MEMSET(&params, 0, sizeof params);
+    params.sample_rate_hz = cfg->sample_rate_hz;
+    params.if_hz = cfg->open_opts.if_settings.if_hz;
+    params.inverted = cfg->open_opts.if_settings.inverted ? 1 : 0;
+    params.lane = (dsd_real_if_lane)cfg->open_opts.if_settings.lane;
+    dsd_real_if_status status = DSD_REAL_IF_OK;
+    dsd_real_if* conv = dsd_real_if_create(&params, &status);
+    if (!conv) {
+        LOG_ERROR("IQ replay: '%s': a %u Hz IF cannot be read from a %u Hz recording: %s.\n", open_path,
+                  (unsigned)params.if_hz, (unsigned)params.sample_rate_hz, dsd_real_if_status_text(status));
+    }
+    return conv;
+}
+
+/* The converter an IF recording opened as @p cfg needs, on @p dev: 0 (none needed for an I/Q capture), or -1 with the
+ * reason logged. */
+static int
+replay_attach_real_if(struct rtl_device* dev, const dsd_iq_replay_config* cfg, const char* open_path) {
+    if (!cfg->open_opts.real_if) {
+        return 0;
+    }
+    dev->replay_real_if = replay_create_real_if(cfg, open_path);
+    return dev->replay_real_if != nullptr ? 0 : -1;
+}
+
+/* Start an IF recording's reader at frame @p frame (issue #947): the converter's history is that of a replay that ran
+ * there, so the reader starts the filter's length earlier and the frames before @p frame are converted and dropped.
+ * They are read here, before the reader thread runs, so no count, chunk or deadline sees them. */
+static int
+replay_real_if_seek(dsd_real_if* conv, dsd_iq_replay_source* src, uint64_t frame) {
+    const uint64_t preroll = dsd_real_if_preroll_frames(conv);
+    const uint64_t start = frame > preroll ? frame - preroll : 0U;
+    if (dsd_iq_replay_seek(src, start * 8U) != DSD_IQ_OK) {
+        return -1;
+    }
+    dsd_real_if_reset(conv, start);
+    uint8_t bytes[256U * 8U];
+    float out[256U * 2U];
+    uint64_t left = frame - start;
+    while (left > 0U) {
+        const size_t want = left < 256U ? (size_t)left : 256U;
+        size_t got = 0U;
+        if (dsd_iq_replay_read(src, bytes, want * 8U, &got) != DSD_IQ_OK || got != want * 8U) {
+            return -1;
+        }
+        replay_convert_real_if(conv, bytes, want, out);
+        left -= want;
+    }
+    return 0;
+}
+
+/* Move a replay's reader to capture byte @p data_offset: an IF recording through its converter's preroll. */
+static int
+replay_seek_source(struct rtl_device* dev, dsd_iq_replay_source* src, uint64_t data_offset) {
+    if (dev->replay_real_if) {
+        return replay_real_if_seek(dev->replay_real_if, src, data_offset / 8U) == 0 ? DSD_IQ_OK : DSD_IQ_ERR_IO;
+    }
+    return dsd_iq_replay_seek(src, data_offset);
+}
+
 static int
 rtl_device_open_iq_replay_source(struct rtl_device* dev, const dsd_iq_replay_config* cfg) {
     dsd_iq_replay_config opened_cfg;
@@ -11190,7 +11348,7 @@ rtl_device_open_iq_replay_source(struct rtl_device* dev, const dsd_iq_replay_con
     dsd_iq_replay_source* replay_src = NULL;
     char err_buf[256] = {0};
     const char* open_path = cfg->metadata_path[0] ? cfg->metadata_path : cfg->data_path;
-    int rc = dsd_iq_replay_open(open_path, &opened_cfg, &replay_src, err_buf, sizeof(err_buf));
+    int rc = dsd_iq_replay_open_with(open_path, &cfg->open_opts, &opened_cfg, &replay_src, err_buf, sizeof(err_buf));
     if (rc != DSD_IQ_OK || !replay_src) {
         DSD_FPRINTF(stderr, "IQ replay: failed to open '%s': %s\n", open_path, err_buf[0] ? err_buf : "unknown error");
         return -1;
@@ -11207,6 +11365,12 @@ rtl_device_open_iq_replay_source(struct rtl_device* dev, const dsd_iq_replay_con
             LOG_ERROR("IQ replay: '%s' now records %u Hz where it was planned at %u Hz.\n", open_path,
                       (unsigned)opened_cfg.sample_rate_hz, (unsigned)cfg->sample_rate_hz);
         }
+        dsd_iq_replay_close(replay_src);
+        dsd_iq_replay_config_clear(&opened_cfg);
+        return -1;
+    }
+    if (replay_attach_real_if(dev, &opened_cfg, open_path) != 0) {
+        replay_free_resampler(dev);
         dsd_iq_replay_close(replay_src);
         dsd_iq_replay_config_clear(&opened_cfg);
         return -1;
@@ -11230,11 +11394,13 @@ rtl_device_open_iq_replay_source(struct rtl_device* dev, const dsd_iq_replay_con
     if (cfg->resume) {
         /* A run-time re-plan's resume (issue #701): the reader starts at the checkpoint, on the centre the caller found
            in force there (dsd_iq_replay_resume_check()). */
-        rc = dsd_iq_replay_seek(replay_src, cfg->resume_at.data_offset);
+        rc = replay_seek_source(dev, replay_src, cfg->resume_at.data_offset);
         if (rc != DSD_IQ_OK) {
             LOG_ERROR("IQ replay: cannot resume '%s' at capture byte %llu (rc=%d).\n", open_path,
                       (unsigned long long)cfg->resume_at.data_offset, rc);
             replay_free_resampler(dev);
+            dsd_real_if_destroy(dev->replay_real_if);
+            dev->replay_real_if = nullptr;
             dsd_iq_replay_close(replay_src);
             dsd_iq_replay_config_clear(&opened_cfg);
             return -1;
@@ -11423,8 +11589,10 @@ rtl_device_close_backend_resources(struct rtl_device* dev) {
         dev->replay_src = NULL;
     }
     if (dev->backend == RTL_BACKEND_IQ_REPLAY) {
-        /* The reader is joined by now: nothing else uses the resampler. */
+        /* The reader is joined by now: nothing else uses the resampler or the IF converter. */
         replay_free_resampler(dev);
+        dsd_real_if_destroy(dev->replay_real_if);
+        dev->replay_real_if = nullptr;
         dsd_iq_replay_config_clear(&dev->replay_cfg);
     }
     if (dev->backend == RTL_BACKEND_NET_IQ) {

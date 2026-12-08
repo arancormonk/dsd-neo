@@ -10130,6 +10130,13 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     with the demod rate published, the rate the samples have.
   - Tests: `DSP_RATE_CONVERTER`, `DSP_RESAMPLER`, `IO_RTL_DEMOD_CONFIG`, `DSP_SYMBOL_REPLAY` (the issue #633 cases),
     `DECODE_PCM_ANALOG_TAP_44K`, `DECODE_PCM_ANALOG_SQL_NOISE_TAP_BURST_44K`.
+- Real IF to complex baseband (issue #947): `src/dsp/real_if.c`, `<dsd-neo/dsp/real_if.h>`. A receiver's real IF
+  (two float lanes a frame, the lane picked or mixed) is mixed down from f_IF with an exact integer phase index (the
+  literal 1, -j, -1, +j at fs = 4 f_IF), low-passed by a Kaiser-windowed sinc checked on its float taps (at least
+  `DSD_REAL_IF_STOPBAND_DB` from m = min(f_IF, fs/2 - f_IF), ripple within `DSD_REAL_IF_RIPPLE_DB` to m - t), and
+  conjugated for an inverted IF; output complex at fs. `dsd_real_if_check()` and the other feasibility helpers are
+  `static inline` so the replay inspection in `io_iq` can refuse a pair without linking DSP. The output depends only
+  on the frames since `dsd_real_if_reset()`; a seek resets `dsd_real_if_preroll_frames()` early and drops that output.
 - Complex I/Q resampler for replays (issue #701): `src/dsp/iq_resampler.c`, `<dsd-neo/dsp/iq_resampler.h>`. It
   resamples interleaved I/Q ahead of the half-band chain when a replay's rate plan cannot reach the mode's DSP rate D by
   decimation alone (IO, "Replay rate plan"). L/M is `dsd_rate_converter_ratio()`'s, as is (exact where both reduced
@@ -12824,6 +12831,23 @@ Key public headers:
     sidecar warnings); `args.c` logs the open notice and a one-line summary (`cli_log_iq_replay_wav_summary()`). Tests:
     `IO_IQ_WAV` (with an unfinalized WAV read near its end past 4 GiB, on a sparse file), `IQ_INFO_WAV_SCBS`,
     `FUZZ_IO_IQ_WAV`
+  - A receiver's real IF recordings (issue #947): `dsd_iq_replay_open_opts` (`<dsd-neo/io/iq_replay.h>`; filled
+    from the options by `dsd_iq_replay_open_opts_from()`, `<dsd-neo/io/iq_replay_opts.h>`) travels through
+    `dsd_iq_replay_read_metadata_with()` and `dsd_iq_replay_open_with()`, and every first read of a replay passes it:
+    `--iq-info` and the CLI's check (`args.c`), the stream's open and its re-plan read (`rtl_sdr_fm.cpp`), the decode
+    clock (`engine.c`); the config keeps it (`open_opts`) for the device's own open (`rtl_device.cpp`). With `real_if`,
+    `dsd_iq_wav_read_info_real_if()` takes 1 or 2 channels (no u8) and the reader unpacks each frame as two float lanes
+    (`dsd_iq_wav_frames_to_if_lanes()`, mono repeated in both; float NaN to 0, infinities and magnitudes past
+    `DSD_IQ_WAV_F64_CLAMP` clamped, decided on the bits) in the same 8 logical bytes per frame, so counts, seeks and
+    pacing are unchanged. `validate_replay_convertible()` refuses a rate that cannot carry the IF
+    (`dsd_real_if_check()`); `--iq-info` prints the IF line and `IF band`. Centre: `center_set` (`--iq-replay-freq`,
+    `DSD_IQ_WAV_FROM_OPTION`) wins, an IF recording never reads its file name for it, and a sidecar capture refuses
+    both options (`replay_refuse_sidecar_opts()`). The replay device (`rtl_device.cpp`) owns a `dsd_real_if`
+    (`replay_real_if`, made at the open, reset at a loop rewind, freed after the reader is joined) that turns the lanes
+    into complex baseband before the resampler; a resume at frame F prerolls it from F - (taps - 1)
+    (`replay_real_if_seek()`, read before the reader thread starts, so no count sees it), and the level is measured on
+    the lanes read, before mixing (`DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF`). Tests: `IO_IQ_WAV`, `DSP_REAL_IF`,
+    `DECODE_IQ_IF_*`
   - Replay path open errors (`replay_sniff_file()` in `src/io/iq/iq_replay.c`): both sniffs (the given path's and a
     sidecar's `data_file`) return a `replay_sniff` with the open's errno and a read failure flag. A read that fails is
     `failed to read`, never a sidecar search; a file too short for a WAV header reads as not a WAV. A path that cannot

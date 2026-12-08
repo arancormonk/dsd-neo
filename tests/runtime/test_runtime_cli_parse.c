@@ -47,6 +47,7 @@
 
 #include "dsd-neo/core/frontend_types.h"
 #include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/real_if_settings.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/platform/platform.h"
@@ -5688,6 +5689,183 @@ test_iq_replay_missing_value_returns_error(void) {
 static int
 test_iq_replay_rate_missing_value_returns_error(void) {
     return test_missing_required_long_option_value_returns_error("--iq-replay-rate");
+}
+
+/* A receiver's IF recording (issue #947): every IF option's missing value, the options' own refusals, and a WAV parsed
+   with all of them. */
+static int
+test_real_if_missing_values_return_errors(void) {
+    int rc = 0;
+    rc |= test_missing_required_long_option_value_returns_error("--iq-replay-freq");
+    rc |= test_missing_required_long_option_value_returns_error("--if-hz");
+    rc |= test_missing_required_long_option_value_returns_error("--if-spectrum");
+    rc |= test_missing_required_long_option_value_returns_error("--if-channel");
+    return rc;
+}
+
+/* Parse @p argv (NULL-terminated) on fresh options: the result, with stderr in @p out. */
+static int
+parse_real_if_args(char** argv, dsd_opts* opts, dsd_state* state, char* out, size_t out_size) {
+    int argc = 0;
+    while (argv[argc] != NULL) {
+        argc++;
+    }
+    initOpts(opts);
+    initState(state);
+    int argc_effective = 0;
+    int exit_rc = -1;
+    const int rc = parse_args_capture_stderr(argc, argv, opts, state, &argc_effective, &exit_rc, out, out_size);
+    return rc;
+}
+
+static int
+expect_real_if_refusal(dsd_opts* opts, dsd_state* state, char** argv, const char* want) {
+    char out[4096];
+    const int rc = parse_real_if_args(argv, opts, state, out, sizeof out);
+    freeState(state);
+    if (rc != DSD_PARSE_ERROR || strstr(out, want) == NULL) {
+        DSD_FPRINTF(stderr, "expected a refusal naming \"%s\", got rc=%d: %s\n", want, rc, out);
+        return 1;
+    }
+    return 0;
+}
+
+static int
+test_real_if_option_refusals(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    int rc = 0;
+    char a0[] = "dsd-neo";
+    char hz[] = "--if-hz";
+    char hz_v[] = "12k";
+    char* no_if[] = {a0, hz, hz_v, NULL};
+    rc |= expect_real_if_refusal(opts, state, no_if, "--if-hz describes a receiver's IF output");
+    char flag[] = "--iq-replay-if";
+    char* no_replay[] = {a0, flag, NULL};
+    rc |= expect_real_if_refusal(opts, state, no_replay, "--iq-replay-if describes the recording --iq-replay plays");
+    char freq[] = "--iq-replay-freq=851.0125";
+    char* freq_alone[] = {a0, freq, NULL};
+    rc |= expect_real_if_refusal(opts, state, freq_alone, "--iq-replay-freq describes the recording");
+    char info[] = "--iq-info";
+    char info_v[] = "x.wav";
+    char spec[] = "--if-spectrum=sideways";
+    char* bad_spec[] = {a0, info, info_v, flag, spec, NULL};
+    rc |= expect_real_if_refusal(opts, state, bad_spec, "--if-spectrum: 'sideways' is not upright or inverted");
+    char chan[] = "--if-channel=centre";
+    char* bad_chan[] = {a0, info, info_v, flag, chan, NULL};
+    rc |= expect_real_if_refusal(opts, state, bad_chan, "--if-channel: 'centre' is not mix, left or right");
+    char bad_hz_v[] = "twelve";
+    char* bad_hz[] = {a0, info, info_v, flag, hz, bad_hz_v, NULL};
+    rc |= expect_real_if_refusal(opts, state, bad_hz, "--if-hz: 'twelve' is not a frequency");
+    /* An option whose value was left out takes the next argument; when that is another option (a token, say), the
+       refusal names the missing value and never echoes it. */
+    char chan_opt[] = "--if-channel";
+    char token[] = "--api-token=SECRET-VALUE-947";
+    char key[] = "-HDEADBEEF947";
+    char spec_eq[] = "--if-spectrum=inverted";
+    char chan_eq[] = "--if-channel=-HDEADBEEF947";
+    char right[] = "right";
+    /* A long option, an attached short option (a key), another IF option (lost otherwise), and the = form. */
+    char* swallowed[][9] = {{a0, info, info_v, flag, chan_opt, token, NULL},
+                            {a0, info, info_v, flag, chan_opt, key, NULL},
+                            {a0, info, info_v, flag, chan_opt, spec_eq, chan_opt, right, NULL},
+                            {a0, info, info_v, flag, chan_eq, NULL}};
+    for (size_t k = 0; k < sizeof swallowed / sizeof swallowed[0]; k++) {
+        char out[4096];
+        const int prc = parse_real_if_args(swallowed[k], opts, state, out, sizeof out);
+        freeState(state);
+        if (prc != DSD_PARSE_ERROR || strstr(out, "--if-channel requires a value") == NULL
+            || strstr(out, "SECRET-VALUE-947") != NULL || strstr(out, "DEADBEEF947") != NULL) {
+            DSD_FPRINTF(stderr, "case %zu: expected a missing-value refusal without the next argument, got rc=%d: %s\n",
+                        k, prc, out);
+            rc |= 1;
+        }
+    }
+    char bad_freq[] = "--iq-replay-freq=851,0125";
+    char* bad_freq_v[] = {a0, info, info_v, flag, bad_freq, NULL};
+    rc |= expect_real_if_refusal(opts, state, bad_freq_v, "--iq-replay-freq: '851,0125'");
+    free(opts);
+    free(state);
+    return rc;
+}
+
+#ifdef USE_RADIO
+/* A one-channel 48 kHz 16-bit WAV of silence, written through the file mkstemp reserved (replay knows a WAV by its
+   header, so the name needs no extension), for the parse below. */
+static int
+write_temp_if_wav(char* out_path, size_t out_size) {
+    int fd = dsd_test_mkstemp(out_path, out_size, "dsdneo_if_cli");
+    if (fd < 0) {
+        return -1;
+    }
+    static const uint8_t header[44] = {'R', 'I', 'F', 'F', 36 + 192, 0, 0,   0,   'W', 'A',  'V',  'E', 'f', 'm', 't',
+                                       ' ', 16,  0,   0,   0,        1, 0,   1,   0,   0x80, 0xBB, 0,   0,   0,   0x77,
+                                       1,   0,   2,   0,   16,       0, 'd', 'a', 't', 'a',  192,  0,   0,   0};
+    uint8_t zeros[192];
+    DSD_MEMSET(zeros, 0, sizeof zeros);
+    /* A failed write's -1 reads as SIZE_MAX here, never as the length asked for. */
+    const int ok = (size_t)dsd_write(fd, header, sizeof header) == sizeof header
+                   && (size_t)dsd_write(fd, zeros, sizeof zeros) == sizeof zeros;
+    if (dsd_close(fd) != 0 || !ok) {
+        (void)remove(out_path);
+        return -1;
+    }
+    return 0;
+}
+#endif
+
+static int
+test_real_if_options_parse(void) {
+#ifdef USE_RADIO
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    char path[1100];
+    if (!opts || !state || write_temp_if_wav(path, sizeof path) != 0) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    char a0[] = "dsd-neo";
+    char a1[] = "--iq-replay";
+    char a3[] = "--iq-replay-if";
+    char a4[] = "--if-hz=11000";
+    char a5[] = "--if-spectrum";
+    char a6[] = "inverted";
+    char a7[] = "--if-channel=right";
+    char a8[] = "--iq-replay-freq";
+    char a9[] = "851.0125";
+    char* argv[] = {a0, a1, path, a3, a4, a5, a6, a7, a8, a9, NULL};
+    char out[4096];
+    const int rc = parse_real_if_args(argv, opts, state, out, sizeof out);
+    int test_rc = 0;
+    if (rc != DSD_PARSE_CONTINUE) {
+        DSD_FPRINTF(stderr, "expected the IF replay to parse, got rc=%d: %s\n", rc, out);
+        test_rc = 1;
+    } else if (!opts->iq_replay_real_if || opts->real_if.if_hz != 11000U || opts->real_if.inverted != 1U
+               || opts->real_if.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT || !opts->iq_replay_freq_set
+               || opts->iq_replay_freq_hz != 851012500U) {
+        DSD_FPRINTF(stderr, "IF options not stored: if=%u hz=%u inv=%u lane=%u freq_set=%u freq=%u\n",
+                    opts->iq_replay_real_if, opts->real_if.if_hz, opts->real_if.inverted, opts->real_if.lane,
+                    opts->iq_replay_freq_set, opts->iq_replay_freq_hz);
+        test_rc = 1;
+    } else if (strstr(out, "a receiver's IF output at 11000 Hz, inverted spectrum, one channel") == NULL
+               || strstr(out, "centre 851.012500 MHz (--iq-replay-freq)") == NULL) {
+        DSD_FPRINTF(stderr, "expected the IF summary, got: %s\n", out);
+        test_rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    (void)remove(path);
+    return test_rc;
+#else
+    return 0;
+#endif
 }
 
 static int
@@ -15185,6 +15363,9 @@ main(void) {
     rc |= test_iq_replay_configures_recorded_gain();
     rc |= test_iq_replay_audio_classifier_respects_radio_guard();
     rc |= test_iq_replay_rate_missing_value_returns_error();
+    rc |= test_real_if_missing_values_return_errors();
+    rc |= test_real_if_option_refusals();
+    rc |= test_real_if_options_parse();
     rc |= test_iq_info_returns_one_shot(0); /* Explicit metadata path. */
     rc |= test_iq_info_returns_one_shot(1); /* Explicit data path. */
     rc |= test_iq_info_returns_one_shot(2); /* Bare capture name. */
