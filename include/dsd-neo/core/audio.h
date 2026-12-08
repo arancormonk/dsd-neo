@@ -211,8 +211,8 @@ void dsd_audio_apply_input_sample_rate(dsd_opts* opts, dsd_state* state, int old
  * @brief Open a mono PCM input file as either a WAV-family container or headerless raw PCM.
  *
  * `.wav` paths are treated as true WAV containers only when the file starts
- * with a supported WAV-family header such as `RIFF`, `RIFX`, or `RF64`
- * followed by `WAVE`. Headerless discriminator captures that merely use a
+ * with a WAV-family header, `RIFF`, `RIFX` or `RF64`, followed by `WAVE`;
+ * one of more than one channel is refused (dsd_audio_mono_file_refusal() says why). Headerless discriminator captures that merely use a
  * `.wav` suffix fall back to mono 16-bit
  * little-endian raw PCM at the configured sample rate. This fallback remains
  * for persisted captures produced by older deployments; remove the mislabeled
@@ -228,6 +228,24 @@ void dsd_audio_apply_input_sample_rate(dsd_opts* opts, dsd_state* state, int old
  */
 int dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, SNDFILE** out_file,
                                    SF_INFO** out_info, int* out_sample_rate_hz, int* out_opened_as_container);
+
+/** Room for the reason dsd_audio_mono_file_refusal() writes: three copies of the longest input path and its words. */
+#define DSD_AUDIO_FILE_REFUSAL_SIZE (3 * 2048 + 256)
+
+/**
+ * @brief Why `-i` refused @p path (issue #947 B2, B3), when it is a WAV it cannot read as one-channel audio.
+ *
+ * For a `.wav` file whose header is a WAV family's (RIFF, RIFX, RF64): with more than one channel,
+ * `WAV '<path>' has N channels: -i reads one-channel audio.`, then `As I/Q: --iq-replay '<path>'.` when I/Q replay
+ * opens the file, and `As a receiver's IF: --iq-replay '<path>' --iq-replay-if.` when IF replay opens it too (each
+ * asked of the replay's own reader, dsd_wav_replay_fit(); neither in a build without radio support). Call it after
+ * dsd_audio_open_mono_file_input() failed: it opens the file again to tell.
+ *
+ * @param out      Receives the reason, one line without a newline ("" when there is none).
+ * @param out_size Its size; DSD_AUDIO_FILE_REFUSAL_SIZE holds any.
+ * @return 1 with a reason, 0 when the failure was another (no such WAV, or one libsndfile failed on).
+ */
+int dsd_audio_mono_file_refusal(const char* path, char* out, size_t out_size);
 
 /** @brief Duplicate mono int16 samples into interleaved stereo buffer. */
 void audio_mono_to_stereo_s16(const short* in, short* out, size_t n);

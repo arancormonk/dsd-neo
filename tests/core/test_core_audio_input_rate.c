@@ -25,6 +25,7 @@
 #include "dsd-neo/platform/file_compat.h"
 #include "dsd-neo/platform/platform.h"
 #include "dsd-neo/platform/sockets.h"
+#include "dsd-neo/runtime/log.h"
 #include "dsd-neo/runtime/net_audio_input_hooks.h"
 #include "test_support.h"
 
@@ -869,6 +870,160 @@ test_stereo_wav_container_rejected_by_mono_input_open(void) {
     return expect_rc;
 }
 
+/* The error line startup logs, as written. */
+static char g_error_line[DSD_AUDIO_FILE_REFUSAL_SIZE + 64];
+
+static void
+note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (level == LOG_LEVEL_ERROR && text) {
+        DSD_SNPRINTF(g_error_line, sizeof g_error_line, "%s", text);
+    }
+}
+
+/* A WAV of @p channels channels at @p rate_hz in @p format (SF_FORMAT_*), 4800 frames, through libsndfile; with
+   @p bw64, an RF64 one whose first four bytes then say BW64 (laid out as RF64, ITU-R BS.2088). 0, or 1 on failure. */
+static int
+write_test_wav(const char* path, int channels, int rate_hz, int format, int bw64) {
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.samplerate = rate_hz;
+    info.channels = channels;
+    info.format = format;
+    SNDFILE* f = sf_open(path, SFM_WRITE, &info);
+    if (!f) {
+        DSD_FPRINTF(stderr, "FAIL: cannot write %s: %s\n", path, sf_strerror(NULL));
+        return 1;
+    }
+    static short frames[4800 * 3];
+    for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
+        frames[i] = (short)((i * 977U) % 20000U) - 10000;
+    }
+    const sf_count_t wrote = sf_writef_short(f, frames, 4800);
+    sf_close(f);
+    if (wrote != 4800) {
+        DSD_FPRINTF(stderr, "FAIL: short write to %s\n", path);
+        return 1;
+    }
+    if (!bw64) {
+        return 0;
+    }
+    static unsigned char bytes[4800 * 3 * 2 + 4096];
+    FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+    const size_t len = in ? fread(bytes, 1, sizeof bytes, in) : 0U;
+    if (in) {
+        fclose(in);
+    }
+    if (len < 12U || len == sizeof bytes || memcmp(bytes, "RF64", 4) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s is no RF64 file to mark BW64\n", path);
+        return 1;
+    }
+    DSD_MEMCPY(bytes, "BW64", 4);
+    FILE* out = dsd_fopen_private(path, "wb");
+    const int ok = out != NULL && fwrite(bytes, 1, len, out) == len;
+    if (out) {
+        fclose(out);
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: cannot mark %s BW64\n", path);
+        return 1;
+    }
+    return 0;
+}
+
+/* `-i <path>` at startup refuses the WAV and logs exactly "Error, <want>\n" (issue #947 B2, B3). */
+static int
+expect_startup_refusal(const char* label, const char* path, const char* want) {
+    dsd_opts* opts = alloc_opts();
+    dsd_state* state = alloc_state();
+    if (!opts || !state) {
+        free_opts(opts);
+        free(state);
+        return 1;
+    }
+    opts->wav_sample_rate = 48000;
+    opts->wav_decimator = 48000;
+    opts->wav_interpolator = 1;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", path);
+    g_error_line[0] = '\0';
+    int rc = expect_int_eq(label, openAudioInDevice(opts, state), -1);
+    char line[DSD_AUDIO_FILE_REFUSAL_SIZE + 64];
+    DSD_SNPRINTF(line, sizeof line, "Error, %s\n", want);
+    if (strcmp(g_error_line, line) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: %s: logged \"%s\"\n  want \"%s\"\n", label, g_error_line, line);
+        rc = 1;
+    }
+    rc |=
+        expect_true("the refused WAV holds no input", opts->audio_in_file == NULL && opts->audio_in_file_info == NULL);
+    closeAudioInDevice(opts);
+    free_opts(opts);
+    free(state);
+    return rc;
+}
+
+/*
+ * Issue #947 B2: `-i` of a WAV with more than one channel stopped with "couldn't open input file" and no reason. It now
+ * says how many channels the file has, and suggests a replay only when that replay's own reader takes the file: I/Q
+ * replay for a two-channel little-endian PCM or float WAV, IF replay as well when its rate carries the default 12 kHz
+ * IF and its samples are wider than 8 bits. A suggestion is the command as printed: a rate only TETRA's plan runs
+ * (100 MHz) gets none, as `--iq-replay` with no mode plans the default rate. A mu-law, RIFX or three-channel file, or
+ * any file in a build without radio support, gets the first sentence only.
+ */
+static int
+test_wav_refusals_say_why(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_wav_refusal") != 0) {
+        return 1;
+    }
+    int rc = 0;
+    rc |= write_test_wav("st48.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_test_wav("st24.wav", 2, 24000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_test_wav("st100M.wav", 2, 100000000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_test_wav("u8.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_U8, 0);
+    rc |= write_test_wav("ulaw.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_ULAW, 0);
+    rc |= write_test_wav("rifx.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16 | SF_ENDIAN_BIG, 0);
+    rc |= write_test_wav("three.wav", 3, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    if (rc != 0) {
+        (void)dsd_test_temp_cwd_leave(&cwd);
+        return rc;
+    }
+    dsd_neo_log_set_tap(note_error_line, NULL);
+#ifdef USE_RADIO
+    const char* iq48 = " As I/Q: --iq-replay 'st48.wav'.";
+    const char* if48 = " As a receiver's IF: --iq-replay 'st48.wav' --iq-replay-if.";
+    const char* iq24 = " As I/Q: --iq-replay 'st24.wav'.";
+    const char* iq_u8 = " As I/Q: --iq-replay 'u8.wav'.";
+#else
+    const char* iq48 = "";
+    const char* if48 = "";
+    const char* iq24 = "";
+    const char* iq_u8 = "";
+#endif
+    char want[1024];
+    DSD_SNPRINTF(want, sizeof want, "WAV 'st48.wav' has 2 channels: -i reads one-channel audio.%s%s", iq48, if48);
+    rc |= expect_startup_refusal("48 kHz stereo PCM", "st48.wav", want);
+    DSD_SNPRINTF(want, sizeof want, "WAV 'st24.wav' has 2 channels: -i reads one-channel audio.%s", iq24);
+    rc |= expect_startup_refusal("24 kHz stereo PCM: no IF band", "st24.wav", want);
+    DSD_SNPRINTF(want, sizeof want, "WAV 'u8.wav' has 2 channels: -i reads one-channel audio.%s", iq_u8);
+    rc |= expect_startup_refusal("unsigned 8-bit stereo: no IF", "u8.wav", want);
+    rc |= expect_startup_refusal("100 MHz stereo PCM: the plain command's plan refuses it", "st100M.wav",
+                                 "WAV 'st100M.wav' has 2 channels: -i reads one-channel audio.");
+    rc |= expect_startup_refusal("mu-law stereo", "ulaw.wav",
+                                 "WAV 'ulaw.wav' has 2 channels: -i reads one-channel audio.");
+    rc |=
+        expect_startup_refusal("RIFX stereo", "rifx.wav", "WAV 'rifx.wav' has 2 channels: -i reads one-channel audio.");
+    rc |= expect_startup_refusal("three channels", "three.wav",
+                                 "WAV 'three.wav' has 3 channels: -i reads one-channel audio.");
+
+    static const char* const files[] = {"st48.wav", "st24.wav",  "st100M.wav", "u8.wav",   "ulaw.wav",
+                                        "rifx.wav", "three.wav", "bw64m.wav",  "bw64s.wav"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        (void)remove(files[i]);
+    }
+    rc |= expect_int_eq("refusal temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
 /* A PCM rate commit moves input_rate_generation, and a commit of the same rate does not: the analog monitor block reads
    it to tell a block whose samples ran at two rates (issue #633). */
 static int
@@ -1004,6 +1159,7 @@ main(void) {
     rc |= test_mono_file_input_rejects_invalid_arguments();
     rc |= test_headerless_raw_input_defaults_nonpositive_rate_to_48000();
     rc |= test_stereo_wav_container_rejected_by_mono_input_open();
+    rc |= test_wav_refusals_say_why();
     rc |= test_input_rate_generation_moves_with_the_rate();
     rc |= test_reset_input_upsample_state_clears_staging_only();
     rc |= test_reset_pcm_input_state_clears_resampler_and_staging();

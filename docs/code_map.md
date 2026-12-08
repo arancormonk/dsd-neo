@@ -6815,6 +6815,12 @@ suite runs under this compiler.
     libcurl only), and the header smoke tests. A test-only forced curl version (`DSD_TILE_FETCH_TEST_CURL_VERSION_NUM`,
     `DSD_CURL_COMMON_TEST_CURL_VERSION_NUM`) only ever lowers the installed headers' version, and the tests pick their
     expectations from the same effective version, so every target builds on each supported libcurl (7.56 and up).
+  - WAV replay fit (`include/dsd-neo/runtime/wav_replay_fit.h`, `src/runtime/wav_replay_fit.c`, issue #947 B2):
+    `dsd_wav_replay_fit()` asks the replay's own open (`dsd_iq_replay_open_with()`, no data stream) whether a WAV would
+    replay as I/Q and, separately, as a receiver's IF at the default settings; both 0 without `USE_RADIO`. Core cannot
+    include IO, so `-i`'s refusal of a WAV of more than one channel (`dsd_audio_mono_file_refusal()`, logged at
+    startup, by the input switch and by a live config load) suggests each replay only when this says that replay takes
+    the file. Tests: `CORE_AUDIO_INPUT_RATE`, `CORE_AUDIO_INPUT_SWITCH`, `APP_COMMAND_QUEUE`.
   - Session input failure latch (`include/dsd-neo/runtime/input_failure.h`, `src/runtime/input_failure.c`): the last
     failure of the session's input, kind and native code (`dsd_input_failure_report()`; `dsd_input_failure_clear()`
     at the session's start and when an Airspy opens or an rtl_tcp server connects), which

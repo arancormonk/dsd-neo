@@ -177,7 +177,13 @@ switch_open_pcm_file(const char* path, int raw_rate_hz, int file_rate_hz, switch
     int active_hz = requested_hz;
     int container = 0;
     if (dsd_audio_open_mono_file_input(path, requested_hz, &out->file, &out->file_info, &active_hz, &container) != 0) {
-        LOG_ERROR("Input switch: couldn't open %s: %s\n", path, sf_strerror(NULL));
+        char* reason = (char*)malloc(DSD_AUDIO_FILE_REFUSAL_SIZE);
+        if (reason != NULL && dsd_audio_mono_file_refusal(path, reason, DSD_AUDIO_FILE_REFUSAL_SIZE)) {
+            LOG_ERROR("Input switch: %s\n", reason);
+        } else {
+            LOG_ERROR("Input switch: couldn't open %s: %s\n", path, sf_strerror(NULL));
+        }
+        free(reason);
         return -1;
     }
     if (container && active_hz != raw_rate_hz) {

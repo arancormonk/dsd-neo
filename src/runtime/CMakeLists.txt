@@ -7,6 +7,7 @@ target_sources(
         state_ext.c
         analog_channel.c
         input_dsp_rate.c
+        wav_replay_fit.c
         config.cpp
         config_user.cpp
         config_user_loader.cpp

@@ -82,6 +82,12 @@ for a serial that is a plain number), and asks again, saying what to enter, when
   another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
   cannot be opened by name.
 - WAV file: `-i file.wav` (48 kHz mono). For other rates (e.g., DSDPlus 96 kHz): add `-s 96000`.
+  `-i` reads one-channel audio: a WAV with more channels is refused, naming its channel count
+  (`WAV 'file.wav' has 2 channels: -i reads one-channel audio.`), at startup, in the input switch and in a live config
+  load. When `--iq-replay` would open the file as I/Q, the message adds `As I/Q: --iq-replay 'file.wav'.`, and when
+  `--iq-replay ... --iq-replay-if` would open it as a receiver's IF too (wider than 8 bits, at a rate that carries the
+  12 kHz IF), `As a receiver's IF: --iq-replay 'file.wav' --iq-replay-if.`. A mu-law, big-endian (RIFX) or
+  three-channel file, or any file in a build without radio support, gets the first sentence only.
   Persisted discriminator captures that were historically saved as headerless PCM16LE with a `.wav` suffix remain
   replayable at the configured rate. Remove that mislabeled-file fallback after those captures are migrated or their
   support window ends; explicitly raw stream and file inputs remain supported independently.

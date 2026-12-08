@@ -22,6 +22,7 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <sndfile.h>
 #include <stdint.h>
@@ -293,6 +294,50 @@ test_failed_open_changes_nothing(void) {
         rc |= expect_true("fifo created", 0);
     }
 #endif
+    return rc;
+}
+
+/* The last error line logged, as written. */
+static char g_error_line[DSD_AUDIO_FILE_REFUSAL_SIZE + 64];
+
+static void
+note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (level == LOG_LEVEL_ERROR && text) {
+        DSD_SNPRINTF(g_error_line, sizeof g_error_line, "%s", text);
+    }
+}
+
+/* Issue #947 B2: a switch to a stereo WAV is refused with the reason, and the input that runs stays: the switch said
+   only "couldn't open". The replay suggestions follow what the replay's reader takes (CORE_AUDIO_INPUT_RATE has every
+   case); none in a build without radio support. */
+static int
+test_a_stereo_wav_is_refused_with_the_reason(void) {
+    int rc = 0;
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.samplerate = 48000;
+    info.channels = 2;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+    SNDFILE* f = sf_open("st.wav", SFM_WRITE, &info);
+    static short frames[2 * 960];
+    rc |= expect_true("stereo wav written", f != NULL && sf_writef_short(f, frames, 960) == 960);
+    if (f) {
+        sf_close(f);
+    }
+    SNDFILE* const file = g_opts.audio_in_file;
+    g_error_line[0] = '\0';
+    rc |= expect_int_eq("a stereo wav is refused", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "st.wav"),
+                        DSD_AUDIO_INPUT_KEPT);
+    rc |= expect_true("the file stays for a stereo wav", g_opts.audio_in_file == file);
+#ifdef USE_RADIO
+    const char* want = "Input switch: WAV 'st.wav' has 2 channels: -i reads one-channel audio. As I/Q: --iq-replay "
+                       "'st.wav'. As a receiver's IF: --iq-replay 'st.wav' --iq-replay-if.\n";
+#else
+    const char* want = "Input switch: WAV 'st.wav' has 2 channels: -i reads one-channel audio.\n";
+#endif
+    rc |= expect_str_eq("the switch says why", g_error_line, want);
+    (void)remove("st.wav");
     return rc;
 }
 
@@ -627,6 +672,7 @@ main(void) {
         DSD_FPRINTF(stderr, "FAIL: dsd_socket_init\n");
         return 1;
     }
+    dsd_neo_log_set_tap(note_error_line, NULL);
     dsd_test_temp_cwd cwd;
     if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_input_switch") != 0) {
         DSD_FPRINTF(stderr, "FAIL: temp working directory\n");
@@ -643,6 +689,7 @@ main(void) {
 
     rc |= test_wav_switch_replaces_the_file_and_rescales_timing();
     rc |= test_failed_open_changes_nothing();
+    rc |= test_a_stereo_wav_is_refused_with_the_reason();
     rc |= test_leaving_a_header_rate_returns_to_the_raw_rate();
     rc |= test_a_staged_file_rate_outlives_a_wav_header();
     rc |= test_symbol_inputs();

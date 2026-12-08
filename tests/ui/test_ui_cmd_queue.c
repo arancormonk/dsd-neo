@@ -14287,6 +14287,16 @@ record_restart_log(const char* text) {
     }
 }
 
+/* The last "Config: WAV ..." error line, as written (issue #947 B2). */
+static char g_config_wav_log[1024];
+
+static void
+record_config_wav_log(dsd_neo_log_level_t level, const char* text) {
+    if (level == LOG_LEVEL_ERROR && text && strncmp(text, "Config: WAV ", 12) == 0) {
+        DSD_SNPRINTF(g_config_wav_log, sizeof g_config_wav_log, "%s", text);
+    }
+}
+
 /* The run's one log tap, installed first thing in main(): a tap is never replaced. It keeps the I/Q capture lines the
    RTL cases read and the rigctl peer warnings. */
 static void
@@ -14298,9 +14308,89 @@ record_test_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
 #endif
     record_rigctl_log(level, text);
     record_restart_log(text);
+    record_config_wav_log(level, text);
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
     record_stream_notes_log(text);
 #endif
+}
+
+/* Issue #947 B2: a config whose file input is a stereo WAV is not applied, and says why: the live config load said only
+   "failed to open file input". The file that runs plays on. The replay suggestions follow what the replay's reader
+   takes (CORE_AUDIO_INPUT_RATE has every case); none in a build without radio support. */
+static int
+test_config_stereo_wav_says_why(void) {
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static dsdneoUserConfig cfg;
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_stereo_wav") != 0) {
+        return expect_true("stereo wav temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
+    unsigned char st[44U + 32U];
+    DSD_MEMSET(st, 0, sizeof st);
+    DSD_MEMCPY(st, "RIFF", 4);
+    put_le32(st + 4, 36U + 32U);
+    DSD_MEMCPY(st + 8, "WAVEfmt ", 8);
+    put_le32(st + 16, 16U);
+    put_le16(st + 20, 1U);
+    put_le16(st + 22, 2U);
+    put_le32(st + 24, 48000U);
+    put_le32(st + 28, 48000U * 4U);
+    put_le16(st + 32, 4U);
+    put_le16(st + 34, 16U);
+    DSD_MEMCPY(st + 36, "data", 4);
+    put_le32(st + 40, 32U);
+    rc |= write_file_bytes("stereo.wav", st, sizeof st);
+    init_test_context(&opts, &state);
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+    rc |= expect_int("stereo config: wav drained", dsd_app_drain_cmds(&opts, &state), 1);
+
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "stereo.wav");
+    g_config_wav_log[0] = '\0';
+    rc |= expect_true("stereo config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("stereo config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("the wav plays on", opts.audio_in_dev, "voice.wav");
+#ifdef USE_RADIO
+    rc |= expect_str("the config says why", g_config_wav_log,
+                     "Config: WAV 'stereo.wav' has 2 channels: -i reads one-channel audio. As I/Q: --iq-replay "
+                     "'stereo.wav'. As a receiver's IF: --iq-replay 'stereo.wav' --iq-replay-if.\n");
+#else
+    rc |= expect_str("the config says why", g_config_wav_log,
+                     "Config: WAV 'stereo.wav' has 2 channels: -i reads one-channel audio.\n");
+#endif
+    /* The input it names did not open: the config is reported not applied (it said "applied"), and a loaded file's
+       autosave is not adopted, so the exit autosave never writes the running input into the file that named the
+       stereo WAV. */
+    rc |= expect_int("the stereo config is not applied", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_contains("the status line says so", state.ui_msg, "Config not applied: its input did not open");
+    dsd_app_config_load_payload* load = (dsd_app_config_load_payload*)calloc(1, sizeof *load);
+    rc |= expect_true("stereo load payload allocated", load != NULL);
+    if (load) {
+        DSD_MEMCPY(&load->config, &cfg, sizeof cfg);
+        load->autosave.autosave_enabled = 1;
+        DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "stereo.ini");
+        state.config_autosave_enabled = 1;
+        DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "%s", "session.ini");
+        rc |= expect_true("stereo load queued", dsd_app_command_load_config(load) > 0);
+        rc |= expect_int("stereo load drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("the stereo load is not applied", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_str("the load's wav plays on", opts.audio_in_dev, "voice.wav");
+        rc |= expect_str("the autosave target stays", state.config_autosave_path, "session.ini");
+        rc |= expect_contains("the load says it did not apply", state.ui_msg,
+                              "Config not applied: its input did not open");
+        free(load);
+    }
+    closeAudioInDevice(&opts);
+    freeState(&state);
+    (void)remove("voice.wav");
+    (void)remove("stereo.wav");
+    rc |= expect_int("stereo wav temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
 }
 
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
@@ -34856,6 +34946,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_decode_mode_switch_withdraws_p25_proof();
     rc |= test_modulation_change_withdraws_p25_proof();
     rc |= test_failed_config_reopen_stages_no_file_rate();
+    rc |= test_config_stereo_wav_says_why();
     rc |= test_config_without_decode_keeps_file_timing();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_apply_pulse_device_is_a_new_stream();
