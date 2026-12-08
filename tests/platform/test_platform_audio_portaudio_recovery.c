@@ -55,6 +55,8 @@ typedef struct {
 /* The devices PortAudio lists: an output at index 0, and those a case adds after it. */
 static PaDeviceInfo g_devices[4] = {{2, "fake output", 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0}};
 static int g_device_count = 1;
+/* The device the last open asked for as its input (paNoDevice: an output open). */
+static PaDeviceIndex g_opened_input = paNoDevice;
 
 static atomic_int g_in_lifecycle; /* threads inside an open/start/stop/abort/close right now */
 static atomic_int g_lifecycle_overlap;
@@ -179,6 +181,9 @@ static uint64_t g_discard_now_ns = 1000000000000ULL;
 static uint64_t g_available_late_ns;
 static signed long g_available_late_frames;
 static unsigned int g_available_real_delay_ms;
+/* The g_available_overflow_at-th availability query from then on (0: never) answers paInputOverflowed, once, as some
+   host APIs report an overrun there rather than at the read (issue #947). */
+static int g_available_overflow_at;
 /* Right after the next availability query answers, the device holds only this many frames (-1: no change), once: what
    it reported is no longer all there, and a blocking read of it would wait for new capture. A read that asks for more
    than the device holds is counted. */
@@ -217,7 +222,7 @@ PaError
 Pa_OpenStream(PaStream** stream, const PaStreamParameters* inputParameters, const PaStreamParameters* outputParameters,
               double sampleRate, unsigned long framesPerBuffer, PaStreamFlags streamFlags,
               PaStreamCallback* streamCallback, void* userData) {
-    (void)inputParameters;
+    g_opened_input = inputParameters != NULL ? inputParameters->device : paNoDevice;
     (void)outputParameters;
     (void)sampleRate;
     (void)framesPerBuffer;
@@ -325,6 +330,12 @@ signed long
 Pa_GetStreamReadAvailable(PaStream* stream) {
     (void)stream;
     g_available_calls++;
+    if (g_available_overflow_at > 0) {
+        g_available_overflow_at--;
+        if (g_available_overflow_at == 0) {
+            return (signed long)paInputOverflowed;
+        }
+    }
     if (g_available_real_delay_ms > 0U) {
         usleep((useconds_t)g_available_real_delay_ms * 1000U);
         g_available_real_delay_ms = 0U;
@@ -535,7 +546,7 @@ discard_counted(dsd_audio_stream* in, uint64_t marked_ns, signed long available)
 static void
 test_input_discard_reads_what_is_available(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 600;
@@ -563,7 +574,7 @@ test_input_discard_reads_what_is_available(void) {
 static void
 test_input_discard_keeps_what_was_captured_before_its_snapshot(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 240;
@@ -590,7 +601,7 @@ test_input_discard_keeps_what_was_captured_before_its_snapshot(void) {
 static void
 input_discard_stops_at_an_overrun(unsigned int real_delay_ms) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_available_real_delay_ms = real_delay_ms;
@@ -660,7 +671,7 @@ test_input_discard_stops_at_an_overrun(void) {
 static void
 test_input_discard_without_memory_loses_no_new_audio(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 48000;
@@ -699,7 +710,7 @@ test_input_discard_without_memory_loses_no_new_audio(void) {
 static void
 test_input_discard_never_reads_past_what_is_held(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 1000;
@@ -722,7 +733,7 @@ test_input_discard_never_reads_past_what_is_held(void) {
 static void
 test_input_discard_is_bounded(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     g_read_available = 200000;
@@ -753,7 +764,7 @@ test_input_discard_is_bounded(void) {
 static void
 test_held_reads_count_availability_once_per_run(void) {
     g_default_input = 0;
-    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0};
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
     dsd_audio_stream* in = dsd_audio_open_input(&params);
     assert(in != NULL);
     int16_t frame = 0;
@@ -829,6 +840,149 @@ test_enumeration_never_cuts_a_name(void) {
     g_device_count = 1;
 }
 
+/* Issue #947: an input reports each read PortAudio answered with paInputOverflowed (it threw input away since the read
+   before) in its loss count, from a blocking read, a held read and a discard alike; a clean read adds nothing. An
+   output stream has no count. */
+static void
+test_input_counts_overflows(void) {
+    g_default_input = 0;
+    const dsd_audio_params params = {48000, 1, 16, NULL, "test", 0, 0};
+    dsd_audio_stream* in = dsd_audio_open_input(&params);
+    assert(in != NULL);
+    uint64_t n = 99U;
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 0U);
+    int16_t frames[64];
+    g_read_available = 64;
+    g_overrun_available = 64;
+    g_overrun_at_read = 1;
+    assert(dsd_audio_read(in, frames, 16) == 16);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 1U);
+    assert(dsd_audio_read(in, frames, 16) == 16);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 1U);
+    g_read_available = 64;
+    g_overrun_available = 64;
+    g_overrun_at_read = 1;
+    assert(dsd_audio_read_held(in, frames, 16, 0) == 16);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 2U);
+    g_read_available = 600;
+    g_overrun_available = 600;
+    g_overrun_at_read = 1;
+    (void)discard_at(in, g_discard_now_ns);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 3U);
+
+    /* A second input beside it starts at 0 and keeps its own count: an overflow on one leaves the other as it was,
+       and the first is not reset. */
+    dsd_audio_stream* other = dsd_audio_open_input(&params);
+    assert(other != NULL);
+    assert(dsd_audio_input_loss_count(other, &n) == 0 && n == 0U);
+    g_read_available = 64;
+    g_overrun_available = 64;
+    g_overrun_at_read = 1;
+    assert(dsd_audio_read(other, frames, 16) == 16);
+    assert(dsd_audio_input_loss_count(other, &n) == 0 && n == 1U);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 3U);
+    assert(dsd_audio_read(in, frames, 16) == 16);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 3U);
+    assert(dsd_audio_input_loss_count(other, &n) == 0 && n == 1U);
+    dsd_audio_close(other);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 3U);
+
+    /* An availability query that reports the overrun counts it too, and its call still fails: a held read's, a
+       discard's first, and the query before a discard's read. A discard of all first empties what the overrun above
+       left in the carry, so the held read goes to the device. */
+    g_read_available = 0;
+    assert(discard_at(in, g_discard_now_ns) >= 0);
+    g_read_available = 64;
+    g_available_overflow_at = 1;
+    assert(dsd_audio_read_held(in, frames, 16, 0) == -1);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 4U);
+    g_available_overflow_at = 1;
+    assert(discard_at(in, g_discard_now_ns) < 0);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 5U);
+    g_read_available = 600;
+    g_available_overflow_at = 2;
+    assert(discard_at(in, g_discard_now_ns) < 0);
+    assert(dsd_audio_input_loss_count(in, &n) == 0 && n == 6U && g_available_overflow_at == 0);
+    g_read_available = 0;
+    dsd_audio_close(in);
+    g_default_input = paNoDevice;
+
+    assert(dsd_audio_input_loss_count(NULL, &n) == -1 && n == 0U);
+}
+
+/* Issue #947: an input opened for exactly its device takes the device by its whole name, never another whose name
+   contains it: with "Receiver" gone and "Receiver Monitor" present the open fails, where the lookup without it lands
+   on the monitor. With "Receiver" back, it opens that one. */
+static void
+test_exact_device_never_lands_on_another(void) {
+    const PaDeviceInfo input = {2, "Receiver Monitor", 0, 2, 0, 0.01, 0.01, 0.1, 0.1, 48000.0};
+    g_devices[1] = input;
+    g_device_count = 2;
+    dsd_audio_params params = {48000, 2, 16, "Receiver", "test", 0, 1};
+    assert(dsd_audio_open_input(&params) == NULL);
+    params.exact_device = 0;
+    dsd_audio_stream* in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_opened_input == 1);
+    dsd_audio_close(in);
+
+    g_devices[2] = input;
+    g_devices[2].name = "Receiver";
+    g_device_count = 3;
+    params.exact_device = 1;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_opened_input == 2);
+    dsd_audio_close(in);
+
+    /* Two inputs of one name (two receivers of one model): the name tells neither apart, and the order PortAudio lists
+       them in is no identity, so an exact open takes neither. An ordinary open still takes the first. An output of the
+       name beside one input leaves it unambiguous. */
+    g_devices[3] = g_devices[2];
+    g_device_count = 4;
+    g_opened_input = paNoDevice;
+    assert(dsd_audio_open_input(&params) == NULL && g_opened_input == paNoDevice);
+    assert(strcmp(dsd_audio_get_error(), "More than one input device has that name") == 0);
+    params.exact_device = 0;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_opened_input == 2);
+    dsd_audio_close(in);
+    g_devices[3].maxInputChannels = 0;
+    g_devices[3].maxOutputChannels = 2;
+    params.exact_device = 1;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_opened_input == 2);
+    dsd_audio_close(in);
+    g_device_count = 1;
+}
+
+/* Issue #947: an exact open with no name, or an empty one, takes the default input PortAudio reports, here not the
+   first device it lists (index 2, past an output and another input), and never another. With no default input
+   (paNoDevice) it fails before it opens anything. */
+static void
+test_exact_device_without_a_name_opens_the_default(void) {
+    const PaDeviceInfo input = {2, "Receiver", 0, 2, 0, 0.01, 0.01, 0.1, 0.1, 48000.0};
+    g_devices[1] = input;
+    g_devices[2] = input;
+    g_devices[2].name = "Other Receiver";
+    g_device_count = 3;
+    g_default_input = 2;
+    dsd_audio_params params = {48000, 2, 16, NULL, "test", 0, 1};
+    for (int empty = 0; empty < 2; empty++) {
+        params.device = empty ? "" : NULL;
+        g_opened_input = paNoDevice;
+        dsd_audio_stream* in = dsd_audio_open_input(&params);
+        assert(in != NULL && g_opened_input == 2);
+        dsd_audio_close(in);
+    }
+
+    g_default_input = paNoDevice;
+    g_opened_input = paNoDevice;
+    const int opens = atomic_load(&g_opens);
+    assert(dsd_audio_open_input(&params) == NULL);
+    assert(atomic_load(&g_opens) == opens && g_opened_input == paNoDevice);
+    assert(strcmp(dsd_audio_get_error(), "No suitable input device found") == 0);
+    g_device_count = 1;
+}
+
 int
 main(void) {
     assert(dsd_audio_init() == 0);
@@ -842,6 +996,9 @@ main(void) {
     test_input_discard_is_bounded();
     test_held_reads_count_availability_once_per_run();
     test_enumeration_never_cuts_a_name();
+    test_input_counts_overflows();
+    test_exact_device_never_lands_on_another();
+    test_exact_device_without_a_name_opens_the_default();
     dsd_audio_cleanup();
     printf("PLATFORM_AUDIO_PORTAUDIO_RECOVERY: OK\n");
     return 0;

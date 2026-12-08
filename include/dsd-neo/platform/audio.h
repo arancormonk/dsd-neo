@@ -50,6 +50,32 @@ typedef struct dsd_audio_params {
     const char* device;   /* Device name/identifier, or NULL for default */
     const char* app_name; /* Application name for audio server (optional) */
     int async_output;     /* nonzero enables low-latency async output with overrun drops */
+    /* Input only (issue #947): nonzero opens exactly the device named, or with none named the system default input as
+       it is at the open, and never another. For an input that reopens its device itself, such as a fixed live input.
+       Every output open, on every backend, ignores it.
+       - PulseAudio pins the stream to that source (PA_STREAM_DONT_MOVE), so it fails rather than move when the source
+         goes. Once the stream is ready the open checks it records the source it was connected to (the name given, or
+         the default's), since a session policy can route a stream to another as it connects with no move reported:
+         another source fails the open (PA_ERR_KILLED), and so does a source the stream cannot name (the server's
+         error, PA_ERR_NOTSUPPORTED when it gives none). A source given by index or by a special name such as
+         "@DEFAULT_SOURCE@" reports its own name, and fails. A pinned stream the server moves anyway fails too: a move
+         while the open waits fails the open (PA_ERR_KILLED), one back to the source asked for included, and after
+         the open every read errs from then on, one of no frames included, before any audio an input discard kept is
+         returned. Its source latency is not sized to the stream's fragment. The open connects without autospawn, so
+         libpulse starts no daemon itself; a server socket the service manager listens on can still start one when
+         the open connects, and the open waits for it within its 5 s bound. That bound covers the waits after the
+         context is created and libpulse's connect call returns (dsd_audio_open_input()).
+       - PortAudio matches the whole name, never a part of one (without it, a name no device has opens the first device
+         whose name contains it), and refuses a name two or more input devices share. It matches in the device list
+         PortAudio built when it initialized: a host API that renumbers its devices after a hotplug can hand that name
+         to another device. With no name it opens the default input PortAudio reports, which some host APIs fix when
+         PortAudio initializes: a change of the system default after that is not seen. A name that is a routing
+         alias rather than a device, such as ALSA's "default", "pulse" or "sysdefault", or Windows MME's sound
+         mapper, can itself send the audio to another device (the sound server moves the recording, the system
+         default changes): the open is only as exact as the alias, and nothing reports that change.
+       - AAudio (which follows the route Android chooses) and the null backend cannot honour it: an input open asking
+         for it fails there. The null backend also refuses an input of any device name but its one device's, "null". */
+    int exact_device;
 } dsd_audio_params;
 
 /** Android output device ID while an AAudio output is open; 0 while idle,
@@ -95,6 +121,14 @@ int dsd_audio_list_devices(void);
 /**
  * @brief Open an audio input stream.
  *
+ * PulseAudio waits at most 5 s for the server to connect the stream, then fails (a stalled server never holds the
+ * caller). The 5 s are a mainloop deadline: they bound the waits after libpulse created its context and its connect
+ * call returned, while its mainloop can dispatch events. libpulse can block outside them: before that (creating the
+ * context, it may ask the X11 display for client settings), or inside the mainloop (reading an authentication
+ * cookie), where the timer cannot fire. An ordinary
+ * open connects with autospawn, as pa_simple_new() does, and a daemon libpulse starts and waits for inside the connect
+ * call is outside them too; an exact-device open connects without autospawn (dsd_audio_params::exact_device).
+ *
  * @param params    Stream parameters.
  * @return Stream handle, or NULL on failure.
  */
@@ -139,6 +173,32 @@ int dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames);
  * @return Frames read (0 when the stream holds none), or negative on error.
  */
 int dsd_audio_read_held(dsd_audio_stream* stream, int16_t* buffer, size_t frames, int recover);
+
+/**
+ * @brief The audio an input stream lost or skipped since it opened (issue #947), for a reader that must not splice
+ * audio across a gap: a count that grows by one at each loss the backend reports, never reset while the stream is open.
+ *
+ * Per backend:
+ * - PulseAudio: a hole in the record stream, which the reads skip (audio missing at the read index; the stream does
+ *   not say why); a suspend of the source the stream records; a move of the stream to another source (an unpinned
+ *   stream moves; a pinned one, dsd_audio_params::exact_device, that the server moves anyway also fails).
+ * - PortAudio: each read, or query of what the stream holds, that reports paInputOverflowed (PortAudio threw input
+ *   away since the read before), a discard's included; a query that reports it still fails its call. The report can
+ *   come one read late: PortAudio 19.7's ALSA host API checks for an overflow as a read begins, so one met while that
+ *   read fills its buffer is reported by the next, and the read that held the gap returned without a report.
+ * - The null backend loses nothing (its input is paced silence): always 0.
+ * - AAudio does not report: the call fails.
+ * A loss that no backend reports cannot be seen here, and a change shows only that a loss came before the call, not
+ * that the reads before the last were continuous. A reader keeps the last count it accepted, and treats any change as a
+ * gap at an unknown place in what it read since: it drops that and reopens the device, which also drops what the
+ * backend still holds. Audio a reader already passed on before the count changed (PortAudio's late report) cannot be
+ * taken back. Call it from the thread that reads the stream (PortAudio's count belongs to it).
+ *
+ * @param stream Input stream handle.
+ * @param out    Receives the count (0 on error).
+ * @return 0, or -1 for a NULL or output stream, or a backend that does not report losses.
+ */
+int dsd_audio_input_loss_count(const dsd_audio_stream* stream, uint64_t* out);
 
 /**
  * @brief Drop the input samples the stream holds now, unread, but for those captured since @p marked_ns (issue #834: a

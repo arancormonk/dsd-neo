@@ -1925,6 +1925,30 @@ test_api_guards(void) {
     assert(dsd_audio_read(stream, buffer, 2) == -1);
     assert(strcmp(dsd_audio_get_error(), "Cannot read from output stream") == 0);
     dsd_audio_close(stream);
+
+    /* Issue #947: AAudio reports no per-stream loss count (it reopens a disconnected input behind the handle). */
+    reset_fakes();
+    g.device_rate = 8000;
+    g.device_channels = 1;
+    dsd_audio_params input_params = valid_params(8000, 1);
+    stream = dsd_audio_open_input(&input_params);
+    assert(stream != NULL);
+    uint64_t losses = 7U;
+    assert(dsd_audio_input_loss_count(stream, &losses) == -1 && losses == 0U);
+    dsd_audio_close(stream);
+
+    /* Issue #947: AAudio follows the route Android chooses, so an exact-device input is refused. exact_device is input
+       only: an output open ignores it, as on every backend. */
+    reset_fakes();
+    input_params.exact_device = 1;
+    assert(dsd_audio_open_input(&input_params) == NULL);
+    assert(strcmp(dsd_audio_get_error(), "AAudio cannot open an exact device") == 0);
+    reset_fakes();
+    dsd_audio_params exact_output = valid_params(8000, 2);
+    exact_output.exact_device = 1;
+    stream = dsd_audio_open_output(&exact_output);
+    assert(stream != NULL);
+    dsd_audio_close(stream);
 }
 
 /* Issue #834: the frames a device discard keeps are the time since the mark at the stream's rate, saturated only at the
