@@ -129,6 +129,8 @@ enum LogKind : int {
     kLogBindRefused,
     kLogNoPlan,
     kLogAboveCeiling,
+    kLogCaptureRefused,
+    kLogTuneIgnored,
     kLogKinds,
 };
 
@@ -142,6 +144,8 @@ const char* const kLogTexts[kLogKinds] = {
     "I/Q stream: cannot receive on",
     "I/Q stream: cannot run at the 144000 Hz DSP rate TETRA needs",
     "the stream's rate (3200001 Hz) is above 3200000 Hz; send one channel (the sending program's VFO mode)",
+    "--iq-capture: an I/Q stream cannot be recorded here; record it in the sending program instead.\n",
+    "NOTICE: Retune ignored on the I/Q stream: the sending program picks the channel.\n",
 };
 
 std::atomic<int> g_log_counts[kLogKinds];
@@ -162,7 +166,9 @@ dsd_neo_log_write(dsd_neo_log_level_t level, const char* format, ...) {
     (void)DSD_VSNPRINTF(text, sizeof text, format, ap);
     va_end(ap);
     for (int k = 0; k < kLogKinds; k++) {
-        if (strstr(text, kLogTexts[k]) != nullptr) {
+        /* The fixed live stream's lines (issue #947) count only as the whole line. */
+        const bool whole = k >= kLogCaptureRefused;
+        if (whole ? strcmp(text, kLogTexts[k]) == 0 : strstr(text, kLogTexts[k]) != nullptr) {
             g_log_counts[k].fetch_add(1);
         }
     }
@@ -1758,6 +1764,40 @@ test_stops_are_prompt(void) {
     }
 }
 
+/* fixed_stream_refusals_keep_the_iq_stream_wording (issue #947): the radio layer's refusals of a fixed live stream, an
+ * --iq-capture at its start and a tune while it runs, plain or tagged with a request ID, name it through its words; for
+ * the I/Q stream each is the whole line it printed before, and each tune fails. Runs before
+ * setters_refuse_and_tune_fails, which tunes too: the tune notice is said at most once a second, so the tagged tune
+ * waits out that second. */
+void
+test_fixed_stream_refusals_keep_the_iq_stream_wording(void) {
+    int port = 0;
+    (void)dsd_socket_close(open_listener(1, &port));
+    auto opts = std::make_unique<dsd_opts>();
+    DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtl_dsp_bw_khz = 48;
+    opts->frame_dmr = 1;
+    opts->iq_capture_requested = 1;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", tcp_spec(port, kRate, "cs16", 0U).c_str());
+    RtlSdrContext* ctx = nullptr;
+    const int refused_before = log_count(kLogCaptureRefused);
+    assert(rtl_stream_create(opts.get(), &ctx) == 0);
+    assert(rtl_stream_start(ctx) != 0);
+    (void)rtl_stream_destroy(ctx);
+    assert(log_count(kLogCaptureRefused) == refused_before + 1);
+
+    tcp_rig t;
+    tcp_open(t, kRate, 162475000U, 1);
+    const int ignored_before = log_count(kLogTuneIgnored);
+    assert(rtl_stream_tune(t.s.ctx, 851012500U) == RTL_STREAM_TUNE_FAILED);
+    assert(log_count(kLogTuneIgnored) == ignored_before + 1);
+    dsd_sleep_ms(1100U);
+    assert(rtl_stream_tune_tagged(t.s.ctx, 851012500U, 42U) == RTL_STREAM_TUNE_FAILED);
+    assert(log_count(kLogTuneIgnored) == ignored_before + 2);
+    tcp_close(t);
+}
+
 /* setters_refuse_and_tune_fails: every tuner setter refuses the stream (DSD_ERR_NOT_SUPPORTED), an unchanged value
  * (its own rate and centre, PPM 0) too; the getters report the stream; a tune fails rather than defers. The samples are
  * centred (no Fs/4 rotation), and the clip level is the format's. */
@@ -1975,6 +2015,7 @@ const named_test kTests[] = {
     {"tcp_stall_resume_runs_the_boundary", test_tcp_stall_resume_runs_the_boundary},
     {"udp_silence_and_relock_run_the_boundary", test_udp_silence_and_relock_run_the_boundary},
     {"stops_are_prompt", test_stops_are_prompt},
+    {"fixed_stream_refusals_keep_the_iq_stream_wording", test_fixed_stream_refusals_keep_the_iq_stream_wording},
     {"setters_refuse_and_tune_fails", test_setters_refuse_and_tune_fails},
     {"gap_reasons_reset_as_stream_gaps", test_gap_reasons_reset_as_stream_gaps},
     {"fp_mode_applied_on_the_reader", test_fp_mode_applied_on_the_reader},

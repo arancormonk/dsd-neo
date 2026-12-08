@@ -15856,6 +15856,9 @@ test_stream_bandwidth_change_replans(void) {
     rc |=
         expect_true("stream bw start fails: the request goes back", opts.rtl_dsp_bw_khz == 48 && state.rtl_ctx != NULL);
     rc |= expect_toast("stream bw start fails: toast", &state, "the I/Q stream did not start at the new rate");
+    /* The whole toast, as before it was written through the fixed live stream's words (issue #947). */
+    rc |= expect_str("stream bw start fails: whole toast", state.ui_msg,
+                     "Refused: the I/Q stream did not start at the new rate (see log)");
     rc |= expect_int("stream bw start fails: failed", dsd_app_command_test_last_failed(), 1);
     freeState(&state);
 
@@ -16393,6 +16396,82 @@ test_stream_config_apply_under_a_scan(void) {
         state.trunk_scan_target_count = 0U;
         freeState(&state);
     }
+    return rc;
+}
+
+/* Whether @p log holds @p line (ending in a newline) as one whole line of its own; says what it holds when not. */
+static int
+expect_line(const char* tag, const char* log, const char* line) {
+    const size_t len = strlen(line);
+    for (const char* at = strstr(log, line); at != NULL; at = strstr(at + 1, line)) {
+        if ((at == log || at[-1] == '\n') && len > 0U && line[len - 1U] == '\n') {
+            return 0;
+        }
+    }
+    DSD_FPRINTF(stderr, "%s: no line \"%s\" in:\n%s\n", tag, line, log);
+    return 1;
+}
+
+/*
+ * Issue #947: the log lines of a fixed live stream's re-plan and of a config refused under a scan name it through its
+ * words (dsd_fixed_stream_words_of()); for the I/Q stream each is the whole line it printed before.
+ */
+static int
+test_fixed_stream_logs_keep_the_iq_stream_wording(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    char* log = (char*)calloc(1, 16384U);
+    if (!opts || !state || !cfg || !log) {
+        free(opts);
+        free(state);
+        free(cfg);
+        free(log);
+        return 1;
+    }
+    static void* fake_ctx[2];
+    dsd_test_capture_stderr cap;
+    int rc = 0;
+
+    init_stream_replan_context(opts, state, fake_ctx, k_stream_240k, 48, 48000);
+    rc |= expect_int("fixed stream replan log: capture", dsd_test_capture_stderr_begin(&cap, "fixed-stream-log"), 0);
+    rc |= submit_and_drain_i32(opts, state, DSD_APP_CMD_RTL_SET_BW, 24, "fixed stream replan log");
+    (void)dsd_test_capture_stderr_end(&cap);
+    (void)dsd_test_capture_stderr_read(&cap, log, 16384U);
+    rc |= expect_line("fixed stream replan log", log,
+                      "I/Q stream: re-planning the rate chain for a 24 kHz DSP bandwidth; the stream reconnects.\n");
+    freeState(state);
+
+    init_stream_replan_context(opts, state, fake_ctx, "iqtcp:127.0.0.1:1234:49152000:cs16", 48, 48000);
+    rc |= expect_int("fixed stream refused log: capture", dsd_test_capture_stderr_begin(&cap, "fixed-stream-log"), 0);
+    rc |= submit_and_drain_i32(opts, state, DSD_APP_CMD_RTL_SET_BW, 24, "fixed stream refused log");
+    (void)dsd_test_capture_stderr_end(&cap);
+    (void)dsd_test_capture_stderr_read(&cap, log, 16384U);
+    rc |= expect_line("fixed stream refused log", log,
+                      "I/Q stream: a 24 kHz DSP bandwidth needs a rate chain this stream cannot run: the stream's rate "
+                      "(49152000 Hz) is above 3200000 Hz; send one channel (the sending program's VFO mode). The "
+                      "stream keeps its rate.\n");
+    freeState(state);
+
+    init_stream_replan_context(opts, state, fake_ctx, "rtl:0:851.375M:20:0:48", 48, 48000);
+    state->lcn_freq_count = 2;
+    state->trunk_lcn_freq[0] = 857000000L;
+    state->trunk_lcn_freq[1] = 858000000L;
+    opts->scanner_mode = 1;
+    stream_input_config(cfg, "240k", "cs16");
+    rc |= expect_int("fixed stream scan log: capture", dsd_test_capture_stderr_begin(&cap, "fixed-stream-log"), 0);
+    rc |= submit_config(opts, state, cfg, "fixed stream scan log");
+    (void)dsd_test_capture_stderr_end(&cap);
+    (void)dsd_test_capture_stderr_read(&cap, log, 16384U);
+    rc |= expect_line("fixed stream scan log", log,
+                      "Config not applied: an I/Q stream input cannot run a scan; stop the scan first.\n");
+    opts->scanner_mode = 0;
+    freeState(state);
+    reset_rx_family_wrap();
+    free(log);
+    free(cfg);
+    free(state);
+    free(opts);
     return rc;
 }
 
@@ -34516,6 +34595,7 @@ cmd_queue_behaviour_cases(void) {
 #endif
     rc |= test_stream_next_start_rules();
     rc |= test_stream_config_apply_under_a_scan();
+    rc |= test_fixed_stream_logs_keep_the_iq_stream_wording();
     rc |= test_replay_config_apply_keeps_the_saved_input();
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();

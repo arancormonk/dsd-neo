@@ -13171,6 +13171,10 @@ test_nfm_bandwidth_warns_on_pcm_input(void) {
         {"rtl:0:851.375M", 0},
         {"rtltcp:127.0.0.1:1234", 0},
         {"soapy", 0},
+#ifdef USE_RADIO
+        /* Issue #947: a fixed live stream is a radio input (dsd_opts_audio_in_dev_is_fixed_stream_spec()). */
+        {"iqtcp:127.0.0.1:1234:240k:cs16", 0},
+#endif
     };
 
     static const char* const expected_warning = "--nfm-bandwidth-hz has no effect on PCM input";
@@ -14293,6 +14297,188 @@ test_bootstrap_refuses_config_tuning_on_iq_stream(void) {
     }
     return rc;
 }
+
+/* Whether @p text holds @p line (ending in a newline) as one whole line of its own. */
+static int
+text_has_line(const char* text, const char* line) {
+    const size_t len = strlen(line);
+    for (const char* at = strstr(text, line); at != NULL; at = strstr(at + 1, line)) {
+        if ((at == text || at[-1] == '\n') && len > 0U && line[len - 1U] == '\n') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Issue #947: the command line's and the startup's refusals beside a fixed live stream are now written through its
+   words (dsd_fixed_stream_words_of()); for the I/Q stream each is the whole line it printed before, byte for byte. */
+static int
+test_fixed_stream_refusals_keep_the_iq_stream_wording(void) {
+    static const char k_udp[] = "iqudp:127.0.0.1:7356:240k:cs16";
+
+    static const struct {
+        const char* args[4];
+        const char* line;
+    } rows[] = {
+        {{"-i", k_udp, "-Y", NULL},
+         "-Y: an I/Q stream cannot retune; it decodes only the channel the sending program streams.\n"},
+        {{"-i", k_udp, "--rtltcp-autotune", NULL},
+         "--rtltcp-autotune: an I/Q stream has no tuner controls; adjust the radio in the sending program.\n"},
+        {{"-i", k_udp, "--iq-capture", "stream.iq"},
+         "--iq-capture: an I/Q stream cannot be recorded here; record it in the sending program instead (an SDR++ "
+         "baseband WAV plays back with --iq-replay).\n"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        char storage[5][128];
+        char* argv[6] = {NULL};
+        int argc = 0;
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+        argv[argc] = storage[argc];
+        argc++;
+        for (size_t a = 0; a < 4 && rows[i].args[a] != NULL; a++) {
+            DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", rows[i].args[a]);
+            argv[argc] = storage[argc];
+            argc++;
+        }
+        int argc_effective = 0;
+        int exit_rc = 0;
+        char err[4096] = "";
+        const int parsed =
+            parse_args_capture_stderr(argc, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
+        if (parsed != DSD_PARSE_ERROR || exit_rc != 1 || !text_has_line(err, rows[i].line)) {
+            DSD_FPRINTF(stderr, "FAIL: fixed stream CLI wording %zu: rc=%d exit=%d stderr:\n%s\n", i, parsed, exit_rc,
+                        err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+
+    static const char k_stream[] = "[input]\n"
+                                   "source = \"iqtcp\"\n"
+                                   "iq_host = \"127.0.0.1\"\n"
+                                   "iq_port = 1234\n"
+                                   "iq_rate = \"240k\"\n"
+                                   "iq_format = \"cs16\"\n"
+                                   "\n"
+                                   "[trunking]\n"
+                                   "scanner = true\n";
+    static const char* const k_alone[] = {"{ini}"};
+    static const char k_want[] = "[trunking] scanner: an I/Q stream cannot retune; it decodes only the channel the "
+                                 "sending program streams. Turn [trunking] scanner off in the config file, or start "
+                                 "without that file (no --config, no .ini file argument, and DSD_NEO_CONFIG unset).\n";
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    int exit_rc = -1;
+    char err[4096] = "";
+    const int boot = bootstrap_with_ini(k_stream, k_alone, 1, &exit_rc, err, sizeof err, opts, state);
+    if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || !text_has_line(err, k_want)) {
+        DSD_FPRINTF(stderr, "FAIL: fixed stream bootstrap wording: boot=%d exit=%d stderr:\n%s\n", boot, exit_rc, err);
+        rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/* Parse "dsd-neo" with @p args (NULL-terminated, at most 6), after setting the input and its file rate the way a loaded
+   config stages them (@p staged_dev with @p staged_rate_hz; NULL for none); the symbol timing it leaves in @p sps and
+   @p center. Returns the parse result. */
+static int
+parse_timing_after_staged_rate(const char* const* args, const char* staged_dev, int staged_rate_hz, int* sps,
+                               int* center) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return -1;
+    }
+    initOpts(opts);
+    initState(state);
+    if (staged_dev != NULL) {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", staged_dev);
+        dsd_opts_apply_input_sample_rate(opts, staged_rate_hz);
+        opts->staged_file_sample_rate = staged_rate_hz;
+    }
+    char storage[7][128];
+    char* argv[8] = {NULL};
+    int argc = 0;
+    DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", "dsd-neo");
+    argv[argc] = storage[argc];
+    argc++;
+    for (size_t a = 0; a < 6 && args[a] != NULL; a++) {
+        DSD_SNPRINTF(storage[argc], sizeof storage[argc], "%s", args[a]);
+        argv[argc] = storage[argc];
+        argc++;
+    }
+    int argc_effective = 0;
+    int exit_rc = 0;
+    char err[8192] = "";
+    const int rc = parse_args_capture_stderr(argc, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
+    *sps = state->samplesPerSymbol;
+    *center = state->symbolCenter;
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/* Issue #947 (D5, scheme recognition): a fixed live stream is a radio input, whose decoders time from the demodulator's
+   rate, so a timing preset on one never follows a PCM file rate: a staged config file rate (96 kHz) the -i keeps does
+   not rescale DMR's timing, which stays what the same stream and preset give at no file rate. */
+static int
+test_fixed_stream_timing_ignores_the_file_rate(void) {
+    static const char k_tcp[] = "iqtcp:127.0.0.1:1234:240k:cs16";
+    static const char* const k_plain[] = {"-i", k_tcp, "-fs", NULL};
+    int rc = 0;
+    int want_sps = 0;
+    int want_center = 0;
+    if (parse_timing_after_staged_rate(k_plain, NULL, 0, &want_sps, &want_center) != DSD_PARSE_CONTINUE) {
+        DSD_FPRINTF(stderr, "FAIL: fixed stream timing: the plain stream did not parse\n");
+        return 1;
+    }
+    int sps = 0;
+    int center = 0;
+    const int staged = parse_timing_after_staged_rate(k_plain, k_tcp, 96000, &sps, &center);
+    if (staged != DSD_PARSE_CONTINUE || sps != want_sps || center != want_center) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: fixed stream timing with a staged 96 kHz file rate: rc=%d sps=%d center=%d (want %d %d)\n",
+                    staged, sps, center, want_sps, want_center);
+        rc = 1;
+    }
+    /* The control: the same staged rate under a file input does rescale it. */
+    static const char k_file[] = "/tmp/fixed-stream-timing.raw";
+    static const char* const k_file_args[] = {"-i", k_file, "-fs", NULL};
+    const int file = parse_timing_after_staged_rate(k_file_args, k_file, 96000, &sps, &center);
+    if (file != DSD_PARSE_CONTINUE || sps == want_sps) {
+        DSD_FPRINTF(stderr, "FAIL: a file at a staged 96 kHz kept the 48 kHz timing: rc=%d sps=%d\n", file, sps);
+        rc = 1;
+    }
+    return rc;
+}
 #endif
 
 /* Issue #743: a config whose [input] source is iqtcp or iqudp but whose keys build no stream spec is refused at startup
@@ -15310,6 +15496,8 @@ main(void) {
     rc |= test_bootstrap_replay_saves_the_loaded_input();
     rc |= test_iq_stream_refuses_tuning_options();
     rc |= test_bootstrap_refuses_config_tuning_on_iq_stream();
+    rc |= test_fixed_stream_refusals_keep_the_iq_stream_wording();
+    rc |= test_fixed_stream_timing_ignores_the_file_rate();
 #endif
     rc |= test_bootstrap_refuses_config_iq_stream_without_spec();
     rc |= test_iq_stream_spec_on_the_command_line();

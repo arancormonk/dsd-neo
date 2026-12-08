@@ -44,6 +44,7 @@
 #include "dsd-neo/platform/sockets.h"
 #include "dsd-neo/runtime/radioreference_generate.h"
 #include "dsd-neo/runtime/radioreference_import.h"
+#include "test_support.h"
 
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
 static int g_io_control_tune_result = RTL_STREAM_TUNE_OK;
@@ -1370,9 +1371,27 @@ test_apply_replay_replan_refused_before_commit(void) {
     tetra_payload(&p);
     p.trunking = 0U;
     p.tune_hz = 0U;
+    /* Its log line names the stream through the fixed live stream's words (issue #947): the whole line as before. */
+    dsd_test_capture_stderr cap;
+    rc |= expect_int("tetra on a 150 MS/s stream: capture", dsd_test_capture_stderr_begin(&cap, "rr-stream-log"), 0);
     rc |= expect_refused_import(
         "tetra on a 150 MS/s stream", &opts, &state, &p,
         "Failed: RR import -> TETRA cannot use this I/Q stream's rate; send 48 or 96 kHz instead");
+    (void)dsd_test_capture_stderr_end(&cap);
+    static char log[16384];
+    (void)dsd_test_capture_stderr_read(&cap, log, sizeof log);
+    static const char k_line[] =
+        "I/Q stream: the TETRA decoder needs a rate chain this stream cannot run: the stream's "
+        "rate (150000000 Hz) is above 3200000 Hz; send one channel (the sending program's VFO "
+        "mode).\n";
+    int whole_line = 0;
+    for (const char* at = strstr(log, k_line); at != NULL && !whole_line; at = strstr(at + 1, k_line)) {
+        whole_line = at == log || at[-1] == '\n';
+    }
+    if (!whole_line) {
+        DSD_FPRINTF(stderr, "tetra on a 150 MS/s stream: no line \"%s\" in:\n%s\n", k_line, log);
+        rc |= 1;
+    }
     rc |= expect_int("stream: no replay check or reopen", g_replan_check_calls == 0 && g_replan_calls == 0, 1);
     state.rtl_ctx = NULL;
     freeState(&state);
