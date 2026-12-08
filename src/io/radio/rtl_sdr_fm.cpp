@@ -10052,6 +10052,35 @@ squelch_device_hash(const char* spec) {
     return h;
 }
 
+#if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+/* The open's input ring fails to initialize, before the stream's internals exist (rtl_stream_test_fail_input_ring_init()). */
+static int g_test_fail_input_ring_init = 0;
+#endif
+
+static int
+stream_open_init_input_ring(void) {
+#if defined(DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS)
+    if (g_test_fail_input_ring_init) {
+        return -1;
+    }
+#endif
+    return input_ring_init(&input_ring, kInputRingDefaultFloats);
+}
+
+/* What stream_open_init_pipeline() built, released when it fails: no g_stream exists yet, so no stop will. Each release
+   is safe on a part never built (@p controller_made: controller_init() ran). */
+static void
+stream_open_release_pipeline(int controller_made) {
+    if (controller_made) {
+        controller_cleanup(&controller);
+    }
+    input_ring_destroy(&input_ring);
+    output_cleanup(&output);
+    rtl_demod_cleanup(&demod);
+    /* The cleanup released the reader model. */
+    rtl_stream_publish_reader_state();
+}
+
 static int
 stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rtl_stream_start_gate* start_gate) {
     g_squelch_device_hash.store(squelch_device_hash(opts ? opts->audio_in_dev : NULL), std::memory_order_relaxed);
@@ -10060,10 +10089,12 @@ stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rt
     output_init(&output);
     if (!output.buffer) {
         LOG_ERROR("Output ring buffer allocation failed.\n");
+        stream_open_release_pipeline(0);
         return -1;
     }
-    if (input_ring_init(&input_ring, kInputRingDefaultFloats) != 0) {
+    if (stream_open_init_input_ring() != 0) {
         LOG_ERROR("Failed to initialize input ring buffer.\n");
+        stream_open_release_pipeline(0);
         return -1;
     }
     retune_listening_reset();
@@ -10091,6 +10122,7 @@ stream_open_init_pipeline(const dsd_opts* opts, int demod_base_rate_hz, const rt
     rtl_demod_select_defaults_for_mode(&demod, opts, &output);
     if (stream_prepare_internals(opts) != 0) {
         LOG_ERROR("Failed to initialize RTL stream internals.\n");
+        stream_open_release_pipeline(1);
         return -1;
     }
     return 0;
@@ -16496,6 +16528,11 @@ rtl_stream_test_size_net_input(uint32_t dsp_in_hz, size_t* out_capacity_floats) 
 extern "C" void
 rtl_stream_test_fail_input_ring_sizing(int on) {
     g_test_fail_input_ring_sizing = on ? 1 : 0;
+}
+
+extern "C" void
+rtl_stream_test_fail_input_ring_init(int on) {
+    g_test_fail_input_ring_init = on ? 1 : 0;
 }
 
 extern "C" int

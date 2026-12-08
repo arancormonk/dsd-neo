@@ -575,6 +575,34 @@ test_replan_check(const char* meta) {
 
 } // namespace
 
+/* A replay whose open fails before the stream exists (its input ring fails to initialize) fails cleanly: under ASan
+ * nothing it built (the output ring, the demod, the controller) is left behind, and the next open of the same
+ * recording runs. */
+static int
+test_open_fails_before_the_stream(const char* meta) {
+    std::unique_ptr<dsd_opts> opts(new dsd_opts());
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->iq_replay_requested = 1;
+    opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;
+    DSD_SNPRINTF(opts->iq_replay_path, sizeof(opts->iq_replay_path), "%s", meta);
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof(opts->audio_in_dev), "iqreplay:%s", meta);
+    int rc = 0;
+    for (int fail = 1; fail >= 0; fail--) {
+        rtl_stream_test_fail_input_ring_init(fail);
+        RtlSdrContext* ctx = NULL;
+        const int started = rtl_stream_create(opts.get(), &ctx) == 0 && ctx && rtl_stream_start(ctx) == 0;
+        rtl_stream_test_fail_input_ring_init(0);
+        if (ctx) {
+            if (started) {
+                (void)rtl_stream_stop(ctx);
+            }
+            (void)rtl_stream_destroy(ctx);
+        }
+        rc |= expect_true(fail ? "an open whose input ring fails, fails" : "the next open runs", started == !fail);
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -588,6 +616,7 @@ main(void) {
     rc |= test_resume_after_loop(meta);
     rc |= test_explicit_request_beats_the_recording(meta);
     rc |= test_replan_check(meta);
+    rc |= test_open_fails_before_the_stream(meta);
     static const char* const kFiles[] = {"capture.iq", "capture.iq.json", NULL};
     for (const std::string& dir : g_dirs) {
         if (dsd_test_remove_temp_dir(dir.c_str(), kFiles) != 0) {
