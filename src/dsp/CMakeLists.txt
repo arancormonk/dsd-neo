@@ -21,6 +21,7 @@ target_sources(
         pcm_input_staging.c
         rate_converter.c
         iq_resampler.c
+        real_if.c
         live_iq_step.c
         analog_sink.c
         symbol_levels.c
@@ -211,10 +212,13 @@ endif()
 # replay's I/Q resampler promises the same bits however a capture is cut into
 # blocks, which a vectoriser's alignment peeling could otherwise break. The
 # speech AGC makes the same promise for its frame sums and its autocorrelation,
-# and drops non-finite samples before they reach them.
+# and drops non-finite samples before they reach them. The real IF converter
+# promises the same bits however its frames are cut into calls or a seek starts,
+# and checks its filter design on the float taps it ships.
 set(_dsd_neo_dsp_ieee_c_sources
     rate_converter.c
     iq_resampler.c
+    real_if.c
     analog_sink.c
     analog_voice.c
     analog_audio.c

@@ -860,6 +860,19 @@ dsd_neo_add_public_header_smoke_test(
   dsd-neo/dsp/iq_resampler.h
   CXX
 )
+# The real IF to complex baseband converter (issue #947).
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_dsp_real_if
+  HEADERS_PUBLIC_DSP_REAL_IF
+  dsd-neo/dsp/real_if.h
+  C
+)
+dsd_neo_add_public_header_smoke_test(
+  dsd-neo_test_headers_public_dsp_real_if_cxx
+  HEADERS_PUBLIC_DSP_REAL_IF_CXX
+  dsd-neo/dsp/real_if.h
+  CXX
+)
 # The live I/Q rate step (issue #806).
 dsd_neo_add_public_header_smoke_test(
   dsd-neo_test_headers_public_dsp_live_iq_step
@@ -15666,6 +15679,15 @@ target_include_directories(
 )
 dsd_neo_link_dsp_test(dsd-neo_test_dsp_iq_resampler ${DSD_NEO_TEST_MATH_LIB})
 add_test(NAME DSP_IQ_RESAMPLER COMMAND dsd-neo_test_dsp_iq_resampler)
+
+# The real IF to complex baseband converter (issue #947).
+add_executable(dsd-neo_test_dsp_real_if dsp/test_dsp_real_if.c)
+target_include_directories(
+    dsd-neo_test_dsp_real_if
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+dsd_neo_link_dsp_test(dsd-neo_test_dsp_real_if ${DSD_NEO_TEST_MATH_LIB})
+add_test(NAME DSP_REAL_IF COMMAND dsd-neo_test_dsp_real_if)
 
 # The live I/Q rate step in full_demod() and its design transaction (issue #806). The design-failure seam is in the
 # DSP module's test-hook build.
