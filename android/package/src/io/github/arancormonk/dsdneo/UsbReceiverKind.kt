@@ -151,6 +151,17 @@ internal object UsbReceiverKind {
     /** The I/Q replay option, separate or attached; args.c makes the replay the input once getopt has read "-i". */
     private const val IQ_REPLAY = "--iq-replay"
 
+    /** The capture inspection, separate or attached: args.c prints the file's summary and exits before any input opens. */
+    private const val IQ_INFO = "--iq-info"
+
+    /**
+     * The options that describe a recording (issue #947). Each needs a replay or an inspection, or args.c refuses the
+     * start (cli_check_real_if_needs()), so none leads to a live receiver. `--iq-replay-if` is a flag, read only as
+     * written; the others also attached with "=".
+     */
+    private const val IQ_REPLAY_IF = "--iq-replay-if"
+    private val RECORDING_VALUES: Set<String> = setOf("--iq-replay-freq", "--if-hz", "--if-spectrum", "--if-channel")
+
     /**
      * The local receiver a start's arguments name: "usb" for an RTL-SDR, "airspy", or empty for any other input
      * (rtl_tcp included), or for arguments the engine's parser refuses. Read as the engine reads them: the long-option
@@ -161,7 +172,9 @@ internal object UsbReceiverKind {
      * name and a colon, a scheme before a colon in any case included, since "-i" lower-cases a known one
      * (dsd_input_spec_normalize_scheme(): `RTL:0` is `rtl:0`, a bare `RTL` stays as written). A start that asks for an
      * I/Q replay ([replayRequested]) takes no receiver, whatever its "-i": the replay replaces the input after getopt,
-     * or the parser refuses a replay without a path. An INI file's input (`--config`) is not read here.
+     * or the parser refuses a replay without a path. Neither does an `--iq-info` inspection, which exits before any
+     * input opens, nor a start with an option that describes a recording ([IQ_REPLAY_IF], [RECORDING_VALUES]), which
+     * needs one of the two or is refused. An INI file's input (`--config`) is not read here.
      */
     fun sourceOfArgs(args: Array<String>): String = sourceOfInput(inputOfArgs(args))
 
@@ -223,8 +236,8 @@ internal object UsbReceiverKind {
         if (source == AIRSPY) a.equals(b, ignoreCase = true) else a == b
 
     /**
-     * Whether the long-option pre-scan of dsd_parse_args() reads [IQ_REPLAY] in [args]: before any "--", and not as the
-     * value of another long option it reads. Unlike dsd_cli_compact_args(), the pre-scan takes the next argument of a
+     * Whether the long-option pre-scan of dsd_parse_args() reads [IQ_REPLAY], [IQ_INFO], [IQ_REPLAY_IF] or a
+     * [RECORDING_VALUES] option in [args]: before any "--", and not as the value of another long option it reads. Unlike dsd_cli_compact_args(), the pre-scan takes the next argument of a
      * `k_skip_exact_next_nonopt` option whatever it starts with, and takes no value for [PRESCAN_BOOTSTRAP_ONLY].
      */
     private fun replayRequested(args: Array<String>): Boolean {
@@ -232,7 +245,11 @@ internal object UsbReceiverKind {
         while (index < args.size) {
             val arg = args[index]
             if (arg == "--") return false
-            if (arg == IQ_REPLAY || arg.startsWith("$IQ_REPLAY=")) return true
+            if (arg == IQ_REPLAY || arg.startsWith("$IQ_REPLAY=") || arg == IQ_INFO || arg.startsWith("$IQ_INFO=") ||
+                arg == IQ_REPLAY_IF || arg in RECORDING_VALUES || RECORDING_VALUES.any { arg.startsWith("$it=") }
+            ) {
+                return true
+            }
             val takesValue = arg !in PRESCAN_BOOTSTRAP_ONLY && (
                 arg in LONG_NEXT_ANY || arg in LONG_NEXT_PRESENT || arg in LONG_FREE_VALUE ||
                     arg in LONG_NEXT_NON_OPTION

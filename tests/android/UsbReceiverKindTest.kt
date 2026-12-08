@@ -138,6 +138,21 @@ private fun anIqReplayReplacesTheInput() {
         "an API token that reads like --iq-replay is a token"
     }
     check(of("-i", "rtl", "--frame-log", "--iq-replay=capture.iq") == "usb") { "another option's value is a value" }
+    // An --iq-info inspection prints the file's summary and exits before any input opens.
+    check(of("-i", "rtl:0", "--iq-info", "rec.wav") == "") { "an inspection" }
+    check(of("-i", "rtl:0", "--iq-info", "rec.wav", "--iq-replay-if") == "") { "an IF recording's inspection" }
+    check(of("-i", "rtl", "--iq-info=rec.iq") == "") { "an inspection attached with =" }
+    // An option that describes a recording needs a replay or an inspection, or the parser refuses the start.
+    check(of("-i", "rtl:0", "--iq-replay-if") == "") { "--iq-replay-if alone" }
+    check(of("-i", "rtl", "--if-channel", "right") == "" && of("-i", "rtl", "--if-hz=11000") == "") {
+        "an IF setting, separate or attached"
+    }
+    check(of("-i", "rtl", "--iq-replay-freq", "851.0125") == "") { "a recording's centre" }
+    check(of("-i", "rtl", "--frame-log", "--iq-replay-if") == "usb") { "a value that reads like an IF option" }
+    check(of("-i", "rtl", "--", "--iq-replay-if") == "usb") { "after -- nothing is an option" }
+    // --iq-replay-if takes no value: "--iq-replay-if=x" is no option the parser knows (getopt reads its letters).
+    check(of("-i", "rtl", "-J", "--iq-replay-if=events") == "usb") { "--iq-replay-if= is not the flag" }
+    check(of("-i", "rtl", "--frame-log", "--iq-info") == "usb") { "a value that reads like --iq-info is a value" }
     check(of("-i", "rtl", "--", "--iq-replay", "capture.iq") == "usb") { "nothing after -- is an option" }
 }
 
