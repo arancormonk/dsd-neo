@@ -2510,8 +2510,13 @@ snapshot_pcm_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUs
         DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%.*s", (int)(sizeof cfg->file_path - 1),
                      opts->audio_in_dev);
         cfg->file_path[sizeof cfg->file_path - 1] = '\0';
+        /* The rate the next headerless file opens at: a staged file rate, else the configured raw rate. A running
+           file's own rate (a WAV header's, a .rrc file's 48 kHz) holds for that file only, and the raw rate it replaced
+           (wav_header_replaced_rate) is the configured one. */
+        const int header_replaced = opts->audio_in_type == AUDIO_IN_WAV && opts->staged_file_sample_rate <= 0
+                                    && opts->wav_header_replaced_rate > 0;
         cfg->file_sample_rate =
-            (opts->audio_in_type == AUDIO_IN_WAV) ? opts->wav_sample_rate : dsd_opts_requested_file_sample_rate(opts);
+            header_replaced ? opts->wav_header_replaced_rate : dsd_opts_requested_file_sample_rate(opts);
         snapshot_pcm_squelch_values(opts, state, cfg);
     }
 }

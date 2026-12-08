@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <dsd-neo/app_control/commands.h>
+#include <dsd-neo/app_control/config_files.h>
 #include <dsd-neo/app_control/frontend_runtime.h>
 #include <dsd-neo/app_control/import_files.h>
 #include <dsd-neo/app_control/rr_import_apply.h>
@@ -4436,6 +4437,42 @@ test_a_refused_udp_bind_restarts_the_old_input(void) {
     if (holder != DSD_INVALID_SOCKET) {
         dsd_socket_close(holder);
     }
+    closeAudioInDevice(&opts);
+    clear_net_audio_input_hooks();
+    freeState(&state);
+    return rc;
+}
+
+/*
+ * Issue #947: a UDP input a failed switch lost (its name still the endpoint, no receive context) is bound again by a
+ * config naming that endpoint. The config was taken as one asking for the input already running: it said it applied,
+ * and no input ran.
+ */
+static int
+test_config_rebinds_a_lost_udp_input(void) {
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    install_udp_input_hooks();
+    init_test_context(&opts, &state);
+    const int port = free_loopback_udp_port();
+    (void)post_host_port(DSD_APP_CMD_UDP_INPUT_CFG, "127.0.0.1", port);
+    rc |= expect_int("lost udp: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_true("lost udp: runs", opts.audio_in_type == AUDIO_IN_UDP && opts.udp_in_ctx != NULL);
+    /* What a switch that could not bind the old endpoint again leaves (DSD_AUDIO_INPUT_LOST). */
+    dsd_net_audio_input_hook_udp_stop(&opts);
+    rc |= expect_true("lost udp: lost", opts.audio_in_type == AUDIO_IN_UDP && opts.udp_in_ctx == NULL);
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_UDP;
+    DSD_SNPRINTF(cfg.udp_addr, sizeof cfg.udp_addr, "%s", "127.0.0.1");
+    cfg.udp_port = port;
+    rc |= expect_true("lost udp: config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("lost udp: config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("lost udp: the config applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_true("lost udp: its endpoint is bound again", opts.udp_in_ctx != NULL);
+    rc |= expect_int("lost udp: on that port", opts.udp_in_portno, port);
     closeAudioInDevice(&opts);
     clear_net_audio_input_hooks();
     freeState(&state);
@@ -14287,13 +14324,20 @@ record_restart_log(const char* text) {
     }
 }
 
-/* The last "Config: WAV ..." error line, as written (issue #947 B2). */
+/* The "Config: WAV ..." error record and the "Config: As ..." records after it, as written (issue #947 B2): a refusal
+   logs one record a line. */
 static char g_config_wav_log[1024];
 
 static void
 record_config_wav_log(dsd_neo_log_level_t level, const char* text) {
-    if (level == LOG_LEVEL_ERROR && text && strncmp(text, "Config: WAV ", 12) == 0) {
+    if (level != LOG_LEVEL_ERROR || !text) {
+        return;
+    }
+    if (strncmp(text, "Config: WAV ", 12) == 0 || strncmp(text, "Config: failed to open file input ", 34) == 0) {
         DSD_SNPRINTF(g_config_wav_log, sizeof g_config_wav_log, "%s", text);
+    } else if (strncmp(text, "Config: As ", 11) == 0) {
+        const size_t used = strlen(g_config_wav_log);
+        DSD_SNPRINTF(g_config_wav_log + used, sizeof g_config_wav_log - used, "%s", text);
     }
 }
 
@@ -14314,20 +14358,9 @@ record_test_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
 #endif
 }
 
-/* Issue #947 B2: a config whose file input is a stereo WAV is not applied, and says why: the live config load said only
-   "failed to open file input". The file that runs plays on. The replay suggestions follow what the replay's reader
-   takes (CORE_AUDIO_INPUT_RATE has every case); none in a build without radio support. */
+/* A 48 kHz 16-bit stereo WAV of 8 frames at @p path. 0, or nonzero when it was not written. */
 static int
-test_config_stereo_wav_says_why(void) {
-    int rc = 0;
-    static dsd_opts opts;
-    static dsd_state state;
-    static dsdneoUserConfig cfg;
-    dsd_test_temp_cwd cwd;
-    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_stereo_wav") != 0) {
-        return expect_true("stereo wav temp directory", 0);
-    }
-    rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
+write_stereo_wav(const char* path) {
     unsigned char st[44U + 32U];
     DSD_MEMSET(st, 0, sizeof st);
     DSD_MEMCPY(st, "RIFF", 4);
@@ -14342,7 +14375,24 @@ test_config_stereo_wav_says_why(void) {
     put_le16(st + 34, 16U);
     DSD_MEMCPY(st + 36, "data", 4);
     put_le32(st + 40, 32U);
-    rc |= write_file_bytes("stereo.wav", st, sizeof st);
+    return write_file_bytes(path, st, sizeof st);
+}
+
+/* Issue #947 B2: a config whose file input is a stereo WAV is not applied, and says why: the live config load said only
+   "failed to open file input". The file that runs plays on. The replay suggestions follow what the replay's reader
+   takes (CORE_AUDIO_INPUT_RATE has every case); none in a build without radio support. */
+static int
+test_config_stereo_wav_says_why(void) {
+    int rc = 0;
+    static dsd_opts opts;
+    static dsd_state state;
+    static dsdneoUserConfig cfg;
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_config_stereo_wav") != 0) {
+        return expect_true("stereo wav temp directory", 0);
+    }
+    rc |= write_pcm16_wav("voice.wav", 48000U, 8U);
+    rc |= write_stereo_wav("stereo.wav");
     init_test_context(&opts, &state);
     (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
     rc |= expect_int("stereo config: wav drained", dsd_app_drain_cmds(&opts, &state), 1);
@@ -14356,35 +14406,210 @@ test_config_stereo_wav_says_why(void) {
     rc |= expect_int("stereo config drained", dsd_app_drain_cmds(&opts, &state), 1);
     rc |= expect_str("the wav plays on", opts.audio_in_dev, "voice.wav");
 #ifdef USE_RADIO
-    rc |= expect_str("the config says why", g_config_wav_log,
-                     "Config: WAV 'stereo.wav' has 2 channels: -i reads one-channel audio. As I/Q: --iq-replay "
-                     "'stereo.wav'. As a receiver's IF: --iq-replay 'stereo.wav' --iq-replay-if.\n");
+    rc |=
+        expect_str("the config says why", g_config_wav_log,
+                   "Config: WAV 'stereo.wav' has 2 channels: -i reads one-channel audio.\nConfig: As I/Q: --iq-replay "
+                   "FILE\nConfig: As a receiver's IF: --iq-replay FILE --iq-replay-if\n");
 #else
     rc |= expect_str("the config says why", g_config_wav_log,
                      "Config: WAV 'stereo.wav' has 2 channels: -i reads one-channel audio.\n");
 #endif
-    /* The input it names did not open: the config is reported not applied (it said "applied"), and a loaded file's
-       autosave is not adopted, so the exit autosave never writes the running input into the file that named the
-       stereo WAV. */
-    rc |= expect_int("the stereo config is not applied", dsd_app_command_test_last_failed(), 1);
-    rc |= expect_contains("the status line says so", state.ui_msg, "Config not applied: its input did not open");
+    /* The input it names did not open: the command fails (it said "applied"), and the status line says the rest of the
+       config is in force and the input that ran before runs on. Autosave was off here: it stays off for the session,
+       which the status line has no need to say. */
+    rc |= expect_int("the stereo config fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the status line says so", state.ui_msg,
+                     "Config applied except its input, which did not open; previous input kept (see log)");
+    rc |= expect_int("autosave off for the session", state.config_autosave_off_session, 1);
+    /* A restart-only setting the same config stages still waits, and says so beside the input's failure, in the toast
+       and the log. The input's message took the toast alone, and the log said nothing of the restart. */
+    opts.frontend_kind = DSD_FRONTEND_NONE;
+    cfg.frontend_kind_is_set = 1;
+    cfg.frontend_kind = DSD_FRONTEND_TERMINAL;
+    g_restart_log[0] = '\0';
+    rc |= expect_true("stereo config with a restart queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("stereo config with a restart drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("the stereo config with a restart fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the status line says both", state.ui_msg,
+                     "Config applied except its input, which did not open; previous input kept (see log); restart to "
+                     "use the new frontend");
+    rc |= expect_str("the log says what waits", g_restart_log, "Config applied; restart to use the new frontend.\n");
+    cfg.frontend_kind_is_set = 0;
+    cfg.frontend_kind = DSD_FRONTEND_NONE;
+    opts.frontend_kind = DSD_FRONTEND_NONE;
     dsd_app_config_load_payload* load = (dsd_app_config_load_payload*)calloc(1, sizeof *load);
     rc |= expect_true("stereo load payload allocated", load != NULL);
     if (load) {
         DSD_MEMCPY(&load->config, &cfg, sizeof cfg);
         load->autosave.autosave_enabled = 1;
         DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "stereo.ini");
+        state.config_autosave_off_session = 0;
         state.config_autosave_enabled = 1;
         DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "%s", "session.ini");
         rc |= expect_true("stereo load queued", dsd_app_command_load_config(load) > 0);
         rc |= expect_int("stereo load drained", dsd_app_drain_cmds(&opts, &state), 1);
-        rc |= expect_int("the stereo load is not applied", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_int("the stereo load fails", dsd_app_command_test_last_failed(), 1);
         rc |= expect_str("the load's wav plays on", opts.audio_in_dev, "voice.wav");
         rc |= expect_str("the autosave target stays", state.config_autosave_path, "session.ini");
-        rc |= expect_contains("the load says it did not apply", state.ui_msg,
-                              "Config not applied: its input did not open");
+        rc |= expect_int("autosave off", state.config_autosave_enabled, 0);
+        rc |= expect_int("for the session", state.config_autosave_off_session, 1);
+        rc |= expect_str("the load says what happened", state.ui_msg,
+                         "Config loaded except its input, which did not open; autosave off for this session (see "
+                         "log)");
+        /* A load whose input and recording both fail says both failed: the input's message took the toast alone, so the
+           recording's failure was not said, and the status line read as if the recording had applied. */
+        static dsdneoUserConfig rec;
+        DSD_MEMSET(&rec, 0, sizeof rec);
+        rec.has_input = 1;
+        rec.input_source = DSDCFG_INPUT_FILE;
+        DSD_SNPRINTF(rec.file_path, sizeof rec.file_path, "%s", "stereo.wav");
+        rec.has_recording = 1;
+        DSD_SNPRINTF(rec.static_wav_path, sizeof rec.static_wav_path, "%s", "no_such_folder/rec.wav");
+        DSD_MEMCPY(&load->config, &rec, sizeof rec);
+        DSD_SNPRINTF(load->autosave.path, sizeof load->autosave.path, "%s", "second.ini");
+        g_config_wav_log[0] = '\0';
+        rc |= expect_true("input and recording load queued", dsd_app_command_load_config(load) > 0);
+        rc |= expect_int("input and recording load drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("the input and recording load fails", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_str("the status line says both failed", state.ui_msg,
+                         "Config loaded except its input and other failed settings; previous input kept (see log)");
+        rc |= expect_int("autosave stays off past both", state.config_autosave_enabled, 0);
+        rc |= expect_str("the autosave target stays past both", state.config_autosave_path, "session.ini");
+        state.config_autosave_off_session = 0;
+        state.config_autosave_enabled = 0;
         free(load);
     }
+    /* Issue #947: an M17 .rrc file is headerless audio whatever its first bytes, as `-i` reads it: a config naming one
+       that starts with a stereo WAV header opens it raw. The reopen probed it and refused it as a stereo WAV. */
+    rc |= write_stereo_wav("stereo.rrc");
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "stereo.rrc");
+    /* At 48 kHz, as `-i` and the input switch run it, whatever the configured raw rate, which stays the rate the next
+       headerless file opens at. It ran at the configured 96 kHz. */
+    cfg.file_sample_rate = 96000;
+    rc |= expect_true("rrc config queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("rrc config drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("the rrc runs", opts.audio_in_dev, "stereo.rrc");
+    short first = 0;
+    rc |= expect_int("the rrc read raw",
+                     opts.audio_in_file != NULL && sf_read_short(opts.audio_in_file, &first, 1) == 1, 1);
+    rc |= expect_int("its header read as a sample", (unsigned short)first, (unsigned)('R' | ('I' << 8)));
+    rc |= expect_int("the rrc runs at 48 kHz", opts.wav_sample_rate, 48000);
+    rc |= expect_int("its file is read at 48 kHz", opts.audio_in_file_info->samplerate, 48000);
+    rc |= expect_int("the configured raw rate is kept", opts.wav_header_replaced_rate, 96000);
+    /* A save (Save current, the exit autosave) writes the configured raw rate, not the .rrc file's 48 kHz, which the
+       next start then opened every headerless file at. */
+    static dsdneoUserConfig rrc_saved;
+    DSD_MEMSET(&rrc_saved, 0, sizeof rrc_saved);
+    dsd_snapshot_opts_to_user_config(&opts, &state, &rrc_saved);
+    rc |= expect_int("a save writes the configured raw rate", rrc_saved.file_sample_rate, 96000);
+    cfg.file_sample_rate = 0;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "voice.wav");
+    rc |= expect_true("back to the wav queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("back to the wav drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_str("the wav runs again", opts.audio_in_dev, "voice.wav");
+    (void)remove("stereo.rrc");
+    /* A staged file rate (a config's file_sample_rate staged while another input ran) is the rate every later
+       headerless file opens at, and the one a save writes: over the raw rate a headerless file opened at it replaced,
+       which a save wrote, so the next start played that file at the raw rate. */
+    static const unsigned char k_raw[8] = {0};
+    rc |= write_file_bytes("staged.pcm", k_raw, sizeof k_raw);
+    opts.staged_file_sample_rate = 96000;
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "staged.pcm");
+    rc |= expect_int("headerless file at the staged rate drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("it opens at the staged rate", opts.wav_sample_rate, 96000);
+    rc |= expect_int("the raw rate is kept aside", opts.wav_header_replaced_rate, 48000);
+    DSD_MEMSET(&rrc_saved, 0, sizeof rrc_saved);
+    dsd_snapshot_opts_to_user_config(&opts, &state, &rrc_saved);
+    rc |= expect_int("a save writes the staged rate", rrc_saved.file_sample_rate, 96000);
+    opts.staged_file_sample_rate = 0;
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+    rc |= expect_int("back to the wav after the staged file drained", dsd_app_drain_cmds(&opts, &state), 1);
+    (void)remove("staged.pcm");
+
+    /* A symbol capture (.bin, .raw, .sym) is read as symbols, as `-i` and the input switch read it, never probed as
+       audio: here one whose first bytes are a stereo WAV header. It was refused as a stereo WAV, and an ordinary one
+       ran as PCM. */
+    static const struct {
+        const char* path;
+        int type;
+    } k_symbol_files[] = {{"capture.bin", AUDIO_IN_SYMBOL_BIN},
+                          {"capture.raw", AUDIO_IN_SYMBOL_FLT},
+                          {"capture.sym", AUDIO_IN_SYMBOL_FLT}};
+
+    for (size_t i = 0; i < sizeof k_symbol_files / sizeof k_symbol_files[0]; i++) {
+        rc |= write_stereo_wav(k_symbol_files[i].path);
+        DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", k_symbol_files[i].path);
+        rc |= expect_true("symbol config queued", dsd_app_command_apply_config(&cfg) > 0);
+        rc |= expect_int("symbol config drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("the symbol config applies", dsd_app_command_test_last_failed(), 0);
+        rc |= expect_str("the symbol capture runs", opts.audio_in_dev, k_symbol_files[i].path);
+        rc |= expect_int("read as symbols", opts.audio_in_type, k_symbol_files[i].type);
+        rc |= expect_int("through the symbol file", opts.symbolfile != NULL && opts.audio_in_file == NULL, 1);
+        (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+        rc |= expect_int("back to the wav from symbols drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_int("the wav runs after symbols", opts.audio_in_type, AUDIO_IN_WAV);
+        (void)remove(k_symbol_files[i].path);
+    }
+    /* Loads one after another, no switch between them: a running symbol capture is a file input a load replaces like
+       any other. A second capture opens in its place, a stereo WAV is refused (the capture runs on), and a WAV closes
+       the capture and its replay pacing. The second load said it applied while the first capture ran on. */
+    static const unsigned char k_first[4] = {0x11U, 0x11U, 0x11U, 0x11U};
+    static const unsigned char k_second[4] = {0x22U, 0x22U, 0x22U, 0x22U};
+    rc |= write_file_bytes("first.bin", k_first, sizeof k_first);
+    rc |= write_file_bytes("second.bin", k_second, sizeof k_second);
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "first.bin");
+    rc |= expect_true("first capture queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("first capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("the first capture runs", opts.audio_in_type, AUDIO_IN_SYMBOL_BIN);
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "second.bin");
+    rc |= expect_true("second capture queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("second capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("the second capture applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_str("the second capture is named", opts.audio_in_dev, "second.bin");
+    rc |= expect_int("and is the one read", opts.symbolfile != NULL && fgetc(opts.symbolfile) == (int)k_second[0], 1);
+    /* The refused WAV's file_sample_rate stages nothing: the next headerless file opens at the rate staged before. It
+       was staged anyway, the capture not being a WAV the reopen kept. */
+    const int staged_before = opts.staged_file_sample_rate;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "stereo.wav");
+    cfg.file_sample_rate = 96000;
+    rc |= expect_true("stereo after a capture queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("stereo after a capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("the stereo wav after a capture fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the capture runs on", opts.audio_in_dev, "second.bin");
+    rc |= expect_int("still as symbols", opts.audio_in_type == AUDIO_IN_SYMBOL_BIN && opts.symbolfile != NULL, 1);
+    rc |= expect_int("the staged rate stays", opts.staged_file_sample_rate, staged_before);
+    cfg.file_sample_rate = 0;
+    DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "voice.wav");
+    rc |= expect_true("wav after a capture queued", dsd_app_command_apply_config(&cfg) > 0);
+    rc |= expect_int("wav after a capture drained", dsd_app_drain_cmds(&opts, &state), 1);
+    rc |= expect_int("the wav after a capture applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_str("the wav is named", opts.audio_in_dev, "voice.wav");
+    rc |= expect_int("the wav is read", opts.audio_in_type == AUDIO_IN_WAV && opts.audio_in_file != NULL, 1);
+    rc |= expect_int("the capture is closed", opts.symbolfile == NULL, 1);
+    rc |= expect_int("its pacing ended", state.use_throttle, 0);
+    (void)remove("first.bin");
+    (void)remove("second.bin");
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* A file that cannot be read says the system's reason: the checked open fails before libsndfile is called, and the
+       config printed libsndfile's last error ("No Error.", or an earlier file's). Skipped where it reads anyway. */
+    rc |= write_pcm16_wav("locked.wav", 48000U, 8U);
+    rc |= expect_int("locked fixture", chmod("locked.wav", 0), 0);
+    FILE* locked = dsd_fopen_existing_regular_file("locked.wav", "rb");
+    if (locked) {
+        fclose(locked);
+    } else {
+        DSD_SNPRINTF(cfg.file_path, sizeof cfg.file_path, "%s", "locked.wav");
+        g_config_wav_log[0] = '\0';
+        rc |= expect_true("locked config queued", dsd_app_command_apply_config(&cfg) > 0);
+        rc |= expect_int("locked config drained", dsd_app_drain_cmds(&opts, &state), 1);
+        rc |= expect_str("the wav plays on past an unreadable one", opts.audio_in_dev, "voice.wav");
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want, "Config: failed to open file input locked.wav: %s\n", strerror(EACCES));
+        rc |= expect_str("the config says the system's reason", g_config_wav_log, want);
+    }
+    (void)chmod("locked.wav", 0600);
+    (void)remove("locked.wav");
+#endif
     closeAudioInDevice(&opts);
     freeState(&state);
     (void)remove("voice.wav");
@@ -20221,10 +20446,15 @@ test_config_reopen_that_fails_keeps_the_running_input(void) {
     cfg.input_source = DSDCFG_INPUT_RTLTCP;
     DSD_SNPRINTF(cfg.rtltcp_host, sizeof cfg.rtltcp_host, "%s", "192.0.2.7");
     cfg.rtltcp_port = 1234;
+    /* Issue #947: the input is put back, the rest of the config stays in force: a mix no file holds, so autosave is off
+       for the session, and the status line says so. */
+    state.config_autosave_enabled = 1;
     rc |= submit_config(&opts, &state, &cfg, "cfg rtl_tcp host fails");
     rc |= expect_int("cfg rtl_tcp host fails: failed", dsd_app_command_test_last_failed(), 1);
     rc |= expect_str("cfg rtl_tcp host fails toast", state.ui_msg,
-                     "Config not applied: the rtl_tcp input did not start (see log)");
+                     "Config not applied: the rtl_tcp input did not start (see log); autosave off for this session");
+    rc |= expect_int("cfg rtl_tcp host fails: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("cfg rtl_tcp host fails: for the session", state.config_autosave_off_session, 1);
     rc |=
         expect_restarted_on("cfg rtl_tcp host fails: back on the running host", &opts, &state, "rtltcp:127.0.0.1:1234");
     rc |= expect_str("cfg rtl_tcp host fails: host put back", opts.rtltcp_hostname, "127.0.0.1");
@@ -30464,6 +30694,144 @@ file_holds(const char* path, const char* want, size_t n) {
 }
 
 /*
+ * Issue #947: a Config > Load whose file input does not open (a stereo WAV) applies the rest of the file, says so, and
+ * turns autosave off for the session: the exit autosave writes neither the session's autosave file nor the file
+ * loaded, which on a reload of the autosave file (@p reload) is the same file. Before this the exit autosave wrote the
+ * loaded file's other settings, with the input that ran before, into the previous file, and on a reload replaced the
+ * file the operator had just edited. Nothing turns it back on: not a later load that applies in full, nor Save current,
+ * nor a save that adopts the autosave; each save still writes its file.
+ */
+static int
+expect_autosave_off_keeps_the_files(int reload) {
+    const char* label = reload ? "reload of the autosave file" : "load of another file";
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    static dsdneoUserConfig cfg;
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_ui_autosave_off") != 0) {
+        free(opts);
+        free(state);
+        return expect_true(label, 0);
+    }
+    static const char k_session[] = "[input]\nsource = \"file\"\nfile_path = \"voice.wav\"\n";
+    static const char k_stereo[] = "[input]\nsource = \"file\"\nfile_path = \"stereo.wav\"\ninput_warn_db = -30\n";
+    static const char k_plain[] = "# nothing the session does not run already\n";
+    int rc = write_pcm16_wav("voice.wav", 48000U, 8U);
+    rc |= write_stereo_wav("stereo.wav");
+    rc |= write_file_bytes("session.ini", reload ? k_stereo : k_session,
+                           reload ? sizeof k_stereo - 1U : sizeof k_session - 1U);
+    rc |= write_file_bytes("other.ini", k_stereo, sizeof k_stereo - 1U);
+    rc |= write_file_bytes("plain.ini", k_plain, sizeof k_plain - 1U);
+    init_test_context(opts, state);
+    (void)post_string(DSD_APP_CMD_INPUT_WAV_SET, "voice.wav");
+    rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+    state->config_autosave_enabled = 1;
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+    const char* loaded = reload ? "session.ini" : "other.ini";
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int(label, dsd_user_config_load(loaded, &cfg), 0);
+    rc |= drain_config_load(opts, state, &cfg, 1, loaded, label);
+    rc |= expect_int("the load fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the input that ran plays on", opts->audio_in_dev, "voice.wav");
+    rc |= expect_true("the rest of the file is in force", fabs(opts->input_warn_db - -30.0) < 1e-9);
+    rc |= expect_int("autosave off", state->config_autosave_enabled, 0);
+    rc |= expect_int("for the session", state->config_autosave_off_session, 1);
+    rc |= expect_str("the autosave target stays", state->config_autosave_path, "session.ini");
+    rc |= expect_str("the status line says so", state->ui_msg,
+                     "Config loaded except its input, which did not open; autosave off for this session (see log)");
+
+    /* A load that applies in full, then Save current and a save that adopts the autosave (Save as default config):
+       autosave stays off. Save current writes the file the load named; the adopting save writes its own. */
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    rc |= expect_int(label, dsd_user_config_load("plain.ini", &cfg), 0);
+    rc |= drain_config_load(opts, state, &cfg, 1, "plain.ini", label);
+    rc |= expect_int("the full load applies", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("a load in full leaves autosave off", state->config_autosave_enabled, 0);
+    rc |= expect_str("and says so", state->ui_msg, "Config loaded from plain.ini; autosave off for this session");
+    rc |= expect_str("its path is the one Save current writes", state->config_autosave_path, "plain.ini");
+    rc |= expect_int("save current writes", dsd_app_config_save(state->config_autosave_path, opts, state, 0), 0);
+    rc |= expect_int("save as default writes", dsd_app_config_save("adopted.ini", opts, state, 1), 0);
+    rc |= expect_int("its word drained", dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int("a save leaves autosave off", state->config_autosave_enabled, 0);
+    rc |= expect_str("the path follows the save", state->config_autosave_path, "adopted.ini");
+    rc |= expect_int(label, write_file_bytes("plain.ini", k_plain, sizeof k_plain - 1U), 0);
+    rc |= expect_int(label, write_file_bytes("adopted.ini", k_plain, sizeof k_plain - 1U), 0);
+
+    /* The exit writes nothing: no file the session named holds its settings. */
+    dsd_engine_cleanup(opts, state);
+    dsd_exitflag_store(0);
+    rc |= expect_int("the autosave file is untouched",
+                     reload ? file_holds("session.ini", k_stereo, sizeof k_stereo - 1U)
+                            : file_holds("session.ini", k_session, sizeof k_session - 1U),
+                     1);
+    rc |= expect_int("the loaded file is untouched", file_holds(loaded, k_stereo, sizeof k_stereo - 1U), 1);
+    rc |= expect_int("the fully loaded file is untouched", file_holds("plain.ini", k_plain, sizeof k_plain - 1U), 1);
+    rc |= expect_int("the adopted file is untouched", file_holds("adopted.ini", k_plain, sizeof k_plain - 1U), 1);
+    closeAudioInDevice(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    static const char* const files[] = {"voice.wav", "stereo.wav", "session.ini",
+                                        "other.ini", "plain.ini",  "adopted.ini"};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        (void)remove(files[i]);
+    }
+    rc |= expect_int("autosave off temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+static int
+test_a_load_without_its_input_turns_autosave_off(void) {
+    return expect_autosave_off_keeps_the_files(0) | expect_autosave_off_keeps_the_files(1);
+}
+
+/*
+ * Issue #947: a load whose Pulse output does not open runs without the output it names, a mix no file holds, as one
+ * whose input did not open does: the command fails, saying so, and autosave is off for the session, its target kept.
+ * The failed open was only logged, and the load took its own autosave target, which exit then wrote that mix into. The
+ * open fails on every backend: the session's output layout has no channels, which each refuses. The same output named
+ * again is opened again, not taken as running: the second load said it applied with no output open.
+ */
+static int
+test_a_load_whose_output_fails_turns_autosave_off(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    static dsdneoUserConfig cfg;
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return expect_true("output failure fixture allocated", 0);
+    }
+    init_test_context(opts, state);
+    opts->audio_out_type = 0;
+    opts->pulse_digi_out_channels = 0;
+    DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
+    state->config_autosave_enabled = 1;
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", "session.ini");
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_output = 1;
+    cfg.output_backend = DSDCFG_OUTPUT_PULSE;
+    DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", "Bench sink");
+    int rc = drain_config_load(opts, state, &cfg, 1, "sink.ini", "output failure load");
+    rc |= expect_int("the output failure load fails", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_str("the status line says so", state->ui_msg,
+                     "Config applied, no audio output: the Pulse output did not open (see log); autosave off for this "
+                     "session");
+    rc |= expect_int("autosave off", state->config_autosave_enabled, 0);
+    rc |= expect_int("for the session", state->config_autosave_off_session, 1);
+    rc |= expect_str("and keeps its target", state->config_autosave_path, "session.ini");
+    rc |= expect_true("no output is open", opts->audio_out_stream == NULL && opts->audio_raw_out == NULL);
+    rc |= drain_config_load(opts, state, &cfg, 1, "sink.ini", "output retry load");
+    rc |= expect_int("the same output is opened again, and fails again", dsd_app_command_test_last_failed(), 1);
+    rc |= expect_int("autosave stays off", state->config_autosave_enabled, 0);
+    closeAudioOutput(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+
+/*
  * Issue #671 (N1): terminal Config > Load points the autosave at the file it loads, then applies it. A map in that file
  * waits for the next start, and the exit autosave writes it back into the file, so the restart runs it. On main the
  * exit autosave wrote the running map into the file just loaded.
@@ -34607,6 +34975,8 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_judges_only_what_it_breaks();
     rc |= test_menu_refuses_what_the_next_start_refuses();
     rc |= test_refused_load_keeps_the_autosave();
+    rc |= test_a_load_without_its_input_turns_autosave_off();
+    rc |= test_a_load_whose_output_fails_turns_autosave_off();
     rc |= test_config_load_keeps_a_repeated_apply_toast();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_config_resumes_a_paused_list();
@@ -34941,6 +35311,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_capture_close_records_the_last_capture();
     rc |= test_a_refused_udp_bind_restarts_the_old_input();
     rc |= test_config_reopen_failures_keep_the_input();
+    rc |= test_config_rebinds_a_lost_udp_input();
     rc |= test_config_apply_input_change_clears_received_tone();
     rc |= test_config_apply_mode_change_clears_received_tone();
     rc |= test_decode_mode_switch_withdraws_p25_proof();

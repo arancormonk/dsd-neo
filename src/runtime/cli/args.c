@@ -1370,7 +1370,7 @@ cli_set_iqreplay_audio_dev(dsd_opts* opts, const char* path) {
         return -1;
     }
     size_t path_len = strlen(path);
-    if (path_len + strlen("iqreplay:") + 1 > sizeof(opts->audio_in_dev)) {
+    if (!dsd_opts_iqreplay_path_fits(path_len)) {
         return -1;
     }
     DSD_MEMCPY(opts->audio_in_dev, "iqreplay:", strlen("iqreplay:"));

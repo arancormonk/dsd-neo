@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #ifdef USE_RADIO
+#include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_replay.h>
@@ -55,7 +56,7 @@ dsd_wav_replay_fit(const char* path) {
         return fit;
     }
 #ifdef USE_RADIO
-    if (wav_replay_reads_as_sidecar(path)) {
+    if (!dsd_opts_iqreplay_path_fits(strlen(path)) || wav_replay_reads_as_sidecar(path)) {
         return fit;
     }
     fit.as_iq = wav_replay_opens(path, NULL);

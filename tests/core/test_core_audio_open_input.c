@@ -20,13 +20,19 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/audio.h>
+#include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/log.h>
+#include <dsd-neo/runtime/wav_replay_fit.h>
+#include <errno.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include "test_support.h"
 
 /* Two device streams, handed out in turn, so a switch's order of open and close can be told apart. */
@@ -51,6 +57,93 @@ device_log(const char* what, int index) {
 
 // GNU ld --wrap requires these exact external symbol names.
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
+/* Opens of a file by its name (issue #947): libsndfile's, and the checked regular-file open's. */
+SNDFILE* __real_sf_open(const char* path, int mode, SF_INFO* info);
+SNDFILE* __wrap_sf_open(const char* path, int mode, SF_INFO* info);
+FILE* __real_dsd_fopen_existing_regular_file(const char* path, const char* mode);
+FILE* __wrap_dsd_fopen_existing_regular_file(const char* path, const char* mode);
+
+static int g_sf_opens_by_name;
+static int g_checked_opens_by_name;
+
+SNDFILE*
+__wrap_sf_open(const char* path, int mode, SF_INFO* info) {
+    g_sf_opens_by_name++;
+    return __real_sf_open(path, mode, info);
+}
+
+FILE*
+__wrap_dsd_fopen_existing_regular_file(const char* path, const char* mode) {
+    g_checked_opens_by_name++;
+    return __real_dsd_fopen_existing_regular_file(path, mode);
+}
+
+/* Issue #947: a name the lookups report as a FIFO, whatever is there (g_fifo_name): what a FIFO replaced by another
+   file between the lookup and the open looks like to the open. */
+int __real_dsd_path_type_nofollow(const char* path, dsd_path_type* out_type);
+int __wrap_dsd_path_type_nofollow(const char* path, dsd_path_type* out_type);
+int __real_dsd_stat_path(const char* path, dsd_stat_t* st);
+int __wrap_dsd_stat_path(const char* path, dsd_stat_t* st);
+
+static const char* g_fifo_name;
+
+int
+__wrap_dsd_path_type_nofollow(const char* path, dsd_path_type* out_type) {
+    if (g_fifo_name != NULL && path != NULL && out_type != NULL && strcmp(path, g_fifo_name) == 0) {
+        *out_type = DSD_PATH_TYPE_OTHER;
+        return 1;
+    }
+    return __real_dsd_path_type_nofollow(path, out_type);
+}
+
+int
+__wrap_dsd_stat_path(const char* path, dsd_stat_t* st) {
+    const int rc = __real_dsd_stat_path(path, st);
+    if (rc == 0 && g_fifo_name != NULL && path != NULL && strcmp(path, g_fifo_name) == 0) {
+        st->st_mode = (st->st_mode & ~(mode_t)S_IFMT) | S_IFIFO;
+    }
+    return rc;
+}
+
+/* Issue #947: a duplicate descriptor that cannot be made (g_dup_fails: EMFILE, as when the process is out of them). */
+int __real_dsd_dup(int oldfd);
+int __wrap_dsd_dup(int oldfd);
+
+static int g_dup_fails;
+
+int
+__wrap_dsd_dup(int oldfd) {
+    if (g_dup_fails) {
+        errno = EMFILE;
+        return -1;
+    }
+    return __real_dsd_dup(oldfd);
+}
+
+/* A C library whose seek inside its read buffer moves only the buffer's cursor (BSD stdio's fast path): with
+   g_buffered_seek_fast_path set, a seek back into data the stream read ahead leaves the descriptor where the read-ahead
+   left it. glibc always moves the descriptor, so the case is played here. An unbuffered stream has read nothing ahead,
+   and its seek moves the descriptor on every C library. */
+int __real_dsd_fseek64(FILE* fp, int64_t offset, int whence);
+int __wrap_dsd_fseek64(FILE* fp, int64_t offset, int whence);
+
+static int g_buffered_seek_fast_path;
+
+int
+__wrap_dsd_fseek64(FILE* fp, int64_t offset, int whence) {
+    if (!g_buffered_seek_fast_path || whence != SEEK_SET || fp == NULL) {
+        return __real_dsd_fseek64(fp, offset, whence);
+    }
+    const int fd = fileno(fp);
+    const off_t descriptor_at = lseek(fd, 0, SEEK_CUR);
+    const off_t stream_at = ftello(fp);
+    const int rc = __real_dsd_fseek64(fp, offset, whence);
+    if (rc == 0 && descriptor_at > stream_at && offset < (int64_t)descriptor_at) {
+        (void)lseek(fd, descriptor_at, SEEK_SET);
+    }
+    return rc;
+}
+
 dsd_audio_stream* __wrap_dsd_audio_open_input(const dsd_audio_params* params);
 void __wrap_dsd_audio_close(dsd_audio_stream* stream);
 
@@ -197,6 +290,206 @@ test_switches_to_pulse(void) {
     expect_int("temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
 }
 
+/* A WAV of @p channels channels at @p rate_hz, 16 frames of 16-bit PCM (@p frames of them when > 0): the file created
+   private (dsd_fopen_private()), then written by libsndfile by its name (a descriptor handed to libsndfile is the
+   CRT's on Windows, which its Win32 backend does not release). 1 when written. */
+static int
+write_private_wav(const char* path, int channels, int rate_hz, int frames) {
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.samplerate = rate_hz;
+    info.channels = channels;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+    FILE* created = dsd_fopen_private(path, "wb");
+    if (!created || fclose(created) != 0) {
+        return 0;
+    }
+    SNDFILE* f = sf_open(path, SFM_WRITE, &info);
+    static short zeros[4 * 256];
+    const sf_count_t n = frames > 0 ? frames : 16;
+    const int ok = f != NULL && sf_writef_short(f, zeros, n) == n;
+    if (f) {
+        sf_close(f);
+    }
+    return ok;
+}
+
+/* Issue #947: a WAV `-i` refuses is opened by its name once, through the checked regular-file open, and the reason
+   comes from that open: the refusal reopened the name (libsndfile and the header check again), so a path replaced
+   after the regular-file check was diagnosed as another file. A headerless file opens raw on that same descriptor:
+   it was closed and its name opened again by libsndfile, which could read a file put in its place, header and all. */
+static void
+test_a_refusal_never_reopens_the_name(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_refusal_reopen") != 0) {
+        expect_int("refusal temp working directory", 0, 1);
+        return;
+    }
+    expect_int("stereo fixture written", write_private_wav("st.wav", 2, 48000, 0), 1);
+    /* The replay suggestions ask the replay's own reader, which opens the file by name as --iq-replay would: those
+       opens are not the refusal's. */
+    g_checked_opens_by_name = 0;
+    (void)dsd_wav_replay_fit("st.wav");
+    const int replay_opens = g_checked_opens_by_name;
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    SNDFILE* file = NULL;
+    SF_INFO* file_info = NULL;
+    g_sf_opens_by_name = 0;
+    g_checked_opens_by_name = 0;
+    expect_int(
+        "the stereo WAV is refused",
+        why != NULL && dsd_audio_open_mono_file_input_ex("st.wav", 48000, &file, &file_info, NULL, NULL, why) != 0, 1);
+    expect_int("with its reason", why != NULL && strstr(why->reason, "has 2 channels") != NULL, 1);
+    expect_int("libsndfile never opened the name", g_sf_opens_by_name, 0);
+    expect_int("the name was opened once, checked", g_checked_opens_by_name, 1 + replay_opens);
+    free(why);
+
+    /* Headerless audio: opened once, checked, and read on that descriptor. */
+    static const short k_raw[8] = {100, -200, 300, -400, 500, -600, 700, -800};
+    FILE* raw = dsd_fopen_private("raw.pcm", "wb");
+    expect_int("raw fixture written", raw != NULL && fwrite(k_raw, sizeof k_raw[0], 8, raw) == 8, 1);
+    if (raw) {
+        fclose(raw);
+    }
+    g_sf_opens_by_name = 0;
+    g_checked_opens_by_name = 0;
+    int container = -1;
+    expect_int("the headerless file opens",
+               dsd_audio_open_mono_file_input("raw.pcm", 8000, &file, &file_info, NULL, &container), 0);
+    expect_int("as headerless audio", container, 0);
+    expect_int("headerless: libsndfile never opened the name", g_sf_opens_by_name, 0);
+    expect_int("headerless: the name was opened once, checked", g_checked_opens_by_name, 1);
+    short got[8] = {0};
+    expect_int("its samples, from the start", file != NULL && sf_read_short(file, got, 8) == 8, 1);
+    expect_int("the first sample", got[0], k_raw[0]);
+    expect_int("the last sample", got[7], k_raw[7]);
+    if (file) {
+        sf_close(file);
+    }
+    free(file_info);
+    (void)remove("raw.pcm");
+    (void)remove("st.wav");
+    expect_int("refusal temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+}
+
+/* Issue #947: a pipe or character device named with no extension opens headless, and the open checks what it opened
+   on the descriptor it hands libsndfile. Here the lookups say FIFO for a name that is a stereo WAV, as for a FIFO
+   replaced by a regular file between the lookup and the open: the open refuses it, never reading the WAV as
+   headerless audio, header and all. libsndfile opened the name again, and read whatever was there. */
+static void
+test_a_stream_is_checked_on_its_descriptor(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_stream_descriptor") != 0) {
+        expect_int("stream temp working directory", 0, 1);
+        return;
+    }
+    expect_int("stereo stream fixture written", write_private_wav("stream", 2, 48000, 0), 1);
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (opts && state) {
+        opts->wav_sample_rate = 48000;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "stream");
+        g_fifo_name = "stream";
+        g_sf_opens_by_name = 0;
+        g_last_error[0] = '\0';
+        expect_int("a stream that is a regular file is refused", openAudioInDevice(opts, state), -1);
+        g_fifo_name = NULL;
+        expect_int("nothing of it is read", opts->audio_in_file == NULL, 1);
+        expect_int("libsndfile never opened the name", g_sf_opens_by_name, 0);
+        expect_int("the refusal says what it is not", strstr(g_last_error, "not a pipe or character device") != NULL,
+                   1);
+        closeAudioInDevice(opts);
+    }
+    free(state);
+    free(opts);
+    (void)remove("stream");
+    expect_int("stream temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+}
+
+/* Issue #947: an open that fails says why. A duplicate descriptor that cannot be made (EMFILE) is that failure, never a
+   WAV refusal read from the file it never handed libsndfile: it was told as a stereo WAV's channel count. An open
+   handed no path says so too: the reason and the error were both empty. */
+static void
+test_early_open_failures_say_why(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_open_failures") != 0) {
+        expect_int("open failures temp working directory", 0, 1);
+        return;
+    }
+    expect_int("stereo fixture for a descriptor failure", write_private_wav("st.wav", 2, 48000, 0), 1);
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    SNDFILE* file = NULL;
+    SF_INFO* file_info = NULL;
+    if (why) {
+        g_dup_fails = 1;
+        errno = 0;
+        const int rc = dsd_audio_open_mono_file_input_ex("st.wav", 48000, &file, &file_info, NULL, NULL, why);
+        const int err = errno;
+        g_dup_fails = 0;
+        expect_int("a descriptor failure fails the open", rc, -1);
+        expect_int("no WAV refusal is inferred", why->reason[0] == '\0', 1);
+        expect_int("the descriptor's error is said", strcmp(why->error, strerror(EMFILE)) == 0, 1);
+        expect_int("and kept in errno", err, EMFILE);
+        errno = 0;
+        expect_int("no path fails the open",
+                   dsd_audio_open_mono_file_input_ex("", 48000, &file, &file_info, NULL, NULL, why), -1);
+        expect_int("no path is said", strcmp(why->error, strerror(EINVAL)) == 0 && errno == EINVAL, 1);
+        expect_int("a raw open with no path is said",
+                   dsd_audio_open_raw_file_input_ex(NULL, 48000, &file, &file_info, why) == -1
+                       && strcmp(why->error, strerror(EINVAL)) == 0,
+                   1);
+    }
+    free(why);
+    (void)remove("st.wav");
+    expect_int("open failures temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+}
+
+/* Issue #947: libsndfile reads the checked descriptor from its offset, so the probe must leave it at the start of the
+   file on any C library. Under a stdio whose seek back into its read-ahead never moves the descriptor, a mono WAV
+   read through a buffered probe was handed over past its header and refused. */
+static void
+test_a_mono_wav_opens_under_a_buffered_seek_fast_path(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_buffered_seek") != 0) {
+        expect_int("buffered seek temp working directory", 0, 1);
+        return;
+    }
+    expect_int("mono fixture written", write_private_wav("m.wav", 1, 8000, 256), 1);
+    SNDFILE* file = NULL;
+    SF_INFO* file_info = NULL;
+    int container = -1;
+    g_buffered_seek_fast_path = 1;
+    expect_int("the mono WAV opens",
+               dsd_audio_open_mono_file_input("m.wav", 48000, &file, &file_info, NULL, &container), 0);
+    g_buffered_seek_fast_path = 0;
+    expect_int("as a container", container, 1);
+    expect_int("at its own rate", file_info != NULL && file_info->samplerate == 8000, 1);
+    if (file) {
+        sf_close(file);
+    }
+    free(file_info);
+    (void)remove("m.wav");
+    expect_int("buffered seek temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+}
+
+/* Issue #947: the replay reads a path named `.json` as a metadata sidecar, whole; a WAV of that name gets no replay
+   suggestion, and the check reads nothing of it. */
+static void
+test_a_json_name_is_not_read_for_a_suggestion(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_refusal_json") != 0) {
+        expect_int("json temp working directory", 0, 1);
+        return;
+    }
+    expect_int("json-named fixture written", write_private_wav("cap.JSON", 2, 48000, 0), 1);
+    g_checked_opens_by_name = 0;
+    const dsd_wav_replay_fit_result fit = dsd_wav_replay_fit("cap.JSON");
+    expect_int("no suggestion for a .json name", fit.as_iq || fit.as_if, 0);
+    expect_int("the check opened nothing", g_checked_opens_by_name, 0);
+    (void)remove("cap.JSON");
+    expect_int("json temp working directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+}
+
 /* A device name @p len bytes long, its bytes counting up from @p seed through printable ASCII. */
 static void
 make_name(char* out, size_t len, int seed) {
@@ -338,6 +631,11 @@ main(void) {
     expect_int("a reopen succeeds", openAudioInput(opts), 0);
     expect_int("a reopen is another new stream", opts->pcm_input_generation, (long long)start + 2);
     expect_int("the device was opened three times", g_open_count, 3);
+    test_a_refusal_never_reopens_the_name();
+    test_a_mono_wav_opens_under_a_buffered_seek_fast_path();
+    test_a_json_name_is_not_read_for_a_suggestion();
+    test_a_stream_is_checked_on_its_descriptor();
+    test_early_open_failures_say_why();
 
     closeAudioInput(opts);
     free(opts);

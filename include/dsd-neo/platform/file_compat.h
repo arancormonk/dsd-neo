@@ -470,6 +470,21 @@ FILE* dsd_fopen_existing_local_file(const char* requested, char* out, size_t out
  */
 FILE* dsd_fopen_existing_regular_file(const char* path, const char* mode);
 
+#if !DSD_PLATFORM_WIN_NATIVE
+/**
+ * @brief Open @p path for reading as another program's stream: a FIFO or a character device, never a link.
+ *
+ * The final name is opened read-only without following a link (ELOOP where the platform has O_NOFOLLOW), and what was
+ * opened is checked on the descriptor itself: anything but a FIFO or a character device (a regular file put in the
+ * name's place after a lookup, say) is closed again, unread, with EINVAL. The open waits as a FIFO's does, until a
+ * writer is there. POSIX only: Windows tells no such kinds apart.
+ *
+ * @param path  Path of the FIFO or device.
+ * @return The descriptor (the caller closes it), or -1 with errno set.
+ */
+int dsd_open_stream_device_read(const char* path);
+#endif
+
 /**
  * @brief Open @p path for binary appending, creating it owner-only when absent, never waiting on what is there.
  *

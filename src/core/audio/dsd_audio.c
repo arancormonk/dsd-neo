@@ -39,6 +39,7 @@
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/pcm_stream.h>
+#include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -54,40 +55,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !DSD_PLATFORM_WIN_NATIVE
+#include <sys/stat.h>
+#endif
 #include "dsd-neo/dsp/unflushed_retune.h"
 #include "dsd_audio_internal.h"
 #include "voice_chain_internal.h"
 
-static int
-dsd_audio_path_is_wav_container(const char* path) {
-    const char* dot = path ? strrchr(path, '.') : NULL;
-    return (dot != NULL && dsd_strcasecmp(dot, ".wav") == 0);
-}
-
-/* The WAV-family container a file's first 12 bytes name (RIFF, RIFX or RF64, then WAVE). */
+/* The WAV-family container a file's first 12 bytes name (RIFF, RIFX, RF64 or BW64, then WAVE). */
 typedef enum {
     DSD_AUDIO_WAV_NONE = 0,
     DSD_AUDIO_WAV_RIFF,
     DSD_AUDIO_WAV_RIFX,
     DSD_AUDIO_WAV_RF64,
+    DSD_AUDIO_WAV_BW64,
 } dsd_audio_wav_family;
 
+/* The family @p header (the file's first 12 bytes) names. BW64 (ITU-R BS.2088) is laid out as RF64: a WAV, not
+   headerless audio, whether libsndfile reads it or not. */
 static dsd_audio_wav_family
-dsd_audio_file_wav_family(const char* path) {
-    if (!path || path[0] == '\0') {
-        return DSD_AUDIO_WAV_NONE;
-    }
-
-    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
-    if (!fp) {
-        return DSD_AUDIO_WAV_NONE;
-    }
-
-    unsigned char header[12] = {0};
-    size_t nread = fread(header, 1, sizeof header, fp);
-    fclose(fp);
-
-    if (nread != sizeof header || memcmp(header + 8, "WAVE", 4) != 0) {
+dsd_audio_wav_family_of(const unsigned char* header) {
+    if (memcmp(header + 8, "WAVE", 4) != 0) {
         return DSD_AUDIO_WAV_NONE;
     }
     if (memcmp(header, "RIFF", 4) == 0) {
@@ -99,7 +87,21 @@ dsd_audio_file_wav_family(const char* path) {
     if (memcmp(header, "RF64", 4) == 0) {
         return DSD_AUDIO_WAV_RF64;
     }
+    if (memcmp(header, "BW64", 4) == 0) {
+        return DSD_AUDIO_WAV_BW64;
+    }
     return DSD_AUDIO_WAV_NONE;
+}
+
+static const char*
+dsd_audio_wav_family_name(dsd_audio_wav_family family) {
+    switch (family) {
+        case DSD_AUDIO_WAV_RIFX: return "RIFX";
+        case DSD_AUDIO_WAV_RF64: return "RF64";
+        case DSD_AUDIO_WAV_BW64: return "BW64";
+        case DSD_AUDIO_WAV_RIFF:
+        default: return "RIFF";
+    }
 }
 
 static void
@@ -132,16 +134,189 @@ dsd_audio_write_wav_short_block(SNDFILE* file, const short* samples, sf_count_t 
     dsd_wav_segment_write(file, samples, (size_t)sample_count, context);
 }
 
-/* A `.wav` path whose file starts with a WAV-family header opens as that WAV, through libsndfile, and only as one
-   channel: 1 when it did, -1 when it is a WAV that cannot be read so, 0 when it is no such WAV (headerless audio with a
-   `.wav` name, which opens raw). */
+/* Most chunks the fmt walk reads before it gives up on a file, as the I/Q replay's WAV parser (DSD_IQ_WAV_MAX_CHUNKS). */
+#define DSD_AUDIO_WAV_MAX_CHUNKS 4096U
+
+static uint32_t
+dsd_audio_wav_u32(const unsigned char* p, int big_endian) {
+    return big_endian ? ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]
+                      : (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Whether a chunk header can start at @p at in the WAV open as @p fp (@p file_size bytes): a printable id, and a body
+   inside the file (a data chunk may run past it: a truncated recording), as the I/Q replay's walk asks. */
 static int
-dsd_audio_try_open_mono_wav_container(const char* path, SF_INFO* info, SNDFILE** out_file, int* out_sample_rate_hz) {
-    if (!dsd_audio_path_is_wav_container(path) || dsd_audio_file_wav_family(path) == DSD_AUDIO_WAV_NONE) {
+dsd_audio_wav_header_at(FILE* fp, int64_t at, int64_t file_size, int big_endian) {
+    unsigned char hdr[8];
+    if (at < 0 || at > file_size - 8 || dsd_fseek64(fp, at, SEEK_SET) != 0
+        || fread(hdr, 1, sizeof hdr, fp) != sizeof hdr) {
         return 0;
     }
+    for (int i = 0; i < 4; i++) {
+        if (hdr[i] < 0x20U || hdr[i] > 0x7EU) {
+            return 0;
+        }
+    }
+    if (memcmp(hdr, "data", 4) == 0) {
+        return 1;
+    }
+    return (int64_t)dsd_audio_wav_u32(hdr + 4, big_endian) <= file_size - at - 8;
+}
 
-    *out_file = sf_open(path, SFM_READ, info);
+/* Where the walk goes after a chunk of @p size bytes whose body ends at @p next: the padded position when the size is
+   odd, unless no chunk header can start there and one can at @p next (a writer that left the pad byte out), as the
+   I/Q replay's walk goes (wav_next_chunk()), so both find the same fmt chunk. */
+static int64_t
+dsd_audio_wav_next_chunk(FILE* fp, int64_t next, uint32_t size, int64_t file_size, int big_endian) {
+    if ((size & 1U) == 0U) {
+        return next;
+    }
+    if (!dsd_audio_wav_header_at(fp, next + 1, file_size, big_endian)
+        && dsd_audio_wav_header_at(fp, next, file_size, big_endian)) {
+        return next;
+    }
+    return next + 1;
+}
+
+/* The data size the ds64 chunk of the RF64 or BW64 file open as @p fp records (it must come first, at byte 12, 24
+   bytes or more), as the replay reads it (wav_read_ds64()): -1 when there is none, or it does not fit an int64_t. */
+static int64_t
+dsd_audio_wav_ds64_data_size(FILE* fp) {
+    unsigned char ds64[24];
+    if (dsd_fseek64(fp, 12, SEEK_SET) != 0 || fread(ds64, 1, sizeof ds64, fp) != sizeof ds64
+        || memcmp(ds64, "ds64", 4) != 0 || dsd_audio_wav_u32(ds64 + 4, 0) < 24U) {
+        return -1;
+    }
+    const uint64_t data_size =
+        (uint64_t)dsd_audio_wav_u32(ds64 + 16, 0) | ((uint64_t)dsd_audio_wav_u32(ds64 + 20, 0) << 32);
+    return data_size <= (uint64_t)INT64_MAX ? (int64_t)data_size : -1;
+}
+
+/* How far the walk steps over the data chunk at @p at (its header size @p size) in the WAV open as @p fp, as the I/Q
+   replay's walk steps (wav_take_data()): the ds64 chunk's data size for an RF64 or BW64 file whose data size is
+   0xFFFFFFFF; for a RIFF or RIFX whose size is 0, 0xFFFFFFFF or past the file (one never finalized), a data size of
+   0 with a chunk header right after it is an empty chunk, and any other 0 or 0xFFFFFFFF runs to the end; else the size.
+   -1 when the walk cannot go past it. */
+static int64_t
+dsd_audio_wav_data_step(FILE* fp, int64_t at, uint32_t size, int64_t file_size, dsd_audio_wav_family family) {
+    const int big_endian = family == DSD_AUDIO_WAV_RIFX;
+    if (family == DSD_AUDIO_WAV_RF64 || family == DSD_AUDIO_WAV_BW64) {
+        if (size != 0xFFFFFFFFU) {
+            return (int64_t)size;
+        }
+        return dsd_audio_wav_ds64_data_size(fp);
+    }
+    if (size != 0U && size != 0xFFFFFFFFU) {
+        return (int64_t)size;
+    }
+    unsigned char riff_size[4];
+    if (dsd_fseek64(fp, 4, SEEK_SET) != 0 || fread(riff_size, 1, sizeof riff_size, fp) != sizeof riff_size) {
+        return -1;
+    }
+    const uint32_t declared = dsd_audio_wav_u32(riff_size, big_endian);
+    const int open = declared == 0U || declared == 0xFFFFFFFFU || 8 + (int64_t)declared > file_size;
+    if (!open) {
+        return (int64_t)size;
+    }
+    return size == 0U && dsd_audio_wav_header_at(fp, at + 8, file_size, big_endian) ? 0 : -1;
+}
+
+/* The channel count in the fmt chunk of the WAV open as @p fp (its family @p family), read from the chunk list after
+   the 12-byte header with 64-bit offsets, bounded by the file's size and DSD_AUDIO_WAV_MAX_CHUNKS chunks, in RIFX's
+   byte order for RIFX, past an odd-sized chunk with or without its pad byte (dsd_audio_wav_next_chunk()) and past a
+   data chunk the replay's walk steps over (dsd_audio_wav_data_step(): a fmt chunk after the data is found, as the
+   replay finds it): 0 when the walk does not find it. For a WAV libsndfile does not read, whose channel count the
+   refusal names. */
+static unsigned
+dsd_audio_wav_fmt_channels(FILE* fp, dsd_audio_wav_family family) {
+    const int big_endian = family == DSD_AUDIO_WAV_RIFX;
+    if (dsd_fseek64(fp, 0, SEEK_END) != 0) {
+        return 0U;
+    }
+    const int64_t file_size = dsd_ftell64(fp);
+    int64_t at = 12;
+    unsigned char chunk[8];
+    for (unsigned i = 0; i < DSD_AUDIO_WAV_MAX_CHUNKS && file_size >= 0 && at + 8 <= file_size; i++) {
+        if (dsd_fseek64(fp, at, SEEK_SET) != 0 || fread(chunk, 1, sizeof chunk, fp) != sizeof chunk) {
+            return 0U;
+        }
+        const uint32_t size = dsd_audio_wav_u32(chunk + 4, big_endian);
+        int64_t step = (int64_t)size;
+        if (memcmp(chunk, "data", 4) == 0) {
+            step = dsd_audio_wav_data_step(fp, at, size, file_size, family);
+            if (step < 0 || step > file_size) {
+                return 0U;
+            }
+        } else if (memcmp(chunk, "fmt ", 4) == 0) {
+            unsigned char fmt[4];
+            if (size < 4U || fread(fmt, 1, sizeof fmt, fp) != sizeof fmt) {
+                return 0U;
+            }
+            return big_endian ? ((unsigned)fmt[2] << 8) | (unsigned)fmt[3] : (unsigned)fmt[2] | ((unsigned)fmt[3] << 8);
+        }
+        at = dsd_audio_wav_next_chunk(fp, at + 8 + step, (uint32_t)(step & 1), file_size, big_endian);
+    }
+    return 0U;
+}
+
+/* What the open found, for its refusal: the WAV's family, its channel count (libsndfile's, else the fmt chunk's) and
+   whether libsndfile read it; whether the name is a symbolic link, which the checked open refuses; and, for a failure
+   with no refusal, the error of the step that failed (the system's, with its errno, or libsndfile's). */
+typedef struct {
+    int raw_only; /* set by the caller: read the file as headerless audio whatever its first bytes (an M17 .rrc) */
+    dsd_audio_wav_family family;
+    unsigned channels;
+    int readable;
+    int link;
+    int err;
+    char error[sizeof(((dsd_audio_file_refusal*)0)->error)];
+} dsd_audio_wav_probe;
+
+/* The system error @p err as the failure *@p probe records. */
+static void
+dsd_audio_probe_errno(dsd_audio_wav_probe* probe, int err) {
+    probe->err = err != 0 ? err : EIO;
+    (void)DSD_SNPRINTF(probe->error, sizeof probe->error, "%s", strerror(probe->err));
+}
+
+/* libsndfile's handle on the descriptor of @p fp (a duplicate, which it closes), the descriptor rewound first: @p fp is
+   unbuffered (dsd_audio_open_checked()), so its seek moves the descriptor itself, whose offset libsndfile reads as the
+   start of the file. On native Windows the checked file is opened by its name @p path instead: libsndfile's Win32
+   backend closes the handle behind a descriptor it is given, never the CRT descriptor, which would stay allocated on
+   every open, and the checks before it (a regular file, no link) are made by name there anyway. NULL when it does not
+   open, *@p probe given the error of the step that failed. */
+static SNDFILE*
+dsd_audio_sf_open_checked(FILE* fp, const char* path, SF_INFO* info, dsd_audio_wav_probe* probe) {
+#if DSD_PLATFORM_WIN_NATIVE
+    (void)fp;
+    SNDFILE* file = sf_open(path, SFM_READ, info);
+#else
+    (void)path;
+    const int fd = dsd_fseek64(fp, 0, SEEK_SET) == 0 ? dsd_dup(dsd_fileno(fp)) : -1;
+    if (fd < 0) {
+        dsd_audio_probe_errno(probe, errno);
+        return NULL;
+    }
+    SNDFILE* file = sf_open_fd(fd, SFM_READ, info, SF_TRUE);
+#endif
+    if (!file) {
+        (void)DSD_SNPRINTF(probe->error, sizeof probe->error, "%s", sf_strerror(NULL));
+    }
+    return file;
+}
+
+/* The WAV open as @p fp (its family in @p probe) read with libsndfile (dsd_audio_sf_open_checked()), *@p probe given
+   its channel count and whether libsndfile read it. 1 when it opened as one channel, else -1 with nothing open. */
+static int
+dsd_audio_open_checked_wav(FILE* fp, const char* path, SF_INFO* info, SNDFILE** out_file, int* out_sample_rate_hz,
+                           dsd_audio_wav_probe* probe) {
+    *out_file = dsd_audio_sf_open_checked(fp, path, info, probe);
+    if (!*out_file && probe->err != 0) {
+        return -1; /* a step before libsndfile failed (the seek, the duplicate descriptor): nothing of the file read */
+    }
+    probe->readable = *out_file != NULL;
+    probe->channels = probe->readable && info->channels > 0 ? (unsigned)info->channels
+                                                            : dsd_audio_wav_fmt_channels(fp, probe->family);
     if (!*out_file) {
         return -1;
     }
@@ -156,18 +331,129 @@ dsd_audio_try_open_mono_wav_container(const char* path, SF_INFO* info, SNDFILE**
     return 1;
 }
 
-static SNDFILE*
-dsd_audio_open_raw_mono_pcm16(const char* path, SF_INFO* info, int configured_sample_rate_hz) {
-    dsd_audio_init_raw_pcm16_info(info, configured_sample_rate_hz);
-    return sf_open(path, SFM_READ, info);
+/* Open the file at @p path once, through the checked regular-file open, and read it through that descriptor alone:
+   the name is never opened again, so a path replaced after the check cannot be read in its place, and a name the
+   checked open refuses (a symbolic link, *@p probe's link) is refused, never opened another way. The stream is
+   unbuffered before its first read: a buffered read reads ahead, and a C library may then satisfy the seek back to the
+   start inside its buffer, leaving the descriptor libsndfile is handed past the header. A file whose header is a WAV
+   family's is read with libsndfile; one with no such header (headerless audio, whatever its name, a file shorter than
+   a header included) opens as mono 16-bit little-endian PCM at @p configured_sample_rate_hz on the same descriptor.
+   With *@p probe's raw_only, any file opens as such headerless audio, its first bytes unread for a header.
+   *@p probe says what was found. 1 when it opened as a one-channel WAV, 0 when it opened as headerless audio, -1 when
+   it did not open: a WAV that cannot be read as one channel (more channels, or one libsndfile does not read, such as
+   BW64 here: never read as headerless audio, header and all), a name the checked open refuses, or a read error. */
+static int
+dsd_audio_open_checked(const char* path, int configured_sample_rate_hz, SF_INFO* info, SNDFILE** out_file,
+                       int* out_sample_rate_hz, dsd_audio_wav_probe* probe) {
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (!fp) {
+        dsd_audio_probe_errno(probe, errno);
+        dsd_path_type type = DSD_PATH_TYPE_OTHER;
+        probe->link = dsd_path_type_nofollow(path, &type) == 1 && type == DSD_PATH_TYPE_LINK;
+        return -1;
+    }
+    if (setvbuf(fp, NULL, _IONBF, 0) != 0) {
+        dsd_audio_probe_errno(probe, errno);
+        fclose(fp);
+        return -1;
+    }
+    unsigned char header[12] = {0};
+    const size_t got = fread(header, 1, sizeof header, fp);
+    if (got != sizeof header && ferror(fp)) {
+        dsd_audio_probe_errno(probe, errno);
+        fclose(fp);
+        return -1;
+    }
+    probe->family = (!probe->raw_only && got == sizeof header) ? dsd_audio_wav_family_of(header) : DSD_AUDIO_WAV_NONE;
+    if (probe->family == DSD_AUDIO_WAV_NONE) {
+        dsd_audio_init_raw_pcm16_info(info, configured_sample_rate_hz);
+        *out_file = dsd_audio_sf_open_checked(fp, path, info, probe);
+        fclose(fp);
+        return *out_file ? 0 : -1;
+    }
+    const int rc = dsd_audio_open_checked_wav(fp, path, info, out_file, out_sample_rate_hz, probe);
+    fclose(fp);
+    return rc;
 }
 
-int
-dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, SNDFILE** out_file, SF_INFO** out_info,
-                               int* out_sample_rate_hz, int* out_opened_as_container) {
+/* The replay suggestions for the refused WAV at @p path: each when its own reader takes the file (none in a build
+   without radio support), as a command with the placeholder FILE where the path goes, the same on every platform: the
+   refusal's first line names the file, and no quoting of a path holds for every shell. The check reads the path as it
+   is when the refusal is made. */
+static void
+dsd_audio_suggest_replays(const char* path, dsd_audio_file_refusal* why) {
+    const dsd_wav_replay_fit_result fit = dsd_wav_replay_fit(path);
+    if (fit.as_iq) {
+        (void)DSD_SNPRINTF(why->as_iq, sizeof why->as_iq, "%s", "As I/Q: --iq-replay FILE");
+    }
+    if (fit.as_if) {
+        (void)DSD_SNPRINTF(why->as_if, sizeof why->as_if, "%s", "As a receiver's IF: --iq-replay FILE --iq-replay-if");
+    }
+}
+
+/* The refusal of the file at @p path the open found (@p probe), into @p why; 0 when there is none to give (no WAV, one
+   channel that opened, or a failure libsndfile or the system gives the reason for). A system error of a step before
+   libsndfile read the file (the seek, the duplicate descriptor) is that failure, never a format the file was taken
+   to have. */
+static int
+dsd_audio_format_refusal(const char* path, const dsd_audio_wav_probe* probe, dsd_audio_file_refusal* why) {
+    if (probe->link) {
+        (void)DSD_SNPRINTF(why->reason, sizeof why->reason,
+                           "'%s' is a symbolic link: audio input opens regular files only; give the file it links to.",
+                           path);
+        return 1;
+    }
+    if (probe->err != 0) {
+        return 0;
+    }
+    if (probe->channels > 1U) {
+        (void)DSD_SNPRINTF(why->reason, sizeof why->reason, "WAV '%s' has %u channels: -i reads one-channel audio.",
+                           path, probe->channels);
+        dsd_audio_suggest_replays(path, why);
+        return 1;
+    }
+    if (probe->readable || probe->family != DSD_AUDIO_WAV_BW64) {
+        return 0;
+    }
+    (void)DSD_SNPRINTF(why->reason, sizeof why->reason,
+                       "WAV '%s' is a %s file, which this build's libsndfile cannot "
+                       "read.",
+                       path, dsd_audio_wav_family_name(probe->family));
+    return 1;
+}
+
+/* A failed open of @p path (@p probe), told: the refusal into @p why (may be NULL), or for a failure that is none the
+   error of the step that failed; errno the system's error of that step (EINVAL for libsndfile's). */
+static void
+dsd_audio_report_open_failure(const char* path, const dsd_audio_wav_probe* probe, dsd_audio_file_refusal* why) {
+    if (why && !dsd_audio_format_refusal(path, probe, why)) {
+        (void)DSD_SNPRINTF(why->error, sizeof why->error, "%s", probe->error[0] ? probe->error : "unknown error");
+    }
+    errno = probe->err != 0 ? probe->err : EINVAL;
+}
+
+/* An open that failed before the file was looked at (@p err: EINVAL for a missing argument, ENOMEM): said in @p why
+   (may be NULL), as every failed open says its error, and in errno. */
+static void
+dsd_audio_open_failed_early(int err, dsd_audio_file_refusal* why) {
+    if (why) {
+        (void)DSD_SNPRINTF(why->error, sizeof why->error, "%s", strerror(err));
+    }
+    errno = err;
+}
+
+/* dsd_audio_open_mono_file_input_ex(), or with @p raw_only, dsd_audio_open_raw_file_input_ex(). */
+static int
+dsd_audio_open_file_input(const char* path, int configured_sample_rate_hz, int raw_only, SNDFILE** out_file,
+                          SF_INFO** out_info, int* out_sample_rate_hz, int* out_opened_as_container,
+                          dsd_audio_file_refusal* why) {
     int default_sample_rate_hz = dsd_audio_default_sample_rate_hz(configured_sample_rate_hz);
 
+    if (why) {
+        DSD_MEMSET(why, 0, sizeof *why);
+    }
     if (!path || path[0] == '\0' || !out_file || !out_info) {
+        dsd_audio_open_failed_early(EINVAL, why);
         return -1;
     }
 
@@ -182,27 +468,22 @@ dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, 
 
     SF_INFO* info = (SF_INFO*)calloc(1, sizeof(*info));
     if (!info) {
+        dsd_audio_open_failed_early(ENOMEM, why);
         return -1;
     }
 
     SNDFILE* file = NULL;
-    int opened_as_container = 0;
     int active_sample_rate_hz = default_sample_rate_hz;
-    int container_open_status = dsd_audio_try_open_mono_wav_container(path, info, &file, &active_sample_rate_hz);
+    dsd_audio_wav_probe probe;
+    DSD_MEMSET(&probe, 0, sizeof probe);
+    probe.raw_only = raw_only;
+    const int open_status =
+        dsd_audio_open_checked(path, configured_sample_rate_hz, info, &file, &active_sample_rate_hz, &probe);
 
-    if (container_open_status < 0) {
+    if (open_status < 0) {
+        dsd_audio_report_open_failure(path, &probe, why);
         free(info);
         return -1;
-    }
-
-    if (container_open_status > 0) {
-        opened_as_container = 1;
-    } else {
-        file = dsd_audio_open_raw_mono_pcm16(path, info, configured_sample_rate_hz);
-        if (!file) {
-            free(info);
-            return -1;
-        }
     }
 
     *out_file = file;
@@ -211,54 +492,51 @@ dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, 
         *out_sample_rate_hz = active_sample_rate_hz;
     }
     if (out_opened_as_container) {
-        *out_opened_as_container = opened_as_container;
+        *out_opened_as_container = open_status > 0;
     }
     return 0;
 }
 
-/* The channel count libsndfile reads in the WAV at @p path: 0 when it does not open it. */
-static unsigned
-dsd_audio_wav_channels(const char* path) {
-    SF_INFO info;
-    DSD_MEMSET(&info, 0, sizeof info);
-    SNDFILE* file = sf_open(path, SFM_READ, &info);
-    if (!file) {
-        return 0U;
-    }
-    sf_close(file);
-    return info.channels > 0 ? (unsigned)info.channels : 0U;
+int
+dsd_audio_open_mono_file_input_ex(const char* path, int configured_sample_rate_hz, SNDFILE** out_file,
+                                  SF_INFO** out_info, int* out_sample_rate_hz, int* out_opened_as_container,
+                                  dsd_audio_file_refusal* why) {
+    return dsd_audio_open_file_input(path, configured_sample_rate_hz, 0, out_file, out_info, out_sample_rate_hz,
+                                     out_opened_as_container, why);
 }
 
 int
-dsd_audio_mono_file_refusal(const char* path, char* out, size_t out_size) {
-    if (out && out_size > 0) {
-        out[0] = '\0';
+dsd_audio_open_raw_file_input_ex(const char* path, int sample_rate_hz, SNDFILE** out_file, SF_INFO** out_info,
+                                 dsd_audio_file_refusal* why) {
+    return dsd_audio_open_file_input(path, sample_rate_hz, 1, out_file, out_info, NULL, NULL, why);
+}
+
+int
+dsd_audio_path_is_rrc(const char* path) {
+    const char* extension = path ? strrchr(path, '.') : NULL;
+    return extension != NULL && strncmp(extension, ".rrc", 4) == 0;
+}
+
+int
+dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, SNDFILE** out_file, SF_INFO** out_info,
+                               int* out_sample_rate_hz, int* out_opened_as_container) {
+    return dsd_audio_open_mono_file_input_ex(path, configured_sample_rate_hz, out_file, out_info, out_sample_rate_hz,
+                                             out_opened_as_container, NULL);
+}
+
+void
+dsd_audio_log_file_refusal(const dsd_audio_file_refusal* why, const char* reason_prefix, const char* prefix) {
+    if (!why || why->reason[0] == '\0') {
+        return;
     }
-    if (!path || !out || out_size == 0 || !dsd_audio_path_is_wav_container(path)) {
-        return 0;
+    /* One log record a line: each fits a record (dsd_neo_log_write()), whatever the path's length. */
+    LOG_ERROR("%s%s\n", reason_prefix ? reason_prefix : "", why->reason);
+    if (why->as_iq[0] != '\0') {
+        LOG_ERROR("%s%s\n", prefix ? prefix : "", why->as_iq);
     }
-    const dsd_audio_wav_family family = dsd_audio_file_wav_family(path);
-    if (family == DSD_AUDIO_WAV_NONE) {
-        return 0;
+    if (why->as_if[0] != '\0') {
+        LOG_ERROR("%s%s\n", prefix ? prefix : "", why->as_if);
     }
-    const unsigned channels = dsd_audio_wav_channels(path);
-    if (channels <= 1U) {
-        return 0; /* opened fine, or failed for a reason libsndfile gives */
-    }
-    /* Each replay suggested only when its own reader takes the file (none in a build without radio support). */
-    const dsd_wav_replay_fit_result fit = dsd_wav_replay_fit(path);
-    size_t used = 0;
-    const int head =
-        DSD_SNPRINTF(out, out_size, "WAV '%s' has %u channels: -i reads one-channel audio.", path, channels);
-    used = head > 0 ? (size_t)head : 0U;
-    if (fit.as_iq && used < out_size) {
-        const int n = DSD_SNPRINTF(out + used, out_size - used, " As I/Q: --iq-replay '%s'.", path);
-        used += n > 0 ? (size_t)n : 0U;
-    }
-    if (fit.as_if && used < out_size) {
-        (void)DSD_SNPRINTF(out + used, out_size - used, " As a receiver's IF: --iq-replay '%s' --iq-replay-if.", path);
-    }
-    return 1;
 }
 
 void
@@ -1152,6 +1430,26 @@ dsd_audio_try_open_named_input(dsd_opts* opts) {
     return 0;
 }
 
+/* libsndfile's handle on the pipe or character device @p path names, as headerless audio described by @p info: on
+   POSIX opened once, without following a link, and checked to be such a stream on the descriptor itself
+   (dsd_open_stream_device_read()), which libsndfile then reads, so a name replaced after the lookup is never read in
+   its place. NULL when it does not open: *@p open_err the system's error when the open itself failed (EINVAL for a
+   name that is no such stream), else 0 (libsndfile's failure). */
+static SNDFILE*
+dsd_audio_sf_open_stream_device(const char* path, SF_INFO* info, int* open_err) {
+    *open_err = 0;
+#if DSD_PLATFORM_WIN_NATIVE
+    return sf_open(path, SFM_READ, info); /* Windows tells no such kinds apart: whatever it is opens headless */
+#else
+    const int fd = dsd_open_stream_device_read(path);
+    if (fd < 0) {
+        *open_err = errno != 0 ? errno : EIO;
+        return NULL;
+    }
+    return sf_open_fd(fd, SFM_READ, info, SF_TRUE);
+#endif
+}
+
 static int
 dsd_audio_open_headless_wav_input(dsd_opts* opts, int sample_rate_hz, int include_path_in_error) {
     opts->audio_in_type = AUDIO_IN_WAV;
@@ -1162,7 +1460,16 @@ dsd_audio_open_headless_wav_input(dsd_opts* opts, int sample_rate_hz, int includ
         return -1;
     }
 
-    opts->audio_in_file = sf_open(opts->audio_in_dev, SFM_READ, opts->audio_in_file_info);
+    int open_err = 0;
+    opts->audio_in_file = dsd_audio_sf_open_stream_device(opts->audio_in_dev, opts->audio_in_file_info, &open_err);
+    if (opts->audio_in_file == NULL && open_err != 0) {
+        LOG_ERROR("Error, couldn't open %s: %s\n", opts->audio_in_dev,
+                  open_err == EINVAL ? "not a pipe or character device" : strerror(open_err));
+        free(opts->audio_in_file_info);
+        opts->audio_in_file_info = NULL;
+        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, open_err);
+        return -1;
+    }
     if (opts->audio_in_file == NULL) {
         if (include_path_in_error) {
             LOG_ERROR("Error, couldn't open %s with libsndfile: %s\n", opts->audio_in_dev, sf_strerror(NULL));
@@ -1218,18 +1525,46 @@ dsd_audio_open_symbol_input(dsd_opts* opts, dsd_state* state, int symbol_type, c
     return 0;
 }
 
+/* What the name given to `-i` is, never following a link at it, into *@p type: 0, or -1 with the failure logged and
+   reported when the lookup fails (a name that is not there, or one that cannot be looked at): an error, never an open
+   by the name. */
 static int
-dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_effective_input_rate) {
-    dsd_stat_t stat_buf;
-
-    if (dsd_stat_path(opts->audio_in_dev, &stat_buf) != 0) {
-        LOG_ERROR("Error, couldn't open input file %s\n", opts->audio_in_dev);
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+dsd_audio_input_path_type(const dsd_opts* opts, dsd_path_type* type) {
+    if (dsd_path_type_nofollow(opts->audio_in_dev, type) != 1) {
+        const int err = errno != 0 ? errno : ENOENT;
+        LOG_ERROR("Error, couldn't open input file %s: %s\n", opts->audio_in_dev, strerror(err));
+        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
         return -1;
     }
-    if (!dsd_stat_is_regular(&stat_buf)) {
-        LOG_ERROR("Error, couldn't open input file.\n");
-        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, errno);
+    return 0;
+}
+
+/* Whether @p path, which the no-follow lookup found to be no file, folder or link, is a pipe or character device: the
+   one kind a headless open by name is for (another program's stream, which the open waits on for a writer). Windows
+   tells no such kinds apart here: whatever it is opens headless, as it always has. */
+static int
+dsd_audio_path_is_stream_device(const char* path) {
+#if DSD_PLATFORM_WIN_NATIVE
+    (void)path;
+    return 1;
+#else
+    dsd_stat_t st;
+    return dsd_stat_path(path, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode));
+#endif
+}
+
+/* A file input: the name looked at without following a link (dsd_audio_input_path_type()); a folder, or a FIFO,
+   socket or device, is not a file; a regular file, and a symbolic link, go to the checked open, which refuses the link
+   saying so. */
+static int
+dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_effective_input_rate) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (dsd_audio_input_path_type(opts, &type) != 0) {
+        return -1;
+    }
+    if (type != DSD_PATH_TYPE_FILE && type != DSD_PATH_TYPE_LINK) {
+        LOG_ERROR("Error, couldn't open input file %s: not a regular file\n", opts->audio_in_dev);
+        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, EINVAL);
         return -1;
     }
 
@@ -1238,20 +1573,22 @@ dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_eff
     int configured_file_sample_rate = dsd_opts_requested_file_sample_rate(opts);
     int active_sample_rate = configured_file_sample_rate;
     int opened_as_container = 0;
-    if (dsd_audio_open_mono_file_input(opts->audio_in_dev, configured_file_sample_rate, &opts->audio_in_file,
-                                       &opts->audio_in_file_info, &active_sample_rate, &opened_as_container)
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    if (dsd_audio_open_mono_file_input_ex(opts->audio_in_dev, configured_file_sample_rate, &opts->audio_in_file,
+                                          &opts->audio_in_file_info, &active_sample_rate, &opened_as_container, why)
         != 0) {
         const int err = errno;
-        char* reason = (char*)malloc(DSD_AUDIO_FILE_REFUSAL_SIZE);
-        if (reason != NULL && dsd_audio_mono_file_refusal(opts->audio_in_dev, reason, DSD_AUDIO_FILE_REFUSAL_SIZE)) {
-            LOG_ERROR("Error, %s\n", reason);
+        if (why != NULL && why->reason[0] != '\0') {
+            dsd_audio_log_file_refusal(why, "Error, ", "");
         } else {
-            LOG_ERROR("Error, couldn't open input file %s\n", opts->audio_in_dev);
+            LOG_ERROR("Error, couldn't open input file %s: %s\n", opts->audio_in_dev,
+                      why != NULL ? why->error : "out of memory");
         }
-        free(reason);
+        free(why);
         dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
         return -1;
     }
+    free(why);
 
     if (active_sample_rate != opts->wav_sample_rate) {
         if (opened_as_container) {
@@ -1267,14 +1604,83 @@ dsd_audio_open_fallback_file_input(dsd_opts* opts, dsd_state* state, int old_eff
     return 0;
 }
 
+/* An M17 .rrc file: headerless audio at 48 kHz whatever its first bytes, opened once through the checked regular-file
+   open (a symbolic link refused, saying so), never probed for a header. */
+static int
+dsd_audio_open_rrc_file_input(dsd_opts* opts) {
+    DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
+    opts->audio_in_type = AUDIO_IN_WAV;
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    if (dsd_audio_open_raw_file_input_ex(opts->audio_in_dev, DSD_AUDIO_RRC_SAMPLE_RATE_HZ, &opts->audio_in_file,
+                                         &opts->audio_in_file_info, why)
+        != 0) {
+        const int err = errno;
+        if (why != NULL && why->reason[0] != '\0') {
+            dsd_audio_log_file_refusal(why, "Error, ", "");
+        } else {
+            LOG_ERROR("Error, couldn't open %s: %s\n", opts->audio_in_dev, why != NULL ? why->error : "out of memory");
+        }
+        free(why);
+        dsd_input_failure_report(DSD_INPUT_FAILURE_FILE, err);
+        return -1;
+    }
+    free(why);
+    return 0;
+}
+
+/* An M17 .rrc input opened: it runs at 48 kHz whatever the configured raw rate, as the input switch and a config load
+   run it, so the active rate and the symbol timing follow, and the raw rate stays the one the next headerless input
+   opens at (wav_header_replaced_rate). */
+static void
+dsd_audio_commit_rrc_rate(dsd_opts* opts, dsd_state* state, int old_effective_input_rate) {
+    const int raw_sample_rate = opts->wav_sample_rate;
+    if (raw_sample_rate != DSD_AUDIO_RRC_SAMPLE_RATE_HZ) {
+        dsd_audio_apply_input_sample_rate(opts, state, old_effective_input_rate, DSD_AUDIO_RRC_SAMPLE_RATE_HZ);
+    }
+    opts->wav_header_replaced_rate =
+        (raw_sample_rate > 0 && raw_sample_rate != DSD_AUDIO_RRC_SAMPLE_RATE_HZ) ? raw_sample_rate : 0;
+}
+
+/* A name with no extension, or a .rrc one (@p rrc): looked at without following a link. A pipe or character device
+   named directly opens headless, by its name, as another program's stream; anything else is a file (a .rrc file read
+   raw, any other probed for its header, dsd_audio_open_fallback_file_input()), a symbolic link refused. A failed
+   lookup is an error. */
+static int
+dsd_audio_open_stream_or_file_input(dsd_opts* opts, dsd_state* state, int rrc, int old_effective_input_rate) {
+    dsd_path_type type = DSD_PATH_TYPE_OTHER;
+    if (dsd_audio_input_path_type(opts, &type) != 0) {
+        return -1;
+    }
+    if (type == DSD_PATH_TYPE_OTHER && dsd_audio_path_is_stream_device(opts->audio_in_dev)) {
+        if (rrc) {
+            DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
+        }
+        if (dsd_audio_open_headless_wav_input(opts, rrc ? DSD_AUDIO_RRC_SAMPLE_RATE_HZ : opts->wav_sample_rate, rrc)
+            != 0) {
+            return -1;
+        }
+        if (rrc) {
+            dsd_audio_commit_rrc_rate(opts, state, old_effective_input_rate);
+        }
+        return 0;
+    }
+    if (rrc) {
+        if (dsd_audio_open_rrc_file_input(opts) != 0) {
+            return -1;
+        }
+        dsd_audio_commit_rrc_rate(opts, state, old_effective_input_rate);
+        return 0;
+    }
+    return dsd_audio_open_fallback_file_input(opts, state, old_effective_input_rate);
+}
+
 static int
 dsd_audio_open_extension_input(dsd_opts* opts, dsd_state* state, const char* extension, int old_effective_input_rate) {
-    if (extension == NULL) {
-        return dsd_audio_open_headless_wav_input(opts, opts->wav_sample_rate, 0);
-    }
-    if (strncmp(extension, ".rrc", 4) == 0) {
-        DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
-        return dsd_audio_open_headless_wav_input(opts, 48000, 1);
+    if (extension == NULL || strncmp(extension, ".rrc", 4) == 0) {
+        /* A regular file with no extension is a file like any other: its header decides how it opens, as a switch to
+           it decides, so a WAV named `capture` is never read as headerless audio, header and all. A .rrc file is read
+           raw, as a switch and a config load read it. */
+        return dsd_audio_open_stream_or_file_input(opts, state, extension != NULL, old_effective_input_rate);
     }
     if (strncmp(extension, ".raw", 4) == 0) {
         return dsd_audio_open_symbol_input(opts, state, AUDIO_IN_SYMBOL_FLT, "raw (float)");
@@ -1293,7 +1699,10 @@ openAudioInDevice(dsd_opts* opts, dsd_state* state) {
     if (opts == NULL || state == NULL) {
         return -1;
     }
-    int old_effective_input_rate = dsd_opts_current_input_timing_rate(opts);
+    /* The rate the symbol timing is in units of when a file input opens: the configured PCM rate, which `-s` and a
+       config's file rate rescaled it to, whatever input type the options held before (Pulse at startup). A file whose
+       own rate replaces it (a WAV header's, a .rrc file's 48 kHz) rescales from it. */
+    int old_effective_input_rate = dsd_opts_effective_input_rate(opts);
     int named_input_status;
 
     dsd_audio_release_input_sources(opts);

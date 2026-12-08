@@ -16,6 +16,7 @@
 #include <string.h>
 #if !DSD_PLATFORM_WIN_NATIVE
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 #include "dsd-neo/core/opts_fwd.h"
@@ -24,9 +25,11 @@
 #include "dsd-neo/dsp/resampler.h"
 #include "dsd-neo/platform/file_compat.h"
 #include "dsd-neo/platform/platform.h"
+#include "dsd-neo/platform/posix_compat.h"
 #include "dsd-neo/platform/sockets.h"
 #include "dsd-neo/runtime/log.h"
 #include "dsd-neo/runtime/net_audio_input_hooks.h"
+#include "sparse_file.h"
 #include "test_support.h"
 
 static tcp_input_ctx* g_expected_tcp_input_ctx = NULL;
@@ -870,19 +873,96 @@ test_stereo_wav_container_rejected_by_mono_input_open(void) {
     return expect_rc;
 }
 
-/* The error line startup logs, as written. */
-static char g_error_line[DSD_AUDIO_FILE_REFUSAL_SIZE + 64];
+/* The error records logged since the last reset, each as written (issue #947: one record a line of a refusal). */
+static char g_error_lines[4][4200];
+static int g_error_count;
 
 static void
 note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
     (void)ctx;
-    if (level == LOG_LEVEL_ERROR && text) {
-        DSD_SNPRINTF(g_error_line, sizeof g_error_line, "%s", text);
+    if (level == LOG_LEVEL_ERROR && text && g_error_count < 4) {
+        DSD_SNPRINTF(g_error_lines[g_error_count], sizeof g_error_lines[0], "%s", text);
+        g_error_count++;
     }
 }
 
-/* A WAV of @p channels channels at @p rate_hz in @p format (SF_FORMAT_*), 4800 frames, through libsndfile; with
-   @p bw64, an RF64 one whose first four bytes then say BW64 (laid out as RF64, ITU-R BS.2088). 0, or 1 on failure. */
+/* Samples of the test WAVs: a ramp, the same for every file, so a container open can be checked by what it reads. */
+static short
+test_wav_sample(size_t i) {
+    return (short)((short)((i * 977U) % 20000U) - 10000);
+}
+
+/* Write @p len bytes to a new file at @p path, created private (dsd_fopen_private()). 0, or 1 on failure. */
+static int
+write_private_bytes(const char* path, const void* bytes, size_t len) {
+    FILE* out = dsd_fopen_private(path, "wb");
+    const int ok = out != NULL && fwrite(bytes, 1, len, out) == len;
+    if (out) {
+        fclose(out);
+    }
+    return ok ? 0 : 1;
+}
+
+/* An in-memory file libsndfile writes a fixture into (sf_open_virtual()), whose bytes then go to the file through a
+   FILE* the test owns: no descriptor is handed to libsndfile (on Windows its Win32 backend would not release the CRT
+   one), and no path length limit of its own applies (the deep-path cases). */
+typedef struct {
+    unsigned char bytes[64U * 1024U];
+    sf_count_t len;
+    sf_count_t pos;
+} test_wav_buffer;
+
+static sf_count_t
+test_wav_buffer_len(void* user) {
+    return ((const test_wav_buffer*)user)->len;
+}
+
+static sf_count_t
+test_wav_buffer_seek(sf_count_t offset, int whence, void* user) {
+    test_wav_buffer* b = (test_wav_buffer*)user;
+    const sf_count_t base = whence == SEEK_CUR ? b->pos : (whence == SEEK_END ? b->len : 0);
+    const sf_count_t to = base + offset;
+    if (to < 0 || to > (sf_count_t)sizeof b->bytes) {
+        return -1;
+    }
+    b->pos = to;
+    return to;
+}
+
+static sf_count_t
+test_wav_buffer_read(void* ptr, sf_count_t count, void* user) {
+    test_wav_buffer* b = (test_wav_buffer*)user;
+    const sf_count_t n = (b->len - b->pos < count) ? b->len - b->pos : count;
+    if (n <= 0) {
+        return 0;
+    }
+    DSD_MEMCPY(ptr, b->bytes + b->pos, (size_t)n);
+    b->pos += n;
+    return n;
+}
+
+static sf_count_t
+test_wav_buffer_write(const void* ptr, sf_count_t count, void* user) {
+    test_wav_buffer* b = (test_wav_buffer*)user;
+    if (count < 0 || b->pos + count > (sf_count_t)sizeof b->bytes) {
+        return 0;
+    }
+    DSD_MEMCPY(b->bytes + b->pos, ptr, (size_t)count);
+    b->pos += count;
+    if (b->pos > b->len) {
+        b->len = b->pos;
+    }
+    return count;
+}
+
+static sf_count_t
+test_wav_buffer_tell(void* user) {
+    return ((const test_wav_buffer*)user)->pos;
+}
+
+/* A WAV of @p channels channels at @p rate_hz in @p format (SF_FORMAT_*), 4800 frames, written by libsndfile into
+   memory and then into a file created private; with @p bw64, an RF64 one whose first four bytes then say BW64 (laid
+   out as RF64, ITU-R BS.2088). 0, or 1 on failure. */
 static int
 write_test_wav(const char* path, int channels, int rate_hz, int format, int bw64) {
     SF_INFO info;
@@ -890,50 +970,193 @@ write_test_wav(const char* path, int channels, int rate_hz, int format, int bw64
     info.samplerate = rate_hz;
     info.channels = channels;
     info.format = format;
-    SNDFILE* f = sf_open(path, SFM_WRITE, &info);
+    static test_wav_buffer buffer;
+    DSD_MEMSET(&buffer, 0, sizeof buffer);
+    SF_VIRTUAL_IO io = {test_wav_buffer_len, test_wav_buffer_seek, test_wav_buffer_read, test_wav_buffer_write,
+                        test_wav_buffer_tell};
+    SNDFILE* f = sf_open_virtual(&io, SFM_WRITE, &info, &buffer);
     if (!f) {
         DSD_FPRINTF(stderr, "FAIL: cannot write %s: %s\n", path, sf_strerror(NULL));
         return 1;
     }
     static short frames[4800 * 3];
     for (size_t i = 0; i < sizeof frames / sizeof frames[0]; i++) {
-        frames[i] = (short)((i * 977U) % 20000U) - 10000;
+        frames[i] = test_wav_sample(i);
     }
     const sf_count_t wrote = sf_writef_short(f, frames, 4800);
-    sf_close(f);
-    if (wrote != 4800) {
+    if (sf_close(f) != 0 || wrote != 4800 || buffer.len < 4) {
         DSD_FPRINTF(stderr, "FAIL: short write to %s\n", path);
         return 1;
     }
-    if (!bw64) {
-        return 0;
+    if (bw64) {
+        DSD_MEMCPY(buffer.bytes, "BW64", 4);
     }
-    static unsigned char bytes[4800 * 3 * 2 + 4096];
-    FILE* in = dsd_fopen_existing_regular_file(path, "rb");
-    const size_t len = in ? fread(bytes, 1, sizeof bytes, in) : 0U;
-    if (in) {
-        fclose(in);
-    }
-    if (len < 12U || len == sizeof bytes || memcmp(bytes, "RF64", 4) != 0) {
-        DSD_FPRINTF(stderr, "FAIL: %s is no RF64 file to mark BW64\n", path);
-        return 1;
-    }
-    DSD_MEMCPY(bytes, "BW64", 4);
-    FILE* out = dsd_fopen_private(path, "wb");
-    const int ok = out != NULL && fwrite(bytes, 1, len, out) == len;
-    if (out) {
-        fclose(out);
-    }
-    if (!ok) {
-        DSD_FPRINTF(stderr, "FAIL: cannot mark %s BW64\n", path);
-        return 1;
-    }
-    return 0;
+    return write_private_bytes(path, buffer.bytes, (size_t)buffer.len);
 }
 
-/* `-i <path>` at startup refuses the WAV and logs exactly "Error, <want>\n" (issue #947 B2, B3). */
+static void
+put_u16(unsigned char* p, unsigned v, int big) {
+    p[big ? 1 : 0] = (unsigned char)(v & 0xFFU);
+    p[big ? 0 : 1] = (unsigned char)((v >> 8) & 0xFFU);
+}
+
+static void
+put_u32(unsigned char* p, uint32_t v, int big) {
+    for (int i = 0; i < 4; i++) {
+        p[big ? 3 - i : i] = (unsigned char)((v >> (8 * i)) & 0xFFU);
+    }
+}
+
+/* A RIFF (or with @p big, RIFX) WAV of 2 channels whose fmt chunk names format tag 0x1234, which libsndfile does not
+   read, after a 'junk' chunk, with 64 bytes of data. */
 static int
-expect_startup_refusal(const char* label, const char* path, const char* want) {
+write_unknown_encoding_wav(const char* path, int big) {
+    unsigned char b[12 + 8 + 6 + 8 + 16 + 8 + 64];
+    DSD_MEMSET(b, 0, sizeof b);
+    DSD_MEMCPY(b, big ? "RIFX" : "RIFF", 4);
+    put_u32(b + 4, (uint32_t)(sizeof b - 8U), big);
+    DSD_MEMCPY(b + 8, "WAVEjunk", 8);
+    put_u32(b + 16, 6U, big);
+    DSD_MEMCPY(b + 26, "fmt ", 4);
+    put_u32(b + 30, 16U, big);
+    put_u16(b + 34, 0x1234U, big);
+    put_u16(b + 36, 2U, big);
+    put_u32(b + 38, 48000U, big);
+    put_u32(b + 42, 48000U * 4U, big);
+    put_u16(b + 46, 4U, big);
+    put_u16(b + 48, 16U, big);
+    DSD_MEMCPY(b + 50, "data", 4);
+    put_u32(b + 54, 64U, big);
+    return write_private_bytes(path, b, sizeof b);
+}
+
+/* A BW64 WAV (which this libsndfile does not read) of 2 channels whose fmt chunk comes after @p junk_chunks small junk
+   chunks, then after one junk chunk of @p big_junk bytes (0: none; the bytes are a hole in a sparse file), with no ds64
+   chunk, so the I/Q replay refuses it too. 0, 1 on failure, or 2 when the file system cannot hold the sparse file
+   (nothing is left behind). */
+static int
+write_chunky_bw64(const char* path, unsigned junk_chunks, uint64_t big_junk) {
+    FILE* out = dsd_fopen_private(path, "wb");
+    if (!out) {
+        return 1;
+    }
+    unsigned char head[12];
+    DSD_MEMCPY(head, "BW64", 4);
+    put_u32(head + 4, 0xFFFFFFFFU, 0);
+    DSD_MEMCPY(head + 8, "WAVE", 4);
+    int ok = fwrite(head, 1, sizeof head, out) == sizeof head;
+    for (unsigned i = 0; ok && i < junk_chunks; i++) {
+        unsigned char junk[10] = {'j', 'u', 'n', 'k', 2, 0, 0, 0, 0, 0};
+        ok = fwrite(junk, 1, sizeof junk, out) == sizeof junk;
+    }
+    unsigned char fmt[8 + 16 + 8 + 8];
+    if (ok && big_junk > 0U) {
+        unsigned char junk[8] = {'j', 'u', 'n', 'k'};
+        put_u32(junk + 4, (uint32_t)big_junk, 0);
+        ok = fwrite(junk, 1, sizeof junk, out) == sizeof junk && fflush(out) == 0;
+        /* The junk body is a hole: the file is grown sparse first (dsd_test_grow_sparse()), and where it cannot be the
+           fixture is not made. */
+        const int64_t body = 12 + (int64_t)junk_chunks * 10 + 8;
+        if (ok && dsd_test_grow_sparse(dsd_fileno(out), body + (int64_t)big_junk + (int64_t)sizeof fmt) != 0) {
+            DSD_FPRINTF(stderr, "SKIP: cannot make a sparse file of %llu bytes here: %s\n",
+                        (unsigned long long)(body + (int64_t)big_junk + (int64_t)sizeof fmt), strerror(errno));
+            (void)fclose(out);
+            (void)remove(path);
+            return 2;
+        }
+        ok = ok && dsd_fseek64(out, body + (int64_t)big_junk, SEEK_SET) == 0;
+    }
+    DSD_MEMSET(fmt, 0, sizeof fmt);
+    DSD_MEMCPY(fmt, "fmt ", 4);
+    put_u32(fmt + 4, 16U, 0);
+    put_u16(fmt + 8, 1U, 0);
+    put_u16(fmt + 10, 2U, 0);
+    put_u32(fmt + 12, 48000U, 0);
+    put_u32(fmt + 16, 48000U * 4U, 0);
+    put_u16(fmt + 20, 4U, 0);
+    put_u16(fmt + 22, 16U, 0);
+    DSD_MEMCPY(fmt + 24, "data", 4);
+    put_u32(fmt + 28, 8U, 0);
+    ok = ok && fwrite(fmt, 1, sizeof fmt, out) == sizeof fmt;
+    return (fclose(out) == 0 && ok) ? 0 : 1;
+}
+
+static void
+put_u64le(unsigned char* p, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        p[i] = (unsigned char)((v >> (8 * i)) & 0xFFU);
+    }
+}
+
+/* A two-channel 48 kHz 16-bit BW64 WAV, as the replay reads it (a ds64 chunk first), whose 5-byte junk chunk before
+   the fmt chunk has no pad byte after it: a writer that left the pad out. 0, or 1 on failure. */
+static int
+write_unpadded_bw64(const char* path) {
+    unsigned char b[12 + 36 + 13 + 24 + 8 + 64];
+    DSD_MEMSET(b, 0, sizeof b);
+    DSD_MEMCPY(b, "BW64", 4);
+    put_u32(b + 4, 0xFFFFFFFFU, 0);
+    DSD_MEMCPY(b + 8, "WAVEds64", 8);
+    put_u32(b + 16, 28U, 0);
+    put_u64le(b + 20, (uint64_t)(sizeof b - 8U));
+    put_u64le(b + 28, 64U);
+    put_u64le(b + 36, 16U);
+    DSD_MEMCPY(b + 48, "junk", 4);
+    put_u32(b + 52, 5U, 0);
+    DSD_MEMCPY(b + 61, "fmt ", 4);
+    put_u32(b + 65, 16U, 0);
+    put_u16(b + 69, 1U, 0);
+    put_u16(b + 71, 2U, 0);
+    put_u32(b + 73, 48000U, 0);
+    put_u32(b + 77, 48000U * 4U, 0);
+    put_u16(b + 81, 4U, 0);
+    put_u16(b + 83, 16U, 0);
+    DSD_MEMCPY(b + 85, "data", 4);
+    put_u32(b + 89, 0xFFFFFFFFU, 0);
+    return write_private_bytes(path, b, sizeof b);
+}
+
+/* A two-channel 48 kHz WAV whose fmt chunk comes after its 64-byte data chunk (as the replay's corpus has it,
+   tests/fuzz/corpus/io_iq_wav/fmt_after_data_u8.wav): with @p bw64, a BW64 one whose data chunk's size is 0xFFFFFFFF,
+   the ds64 chunk giving it, at 16 bits; else a RIFF one at 8 bits. libsndfile reads neither. 0, or 1 on failure. */
+static int
+write_fmt_after_data(const char* path, int bw64) {
+    unsigned char b[12 + 36 + 8 + 64 + 8 + 16];
+    DSD_MEMSET(b, 0, sizeof b);
+    size_t at = 12;
+    DSD_MEMCPY(b, bw64 ? "BW64" : "RIFF", 4);
+    DSD_MEMCPY(b + 8, "WAVE", 4);
+    if (bw64) {
+        put_u32(b + 4, 0xFFFFFFFFU, 0);
+        DSD_MEMCPY(b + 12, "ds64", 4);
+        put_u32(b + 16, 28U, 0);
+        put_u64le(b + 20, (uint64_t)(sizeof b - 8U));
+        put_u64le(b + 28, 64U);
+        put_u64le(b + 36, 16U);
+        at += 36;
+    }
+    const size_t len = bw64 ? sizeof b : sizeof b - 36U;
+    if (!bw64) {
+        put_u32(b + 4, (uint32_t)(len - 8U), 0);
+    }
+    DSD_MEMCPY(b + at, "data", 4);
+    put_u32(b + at + 4, bw64 ? 0xFFFFFFFFU : 64U, 0);
+    at += 8 + 64;
+    DSD_MEMCPY(b + at, "fmt ", 4);
+    put_u32(b + at + 4, 16U, 0);
+    put_u16(b + at + 8, 1U, 0);
+    put_u16(b + at + 10, 2U, 0);
+    put_u32(b + at + 12, 48000U, 0);
+    put_u32(b + at + 16, 48000U * (bw64 ? 4U : 2U), 0);
+    put_u16(b + at + 20, bw64 ? 4U : 2U, 0);
+    put_u16(b + at + 22, bw64 ? 16U : 8U, 0);
+    return write_private_bytes(path, b, len);
+}
+
+/* `-i <path>` at startup refuses the WAV and logs exactly the records in @p want (NULL-terminated, the first after
+   "Error, "), each one record (issue #947 B2, B3). */
+static int
+expect_startup_refusal(const char* label, const char* path, const char* const* want) {
     dsd_opts* opts = alloc_opts();
     dsd_state* state = alloc_state();
     if (!opts || !state) {
@@ -945,14 +1168,19 @@ expect_startup_refusal(const char* label, const char* path, const char* want) {
     opts->wav_decimator = 48000;
     opts->wav_interpolator = 1;
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", path);
-    g_error_line[0] = '\0';
+    g_error_count = 0;
     int rc = expect_int_eq(label, openAudioInDevice(opts, state), -1);
-    char line[DSD_AUDIO_FILE_REFUSAL_SIZE + 64];
-    DSD_SNPRINTF(line, sizeof line, "Error, %s\n", want);
-    if (strcmp(g_error_line, line) != 0) {
-        DSD_FPRINTF(stderr, "FAIL: %s: logged \"%s\"\n  want \"%s\"\n", label, g_error_line, line);
-        rc = 1;
+    int n = 0;
+    for (; want[n] != NULL; n++) {
+        char line[4200];
+        DSD_SNPRINTF(line, sizeof line, "%s%s\n", n == 0 ? "Error, " : "", want[n]);
+        if (n >= g_error_count || strcmp(g_error_lines[n], line) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: %s: record %d \"%s\"\n  want \"%s\"\n", label, n,
+                        n < g_error_count ? g_error_lines[n] : "(none)", line);
+            rc = 1;
+        }
     }
+    rc |= expect_int_eq("no other records", g_error_count, n);
     rc |=
         expect_true("the refused WAV holds no input", opts->audio_in_file == NULL && opts->audio_in_file_info == NULL);
     closeAudioInDevice(opts);
@@ -961,13 +1189,24 @@ expect_startup_refusal(const char* label, const char* path, const char* want) {
     return rc;
 }
 
+#ifdef USE_RADIO
+#define RADIO_LINE(text) (text)
+#else
+#define RADIO_LINE(text) NULL
+#endif
+
 /*
  * Issue #947 B2: `-i` of a WAV with more than one channel stopped with "couldn't open input file" and no reason. It now
- * says how many channels the file has, and suggests a replay only when that replay's own reader takes the file: I/Q
- * replay for a two-channel little-endian PCM or float WAV, IF replay as well when its rate carries the default 12 kHz
- * IF and its samples are wider than 8 bits. A suggestion is the command as printed: a rate only TETRA's plan runs
- * (100 MHz) gets none, as `--iq-replay` with no mode plans the default rate. A mu-law, RIFX or three-channel file, or
- * any file in a build without radio support, gets the first sentence only.
+ * says how many channels the file has (libsndfile's count, else the fmt chunk's, RIFX's in its byte order), and
+ * suggests a replay only when that replay's own reader takes the file and the command printed plans its rate: I/Q
+ * replay for a two-channel little-endian PCM or float WAV at a rate the default plan runs (not 4 kHz, nor 100 MHz,
+ * which only TETRA's plan runs), IF replay as well when its rate carries the default
+ * 12 kHz IF and its samples are wider than 8 bits. A mu-law, RIFX, three-channel or unknown-encoding file, or any file
+ * in a build without radio support, gets the first sentence only. Each line is its own log record, and the suggestions
+ * say FILE where the path goes, on every platform: the first line names the file (a name a shell would read included).
+ * Issue #947 B3: a BW64 WAV was read as headerless PCM, header and all. A stereo one gets B2's message; a mono one
+ * opens as a container when the linked libsndfile reads BW64, and is refused naming the container when it does not.
+ * The header decides, not the name (capture.bw64).
  */
 static int
 test_wav_refusals_say_why(void) {
@@ -978,51 +1217,398 @@ test_wav_refusals_say_why(void) {
     int rc = 0;
     rc |= write_test_wav("st48.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
     rc |= write_test_wav("st24.wav", 2, 24000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_test_wav("st4.wav", 2, 4000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
     rc |= write_test_wav("st100M.wav", 2, 100000000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
     rc |= write_test_wav("u8.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_U8, 0);
     rc |= write_test_wav("ulaw.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_ULAW, 0);
     rc |= write_test_wav("rifx.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16 | SF_ENDIAN_BIG, 0);
     rc |= write_test_wav("three.wav", 3, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_test_wav("bw64s.wav", 2, 48000, SF_FORMAT_RF64 | SF_FORMAT_PCM_16, 1);
+    rc |= write_test_wav("capture.bw64", 2, 48000, SF_FORMAT_RF64 | SF_FORMAT_PCM_16, 1);
+    rc |= write_test_wav("O'Brien $x;&.wav", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_unknown_encoding_wav("odd.wav", 0);
+    rc |= write_unknown_encoding_wav("oddx.wav", 1);
+    rc |= write_chunky_bw64("chunky.wav", 100U, 0U);
+    rc |= write_test_wav("capture", 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    rc |= write_unpadded_bw64("unpadded.wav");
+    rc |= write_fmt_after_data("late.wav", 0);
+    rc |= write_fmt_after_data("late64.wav", 1);
     if (rc != 0) {
         (void)dsd_test_temp_cwd_leave(&cwd);
         return rc;
     }
     dsd_neo_log_set_tap(note_error_line, NULL);
-#ifdef USE_RADIO
-    const char* iq48 = " As I/Q: --iq-replay 'st48.wav'.";
-    const char* if48 = " As a receiver's IF: --iq-replay 'st48.wav' --iq-replay-if.";
-    const char* iq24 = " As I/Q: --iq-replay 'st24.wav'.";
-    const char* iq_u8 = " As I/Q: --iq-replay 'u8.wav'.";
-#else
-    const char* iq48 = "";
-    const char* if48 = "";
-    const char* iq24 = "";
-    const char* iq_u8 = "";
+    const char* st48[] = {"WAV 'st48.wav' has 2 channels: -i reads one-channel audio.",
+                          RADIO_LINE("As I/Q: --iq-replay FILE"),
+                          RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("48 kHz stereo PCM", "st48.wav", st48);
+    const char* st24[] = {"WAV 'st24.wav' has 2 channels: -i reads one-channel audio.",
+                          RADIO_LINE("As I/Q: --iq-replay FILE"), NULL};
+    rc |= expect_startup_refusal("24 kHz stereo PCM: no IF band", "st24.wav", st24);
+    const char* st4[] = {"WAV 'st4.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("4 kHz stereo PCM: no rate plan", "st4.wav", st4);
+    /* Only TETRA's 72 kHz plan runs a 100 MHz capture: the plain `--iq-replay` plans the default rate, which refuses
+       it, so no command is printed. */
+    const char* st100m[] = {"WAV 'st100M.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("100 MHz stereo PCM: the plain command's plan refuses it", "st100M.wav", st100m);
+    const char* u8[] = {"WAV 'u8.wav' has 2 channels: -i reads one-channel audio.",
+                        RADIO_LINE("As I/Q: --iq-replay FILE"), NULL};
+    rc |= expect_startup_refusal("unsigned 8-bit stereo: no IF", "u8.wav", u8);
+    const char* ulaw[] = {"WAV 'ulaw.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("mu-law stereo", "ulaw.wav", ulaw);
+    const char* rifx[] = {"WAV 'rifx.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("RIFX stereo", "rifx.wav", rifx);
+    const char* three[] = {"WAV 'three.wav' has 3 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("three channels", "three.wav", three);
+    const char* odd[] = {"WAV 'odd.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("RIFF stereo libsndfile does not read", "odd.wav", odd);
+    const char* oddx[] = {"WAV 'oddx.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("RIFX stereo libsndfile does not read", "oddx.wav", oddx);
+    const char* chunky[] = {"WAV 'chunky.wav' has 2 channels: -i reads one-channel audio.", NULL};
+    rc |= expect_startup_refusal("a fmt chunk after 100 others", "chunky.wav", chunky);
+    const char* bw64s[] = {"WAV 'bw64s.wav' has 2 channels: -i reads one-channel audio.",
+                           RADIO_LINE("As I/Q: --iq-replay FILE"),
+                           RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("stereo BW64", "bw64s.wav", bw64s);
+    const char* named[] = {"WAV 'capture.bw64' has 2 channels: -i reads one-channel audio.",
+                           RADIO_LINE("As I/Q: --iq-replay FILE"),
+                           RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("a WAV named .bw64", "capture.bw64", named);
+    const char* quoted[] = {"WAV 'O'Brien $x;&.wav' has 2 channels: -i reads one-channel audio.",
+                            RADIO_LINE("As I/Q: --iq-replay FILE"),
+                            RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("a path a shell would read", "O'Brien $x;&.wav", quoted);
+    /* No extension: the header decides, as for any other name; the file was read as headerless audio. */
+    const char* bare[] = {"WAV 'capture' has 2 channels: -i reads one-channel audio.",
+                          RADIO_LINE("As I/Q: --iq-replay FILE"),
+                          RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("a WAV with no extension", "capture", bare);
+    /* An odd-sized chunk whose writer left the pad byte out: the fmt chunk is found where the replay finds it. */
+    const char* unpadded[] = {"WAV 'unpadded.wav' has 2 channels: -i reads one-channel audio.",
+                              RADIO_LINE("As I/Q: --iq-replay FILE"),
+                              RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("a BW64 with an unpadded odd chunk", "unpadded.wav", unpadded);
+    /* The fmt chunk after the data: the walk steps over the data chunk as the replay's does (its size, or the ds64
+       chunk's for a BW64 whose data size is 0xFFFFFFFF), and finds the channel count the replay reads. */
+    const char* late[] = {"WAV 'late.wav' has 2 channels: -i reads one-channel audio.",
+                          RADIO_LINE("As I/Q: --iq-replay FILE"), NULL};
+    rc |= expect_startup_refusal("an 8-bit RIFF with its fmt chunk after the data", "late.wav", late);
+    const char* late64[] = {"WAV 'late64.wav' has 2 channels: -i reads one-channel audio.",
+                            RADIO_LINE("As I/Q: --iq-replay FILE"),
+                            RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+    rc |= expect_startup_refusal("a BW64 with its fmt chunk after the data", "late64.wav", late64);
+#if !DSD_PLATFORM_WIN_NATIVE
+    /* A symbolic link is refused, with or without an extension: the checked open does not follow it, and its target,
+       a stereo WAV, was then read as headerless audio by its name. */
+    rc |= expect_int_eq("link fixture", symlink("st48.wav", "link.wav"), 0);
+    rc |= expect_int_eq("bare link fixture", symlink("st48.wav", "link"), 0);
+    const char* link[] = {
+        "'link.wav' is a symbolic link: audio input opens regular files only; give the file it links to.", NULL};
+    rc |= expect_startup_refusal("a symbolic link to a stereo WAV", "link.wav", link);
+    const char* bare_link[] = {
+        "'link' is a symbolic link: audio input opens regular files only; give the file it links to.", NULL};
+    rc |= expect_startup_refusal("a symbolic link with no extension", "link", bare_link);
+    (void)remove("link.wav");
+    (void)remove("link");
+    /* The name is looked at without following a link: a link to a device, with no extension, was taken for the device
+       and opened headless through the link (a link to a FIFO waited there for a writer); a .rrc link was opened by
+       its name, following it. Both are refused as any link is. A name that is not there is an error, not an open. */
+    rc |= expect_int_eq("device link fixture", symlink("/dev/null", "devlink"), 0);
+    const char* dev_link[] = {
+        "'devlink' is a symbolic link: audio input opens regular files only; give the file it links to.", NULL};
+    rc |= expect_startup_refusal("a symbolic link to a device, no extension", "devlink", dev_link);
+    rc |= write_private_bytes("raw.pcm", "\x01\x02\x03\x04", 4);
+    rc |= expect_int_eq("rrc link fixture", symlink("raw.pcm", "link.rrc"), 0);
+    const char* rrc_link[] = {
+        "'link.rrc' is a symbolic link: audio input opens regular files only; give the file it links to.", NULL};
+    rc |= expect_startup_refusal("a symbolic link named .rrc", "link.rrc", rrc_link);
+    char missing[160];
+    DSD_SNPRINTF(missing, sizeof missing, "couldn't open input file nothere: %s", strerror(ENOENT));
+    const char* gone[] = {missing, NULL};
+    rc |= expect_startup_refusal("a name with no extension that is not there", "nothere", gone);
+    (void)remove("devlink");
+    (void)remove("link.rrc");
+    (void)remove("raw.pcm");
 #endif
-    char want[1024];
-    DSD_SNPRINTF(want, sizeof want, "WAV 'st48.wav' has 2 channels: -i reads one-channel audio.%s%s", iq48, if48);
-    rc |= expect_startup_refusal("48 kHz stereo PCM", "st48.wav", want);
-    DSD_SNPRINTF(want, sizeof want, "WAV 'st24.wav' has 2 channels: -i reads one-channel audio.%s", iq24);
-    rc |= expect_startup_refusal("24 kHz stereo PCM: no IF band", "st24.wav", want);
-    DSD_SNPRINTF(want, sizeof want, "WAV 'u8.wav' has 2 channels: -i reads one-channel audio.%s", iq_u8);
-    rc |= expect_startup_refusal("unsigned 8-bit stereo: no IF", "u8.wav", want);
-    rc |= expect_startup_refusal("100 MHz stereo PCM: the plain command's plan refuses it", "st100M.wav",
-                                 "WAV 'st100M.wav' has 2 channels: -i reads one-channel audio.");
-    rc |= expect_startup_refusal("mu-law stereo", "ulaw.wav",
-                                 "WAV 'ulaw.wav' has 2 channels: -i reads one-channel audio.");
-    rc |=
-        expect_startup_refusal("RIFX stereo", "rifx.wav", "WAV 'rifx.wav' has 2 channels: -i reads one-channel audio.");
-    rc |= expect_startup_refusal("three channels", "three.wav",
-                                 "WAV 'three.wav' has 3 channels: -i reads one-channel audio.");
 
-    static const char* const files[] = {"st48.wav", "st24.wav",  "st100M.wav", "u8.wav",   "ulaw.wav",
-                                        "rifx.wav", "three.wav", "bw64m.wav",  "bw64s.wav"};
+    static const char* const files[] = {"st48.wav",     "st24.wav",     "st4.wav",          "st100M.wav", "u8.wav",
+                                        "ulaw.wav",     "rifx.wav",     "three.wav",        "bw64s.wav",  "odd.wav",
+                                        "oddx.wav",     "capture.bw64", "O'Brien $x;&.wav", "chunky.wav", "capture",
+                                        "unpadded.wav", "late.wav",     "late64.wav"};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         (void)remove(files[i]);
     }
     rc |= expect_int_eq("refusal temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
     return rc;
 }
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* Issue #947: a character device named directly, with no extension (/dev/null), still opens headless, by its name, as
+   a pipe does: the no-follow lookup finds the device itself. */
+static int
+test_a_device_named_directly_opens_headless(void) {
+    dsd_opts* opts = alloc_opts();
+    dsd_state* state = alloc_state();
+    int rc = 1;
+    if (opts && state) {
+        opts->wav_sample_rate = 48000;
+        opts->wav_decimator = 48000;
+        opts->wav_interpolator = 1;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "/dev/null");
+        rc = expect_int_eq("a device named directly opens", openAudioInDevice(opts, state), 0);
+        rc |= expect_true("headless", opts->audio_in_file != NULL && opts->audio_in_type == AUDIO_IN_WAV);
+        closeAudioInDevice(opts);
+    }
+    free_opts(opts);
+    free(state);
+    return rc;
+}
+#endif
+
+/* Issue #947: a headerless file with no extension is probed and, having no WAV header, read as headerless audio at the
+   configured rate, as before. */
+static int
+test_extensionless_headerless_file_opens_raw(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_bare_raw") != 0) {
+        return 1;
+    }
+    static const short k_raw[4] = {1234, -2345, 3456, -4567};
+    int rc = write_private_bytes("capture", k_raw, sizeof k_raw);
+    dsd_opts* opts = alloc_opts();
+    dsd_state* state = alloc_state();
+    if (rc == 0 && opts && state) {
+        opts->wav_sample_rate = 48000;
+        opts->wav_decimator = 48000;
+        opts->wav_interpolator = 1;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture");
+        rc |= expect_int_eq("a bare headerless file opens", openAudioInDevice(opts, state), 0);
+        short got[4] = {0};
+        rc |= expect_true("as headerless audio",
+                          opts->audio_in_file != NULL && sf_read_short(opts->audio_in_file, got, 4) == 4);
+        rc |= expect_int_eq("its first sample", got[0], k_raw[0]);
+        rc |= expect_int_eq("at the configured rate", opts->wav_sample_rate, 48000);
+        closeAudioInDevice(opts);
+    }
+    free_opts(opts);
+    free(state);
+    (void)remove("capture");
+    rc |= expect_int_eq("bare raw temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* Issue #947: `-s 96000 -i capture.rrc` runs the .rrc file at 48 kHz, as the input switch and a config load run it:
+   the active rate and the symbol timing follow it, and the configured 96 kHz stays the rate the next headerless input
+   opens at. The startup open read it at 48 kHz but left the decoder at 96 kHz, twice the samples per symbol. A WAV
+   whose header gives 48 kHz under `-s 96000` kept the timing of 96 kHz too: the open rescaled from the rate of the
+   input type the options held (Pulse's 48 kHz at startup), not the configured rate the timing was in. */
+static int
+test_startup_rrc_runs_at_48k(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_startup_rrc") != 0) {
+        return 1;
+    }
+    static const short k_raw[4] = {1234, -2345, 3456, -4567};
+    int rc = write_private_bytes("capture.rrc", k_raw, sizeof k_raw);
+    dsd_opts* opts = alloc_opts();
+    dsd_state* state = alloc_state();
+    if (rc == 0 && opts && state) {
+        dsd_opts_apply_input_sample_rate(opts, 96000);
+        state->samplesPerSymbol = 20;
+        state->symbolCenter = 9;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "capture.rrc");
+        rc |= expect_int_eq("the .rrc opens", openAudioInDevice(opts, state), 0);
+        rc |= expect_true("read at 48 kHz",
+                          opts->audio_in_file_info != NULL && opts->audio_in_file_info->samplerate == 48000);
+        rc |= expect_int_eq("the active rate is 48 kHz", opts->wav_sample_rate, 48000);
+        rc |= expect_int_eq("the decoder runs at 48 kHz", dsd_opts_effective_input_rate(opts), 48000);
+        rc |= expect_int_eq("its timing follows", state->samplesPerSymbol, 10);
+        rc |= expect_int_eq("the configured rate is kept", opts->wav_header_replaced_rate, 96000);
+        closeAudioInDevice(opts);
+
+        rc |= write_test_wav("header.wav", 1, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+        dsd_opts_apply_input_sample_rate(opts, 96000);
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        state->samplesPerSymbol = 20;
+        state->symbolCenter = 9;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "header.wav");
+        rc |= expect_int_eq("the WAV opens", openAudioInDevice(opts, state), 0);
+        rc |= expect_int_eq("at its header's rate", opts->wav_sample_rate, 48000);
+        rc |= expect_int_eq("the WAV's timing follows", state->samplesPerSymbol, 10);
+        rc |= expect_int_eq("the configured rate is kept for the next input", opts->wav_header_replaced_rate, 96000);
+        closeAudioInDevice(opts);
+    }
+    free_opts(opts);
+    free(state);
+    (void)remove("capture.rrc");
+    (void)remove("header.wav");
+    rc |= expect_int_eq("startup rrc temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* Issue #947: a refusal of a WAV whose path is about 1,500 bytes long is logged whole, one record a line: the reason
+   and the suggestions together ran past a log record (4096 bytes) and were cut. The records alone, on every platform
+   (macOS opens no path that long: 1,024 bytes); test_long_path_refusal_is_logged_whole() opens one where it can. */
+static int
+test_long_refusal_records_are_whole(void) {
+    static char path[1600];
+    DSD_MEMSET(path, 'd', 1500);
+    path[1500] = '\0';
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    if (!why) {
+        return 1;
+    }
+    DSD_SNPRINTF(why->reason, sizeof why->reason, "WAV '%s' has 2 channels: -i reads one-channel audio.", path);
+    DSD_SNPRINTF(why->as_iq, sizeof why->as_iq, "%s", "As I/Q: --iq-replay FILE");
+    DSD_SNPRINTF(why->as_if, sizeof why->as_if, "%s", "As a receiver's IF: --iq-replay FILE --iq-replay-if");
+    dsd_neo_log_set_tap(note_error_line, NULL);
+    g_error_count = 0;
+    dsd_audio_log_file_refusal(why, "Error, ", "");
+    static char want[3][1700];
+    DSD_SNPRINTF(want[0], sizeof want[0], "Error, WAV '%s' has 2 channels: -i reads one-channel audio.\n", path);
+    DSD_SNPRINTF(want[1], sizeof want[1], "%s", "As I/Q: --iq-replay FILE\n");
+    DSD_SNPRINTF(want[2], sizeof want[2], "%s", "As a receiver's IF: --iq-replay FILE --iq-replay-if\n");
+    int rc = expect_int_eq("three records", g_error_count, 3);
+    for (int i = 0; i < 3 && i < g_error_count; i++) {
+        rc |= expect_true("a record whole", strcmp(g_error_lines[i], want[i]) == 0);
+    }
+    free(why);
+    return rc;
+}
+
+/* Issue #947 B3: a mono BW64 WAV opens as a container, its samples read as written, when the linked libsndfile reads
+   BW64 (probed here), and is refused naming the container when it does not; it is never read as headerless audio. */
+static int
+test_mono_bw64_follows_libsndfile(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_bw64_mono") != 0) {
+        return 1;
+    }
+    int rc = write_test_wav("m.wav", 1, 48000, SF_FORMAT_RF64 | SF_FORMAT_PCM_16, 1);
+    SF_INFO probe;
+    DSD_MEMSET(&probe, 0, sizeof probe);
+    SNDFILE* direct = rc == 0 ? sf_open("m.wav", SFM_READ, &probe) : NULL;
+    const int reads_bw64 = direct != NULL;
+    if (direct) {
+        sf_close(direct);
+    }
+    if (rc == 0 && reads_bw64) {
+        dsd_opts* opts = alloc_opts();
+        dsd_state* state = alloc_state();
+        if (opts && state) {
+            opts->wav_sample_rate = 48000;
+            opts->wav_decimator = 48000;
+            opts->wav_interpolator = 1;
+            DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "m.wav");
+            rc |= expect_int_eq("a BW64 libsndfile reads opens", openAudioInDevice(opts, state), 0);
+            short got[8] = {0};
+            rc |= expect_true("as a container",
+                              opts->audio_in_file != NULL && sf_read_short(opts->audio_in_file, got, 8) == 8);
+            for (size_t i = 0; i < 8; i++) {
+                rc |= expect_int_eq("its samples", got[i], test_wav_sample(i));
+            }
+            closeAudioInDevice(opts);
+        }
+        free_opts(opts);
+        free(state);
+    } else if (rc == 0) {
+        dsd_neo_log_set_tap(note_error_line, NULL);
+        const char* mono[] = {"WAV 'm.wav' is a BW64 file, which this build's libsndfile cannot read.", NULL};
+        rc |= expect_startup_refusal("mono BW64 this libsndfile does not read", "m.wav", mono);
+    }
+    (void)remove("m.wav");
+    rc |= expect_int_eq("bw64 temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* Issue #947: the fmt chunk's channel count is found past a chunk of more than 2 GiB (a hole in a sparse file): the
+   walk's offsets are 64-bit and bounded by the file's size, as the I/Q replay's parser walks. */
+static int
+test_fmt_walk_passes_a_large_chunk(void) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_wav_large_chunk") != 0) {
+        return 1;
+    }
+    int rc = write_chunky_bw64("big.wav", 0U, 0x90000000ULL);
+    if (rc == 2) {
+        return expect_int_eq("large chunk temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    }
+    if (rc == 0) {
+        dsd_neo_log_set_tap(note_error_line, NULL);
+        const char* big[] = {"WAV 'big.wav' has 2 channels: -i reads one-channel audio.", NULL};
+        rc |= expect_startup_refusal("a fmt chunk past 2.25 GiB", "big.wav", big);
+    }
+    (void)remove("big.wav");
+    rc |= expect_int_eq("large chunk temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* `-i` of a stereo WAV at a relative path of exactly @p total_len bytes (200-byte folders, then the file's name),
+   refused with its whole path in one record, and the replay suggestions when @p suggests (in a radio build). A path
+   this long opens only where the system takes one: macOS refuses any longer than 1,024 bytes, so the case is skipped
+   there (the records alone are checked everywhere, test_long_refusal_records_are_whole()). */
+static int
+expect_long_path_refusal(const char* label, size_t total_len, int suggests) {
+    dsd_test_temp_cwd cwd;
+    if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_wav_long_path") != 0) {
+        return 1;
+    }
+    const long path_max = pathconf(".", _PC_PATH_MAX);
+    if (path_max >= 0 && (size_t)path_max < total_len + 64U) {
+        return expect_int_eq("long path temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    }
+    static char path[2200];
+    static char dirs[12][2200];
+    path[0] = '\0';
+    int rc = 0;
+    int made = 0;
+    while (made < 12 && strlen(path) + 201U + 16U < total_len) {
+        const size_t used = strlen(path);
+        DSD_SNPRINTF(path + used, sizeof path - used, "%s%.*s", used ? "/" : "", 200,
+                     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                     "dddddddd");
+        DSD_SNPRINTF(dirs[made], sizeof dirs[made], "%s", path);
+        rc |= expect_int_eq("long path directory", dsd_mkdir(path, 0700), 0);
+        made++;
+    }
+    /* The file's name: 's' repeated, then ".wav", to the length asked for. */
+    size_t used = strlen(path);
+    path[used++] = '/';
+    while (used + 4U < total_len && used + 4U < sizeof path) {
+        path[used++] = 's';
+    }
+    DSD_SNPRINTF(path + used, sizeof path - used, "%s", ".wav");
+    rc |= expect_int_eq(label, (int)strlen(path), (int)total_len);
+    rc |= write_test_wav(path, 2, 48000, SF_FORMAT_WAV | SF_FORMAT_PCM_16, 0);
+    if (rc == 0) {
+        dsd_neo_log_set_tap(note_error_line, NULL);
+        static char reason[2300];
+        DSD_SNPRINTF(reason, sizeof reason, "WAV '%s' has 2 channels: -i reads one-channel audio.", path);
+        const char* with[] = {reason, RADIO_LINE("As I/Q: --iq-replay FILE"),
+                              RADIO_LINE("As a receiver's IF: --iq-replay FILE --iq-replay-if"), NULL};
+        const char* without[] = {reason, NULL};
+        rc |= expect_startup_refusal(label, path, suggests ? with : without);
+    }
+    (void)remove(path);
+    for (int d = made - 1; d >= 0; d--) {
+        (void)dsd_test_rmdir(dirs[d]);
+    }
+    rc |= expect_int_eq("long path temp directory removed", dsd_test_temp_cwd_leave(&cwd), 0);
+    return rc;
+}
+
+/* Issue #947: a refusal of a WAV whose path is about 1,500 bytes long is logged whole, one record a line: the reason
+   and the suggestions together ran past a log record (4096 bytes) and were cut. A path `-i` opens but `--iq-replay`
+   cannot take (2,040 bytes: its `iqreplay:` spec would not fit) gets no suggestion: the command would be refused. */
+static int
+test_long_path_refusal_is_logged_whole(void) {
+    int rc = expect_long_path_refusal("a 1,500-byte path", 1500U, 1);
+    rc |= expect_long_path_refusal("a 2,040-byte path --iq-replay cannot take", 2040U, 0);
+    return rc;
+}
+#endif
 
 /* A PCM rate commit moves input_rate_generation, and a commit of the same rate does not: the analog monitor block reads
    it to tell a block whose samples ran at two rates (issue #633). */
@@ -1160,6 +1746,17 @@ main(void) {
     rc |= test_headerless_raw_input_defaults_nonpositive_rate_to_48000();
     rc |= test_stereo_wav_container_rejected_by_mono_input_open();
     rc |= test_wav_refusals_say_why();
+    rc |= test_mono_bw64_follows_libsndfile();
+    rc |= test_extensionless_headerless_file_opens_raw();
+    rc |= test_startup_rrc_runs_at_48k();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_a_device_named_directly_opens_headless();
+#endif
+    rc |= test_long_refusal_records_are_whole();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_long_path_refusal_is_logged_whole();
+    rc |= test_fmt_walk_passes_a_large_chunk();
+#endif
     rc |= test_input_rate_generation_moves_with_the_rate();
     rc |= test_reset_input_upsample_state_clears_staging_only();
     rc |= test_reset_pcm_input_state_clears_resampler_and_staging();

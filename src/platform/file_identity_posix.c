@@ -4,7 +4,7 @@
  */
 
 /*
- * File identities (file_compat.h) on POSIX, in a file of their own: the project does not build with 64-bit file offsets
+ * File identities and no-follow path types (file_compat.h) on POSIX, in a file of their own: the project does not build with 64-bit file offsets
  * everywhere, and on a 32-bit build without them lstat() fails with EOVERFLOW for a file over 2 GiB, which a recording
  * can be, or dated past 2038. src/platform/CMakeLists.txt compiles this file alone with _FILE_OFFSET_BITS=64 and
  * _TIME_BITS=64 (definitions on the command line, so they come before the forced safe_api.h include and every system
@@ -138,6 +138,27 @@ dsd_fd_regular_file_internal(int fd) {
         return -1;
     }
     return 0;
+}
+
+/* Here, with 64-bit file offsets, so a capture over 2 GiB is a file on a 32-bit build too (issue #947): the lstat() of
+   one built without them fails with EOVERFLOW, and `-i` refused such a capture before libsndfile could open it. */
+int
+dsd_path_type_nofollow(const char* path, dsd_path_type* out_type) {
+    if (!path || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) {
+        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
+    }
+    if (out_type) {
+        *out_type = S_ISLNK(st.st_mode)   ? DSD_PATH_TYPE_LINK
+                    : S_ISREG(st.st_mode) ? DSD_PATH_TYPE_FILE
+                    : S_ISDIR(st.st_mode) ? DSD_PATH_TYPE_DIR
+                                          : DSD_PATH_TYPE_OTHER;
+    }
+    return 1;
 }
 
 int

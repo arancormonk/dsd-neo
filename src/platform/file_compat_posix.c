@@ -342,6 +342,34 @@ dsd_fopen_existing_regular_file(const char* path, const char* mode) {
     return fp;
 }
 
+int
+dsd_open_stream_device_read(const char* path) {
+    if (!path || path[0] == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    int flags = O_RDONLY;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int fd = open(path, flags);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return dsd_close_failed_fd(fd);
+    }
+    if (!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) {
+        errno = EINVAL;
+        return dsd_close_failed_fd(fd);
+    }
+    return fd;
+}
+
 FILE*
 dsd_fopen_private_append_regular(const char* path) {
     if (!path || path[0] == '\0') {
@@ -575,25 +603,6 @@ dsd_rename_noreplace(const char* from, const char* to, int* out_source_left) {
     }
 #endif
     return dsd_rename_noreplace_by_link(from, to, out_source_left);
-}
-
-int
-dsd_path_type_nofollow(const char* path, dsd_path_type* out_type) {
-    if (!path || path[0] == '\0') {
-        errno = EINVAL;
-        return -1;
-    }
-    struct stat st;
-    if (lstat(path, &st) != 0) {
-        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
-    }
-    if (out_type) {
-        *out_type = S_ISLNK(st.st_mode)   ? DSD_PATH_TYPE_LINK
-                    : S_ISREG(st.st_mode) ? DSD_PATH_TYPE_FILE
-                    : S_ISDIR(st.st_mode) ? DSD_PATH_TYPE_DIR
-                                          : DSD_PATH_TYPE_OTHER;
-    }
-    return 1;
 }
 
 int

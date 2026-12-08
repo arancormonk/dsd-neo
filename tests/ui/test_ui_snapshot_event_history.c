@@ -1040,6 +1040,7 @@ test_render_range_carries_every_field(void) {
     static const render_range_field fields[] = {
         RENDER_RANGE_FIELD(config_autosave_enabled, int),
         RENDER_RANGE_FIELD(config_autosave_path, char),
+        RENDER_RANGE_FIELD(config_autosave_off_session, int),
         RENDER_RANGE_FIELD(numtdulc, int),
         RENDER_RANGE_FIELD(firstframe, int),
         RENDER_RANGE_FIELD(slot0light, char),

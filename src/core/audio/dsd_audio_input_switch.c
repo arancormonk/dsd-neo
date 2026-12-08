@@ -37,7 +37,6 @@
 #include "dsd_audio_internal.h"
 
 enum {
-    SWITCH_RRC_SAMPLE_RATE = 48000, /* an M17 .rrc file is 48 kHz whatever the raw rate, as `-i` opens it */
     SWITCH_PORT_MAX = 65535,
 };
 
@@ -78,12 +77,6 @@ dsd_audio_path_input_kind(const char* path) {
         return DSD_AUDIO_INPUT_PCM_FILE;
     }
     return strncmp(extension, ".bin", 4) == 0 ? DSD_AUDIO_INPUT_SYMBOL_BIN : DSD_AUDIO_INPUT_SYMBOL_FLT;
-}
-
-static int
-switch_path_is_rrc(const char* path) {
-    const char* extension = strrchr(path, '.');
-    return extension != NULL && strncmp(extension, ".rrc", 4) == 0;
 }
 
 static int
@@ -172,18 +165,24 @@ switch_open_pcm_file(const char* path, int raw_rate_hz, int file_rate_hz, switch
     if (!switch_regular_file(path)) {
         return -1;
     }
-    const int rrc = switch_path_is_rrc(path);
-    const int requested_hz = rrc ? SWITCH_RRC_SAMPLE_RATE : file_rate_hz;
+    /* An M17 .rrc file is headerless audio whatever its first bytes, as `-i` reads it: never probed for a header. */
+    const int rrc = dsd_audio_path_is_rrc(path);
+    const int requested_hz = rrc ? DSD_AUDIO_RRC_SAMPLE_RATE_HZ : file_rate_hz;
     int active_hz = requested_hz;
     int container = 0;
-    if (dsd_audio_open_mono_file_input(path, requested_hz, &out->file, &out->file_info, &active_hz, &container) != 0) {
-        char* reason = (char*)malloc(DSD_AUDIO_FILE_REFUSAL_SIZE);
-        if (reason != NULL && dsd_audio_mono_file_refusal(path, reason, DSD_AUDIO_FILE_REFUSAL_SIZE)) {
-            LOG_ERROR("Input switch: %s\n", reason);
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    const int rc = rrc ? dsd_audio_open_raw_file_input_ex(path, requested_hz, &out->file, &out->file_info, why)
+                       : dsd_audio_open_mono_file_input_ex(path, requested_hz, &out->file, &out->file_info, &active_hz,
+                                                           &container, why);
+    if (rc != 0) {
+        if (why != NULL && why->reason[0] != '\0') {
+            dsd_audio_log_file_refusal(why, "Input switch: ", "Input switch: ");
         } else {
-            LOG_ERROR("Input switch: couldn't open %s: %s\n", path, sf_strerror(NULL));
+            LOG_ERROR("Input switch: couldn't open %s: %s\n", path, why != NULL ? why->error : "out of memory");
         }
-        free(reason);
+    }
+    free(why);
+    if (rc != 0) {
         return -1;
     }
     if (container && active_hz != raw_rate_hz) {

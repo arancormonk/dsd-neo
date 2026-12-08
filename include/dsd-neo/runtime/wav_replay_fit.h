@@ -19,7 +19,7 @@ extern "C" {
 
 /** Which replays would open a WAV (dsd_wav_replay_fit()). */
 typedef struct {
-    int as_iq; /**< 1 when `--iq-replay PATH`, exactly as printed, runs it: it opens as I/Q and plans the default rate */
+    int as_iq; /**< 1 when `--iq-replay PATH` runs it: it opens as I/Q and plans the default rate */
     int as_if; /**< 1 when as_iq is and `--iq-replay PATH --iq-replay-if` (default IF settings) runs it too */
 } dsd_wav_replay_fit_result;
 
@@ -27,8 +27,8 @@ typedef struct {
  * @brief Ask the replay's own reader whether it would open @p path, as I/Q and as a receiver's IF (each check as the
  * replay's open makes it, without reading any samples), and whether the rate chain the plain command plans (the
  * default DSP rate, no mode given) runs for it. Both are 0 in a build without radio support, which has no replay, for a
- * NULL or empty path, and for a path the replay reads as a JSON sidecar (a name ending ".json"), which it would read
- * whole.
+ * NULL or empty path, for a path too long for `--iq-replay` (dsd_opts_iqreplay_path_fits()), and for a path the replay
+ * reads as a JSON sidecar (a name ending ".json"), which it would read whole.
  */
 dsd_wav_replay_fit_result dsd_wav_replay_fit(const char* path);
 

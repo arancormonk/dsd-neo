@@ -1433,7 +1433,11 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   scan waits for the next start. A loaded file's apply (`dsd_app_config_load_payload`, terminal Config > Load and
   profile load, read and submitted by `dsd_app_config_load_submit()` / `dsd_app_config_load_profile_submit()` in
   `<dsd-neo/app_control/config_files.h>`) carries its autosave setting, adopted only when the config stays applied
-  (`cfg_adopt_loaded_autosave()`), so a refused or rolled-back load leaves the exit autosave where it was. The apply
+  (`cfg_adopt_loaded_autosave()`), so a refused load leaves the exit autosave where it was. An apply that changed the
+  session but did not apply in full (its input, output, recording or radio input failed, a rolled-back radio input
+  too) turns autosave off for the rest of the session (`cfg_turn_autosave_off()`,
+  `dsd_state::config_autosave_off_session`, issue #947), said once in the log and on the status line when it was on;
+  no later load or save turns it back on. The apply
   toasts what waits (`Config applied; restart to use the new trunk scan list`, `cfg_note_restart_required()`), kept
   beside any other message the apply leaves, and logs it once it has applied (`cfg_keep_restart_note()`), an apply that
   kept the config with no input to put back included; a "Config not applied" apply (refused, or rolled back) leaves
@@ -6816,11 +6820,36 @@ suite runs under this compiler.
     `DSD_CURL_COMMON_TEST_CURL_VERSION_NUM`) only ever lowers the installed headers' version, and the tests pick their
     expectations from the same effective version, so every target builds on each supported libcurl (7.56 and up).
   - WAV replay fit (`include/dsd-neo/runtime/wav_replay_fit.h`, `src/runtime/wav_replay_fit.c`, issue #947 B2):
-    `dsd_wav_replay_fit()` asks the replay's own open (`dsd_iq_replay_open_with()`, no data stream) whether a WAV would
-    replay as I/Q and, separately, as a receiver's IF at the default settings; both 0 without `USE_RADIO`. Core cannot
-    include IO, so `-i`'s refusal of a WAV of more than one channel (`dsd_audio_mono_file_refusal()`, logged at
-    startup, by the input switch and by a live config load) suggests each replay only when this says that replay takes
-    the file. Tests: `CORE_AUDIO_INPUT_RATE`, `CORE_AUDIO_INPUT_SWITCH`, `APP_COMMAND_QUEUE`.
+    `dsd_wav_replay_fit()` asks the replay's own open (`dsd_iq_replay_open_with()`, no data stream) and the rate plan
+    the plain command runs (the default DSP rate with no mode given, its complex rate held to a digital channel's; not
+    TETRA's 72 kHz, which `--iq-info`'s "Replay compatible" also counts) whether `--iq-replay PATH`, as printed, would
+    replay a WAV as I/Q and, separately, with `--iq-replay-if` as a receiver's IF at the default settings; both 0
+    without `USE_RADIO`, for a path too long for `--iq-replay`'s spec (`dsd_opts_iqreplay_path_fits()`), and for a name
+    ending `.json`, which the replay reads whole as a sidecar. Core cannot include IO, so `-i`'s refusal of a WAV it
+    cannot read as one channel (`dsd_audio_open_mono_file_input_ex()` fills a `dsd_audio_file_refusal` from its one
+    open: the checked regular-file open, which refuses a symbolic link (said so), unbuffered so its seek back to the
+    start moves the descriptor on every C library; a header check on any file name; libsndfile through a duplicate of
+    that descriptor, for a WAV and for headerless audio alike (on native Windows libsndfile opens the checked file by
+    name, `dsd_audio_sf_open_checked()`: its Win32 backend would leave the CRT descriptor allocated, and there the
+    regular-file and link checks are made by name, so a name replaced after them is read); the fmt chunk's channel count when libsndfile does not
+    read the file, past odd-sized chunks with or without their pad and past a data chunk before it, as the replay's walk
+    goes) suggests each replay only when this says that replay takes the file, as a command with the placeholder `FILE`
+    for the path on every platform (the reason line names the file; the check reads the path as it is then).
+    `dsd_audio_log_file_refusal()` logs the reason and each line as records of their own, at startup, by the input
+    switch and by a live config load, which then fails, the rest of the config applied and autosave off for the
+    session (`cfg_turn_autosave_off()`). Startup probes a regular file with no extension the same way, looking at the
+    name without following a link (`dsd_path_type_nofollow()`, built with 64-bit file offsets on every POSIX build, so
+    a capture over 2 GiB is a file on a 32-bit one too): only a pipe or character device named directly opens headless,
+    opened once without following a link and checked on its own descriptor, which libsndfile reads
+    (`dsd_open_stream_device_read()`, POSIX), a link is refused and a failed lookup is an error. A failure before libsndfile reads a file (the seek, the
+    duplicate descriptor, a missing argument, memory) is said as that error, never as a refusal of the file's format. A
+    `.rrc` file is headerless at 48 kHz whatever its first bytes (`dsd_audio_open_raw_file_input_ex()`,
+    `DSD_AUDIO_RRC_SAMPLE_RATE_HZ`), and a symbol capture is read as symbols, at startup, by the input switch and by a
+    live config load (`apply_cfg_symbol_file_reopen()`; a load over a running symbol capture replaces it as it replaces
+    a WAV, `apply_cfg_file_hot_restart()`). A `.rrc` file's 48 kHz, like a WAV header's rate, holds for that file only:
+    the raw rate it replaced (`wav_header_replaced_rate`) is the one a save writes and the next headerless input opens
+    at. Tests:
+    `CORE_AUDIO_INPUT_RATE`, `CORE_AUDIO_INPUT_SWITCH`, `CORE_AUDIO_OPEN_INPUT`, `APP_COMMAND_QUEUE`.
   - Session input failure latch (`include/dsd-neo/runtime/input_failure.h`, `src/runtime/input_failure.c`): the last
     failure of the session's input, kind and native code (`dsd_input_failure_report()`; `dsd_input_failure_clear()`
     at the session's start and when an Airspy opens or an rtl_tcp server connects), which

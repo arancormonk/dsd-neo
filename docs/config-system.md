@@ -313,6 +313,20 @@ Terminal Config > Load points the autosave at the file it loads, and a profile l
 the config is applied; a load that is not applied leaves the autosave as it was, so exit never writes the session into
 that file.
 
+A load (a profile load, or a config applied over the control API) that does not apply in full turns autosave off for
+the rest of the session, as a profile load does. One whose audio input does not open, such as a two-channel WAV,
+applies the rest of the file and keeps the input that ran before, if it can (`Config loaded except its input, which did
+not open; autosave off for this session (see log)`); the command fails, and the log says which input, if any, runs. One
+whose recording file, Pulse output or radio input fails says that failure on the status line with `; autosave off for
+this session` after it. When the input and another part of the same load both fail, the status line says both
+(`Config loaded except its input and other failed settings; ...`), and the log has each reason. A restart-only
+setting the load staged still waits, and the status line and log say so beside it. The session then runs a mix that
+no file holds, so the exit autosave writes nothing: neither the previous autosave file nor the file loaded (the same
+file when it was a reload). Nothing turns autosave back on during the session: not a later load that applies in full,
+nor a save. Save, Save as, Save as default config and the API's `config_metadata_set` still write or name the file the
+user picks; autosave stays off until the next start. A load the decoder refuses before it changes anything leaves
+autosave as it was.
+
 A frequency entry, a tuner release (Qt/Android **Explore from here**, the API's `tuner_release`) and `y` under a trunk
 scan pause a scan instead of stopping it (issue #671; see `docs/cli.md` and `docs/trunk-scan.md`); an entry on a row of
 the scan holds it there instead (issue #644), and no save writes that hold. A save made while a
@@ -1195,7 +1209,8 @@ When running with the terminal UI (`frontend = "terminal"` or `--frontend termin
 - **Load profile...**: Load a named profile from the active config without enabling autosave.
 - **Save config**: Save current settings to the active config path (loaded via `--config` or **Load config...**).
 - **Save config as...**: Save to a custom path.
-- **Save as default config**: Save current settings to the default config path and enable autosave.
+- **Save as default config**: Save current settings to the default config path and enable autosave (unless a load
+  that did not apply in full turned autosave off for the session).
 
 ### Live Reload
 
