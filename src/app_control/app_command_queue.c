@@ -1946,12 +1946,11 @@ ui_cfg_settle_reopen(dsd_opts* opts, dsd_state* state, int rc, const ui_cfg_roll
     return -1;
 }
 
-/* The save the RTL-SDR row leaves when it opens a remembered raw I/Q stream (svc_rtl_row_destination(), issue #743):
-   the stream as the input, the rest as it stands. @p ctx is the row's destination (const char*). */
+/* The save the RTL-SDR row leaves when it opens a remembered raw I/Q stream: its spec as the stream's [input] keys. */
 static void
-ui_next_start_rtl_row_input(dsdneoUserConfig* save, const void* ctx) {
+ui_next_start_rtl_row_iq_stream(dsdneoUserConfig* save, const char* destination) {
     dsd_iq_net_spec spec;
-    if (dsd_iq_net_spec_parse((const char*)ctx, &spec, NULL, 0U) != 0) {
+    if (dsd_iq_net_spec_parse(destination, &spec, NULL, 0U) != 0) {
         return;
     }
     save->has_input = 1;
@@ -1966,9 +1965,21 @@ ui_next_start_rtl_row_input(dsdneoUserConfig* save, const void* ctx) {
     }
 }
 
-/* The RTL-SDR row reopens the radio a switch to PCM left, a raw I/Q stream included (issue #743), so a save it leaves
-   must start (issue #671, D8): a stream beside trunking, the -Y scanner or a trunk scan is refused before anything
-   changes, the rule on the status line. */
+/* The save the RTL-SDR row leaves when it opens a remembered fixed live stream (svc_rtl_row_destination(), issue #743):
+   the stream as the input, by its kind (dsd_opts_audio_in_dev_fixed_stream_kind()), the rest as it stands. @p ctx is
+   the row's destination (const char*). */
+static void
+ui_next_start_rtl_row_input(dsdneoUserConfig* save, const void* ctx) {
+    const char* destination = (const char*)ctx;
+    switch (dsd_opts_audio_in_dev_fixed_stream_kind(destination)) {
+        case DSD_FIXED_STREAM_NONE: return;
+        case DSD_FIXED_STREAM_IQ: ui_next_start_rtl_row_iq_stream(save, destination); return;
+    }
+}
+
+/* The RTL-SDR row reopens the radio a switch to PCM left, a fixed live stream included (a raw I/Q stream, issue #743),
+   so a save it leaves must start (issue #671, D8): a stream beside trunking, the -Y scanner or a trunk scan is refused
+   before anything changes, the rule on the status line. */
 static int
 ui_rtl_row_refused_for_next_start(const dsd_opts* opts, dsd_state* state, int cmd_id) {
     if (cmd_id != DSD_APP_CMD_RTL_ENABLE_INPUT) {
@@ -1977,7 +1988,7 @@ ui_rtl_row_refused_for_next_start(const dsd_opts* opts, dsd_state* state, int cm
     char destination[sizeof opts->audio_in_dev];
     svc_rtl_row_destination(opts, destination, sizeof destination);
     char why[256];
-    if (!dsd_opts_audio_in_dev_is_iq_stream_spec(destination)
+    if (!dsd_opts_audio_in_dev_is_fixed_stream_spec(destination)
         || svc_check_next_start(opts, state, ui_next_start_rtl_row_input, destination, why, sizeof why) == 0) {
         return 0;
     }
@@ -2973,9 +2984,9 @@ ui_cmd_handle_rigctl_set_mod_bw(dsd_opts* opts, dsd_state* state, const struct d
     if (!state || !ui_cmd_parse_i32_payload(c, &hz)) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    /* No rigctl peer runs beside an I/Q stream (issue #743): its sending program sets the passband. A replay may run
-       beside a peer its start connected. */
-    if (dsd_opts_input_is_iq_stream(opts) && ui_cmd_refuse_fixed_tuner_control(opts, state)) {
+    /* No rigctl peer runs beside a fixed live stream (an I/Q stream, issue #743): what feeds it sets the passband. A
+       replay may run beside a peer its start connected. */
+    if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuner_control(opts, state)) {
         return UI_CMD_APPLY_FAILED;
     }
     char why[96];
@@ -4618,11 +4629,18 @@ apply_manual_channel_cycle(dsd_opts* opts, dsd_state* state, int dir) {
         opts, state, dir < 0 ? apply_manual_channel_cycle_prev_locked : apply_manual_channel_cycle_next_locked);
 }
 
-/* A raw I/Q stream source (issue #743): an RTL-family input whose rate the sender sets and DSD-neo cannot tune. */
+/* A raw I/Q stream source (issue #743): its spec and rate are checked as the network spec reads them. */
 static int
 cfg_is_iq_stream_source(const dsdneoUserConfig* cfg) {
     return cfg && cfg->has_input
            && (cfg->input_source == DSDCFG_INPUT_IQTCP || cfg->input_source == DSDCFG_INPUT_IQUDP);
+}
+
+/* A fixed live stream source (issues #743, #947; a raw I/Q stream): an RTL-family input whose rate its source sets and
+   whose channel DSD-neo cannot tune. */
+static int
+cfg_is_fixed_stream_source(const dsdneoUserConfig* cfg) {
+    return dsd_user_config_fixed_stream_kind(cfg) != DSD_FIXED_STREAM_NONE;
 }
 
 #ifdef USE_RADIO
@@ -4634,14 +4652,14 @@ cfg_uses_rtl_runtime(const dsdneoUserConfig* cfg) {
     }
     return cfg->input_source == DSDCFG_INPUT_RTL || cfg->input_source == DSDCFG_INPUT_RTLTCP
            || cfg->input_source == DSDCFG_INPUT_SOAPY || cfg->input_source == DSDCFG_INPUT_AIRSPY
-           || cfg_is_iq_stream_source(cfg);
+           || cfg_is_fixed_stream_source(cfg);
 }
 
 static void
 apply_cfg_live_rtl_ppm_request(dsd_opts* opts, const dsdneoUserConfig* cfg, int old_audio_in_type) {
     /* A stream has no tuner to correct: its config's rtl_ppm is not applied (the sender tunes). */
     if (!opts || old_audio_in_type != AUDIO_IN_RTL || opts->audio_in_type != AUDIO_IN_RTL || !cfg_uses_rtl_runtime(cfg)
-        || !cfg->rtl_ppm_is_set || cfg_is_iq_stream_source(cfg)) {
+        || !cfg->rtl_ppm_is_set || cfg_is_fixed_stream_source(cfg)) {
         return;
     }
     /* Config apply must mint a fresh request generation even when the input
@@ -4803,9 +4821,9 @@ apply_cfg_rtl_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConf
         /* The input keeps running, so the receive settings the config staged reach it here, not through a start: the
            squelch goes to the demodulator's own copy, as apply_cfg_rtl_receive() hands it a reopened input's. A spec
            that carries no squelch (a raw I/Q stream's, a SoapySDR device's) builds the same spec whatever the config's
-           rtl_sql, so a new squelch alone lands here. The monitor volume is read from the options as each block
-           plays, and the DSP bandwidth request goes to the re-plan (apply_cfg_replay_replan()); a stream rate it could
-           not plan was refused before anything was staged (cfg_check_iq_stream_input()), and a restart, for a new rate
+           rtl_sql, so a new squelch alone lands here. The monitor volume is read from the options as each block plays,
+           and the DSP bandwidth request goes to the re-plan (apply_cfg_replay_replan()); a stream rate it could not
+           plan was refused before anything was staged (cfg_check_fixed_stream_input()), and a restart, for a new rate
            or a new gain, opens with them. */
         const int rc = apply_cfg_rtl_live_gain(opts, state, cfg, before);
         if (rc == 0) {
@@ -4814,9 +4832,9 @@ apply_cfg_rtl_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConf
         return rc;
     }
 
-    if (cfg_is_iq_stream_source(cfg)) {
-        /* A raw I/Q stream (issue #743): no tuner keys, and the receiver is on its FREQ once it starts
-           (dsd_engine_note_stream_source()). */
+    if (cfg_is_fixed_stream_source(cfg)) {
+        /* A fixed live stream (a raw I/Q stream, issue #743): no tuner keys, and the receiver is on its FREQ once it
+           starts (dsd_engine_note_stream_source()). */
         apply_cfg_rtl_receive(opts, state, cfg);
         opts->rtltcp_enabled = 0;
     } else if (cfg->input_source == DSDCFG_INPUT_RTLTCP) {
@@ -5247,11 +5265,11 @@ apply_cfg_replay_restore(dsd_opts* opts, dsd_state* state, const void* ctx) {
 /* A config applied during an I/Q replay it leaves running (issue #701): its RTL-family [input]'s rtl_bw_khz is a
    bandwidth request the replay's rate follows, and its [mode] can need another rate (TETRA's), so the replay re-plans
    (svc_rtl_replay_replan_locked()) and reopens where it stopped. A raw I/Q stream it leaves running re-plans through a
-   restart that reconnects (svc_iq_stream_replan_locked(), issue #743). A plan no chain reaches, or a start that failed,
-   puts the receive settings, [mode] and the bandwidth back with the replay running as before, and fails the apply with
-   the reason, the rest of the config staying applied as a failed reopen leaves it; a start that left no stream at all
-   takes the failed reopen's path (ui_cfg_settle_reopen()). Returns 0, or -1 when the apply fails. Caller holds the P25
-   SM tick guard. */
+   restart that reconnects (svc_fixed_stream_replan_locked(), issue #743). A plan no chain reaches, or a start that
+   failed, puts the receive settings, [mode] and the bandwidth back with the replay running as before, and fails the
+   apply with the reason, the rest of the config staying applied as a failed reopen leaves it; a start that left no
+   stream at all takes the failed reopen's path (ui_cfg_settle_reopen()). Returns 0, or -1 when the apply fails. Caller
+   holds the P25 SM tick guard. */
 static int
 apply_cfg_replay_replan(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const ui_cfg_rollback* before) {
     if (!dsd_opts_input_rate_is_fixed(opts) || !state->rtl_ctx
@@ -5263,10 +5281,11 @@ apply_cfg_replay_replan(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig
                                 DSD_RTL_DSP_BW_SOURCE_EXPLICIT);
     }
     char why[192];
-    /* A raw I/Q stream the config leaves running re-plans through a restart that reconnects (issue #743). */
-    const int replan = dsd_opts_input_is_iq_stream(opts)
-                           ? svc_iq_stream_replan_locked(opts, state, "the config", apply_cfg_replay_restore, before,
-                                                         NULL, why, sizeof why)
+    /* A fixed live stream the config leaves running (a raw I/Q stream) re-plans through a restart that reconnects
+       (issue #743). */
+    const int replan = dsd_opts_input_is_fixed_stream(opts)
+                           ? svc_fixed_stream_replan_locked(opts, state, "the config", apply_cfg_replay_restore, before,
+                                                            NULL, why, sizeof why)
                            : svc_rtl_replay_replan_locked(opts, state, "the config", apply_cfg_replay_restore, before,
                                                           NULL, NULL, why, sizeof why);
     if (replan == SVC_REPLAY_REPLAN_REFUSED) {
@@ -7049,7 +7068,7 @@ typedef struct {
     int reopened;
     uint32_t dsp_rate_hz;
     int resampled;
-    int stream; /* an I/Q stream (issue #743), which restarted at the rate, rather than a replay */
+    int stream; /* a fixed live stream (an I/Q stream, issue #743), which restarted at the rate, rather than a replay */
 } decode_mode_replan;
 
 /* What a mode change found (issue #701), for a refused re-plan to put every field the staged preset wrote back: the
@@ -7082,8 +7101,8 @@ decode_mode_restore_profile(dsd_opts* opts, dsd_state* state, const void* ctx) {
  * that failed, puts the profile from before the preset back, the replay running as before, and fails the change with
  * the reason; a start that left no stream at all goes down the start-failure path every reopen takes
  * (ui_radio_start_failed_locked()). A raw I/Q stream re-plans the same way through a restart that reconnects (issue
- * #743, svc_iq_stream_replan_locked()), its spec's plan asked before it stops. Returns UI_CMD_APPLY_UNHANDLED for the
- * change to go on, else its result.
+ * #743, svc_fixed_stream_replan_locked()), its spec's plan asked before it stops. Returns UI_CMD_APPLY_UNHANDLED for
+ * the change to go on, else its result.
  */
 static int
 decode_mode_replan_replay(dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode mode,
@@ -7092,7 +7111,7 @@ decode_mode_replan_replay(dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode
     if (!dsd_opts_input_rate_is_fixed(opts) || !state->rtl_ctx) {
         return UI_CMD_APPLY_UNHANDLED;
     }
-    out->stream = dsd_opts_input_is_iq_stream(opts);
+    out->stream = dsd_opts_input_is_fixed_stream(opts);
     const int take_guard = !g_apply_cmd_guard_held;
     if (take_guard) {
         p25_sm_tick_guard_enter();
@@ -7102,10 +7121,10 @@ decode_mode_replan_replay(dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode
     char reason[96];
     DSD_SNPRINTF(reason, sizeof reason, "the %s decoder", dsd_decode_mode_display_name(mode));
     char why[128];
-    /* An I/Q stream re-plans through a restart that reconnects (issue #743): the twin of the replay's resume. */
+    /* A fixed live stream re-plans through a restart that reconnects (issue #743): the twin of the replay's resume. */
     const int replan = out->stream
-                           ? svc_iq_stream_replan_locked(opts, state, reason, decode_mode_restore_profile, before,
-                                                         &out->dsp_rate_hz, why, sizeof why)
+                           ? svc_fixed_stream_replan_locked(opts, state, reason, decode_mode_restore_profile, before,
+                                                            &out->dsp_rate_hz, why, sizeof why)
                            : svc_rtl_replay_replan_locked(opts, state, reason, decode_mode_restore_profile, before,
                                                           &out->dsp_rate_hz, &out->resampled, why, sizeof why);
     int capture_stopped = 0;
@@ -7155,8 +7174,9 @@ decode_mode_toast_applied(const dsd_opts* opts, dsd_state* state, dsdneoUserDeco
     if (replay_reopened && replay_rate_hz > 0U) {
         char rate[DSD_ANALOG_WIDTH_TEXT_MAX];
         (void)dsd_analog_width_format((int)replay_rate_hz, rate, sizeof rate);
-        if (dsd_opts_input_is_iq_stream(opts)) {
-            DSD_SNPRINTF(text, sizeof text, "I/Q stream reconnected at %s", rate);
+        if (dsd_opts_input_is_fixed_stream(opts)) {
+            const dsd_fixed_stream_words* words = dsd_opts_fixed_stream_words(opts);
+            DSD_SNPRINTF(text, sizeof text, "%s %s at %s", words->name, words->restarted, rate);
         } else {
             DSD_SNPRINTF(text, sizeof text, "replay %s %s", replay_resampled ? "resampled to" : "runs at", rate);
         }
@@ -7459,17 +7479,18 @@ cfg_mode_is_analog_family(const dsd_opts* opts, dsdneoUserDecodeMode mode) {
     return (mode == DSDCFG_MODE_ANALOG || mode == DSDCFG_MODE_AM) && opts->m17encoder != 1;
 }
 
-/* A raw I/Q stream, running or not, can run the mode (issue #743): the plan its start would make, from its spec. */
+/* A fixed live stream, running or not, can run the mode (issue #743): the plan its start would make, from its source
+   rate (a raw I/Q stream's spec). */
 static int
-rr_apply_check_iq_stream(const dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode mode) {
+rr_apply_check_fixed_stream(const dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode mode) {
     char why[192];
     if (dsd_input_dsp_stream_plan_check(opts->audio_in_dev, opts->rtl_dsp_bw_khz, mode == DSDCFG_MODE_TETRA, NULL, why,
                                         sizeof why)
         == 0) {
         return UI_CMD_APPLY_COMPLETED;
     }
-    LOG_WARN("I/Q stream: the %s decoder needs a rate chain this stream cannot run: %s.\n",
-             dsd_decode_mode_display_name(mode), why);
+    LOG_WARN("%s: the %s decoder needs a rate chain this stream cannot run: %s.\n",
+             dsd_opts_fixed_stream_words(opts)->name, dsd_decode_mode_display_name(mode), why);
     /* TETRA's refusal names the rate the stream keeps, as the replay's does; it fits the status line. */
     char brief[DSD_TETRA_RATE_ADVICE_BRIEF_MAX];
     if (mode == DSDCFG_MODE_TETRA && svc_tetra_rate_advice(opts, state, 1, brief, sizeof brief) == 1) {
@@ -7484,8 +7505,8 @@ rr_apply_check_iq_stream(const dsd_opts* opts, dsd_state* state, dsdneoUserDecod
 static int
 rr_apply_check_replay(const dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode mode) {
     /* A stream's plan comes from its spec, so it is asked whether the stream runs or not. */
-    if (dsd_opts_input_is_iq_stream(opts)) {
-        return rr_apply_check_iq_stream(opts, state, mode);
+    if (dsd_opts_input_is_fixed_stream(opts)) {
+        return rr_apply_check_fixed_stream(opts, state, mode);
     }
     if (!dsd_opts_input_is_iq_replay(opts) || !state->rtl_ctx) {
         return UI_CMD_APPLY_COMPLETED;
@@ -9282,8 +9303,9 @@ apply_cmd_scan_list_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
     if (!scan_list_set_payload_valid(&p)) {
         return UI_CMD_APPLY_INVALID_PAYLOAD;
     }
-    /* No trunk scan runs on an I/Q stream (issue #743): the list a switch would turn on is one it cannot tune. */
-    if (dsd_opts_input_is_iq_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
+    /* No trunk scan runs on a fixed live stream (an I/Q stream, issue #743): the list a switch would turn on is one it
+       cannot tune. */
+    if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
         *code_out = DSD_APP_SCAN_LIST_SET_UNAVAILABLE;
         return UI_CMD_APPLY_FAILED;
     }
@@ -9327,9 +9349,9 @@ apply_cmd_scan_controls(dsd_opts* opts, dsd_state* state, const struct dsd_app_c
         ui_set_toast(state, 3, "Not scanning: hold/avoid need -Y or --trunk-scan");
         return 1;
     }
-    /* A -Y scan never starts on an I/Q stream (issue #743); were one to run, a hold released or a row avoided would
-       step it to a row its receiver cannot reach. */
-    if (dsd_opts_input_is_iq_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
+    /* A -Y scan never starts on a fixed live stream (an I/Q stream, issue #743); were one to run, a hold released or a
+       row avoided would step it to a row its receiver cannot reach. */
+    if (dsd_opts_input_is_fixed_stream(opts) && ui_cmd_refuse_fixed_tuning(opts, state)) {
         return UI_CMD_APPLY_FAILED;
     }
     if (op == DSD_TRUNK_SCAN_CONTROL_HOLD_TOGGLE) {
@@ -10226,24 +10248,26 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
     return rc;
 }
 
-/* A raw I/Q stream [input] (issue #743) is refused before anything changes when its keys build no spec, or its RATE no
-   plan takes to the DSP target the config leaves (cfg_check_iq_stream_spec()), with the parser's or planner's reason,
-   as --validate-config and the next start refuse it; so is a replay patch that leaves the [input] the session saves
-   such a stream (cfg_check_retained_stream_patch()). While a -Y scan or a trunk-scan coordinator decides the front end
+/* A fixed live stream [input] (issues #743, #947): while a -Y scan or a trunk-scan coordinator decides the front end
    it is refused whole as the input rows refuse a switch (ui_input_switch_refused()): the stream could not carry on the
-   scan the config would leave running. */
+   scan the config would leave running. A raw I/Q stream [input] is refused before anything changes when its keys
+   build no spec, or its RATE no plan takes to the DSP target the config leaves (cfg_check_iq_stream_spec()), with the
+   parser's or planner's reason, as --validate-config and the next start refuse it; so is a replay patch that leaves
+   the [input] the session saves such a stream (cfg_check_retained_stream_patch()). */
 static int
-cfg_check_iq_stream_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
-    if (!cfg_is_iq_stream_source(cfg)) {
+cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
+    if (!cfg_is_fixed_stream_source(cfg)) {
         return cfg_check_retained_stream_patch(opts, state, cfg, loaded_file);
     }
     if (dsd_user_config_input_sets_device(cfg)
         && (ui_scan_goes_on(opts, state) || (opts->trunk_scan_enabled == 1 && state->trunk_scan_target_count > 0U))) {
-        LOG_WARN("Config not applied: an I/Q stream input cannot run a scan; stop the scan first.\n");
+        const dsd_fixed_stream_words* words =
+            dsd_fixed_stream_words_of((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg));
+        LOG_WARN("Config not applied: %s cannot run a scan; stop the scan first.\n", words->a_input);
         ui_set_toast(state, 5, "Config not applied: stop the scan first");
         return UI_CMD_APPLY_FAILED;
     }
-    return cfg_check_iq_stream_spec(opts, state, cfg, cfg);
+    return cfg_is_iq_stream_source(cfg) ? cfg_check_iq_stream_spec(opts, state, cfg, cfg) : UI_CMD_APPLY_COMPLETED;
 }
 
 /* The audio input a config's [input] names in place of the radio, or NULL when it names none: a PCM source with its
@@ -10299,7 +10323,7 @@ cfg_prepare_runtime_apply(const dsd_opts* opts, dsd_state* state, const dsdneoUs
         ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
         return UI_CMD_APPLY_FAILED;
     }
-    const int stream_rc = cfg_check_iq_stream_input(opts, state, cfg, loaded_file);
+    const int stream_rc = cfg_check_fixed_stream_input(opts, state, cfg, loaded_file);
     if (stream_rc != UI_CMD_APPLY_COMPLETED) {
         return stream_rc;
     }
@@ -10579,16 +10603,16 @@ cfg_store_configured_trunking(const dsd_opts* opts, dsd_state* state, const dsdn
  * stays paused, with the reason on the status line, when no row can be tuned. Another channel map changes none of
  * this: it waits for a restart (cfg_restore_lifecycle_owned()). Otherwise the config's owner is the
  * session's: a running -Y scan the config turned off leaves its scope once the command has run
- * (ui_cmd_leaves_scanner_scope()). A raw I/Q stream cannot retune (issue #743, D8): when the input that runs at the end
- * is one, the owner stays as cfg_take_scan_owner() put it back. A config naming a stream beside trunking or the scanner
- * is refused before anything changes (cfg_check_next_start()), so this holds for an apply whose new input did not
- * start and put the stream back (@p applied 0), which would otherwise leave trunking or a -Y scan on over it. The
- * caller holds the P25 SM tick guard (a guarded command).
+ * (ui_cmd_leaves_scanner_scope()). A fixed live stream (a raw I/Q stream) cannot retune (issue #743, D8): when the
+ * input that runs at the end is one, the owner stays as cfg_take_scan_owner() put it back. A config naming a stream
+ * beside trunking or the scanner is refused before anything changes (cfg_check_next_start()), so this holds for an
+ * apply whose new input did not start and put the stream back (@p applied 0), which would otherwise leave trunking or a
+ * -Y scan on over it. The caller holds the P25 SM tick guard (a guarded command).
  */
 static void
 cfg_settle_scan_owner(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const cfg_scan_owner* owner,
                       const cfg_lifecycle_owned* before, int applied) {
-    if (before->trunk_scan_enabled == 1 || dsd_opts_input_is_iq_stream(opts)) {
+    if (before->trunk_scan_enabled == 1 || dsd_opts_input_is_fixed_stream(opts)) {
         return;
     }
     if (state->lcn_scan_paused) {

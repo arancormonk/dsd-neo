@@ -962,6 +962,81 @@ dsd_opts_audio_in_dev_is_iq_stream_spec(const char* dev) {
     return dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev);
 }
 
+/**
+ * @brief The kinds of fixed live stream: a live radio input whose one channel a device outside DSD-neo picks, which
+ * DSD-neo receives and cannot tune (issue #947).
+ *
+ * Every rule that is about such an input being a fixed, untunable channel asks for the kind through
+ * dsd_opts_audio_in_dev_fixed_stream_kind() or dsd_opts_input_is_fixed_stream(), and names it through
+ * dsd_fixed_stream_words_of(). What belongs to one kind alone (the I/Q stream's network endpoint, its reconnects, its
+ * rate check) asks that kind's own predicate.
+ */
+typedef enum dsd_fixed_stream_kind {
+    DSD_FIXED_STREAM_NONE = 0, /**< Not a fixed live stream. */
+    DSD_FIXED_STREAM_IQ = 1,   /**< A raw I/Q stream another program sends (`iqtcp:` / `iqudp:`, issue #743). */
+} dsd_fixed_stream_kind;
+
+/** The fixed live stream @p dev names (dsd_fixed_stream_kind), DSD_FIXED_STREAM_NONE for any other input or NULL. */
+static inline dsd_fixed_stream_kind
+dsd_opts_audio_in_dev_fixed_stream_kind(const char* dev) {
+    return dsd_opts_audio_in_dev_is_iq_stream_spec(dev) ? DSD_FIXED_STREAM_IQ : DSD_FIXED_STREAM_NONE;
+}
+
+/** Whether @p dev names a fixed live stream (dsd_fixed_stream_kind): today a raw I/Q stream (`iqtcp:` / `iqudp:`). */
+static inline int
+dsd_opts_audio_in_dev_is_fixed_stream_spec(const char* dev) {
+    return dsd_opts_audio_in_dev_fixed_stream_kind(dev) != DSD_FIXED_STREAM_NONE ? 1 : 0;
+}
+
+/**
+ * @brief The words user-facing messages name a fixed live stream with (dsd_fixed_stream_words_of()), so every refusal
+ * reads the same for one kind and names the input it refuses.
+ */
+typedef struct dsd_fixed_stream_words {
+    const char* name;          /**< The input by its kind, mid-sentence: "I/Q stream". */
+    const char* a_name;        /**< With its article: "an I/Q stream". */
+    const char* a_input;       /**< As an input: "an I/Q stream input". */
+    const char* picker;        /**< Who picks its channel and runs its radio: "the sending program". */
+    const char* channel;       /**< The one channel it decodes: "the channel the sending program streams". */
+    const char* cannot_retune; /**< A tune's refusal, a whole sentence: "An I/Q stream cannot retune: change the
+                                    channel in the sending program." */
+    const char* no_tuner;      /**< A tuner control's refusal, a whole sentence: "An I/Q stream has no tuner controls:
+                                    adjust the radio in the sending program." */
+    const char* tuner_advice;  /**< Where its tuner is set: "adjust the radio in the sending program". */
+    const char* freq_key;      /**< The [input] key that gives its receiver frequency: "iq_freq". */
+    const char* record_advice; /**< Where it is recorded: "record it in the sending program instead". */
+    const char* record_hint;   /**< What replays such a recording: "an SDR++ baseband WAV plays back with
+                                    --iq-replay". */
+    const char* restarts;      /**< What a restart at a new rate does to it: "the stream reconnects". */
+    const char* restarted;     /**< The same, done: "reconnected". */
+} dsd_fixed_stream_words;
+
+/**
+ * @brief The words for the fixed live stream @p kind (dsd_fixed_stream_words); never NULL.
+ *
+ * Callers ask it of a fixed live stream. Any other kind, DSD_FIXED_STREAM_NONE included, reads the I/Q stream's.
+ */
+static inline const dsd_fixed_stream_words*
+dsd_fixed_stream_words_of(dsd_fixed_stream_kind kind) {
+    static const dsd_fixed_stream_words k_iq = {
+        "I/Q stream",
+        "an I/Q stream",
+        "an I/Q stream input",
+        "the sending program",
+        "the channel the sending program streams",
+        "An I/Q stream cannot retune: change the channel in the sending program.",
+        "An I/Q stream has no tuner controls: adjust the radio in the sending program.",
+        "adjust the radio in the sending program",
+        "iq_freq",
+        "record it in the sending program instead",
+        "an SDR++ baseband WAV plays back with --iq-replay",
+        "the stream reconnects",
+        "reconnected",
+    };
+    (void)kind;
+    return &k_iq;
+}
+
 static inline int
 dsd_opts_audio_in_dev_is_tcp_spec(const char* dev) {
     return dsd_opts_audio_dev_is_exact_or_prefixed(dev, "tcp", "tcp:");
@@ -999,13 +1074,12 @@ dsd_opts_decodes_narrow_only(const dsd_opts* opts) {
            && !opts->frame_m17 && !opts->frame_provoice;
 }
 
-/** Whether @p dev names a radio input: an RTL-SDR, rtl_tcp, Airspy, SoapySDR, I/Q replay or I/Q stream spec. */
+/** Whether @p dev names a radio input: an RTL-SDR, rtl_tcp, Airspy, SoapySDR, I/Q replay or fixed live stream spec. */
 static inline int
 dsd_opts_audio_in_dev_is_radio_spec(const char* dev) {
     return dsd_opts_audio_in_dev_is_rtl_spec(dev) || dsd_opts_audio_in_dev_is_rtltcp_spec(dev)
            || dsd_opts_audio_in_dev_is_airspy_spec(dev) || dsd_opts_audio_in_dev_is_soapy_spec(dev)
-           || dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_iqtcp_spec(dev)
-           || dsd_opts_audio_in_dev_is_iqudp_spec(dev);
+           || dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_fixed_stream_spec(dev);
 }
 
 /**
@@ -1198,6 +1272,32 @@ dsd_opts_input_is_iq_stream(const dsd_opts* opts) {
 }
 
 /**
+ * @brief Return 1 while the input in force is a fixed live stream (dsd_fixed_stream_kind), 0 otherwise: a live radio
+ * input whose one channel a device outside DSD-neo picks. Today the raw I/Q stream (dsd_opts_input_is_iq_stream()).
+ *
+ * The question for every rule about the input being a fixed channel DSD-neo cannot tune: the refusals of trunking,
+ * scanning, tunes and tuner controls, and the re-plan of its fixed source rate. Like dsd_opts_input_is_iq_stream(), it
+ * reads the input type and device string the session runs.
+ *
+ * @param opts Decoder options (may be NULL).
+ * @return 1 for an RTL-family input whose device names a fixed live stream; 0 otherwise and for NULL.
+ */
+static inline int
+dsd_opts_input_is_fixed_stream(const dsd_opts* opts) {
+    return (dsd_opts_input_is_radio(opts) && dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev)) ? 1 : 0;
+}
+
+/**
+ * @brief The words that name the fixed live stream @p opts runs in a message (dsd_fixed_stream_words_of()); never NULL.
+ *
+ * @param opts Decoder options (may be NULL, which reads as no fixed live stream).
+ */
+static inline const dsd_fixed_stream_words*
+dsd_opts_fixed_stream_words(const dsd_opts* opts) {
+    return dsd_fixed_stream_words_of(dsd_opts_audio_in_dev_fixed_stream_kind(opts ? opts->audio_in_dev : NULL));
+}
+
+/**
  * @brief Return 1 while the decoder input in force is a live radio or network source, 0 otherwise.
  *
  * Live: an RTL-family input (RTL-SDR, rtl_tcp, SoapySDR, Airspy, a raw I/Q stream) other than an I/Q replay, and
@@ -1224,17 +1324,19 @@ dsd_opts_input_is_live(const dsd_opts* opts) {
 }
 
 /**
- * @brief Return 1 when the radio input in force has a tuning DSD-neo cannot change: an I/Q replay or an I/Q stream.
+ * @brief Return 1 when the radio input in force has a tuning DSD-neo cannot change: an I/Q replay or a fixed live
+ * stream (dsd_opts_input_is_fixed_stream(), an I/Q stream).
  *
- * A replay plays the tuning its capture recorded, and the program that sends a stream picks its channel. Neither has a
- * tuner DSD-neo can move, set the gain or PPM of, or release.
+ * A replay plays the tuning its capture recorded, and the device outside DSD-neo that feeds a fixed live stream (the
+ * program that sends an I/Q stream) picks its channel. Neither has a tuner DSD-neo can move, set the gain or PPM of,
+ * or release.
  *
  * @param opts Decoder options (may be NULL).
- * @return 1 for an I/Q replay or I/Q stream input; 0 otherwise and for NULL.
+ * @return 1 for an I/Q replay or fixed live stream input; 0 otherwise and for NULL.
  */
 static inline int
 dsd_opts_input_has_fixed_tuning(const dsd_opts* opts) {
-    return (dsd_opts_input_is_iq_replay(opts) || dsd_opts_input_is_iq_stream(opts)) ? 1 : 0;
+    return (dsd_opts_input_is_iq_replay(opts) || dsd_opts_input_is_fixed_stream(opts)) ? 1 : 0;
 }
 
 /**
@@ -1276,16 +1378,17 @@ dsd_opts_session_can_tune(const dsd_opts* opts, int peer_can_tune) {
 }
 
 /**
- * @brief Return 1 when the source sets the input sample rate: an I/Q replay or an I/Q stream.
+ * @brief Return 1 when the source sets the input sample rate: an I/Q replay or a fixed live stream
+ * (dsd_opts_input_is_fixed_stream(), an I/Q stream).
  *
  * No device can be asked for another rate, so a mode or DSP-bandwidth change re-plans the chain from the source's rate.
  *
  * @param opts Decoder options (may be NULL).
- * @return 1 for an I/Q replay or I/Q stream input; 0 otherwise and for NULL.
+ * @return 1 for an I/Q replay or fixed live stream input; 0 otherwise and for NULL.
  */
 static inline int
 dsd_opts_input_rate_is_fixed(const dsd_opts* opts) {
-    return (dsd_opts_input_is_iq_replay(opts) || dsd_opts_input_is_iq_stream(opts)) ? 1 : 0;
+    return (dsd_opts_input_is_iq_replay(opts) || dsd_opts_input_is_fixed_stream(opts)) ? 1 : 0;
 }
 
 /**
@@ -1399,7 +1502,7 @@ dsd_opts_source_uses_effective_input_rate(const dsd_opts* opts) {
             || dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)
             || dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev)
             || dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev)
-            || dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev)
+            || dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev)
             || dsd_opts_audio_in_dev_is_m17udp_spec(opts->audio_in_dev)) {
             return 0;
         }

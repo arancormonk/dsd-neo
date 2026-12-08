@@ -1837,11 +1837,18 @@ stream_is_net_iq_active(void) {
     return (s && s->opts && s->source_class == kStreamSourceNetIq) ? 1 : 0;
 }
 
-/* The running stream's tuning is fixed: an I/Q replay plays what its capture recorded, and a raw I/Q stream's sender
- * picks its channel. */
+/* A fixed live stream runs (dsd_opts_input_is_fixed_stream(): a raw I/Q stream): live, with its channel picked by a
+ * device outside DSD-neo. */
+static inline int
+stream_is_fixed_stream_active(void) {
+    return stream_is_net_iq_active();
+}
+
+/* The running stream's tuning is fixed: an I/Q replay plays what its capture recorded, and a fixed live stream's
+ * source (a raw I/Q stream's sender) picks its channel. */
 static inline int
 stream_source_is_fixed(void) {
-    return (stream_is_replay_active() || stream_is_net_iq_active()) ? 1 : 0;
+    return (stream_is_replay_active() || stream_is_fixed_stream_active()) ? 1 : 0;
 }
 
 static inline int
@@ -2114,18 +2121,25 @@ radio_source_is_iq_replay(const dsd_opts* opts) {
     return detect_radio_source(opts) == RADIO_SOURCE_IQ_REPLAY;
 }
 
-/* A source nothing here tunes (an I/Q replay, a raw I/Q stream): its device refuses every tuner setter
+/* A fixed live stream's source (dsd_opts_audio_in_dev_is_fixed_stream_spec(): a raw I/Q stream): live, with its
+   channel picked by a device outside DSD-neo. */
+static int
+radio_source_is_fixed_stream(RadioSourceKind kind) {
+    return kind == RADIO_SOURCE_NET_IQ ? 1 : 0;
+}
+
+/* A source nothing here tunes (an I/Q replay, a fixed live stream): its device refuses every tuner setter
    (rtl_device_set_frequency()), so the stream's open asks it for none of them. */
 static int
 radio_source_has_fixed_tuning(RadioSourceKind kind) {
-    return (kind == RADIO_SOURCE_IQ_REPLAY || kind == RADIO_SOURCE_NET_IQ) ? 1 : 0;
+    return (kind == RADIO_SOURCE_IQ_REPLAY || radio_source_is_fixed_stream(kind)) ? 1 : 0;
 }
 
 static int
 radio_source_is_rtl_family(const dsd_opts* opts) {
     RadioSourceKind kind = detect_radio_source(opts);
     return (kind == RADIO_SOURCE_RTL_USB || kind == RADIO_SOURCE_RTL_TCP || kind == RADIO_SOURCE_SOAPY
-            || kind == RADIO_SOURCE_IQ_REPLAY || kind == RADIO_SOURCE_AIRSPY || kind == RADIO_SOURCE_NET_IQ)
+            || kind == RADIO_SOURCE_IQ_REPLAY || kind == RADIO_SOURCE_AIRSPY || radio_source_is_fixed_stream(kind))
                ? 1
                : 0;
 }
@@ -10843,8 +10857,11 @@ stream_open_apply_controller_settings(RadioSourceKind source_kind, const dsd_opt
            raw I/Q stream's as a virtual cf32 capture. Only a replay's reader waits for room in the ring; a stream's
            drops what a full ring cannot take. */
         if (!replay_cfg_loaded || controller_apply_replay_settings(&controller, opts, replay_cfg) != 0) {
-            LOG_ERROR("Failed to apply %s stream settings.\n",
-                      source_kind == RADIO_SOURCE_NET_IQ ? "I/Q stream" : "replay");
+            if (source_kind == RADIO_SOURCE_IQ_REPLAY) {
+                LOG_ERROR("Failed to apply replay stream settings.\n");
+            } else {
+                LOG_ERROR("Failed to apply %s stream settings.\n", dsd_opts_fixed_stream_words(opts)->name);
+            }
             return -1;
         }
         input_ring_enable_space_notify(&input_ring, source_kind == RADIO_SOURCE_IQ_REPLAY ? 1 : 0);
@@ -11205,10 +11222,12 @@ stream_open_validate_source_selection(dsd_opts* opts, RadioSourceKind source_kin
         LOG_ERROR("IQ replay cannot be combined with IQ capture in the same run.\n");
         return -1;
     }
-    if (source_kind == RADIO_SOURCE_NET_IQ && opts->iq_capture_requested) {
-        /* The capture writer cannot describe a stream with no known centre and gaps no event marks; the sending
-           program can record instead. */
-        LOG_ERROR("--iq-capture: an I/Q stream cannot be recorded here; record it in the sending program instead.\n");
+    if (radio_source_is_fixed_stream(source_kind) && opts->iq_capture_requested) {
+        /* The capture writer cannot describe a stream with no known centre and gaps no event marks; what feeds the
+           stream (an I/Q stream's sending program) can record instead. */
+        const dsd_fixed_stream_words* words =
+            dsd_fixed_stream_words_of(dsd_opts_audio_in_dev_fixed_stream_kind(opts->audio_in_dev));
+        LOG_ERROR("--iq-capture: %s cannot be recorded here; %s.\n", words->a_name, words->record_advice);
         return -1;
     }
     return 0;
@@ -16153,13 +16172,15 @@ rtl_stream_tune_impl(dsd_opts* opts, uint32_t frequency, uint64_t caller_token) 
         }
         return RTL_STREAM_TUNE_DEFERRED;
     }
-    if (stream_is_net_iq_active()) {
-        /* The sender picks the channel: nothing here retries a tune it cannot make (DEFERRED would be retried). */
+    if (stream_is_fixed_stream_active()) {
+        /* The stream's source (an I/Q stream's sender) picks the channel: nothing here retries a tune it cannot make
+           (DEFERRED would be retried). */
         static std::atomic<uint64_t> s_last_net_notice_ns{0};
         const uint64_t now_ns = dsd_realtime_mono_ns();
         if (now_ns > s_last_net_notice_ns.load(std::memory_order_acquire) + 1000000000ULL) {
             s_last_net_notice_ns.store(now_ns, std::memory_order_release);
-            LOG_INFO("NOTICE: Retune ignored on the I/Q stream: the sending program picks the channel.\n");
+            const dsd_fixed_stream_words* words = dsd_opts_fixed_stream_words(g_stream ? g_stream->opts : NULL);
+            LOG_INFO("NOTICE: Retune ignored on the %s: %s picks the channel.\n", words->name, words->picker);
         }
         return RTL_STREAM_TUNE_FAILED;
     }

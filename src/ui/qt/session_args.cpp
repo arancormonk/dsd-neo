@@ -165,12 +165,12 @@ option_tokens(const QString& tokens) {
     return options;
 }
 
-/* Whether the extra options @p tokens pick an I/Q stream input (issue #743): an -i the decoder reads whose value is an
-   iqtcp: or iqudp: spec, read as option_tokens() reads the options. Each value is read as -i reads it, its scheme
-   lower-cased first when it names a known input in another case (dsd_input_spec_normalize_scheme()): the decoder opens
-   "IQTCP:..." as the stream "iqtcp:..." is. */
+/* Whether the extra options @p tokens pick a fixed live stream input (issue #743): an -i the decoder reads whose value
+   names one (dsd_opts_audio_in_dev_is_fixed_stream_spec(): an iqtcp: or iqudp: spec), read as option_tokens() reads
+   the options. Each value is read as -i reads it, its scheme lower-cased first when it names a known input in another
+   case (dsd_input_spec_normalize_scheme()): the decoder opens "IQTCP:..." as the stream "iqtcp:..." is. */
 bool
-extra_names_iq_stream(const QString& tokens) {
+extra_names_fixed_stream(const QString& tokens) {
     const QStringList split = tokens.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
     QStringList options;
     QStringList inputs;
@@ -178,7 +178,7 @@ extra_names_iq_stream(const QString& tokens) {
     return std::any_of(inputs.cbegin(), inputs.cend(), [](const QString& input) {
         QByteArray spec = input.toUtf8();
         dsd_input_spec_normalize_scheme(spec.data());
-        return dsd_opts_audio_in_dev_is_iq_stream_spec(spec.constData()) != 0;
+        return dsd_opts_audio_in_dev_is_fixed_stream_spec(spec.constData()) != 0;
     });
 }
 
@@ -1499,8 +1499,8 @@ session_args_source_error(const QVariantMap& system, const QString& decodeFlag, 
 
 /* What the extra options refuse: one that could reveal keys (WP-F5), a field that would hide what follows it (issue
    #899, B17: each of the system's and the app's on its own, since the system's is followed by the app's and both by
-   what the app appends), an I/Q stream input, which every check before the extras would judge as the saved source
-   (issue #743, D4), then a call recording option (issue #708). @p tokens is every field together. */
+   what the app appends), a fixed live stream input (an I/Q stream), which every check before the extras would judge as
+   the saved source (issue #743, D4), then a call recording option (issue #708). @p tokens is every field together. */
 static SessionArgsError
 session_args_extra_error(const QVariantMap& system, const QString& tokens, const SessionArgPrefs& prefs) {
     if (!session_args_extra_safe(tokens)) {
@@ -1510,7 +1510,7 @@ session_args_extra_error(const QVariantMap& system, const QString& tokens, const
         || session_args_extra_incomplete(prefs.extraArgs)) {
         return SessionArgsError::ExtraIncomplete;
     }
-    if (extra_names_iq_stream(tokens)) {
+    if (extra_names_fixed_stream(tokens)) {
         return SessionArgsError::IqStreamExtra;
     }
     return session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);

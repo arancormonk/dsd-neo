@@ -1875,7 +1875,6 @@ act_set_freq(void* v) {
 static const char k_freq_key_needs_rigctl[] =
     "Nothing to tune: this input needs a connected rigctl peer (key 9, or Input > Rigctl).";
 static const char k_freq_key_replay[] = "An I/Q replay cannot retune: it plays the tuning it recorded.";
-static const char k_freq_key_stream[] = "An I/Q stream cannot retune: change the channel in the sending program.";
 
 /* '=' decides on the frame's published options, as the row's predicate does. Where the row would be hidden the reason
    opens, rather than a prompt whose answer the command then refuses. */
@@ -1890,8 +1889,8 @@ act_freq_key(void* v) {
     const char* why = k_freq_key_needs_rigctl;
     if (opts && dsd_opts_input_is_iq_replay(opts)) {
         why = k_freq_key_replay;
-    } else if (opts && dsd_opts_input_is_iq_stream(opts)) {
-        why = k_freq_key_stream;
+    } else if (opts && dsd_opts_input_is_fixed_stream(opts)) {
+        why = dsd_opts_fixed_stream_words(opts)->cannot_retune; /* static, so kept by pointer too */
     }
     ui_help_open(why);
 }

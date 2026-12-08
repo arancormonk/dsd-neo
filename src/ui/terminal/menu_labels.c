@@ -176,12 +176,12 @@ rigctl_connect_offered(const void* ctx) {
     return !c || !c->opts || !dsd_opts_input_has_fixed_tuning(c->opts);
 }
 
-/* The rigctl setmod bandwidth row: not on an I/Q stream, whose sending program sets the passband (issue #743). A
-   replay keeps it: its start may have connected a peer, which still takes a passband. */
+/* The rigctl setmod bandwidth row: not on a fixed live stream (an I/Q stream), whose source sets the passband (issue
+   #743). A replay keeps it: its start may have connected a peer, which still takes a passband. */
 bool
 rigctl_setmod_offered(const void* ctx) {
     const UiCtx* c = (const UiCtx*)ctx;
-    return !c || !c->opts || !dsd_opts_input_is_iq_stream(c->opts);
+    return !c || !c->opts || !dsd_opts_input_is_fixed_stream(c->opts);
 }
 
 bool
@@ -1032,15 +1032,15 @@ lbl_current_input_rtl(const dsd_opts* opts, char* b, size_t n) {
     return b;
 }
 
-/* Input's radio submenu, by the input it sets up (issue #743): an I/Q stream or replay keeps only its DSP rows there,
-   so it is not named an RTL-SDR. */
+/* Input's radio submenu, by the input it sets up (issue #743): a fixed live stream (an I/Q stream) or a replay keeps
+   only its DSP rows there, so it is not named an RTL-SDR. */
 const char*
 lbl_input_rtl(const void* vctx, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)vctx;
     const dsd_opts* opts = c ? c->opts : NULL;
     const char* name = "RTL-SDR";
-    if (opts && dsd_opts_input_is_iq_stream(opts)) {
-        name = "I/Q stream";
+    if (opts && dsd_opts_input_is_fixed_stream(opts)) {
+        name = dsd_opts_fixed_stream_words(opts)->name;
     } else if (opts && dsd_opts_input_is_iq_replay(opts)) {
         name = "I/Q replay";
     }
@@ -1056,7 +1056,7 @@ lbl_src_rtl(const void* vctx, char* b, size_t n) {
     const UiCtx* c = (const UiCtx*)vctx;
     char dev[sizeof(((dsd_opts*)0)->audio_in_dev)];
     dsd_app_radio_row_destination(c ? c->opts : NULL, dev, sizeof dev);
-    if (!dsd_opts_audio_in_dev_is_iq_stream_spec(dev) && !dsd_opts_audio_in_dev_is_iqreplay_spec(dev)
+    if (!dsd_opts_audio_in_dev_is_fixed_stream_spec(dev) && !dsd_opts_audio_in_dev_is_iqreplay_spec(dev)
         && !dsd_opts_audio_in_dev_is_rtltcp_spec(dev) && !dsd_opts_audio_in_dev_is_soapy_spec(dev)) {
         DSD_SNPRINTF(b, n, "RTL-SDR");
         return b;

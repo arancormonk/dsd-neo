@@ -1308,7 +1308,7 @@ dsd_engine_setup_check_analog_width(const dsd_opts* opts) {
     const int live_radio = rtl_spec || dsd_opts_audio_in_dev_is_rtltcp_spec(opts->audio_in_dev)
                            || dsd_opts_audio_in_dev_is_soapy_spec(opts->audio_in_dev)
                            || dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)
-                           || dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev);
+                           || dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev);
     const dsd_input_dsp_rate rate =
         dsd_input_dsp_rate_for(opts->audio_in_dev, opts->audio_in_type, dsd_opts_input_is_iq_replay(opts), bw_khz);
     if (!live_radio || rate.rate_hz <= 0) {
@@ -4113,10 +4113,10 @@ carrier_source_hash(const char* text) {
     return hash != 0U ? hash : 1U;
 }
 
-/* A raw I/Q stream's key (issue #743): its whole spec in canonical form, so another endpoint, rate, format or receiver
-   frequency (FREQ) is another source, and one spec written two ways is the same. */
+/* A fixed live stream's key (issue #743): its whole spec, a raw I/Q stream's in canonical form, so another endpoint,
+   rate, format or receiver frequency (FREQ) is another source, and one spec written two ways is the same. */
 static void
-carrier_source_key_iq_stream(const char* dev, char* key, size_t key_size) {
+carrier_source_key_fixed_stream(const char* dev, char* key, size_t key_size) {
     dsd_iq_net_spec spec;
     char canonical[DSD_IQ_NET_SPEC_TEXT_MAX];
     if (dsd_iq_net_spec_parse(dev, &spec, NULL, 0U) == 0
@@ -4127,14 +4127,15 @@ carrier_source_key_iq_stream(const char* dev, char* key, size_t key_size) {
     }
 }
 
-/* The source a radio stream runs, as a key: the kind of device and which one, never its settings or tuning. A raw I/Q
-   stream, which DSD-neo cannot tune, is keyed by everything its spec names, its receiver frequency included. */
+/* The source a radio stream runs, as a key: the kind of device and which one, never its settings or tuning. A fixed
+   live stream (a raw I/Q stream), which DSD-neo cannot tune, is keyed by everything its spec names, its receiver
+   frequency included. */
 static uint64_t
 carrier_source_key(const dsd_opts* opts) {
     char key[sizeof opts->audio_in_dev + 32];
     const char* dev = opts->audio_in_dev;
-    if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
-        carrier_source_key_iq_stream(dev, key, sizeof key);
+    if (dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)) {
+        carrier_source_key_fixed_stream(dev, key, sizeof key);
     } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_soapy_spec(dev)) {
         DSD_SNPRINTF(key, sizeof key, "%s", dev);
     } else if (dsd_opts_audio_in_dev_is_rtltcp_spec(dev)) {
