@@ -36,6 +36,10 @@ extern "C" {
 
 /* Room for dsd_iq_replay_config::open_notice. */
 #define DSD_IQ_REPLAY_NOTICE_SIZE             1024U
+/* The longest timeline a capture may have, its samples and its MUTE gaps together: 30 days. Real captures are far
+   shorter; a sidecar past it (an absurd gap) is refused, so no timeline count, decode time or wait can run past what
+   its type holds. */
+#define DSD_IQ_REPLAY_MAX_TIMELINE_S          2592000ULL
 
 /** What a replay reads its capture from. */
 typedef enum {

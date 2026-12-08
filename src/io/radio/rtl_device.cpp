@@ -2354,8 +2354,22 @@ rtl_device_test_replay_event_boundary_drained(size_t ring_used, uint64_t submitt
 }
 #endif
 
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+/* Set by rtl_device_test_replay_wait_deadline_ns() on its own thread: while g_test_wait_capture is set, that thread's
+   waits record their deadline in g_test_wait_deadline and return at once. Per thread, so a replay running meanwhile
+   on its reader thread waits as it always does; values, not a pointer, so nothing outlives the caller's frame. */
+static thread_local int g_test_wait_capture = 0;
+static thread_local uint64_t g_test_wait_deadline = 0U;
+#endif
+
 static int
 replay_wait_until(struct rtl_device* s, uint64_t deadline_ns) {
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    if (g_test_wait_capture) {
+        g_test_wait_deadline = deadline_ns;
+        return 1;
+    }
+#endif
     if (!s || !s->input_ring) {
         return 0;
     }
@@ -2375,13 +2389,38 @@ replay_wait_until(struct rtl_device* s, uint64_t deadline_ns) {
     return 0;
 }
 
+/* Time of @p complex_samples at @p rate_hz, in ns, rounded down: whole seconds and the remainder apart, so no product
+ * overflows before the division (samples x 1e9 would wrap past 1.8e10 samples, two hours of a 2.4 MS/s pass). A time
+ * past what 64 bits of ns hold (584 years, reachable only through a sidecar's absurd MUTE) saturates there: a realtime
+ * replay then waits, as it should, instead of running ahead on a wrapped deadline. */
+static uint64_t
+replay_samples_to_ns(uint64_t rate_hz, uint64_t complex_samples) {
+    if (rate_hz == 0U) {
+        return 0U;
+    }
+    const uint64_t whole_s = complex_samples / rate_hz;
+    const uint64_t frac_ns = ((complex_samples % rate_hz) * 1000000000ULL) / rate_hz;
+    if (whole_s > (UINT64_MAX - frac_ns) / 1000000000ULL) {
+        return UINT64_MAX;
+    }
+    return whole_s * 1000000000ULL + frac_ns;
+}
+
+/* The monotonic time a realtime replay may write past @p complex_written samples of the pass started at @p start_ns,
+ * saturating at UINT64_MAX. */
+static uint64_t
+replay_realtime_deadline_ns(uint64_t rate_hz, uint64_t start_ns, uint64_t complex_written) {
+    const uint64_t elapsed_ns = replay_samples_to_ns(rate_hz, complex_written);
+    return elapsed_ns > UINT64_MAX - start_ns ? UINT64_MAX : start_ns + elapsed_ns;
+}
+
 static int
 replay_wait_for_timeline_position(struct rtl_device* s, uint64_t complex_written, uint64_t start_ns, int realtime) {
     if (!realtime || !s || s->replay_cfg.sample_rate_hz == 0U) {
         return 1;
     }
-    uint64_t deadline_ns = start_ns + ((complex_written * 1000000000ULL) / (uint64_t)s->replay_cfg.sample_rate_hz);
-    return replay_wait_until(s, deadline_ns);
+    return replay_wait_until(
+        s, replay_realtime_deadline_ns((uint64_t)s->replay_cfg.sample_rate_hz, start_ns, complex_written));
 }
 
 static int
@@ -2389,20 +2428,33 @@ replay_wait_for_enqueue_deadline(struct rtl_device* s, uint64_t complex_written,
     if (!realtime || !s || s->replay_cfg.sample_rate_hz == 0U) {
         return 1;
     }
-    uint64_t deadline_ns = start_ns + ((complex_written * 1000000000ULL) / (uint64_t)s->replay_cfg.sample_rate_hz);
-    return replay_wait_until(s, deadline_ns);
+    return replay_wait_until(
+        s, replay_realtime_deadline_ns((uint64_t)s->replay_cfg.sample_rate_hz, start_ns, complex_written));
 }
 
 /* Capture time of @p complex_samples at the replay's sample rate, in ns, rounded down. Replay refuses events that change
  * the rate, so the one rate times the whole capture. */
 static uint64_t
 replay_media_ns(const struct rtl_device* s, uint64_t complex_samples) {
-    const uint64_t rate = s->replay_cfg.sample_rate_hz;
-    if (rate == 0U) {
-        return 0U;
-    }
-    return (complex_samples / rate) * 1000000000ULL + ((complex_samples % rate) * 1000000000ULL) / rate;
+    return replay_samples_to_ns((uint64_t)s->replay_cfg.sample_rate_hz, complex_samples);
 }
+
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+uint64_t
+rtl_device_test_replay_wait_deadline_ns(int enqueue, uint32_t rate_hz, uint64_t start_ns, uint64_t complex_written) {
+    std::unique_ptr<rtl_device> dev(new rtl_device());
+    dev->replay_cfg.sample_rate_hz = rate_hz;
+    g_test_wait_deadline = 0U;
+    g_test_wait_capture = 1;
+    if (enqueue) {
+        (void)replay_wait_for_enqueue_deadline(dev.get(), complex_written, start_ns, 1);
+    } else {
+        (void)replay_wait_for_timeline_position(dev.get(), complex_written, start_ns, 1);
+    }
+    g_test_wait_capture = 0;
+    return g_test_wait_deadline;
+}
+#endif
 
 namespace {
 

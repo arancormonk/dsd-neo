@@ -143,7 +143,8 @@ Event objects contain:
 - `kind`: `RETUNE`, `MUTE`, or `RESET`.
 - `byte_offset`: capture-data byte offset where the event applies.
 - `reason`: a short event source/reason string.
-- `duration_bytes`: required for `MUTE`; omitted muted data duration in capture-data bytes.
+- `duration_bytes`: required for `MUTE`; omitted muted data duration in capture-data bytes. A capture's timeline,
+  its samples and every `MUTE` together, runs at most 30 days; a sidecar past that is refused.
 - `center_frequency_hz`, `capture_center_frequency_hz`, and `sample_rate_hz`: required for `RETUNE` and `RESET`.
 
 The integrity summary fields remain present. `contains_retunes` and `capture_retune_count` summarize retune activity, while

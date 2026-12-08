@@ -65,6 +65,11 @@ float rtl_device_test_signal_clip_level(const rtl_device_test_conversion* conver
  * (rtl_device_rate_written_for()) in @p out_written_hz. Returns 0 when both queries answer. */
 int rtl_device_test_rate_queries(int backend, uint32_t device_rate_hz, uint32_t requested_hz, uint32_t* out_planned_hz,
                                  uint32_t* out_written_hz);
+/* The monotonic deadline a realtime replay at @p rate_hz waits for, through the reader's real wait (@p enqueue: the
+   wait before a chunk is enqueued, else the wait for its timeline position), before it writes past @p complex_written
+   samples of a pass started at @p start_ns. The wait records the deadline and returns at once. */
+uint64_t rtl_device_test_replay_wait_deadline_ns(int enqueue, uint32_t rate_hz, uint64_t start_ns,
+                                                 uint64_t complex_written);
 /* rtl_device_signal_geometry() of a device converting as @p conversion says (NULL: no device). */
 int rtl_device_test_signal_geometry(const rtl_device_test_conversion* conversion);
 /* rtl_device_signal_receiver() of a device on @p backend (RTL_DEVICE_TEST_BACKEND_*) whose SoapySDR device was opened

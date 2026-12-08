@@ -1369,9 +1369,36 @@ validate_replay_event_timeline(const dsd_iq_replay_config* cfg, int reject_missi
     return DSD_IQ_OK;
 }
 
+/* The capture's timeline, its @p data_bytes and every MUTE gap, at most DSD_IQ_REPLAY_MAX_TIMELINE_S at its rate. */
+static int
+validate_replay_timeline_span(const dsd_iq_replay_config* cfg, uint64_t data_bytes, size_t align, char* err_buf,
+                              size_t err_buf_size) {
+    if (align == 0U || cfg->sample_rate_hz == 0U) {
+        return DSD_IQ_OK;
+    }
+    const uint64_t max_samples = (uint64_t)cfg->sample_rate_hz * DSD_IQ_REPLAY_MAX_TIMELINE_S;
+    uint64_t samples = data_bytes / (uint64_t)align;
+    for (uint32_t i = 0; i < cfg->event_count && samples <= max_samples; i++) {
+        if (cfg->events[i].kind == DSD_IQ_EVENT_MUTE) {
+            const uint64_t gap = cfg->events[i].duration_bytes / (uint64_t)align;
+            samples = gap > max_samples - samples ? max_samples + 1U : samples + gap;
+        }
+    }
+    if (samples > max_samples) {
+        set_error(err_buf, err_buf_size,
+                  "the capture's timeline (its samples and MUTE gaps) runs past %llu days; no capture is that long",
+                  (unsigned long long)(DSD_IQ_REPLAY_MAX_TIMELINE_S / 86400ULL));
+        return DSD_IQ_ERR_INVALID_META;
+    }
+    return DSD_IQ_OK;
+}
+
+/* @p span_data_bytes: the data the timeline limit counts with the MUTE gaps, the bytes measured in the file; 0 while
+   only the sidecar has been read (its data_bytes may promise more than a cut file holds), so the gaps alone count. */
 static int
 validate_replay_events_metadata(const dsd_iq_replay_config* cfg, uint64_t max_offset, int check_max_offset,
-                                int reject_missing_timeline, char* err_buf, size_t err_buf_size) {
+                                uint64_t span_data_bytes, int reject_missing_timeline, char* err_buf,
+                                size_t err_buf_size) {
     if (!cfg) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
@@ -1391,6 +1418,10 @@ validate_replay_events_metadata(const dsd_iq_replay_config* cfg, uint64_t max_of
         if (rc != DSD_IQ_OK) {
             return rc;
         }
+    }
+    const int span_rc = validate_replay_timeline_span(cfg, span_data_bytes, align, err_buf, err_buf_size);
+    if (span_rc != DSD_IQ_OK) {
+        return span_rc;
     }
     return validate_replay_event_timeline(cfg, reject_missing_timeline, &st, err_buf, err_buf_size);
 }
@@ -2103,7 +2134,7 @@ metadata_finalize(metadata_parse_state* st, const char* metadata_path, int rejec
     if (rc != DSD_IQ_OK) {
         return rc;
     }
-    return validate_replay_events_metadata(&st->cfg, st->cfg.data_bytes, st->cfg.data_bytes > 0, reject_retunes,
+    return validate_replay_events_metadata(&st->cfg, st->cfg.data_bytes, st->cfg.data_bytes > 0, 0U, reject_retunes,
                                            err_buf, err_buf_size);
 }
 
@@ -3198,7 +3229,7 @@ dsd_iq_replay_open(const char* path, dsd_iq_replay_config* out_cfg, dsd_iq_repla
         dsd_iq_replay_config_clear(&cfg);
         return rc;
     }
-    rc = validate_replay_events_metadata(&cfg, effective, 1, 1, err_buf, err_buf_size);
+    rc = validate_replay_events_metadata(&cfg, effective, 1, effective, 1, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         dsd_iq_replay_config_clear(&cfg);
         return rc;
@@ -3589,7 +3620,8 @@ dsd_iq_info_print(const dsd_iq_replay_config* cfg, const char* display_path, uin
     char compat_err[256] = {0};
     int replay_compatible =
         (effective > 0 && validate_replay_convertible(cfg, compat_err, sizeof(compat_err)) == DSD_IQ_OK
-         && validate_replay_events_metadata(cfg, effective, 1, 1, compat_err, sizeof(compat_err)) == DSD_IQ_OK);
+         && validate_replay_events_metadata(cfg, effective, 1, effective, 1, compat_err, sizeof(compat_err))
+                == DSD_IQ_OK);
 
     dsd_iq_info_print_summary(cfg, display_path, actual_file_size, effective, replay_compatible, out);
     dsd_iq_info_print_warnings(cfg, actual_file_size, effective, mismatch, replay_compatible, compat_err, err);
