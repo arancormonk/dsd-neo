@@ -82,6 +82,15 @@ rtl_net_iq_test_set_clock(dsd_iq_net_clock_fn clock_ms, void* clock_ctx) {
     g_test_clock_ctx.store(clock_ctx, std::memory_order_relaxed);
     g_test_clock.store(clock_ms, std::memory_order_release);
 }
+
+static std::atomic<rtl_net_iq_test_commit_fn> g_test_before_commit{nullptr};
+static std::atomic<void*> g_test_before_commit_arg{nullptr};
+
+void
+rtl_net_iq_test_set_before_commit(rtl_net_iq_test_commit_fn fn, void* arg) {
+    g_test_before_commit_arg.store(arg, std::memory_order_relaxed);
+    g_test_before_commit.store(fn, std::memory_order_release);
+}
 #endif
 
 /* The level of @p pairs received samples, from the sender's own sample values: cu8 as the RTL-SDR's bytes, cs8 and cs16
@@ -160,12 +169,19 @@ net_iq_write_block(struct rtl_net_iq* n) {
     if (n2 > 0U) {
         DSD_MEMCPY(p2, n->chunk + n1, n2 * sizeof(float));
     }
-    if (!input_ring_discard_generation_matches(ring, discard_generation)) {
+#ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    const rtl_net_iq_test_commit_fn before_commit = g_test_before_commit.load(std::memory_order_acquire);
+    if (before_commit) {
+        before_commit(ring, g_test_before_commit_arg.load(std::memory_order_relaxed));
+    }
+#endif
+    /* The check and the commit hold the ring's generation lock together: a purge requested after a separate check
+       could discard to the old head and then see this block of what it discarded published after it. */
+    if (!input_ring_commit_if_generation(ring, need, discard_generation)) {
         /* A purge came between the reservation and now: it discarded what this block follows. */
         ring->producer_drops.fetch_add((uint64_t)need);
         return 0;
     }
-    input_ring_commit(ring, need);
     n->blocks_written.fetch_add(1U, std::memory_order_relaxed);
     dsd_iq_net_reader_note_written(n->reader);
     return 0;

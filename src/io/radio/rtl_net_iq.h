@@ -98,6 +98,10 @@ int rtl_iq_resampler_open(const char* who, const char* source_noun, uint32_t sou
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
 /* The clock the next ingest's reader runs stall detection and rate telemetry on (NULL: real time). */
 void rtl_net_iq_test_set_clock(dsd_iq_net_clock_fn clock_ms, void* clock_ctx);
+/* Called by the ingest with the input ring after it copied a block into its reservation and before it commits it, so a
+   test can purge in that window (NULL: none). */
+typedef void (*rtl_net_iq_test_commit_fn)(struct input_ring_state* ring, void* arg);
+void rtl_net_iq_test_set_before_commit(rtl_net_iq_test_commit_fn fn, void* arg);
 #endif
 
 #endif /* DSD_NEO_IO_RADIO_RTL_NET_IQ_H */
