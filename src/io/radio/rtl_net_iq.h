@@ -19,11 +19,66 @@
 #ifndef DSD_NEO_IO_RADIO_RTL_NET_IQ_H
 #define DSD_NEO_IO_RADIO_RTL_NET_IQ_H
 
+#include <atomic>
 #include <dsd-neo/io/iq_net.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "dsd-neo/runtime/input_ring.h"
+
+struct dsd_iq_resampler;
+
+/* What a fixed live stream's reader thread writes through (issue #947): the raw I/Q stream's and the IF audio input's.
+ * It resamples samples at the reader's rate to the DSP input rate the rate plan settled on, collects them into whole
+ * blocks of dsd_iq_live_block_samples() and writes each whole block to the input ring, dropping a block the ring cannot
+ * take whole (a gap mark only; a resampler behind it starts over at the gap). Every call but init and free runs on the
+ * one reader thread, so it holds no lock; the counts are atomics a test reads. */
+struct rtl_iq_ingest {
+    struct input_ring_state* ring = nullptr;
+    /* The block: chunk_pairs complex samples at the DSP input rate, filled to fill. */
+    uint32_t chunk_pairs = 0U;
+    float* chunk = nullptr;
+    size_t fill = 0U;
+    /* Made at init when the reader's rate is not the DSP input rate; NULL otherwise. */
+    struct dsd_iq_resampler* resampler = nullptr;
+    float* resampled = nullptr;
+    size_t resampled_cap = 0U;
+    /* Called after each block is written, or dropped on a full ring (may be NULL). */
+    void (*on_written)(void* ctx) = nullptr;
+    void (*on_dropped)(void* ctx) = nullptr;
+    void* note_ctx = nullptr;
+    std::atomic<uint64_t> blocks_written{0U};
+    std::atomic<uint64_t> blocks_dropped{0U};
+    std::atomic<uint64_t> input_restarts{0U};
+    std::atomic<uint64_t> resampler_clears{0U};
+    std::atomic<uint64_t> drop_clears{0U};
+    std::atomic<uint64_t> resampler_errors{0U};
+};
+
+struct rtl_iq_ingest_config {
+    struct input_ring_state* ring = nullptr;
+    uint32_t source_rate_hz = 0U;    /* the reader's samples per second */
+    uint32_t dsp_input_rate_hz = 0U; /* the rate the demodulator takes (the plan's DSP input rate) */
+    uint32_t final_dsp_rate_hz = 0U; /* the final DSP rate whose band the resampler protects (0.45 of it) */
+    const char* who = "";            /* names the input in the resampler's log ("I/Q stream") */
+    const char* source_noun = "";    /* names its samples there ("stream") */
+    void (*on_written)(void* ctx) = nullptr;
+    void (*on_dropped)(void* ctx) = nullptr;
+    void* note_ctx = nullptr;
+};
+
+/* Allocate the block and, at differing rates, the resampler. 0, or -1 (rtl_iq_ingest_free() still releases it). */
+int rtl_iq_ingest_init(struct rtl_iq_ingest* g, const struct rtl_iq_ingest_config* cfg);
+void rtl_iq_ingest_free(struct rtl_iq_ingest* g);
+/* Add @p pairs complex samples at the reader's rate. */
+void rtl_iq_ingest_push(struct rtl_iq_ingest* g, const float* iq, size_t pairs);
+/* The samples after this point do not follow the ones before it: the partial block goes and the resampler starts
+   over at the first sample after it. */
+void rtl_iq_ingest_restart(struct rtl_iq_ingest* g);
+/* Let the partial block go, the resampler's history kept. */
+void rtl_iq_ingest_drop_partial(struct rtl_iq_ingest* g);
+/* Whether the reader's samples are resampled, with the resampler's L/M and ratio error. 1 when they are. */
+int rtl_iq_ingest_resample_info(const struct rtl_iq_ingest* g, int* out_l, int* out_m, double* out_ppm);
 
 /* The stream's discontinuity boundary for a reconnect or a resume (@p reason: RTL_STREAM_GAP_REASON_NET_RECONNECT or
  * _NET_RESUME), run on the reader thread with no lock held, before the first sample after it is written. */
