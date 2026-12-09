@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <objbase.h>
 #include <process.h>
 
 int dsd_thread_create_impl(dsd_thread_t* thread, void* arg, dsd_thread_fn func);
@@ -266,6 +267,25 @@ dsd_thread_yield(void) {
     /* SwitchToThread rather than Sleep(0): it will yield to a *lower*-priority
      * thread on this core, which is exactly the thread a spin is waiting for. */
     (void)SwitchToThread();
+}
+
+int
+dsd_thread_audio_enter(void) {
+    /* A single-threaded apartment, as PortAudio's own threads enter (PaWinUtil_CoInitialize(), WASAPI's
+       PrepareComPointers()). A thread already in an apartment of the other kind (RPC_E_CHANGED_MODE) keeps it, with
+       nothing to undo; S_FALSE joined one and still owes a CoUninitialize(). */
+    const HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (hr == RPC_E_CHANGED_MODE) {
+        return 0;
+    }
+    return SUCCEEDED(hr) ? 1 : -1;
+}
+
+void
+dsd_thread_audio_leave(int entered) {
+    if (entered == 1) {
+        CoUninitialize();
+    }
 }
 
 #endif /* DSD_PLATFORM_WIN_NATIVE */

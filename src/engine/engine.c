@@ -919,6 +919,37 @@ dsd_engine_setup_parse_iq_stream_input(dsd_opts* opts) {
 #endif
 }
 
+/* A receiver's IF audio input (`ifaudio`, issue #947), read before anything opens as the I/Q stream's spec is: in its
+   canonical form, the input a radio one from here (so the startup squelch checks and notices see the input the decoder
+   runs, not the PCM default), on the receiver's FREQ. -1 when the spec is refused. The CLI and the config refused it
+   already in a build without the radio pipeline or with an audio backend that cannot open it. */
+static int
+dsd_engine_setup_parse_if_audio_input(dsd_opts* opts) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) {
+        return 0;
+    }
+    char why[DSD_IF_AUDIO_SPEC_TEXT_MAX + 128];
+    why[0] = '\0';
+    dsd_if_audio_spec spec;
+    char canonical[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_if_audio_spec_parse(opts->audio_in_dev, &spec, why, sizeof why) != 0
+        || dsd_if_audio_spec_format(&spec, canonical, sizeof canonical) < 0) {
+        LOG_ERROR("Invalid IF audio input: %s\n", why[0] ? why : opts->audio_in_dev);
+        return -1;
+    }
+#ifndef USE_RADIO
+    LOG_ERROR("The IF audio input (ifaudio) requires a build with radio pipeline support\n");
+    return -1;
+#else
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", canonical);
+    opts->rtltcp_enabled = 0;
+    opts->audio_in_type = AUDIO_IN_RTL;
+    opts->rtlsdr_center_freq = spec.freq_hz;
+    dsd_opts_forget_iq_replay_center(opts);
+    return 0;
+#endif
+}
+
 /* The squelch for a startup notice: a level as dsd_squelch_format() writes it, or auto+NdB, noise+NdB, marked
    `(default)` while the analog default runs it, as the live readout marks it (issue #899). */
 static void
@@ -1379,7 +1410,7 @@ dsd_engine_setup_parse_udp_specs(dsd_opts* opts) {
 static int
 dsd_engine_setup_parse_radio_specs(dsd_opts* opts) {
     if (dsd_engine_setup_parse_rtltcp_input(opts) != 0 || dsd_engine_setup_parse_soapy_input(opts) != 0
-        || dsd_engine_setup_parse_iq_stream_input(opts) != 0) {
+        || dsd_engine_setup_parse_iq_stream_input(opts) != 0 || dsd_engine_setup_parse_if_audio_input(opts) != 0) {
         return -1;
     }
     return dsd_normalize_airspy_input_spec(opts) != 0 ? -1 : 0;
@@ -4125,18 +4156,19 @@ carrier_source_hash(const char* text) {
     return hash != 0U ? hash : 1U;
 }
 
-/* A fixed live stream's key (issue #743): its whole spec, a raw I/Q stream's in canonical form, so another endpoint,
-   rate, format or receiver frequency (FREQ) is another source, and one spec written two ways is the same. */
+/* A fixed live stream's key (issues #743, #947): its whole spec in canonical form, so another endpoint, rate, format
+   or receiver frequency (FREQ) of a raw I/Q stream, or another sound card or FREQ of an IF audio input, is another
+   source, and one spec written two ways is the same. */
 static void
 carrier_source_key_fixed_stream(const char* dev, char* key, size_t key_size) {
     dsd_iq_net_spec spec;
-    char canonical[DSD_IQ_NET_SPEC_TEXT_MAX];
-    if (dsd_iq_net_spec_parse(dev, &spec, NULL, 0U) == 0
-        && dsd_iq_net_spec_format(&spec, canonical, sizeof canonical) >= 0) {
-        DSD_SNPRINTF(key, key_size, "%s", canonical);
-    } else {
-        DSD_SNPRINTF(key, key_size, "%s", dev);
-    }
+    dsd_if_audio_spec if_spec;
+    char canonical[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    int canonical_ok = (dsd_iq_net_spec_parse(dev, &spec, NULL, 0U) == 0
+                        && dsd_iq_net_spec_format(&spec, canonical, sizeof canonical) >= 0)
+                       || (dsd_if_audio_spec_parse(dev, &if_spec, NULL, 0U) == 0
+                           && dsd_if_audio_spec_format(&if_spec, canonical, sizeof canonical) >= 0);
+    DSD_SNPRINTF(key, key_size, "%s", canonical_ok ? canonical : dev);
 }
 
 /* The source a radio stream runs, as a key: the kind of device and which one, never its settings or tuning. A fixed
@@ -4171,6 +4203,13 @@ carrier_source_key(const dsd_opts* opts) {
    its rate notes. */
 static void
 note_iq_stream_started(dsd_opts* opts) {
+    dsd_if_audio_spec if_spec;
+    if (dsd_opts_input_is_if_audio(opts) && dsd_if_audio_spec_parse(opts->audio_in_dev, &if_spec, NULL, 0U) == 0) {
+        /* A receiver's IF audio input (issue #947), likewise on its FREQ, 0 when its spec names none. */
+        opts->rtlsdr_center_freq = if_spec.freq_hz;
+        dsd_opts_forget_iq_replay_center(opts);
+        return;
+    }
     dsd_iq_net_spec spec;
     if (!dsd_opts_input_is_iq_stream(opts) || dsd_iq_net_spec_parse(opts->audio_in_dev, &spec, NULL, 0U) != 0) {
         return;

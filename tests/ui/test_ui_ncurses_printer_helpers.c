@@ -985,6 +985,8 @@ test_visual_aids_title_names_the_backend(void) {
         {"iqtcp:127.0.0.1:1234:240000:cs16", "I/Q Stream Visual Aids"},
         {"iqudp:0.0.0.0:7355:48000:cu8", "I/Q Stream Visual Aids"},
         {"iqreplay:capture.iq.json", "I/Q Replay Visual Aids"},
+        {"ifaudio:851375000:Receiver", "IF Audio Visual Aids"},
+        {"ifaudio", "IF Audio Visual Aids"},
     };
 
     for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
@@ -1857,6 +1859,21 @@ test_radio_input_identity_rows(void) {
     assert_capture_equals("| I/Q stream: UDP :7355; cu8, 48 kHz; receiving\n"
                           "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
                           "| SQL: off;\n");
+
+    /* A receiver's IF audio input (issue #947) is named for its sound card, as the Input menu names it, never as the
+       RTL-SDR at index 0. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio:851012500:Receiver");
+    opts.rtlsdr_center_freq = 851012500;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_equals("| IF audio: Receiver;\n"
+                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:  851.012500 MHz;\n"
+                          "| SQL: off;\n");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio");
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_contains("| IF audio: default input;\n");
+    opts.rtlsdr_center_freq = 0;
 
     DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev),
                  "iqtcp:a-sending-program-host-with-a-long-name.example.internal:1234:240000:cs16");

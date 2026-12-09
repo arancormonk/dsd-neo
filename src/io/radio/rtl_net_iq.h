@@ -26,8 +26,6 @@
 #include <stdint.h>
 #include "dsd-neo/runtime/input_ring.h"
 
-struct dsd_iq_resampler;
-
 /* What a fixed live stream's reader thread writes through (issue #947): the raw I/Q stream's and the IF audio input's.
  * It resamples samples at the reader's rate to the DSP input rate the rate plan settled on, collects them into whole
  * blocks of dsd_iq_live_block_samples() and writes each whole block to the input ring, dropping a block the ring cannot

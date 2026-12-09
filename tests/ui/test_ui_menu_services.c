@@ -105,6 +105,13 @@ dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_r
     return g_switch_result;
 }
 
+int
+dsd_audio_switch_input_check(const dsd_opts* opts, const dsd_audio_input_request* req) {
+    (void)opts;
+    (void)req;
+    return 0;
+}
+
 dsd_audio_input_kind
 dsd_audio_path_input_kind(const char* path) {
     (void)path;

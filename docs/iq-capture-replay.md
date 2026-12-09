@@ -5,7 +5,7 @@ network (see [Raw I/Q Over The Network](#raw-iq-over-the-network)).
 
 Capture writes a raw I/Q data file plus a metadata sidecar. Replay reads that metadata/data pair, a two-channel WAV
 I/Q recording made by other SDR software, or a WAV recording of a receiver's IF output (see
-[Replaying A Receiver's IF Output](#replaying-a-receivers-if-output)), and feeds the same RTL demodulation path used by
+[A Receiver's IF Output](#a-receivers-if-output)), and feeds the same RTL demodulation path used by
 live radio input.
 
 ## Quick Commands
@@ -28,7 +28,7 @@ dsd-neo -fT --iq-replay SDRSharp_20261015_123456Z_426700000Hz_IQ.wav
 - `--iq-replay-if`: the WAV given to `--iq-replay` (or `--iq-info`) is a receiver's real IF output, one or two
   channels, not I/Q. `--if-hz <Hz>` (default 12000), `--if-spectrum <upright|inverted>` (default `upright`) and
   `--if-channel <mix|left|right>` (default `mix`) say how to read it; see
-  [Replaying A Receiver's IF Output](#replaying-a-receivers-if-output).
+  [A Receiver's IF Output](#a-receivers-if-output).
 - `--iq-replay-freq <frequency>`: the WAV recording's centre (for an IF recording, the frequency the receiver was tuned
   to), in MHz or with a unit (`851.0125`, `851012500Hz`); `0` means unknown. It wins over the `auxi` chunk and the
   file name. A dsd-neo capture with a sidecar records its own centre and refuses it.
@@ -292,7 +292,7 @@ of the file as above; a finished plain RIFF cannot describe more than 4 GiB.
 At start the replay logs what it found, for example `IQ replay: WAV RIFF, 2-channel PCM 24-bit, 50000 Hz, ~1.5 s,
 centre 467.913000 MHz (auxi chunk).`, or `centre unknown (no auxi chunk, none in the file name)`.
 
-## Replaying A Receiver's IF Output
+## A Receiver's IF Output
 
 Some receivers can send their IF, the signal before demodulation, as a real audio stream. Icom's radios use a 12 kHz
 IF for it (the IC-R8600, IC-7300, IC-705, IC-9700, IC-7610 and others; which ports carry it, and how wide it is,
@@ -360,6 +360,66 @@ The centre: an IF recording's file name names its IF, not the receiver's frequen
 (the start time in it still is). Give the receiver's frequency with `--iq-replay-freq`, or the recording's `auxi`
 chunk gives it; otherwise it is unknown, as for an I/Q recording without one. The level meter measures the channels
 the IF is read from, before they are mixed, and its advice names the receiver's IF output level.
+
+### Live, from the sound card
+
+The same IF decodes live with `-i ifaudio[:FREQ[:DEVICE]]` (issue #947): dsd-neo reads the sound card itself, with the
+IF settings above and the same converter, band and limits:
+
+```bash
+dsd-neo -O                                    # list the input devices; the receiver's is its USB Audio CODEC
+dsd-neo -f1 -i ifaudio:851.0125M:alsa_input.usb-Burr-Brown_from_TI_USB_Audio_CODEC-00.analog-stereo
+dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system default input
+```
+
+- FREQ is the frequency the receiver is tuned to (empty or `0` for unknown), shown as the tuned frequency and given to
+  the decoders as an I/Q stream's FREQ is; dsd-neo cannot read it from the receiver. DEVICE is the input device's whole
+  name, everything after the second `:` (a name may hold `:`); none is the system default input, as it is when the
+  input opens.
+- The device is opened at 48 kHz, 16-bit stereo, exactly the one named: a PulseAudio source is pinned, so it fails
+  rather than move to another source, and PortAudio takes the whole name only. The default input is pinned as it is at
+  each open: when the system default changes, the next reopen lands on the new default, and FREQ stays as given. The log
+  names the device only as `the default input device`, not the device that default resolved to (a PortAudio host may
+  also keep the default it read first, or offer it under an alias). When the stereo open fails, one mono open is tried; every `--if-channel` then reads the one channel,
+  and the log says left and right cannot be told apart. The channels are those the host delivers: a sound server that
+  upmixes a mono device delivers left = right.
+- A device that does not open at the start ends it with exit status 1. One that fails later, or whose backend reports
+  lost audio (a PulseAudio hole, suspend or move; a PortAudio overflow), is closed and opened again, at once and then
+  after 0.2 s more per failed try, up to 2 s, the read that saw the loss dropped with whatever the device still held.
+  The decoder takes the gap as a stream gap on the same carrier: it ends the call it was decoding before the first sample
+  of the reopened device. The level meter shows `No input` while the device is down. One log line says the input
+  failed or lost audio, one that it came back.
+- A switch to another input (Pulse, a file, UDP, or a radio row such as Airspy) stops the IF input and releases the
+  sound card first, once nothing without a device refuses the switch (a file name that reads as an input). When the
+  new input then does not open, no input runs, and the status line says so, the way back first: the IF input stays
+  selected, and its row, Input > Switch source > `IF audio DEVICE` (`IF audio default input` for the default device),
+  reopens it. That row closes a Pulse input first and opens it again when the IF input does not start.
+- The DSP rate the start planned holds until a restart: a DSP bandwidth, a decode mode (TETRA) or a config that needs
+  another rate is refused (`the IF audio input's DSP rate changes only at a restart`). A mode at the same rate
+  switches as usual. A RadioReference import is refused while the IF audio input is selected, running or stopped
+  (`IF audio takes no import; the receiver picks the channel`). A saved
+  config keeps the `[input]` the session loaded: this build has no `[input]` form for the IF audio input, so start it
+  with `-i ifaudio` (a `file_path` naming `ifaudio` is refused).
+- It is a fixed channel, which the receiver picks: trunking, `-Y` and trunk scanning, tunes and tuner controls are
+  refused as for an I/Q stream ([A fixed channel](#a-fixed-channel)), with the receiver named: `-T: an IF audio input
+  cannot retune; it decodes only the channel the receiver is tuned to.` It cannot be recorded with `--iq-capture`;
+  record the receiver's IF as a WAV instead, which replays with `--iq-replay FILE --iq-replay-if`.
+- It needs the PulseAudio (Linux, macOS) or PortAudio (Windows, macOS) backend and a build with radio support; a build
+  with AAudio (Android) or no audio backend refuses it at startup with exit status 1. The Qt and Android apps offer no
+  IF audio source.
+
+Limits:
+
+- A loss no audio backend reports cannot be seen, and audio a backend reports lost one read late (PortAudio) may have
+  reached the decoder already. The sound card sets the rate, so the I/Q stream's rate check does not apply.
+- A stop waits for the host call already in progress: an open or close, a mono open included once it has begun. A
+  stop latched during the stereo open skips the mono open after it. A stop never waits on a read. PortAudio's open, start, stop and close run under its own lock. A
+  PulseAudio open bounds its waits for the server to connect the stream at 5 s each, but not the calls libpulse makes
+  outside them (creating its context, reading an authentication cookie), so there is no total bound on a stop.
+- The IC-R8600's IF orientation, the stereo channel that carries it and its passband are not documented by Icom; the
+  settings cover each case and the orientation test above tells them apart. A 48 kHz, 12 kHz IF carries 20 kHz of
+  channel, narrower than TETRA's 25 kHz, and the radio's own IF filter may cut a wide analog or EDACS channel. AGC on the
+  IF, if the radio applies one, can pump on CQPSK.
 
 ## Rate Chain And Resampling
 

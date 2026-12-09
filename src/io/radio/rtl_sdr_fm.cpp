@@ -25,6 +25,7 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/costas.h>
@@ -53,6 +54,7 @@
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/io/signal_measure.h>
 #include <dsd-neo/io/udp_control.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/platform/timing.h>
@@ -96,6 +98,7 @@
 #include "dsd-neo/dsp/fsk_modem.h"
 #include "rtl_auto_ppm.h"
 #include "rtl_finite.h"
+#include "rtl_if_audio.h"
 #include "rtl_net_iq.h"
 #include "rtl_perf.h"
 #include "rtl_ppm_request.h"
@@ -1815,6 +1818,8 @@ enum RtlStreamSource : int {
     kStreamSourceReplay = 2,
     /* A raw I/Q stream another program sends (issue #743): live, but with a fixed channel. */
     kStreamSourceNetIq = 3,
+    /* A receiver's IF output on a sound card (issue #947): live, with a fixed channel the receiver picks. */
+    kStreamSourceIfAudio = 4,
 };
 } // namespace
 
@@ -1837,11 +1842,18 @@ stream_is_net_iq_active(void) {
     return (s && s->opts && s->source_class == kStreamSourceNetIq) ? 1 : 0;
 }
 
-/* A fixed live stream runs (dsd_opts_input_is_fixed_stream(): a raw I/Q stream): live, with its channel picked by a
- * device outside DSD-neo. */
+/* A receiver's IF audio input runs (issue #947): live, read from a sound card, with nothing here to tune. */
+static inline int
+stream_is_if_audio_active(void) {
+    const struct RtlSdrInternals* s = g_stream;
+    return (s && s->opts && s->source_class == kStreamSourceIfAudio) ? 1 : 0;
+}
+
+/* A fixed live stream runs (dsd_opts_input_is_fixed_stream(): a raw I/Q stream or a receiver's IF audio): live, with
+ * its channel picked by a device outside DSD-neo. */
 static inline int
 stream_is_fixed_stream_active(void) {
-    return stream_is_net_iq_active();
+    return (stream_is_net_iq_active() || stream_is_if_audio_active()) ? 1 : 0;
 }
 
 /* The running stream's tuning is fixed: an I/Q replay plays what its capture recorded, and a fixed live stream's
@@ -2077,6 +2089,8 @@ enum RadioSourceKind : uint8_t {
     RADIO_SOURCE_AIRSPY = 4,
     /* Raw I/Q another program sends over the network (`iqtcp:` / `iqudp:`, issue #743). */
     RADIO_SOURCE_NET_IQ = 5,
+    /* A receiver's IF output on a sound card (`ifaudio:`, issue #947). */
+    RADIO_SOURCE_IF_AUDIO = 6,
 };
 
 } // namespace
@@ -2090,6 +2104,10 @@ detect_radio_source(const dsd_opts* opts) {
     /* A raw I/Q stream's spec (`iqtcp:` / `iqudp:`). */
     if (dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev)) {
         return RADIO_SOURCE_NET_IQ;
+    }
+    /* A receiver's IF audio input's spec (`ifaudio:`). */
+    if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
+        return RADIO_SOURCE_IF_AUDIO;
     }
     if ((strcmp(dev, "rtltcp") == 0) || (strncmp(dev, "rtltcp:", 7) == 0)) {
         return RADIO_SOURCE_RTL_TCP;
@@ -2121,11 +2139,11 @@ radio_source_is_iq_replay(const dsd_opts* opts) {
     return detect_radio_source(opts) == RADIO_SOURCE_IQ_REPLAY;
 }
 
-/* A fixed live stream's source (dsd_opts_audio_in_dev_is_fixed_stream_spec(): a raw I/Q stream): live, with its
-   channel picked by a device outside DSD-neo. */
+/* A fixed live stream's source (dsd_opts_audio_in_dev_is_fixed_stream_spec(): a raw I/Q stream or a receiver's IF
+   audio): live, with its channel picked by a device outside DSD-neo. */
 static int
 radio_source_is_fixed_stream(RadioSourceKind kind) {
-    return kind == RADIO_SOURCE_NET_IQ ? 1 : 0;
+    return (kind == RADIO_SOURCE_NET_IQ || kind == RADIO_SOURCE_IF_AUDIO) ? 1 : 0;
 }
 
 /* A source nothing here tunes (an I/Q replay, a fixed live stream): its device refuses every tuner setter
@@ -2167,6 +2185,7 @@ rtl_perf_source_name(void) {
         case RADIO_SOURCE_SOAPY: return "soapy";
         case RADIO_SOURCE_IQ_REPLAY: return "iq_replay";
         case RADIO_SOURCE_NET_IQ: return "iq_stream";
+        case RADIO_SOURCE_IF_AUDIO: return "if_audio";
         case RADIO_SOURCE_RTL_USB:
         default: return "rtl";
     }
@@ -6820,6 +6839,15 @@ rtl_stream_consume_cqpsk_reacquire_pending(struct demod_state* d) {
  * which the auto and noise squelches' models do not describe (they would open on idle noise), so such a channel is
  * refused, as one the DSP rate cannot filter is. */
 static std::atomic<int> g_real_if_band_hz{0};
+/* Whether that band is a live receiver's IF (an IF audio input) rather than a recording's, for the words a refusal
+ * names it with. */
+static std::atomic<int> g_real_if_band_live{0};
+
+/* What carries an IF band, a live receiver's IF (@p live) or a recording's, as a refusal names it. */
+static const char*
+stream_real_if_band_noun(int live) {
+    return live ? "the receiver's IF" : "the IF recording";
+}
 
 /* Last retune refused for an analog width (kind, width, landed demod rate), so a hop loop the device keeps settling on
  * the same rate does not repeat the message; a retune that lands re-arms it. */
@@ -6836,7 +6864,8 @@ static std::atomic<uint64_t> g_retune_analog_refusal_logged{0};
 /* Publish the IF band (0: none). Another band re-arms the once-per-refusal logs above, whose keys (kind, width, rate)
  * do not name it: the same width refused on the next recording is refused for that recording's band, and says so. */
 static void
-stream_set_real_if_band(int band_hz) {
+stream_set_real_if_band(int band_hz, int live = 0) {
+    g_real_if_band_live.store(live ? 1 : 0, std::memory_order_relaxed);
     if (g_real_if_band_hz.exchange(band_hz, std::memory_order_relaxed) != band_hz) {
         g_retune_width_refusal_logged.store(0, std::memory_order_relaxed);
         g_analog_request_refusal_logged.store(0, std::memory_order_relaxed);
@@ -6869,20 +6898,31 @@ rtl_stream_filtered_monitor_width_hz(int kind, int requested_hz, int m17_encoder
     return dsd_channel_lpf_legacy_wide_width_hz(rate_hz);
 }
 
+namespace {
+/* An IF band an analog monitor is held to (issue #947): its width (@p band_hz, 0: none), whether a live receiver's IF
+ * carries it rather than a recording, and whether the channel filter runs by default at the rate the monitor is asked
+ * about (g_channel_lpf_default for the running stream). */
+struct MonitorIfBand {
+    int band_hz;
+    int live;
+    int lpf_default;
+};
+} // namespace
+
 /* A monitor (@p monitor, its label) running without its channel filter takes the whole DSP band at @p rate_hz: whether
- * that fits the IF band @p band_hz (@p band_text), with the fix in @p err when not. */
+ * that fits @p band (@p band_text), with the fix in @p err when not. */
 static int
-rtl_stream_whole_band_fits_if_band(const char* monitor, int m17_encoder, int rate_hz, int band_hz,
+rtl_stream_whole_band_fits_if_band(const char* monitor, int m17_encoder, int rate_hz, const MonitorIfBand& band,
                                    const char* band_text, char* err, size_t err_size) {
-    if (rate_hz > 0 && rate_hz <= band_hz) {
+    if (rate_hz > 0 && rate_hz <= band.band_hz) {
         return 1;
     }
     const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
     if (cfg && cfg->channel_lpf_is_set) {
         DSD_SNPRINTF(err, err_size,
-                     "%s on an IF recording needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off; unset "
+                     "%s on %s needs the channel filter, which DSD_NEO_CHANNEL_LPF=0 turns off; unset "
                      "DSD_NEO_CHANNEL_LPF",
-                     monitor);
+                     monitor, band.live ? "a receiver's IF" : "an IF recording");
         return 0;
     }
     char rate_text[DSD_ANALOG_WIDTH_TEXT_MAX];
@@ -6890,22 +6930,22 @@ rtl_stream_whole_band_fits_if_band(const char* monitor, int m17_encoder, int rat
     DSD_SNPRINTF(
         err, err_size,
         "%s runs without its channel filter below a 20 kHz DSP bandwidth and takes all %s of it, wider than the "
-        "%s of channel the IF recording carries; %s",
-        monitor, rate_text, band_text,
+        "%s of channel %s carries; %s",
+        monitor, rate_text, band_text, stream_real_if_band_noun(band.live),
         m17_encoder ? "set a DSP bandwidth of 20 kHz or more" : "set --nfm-bandwidth-hz, which turns the filter on");
     return 0;
 }
 
-/* The part of the DSP band an analog monitor takes on an IF replay, held to the band the recording carries
- * (issue #947): its channel while the channel filter runs, the whole DSP band at @p rate_hz while it does not. An
- * explicit width (or the AM default) turns the filter on; the unset NFM default and the M17 encoder's monitor
- * (@p m17_encoder, the fixed 16 kHz WIDE profile) run it as the stream's default says (g_channel_lpf_default). Past
- * the band the noise in the channel is not the noise the auto and noise squelches model. @p width_hz: 0 for the
- * kind's default; @p rate_hz: the complex rate the channel filter runs at, or 0 for none known yet. Always fits with no
- * IF band; @p err says why not. */
+/* The part of the DSP band an analog monitor takes, held to the IF band @p band (issue #947): its channel while the
+ * channel filter runs, the whole DSP band at @p rate_hz while it does not. An explicit width (or the AM default) turns
+ * the filter on; the unset NFM default and the M17 encoder's monitor (@p m17_encoder, the fixed 16 kHz WIDE profile)
+ * run it as the band's lpf_default says. Past the band the noise in the channel is not the noise the auto and noise
+ * squelches model. @p width_hz: 0 for the kind's default; @p rate_hz: the complex rate the channel filter runs at, or 0
+ * for none known yet. Always fits with no IF band; @p err says why not. */
 static int
-rtl_stream_monitor_fits_if_band(int kind, int width_hz, int m17_encoder, int rate_hz, char* err, size_t err_size) {
-    const int band_hz = g_real_if_band_hz.load(std::memory_order_relaxed);
+rtl_stream_monitor_fits_band(int kind, int width_hz, int m17_encoder, int rate_hz, const MonitorIfBand& band, char* err,
+                             size_t err_size) {
+    const int band_hz = band.band_hz;
     if (band_hz <= 0 || (!m17_encoder && !dsd_analog_demod_is_valid(kind))) {
         return 1;
     }
@@ -6913,8 +6953,8 @@ rtl_stream_monitor_fits_if_band(int kind, int width_hz, int m17_encoder, int rat
     const int requested_hz = m17_encoder ? 0 : rtl_demod_analog_requested_width_hz(kind, width_hz);
     char band_text[DSD_ANALOG_WIDTH_TEXT_MAX];
     (void)dsd_analog_width_format(band_hz, band_text, sizeof band_text);
-    if (requested_hz <= 0 && !g_channel_lpf_default.load(std::memory_order_relaxed)) {
-        return rtl_stream_whole_band_fits_if_band(monitor, m17_encoder, rate_hz, band_hz, band_text, err, err_size);
+    if (requested_hz <= 0 && !band.lpf_default) {
+        return rtl_stream_whole_band_fits_if_band(monitor, m17_encoder, rate_hz, band, band_text, err, err_size);
     }
     const int effective_hz = rtl_stream_filtered_monitor_width_hz(kind, requested_hz, m17_encoder, rate_hz);
     if (effective_hz <= band_hz) {
@@ -6924,16 +6964,41 @@ rtl_stream_monitor_fits_if_band(int kind, int width_hz, int m17_encoder, int rat
     (void)dsd_analog_width_format(effective_hz, width_text, sizeof width_text);
     if (m17_encoder) {
         DSD_SNPRINTF(err, err_size,
-                     "The M17 encoder's monitor takes a %s FM channel, wider than the %s of channel the IF recording "
-                     "carries",
-                     width_text, band_text);
+                     "The M17 encoder's monitor takes a %s FM channel, wider than the %s of channel %s carries",
+                     width_text, band_text, stream_real_if_band_noun(band.live));
     } else {
-        DSD_SNPRINTF(err, err_size,
-                     "%s bandwidth %s is wider than the %s of channel the IF recording carries; set %s to %d or less",
-                     monitor, width_text, band_text,
+        DSD_SNPRINTF(err, err_size, "%s bandwidth %s is wider than the %s of channel %s carries; set %s to %d or less",
+                     monitor, width_text, band_text, stream_real_if_band_noun(band.live),
                      kind == DSD_ANALOG_DEMOD_AM ? "--am-bandwidth-hz" : "--nfm-bandwidth-hz", band_hz);
     }
     return 0;
+}
+
+/* The running stream's IF band (a receiver's IF audio input or an IF replay; none for any other stream), with the
+ * channel filter default it opened with. */
+static MonitorIfBand
+rtl_stream_running_if_band(void) {
+    return MonitorIfBand{g_real_if_band_hz.load(std::memory_order_relaxed),
+                         g_real_if_band_live.load(std::memory_order_relaxed),
+                         g_channel_lpf_default.load(std::memory_order_relaxed)};
+}
+
+/* rtl_stream_monitor_fits_band() against the running stream's IF band, at the rate it runs. */
+static int
+rtl_stream_monitor_fits_if_band(int kind, int width_hz, int m17_encoder, int rate_hz, char* err, size_t err_size) {
+    return rtl_stream_monitor_fits_band(kind, width_hz, m17_encoder, rate_hz, rtl_stream_running_if_band(), err,
+                                        err_size);
+}
+
+/* Whether a stream opened at DSP rate @p rate_hz runs its channel filter by default (demod_channel_lpf_default_enable(),
+ * the rule an open decides g_channel_lpf_default by): DSD_NEO_CHANNEL_LPF when set, else on from a 20 kHz rate. */
+static int
+rtl_stream_channel_lpf_default_at(int rate_hz) {
+    const dsdneoRuntimeConfig* cfg = dsd_neo_get_config();
+    if (cfg && cfg->channel_lpf_is_set) {
+        return cfg->channel_lpf_enable != 0 ? 1 : 0;
+    }
+    return rate_hz >= 20000 ? 1 : 0;
 }
 
 /* Identifies one refused analog profile (kind, width, demod rate) for the once-per-refusal logs below; never 0. */
@@ -9704,6 +9769,7 @@ stream_source_class_of(const dsd_opts* opts) {
     switch (detect_radio_source(opts)) {
         case RADIO_SOURCE_IQ_REPLAY: return kStreamSourceReplay;
         case RADIO_SOURCE_NET_IQ: return kStreamSourceNetIq;
+        case RADIO_SOURCE_IF_AUDIO: return kStreamSourceIfAudio;
         default: return kStreamSourceLive;
     }
 }
@@ -9961,9 +10027,10 @@ stream_note_real_if_band(const dsd_opts* opts, int band_hz) {
     }
     if (band_hz < need_hz) {
         LOG_WARN(
-            "WARNING: IQ replay: %s needs about %d Hz of channel, and the IF recording carries %d Hz (an IF of f Hz "
-            "at a rate of fs carries at most 2 x min(f, fs/2 - f), less the filter's edge); decoding may fail.\n",
-            family, need_hz, band_hz);
+            "WARNING: %s: %s needs about %d Hz of channel, and the %s carries %d Hz (an IF of f Hz at a rate of fs "
+            "carries at most 2 x min(f, fs/2 - f), less the filter's edge); decoding may fail.\n",
+            dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) ? "IF audio" : "IQ replay", family, need_hz,
+            dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) ? "receiver's IF" : "IF recording", band_hz);
     }
 }
 
@@ -10053,6 +10120,61 @@ stream_open_prepare_net_config(dsd_opts* opts, dsd_iq_replay_config* cfg, int* c
         return -1;
     }
     /* The stream's centre is its FREQ: never the init default or a centre an earlier input left. */
+    opts->rtlsdr_center_freq = spec.freq_hz;
+    *out_dsp_bw_hz = (int)plan.target_dsp_hz;
+    return 0;
+}
+
+/* A receiver's IF audio input (issue #947) is planned as a virtual cf32 capture at the sound card's 48 kHz, the
+ * converter's output rate, with the user's FREQ as the centre (0 when unknown), as a raw I/Q stream is
+ * (stream_open_prepare_net_config()). The IF settings must be convertible at 48 kHz, and the band they leave is the
+ * one an analog width is held to and a digital mode is warned about, as for an IF recording. A build whose audio
+ * backend cannot open an exact sound card input (AAudio, the null backend) refuses it. */
+static int
+stream_open_prepare_if_audio_config(dsd_opts* opts, dsd_iq_replay_config* cfg, int* cfg_loaded, int* out_dsp_bw_hz) {
+    dsd_if_audio_spec spec;
+    char err[256] = {0};
+    const char* refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (refusal) {
+        LOG_ERROR("IF audio: %s.\n", refusal);
+        return -1;
+    }
+    if (dsd_if_audio_spec_parse(opts->audio_in_dev, &spec, err, sizeof err) != 0) {
+        LOG_ERROR("%s.\n", err);
+        return -1;
+    }
+    const dsd_real_if_status status = dsd_real_if_check(RTL_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
+    if (status != DSD_REAL_IF_OK) {
+        LOG_ERROR("IF audio: an IF of %u Hz at 48 kHz cannot be converted: %s.\n", (unsigned)opts->real_if.if_hz,
+                  dsd_real_if_status_text(status));
+        return -1;
+    }
+    DSD_MEMSET(cfg, 0, sizeof(*cfg));
+    cfg->container = DSD_IQ_REPLAY_CONTAINER_SIDECAR;
+    cfg->format = DSD_IQ_FORMAT_CF32;
+    DSD_SNPRINTF(cfg->capture_stage, sizeof cfg->capture_stage, "%s", "post_driver_cf32_pre_ring");
+    cfg->sample_rate_hz = RTL_IF_AUDIO_RATE_HZ;
+    cfg->center_frequency_hz = spec.freq_hz;
+    cfg->capture_center_frequency_hz = spec.freq_hz;
+    cfg->base_decimation = 1U;
+    cfg->post_downsample = 1U;
+    cfg->demod_rate_hz = RTL_IF_AUDIO_RATE_HZ;
+    *cfg_loaded = 1;
+    const int explicit_target = opts->rtl_dsp_bw_source == DSD_RTL_DSP_BW_SOURCE_EXPLICIT ? 1 : 0;
+    const uint32_t target_hz =
+        dsd_input_dsp_target_hz(opts->rtl_dsp_bw_khz, explicit_target, 0, opts->frame_tetra == 1);
+    dsd_iq_replay_rate_plan plan;
+    if (dsd_iq_plan_general_rate(DSD_IQ_PLAN_SOURCE_STREAM, RTL_IF_AUDIO_RATE_HZ, target_hz, &plan, err, sizeof err)
+            != DSD_IQ_OK
+        || dsd_iq_replay_apply_rate_plan(cfg, &plan) != DSD_IQ_OK) {
+        LOG_ERROR("IF audio: cannot run at the %u Hz DSP rate%s: %s.\n", (unsigned)target_hz,
+                  opts->frame_tetra == 1 ? " TETRA needs" : "", err[0] ? err : "no rate chain reaches it");
+        return -1;
+    }
+    const int band_hz = (int)dsd_real_if_usable_hz(RTL_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
+    stream_set_real_if_band(band_hz, 1);
+    stream_note_real_if_band(opts, band_hz);
+    /* The receiver's tuned frequency is the FREQ given: never the init default or a centre an earlier input left. */
     opts->rtlsdr_center_freq = spec.freq_hz;
     *out_dsp_bw_hz = (int)plan.target_dsp_hz;
     return 0;
@@ -10224,13 +10346,17 @@ squelch_device_hash(const char* spec) {
 }
 
 /* The device part of the auto squelch's floor context for the stream @p opts opens: its input spec's key
-   (squelch_device_hash()), and for the replay of a receiver's IF recording (issue #947) also the IF, its spectrum and
-   the channel read, which pick another signal out of the same file: a floor learned on one channel is not another's. */
+   (squelch_device_hash()), and for a receiver's IF, an IF recording's replay or an IF audio input (issue #947), also
+   the IF, its spectrum and the channel read, which pick another signal out of the same input: a floor learned on one
+   channel is not another's. */
 static uint32_t
 squelch_device_key(const dsd_opts* opts) {
     uint32_t h = squelch_device_hash(opts ? opts->audio_in_dev : NULL);
-    /* The IF settings stay in the options when the input moves to a live receiver; only a replay reads them. */
-    if (!opts || !opts->iq_replay_real_if || !radio_source_is_iq_replay(opts)) {
+    /* The IF settings stay in the options when the input moves to another receiver; only an IF input reads them. */
+    const int real_if = opts
+                        && ((opts->iq_replay_real_if && radio_source_is_iq_replay(opts))
+                            || detect_radio_source(opts) == RADIO_SOURCE_IF_AUDIO);
+    if (!real_if) {
         return h;
     }
     const uint32_t fields[4] = {0x49465245U /* "IFRE" */, opts->real_if.if_hz, opts->real_if.inverted,
@@ -10449,6 +10575,31 @@ stream_open_open_device_net(const dsd_opts* opts, const dsd_iq_replay_config* cf
     return 0;
 }
 
+/* A receiver's IF audio device (issue #947): the reader opens it here, exactly the device named, and its first open's
+ * result decides the start; it converts the IF at 48 kHz, resamples to the DSP input rate @p cfg was planned to and runs
+ * the stream's boundary before the first sample of a device it reopened. */
+static int
+stream_open_open_device_if_audio(const dsd_opts* opts, const dsd_iq_replay_config* cfg, int cfg_loaded) {
+    struct rtl_if_audio_config if_cfg = {};
+    if (!cfg_loaded || !cfg || dsd_if_audio_spec_parse(opts->audio_in_dev, &if_cfg.spec, NULL, 0) != 0) {
+        LOG_ERROR("IF audio: its rate plan is unavailable.\n");
+        return -1;
+    }
+    if_cfg.if_settings = opts->real_if;
+    if_cfg.dsp_input_rate_hz = dsd_iq_replay_dsp_input_rate_hz(cfg);
+    if_cfg.final_dsp_rate_hz = cfg->demod_rate_hz * cfg->post_downsample;
+    if_cfg.on_boundary = controller_net_iq_boundary;
+    if_cfg.boundary_ctx = &controller;
+    rtl_device_handle = rtl_device_create_if_audio(&if_cfg, &input_ring);
+    if (!rtl_device_handle) {
+        return -1;
+    }
+    LOG_INFO("Using IF audio source: %s (%u Hz IF, %s, %s).\n",
+             if_cfg.spec.device[0] ? if_cfg.spec.device : "the default input device", (unsigned)opts->real_if.if_hz,
+             opts->real_if.inverted ? "inverted" : "upright", dsd_real_if_settings_lane_name(opts->real_if.lane));
+    return 0;
+}
+
 static int
 stream_open_open_device_soapy(const dsd_opts* opts) {
     const char* soapy_args = radio_source_soapy_args(opts);
@@ -10524,6 +10675,8 @@ stream_open_open_device(RadioSourceKind source_kind, const dsd_opts* opts, const
         rc = stream_open_open_device_replay(replay_cfg, replay_cfg_loaded);
     } else if (source_kind == RADIO_SOURCE_NET_IQ) {
         rc = stream_open_open_device_net(opts, replay_cfg, replay_cfg_loaded);
+    } else if (source_kind == RADIO_SOURCE_IF_AUDIO) {
+        rc = stream_open_open_device_if_audio(opts, replay_cfg, replay_cfg_loaded);
     } else if (source_kind == RADIO_SOURCE_AIRSPY) {
         rtl_device_handle = rtl_device_create_airspy(&opts->airspy, &input_ring);
         rc = rtl_device_handle ? 0 : -1;
@@ -11001,6 +11154,9 @@ stream_open_log_rate_chain_summary(int frame_tetra) {
     } else if (rtl_net_iq_resample_info(net_iq, &replay_l, &replay_m, &replay_ppm)) {
         DSD_SNPRINTF(capture_text, sizeof capture_text, "%u Hz resampled to %u Hz (L/M=%d/%d, %+.2f ppm)",
                      (unsigned)rtl_net_iq_spec(net_iq)->rate_hz, capture_hz, replay_l, replay_m, replay_ppm);
+    } else if (rtl_if_audio_resample_info(rtl_device_if_audio(rtl_device_handle), &replay_l, &replay_m, &replay_ppm)) {
+        DSD_SNPRINTF(capture_text, sizeof capture_text, "%u Hz resampled to %u Hz (L/M=%d/%d, %+.2f ppm)",
+                     (unsigned)RTL_IF_AUDIO_RATE_HZ, capture_hz, replay_l, replay_m, replay_ppm);
     } else {
         DSD_SNPRINTF(capture_text, sizeof capture_text, "%u Hz", capture_hz);
     }
@@ -11169,19 +11325,20 @@ stream_open_start_replay_pipeline(void) {
     return 0;
 }
 
-/* A raw I/Q stream runs the demod and the socket reader, which writes whole blocks and runs its own boundaries: no
- * controller thread, no replay pacing. */
+/* A fixed live stream (a raw I/Q stream, a receiver's IF audio input) runs the demod and its reader, which writes whole
+ * blocks and runs its own boundaries: no controller thread, no replay pacing. @p name names the stream in a failure
+ * (dsd_fixed_stream_words::name). */
 static int
-stream_open_start_net_pipeline(void) {
+stream_open_start_net_pipeline(const char* name) {
     if (stream_create_worker(&demod.thread, demod_thread_fn, &demod) != 0) {
-        LOG_ERROR("Failed to start the I/Q stream demod thread.\n");
+        LOG_ERROR("Failed to start the %s demod thread.\n", name);
         return -1;
     }
     if (g_stream) {
         stream_set_lifecycle_flag(g_stream->demod_thread_started, 1);
     }
     if (rtl_device_start_async(rtl_device_handle, (uint32_t)ACTUAL_BUF_LENGTH) != 0) {
-        LOG_ERROR("Failed to start the I/Q stream reader.\n");
+        LOG_ERROR("Failed to start the %s reader.\n", name);
         if (g_stream) {
             stream_set_lifecycle_flag(g_stream->should_exit, 1);
         }
@@ -11206,8 +11363,8 @@ stream_open_start_capture_threads(RadioSourceKind source_kind, const dsd_opts* o
     if (source_kind == RADIO_SOURCE_IQ_REPLAY) {
         return stream_open_start_replay_pipeline();
     }
-    if (source_kind == RADIO_SOURCE_NET_IQ) {
-        return stream_open_start_net_pipeline();
+    if (radio_source_is_fixed_stream(source_kind)) {
+        return stream_open_start_net_pipeline(dsd_opts_fixed_stream_words(opts)->name);
     }
     return start_threads_and_async();
 }
@@ -11324,17 +11481,17 @@ stream_open_size_input_for_capture(RadioSourceKind source_kind) {
 static const uint64_t kNetIqRingSeconds = 2U;
 
 /* A raw I/Q stream's input (issue #743): centred I/Q with no Fs/4 shift, an input ring that holds kNetIqRingSeconds at
- * the DSP input rate @p dsp_in_hz in whole blocks, so a stream that falls behind drops blocks soon (drop-on-full)
+ * the DSP input rate @p dsp_in_hz in whole blocks (@p name names the stream in a failure), so a stream that falls behind drops blocks soon (drop-on-full)
  * rather than build up seconds of latency, and a demod that takes one whole block at a time. The ring has one block of
  * room more than it holds (it keeps one slot free), so whole-block writes stay aligned with its end. */
 static int
-stream_open_size_net_input(uint32_t dsp_in_hz) {
+stream_open_size_net_input(uint32_t dsp_in_hz, const char* name) {
     const uint64_t block = dsd_iq_live_block_samples(dsp_in_hz);
     const uint64_t blocks = ((uint64_t)dsp_in_hz * kNetIqRingSeconds + block - 1U) / block;
     const size_t block_floats = (size_t)block * 2U;
     /* Allocated before the default ring goes, so a failure leaves the teardown a ring to signal. */
     if (stream_input_ring_reallocate((size_t)(blocks + 1U) * block_floats) != 0) {
-        LOG_ERROR("Failed to initialize the I/Q stream's input ring.\n");
+        LOG_ERROR("Failed to initialize the %s's input ring.\n", name);
         return -1;
     }
     input_ring_enable_space_notify(&input_ring, 0);
@@ -11407,8 +11564,10 @@ stream_open_configure_pipeline_state(dsd_opts* opts, RadioSourceKind source_kind
     if (stream_open_note_opened_device(opts, source_kind) != 0) {
         return -1;
     }
-    if (source_kind == RADIO_SOURCE_NET_IQ
-        && stream_open_size_net_input(dsd_iq_replay_dsp_input_rate_hz(replay_cfg)) != 0) {
+    if (radio_source_is_fixed_stream(source_kind)
+        && stream_open_size_net_input(dsd_iq_replay_dsp_input_rate_hz(replay_cfg),
+                                      dsd_opts_fixed_stream_words(opts)->name)
+               != 0) {
         return -1;
     }
     if (stream_open_validate_device_capture_rate(source_kind) != 0) {
@@ -11456,6 +11615,20 @@ stream_open_start_io_pipeline(const dsd_opts* opts, RadioSourceKind source_kind)
 }
 
 extern "C" int dsd_rtl_stream_soft_stop(void);
+
+/* The plan a fixed source runs (stream_open_prepare_net_config(), _if_audio_config(), _replay_config()); 0 for a
+   source with none. */
+static int
+stream_open_prepare_source_config(dsd_opts* opts, RadioSourceKind source_kind, dsd_iq_replay_config* cfg,
+                                  int* cfg_loaded, int* out_dsp_bw_hz) {
+    if (source_kind == RADIO_SOURCE_NET_IQ) {
+        return stream_open_prepare_net_config(opts, cfg, cfg_loaded, out_dsp_bw_hz);
+    }
+    if (source_kind == RADIO_SOURCE_IF_AUDIO) {
+        return stream_open_prepare_if_audio_config(opts, cfg, cfg_loaded, out_dsp_bw_hz);
+    }
+    return stream_open_prepare_replay_config(opts, source_kind, cfg, cfg_loaded, out_dsp_bw_hz);
+}
 
 /* The dongle a local RTL-SDR start opens, from its spec: the spec is the one record of it, so whatever the options held
    before (a cached index or serial from another spec) the device field selects it here (dsd_rtl_spec_select_device()),
@@ -11534,9 +11707,7 @@ dsd_rtl_stream_open(dsd_opts* opts, const rtl_stream_start_gate* start_gate) {
     g_replay_last_checkpoint_valid = 0;
     stream_set_real_if_band(0); /* an IF replay's open sets it again */
     const int prepared =
-        source_kind == RADIO_SOURCE_NET_IQ
-            ? stream_open_prepare_net_config(opts, &replay_cfg, &replay_cfg_loaded, &replay_dsp_bw_hz)
-            : stream_open_prepare_replay_config(opts, source_kind, &replay_cfg, &replay_cfg_loaded, &replay_dsp_bw_hz);
+        stream_open_prepare_source_config(opts, source_kind, &replay_cfg, &replay_cfg_loaded, &replay_dsp_bw_hz);
     if (prepared != 0) {
         stream_set_real_if_band(0);
         return -1;
@@ -14156,6 +14327,18 @@ rtl_stream_analog_refused_result(void) {
 }
 
 extern "C" int
+rtl_stream_analog_fits_band(int kind, int width_hz, int rate_hz, int band_hz, int live, char* err, size_t err_size) {
+    const MonitorIfBand band{band_hz, live ? 1 : 0, rtl_stream_channel_lpf_default_at(rate_hz)};
+    char text[256];
+    text[0] = '\0';
+    const int fits = rtl_stream_monitor_fits_band(kind, width_hz, 0, rate_hz, band, text, sizeof text);
+    if (!fits && err && err_size > 0U) {
+        DSD_SNPRINTF(err, err_size, "%s", text);
+    }
+    return fits;
+}
+
+extern "C" int
 rtl_stream_check_analog_profile(int family, int kind, int width_hz) {
     const int valid = rtl_stream_analog_request_valid(family, kind, width_hz, rtl_stream_published_request_rate(),
                                                       rtl_stream_analog_refused_result());
@@ -16034,6 +16217,9 @@ rtl_stream_backend_name(void) {
     if (stream_is_net_iq_active()) {
         return "iq-stream";
     }
+    if (stream_is_if_audio_active()) {
+        return "if-audio";
+    }
     if (g_stream && g_stream->opts) {
         if (g_stream->opts->rtltcp_enabled) {
             return "rtl_tcp";
@@ -16727,7 +16913,7 @@ rtl_stream_test_size_net_input(uint32_t dsp_in_hz, size_t* out_capacity_floats) 
     const size_t outer_reserve = g_demod_input_reserve_floats.load(std::memory_order_relaxed);
     int rc = input_ring_init(&input_ring, kInputRingDefaultFloats);
     if (rc == 0) {
-        rc = stream_open_size_net_input(dsp_in_hz);
+        rc = stream_open_size_net_input(dsp_in_hz, "I/Q stream");
     }
     *out_capacity_floats = input_ring.capacity;
     input_ring_destroy(&input_ring);

@@ -55,6 +55,31 @@ radio_source_iq_stream_name(const char* dev, char* out, size_t out_size) {
     }
 }
 
+/* "IF audio DEVICE" (issue #947): the sound card a receiver's IF audio input opens, or "default input" for the system's
+   default; a name too long for @p out_size is cut, and marked so. */
+static void
+radio_source_if_audio_name(const char* dev, char* out, size_t out_size) {
+    dsd_if_audio_spec parsed;
+    if (!dev || dsd_if_audio_spec_parse(dev, &parsed, NULL, 0U) != 0) {
+        DSD_SNPRINTF(out, out_size, "IF audio");
+        return;
+    }
+    const char* device = parsed.device[0] ? parsed.device : "default input";
+    const size_t fixed = strlen("IF audio ");
+    const size_t room = out_size > fixed + 1U ? out_size - fixed - 1U : 0U;
+    if (strlen(device) <= room) {
+        DSD_SNPRINTF(out, out_size, "IF audio %s", device);
+    } else {
+        /* Cut between characters, never inside one: a UTF-8 continuation byte (10xxxxxx) after the cut goes with the
+           character it belongs to. */
+        size_t cut = room > 3U ? room - 3U : 0U;
+        while (cut > 0U && ((unsigned char)device[cut] & 0xC0U) == 0x80U) {
+            cut--;
+        }
+        DSD_SNPRINTF(out, out_size, "IF audio %.*s...", (int)cut, device);
+    }
+}
+
 /* "I/Q replay FILE": the capture's file name, without its folders. */
 static void
 radio_source_replay_name(const char* dev, char* out, size_t out_size) {
@@ -121,6 +146,8 @@ dsd_app_radio_source_name(const dsd_opts* opts, const char* dev, char* out, size
     const int running = opts && strcmp(dev, opts->audio_in_dev) == 0;
     if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
         radio_source_iq_stream_name(dev, out, out_size);
+    } else if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
+        radio_source_if_audio_name(dev, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         radio_source_replay_name(dev, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_rtltcp_spec(dev)) {

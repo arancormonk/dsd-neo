@@ -29,6 +29,7 @@ static const char k_rr_why_am_audio[] = "AM needs an I/Q radio input";
 static const char k_rr_why_tetra_audio[] = "TETRA needs an I/Q radio input or a symbol capture";
 static const char k_rr_why_tetra_uplink[] = "TETRA uplink session; restart without --tetra-uplink";
 static const char k_rr_why_tetra_rtl_bw[] = "TETRA needs 72 kHz DSP bandwidth; set it and import again";
+static const char k_rr_why_if_audio[] = "IF audio takes no import; the receiver picks the channel";
 
 static int
 rr_refuse(char* why, size_t why_size, const char* text) {
@@ -43,7 +44,7 @@ static int
 rr_input_is_iq(int input_kind) {
     return input_kind == DSD_APP_RR_INPUT_RTL || input_kind == DSD_APP_RR_INPUT_SOAPY
            || input_kind == DSD_APP_RR_INPUT_AIRSPY || input_kind == DSD_APP_RR_INPUT_IQ_REPLAY
-           || input_kind == DSD_APP_RR_INPUT_IQ_STREAM;
+           || input_kind == DSD_APP_RR_INPUT_FIXED_STREAM;
 }
 
 /* TETRA by input (the verdict table of issue #803). */
@@ -82,6 +83,12 @@ dsd_app_rr_receiver_verdict(const dsd_app_rr_receiver_facts* facts, char* why, s
         /* A trunk scan gets its channel maps per target: refusing the whole import keeps a half-applied one off it. */
         return rr_refuse(why, why_size, k_rr_why_trunk_scan);
     }
+    if (facts->input_kind == DSD_APP_RR_INPUT_FIXED_STREAM
+        && facts->fixed_stream_kind == (int)DSD_FIXED_STREAM_IF_AUDIO) {
+        /* A receiver's IF audio input, running or stopped (issue #947): the receiver picks the channel, and the input
+           keeps the DSP rate and IF band its start planned, which an import's mode could not change. */
+        return rr_refuse(why, why_size, k_rr_why_if_audio);
+    }
     if (facts->decode_mode == (int32_t)DSDCFG_MODE_AM && !rr_input_is_iq(facts->input_kind)) {
         return rr_refuse(why, why_size, k_rr_why_am_audio);
     }
@@ -109,7 +116,7 @@ rr_input_kind(const dsd_opts* opts) {
         return DSD_APP_RR_INPUT_IQ_REPLAY;
     }
     if (dsd_opts_input_is_fixed_stream(opts)) {
-        return DSD_APP_RR_INPUT_IQ_STREAM;
+        return DSD_APP_RR_INPUT_FIXED_STREAM;
     }
     if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {
         return DSD_APP_RR_INPUT_AIRSPY;
@@ -129,6 +136,7 @@ rr_apply_receiver_facts_fill(const dsd_opts* opts, const dsd_app_rr_apply_payloa
     }
     out->decode_mode = p->decode_mode;
     out->input_kind = rr_input_kind(opts);
+    out->fixed_stream_kind = (int)dsd_opts_audio_in_dev_fixed_stream_kind(opts->audio_in_dev);
     out->rtl_dsp_bw_khz = opts->rtl_dsp_bw_khz;
     out->tetra_uplink = opts->tetra_uplink ? 1 : 0;
     out->trunk_scan_running = opts->trunk_scan_enabled == 1 ? 1 : 0;

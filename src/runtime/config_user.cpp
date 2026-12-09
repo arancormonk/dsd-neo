@@ -2619,8 +2619,9 @@ static void
 snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     /* An I/Q replay has no INI form: its session saves the [input] of the config it loaded as it was loaded, with none
        of the replay's own centre or gain, or no [input] at all when it loaded none (issue #743). Written as a file
-       input, it broke the config: the next start refuses a direct iqreplay: input. */
-    if (dsd_opts_input_is_iq_replay(opts)) {
+       input, it broke the config: the next start refuses a direct iqreplay: input. Nor has a receiver's IF audio input
+       (issue #947): written as a file input it would name a file `ifaudio:...` and lose its IF settings. */
+    if (dsd_opts_input_saves_loaded_input(opts)) {
         (void)dsd_user_config_retained_input(state, cfg);
         return;
     }

@@ -13,7 +13,7 @@ if(WIN32)
             file_compat_win32.c
             posix_compat_win32.c
     )
-    target_link_libraries(dsd-neo_platform PUBLIC ws2_32)
+    target_link_libraries(dsd-neo_platform PUBLIC ws2_32 ole32)
 else()
     target_sources(
         dsd-neo_platform

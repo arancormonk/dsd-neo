@@ -1074,6 +1074,54 @@ def iq_stream_respelling(args):
     return function
 
 
+def if_audio_respelling(args):
+    """The match of cli_read_if_audio_spec() in args.c, or why it is not only a respelling of -i's value (issue #947).
+
+    As the I/Q stream's (iq_stream_respelling()): it may write the input once, an -i value that is already an ifaudio
+    spec rewritten as the canonical text of the spec parsed from it, which dsd_if_audio_spec_format() starts with
+    "ifaudio". The input stays an IF audio input, which UsbReceiverKind.sourceOfArgs() reads as no receiver either way.
+    It runs only from getopt's -i, right after the I/Q stream's read."""
+    function = re.search(
+        r"\nstatic int\ncli_read_if_audio_spec\(dsd_opts\* opts, int\* out_exit_rc\) \{\n(.*?)\n\}\n", args, re.S
+    )
+    if not function:
+        return "cannot find cli_read_if_audio_spec() in args.c"
+    body = function.group(1)
+    where = "args.c cli_read_if_audio_spec()"
+    if not re.match(r"\s*if \(!dsd_opts_audio_in_dev_is_if_audio_spec\(opts->audio_in_dev\)\) \{\s*return 0;\s*\}", body):
+        return f"{where} must return before anything else unless -i is already an IF audio spec"
+    respelling = 'DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", canonical);'
+    if re.findall(AUDIO_IN_DEV_WRITE, body) != ["DSD_SNPRINTF(opts->audio_in_dev"] or body.count(respelling) != 1:
+        return f"{where} may write the input only as {respelling}: model any other write in UsbReceiverKind.sourceOfArgs()"
+    if (
+        "if (dsd_if_audio_spec_format(&spec, canonical, sizeof canonical) < 0) {" not in body
+        or "if (dsd_if_audio_spec_parse(opts->audio_in_dev, &spec, why, sizeof why) != 0) {" not in body
+    ):
+        return f"{where} must write only the canonical text of the spec it parsed from -i"
+    calls = re.findall(r"\bcli_read_if_audio_spec\(", args)
+    after_iq = (
+        r"if \(cli_read_iq_stream_spec\(opts, out_exit_rc\) != 0\) \{[^\n]*\n[^\n]*return DSD_PARSE_ERROR;[^\n]*\n"
+        r"[^\n]*\}[^\n]*\n[^\n]*if \(cli_read_if_audio_spec\(opts, out_exit_rc\) != 0\)"
+    )
+    if len(calls) != 2 or not re.search(after_iq, args):
+        return f"{where} must run once, from getopt's -i right after the I/Q stream's read"
+    try:
+        spec_source = (REPO / "src/io/iq/iq_net_spec.c").read_text(encoding="utf-8")
+    except OSError as error:
+        return f"cannot read the IF audio spec formatter: {error}"
+    formatter = re.search(
+        r"\ndsd_if_audio_spec_format\(const dsd_if_audio_spec\* spec, char\* out, size_t out_size\) \{\n(.*?)\n\}\n",
+        spec_source,
+        re.S,
+    )
+    body = formatter.group(1) if formatter else ""
+    writers = re.findall(r"\b\w+\(out\b", body)
+    texts = re.findall(r'DSD_SNPRINTF\(out, out_size, "([^"]*)"', body)
+    if not texts or len(texts) != len(writers) or any(not (t == "ifaudio" or t.startswith("ifaudio:")) for t in texts):
+        return "dsd_if_audio_spec_format() must start its text with ifaudio"
+    return function
+
+
 def replay_prescan_matches(kotlin, args, compact):
     """UsbReceiverKind.replayRequested() reads --iq-replay as dsd_parse_args()'s long-option pre-scan does (#782 r2 H1).
 
@@ -1134,7 +1182,11 @@ def replay_prescan_matches(kotlin, args, compact):
     canonical = iq_stream_respelling(args)
     if isinstance(canonical, str):
         return canonical
-    args_without_respelling = args[: canonical.start()] + args[canonical.end() :]
+    if_canonical = if_audio_respelling(args)
+    if isinstance(if_canonical, str):
+        return if_canonical
+    spans = sorted([(canonical.start(), canonical.end()), (if_canonical.start(), if_canonical.end())])
+    args_without_respelling = args[: spans[0][0]] + args[spans[0][1] : spans[1][0]] + args[spans[1][1] :]
     # The input the parse sets: getopt's -i (strncpy and terminator) and the replay (cli_set_iqreplay_audio_dev()).
     writes = re.findall(AUDIO_IN_DEV_WRITE, args_without_respelling)
     replay_sets = re.findall(r"opts->iq_replay_requested = 1;", args)

@@ -1822,6 +1822,43 @@ test_iq_stream_start_sets_freq_and_source(void) {
     return rc;
 }
 
+/* Issue #947: a receiver's IF audio input is keyed by its device and FREQ. Two sound cards at one FREQ are two sources,
+   and so are two FREQs on one card: each start is a replacement (a new carrier). The same input spelled two ways
+   (FREQ in Hz or with a unit) restarts on its own source: a stream gap on the same carrier, the key
+   kept. */
+int
+test_if_audio_source_identity(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    opts->audio_in_type = AUDIO_IN_RTL;
+    static const char* const k_specs[] = {"ifaudio:851012500:Receiver A", "ifaudio:851012500:Receiver B",
+                                          "ifaudio:852000000:Receiver A"};
+    uint64_t keys[3];
+    int rc = 0;
+    for (size_t i = 0; i < 3U; i++) {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", k_specs[i]);
+        const uint64_t before = state->carrier_source_key;
+        dsd_engine_note_stream_source(opts, state, 0);
+        keys[i] = state->carrier_source_key;
+        rc |= expect_true("each IF input starts on a source of its own", keys[i] != 0U && keys[i] != before);
+    }
+    rc |= expect_true("two devices at one FREQ are two sources", keys[0] != keys[1]);
+    rc |= expect_true("two FREQs on one device are two sources", keys[0] != keys[2]);
+
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851012500:Receiver A");
+    dsd_engine_note_stream_source(opts, state, 0);
+    const uint32_t seq = state->carrier_seq;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851.0125M:Receiver A");
+    dsd_engine_note_stream_source(opts, state, 0);
+    rc |= expect_true("the same input spelled another way keeps its key: a gap on the same carrier",
+                      state->carrier_source_key == keys[0] && state->carrier_seq == seq + 1U);
+    free_test_runtime(opts, state);
+    return rc;
+}
+
 /* Issue #743 B12: beside an input with fixed tuning (an I/Q replay or stream) a rigctl peer moves a radio the session
    does not hear, so the legacy legs outside the trunk tuning entries see no front end there: the untyped -Y step, a
    Next walk and the direct control-channel return send the peer nothing, and the frequency last sent stays. */

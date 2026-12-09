@@ -648,6 +648,12 @@ input_is_iq_stream(const dsdneoUserConfig* cfg) {
     return cfg->has_input != 0 && (cfg->input_source == DSDCFG_INPUT_IQTCP || cfg->input_source == DSDCFG_INPUT_IQUDP);
 }
 
+/* A receiver's IF audio input (issue #947). */
+bool
+input_is_if_audio(const dsdneoUserConfig* cfg) {
+    return cfg->has_input != 0 && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
+}
+
 /* A fixed live stream input (issues #743 D8, #947) decodes the one channel a device outside DSD-neo picks: nothing can
    retune it, so a config that runs one cannot also follow a trunked system, scan with -Y or run a trunk scan. */
 bool
@@ -876,6 +882,8 @@ validate_fixed_stream_input_spec(const dsdneoUserConfig* cfg, char* out, size_t 
     switch ((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg)) {
         case DSD_FIXED_STREAM_NONE: return -1;
         case DSD_FIXED_STREAM_IQ: return dsd_user_config_iq_stream_input_spec(cfg, out, out_size, nullptr, 0U);
+        /* An IF audio [input] (issue #947) is synthesized for the next-start rules only: it builds no spec here. */
+        case DSD_FIXED_STREAM_IF_AUDIO: return -1;
     }
     return -1;
 }
@@ -987,6 +995,8 @@ const file_path_spec_kind k_file_path_spec_kinds[] = {
                                           "use source = \"iqtcp\" with iq_host, iq_port, iq_rate and iq_format"},
     {dsd_opts_audio_in_dev_is_iqudp_spec, "file_path is an I/Q stream (iqudp:...), which a file input cannot start; "
                                           "use source = \"iqudp\" with iq_host, iq_port, iq_rate and iq_format"},
+    {dsd_opts_audio_in_dev_is_if_audio_spec, "file_path is an IF audio input (ifaudio:...), which a file input cannot "
+                                             "start; give it on the command line with -i ifaudio[:FREQ[:DEVICE]]"},
 };
 } // namespace
 
@@ -1093,6 +1103,7 @@ validate_composed_fixed_stream(const dsdneoUserConfig* cfg, const char* section,
                 return;
             }
             break;
+        case DSD_FIXED_STREAM_IF_AUDIO: break;
     }
     validate_fixed_stream_unused_keys(cfg, section, prefix, diags);
 }
@@ -1436,7 +1447,13 @@ dsd_user_config_validate(const char* path, dsdcfg_diagnostics_t* diags) {
 
 int
 dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg) {
-    return (cfg != nullptr && input_is_iq_stream(cfg)) ? DSD_FIXED_STREAM_IQ : DSD_FIXED_STREAM_NONE;
+    if (cfg == nullptr) {
+        return DSD_FIXED_STREAM_NONE;
+    }
+    if (input_is_iq_stream(cfg)) {
+        return DSD_FIXED_STREAM_IQ;
+    }
+    return input_is_if_audio(cfg) ? DSD_FIXED_STREAM_IF_AUDIO : DSD_FIXED_STREAM_NONE;
 }
 
 int

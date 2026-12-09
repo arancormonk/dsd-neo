@@ -223,6 +223,13 @@ dsd_cli_usage_section_radio(void) {
     printf(" Example: dsd-neo -i udp:0.0.0.0:7355 -o pulse --frontend terminal\n");
     printf("   Bind all interfaces; point GQRX/SDR++ UDP audio to this host:port.\n");
     printf("\n");
+    printf("Receiver IF audio (a receiver's IF output on a sound card input):\n");
+    printf("  -i ifaudio[:FREQ[:DEVICE]]\n");
+    printf("  FREQ: the frequency the receiver is tuned to (Hz, or with k, M or G; empty or 0 = unknown)\n");
+    printf("  DEVICE: the input device by its whole name, colons included (default: the system default input)\n");
+    printf("  --if-hz, --if-spectrum and --if-channel describe its IF, as for an IF recording\n");
+    printf(" Example: dsd-neo -fs -i ifaudio:851.375M --if-hz 12000 --frontend terminal\n");
+    printf("\n");
     printf("Native Airspy R2 / Mini:\n");
     printf("  -i airspy[:serial=<16 hex digits>][:frequency[:bw[:sql[:vol]]]]\n");
     printf("  --airspy-list                        List native devices\n");
@@ -265,9 +272,10 @@ dsd_cli_usage_section_radio_and_encoder(void) {
     printf("                             recording) through the RTL path (requires radio)\n");
     printf("      --iq-replay-if         The WAV is a receiver's real IF output (1 or 2 channels), not I/Q\n");
     printf("      --iq-replay-freq <f>   The WAV's centre (an IF recording: the receiver's frequency); 0 = unknown\n");
-    printf("      --if-hz <Hz>           IF centre in the recording (default 12000, the Icom 12 kHz IF)\n");
-    printf("      --if-spectrum <s>      IF orientation against RF (upright|inverted, default upright)\n");
-    printf("      --if-channel <c>       Channel carrying the IF (mix|left|right, default mix)\n");
+    printf("      --if-hz <Hz>           IF centre of an IF recording or -i ifaudio (default 12000, the Icom 12 kHz\n");
+    printf("                             IF)\n");
+    printf("      --if-spectrum <s>      IF orientation against RF (upright|inverted, default upright); both inputs\n");
+    printf("      --if-channel <c>       Channel carrying the IF (mix|left|right, default mix); both inputs\n");
     printf("      --iq-replay-rate <mode>  Replay pacing mode (fast|realtime)\n");
     printf("      --iq-loop              Loop I/Q replay at EOF\n");
     printf("      --iq-info <path>       Print metadata/alignment summary and exit\n");

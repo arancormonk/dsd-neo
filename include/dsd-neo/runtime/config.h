@@ -499,8 +499,9 @@ typedef enum DSD_ATTR_PACKED {
     DSDCFG_INPUT_TCP,
     DSDCFG_INPUT_UDP,
     DSDCFG_INPUT_AIRSPY,
-    DSDCFG_INPUT_IQTCP, /* a raw I/Q stream dsd-neo connects to over TCP (issue #743) */
-    DSDCFG_INPUT_IQUDP  /* a raw I/Q stream dsd-neo receives over UDP (issue #743) */
+    DSDCFG_INPUT_IQTCP,  /* a raw I/Q stream dsd-neo connects to over TCP (issue #743) */
+    DSDCFG_INPUT_IQUDP,  /* a raw I/Q stream dsd-neo receives over UDP (issue #743) */
+    DSDCFG_INPUT_IFAUDIO /* a receiver's IF output on a sound card input (issue #947) */
 } dsdneoUserInputSource;
 
 typedef enum DSD_ATTR_PACKED {
@@ -1246,7 +1247,8 @@ int dsd_user_config_check_trunk_scan_startable(const dsdneoUserConfig* cfg, cons
 /**
  * @brief The fixed live stream @p cfg's [input] names (dsd_fixed_stream_kind, <dsd-neo/core/opts.h>), as
  * dsd_opts_audio_in_dev_fixed_stream_kind() reads a device string: DSD_FIXED_STREAM_IQ for an iqtcp or iqudp source,
- * DSD_FIXED_STREAM_NONE for any other source, a config with no [input], and NULL.
+ * DSD_FIXED_STREAM_IF_AUDIO for an ifaudio source, DSD_FIXED_STREAM_NONE for any other source, a config with no
+ * [input], and NULL.
  */
 int dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg);
 

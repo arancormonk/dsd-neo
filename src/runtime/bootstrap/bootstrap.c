@@ -846,8 +846,12 @@ bootstrap_config_tuning_key(const dsd_opts* opts, const dsdneoUserConfig* cfg, c
         return -1;
     }
     judged->has_input = 1;
-    judged->input_source =
-        dsd_opts_audio_in_dev_is_iqudp_spec(opts->audio_in_dev) ? DSDCFG_INPUT_IQUDP : DSDCFG_INPUT_IQTCP;
+    if (dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) {
+        judged->input_source = DSDCFG_INPUT_IFAUDIO;
+    } else {
+        judged->input_source =
+            dsd_opts_audio_in_dev_is_iqudp_spec(opts->audio_in_dev) ? DSDCFG_INPUT_IQUDP : DSDCFG_INPUT_IQTCP;
+    }
     bootstrap_config_tuning_flags(opts, cfg, judged);
     const char* section = NULL;
     const char* key = NULL;

@@ -328,4 +328,14 @@ dsd_thread_yield(void) {
     (void)sched_yield();
 }
 
+int
+dsd_thread_audio_enter(void) {
+    return 0; /* no per-thread state for audio here */
+}
+
+void
+dsd_thread_audio_leave(int entered) {
+    (void)entered;
+}
+
 #endif /* !DSD_PLATFORM_WIN_NATIVE */

@@ -25,7 +25,8 @@
  *   is the capture's (the converter's gain of 2 gives a real tone's amplitude back), unless the band limit's ringing
  *   would take a capture near full scale past 0.95, which is then scaled to peak there: x[n] = Re{z[n] e^(+j 2 pi 12000 n / 48000)}, or from the conjugate of z for an
  *   inverted IF. Variants: mono 16-bit (a one-channel recording), right (16-bit stereo, silence on the left), both
- *   (32-bit float stereo, the IF on both channels).
+ *   (32-bit float stereo, the IF on both channels). dmr_voice_synth's mono one is the live IF audio input's
+ *   end-to-end test's first fixture (issue #947, DECODE_IF_AUDIO_LOSS).
  */
 
 #include <dsd-neo/core/safe_api.h>
@@ -693,7 +694,8 @@ make_if_wavs(const char* fixtures, const char* out_dir) {
         || make_if_wavs_for(fixtures, dir, "p25p1_cqpsk_cc_simulcast", "p25p1_cqpsk_cc_simulcast", kCqpsk, 2U) != 0
         || make_if_wavs_for(fixtures, dir, "p25p2_cc", "p25p2_cc", kP2, 1U) != 0
         || make_if_wavs_for(fixtures, dir, "nfm_tone_synth", "nfm_tone_synth", kNfm, 3U) != 0
-        || make_if_wavs_for(fixtures, dir, "nfm_burst_synth", "nfm_burst_synth", kNfm, 1U) != 0) {
+        || make_if_wavs_for(fixtures, dir, "nfm_burst_synth", "nfm_burst_synth", kNfm, 1U) != 0
+        || make_if_wavs_for(fixtures, dir, "dmr_voice_synth", "dmr_voice_synth", kNfm, 1U) != 0) {
         return -1;
     }
     return 0;

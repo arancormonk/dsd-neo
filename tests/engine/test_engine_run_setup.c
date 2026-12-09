@@ -853,6 +853,40 @@ run_lifecycle_capturing_banner(dsd_opts* opts, dsd_state* state, char* buf, size
     return dsd_test_capture_stderr_read(&cap, buf, buf_size) != 0;
 }
 
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
+/* Issue #947: a receiver's IF audio input is a radio input from the start's spec reading on, as an I/Q stream is: the
+   startup's squelch rules see it (--squelch auto runs there, never "off on this input"), and the stream opens on the
+   spec's canonical form and FREQ. A device that does not open ends the run with exit status 1. */
+static int
+test_if_audio_run_is_a_radio_input(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    opts->playfiles = 0;
+    opts->audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851.0125M:Receiver");
+    opts->rtl_squelch_mode = DSD_SQUELCH_MODE_AUTO;
+    reset_rtl_start_fakes(-1, 0);
+    static char banner[16384];
+    int rc = 0;
+    int test_rc = run_lifecycle_capturing_banner(opts, state, banner, sizeof banner, &rc);
+    test_rc |= expect_true("IF audio run: the stream was asked for", g_rtl_create_calls == 1);
+    test_rc |= expect_true("IF audio run: a device that does not open ends the run with exit status 1", rc == 1);
+    test_rc |= expect_true("IF audio run: a radio input", opts->audio_in_type == AUDIO_IN_RTL);
+    test_rc |= expect_true("IF audio run: on its canonical spec",
+                           strcmp(opts->audio_in_dev, "ifaudio:851012500:Receiver") == 0);
+    test_rc |= expect_true("IF audio run: no squelch-off warning", strstr(banner, "needs a radio input") == NULL);
+    if (strstr(banner, "needs a radio input") != NULL) {
+        DSD_FPRINTF(stderr, "%s\n", banner);
+    }
+    free_test_runtime(opts, state);
+    reset_rtl_start_fakes(0, 0);
+    return test_rc;
+}
+#endif
+
 /* Issue #743 B10: every occurrence of @p needle starts a line. A startup notice built from several LOG_INFO() calls
    repeated its prefix mid-line ("NOTICE: TCP Direct Link: NOTICE: 127.0.0.1:NOTICE: 7355 "), and an error that
    followed one ran on from it. */
@@ -2463,6 +2497,7 @@ main(void) {
 #if defined(USE_RADIO) && defined(DSD_NEO_TEST_RTL_START_WRAP)
     rc |= test_m17_stream_encoder_propagates_rtl_start_failures();
     rc |= test_rtl_run_clears_a_stale_replay_centre();
+    rc |= test_if_audio_run_is_a_radio_input();
 #endif
     rc |= test_udp_input_defaults_and_null_output();
     rc |= test_udp_output_connection_failure_is_fatal();

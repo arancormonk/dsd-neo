@@ -1922,6 +1922,7 @@ main(void) {
     rc |= test_stream_source_key_moves_off_a_replay();
     rc |= test_stream_source_change_forgets_the_input_level();
     rc |= test_iq_stream_start_sets_freq_and_source();
+    rc |= test_if_audio_source_identity();
     rc |= test_fixed_tuning_legacy_legs_send_the_peer_nothing();
     rc |= test_legacy_step_landing_ends_the_reception_on_it();
     rc |= test_live_loop_provisional_syncs_move_the_quiet_sequence_on_their_verdict();

@@ -42,7 +42,7 @@ svc_tcp_connect_audio(dsd_opts* opts, dsd_state* state, const char* host, int po
     request.host = next_host;
     request.port = port;
     request.tcp_sockfd = sockfd;
-    const int rc = dsd_audio_switch_input(opts, state, &request);
+    const int rc = svc_switch_input_request(opts, state, &request);
     if (rc != DSD_AUDIO_INPUT_SWITCHED) {
         dsd_socket_close(sockfd);
         return rc;

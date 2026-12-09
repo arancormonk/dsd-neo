@@ -18,6 +18,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../src/app_control/rr_apply_verdict.h"
@@ -128,7 +129,7 @@ test_verdict_tetra_table(void) {
     f = facts_for(tetra, DSD_APP_RR_INPUT_IQ_REPLAY);
     rc |= expect_verdict("replay", &f, NULL, 0);
     /* Issue #743: a raw I/Q stream re-plans to TETRA's rate whatever its DSP bandwidth, as a replay does. */
-    f = facts_for(tetra, DSD_APP_RR_INPUT_IQ_STREAM);
+    f = facts_for(tetra, DSD_APP_RR_INPUT_FIXED_STREAM);
     f.rtl_dsp_bw_khz = 48;
     rc |= expect_verdict("stream at 48 kHz", &f, NULL, 0);
     f = facts_for(tetra, DSD_APP_RR_INPUT_SYMBOLS);
@@ -156,8 +157,8 @@ test_verdict_other_modes(void) {
     f.input_kind = DSD_APP_RR_INPUT_SYMBOLS;
     rc |= expect_verdict("am on symbols", &f, "AM needs an I/Q radio input", 1);
     const int iq_inputs[] = {
-        DSD_APP_RR_INPUT_RTL,       DSD_APP_RR_INPUT_SOAPY,     DSD_APP_RR_INPUT_AIRSPY,
-        DSD_APP_RR_INPUT_IQ_REPLAY, DSD_APP_RR_INPUT_IQ_STREAM,
+        DSD_APP_RR_INPUT_RTL,       DSD_APP_RR_INPUT_SOAPY,        DSD_APP_RR_INPUT_AIRSPY,
+        DSD_APP_RR_INPUT_IQ_REPLAY, DSD_APP_RR_INPUT_FIXED_STREAM,
     };
     for (size_t i = 0; i < sizeof iq_inputs / sizeof iq_inputs[0]; i++) {
         f.input_kind = iq_inputs[i];
@@ -213,9 +214,9 @@ test_facts_fill(void) {
     rc |= expect_int("airspy", input_kind_of(&opts, AUDIO_IN_RTL, "airspy"), DSD_APP_RR_INPUT_AIRSPY);
     rc |= expect_int("replay", input_kind_of(&opts, AUDIO_IN_RTL, "iqreplay:cap.json"), DSD_APP_RR_INPUT_IQ_REPLAY);
     rc |= expect_int("iqtcp stream", input_kind_of(&opts, AUDIO_IN_RTL, "iqtcp:127.0.0.1:1234:240000:cs16"),
-                     DSD_APP_RR_INPUT_IQ_STREAM);
+                     DSD_APP_RR_INPUT_FIXED_STREAM);
     rc |= expect_int("iqudp stream", input_kind_of(&opts, AUDIO_IN_RTL, "iqudp:0.0.0.0:7356:48000:cu8"),
-                     DSD_APP_RR_INPUT_IQ_STREAM);
+                     DSD_APP_RR_INPUT_FIXED_STREAM);
     rc |= expect_int("symbols", input_kind_of(&opts, AUDIO_IN_SYMBOL_BIN, "cap.bin"), DSD_APP_RR_INPUT_SYMBOLS);
     rc |= expect_int("float symbols", input_kind_of(&opts, AUDIO_IN_SYMBOL_FLT, "cap.sym"), DSD_APP_RR_INPUT_SYMBOLS);
     /* A radio spec left behind by a switch to PCM is audio: the type decides. */
@@ -435,12 +436,73 @@ test_files_block_reason(void) {
     return rc;
 }
 
+/* Issue #947: while the input is a receiver's IF audio input, every import is refused, whatever its mode and tuner owner:
+   the receiver picks the channel. The decoder's verdict and the frontends' snapshot check (the wizard's preview) say
+   the same, and so does the channel-map-only check. A raw I/Q stream is not refused by this rule. */
+static int
+test_verdict_if_audio_refuses_every_import(void) {
+    static const char k_if_audio_why[] = "IF audio takes no import; the receiver picks the channel";
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    if (opts == NULL) {
+        return 1;
+    }
+    initOpts(opts);
+    int rc = 0;
+    static const int32_t k_modes[] = {DSDCFG_MODE_P25P1, DSDCFG_MODE_DMR, DSDCFG_MODE_ANALOG, DSDCFG_MODE_TETRA};
+    for (int stream = 0; stream <= 1; stream++) {
+        set_input(opts, AUDIO_IN_RTL, stream ? "iqtcp:127.0.0.1:1234:240000:cs16" : "ifaudio:851000000:Receiver");
+        for (size_t m = 0; m < sizeof k_modes / sizeof k_modes[0]; m++) {
+            for (int owner = 0; owner < 3; owner++) {
+                dsd_app_rr_apply_payload p;
+                DSD_MEMSET(&p, 0, sizeof p);
+                p.decode_mode = k_modes[m];
+                p.trunking = owner == 1 ? 1U : 0U;
+                p.scanner = owner == 2 ? 1U : 0U;
+                dsd_app_rr_receiver_facts f;
+                rr_apply_receiver_facts_fill(opts, &p, 1, 1, &f);
+                char why[DSD_APP_RR_VERDICT_WHY_MAX];
+                const int refused = dsd_app_rr_receiver_verdict(&f, why, sizeof why);
+                if (!stream) {
+                    rc |= expect_verdict("if audio: every import refused", &f, k_if_audio_why, 1);
+                } else {
+                    rc |= expect_int("i/q stream: not this rule's", refused && strcmp(why, k_if_audio_why) == 0, 0);
+                }
+            }
+        }
+    }
+    free(opts);
+
+    /* The snapshot check the frontends ask, on a published IF audio input with no stream running (a failed switch
+       left it stopped), and the channel-map-only check. */
+    char why[DSD_APP_RR_VERDICT_WHY_MAX];
+    initOpts(&g_snap_opts);
+    initState(&g_snap_state);
+    g_opts_published = 1;
+    g_state_published = 1;
+    set_input(&g_snap_opts, AUDIO_IN_RTL, "ifaudio:851000000:Receiver");
+    dsd_app_rr_apply_payload p;
+    DSD_MEMSET(&p, 0, sizeof p);
+    p.decode_mode = (int32_t)DSDCFG_MODE_ANALOG;
+    rc |= expect_int("if audio snapshot: refused",
+                     dsd_app_rr_apply_block_reason(published_opts(), published_state(), &p, 0, 1, why, sizeof why), 1);
+    rc |= expect_str("if audio snapshot: why", why, k_if_audio_why);
+    rc |=
+        expect_int("if audio files: refused",
+                   dsd_app_rr_files_block_reason(published_opts(), published_state(), "chan.csv", why, sizeof why), 1);
+    rc |= expect_str("if audio files: why", why, k_if_audio_why);
+    freeState(&g_snap_state);
+    g_opts_published = 0;
+    g_state_published = 0;
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     rc |= test_verdict_tetra_table();
     rc |= test_verdict_other_modes();
     rc |= test_facts_fill();
+    rc |= test_verdict_if_audio_refuses_every_import();
     rc |= test_next_start();
     rc |= test_block_reason();
     rc |= test_files_block_reason();

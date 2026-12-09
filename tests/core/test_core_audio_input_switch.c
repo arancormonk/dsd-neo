@@ -285,8 +285,11 @@ test_failed_open_changes_nothing(void) {
         rc |= expect_true("the failure latch is not written", dsd_input_failure_generation() == latch);
     }
     /* A file whose name reads as another input (a saved config and the radio rows read the input's name as that
-       spec, so a file named `airspy` came back as an Airspy) is refused before anything closes; `./airspy` opens it. */
-    static const char* const spec_names[] = {"airspy", "rtl", "pulse", "udp", "iqreplay", "-capture.wav"};
+       spec, so a file named `airspy` came back as an Airspy) is refused before anything closes; `./airspy` opens it.
+       A known scheme before a ':' in any case too, and `ifaudio` alone in any case, as -i and a config's file_path read
+       them (issue #947): `IFAUDIO` would be saved as a file_path the next start refuses. */
+    static const char* const spec_names[] = {"airspy",       "rtl",     "pulse",   "udp",   "iqreplay",
+                                             "-capture.wav", "IFAUDIO", "IfAudio", "Rtl:0", "AIRSPY:1"};
     for (size_t i = 0; i < sizeof spec_names / sizeof spec_names[0]; i++) {
         rc |= write_bytes(spec_names[i], 64U);
         rc |= expect_int_eq(spec_names[i], switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, spec_names[i]),
@@ -306,6 +309,22 @@ test_failed_open_changes_nothing(void) {
         rc |= expect_true("fifo created", 0);
     }
 #endif
+    return rc;
+}
+
+/* Issue #947: a bare name in another case (`PULSE`, `RTL`, `Airspy`) reads as a file at startup, where only `ifaudio`
+   alone is read in any case (dsd_input_spec_normalize_scheme()), so a file of that name opens here too. */
+static int
+test_bare_names_in_another_case_are_files(void) {
+    static const char* const names[] = {"PULSE", "RTL", "Airspy"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        rc |= write_wav(names[i], 48000, 32);
+        rc |= expect_int_eq(names[i], switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, names[i]),
+                            DSD_AUDIO_INPUT_SWITCHED);
+        rc |= expect_str_eq("the file is the input", g_opts.audio_in_dev, names[i]);
+        (void)remove(names[i]);
+    }
     return rc;
 }
 
@@ -789,6 +808,7 @@ main(void) {
     rc |= test_a_switch_forgets_the_input_level();
     rc |= test_invalid_requests_change_nothing();
     rc |= test_network_switch_ignores_its_path();
+    rc |= test_bare_names_in_another_case_are_files();
     closeAudioInDevice(&g_opts);
 
     static const char* const files[] = {"a.wav", "b.wav", "c.pcm", "d.rrc", "e.bin", "f.sym"};

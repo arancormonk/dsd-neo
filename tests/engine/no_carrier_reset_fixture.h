@@ -341,6 +341,7 @@ int confirmed_rows_are(const char* tag, const dsd_state* state, int row0, int ro
 int test_stream_source_key_moves_off_a_replay(void);
 int test_stream_source_change_forgets_the_input_level(void);
 int test_iq_stream_start_sets_freq_and_source(void);
+int test_if_audio_source_identity(void);
 int test_fixed_tuning_legacy_legs_send_the_peer_nothing(void);
 void seed_dmr_basic_privacy_call(dsd_state* state, unsigned long long operator_key);
 int expect_dmr_privacy_forgotten(const char* tag, dsd_state* state, unsigned long long operator_key);

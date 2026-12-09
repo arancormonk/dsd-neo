@@ -974,35 +974,43 @@ dsd_rtl_spec_select_device(dsd_opts* opts, const char* spec) {
     return 1;
 }
 
+/* Whether the first @p len characters of @p text are @p scheme (lower case) in any case. */
+static int
+input_spec_scheme_matches(const char* text, size_t len, const char* scheme) {
+    if (strlen(scheme) != len) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = (char)(c - 'A' + 'a');
+        }
+        if (c != scheme[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 void
 dsd_input_spec_normalize_scheme(char* spec) {
-    static const char* const k_schemes[] = {"pulse", "rtl",   "rtltcp", "airspy", "soapy", "iqreplay",
-                                            "iqtcp", "iqudp", "tcp",    "udp",    "m17udp"};
+    static const char* const k_schemes[] = {"pulse", "rtl",   "rtltcp",  "airspy", "soapy", "iqreplay",
+                                            "iqtcp", "iqudp", "ifaudio", "tcp",    "udp",   "m17udp"};
     if (!spec) {
         return;
     }
     const char* colon = strchr(spec, ':');
     if (!colon) {
+        /* The IF audio input is named by its scheme alone too (`-i IFAUDIO`, issue #947). */
+        if (input_spec_scheme_matches(spec, strlen(spec), "ifaudio")) {
+            DSD_MEMCPY(spec, "ifaudio", sizeof "ifaudio" - 1U);
+        }
         return;
     }
     const size_t len = (size_t)(colon - spec);
     for (size_t k = 0; k < sizeof k_schemes / sizeof k_schemes[0]; k++) {
-        const char* scheme = k_schemes[k];
-        if (strlen(scheme) != len) {
-            continue;
-        }
-        size_t i = 0;
-        for (; i < len; i++) {
-            char c = spec[i];
-            if (c >= 'A' && c <= 'Z') {
-                c = (char)(c - 'A' + 'a');
-            }
-            if (c != scheme[i]) {
-                break;
-            }
-        }
-        if (i == len) {
-            DSD_MEMCPY(spec, scheme, len);
+        if (input_spec_scheme_matches(spec, len, k_schemes[k])) {
+            DSD_MEMCPY(spec, k_schemes[k], len);
             return;
         }
     }

@@ -84,8 +84,9 @@ typedef enum {
     DSD_APP_RR_INPUT_AIRSPY = 3,    /**< an Airspy, whose DSP rate is its DSP bandwidth too (issue #806) */
     DSD_APP_RR_INPUT_IQ_REPLAY = 4, /**< an I/Q replay, which a mode change re-plans or refuses (issue #701) */
     DSD_APP_RR_INPUT_SYMBOLS = 5,   /**< a symbol capture (.bin dibits, or float symbols) */
-    DSD_APP_RR_INPUT_IQ_STREAM = 6, /**< a fixed live stream (dsd_opts_input_is_fixed_stream(): a raw I/Q stream),
-                                         which a mode change re-plans or refuses (issue #743) */
+    /** a fixed live stream (dsd_opts_input_is_fixed_stream(): a raw I/Q stream or a receiver's IF audio), which a mode
+        change re-plans or refuses (issues #743, #947) */
+    DSD_APP_RR_INPUT_FIXED_STREAM = 6,
 } dsd_app_rr_input_kind;
 
 /**
@@ -103,6 +104,7 @@ typedef struct {
     int trunk_scan_running;  /**< dsd_opts::trunk_scan_enabled == 1 */
     int has_group, has_chan; /**< the import loads a group list / a channel map */
     int trunking, scanner;   /**< the tuner owner the import sets */
+    int fixed_stream_kind;   /**< dsd_fixed_stream_kind of a DSD_APP_RR_INPUT_FIXED_STREAM input, which names it */
 } dsd_app_rr_receiver_facts;
 
 /** @brief Buffer size that holds every dsd_app_rr_receiver_verdict() and dsd_app_rr_apply_block_reason() text. */
@@ -113,8 +115,9 @@ typedef struct {
  *
  * Refuses an import while a trunk scan runs (it keeps its own channel maps), AM or TETRA on demodulated audio, and
  * TETRA where it decodes nothing: a live radio (RTL-SDR, rtl_tcp, SoapySDR or Airspy) off the 72 kHz DSP bandwidth (no
- * live reopen: it would restart an --iq-capture), or a --tetra-uplink session. An I/Q replay and a symbol capture
- * pass; a replay's mode change re-plans or refuses on its own.
+ * live reopen: it would restart an --iq-capture), or a --tetra-uplink session. Every import is refused while the
+ * input is a receiver's IF audio input, running or stopped (issue #947): the receiver picks the channel. An I/Q replay and a symbol
+ * capture pass; a replay's mode change re-plans or refuses on its own.
  *
  * @param facts    The session and the import.
  * @param why      Receives the reason as a phrase for "Failed: RR import -> <why>", or "" when it passes; may be NULL.

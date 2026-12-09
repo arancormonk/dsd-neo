@@ -28,6 +28,7 @@
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/pcm_stream.h>
 #include <dsd-neo/platform/sockets.h>
+#include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <sndfile.h>
@@ -399,10 +400,23 @@ switch_open(dsd_opts* opts, const dsd_audio_input_request* req, const char* path
    saved config, the radio rows and a restart read the name that way, so a file named `airspy` would come back as an
    Airspy. */
 static int
-switch_path_reads_as_input_spec(const char* path) {
+switch_name_reads_as_input_spec(const char* path) {
     return path[0] == '-' || dsd_opts_audio_in_dev_is_radio_spec(path) || dsd_opts_audio_in_dev_is_pulse_spec(path)
            || dsd_opts_audio_in_dev_is_tcp_spec(path) || dsd_opts_audio_in_dev_is_udp_spec(path)
            || dsd_opts_audio_in_dev_is_m17udp_spec(path);
+}
+
+/* switch_name_reads_as_input_spec() of @p path as -i and a config's file_path read a spec (issue #947): with a known
+   scheme before a ':' in any case, and `ifaudio` alone in any case (dsd_input_spec_normalize_scheme()). A file named
+   `IFAUDIO` would come back as the IF audio input, which the next start refuses as a file_path; one named `RTL` or
+   `PULSE` reads as a file there, and stays one here. Only the scheme is read, so a copy that holds every scheme and its
+   ':' is enough. */
+static int
+switch_path_reads_as_input_spec(const char* path) {
+    char normalized[32];
+    DSD_SNPRINTF(normalized, sizeof normalized, "%s", path);
+    dsd_input_spec_normalize_scheme(normalized);
+    return switch_name_reads_as_input_spec(path) || switch_name_reads_as_input_spec(normalized);
 }
 
 static int
@@ -459,6 +473,16 @@ switch_copy_request_strings(const dsd_audio_input_request* req, char* path, size
         DSD_SNPRINTF(host, host_size, "%s", "127.0.0.1");
     }
     return 0;
+}
+
+int
+dsd_audio_switch_input_check(const dsd_opts* opts, const dsd_audio_input_request* req) {
+    if (!opts || !req || !switch_request_valid(req)) {
+        return -1;
+    }
+    char path[sizeof opts->audio_in_dev];
+    char host[sizeof opts->udp_in_bindaddr];
+    return switch_copy_request_strings(req, path, sizeof path, host, sizeof host);
 }
 
 int

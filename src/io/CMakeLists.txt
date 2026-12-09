@@ -76,6 +76,7 @@ if(DSD_HAS_RADIO)
             radio/rtl_device_select.cpp
             radio/rtl_demod_config.cpp
             radio/rtl_finite.cpp
+            radio/rtl_if_audio.cpp
             radio/rtl_metrics.cpp
             radio/rtl_net_iq.cpp
             radio/rtl_perf.cpp

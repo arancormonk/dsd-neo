@@ -388,6 +388,22 @@ uint32_t rtl_stream_session_generation(void);
  */
 uint64_t rtl_stream_discontinuity_seq(void);
 
+/** Where a receiver's IF audio input stands (`ifaudio:`, issue #947), as frontends show it. */
+typedef enum {
+    RTL_IF_AUDIO_STATE_STOPPED = 0,   /**< no IF audio input runs */
+    RTL_IF_AUDIO_STATE_OPENING = 1,   /**< its first open is in progress */
+    RTL_IF_AUDIO_STATE_RECEIVING = 2, /**< the device delivers audio */
+    RTL_IF_AUDIO_STATE_NO_INPUT = 3,  /**< the device is open and has delivered nothing for 2 s, or nothing yet */
+    RTL_IF_AUDIO_STATE_REOPENING = 4, /**< the device failed or reported a loss and is being opened again */
+} rtl_if_audio_input_state;
+
+/**
+ * @brief The state of the running IF audio input, from any thread with no reader in hand (a frontend's snapshot
+ * outlives the reader a restart frees). @p out_channels (may be NULL) gets the open device's channels: 2, or 1 after
+ * the mono fallback, 0 while none is open.
+ */
+rtl_if_audio_input_state rtl_stream_if_audio_state(int* out_channels);
+
 /** The capture event reasons of the stream gaps rtl_stream_note_discontinuity() records, which an I/Q replay of the
  *  capture applies as gaps again. A raw I/Q stream (issue #743) notes its own: a new connection or a new UDP sender
  *  (net_reconnect), and samples again after a stall (net_resume). */
@@ -794,6 +810,16 @@ void rtl_stream_set_digital_decode_modes(const dsd_opts* opts);
  * @return 0 when the front end takes the profile at the rate it runs now; -1 when it refuses it.
  */
 int rtl_stream_check_analog_profile(int family, int kind, int width_hz);
+
+/**
+ * @brief Whether analog @p kind at @p width_hz (0: the kind's default) fits an IF band of @p band_hz at complex rate
+ * @p rate_hz (issue #947), with the channel filter default a stream opened at that rate runs: the check the front end
+ * makes at a start, for an IF input with no stream running, whose band its settings give (dsd_real_if_usable_hz()).
+ * @p live names the band a receiver's IF rather than a recording's in @p err. Always fits for a @p band_hz of 0.
+ *
+ * @return 1 when it fits; 0 when it does not, @p err (may be NULL) then saying why.
+ */
+int rtl_stream_analog_fits_band(int kind, int width_hz, int rate_hz, int band_hz, int live, char* err, size_t err_size);
 
 /**
  * @brief Report the demod (DSP) rate an analog profile request is held to on the caller's thread.
