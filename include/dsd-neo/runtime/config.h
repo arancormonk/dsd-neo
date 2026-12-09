@@ -813,7 +813,7 @@ int dsd_user_imports_dir_create(void);
  * @param path Path to the INI file.
  * @param cfg [out] Destination user config.
  * @return 0 on success; DSD_USER_CONFIG_READ_ERROR on a read error; DSD_USER_CONFIG_DEVICE_NAME_REFUSED on a refused
- *         device name; other non-zero on other errors.
+ *         device name; DSD_USER_CONFIG_NOT_FOUND when the file itself is not there; other non-zero on other errors.
  */
 int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 
@@ -827,6 +827,11 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
     key on a line too long for the loader to read or holding a NUL byte. The key is logged, never its value. A start
     stops on it, and a live load applies nothing. */
 #define DSD_USER_CONFIG_DEVICE_NAME_REFUSED (-5)
+
+/** dsd_user_config_load() / dsd_user_config_load_profile() result: the config file itself is not there (its open, of
+    the path as the loader expands it, once, failed with ENOENT or ENOTDIR; never one it may not open). A file that is there but does not load gives
+    another result, so a start can tell a first run's missing config from one it must leave as it is. */
+#define DSD_USER_CONFIG_NOT_FOUND           (-6)
 
 /**
  * @brief Atomically write cfg to the given path (for interactive save).

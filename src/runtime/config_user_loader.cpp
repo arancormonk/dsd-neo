@@ -26,6 +26,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
+#include <errno.h>
 #include <iterator>
 #include <stdint.h>
 #include <stdio.h>
@@ -1439,7 +1440,7 @@ user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg) {
     }
 
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         return -1;
     }
@@ -1465,7 +1466,7 @@ dsd_user_config_load(const char* path, dsdneoUserConfig* cfg) {
        in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
     const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
-    if (user_cfg_load_failed_whole(includes_rc)) {
+    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
         return finish_public_load(includes_rc, cfg);
     }
 
@@ -1762,9 +1763,12 @@ static int
 process_includes(const char* path, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                  int include_stack_size) {
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    errno = 0;
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
-        return -1;
+        /* The root file is opened here first, at the path as the public loader expanded it, once: one that is not
+           there is told apart (DSD_USER_CONFIG_NOT_FOUND). */
+        return (depth == 0 && (errno == ENOENT || errno == ENOTDIR)) ? DSD_USER_CONFIG_NOT_FOUND : -1;
     }
 
     int rc = process_includes_stream(fp, cfg, depth, include_stack, include_stack_size);
@@ -1925,7 +1929,7 @@ load_config_internal(const char* path, const char* profile_name, dsdneoUserConfi
     }
 
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         return -1;
     }
@@ -1952,7 +1956,7 @@ dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoU
        in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
     const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
-    if (user_cfg_load_failed_whole(includes_rc)) {
+    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
         return finish_public_load(includes_rc, cfg);
     }
 

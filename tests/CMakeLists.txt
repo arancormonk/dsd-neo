@@ -11737,6 +11737,7 @@ if(_dsd_config_user_wrap AND DSD_TEST_HAVE_GLIBC)
         dsd-neo_test_runtime_config_user
         PRIVATE
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_user_read_file>"
+            "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_resolved_read_file>"
     )
     target_compile_definitions(
         dsd-neo_test_runtime_config_user

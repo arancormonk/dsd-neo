@@ -256,8 +256,9 @@ bootstrap_handle_loaded_user_config(dsd_opts* opts, dsd_state* state, const boot
 }
 
 static int
-bootstrap_handle_failed_user_config_load(const bootstrap_cli_args* args, int explicit_profile_selected,
-                                         const char* config_env, const char* cfg_path, int load_rc, int* out_exit_rc) {
+bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_args* args,
+                                         int explicit_profile_selected, const char* config_env, const char* cfg_path,
+                                         int load_rc, int* out_exit_rc) {
     /* A refused device name stops the start (issue #947): the config would open another device, or the default one,
        in place of the one it names. The loader said which key; nothing opens and nothing is autosaved. */
     if (load_rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
@@ -288,6 +289,14 @@ bootstrap_handle_failed_user_config_load(const bootstrap_cli_args* args, int exp
     } else if (args->config_path_cli || config_env || args->enable_config_cli) {
         LOG_WARN("WARNING: Failed to load config file from %s; proceeding without config.\n", cfg_path);
     }
+    /* A config that is there but did not load (a read error, a version this build does not know, a file it may not
+       open) is the user's, not this session's: the exit autosave would replace it with the session's settings. Only a
+       config the loader's own open found not there at all (DSD_USER_CONFIG_NOT_FOUND: ENOENT or ENOTDIR, never a file
+       it may not open) is written by the autosave, as a first run's, to that same file. */
+    if (load_rc != DSD_USER_CONFIG_NOT_FOUND) {
+        bootstrap_disable_autosave(state);
+        LOG_WARN("WARNING: Autosave off: %s did not load, so it is left as it is.\n", cfg_path);
+    }
     return DSD_BOOTSTRAP_CONTINUE;
 }
 
@@ -312,9 +321,12 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
                                                out_exit_rc)) {
             return DSD_BOOTSTRAP_ERROR;
         }
+        /* The loader and the exit autosave each expand the path as given once, as this did (the file the log names):
+           the file whose open says whether it is there is the file the autosave writes, never one a second expansion
+           of an expanded name reaches (`$A` holding `$B`). */
         cfg_path = resolved_cfg_path;
-        bootstrap_enable_autosave_for_path(state, cfg_path);
-        load_rc = bootstrap_load_user_config_from_path(args, cfg_path, user_cfg);
+        bootstrap_enable_autosave_for_path(state, explicit_cfg_path);
+        load_rc = bootstrap_load_user_config_from_path(args, explicit_cfg_path, user_cfg);
     } else {
         const char* default_cfg_path = dsd_user_config_default_path();
         if (!default_cfg_path || !*default_cfg_path) {
@@ -334,8 +346,8 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
     if (load_rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
         bootstrap_disable_autosave(state); /* the start stops: nothing may write the file it refused */
     }
-    return bootstrap_handle_failed_user_config_load(args, explicit_profile_selected, config_env, cfg_path, load_rc,
-                                                    out_exit_rc);
+    return bootstrap_handle_failed_user_config_load(state, args, explicit_profile_selected, config_env, cfg_path,
+                                                    load_rc, out_exit_rc);
 }
 
 static int

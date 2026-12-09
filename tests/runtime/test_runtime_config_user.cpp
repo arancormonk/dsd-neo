@@ -6110,12 +6110,30 @@ fault_close(void* cookie) {
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 extern "C" FILE* __real_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
 extern "C" FILE* __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
+extern "C" FILE* __real_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+extern "C" FILE* __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+
+static FILE* fault_open(const char* requested, char* out, size_t out_size);
 
 extern "C" FILE*
 __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size) {
     if (!g_fault_reads || (!g_fault_path.empty() && (!requested || !strstr(requested, g_fault_path.c_str())))) {
         return __real_dsd_path_fopen_user_read_file(requested, out, out_size);
     }
+    return fault_open(requested, out, out_size);
+}
+
+/* The config loader opens its files at paths it expanded once (issue #947), through this opener. */
+extern "C" FILE*
+__wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
+    if (!g_fault_reads || (!g_fault_path.empty() && (!resolved || !strstr(resolved, g_fault_path.c_str())))) {
+        return __real_dsd_path_fopen_resolved_read_file(resolved, out, out_size);
+    }
+    return fault_open(resolved, out, out_size);
+}
+
+static FILE*
+fault_open(const char* requested, char* out, size_t out_size) {
     if (out && out_size > 0) {
         DSD_SNPRINTF(out, out_size, "%s", requested ? requested : "");
     }

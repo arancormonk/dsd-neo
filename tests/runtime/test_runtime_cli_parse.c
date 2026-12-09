@@ -2444,6 +2444,177 @@ test_bootstrap_missing_explicit_config_keeps_autosave_path(void) {
     return test_rc;
 }
 
+/* A config that is there but does not load (here a version this build does not know) is left as it is: the start goes
+   on without it, and the exit autosave, which would replace it with the session's settings, is off. */
+static int
+test_bootstrap_unloadable_config_turns_autosave_off(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "out of memory\n");
+        return 1;
+    }
+
+    initOpts(opts);
+    initState(state);
+
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+
+    char cfg_path[1024];
+    if (test_create_temp_ini_in_tmpdir_with_contents("version = 2\n\n[mode]\ndecode = \"dmr\"\n", cfg_path,
+                                                     sizeof cfg_path)
+        != 0) {
+        DSD_FPRINTF(stderr, "failed to create temp ini for unloadable-config test\n");
+        freeState(state);
+        free(opts);
+        free(state);
+        return 1;
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char* argv[] = {arg0, arg1, cfg_path, NULL};
+
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+
+    int test_rc = 0;
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "expected an unloadable config to continue, got rc=%d (exit_rc=%d)\n", rc, exit_rc);
+        test_rc = 1;
+    }
+    if (state->config_autosave_enabled || state->config_autosave_path[0] != '\0') {
+        DSD_FPRINTF(stderr, "expected an unloadable config to turn autosave off, got enabled=%d path=%s\n",
+                    state->config_autosave_enabled, state->config_autosave_path);
+        test_rc = 1;
+    }
+
+    (void)remove(cfg_path);
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+/* Whether the file at @p path holds exactly @p want. */
+static int
+config_chain_file_holds(const char* path, const char* want) {
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    if (!f) {
+        return 0;
+    }
+    char got[256];
+    const size_t n = fread(got, 1U, sizeof got, f);
+    (void)fclose(f);
+    return n == strlen(want) && memcmp(got, want, n) == 0;
+}
+
+/* Issue #947: `--config '$A'`, A holding `$B` and B `$C`, names the file `$B` (the path expanded once, as every path
+   is): the loader's open of that file says whether it is there, and the exit autosave writes that same file. The
+   loader expanded the expanded name twice more and found `$C`'s value missing, while the autosave, expanding it once
+   more, replaced a file literally named `$C`. With `$B` there but not loadable, autosave is off. */
+static int
+bootstrap_config_chain_case(int b_unloadable) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* saved = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || !saved || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_config_chain") != 0) {
+        free(opts);
+        free(state);
+        free(saved);
+        DSD_FPRINTF(stderr, "config chain fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_A", "$DSD_TEST_CFG_CHAIN_B", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_B", "$DSD_TEST_CFG_CHAIN_C", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_C", "missing.ini", 1);
+
+    static const char k_c[] = "# the file literally named $C\n";
+    static const char k_b[] = "version = 2\n";
+    int test_rc = 0;
+    FILE* f = dsd_fopen_private("$DSD_TEST_CFG_CHAIN_C", "wb");
+    test_rc |= (f == NULL || fputs(k_c, f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+    if (b_unloadable) {
+        f = dsd_fopen_private("$DSD_TEST_CFG_CHAIN_B", "wb");
+        test_rc |= (f == NULL || fputs(k_b, f) < 0);
+        if (f) {
+            test_rc |= fclose(f) != 0;
+        }
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char arg2[] = "$DSD_TEST_CFG_CHAIN_A";
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "config chain (b unloadable %d): rc=%d exit_rc=%d\n", b_unloadable, rc, exit_rc);
+        test_rc = 1;
+    }
+    if (b_unloadable) {
+        if (state->config_autosave_enabled) {
+            DSD_FPRINTF(stderr, "config chain: autosave on for an unloadable $B (path %s)\n",
+                        state->config_autosave_path);
+            test_rc = 1;
+        }
+    } else if (!state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "config chain: autosave off for a missing $B\n");
+        test_rc = 1;
+    } else {
+        /* The exit autosave, as the engine writes it. */
+        dsd_snapshot_opts_to_user_config(opts, state, saved);
+        if (dsd_user_config_save_atomic(state->config_autosave_path, saved) != 0) {
+            DSD_FPRINTF(stderr, "config chain: the exit autosave did not write\n");
+            test_rc = 1;
+        }
+        dsdneoUserConfig* back = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+        if (!back || dsd_user_config_load("$DSD_TEST_CFG_CHAIN_A", back) != 0) {
+            DSD_FPRINTF(stderr, "config chain: the file the autosave wrote is not the one a load of $A reads\n");
+            test_rc = 1;
+        }
+        free(back);
+    }
+    if (!config_chain_file_holds("$DSD_TEST_CFG_CHAIN_C", k_c)) {
+        DSD_FPRINTF(stderr, "config chain (b unloadable %d): the file literally named $C was written\n", b_unloadable);
+        test_rc = 1;
+    }
+    if (b_unloadable && !config_chain_file_holds("$DSD_TEST_CFG_CHAIN_B", k_b)) {
+        DSD_FPRINTF(stderr, "config chain: the unloadable $B was written\n");
+        test_rc = 1;
+    }
+    (void)remove("$DSD_TEST_CFG_CHAIN_B");
+    (void)remove("$DSD_TEST_CFG_CHAIN_C");
+    (void)remove("missing.ini");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_A");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_B");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_C");
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    free(saved);
+    return test_rc;
+}
+
+static int
+test_bootstrap_config_chain_loads_and_saves_one_file(void) {
+    return bootstrap_config_chain_case(0) | bootstrap_config_chain_case(1);
+}
+
 static int
 test_bootstrap_rejects_too_long_explicit_config_path(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -15657,6 +15828,8 @@ main(void) {
     rc |= test_bootstrap_config_trunking_preserves_terminal_frontend();
     rc |= test_bootstrap_config_trunking_preserves_N_terminal_alias();
     rc |= test_bootstrap_missing_explicit_config_keeps_autosave_path();
+    rc |= test_bootstrap_unloadable_config_turns_autosave_off();
+    rc |= test_bootstrap_config_chain_loads_and_saves_one_file();
     rc |= test_bootstrap_rejects_too_long_explicit_config_path();
     rc |= test_bootstrap_guard_rejects_invalid_arguments();
     rc |= test_bootstrap_validate_config_accepts_external_path();

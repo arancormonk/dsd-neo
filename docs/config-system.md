@@ -106,6 +106,8 @@ Configuration values of type `PATH` support shell-like expansion:
 - `$VAR` expands to environment variable `VAR`.
 - `${VAR}` expands to environment variable `VAR` (braced form).
 - Missing variables expand to empty string (no error).
+- A config file's path (and an include's) is expanded once: a variable whose value holds `$NAME` or `~` names a file
+  with that text in its name, so the file a start loads, or finds missing, is the file its exit autosave writes.
 
 Path expansion is applied to:
 - Explicit config paths passed through `--config`, a single positional
@@ -247,8 +249,10 @@ If the file cannot be read or parsed:
 
 - Log a warning (path + reason).
 - Proceed without applying any user config values (defaults + env + CLI).
-- If config loading was enabled (`--config` or `DSD_NEO_CONFIG`), autosave is still enabled for decode runs and the
-  effective settings are written back on exit (this can create the file).
+- If config loading was enabled (`--config` or `DSD_NEO_CONFIG`) and the file is not there, autosave stays enabled for
+  decode runs and the effective settings are written on exit (this creates the file). A file that is there but did not
+  load (a read error, a `version` this build does not know, a file it may not open) is left as it is: autosave is
+  turned off for the run, with a warning, so the exit does not replace it with the session's settings.
 - If `--profile NAME` is specified and that profile is missing, startup fails instead of falling back silently.
 
 ### Default Path
@@ -265,7 +269,7 @@ config location is used:
   - `%APPDATA%\dsd-neo\config.ini`
 
 If the default file does not exist, it will be created when settings are saved
-(DSD-neo autosaves on exit whenever config loading is enabled).
+(DSD-neo autosaves on exit whenever config loading is enabled and the config loaded or was not there).
 
 A config loaded into a running session (terminal Config > Load, Qt, the API `config_apply`) cannot change what only
 startup sets: the frontend, `[trunk_scan] enabled`, `[trunking] chan_csv`, an Airspy input chosen over audio input, and
