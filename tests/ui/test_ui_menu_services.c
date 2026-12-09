@@ -157,7 +157,7 @@ dsd_snapshot_opts_to_user_config_as_run(const dsd_opts* opts, const dsd_state* s
 }
 
 void
-dsd_user_config_turn_off_beside_iq_stream(dsdneoUserConfig* cfg) {
+dsd_user_config_turn_off_beside_fixed_stream(dsdneoUserConfig* cfg) {
     (void)cfg;
 }
 

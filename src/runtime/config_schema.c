@@ -24,7 +24,7 @@
 
 static const dsdcfg_schema_entry_t s_schema[] = {
     /* [input] section */
-    {"input", "source", "Input source type", "pulse", "pulse|rtl|rtltcp|soapy|airspy|file|tcp|udp|iqtcp|iqudp",
+    {"input", "source", "Input source type", "pulse", "pulse|rtl|rtltcp|soapy|airspy|file|tcp|udp|iqtcp|iqudp|ifaudio",
      DSDCFG_TYPE_ENUM, 0, 0},
     {"input", "pulse_source", "PulseAudio source device name", "", NULL, DSDCFG_TYPE_STRING, 0, 0},
     {"input", "rtl_device", "RTL-SDR device index (0-based)", "0", NULL, DSDCFG_TYPE_INT, 0, 255},
@@ -90,6 +90,17 @@ static const dsdcfg_schema_entry_t s_schema[] = {
     {"input", "iq_format", "I/Q stream sample format", "cs16", "cu8|cs8|cs16|cs32|cf32", DSDCFG_TYPE_ENUM, 0, 0},
     {"input", "iq_freq", "I/Q stream receiver (centre) frequency; empty for unknown (supports K/M/G suffix)", "", NULL,
      DSDCFG_TYPE_FREQ, 0, 0},
+    {"input", "if_device", "IF audio input device name (ifaudio); empty for the default input", "", NULL,
+     DSDCFG_TYPE_STRING, 0, 0},
+    {"input", "if_freq", "IF audio receiver's tuned frequency; empty for unknown (supports K/M/G suffix)", "", NULL,
+     DSDCFG_TYPE_FREQ, 0, 0},
+    {"input", "if_hz",
+     "Centre of the IF audio input's IF in Hz (live input only; a recording uses --if-hz with --iq-replay-if)", "12000",
+     NULL, DSDCFG_TYPE_INT, 0, 0},
+    {"input", "if_spectrum", "Orientation of a receiver's IF output", "upright", "upright|inverted", DSDCFG_TYPE_ENUM,
+     0, 0},
+    {"input", "if_channel", "Channel of a receiver's IF output to read", "mix", "mix|left|right", DSDCFG_TYPE_ENUM, 0,
+     0},
     {"input", "input_warn_db", "Low input-level advisory threshold in dBFS", "-40.0", NULL, DSDCFG_TYPE_DOUBLE, -200,
      0},
 

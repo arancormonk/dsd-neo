@@ -1337,25 +1337,22 @@ dsd_opts_input_is_if_audio(const dsd_opts* opts) {
 }
 
 /**
- * @brief Whether the device @p dev names has no `[input]` form in the config: an I/Q replay (`iqreplay:`, issue #743)
- * or a receiver's IF audio input (`ifaudio`, issue #947). A session on one saves the `[input]` of the config it loaded
- * (dsd_user_config_retained_input()), never the device as a file input.
+ * @brief Whether the device @p dev names has no `[input]` form in the config: an I/Q replay (`iqreplay:`, issue #743).
+ * A session on one saves the `[input]` of the config it loaded (dsd_user_config_retained_input()), never the device as
+ * a file input. A receiver's IF audio input has its own `[input]` form (source = "ifaudio", issue #947).
  */
 static inline int
 dsd_opts_audio_in_dev_saves_loaded_input(const char* dev) {
-    return (dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_if_audio_spec(dev)) ? 1 : 0;
+    return dsd_opts_audio_in_dev_is_iqreplay_spec(dev);
 }
 
 /**
- * @brief Return 1 while the session runs, or is about to open, an input with no `[input]` form
- * (dsd_opts_audio_in_dev_saves_loaded_input()): an I/Q replay in force, or an IF audio device named, whose input type
- * the start sets only as it opens (a --print-config before it).
+ * @brief Return 1 while the session runs an input with no `[input]` form (dsd_opts_audio_in_dev_saves_loaded_input()):
+ * an I/Q replay in force.
  */
 static inline int
 dsd_opts_input_saves_loaded_input(const dsd_opts* opts) {
-    return (dsd_opts_input_is_iq_replay(opts) || (opts && dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)))
-               ? 1
-               : 0;
+    return dsd_opts_input_is_iq_replay(opts);
 }
 
 /**

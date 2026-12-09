@@ -67,7 +67,7 @@ Example:
 
 ```ini
 [input]
-source = "rtl"              # pulse / rtl / rtltcp / soapy / airspy / file / tcp / udp / iqtcp / iqudp
+source = "rtl"              # pulse / rtl / rtltcp / soapy / airspy / file / tcp / udp / iqtcp / iqudp / ifaudio
 rtl_device = 0
 # rtl_serial = "00000001"   # or name the dongle by its USB serial; wins over rtl_device
 rtl_freq = "851.375M"       # supports K/M/G suffix or raw Hz
@@ -410,7 +410,7 @@ the session; they never write the process environment.
 **[input] section:**
 | Key | Type | Description | Default |
 |-----|------|-------------|---------|
-| `source` | ENUM | Input source type (`pulse|rtl|rtltcp|soapy|airspy|file|tcp|udp|iqtcp|iqudp`) | `pulse` |
+| `source` | ENUM | Input source type (`pulse|rtl|rtltcp|soapy|airspy|file|tcp|udp|iqtcp|iqudp|ifaudio`) | `pulse` |
 | `pulse_source` | STRING | PulseAudio source device, up to 511 bytes (a longer one refuses the whole config) | (empty) |
 | `pulse_input` | STRING | Deprecated read alias for `pulse_source` | (empty) |
 | `rtl_device` | INT (0-255) | RTL-SDR device index. Indexes follow USB enumeration and can change between boots; `rtl_serial` names a dongle that keeps its place | `0` |
@@ -447,6 +447,11 @@ the session; they never write the process environment.
 | `iq_rate` | STRING | I/Q stream sample rate, complex samples per second: whole Hz, or with a `k` or `M` suffix (`48k`), from 8000 to 3200000. Saved in Hz | `240k` |
 | `iq_format` | ENUM | I/Q stream sample format (`cu8|cs8|cs16|cs32|cf32`), interleaved I then Q, little-endian | `cs16` |
 | `iq_freq` | FREQ | I/Q stream receiver (centre) frequency, in Hz or with a K/M/G suffix; empty when unknown. Saved in Hz. Nothing is tuned to it; TETRA needs it to tie trunked calls to their allocations | (empty) |
+| `if_device` | STRING | IF audio input (`ifaudio`): the sound card input by its whole name, as `-O` lists it; empty for the system default input. Held as `pulse_source` is: one longer than 511 bytes, or on a line too long for the loader, refuses the whole config, and a save of a name the INI cannot hold back unchanged fails. Limit, as for `pulse_source`: a key that starts past the first 8191 bytes of its line is not seen, and the line is ignored like any other overlong line | (empty) |
+| `if_freq` | FREQ | IF audio input: the frequency the receiver is tuned to, in Hz or with a K/M/G suffix; empty or `0` when unknown. Saved in Hz | (empty) |
+| `if_hz` | INT | IF audio input: the centre of the receiver's IF output in Hz (a `k` suffix reads too); it must leave 8 kHz of channel at the sound card's 48 kHz | `12000` |
+| `if_spectrum` | ENUM | IF audio input: the IF's orientation against RF (`upright|inverted`) | `upright` |
+| `if_channel` | ENUM | IF audio input: the channel the IF is read from (`mix|left|right`; `mix` averages both) | `mix` |
 | `input_warn_db` | DOUBLE (-200-0) | Low input-level advisory threshold in dBFS | `-40.0` |
 
 **[output] section:**
@@ -814,8 +819,9 @@ Output format:
   a particular input device. The older `pulse_input` spelling remains a
   read-only compatibility alias. A device name (`pulse_source`, and
   `[output] pulse_sink`) is read literally, `%` and all, up to 511 bytes.
-  A config that names a longer one, or whose `pulse_source` or `pulse_sink`
-  line is longer than the 8191 bytes a line may hold or holds a NUL byte,
+  A config that names a longer one, or whose `pulse_source`, `pulse_sink`
+  or `if_device` line is longer than the 8191 bytes a line may hold or holds
+  a NUL byte,
   is refused whole, whatever its `source` and `backend` say: the key of such
   a line is its first word after any indent (spaces, tabs or other
   whitespace), up to whitespace or `=`, wherever the `=` is. Limit: a key
@@ -860,6 +866,56 @@ Output format:
   `[trunk_scan] enabled` (see "Config Discovery and Locations"), so a save with a stream `[input]` writes those three
   off. A save writes the stream's fields as it runs them (`iq_rate` and `iq_freq` in Hz) and no gain, PPM or frequency
   key.
+
+- **IF audio (`source = "ifaudio"`)**: A receiver's IF output on a sound card (see "A Receiver's IF Output" in
+  `docs/iq-capture-replay.md`). `if_freq` and `if_device` build the spec `ifaudio[:if_freq[:if_device]]` that `-i`
+  takes; both are optional (an unknown frequency, the default input). `if_freq` is a frequency on its own (a `:` in it
+  is no separator), and one longer than its 63 bytes is no frequency either. An `if_freq` that is no frequency stops
+  startup with exit status 1 (`Invalid IF audio input: [input] if_freq is not a frequency: ...`) unless `-i` or
+  `--iq-replay` names the input to run, and `--validate-config` reports an error on that key; neither quotes the
+  value, which may hold anything pasted there. `if_hz`, `if_spectrum` and `if_channel` set the
+  IF as `--if-hz`, `--if-spectrum` and `--if-channel` do (a command-line option wins). The five IF keys (`if_device`,
+  `if_freq`, `if_hz`, `if_spectrum`, `if_channel`) belong to this source only: an `[input]` section that names one
+  without naming `source = "ifaudio"` itself is refused, naming the key. That holds for the root's `[input]`, an
+  included file's, and a profile's `input.*` keys, so a profile that sets an IF key names the source again
+  (`input.source = "ifaudio"`). The start stops with exit status 1, `--validate-config` reports an error, a live load
+  applies nothing, and a save leaves the file as it was. A section that names another source drops the IF keys an
+  earlier one set (a profile switching to `pulse` keeps none of the root's). An IF recording's replay
+  (`--iq-replay-if`) takes its IF from the command line only. An IF centre the sound card's 48 kHz cannot convert,
+  and an `if_freq` that is no frequency, stop the start (exit status 1) before the input opens, and `--print-config`
+  the same way. An NFM or AM monitor
+  wider than the channel the IF carries at 48 kHz (a 6 kHz IF carries 10 kHz) is an error for `--validate-config` and
+  stops the start the same way where the width is certain from the config alone: an explicit width, the AM default,
+  and the filtered 16 kHz NFM default at a planned DSP rate of 20 kHz and up. Limits: `--validate-config` does not read
+  the environment, so it judges as if `DSD_NEO_CHANNEL_LPF` were unset; and below a 20 kHz rate an older filter (or
+  none) runs the NFM default. In both cases the open checks the width and refuses the start. `rtl_bw_khz`, the
+  squelch keys and `rtl_volume` apply as on any radio input; `rtl_gain`, `rtl_ppm`, `auto_ppm` and `rtl_freq` are not
+  used (the receiver runs the radio), and `--validate-config` warns about each. Like an I/Q stream it cannot run
+  beside `[trunking] enabled`, `[trunking] scanner` or `[trunk_scan] enabled`, and a `file_path` that holds an
+  `ifaudio` spec is an error. A save writes `if_freq` in Hz, `if_device` (both empty when set empty), and the three IF
+  settings, and no gain, PPM or frequency key; a save whose `if_freq` builds no spec, whose `if_hz` the sound card's
+  48 kHz cannot convert, or whose IF lane or orientation is no value the config can hold, leaves the file as it was. An `[input]` of
+  this source whose keys build no spec, or whose `if_hz` the sound card's 48 kHz cannot convert, which a replay
+  overrode at the start, is not kept for the session's save; the replay saves a loaded IF `[input]` as it is otherwise,
+  and does not check it again against a mode or width the replay changed (a limit: the next start checks it). A build
+  whose audio backend is AAudio or none, or without the radio pipeline, refuses the source at startup with exit status
+  1.
+  - IF audio settings change only at a restart; a live load that would change them is refused. A config loaded into a
+    running session (Config > Load, a profile, the API's `config_apply`) never starts, stops or restarts an IF audio
+    input. While one runs, a config that would change it is refused whole and changes nothing: one that names another
+    source (even `source = "file"` with no `file_path`, which would leave the device as it is: a load that names
+    another source is refused), names another `if_device` or `if_freq`, changes `if_hz`, `if_spectrum` or `if_channel`
+    from the running values, or needs the input reopened or re-planned (another
+    `rtl_bw_khz`, `decode = "tetra"` and its 72 kHz, or another `digital_resample`). Reloading a config whose input and
+    IF settings match the running ones applies, and so do settings that apply to the running chain without a reopen:
+    the squelch keys, and an analog width the running IF band carries. A width it cannot carry is refused whole before
+    any section applies, an `[analog]` section without the width included (it resets the width to the default). While
+    another input runs, a config that selects the IF audio input is refused the same way. The message says to restart
+    dsd-neo with the config; the Input menu's switches are not config loads. A refused load leaves autosave as it was,
+    so the exit autosave can still write the session over the file just loaded (issue #1024). While an I/Q replay runs,
+    a live load that names an IF key is refused too, with or without `source = "ifaudio"`: the replay's session keeps
+    the IF audio `[input]` its config named for its save, and changing that input's IF keys means editing the config
+    the next start reads. A load that names none of them (an `input_warn_db` alone) still applies.
 
 - **File (`source = "file"`)**: Set `file_path` to switch the input to a file
   input (WAV/BIN/RAW/SYM). Use `file_sample_rate` for PCM16 WAV/RAW inputs that

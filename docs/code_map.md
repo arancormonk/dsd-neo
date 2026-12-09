@@ -5888,8 +5888,42 @@ suite runs under this compiler.
       `dsd_app_drain_cmds()` drops the copy after any command that left the replay. The UI snapshot copies it
       (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
       `--validate-config` refuses a file input whose `file_path` is a spec kind no config can start
-      (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:`, which have a
-      source of their own). A bare `tcp` or `udp` input snapshots
+      (`k_file_path_spec_kinds` in `config_user_validation.cpp`: `iqreplay:`, and `iqtcp:` / `iqudp:` and `ifaudio`,
+      which have a source of their own). A receiver's IF audio source (issue #947, `DSDCFG_INPUT_IFAUDIO`):
+      `if_device` (held as `pulse_source`: a refused name fails the load, `is_device_key()`; a save of one the INI cannot
+      hold fails), `if_freq`, and the IF settings `if_hz` / `if_spectrum` / `if_channel` (`dsdneoUserConfig::if_settings`,
+      applied to `dsd_opts::real_if` and saved for this source only), each with an `_is_set` flag the retained-input
+      merge reads from an `ifaudio` patch (`k_if_input_keys`), so a patch naming a default applies it. The five keys
+      belong to `ifaudio`: the loader tracks each `[input]` section (a file's, a profile's `input.*` keys:
+      `input_scope_note()`, `input_scope_end()`) and records the first IF key one names without naming that source in
+      `if_key_refused`, which `dsd_user_config_if_keys_refused_key()` reports with any IF flag beside another source
+      and, for a config built key by key (`dsd_user_config_apply_key()`, the API), any IF key it named in `[input]`,
+      parsed or not (`if_key_named`); a config with no `[input]` is never refused for them;
+      the start (`bootstrap_refuse_if_keys_without_source()`), `--validate-config`, a config apply
+      (`cfg_check_if_settings_values()`) and a save refuse it. A section or patch naming another source drops them
+      (`dsd_user_config_drop_if_keys()`); `dsd_user_config_if_audio_input_spec()` builds `ifaudio[:if_freq[:if_device]]`. IF audio
+      settings change only at a restart; a live load that would change them is refused (D5): a live config load never
+      starts, stops or restarts an IF audio input (`cfg_check_if_audio_live_load()` in `cfg_prepare_runtime_apply()`,
+      before anything changes, and again before the dispatch suspends a scan row,
+      `config_refused_over_running_radio()`).
+      While one is the input, a config that names another source, another device or FREQ, another `if_hz` /
+      `if_spectrum` / `if_channel`, or another DSP plan (`rtl_bw_khz`, TETRA's 72 kHz, `digital_resample`: of the
+      options `rtl_demod_config.cpp` reads only at configuration, the ones a config can change that no live path
+      carries) is refused whole (`cfg_if_audio_change()`), and so is an analog monitor the running IF band cannot carry
+      once staging would leave it (`cfg_if_audio_monitor_refused()`, the front end's own check, a reset to the default
+      width included); one that
+      keeps them applies, with its squelch. While another input runs, a config selecting `ifaudio` is refused. The
+      start and `--print-config` refuse an IF it cannot convert and a width certain to exceed the band
+      (`bootstrap_refuse_if_audio_settings()`, `dsd_if_audio_band_width_refusal()`, which `--validate-config` asks
+      too); a recording's replay (`--iq-replay-if`, `--iq-info`) starts from the replay defaults, never the config's
+      live IF settings (`cli_apply_real_if_args()`); a retained IF `[input]` is judged on its values alone, never on
+      whether this build could open it (`cfg_check_if_audio_spec()`), and a retained I/Q stream past the rate ceiling
+      is not kept (`iq_stream_input_unstartable()` in `config_retained_input.c`, against `DSD_IQ_NET_MAX_RATE_HZ`). `cfg_check_if_audio_spec()` still refuses an unconvertible IF, an if_freq
+      that is no frequency, or a build that cannot run the input, and a flagged IF lane or orientation no INI text gives
+      is refused at the boundary (`dsd_user_config_if_settings_refused_key()`: config apply, save, retained input).
+      Frontends: `dsd_app_frontend_if_audio_state()` and `dsd_app_if_audio_describe()` (the terminal's
+      source line and identity row); Qt refuses a saved system that would start one, from its extra options or a file
+      path, and a file path that is an `iqtcp:` / `iqudp:` spec (`SessionArgsError::FixedStreamInput`). A bare `tcp` or `udp` input snapshots
       as its `tcp`/`udp` source with the session's endpoint; `-` and `m17udp:` stay file inputs. Tests:
       `RUNTIME_CONFIG_USER`, `RUNTIME_CLI_PARSE`, `RUNTIME_BOOTSTRAP_PRINT_CONFIG_REPLAY_KEEPS_INPUT`,
       `ENGINE_CLEANUP_AUDIO`, `APP_COMMAND_QUEUE`, `CORE_STATE_EXT`.
@@ -13209,12 +13243,10 @@ Key public headers:
     The terminal's
     receiver panel names it "IF audio: DEVICE" and "IF Audio Visual Aids". The
     scan-quiet warning names it (`SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO`); RadioReference refuses every import over it
-    (`dsd_app_rr_receiver_verdict()`). The config
-    has no `[input]`
-    form for it in this build: the session saves the `[input]` it loaded (`dsd_opts_input_saves_loaded_input()`, as
-    an I/Q replay does), a config `file_path` naming `ifaudio` (or an I/Q stream or replay, in any case) is refused by
-    `--validate-config` and by the start before any input opens (`bootstrap_refuse_config_file_path_spec()`), and the
-    Switch source row names it "IF audio DEVICE".
+    (`dsd_app_rr_receiver_verdict()`). A config `file_path` naming `ifaudio` (or an I/Q stream or replay, in any case)
+    is refused by `--validate-config` and by the start before any input opens
+    (`bootstrap_refuse_config_file_path_spec()`; its source is `ifaudio`, below), and the Switch source row names it
+    "IF audio DEVICE (DETAIL)" (`dsd_app_if_audio_describe()`).
   - Tests: `IO_IF_AUDIO` (the reader against a double of the platform input, `rtl_if_audio_test_set_ops()`),
     `DECODE_IF_AUDIO_LOSS` (`tests/io/test_if_audio_decode.cpp`: dsd-neo's own start over a double that plays IF
     recordings, a loss mid-call), `RUNTIME_IF_AUDIO_LIVE` (opt-in, label `live-audio`: a pipe source on the running

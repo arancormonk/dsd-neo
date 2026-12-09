@@ -1471,7 +1471,13 @@ cli_apply_real_if_args(dsd_opts* opts, const cli_real_if_args* a, int have_repla
     if (cli_check_real_if_needs(a, have_replay) != 0) {
         return -1;
     }
+    /* A recording's IF starts from the replay defaults (issue #947): the IF settings in the options may be a config's
+       live IF audio [input]'s, which the replay overrides and the session keeps for its save; only this command line
+       describes the recording. A live IF audio input takes --if-* over the settings its config named. */
     dsd_real_if_settings settings = opts->real_if;
+    if (a->iq_replay_if) {
+        dsd_real_if_settings_default(&settings);
+    }
     if (a->if_hz) {
         if (cli_real_if_value_missing("--if-hz", a->if_hz)) {
             return -1;

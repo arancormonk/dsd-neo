@@ -3984,6 +3984,8 @@ test_bootstrap_inherited_trunk_scan_disables_for_positional_input(void) {
 }
 
 static int print_config_with_ini(const char* ini, const char* const* args, int nargs, char* out, size_t out_size);
+static int print_config_with_ini_err(const char* ini, const char* const* args, int nargs, char* out, size_t out_size,
+                                     char* err, size_t err_size);
 static int bootstrap_with_ini(const char* ini, const char* const* args, int nargs, int* exit_rc, char* err,
                               size_t err_size, dsd_opts* opts, dsd_state* state);
 
@@ -6353,6 +6355,100 @@ test_real_if_options_parse(void) {
     free(state);
     (void)remove(path);
     return test_rc;
+#else
+    return 0;
+#endif
+}
+
+/* Issue #947: a config's live IF audio [input] settings never reach a recording's replay: --iq-info and --iq-replay with
+   --iq-replay-if start from the replay defaults (12000 Hz, upright, mix) and take only their own --if-* options. A
+   config's if_hz = 7000 and inverted spectrum are not what --iq-info reports, and its if_hz = 23000, which a 48 kHz
+   recording cannot carry, does not refuse the replay; the live input's settings stay in the config. */
+static int
+test_replay_ignores_the_configs_live_if(void) {
+#ifdef USE_RADIO
+    char path[1100];
+    if (write_temp_if_wav(path, sizeof path) != 0) {
+        return 1;
+    }
+    int rc = 0;
+    static char out[8192];
+    static char err[8192];
+    const char* const info_args[] = {"--config", "{ini}", "--iq-info", path, "--iq-replay-if"};
+    if (print_config_with_ini_err("[input]\nsource = \"ifaudio\"\nif_hz = 7000\nif_spectrum = \"inverted\"\n",
+                                  info_args, 5, out, sizeof out, err, sizeof err)
+            < 0
+        || strstr(out, "12000 Hz, upright spectrum") == NULL || strstr(out, "7000 Hz") != NULL) {
+        DSD_FPRINTF(stderr, "FAIL: --iq-info took the config's live IF settings:\n%.600s\n", out);
+        rc = 1;
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        (void)remove(path);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    const char* const replay_args[] = {"--config", "{ini}", "--iq-replay", path, "--iq-replay-if"};
+    int exit_rc = -1;
+    const int boot = bootstrap_with_ini("[input]\nsource = \"ifaudio\"\nif_hz = 23000\n", replay_args, 5, &exit_rc, err,
+                                        sizeof err, opts, state);
+    if (boot != DSD_BOOTSTRAP_CONTINUE || opts->real_if.if_hz != DSD_REAL_IF_SETTINGS_DEFAULT_HZ
+        || opts->real_if.inverted != 0U) {
+        DSD_FPRINTF(stderr, "FAIL: the replay took the config's live if_hz: boot=%d exit=%d if=%u\n%.400s\n", boot,
+                    exit_rc, opts->real_if.if_hz, err);
+        rc = 1;
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    (void)remove(path);
+    return rc;
+#else
+    return 0;
+#endif
+}
+
+/* Issue #947: a config's IF audio [input] whose if_freq builds no spec, which a -i on the command line replaces, still
+   gives the receive settings it names to the input that runs: its DSP bandwidth and monitor volume. */
+static int
+test_overridden_if_endpoint_keeps_receive_settings(void) {
+#ifdef USE_RADIO
+    if (dsd_if_audio_backend_refusal(dsd_audio_backend_name()) != NULL) {
+        return 0; /* -i ifaudio is refused in this build */
+    }
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    static const char* const args[] = {"--config", "{ini}", "-i", "ifaudio::Receiver"};
+    int exit_rc = -1;
+    static char err[8192];
+    const int boot =
+        bootstrap_with_ini("[input]\nsource = \"ifaudio\"\nif_freq = \"bad\"\nrtl_bw_khz = 24\nrtl_volume = 2\n", args,
+                           4, &exit_rc, err, sizeof err, opts, state);
+    int rc = 0;
+    if (boot != DSD_BOOTSTRAP_CONTINUE || opts->rtl_dsp_bw_khz != 24 || opts->rtl_volume_multiplier != 2
+        || strcmp(opts->audio_in_dev, "ifaudio::Receiver") != 0) {
+        DSD_FPRINTF(stderr,
+                    "FAIL: an overridden IF endpoint dropped its receive settings: boot=%d bw=%d vol=%d in=%s\n", boot,
+                    opts->rtl_dsp_bw_khz, opts->rtl_volume_multiplier, opts->audio_in_dev);
+        rc = 1;
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
 #else
     return 0;
 #endif
@@ -14319,8 +14415,6 @@ bootstrap_with_ini(const char* ini, const char* const* args, int nargs, int* exi
 /* --print-config of a bootstrap of @p ini plus the @p nargs arguments @p args (as bootstrap_with_ini() takes them):
    what it printed, read back from a file stdout points at meanwhile. Returns 0 when @p out holds it and the bootstrap
    exited 0. */
-static int print_config_with_ini_err(const char* ini, const char* const* args, int nargs, char* out, size_t out_size,
-                                     char* err, size_t err_size);
 
 static int
 print_config_with_ini(const char* ini, const char* const* args, int nargs, char* out, size_t out_size) {
@@ -14768,6 +14862,145 @@ test_bootstrap_config_read_error_reported(void) {
 #endif
 }
 
+/* Issue #947: --print-config checks the IF audio input the start would run before it exports it: an if_freq that is no
+   frequency, an IF the sound card's 48 kHz cannot convert, and a file_path that names an input fail it with exit 1,
+   printing nothing; a -i on the
+   command line runs instead, and the export goes on. A rejected IF word is not quoted in the log (it may hold anything
+   pasted there): the log names the values it takes. */
+static int
+test_print_config_checks_the_if_input(void) {
+    static const char* const k_print[] = {"--config", "{ini}", "--print-config"};
+    static const char* const k_print_override[] = {"--config", "{ini}", "-i", "capture.wav", "--print-config"};
+
+    static const struct {
+        const char* ini;
+        const char* why;
+    } refused[] = {
+        {"[input]\nsource = \"ifaudio\"\nif_freq = \"oops\"\n", "Invalid IF audio input: [input] if_freq"},
+        {"[input]\nsource = \"ifaudio\"\nif_hz = 23000\n", "IF audio: an IF of 23000 Hz"},
+        /* A file input whose file_path names another input: the snapshot would export it as that input. */
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio:851M\"\n", "Invalid file input: [input] file_path"},
+    };
+
+    int rc = 0;
+    static char err[8192];
+    static char out[8192];
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        const int boot = bootstrap_with_ini(refused[i].ini, k_print, 3, &exit_rc, err, sizeof err, opts, state);
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, refused[i].why) == NULL
+            || strstr(err, "oops") != NULL) {
+            DSD_FPRINTF(stderr, "FAIL: --print-config IF case %zu: boot=%d exit=%d\n%.400s\n", i, boot, exit_rc, err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    if (print_config_with_ini_err(refused[0].ini, k_print_override, 5, out, sizeof out, err, sizeof err) < 0) {
+        DSD_FPRINTF(stderr, "FAIL: --print-config with -i over a refused IF config did not export\n");
+        rc = 1;
+    }
+    if (print_config_with_ini_err("[input]\nsource = \"ifaudio\"\nif_spectrum = \"PASTED-SECRET\"\n", k_print, 3, out,
+                                  sizeof out, err, sizeof err)
+            < 0
+        || strstr(err, "PASTED-SECRET") != NULL
+        || strstr(err, "invalid if_spectrum; expected upright or inverted") == NULL) {
+        DSD_FPRINTF(stderr, "FAIL: a rejected if_spectrum was quoted, or not named:\n%.400s\n", err);
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Issue #947: an IF audio input the config alone selects is judged at the start: an if_freq that is no frequency stops
+   it (never the input before, nor one with no FREQ), and so does a build that cannot run the input (no radio pipeline,
+   or an audio backend that cannot open a sound card input exactly); the command line's own -i overrides the config's
+   [input], refused or not. An IF key in an [input] that does not name source = "ifaudio" itself refuses the config at
+   load, -i or not. */
+static int
+test_bootstrap_config_if_audio_refusals(void) {
+#ifdef USE_RADIO
+    const int build_runs = dsd_if_audio_backend_refusal(dsd_audio_backend_name()) == NULL;
+#else
+    const int build_runs = 0;
+#endif
+    static const char* const k_alone[] = {"--config", "{ini}"};
+    static const char* const k_override[] = {"--config", "{ini}", "-i", "capture.wav"};
+    static const char* const k_profile[] = {"--config", "{ini}", "--profile", "p"};
+
+    const struct {
+        const char* ini;
+        const char* const* args;
+        int nargs;
+        int refused;
+        const char* why;
+    } cases[] = {
+        {"[input]\nsource = \"ifaudio\"\nif_freq = \"oops\"\n", k_alone, 2, 1,
+         "Invalid IF audio input: [input] if_freq"},
+        {"[input]\nsource = \"ifaudio\"\nif_freq = \"oops\"\n", k_override, 4, 0, NULL},
+        {"[input]\nsource = \"ifaudio\"\nif_device = \"Receiver\"\n", k_alone, 2, !build_runs,
+         "[input] source = \"ifaudio\": "},
+        /* An IF key in a section that does not name source = "ifaudio" itself is refused at load, whatever the command
+           line names: beside another source, alone, and in a profile over an ifaudio root (the profile names the
+           source again). A profile that names it again, or another source, loads. */
+        {"[input]\nsource = \"pulse\"\nif_channel = \"left\"\n", k_alone, 2, 1,
+         "its [input] names if_channel, which needs source = \"ifaudio\""},
+        {"[input]\nif_hz = 11000\n", k_override, 4, 1, "its [input] names if_hz, which needs source = \"ifaudio\""},
+        {"[input]\nsource = \"ifaudio\"\n[profile.p]\ninput.if_channel = \"left\"\n", k_profile, 4, 1,
+         "its [input] names if_channel, which needs source = \"ifaudio\""},
+        {"[input]\nsource = \"ifaudio\"\n[profile.p]\ninput.source = \"ifaudio\"\ninput.if_channel = \"left\"\n",
+         k_profile, 4, !build_runs, "ifaudio"},
+        {"[input]\nsource = \"ifaudio\"\nif_channel = \"left\"\n[profile.p]\ninput.source = \"pulse\"\n", k_profile, 4,
+         0, NULL},
+        /* Settings its open would refuse, refused before the input opens: an IF the sound card's 48 kHz
+           cannot convert, and the filtered 16 kHz NFM default past a 6 kHz IF's 10 kHz band. Below a 20 kHz DSP rate
+           the NFM default is the open's to judge. */
+        {"[input]\nsource = \"ifaudio\"\nif_hz = 23000\n", k_alone, 2, 1,
+         build_runs ? "IF audio: an IF of 23000 Hz" : "ifaudio"},
+        {"[input]\nsource = \"ifaudio\"\nif_hz = 6000\n[mode]\ndecode = \"analog\"\n", k_alone, 2, 1,
+         build_runs ? "the NFM monitor's default 16000 Hz is wider than" : "ifaudio"},
+        {"[input]\nsource = \"ifaudio\"\nif_hz = 6000\nrtl_bw_khz = 12\n[mode]\ndecode = \"analog\"\n", k_alone, 2,
+         !build_runs, "ifaudio"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        static char err[8192];
+        const int boot =
+            bootstrap_with_ini(cases[i].ini, cases[i].args, cases[i].nargs, &exit_rc, err, sizeof err, opts, state);
+        const int refused = boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1;
+        if (refused != cases[i].refused || (cases[i].refused && strstr(err, cases[i].why) == NULL)
+            || (!cases[i].refused && boot != DSD_BOOTSTRAP_CONTINUE)) {
+            DSD_FPRINTF(stderr, "FAIL: config IF audio case %zu: boot=%d exit=%d\n%.400s\n", i, boot, exit_rc, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 /* Issue #947: a start from a config whose pulse_source or pulse_sink the loader refuses stops, saying why, exit status
    1: a name longer than 511 bytes, a line too long for the loader or holding a NUL byte whose first word is the key,
    and a profile's overlay of one. The bootstrap fails before the engine runs, so no device opens (main() returns
@@ -14783,7 +15016,7 @@ test_bootstrap_refused_device_name_stops_the_start(void) {
     static char back[16384];
     static char err[8192];
     int rc = 0;
-    for (int form = 0; form < 6; form++) {
+    for (int form = 0; form < 7; form++) {
         const char* profile = form == 5 ? "p" : NULL;
         size_t len = 0U;
         switch (form) {
@@ -14801,6 +15034,10 @@ test_bootstrap_refused_device_name_stops_the_start(void) {
                 break;
             case 4:
                 len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\n  PULSE_OUTPUT = \"%s%s\"\n", name, name);
+                break;
+            case 6:
+                len =
+                    (size_t)DSD_SNPRINTF(ini, sizeof ini, "[input]\nsource = \"ifaudio\"\nif_device = \"%s\"\n", name);
                 break;
             default:
                 len = (size_t)DSD_SNPRINTF(ini, sizeof ini,
@@ -14859,7 +15096,8 @@ test_bootstrap_refused_device_name_stops_the_start(void) {
             fclose(in);
         }
         const int untouched = in != NULL && back_len == len && memcmp(back, ini, len) == 0;
-        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, "not loaded: it names a Pulse device") == NULL
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1
+            || strstr(err, "not loaded: it names an audio device (pulse_source, pulse_sink or if_device)") == NULL
             || strstr(err, "the config is refused whole") == NULL || state->config_autosave_enabled != 0
             || !untouched) {
             DSD_FPRINTF(stderr, "refused device form %d: bootstrap rc=%d exit=%d autosave=%d untouched=%d\n%.400s\n",
@@ -16526,6 +16764,10 @@ main(void) {
     rc |= test_bootstrap_steps_over_option_values();
     rc |= test_bootstrap_config_read_error_reported();
     rc |= test_bootstrap_refused_device_name_stops_the_start();
+    rc |= test_bootstrap_config_if_audio_refusals();
+    rc |= test_print_config_checks_the_if_input();
+    rc |= test_replay_ignores_the_configs_live_if();
+    rc |= test_overridden_if_endpoint_keeps_receive_settings();
     rc |= test_rdio_credentials_too_long_refused();
     rc |= test_rejected_long_option_value_not_echoed();
     rc |= test_config_am_on_pcm_input_falls_back();

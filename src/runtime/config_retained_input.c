@@ -10,8 +10,11 @@
  */
 
 #include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state_ext.h>
+#include <dsd-neo/dsp/real_if.h>
+#include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/atomic_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <stddef.h>
@@ -54,12 +57,122 @@ retained_input_slot(dsd_state* state) {
     return kept;
 }
 
+/* A marker's key name, read within its field: a C caller's field may not end inside it, still a refusal. */
+static const char*
+if_key_text(const char* field, size_t size) {
+    return memchr(field, '\0', size) != NULL ? field : "if_*";
+}
+
+const char*
+dsd_user_config_if_keys_refused_key(const dsdneoUserConfig* cfg) {
+    /* A config with no [input] names no IF key, whatever a load left in it. */
+    if (cfg == NULL || !cfg->has_input) {
+        return NULL;
+    }
+    if (cfg->if_key_refused[0] != '\0') {
+        return if_key_text(cfg->if_key_refused, sizeof cfg->if_key_refused);
+    }
+    if (cfg->input_source == DSDCFG_INPUT_IFAUDIO) {
+        return NULL;
+    }
+    if (cfg->if_key_named[0] != '\0') {
+        return if_key_text(cfg->if_key_named, sizeof cfg->if_key_named);
+    }
+
+    static const struct {
+        size_t flag_offset;
+        const char* key;
+    } k_if_keys[] = {
+        {offsetof(dsdneoUserConfig, if_device_is_set), "if_device"},
+        {offsetof(dsdneoUserConfig, if_freq_is_set), "if_freq"},
+        {offsetof(dsdneoUserConfig, if_hz_is_set), "if_hz"},
+        {offsetof(dsdneoUserConfig, if_spectrum_is_set), "if_spectrum"},
+        {offsetof(dsdneoUserConfig, if_channel_is_set), "if_channel"},
+    };
+
+    for (size_t i = 0; i < sizeof k_if_keys / sizeof k_if_keys[0]; i++) {
+        int flag = 0;
+        DSD_MEMCPY(&flag, (const unsigned char*)cfg + k_if_keys[i].flag_offset, sizeof flag);
+        if (flag != 0) {
+            return k_if_keys[i].key;
+        }
+    }
+    return NULL;
+}
+
+void
+dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg) {
+    if (cfg == NULL) {
+        return;
+    }
+    DSD_MEMSET(cfg->if_device, 0, sizeof cfg->if_device);
+    DSD_MEMSET(cfg->if_freq, 0, sizeof cfg->if_freq);
+    dsd_real_if_settings_default(&cfg->if_settings);
+    cfg->if_device_is_set = 0;
+    cfg->if_freq_is_set = 0;
+    cfg->if_hz_is_set = 0;
+    cfg->if_spectrum_is_set = 0;
+    cfg->if_channel_is_set = 0;
+    /* The key an API-built config named goes with them; a loaded section's refusal (if_key_refused) stays. */
+    DSD_MEMSET(cfg->if_key_named, 0, sizeof cfg->if_key_named);
+}
+
+const char*
+dsd_user_config_if_settings_refused_key(const dsdneoUserConfig* cfg) {
+    if (cfg == NULL || !cfg->has_input) {
+        return NULL;
+    }
+    if (cfg->if_channel_is_set && cfg->if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_MIX
+        && cfg->if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_LEFT
+        && cfg->if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT) {
+        return "if_channel";
+    }
+    if (cfg->if_spectrum_is_set && cfg->if_settings.inverted > 1U) {
+        return "if_spectrum";
+    }
+    /* No IF centre is 0 Hz: the loader refuses that value, so one flagged would be saved as a key that never loads. */
+    if (cfg->if_hz_is_set && cfg->if_settings.if_hz == 0U) {
+        return "if_hz";
+    }
+    return NULL;
+}
+
+/* A raw I/Q stream [input] whose keys build no spec, or whose rate is past the stream ceiling (DSD_IQ_NET_MAX_RATE_HZ),
+   which --validate-config and the start refuse: the replay's command line overrode it at the start, but a save would
+   write it. */
+static int
+iq_stream_input_unstartable(const dsdneoUserConfig* cfg, char* spec, size_t spec_size) {
+    dsd_iq_net_spec parsed;
+    return dsd_user_config_iq_stream_input_spec(cfg, spec, spec_size, NULL, 0U) != 0
+           || dsd_iq_net_spec_parse(spec, &parsed, NULL, 0U) != 0 || parsed.rate_hz > DSD_IQ_NET_MAX_RATE_HZ;
+}
+
 /* An [input] no config can start: a file input whose file_path is an input spec (an I/Q replay). A config saved by
-   the bug this copy fixes has one; retaining it would write it back. */
+   the bug this copy fixes has one; retaining it would write it back. So is a raw I/Q stream or an IF audio input whose
+   keys build no spec (issues #743, #947), which a replay's command line overrode at the start: a save would write the
+   config its next start refuses; an IF audio input whose if_hz the sound card's 48 kHz cannot convert (the start
+   refuses it, dsd_real_if_check()); and any [input] whose flagged IF lane or orientation no INI text gives
+   (dsd_user_config_if_settings_refused_key()), which a save would write as another. */
 static int
 input_is_unstartable(const dsdneoUserConfig* cfg) {
-    return cfg->has_input && cfg->input_source == DSDCFG_INPUT_FILE
-           && dsd_user_config_file_path_is_input_spec(cfg->file_path);
+    if (!cfg->has_input) {
+        return 0;
+    }
+    if (dsd_user_config_if_settings_refused_key(cfg) != NULL || dsd_user_config_if_keys_refused_key(cfg) != NULL) {
+        return 1;
+    }
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX + DSD_IQ_NET_SPEC_TEXT_MAX];
+    switch (cfg->input_source) {
+        case DSDCFG_INPUT_FILE: return dsd_user_config_file_path_is_input_spec(cfg->file_path);
+        case DSDCFG_INPUT_IQTCP:
+        case DSDCFG_INPUT_IQUDP: return iq_stream_input_unstartable(cfg, spec, sizeof spec);
+        case DSDCFG_INPUT_IFAUDIO:
+            return dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, NULL, 0U) != 0
+                   || dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ,
+                                        cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ)
+                          != DSD_REAL_IF_OK;
+        default: return 0;
+    }
 }
 
 int
@@ -140,6 +253,15 @@ static const input_key k_input_keys[] = {
     INPUT_FLAGGED_KEY(input_warn_db, input_warn_db_is_set),
 };
 
+/* The IF audio input's keys and the IF settings (issue #947), by their flags, merged from a patch that names
+   source = "ifaudio" only: a patch naming a default value (the default input, an unknown FREQ, 12000, upright, mix)
+   applies it. */
+static const input_key k_if_input_keys[] = {
+    INPUT_FLAGGED_KEY(if_device, if_device_is_set),         INPUT_FLAGGED_KEY(if_freq, if_freq_is_set),
+    INPUT_FLAGGED_KEY(if_settings.if_hz, if_hz_is_set),     INPUT_FLAGGED_KEY(if_settings.inverted, if_spectrum_is_set),
+    INPUT_FLAGGED_KEY(if_settings.lane, if_channel_is_set),
+};
+
 static int
 input_key_is_set(const input_key* key, const unsigned char* patch, const unsigned char* defaults) {
     if (key->flag_offset != 0U) {
@@ -197,13 +319,14 @@ merge_rtl_selector(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, cons
     merged->rtl_serial_is_set = 1;
 }
 
-/* @p merged (holding the retained [input]) takes every key @p patch sets. */
+/* @p merged takes each of the @p count @p keys @p patch sets. */
 static void
-merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults,
+                const input_key* keys, size_t count) {
     unsigned char* to = (unsigned char*)merged;
     const unsigned char* from = (const unsigned char*)patch;
-    for (size_t i = 0; i < sizeof k_input_keys / sizeof k_input_keys[0]; i++) {
-        const input_key* key = &k_input_keys[i];
+    for (size_t i = 0; i < count; i++) {
+        const input_key* key = &keys[i];
         if (!input_key_is_set(key, from, (const unsigned char*)defaults)) {
             continue;
         }
@@ -212,11 +335,24 @@ merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const 
             DSD_MEMCPY(to + key->flag_offset, from + key->flag_offset, sizeof(int));
         }
     }
+}
+
+/* @p merged (holding the retained [input]) takes every key @p patch sets, the IF keys only from an IF audio patch. */
+static void
+merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
+    if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
+        merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);
+    }
     merge_rtl_selector(merged, patch, defaults);
     if (airspy_keys_are_set(patch, defaults)) {
         merged->airspy = patch->airspy;
     }
     merged->has_input = 1;
+    if (merged->input_source != DSDCFG_INPUT_IFAUDIO) {
+        /* The IF keys belong to an IF audio [input] (issue #947): a patch to another source drops them. */
+        dsd_user_config_drop_if_keys(merged);
+    }
 }
 
 int

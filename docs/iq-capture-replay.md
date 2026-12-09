@@ -392,14 +392,14 @@ dsd-neo -fs -i ifaudio --if-spectrum inverted --if-channel left   # the system d
 - A switch to another input (Pulse, a file, UDP, or a radio row such as Airspy) stops the IF input and releases the
   sound card first, once nothing without a device refuses the switch (a file name that reads as an input). When the
   new input then does not open, no input runs, and the status line says so, the way back first: the IF input stays
-  selected, and its row, Input > Switch source > `IF audio DEVICE` (`IF audio default input` for the default device),
-  reopens it. That row closes a Pulse input first and opens it again when the IF input does not start.
+  selected, and its row, Input > Switch source > `IF audio DEVICE (IF, rate, channel)` (`IF audio default input` for
+  the default device), reopens it. That row closes a Pulse input first and opens it again when the IF input does not
+  start.
 - The DSP rate the start planned holds until a restart: a DSP bandwidth, a decode mode (TETRA) or a config that needs
-  another rate is refused (`the IF audio input's DSP rate changes only at a restart`). A mode at the same rate
-  switches as usual. A RadioReference import is refused while the IF audio input is selected, running or stopped
-  (`IF audio takes no import; the receiver picks the channel`). A saved
-  config keeps the `[input]` the session loaded: this build has no `[input]` form for the IF audio input, so start it
-  with `-i ifaudio` (a `file_path` naming `ifaudio` is refused).
+  another rate is refused (`the IF audio input's DSP rate changes only at a restart`; a live config load is refused
+  in its own words, below). A mode at the same rate switches as usual. A RadioReference import is refused while the
+  IF audio input is selected, running or stopped (`IF audio takes no import; the receiver picks the channel`). A
+  saved config writes it as `[input] source = "ifaudio"` (a `file_path` naming `ifaudio` is refused).
 - It is a fixed channel, which the receiver picks: trunking, `-Y` and trunk scanning, tunes and tuner controls are
   refused as for an I/Q stream ([A fixed channel](#a-fixed-channel)), with the receiver named: `-T: an IF audio input
   cannot retune; it decodes only the channel the receiver is tuned to.` It cannot be recorded with `--iq-capture`;
