@@ -1027,7 +1027,9 @@ lbl_current_input_rtl(const dsd_opts* opts, char* b, size_t n) {
     static const char k_prefix[] = "Source: ";
     char name[DSD_APP_RADIO_SOURCE_NAME_MAX];
     const size_t room = n > sizeof k_prefix ? n - (sizeof k_prefix - 1U) : 1U;
-    dsd_app_radio_source_name(opts, opts->audio_in_dev, name, room < sizeof name ? room : sizeof name);
+    int if_channels = 0;
+    (void)dsd_app_frontend_if_audio_state(opts, &if_channels);
+    dsd_app_radio_source_name_ex(opts, opts->audio_in_dev, if_channels, name, room < sizeof name ? room : sizeof name);
     DSD_SNPRINTF(b, n, "%s%s", k_prefix, name);
     return b;
 }

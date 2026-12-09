@@ -232,6 +232,17 @@ dsd_app_frontend_get_metrics(dsd_frontend_metrics* out) {
     return dsd_app_frontend_get_metrics_for_snapshot(NULL, NULL, out, 0U);
 }
 
+/* Where the IF audio input stands (dsd_app_frontend_if_audio_state(), which the radio source view asks for the running
+   input's channels): no IF audio input runs here. */
+const char*
+dsd_app_frontend_if_audio_state(const dsd_opts* opts, int* out_channels) {
+    (void)opts;
+    if (out_channels) {
+        *out_channels = 0;
+    }
+    return NULL;
+}
+
 int
 dsd_app_frontend_get_metrics_with_snr_fallbacks(dsd_frontend_metrics* out, unsigned int snr_fallbacks) {
     acquire_publication();

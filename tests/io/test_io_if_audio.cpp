@@ -922,6 +922,52 @@ test_history_after_loss(void) {
     expect(same, "after the loss it writes what a fresh reader writes");
 }
 
+/* The published state belongs to the input that published it (rtl_stream_if_audio_state_of()): asked for another input
+   (a frontend's snapshot of the card a switch replaced), it is stopped, with no channels. */
+void
+test_state_of_its_own_input(void) {
+    rig r;
+    expect(r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "the create opens");
+    uint64_t phase = 0U;
+    r.queue(tone_read(13000.0, 960U, &phase, 1, 1));
+    expect(rtl_if_audio_start(r.a) == 0, "the reader starts");
+    dsd_real_if_settings settings;
+    dsd_real_if_settings_default(&settings);
+    settings.lane = DSD_REAL_IF_SETTINGS_LANE_MIX;
+    int channels = 0;
+    expect(wait_until(
+               [&] {
+                   return rtl_stream_if_audio_state_of("ifaudio::Receiver", &settings, &channels)
+                              == RTL_IF_AUDIO_STATE_RECEIVING
+                          && channels == 2;
+               },
+               kWaitMs),
+           "its own input reads receiving, two channels");
+    channels = -1;
+    expect(rtl_stream_if_audio_state_of("ifaudio::Other card", &settings, &channels) == RTL_IF_AUDIO_STATE_STOPPED
+               && channels == 0,
+           "another input reads stopped");
+    expect(rtl_stream_if_audio_state_of("ifaudio:851M:Receiver", &settings, nullptr) == RTL_IF_AUDIO_STATE_STOPPED,
+           "another FREQ is another input");
+    /* The same input opened with other IF settings is another open: a snapshot of this one never reads its state. */
+    dsd_real_if_settings other = settings;
+    other.if_hz = 11000U;
+    expect(rtl_stream_if_audio_state_of("ifaudio::Receiver", &other, nullptr) == RTL_IF_AUDIO_STATE_STOPPED,
+           "another IF is another open");
+    other = settings;
+    other.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    expect(rtl_stream_if_audio_state_of("ifaudio::Receiver", &other, nullptr) == RTL_IF_AUDIO_STATE_STOPPED,
+           "another lane is another open");
+    other = settings;
+    other.inverted = 1U;
+    channels = -1;
+    expect(rtl_stream_if_audio_state_of("ifaudio::Receiver", &other, &channels) == RTL_IF_AUDIO_STATE_STOPPED
+               && channels == 0,
+           "another orientation alone is another open");
+    expect(rtl_stream_if_audio_state_of("ifaudio::Receiver", nullptr, nullptr) == RTL_IF_AUDIO_STATE_STOPPED,
+           "no settings, no open");
+}
+
 /* A stop in a stalled read (the device delivers nothing) returns at once: reads never wait. */
 void
 test_stop_in_stalled_read(void) {
@@ -1479,6 +1525,7 @@ main(void) {
     test_availability();
     test_soft_stop();
     test_history_after_loss();
+    test_state_of_its_own_input();
     test_stop_in_stalled_read();
     test_stop_in_reopen();
     test_full_ring();

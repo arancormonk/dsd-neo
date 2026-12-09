@@ -11,10 +11,12 @@
  * read-only status rows.
  */
 
+#include <dsd-neo/app_control/frontend.h>
 #include <dsd-neo/app_control/history.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/dsp/demod_pipeline.h>
@@ -153,6 +155,18 @@ dsd_decode_mode_display_name(dsdneoUserDecodeMode mode) {
 int
 dsd_app_frontend_history_get_mode(void) {
     return g_history_mode;
+}
+
+/* The channels the running IF audio input opened, as dsd_app_frontend_if_audio_state() hands them to the Source line. */
+static int g_if_audio_channels;
+
+const char*
+dsd_app_frontend_if_audio_state(const dsd_opts* opts, int* out_channels) {
+    (void)opts;
+    if (out_channels) {
+        *out_channels = g_if_audio_channels;
+    }
+    return g_if_audio_channels ? "receiving" : NULL;
 }
 
 static int
@@ -780,6 +794,17 @@ test_input_and_audio_labels(void) {
     DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "iqudp:0.0.0.0:7355:48254:cf32");
     rc |= expect_str("source stream udp", lbl_current_input(&ctx, b, sizeof(b)),
                      "Source: I/Q stream UDP :7355 (cf32, 48.254 kHz)");
+    /* Issue #947: the IF audio input by its sound card and IF, the lane it reads; after the mono fallback, mono. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "ifaudio:851012500:Receiver");
+    dsd_real_if_settings_default(&opts.real_if);
+    opts.real_if.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    g_if_audio_channels = 2;
+    rc |= expect_str("source if audio", lbl_current_input(&ctx, b, sizeof(b)),
+                     "Source: IF audio Receiver (12 kHz IF, 48 kHz, right)");
+    g_if_audio_channels = 1;
+    rc |= expect_str("source if audio mono", lbl_current_input(&ctx, b, sizeof(b)),
+                     "Source: IF audio Receiver (12 kHz IF, 48 kHz, mono)");
+    g_if_audio_channels = 0;
     DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", "iqudp:192.0.2.20:7355:1152000:cu8");
     rc |= expect_str("source stream udp bound", lbl_current_input(&ctx, b, sizeof(b)),
                      "Source: I/Q stream UDP 192.0.2.20:7355 (cu8, 1152 kHz)");

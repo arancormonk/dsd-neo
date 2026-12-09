@@ -155,6 +155,29 @@ dsd_app_frontend_iq_stream_state(const dsd_opts* opts) {
 #endif
 }
 
+const char*
+dsd_app_frontend_if_audio_state(const dsd_opts* opts, int* out_channels) {
+    if (out_channels) {
+        *out_channels = 0;
+    }
+    if (!opts || !dsd_opts_input_is_if_audio(opts)) {
+        return NULL;
+    }
+#ifdef USE_RADIO
+    /* The state of the open these options describe (the input and its IF settings), never of one a later switch or
+       restart made in its place. */
+    switch (rtl_stream_if_audio_state_of(opts->audio_in_dev, &opts->real_if, out_channels)) {
+        case RTL_IF_AUDIO_STATE_OPENING: return "opening";
+        case RTL_IF_AUDIO_STATE_RECEIVING: return "receiving";
+        case RTL_IF_AUDIO_STATE_NO_INPUT: return "no input";
+        case RTL_IF_AUDIO_STATE_REOPENING: return "reopening";
+        default: return "stopped";
+    }
+#else
+    return "stopped";
+#endif
+}
+
 static void
 frontend_metrics_add_snr_fallbacks(dsd_frontend_metrics* out, unsigned int snr_fallbacks) {
     if ((snr_fallbacks & DSD_FRONTEND_SNR_FALLBACK_C4FM_EYE) != 0u && !frontend_snr_value_is_valid(out->snr_c4fm_db)) {

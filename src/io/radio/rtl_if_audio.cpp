@@ -36,6 +36,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "rtl_net_iq.h"
 #include "rtl_stream_shared.hpp"
@@ -58,7 +59,7 @@ std::atomic<const rtl_if_audio_ops*> g_test_ops{nullptr};
 
 /* The running input's state for frontends (rtl_stream_if_audio_state()): one input runs at a time, and a restart
    stops the old reader, which publishes STOPPED as it ends, before the next opens. */
-std::atomic<int> g_published{RTL_IF_AUDIO_STATE_STOPPED};
+std::atomic<uint64_t> g_published{RTL_IF_AUDIO_STATE_STOPPED};
 
 } // namespace
 
@@ -75,6 +76,7 @@ struct rtl_if_audio {
     int channels = 0;
     uint64_t loss_seen = 0U;
     uint64_t blocks_when_down = 0U;
+    uint64_t spec_key = 0U; /* if_audio_spec_key() of the input, set before the reader starts */
     unsigned outage_attempts = 0U;
     /* Audio taken since the last boundary (or the open): a stall after it is a gap, one before it is not. */
     bool audio_since_boundary = false;
@@ -118,19 +120,59 @@ struct rtl_if_audio {
     std::atomic<double> level_clip_pct{0.0};
 };
 
-/* The state and its channels in one value, so a reader of both never takes a pair the reader never published. */
+/* The open a published state belongs to: the input's canonical spec and the IF settings it converts with (the whole
+   of what a frontend shows beside the state), hashed to 48 bits (FNV-1a), never 0. 0 for none. */
+static uint64_t
+if_audio_spec_key(const dsd_if_audio_spec* spec, const dsd_real_if_settings* settings) {
+    char text[DSD_IF_AUDIO_SPEC_TEXT_MAX + 48];
+    if (!spec || !settings || dsd_if_audio_spec_format(spec, text, DSD_IF_AUDIO_SPEC_TEXT_MAX) < 0) {
+        return 0U;
+    }
+    const size_t len = strlen(text);
+    DSD_SNPRINTF(text + len, sizeof text - len, "|%u|%u|%u", (unsigned)settings->if_hz, (unsigned)settings->inverted,
+                 (unsigned)settings->lane);
+    uint64_t hash = 14695981039346656037ULL;
+    for (const char* p = text; *p != '\0'; p++) {
+        hash ^= (unsigned char)*p;
+        hash *= 1099511628211ULL;
+    }
+    hash &= 0xFFFFFFFFFFFFULL;
+    return hash != 0U ? hash : 1U;
+}
+
+/* The state, its channels and the input it belongs to (@p key, if_audio_spec_key()) in one value, so a reader never
+   takes a combination the reader never published, nor one input's state for another's. */
 static void
-if_audio_publish(rtl_if_audio_input_state state, int channels) {
-    g_published.store((int)state | (channels << 8), std::memory_order_release);
+if_audio_publish(uint64_t key, rtl_if_audio_input_state state, int channels) {
+    g_published.store((uint64_t)state | ((uint64_t)(channels & 0xff) << 8) | (key << 16), std::memory_order_release);
 }
 
 extern "C" rtl_if_audio_input_state
 rtl_stream_if_audio_state(int* out_channels) {
-    const int published = g_published.load(std::memory_order_acquire);
+    const uint64_t published = g_published.load(std::memory_order_acquire);
     if (out_channels) {
-        *out_channels = published >> 8;
+        *out_channels = (int)((published >> 8) & 0xffU);
     }
-    return (rtl_if_audio_input_state)(published & 0xff);
+    return (rtl_if_audio_input_state)(published & 0xffU);
+}
+
+extern "C" rtl_if_audio_input_state
+rtl_stream_if_audio_state_of(const char* spec, const dsd_real_if_settings* settings, int* out_channels) {
+    if (out_channels) {
+        *out_channels = 0;
+    }
+    dsd_if_audio_spec parsed;
+    if (!spec || !settings || dsd_if_audio_spec_parse(spec, &parsed, NULL, 0U) != 0) {
+        return RTL_IF_AUDIO_STATE_STOPPED;
+    }
+    const uint64_t published = g_published.load(std::memory_order_acquire);
+    if ((published >> 16) != if_audio_spec_key(&parsed, settings)) {
+        return RTL_IF_AUDIO_STATE_STOPPED;
+    }
+    if (out_channels) {
+        *out_channels = (int)((published >> 8) & 0xffU);
+    }
+    return (rtl_if_audio_input_state)(published & 0xffU);
 }
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -388,7 +430,7 @@ if_audio_go_down(rtl_if_audio* a, int got, bool* down_logged) {
     /* The outage is published before the device closes, whose host call may block: the stream reads as down, the
        frontends say it reopens, and the level it showed goes. */
     if_audio_mark_down(a);
-    if_audio_publish(RTL_IF_AUDIO_STATE_REOPENING, 0);
+    if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_REOPENING, 0);
     rtl_stream_input_level_reset();
     a->channels_said = 0;
     /* The read's frames may hold the gap anywhere: they go, and the device with what it still holds. */
@@ -403,7 +445,7 @@ if_audio_go_down(rtl_if_audio* a, int got, bool* down_logged) {
 static bool
 if_audio_idle(rtl_if_audio* a, uint64_t last_audio_ms, bool* owe_boundary) {
     if (dsd_realtime_mono_ms() - last_audio_ms >= kIfAudioQuietMs) {
-        if_audio_publish(RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
+        if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
         if_audio_mark_down(a);
         if (a->audio_since_boundary) {
             *owe_boundary = true;
@@ -418,7 +460,7 @@ if_audio_run(rtl_if_audio* a) {
     bool owe_boundary = false;
     bool down_logged = false;
     uint64_t last_audio_ms = dsd_realtime_mono_ms();
-    if_audio_publish(RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
+    if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
     while (!if_audio_stopping(a)) {
         const int got = a->ops.read_held(a->stream, a->pcm, RTL_IF_AUDIO_READ_FRAMES, 0);
         uint64_t count = 0U;
@@ -433,7 +475,7 @@ if_audio_run(rtl_if_audio* a) {
             }
             owe_boundary = true;
             last_audio_ms = dsd_realtime_mono_ms();
-            if_audio_publish(RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
+            if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_NO_INPUT, a->channels);
             continue;
         }
         if (got == 0) {
@@ -460,7 +502,7 @@ if_audio_run(rtl_if_audio* a) {
         a->outage_attempts = 0U;
         if_audio_take(a, (size_t)got);
         last_audio_ms = dsd_realtime_mono_ms();
-        if_audio_publish(RTL_IF_AUDIO_STATE_RECEIVING, a->channels);
+        if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_RECEIVING, a->channels);
     }
 }
 
@@ -516,7 +558,7 @@ if_audio_thread_main(void* arg) {
     if (a->ops.thread_leave != nullptr) {
         a->ops.thread_leave(entered);
     }
-    if_audio_publish(RTL_IF_AUDIO_STATE_STOPPED, 0);
+    if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_STOPPED, 0);
     DSD_THREAD_RETURN;
 }
 
@@ -587,10 +629,10 @@ if_audio_launch(rtl_if_audio* a) {
         dsd_input_failure_report(DSD_INPUT_FAILURE_DEVICE, 0);
         return false;
     }
-    if_audio_publish(RTL_IF_AUDIO_STATE_OPENING, 0);
+    if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_OPENING, 0);
     if (dsd_thread_create(&a->thread, if_audio_thread_main, a) != 0) {
         LOG_ERROR("IF audio: cannot start its reader.\n");
-        if_audio_publish(RTL_IF_AUDIO_STATE_STOPPED, 0);
+        if_audio_publish(a->spec_key, RTL_IF_AUDIO_STATE_STOPPED, 0);
         return false;
     }
     a->thread_started = true;
@@ -633,6 +675,7 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
     }
 #endif
     a->spec = cfg->spec;
+    a->spec_key = if_audio_spec_key(&cfg->spec, &cfg->if_settings);
     a->if_settings = cfg->if_settings;
     a->on_boundary = cfg->on_boundary;
     a->boundary_ctx = cfg->boundary_ctx;

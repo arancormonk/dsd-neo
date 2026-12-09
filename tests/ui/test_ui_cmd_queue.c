@@ -16836,13 +16836,13 @@ test_if_audio_row_destination(void) {
 
     char name[DSD_APP_RADIO_SOURCE_NAME_MAX];
     dsd_app_radio_source_name(opts, k_if_audio, name, sizeof name);
-    rc |= expect_str("if row: the sound card", name, "IF audio Receiver");
+    rc |= expect_contains("if row: the sound card", name, "IF audio Receiver (");
     dsd_app_radio_source_name(opts, "ifaudio:851375000", name, sizeof name);
-    rc |= expect_str("if row: the default input", name, "IF audio default input");
+    rc |= expect_contains("if row: the default input", name, "IF audio default input (");
     /* A device name too long for the row is cut between UTF-8 characters, never inside one ("é" is two bytes, placed
        across the cut). */
     {
-        const size_t cut = sizeof name - strlen("IF audio ") - 1U - 3U;
+        const size_t cut = sizeof name - strlen("IF audio ") - 1U - 3U; /* past the room, whatever the detail takes */
         char spec[DSD_APP_RADIO_SOURCE_NAME_MAX + 64];
         size_t at = (size_t)DSD_SNPRINTF(spec, sizeof spec, "%s", "ifaudio::");
         for (size_t i = 0U; i + 1U < cut; i++) {
@@ -16855,10 +16855,10 @@ test_if_audio_row_destination(void) {
         }
         spec[at] = '\0';
         dsd_app_radio_source_name(opts, spec, name, sizeof name);
-        const size_t len = strlen(name);
+        const char* mark = strstr(name, "... (");
         rc |= expect_true("if row: a long name is cut whole characters, marked",
-                          len >= 4U && strcmp(name + len - 3U, "...") == 0
-                              && ((unsigned char)name[len - 4U] & 0x80U) == 0U && strchr(name, (char)0xC3) == NULL);
+                          mark != NULL && mark > name && ((unsigned char)mark[-1] & 0x80U) == 0U
+                              && strchr(name, (char)0xC3) == NULL);
     }
 
     /* The row back to the remembered IF input, refused before the Pulse input closes: while rigctl is on (the peer

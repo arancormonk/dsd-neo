@@ -2157,13 +2157,13 @@ test_iq_stream_extra_refused() {
         sys["extraArgs"] = QString::fromLatin1(extra);
         SessionArgsError error = SessionArgsError::None;
         expect(extra, session_args_build(sys, SessionArgPrefs(), &error).isEmpty()
-                          && error == SessionArgsError::IqStreamExtra);
+                          && error == SessionArgsError::FixedStreamInput);
         SessionArgPrefs prefs;
         prefs.extraArgs = QString::fromLatin1(extra);
         sys.remove("extraArgs");
         error = SessionArgsError::None;
         expect("app-wide extras",
-               session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::IqStreamExtra);
+               session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::FixedStreamInput);
     }
     auto network = usb_system();
     network["sourceType"] = "tcp";
@@ -2172,31 +2172,124 @@ test_iq_stream_extra_refused() {
     network["extraArgs"] = "-i iqtcp:127.0.0.1:1234:240k:cs16";
     SessionArgsError error = SessionArgsError::None;
     expect("a network system's extras", session_args_build(network, SessionArgPrefs(), &error).isEmpty()
-                                            && error == SessionArgsError::IqStreamExtra);
+                                            && error == SessionArgsError::FixedStreamInput);
 
     auto sys = usb_system();
     sys["extraArgs"] = "-i rtl:0:851.375M";
     error = SessionArgsError::None;
     (void)session_args_build(sys, SessionArgPrefs(), &error);
-    expect("another -i is not refused as a stream", error != SessionArgsError::IqStreamExtra);
+    expect("another -i is not refused as a stream", error != SessionArgsError::FixedStreamInput);
     sys["extraArgs"] = "-w iqtcp:capture.wav";
     error = SessionArgsError::None;
     (void)session_args_build(sys, SessionArgPrefs(), &error);
-    expect("an option's value is no -i", error != SessionArgsError::IqStreamExtra);
+    expect("an option's value is no -i", error != SessionArgsError::FixedStreamInput);
 
+    static const QString kIqText =
+        QStringLiteral("An I/Q stream input is not available from saved systems yet. Run dsd-neo from the command "
+                       "line, or remove the -i option from the extra decoder arguments.");
+    QString message;
+    error = SessionArgsError::None;
+    auto extras = usb_system();
+    extras["extraArgs"] = "-i iqtcp:127.0.0.1:1234:240k:cs16";
     expect("the reason says what to do",
-           dsd_qt::session_args_error_text(SessionArgsError::IqStreamExtra)
-               == QStringLiteral("An I/Q stream input is not available from saved systems yet. Run dsd-neo from the "
-                                 "command line, or remove the -i option from the extra decoder arguments."));
+           session_args_build(extras, SessionArgPrefs(), &error, &message).isEmpty() && message == kIqText);
+    expect("the code's own text names both inputs",
+           dsd_qt::session_args_error_text(SessionArgsError::FixedStreamInput).contains(QStringLiteral("IF audio")));
     dsd_qt::AppPrefs appPrefs;
     appPrefs.setExtraArgs(QStringLiteral("-i iqtcp:127.0.0.1:1234:240k:cs16"));
     const dsd_qt::SessionArgsBuilder builder(&appPrefs);
     const auto result = builder.build(usb_system());
     expect("the builder names the refusal for the start screen",
-           !result.value("ok").toBool() && result.value("error").toString() == QStringLiteral("iq-stream-extra")
-               && result.value("errorText").toString()
-                      == dsd_qt::session_args_error_text(SessionArgsError::IqStreamExtra));
+           !result.value("ok").toBool() && result.value("error").toString() == QStringLiteral("fixed-stream-input")
+               && result.value("errorText").toString() == kIqText);
     appPrefs.setExtraArgs(QString());
+}
+
+/* Issue #947 (D5): a saved system cannot start a receiver's IF audio input: extra options that pick one (-i ifaudio in
+   any case or form, alone or with fields, attached to -i), the system's or the app's, are refused with the IF audio
+   input named; so is a file source whose path the decoder would open as one (ifaudio:..., or ifaudio alone, any case),
+   or as an I/Q stream (iqtcp: / iqudp:). A file named ./ifaudio, or ifaudio.wav, is a file. */
+static void
+test_if_audio_input_refused() {
+    static const QString kIfText =
+        QStringLiteral("An IF audio input is not available from saved systems. Run dsd-neo from the command line, or "
+                       "remove the -i option from the extra decoder arguments.");
+    static const char* const k_extras[] = {
+        "-i ifaudio",
+        "-i IFAUDIO",
+        "-iifaudio:851M",
+        "-f1 -i IfAudio::Receiver",
+    };
+    for (const char* extra : k_extras) {
+        auto sys = usb_system();
+        sys["extraArgs"] = QString::fromLatin1(extra);
+        SessionArgsError error = SessionArgsError::None;
+        QString message;
+        expect(extra, session_args_build(sys, SessionArgPrefs(), &error, &message).isEmpty()
+                          && error == SessionArgsError::FixedStreamInput && message == kIfText);
+        /* The start's preflight (asked before any USB request) gives the same reason. */
+        message.clear();
+        expect("the preflight refuses IF extras",
+               session_args_preflight_error(sys, SessionArgPrefs(), &message) == SessionArgsError::FixedStreamInput
+                   && message == kIfText);
+        SessionArgPrefs prefs;
+        prefs.extraArgs = QString::fromLatin1(extra);
+        sys.remove("extraArgs");
+        error = SessionArgsError::None;
+        expect("app-wide IF extras",
+               session_args_build(sys, prefs, &error).isEmpty() && error == SessionArgsError::FixedStreamInput);
+        expect("the preflight refuses app-wide IF extras",
+               session_args_preflight_error(sys, prefs, nullptr) == SessionArgsError::FixedStreamInput);
+    }
+
+    static const struct {
+        const char* path;
+        const char* names;
+    } k_paths[] = {
+        {"ifaudio:851M:Receiver", "an IF audio input (ifaudio:)"},
+        {"IFAUDIO", "an IF audio input (ifaudio:)"},
+        {"iqtcp:127.0.0.1:1234:240k:cs16", "an I/Q stream (iqtcp: or iqudp:)"},
+        {"IQUDP:0.0.0.0:7355:48k:cu8", "an I/Q stream (iqtcp: or iqudp:)"},
+    };
+
+    for (const auto& p : k_paths) {
+        QVariantMap file;
+        file["sourceType"] = "file";
+        file["filePath"] = QString::fromLatin1(p.path);
+        file["decodeFlag"] = "-fa";
+        SessionArgsError error = SessionArgsError::None;
+        QString message;
+        expect(p.path, session_args_build(file, SessionArgPrefs(), &error, &message).isEmpty()
+                           && error == SessionArgsError::FixedStreamInput
+                           && message.contains(QString::fromLatin1(p.names)));
+        /* The preflight names the input before it judges the file's mode (an AM file, here). */
+        file["decodeFlag"] = "-fM";
+        message.clear();
+        expect("the preflight names the file path's input",
+               session_args_preflight_error(file, SessionArgPrefs(), &message) == SessionArgsError::FixedStreamInput
+                   && message.contains(QString::fromLatin1(p.names)));
+    }
+    for (const char* path : {"./ifaudio", "ifaudio.wav", "/recordings/iqtcp.wav"}) {
+        QVariantMap file;
+        file["sourceType"] = "file";
+        file["filePath"] = QString::fromLatin1(path);
+        file["decodeFlag"] = "-fa";
+        SessionArgsError error = SessionArgsError::None;
+        const QStringList args = session_args_build(file, SessionArgPrefs(), &error);
+        const qsizetype at = args.indexOf(QStringLiteral("-i"));
+        expect(path, error == SessionArgsError::None && at >= 0 && at + 1 < args.size()
+                         && args.at(at + 1) == QString::fromLatin1(path));
+    }
+    dsd_qt::AppPrefs appPrefs;
+    const dsd_qt::SessionArgsBuilder builder(&appPrefs);
+    QVariantMap file;
+    file["sourceType"] = "file";
+    file["filePath"] = "ifaudio:851M";
+    file["decodeFlag"] = "-fa";
+    const auto result = builder.build(file);
+    expect("the builder names the IF audio input for the start screen",
+           !result.value("ok").toBool() && result.value("error").toString() == QStringLiteral("fixed-stream-input")
+               && result.value("errorText").toString().contains(QStringLiteral("an IF audio input (ifaudio:)")));
 }
 
 static void
@@ -3392,6 +3485,7 @@ main(int argc, char** argv) {
     test_rtl_serial();
     test_radio_settings_args();
     test_iq_stream_extra_refused();
+    test_if_audio_input_refused();
     test_grouped_hex_keys();
     test_scan_lists_argv();
     test_scan_join_conflict();

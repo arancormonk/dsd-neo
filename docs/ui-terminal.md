@@ -652,8 +652,14 @@ chosen by USB serial (`| RTL: SN 00000001;`; one chosen by index stays `| RTL: 0
 server (`| rtl_tcp: <host>:<port>;`), an I/Q replay (`| I/Q replay: <file>;`) and an I/Q stream
 (`| I/Q stream: 127.0.0.1:1234; cs16, 48 kHz; connected`, over UDP `| I/Q stream: UDP 127.0.0.1:7355; ...`, or
 `UDP :7355` when it binds every address, its state last: `connecting`, `reconnecting` or `connected` over TCP,
-`opening` or `receiving` over UDP, `waiting for data` or `no input`); the receiver row of a replay or stream
-has no gain or PPM. A SoapySDR device's source
+`opening` or `receiving` over UDP, `waiting for data` or `no input`), and a receiver's IF audio input
+(`| IF audio: Receiver; 12 kHz IF, 48 kHz, mix; receiving`: the sound card, or `default input`, the IF and its channel,
+`mono` once the device opened with one channel, `inverted` after `IF` for an inverted IF, and its state last:
+`opening`, `receiving`, `no input` or `reopening`; a device name too long for the row is cut, marked `...`); the
+receiver row of a replay or stream has no gain or PPM. The Input menu's source line names it the same way
+(`Source: IF audio Receiver (12 kHz IF, 48 kHz, mix)`), and its radio submenu is titled `IF audio input`. Switch source
+offers no IF audio row: the input is started from the command line or a config's `[input]` at startup (a config loaded
+later never starts it). A SoapySDR device's source
 row starts `| Soapy;` and ends with its arguments (`Args: driver=...;`), so at 80 columns `FRQ:` still fits ahead of
 the cut. Auto PPM and `External RTL Tuning on UDP` are rows of their own. Rows whose text changes only with
 configuration or with a scan target wrap as before, so a key or a file path is never hidden: the trunking and EDACS

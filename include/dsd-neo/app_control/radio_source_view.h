@@ -37,12 +37,30 @@ int dsd_app_iq_stream_describe(const char* spec, char* endpoint, size_t endpoint
                                size_t detail_size);
 
 /**
+ * @brief A receiver's IF audio spec (`ifaudio:`, issue #947) as frontends show it: @p device the sound card input by
+ * its name, "default input" for none; @p detail the IF it reads, "12 kHz IF, 48 kHz, mix" (with "inverted" after "IF"
+ * for an inverted IF, and "mono" for the channel once the device opened with one, @p channels 1), from the IF settings
+ * of @p opts (the defaults for NULL).
+ *
+ * @return 0, or -1 (both outputs empty) when @p spec does not parse as an IF audio spec.
+ */
+int dsd_app_if_audio_describe(const dsd_opts* opts, const char* spec, int channels, char* device, size_t device_size,
+                              char* detail, size_t detail_size);
+
+/**
  * @brief The name of the radio input @p dev (a radio spec, dsd_opts_audio_in_dev_is_radio_spec()). The running input's
  * own readings (@p opts: device index, rtl_tcp server, Airspy serial) name it when @p dev is the input in force; a spec
  * that is not names itself from its text. A host too long for @p out_size is cut, so the format and rate after it
  * stay.
  */
 void dsd_app_radio_source_name(const dsd_opts* opts, const char* dev, char* out, size_t out_size);
+
+/**
+ * @brief dsd_app_radio_source_name(), the running IF audio input (issue #947) described with the channels it opened
+ * (@p if_channels, dsd_app_frontend_if_audio_state()'s: 1 after the mono fallback, which leaves no lane to choose; 0 for
+ * its settings). Any other input ignores it.
+ */
+void dsd_app_radio_source_name_ex(const dsd_opts* opts, const char* dev, int if_channels, char* out, size_t out_size);
 
 /** Which options field the radio row opens (dsd_app_radio_row_destination()). */
 typedef enum {

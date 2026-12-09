@@ -185,6 +185,18 @@ int dsd_app_frontend_input_level(const dsd_opts* opts, dsd_input_level_snapshot*
  */
 const char* dsd_app_frontend_iq_stream_state(const dsd_opts* opts);
 
+/**
+ * @brief Where a receiver's IF audio input stands (issue #947), as every frontend names it: "opening" while its first
+ * open runs, "receiving" while the sound card delivers audio, "no input" while it is open and nothing has come for 2 s
+ * (or nothing yet), "reopening" after a failure or a reported loss, "stopped" while no input runs. From the reader's
+ * published state (rtl_stream_if_audio_state()), so any thread may ask with only an options snapshot.
+ *
+ * @param out_channels Receives the open device's channels: 2, or 1 after the mono fallback, 0 while none is open (may
+ *                     be NULL).
+ * @return The words, or NULL when the input in @p opts is not an IF audio input (dsd_opts_input_is_if_audio()).
+ */
+const char* dsd_app_frontend_if_audio_state(const dsd_opts* opts, int* out_channels);
+
 /** @brief One SNR reading, and whether an estimator actually produced it. */
 typedef struct {
     double snr_db; /**< Reading in dB. Only meaningful while @c valid is nonzero. */

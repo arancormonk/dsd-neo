@@ -5861,8 +5861,9 @@ suite runs under this compiler.
       `dsd_snapshot_opts_to_user_config()` writes, for a session whose input is a replay
       (`dsd_opts_input_is_iq_replay()`), the `[input]` block (`has_input` .. `input_warn_db_is_set`) of the config the
       session loaded, unchanged, or no `[input]` when none was loaded; every save (exit autosave, terminal Save,
-      `--print-config`) goes through it. The snapshot ends with `dsd_user_config_turn_off_beside_iq_stream()`
-      (`config_user_validation.cpp`): when the `[input]` it writes is an I/Q stream, retained or live, each key a D8
+      `--print-config`) goes through it. The snapshot ends with `dsd_user_config_turn_off_beside_fixed_stream()`
+      (`config_user_validation.cpp`): when the `[input]` it writes is a fixed live stream (an I/Q stream or an IF audio
+      input), retained or live, each key a D8
       rule refuses is written off, through the `turn_off` field of the same rule table, so a replay with `-T`, `-Y` or
       `--trunk-scan` under a stream config saves a config the next start runs. The next-start checks build on this
       snapshot too: in such a replay session a change that keeps the replay running is judged on the save it leaves,
@@ -5981,7 +5982,7 @@ suite runs under this compiler.
     config's trunking, `-Y` scanner or trunk scan beside a stream, the config's or the command line's
     (`bootstrap_refuse_config_tuning_on_fixed_stream()`, on the config's own keys, which the command line's trunking
     override and its `-i` trunk-scan drop do not hide, plus the session's flags; the key it names is the next-start
-    rule table's, through `dsd_user_config_iq_stream_refused_key()`); both after the one-shot actions, before anything
+    rule table's, through `dsd_user_config_fixed_stream_refused_key()`); both after the one-shot actions, before anything
     opens. The
     engine's setup (`dsd_engine_setup_parse_iq_stream_input()`) reads the spec of any origin again, refuses a RATE no
     plan takes to the mode's target (one above the 3.2 MS/s ceiling among them), says where a TCP stream connects, warns
@@ -22405,12 +22406,15 @@ Qt Quick frontend (`src/ui/qt`):
     (`radioTunerNote`: "An I/Q stream has no tuner controls: adjust the radio in the sending program.", or a replay's
     "An I/Q replay has no tuner controls: it plays what was recorded."); audio input keeps them. `radioSourceView()`
     maps a replay or stream to no `sourceType`: no dedicated saved-system source type selects one. The extra arguments
-    are checked separately (D4 a): `session_args_extra_error()` refuses an `-i iqtcp:` / `-i iqudp:` among a system's or
-    the app's extra options (`extra_names_fixed_stream()`, read as getopt reads `-i`) with
-    `SessionArgsError::IqStreamExtra` ("An I/Q stream input is not available from saved systems yet. Run dsd-neo from
-    the command line, or remove the -i option from the extra decoder arguments."; start-screen category
-    `iq-stream-extra`), since every check before the extras describes the saved source. That check reads the extra
-    arguments only: a saved `file` source whose `filePath` is an `iqtcp:` spec is emitted after `-i` and not refused.
+    are checked separately (D4 a): `session_args_extra_error()` refuses an `-i iqtcp:` / `-i iqudp:` / `-i ifaudio`
+    among a system's or the app's extra options (`extra_fixed_stream_kind()`, which reads each `-i` as getopt reads it
+    and names the kind) with `SessionArgsError::FixedStreamInput` (start-screen category `fixed-stream-input`; the
+    sentence names the input, `fixed_stream_extra_text()`), and so is a saved `file` source whose `filePath` the
+    decoder would open as one (`fixed_stream_file_error()`); `./ifaudio` stays a file. Both are asked on two paths,
+    which a change to either reaches: the build (`build_refusal()`) calls `session_args_extra_error()` and then
+    `fixed_stream_file_error()` itself, and the start's preflight (`session_args_preflight_error()`) calls
+    `fixed_stream_refusal()`, which asks `extra_fixed_stream_kind()` and `fixed_stream_file_error()`, so the start
+    screen gives that reason before it asks for USB access or judges the file's mode.
     Tests: `UI_QT_METRICS_MODEL`, `UI_QT_SESSION_ARGS`, `UI_QT_QML_CALL_LISTS`
     (`tst_spectrum_screen.qml`, `tst_radio_gain_override.qml`).
   - Scan pause (issue #671): `MetricsModel::fillScanControlView()` reads the app-control scan-state view
@@ -24102,7 +24106,7 @@ Qt Quick frontend (`src/ui/qt`):
   `SignalSearchModel::systemForHit()`'s system that `rtlSerial`, so Save as system and Explore here keep the dongle
   (the wizard's `openForFound()` takes a USB session's `rtlSerial`, so the Spectrum's Save after Explore here keeps it
   too; a detection's own wins). The
-  extra options' I/Q stream check (`extra_names_fixed_stream()`) reads each `-i` value with its scheme normalized
+  extra options' fixed live stream check (`extra_fixed_stream_kind()`) reads each `-i` value with its scheme normalized
   (`dsd_input_spec_normalize_scheme()`), as the decoder's `-i` does.
   `SavedSystemsModel::groupKey(row)` reads that key from the row's fields (no field map built); `siblingRows()`,
   `nearestRow()`, `siteCount()`, the site chooser and `ListenPins` all group by it. Every site distance is

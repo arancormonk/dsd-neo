@@ -2285,7 +2285,7 @@ Window {
             return qsTr("The session contains a prohibited extra option or grouped short options. Remove prohibited options and write each short option separately.");
         if (built.error === "am-needs-radio")
             return qsTr("“%1” decodes AM, which needs a radio source: network and file audio arrives already demodulated. Edit the source to correct it.").arg(name);
-        if (["call-recording-option", "call-recording-static-wav", "iq-stream-extra", "extra-incomplete", "rtl-serial",
+        if (["call-recording-option", "call-recording-static-wav", "fixed-stream-input", "extra-incomplete", "rtl-serial",
              "stop-generation"].indexOf(built.error) >= 0 || mainRoot.receiverErrors.indexOf(built.error) >= 0)
             return built.errorText;
         if (built.error === "recording-missing")
