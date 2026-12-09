@@ -1544,11 +1544,14 @@ dsd_audio_input_path_type(const dsd_opts* opts, dsd_path_type* type) {
     return 0;
 }
 
-/* Whether @p path, which the no-follow lookup found to be no file, folder or link, is a pipe or character device: the
-   one kind a headless open by name is for (another program's stream, which the open waits on for a writer). Windows
-   tells no such kinds apart here: whatever it is opens headless, as it always has. */
+/* Whether @p path, of the no-follow lookup's @p type, is a pipe or character device: the one kind a headless open by
+   name is for (another program's stream, which the open waits on for a writer). A file, folder or link never is.
+   Windows tells no such kinds apart here: whatever else it is opens headless, as it always has. */
 static int
-dsd_audio_path_is_stream_device(const char* path) {
+dsd_audio_path_is_stream_device(const char* path, dsd_path_type type) {
+    if (type != DSD_PATH_TYPE_OTHER) {
+        return 0;
+    }
 #if DSD_PLATFORM_WIN_NATIVE
     (void)path;
     return 1;
@@ -1656,7 +1659,7 @@ dsd_audio_open_stream_or_file_input(dsd_opts* opts, dsd_state* state, int rrc, i
     if (dsd_audio_input_path_type(opts, &type) != 0) {
         return -1;
     }
-    if (type == DSD_PATH_TYPE_OTHER && dsd_audio_path_is_stream_device(opts->audio_in_dev)) {
+    if (dsd_audio_path_is_stream_device(opts->audio_in_dev, type)) {
         if (rrc) {
             DSD_FPRINTF(stderr, "Opening M17 .rrc headless wav file\n");
         }
