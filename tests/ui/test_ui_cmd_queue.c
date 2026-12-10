@@ -449,6 +449,8 @@ __wrap_svc_rigctl_connect(dsd_opts* opts, dsd_state* state, const char* host, in
     return g_rigctl_connect_stub_rc;
 }
 
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP)                                                            \
+    && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP) // only the IF input switch cases read these
 /* The stream restarts and stops made (__wrap_rtl_stream_stop()), as the last Pulse open the stub took found them. */
 static uint32_t g_fake_session_generation;
 static uint32_t g_open_audio_input_stops_seen;
@@ -457,15 +459,18 @@ static int g_fake_pulse_stream;
 static int g_fake_pulse_closes;
 static int g_fake_pulse_closed_at_creates = -1;
 static int g_config_rtl_creates;
+#endif
 
 void
 __wrap_closeAudioInput(dsd_opts* opts) {
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
     if (opts && opts->audio_in_stream == (dsd_audio_stream*)&g_fake_pulse_stream) {
         g_fake_pulse_closes++;
         g_fake_pulse_closed_at_creates = g_config_rtl_creates;
         opts->audio_in_stream = NULL;
         return;
     }
+#endif
     __real_closeAudioInput(opts);
 }
 
@@ -475,7 +480,9 @@ __wrap_openAudioInput(dsd_opts* opts) {
         return __real_openAudioInput(opts);
     }
     g_open_audio_input_calls++;
+#if defined(USE_RADIO) && defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP)
     g_open_audio_input_stops_seen = g_fake_session_generation;
+#endif
     if (g_open_audio_input_stub_rc == 0) {
         /* A Pulse open that succeeds is a new stream, as the real one notes (CORE_AUDIO_OPEN_INPUT). */
         dsd_opts_note_pcm_stream(opts);
