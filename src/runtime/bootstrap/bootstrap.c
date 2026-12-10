@@ -913,11 +913,35 @@ bootstrap_refuse_config_iq_stream_without_spec(const dsd_opts* opts, const dsdne
     return DSD_BOOTSTRAP_ERROR;
 }
 
-/* The loaded config's refusals around a fixed live stream (issue #743): an I/Q stream [input] that builds none, then
-   trunking or a scan beside any fixed live stream. */
+/* A loaded config whose file input's file_path is an input spec (an I/Q replay, an I/Q stream or the IF audio input,
+   its scheme in any case; issue #947) is refused at startup with exit 1, before any device opens: the session would
+   otherwise open that input, and save it under another source. Not when the command line names the input (-i,
+   --iq-replay), which the session runs instead. --validate-config reports the same key. @p cfg is the loaded config,
+   NULL for none. */
+static int
+bootstrap_refuse_config_file_path_spec(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
+    if (!cfg || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE || opts->input_cli_seen
+        || opts->iq_replay_requested) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    const char* refusal = dsd_user_config_file_path_refusal(cfg->file_path);
+    if (!refusal) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    LOG_ERROR("Invalid file input: [input] %s\n", refusal);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return DSD_BOOTSTRAP_ERROR;
+}
+
+/* The loaded config's refusals around its [input] (issue #743): a file_path that is an input spec, an I/Q stream
+   [input] that builds none, then trunking or a scan beside any fixed live stream. */
 static int
 bootstrap_refuse_config_on_fixed_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
-    const int rc = bootstrap_refuse_config_iq_stream_without_spec(opts, cfg, out_exit_rc);
+    int rc = bootstrap_refuse_config_file_path_spec(opts, cfg, out_exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        return rc;
+    }
+    rc = bootstrap_refuse_config_iq_stream_without_spec(opts, cfg, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {
         return rc;
     }

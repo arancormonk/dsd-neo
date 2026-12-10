@@ -15384,6 +15384,70 @@ test_bootstrap_refuses_config_iq_stream_without_spec(void) {
     return rc;
 }
 
+/* Issue #947: a config whose file input's file_path is an input spec (the IF audio input, an I/Q stream or an I/Q
+   replay, its scheme in any case) is refused at a normal start with exit 1, root and profile alike, before anything
+   opens. A -i on the command line runs instead; ./ifaudio is a file. */
+static int
+test_bootstrap_refuses_config_file_path_input_spec(void) {
+    static const char* const k_alone[] = {"{ini}"};
+    static const char* const k_profile[] = {"--config", "{ini}", "--profile", "p"};
+    static const char* const k_cli_input[] = {"--config", "{ini}", "-i", "udp:127.0.0.1:17356"};
+
+    static const struct {
+        const char* ini;
+        const char* const* args;
+        int nargs;
+        const char* want; /* NULL: the start goes on */
+    } cases[] = {
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", k_alone, 1,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IFAUDIO::Receiver\"\n", k_alone, 1,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IfAudio\"\n", k_alone, 1, "file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IQTCP:127.0.0.1:1:48000:cu8\"\n", k_alone, 1,
+         "file_path is an I/Q stream (iqtcp:...)"},
+        {"[input]\nsource = \"file\"\nfile_path = \"iqudp:0.0.0.0:7356:48000:cu8\"\n", k_alone, 1,
+         "file_path is an I/Q stream (iqudp:...)"},
+        {"[input]\nsource = \"file\"\nfile_path = \"iqreplay:/x.iq.json\"\n", k_alone, 1, "file_path is an I/Q replay"},
+        {"[profile.p]\ninput.source = \"file\"\ninput.file_path = \"Ifaudio:851M:Receiver\"\n", k_profile, 4,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", k_cli_input, 4, NULL},
+        {"[input]\nsource = \"file\"\nfile_path = \"./ifaudio\"\n", k_alone, 1, NULL},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        char err[4096];
+        const int boot =
+            bootstrap_with_ini(cases[i].ini, cases[i].args, cases[i].nargs, &exit_rc, err, sizeof err, opts, state);
+        int fail = 0;
+        if (cases[i].want != NULL) {
+            fail = boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, cases[i].want) == NULL;
+        } else {
+            fail = boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0;
+        }
+        if (fail) {
+            DSD_FPRINTF(stderr, "FAIL: file_path input spec at startup, case %zu: boot=%d exit=%d stderr:\n%s\n", i,
+                        boot, exit_rc, err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
 /* [analog] nfm_bandwidth_hz sets the configured width before the CLI runs, and --nfm-bandwidth-hz
  * overrides it; an out-of-range INI value is refused with a warning and leaves the default. */
 static int
@@ -16337,6 +16401,7 @@ main(void) {
     rc |= test_fixed_stream_timing_ignores_the_file_rate();
 #endif
     rc |= test_bootstrap_refuses_config_iq_stream_without_spec();
+    rc |= test_bootstrap_refuses_config_file_path_input_spec();
     rc |= test_iq_stream_spec_on_the_command_line();
     rc |= test_if_audio_spec_on_the_command_line();
     rc |= test_if_settings_refused_before_outputs();

@@ -16850,6 +16850,45 @@ test_if_audio_row_destination(void) {
     return rc;
 }
 
+/* Issue #947: a live config whose file input's file_path is an input spec (the IF audio input, an I/Q stream or
+   replay, its scheme in any case) is refused whole before anything is staged, as the start refuses it. */
+static int
+test_config_file_path_input_spec_refused(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    if (cfg == NULL) {
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    static const char* const k_paths[] = {"IFAUDIO::Receiver", "iqtcp:127.0.0.1:1:48000:cu8", "iqreplay:/x.iq.json"};
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_paths / sizeof k_paths[0]; i++) {
+        init_test_context(opts, state);
+        opts->audio_in_type = AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "pulse");
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_FILE;
+        DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", k_paths[i]);
+        cfg->has_mode = 1;
+        cfg->decode_mode = DSDCFG_MODE_DMR;
+        const int dmr_before = opts->frame_dmr;
+        rc |= submit_config(opts, state, cfg, k_paths[i]);
+        rc |= expect_contains("file_path spec: refused", state->ui_msg, "file_path names an input, not a file");
+        rc |= expect_int("file_path spec: failed", dsd_app_command_test_last_failed(), 1);
+        rc |= expect_true("file_path spec: nothing staged",
+                          strcmp(opts->audio_in_dev, "pulse") == 0 && opts->frame_dmr == dmr_before);
+        freeState(state);
+    }
+    free(cfg);
+    heap_fixture_free(opts, state);
+    return rc;
+}
+
 /* Issue #947 (D5): a config applied while the IF audio input runs, keeping it, that turns trunking, the -Y scanner or
    a trunk scan on is refused whole, naming the key, though the save (the [input] the session loaded, here none) would
    start: the settle would otherwise leave them off while the command said it applied. A config whose [input] replaces
@@ -35739,6 +35778,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_if_audio_switch_to_pulse();
     rc |= test_if_audio_row_destination();
     rc |= test_if_audio_config_keeps_tuning_off();
+    rc |= test_config_file_path_input_spec_refused();
 #endif
     rc |= test_decode_mode_analog_under_a_row_holds_the_nfm_width();
     rc |= test_config_apply_holds_nfm_width_to_the_front_end();

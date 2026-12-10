@@ -338,7 +338,8 @@ no file holds, so the exit autosave writes nothing: neither the previous autosav
 file when it was a reload). Nothing turns autosave back on during the session: not a later load that applies in full,
 nor a save. Save, Save as, Save as default config and the API's `config_metadata_set` still write or name the file the
 user picks; autosave stays off until the next start. A load the decoder refuses before it changes anything leaves
-autosave as it was.
+autosave as it was: when the refused file is the session's own autosave file, the exit autosave still writes the
+session over it (issue #1024).
 
 A frequency entry, a tuner release (Qt/Android **Explore from here**, the API's `tuner_release`) and `y` under a trunk
 scan pause a scan instead of stopping it (issue #671; see `docs/cli.md` and `docs/trunk-scan.md`); an entry on a row of
@@ -378,8 +379,11 @@ default).
 
 An I/Q stream (`-i iqtcp:` or `-i iqudp:`) is saved as its own `iqtcp` or `iqudp` source, its fields as it runs them
 (`iq_rate` and `iq_freq` in Hz), with `rtl_bw_khz`, the squelch keys and `rtl_volume`, but no gain, PPM or frequency
-key. A `file_path` that holds an `iqtcp:` or `iqudp:` spec is an error for `--validate-config`: a file input cannot
-start one.
+key. A `file_path` that holds an `iqtcp:`, `iqudp:`, `iqreplay:` or `ifaudio` spec, its scheme in any case, is an
+error for `--validate-config`: a file input cannot start one. A start whose input is the config's refuses it too, with
+exit status 1, before any input opens and saving nothing; `./ifaudio` is a file. A refused start can still create or
+truncate the output files its command line names (`-6` and `-c`; see "Recording & Files" in `docs/cli.md`, issue
+#1023).
 
 ---
 

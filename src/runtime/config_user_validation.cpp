@@ -1000,15 +1000,33 @@ const file_path_spec_kind k_file_path_spec_kinds[] = {
 };
 } // namespace
 
+/* The input spec kind @p path names as a file_path, its scheme in any case as -i reads it
+   (dsd_input_spec_normalize_scheme()), or NULL. Only the scheme is read: the copy holds every scheme and its colon. */
+static const file_path_spec_kind*
+file_path_spec_kind_of(const char* path) {
+    if (path == nullptr) {
+        return nullptr;
+    }
+    char scheme[32];
+    const size_t len = strnlen(path, sizeof scheme - 1U);
+    DSD_MEMCPY(scheme, path, len);
+    scheme[len] = '\0';
+    dsd_input_spec_normalize_scheme(scheme);
+    const file_path_spec_kind* kind =
+        std::find_if(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
+                     [&scheme](const file_path_spec_kind& candidate) { return candidate.matches(scheme) != 0; });
+    return kind != std::end(k_file_path_spec_kinds) ? kind : nullptr;
+}
+
 int
 dsd_user_config_file_path_is_input_spec(const char* path) {
-    if (path == nullptr) {
-        return 0;
-    }
-    return std::any_of(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
-                       [path](const file_path_spec_kind& kind) { return kind.matches(path) != 0; })
-               ? 1
-               : 0;
+    return file_path_spec_kind_of(path) != nullptr ? 1 : 0;
+}
+
+const char*
+dsd_user_config_file_path_refusal(const char* path) {
+    const file_path_spec_kind* kind = file_path_spec_kind_of(path);
+    return kind != nullptr ? kind->message : nullptr;
 }
 
 static void
@@ -1017,12 +1035,9 @@ validate_composed_file_path(const dsdneoUserConfig* cfg, const char* section, co
     if (!cfg || !diags || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE) {
         return;
     }
-    const file_path_spec_kind* kind =
-        std::find_if(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
-                     [cfg](const file_path_spec_kind& candidate) { return candidate.matches(cfg->file_path) != 0; });
-    if (kind != std::end(k_file_path_spec_kinds)) {
-        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section ? section : "input", key ? key : "file_path",
-                         kind->message);
+    const char* refusal = dsd_user_config_file_path_refusal(cfg->file_path);
+    if (refusal != nullptr) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section ? section : "input", key ? key : "file_path", refusal);
     }
 }
 

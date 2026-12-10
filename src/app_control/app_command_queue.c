@@ -10633,6 +10633,17 @@ cfg_check_input_over_running_radio(const dsd_opts* opts, dsd_state* state, const
    the toast saying why. */
 static int
 cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
+    /* A file input whose file_path is an input spec (issue #947: an I/Q replay, an I/Q stream or the IF audio input,
+       its scheme in any case) is refused whole, as the start and --validate-config refuse it, before anything is
+       staged: the session would otherwise save a file input no start opens. */
+    const char* file_refusal = cfg->has_input && cfg->input_source == DSDCFG_INPUT_FILE
+                                   ? dsd_user_config_file_path_refusal(cfg->file_path)
+                                   : NULL;
+    if (file_refusal != NULL) {
+        LOG_WARN("Config not applied: [input] %s.\n", file_refusal);
+        ui_set_toast(state, 5, "Config not applied: [input] file_path names an input, not a file (see log)");
+        return UI_CMD_APPLY_FAILED;
+    }
     if (!cfg_rtl_selector_valid(cfg)) {
         ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
         return UI_CMD_APPLY_FAILED;

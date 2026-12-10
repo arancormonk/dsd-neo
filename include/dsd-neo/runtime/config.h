@@ -1080,12 +1080,22 @@ int dsd_user_config_retained_input_patched(const dsd_state* state, const dsdneoU
                                            dsdneoUserConfig* out);
 
 /**
- * @brief Return 1 when @p path, as a file input's file_path, names an input spec no config can start (an I/Q replay,
- * `iqreplay:...`), 0 otherwise and for NULL. --validate-config reports such a file_path as an error.
+ * @brief Return 1 when @p path, as a file input's file_path, names an input spec no file input can start (an I/Q
+ * replay, an I/Q stream or the IF audio input: `iqreplay:`, `iqtcp:`, `iqudp:`, `ifaudio`), its scheme in any case as
+ * -i reads it; 0 otherwise and for NULL. `./ifaudio` is a file. --validate-config reports such a file_path as an error,
+ * and a start whose input is the config's refuses it (exit 1) before anything opens.
  *
  * @param path A file_path value.
  */
 int dsd_user_config_file_path_is_input_spec(const char* path);
+
+/**
+ * @brief The reason @p path cannot be a file input's file_path (dsd_user_config_file_path_is_input_spec()), with the
+ * source that starts it; NULL when it can, and for NULL.
+ *
+ * @param path A file_path value.
+ */
+const char* dsd_user_config_file_path_refusal(const char* path);
 
 /**
  * @brief Drop the retained [input], if any.

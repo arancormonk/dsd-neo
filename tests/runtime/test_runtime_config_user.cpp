@@ -2101,6 +2101,9 @@ test_retained_input_merges_a_patch(void) {
     }
     if (dsd_user_config_file_path_is_input_spec("iqreplay:/x.iq.json") != 1
         || dsd_user_config_file_path_is_input_spec("/captures/iqreplay.wav") != 0
+        || dsd_user_config_file_path_is_input_spec("IFAUDIO::Receiver") != 1
+        || dsd_user_config_file_path_is_input_spec("IqTcp:127.0.0.1:1:48000:cu8") != 1
+        || dsd_user_config_file_path_is_input_spec("./ifaudio") != 0
         || dsd_user_config_file_path_is_input_spec(NULL) != 0) {
         DSD_FPRINTF(stderr, "FAIL: dsd_user_config_file_path_is_input_spec()\n");
         rc |= 1;

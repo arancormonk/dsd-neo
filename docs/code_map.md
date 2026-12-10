@@ -13200,7 +13200,8 @@ Key public headers:
     Pulse input is refused while rigctl is on, or for an analog monitor the IF band cannot carry
     (`ui_rtl_row_fixed_stream_refused()`), before it closes the Pulse input first and opens it again when the IF input
     does not start, a restored stream boundary with its PCM staging reset (`ui_restore_released_pulse()`). A config
-    applied while it runs, keeping it, that turns trunking or a scan on is refused (`cfg_check_fixed_stream_kept()`).
+    applied while it runs, keeping it, that turns trunking or a scan on is refused (`cfg_check_fixed_stream_kept()`),
+    and a live config whose file input's `file_path` is an input spec is refused whole (`cfg_check_device_selectors()`).
     The terminal's
     receiver panel names it "IF audio: DEVICE" and "IF Audio Visual Aids". The
     scan-quiet warning names it (`SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO`); RadioReference refuses every import over it
