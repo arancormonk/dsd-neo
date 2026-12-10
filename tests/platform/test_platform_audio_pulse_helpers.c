@@ -703,11 +703,15 @@ pa_context_disconnect(pa_context* c) {
     g_pa_context_disconnects++;
 }
 
+/* The context's callbacks go with it: the state callback's userdata may be the caller's local (the enumeration's
+   ready flag), which must not outlive the call. */
 void
 pa_context_unref(pa_context* c) {
     (void)c;
     assert(!g_pa_mainloop_running);
     g_pa_contexts_live--;
+    g_pa_context_state_cb = NULL;
+    g_pa_context_state_userdata = NULL;
 }
 
 pa_stream*

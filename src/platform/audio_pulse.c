@@ -543,7 +543,7 @@ pulse_enum_reset_devices(dsd_audio_device* devices, int max_count) {
 }
 
 static int
-pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out, int* ready_out) {
+pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out) {
     pa_mainloop* ml = pa_mainloop_new();
     if (!ml) {
         set_error("Failed to create PulseAudio mainloop");
@@ -565,8 +565,6 @@ pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out, int* ready_out) {
         return -1;
     }
 
-    *ready_out = 0;
-    pa_context_set_state_callback(ctx, pa_enum_state_cb, ready_out);
     *ml_out = ml;
     *ctx_out = ctx;
     return 0;
@@ -687,9 +685,12 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     pulse_enum_reset_devices(inputs, max_count);
     pulse_enum_reset_devices(outputs, max_count);
 
-    if (pulse_enum_connect(&ml, &ctx, &ready) < 0) {
+    if (pulse_enum_connect(&ml, &ctx) < 0) {
         return -1;
     }
+    /* Registered only once the connect succeeded, so that every path that holds the callback (and so &ready) ends
+       at the context's unref below. */
+    pa_context_set_state_callback(ctx, pa_enum_state_cb, &ready);
 
     ret = pulse_enum_run_loop(ml, ctx, &out_ctx, &in_ctx, &ready);
     pa_context_disconnect(ctx);
