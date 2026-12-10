@@ -22605,7 +22605,10 @@ if(DSD_HAS_RADIO)
         )
         target_compile_definitions(
             dsd-neo_test_if_audio_decode
-            PRIVATE DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+            PRIVATE
+                DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+                "DSD_NEO_TEST_IF_AUDIO_FIRST_WAV=\"${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/dmr_voice_synth_mono.wav\""
+                "DSD_NEO_TEST_IF_AUDIO_NEXT_WAV=\"${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/p25p1_c4fm_vc_mono.wav\""
         )
         target_link_libraries(
             dsd-neo_test_if_audio_decode
@@ -22636,7 +22639,7 @@ if(DSD_HAS_RADIO)
                 TIMEOUT 120
                 FIXTURES_REQUIRED IQ_WAV_FIXTURES
                 ENVIRONMENT
-                    "DSD_IF_AUDIO_TEST_FIRST=${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/dmr_voice_synth_mono.wav;DSD_IF_AUDIO_TEST_NEXT=${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/p25p1_c4fm_vc_mono.wav;DSD_IF_AUDIO_TEST_CUT_PERMILLE=600;DSD_NEO_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/if_audio_refused_config.ini"
+                    "DSD_IF_AUDIO_TEST_CUT_PERMILLE=600;DSD_NEO_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/if_audio_refused_config.ini"
         )
     endif()
     # The receiver IF audio input on a real sound server (issue #947): a pipe source fed the DMR IF recording at real

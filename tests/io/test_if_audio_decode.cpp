@@ -6,8 +6,8 @@
 /*
  * The receiver IF audio input end to end (issue #947): dsd-neo's own start (options, bootstrap, the engine run) with
  * `-i ifaudio`, over a test double of the platform audio input that plays receiver IF recordings at real time
- * (rtl_if_audio_test_set_ops()). The arguments are dsd-neo's; DSD_IF_AUDIO_TEST_FIRST and DSD_IF_AUDIO_TEST_NEXT name
- * two 48 kHz one-channel IF WAVs (tests/io/iq_wav_fixture_tool.c).
+ * (rtl_if_audio_test_set_ops()). The arguments are dsd-neo's; the build names the two 48 kHz one-channel IF WAVs
+ * (DSD_NEO_TEST_IF_AUDIO_FIRST_WAV, DSD_NEO_TEST_IF_AUDIO_NEXT_WAV, made by tests/io/iq_wav_fixture_tool.c).
  *
  * The double plays the first recording to DSD_IF_AUDIO_TEST_CUT_PERMILLE of its length, mid-call, then reports a loss
  * (dsd_audio_input_loss_count() moves) and holds what is left. The reader reopens the device; the new device delivers
@@ -270,8 +270,8 @@ on_start(dsd_opts* opts, dsd_state* state, void* context) {
 
 int
 main(int argc, char** argv) {
-    g_player.first = read_wav_mono(getenv("DSD_IF_AUDIO_TEST_FIRST"));
-    g_player.next = read_wav_mono(getenv("DSD_IF_AUDIO_TEST_NEXT"));
+    g_player.first = read_wav_mono(DSD_NEO_TEST_IF_AUDIO_FIRST_WAV);
+    g_player.next = read_wav_mono(DSD_NEO_TEST_IF_AUDIO_NEXT_WAV);
     const char* cut_text = getenv("DSD_IF_AUDIO_TEST_CUT_PERMILLE");
     char* cut_end = nullptr;
     const long permille = cut_text ? strtol(cut_text, &cut_end, 10) : 600L;
@@ -280,8 +280,10 @@ main(int argc, char** argv) {
         return 2;
     }
     if (g_player.first.empty() || g_player.next.empty() || permille <= 0 || permille >= 1000) {
-        DSD_FPRINTF(stderr, "IF_AUDIO_TEST: set DSD_IF_AUDIO_TEST_FIRST, DSD_IF_AUDIO_TEST_NEXT (48 kHz one-channel IF "
-                            "WAVs) and DSD_IF_AUDIO_TEST_CUT_PERMILLE (1..999)\n");
+        DSD_FPRINTF(stderr,
+                    "IF_AUDIO_TEST: the IF WAVs %s and %s (48 kHz, one channel) did not read, or "
+                    "DSD_IF_AUDIO_TEST_CUT_PERMILLE is not 1..999\n",
+                    DSD_NEO_TEST_IF_AUDIO_FIRST_WAV, DSD_NEO_TEST_IF_AUDIO_NEXT_WAV);
         return 2;
     }
     g_player.cut = g_player.first.size() * (size_t)permille / 1000U;

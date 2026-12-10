@@ -744,11 +744,15 @@ test_stop_during_final_poll(void) {
 
 /* The stream the decoder asks for (rtl_device_has_stream()): none while the device is down or reopening, nor from a
    stall, until a block of what came after reached the ring. */
+/* The device tests' ring: static, as the stream's own is (rtl_sdr_fm.cpp), since the device keeps its address. One
+   test at a time inits and destroys it. */
+input_ring_state g_device_ring;
+
 void
 test_availability(void) {
     fake_audio fake;
     g_fake = &fake;
-    input_ring_state ring;
+    input_ring_state& ring = g_device_ring;
     expect(input_ring_init(&ring, 1U << 16) == 0, "the ring");
     rtl_if_audio_test_set_ops(&kFakeOps);
     boundary_log log;
@@ -825,7 +829,7 @@ test_soft_stop(void) {
     fake_audio fake;
     fake.endless = true;
     g_fake = &fake;
-    input_ring_state ring;
+    input_ring_state& ring = g_device_ring;
     expect(input_ring_init(&ring, 1U << 20) == 0, "the ring");
     rtl_if_audio_test_set_ops(&kFakeOps);
     boundary_log log;
