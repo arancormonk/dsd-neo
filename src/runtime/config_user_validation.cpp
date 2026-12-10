@@ -12,6 +12,7 @@
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/lrrp_ports.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/core/udp_comp_ports.h>
@@ -1153,19 +1154,31 @@ dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t
    the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, and the filtered NFM default
    at a planned DSP rate of 20 kHz and up) wider than the channel its IF carries at 48 kHz is an error on the width.
    Below a 20 kHz rate, and whatever DSD_NEO_CHANNEL_LPF says (the environment is not read), the open judges it. */
+int
+dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return 0;
+    }
+    const bool am = cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_AM;
+    if (!cfg->has_mode || (!am && cfg->decode_mode != DSDCFG_MODE_ANALOG)) {
+        return 0;
+    }
+    const int configured_hz = cfg->has_analog ? (am ? cfg->analog_am_bandwidth_hz : cfg->analog_nfm_bandwidth_hz) : 0;
+    const uint32_t if_hz = cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+    return dsd_if_audio_band_width_refusal(am ? 1 : 0, configured_hz, validate_configured_width_rate_hz(cfg), if_hz,
+                                           why, why_size)
+               ? 1
+               : 0;
+}
+
 static void
 validate_composed_if_band_width(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
                                 dsdcfg_diagnostics_t* diags) {
-    const bool am = cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_AM;
-    if (!cfg->has_mode || (!am && cfg->decode_mode != DSDCFG_MODE_ANALOG)) {
-        return;
-    }
-    const int configured_hz = cfg->has_analog ? (am ? cfg->analog_am_bandwidth_hz : cfg->analog_nfm_bandwidth_hz) : 0;
     char msg[256];
-    if (!dsd_if_audio_band_width_refusal(am ? 1 : 0, configured_hz, validate_configured_width_rate_hz(cfg),
-                                         cfg->if_settings.if_hz, msg, sizeof msg)) {
+    if (!dsd_user_config_if_band_width_refused(cfg, msg, sizeof msg)) {
         return;
     }
+    const bool am = cfg->decode_mode == DSDCFG_MODE_AM;
     char diag_section[64];
     DSD_SNPRINTF(diag_section, sizeof diag_section, "%s", prefix[0] != '\0' ? section : "analog");
     char key[64];

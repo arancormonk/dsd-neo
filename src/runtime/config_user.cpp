@@ -964,8 +964,9 @@ dsd_user_config_path_names_session_variable(const char* path) {
    [input] (dsd_user_config_if_keys_refused_key()); an IF audio [input]'s if_freq builds a spec
    (dsd_user_config_if_audio_input_spec(), which reads the field bounded) and its if_hz is one the sound card's 48 kHz
    converts (dsd_real_if_check()); and no flagged IF lane or orientation is one no INI text gives
-   (dsd_user_config_if_settings_refused_key()). A save that would write a config the next start refuses, or one that
-   reads as other settings, replaces nothing. */
+   (dsd_user_config_if_settings_refused_key()); and its analog monitor fits the band its IF carries
+   (dsd_user_config_if_band_width_refused(), as --validate-config judges it). A save that would write a config the next
+   start refuses, or one that reads as other settings, replaces nothing. */
 static int
 config_if_values_survive(const char* path, const dsdneoUserConfig* cfg) {
     const char* field = dsd_user_config_if_keys_refused_key(cfg);
@@ -979,6 +980,13 @@ config_if_values_survive(const char* path, const dsdneoUserConfig* cfg) {
             field = "if_freq";
         } else if (dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, if_hz) != DSD_REAL_IF_OK) {
             field = "if_hz";
+        }
+    }
+    if (field == nullptr && config_renders_if_endpoint(cfg)) {
+        char why[256];
+        if (dsd_user_config_if_band_width_refused(cfg, why, sizeof why)) {
+            LOG_WARN("WARNING: Config not saved to %s: %s; the file is left as it was.\n", path, why);
+            return 0;
         }
     }
     if (field == nullptr) {

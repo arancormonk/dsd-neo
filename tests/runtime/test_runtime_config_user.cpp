@@ -2900,6 +2900,67 @@ file_holds(const char* path, const char* want) {
    or whose flagged lane or orientation no INI text gives, replaces nothing; the renderer reads if_freq bounded; and no
    such [input] is retained for a replay's save, nor an IF audio [input] whose if_hz the sound card's 48 kHz cannot
    convert. */
+/* Issue #947: a save refuses an IF audio [input] whose analog monitor is wider than its IF carries, as
+   --validate-config and the start refuse it (a replay over such a config autosaved its NFM width beside the retained
+   input), and leaves the file as it was; a width that fits saves. A 6 kHz IF carries 10 kHz at 48 kHz. */
+static int
+test_if_audio_save_refuses_a_monitor_wider_than_the_if(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr) {
+        return 1;
+    }
+    static const char k_kept[] = "[input]\nsource = \"pulse\"\n";
+
+    static const struct {
+        int width_hz;
+        bool saves;
+    } k_cases[] = {{16000, false}, {8000, true}};
+
+    int rc = 0;
+    for (const auto& c : k_cases) {
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+        cfg->if_settings.if_hz = 6000U;
+        cfg->if_hz_is_set = 1;
+        cfg->has_mode = 1;
+        cfg->decode_mode = DSDCFG_MODE_ANALOG;
+        cfg->has_analog = 1;
+        cfg->analog_nfm_bandwidth_hz = c.width_hz;
+        char why[256];
+        const bool refused = dsd_user_config_if_band_width_refused(cfg, why, sizeof why) != 0;
+        if (refused == c.saves) {
+            DSD_FPRINTF(stderr, "FAIL: IF band width %d Hz: refused %d\n", c.width_hz, refused ? 1 : 0);
+            rc |= 1;
+        }
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(k_kept, path, sizeof path) != 0) {
+            rc = 1;
+            break;
+        }
+        const int save_rc = dsd_user_config_save_atomic(path, cfg);
+        if ((save_rc == 0) != c.saves || (!c.saves && !file_holds(path, k_kept))) {
+            DSD_FPRINTF(stderr, "FAIL: IF band width %d Hz: save rc %d\n", c.width_hz, save_rc);
+            rc |= 1;
+        }
+        (void)remove(path);
+    }
+    /* Another input has no IF band: never refused here. */
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_PULSE;
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_ANALOG;
+    cfg->has_analog = 1;
+    cfg->analog_nfm_bandwidth_hz = 25000;
+    if (dsd_user_config_if_band_width_refused(cfg, nullptr, 0U) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: IF band width judged for a Pulse input\n");
+        rc |= 1;
+    }
+    free(cfg);
+    return rc;
+}
+
 static int
 test_if_audio_values_held_at_the_boundaries(void) {
     dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
@@ -8913,6 +8974,7 @@ main(void) {
     rc |= test_validate_if_audio_input();
     rc |= test_if_audio_retained_merge();
     rc |= test_if_audio_values_held_at_the_boundaries();
+    rc |= test_if_audio_save_refuses_a_monitor_wider_than_the_if();
     rc |= test_if_keys_need_their_source();
     rc |= test_validate_iq_stream_input();
     rc |= test_check_iq_stream_startable();
