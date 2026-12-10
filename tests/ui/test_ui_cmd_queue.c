@@ -1134,7 +1134,9 @@ free_loopback_udp_port(void) {
     return port;
 }
 
-/* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. */
+/* A decoder fixture for one case, on the heap, never static: *@p opts and *@p state zeroed, or both NULL. Its cases run
+   in a radio-off build, and in a radio build with the analog and audio-ensure wraps. */
+#if !defined(USE_RADIO) || (defined(DSD_NEO_TEST_ANALOG_WRAP) && defined(DSD_NEO_TEST_AUDIO_ENSURE_WRAP))
 static inline int
 heap_fixture_new(dsd_opts** opts, dsd_state** state) {
     *opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -1155,6 +1157,7 @@ heap_fixture_free(dsd_opts* opts, dsd_state* state) {
     free(opts);
     free(state);
 }
+#endif
 
 static void
 init_test_context(dsd_opts* opts, dsd_state* state) {
