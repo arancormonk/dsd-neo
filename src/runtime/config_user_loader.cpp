@@ -610,29 +610,37 @@ apply_input_iq_stream_keys(dsdneoUserConfig* cfg, const char* key_lc, const char
 
 /* The [input] section being read (issue #947): the source it names and the first IF key it names, settled when the
    section ends (input_scope_end()). A file's [input] ends at the next section header or the end of the file; a
-   profile's input.* keys end with the profile pass. The loader in progress on this thread points t_input_scope at its
-   own; none outside a load. */
+   profile's input.* keys end with the profile pass. The loader in progress on this thread holds its scope in
+   t_input_scope (t_input_scope_active); none outside a load. */
 namespace {
 struct input_scope {
     bool open = false;
-    int source = -1; /* a dsdneoUserInputSource the section named, -1 for none */
-    const char* if_key = nullptr;
+    int source = -1;              /* a dsdneoUserInputSource the section named, -1 for none */
+    const char* if_key = nullptr; /* one of input_scope_note()'s static key names */
 };
 
-thread_local input_scope* t_input_scope = nullptr;
+thread_local bool t_input_scope_active = false;
+thread_local input_scope t_input_scope;
 
-/* Points t_input_scope at a loader's scope for its lifetime, putting back the one before. */
+/* Gives a loader a fresh t_input_scope for its lifetime, putting back the one before (a load inside a load). */
 class input_scope_guard {
   public:
-    explicit input_scope_guard(input_scope* scope) : previous_(t_input_scope) { t_input_scope = scope; }
+    input_scope_guard() : previous_active_(t_input_scope_active), previous_(t_input_scope) {
+        t_input_scope_active = true;
+        t_input_scope = input_scope{};
+    }
 
-    ~input_scope_guard() { t_input_scope = previous_; }
+    ~input_scope_guard() {
+        t_input_scope_active = previous_active_;
+        t_input_scope = previous_;
+    }
 
     input_scope_guard(const input_scope_guard&) = delete;
     input_scope_guard& operator=(const input_scope_guard&) = delete;
 
   private:
-    input_scope* previous_;
+    bool previous_active_;
+    input_scope previous_;
 };
 } // namespace
 
@@ -648,13 +656,13 @@ input_scope_note(dsdneoUserConfig* cfg, const char* key_lc, const char* val) {
             if_key = key;
         }
     }
-    input_scope* scope = t_input_scope;
-    if (scope == nullptr) {
+    if (!t_input_scope_active) {
         if (if_key != nullptr && cfg->if_key_named[0] == '\0') {
             DSD_SNPRINTF(cfg->if_key_named, sizeof cfg->if_key_named, "%s", if_key);
         }
         return;
     }
+    input_scope* scope = &t_input_scope;
     scope->open = true;
     dsdneoUserInputSource source = DSDCFG_INPUT_UNSET;
     if (strcmp(key_lc, "source") == 0 && parse_input_source_value(val, &source) == 0) {
@@ -670,7 +678,8 @@ input_scope_note(dsdneoUserConfig* cfg, const char* key_lc, const char* val) {
    config (if_key_refused, the first such key kept); a section that names another source drops the IF keys an earlier
    one left, as it replaces that input. */
 static void
-input_scope_end(dsdneoUserConfig* cfg, input_scope* scope) {
+input_scope_end(dsdneoUserConfig* cfg) {
+    input_scope* scope = &t_input_scope;
     if (!scope->open) {
         return;
     }
@@ -1505,8 +1514,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
         return -1;
     }
     trunk_scan_lists_begin_layer(cfg);
-    input_scope scope;
-    const input_scope_guard scope_guard(&scope);
+    const input_scope_guard scope_guard;
 
     char line[8192];
     char current_section[64];
@@ -1528,7 +1536,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
 
         int section_result = parse_section_header_line(line, current_section, sizeof current_section);
         if (section_result > 0) {
-            input_scope_end(cfg, &scope);
+            input_scope_end(cfg);
             note_section_present(cfg, current_section);
             continue;
         }
@@ -1561,7 +1569,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
         }
         apply_section_key(cfg, current_section, key_lc, val, USER_CFG_PARSE_MODE_BASE);
     }
-    input_scope_end(cfg, &scope);
+    input_scope_end(cfg);
     return got < 0 ? DSD_USER_CONFIG_READ_ERROR : 0;
 }
 
@@ -2018,8 +2026,7 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
 
     /* Includes are already processed by dsd_user_config_load_profile() before
      * calling this function. This function only extracts profile overlay keys. */
-    input_scope scope; /* the profile's input.* keys, one section */
-    const input_scope_guard scope_guard(&scope);
+    const input_scope_guard scope_guard; /* the profile's input.* keys, one section */
 
     char line[8192];
     char current_section[64];
@@ -2072,7 +2079,7 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     if (got < 0) {
         return DSD_USER_CONFIG_READ_ERROR;
     }
-    input_scope_end(cfg, &scope);
+    input_scope_end(cfg);
 
     /* If a profile was requested but not found, return error */
     if (profile_missing(profile_name, profile_found)) {
