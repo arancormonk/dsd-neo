@@ -921,6 +921,11 @@ config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
 }
 
 int
+dsd_user_config_path_names_session_variable(const char* path) {
+    return dsd_config_path_names_variable(path, "DSD_NEO_");
+}
+
+int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;

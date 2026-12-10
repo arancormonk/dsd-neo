@@ -847,6 +847,14 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 int dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg);
 
 /**
+ * @brief Whether @p path names a DSD_NEO_ variable (`$DSD_NEO_...` or `${DSD_NEO_...}`, any case).
+ *
+ * The session sets some of those from its own settings, so such a path may name another file at exit than at the
+ * start: the config autosave writes through none (issue #947).
+ */
+int dsd_user_config_path_names_session_variable(const char* path);
+
+/**
  * @brief Reset @p cfg to the state the INI loader starts every file from.
  *
  * Not all-zero: some keys default to on (group/private/encrypted call tuning,
@@ -1138,6 +1146,12 @@ void dsd_user_config_render_template(FILE* stream);
  * @return 0 on success; -1 on truncation or error.
  */
 int dsd_config_expand_path(const char* input, char* output, size_t output_size);
+
+/**
+ * @brief Whether @p input names, as dsd_config_expand_path() reads it, a variable whose name starts with @p prefix
+ * (compared without case).
+ */
+int dsd_config_path_names_variable(const char* input, const char* prefix);
 
 /**
  * @brief Load a user config with optional profile overlay.

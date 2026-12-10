@@ -23,6 +23,7 @@
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
+#include "test_env.h"
 #include "test_support.h"
 
 #if defined(__GNUC__) && !defined(__cplusplus)
@@ -231,6 +232,65 @@ cleanup_autosaves_scanner(int how, int* out_scanner) {
     return load_rc != 0;
 }
 
+/* Issue #947: the exit autosave writes through no path naming a DSD_NEO_ variable, however it was set (here as a live
+   load or Save As sets it): the session's settings may have changed the variable to name another file. A path naming
+   none is written. Returns 1 when the file the path names now was written. */
+static int
+cleanup_autosave_through(const char* name, int* wrote) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    *wrote = -1;
+    if (init_test_runtime(&opts, &state) != 0) {
+        return 1;
+    }
+    char dir[DSD_TEST_PATH_MAX];
+    char given[DSD_TEST_PATH_MAX];
+    char written[DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_cleanup_autosave_var") == NULL
+        || dsd_test_path_join(given, sizeof given, dir, name) != 0
+        || dsd_test_path_join(written, sizeof written, dir, "profile.ini") != 0) {
+        free_runtime_quietly(opts, state);
+        return 1;
+    }
+    opts->audio_out_type = 9;
+    state->config_autosave_enabled = 1;
+    DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", given);
+    dsd_engine_cleanup(opts, state);
+    static dsdneoUserConfig cfg;
+    *wrote = dsd_user_config_load(written, &cfg) == 0;
+    const char* files[] = {"profile.ini", NULL};
+    (void)dsd_test_remove_temp_dir(dir, files);
+    free_runtime_quietly(opts, state);
+    return 0;
+}
+
+static int
+test_cleanup_no_autosave_through_a_session_variable(void) {
+    /* With DSD_NEO_TEST_UNSET_SUFFIX unset, each name expands to profile.ini. */
+    (void)dsd_test_unsetenv("DSD_NEO_TEST_UNSET_SUFFIX");
+
+    static const struct {
+        const char* name;
+        int want_written;
+    } k_cases[] = {
+        {"profile$DSD_NEO_TEST_UNSET_SUFFIX.ini", 0},
+        {"profile${DSD_NEO_TEST_UNSET_SUFFIX}.ini", 0},
+        {"profile.ini", 1},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        int wrote = -1;
+        rc |= cleanup_autosave_through(k_cases[i].name, &wrote);
+        if (wrote != k_cases[i].want_written) {
+            DSD_FPRINTF(stderr, "exit autosave through %s: wrote %d, want %d\n", k_cases[i].name, wrote,
+                        k_cases[i].want_written);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
 static int
 test_cleanup_autosaves_a_paused_scan(void) {
     static const char* const k_tags[] = {
@@ -430,6 +490,7 @@ main(void) {
 
     // Test 6: the exit autosave right after a -Y pause (issue #671, D7).
     rc |= test_cleanup_autosaves_a_paused_scan();
+    rc |= test_cleanup_no_autosave_through_a_session_variable();
 
     // Test 7: the exit autosave of an I/Q replay session keeps the loaded config's [input] (issue #743, B1).
     rc |= test_cleanup_autosaves_a_replay_with_the_loaded_input();

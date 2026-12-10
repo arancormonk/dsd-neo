@@ -2615,6 +2615,194 @@ test_bootstrap_config_chain_loads_and_saves_one_file(void) {
     return bootstrap_config_chain_case(0) | bootstrap_config_chain_case(1);
 }
 
+/* Issue #947: --validate-config checks the files a start would load. `$A` naming a file in a directory literally named
+   `$B` (B unset) is that file once expanded, and its include beside it is `$B/sub.ini` as resolved; validating either
+   name expanded `$B` again and found no file. */
+static int
+test_bootstrap_validate_config_expands_the_path_once(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_validate_once") != 0) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "validate once fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_unsetenv("DSD_TEST_VALIDATE_B");
+    (void)dsd_test_setenv("DSD_TEST_VALIDATE_A", "$DSD_TEST_VALIDATE_B/ok.ini", 1);
+    int test_rc = dsd_mkdir("$DSD_TEST_VALIDATE_B", 0700) != 0;
+    /* Its include, beside it, is resolved against that directory: opened as resolved, as the loader opens it. */
+    FILE* f = dsd_fopen_private("$DSD_TEST_VALIDATE_B/ok.ini", "wb");
+    test_rc |= (f == NULL || fputs("version = 1\ninclude = \"sub.ini\"\n", f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+    f = dsd_fopen_private("$DSD_TEST_VALIDATE_B/sub.ini", "wb");
+    test_rc |= (f == NULL || fputs("version = 1\n", f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--validate-config";
+    char arg2[] = "$DSD_TEST_VALIDATE_A";
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc == DSD_BOOTSTRAP_CONTINUE || exit_rc != 0) {
+        DSD_FPRINTF(stderr, "validate once: rc=%d exit_rc=%d (want an exit with 0)\n", rc, exit_rc);
+        test_rc = 1;
+    }
+    (void)remove("$DSD_TEST_VALIDATE_B/ok.ini");
+    (void)remove("$DSD_TEST_VALIDATE_B/sub.ini");
+    (void)dsd_test_rmdir("$DSD_TEST_VALIDATE_B");
+    (void)dsd_test_unsetenv("DSD_TEST_VALIDATE_A");
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+/* Issue #947: a config path naming a DSD_NEO_ variable, as the expander reads names, gets no autosave (the session's
+   settings may set the variable, and the exit would write another file than the one loaded), but stays the session's
+   config for an explicit save; a path naming another variable keeps its autosave. */
+static int
+bootstrap_autosave_for_named_path(const char* given, int* enabled) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_autosave_var") != 0) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "autosave var fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char arg2[256];
+    DSD_SNPRINTF(arg2, sizeof arg2, "%s", given);
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int test_rc = 0;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "autosave var %s: rc=%d exit_rc=%d\n", given, rc, exit_rc);
+        test_rc = 1;
+    }
+    *enabled = state->config_autosave_enabled;
+    if (strcmp(state->config_autosave_path, given) != 0) {
+        DSD_FPRINTF(stderr, "autosave var %s: the session's config path is '%s'\n", given, state->config_autosave_path);
+        test_rc = 1;
+    }
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+static int
+test_bootstrap_no_autosave_through_a_session_variable(void) {
+    static const struct {
+        const char* path;
+        int want_enabled;
+    } k_cases[] = {
+        {"profile$DSD_NEO_TEST_AUTOSAVE_SUFFIX.ini", 0},
+        {"profile${DSD_NEO_TEST_AUTOSAVE_SUFFIX}.ini", 0},
+        {"profile$dsd_neo_test_autosave_suffix.ini", 0},
+        {"profile$DSD_TEST_AUTOSAVE_SUFFIX.ini", 1},
+        {"profile.ini", 1},
+        /* No closing brace: the expander reads `$` as itself. A braced name is one name, `$` and all. */
+        {"profile${DSD_NEO_TEST_AUTOSAVE_SUFFIX.ini", 1},
+        {"profile${DSD_TEST_OTHER$DSD_NEO_TEST_AUTOSAVE_SUFFIX}.ini", 1},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        int enabled = -1;
+        rc |= bootstrap_autosave_for_named_path(k_cases[i].path, &enabled);
+        if (enabled != k_cases[i].want_enabled) {
+            DSD_FPRINTF(stderr, "autosave for --config %s: %d, want %d\n", k_cases[i].path, enabled,
+                        k_cases[i].want_enabled);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #947: the exit autosave keeps an explicit config path as given, so one too long to keep whole (whatever it
+   expands to) is refused at the start rather than autosaved through a cut name. */
+static int
+test_bootstrap_rejects_a_config_path_the_autosave_cannot_keep(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "out of memory\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_unsetenv("DSD_TEST_LONG_UNSET");
+    /* At least sizeof config_autosave_path characters of unset references, expanding to nothing, then a short name. */
+    static char long_path[sizeof(((dsd_state*)0)->config_autosave_path) + 64];
+    static const char k_ref[] = "${DSD_TEST_LONG_UNSET}";
+    size_t used = 0;
+    while (used < sizeof(((dsd_state*)0)->config_autosave_path)) {
+        DSD_MEMCPY(long_path + used, k_ref, sizeof k_ref - 1U);
+        used += sizeof k_ref - 1U;
+    }
+    DSD_SNPRINTF(long_path + used, sizeof long_path - used, "%s", "p.ini");
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char* argv[] = {arg0, arg1, long_path, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int test_rc = 0;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "config path the autosave cannot keep: rc=%d exit_rc=%d autosave=%d\n", rc, exit_rc,
+                    state->config_autosave_enabled);
+        test_rc = 1;
+    }
+    freeState(state);
+
+    /* The same path as DSD_NEO_CONFIG, whose runtime config copy is cut to fit: refused by the value as set. */
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    DSD_MEMSET(state, 0, sizeof *state);
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_setenv("DSD_NEO_CONFIG", long_path, 1);
+    char* argv_env[] = {arg0, NULL};
+    exit_rc = -1;
+    const int env_rc = dsd_runtime_bootstrap(1, argv_env, opts, state, &argc_effective, &exit_rc);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    if (env_rc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "DSD_NEO_CONFIG the autosave cannot keep: rc=%d exit_rc=%d autosave=%d\n", env_rc, exit_rc,
+                    state->config_autosave_enabled);
+        test_rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
 static int
 test_bootstrap_rejects_too_long_explicit_config_path(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -15830,6 +16018,9 @@ main(void) {
     rc |= test_bootstrap_missing_explicit_config_keeps_autosave_path();
     rc |= test_bootstrap_unloadable_config_turns_autosave_off();
     rc |= test_bootstrap_config_chain_loads_and_saves_one_file();
+    rc |= test_bootstrap_validate_config_expands_the_path_once();
+    rc |= test_bootstrap_no_autosave_through_a_session_variable();
+    rc |= test_bootstrap_rejects_a_config_path_the_autosave_cannot_keep();
     rc |= test_bootstrap_rejects_too_long_explicit_config_path();
     rc |= test_bootstrap_guard_rejects_invalid_arguments();
     rc |= test_bootstrap_validate_config_accepts_external_path();

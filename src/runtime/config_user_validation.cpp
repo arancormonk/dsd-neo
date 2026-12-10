@@ -1220,8 +1220,9 @@ set_new_diagnostic_sources(dsdcfg_diagnostics_t* diags, int first_index, const c
 static int
 validate_included_config_path(const char* path, int directive_line, int depth, const char** include_stack,
                               int include_stack_size, dsdcfg_diagnostics_t* diags) {
+    /* @p path is resolved already (dsd_path_resolve_relative_to_file()): opened as named, as the loader opens it. */
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         char msg[256];
         DSD_SNPRINTF(msg, sizeof msg, "Cannot open included config '%s': %s", path, strerror(errno));

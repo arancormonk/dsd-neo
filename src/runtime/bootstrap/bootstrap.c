@@ -101,9 +101,23 @@ bootstrap_disable_autosave(dsd_state* state) {
 
 static void
 bootstrap_enable_autosave_for_path(dsd_state* state, const char* cfg_path) {
-    state->config_autosave_enabled = 1;
+    if (strlen(cfg_path) >= sizeof state->config_autosave_path) {
+        /* Not held whole (an explicit path this long is refused before): no autosave through a cut name. */
+        LOG_WARN("WARNING: Config autosave is off: the config path is too long to keep.\n");
+        bootstrap_disable_autosave(state);
+        return;
+    }
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", cfg_path);
-    state->config_autosave_path[sizeof state->config_autosave_path - 1] = '\0';
+    /* No autosave through a path naming a variable the session itself sets (issue #947): at exit it may name another
+       file than the one loaded. The path stays the session's config, which an explicit save writes. */
+    if (dsd_user_config_path_names_session_variable(cfg_path)) {
+        LOG_WARN("WARNING: Config autosave is off: %s names a DSD_NEO_ variable, which the session's settings may "
+                 "change.\n",
+                 cfg_path);
+        state->config_autosave_enabled = 0;
+        return;
+    }
+    state->config_autosave_enabled = 1;
 }
 
 static int
@@ -228,6 +242,20 @@ bootstrap_explicit_config_path_for_load(const bootstrap_cli_args* args, const ch
     return NULL;
 }
 
+/* The autosave keeps an explicit config path as given, so it must fit whole: DSD_NEO_CONFIG's value as set, before the
+   runtime config's copy of it was cut to its field. */
+static int
+bootstrap_explicit_config_path_fits(const dsd_state* state, const char* cfg_path, const char* config_env,
+                                    int* out_exit_rc) {
+    const size_t cap = sizeof state->config_autosave_path;
+    if (strlen(cfg_path) < cap && (cfg_path != config_env || dsd_env_copy("DSD_NEO_CONFIG", NULL, 0) <= cap)) {
+        return 1;
+    }
+    LOG_ERROR("Config path is too long (at most %zu bytes)\n", cap - 1U);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
 static int
 bootstrap_load_user_config_from_path(const bootstrap_cli_args* args, const char* cfg_path, dsdneoUserConfig* user_cfg) {
     if (args->profile_cli && *args->profile_cli) {
@@ -319,6 +347,9 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
     if (explicit_cfg_path) {
         if (!bootstrap_expand_user_config_path(explicit_cfg_path, resolved_cfg_path, sizeof resolved_cfg_path,
                                                out_exit_rc)) {
+            return DSD_BOOTSTRAP_ERROR;
+        }
+        if (!bootstrap_explicit_config_path_fits(state, explicit_cfg_path, config_env, out_exit_rc)) {
             return DSD_BOOTSTRAP_ERROR;
         }
         /* The loader and the exit autosave each expand the path as given once, as this did (the file the log names):
@@ -585,7 +616,8 @@ bootstrap_handle_validate_config(const bootstrap_cli_args* args, const char* con
         }
         vpath = resolved_vpath;
         fclose(validate_stream);
-        rc = dsd_user_config_validate(vpath, &diags);
+        /* The path as given: the validation expands it once, as the loader does, to the file just opened. */
+        rc = dsd_user_config_validate(explicit_vpath, &diags);
     } else {
         const char* default_vpath = dsd_user_config_default_path();
         if (!default_vpath || !*default_vpath) {

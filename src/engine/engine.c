@@ -379,6 +379,14 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state) {
             return;
         }
     }
+    /* A path naming a DSD_NEO_ variable, however it was set (the start, a live load, Save As, the API, the default):
+       the session's settings may have changed it to name another file (issue #947). */
+    if (dsd_user_config_path_names_session_variable(path)) {
+        LOG_WARN("WARNING: Configuration not autosaved: %s names a DSD_NEO_ variable, which the session's settings "
+                 "may change.\n",
+                 path);
+        return;
+    }
 
     dsdneoUserConfig cfg;
     dsd_snapshot_opts_to_user_config(opts, state, &cfg);

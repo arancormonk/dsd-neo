@@ -108,6 +108,13 @@ Configuration values of type `PATH` support shell-like expansion:
 - Missing variables expand to empty string (no error).
 - A config file's path (and an include's) is expanded once: a variable whose value holds `$NAME` or `~` names a file
   with that text in its name, so the file a start loads, or finds missing, is the file its exit autosave writes.
+  `--validate-config` checks the same files.
+- A config path that names a `DSD_NEO_*` variable (`$DSD_NEO_...` or `${DSD_NEO_...}`) gets no autosave, with a
+  warning: dsd-neo sets some of those variables from the config itself, so at exit the path could name another file
+  than the one loaded. It is still the session's config, which an explicit save writes. The same holds for
+  `--validate-config` with such a path: it may check the file the path names once the config has set the variable.
+- An explicit config path (`--config` or `DSD_NEO_CONFIG`) is kept as given for the autosave, so one longer than 1023
+  bytes is refused at the start.
 
 Path expansion is applied to:
 - Explicit config paths passed through `--config`, a single positional
