@@ -11940,6 +11940,14 @@ cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t 
  * (dsd_config_load_guard_held()); while autosave is on, the log and the status line say so, after the refusal's own
  * reason when the command gave one.
  */
+/* Before any command runs: nothing applied yet (g_cfg_apply_applied). Returns the status line's count, which
+   cfg_finish_config_command() compares. */
+static uint32_t
+cfg_begin_config_command(const dsd_state* state) {
+    g_cfg_apply_applied = 0;
+    return state ? state->ui_msg_seq : 0U;
+}
+
 static void
 cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, int result, uint32_t msg_seq_before) {
     if (!state || !c || c->id != DSD_APP_CMD_CONFIG_APPLY) {
@@ -12940,6 +12948,20 @@ ui_settle_refused_row_edit(dsd_opts* opts, dsd_state* state, const svc_monitor_r
  * is neither taken nor refused: what replaced it decides the front end, nothing is reconciled, and a switch armed
  * before it stays armed for the next monitor request to settle, as for a scan leave left to later (issue #578).
  */
+/* A refused receive request put settings back (ui_settle_receive_requests()): they run their squelch, the analog default
+   where it belongs (issue #899), before the frontends see them. One a config apply made leaves the session off the file
+   it loaded, which the exit autosave would otherwise write over (issue #1024): autosave off for the session, said in
+   the log, the status line keeping the refusal's own reason whole. */
+static void
+ui_publish_put_back_settings(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
+    if (refusal->from_config) {
+        cfg_turn_autosave_off(state, "the receiver refused what it set, which was put back", 0);
+    }
+    ui_sync_analog_default_squelch(opts, state);
+    dsd_telemetry_publish_opts_snapshot(opts);
+    dsd_telemetry_publish_snapshot(state);
+}
+
 static void
 ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
@@ -12985,18 +13007,8 @@ ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
             changed = 1;
         }
     }
-    if (changed && refusal.from_config) {
-        /* What a config set is put back: the session no longer runs the file it loaded, which the exit autosave would
-           otherwise write over (issue #1024). The status line keeps the refusal's own reason whole; the log says
-           autosave is off. */
-        cfg_turn_autosave_off(state, "the receiver refused what it set, which was put back", 0);
-    }
     if (changed) {
-        /* The settings put back run their squelch, the analog default where it belongs (issue #899), before the
-           frontends see them. */
-        ui_sync_analog_default_squelch(opts, state);
-        dsd_telemetry_publish_opts_snapshot(opts);
-        dsd_telemetry_publish_snapshot(state);
+        ui_publish_put_back_settings(opts, state, &refusal);
     }
 }
 
@@ -13502,8 +13514,7 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID};
-        const uint32_t msg_seq_before = state ? state->ui_msg_seq : 0U;
-        g_cfg_apply_applied = 0;
+        const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
         const int result = apply_cmd(opts, state, &cmd, &codes);

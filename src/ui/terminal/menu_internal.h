@@ -18,6 +18,7 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 #include "dsd-neo/ui/menu_core.h"
+#include "dsd-neo/ui/ui_prims.h"
 
 // Shared UI context passed to callbacks (full definition; forward-declared in menu_defs.h): the current frame's
 // published snapshot pair, read-only (issue #672, B9). menu_core.c keeps one, updated at every entry point, so a

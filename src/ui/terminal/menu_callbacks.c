@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/ui/menu_core.h"
 #include "menu_actions.h"
 #include "menu_env.h"

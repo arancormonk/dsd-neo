@@ -25,9 +25,10 @@
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include "commands_internal.h"
+#include "dsd-neo/core/opts_fwd.h"
+#include "dsd-neo/core/state_fwd.h"
 #include "test_support.h"
 
 /* A config that applies, and one the decoder refuses beside the running map (chan_csv with an enabled trunk scan). */
