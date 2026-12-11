@@ -1204,11 +1204,19 @@ int dsd_user_config_check_trunk_scan_startable(const dsdneoUserConfig* cfg, cons
                                                size_t why_size);
 
 /**
- * @brief The first key an I/Q stream [input] cannot start beside that @p cfg turns on (issue #743, D8).
+ * @brief The fixed live stream @p cfg's [input] names (dsd_fixed_stream_kind, <dsd-neo/core/opts.h>), as
+ * dsd_opts_audio_in_dev_fixed_stream_kind() reads a device string: DSD_FIXED_STREAM_IQ for an iqtcp or iqudp source,
+ * DSD_FIXED_STREAM_NONE for any other source, a config with no [input], and NULL.
+ */
+int dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg);
+
+/**
+ * @brief The first key a fixed live stream [input] cannot start beside that @p cfg turns on (issues #743 D8, #947).
  *
  * The same rules as dsd_user_config_check_trunk_scan_startable() and dsd_user_config_turn_off_beside_iq_stream():
- * with @p cfg's [input] a raw I/Q stream (iqtcp or iqudp), `trunking.enabled`, else `trunking.scanner` (trunking off),
- * else `trunk_scan.enabled`. Startup names it in its refusal.
+ * with @p cfg's [input] a fixed live stream (dsd_user_config_fixed_stream_kind(): a raw I/Q stream, iqtcp or iqudp),
+ * `trunking.enabled`, else `trunking.scanner` (trunking off), else `trunk_scan.enabled`. Startup names it in its
+ * refusal.
  *
  * @param section [out] The rule's section, such as "trunking" (may be NULL).
  * @param key [out] The rule's key, such as "enabled" (may be NULL).
@@ -1217,9 +1225,10 @@ int dsd_user_config_check_trunk_scan_startable(const dsdneoUserConfig* cfg, cons
 int dsd_user_config_iq_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key);
 
 /**
- * @brief Turn off in a config each key an I/Q stream [input] cannot start beside (issue #743, D8).
+ * @brief Turn off in a config each key a fixed live stream [input] cannot start beside (issues #743 D8, #947).
  *
- * When @p cfg's [input] is a raw I/Q stream (iqtcp or iqudp), every key the stream's next-start rule refuses
+ * When @p cfg's [input] is a fixed live stream (dsd_user_config_fixed_stream_kind(): a raw I/Q stream, iqtcp or
+ * iqudp), every key the stream's next-start rule refuses
  * (dsd_user_config_check_trunk_scan_startable(): trunking, the -Y scanner, a trunk scan) is set to off, so the config
  * passes that rule. Driven by the same rules. Any other [input] is left as it is. A session snapshot
  * (dsd_snapshot_opts_to_user_config()) ends with it: a replay session that runs trunking or a scan beside the stream

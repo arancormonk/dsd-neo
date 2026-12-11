@@ -6652,10 +6652,9 @@ trunk_scan_init_validate(const dsd_opts* opts, const dsd_state* state, char* err
         scan_set_error(err, err_sz, "--trunk-scan cannot use IQ replay input because replay cannot retune");
         return -1;
     }
-    if (dsd_opts_input_is_iq_stream(opts)) {
-        scan_set_error(err, err_sz,
-                       "--trunk-scan cannot use an I/Q stream input: it decodes only the channel the sending program "
-                       "streams");
+    if (dsd_opts_input_is_fixed_stream(opts)) {
+        const dsd_fixed_stream_words* words = dsd_opts_fixed_stream_words(opts);
+        scan_set_error(err, err_sz, "--trunk-scan cannot use %s: it decodes only %s", words->a_input, words->channel);
         return -1;
     }
     if (!trunk_scan_has_tuning_backend(opts, state)) {

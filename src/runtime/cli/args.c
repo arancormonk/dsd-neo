@@ -973,7 +973,7 @@ cli_parse_squelch_analog_default_option(const char* in, dsd_opts* opts, int* out
 /* The bit of dsd_parse_args()' analog_cli_seen set once a tone switch was given; the bits below it are the analog width
    options, 1 << dsd_analog_demod. The CLI_SCAN_* bits above it mark the scan options argv set, as opposed to the config
    file, and pick the name a "no effect" warning uses. The bits from CLI_TRUNK_SCAN_SEEN up mark the tuning options argv
-   set beyond what the options say, which an I/Q stream input refuses (cli_refuse_tuning_on_iq_stream()). */
+   set beyond what the options say, which a fixed live stream input refuses (cli_refuse_tuning_on_fixed_stream()). */
 enum {
     CLI_TONE_FILTER_SEEN = 1 << 8,
     CLI_SCAN_VOICE_ONLY_SEEN = 1 << 9,
@@ -1059,7 +1059,7 @@ cli_warn_analog_width_without_radio(const dsd_opts* opts, int kind, const char* 
     const char* dev = opts->audio_in_dev;
     if (opts->iq_replay_requested || dsd_opts_audio_in_dev_is_rtl_spec(dev) || dsd_opts_audio_in_dev_is_rtltcp_spec(dev)
         || dsd_opts_audio_in_dev_is_soapy_spec(dev) || dsd_opts_audio_in_dev_is_airspy_spec(dev)
-        || dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
+        || dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_fixed_stream_spec(dev)) {
         return;
     }
     if (kind == DSD_ANALOG_DEMOD_AM && opts->use_rigctl == 1) {
@@ -1182,10 +1182,10 @@ cli_read_iq_stream_spec(dsd_opts* opts, int* out_exit_rc) {
 #endif
 }
 
-/* The first tuning option argv gave that an I/Q stream refuses, or NULL; @p seen is dsd_parse_args()' analog_cli_seen.
-   -T and -Y each set trunk_cli_seen and clear the other, so the one in force is the one given last. */
+/* The first tuning option argv gave that a fixed live stream refuses, or NULL; @p seen is dsd_parse_args()'
+   analog_cli_seen. -T and -Y each set trunk_cli_seen and clear the other, so the one in force is the one given last. */
 static const char*
-cli_iq_stream_refused_flag(const dsd_opts* opts, int seen) {
+cli_fixed_stream_refused_flag(const dsd_opts* opts, int seen) {
     if (opts->trunk_cli_seen && opts->trunk_enable == 1) {
         return "-T";
     }
@@ -1210,30 +1210,32 @@ cli_iq_stream_refused_flag(const dsd_opts* opts, int seen) {
     return NULL;
 }
 
-/* An I/Q stream input (issue #743) decodes the one channel its sending program streams: the command line's tuning,
-   trunking and scanning options are refused naming the flag, its tuner options as tuner controls the sending program
-   has, before anything opens, and so is --iq-capture (a stream is recorded where it is sent; D5). A config's trunking
-   or scanning is refused at startup too (dsd_runtime_bootstrap()). */
+/* A fixed live stream input (an I/Q stream, issue #743) decodes the one channel a device outside DSD-neo picks: the
+   command line's tuning, trunking and scanning options are refused naming the flag, its tuner options as tuner
+   controls that device has, before anything opens, and so is --iq-capture (a stream is recorded where it is sent; D5).
+   A config's trunking or scanning is refused at startup too (dsd_runtime_bootstrap()). */
 static int
-cli_refuse_tuning_on_iq_stream(const dsd_opts* opts, int seen, int parse_rc, int* out_exit_rc) {
-    if (parse_rc != DSD_PARSE_CONTINUE || !dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev)) {
+cli_refuse_tuning_on_fixed_stream(const dsd_opts* opts, int seen, int parse_rc, int* out_exit_rc) {
+    if (parse_rc != DSD_PARSE_CONTINUE || !dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev)) {
         return parse_rc;
     }
-    const char* flag = cli_iq_stream_refused_flag(opts, seen);
+    const dsd_fixed_stream_words* words =
+        dsd_fixed_stream_words_of(dsd_opts_audio_in_dev_fixed_stream_kind(opts->audio_in_dev));
+    const char* flag = cli_fixed_stream_refused_flag(opts, seen);
     if (flag && (strcmp(flag, "--auto-ppm") == 0 || strcmp(flag, "--rtltcp-autotune") == 0)) {
         /* A tuner setting, not a retune: the stream has no tuner here to set. */
-        LOG_ERROR("%s: an I/Q stream has no tuner controls; adjust the radio in the sending program.\n", flag);
+        LOG_ERROR("%s: %s has no tuner controls; %s.\n", flag, words->a_name, words->tuner_advice);
         cli_set_exit_rc(out_exit_rc, 1);
         return DSD_PARSE_ERROR;
     }
     if (flag) {
-        LOG_ERROR("%s: an I/Q stream cannot retune; it decodes only the channel the sending program streams.\n", flag);
+        LOG_ERROR("%s: %s cannot retune; it decodes only %s.\n", flag, words->a_name, words->channel);
         cli_set_exit_rc(out_exit_rc, 1);
         return DSD_PARSE_ERROR;
     }
     if (opts->iq_capture_requested) {
-        LOG_ERROR("--iq-capture: an I/Q stream cannot be recorded here; record it in the sending program instead (an "
-                  "SDR++ baseband WAV plays back with --iq-replay).\n");
+        LOG_ERROR("--iq-capture: %s cannot be recorded here; %s (%s).\n", words->a_name, words->record_advice,
+                  words->record_hint);
         cli_set_exit_rc(out_exit_rc, 1);
         return DSD_PARSE_ERROR;
     }
@@ -3468,10 +3470,10 @@ dsd_warn_ineffective_scan_opts(const dsd_opts* opts, unsigned int seen) {
 
 /* What runs once every option has been read, whatever order they came in. @p analog_cli_seen has bit
    1 << dsd_analog_demod set for each analog width option given (and CLI_TONE_FILTER_SEEN for a tone switch,
-   CLI_SCAN_*_SEEN for each scan option, and the tuning options' bits an I/Q stream refuses). */
+   CLI_SCAN_*_SEEN for each scan option, and the tuning options' bits a fixed live stream refuses). */
 static int
 cli_finish_parse(dsd_opts* opts, const dsd_state* state, int parse_rc, int analog_cli_seen, int* out_exit_rc) {
-    parse_rc = cli_refuse_tuning_on_iq_stream(opts, analog_cli_seen, parse_rc, out_exit_rc);
+    parse_rc = cli_refuse_tuning_on_fixed_stream(opts, analog_cli_seen, parse_rc, out_exit_rc);
     parse_rc = cli_finish_airspy_input(opts, parse_rc, out_exit_rc);
     if (parse_rc == DSD_PARSE_CONTINUE && (analog_cli_seen & (1 << DSD_ANALOG_DEMOD_FM))) {
         cli_warn_analog_width_without_radio(opts, DSD_ANALOG_DEMOD_FM, "--nfm-bandwidth-hz");

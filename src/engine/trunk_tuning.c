@@ -1128,10 +1128,13 @@ engine_fixed_tuning_refusal(const dsd_opts* opts) {
     uint64_t last_ms = dsd_atomic_u64_load_relaxed(&s_fixed_tuning_notice_ms);
     if ((last_ms == 0U || now_ms - last_ms >= 1000U)
         && dsd_atomic_u64_compare_exchange_relaxed(&s_fixed_tuning_notice_ms, &last_ms, now_ms)) {
-        DSD_FPRINTF(stderr, "%s",
-                    dsd_opts_input_is_iq_replay(opts)
-                        ? "NOTICE: Retune ignored during IQ replay.\n"
-                        : "NOTICE: Retune ignored on the I/Q stream: the sending program picks the channel.\n");
+        if (dsd_opts_input_is_iq_replay(opts)) {
+            DSD_FPRINTF(stderr, "%s", "NOTICE: Retune ignored during IQ replay.\n");
+        } else {
+            const dsd_fixed_stream_words* words = dsd_opts_fixed_stream_words(opts);
+            DSD_FPRINTF(stderr, "NOTICE: Retune ignored on the %s: %s picks the channel.\n", words->name,
+                        words->picker);
+        }
     }
     return engine_fixed_tuning_result(opts);
 }

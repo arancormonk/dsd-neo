@@ -93,10 +93,10 @@ dsd_app_rr_receiver_verdict(const dsd_app_rr_receiver_facts* facts, char* why, s
 
 /* The input as the decode-mode input check sees it (dsd_decode_mode_runs_on_input()): a radio input is I/Q, a symbol
    capture is symbols, anything else is audio. A replay is the replay spec in force (dsd_opts_input_is_iq_replay()), and
-   an I/Q stream the stream spec in force (issue #743), which re-plans as a replay does, as every other import check
-   asks it, never dsd_opts::iq_replay_active, which an input switch does not clear; among the other radio specs the
-   device sets the rate (SoapySDR, Airspy), else the RTL DSP bandwidth does, as the stream start classifies them
-   (detect_radio_source()). */
+   a fixed live stream (an I/Q stream) the stream spec in force (issue #743), which re-plans as a replay does, as every
+   other import check asks it, never dsd_opts::iq_replay_active, which an input switch does not clear; among the other
+   radio specs the device sets the rate (SoapySDR, Airspy), else the RTL DSP bandwidth does, as the stream start
+   classifies them (detect_radio_source()). */
 static int
 rr_input_kind(const dsd_opts* opts) {
     if (opts->audio_in_type == AUDIO_IN_SYMBOL_BIN || opts->audio_in_type == AUDIO_IN_SYMBOL_FLT) {
@@ -108,7 +108,7 @@ rr_input_kind(const dsd_opts* opts) {
     if (dsd_opts_input_is_iq_replay(opts)) {
         return DSD_APP_RR_INPUT_IQ_REPLAY;
     }
-    if (dsd_opts_input_is_iq_stream(opts)) {
+    if (dsd_opts_input_is_fixed_stream(opts)) {
         return DSD_APP_RR_INPUT_IQ_STREAM;
     }
     if (dsd_opts_audio_in_dev_is_airspy_spec(opts->audio_in_dev)) {

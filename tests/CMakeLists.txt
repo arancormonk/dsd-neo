@@ -9080,6 +9080,20 @@ target_include_directories(
 )
 add_test(NAME CORE_OPTS_TUNABILITY COMMAND dsd-neo_test_core_opts_tunability)
 
+# Issue #947: the fixed live stream predicates and their words, the I/Q stream's (header-only)
+add_executable(
+    dsd-neo_test_core_opts_fixed_stream
+    core/test_core_opts_fixed_stream.c
+)
+target_include_directories(
+    dsd-neo_test_core_opts_fixed_stream
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+add_test(
+    NAME CORE_OPTS_FIXED_STREAM
+    COMMAND dsd-neo_test_core_opts_fixed_stream
+)
+
 add_executable(dsd-neo_test_core_channel_label core/test_core_channel_label.c)
 target_include_directories(
     dsd-neo_test_core_channel_label

@@ -97,15 +97,15 @@ const char* svc_input_switch_unsupported(const dsd_opts* opts);
 /**
  * @brief Why nothing can move the receiver of an input with fixed tuning (dsd_opts_input_has_fixed_tuning(), issues
  * #575, #743), as the toast every refused tune, scan or trunking start gives: "An I/Q replay cannot retune: it plays
- * the tuning it recorded." or "An I/Q stream cannot retune: change the channel in the sending program."; NULL on any
- * other input.
+ * the tuning it recorded." or a fixed live stream's own (dsd_fixed_stream_words::cannot_retune, "An I/Q stream cannot
+ * retune: change the channel in the sending program."); NULL on any other input.
  */
 const char* svc_fixed_tuning_reason(const dsd_opts* opts);
 /**
  * @brief Why an input with fixed tuning takes no tuner control, gain, PPM, bias tee, device or the automatic ones
  * (issue #743), as the toast each refused control gives: "An I/Q replay has no tuner controls: it plays what was
- * recorded." or "An I/Q stream has no tuner controls: adjust the radio in the sending program."; NULL on any other
- * input.
+ * recorded." or a fixed live stream's own (dsd_fixed_stream_words::no_tuner, "An I/Q stream has no tuner controls:
+ * adjust the radio in the sending program."); NULL on any other input.
  */
 const char* svc_fixed_tuner_reason(const dsd_opts* opts);
 /** @brief 1 while the input is a playback: a WAV or raw file, or a symbol file. */
@@ -1160,24 +1160,25 @@ int svc_rtl_replay_replan_locked(dsd_opts* opts, dsd_state* state, const char* r
                                  uint32_t* out_dsp_rate_hz, int* out_resampled, char* why, size_t why_size);
 
 /**
- * @brief Re-plan a running raw I/Q stream for the decode mode and DSP bandwidth the options now hold, through a restart
- *        that reconnects (issue #743, D7). Caller holds the P25 SM tick guard; decoder thread.
+ * @brief Re-plan a running fixed live stream (a raw I/Q stream) for the decode mode and DSP bandwidth the options now
+ *        hold, through a restart that reconnects (issues #743 D7, #947). Caller holds the P25 SM tick guard; decoder
+ *        thread.
  *
- * The stream twin of svc_rtl_replay_replan_locked(). Does nothing unless the input in force is a stream
- * (dsd_opts_input_is_iq_stream()) with a stream running, and nothing when its spec plans the rate it runs. The plan is
- * asked from the spec before anything stops (dsd_input_dsp_stream_plan_check()): one no chain reaches is refused,
- * @p restore puts the caller's profile back and @p why gets the planner's reason, the stream running on. Otherwise the
- * stream restarts (svc_rtl_restart_locked(): it reconnects, or binds again, and the decoder takes a stream gap). A
- * start that fails puts the profile back and starts the previous chain again, and the refusal is reported; when that
- * start fails too, no stream runs and the caller's start-failure path runs.
+ * The stream twin of svc_rtl_replay_replan_locked(). Does nothing unless the input in force is a fixed live stream
+ * (dsd_opts_input_is_fixed_stream()) with a stream running, and nothing when its source rate plans the rate it runs.
+ * The plan is asked from the spec before anything stops (dsd_input_dsp_stream_plan_check()): one no chain reaches is
+ * refused, @p restore puts the caller's profile back and @p why gets the planner's reason, the stream running on.
+ * Otherwise the stream restarts (svc_rtl_restart_locked(): it reconnects, or binds again, and the decoder takes a
+ * stream gap). A start that fails puts the profile back and starts the previous chain again, and the refusal is
+ * reported; when that start fails too, no stream runs and the caller's start-failure path runs.
  *
  * @param reason          What changed, for the log.
  * @param out_dsp_rate_hz [out] The DSP rate the plan lands on; may be NULL.
  * @return An svc_replay_replan_result.
  */
-int svc_iq_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char* reason,
-                                svc_replay_profile_restore_fn restore, const void* restore_ctx,
-                                uint32_t* out_dsp_rate_hz, char* why, size_t why_size);
+int svc_fixed_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char* reason,
+                                   svc_replay_profile_restore_fn restore, const void* restore_ctx,
+                                   uint32_t* out_dsp_rate_hz, char* why, size_t why_size);
 /**
  * @brief Start the input the options describe again after the start on the input that replaced it failed, or ran but
  * was undone, without acquiring; caller holds the P25 SM tick guard (issue #578).

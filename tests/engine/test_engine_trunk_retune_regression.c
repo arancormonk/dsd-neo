@@ -57,6 +57,7 @@
 #include "dsd-neo/runtime/trunk_tuning_hooks.h"
 #include "manual_tune_pending.h"
 #include "scan_analog_internal.h"
+#include "test_support.h"
 
 #if defined(__GNUC__) && !defined(__cplusplus)
 #pragma GCC diagnostic push
@@ -2047,6 +2048,34 @@ tune_entry(int entry, dsd_opts* opts, dsd_state* state, uint64_t* scan_request) 
 }
 
 /*
+ * Issue #947: the notice a tune of a fixed live stream logs names it through its words (dsd_fixed_stream_words_of());
+ * for the I/Q stream it is the whole line it printed before. Run first: the notice is said at most once a second.
+ */
+static void
+test_fixed_stream_tune_notice_keeps_the_iq_stream_wording(void) {
+    dsd_opts* opts = calloc(1, sizeof(*opts));
+    dsd_state* state = calloc(1, sizeof(*state));
+    assert(opts && state);
+    opts->audio_in_type = AUDIO_IN_RTL;
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "iqtcp:127.0.0.1:5000:240k:cs16");
+    dsd_test_capture_stderr cap;
+    assert(dsd_test_capture_stderr_begin(&cap, "fixed_stream_tune_notice") == 0);
+    const dsd_trunk_tune_result got = dsd_engine_trunk_tune_to_freq_request(opts, state, 852000000, 10, 0U);
+    (void)fflush(stderr);
+    assert(dsd_test_capture_stderr_end(&cap) == 0);
+    char err[1024];
+    assert(dsd_test_capture_stderr_read(&cap, err, sizeof err) == 0);
+    if (got != DSD_TRUNK_TUNE_RESULT_FAILED
+        || strcmp(err, "NOTICE: Retune ignored on the I/Q stream: the sending program picks the channel.\n") != 0) {
+        DSD_FPRINTF(stderr, "fixed stream tune notice: result %d, \"%s\"\n", (int)got, err);
+    }
+    assert(got == DSD_TRUNK_TUNE_RESULT_FAILED);
+    assert(strcmp(err, "NOTICE: Retune ignored on the I/Q stream: the sending program picks the channel.\n") == 0);
+    free(state);
+    free(opts);
+}
+
+/*
  * Issue #743 B12: an input with fixed tuning (an I/Q replay, an I/Q stream over TCP or UDP) is refused at each public
  * tune entry before anything changes, with a rigctl peer connected beside it: a replay answers DEFERRED, so the
  * trunking machines retry it as any deferral, and a stream FAILED. The peer used to take the tune and move a radio the
@@ -3687,6 +3716,7 @@ main(void) {
     /* The tune stamps trunk_tuning.c writes are decode time: hold it still, the real clocks untouched. */
     dsd_decode_clock_use_test(1234500000000ULL);
 
+    test_fixed_stream_tune_notice_keeps_the_iq_stream_wording();
     test_backend_tune_updates_center_freq_cache();
     test_backend_tune_refuses_past_the_tuner_limit();
     test_fixed_tuning_refused_at_every_tune_entry();

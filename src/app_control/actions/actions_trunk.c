@@ -51,13 +51,13 @@ trunk_refused_under_trunk_scan(const dsd_opts* opts, dsd_state* state) {
     return 1;
 }
 
-/* An I/Q stream decodes the one channel its sending program streams (issue #743): trunking turned on, or a scan started
-   or resumed, would only ask for tunes it cannot make. Refused with the stream's reason (svc_fixed_tuning_reason());
-   turning either off is always allowed. An I/Q replay keeps trunking and -Y as its start allowed them: its retunes
-   defer by design (issue #575). */
+/* A fixed live stream (an I/Q stream, issue #743) decodes the one channel a device outside DSD-neo picks: trunking
+   turned on, or a scan started or resumed, would only ask for tunes it cannot make. Refused with the stream's reason
+   (svc_fixed_tuning_reason()); turning either off is always allowed. An I/Q replay keeps trunking and -Y as its start
+   allowed them: its retunes defer by design (issue #575). */
 static int
-tuning_refused_on_iq_stream(const dsd_opts* opts, dsd_state* state) {
-    if (!dsd_opts_input_is_iq_stream(opts)) {
+tuning_refused_on_fixed_stream(const dsd_opts* opts, dsd_state* state) {
+    if (!dsd_opts_input_is_fixed_stream(opts)) {
         return 0;
     }
     trunk_action_toast(state, 3, svc_fixed_tuning_reason(opts));
@@ -93,7 +93,7 @@ ui_handle_trunk_toggle(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
     }
     if (opts->trunk_enable == 1) {
         opts->trunk_enable = 0;
-    } else if (tuning_refused_on_iq_stream(opts, state)) {
+    } else if (tuning_refused_on_fixed_stream(opts, state)) {
         return TRUNK_ACTION_REFUSED;
     } else {
         trunk_enable_on(opts, state);
@@ -121,7 +121,7 @@ ui_handle_trunk_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     }
     DSD_MEMCPY(&want, c->data, sizeof(int32_t));
     const int on = (want != 0) ? 1 : 0;
-    if (on && tuning_refused_on_iq_stream(opts, state)) {
+    if (on && tuning_refused_on_fixed_stream(opts, state)) {
         return TRUNK_ACTION_REFUSED;
     }
     if (on) {
@@ -136,7 +136,7 @@ ui_handle_trunk_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
    neither tunes again nor ends a call. */
 static int
 scan_resume_channel(dsd_opts* opts, dsd_state* state) {
-    if (tuning_refused_on_iq_stream(opts, state)) {
+    if (tuning_refused_on_fixed_stream(opts, state)) {
         return TRUNK_ACTION_REFUSED;
     }
     if (state->lcn_scan_resume_pending) {
@@ -158,7 +158,7 @@ scan_resume_channel(dsd_opts* opts, dsd_state* state) {
    on the status line. */
 static int
 scan_resume_trunk(dsd_opts* opts, dsd_state* state) {
-    if (tuning_refused_on_iq_stream(opts, state)) {
+    if (tuning_refused_on_fixed_stream(opts, state)) {
         return TRUNK_ACTION_REFUSED;
     }
     const int rc = svc_resume_trunk_scan(opts, state);
@@ -240,7 +240,7 @@ ui_handle_scanner_toggle(dsd_opts* opts, dsd_state* state, const struct dsd_app_
         return scan_resume_channel(opts, state);
     }
     if (!opts->scanner_mode) {
-        if (tuning_refused_on_iq_stream(opts, state) || scanner_start_refused_for_next_start(opts, state)) {
+        if (tuning_refused_on_fixed_stream(opts, state) || scanner_start_refused_for_next_start(opts, state)) {
             return TRUNK_ACTION_REFUSED;
         }
         /* The calls heard so far end as they began, the operator's or trunking's, then the tuner is the scan's (issue
@@ -271,7 +271,7 @@ ui_handle_scan_resume(dsd_opts* opts, dsd_state* state, const struct dsd_app_com
     }
     /* On a stream a resume or an entry hold's release could only ask for tunes it cannot make; with nothing paused or
        held the answer stays the no-scan one below. */
-    if (scan_resume_would_tune(opts, state) && tuning_refused_on_iq_stream(opts, state)) {
+    if (scan_resume_would_tune(opts, state) && tuning_refused_on_fixed_stream(opts, state)) {
         return TRUNK_ACTION_REFUSED;
     }
     if (svc_scan_entry_continue(opts, state)) {

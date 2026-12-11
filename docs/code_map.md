@@ -5330,20 +5330,33 @@ suite runs under this compiler.
   with an `iqreplay` spec), from the input type and device string rather than `iq_replay_active`, which an input switch
   does not clear. The tunability predicates read the same way (issue #743): `dsd_opts_input_is_iq_stream()` is an RTL
   input with an `iqtcp` or `iqudp` spec (`dsd_opts_audio_in_dev_is_iqtcp_spec()` / `_iqudp_spec()`, both radio specs,
-  either one `dsd_opts_audio_in_dev_is_iq_stream_spec()`);
-  `dsd_opts_input_has_fixed_tuning()` is a replay or a stream; `dsd_opts_radio_can_tune()` is a radio input without
-  fixed tuning (the tuner and device controls, signal search, scan skip-silent, the spectrum's go-to and tap);
-  `dsd_opts_session_can_tune(opts, peer)` is that on a radio input and the caller's own rigctl test (`use_rigctl`
-  configured, or a live peer) elsewhere (trunk following, scans, channel cycling, manual tunes, the CC hunt, TETRA
-  following, the RadioReference import's tune); `dsd_opts_input_rate_is_fixed()` is a replay or a stream (re-plan
-  sites). No session decision reads `iq_replay_active` / `iq_replay_requested`, which a config apply that moves a replay
-  session onto a live radio leaves set; only "the process started as a replay" does (the engine's sidecar path and exit
-  code), and the RTL orchestrator's private options copy keeps its own `iq_replay_active`. Pull-replay mechanics (the
-  checkpoint re-plan, capture rates) stay on `dsd_opts_input_is_iq_replay()`. `dsd_opts_trunk_vc_followed()` says
-  whether the receiver sits on a voice channel a trunking grant sent it to (`trunk_enable` and `trunk_is_tuned` both
-  1): only then does `trunk_vc_freq[]` name the carrier being decoded, and a call observation whose message carries no
-  frequency may stamp it (P25's target-matched `p25_vc_freq[]` differs; see Protocols). Tests: `CORE_OPTS_TUNED_FREQ`,
-  `CORE_OPTS_TUNABILITY`.
+  either one `dsd_opts_audio_in_dev_is_iq_stream_spec()`). A fixed live stream (issue #947) is a live radio input whose
+  one channel a device outside DSD-neo picks, today exactly the I/Q stream: `dsd_opts_audio_in_dev_fixed_stream_kind()`
+  (`dsd_fixed_stream_kind`), `dsd_opts_audio_in_dev_is_fixed_stream_spec()` and `dsd_opts_input_is_fixed_stream()` (an
+  RTL input with such a spec), and for a config `dsd_user_config_fixed_stream_kind()`. Every rule about the input being
+  a fixed, untunable channel asks these (the CLI, bootstrap and config refusals, live config apply, the rate policy's
+  source rate and the re-plan routing, the radio layer's fixed source, commands and scans, the terminal's setmod row,
+  frequency key and submenu name, Qt's extra-options refusal, the RadioReference verdict), and names the input through
+  `dsd_fixed_stream_words_of()` / `dsd_opts_fixed_stream_words()`: one `dsd_fixed_stream_words` per kind holds every
+  phrase those messages use ("an I/Q stream", "the channel the sending program streams", the whole `cannot_retune` and
+  `no_tuner` sentences, ...), so a new kind adds its predicate member and its words. What belongs to the I/Q stream
+  alone stays on its own predicates: the network endpoint and its state (`dsd_app_frontend_iq_stream_state()`, the
+  source names and the terminal identity row), reconnects, the spec parse and rate checks (`cli_read_iq_stream_spec()`,
+  `dsd_engine_setup_parse_iq_stream_input()`, `cfg_check_iq_stream_spec()`, `validate_composed_iq_stream()`), the rate
+  notes and the sender-gain advice. `dsd_opts_input_has_fixed_tuning()` is a replay or a fixed live stream;
+  `dsd_opts_radio_can_tune()` is a radio input without fixed tuning (the tuner and device controls, signal search, scan
+  skip-silent, the spectrum's go-to and tap); `dsd_opts_session_can_tune(opts, peer)` is that on a radio input and the
+  caller's own rigctl test (`use_rigctl` configured, or a live peer) elsewhere (trunk following, scans, channel cycling,
+  manual tunes, the CC hunt, TETRA following, the RadioReference import's tune); `dsd_opts_input_rate_is_fixed()` is a
+  replay or a fixed live stream (re-plan sites). No session decision reads `iq_replay_active` / `iq_replay_requested`,
+  which a config apply that moves a replay session onto a live radio leaves set; only "the process started as a replay"
+  does (the engine's sidecar path and exit code), and the RTL orchestrator's private options copy keeps its own
+  `iq_replay_active`. Pull-replay mechanics (the checkpoint re-plan, capture rates) stay on
+  `dsd_opts_input_is_iq_replay()`. `dsd_opts_trunk_vc_followed()` says whether the receiver sits on a voice channel a
+  trunking grant sent it to (`trunk_enable` and `trunk_is_tuned` both 1): only then does `trunk_vc_freq[]` name the
+  carrier being decoded, and a call observation whose message carries no frequency may stamp it (P25's target-matched
+  `p25_vc_freq[]` differs; see Protocols). Tests: `CORE_OPTS_TUNED_FREQ`, `CORE_OPTS_TUNABILITY`,
+  `CORE_OPTS_FIXED_STREAM`.
 - Session predicates (EDACS and M17): a decoder-enabled flag is a capability, not a session, since Auto enables
   ProVoice and M17 beside every other decoder. `dsd_edacs_session(opts, state)` (`<dsd-neo/core/edacs_session.h>`,
   header-only so the runtime squelch policy reads it without linking core) is a selected EDACS session:
@@ -5915,13 +5928,13 @@ suite runs under this compiler.
     the first's, while only the last path is saved (`RUNTIME_CLI_PARSE`).
     `-i iqtcp:` / `-i iqudp:` (issue #743) is read as it is parsed (`cli_read_iq_stream_spec()`): a field the spec
     parser refuses fails with exit 1 naming it, a build without radio support refuses the input, and the spec is kept in
-    its canonical form. Once every option is read, `cli_refuse_tuning_on_iq_stream()` refuses `-T`, `-Y`,
+    its canonical form. Once every option is read, `cli_refuse_tuning_on_fixed_stream()` refuses `-T`, `-Y`,
     `--trunk-scan`, `-U`, `--rtl-udp-control`, `--auto-ppm`, `--rtltcp-autotune` (argv's, by their seen bits) and
     `--iq-capture` beside a stream, naming the flag (D5, D8); bootstrap then refuses a loaded config whose `iqtcp` or
     `iqudp` `[input]` keys build no spec, naming the key, unless the command line names the input (`-i`, recorded as
     `dsd_opts::input_cli_seen`, or `--iq-replay`) (`bootstrap_refuse_config_iq_stream_without_spec()`), and a loaded
     config's trunking, `-Y` scanner or trunk scan beside a stream, the config's or the command line's
-    (`bootstrap_refuse_config_tuning_on_iq_stream()`, on the config's own keys, which the command line's trunking
+    (`bootstrap_refuse_config_tuning_on_fixed_stream()`, on the config's own keys, which the command line's trunking
     override and its `-i` trunk-scan drop do not hide, plus the session's flags; the key it names is the next-start
     rule table's, through `dsd_user_config_iq_stream_refused_key()`); both after the one-shot actions, before anything
     opens. The
@@ -7740,7 +7753,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     used to report a tune that never landed or fail on the backend's deferred result with no reason given. On a stream
     the same reason refuses what would only ask for tunes it cannot make (the §2b matrix, issue #743): `TRUNK_TOGGLE` /
     `TRUNK_SET` on, the `-Y` scanner's start and resume (`SCANNER_TOGGLE`; `SCAN_RESUME` while a scan is paused or held
-    on an entry, else its no-scan answer; `tuning_refused_on_iq_stream()` in `actions_trunk.c`), a `-Y` hold or avoid
+    on an entry, else its no-scan answer; `tuning_refused_on_fixed_stream()` in `actions_trunk.c`), a `-Y` hold or avoid
     (unreachable, refused anyway) and `SCAN_LIST_SET`; turning trunking or the scanner off and clearing or removing
     avoids stay allowed. A replay keeps trunking and `-Y` as its start allowed them (its retunes defer by design). The
     tuner controls of either input with fixed tuning (`RTL_SET_GAIN`, `RTL_SET_DEV`, `RTL_SET_DEV_SERIAL`, `RTL_SET_PPM`,
@@ -7752,7 +7765,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     (`signal_search.c`), the RadioReference import never tunes one (`rr_apply_tune()`), the mouse wheel never captures
     on one (`ui_wheel_capture_wanted()`), and a config naming a stream `[input]` while a `-Y` scan or a trunk-scan
     coordinator decides the front end is refused whole, "Config not applied: stop the scan first"
-    (`cfg_check_iq_stream_input()`). Scan hold and avoid, skip and lockout are not refused on a replay: their
+    (`cfg_check_fixed_stream_input()`). Scan hold and avoid, skip and lockout are not refused on a replay: their
     main effect is on the scan or the decoder. The tap's refusal comes ahead of its tuner-owner gates, whose toasts
     point at a release; the running trunk scan's gate comes first among those, so a trunked target it parks on (trunking
     on, the target's) is refused as `Trunk scan active`, not `Trunking active` (issue #644 C-B1); every refusal of the
@@ -8065,7 +8078,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
     refused whole, and one that leaves the stream while it turns trunking on applies. The RTL-SDR row that would reopen
     a remembered stream (`svc_rtl_row_destination()`) asks the rule for that stream as the input
     (`ui_rtl_row_refused_for_next_start()`). A stream `[input]` whose keys build no spec, or whose rate no plan
-    reaches, is refused before anything changes (`cfg_check_iq_stream_input()`).
+    reaches, is refused before anything changes (`cfg_check_fixed_stream_input()`).
   - Invariant: `apply_rr_import()` has one commit point. `rr_apply_preflight()` runs every deterministic check
     before the carrier boundary and the `-Y` leave (mode bound, verdict, next start, the receive profile the mode
     publishes against the configured widths a scan leave puts back, a running replay's dry re-plan, each CSV); a
@@ -12952,14 +12965,14 @@ Key public headers:
     replay's analog-width refusals name the DSP bandwidths that fit, and TETRA's capture advice only a refused re-plan.
     Tests: `APP_COMMAND_QUEUE` (`test_replay_*`), `RUNTIME_CONFIG_APPLY`.
   - Raw I/Q stream re-plan (issue #743, D7): a stream runs at the target its spec's RATE is planned to, so the same
-    callers re-plan a running stream through `svc_iq_stream_replan_locked()`, a restart that reconnects (or binds
+    callers re-plan a running stream through `svc_fixed_stream_replan_locked()`, a restart that reconnects (or binds
     again) and takes a stream gap on its carrier. The plan is asked from the spec before anything stops
     (`dsd_input_dsp_stream_plan_check()`, `src/runtime/input_dsp_rate.c`: the parser's or planner's reason); a plan
     no chain reaches puts the caller's profile back with the stream running, a plan equal to the running rate
     (`rtl_stream_get_request_rate_hz()`) restarts nothing, and a failed start restarts the previous chain, then takes
     the caller's start-failure path. `svc_replay_planned_rate_hz()` answers for a stream too, so the width checks and
     `cfg_radio_reopen()` (`CFG_REOPEN_AT_REPLAY_RATE`) hold widths to the rate it will run at; the RR import's dry
-    check is `rr_apply_check_iq_stream()`, and its receiver verdict reads a stream as `DSD_APP_RR_INPUT_IQ_STREAM`,
+    check is `rr_apply_check_fixed_stream()`, and its receiver verdict reads a stream as `DSD_APP_RR_INPUT_IQ_STREAM`,
     which re-plans to TETRA's rate as a replay does. A config's gain restarts no stream. Tests: `APP_COMMAND_QUEUE`
     (`test_stream_*`).
   - No tuner (issue #743 B2, B9): every tuner setter of a replay device, and of a raw I/Q stream's (frequency, sample
@@ -15640,14 +15653,14 @@ Call frequency and access-code provenance (issue #575). A call's canonical `freq
     (`DSD_CARRIER_BOUNDARY_STREAM_GAP`, issue #743 B19): calls end and assemblies go, codes and identity stay. A replay
     that resumes at its checkpoint (issue #701) runs neither. A raw I/Q stream (issue #743), which DSD-neo cannot
     tune, is keyed by its whole spec in canonical form, receiver frequency (FREQ) included
-    (`carrier_source_key_iq_stream()`), so another endpoint, rate, format or FREQ is another source and a restart of
+    (`carrier_source_key_fixed_stream()`), so another endpoint, rate, format or FREQ is another source and a restart of
     the same stream is a stream gap; its start also puts `rtlsdr_center_freq` on FREQ (0 when none, never the 850 MHz
     default or a replay's centre), which `dsd_opts_tuned_freq_hz()`, history rows, the control-channel caches and
     TETRA's call association read, and a UDP stream says `I/Q stream: receiving on BIND:PORT` once it is bound
     (`note_iq_stream_started()`). Every stream start says its rate notes (a rate under the mode's minimum; under TETRA
     no FREQ) unless the startup's spec check said them before that start opened
     (`dsd_engine_setup_parse_iq_stream_input()`); a switch to TETRA whose plan is unchanged, so nothing restarts, says
-    them through `dsd_engine_note_iq_stream_tetra()` from `svc_iq_stream_replan_locked()`, once per start.
+    them through `dsd_engine_note_iq_stream_tetra()` from `svc_fixed_stream_replan_locked()`, once per start.
     `dsd_engine_stream_reopened_on()` never lands a pending tune on a replay or a stream
     (`dsd_opts_input_has_fixed_tuning()`).
   - A config apply that leaves the same radio source on another frequency as `dsd_opts_tuned_freq_hz()` reads it
@@ -22152,12 +22165,14 @@ Qt Quick frontend (`src/ui/qt`):
     Resume scan or Go to. `RadioSheet` hides its gain, PPM and Airspy rows on a fixed input and says why in their place
     (`radioTunerNote`: "An I/Q stream has no tuner controls: adjust the radio in the sending program.", or a replay's
     "An I/Q replay has no tuner controls: it plays what was recorded."); audio input keeps them. `radioSourceView()`
-    maps a replay or stream to no `sourceType`: no saved-system source starts one. No Qt start path picks a stream
-    (D4 a): `session_args_extra_error()` refuses an `-i iqtcp:` / `-i iqudp:` among a system's or the app's extra
-    options (`extra_names_iq_stream()`, read as getopt reads `-i`) with `SessionArgsError::IqStreamExtra` ("An I/Q
-    stream input is not available from saved systems yet. Run dsd-neo from the command line, or remove the -i option
-    from the extra decoder arguments."; start-screen category `iq-stream-extra`), since every check before the extras
-    describes the saved source. Tests: `UI_QT_METRICS_MODEL`, `UI_QT_SESSION_ARGS`, `UI_QT_QML_CALL_LISTS`
+    maps a replay or stream to no `sourceType`: no dedicated saved-system source type selects one. The extra arguments
+    are checked separately (D4 a): `session_args_extra_error()` refuses an `-i iqtcp:` / `-i iqudp:` among a system's or
+    the app's extra options (`extra_names_fixed_stream()`, read as getopt reads `-i`) with
+    `SessionArgsError::IqStreamExtra` ("An I/Q stream input is not available from saved systems yet. Run dsd-neo from
+    the command line, or remove the -i option from the extra decoder arguments."; start-screen category
+    `iq-stream-extra`), since every check before the extras describes the saved source. That check reads the extra
+    arguments only: a saved `file` source whose `filePath` is an `iqtcp:` spec is emitted after `-i` and not refused.
+    Tests: `UI_QT_METRICS_MODEL`, `UI_QT_SESSION_ARGS`, `UI_QT_QML_CALL_LISTS`
     (`tst_spectrum_screen.qml`, `tst_radio_gain_override.qml`).
   - Scan pause (issue #671): `MetricsModel::fillScanControlView()` reads the app-control scan-state view
     (`dsd_app_scan_state_view_get()`) for `scanKind`, `scanPaused`, `scanResumable` (paused with no -Y resume already
@@ -23848,7 +23863,7 @@ Qt Quick frontend (`src/ui/qt`):
   `SignalSearchModel::systemForHit()`'s system that `rtlSerial`, so Save as system and Explore here keep the dongle
   (the wizard's `openForFound()` takes a USB session's `rtlSerial`, so the Spectrum's Save after Explore here keeps it
   too; a detection's own wins). The
-  extra options' I/Q stream check (`extra_names_iq_stream()`) reads each `-i` value with its scheme normalized
+  extra options' I/Q stream check (`extra_names_fixed_stream()`) reads each `-i` value with its scheme normalized
   (`dsd_input_spec_normalize_scheme()`), as the decoder's `-i` does.
   `SavedSystemsModel::groupKey(row)` reads that key from the row's fields (no field map built); `siblingRows()`,
   `nearestRow()`, `siteCount()`, the site chooser and `ListenPins` all group by it. Every site distance is

@@ -565,7 +565,7 @@ quiet_warn_receiver_forget(dsd_state* state) {
 static int
 quiet_input_detail(const dsd_opts* opts) {
 #ifdef USE_RADIO
-    if (dsd_opts_input_is_iq_stream(opts)) {
+    if (dsd_opts_input_is_fixed_stream(opts)) {
         return SCAN_QUIET_WARN_STREAM;
     }
     if (opts->audio_in_type == AUDIO_IN_RTL) {

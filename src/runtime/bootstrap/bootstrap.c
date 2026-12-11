@@ -800,29 +800,32 @@ bootstrap_config_tuning_key(const dsd_opts* opts, const dsdneoUserConfig* cfg, c
     return 1;
 }
 
-/* An I/Q stream input decodes the one channel its sending program streams (issue #743, D8): a loaded config that turns
-   on trunking, the -Y scanner or a trunk scan beside one, the stream named in the config or on the command line, is
-   refused at startup, before anything opens, naming the key and the fix, as --validate-config and a runtime config
-   apply refuse it (the next-start rules, issue #671). @p cfg is the loaded config, NULL for none. */
+/* A fixed live stream input (an I/Q stream) decodes the one channel a device outside DSD-neo picks (issue #743, D8): a
+   loaded config that turns on trunking, the -Y scanner or a trunk scan beside one, the stream named in the config or
+   on the command line, is refused at startup, before anything opens, naming the key and the fix, as --validate-config
+   and a runtime config apply refuse it (the next-start rules, issue #671). @p cfg is the loaded config, NULL for
+   none. */
 static int
-bootstrap_refuse_config_tuning_on_iq_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
-    if (!dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev)) {
+bootstrap_refuse_config_tuning_on_fixed_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
+    if (!dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev)) {
         return DSD_BOOTSTRAP_CONTINUE;
     }
+    const dsd_fixed_stream_words* words =
+        dsd_fixed_stream_words_of(dsd_opts_audio_in_dev_fixed_stream_kind(opts->audio_in_dev));
     char key[64];
     const int found = bootstrap_config_tuning_key(opts, cfg, key, sizeof key);
     if (found == 0) {
         return DSD_BOOTSTRAP_CONTINUE;
     }
     if (found < 0) {
-        LOG_ERROR("Out of memory checking the config beside the I/Q stream.\n");
+        LOG_ERROR("Out of memory checking the config beside the %s.\n", words->name);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
     }
     LOG_ERROR(
-        "%s: an I/Q stream cannot retune; it decodes only the channel the sending program streams. Turn %s off in "
-        "the config file, or start without that file (no --config, no .ini file argument, and DSD_NEO_CONFIG unset).\n",
-        key, key);
+        "%s: %s cannot retune; it decodes only %s. Turn %s off in the config file, or start without that file (no "
+        "--config, no .ini file argument, and DSD_NEO_CONFIG unset).\n",
+        key, words->a_name, words->channel, key);
     bootstrap_set_exit_rc(out_exit_rc, 1);
     return DSD_BOOTSTRAP_ERROR;
 }
@@ -846,15 +849,15 @@ bootstrap_refuse_config_iq_stream_without_spec(const dsd_opts* opts, const dsdne
     return DSD_BOOTSTRAP_ERROR;
 }
 
-/* The loaded config's refusals around an I/Q stream (issue #743): an [input] that builds none, then trunking or a scan
-   beside one. */
+/* The loaded config's refusals around a fixed live stream (issue #743): an I/Q stream [input] that builds none, then
+   trunking or a scan beside any fixed live stream. */
 static int
-bootstrap_refuse_config_on_iq_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
+bootstrap_refuse_config_on_fixed_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
     const int rc = bootstrap_refuse_config_iq_stream_without_spec(opts, cfg, out_exit_rc);
     if (rc != DSD_BOOTSTRAP_CONTINUE) {
         return rc;
     }
-    return bootstrap_refuse_config_tuning_on_iq_stream(opts, cfg, out_exit_rc);
+    return bootstrap_refuse_config_tuning_on_fixed_stream(opts, cfg, out_exit_rc);
 }
 
 static void
@@ -962,7 +965,7 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
-    boot_rc = bootstrap_refuse_config_on_iq_stream(opts, user_cfg_loaded ? &user_cfg : NULL, out_exit_rc);
+    boot_rc = bootstrap_refuse_config_on_fixed_stream(opts, user_cfg_loaded ? &user_cfg : NULL, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }

@@ -45,6 +45,19 @@ dsd_input_dsp_rate_planned(uint32_t stream_rate_hz, int dsp_bw_khz, int frame_te
     return policy;
 }
 
+/* The source rate of the fixed live stream @p audio_in_dev names (dsd_opts_audio_in_dev_fixed_stream_kind()), which
+   sets the rate its chain is planned from: a raw I/Q stream's spec RATE. Returns 0, or -1 with the spec parser's reason
+   in @p why (may be NULL) for a spec that does not parse. */
+static int
+fixed_stream_source_rate_hz(const char* audio_in_dev, uint32_t* out_rate_hz, char* why, size_t why_size) {
+    dsd_iq_net_spec spec;
+    if (dsd_iq_net_spec_parse(audio_in_dev, &spec, why, why_size) != 0) {
+        return -1;
+    }
+    *out_rate_hz = spec.rate_hz;
+    return 0;
+}
+
 int
 dsd_input_dsp_stream_plan_check(const char* audio_in_dev, int dsp_bw_khz, int frame_tetra, uint32_t* out_rate_hz,
                                 char* why, size_t why_size) {
@@ -54,8 +67,8 @@ dsd_input_dsp_stream_plan_check(const char* audio_in_dev, int dsp_bw_khz, int fr
     if (why && why_size > 0U) {
         why[0] = '\0';
     }
-    dsd_iq_net_spec spec;
-    if (dsd_iq_net_spec_parse(audio_in_dev, &spec, why, why_size) != 0) {
+    uint32_t source_rate_hz = 0U;
+    if (fixed_stream_source_rate_hz(audio_in_dev, &source_rate_hz, why, why_size) != 0) {
         return -1;
     }
     const uint32_t target_hz = dsd_input_dsp_stream_target_hz(dsp_bw_khz, frame_tetra);
@@ -66,7 +79,7 @@ dsd_input_dsp_stream_plan_check(const char* audio_in_dev, int dsp_bw_khz, int fr
         return -1;
     }
     dsd_iq_replay_rate_plan plan;
-    if (dsd_iq_plan_general_rate(DSD_IQ_PLAN_SOURCE_STREAM, spec.rate_hz, target_hz, &plan, why, why_size)
+    if (dsd_iq_plan_general_rate(DSD_IQ_PLAN_SOURCE_STREAM, source_rate_hz, target_hz, &plan, why, why_size)
         != DSD_IQ_OK) {
         return -1;
     }
@@ -76,19 +89,19 @@ dsd_input_dsp_stream_plan_check(const char* audio_in_dev, int dsp_bw_khz, int fr
     return 0;
 }
 
-/* A raw I/Q stream named by @p audio_in_dev: its spec's RATE planned to the target, or no rate for a spec that does not
-   parse (its start refuses it with the parser's reason). */
+/* A fixed live stream named by @p audio_in_dev: its source rate (a raw I/Q stream's spec RATE) planned to the target,
+   or no rate for a spec that does not parse (its start refuses it with the parser's reason). */
 static dsd_input_dsp_rate
 input_dsp_rate_stream(const char* audio_in_dev, int rtl_bw_khz, int frame_tetra) {
-    dsd_iq_net_spec spec;
-    if (dsd_iq_net_spec_parse(audio_in_dev, &spec, NULL, 0U) != 0) {
+    uint32_t source_rate_hz = 0U;
+    if (fixed_stream_source_rate_hz(audio_in_dev, &source_rate_hz, NULL, 0U) != 0) {
         const dsd_input_dsp_rate none = {DSD_ANALOG_RATE_PLANNED, 0};
         return none;
     }
-    return dsd_input_dsp_rate_planned(spec.rate_hz, rtl_bw_khz, frame_tetra);
+    return dsd_input_dsp_rate_planned(source_rate_hz, rtl_bw_khz, frame_tetra);
 }
 
-/* dsd_input_dsp_rate_for(), with the TETRA setting a raw I/Q stream's target follows. */
+/* dsd_input_dsp_rate_for(), with the TETRA setting a fixed live stream's target follows. */
 static dsd_input_dsp_rate
 input_dsp_rate_classify(const char* audio_in_dev, int audio_in_type, int iq_replay_active, int rtl_bw_khz,
                         int frame_tetra) {
@@ -97,7 +110,7 @@ input_dsp_rate_classify(const char* audio_in_dev, int audio_in_type, int iq_repl
         policy.source = DSD_ANALOG_RATE_CAPTURE;
         return policy;
     }
-    if (dsd_opts_audio_in_dev_is_iqtcp_spec(audio_in_dev) || dsd_opts_audio_in_dev_is_iqudp_spec(audio_in_dev)) {
+    if (dsd_opts_audio_in_dev_is_fixed_stream_spec(audio_in_dev)) {
         return input_dsp_rate_stream(audio_in_dev, rtl_bw_khz, frame_tetra);
     }
     const int device =

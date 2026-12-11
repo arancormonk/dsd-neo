@@ -2677,6 +2677,179 @@ test_check_iq_stream_startable(void) {
     return rc;
 }
 
+/* Issue #947: the config rules beside a fixed live stream name it through its words (dsd_fixed_stream_words_of()) and
+   find it with dsd_user_config_fixed_stream_kind(); for an I/Q stream [input] each diagnostic and each next-start
+   reason is the whole text it was before, byte for byte, in the file's own sections and in a profile. */
+static int
+test_fixed_stream_config_wording(void) {
+    static const char base[] = "[input]\nsource = \"iqudp\"\niq_host = \"0.0.0.0\"\niq_port = 7356\n"
+                               "iq_rate = \"240k\"\niq_format = \"cs16\"\n";
+
+    static const struct {
+        const char* extra;
+        int level; /* DSDCFG_DIAG_ERROR or _WARNING */
+        const char* section;
+        const char* key;
+        const char* text;
+    } cases[] = {
+        {"rtl_gain = 30\n", DSDCFG_DIAG_WARNING, "input", "rtl_gain",
+         "rtl_gain is not used by an I/Q stream input: the sending program runs the radio"},
+        {"rtl_ppm = 3\n", DSDCFG_DIAG_WARNING, "input", "rtl_ppm",
+         "rtl_ppm is not used by an I/Q stream input: the sending program runs the radio"},
+        {"auto_ppm = true\n", DSDCFG_DIAG_WARNING, "input", "auto_ppm",
+         "auto_ppm is not used by an I/Q stream input: the sending program runs the radio"},
+        {"rtl_freq = \"851M\"\n", DSDCFG_DIAG_WARNING, "input", "rtl_freq",
+         "rtl_freq does not tune an I/Q stream input; give its receiver frequency as iq_freq"},
+        {"[trunking]\nenabled = true\n", DSDCFG_DIAG_ERROR, "trunking", "enabled",
+         "trunking.enabled cannot be used with an I/Q stream input; it decodes only the channel the sending program "
+         "streams"},
+        {"[trunking]\nscanner = true\n", DSDCFG_DIAG_ERROR, "trunking", "scanner",
+         "trunking.scanner cannot be used with an I/Q stream input; it decodes only the channel the sending program "
+         "streams"},
+        {"[trunk_scan]\nenabled = true\ntargets_csv = \"t.csv\"\n", DSDCFG_DIAG_ERROR, "trunk_scan", "enabled",
+         "trunk_scan.enabled cannot be used with an I/Q stream input; it decodes only the channel the sending program "
+         "streams"},
+        {"[profile.net]\ntrunking.scanner = true\n", DSDCFG_DIAG_ERROR, "profile.net", "trunking.scanner",
+         "trunking.scanner cannot be used with an I/Q stream input; it decodes only the channel the sending program "
+         "streams"},
+        {"[profile.net]\ninput.rtl_freq = \"851M\"\n", DSDCFG_DIAG_WARNING, "profile.net", "input.rtl_freq",
+         "rtl_freq does not tune an I/Q stream input; give its receiver frequency as iq_freq"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char ini[1024];
+        DSD_SNPRINTF(ini, sizeof ini, "%s%s", base, cases[i].extra);
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini, path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        (void)remove(path);
+        int found = 0;
+        for (int d = 0; d < diags.count && !found; d++) {
+            found = (int)diags.items[d].level == cases[i].level && strcmp(diags.items[d].section, cases[i].section) == 0
+                    && strcmp(diags.items[d].key, cases[i].key) == 0
+                    && strcmp(diags.items[d].message, cases[i].text) == 0;
+        }
+        const int want_rc = cases[i].level == DSDCFG_DIAG_ERROR ? -1 : 0;
+        if (!found || validate_rc != want_rc) {
+            DSD_FPRINTF(stderr, "FAIL: fixed stream wording case %zu: rc=%d (want %d), %d diagnostic(s)%s%s\n", i,
+                        validate_rc, want_rc, diags.count, diags.count ? ", first: " : "",
+                        diags.count ? diags.items[0].message : "");
+            rc |= 1;
+        }
+        dsdcfg_diags_free(&diags);
+    }
+
+    /* Keys that build no stream are the one error: the tuner keys beside them are not warned about. */
+    {
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config("[input]\nsource = \"iqtcp\"\niq_port = 7356\niq_rate = \"240k\"\niq_format = \"cs16\"\n"
+                              "rtl_gain = 30\nrtl_freq = \"851M\"\n",
+                              path, sizeof path)
+            != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        (void)remove(path);
+        if (validate_rc != -1 || diags.count != 1 || (int)diags.items[0].level != DSDCFG_DIAG_ERROR
+            || strcmp(diags.items[0].key, "iq_host") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: fixed stream without a spec: rc=%d, %d diagnostic(s)%s%s\n", validate_rc,
+                        diags.count, diags.count ? ", first: " : "", diags.count ? diags.items[0].message : "");
+            rc |= 1;
+        }
+        dsdcfg_diags_free(&diags);
+    }
+
+    /* Keys that build a stream whose rate no plan reaches: the rate is the error, and the tuner key beside it is still
+       a warning. */
+    {
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config("[input]\nsource = \"iqtcp\"\niq_host = \"127.0.0.1\"\niq_port = 1234\n"
+                              "iq_rate = \"3200001\"\niq_format = \"cs16\"\nrtl_gain = 30\n",
+                              path, sizeof path)
+            != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        (void)remove(path);
+        int rate_error = 0;
+        int gain_warning = 0;
+        for (int d = 0; d < diags.count; d++) {
+            rate_error |= (int)diags.items[d].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[d].key, "iq_rate") == 0;
+            gain_warning |= (int)diags.items[d].level == DSDCFG_DIAG_WARNING
+                            && strcmp(diags.items[d].key, "rtl_gain") == 0
+                            && strcmp(diags.items[d].message,
+                                      "rtl_gain is not used by an I/Q stream input: the sending program runs the radio")
+                                   == 0;
+        }
+        if (validate_rc != -1 || diags.count != 2 || !rate_error || !gain_warning) {
+            DSD_FPRINTF(stderr, "FAIL: fixed stream past the rate ceiling: rc=%d, %d diagnostic(s)%s%s\n", validate_rc,
+                        diags.count, diags.count ? ", first: " : "", diags.count ? diags.items[0].message : "");
+            rc |= 1;
+        }
+        dsdcfg_diags_free(&diags);
+    }
+
+    static dsdneoUserConfig before;
+    static dsdneoUserConfig after;
+    DSD_MEMSET(&before, 0, sizeof before);
+    before.has_input = 1;
+    before.input_source = DSDCFG_INPUT_IQUDP;
+    before.has_trunking = 1;
+    after = before;
+    after.trunk_scanner = 1;
+    char why[256];
+    if (dsd_user_config_check_trunk_scan_startable(&after, &before, why, sizeof why) == 0
+        || strcmp(why, "trunking.scanner cannot be used with an I/Q stream input; it decodes only the channel the "
+                       "sending program streams")
+               != 0) {
+        DSD_FPRINTF(stderr, "FAIL: fixed stream startable wording: \"%s\"\n", why);
+        rc |= 1;
+    }
+    const char* section = nullptr;
+    const char* key = nullptr;
+    if (dsd_user_config_iq_stream_refused_key(&after, &section, &key) != 1 || section == nullptr
+        || strcmp(section, "trunking") != 0 || key == nullptr || strcmp(key, "scanner") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: fixed stream refused key\n");
+        rc |= 1;
+    }
+
+    /* The config's kind: an iqtcp or iqudp [input] is the I/Q stream, anything else none. */
+    static const struct {
+        int has_input;
+        int source;
+        int want;
+    } kinds[] = {
+        {1, DSDCFG_INPUT_IQTCP, DSD_FIXED_STREAM_IQ},    {1, DSDCFG_INPUT_IQUDP, DSD_FIXED_STREAM_IQ},
+        {0, DSDCFG_INPUT_IQTCP, DSD_FIXED_STREAM_NONE},  {1, DSDCFG_INPUT_RTL, DSD_FIXED_STREAM_NONE},
+        {1, DSDCFG_INPUT_RTLTCP, DSD_FIXED_STREAM_NONE}, {1, DSDCFG_INPUT_FILE, DSD_FIXED_STREAM_NONE},
+        {1, DSDCFG_INPUT_PULSE, DSD_FIXED_STREAM_NONE},
+    };
+
+    for (const auto& k : kinds) {
+        DSD_MEMSET(&after, 0, sizeof after);
+        after.has_input = k.has_input;
+        after.input_source = (dsdneoUserInputSource)k.source;
+        if (dsd_user_config_fixed_stream_kind(&after) != k.want) {
+            DSD_FPRINTF(stderr, "FAIL: fixed stream kind of source %d (input %d)\n", k.source, k.has_input);
+            rc |= 1;
+        }
+    }
+    if (dsd_user_config_fixed_stream_kind(nullptr) != DSD_FIXED_STREAM_NONE) {
+        DSD_FPRINTF(stderr, "FAIL: fixed stream kind of NULL\n");
+        rc |= 1;
+    }
+    return rc;
+}
+
 /* Issue #671: under --trunk-scan the parked target's type sets the live trunking flag, so a save writes the configured
    setting the coordinator publishes; with no target published (no scan, or before the first target), the live flag. */
 static int
@@ -7869,6 +8042,7 @@ main(void) {
     rc |= test_iq_stream_input_load_apply_snapshot();
     rc |= test_validate_iq_stream_input();
     rc |= test_check_iq_stream_startable();
+    rc |= test_fixed_stream_config_wording();
     rc |= test_snapshot_trunking_reads_the_trunk_scan_configured_value();
     rc |= test_snapshot_scanner_saves_a_paused_scan();
     rc |= test_snapshot_never_saves_a_scan_hold();

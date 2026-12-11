@@ -780,11 +780,15 @@ static int
 search_validate_start(const dsd_opts* opts, const dsd_state* state, const dsd_signal_search_config* config, char* error,
                       size_t capacity) {
     const char* why = NULL;
+    char fixed_why[96];
     if (!opts || !state || !search_valid_config(config)) {
         why = "Invalid signal search configuration";
-    } else if (dsd_opts_input_is_iq_stream(opts)) {
-        /* The sending program picks a stream's channel (issue #743): say so, rather than ask for an SDR. */
-        why = "Signal search needs a tunable SDR: an I/Q stream cannot retune";
+    } else if (dsd_opts_input_is_fixed_stream(opts)) {
+        /* A device outside DSD-neo picks a fixed live stream's channel (an I/Q stream's sending program, issue #743):
+           say so, rather than ask for an SDR. */
+        DSD_SNPRINTF(fixed_why, sizeof fixed_why, "Signal search needs a tunable SDR: %s cannot retune",
+                     dsd_opts_fixed_stream_words(opts)->a_name);
+        why = fixed_why;
     } else if (!search_live_receiver(opts, state)) {
         why = "Signal search needs exclusive use of a live tunable SDR";
     } else if (dsd_engine_signal_search_active(state)

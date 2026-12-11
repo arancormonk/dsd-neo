@@ -33,6 +33,7 @@
 #include <string.h>
 #include <string>
 #include "config_user_internal.h"
+#include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 
 static int
@@ -556,9 +557,11 @@ struct trunk_scan_start_rule {
     const char* section;
     const char* key;
     bool (*breaks)(const dsdneoUserConfig* cfg);
+    /* NULL for a rule a fixed live stream [input] breaks, whose message names the stream
+       (trunk_scan_rule_message()). */
     const char* message;
-    /* For a rule an I/Q stream [input] breaks (issue #743, D8): turns the key off, as a session save writes it
-       (dsd_user_config_turn_off_beside_iq_stream()). NULL for the others. */
+    /* For a rule a fixed live stream [input] breaks (issues #743 D8, #947): turns the key off, as a session save writes
+       it (dsd_user_config_turn_off_beside_iq_stream()). NULL for the others. */
     void (*turn_off)(dsdneoUserConfig* cfg);
 };
 
@@ -606,26 +609,32 @@ trunk_scan_beside_scanner(const dsdneoUserConfig* cfg) {
     return cfg->trunk_scan_enabled != 0 && cfg->trunk_scanner != 0 && cfg->trunk_enabled == 0;
 }
 
-/* A raw I/Q stream input (issue #743, D8) decodes the one channel its sender streams: nothing can retune it, so a
-   config that runs one cannot also follow a trunked system, scan with -Y or run a trunk scan. */
+/* A raw I/Q stream input (issue #743). */
 bool
 input_is_iq_stream(const dsdneoUserConfig* cfg) {
     return cfg->has_input != 0 && (cfg->input_source == DSDCFG_INPUT_IQTCP || cfg->input_source == DSDCFG_INPUT_IQUDP);
 }
 
+/* A fixed live stream input (issues #743 D8, #947) decodes the one channel a device outside DSD-neo picks: nothing can
+   retune it, so a config that runs one cannot also follow a trunked system, scan with -Y or run a trunk scan. */
 bool
-iq_stream_beside_trunking(const dsdneoUserConfig* cfg) {
-    return input_is_iq_stream(cfg) && cfg->trunk_enabled != 0;
+input_is_fixed_stream(const dsdneoUserConfig* cfg) {
+    return dsd_user_config_fixed_stream_kind(cfg) != DSD_FIXED_STREAM_NONE;
 }
 
 bool
-iq_stream_beside_scanner(const dsdneoUserConfig* cfg) {
-    return input_is_iq_stream(cfg) && cfg->trunk_scanner != 0 && cfg->trunk_enabled == 0;
+fixed_stream_beside_trunking(const dsdneoUserConfig* cfg) {
+    return input_is_fixed_stream(cfg) && cfg->trunk_enabled != 0;
 }
 
 bool
-iq_stream_beside_trunk_scan(const dsdneoUserConfig* cfg) {
-    return input_is_iq_stream(cfg) && cfg->trunk_scan_enabled != 0;
+fixed_stream_beside_scanner(const dsdneoUserConfig* cfg) {
+    return input_is_fixed_stream(cfg) && cfg->trunk_scanner != 0 && cfg->trunk_enabled == 0;
+}
+
+bool
+fixed_stream_beside_trunk_scan(const dsdneoUserConfig* cfg) {
+    return input_is_fixed_stream(cfg) && cfg->trunk_scan_enabled != 0;
 }
 
 void
@@ -697,28 +706,41 @@ const trunk_scan_start_rule k_trunk_scan_start_rules[] = {
     {
         "trunking",
         "enabled",
-        iq_stream_beside_trunking,
-        "trunking.enabled cannot be used with an I/Q stream input; it decodes only the channel the sending program "
-        "streams",
+        fixed_stream_beside_trunking,
+        nullptr,
         turn_trunking_off,
     },
     {
         "trunking",
         "scanner",
-        iq_stream_beside_scanner,
-        "trunking.scanner cannot be used with an I/Q stream input; it decodes only the channel the sending program "
-        "streams",
+        fixed_stream_beside_scanner,
+        nullptr,
         turn_scanner_off,
     },
     {
         "trunk_scan",
         "enabled",
-        iq_stream_beside_trunk_scan,
-        "trunk_scan.enabled cannot be used with an I/Q stream input; it decodes only the channel the sending program "
-        "streams",
+        fixed_stream_beside_trunk_scan,
+        nullptr,
         turn_trunk_scan_off,
     },
 };
+
+/* The message of @p rule, which @p cfg breaks, written into @p out: the rule's own, or for a fixed live stream's rule
+   "<section>.<key> cannot be used with <the input>; it decodes only <its channel>", named for the stream @p cfg's
+   [input] is (dsd_fixed_stream_words_of()). Returns @p out. */
+const char*
+trunk_scan_rule_message(const trunk_scan_start_rule& rule, const dsdneoUserConfig* cfg, char* out, size_t out_size) {
+    if (rule.message != nullptr) {
+        DSD_SNPRINTF(out, out_size, "%s", rule.message);
+        return out;
+    }
+    const dsd_fixed_stream_words* words =
+        dsd_fixed_stream_words_of((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg));
+    DSD_SNPRINTF(out, out_size, "%s.%s cannot be used with %s; it decodes only %s", rule.section, rule.key,
+                 words->a_input, words->channel);
+    return out;
+}
 
 /* Report every trunk-scan start rule @p cfg breaks; @p profile_section names the profile ("profile.<name>"), or NULL for
    the file's own sections. */
@@ -732,13 +754,15 @@ validate_composed_trunk_scan_start(const dsdneoUserConfig* cfg, const char* prof
         if (!rule.breaks(cfg)) {
             continue;
         }
+        char message[192];
+        (void)trunk_scan_rule_message(rule, cfg, message, sizeof message);
         if (profile_section == nullptr) {
-            dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, rule.section, rule.key, rule.message);
+            dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, rule.section, rule.key, message);
             continue;
         }
         char key[64];
         DSD_SNPRINTF(key, sizeof key, "%s.%s", rule.section, rule.key);
-        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, profile_section, key, rule.message);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, profile_section, key, message);
     }
 }
 } // namespace
@@ -812,42 +836,51 @@ validate_configured_rtl_bw_khz(int bw) {
     return dsd_analog_rtl_dsp_bw_or_default(bw);
 }
 
+/* The input spec a fixed live stream [input] builds (dsd_user_config_fixed_stream_kind(): a raw I/Q stream's from its
+   iq_* keys) into @p out; 0, or -1 when its keys build none or it is none. */
+static int
+validate_fixed_stream_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size) {
+    switch ((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg)) {
+        case DSD_FIXED_STREAM_NONE: return -1;
+        case DSD_FIXED_STREAM_IQ: return dsd_user_config_iq_stream_input_spec(cfg, out, out_size, nullptr, 0U);
+    }
+    return -1;
+}
+
 /* The rate source of the live radio input startup builds with rtl_bw_khz (it takes rtl_freq, and a host for rtl_tcp;
-   a SoapySDR or Airspy source always applies it; a raw I/Q stream source when its keys build a spec, issue #743), or
-   -1 when the config builds none. */
+   a SoapySDR or Airspy source always applies it; a fixed live stream, whose source sets its rate, when its keys build
+   a spec, issue #743), or -1 when the config builds none. */
 static int
 validate_config_live_radio_source(const dsdneoUserConfig* cfg) {
     if (!cfg->has_input) {
         return -1;
     }
-    char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
+    if (dsd_user_config_fixed_stream_kind(cfg) != DSD_FIXED_STREAM_NONE) {
+        char spec[sizeof(dsd_opts::audio_in_dev)];
+        return validate_fixed_stream_input_spec(cfg, spec, sizeof spec) == 0 ? DSD_ANALOG_RATE_PLANNED : -1;
+    }
     switch (cfg->input_source) {
         case DSDCFG_INPUT_RTL: return cfg->rtl_freq[0] != '\0' ? DSD_ANALOG_RATE_RTL_BW : -1;
         case DSDCFG_INPUT_RTLTCP:
             return (cfg->rtl_freq[0] != '\0' && cfg->rtltcp_host[0] != '\0') ? DSD_ANALOG_RATE_RTL_BW : -1;
         case DSDCFG_INPUT_SOAPY:
         case DSDCFG_INPUT_AIRSPY: return DSD_ANALOG_RATE_DEVICE;
-        case DSDCFG_INPUT_IQTCP:
-        case DSDCFG_INPUT_IQUDP:
-            return dsd_user_config_iq_stream_input_spec(cfg, spec, sizeof spec, nullptr, 0U) == 0
-                       ? DSD_ANALOG_RATE_PLANNED
-                       : -1;
         default: return -1;
     }
 }
 
-/* The DSP rate an analog width is held to: the configured bandwidth on a live radio, and on a raw I/Q stream the target
-   its RATE is planned to (dsd_input_dsp_rate_planned(); analog runs TETRA off), 0 when no plan reaches it (reported
-   on iq_rate, validate_composed_iq_stream()). */
+/* The DSP rate an analog width is held to: the configured bandwidth on a live radio, and on a fixed live stream the
+   target its source rate (a raw I/Q stream's RATE) is planned to (dsd_input_dsp_stream_plan_check(); analog runs TETRA
+   off), 0 when no plan reaches it (reported on iq_rate, validate_composed_iq_stream()). */
 static int
 validate_configured_width_rate_hz(const dsdneoUserConfig* cfg) {
     const int rtl_bw_khz = validate_configured_rtl_bw_khz(cfg->rtl_bw_khz);
     if (validate_config_live_radio_source(cfg) != DSD_ANALOG_RATE_PLANNED) {
         return rtl_bw_khz * 1000;
     }
-    char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
+    char spec[sizeof(dsd_opts::audio_in_dev)];
     uint32_t rate_hz = 0U;
-    if (dsd_user_config_iq_stream_input_spec(cfg, spec, sizeof spec, nullptr, 0U) != 0
+    if (validate_fixed_stream_input_spec(cfg, spec, sizeof spec) != 0
         || dsd_input_dsp_stream_plan_check(spec, rtl_bw_khz, 0, &rate_hz, nullptr, 0U) != 0) {
         return 0;
     }
@@ -950,22 +983,23 @@ validate_composed_file_path(const dsdneoUserConfig* cfg, const char* section, co
     }
 }
 
-/* The keys an I/Q stream does not use, which belong to the inputs DSD-neo tunes: said, as the stream ignores them. */
+/* The keys a fixed live stream does not use, which belong to the inputs DSD-neo tunes: said, as the stream ignores
+   them, naming the stream @p cfg's [input] is (dsd_fixed_stream_words_of()). */
 static void
-validate_iq_stream_unused_keys(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
-                               dsdcfg_diagnostics_t* diags) {
-    static const char k_ignored[] = "is not used by an I/Q stream input: the sending program runs the radio";
+validate_fixed_stream_unused_keys(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
+                                  dsdcfg_diagnostics_t* diags) {
+    const dsd_fixed_stream_words* words =
+        dsd_fixed_stream_words_of((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg));
 
     const struct {
-        bool set;
         const char* key;
-        const char* message;
+        bool set;
+        bool tunes;
     } k_unused[] = {
-        {cfg->rtl_gain_is_set != 0, "rtl_gain", k_ignored},
-        {cfg->rtl_ppm_is_set != 0, "rtl_ppm", k_ignored},
-        {cfg->rtl_auto_ppm != 0, "auto_ppm", k_ignored},
-        {cfg->rtl_freq[0] != '\0', "rtl_freq",
-         "does not tune an I/Q stream input; give its receiver frequency as iq_freq"},
+        {"rtl_gain", cfg->rtl_gain_is_set != 0, false},
+        {"rtl_ppm", cfg->rtl_ppm_is_set != 0, false},
+        {"auto_ppm", cfg->rtl_auto_ppm != 0, false},
+        {"rtl_freq", cfg->rtl_freq[0] != '\0', true},
     };
 
     for (const auto& u : k_unused) {
@@ -975,27 +1009,30 @@ validate_iq_stream_unused_keys(const dsdneoUserConfig* cfg, const char* section,
         char key[64];
         char msg[160];
         DSD_SNPRINTF(key, sizeof key, "%s%s", prefix, u.key);
-        DSD_SNPRINTF(msg, sizeof msg, "%s %s", u.key, u.message);
+        if (u.tunes) {
+            DSD_SNPRINTF(msg, sizeof msg, "%s does not tune %s; give its receiver frequency as %s", u.key,
+                         words->a_input, words->freq_key);
+        } else {
+            DSD_SNPRINTF(msg, sizeof msg, "%s is not used by %s: %s runs the radio", u.key, words->a_input,
+                         words->picker);
+        }
         dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, 0, section, key, msg);
     }
 }
 
 /* A raw I/Q stream [input] (issue #743): keys that build no spec are an error on the key the parser names, as is a RATE
-   no plan takes to the DSP target the config runs (TETRA's under decode = tetra), with the planner's reason; keys of
-   the inputs DSD-neo tunes are a warning. @p prefix is "" for the file's [input], "input." in a profile. */
-static void
+   no plan takes to the DSP target the config runs (TETRA's under decode = tetra), with the planner's reason. Returns
+   false when its keys build no spec, whose error is all it reports. */
+static bool
 validate_composed_iq_stream(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
                             dsdcfg_diagnostics_t* diags) {
-    if (!cfg || !diags || !input_is_iq_stream(cfg)) {
-        return;
-    }
     char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
     char why[DSD_IQ_NET_SPEC_TEXT_MAX + 128];
     char key[64];
     if (dsd_user_config_iq_stream_input_spec(cfg, spec, sizeof spec, why, sizeof why) != 0) {
         DSD_SNPRINTF(key, sizeof key, "%s%s", prefix, dsd_user_config_iq_stream_bad_key(cfg));
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section, key, why);
-        return;
+        return false;
     }
     const int tetra = cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_TETRA;
     if (dsd_input_dsp_stream_plan_check(spec, validate_configured_rtl_bw_khz(cfg->rtl_bw_khz), tetra, nullptr, why,
@@ -1004,7 +1041,27 @@ validate_composed_iq_stream(const dsdneoUserConfig* cfg, const char* section, co
         DSD_SNPRINTF(key, sizeof key, "%siq_rate", prefix);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section, key, why);
     }
-    validate_iq_stream_unused_keys(cfg, section, prefix, diags);
+    return true;
+}
+
+/* A fixed live stream [input] (issues #743, #947): its own kind's checks first (a raw I/Q stream's spec and rate), then
+   the keys of the inputs DSD-neo tunes are a warning, unless its keys build no input at all. @p prefix is "" for the
+   file's [input], "input." in a profile. */
+static void
+validate_composed_fixed_stream(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
+                               dsdcfg_diagnostics_t* diags) {
+    if (!cfg || !diags) {
+        return;
+    }
+    switch ((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg)) {
+        case DSD_FIXED_STREAM_NONE: return;
+        case DSD_FIXED_STREAM_IQ:
+            if (!validate_composed_iq_stream(cfg, section, prefix, diags)) {
+                return;
+            }
+            break;
+    }
+    validate_fixed_stream_unused_keys(cfg, section, prefix, diags);
 }
 
 /* A list policy with nothing to list is refused (issue #527): the loader would apply it as off, which the operator did
@@ -1055,7 +1112,7 @@ validate_composed_config_base(const dsdneoUserConfig* cfg, dsdcfg_diagnostics_t*
     validate_composed_tone_policy(cfg, "analog", "tone_filter", diags);
     validate_composed_receive_names(cfg, "receive", "names", diags);
     validate_composed_file_path(cfg, "input", "file_path", diags);
-    validate_composed_iq_stream(cfg, "input", "", diags);
+    validate_composed_fixed_stream(cfg, "input", "", diags);
 }
 
 static void
@@ -1072,7 +1129,7 @@ validate_composed_profile_config(const char* profile_name, const dsdneoUserConfi
     validate_composed_tone_policy(cfg, section, "analog.tone_filter", diags);
     validate_composed_receive_names(cfg, section, "receive.names", diags);
     validate_composed_file_path(cfg, section, "input.file_path", diags);
-    validate_composed_iq_stream(cfg, section, "input.", diags);
+    validate_composed_fixed_stream(cfg, section, "input.", diags);
 }
 
 static void
@@ -1343,12 +1400,17 @@ dsd_user_config_validate(const char* path, dsdcfg_diagnostics_t* diags) {
 }
 
 int
+dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg) {
+    return (cfg != nullptr && input_is_iq_stream(cfg)) ? DSD_FIXED_STREAM_IQ : DSD_FIXED_STREAM_NONE;
+}
+
+int
 dsd_user_config_iq_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key) {
     if (cfg == nullptr) {
         return 0;
     }
-    /* The I/Q stream rows are the ones with a turn_off, first broken in table order: trunking before the -Y scanner it
-       outranks, then a trunk scan. */
+    /* The fixed live stream rows are the ones with a turn_off, first broken in table order: trunking before the -Y
+       scanner it outranks, then a trunk scan. */
     const trunk_scan_start_rule* broken =
         std::find_if(std::begin(k_trunk_scan_start_rules), std::end(k_trunk_scan_start_rules),
                      [cfg](const trunk_scan_start_rule& rule) { return rule.turn_off != nullptr && rule.breaks(cfg); });
@@ -1401,7 +1463,7 @@ dsd_user_config_check_trunk_scan_startable(const dsdneoUserConfig* cfg, const ds
         return 0;
     }
     if (why != nullptr && why_size > 0U) {
-        DSD_SNPRINTF(why, why_size, "%s", broken->message);
+        (void)trunk_scan_rule_message(*broken, cfg, why, why_size);
     }
     return -1;
 }

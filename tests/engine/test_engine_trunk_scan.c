@@ -10227,10 +10227,11 @@ test_trunk_scan_rejects_iq_replay_input(void) {
             opts.trunk_scan_list_count = 1;
             err[0] = '\0';
             rc = dsd_engine_trunk_scan_init(&opts, &state, err, sizeof err);
+            /* The whole reason, as before it was written through the fixed live stream's words (issue #947). */
             if (rc == 0
-                || strstr(err, "--trunk-scan cannot use an I/Q stream input: it decodes only the channel the sending "
+                || strcmp(err, "--trunk-scan cannot use an I/Q stream input: it decodes only the channel the sending "
                                "program streams")
-                       == NULL) {
+                       != 0) {
                 DSD_FPRINTF(stderr, "I/Q stream scan should be refused with its reason (%s, rigctl %d) rc=%d err=%s\n",
                             k_streams[i], rigctl, rc, err);
                 test_rc = 1;
