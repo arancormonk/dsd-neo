@@ -646,6 +646,78 @@ test_metadata_reuse_after_explicit_clear(void) {
     return rc;
 }
 
+/* A capture's timeline, its samples and MUTE gaps together, runs at most 30 days: at 1.536 MHz cu8 the 8 data bytes
+   (4 samples) and a gap that ends exactly on 30 days replay, as do two gaps, each well inside it, whose sum ends there;
+   one sample more, either way, or gaps whose byte count would wrap a 64-bit sum, are refused, so no timeline count,
+   decode time or wait can run past what its type holds. The sidecar alone is held to its gaps: the data it declares
+   counts only as the file holds it, measured at the open, so a cut capture whose sidecar promised more replays. */
+static int
+test_replay_timeline_limit(void) {
+    int rc = 0;
+    char dir[256];
+    char err[256] = {0};
+    static const char* const files[] = {"span.iq",
+                                        "span_ok.iq.json",
+                                        "span_long.iq.json",
+                                        "span_wrap.iq.json",
+                                        "span_two_ok.iq.json",
+                                        "span_two_long.iq.json",
+                                        "span_cut.iq.json",
+                                        NULL};
+    if (mk_temp_dir(dir, sizeof(dir), files) != 0) {
+        return 1;
+    }
+    char data_path[512];
+    char metas[6][512];
+    static const char* const names[6] = {"span_ok.iq.json",     "span_long.iq.json",     "span_wrap.iq.json",
+                                         "span_two_ok.iq.json", "span_two_long.iq.json", "span_cut.iq.json"};
+    static const char* const events[6] = {
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":7962623999992,\"reason\":\"gap\"}]",
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":7962624000000,\"reason\":\"gap\"}]",
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":9223372036854775808,\"reason\":\"a\"},"
+        "{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":9223372036854775808,\"reason\":\"b\"},"
+        "{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":9223372036854775808,\"reason\":\"c\"},"
+        "{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":9223372036854775808,\"reason\":\"d\"}]",
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":3981312000000,\"reason\":\"a\"},"
+        "{\"kind\":\"MUTE\",\"byte_offset\":4,\"duration_bytes\":3981311999992,\"reason\":\"b\"}]",
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":3981312000000,\"reason\":\"a\"},"
+        "{\"kind\":\"MUTE\",\"byte_offset\":4,\"duration_bytes\":3981311999994,\"reason\":\"b\"}]",
+        "[{\"kind\":\"MUTE\",\"byte_offset\":2,\"duration_bytes\":2,\"reason\":\"gap\"}]",
+    };
+    /* The cut capture's sidecar declares one sample past 30 days of data; the file holds 4 samples. */
+    static const uint64_t declared[6] = {8U, 8U, 8U, 8U, 8U, 7962624000002ULL};
+    static const int want_meta[6] = {DSD_IQ_OK, DSD_IQ_OK, DSD_IQ_ERR_INVALID_META, DSD_IQ_OK, DSD_IQ_OK, DSD_IQ_OK};
+    static const int want[6] = {DSD_IQ_OK, DSD_IQ_ERR_INVALID_META, DSD_IQ_ERR_INVALID_META,
+                                DSD_IQ_OK, DSD_IQ_ERR_INVALID_META, DSD_IQ_OK};
+    path_join(data_path, sizeof(data_path), dir, "span.iq");
+    uint8_t bytes[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    rc |= expect_int("timeline limit: data", write_bytes_file(data_path, bytes, sizeof(bytes)), 0);
+    for (int k = 0; k < 6; k++) {
+        path_join(metas[k], sizeof(metas[k]), dir, names[k]);
+        rc |= expect_int("timeline limit: metadata",
+                         write_v2_metadata_with_events(metas[k], "span.iq", events[k], declared[k], 0), 0);
+        dsd_iq_replay_config cfg;
+        DSD_MEMSET(&cfg, 0, sizeof(cfg));
+        err[0] = '\0';
+        const int prc = dsd_iq_replay_read_metadata(metas[k], &cfg, err, sizeof(err));
+        rc |= expect_int(names[k], prc, want_meta[k]);
+        if (want_meta[k] != DSD_IQ_OK) {
+            rc |= expect_true("timeline limit: the sidecar's refusal says why", strstr(err, "past 30 days") != NULL);
+        }
+        dsd_iq_replay_config_clear(&cfg);
+        dsd_iq_replay_source* src = NULL;
+        DSD_MEMSET(&cfg, 0, sizeof(cfg));
+        err[0] = '\0';
+        rc |= expect_int(names[k], dsd_iq_replay_open(metas[k], &cfg, &src, err, sizeof(err)), want[k]);
+        if (want[k] != DSD_IQ_OK) {
+            rc |= expect_true("timeline limit: the open's refusal says why", strstr(err, "past 30 days") != NULL);
+        }
+        dsd_iq_replay_close(src);
+        dsd_iq_replay_config_clear(&cfg);
+    }
+    return rc;
+}
+
 static int
 test_metadata_output_is_write_only_on_first_success(void) {
     int rc = 0;
@@ -2616,6 +2688,7 @@ main(void) {
     rc |= test_relative_data_resolution_info_and_open_validation();
     rc |= test_replay_read_partial_eof_and_rewind();
     rc |= test_replay_read_of_a_data_file_cut_short();
+    rc |= test_replay_timeline_limit();
     rc |= test_replay_small_reads_of_a_data_file_cut_short();
     rc |= test_replay_open_refuses_formats_it_cannot_convert();
     rc |= test_replay_chunk_is_one_live_transfer();

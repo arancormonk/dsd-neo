@@ -44,6 +44,7 @@
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/fp_mode.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/input_ring.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <math.h>
@@ -551,6 +552,70 @@ tcp_close(tcp_rig& t) {
 }
 
 /* ---- Cases ---- */
+
+/* A purge requested after the writer copied a block into its reservation and before it committed it: the block, made
+ * of samples from before the purge, must not reach the ring after it, and must not count as written. The next block,
+ * from after the purge, is written as usual. */
+std::atomic<int> g_purges_left{0};
+std::atomic<int> g_locked_commits{0};
+std::atomic<struct input_ring_state*> g_purged_ring{nullptr};
+std::atomic<uint64_t> g_drops_before_purge{0};
+
+/* Called by input_ring_commit_if_generation() under the ring's generation lock, as it commits; once only: it takes
+   itself off the stream's ring (@p arg), which outlives this case, so no later case's commits run it. */
+void
+count_locked_commit(void* arg) {
+    auto* ring = static_cast<struct input_ring_state*>(arg);
+    ring->test_commit_hook = nullptr;
+    ring->test_commit_arg = nullptr;
+    g_locked_commits.fetch_add(1);
+}
+
+void
+purge_before_commit(struct input_ring_state* ring, void* arg) {
+    (void)arg;
+    if (g_purges_left.load() > 0) {
+        g_purges_left.fetch_sub(1);
+        g_purged_ring.store(ring);
+        g_drops_before_purge.store(ring->producer_drops.load());
+        input_ring_request_discard(ring);
+        return;
+    }
+    /* The block after the purge: its commit must be the generation-locked one, so a purge cannot land between the
+       generation check and the publication (a separate check and commit would never call this hook). */
+    ring->test_commit_arg = ring;
+    ring->test_commit_hook = count_locked_commit;
+}
+
+void
+test_purge_before_commit_drops_the_block(void) {
+    tcp_rig t;
+    tcp_open(t, kRate, 0U, 1);
+    blocks_reset();
+    g_purges_left.store(1);
+    g_locked_commits.store(0);
+    rtl_net_iq_test_set_before_commit(purge_before_commit, nullptr);
+    tcp_send_pairs(t, kBlock);
+    assert(wait_until([&] { return ingest(t.s).samples_ingested >= (uint64_t)kBlock; }, kWaitMs));
+    assert(g_purges_left.load() == 0);
+    rtl_net_iq_state st = ingest(t.s);
+    assert(st.blocks_written == 0U);
+    assert(st.blocks_dropped == 0U);
+    /* The refused block counts as producer drops, one block of interleaved floats, not as a full ring's drop. */
+    assert(g_purged_ring.load() != nullptr);
+    assert(g_purged_ring.load()->producer_drops.load() - g_drops_before_purge.load() == (uint64_t)kBlock * 2U);
+    tcp_send_pairs(t, kBlock);
+    assert(wait_until([&] { return ingest(t.s).blocks_written >= 1U; }, kWaitMs));
+    assert(wait_until([] { return blocks_taken() >= 1U; }, kWaitMs));
+    st = ingest(t.s);
+    assert(st.blocks_written == 1U);
+    assert(blocks_taken() == 1U);
+    assert(g_locked_commits.load() == 1);
+    rtl_net_iq_test_set_before_commit(nullptr, nullptr);
+    tcp_close(t);
+    /* Nothing of this case's instrumentation stays on the ring the later cases' streams reuse. */
+    assert(g_purged_ring.load()->test_commit_hook == nullptr);
+}
 
 /* blocks_exactly_one_chunk: a backlog the demod drains (it paused while the sender sent 1.5 s), the ring's wrap (6 s
  * through a 2 s ring), and bursts of every size: each block the demod takes is one whole block, 2N floats. */
@@ -1889,6 +1954,7 @@ struct named_test {
 
 const named_test kTests[] = {
     {"blocks_exactly_one_chunk", test_blocks_exactly_one_chunk},
+    {"purge_before_commit_drops_the_block", test_purge_before_commit_drops_the_block},
     {"level_waits_for_a_block", test_level_waits_for_a_block},
     {"blocks_after_upsampling_and_gaps", test_blocks_after_upsampling_and_gaps},
     {"ring_full_drops_whole_blocks", test_ring_full_drops_whole_blocks},

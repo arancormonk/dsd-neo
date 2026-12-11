@@ -12,6 +12,7 @@
 #define DSD_NEO_INCLUDE_DSD_NEO_IO_IQ_REPLAY_H_
 
 #include <dsd-neo/core/iq_replay_checkpoint.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/io/iq_wav.h>
 #include <dsd-neo/io/rate_plan.h>
@@ -36,6 +37,10 @@ extern "C" {
 
 /* Room for dsd_iq_replay_config::open_notice. */
 #define DSD_IQ_REPLAY_NOTICE_SIZE             1024U
+/* The longest timeline a capture may have, its samples and its MUTE gaps together: 30 days. Real captures are far
+   shorter; a sidecar past it (an absurd gap) is refused, so no timeline count, decode time or wait can run past what
+   its type holds. */
+#define DSD_IQ_REPLAY_MAX_TIMELINE_S          2592000ULL
 
 /** What a replay reads its capture from. */
 typedef enum {
@@ -93,6 +98,23 @@ typedef struct {
     int forced;
     dsd_iq_replay_forced_provenance forced_provenance;
 } dsd_iq_replay_rate_plan;
+
+/**
+ * How a replay reads the recording it opens (issue #947). All zero: as a replay always has.
+ *
+ * - real_if: the WAV is a receiver's real IF output (--iq-replay-if), 1 or 2 channels, read per if_settings. Refused
+ *   for a dsd-neo capture with a sidecar.
+ * - center_set: --iq-replay-freq was given; center_hz (0 = unknown) is the recording's centre, over what the WAV says.
+ *   Refused for a dsd-neo capture with a sidecar, whose centre it recorded. An IF recording's file name is not read for
+ *   its centre (a name such as ..._12kHz.wav names the IF, not the receiver's frequency): its centre is center_hz, else
+ *   the auxi chunk's, else unknown.
+ */
+typedef struct {
+    int real_if;
+    dsd_real_if_settings if_settings;
+    int center_set;
+    uint32_t center_hz;
+} dsd_iq_replay_open_opts;
 
 typedef struct {
     uint32_t metadata_version;
@@ -155,6 +177,9 @@ typedef struct {
      * metadata_path names the path the replay was opened by (the WAV, or a sidecar whose data_file is the WAV). */
     dsd_iq_replay_container container;
     dsd_iq_wav_info wav; /* container == DSD_IQ_REPLAY_CONTAINER_WAV */
+    /* How the replay was opened (dsd_iq_replay_open_with()): every later open of the same recording (a re-plan, the
+     * device's own open) passes it again, so the recording reads the same way each time. */
+    dsd_iq_replay_open_opts open_opts;
     /* The complex rate the demodulator takes. 0 means sample_rate_hz, the capture's own rate. A replay's rate plan
      * (dsd_iq_replay_apply_rate_plan()) sets it; base_decimation, post_downsample and demod_rate_hz then describe the
      * chain from it, not from sample_rate_hz. */
@@ -198,6 +223,17 @@ int dsd_iq_replay_read_metadata(const char* path, dsd_iq_replay_config* out_cfg,
  */
 int dsd_iq_replay_open(const char* path, dsd_iq_replay_config* out_cfg, dsd_iq_replay_source** out, char* err_buf,
                        size_t err_buf_size);
+
+/** dsd_iq_replay_read_metadata() reading the recording as @p opts says (NULL: as dsd_iq_replay_read_metadata()). */
+int dsd_iq_replay_read_metadata_with(const char* path, const dsd_iq_replay_open_opts* opts,
+                                     dsd_iq_replay_config* out_cfg, char* err_buf, size_t err_buf_size);
+
+/**
+ * dsd_iq_replay_open() reading the recording as @p opts says (NULL: as dsd_iq_replay_open()). On top of the open's own
+ * checks, a real IF recording is refused when its rate cannot carry the IF (dsd_real_if_check()).
+ */
+int dsd_iq_replay_open_with(const char* path, const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg,
+                            dsd_iq_replay_source** out, char* err_buf, size_t err_buf_size);
 /**
  * @brief Seconds since the Unix epoch of a sidecar's `capture_started_utc`.
  *
@@ -221,6 +257,11 @@ void dsd_iq_replay_config_clear(dsd_iq_replay_config* cfg);
 
 /**
  * @brief Read up to @p max_bytes of the capture's data into @p out.
+ *
+ * A receiver's IF recording (dsd_iq_replay_open_opts::real_if) reads as two real float lanes per 8-byte frame, L then
+ * R (a one-channel recording repeats its sample), not as I/Q: no channel is picked and nothing is mixed, filtered or
+ * conjugated here. The replay device turns the lanes into complex baseband (<dsd-neo/dsp/real_if.h>), so a caller
+ * that reads such a recording itself must do the same before treating it as I/Q.
  *
  * @p out_bytes gets the bytes read, 0 with DSD_IQ_OK once every byte the open measured for the capture is read.
  * DSD_IQ_ERR_IO for a failed read, and for a data file that ends before those bytes (cut short after the open).

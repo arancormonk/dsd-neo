@@ -626,6 +626,18 @@ test_replay_and_stream_advice(void) {
     quiet.level.status = DSD_INPUT_LEVEL_OK;
     assert(dsd_input_level_advice(&quiet.level, 0) == NULL);
 
+    /* Issue #947: a receiver's IF output is set on the receiver, so its advice names the IF output level, not a gain:
+       live, and for a recording (the level fixed when it was made). */
+    assert(dsd_input_level_source_is_rf(DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF) == 1);
+    timed_level if_clip = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF, -15.0, -0.1, 0.2, 1);
+    dsd_input_level_classify(&if_clip.level, -40.0);
+    assert(strcmp(dsd_input_level_advice(&if_clip.level, 0), "lower the receiver's IF output level") == 0);
+    assert(strcmp(dsd_input_level_advice(&if_clip.level, 1), "recorded too strong; lower IF level next time") == 0);
+    timed_level if_low = snapshot_for(DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF, -80.0, -40.0, 0.0, 1);
+    dsd_input_level_classify(&if_low.level, -40.0);
+    assert(strcmp(dsd_input_level_advice(&if_low.level, 0), "raise the receiver's IF output level") == 0);
+    assert(strcmp(dsd_input_level_advice(&if_low.level, 1), "recorded too quietly; raise IF level next time") == 0);
+
     free(state);
     free(opts);
 }

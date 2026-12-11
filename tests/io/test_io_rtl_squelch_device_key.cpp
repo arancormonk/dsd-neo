@@ -11,8 +11,12 @@
  * spec's serial counts in one form however it is spelled.
  */
 
+#include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/real_if_settings.h>
+#include <memory>
 #include <stdint.h>
 #include <stdio.h>
+#include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "rtl_stream_test_support.h"
 
@@ -48,11 +52,51 @@ expect_whole(const char* spec) {
     return 0;
 }
 
+/* Issue #947: a receiver's IF recording keys its floor by the IF, its spectrum and the channel read as well as its
+   path: each picks another signal out of the same file. The same settings share a key; a recording read as I/Q keys
+   by its spec alone, as before. */
+int
+test_real_if_key(void) {
+    std::unique_ptr<dsd_opts> a(new dsd_opts());
+    DSD_SNPRINTF(a->audio_in_dev, sizeof a->audio_in_dev, "%s", "iqreplay:/captures/r8600_if.wav");
+    const uint32_t spec_key = rtl_stream_test_squelch_device_hash(a->audio_in_dev);
+    int rc = 0;
+    if (rtl_stream_test_squelch_device_key(a.get()) != spec_key) {
+        DSD_FPRINTF(stderr, "IO_RTL_SQUELCH_DEVICE_KEY: an I/Q replay is not keyed by its spec alone\n");
+        rc = 1;
+    }
+    a->iq_replay_real_if = 1U;
+    dsd_real_if_settings_default(&a->real_if);
+    std::unique_ptr<dsd_opts> b(new dsd_opts(*a));
+    const uint32_t key = rtl_stream_test_squelch_device_key(a.get());
+    rc |= key == spec_key || rtl_stream_test_squelch_device_key(b.get()) != key;
+    b->real_if.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    rc |= rtl_stream_test_squelch_device_key(b.get()) == key;
+    *b = *a;
+    b->real_if.if_hz = 11000U;
+    rc |= rtl_stream_test_squelch_device_key(b.get()) == key;
+    *b = *a;
+    b->real_if.inverted = 1U;
+    rc |= rtl_stream_test_squelch_device_key(b.get()) == key;
+    if (rc != 0) {
+        DSD_FPRINTF(stderr, "IO_RTL_SQUELCH_DEVICE_KEY: an IF recording's settings do not key its floor\n");
+    }
+    /* A live receiver opened after the replay, the IF settings still in the options, keys by its spec alone. */
+    b->real_if.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    DSD_SNPRINTF(b->audio_in_dev, sizeof b->audio_in_dev, "%s", "airspy:162.475M:48:0:2");
+    if (rtl_stream_test_squelch_device_key(b.get()) != rtl_stream_test_squelch_device_hash(b->audio_in_dev)) {
+        DSD_FPRINTF(stderr, "IO_RTL_SQUELCH_DEVICE_KEY: a live receiver is keyed by an earlier replay's IF settings\n");
+        rc = 1;
+    }
+    return rc;
+}
+
 } // namespace
 
 int
 main(void) {
     int rc = 0;
+    rc |= test_real_if_key();
     /* The app's RTL-SDR spec: another start frequency, squelch field or volume trim, or none of the last two. */
     const char* rtl = "rtl:0:851.375M:30:0:48:0:2";
     rc |= expect(1, rtl, "rtl:0:162.475M:30:0:48:0:2");

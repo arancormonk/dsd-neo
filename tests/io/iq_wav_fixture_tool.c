@@ -19,6 +19,13 @@
  * - pow2/tetra_bsch_2304k.wav: tetra_bsch_synth_72k.iq upsampled x32 to 2.304 MS/s (the same filter), as 16-bit PCM
  *   at half scale: a rate that reaches 72 kHz through the half-band chain alone.
  * - u8/tetra_bsch_72k_u8.wav: tetra_bsch_synth_72k.iq's cu8 bytes, unchanged, as 8-bit unsigned PCM at 72 kHz.
+ * - if/<fixture>_<variant>.wav (issue #947; the DMR one named dmr_voice_20261015_123456Z_<variant>.wav, a start time): 48 kHz fixtures as a receiver's 12 kHz IF output records them. The
+ *   capture z (widened about 127.5, as replay widens it; its mean kept, since an FM capture's mean is its carrier line)
+ *   is limited to +/-10 kHz by a windowed-sinc low-pass and made real at its own scale, so a level the replay measures
+ *   is the capture's (the converter's gain of 2 gives a real tone's amplitude back), unless the band limit's ringing
+ *   would take a capture near full scale past 0.95, which is then scaled to peak there: x[n] = Re{z[n] e^(+j 2 pi 12000 n / 48000)}, or from the conjugate of z for an
+ *   inverted IF. Variants: mono 16-bit (a one-channel recording), right (16-bit stereo, silence on the left), both
+ *   (32-bit float stereo, the IF on both channels).
  */
 
 #include <dsd-neo/core/safe_api.h>
@@ -29,6 +36,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -541,6 +549,156 @@ make_bsch_wavs(const char* fixtures, const char* out_dir) {
     return rc;
 }
 
+/* The 48 kHz complex capture @p iq (n samples) limited to +/-10 kHz, in place, at its own scale unless that would clip;
+ * @p scratch holds 2 n doubles. Its mean stays: an FM capture's mean is its carrier line, not an offset. */
+static void
+if_condition(double* iq, size_t n, double* scratch) {
+    enum { TAPS = 255 };
+
+    static double h[TAPS];
+    const double fc = 10000.0 / 48000.0;
+    for (int k = 0; k < TAPS; k++) {
+        const int centre = (TAPS - 1) / 2;
+        const double t = (double)(k - centre);
+        const double sinc = (k == centre) ? 2.0 * fc : sin(2.0 * M_PI * fc * t) / (M_PI * t);
+        const double w = 0.42 - 0.5 * cos(2.0 * M_PI * k / (TAPS - 1)) + 0.08 * cos(4.0 * M_PI * k / (TAPS - 1));
+        h[k] = sinc * w;
+    }
+    double peak = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        double ai = 0.0;
+        double aq = 0.0;
+        for (int k = 0; k < TAPS; k++) {
+            const long j = (long)i + TAPS / 2 - k;
+            if (j >= 0 && (size_t)j < n) {
+                ai += iq[2U * (size_t)j] * h[k];
+                aq += iq[2U * (size_t)j + 1U] * h[k];
+            }
+        }
+        scratch[2U * i] = ai;
+        scratch[2U * i + 1U] = aq;
+        const double mag = sqrt(ai * ai + aq * aq);
+        peak = mag > peak ? mag : peak;
+    }
+    /* At its own scale unless the band limit's ringing would take it past 0.95, where 16-bit samples would clip. */
+    const double g = peak > 0.95 ? 0.95 / peak : 1.0;
+    for (size_t i = 0; i < 2U * n; i++) {
+        iq[i] = scratch[i] * g;
+    }
+}
+
+enum { IF_MONO_S16 = 0, IF_RIGHT_S16 = 1, IF_BOTH_F32 = 2 };
+
+/* The real IF of @p iq (conditioned) as a WAV of @p layout at 48 kHz. */
+static int
+write_if_wav(const char* path, const double* iq, size_t n, int inverted, int layout) {
+    const unsigned channels = layout == IF_MONO_S16 ? 1U : 2U;
+    const unsigned bits = layout == IF_BOTH_F32 ? 32U : 16U;
+    bytes b;
+    DSD_MEMSET(&b, 0, sizeof(b));
+    wav_start(&b);
+    b_id(&b, "fmt ");
+    b_u32(&b, 16U);
+    b_u16(&b, layout == IF_BOTH_F32 ? 3U : 1U);
+    b_u16(&b, channels);
+    b_u32(&b, 48000U);
+    b_u32(&b, 48000U * channels * bits / 8U);
+    b_u16(&b, channels * bits / 8U);
+    b_u16(&b, bits);
+    b_id(&b, "data");
+    b_u32(&b, (uint32_t)(n * channels * bits / 8U));
+    static const double kCos[4] = {1.0, 0.0, -1.0, 0.0};
+    static const double kSin[4] = {0.0, 1.0, 0.0, -1.0};
+    for (size_t i = 0; i < n; i++) {
+        const double zi = iq[2U * i];
+        const double zq = inverted ? -iq[2U * i + 1U] : iq[2U * i + 1U];
+        /* Re{(zi + j zq)(cos + j sin)} at 12 kHz of 48 kHz: a quarter turn per sample. */
+        const double x = zi * kCos[i & 3U] - zq * kSin[i & 3U];
+        if (layout == IF_BOTH_F32) {
+            const float f = (float)x;
+            uint32_t u = 0;
+            DSD_MEMCPY(&u, &f, sizeof u);
+            b_u32(&b, u);
+            b_u32(&b, u);
+            continue;
+        }
+        const unsigned v = (unsigned)(uint16_t)(int16_t)clamp_round(x * 32767.0, -32768L, 32767L);
+        if (layout == IF_RIGHT_S16) {
+            b_u16(&b, 0U);
+        }
+        b_u16(&b, v);
+    }
+    wav_finish(&b);
+    const int rc = b.failed ? -1 : write_file(path, b.p, b.len);
+    free(b.p);
+    return rc;
+}
+
+/* if/<stem>_<variant>.wav for the 48 kHz cu8 fixture @p name: @p variants is a list of "mono", "right", "both", each
+ * with an "_inv" form for an inverted IF. */
+static int
+make_if_wavs_for(const char* fixtures, const char* dir, const char* name, const char* stem, const char* const* variants,
+                 size_t count) {
+    char src[4096];
+    DSD_SNPRINTF(src, sizeof(src), "%s/%s.iq", fixtures, name);
+    uint8_t* cu8 = NULL;
+    size_t len = 0;
+    if (read_file(src, &cu8, &len) != 0) {
+        return -1;
+    }
+    size_t n = 0;
+    double* iq = cu8_to_complex(cu8, len & ~(size_t)1U, &n);
+    free(cu8);
+    double* scratch = iq ? (double*)malloc(n * 2U * sizeof(double)) : NULL;
+    if (!iq || !scratch || n == 0U) {
+        free(iq);
+        free(scratch);
+        return -1;
+    }
+    if_condition(iq, n, scratch);
+    free(scratch);
+    int rc = 0;
+    for (size_t v = 0; v < count && rc == 0; v++) {
+        const char* variant = variants[v];
+        const int inverted = strstr(variant, "_inv") != NULL;
+        int layout = IF_MONO_S16;
+        if (strncmp(variant, "right", 5) == 0) {
+            layout = IF_RIGHT_S16;
+        } else if (strncmp(variant, "both", 4) == 0) {
+            layout = IF_BOTH_F32;
+        }
+        char path[4096];
+        DSD_SNPRINTF(path, sizeof(path), "%s/%s_%s.wav", dir, stem, variant);
+        rc = write_if_wav(path, iq, n, inverted, layout);
+    }
+    free(iq);
+    return rc;
+}
+
+static int
+make_if_wavs(const char* fixtures, const char* out_dir) {
+    char dir[4096];
+    if (make_dir(out_dir, "if", dir, sizeof(dir)) != 0) {
+        return -1;
+    }
+    static const char* const kDmr[] = {"mono", "mono_inv"};
+    static const char* const kC4fm[] = {"right_inv", "mono"};
+    static const char* const kCqpsk[] = {"mono_inv", "mono"};
+    static const char* const kP2[] = {"both"};
+    static const char* const kNfm[] = {"mono", "right", "both"};
+    /* The DMR recording's name carries a start time, as SDR# names its recordings, so a replay of it decodes on the
+       capture's clock. */
+    if (make_if_wavs_for(fixtures, dir, "dmr_voice", "dmr_voice_20261015_123456Z", kDmr, 2U) != 0
+        || make_if_wavs_for(fixtures, dir, "p25p1_c4fm_vc", "p25p1_c4fm_vc", kC4fm, 2U) != 0
+        || make_if_wavs_for(fixtures, dir, "p25p1_cqpsk_cc_simulcast", "p25p1_cqpsk_cc_simulcast", kCqpsk, 2U) != 0
+        || make_if_wavs_for(fixtures, dir, "p25p2_cc", "p25p2_cc", kP2, 1U) != 0
+        || make_if_wavs_for(fixtures, dir, "nfm_tone_synth", "nfm_tone_synth", kNfm, 3U) != 0
+        || make_if_wavs_for(fixtures, dir, "nfm_burst_synth", "nfm_burst_synth", kNfm, 1U) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
 int
 main(int argc, char** argv) {
     if (argc != 3) {
@@ -554,7 +712,7 @@ main(int argc, char** argv) {
         return 1;
     }
     if (make_scbs_s24(fixtures, out_dir) != 0 || make_call_wavs(fixtures, out_dir) != 0
-        || make_bsch_wavs(fixtures, out_dir) != 0) {
+        || make_bsch_wavs(fixtures, out_dir) != 0 || make_if_wavs(fixtures, out_dir) != 0) {
         return 1;
     }
     printf("iq_wav_fixture_tool: wrote the WAV fixtures into %s\n", out_dir);

@@ -5,6 +5,7 @@
 
 #include <dsd-neo/core/iq_replay_checkpoint.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_capture.h>
 #include <dsd-neo/io/iq_replay.h>
 #include <dsd-neo/io/iq_wav.h>
@@ -19,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dsd-neo/core/real_if_settings.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/io/iq_types.h"
 #include "dsd-neo/platform/platform.h"
@@ -39,6 +41,8 @@ struct dsd_iq_replay_source {
     size_t align;             /* capture bytes of one complex sample */
     /* WAV recordings: the reader converts frames to cf32 as it reads them. */
     int wav;
+    int wav_real_if;       /* a receiver's IF recording: frames unpack as two float lanes (issue #947) */
+    uint16_t wav_channels; /* channels in a frame on disk */
     dsd_iq_wav_encoding wav_encoding;
     size_t wav_block_align;
     uint64_t wav_data_offset;
@@ -864,8 +868,34 @@ validate_replay_semantics(const dsd_iq_replay_config* cfg, char* err_buf, size_t
  * reader's converters do (replay_convert_block_to_f32() in rtl_device.cpp): cu8 at either capture stage, cf32 only
  * as the driver delivered it, before the input ring, and little-endian cs16 only at the cu8 stage, where it stands in
  * for a widened cu8 capture. */
+/* A receiver's IF recording must carry its IF at its rate: the IF inside (0, rate / 2) with room for a channel either
+   side, and a filter of bounded length (issue #947). */
+static int
+validate_replay_real_if(const dsd_iq_replay_config* cfg, char* err_buf, size_t err_buf_size) {
+    if (!cfg->open_opts.real_if) {
+        return DSD_IQ_OK;
+    }
+    const uint32_t if_hz = cfg->open_opts.if_settings.if_hz;
+    if (cfg->open_opts.if_settings.lane > (uint8_t)DSD_REAL_IF_SETTINGS_LANE_RIGHT) {
+        set_error(err_buf, err_buf_size, "WAV '%s': unknown IF channel %u (mix, left or right)", cfg->data_path,
+                  (unsigned)cfg->open_opts.if_settings.lane);
+        return DSD_IQ_ERR_INVALID_ARG;
+    }
+    const dsd_real_if_status status = dsd_real_if_check(cfg->sample_rate_hz, if_hz);
+    if (status == DSD_REAL_IF_OK) {
+        return DSD_IQ_OK;
+    }
+    set_error(err_buf, err_buf_size, "WAV '%s': a %u Hz IF cannot be read from a %u Hz recording: %s", cfg->data_path,
+              (unsigned)if_hz, (unsigned)cfg->sample_rate_hz, dsd_real_if_status_text(status));
+    return DSD_IQ_ERR_UNSUPPORTED_FMT;
+}
+
 static int
 validate_replay_convertible(const dsd_iq_replay_config* cfg, char* err_buf, size_t err_buf_size) {
+    const int if_rc = validate_replay_real_if(cfg, err_buf, err_buf_size);
+    if (if_rc != DSD_IQ_OK) {
+        return if_rc;
+    }
     if (cfg->format == DSD_IQ_FORMAT_CU8) {
         return DSD_IQ_OK;
     }
@@ -1369,9 +1399,36 @@ validate_replay_event_timeline(const dsd_iq_replay_config* cfg, int reject_missi
     return DSD_IQ_OK;
 }
 
+/* The capture's timeline, its @p data_bytes and every MUTE gap, at most DSD_IQ_REPLAY_MAX_TIMELINE_S at its rate. */
+static int
+validate_replay_timeline_span(const dsd_iq_replay_config* cfg, uint64_t data_bytes, size_t align, char* err_buf,
+                              size_t err_buf_size) {
+    if (align == 0U || cfg->sample_rate_hz == 0U) {
+        return DSD_IQ_OK;
+    }
+    const uint64_t max_samples = (uint64_t)cfg->sample_rate_hz * DSD_IQ_REPLAY_MAX_TIMELINE_S;
+    uint64_t samples = data_bytes / (uint64_t)align;
+    for (uint32_t i = 0; i < cfg->event_count && samples <= max_samples; i++) {
+        if (cfg->events[i].kind == DSD_IQ_EVENT_MUTE) {
+            const uint64_t gap = cfg->events[i].duration_bytes / (uint64_t)align;
+            samples = gap > max_samples - samples ? max_samples + 1U : samples + gap;
+        }
+    }
+    if (samples > max_samples) {
+        set_error(err_buf, err_buf_size,
+                  "the capture's timeline (its samples and MUTE gaps) runs past %llu days; no capture is that long",
+                  (unsigned long long)(DSD_IQ_REPLAY_MAX_TIMELINE_S / 86400ULL));
+        return DSD_IQ_ERR_INVALID_META;
+    }
+    return DSD_IQ_OK;
+}
+
+/* @p span_data_bytes: the data the timeline limit counts with the MUTE gaps, the bytes measured in the file; 0 while
+   only the sidecar has been read (its data_bytes may promise more than a cut file holds), so the gaps alone count. */
 static int
 validate_replay_events_metadata(const dsd_iq_replay_config* cfg, uint64_t max_offset, int check_max_offset,
-                                int reject_missing_timeline, char* err_buf, size_t err_buf_size) {
+                                uint64_t span_data_bytes, int reject_missing_timeline, char* err_buf,
+                                size_t err_buf_size) {
     if (!cfg) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
@@ -1391,6 +1448,10 @@ validate_replay_events_metadata(const dsd_iq_replay_config* cfg, uint64_t max_of
         if (rc != DSD_IQ_OK) {
             return rc;
         }
+    }
+    const int span_rc = validate_replay_timeline_span(cfg, span_data_bytes, align, err_buf, err_buf_size);
+    if (span_rc != DSD_IQ_OK) {
+        return span_rc;
     }
     return validate_replay_event_timeline(cfg, reject_missing_timeline, &st, err_buf, err_buf_size);
 }
@@ -2103,7 +2164,7 @@ metadata_finalize(metadata_parse_state* st, const char* metadata_path, int rejec
     if (rc != DSD_IQ_OK) {
         return rc;
     }
-    return validate_replay_events_metadata(&st->cfg, st->cfg.data_bytes, st->cfg.data_bytes > 0, reject_retunes,
+    return validate_replay_events_metadata(&st->cfg, st->cfg.data_bytes, st->cfg.data_bytes > 0, 0U, reject_retunes,
                                            err_buf, err_buf_size);
 }
 
@@ -2865,17 +2926,32 @@ prepass_data_file(const char* json, size_t json_len, char* out, size_t out_size)
     }
 }
 
-/* The replay config of the WAV recording at @p wav_path, opened by @p opened_path. @p ignored_sidecar names a sidecar
- * the WAV's header overrides, for the open notice, or is NULL. */
+/* The centre a WAV replay uses, as dsd_iq_replay_open_opts says: --iq-replay-freq over the recording's own (an IF
+ * recording's reader never takes one from its file name, dsd_iq_wav_read_info_real_if()). 0 there is an explicit
+ * unknown, which --iq-info and the start summary name as such. */
+static void
+replay_wav_apply_center(dsd_iq_wav_info* wav, const dsd_iq_replay_open_opts* opts) {
+    if (opts->center_set) {
+        wav->center_frequency_hz = opts->center_hz;
+        wav->center_source = DSD_IQ_WAV_FROM_OPTION;
+    }
+}
+
+/* The replay config of the WAV recording at @p wav_path, opened by @p opened_path and read as @p opts says. @p
+ * ignored_sidecar names a sidecar the WAV's header overrides, for the open notice, or is NULL. */
 static int
 replay_wav_config(const char* wav_path, const char* opened_path, const char* ignored_sidecar,
-                  dsd_iq_replay_config* out_cfg, char* err_buf, size_t err_buf_size) {
+                  const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg, char* err_buf,
+                  size_t err_buf_size) {
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
-    int rc = dsd_iq_wav_read_info(wav_path, &cfg.wav, err_buf, err_buf_size);
+    cfg.open_opts = *opts;
+    int rc = opts->real_if ? dsd_iq_wav_read_info_real_if(wav_path, &cfg.wav, err_buf, err_buf_size)
+                           : dsd_iq_wav_read_info(wav_path, &cfg.wav, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         return rc;
     }
+    replay_wav_apply_center(&cfg.wav, opts);
     rc = copy_string_checked(wav_path, cfg.data_path, sizeof(cfg.data_path), err_buf, err_buf_size, "data path");
     if (rc == DSD_IQ_OK) {
         rc = copy_string_checked(opened_path, cfg.metadata_path, sizeof(cfg.metadata_path), err_buf, err_buf_size,
@@ -2899,9 +2975,10 @@ replay_wav_config(const char* wav_path, const char* opened_path, const char* ign
     DSD_SNPRINTF(cfg.capture_started_utc, sizeof(cfg.capture_started_utc), "%s", cfg.wav.start_utc);
     if (ignored_sidecar) {
         DSD_SNPRINTF(cfg.open_notice, sizeof(cfg.open_notice),
-                     "'%s' is a WAV file: its header gives the format and rate (2-channel %s, %u Hz), so the sidecar "
+                     "'%s' is a WAV file: its header gives the format and rate (%u-channel %s, %u Hz), so the sidecar "
                      "'%s' is ignored",
-                     wav_path, dsd_iq_wav_encoding_name(cfg.wav.encoding), cfg.wav.sample_rate_hz, ignored_sidecar);
+                     wav_path, (unsigned)cfg.wav.channels, dsd_iq_wav_encoding_name(cfg.wav.encoding),
+                     cfg.wav.sample_rate_hz, ignored_sidecar);
     }
     rc = validate_replay_semantics(&cfg, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
@@ -2920,8 +2997,8 @@ replay_refuse_rifx(const char* path, char* err_buf, size_t err_buf_size) {
 /* The given (non-.json) path's sniff decides the capture when it could not be read, is a WAV or is a RIFX: returns 1
    with the answer in @p out_rc then, 0 when the sidecar decides. */
 static int
-replay_sniff_decides(const char* path, const replay_sniff* sniff, dsd_iq_replay_config* out_cfg, char* err_buf,
-                     size_t err_buf_size, int* out_rc) {
+replay_sniff_decides(const char* path, const replay_sniff* sniff, const dsd_iq_replay_open_opts* opts,
+                     dsd_iq_replay_config* out_cfg, char* err_buf, size_t err_buf_size, int* out_rc) {
     if (sniff->read_failed) {
         *out_rc = replay_refuse_unreadable(path, sniff, err_buf, err_buf_size);
         return 1;
@@ -2931,7 +3008,7 @@ replay_sniff_decides(const char* path, const replay_sniff* sniff, dsd_iq_replay_
         char sidecar_err[64];
         const int have_sidecar =
             resolve_metadata_path(path, sidecar, sizeof(sidecar), sidecar_err, sizeof(sidecar_err)) == DSD_IQ_OK;
-        *out_rc = replay_wav_config(path, path, have_sidecar ? sidecar : NULL, out_cfg, err_buf, err_buf_size);
+        *out_rc = replay_wav_config(path, path, have_sidecar ? sidecar : NULL, opts, out_cfg, err_buf, err_buf_size);
         return 1;
     }
     if (sniff->sniff == DSD_IQ_WAV_SNIFF_RIFX) {
@@ -2969,8 +3046,9 @@ replay_refuse_without_sidecar(const char* path, int mrc, const replay_sniff* sni
    the sidecar's other fields are. Returns 1 with the answer in @p out_rc when the data file decides (a WAV, a RIFX, or
    a data file that cannot be read or opened), 0 when the sidecar's fields do. */
 static int
-replay_data_file_decides(const char* metadata_path, const char* json, size_t json_len, dsd_iq_replay_config* out_cfg,
-                         char* err_buf, size_t err_buf_size, int* out_rc) {
+replay_data_file_decides(const char* metadata_path, const char* json, size_t json_len,
+                         const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg, char* err_buf,
+                         size_t err_buf_size, int* out_rc) {
     char data_file[2048];
     char data_path[2048];
     if (!prepass_data_file(json, json_len, data_file, sizeof(data_file))
@@ -2989,7 +3067,7 @@ replay_data_file_decides(const char* metadata_path, const char* json, size_t jso
         return 1;
     }
     if (data_sniff.sniff == DSD_IQ_WAV_SNIFF_WAV) {
-        *out_rc = replay_wav_config(data_path, metadata_path, metadata_path, out_cfg, err_buf, err_buf_size);
+        *out_rc = replay_wav_config(data_path, metadata_path, metadata_path, opts, out_cfg, err_buf, err_buf_size);
         return 1;
     }
     if (data_sniff.sniff == DSD_IQ_WAV_SNIFF_RIFX) {
@@ -2999,10 +3077,30 @@ replay_data_file_decides(const char* metadata_path, const char* json, size_t jso
     return 0;
 }
 
+/* --iq-replay-if and --iq-replay-freq describe a WAV recording; a dsd-neo capture's sidecar records both itself. */
 static int
-replay_read_metadata_internal(const char* path, dsd_iq_replay_config* out_cfg, int reject_retunes, char* err_buf,
-                              size_t err_buf_size) {
-    if (!path || !out_cfg) {
+replay_refuse_sidecar_opts(const char* metadata_path, const dsd_iq_replay_open_opts* opts, char* err_buf,
+                           size_t err_buf_size) {
+    if (opts->real_if) {
+        set_error(err_buf, err_buf_size,
+                  "--iq-replay-if reads a WAV recording of a receiver's IF output; '%s' is a dsd-neo I/Q capture",
+                  metadata_path);
+        return DSD_IQ_ERR_UNSUPPORTED_FMT;
+    }
+    if (opts->center_set) {
+        set_error(
+            err_buf, err_buf_size,
+            "--iq-replay-freq sets a WAV recording's centre; '%s' is a dsd-neo I/Q capture, which records its own",
+            metadata_path);
+        return DSD_IQ_ERR_UNSUPPORTED_FMT;
+    }
+    return DSD_IQ_OK;
+}
+
+static int
+replay_read_metadata_internal(const char* path, const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg,
+                              int reject_retunes, char* err_buf, size_t err_buf_size) {
+    if (!path || !out_cfg || !opts) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
 
@@ -3012,7 +3110,7 @@ replay_read_metadata_internal(const char* path, dsd_iq_replay_config* out_cfg, i
     if (!has_suffix(path, ".json")) {
         sniff = replay_sniff_file(path);
         int src = DSD_IQ_OK;
-        if (replay_sniff_decides(path, &sniff, out_cfg, err_buf, err_buf_size, &src)) {
+        if (replay_sniff_decides(path, &sniff, opts, out_cfg, err_buf, err_buf_size, &src)) {
             return src;
         }
     }
@@ -3033,9 +3131,14 @@ replay_read_metadata_internal(const char* path, dsd_iq_replay_config* out_cfg, i
     }
 
     int drc = DSD_IQ_OK;
-    if (replay_data_file_decides(metadata_path, json, json_len, out_cfg, err_buf, err_buf_size, &drc)) {
+    if (replay_data_file_decides(metadata_path, json, json_len, opts, out_cfg, err_buf, err_buf_size, &drc)) {
         free(json);
         return drc;
+    }
+    const int orc = replay_refuse_sidecar_opts(metadata_path, opts, err_buf, err_buf_size);
+    if (orc != DSD_IQ_OK) {
+        free(json);
+        return orc;
     }
 
     int prc = parse_metadata_json(metadata_path, json, json_len, out_cfg, reject_retunes, err_buf, err_buf_size);
@@ -3043,15 +3146,34 @@ replay_read_metadata_internal(const char* path, dsd_iq_replay_config* out_cfg, i
     return prc;
 }
 
+/* @p opts, or the options of a replay that reads as it always has. */
+static const dsd_iq_replay_open_opts*
+replay_opts_or_default(const dsd_iq_replay_open_opts* opts, dsd_iq_replay_open_opts* storage) {
+    if (opts) {
+        return opts;
+    }
+    DSD_MEMSET(storage, 0, sizeof(*storage));
+    dsd_real_if_settings_default(&storage->if_settings);
+    return storage;
+}
+
 int
 dsd_iq_replay_read_metadata(const char* path, dsd_iq_replay_config* out_cfg, char* err_buf, size_t err_buf_size) {
+    return dsd_iq_replay_read_metadata_with(path, NULL, out_cfg, err_buf, err_buf_size);
+}
+
+int
+dsd_iq_replay_read_metadata_with(const char* path, const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg,
+                                 char* err_buf, size_t err_buf_size) {
     if (!out_cfg) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
 
+    dsd_iq_replay_open_opts defaults;
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
-    int rc = replay_read_metadata_internal(path, &cfg, 0, err_buf, err_buf_size);
+    int rc =
+        replay_read_metadata_internal(path, replay_opts_or_default(opts, &defaults), &cfg, 0, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         return rc;
     }
@@ -3065,6 +3187,8 @@ static int
 replay_source_open_wav(struct dsd_iq_replay_source* src, const dsd_iq_replay_config* cfg, uint64_t effective,
                        char* err_buf, size_t err_buf_size) {
     src->wav = 1;
+    src->wav_real_if = cfg->open_opts.real_if;
+    src->wav_channels = cfg->wav.channels;
     src->wav_encoding = cfg->wav.encoding;
     src->wav_block_align = cfg->wav.block_align;
     src->wav_data_offset = cfg->wav.data_offset;
@@ -3129,7 +3253,12 @@ replay_read_wav(dsd_iq_replay_source* src, uint8_t* out, size_t max_bytes, size_
             src->wav_raw_pending_len = rest;
         }
         if (complete > 0U) {
-            dsd_iq_wav_frames_to_cf32(src->wav_encoding, src->wav_raw, complete, src->wav_cf32);
+            if (src->wav_real_if) {
+                dsd_iq_wav_frames_to_if_lanes(src->wav_encoding, src->wav_channels, src->wav_raw, complete,
+                                              src->wav_cf32);
+            } else {
+                dsd_iq_wav_frames_to_cf32(src->wav_encoding, src->wav_raw, complete, src->wav_cf32);
+            }
             src->wav_frames_left -= complete;
             if (split) {
                 DSD_MEMCPY(src->wav_out_pending, src->wav_cf32, 8U);
@@ -3158,6 +3287,12 @@ replay_read_wav(dsd_iq_replay_source* src, uint8_t* out, size_t max_bytes, size_
 int
 dsd_iq_replay_open(const char* path, dsd_iq_replay_config* out_cfg, dsd_iq_replay_source** out, char* err_buf,
                    size_t err_buf_size) {
+    return dsd_iq_replay_open_with(path, NULL, out_cfg, out, err_buf, err_buf_size);
+}
+
+int
+dsd_iq_replay_open_with(const char* path, const dsd_iq_replay_open_opts* opts, dsd_iq_replay_config* out_cfg,
+                        dsd_iq_replay_source** out, char* err_buf, size_t err_buf_size) {
     if (!path || !out_cfg) {
         return DSD_IQ_ERR_INVALID_ARG;
     }
@@ -3165,9 +3300,11 @@ dsd_iq_replay_open(const char* path, dsd_iq_replay_config* out_cfg, dsd_iq_repla
         *out = NULL;
     }
 
+    dsd_iq_replay_open_opts defaults;
     dsd_iq_replay_config cfg;
     DSD_MEMSET(&cfg, 0, sizeof(cfg));
-    int rc = replay_read_metadata_internal(path, &cfg, 1, err_buf, err_buf_size);
+    int rc =
+        replay_read_metadata_internal(path, replay_opts_or_default(opts, &defaults), &cfg, 1, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         return rc;
     }
@@ -3198,7 +3335,7 @@ dsd_iq_replay_open(const char* path, dsd_iq_replay_config* out_cfg, dsd_iq_repla
         dsd_iq_replay_config_clear(&cfg);
         return rc;
     }
-    rc = validate_replay_events_metadata(&cfg, effective, 1, 1, err_buf, err_buf_size);
+    rc = validate_replay_events_metadata(&cfg, effective, 1, effective, 1, err_buf, err_buf_size);
     if (rc != DSD_IQ_OK) {
         dsd_iq_replay_config_clear(&cfg);
         return rc;
@@ -3508,10 +3645,15 @@ info_print_wav_warnings(const dsd_iq_replay_config* cfg, uint64_t actual_file_si
 
 /* The WAV's centre frequency and start time lines, with where each came from. */
 static void
-info_print_wav_origin(const dsd_iq_wav_info* w, FILE* out) {
-    if (w->center_source != DSD_IQ_WAV_FROM_NONE) {
+info_print_wav_origin(const dsd_iq_replay_config* cfg, FILE* out) {
+    const dsd_iq_wav_info* w = &cfg->wav;
+    if (w->center_source == DSD_IQ_WAV_FROM_OPTION && w->center_frequency_hz == 0U) {
+        DSD_FPRINTF(out, "  Center frequency:    unknown (--iq-replay-freq 0)\n");
+    } else if (w->center_source != DSD_IQ_WAV_FROM_NONE) {
         DSD_FPRINTF(out, "  Center frequency:    %.6f MHz (%s)\n", (double)w->center_frequency_hz / 1000000.0,
                     dsd_iq_wav_source_name(w->center_source));
+    } else if (cfg->open_opts.real_if || cfg->open_opts.center_set) {
+        DSD_FPRINTF(out, "  Center frequency:    unknown (the recording gives none; give it with --iq-replay-freq)\n");
     } else {
         DSD_FPRINTF(out, "  Center frequency:    unknown (no auxi chunk, none in the file name)\n");
     }
@@ -3520,6 +3662,42 @@ info_print_wav_origin(const dsd_iq_wav_info* w, FILE* out) {
     } else {
         DSD_FPRINTF(out, "  Start time:          unknown (no auxi chunk, none in the file name)\n");
     }
+}
+
+/* The WAV's format, encoding and rate lines; for a receiver's IF recording (issue #947) also how it is read and whether
+ * its rate carries the IF. Returns 0 for an IF the recording cannot carry, else 1. */
+static int
+info_print_wav_format(const dsd_iq_replay_config* cfg, FILE* out) {
+    const dsd_iq_wav_info* w = &cfg->wav;
+    if (!cfg->open_opts.real_if) {
+        DSD_FPRINTF(out, "  Format:              WAV I/Q recording (%s container)\n",
+                    dsd_iq_wav_container_name(w->container));
+        DSD_FPRINTF(out, "  Sample encoding:     %s, 2 channels: I then Q\n", dsd_iq_wav_encoding_name(w->encoding));
+        DSD_FPRINTF(out, "  Sample rate:         %u Hz\n", cfg->sample_rate_hz);
+        return 1;
+    }
+    const dsd_real_if_settings* ifs = &cfg->open_opts.if_settings;
+    DSD_FPRINTF(out, "  Format:              WAV recording of a receiver's IF output (%s container)\n",
+                dsd_iq_wav_container_name(w->container));
+    DSD_FPRINTF(out, "  Sample encoding:     %s, %u channel%s\n", dsd_iq_wav_encoding_name(w->encoding),
+                (unsigned)w->channels, w->channels == 1U ? "" : "s");
+    DSD_FPRINTF(out, "  Sample rate:         %u Hz\n", cfg->sample_rate_hz);
+    if (ifs->lane > (uint8_t)DSD_REAL_IF_SETTINGS_LANE_RIGHT) {
+        DSD_FPRINTF(out, "  IF:                  %u Hz, %s spectrum, channel %u (unknown: mix, left or right)\n",
+                    (unsigned)ifs->if_hz, ifs->inverted ? "inverted" : "upright", (unsigned)ifs->lane);
+        return 0;
+    }
+    DSD_FPRINTF(out, "  IF:                  %u Hz, %s spectrum, channel %s\n", (unsigned)ifs->if_hz,
+                ifs->inverted ? "inverted" : "upright",
+                w->channels == 1U ? "(the one)" : dsd_real_if_settings_lane_name(ifs->lane));
+    const dsd_real_if_status status = dsd_real_if_check(cfg->sample_rate_hz, ifs->if_hz);
+    if (status != DSD_REAL_IF_OK) {
+        DSD_FPRINTF(out, "  IF band:             none: %s\n", dsd_real_if_status_text(status));
+        return 0;
+    }
+    DSD_FPRINTF(out, "  IF band:             %.1f kHz of channel around the IF\n",
+                dsd_real_if_usable_hz(cfg->sample_rate_hz, ifs->if_hz) / 1000.0);
+    return 1;
 }
 
 static int
@@ -3536,11 +3714,8 @@ dsd_iq_info_print_wav(const dsd_iq_replay_config* cfg, const char* display_path,
     const double dur = cfg->sample_rate_hz ? (double)frames / (double)cfg->sample_rate_hz : 0.0;
 
     DSD_FPRINTF(out, "IQ Capture Info: %s\n", display_path ? display_path : cfg->metadata_path);
-    DSD_FPRINTF(out, "  Format:              WAV I/Q recording (%s container)\n",
-                dsd_iq_wav_container_name(w->container));
-    DSD_FPRINTF(out, "  Sample encoding:     %s, 2 channels: I then Q\n", dsd_iq_wav_encoding_name(w->encoding));
-    DSD_FPRINTF(out, "  Sample rate:         %u Hz\n", cfg->sample_rate_hz);
-    info_print_wav_origin(w, out);
+    const int real_if_ok = info_print_wav_format(cfg, out);
+    info_print_wav_origin(cfg, out);
     DSD_FPRINTF(out, "  Data file:           %s\n", cfg->data_path);
     DSD_FPRINTF(out, "  Data offset:         %" PRIu64 " bytes\n", w->data_offset);
     if (w->unfinalized) {
@@ -3561,10 +3736,18 @@ dsd_iq_info_print_wav(const dsd_iq_replay_config* cfg, const char* display_path,
                       | info_describe_wav_plan(cfg, 72000U, 18000U, at72, sizeof(at72));
     DSD_FPRINTF(out, "  Rate chain:          follows the DSP rate the mode runs; at 48 kHz %s, at TETRA's 72 kHz %s\n",
                 at48, at72);
-    DSD_FPRINTF(out, "  Replay compatible:   %s\n", (effective > 0U && plans) ? "yes" : "no");
+    /* The timeline limit the replay's open applies to the frames the file holds. */
+    char span_err[256] = {0};
+    const int span_ok = validate_replay_timeline_span(cfg, effective, dsd_iq_sample_format_alignment_bytes(cfg->format),
+                                                      span_err, sizeof(span_err))
+                        == DSD_IQ_OK;
+    DSD_FPRINTF(out, "  Replay compatible:   %s\n", (effective > 0U && plans && real_if_ok && span_ok) ? "yes" : "no");
 
     if (err) {
         info_print_wav_warnings(cfg, actual_file_size, truncated, err);
+        if (!span_ok) {
+            DSD_FPRINTF(err, "WARNING: %s\n", span_err);
+        }
     }
     return DSD_IQ_OK;
 }
@@ -3589,7 +3772,8 @@ dsd_iq_info_print(const dsd_iq_replay_config* cfg, const char* display_path, uin
     char compat_err[256] = {0};
     int replay_compatible =
         (effective > 0 && validate_replay_convertible(cfg, compat_err, sizeof(compat_err)) == DSD_IQ_OK
-         && validate_replay_events_metadata(cfg, effective, 1, 1, compat_err, sizeof(compat_err)) == DSD_IQ_OK);
+         && validate_replay_events_metadata(cfg, effective, 1, effective, 1, compat_err, sizeof(compat_err))
+                == DSD_IQ_OK);
 
     dsd_iq_info_print_summary(cfg, display_path, actual_file_size, effective, replay_compatible, out);
     dsd_iq_info_print_warnings(cfg, actual_file_size, effective, mismatch, replay_compatible, compat_err, err);

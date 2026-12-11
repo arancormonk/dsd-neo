@@ -1298,6 +1298,13 @@ fixture setup in the `iq-decode` label, runs it once for every case that replays
 - `pow2/tetra_bsch_2304k.wav`: `tetra_bsch_synth_72k.iq` upsampled x32 to 2.304 MS/s as 16-bit PCM, a rate that
   reaches 72 kHz through the half-band chain alone.
 - `u8/tetra_bsch_72k_u8.wav`: `tetra_bsch_synth_72k.iq`'s `cu8` bytes, unchanged, as 8-bit unsigned PCM.
+- `if/<fixture>_<variant>.wav` (issue #947): 48 kHz fixtures as a receiver's 12 kHz IF output records them, for the
+  `DECODE_IQ_IF_*` cases (the DMR one named `dmr_voice_20261015_123456Z_<variant>.wav`, a start time). The capture,
+  widened as replay widens it, is limited to +/-10 kHz by a windowed-sinc low-pass (its mean is kept: an FM capture's
+  mean is its carrier line, not an offset) and made real at its own scale, so a level the replay measures is the
+  capture's (one whose band-limited peak would pass 0.95 is scaled to peak there): x[n] = Re{z[n] e^(+j 2 pi 12000 n /
+  48000)}, from the conjugate of z for an inverted IF. `mono` is a one-channel 16-bit WAV, `right` 16-bit stereo with
+  silence on the left, `both` 32-bit float stereo with the IF on both channels, and `_inv` marks an inverted IF.
 
 The end-to-end cases (`iq-decode`, radio builds):
 

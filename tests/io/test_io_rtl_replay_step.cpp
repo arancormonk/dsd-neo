@@ -25,6 +25,8 @@
  *   a stepped open right after it drops both.
  */
 
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/dsp/demod_state.h>
@@ -34,6 +36,7 @@
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/digital_channel.h>
 #include <stdint.h>
+#include <thread>
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "rtl_stream_test_support.h"
@@ -388,9 +391,82 @@ test_reader_and_step_never_together(void) {
     return rc;
 }
 
+/* A realtime replay's write deadline is the pass's start plus the samples' time at the replay's rate. The time of a
+   sample count past 2^64 / 1e9 (1.84e10 samples: two hours of a 2.4 MS/s pass) must not wrap, or every later deadline
+   lies in the past and the replay runs flat out. */
+static int
+test_realtime_deadline_long_pass(void) {
+    int rc = 0;
+    const uint64_t start_ns = 5000000000ULL;
+    const uint64_t wrap = 18446744074ULL; /* the first count whose product with 1e9 exceeds 2^64 - 1 */
+    const uint32_t rates[] = {48000U, 2400000U, 3200000U};
+    for (size_t i = 0; i < sizeof rates / sizeof rates[0]; i++) {
+        const uint64_t rate = rates[i];
+        const uint64_t counts[] = {wrap - 1U, wrap, wrap + rate, 100U * wrap};
+        uint64_t previous = 0U;
+        for (size_t k = 0; k < sizeof counts / sizeof counts[0]; k++) {
+            const uint64_t n = counts[k];
+            const uint64_t got = rtl_device_test_replay_wait_deadline_ns((int)(k & 1U), rates[i], start_ns, n);
+            /* The time in double precision, independent of the integer split: within a microsecond. */
+            const double want_ns = (double)n * 1.0e9 / (double)rate;
+            const double got_ns = (double)(got - start_ns);
+            char label[96];
+            DSD_SNPRINTF(label, sizeof label, "deadline at %llu samples, %u Hz", (unsigned long long)n, rates[i]);
+            rc |= expect_eq(label, got >= start_ns && std::fabs(got_ns - want_ns) <= 1000.0, 1);
+            DSD_SNPRINTF(label, sizeof label, "deadline at %llu samples, %u Hz, after the last", (unsigned long long)n,
+                         rates[i]);
+            rc |= expect_eq(label, got > previous, 1);
+            previous = got;
+        }
+    }
+    /* A count whose time does not fit 64 bits of ns (a sidecar's absurd MUTE) saturates: the replay waits rather than
+       running ahead on a wrapped deadline. */
+    for (int enqueue = 0; enqueue < 2; enqueue++) {
+        rc |=
+            expect_eq("an unrepresentable deadline saturates",
+                      rtl_device_test_replay_wait_deadline_ns(enqueue, 48000U, start_ns, UINT64_MAX) == UINT64_MAX, 1);
+        rc |= expect_eq(
+            "a MUTE of 584 years saturates",
+            rtl_device_test_replay_wait_deadline_ns(enqueue, 48000U, start_ns, 885443715538059ULL) == UINT64_MAX, 1);
+    }
+    for (int enqueue = 0; enqueue < 2; enqueue++) {
+        for (size_t k = 0; k < 4U; k++) {
+            const uint64_t n = wrap + (uint64_t)k * 1000003ULL;
+            const uint64_t got = rtl_device_test_replay_wait_deadline_ns(enqueue, 2400000U, start_ns, n);
+            const double want_ns = (double)n * 1.0e9 / 2400000.0;
+            rc |= expect_eq(enqueue ? "the enqueue wait's deadline past the wrap"
+                                    : "the timeline wait's deadline past the wrap",
+                            got >= start_ns && std::fabs((double)(got - start_ns) - want_ns) <= 1000.0, 1);
+        }
+    }
+    return rc;
+}
+
+/* The deadline seam is per thread: two threads checking deadlines at once each get their own, so a replay waiting on
+ * its reader thread meanwhile is never handed another caller's (TSan names any sharing). */
+static int
+test_deadline_seam_per_thread(void) {
+    std::atomic<int> wrong{0};
+    auto check = [&wrong](uint32_t rate) {
+        for (uint64_t n = 1U; n <= 20000U; n++) {
+            const uint64_t got = rtl_device_test_replay_wait_deadline_ns((int)(n & 1U), rate, 0U, n * rate);
+            if (got != n * 1000000000ULL) {
+                wrong.fetch_add(1);
+            }
+        }
+    };
+    std::thread a(check, 48000U);
+    std::thread b(check, 2400000U);
+    a.join();
+    b.join();
+    return expect_eq("each thread's deadline is its own", wrong.load(), 0);
+}
+
 int
 main(void) {
     int rc = 0;
+    rc |= test_realtime_deadline_long_pass();
+    rc |= test_deadline_seam_per_thread();
     rc |= test_forced_capture_steps();
     rc |= test_post_counts();
     rc |= test_tetra_through_step();

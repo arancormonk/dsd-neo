@@ -65,6 +65,11 @@ float rtl_device_test_signal_clip_level(const rtl_device_test_conversion* conver
  * (rtl_device_rate_written_for()) in @p out_written_hz. Returns 0 when both queries answer. */
 int rtl_device_test_rate_queries(int backend, uint32_t device_rate_hz, uint32_t requested_hz, uint32_t* out_planned_hz,
                                  uint32_t* out_written_hz);
+/* The monotonic deadline a realtime replay at @p rate_hz waits for, through the reader's real wait (@p enqueue: the
+   wait before a chunk is enqueued, else the wait for its timeline position), before it writes past @p complex_written
+   samples of a pass started at @p start_ns. The wait records the deadline and returns at once. */
+uint64_t rtl_device_test_replay_wait_deadline_ns(int enqueue, uint32_t rate_hz, uint64_t start_ns,
+                                                 uint64_t complex_written);
 /* rtl_device_signal_geometry() of a device converting as @p conversion says (NULL: no device). */
 int rtl_device_test_signal_geometry(const rtl_device_test_conversion* conversion);
 /* rtl_device_signal_receiver() of a device on @p backend (RTL_DEVICE_TEST_BACKEND_*) whose SoapySDR device was opened
@@ -136,6 +141,8 @@ int rtl_stream_test_retune_mute_bytes_for_device(struct rtl_device* dev, uint32_
                                                  int buffered_backend);
 /* While @p on, the open's input-ring sizing fails as when its memory is not there. Set while no stream runs. */
 void rtl_stream_test_fail_input_ring_sizing(int on);
+/* While @p on, the open's input ring fails to initialize, before the stream's internals exist. Set while no stream runs. */
+void rtl_stream_test_fail_input_ring_init(int on);
 /* A raw I/Q stream's input sizing for @p dsp_in_hz on the stream's default ring, as its open runs it: its result, and
  * the ring's capacity after it in @p out_capacity_floats; the ring is freed afterwards. -1 with a stream open. */
 int rtl_stream_test_size_net_input(uint32_t dsp_in_hz, size_t* out_capacity_floats);
@@ -2010,6 +2017,8 @@ int rtl_stream_test_squelch_plumbing(void);
 /* The device part of the auto squelch's floor context for input spec @p spec (NULL: none), as a stream open stores it
  * (issue #899 B12). */
 uint32_t rtl_stream_test_squelch_device_hash(const char* spec);
+/* The squelch floor's device key a stream opened with @p opts uses: the spec's, and an IF recording's IF settings. */
+uint32_t rtl_stream_test_squelch_device_key(const dsd_opts* opts);
 
 /* The I/Q capture's source_args for a local dongle at @p index whose verified serial is @p serial (NULL: not known). */
 void rtl_stream_test_capture_rtl_usb_args(int index, const char* serial, char* out, size_t out_size);

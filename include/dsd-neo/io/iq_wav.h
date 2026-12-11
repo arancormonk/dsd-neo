@@ -53,6 +53,7 @@ typedef enum {
     DSD_IQ_WAV_FROM_NONE = 0,      /**< not recorded */
     DSD_IQ_WAV_FROM_AUXI = 1,      /**< the auxi chunk (SDR#, HDSDR, SDRuno) */
     DSD_IQ_WAV_FROM_FILE_NAME = 2, /**< the file name's tokens */
+    DSD_IQ_WAV_FROM_OPTION = 3,    /**< the replay's --iq-replay-freq (issue #947) */
 } dsd_iq_wav_source;
 
 typedef enum {
@@ -67,7 +68,8 @@ typedef struct {
     uint16_t format_tag;      /**< 1 PCM, 3 IEEE float, 0xFFFE EXTENSIBLE */
     uint16_t bits_per_sample; /**< container bits of one channel's sample */
     uint16_t valid_bits;      /**< EXTENSIBLE's valid bits, else bits_per_sample */
-    uint16_t block_align;     /**< bytes of one I/Q frame: 2 x bits_per_sample / 8 */
+    uint16_t channels;        /**< 2 for I/Q; 1 or 2 for a receiver's IF recording (dsd_iq_wav_read_info_real_if()) */
+    uint16_t block_align;     /**< bytes of one frame: channels x bits_per_sample / 8 */
     uint32_t sample_rate_hz;
     uint64_t file_size;            /**< the file's size when it was read */
     uint64_t data_offset;          /**< where the first frame starts */
@@ -114,6 +116,15 @@ int dsd_iq_wav_sniff(const void* head, size_t len);
  * @return DSD_IQ_OK, DSD_IQ_ERR_IO, DSD_IQ_ERR_INVALID_META, DSD_IQ_ERR_UNSUPPORTED_FMT or DSD_IQ_ERR_INVALID_ARG.
  */
 int dsd_iq_wav_read_info(const char* path, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size);
+
+/**
+ * @brief Read the header of a receiver's real IF recording (issue #947) as dsd_iq_wav_read_info() does an I/Q one.
+ *
+ * The same containers and encodings, but 1 or 2 channels (the IF on one or both) and no 8-bit samples. Frames are
+ * counted as dsd_iq_wav_read_info() counts them; each later reads as two float lanes
+ * (dsd_iq_wav_frames_to_if_lanes()).
+ */
+int dsd_iq_wav_read_info_real_if(const char* path, dsd_iq_wav_info* out, char* err_buf, size_t err_buf_size);
 
 /**
  * @brief The data bytes a recording holds for a file of @p file_size bytes, whole frames or not.
@@ -172,13 +183,27 @@ int dsd_iq_wav_start_from_name(const char* path, char* out, size_t out_size);
  */
 void dsd_iq_wav_frames_to_cf32(dsd_iq_wav_encoding encoding, const void* src, size_t frames, float* dst);
 
+/**
+ * @brief Unpack @p frames frames of a receiver's IF recording into two float lanes per frame, L then R (issue #947).
+ *
+ * A one-channel frame gives its sample in both lanes. Signed PCM is divided by its full scale. A float sample, 32 or 64
+ * bits alike, reads 0 when it is NaN, and is clamped to DSD_IQ_WAV_F64_CLAMP when it is infinite or larger, decided on
+ * its bits before it is narrowed (I/Q replay's f32 frames are copied as they are). 8-bit samples, or a channel count
+ * other than 1 or 2, give zeros.
+ *
+ * @param src Little-endian frames of @p channels samples each.
+ * @param dst 2 x @p frames floats.
+ */
+void dsd_iq_wav_frames_to_if_lanes(dsd_iq_wav_encoding encoding, uint16_t channels, const void* src, size_t frames,
+                                   float* dst);
+
 /** @brief "PCM 8-bit unsigned", "PCM 16-bit", ..., "IEEE float 64-bit". */
 const char* dsd_iq_wav_encoding_name(dsd_iq_wav_encoding encoding);
 
 /** @brief "RIFF", "RF64" or "BW64". */
 const char* dsd_iq_wav_container_name(dsd_iq_wav_container container);
 
-/** @brief "auxi chunk", "file name" or "none". */
+/** @brief "auxi chunk", "file name", "--iq-replay-freq" or "none". */
 const char* dsd_iq_wav_source_name(dsd_iq_wav_source source);
 
 #ifdef __cplusplus

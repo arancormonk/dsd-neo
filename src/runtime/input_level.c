@@ -79,7 +79,8 @@ dsd_input_level_source_is_rf(dsd_input_level_source source) {
         case DSD_INPUT_LEVEL_SOURCE_SOAPY_CS16:
         case DSD_INPUT_LEVEL_SOURCE_AIRSPY_CF32:
         case DSD_INPUT_LEVEL_SOURCE_SOAPY_CF32:
-        case DSD_INPUT_LEVEL_SOURCE_NET_IQ: return 1;
+        case DSD_INPUT_LEVEL_SOURCE_NET_IQ:
+        case DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF: return 1;
         case DSD_INPUT_LEVEL_SOURCE_PCM:
         case DSD_INPUT_LEVEL_SOURCE_UNKNOWN:
         default: return 0;
@@ -557,6 +558,16 @@ dsd_input_level_warns(const dsd_input_level_snapshot* snapshot) {
     }
 }
 
+/* A receiver's IF output (issue #947): its level is the receiver's IF output level, set on the receiver, live or when a
+   recording was made. */
+static const char*
+input_level_receiver_if_advice(int low, int replay) {
+    if (replay) {
+        return low ? "recorded too quietly; raise IF level next time" : "recorded too strong; lower IF level next time";
+    }
+    return low ? "raise the receiver's IF output level" : "lower the receiver's IF output level";
+}
+
 const char*
 dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay) {
     if (!snapshot) {
@@ -568,6 +579,9 @@ dsd_input_level_advice(const dsd_input_level_snapshot* snapshot, int replay) {
         return NULL;
     }
     /* Short enough that the advisory line keeps to 80 columns (issue #743). */
+    if (snapshot->source == DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF) {
+        return input_level_receiver_if_advice(low, replay);
+    }
     if (replay) {
         /* The capture fixed the level when it was recorded: nothing here can change it (B8). */
         return low ? "recorded too quietly; use more gain next time" : "recorded too strong; use less gain next time";

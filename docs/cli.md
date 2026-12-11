@@ -8,7 +8,7 @@ Friendly, practical overview of the `dsd-neo` command line. This covers what you
 - Inputs: `-i pulse | file.wav | rtl[:...] | rtltcp[:...] | soapy[:args[:freq[:gain[:ppm[:bw[:sql[:vol]]]]]]] | tcp[:host[:port]] | udp[:bind_addr[:port]] | m17udp[:bind_addr[:port]] | -`
 - Outputs: `-o pulse | null | udp[:host[:port]] | m17udp[:host[:port]] | -`
 - Record/Logs/Debug: `-6 file.wav`, `-w file.wav`, `-P`, `-7 ./calls`, `--wav-journal calls.jsonl`, `--record-unknown-only`, `--analog-record-max-gap-ms 2000`, `--analog-record-preroll-ms 200`, `-d ./mbe`, `-J events.log`, `--frame-log frames.log`, `--p25-sm-log p25-sm.log`, `-L lrrp.log`, `-Q dsp.bin`, `-c symbols.bin`, `-r *.mbe`, `--dmr-debug-burst`, `--dmr-debug-unsynced`
-- IQ capture/replay: `--iq-capture <path>`, `--iq-capture-format cu8|cf32`, `--iq-capture-max-mb <n>`, `--iq-replay <path>`, `--iq-replay-rate fast|realtime`, `--iq-loop`, `--iq-info <path>`
+- IQ capture/replay: `--iq-capture <path>`, `--iq-capture-format cu8|cf32`, `--iq-capture-max-mb <n>`, `--iq-replay <path>`, `--iq-replay-rate fast|realtime`, `--iq-loop`, `--iq-info <path>`, `--iq-replay-freq <frequency>`; a receiver's IF recording: `--iq-replay-if` with `--if-hz <Hz>`, `--if-spectrum upright|inverted`, `--if-channel mix|left|right`
 - Levels/Audio: `-g 0|0.001..50`, `-n 0|1..100`, `-nm`, `-8`, `-V 0|1|2|3`, `-z 0|1|2`, `-y`, `-v 0x1`
 - Modes: `-fa | -ft | -fs | -fr | -f1 | -f2 | -fd | -fx | -fy | -fz | -fU | -fi | -fn | -fp | -fh | -fH | -fe | -fE | -fm | -fT | -fA | -fM` (Auto, `-fa`, is the default)
 - Analog: `-fA` (NFM monitor), `--nfm-bandwidth-hz <Hz>` (8000..25000, default 16000); `-fM` (native AM, radio/I/Q inputs only), `--am-bandwidth-hz <Hz>` (5000..20000, default 6000); `--tone-allow <list>` / `--tone-block <list>` / `--no-tone-filter` (CTCSS/DCS receive policy on the FM monitor, e.g. `67.0/100.0/D023N`); `--squelch auto[+N]` (open N dB over each analog channel's learned noise floor, radio inputs); `--squelch noise[+N]` (open an FM channel at N dB of quieting, as a radio's squelch does; on audio input from a reference it learns); `--squelch-analog-default <auto[+N]|noise[+N]>` (the squelch analog channels of a radio input run until a squelch is set); see [Analog reception](#analog-reception--fa--fm), [Tone filter](#tone-filter-ctcssdcs-receive-policy), [Auto squelch](#auto-squelch---squelch-auto), [Noise squelch](#noise-squelch---squelch-noise) and [Analog default squelch](#analog-default-squelch---squelch-analog-default)
@@ -997,6 +997,15 @@ Limits:
 - `--iq-capture-max-mb <n>` Capture byte cap in MiB (`0` unlimited).
 - `--iq-replay <path>` Replay capture metadata/data, or a two-channel WAV I/Q recording from other SDR software (its
   header gives the format and rate; no sidecar), through the RTL pipeline.
+- `--iq-replay-if` The WAV given to `--iq-replay` or `--iq-info` is a receiver's real IF output (one or two channels),
+  such as the IC-R8600's 12 kHz IF, not I/Q. `--if-hz <Hz>` sets the IF centre (default 12000), `--if-spectrum
+  <upright|inverted>` its orientation against RF (default `upright`) and `--if-channel <mix|left|right>` the channel it
+  is read from (default `mix`, the average of both). These three need `--iq-replay-if`. See "Replaying A Receiver's IF
+  Output" in `docs/iq-capture-replay.md`.
+- `--iq-replay-freq <frequency>` The WAV recording's centre, in MHz or with a unit (`851.0125`, `851.0125M`,
+  `851012500Hz`); `0` means unknown. For an IF recording it is the receiver's tuned frequency. It wins over the WAV's
+  `auxi` chunk and, for an I/Q recording, its file name (an IF recording's name is not read for the centre); a
+  dsd-neo capture with a sidecar refuses it.
 - `--iq-replay-rate <fast|realtime>` Replay pacing mode (`fast` default). In both modes the decoder paces the front end:
   the demodulator starts on the next capture chunk (one live transfer at most, 5.33 ms of capture) only once the decoder
   has read everything before it, so `fast` no longer demodulates ahead of the decoder (up to about 43 s at 48 kHz in
@@ -1028,8 +1037,9 @@ Notes
 - `--iq-replay` and `--iq-info` accept either the data file or the `.json` metadata path, or a WAV recording. A file
   with a RIFF, RF64 or BW64 WAVE header replays as a WAV whatever its extension; a sidecar beside it, or one whose
   `data_file` names it, is ignored with a warning.
-- A WAV recording's centre comes from its `auxi` chunk or a frequency token in its file name (`..._426700000Hz.wav`),
-  and its start time from the `auxi` chunk or SDR#'s `YYYYMMDD_HHMMSSZ` name tokens. With no centre the replay still
+- A WAV recording's centre comes from `--iq-replay-freq`, its `auxi` chunk, or, for an I/Q recording, a frequency token
+  in its file name (`..._426700000Hz.wav`; an IF recording's name gives no centre), and its start time from the `auxi`
+  chunk or SDR#'s `YYYYMMDD_HHMMSSZ` name tokens, an IF recording's included. With no centre the replay still
   runs; with no start time decode times start at 2000-01-01T00:00:00Z. The channel must sit at the recording's centre:
   a replay cannot be retuned.
 - Every replay plans its rate chain for the decode mode: a capture whose rate cannot reach the mode's DSP rate through

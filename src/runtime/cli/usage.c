@@ -263,6 +263,11 @@ dsd_cli_usage_section_radio_and_encoder(void) {
     printf("      --iq-replay <capture.json|data|file.wav>\n");
     printf("                             Replay an I/Q capture (sidecar, its data file, or a 2-channel WAV I/Q\n");
     printf("                             recording) through the RTL path (requires radio)\n");
+    printf("      --iq-replay-if         The WAV is a receiver's real IF output (1 or 2 channels), not I/Q\n");
+    printf("      --iq-replay-freq <f>   The WAV's centre (an IF recording: the receiver's frequency); 0 = unknown\n");
+    printf("      --if-hz <Hz>           IF centre in the recording (default 12000, the Icom 12 kHz IF)\n");
+    printf("      --if-spectrum <s>      IF orientation against RF (upright|inverted, default upright)\n");
+    printf("      --if-channel <c>       Channel carrying the IF (mix|left|right, default mix)\n");
     printf("      --iq-replay-rate <mode>  Replay pacing mode (fast|realtime)\n");
     printf("      --iq-loop              Loop I/Q replay at EOF\n");
     printf("      --iq-info <path>       Print metadata/alignment summary and exit\n");
