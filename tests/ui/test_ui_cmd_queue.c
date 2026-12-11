@@ -17152,6 +17152,24 @@ expect_if_audio_load_refused(const char* tag, const dsd_opts* opts, const dsd_st
     return rc;
 }
 
+/* A build whose audio backend cannot open a sound card input exactly (none, AAudio) refuses the IF audio [input]
+   whole, and nothing restarts. */
+static int
+expect_if_audio_config_refused_by_backend(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx,
+                                          const char* backend_refusal) {
+    init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
+    if_audio_input_config(cfg);
+    int rc = submit_config(opts, state, cfg, "if backend refused");
+    rc |= expect_int("if backend refused: nothing restarted", g_config_rtl_creates, 0);
+    char want[64]; /* the toast's start: the status line cuts the rest */
+    DSD_SNPRINTF(want, sizeof want, "Config not applied: %s", backend_refusal);
+    rc |= expect_contains("if backend refused", state->ui_msg, want);
+    rc |= expect_int("if backend refused: failed", dsd_app_command_test_last_failed(), 1);
+    freeState(state);
+    reset_rx_family_wrap();
+    return rc;
+}
+
 /*
  * Issue #947 (D5): a live config load never starts, stops or restarts the IF audio input; IF audio settings change
  * only at a restart. While it runs, a config that would change it is refused whole, with nothing changed: another
@@ -17177,20 +17195,9 @@ test_if_audio_config_apply(void) {
     static void* fake_ctx[2];
     int rc = 0;
 
-    /* A build whose audio backend cannot open a sound card input exactly (none, AAudio) refuses the IF audio
-       [input] whole, and nothing restarts. */
     const char* backend_refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
     if (backend_refusal != NULL) {
-        init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
-        if_audio_input_config(cfg);
-        rc |= submit_config(opts, state, cfg, "if backend refused");
-        rc |= expect_int("if backend refused: nothing restarted", g_config_rtl_creates, 0);
-        char want[64]; /* the toast's start: the status line cuts the rest */
-        DSD_SNPRINTF(want, sizeof want, "Config not applied: %s", backend_refusal);
-        rc |= expect_contains("if backend refused", state->ui_msg, want);
-        rc |= expect_int("if backend refused: failed", dsd_app_command_test_last_failed(), 1);
-        freeState(state);
-        reset_rx_family_wrap();
+        rc = expect_if_audio_config_refused_by_backend(opts, state, cfg, fake_ctx, backend_refusal);
         free(cfg);
         heap_fixture_free(opts, state);
         return rc;
