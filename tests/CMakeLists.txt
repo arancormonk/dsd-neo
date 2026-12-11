@@ -12905,7 +12905,10 @@ endforeach()
 foreach(
     _mode
     IN
-    ITEMS failed-start-keeps-config failed-start-missing-config m17-one-block-autosaves
+    ITEMS
+        failed-start-keeps-config
+        failed-start-missing-config
+        m17-one-block-autosaves
 )
     string(TOUPPER "${_mode}" _mode_upper)
     string(REPLACE "-" "_" _mode_upper "${_mode_upper}")
