@@ -15098,8 +15098,11 @@ test_config_mode_switch_refused_by_the_rigctl_peer(void) {
     script_rigctl_fake(RIGCTL_FAKE_REFUSE, RIGCTL_FAKE_TAKE);
     g_rigctl_log[0] = '\0';
     state.ui_msg[0] = '\0';
+    state.config_autosave_enabled = 1;
     rc |= submit_config_mode(&opts, &state, DSDCFG_MODE_ANALOG, "rigctl config analog refused");
     rc |= expect_int("rigctl config analog refused: the config stays", opts.analog_only, 1);
+    /* Issue #1024: nothing was put back, so the session still runs the config: autosave stays on. */
+    rc |= expect_int("rigctl config analog refused: autosave stays on", state.config_autosave_enabled, 1);
     rc |= expect_int("rigctl config analog refused: no width set", opts.analog_nfm_bandwidth_hz, 0);
     rc |= expect_rigctl_sent("rigctl config analog refused: asked -B", 1, DSD_ANALOG_DEMOD_FM, 12500);
     rc |= expect_int("rigctl config analog refused: nothing re-asked", g_rigctl_fake_calls, 1);
@@ -21061,6 +21064,19 @@ expect_refused_back_to(dsd_opts* opts, dsd_state* state, int width_hz, const cha
  * A config apply's [analog] width, which reaches the front end once the row's constraint is back, is put back the same
  * way.
  */
+/* Issue #1024: a config file loaded through the queue as terminal Config > Load loads it (an empty one, which changes
+   nothing), so the session has adopted a file. */
+static int
+adopt_empty_config_file(dsd_opts* opts, dsd_state* state, const char* label) {
+    static const char k_empty[] = "# an operator's config\n";
+    int rc = write_file_bytes("adopted_empty.ini", k_empty, sizeof k_empty - 1U);
+    rc |= expect_int(label, dsd_app_config_load_submit("adopted_empty.ini"), 0);
+    rc |= expect_int(label, dsd_app_drain_cmds(opts, state), 1);
+    rc |= expect_int(label, state->config_file_loaded_session, 1);
+    (void)remove("adopted_empty.ini");
+    return rc;
+}
+
 static int
 test_refused_width_under_a_row_returns_to_the_width_run(void) {
     static dsd_opts opts;
@@ -21068,6 +21084,8 @@ test_refused_width_under_a_row_returns_to_the_width_run(void) {
     static void* fake_ctx[2];
     int rc = 0;
     init_nfm_session(&opts, &state, (RtlSdrContext*)fake_ctx);
+    /* No config file loaded this session: the widths the receiver puts back below leave autosave on (issue #1024). */
+    state.config_autosave_enabled = 1;
 
     rc |= enter_inheriting_nfm_row(&opts, &state, 8000, "replaced edit: row");
     rc |= submit_nfm_width(&opts, &state, 12500, "replaced edit: first");
@@ -21084,13 +21102,12 @@ test_refused_width_under_a_row_returns_to_the_width_run(void) {
     rc |= expect_refused_back_to(&opts, &state, 12500, "landed edit: the first one's width stands");
     dsd_scan_mode_leave(&opts, &state);
 
-    /* No config file loaded this session: a width the receiver puts back leaves autosave on (issue #1024). */
-    state.config_autosave_enabled = 1;
     rc |= expect_int("edits: autosave stays on with no file loaded", state.config_autosave_enabled, 1);
 
-    /* A config file loaded earlier (issue #1024): the width the row's resume asked for, refused where it lands and put
-       back, may be the file's, so autosave goes off for the session. */
-    state.config_file_loaded_session = 1;
+    /* A config file loaded (issue #1024): the width the row's resume asked for, refused where it lands and put back,
+       may be the file's, so autosave goes off for the session. */
+    rc |= adopt_empty_config_file(&opts, &state, "config width: a file loaded");
+    rc |= expect_int("config width: autosave on after the load", state.config_autosave_enabled, 1);
     rc |= enter_inheriting_nfm_row(&opts, &state, 8000, "config width: row");
     rc |= submit_config_nfm_width(&opts, &state, DSDCFG_MODE_UNSET, 12500, "config width: apply");
     rc |= expect_int("config width: requested once the row is back",
@@ -24282,7 +24299,7 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     dsd_engine_note_run_start(&opts, &state);
     state.config_autosave_enabled = 1;
-    state.config_file_loaded_session = 1;
+    rc |= adopt_empty_config_file(&opts, &state, "config landing: a file loaded");
     rc |= submit_config_mode(&opts, &state, DSDCFG_MODE_ANALOG, "config landing");
     rc |= expect_int("config landing: on Analog while pending", opts.analog_only, 1);
     rc |= expect_int("config landing: autosave on while pending", state.config_autosave_enabled, 1);
@@ -24302,7 +24319,9 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
         init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
         dsd_engine_note_run_start(&opts, &state);
         state.config_autosave_enabled = 1;
-        state.config_file_loaded_session = file_loaded;
+        if (file_loaded) {
+            rc |= adopt_empty_config_file(&opts, &state, "command landing: a file loaded");
+        }
         (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
         (void)dsd_app_drain_cmds(&opts, &state);
         demod_thread_refuses_analog_keeping(0, 0);
@@ -36097,6 +36116,36 @@ test_scan_list_set_under_signal_search(void) {
 #endif
 #endif /* USE_RADIO */
 
+#ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+/* Issue #1024: the file the session autosaves to is no receiver setting. Save as during Signal search names it, and
+   releases the loads before it, rather than being refused with the receiver commands. */
+static int
+test_save_as_lands_under_signal_search(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    init_decode_mode_context(&opts, &state);
+    dsd_config_load_guard_reset();
+    (void)dsd_config_load_guard_begin(); /* a load refused before */
+    state.config_autosave_enabled = 0;
+    dsd_app_config_metadata_payload meta;
+    DSD_MEMSET(&meta, 0, sizeof meta);
+    meta.autosave_enabled = 1;
+    meta.load_ticket = dsd_config_load_guard_last();
+    DSD_SNPRINTF(meta.path, sizeof meta.path, "%s", "saved_under_search.ini");
+    g_signal_search_active = 1;
+    int rc = expect_int("search save as: queued",
+                        dsd_app_command_submit(DSD_APP_CMD_CONFIG_METADATA_SET, &meta, sizeof meta),
+                        DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("search save as: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    g_signal_search_active = 0;
+    rc |= expect_str("search save as: the target", state.config_autosave_path, "saved_under_search.ini");
+    rc |= expect_int("search save as: autosave on", state.config_autosave_enabled, 1);
+    rc |= expect_int("search save as: the load before released", dsd_config_load_guard_held(), 0);
+    freeState(&state);
+    return rc;
+}
+#endif
+
 /*
  * Issue #644: every entry toast fits the status line whole. A -Y row is named by its label; a trunk-scan target as
  * the other target toasts name it, "#<n> <label>", its id in place of a missing label, so an unlabeled Android target
@@ -36740,6 +36789,9 @@ cmd_queue_behaviour_cases(void) {
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_scan_list_set_under_signal_search();
 #endif
+#endif
+#ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
+    rc |= test_save_as_lands_under_signal_search();
 #endif
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP
     rc |= test_signal_search_refuses_channel_cycle_prev();

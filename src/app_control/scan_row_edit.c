@@ -201,6 +201,7 @@ scan_row_edit_publish_width(dsd_opts* opts, dsd_state* state, const dsd_app_scan
         }
         dsd_scan_row_edit_result undo;
         (void)scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo);
+        svc_note_setting_put_back();
         (void)dsd_engine_scan_rigctl_apply_modulation(opts, state);
         DSD_SNPRINTF(why, why_size, "%s", "the rigctl peer refused the passband");
         return -1;
@@ -220,6 +221,7 @@ scan_row_edit_publish_width(dsd_opts* opts, dsd_state* state, const dsd_app_scan
     }
     dsd_scan_row_edit_result undo;
     (void)scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo);
+    svc_note_setting_put_back();
     if (undo.publish_width) {
         (void)svc_publish_row_analog_width(opts, state, kind);
     }
@@ -256,6 +258,7 @@ dsd_app_scan_row_edit_settle_refusal(dsd_opts* opts, dsd_state* state, const svc
     if (g_width_request.count > 0) {
         back = *scan_row_edit_kept_baseline(refusal->kind, kept_hz);
         (void)scan_row_edit_engine(opts, state, &width_row, NULL, &back.edit, &undo);
+        svc_note_setting_put_back();
     }
     /* The edit put back can run a width the front end does not: one that follows a default changed while the request
        was out, which the row's own width kept from the front end. The front end is asked for it once; a refusal of

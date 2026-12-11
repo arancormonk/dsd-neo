@@ -2450,7 +2450,7 @@ test_config_and_pulse_failure_variants(void) {
     g_list_profiles_rc = -1;
     act_config_load_profile(&ctx);
     rc |= expect_str("profile read failure", g_status,
-                     "Failed to read profiles from /tmp/default.toml; exit autosave held (see log)");
+                     "Failed to read profiles (exit autosave held, see log): /tmp/default.toml");
 
     reset_capture();
     g_list_profiles_rc = 0;

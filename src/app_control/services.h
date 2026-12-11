@@ -664,6 +664,15 @@ int svc_set_analog_bandwidth(dsd_opts* opts, const dsd_state* state, int kind, i
 void svc_restore_analog_width(dsd_opts* opts, const dsd_state* state, int kind, int kept_hz, int configured_before_hz);
 
 /**
+ * @brief Count a setting the decoder put back because the receiver (the front end or a rigctl peer) refused it: a mode or
+ * width restored at once or where its request landed, a row edit undone (issue #1024). Every restore site calls it; a
+ * check that refuses before anything changed does not. svc_setting_put_back_count() reads the count, which app-control
+ * compares across a command and a drain (a config file loaded this session then turns autosave off). Decoder thread only.
+ */
+void svc_note_setting_put_back(void);
+unsigned int svc_setting_put_back_count(void);
+
+/**
  * @brief Store @p width_hz (0 for the default) as the configured width of analog @p kind, and nothing else.
  *
  * The one writer of the two width settings, for callers that have already decided the width: svc_set_analog_bandwidth()

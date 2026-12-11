@@ -240,7 +240,7 @@ act_config_load_profile(void* v) {
     int count =
         dsd_app_config_list_profiles(path, names, names_buf, sizeof names_buf, (int)(sizeof names / sizeof names[0]));
     if (count < 0) {
-        ui_statusf("Failed to read profiles from %.*s; exit autosave held (see log)", UI_CONFIG_STATUS_PATH_MAX, path);
+        ui_statusf("Failed to read profiles (exit autosave held, see log): %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
         return;
     }
     if (count == 0) {

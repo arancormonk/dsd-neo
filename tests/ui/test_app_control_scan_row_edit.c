@@ -188,6 +188,19 @@ svc_row_width_request_not_run(void) {
     return g_not_run;
 }
 
+/* Settings put back (issue #1024): an undo the receiver's refusal forced, never one that restored nothing. */
+static unsigned int g_put_backs;
+
+void
+svc_note_setting_put_back(void) {
+    g_put_backs++;
+}
+
+unsigned int
+svc_setting_put_back_count(void) {
+    return g_put_backs;
+}
+
 void
 svc_describe_analog_refusal(const dsd_opts* opts, int kind, int width_hz, char* why, size_t why_size) {
     (void)opts;
@@ -230,6 +243,7 @@ reset(void) {
     DSD_MEMSET(&g_engine_result, 0, sizeof g_engine_result);
     g_engine_width_hz = 0;
     g_edit_calls = g_restore_calls = g_restore_locked_calls = g_publish_calls = g_rigctl_calls = 0;
+    g_put_backs = 0U;
     g_restart_calls = g_recovery_calls = g_recovery_stream_stopped = 0;
     DSD_MEMSET(&g_restored, 0, sizeof g_restored);
     g_restored_fields = 0U;
@@ -395,6 +409,7 @@ test_width_refusals(void) {
            == DSD_APP_SCAN_ROW_EDIT_REFUSED);
     assert(g_publish_calls == 1 && g_restore_calls == 1 && g_restored.value.width_hz == 12500);
     assert(g_restored_fields == DSD_SCAN_ROW_FIELD_WIDTH);
+    assert(g_put_backs == 1U); /* the undo is a put-back (issue #1024) */
     expect_notice(notice, "Refused: this channel's NFM bandwidth: NFM 25000 Hz does not fit");
 
     reset();
@@ -410,9 +425,11 @@ test_width_refusals(void) {
     assert(dsd_app_scan_row_edit_settle_refusal(&g_opts, &g_state, &refusal, notice, sizeof notice) == 0);
     assert(g_restore_calls == 0);
     refusal.row_edit = 1;
+    assert(g_put_backs == 0U);
     assert(dsd_app_scan_row_edit_settle_refusal(&g_opts, &g_state, &refusal, notice, sizeof notice) == 1);
     assert(g_restore_calls == 1 && g_restored.value.width_hz == 12500 && (g_restored.set & DSD_SCAN_ROW_FIELD_WIDTH));
     assert(g_restored_fields == DSD_SCAN_ROW_FIELD_WIDTH);
+    assert(g_put_backs == 1U);
     expect_notice(notice, "Refused: this channel's NFM bandwidth: NFM 25000 Hz does not fit");
     /* Settled once: a second refusal finds nothing to put back and is the ordinary settle's. */
     assert(dsd_app_scan_row_edit_settle_refusal(&g_opts, &g_state, &refusal, notice, sizeof notice) == 0);
@@ -540,6 +557,7 @@ test_newer_width_edit_survives_a_late_refusal(void) {
         assert(g_publish_calls == (how == 2 ? 2 : 1));
         assert(dsd_app_scan_row_edit_settle_refusal(&g_opts, &g_state, &refusal, notice, sizeof notice) == 1);
         assert(g_restore_calls == 0 && g_publish_calls == (how == 2 ? 2 : 1));
+        assert(g_put_backs == 0U); /* a newer edit stands: nothing was put back (issue #1024) */
         expect_notice(notice, "Refused: this channel's NFM bandwidth: NFM 25000 Hz does not fit");
     }
     reset();

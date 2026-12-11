@@ -1699,6 +1699,7 @@ svc_restore_analog_width(dsd_opts* opts, const dsd_state* state, int kind, int k
     if (!opts || !dsd_analog_demod_is_valid(kind)) {
         return;
     }
+    svc_note_setting_put_back();
     if (!dsd_scan_mode_configured_view(state)) {
         (void)svc_store_analog_width_setting(opts, state, kind, kept_hz);
         return;
@@ -1807,6 +1808,19 @@ svc_check_analog_bandwidth_at_rate(int kind, int width_hz, int rate_hz, char* wh
     return svc_analog_width_fits_rtl_rate(kind, held_hz, rate_hz, why, why_size) ? 0 : -1;
 }
 
+/* svc_note_setting_put_back(): written and read on the decoder thread. */
+static unsigned int g_setting_put_backs;
+
+void
+svc_note_setting_put_back(void) {
+    g_setting_put_backs++;
+}
+
+unsigned int
+svc_setting_put_back_count(void) {
+    return g_setting_put_backs;
+}
+
 int
 svc_set_analog_bandwidth(dsd_opts* opts, const dsd_state* state, int kind, int width_hz, int guarded, char* why,
                          size_t why_size) {
@@ -1827,6 +1841,7 @@ svc_set_analog_bandwidth(dsd_opts* opts, const dsd_state* state, int kind, int w
         && svc_publish_analog_bandwidth(opts, state, kind, previous_hz) != 0) {
         /* The front end refused the request after all: the rate moved since the check (a retune). */
         (void)svc_store_analog_width_setting(opts, state, kind, previous_hz);
+        svc_note_setting_put_back();
         svc_describe_analog_refusal(opts, kind, width_hz, why, why_size);
         return -1;
     }
@@ -1842,6 +1857,7 @@ svc_set_analog_bandwidth(dsd_opts* opts, const dsd_state* state, int kind, int w
        after a lost reply). */
     const svc_rigctl_session refused = svc_rigctl_session_now(opts, state);
     (void)svc_store_analog_width_setting(opts, state, kind, previous_hz);
+    svc_note_setting_put_back();
     (void)svc_rigctl_follow_edit(opts, state, &refused, kind, guarded);
     char setting[DSD_APP_ANALOG_WIDTH_TEXT_MAX];
     (void)dsd_app_analog_width_setting_format(width_hz, setting, sizeof setting);
@@ -1870,6 +1886,7 @@ svc_apply_rigctl_setmod_bw(dsd_opts* opts, const dsd_state* state, int hz, int g
     const int refused_hz = opts->setmod_bw;
     const svc_rigctl_session refused = svc_rigctl_session_now(opts, state);
     opts->setmod_bw = previous_hz;
+    svc_note_setting_put_back();
     (void)svc_rigctl_follow_edit(opts, state, &refused, SVC_RIGCTL_EDIT_SETMOD_BW, guarded);
     svc_why(why, why_size, "Rigctl setmod BW -> %d Hz: the rigctl peer refused the passband", refused_hz);
     return -1;

@@ -3702,6 +3702,9 @@ m17_str_run_iteration(m17_str_ctx* ctx) {
     if (read_result != M17_STR_READ_OK) {
         return read_result;
     }
+    /* A block was read: the run processes its input from here (issue #1024), so an input that refuses its first read
+       (a type the encoder cannot read) leaves the config as it was. */
+    dsd_input_processing_note_started();
     m17_str_update_input_power(ctx);
     m17_str_decide_key(ctx);
     m17_str_apply_filters_and_gain(ctx);
@@ -3766,7 +3769,6 @@ encodeM17STR(dsd_opts* opts, dsd_state* state) {
 
     int result = 0;
     while (!dsd_exitflag_load()) {
-        dsd_input_processing_note_started(); /* set up: the run processes its input from here (issue #1024) */
         const int iteration_result = m17_str_run_iteration(&ctx);
         if (iteration_result != M17_STR_READ_OK) {
             result = iteration_result == M17_STR_READ_ERROR ? -1 : 0;

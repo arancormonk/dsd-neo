@@ -1453,11 +1453,13 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   that has none. `CONFIG_APPLY` takes exactly two payload sizes (a config, a loaded file's). After each config apply
   command, `cfg_finish_config_command()` reads its final result: one the handler applied (`g_cfg_apply_applied`) that
   failed after it (a rigctl width refusal put back, a scope resume) turns autosave off for the session; a loaded file
-  not applied says `; exit autosave held (see log)` after the reason, and a load adopted while a later one holds keeps
-  that note. After a config file load was adopted (`dsd_state::config_file_loaded_session`, cleared by bootstrap), a
-  receiver refusal that puts a setting back (`ui_revert_analog_entry()`, `ui_restore_refused_analog_width()`, a row
-  edit's settle, the put-back publish in `ui_settle_receive_requests()`) turns autosave off for the session
-  (`cfg_note_receiver_put_back()`, fail closed), as does a replay `[input]` that could not be retained
+  not applied says `; exit autosave held (see log)` after the reason, and a load applied while a later one holds
+  keeps that note at the end of its final message. Every site that puts a setting back after the receiver refused it
+  (`ui_revert_analog_entry()`, `svc_restore_analog_width()`, `svc_set_analog_bandwidth()` and the rigctl width and -B
+  rollbacks, a row edit's undo or settle) counts it (`svc_note_setting_put_back()`); a config command whose handler
+  applied and whose count moved turns autosave off for the session, and after a config file load was adopted
+  (`dsd_state::config_file_loaded_session`, cleared by bootstrap) any put-back a drain counts does too
+  (`cfg_note_put_backs_since()`, fail closed), as does a replay `[input]` that could not be retained
   (`cfg_settle_retained_input()`). `CONFIG_METADATA_SET` takes exactly its size, and a loaded file's payload submitted
   through `dsd_app_command_submit()` without a ticket gets one. An apply that changed the
   session but did not apply in full (its input, output, recording or radio input failed, a rolled-back radio input

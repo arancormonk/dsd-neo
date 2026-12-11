@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_load_guard.h>
+#include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/input_failure.h>
 #include <stdio.h>
@@ -51,6 +52,15 @@ write_bytes(const char* path, const void* bytes, size_t n) {
     }
     const size_t wrote = fwrite(bytes, 1U, n, f);
     return (fclose(f) != 0 || wrote != n) ? 1 : 0;
+}
+
+/* Whether @p path loads as a config the exit autosave wrote for a session decoding P25 Phase 1 only (each run moves
+   to it before it starts, so a write is told from an empty or a missing file). */
+static int
+config_saved_p25p1(const char* path) {
+    static dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    return dsd_user_config_load(path, &cfg) == 0 && cfg.has_mode && cfg.decode_mode == DSDCFG_MODE_P25P1;
 }
 
 /* Whether @p path holds exactly the config written before the run. */
@@ -104,6 +114,7 @@ autosave_run_open(autosave_run* run, const char* tag, const void* mbe_bytes, siz
     run->state->config_autosave_enabled = 1;
     DSD_SNPRINTF(run->state->config_autosave_path, sizeof run->state->config_autosave_path, "%s", run->cfg);
     dsd_config_load_guard_reset();
+    (void)dsd_apply_decode_mode_preset(DSDCFG_MODE_P25P1, DSD_DECODE_PRESET_PROFILE_CLI, run->opts, run->state);
     return 0;
 }
 
@@ -151,6 +162,9 @@ fail_receiver_at_start(dsd_opts* opts, dsd_state* state, void* context) {
 /* One IMBE 4400 record: an error count byte and 11 bytes of the frame. */
 static const unsigned char k_imb_one_frame[] = {'.', 'i', 'm', 'b', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const unsigned char k_imb_cookie_only[] = {'.', 'i', 'm', 'b'};
+/* An SDRTrunk call record with one well-formed DMR (AMBE) voice frame. */
+static const char k_sdrtrunk_frame[] = "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\","
+                                       "\"encrypted\":\"false\",\"hex\":\"000000000000000000\"}";
 
 /* A one-second 48 kHz mono 16-bit WAV of silence at @p path. */
 static int
@@ -168,12 +182,27 @@ write_silent_wav(const char* path) {
 }
 
 /* The live decoder on a WAV input (-i file.wav): @p wav_exists 1 decodes it to its end, 0 names a file not there. */
+/* What a live run decodes with (-fZ: the M17 stream encoder reading the WAV). */
+typedef enum { LIVE_DECODER = 0, LIVE_M17_STREAM_ENCODER = 1 } live_mode;
+
+static int run_live_wav_case_with(const char* tag, int wav_exists, int want_saved,
+                                  const dsd_engine_lifecycle_hooks* hooks, live_mode mode, int want_rc_fail);
+
 static int
 run_live_wav_case(const char* tag, int wav_exists, int want_saved) {
+    return run_live_wav_case_with(tag, wav_exists, want_saved, NULL, LIVE_DECODER, !wav_exists);
+}
+
+static int
+run_live_wav_case_with(const char* tag, int wav_exists, int want_saved, const dsd_engine_lifecycle_hooks* hooks,
+                       live_mode mode, int want_rc_fail) {
     autosave_run run;
     int rc = expect_true(tag, autosave_run_open(&run, "dsdneo_exit_autosave_wav", NULL, 0U) == 0);
     char wav[DSD_TEST_PATH_MAX];
-    rc |= expect_true(tag, dsd_test_path_join(wav, sizeof wav, run.dir, "input.wav") == 0);
+    wav[0] = '\0';
+    if (rc == 0) {
+        rc |= expect_true(tag, dsd_test_path_join(wav, sizeof wav, run.dir, "input.wav") == 0);
+    }
     if (rc == 0 && wav_exists) {
         rc |= expect_true(tag, write_silent_wav(wav) == 0);
     }
@@ -181,17 +210,20 @@ run_live_wav_case(const char* tag, int wav_exists, int want_saved) {
         static dsd_opts defaults;
         initOpts(&defaults);
         run.opts->playfiles = 0;
+        run.opts->m17encoder = mode == LIVE_M17_STREAM_ENCODER ? 1 : 0;
         run.opts->audio_in_type = defaults.audio_in_type;
         DSD_SNPRINTF(run.opts->audio_in_dev, sizeof run.opts->audio_in_dev, "%s", wav);
-        const int result = dsd_engine_run_with_lifecycle(run.opts, run.state, NULL);
+        const int result = dsd_engine_run_with_lifecycle(run.opts, run.state, hooks);
         char what[160];
         DSD_SNPRINTF(what, sizeof what, "%s: run result", tag);
-        rc |= expect_true(what, wav_exists ? result == 0 : result != 0);
+        rc |= expect_true(what, want_rc_fail ? result != 0 : result == 0);
         DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
                      want_saved ? "the config is autosaved" : "the config is left byte for byte");
-        rc |= expect_true(what, want_saved ? !config_untouched(run.cfg) : config_untouched(run.cfg));
+        rc |= expect_true(what, want_saved ? config_saved_p25p1(run.cfg) : config_untouched(run.cfg));
     }
-    (void)remove(wav);
+    if (wav[0] != '\0') {
+        (void)remove(wav);
+    }
     autosave_run_close(&run);
     return rc;
 }
@@ -208,7 +240,7 @@ run_case(const char* tag, const void* mbe, size_t mbe_len, const dsd_engine_life
         rc |= expect_true(what, want_rc_fail ? result != 0 : result == 0);
         DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
                      want_saved ? "the config is autosaved" : "the config is left byte for byte");
-        rc |= expect_true(what, want_saved ? !config_untouched(run.cfg) : config_untouched(run.cfg));
+        rc |= expect_true(what, want_saved ? config_saved_p25p1(run.cfg) : config_untouched(run.cfg));
     }
     autosave_run_close(&run);
     return rc;
@@ -274,6 +306,7 @@ test_bootstrap_starts_a_new_session(void) {
     initOpts(opts);
     initState(state);
     state->config_autosave_off_session = 1;
+    state->config_file_loaded_session = 1;
     (void)dsd_config_load_guard_begin();
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     char arg0[] = "dsd-neo";
@@ -287,6 +320,7 @@ test_bootstrap_starts_a_new_session(void) {
     rc |= expect_true("bootstrap: autosave off for the session is the last session's",
                       !state->config_autosave_off_session);
     rc |= expect_true("bootstrap: no load is held", !dsd_config_load_guard_held());
+    rc |= expect_true("bootstrap: no config file loaded yet", !state->config_file_loaded_session);
     freeState(state);
     free(state);
     free(opts);
@@ -317,6 +351,13 @@ main(void) {
     /* The live decoder: a WAV decoded to its end autosaves; one that is not there leaves the config. */
     rc |= run_live_wav_case("WAV decoded to its end", 1, 1);
     rc |= run_live_wav_case("WAV not there", 0, 0);
+    rc |= run_live_wav_case_with("WAV stopped at the start", 1, 0, &stop, LIVE_DECODER, 0);
+    /* The M17 stream encoder cannot read a WAV: it fails on its first read, before it encodes anything. */
+    rc |= run_live_wav_case_with("M17 encoder refusing its input", 1, 0, NULL, LIVE_M17_STREAM_ENCODER, 1);
+    /* An SDRTrunk file with a voice frame plays it. */
+    s_mbe_name = "voice.mbe";
+    rc |= run_case("SDRTrunk voice frame", k_sdrtrunk_frame, sizeof k_sdrtrunk_frame - 1U, NULL, 0, 1);
+    s_mbe_name = "voice.imb";
     /* A held config load (issue #1024): a run that processed its input still writes nothing. */
     {
         autosave_run run;

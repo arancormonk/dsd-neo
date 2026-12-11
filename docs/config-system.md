@@ -296,12 +296,15 @@ The exit autosave is also held while a config file load the session started has 
 Load or Load profile): one refused where the file is read (a `version` this build does not know, a refused device
 name, a file that is not there), one the decoder refuses (`Config not applied: ...`), one that cannot read the file's
 profile list, or one still queued when the session ends. The refused file is often the session's own autosave file,
-which Config > Load offers, edited by the operator; the hold leaves it, and every other config file, as it is. The
-status line says `exit autosave held (see log)` after the reason (`Failed to load config from <path>; exit autosave
-held (see log)` for a file that did not read), and the log says `Config: <path> did not load. The exit autosave is
-held, ...`. A later load that applies in full, or Save as / Save as default config (which name the file the session
-then autosaves to), releases the hold; Save current writes its file and keeps the hold. At exit the log says
-`NOTICE: Configuration not autosaved: a config load did not apply, so <path> is left as it is.` A refused load of a
+which Config > Load offers, edited by the operator; the hold leaves it, and every other config file, as it is, whatever
+is said about it. What is said depends on where the load stopped: a file that did not read says `Failed to load config
+(exit autosave held, see log): <path>` (`Failed to load profile (...): <name> from <path>`, `Failed to read profiles
+(...): <path>`) and logs `Config: <path> did not load. The exit autosave is held, ...`; a load the decoder refused
+while autosave is on says `; exit autosave held (see log)` after its reason and logs the same; a load still queued at
+the end says nothing of its own. A later load that applies in full, or Save as / Save as default config (which name
+the file the session then autosaves to), releases the hold; Save current writes its file and keeps the hold. At exit,
+with autosave on, the log says `NOTICE: Configuration not autosaved: a config load did not apply, so <path> is left as
+it is.` A refused load of a
 file other than the autosave file holds the autosave too: the rule does not compare paths. The hold is for loads of a
 config file; a config the control API's `config_apply` hands over that is refused before it changes anything holds
 nothing (it names no file), and the API's `config_metadata_set` does not release a hold.
