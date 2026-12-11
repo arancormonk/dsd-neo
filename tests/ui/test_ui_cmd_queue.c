@@ -87,6 +87,7 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/channel_scan_hooks.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -32107,9 +32108,11 @@ test_config_load_then_exit_keeps_the_file(void) {
 
 /*
  * Issue #671 (round 4): a Config > Load or profile load the decoder refuses leaves the autosave where it was. The
- * session's autosave target and its on/off stay, and the exit autosave writes the session's config there, never into
- * the file the operator tried to load. Before this the load pointed the autosave at that file first, and the exit
- * autosave replaced the file with the session's config (a refused profile load turned the autosave off instead).
+ * session's autosave target and its on/off stay, never pointing at the file the operator tried to load. Before this the
+ * load pointed the autosave at that file first, and the exit autosave replaced the file with the session's config (a
+ * refused profile load turned the autosave off instead). Issue #1024: the refused load holds the exit autosave, which
+ * then writes neither file (the target is often the file just refused: Config > Load offers it), and the status line
+ * says so after the reason.
  */
 static int
 test_refused_load_keeps_the_autosave(void) {
@@ -32127,6 +32130,9 @@ test_refused_load_keeps_the_autosave(void) {
     for (int profile = 0; profile <= 1; profile++) {
         const char* label = profile ? "refused profile load" : "refused Config > Load";
         rc |= write_file_bytes(loaded_path, k_ini, sizeof k_ini - 1U);
+        static const char k_session[] = "# the operator's own\n[trunking]\nchan_csv = \"own_map.csv\"\n";
+        rc |= write_file_bytes(session_path, k_session, sizeof k_session - 1U);
+        dsd_config_load_guard_reset();
         init_decode_mode_context(&opts, &state);
         opts.audio_in_type = AUDIO_IN_NULL;
         DSD_SNPRINTF(opts.chan_in_file, sizeof opts.chan_in_file, "%s", "loaded_map.csv");
@@ -32135,24 +32141,25 @@ test_refused_load_keeps_the_autosave(void) {
         DSD_MEMSET(&cfg, 0, sizeof cfg);
         rc |= expect_int(label, dsd_user_config_load(loaded_path, &cfg), 0);
         rc |= drain_config_load(&opts, &state, &cfg, profile ? 0 : 1, loaded_path, label);
-        rc |= expect_str("refused load: the decoder says why", state.ui_msg,
-                         "Config not applied: trunking.chan_csv cannot be combined with trunk_scan.enabled");
+        rc |= expect_str("refused load: the decoder says why, and that the exit autosave is held", state.ui_msg,
+                         "Config not applied: trunking.chan_csv cannot be combined with trunk_scan.enabled; exit "
+                         "autosave held (see log)");
         rc |= expect_int("refused load: the autosave stays on", state.config_autosave_enabled, 1);
         rc |= expect_str("refused load: the autosave target stays", state.config_autosave_path, session_path);
+        rc |= expect_int("refused load: the exit autosave is held", dsd_config_load_guard_held(), 1);
         dsd_engine_cleanup(&opts, &state);
         dsd_exitflag_store(0);
         rc |= expect_int("refused load: the loaded file is untouched",
                          file_holds(loaded_path, k_ini, sizeof k_ini - 1U), 1);
-        DSD_MEMSET(&cfg, 0, sizeof cfg);
-        rc |= expect_int("refused load: the session saved to its own target", dsd_user_config_load(session_path, &cfg),
-                         0);
-        rc |= expect_str("refused load: the session's map", cfg.trunk_chan_csv, "loaded_map.csv");
+        rc |= expect_int("refused load: the session's target is untouched, byte for byte",
+                         file_holds(session_path, k_session, sizeof k_session - 1U), 1);
         freeState(&state);
         (void)remove(session_path);
     }
 
     /* A load that applies takes the autosave it brings, and the decoder says what loaded. */
     for (int profile = 0; profile <= 1; profile++) {
+        dsd_config_load_guard_reset();
         init_decode_mode_context(&opts, &state);
         opts.audio_in_type = AUDIO_IN_NULL;
         state.config_autosave_enabled = 1;

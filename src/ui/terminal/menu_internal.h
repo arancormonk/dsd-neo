@@ -118,6 +118,24 @@ typedef struct {
     int n;
 } PulseSelCtx;
 
+/* A config path prompt holds a whole config path, as long as the session's autosave keeps (issue #1024): a cut path
+   names another file. A status line that names one cuts it to UI_CONFIG_STATUS_PATH_MAX bytes, so what follows it
+   shows. */
+enum { UI_CONFIG_PATH_PROMPT_CAP = 1024, UI_CONFIG_STATUS_PATH_MAX = 120 };
+
+/* The status line after a Save as or Save as default (dsd_app_config_save() result @p rc for @p path). */
+static inline void
+ui_config_say_saved(const char* path, int rc) {
+    if (rc == 0) {
+        ui_statusf("Config saved to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else if (rc > 0) {
+        /* Written, but the session's autosave does not name it: a held exit autosave stays held (issue #1024). */
+        ui_statusf("Config saved to %.*s; autosave target not changed", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else {
+        ui_statusf("Failed to save config to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    }
+}
+
 // Config profile selection context
 typedef struct {
     char path[1024];

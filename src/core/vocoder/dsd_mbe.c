@@ -44,6 +44,7 @@
 #include <dsd-neo/protocol/nxdn/nxdn_lfsr.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/rtl_stream_metrics_hooks.h>
 #include <dsd-neo/runtime/shutdown.h>
 #include <dsd-neo/runtime/tuner_owner.h>
@@ -2591,6 +2592,7 @@ play_mbe_file_frames(dsd_opts* opts, dsd_state* state, int want_static_wav) {
     char imbe_d[88];
     char ambe_d[49];
     char file_err_str[260];
+    int played = 0;
     while (opts->mbe_in_f != NULL && feof(opts->mbe_in_f) == 0) {
         if (state->mbe_file_type == 0) {
             if (play_imbe_file_frame(opts, state, imbe_d, file_err_str, want_static_wav) != 0) {
@@ -2600,6 +2602,11 @@ play_mbe_file_frames(dsd_opts* opts, dsd_state* state, int want_static_wav) {
             if (play_ambe_file_frame(opts, state, ambe_d, file_err_str, want_static_wav) != 0) {
                 break;
             }
+        }
+        if (!played && state->mbe_file_type >= 0) {
+            /* A frame played: the run processed its input (issue #1024), not when a file only opened. */
+            dsd_input_processing_note_started();
+            played = 1;
         }
         if (dsd_exitflag_load() == 1) {
             dsd_request_shutdown(opts, state);

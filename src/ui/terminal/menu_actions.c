@@ -156,7 +156,8 @@ act_config_load(void* v) {
     } else {
         def = dsd_user_config_default_path();
     }
-    ui_prompt_open_string_async("Load config from path", (def && *def) ? def : "", 512, cb_config_load, v);
+    ui_prompt_open_string_async("Load config from path", (def && *def) ? def : "", UI_CONFIG_PATH_PROMPT_CAP,
+                                cb_config_load, v);
 }
 
 static int
@@ -239,7 +240,7 @@ act_config_load_profile(void* v) {
     int count =
         dsd_app_config_list_profiles(path, names, names_buf, sizeof names_buf, (int)(sizeof names / sizeof names[0]));
     if (count < 0) {
-        ui_statusf("Failed to read profiles from %s", path);
+        ui_statusf("Failed to read profiles from %.*s; exit autosave held (see log)", UI_CONFIG_STATUS_PATH_MAX, path);
         return;
     }
     if (count == 0) {
@@ -303,11 +304,7 @@ act_config_save_default(void* v) {
         ui_statusf("Decoder settings are not available yet");
         return;
     }
-    if (dsd_app_config_save(path, c->opts, c->state, 1) == 0) {
-        ui_statusf("Config saved to %s", path);
-    } else {
-        ui_statusf("Failed to save config to %s", path);
-    }
+    ui_config_say_saved(path, dsd_app_config_save(path, c->opts, c->state, 1));
 }
 
 // cppcheck-suppress-end constParameterPointer
@@ -315,7 +312,8 @@ act_config_save_default(void* v) {
 void
 act_config_save_as(void* v) {
     const char* def = dsd_user_config_default_path();
-    ui_prompt_open_string_async("Save config to path", (def && *def) ? def : "", 512, cb_config_save_as, v);
+    ui_prompt_open_string_async("Save config to path", (def && *def) ? def : "", UI_CONFIG_PATH_PROMPT_CAP,
+                                cb_config_save_as, v);
 }
 
 // ---- Trunking/scanner actions ----

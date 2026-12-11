@@ -56,6 +56,7 @@
 #include <dsd-neo/protocol/p25/p25p1_const.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
@@ -4147,6 +4148,8 @@ read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
         return;
     }
     dsd_mbe_file_end_replayed_call(opts, state);
+    /* Read and checked: it plays from here, so the run processed its input (issue #1024). */
+    dsd_input_processing_note_started();
     sdrtrunk_json_context ctx;
     sdrtrunk_json_context_init(&ctx);
     sdrtrunk_json_reset_event_state(state);

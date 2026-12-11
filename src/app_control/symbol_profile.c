@@ -89,7 +89,14 @@ static struct {
     /* A "this channel" width edit's request (svc_publish_row_analog_width()): a refusal puts that edit back, never the
        configured width. */
     int row_edit;
-} g_monitor_request = {0, 0U, 0, 0, 0, {-1, -1}, 0, 0, 0U, 0};
+    /* Made while a config apply ran (svc_config_apply_scope()), or replacing one that had not reached the front end: a
+       refusal where it lands puts back what the config set, so the session no longer runs the file it loaded (issue
+       #1024). */
+    int from_config;
+} g_monitor_request = {0, 0U, 0, 0, 0, {-1, -1}, 0, 0, 0U, 0, 0};
+
+/* svc_config_apply_scope(): a config apply is running on the decoder thread. */
+static int g_config_apply_scope;
 
 /* A running RTL-family stream the decoder's requests reach. */
 static int
@@ -158,12 +165,14 @@ symbol_profile_request_monitor(const dsd_opts* opts, int configured_before_hz, i
     /* Read before this request is queued: one the stream settled by then was taken there, and its width ran. */
     const int earlier_not_run = symbol_profile_earlier_not_run();
     const int carries_leave = scan_leave || (earlier_not_run && g_monitor_request.scan_leave);
+    const int carries_config = g_config_apply_scope || (earlier_not_run && g_monitor_request.from_config);
     if (rtl_stream_request_analog_profile(DSD_RX_FAMILY_ANALOG, opts->analog_demod, dsd_opts_analog_width_hz(opts))
         != 0) {
         return -1;
     }
     symbol_profile_record_request(opts, rtl_stream_receive_request_seq(), configured_before_hz, earlier_not_run);
     g_monitor_request.scan_leave = carries_leave;
+    g_monitor_request.from_config = carries_config;
     g_monitor_request.refused_at_once = 0;
     g_monitor_request.row_edit = 0;
     return 0;
@@ -436,6 +445,15 @@ svc_row_width_request_not_run(void) {
 }
 
 void
+svc_config_apply_scope(int active) {
+#ifdef USE_RADIO
+    g_config_apply_scope = active ? 1 : 0;
+#else
+    (void)active;
+#endif
+}
+
+void
 svc_note_analog_width_change(const dsd_opts* opts, const dsd_state* state, int kind, int configured_before_hz) {
 #ifdef USE_RADIO
     if (opts && state && symbol_profile_rtl_running(opts, state)) {
@@ -612,6 +630,7 @@ symbol_profile_read_refusal(int outcome, svc_monitor_refusal* refusal) {
     refusal->kept_kind = g_monitor_request.kind;
     refusal->scan_leave = g_monitor_request.scan_leave;
     refusal->row_edit = g_monitor_request.row_edit;
+    refusal->from_config = g_monitor_request.from_config;
     if (g_monitor_request.refused_at_once) {
         return symbol_profile_published_kept(refusal);
     }

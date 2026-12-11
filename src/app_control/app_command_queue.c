@@ -92,6 +92,7 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/call_alert.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/exitflag.h>
@@ -5998,8 +5999,26 @@ dsd_app_command_apply_config(const dsdneoUserConfig* config) {
 
 int
 dsd_app_command_load_config(const dsd_app_config_load_payload* payload) {
-    return payload ? dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, payload, sizeof *payload)
-                   : DSD_APP_COMMAND_SUBMIT_REJECTED;
+    if (!payload) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    uint64_t ticket = 0U;
+    DSD_MEMCPY(&ticket, &payload->autosave.load_ticket, sizeof ticket);
+    if (ticket != 0U) {
+        return dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, payload, sizeof *payload);
+    }
+    /* A load no file service took a ticket for: it holds the exit autosave from here, queued or not (issue #1024). */
+    dsd_app_config_load_payload* ticketed = (dsd_app_config_load_payload*)malloc(sizeof *ticketed);
+    ticket = dsd_config_load_guard_begin();
+    if (!ticketed) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    DSD_MEMCPY(ticketed, payload, sizeof *ticketed);
+    ticketed->autosave.load_ticket = ticket;
+    const int rc = dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, ticketed, sizeof *ticketed);
+    DSD_SECURE_ZERO(ticketed, sizeof *ticketed);
+    free(ticketed);
+    return rc;
 }
 
 int
@@ -6173,6 +6192,11 @@ ui_cmd_payload_is_valid(const struct dsd_app_command* c) {
     }
     if (ui_cmd_id_in_list(c->id, k_ui_cmd_string_ids, sizeof k_ui_cmd_string_ids / sizeof k_ui_cmd_string_ids[0])) {
         return c->n > 0U;
+    }
+    /* A config apply has two shapes, a config handed over or a loaded file's (issue #1024): a size between them would
+       apply a file's load as a bare config, its autosave and its ticket lost. */
+    if (c->id == DSD_APP_CMD_CONFIG_APPLY) {
+        return c->n == sizeof(dsdneoUserConfig) || c->n == sizeof(dsd_app_config_load_payload);
     }
     const size_t min_size = ui_cmd_payload_min_size_for_id(c->id);
     return min_size == 0U || ui_cmd_payload_has_min_size(c, min_size);
@@ -9937,6 +9961,8 @@ ui_cmd_handle_config_metadata_set(dsd_opts* opts, dsd_state* state, const struct
     state->config_autosave_enabled = (payload.autosave_enabled && !state->config_autosave_off_session) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", payload.path);
     state->config_autosave_path[sizeof state->config_autosave_path - 1] = '\0';
+    /* A save wrote the session to this file: no load before it holds the exit autosave any more (issue #1024). */
+    dsd_config_load_guard_settle(payload.load_ticket);
     return UI_CMD_APPLY_COMPLETED;
 }
 
@@ -11537,6 +11563,11 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
     return 0;
 }
 
+/* The config apply command running now applied (cfg_settle_autosave(): kept, completed or waiting for a restart), and a
+   loaded file's was adopted: cleared before each command runs, read once it has its final result
+   (cfg_finish_config_command(), issue #1024). */
+static int g_cfg_apply_applied;
+
 /*
  * A config that changed the session but did not apply in full (issue #947): its input, its output, its recording or
  * its radio input failed, and the rest of it is in force, so the session runs a mix no file holds. The exit autosave
@@ -11547,6 +11578,16 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
  * input that runs, if any), and with @p say_on_status the status line says so after what the apply said there, the end
  * of a long message giving way to it. Returns whether it was on.
  */
+/* The status line's message with @p note after it, the end of a long message giving way to it. */
+static void
+cfg_toast_append_note(dsd_state* state, const char* note) {
+    char said[sizeof state->ui_msg];
+    DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+    const size_t note_len = strlen(note);
+    const size_t room = sizeof state->ui_msg - 1U > note_len ? sizeof state->ui_msg - 1U - note_len : 0U;
+    ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, note);
+}
+
 static int
 cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
     const int was_on = state->config_autosave_enabled != 0;
@@ -11559,11 +11600,7 @@ cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
              "config file holds. Save the config to keep this session's settings.\n",
              what);
     if (say_on_status) {
-        static const char k_note[] = "; autosave off for this session";
-        char said[sizeof state->ui_msg];
-        DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
-        const size_t room = sizeof state->ui_msg - sizeof k_note;
-        ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, k_note);
+        cfg_toast_append_note(state, "; autosave off for this session");
     }
     return 1;
 }
@@ -11797,6 +11834,8 @@ cfg_adopt_loaded_autosave(dsd_state* state, const struct dsd_app_command* c, uin
     const int held_off = autosave.autosave_enabled && state->config_autosave_off_session;
     state->config_autosave_enabled = (autosave.autosave_enabled && !held_off) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", autosave.path);
+    /* The session runs the file it loaded: the loads before it no longer hold the exit autosave (issue #1024). */
+    dsd_config_load_guard_settle(autosave.load_ticket);
     /* Every toast the apply set counted (dsd_state_toast_publish()), the same text set again within its second too. */
     if (state->ui_msg_seq != msg_seq_before) {
         return;
@@ -11887,7 +11926,48 @@ cfg_keep_next_start_startable(dsd_opts* opts, dsd_state* state, const dsdneoUser
 static void
 cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t msg_seq_before, int kept, int rc) {
     if (kept && (rc == UI_CMD_APPLY_COMPLETED || rc == UI_CMD_APPLY_RESTART_REQUIRED)) {
+        g_cfg_apply_applied = 1;
         cfg_adopt_loaded_autosave(state, c, msg_seq_before);
+    }
+}
+
+/*
+ * A config apply's command has its final result (@p result; @p msg_seq_before the status line's count before it ran),
+ * issue #1024. One its handler applied that failed after it (a rigctl peer that refused the width, which was put back; a
+ * scan scope that did not resume) leaves the session on a mix no file holds: autosave off for the session, as for a
+ * config applied in part. A loaded file that was not applied, refused anywhere (the handler, the checks before it,
+ * Signal search, out of memory), keeps its ticket unsettled, which holds the exit autosave
+ * (dsd_config_load_guard_held()); while autosave is on, the log and the status line say so, after the refusal's own
+ * reason when the command gave one.
+ */
+static void
+cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, int result, uint32_t msg_seq_before) {
+    if (!state || !c || c->id != DSD_APP_CMD_CONFIG_APPLY) {
+        return;
+    }
+    const int ok = result == UI_CMD_APPLY_COMPLETED || result == UI_CMD_APPLY_RESTART_REQUIRED;
+    if (g_cfg_apply_applied) {
+        if (!ok) {
+            cfg_turn_autosave_off(state, "a part of it was put back after it applied (see above)", 1);
+        }
+        return;
+    }
+    if (c->n != sizeof(dsd_app_config_load_payload) || !state->config_autosave_enabled) {
+        return;
+    }
+    char path[sizeof(((dsd_app_config_metadata_payload*)0)->path)];
+    DSD_MEMCPY(path,
+               c->data + offsetof(dsd_app_config_load_payload, autosave)
+                   + offsetof(dsd_app_config_metadata_payload, path),
+               sizeof path);
+    path[sizeof path - 1U] = '\0';
+    LOG_WARN("Config: %s did not load. The exit autosave is held, so no config file is written at exit, until a config "
+             "file loads in full or Save as names a file.\n",
+             path);
+    if (state->ui_msg_seq != msg_seq_before) {
+        cfg_toast_append_note(state, "; exit autosave held (see log)");
+    } else {
+        ui_set_toast(state, 5, "Config not applied; exit autosave held (see log)");
     }
 }
 
@@ -11900,18 +11980,18 @@ cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t 
  * config can start (a file input of an iqreplay: spec) is never retained. One that left the replay drops it with every
  * other departure (dsd_app_drain_cmds()).
  */
-static void
+static int
 cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int kept) {
     int has_input = 0;
     DSD_MEMCPY(&has_input, c->data + offsetof(dsdneoUserConfig, has_input), sizeof has_input);
     if (!kept || !has_input || !dsd_opts_input_saves_loaded_input(opts)) {
-        return;
+        return 0;
     }
     /* The payload bytes carry no alignment: the config is read from an aligned copy. */
     dsdneoUserConfig* applied = (dsdneoUserConfig*)malloc(sizeof *applied);
     if (!applied) {
         LOG_WARN("Config: out of memory keeping the applied [input]; a save keeps the one before.\n");
-        return;
+        return -1;
     }
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
@@ -11923,6 +12003,7 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
     }
     DSD_SECURE_ZERO(applied, sizeof *applied);
     free(applied);
+    return retain_rc != 0 ? -1 : 0;
 }
 
 static int
@@ -11961,8 +12042,15 @@ ui_cmd_handle_config_apply(dsd_opts* opts, dsd_state* state, const struct dsd_ap
     int input_outcome = CFG_INPUT_OPENED;
     const int skip_silent_was_on = opts->scan_skip_silent != 0;
     const int skip_silent_ms_was = opts->scan_skip_silent_ms;
-    const int rc = cfg_apply(opts, state, c, &kept, &input_outcome);
-    cfg_settle_retained_input(opts, state, c, kept && input_outcome == CFG_INPUT_OPENED);
+    /* Its receive requests are the config's: one refused where it lands takes the session off the file (issue #1024). */
+    svc_config_apply_scope(1);
+    int rc = cfg_apply(opts, state, c, &kept, &input_outcome);
+    svc_config_apply_scope(0);
+    if (cfg_settle_retained_input(opts, state, c, kept && input_outcome == CFG_INPUT_OPENED) != 0) {
+        /* A replay's save would write the [input] from before: the session runs a mix no file holds (issue #1024). */
+        cfg_turn_autosave_off(state, "its [input] could not be kept for the replay's save", 1);
+        rc = UI_CMD_APPLY_FAILED;
+    }
     /* An apply may write the skip-silent setting and whatever else a scan quiet check was measured under (#834). */
     const int skip_silent_now_on = opts->scan_skip_silent != 0;
     dsd_scan_quiet_setting_changed(state, !skip_silent_was_on && skip_silent_now_on,
@@ -12896,6 +12984,11 @@ ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
             changed = 1;
         }
     }
+    if (changed && refusal.from_config) {
+        /* What a config set is put back: the session no longer runs the file it loaded, which the exit autosave would
+           otherwise write over (issue #1024). */
+        cfg_turn_autosave_off(state, "the receiver refused what it set, which was put back", 1);
+    }
     if (changed) {
         /* The settings put back run their squelch, the analog default where it belongs (issue #899), before the
            frontends see them. */
@@ -13407,10 +13500,13 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID};
+        const uint32_t msg_seq_before = state ? state->ui_msg_seq : 0U;
+        g_cfg_apply_applied = 0;
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
         const int result = apply_cmd(opts, state, &cmd, &codes);
         dsd_engine_receiver_gate_hold(0);
+        cfg_finish_config_command(state, &cmd, result, msg_seq_before);
         ui_sync_analog_default_squelch(opts, state);
         ui_forget_saved_input_off_replay(opts, state);
 #ifdef DSD_NEO_TEST_HOOKS

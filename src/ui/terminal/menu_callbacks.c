@@ -270,9 +270,10 @@ cb_config_load(void* v, const char* path) {
         ui_statusf("Config load canceled");
         return;
     }
-    /* The decoder says whether it loaded: "Config loaded from ..." or "Config not applied: ...". */
+    /* The decoder says whether it loaded: "Config loaded from ..." or "Config not applied: ...". One that did not read
+       holds the exit autosave (issue #1024); the path gives way to saying so. */
     if (dsd_app_config_load_submit(path) != 0) {
-        ui_statusf("Failed to load config from %s", path);
+        ui_statusf("Failed to load config from %.*s; exit autosave held (see log)", UI_CONFIG_STATUS_PATH_MAX, path);
     }
 }
 
@@ -303,10 +304,14 @@ chooser_done_config_profile(void* u, int sel) {
         const char* profile = pctx->names[sel];
         /* The decoder says whether it loaded: "Profile loaded: ..." or "Config not applied: ...". */
         if (dsd_app_config_load_profile_submit(pctx->path, profile) != 0) {
-            ui_statusf("Failed to load profile %s from %s", profile, pctx->path);
+            ui_statusf("Failed to load profile %s from %.*s; exit autosave held (see log)", profile,
+                       UI_CONFIG_STATUS_PATH_MAX, pctx->path);
         }
     }
 }
+
+_Static_assert(UI_CONFIG_PATH_PROMPT_CAP == sizeof(((dsd_state*)0)->config_autosave_path),
+               "a config path prompt holds what the autosave path holds");
 
 void
 cb_config_save_as(void* v, const char* path) {
@@ -323,11 +328,7 @@ cb_config_save_as(void* v, const char* path) {
         ui_statusf("Decoder settings are not available yet");
         return;
     }
-    if (dsd_app_config_save(path, c->opts, c->state, 1) == 0) {
-        ui_statusf("Config saved to %s", path);
-    } else {
-        ui_statusf("Failed to save config to %s", path);
-    }
+    ui_config_say_saved(path, dsd_app_config_save(path, c->opts, c->state, 1));
 }
 
 // ---- Typed value callbacks ----

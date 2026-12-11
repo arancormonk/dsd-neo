@@ -50,6 +50,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
@@ -3764,6 +3765,9 @@ encodeM17STR(dsd_opts* opts, dsd_state* state) {
     }
 
     int result = 0;
+    if (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started(); /* set up: the run processes its input from here (issue #1024) */
+    }
     while (!dsd_exitflag_load()) {
         const int iteration_result = m17_str_run_iteration(&ctx);
         if (iteration_result != M17_STR_READ_OK) {
@@ -4068,6 +4072,9 @@ encodeM17PKT(dsd_opts* opts, dsd_state* state) {
     ctx.use_ip = m17_open_udp_if_enabled(opts, state);
     if (ctx.use_ip < 0) {
         return -1;
+    }
+    if (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started(); /* set up: the run encodes from here (issue #1024) */
     }
     m17_send_dead_air_frames(opts, state, ctx.nil, 25);
     m17_pkt_prepare_lsf(&ctx);
@@ -5071,6 +5078,10 @@ processM17IPF(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
 
+    /* Bound: the run processes its input from here (issue #1024), so a later receive failure keeps the autosave. */
+    if (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started();
+    }
     while (!dsd_exitflag_load()) {
         dsd_runtime_pump_controls(opts, state);
 

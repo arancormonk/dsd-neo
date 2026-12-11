@@ -19,6 +19,7 @@
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/config_schema.h>
 #include <dsd-neo/runtime/git_ver.h>
 #include <dsd-neo/runtime/input_failure.h>
@@ -1147,6 +1148,10 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
 
     bootstrap_disable_autosave(state);
+    /* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
+       nothing here; an embedder may run sessions on one reused state. */
+    state->config_autosave_off_session = 0;
+    dsd_config_load_guard_reset();
     dsd_user_config_forget_retained_input(state);
 
     int boot_rc = bootstrap_load_user_config_if_requested(opts, state, &args, config_env, explicit_profile_selected,

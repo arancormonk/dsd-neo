@@ -13,6 +13,7 @@ target_sources(
         config_user_loader.cpp
         config_user_validation.cpp
         config_retained_input.c
+        config_load_guard.c
         config_schema.c
         decode_clock.c
         decode_mode.c
