@@ -13,6 +13,7 @@
 #include <pulse/error.h>
 #include <pulse/introspect.h>
 #include <pulse/mainloop-api.h>
+#include <pulse/mainloop.h>
 #include <pulse/operation.h>
 #include <pulse/rtclock.h>
 #include <pulse/sample.h>
@@ -39,6 +40,7 @@ backend_alloc(size_t bytes) {
 #include "../../src/platform/audio_pulse.c"
 #include "../../src/platform/audio_pulse_record.c"
 #undef malloc
+#include "audio_error_internal.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/platform/audio.h"
 #include "dsd-neo/platform/audio_concealment.h"
@@ -703,8 +705,7 @@ pa_context_disconnect(pa_context* c) {
     g_pa_context_disconnects++;
 }
 
-/* The context's callbacks go with it: the state callback's userdata may be the caller's local (the enumeration's
-   ready flag), which must not outlive the call. */
+/* The context's callbacks go with it, as a real context's do. */
 void
 pa_context_unref(pa_context* c) {
     (void)c;
@@ -1524,6 +1525,52 @@ test_pulse_enum_callbacks_and_guards(void) {
     assert(strcmp(dsd_audio_get_error(), "Internal error: unexpected enumeration state") == 0);
 }
 
+/* The context state the enumeration's mainloop brings on its next pass, and the passes run. */
+static pa_context_state_t g_enum_state_next;
+static int g_enum_passes;
+
+static void
+enum_state_arrives(pa_mainloop_api* api, pa_defer_event* e, void* userdata) {
+    (void)api;
+    (void)e;
+    (void)userdata;
+    g_enum_passes++;
+    g_pa_context_state = g_enum_state_next;
+}
+
+/* The enumeration reads the context's state after each pass of a real mainloop (a deferred event, always enabled,
+   brings the next state): a context still connecting is waited for, a ready one is listed (here with no lists asked
+   for, so no query is made), and a failed or terminated one fails the enumeration with the reason. */
+static void
+test_pulse_enum_run_loop_follows_the_context_state(void) {
+    static const struct {
+        pa_context_state_t next;
+        int ret;
+    } cases[] = {{PA_CONTEXT_READY, 0}, {PA_CONTEXT_FAILED, -1}, {PA_CONTEXT_TERMINATED, -1}};
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        pa_mainloop* ml = pa_mainloop_new();
+        assert(ml != NULL);
+        pa_mainloop_api* api = pa_mainloop_get_api(ml);
+        pa_defer_event* e = api->defer_new(api, enum_state_arrives, NULL);
+        assert(e != NULL);
+        g_pa_context_state = PA_CONTEXT_CONNECTING;
+        g_enum_state_next = cases[i].next;
+        g_enum_passes = 0;
+        set_error(NULL);
+        enum_context no_outputs = {NULL, 1, 0};
+        enum_context no_inputs = {NULL, 1, 0};
+        assert(pulse_enum_run_loop(ml, (pa_context*)&g_fake_context, &no_outputs, &no_inputs) == cases[i].ret);
+        assert(g_enum_passes >= 1);
+        if (cases[i].ret != 0) {
+            assert(strcmp(dsd_audio_get_error(), "PulseAudio connection failed") == 0);
+        }
+        api->defer_free(e);
+        pa_mainloop_free(ml);
+    }
+    g_pa_context_state = PA_CONTEXT_READY;
+}
+
 /* A mono 48 kHz input on the fake record stream, its capture on. */
 static dsd_audio_stream*
 open_capture_input(void) {
@@ -2281,6 +2328,7 @@ main(void) {
     test_pulse_async_device_recovery();
     test_pulse_sync_device_recovery();
     test_pulse_enum_callbacks_and_guards();
+    test_pulse_enum_run_loop_follows_the_context_state();
     test_pulse_input_discard_of_an_empty_input();
     test_pulse_input_discard_keeps_the_newest();
     test_pulse_input_discard_keeps_what_came_before_it_began();
