@@ -3560,20 +3560,10 @@ cli_finish_force_options(dsd_opts* opts, dsd_state* state, unsigned int choices,
     }
 }
 
+/* getopt() runs once per parse, and a process parses more than once (unit tests, bootstrap flows). */
 static void
 cli_reset_getopt(void) {
-    // Reset getopt index and parse short options here (migrated)
-    // NOTE: We invoke getopt() multiple times (unit tests, bootstrap flows).
-    // Linux getopt supports optind=0 full reset; BSD variants use optreset.
-#if defined(__linux__)
-    optind = 0;
-#else
-    optind = 1;
-#endif
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
-    extern int optreset;
-    optreset = 1;
-#endif
+    dsd_getopt_reset();
 }
 
 static int

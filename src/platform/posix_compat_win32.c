@@ -9,6 +9,9 @@
 #if DSD_PLATFORM_WIN_NATIVE
 
 #include <direct.h>
+#if !DSD_COMPILER_MSVC
+#include <getopt.h> /* the MinGW CRT's optind (dsd_getopt_reset()) */
+#endif
 #include <dsd-neo/platform/nonce.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,9 +32,11 @@ int optind = 1;
 int opterr = 1;
 int optopt = 0;
 
+/* optind = 0 starts a new parse (dsd_getopt_reset()). optind = 1 is not a request: it is also where a parse stands
+   while it reads the options clustered in argv[1], and starting over there read "-Ni" as -N forever. */
 static void
 getopt_reset_if_requested(int* optpos) {
-    if (optind <= 1) {
+    if (optind <= 0) {
         optind = 1;
         *optpos = 1;
     }
@@ -108,7 +113,7 @@ getopt(int argc, char* const argv[], const char* optstring) {
         return -1;
     }
 
-    /* Allow callers to reset parsing by setting optind <= 1. */
+    /* A caller starts a new parse with dsd_getopt_reset() (optind = 0). */
     getopt_reset_if_requested(&optpos);
     optarg = NULL;
 
@@ -136,6 +141,11 @@ getopt(int argc, char* const argv[], const char* optstring) {
     return (int)c;
 }
 #endif /* DSD_COMPILER_MSVC */
+
+void
+dsd_getopt_reset(void) {
+    optind = 0; /* the MSVC implementation above and the MinGW CRT's both start over at 0 */
+}
 
 int
 dsd_mkdir(const char* path, int mode) {

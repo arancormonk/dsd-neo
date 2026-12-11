@@ -20903,6 +20903,16 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_platform_nonce PRIVATE dsd-neo_platform)
 add_test(NAME PLATFORM_NONCE COMMAND dsd-neo_test_platform_nonce)
 
+# getopt() through dsd_getopt_reset(): a cluster in argv[1] ("-Ni") is read once on every C library, the MSVC
+# implementation included.
+add_executable(dsd-neo_test_platform_getopt platform/test_platform_getopt.c)
+target_include_directories(
+    dsd-neo_test_platform_getopt
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(dsd-neo_test_platform_getopt PRIVATE dsd-neo_platform)
+add_test(NAME PLATFORM_GETOPT COMMAND dsd-neo_test_platform_getopt)
+
 # The environment override store (#782): every in-process reader goes through it and nothing writes the process
 # environment. The threads test races readers against a writer; run it under tsan-debug too.
 add_executable(

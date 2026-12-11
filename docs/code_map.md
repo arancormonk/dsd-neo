@@ -2384,6 +2384,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (`test_fd_discard_keeps_a_debt_not_ready()`). A mark made on another input or attachment, and a descriptor that is not a
     pipe, FIFO or socket (`dsd_fd_is_stream()`: a regular file, a console), drop nothing.
     `PLATFORM_PCM_STREAM` drives real pipes, sockets and files.
+  - Command-line parsing: MSVC has no getopt(), so `posix_compat_win32.c` carries one. A new parse starts only through
+    `dsd_getopt_reset()` (`include/dsd-neo/platform/posix_compat.h`), which asks each C library its own way (optind = 0,
+    or optreset on the BSDs and macOS): optind = 1 is also where a parse stands while it reads the options clustered in
+    argv[1] ("-Ni"). `PLATFORM_GETOPT` covers clusters and a reset after a parse that stopped inside one.
   - Fast-math-proof value checks: `dsd_fp_opaque_f()`/`dsd_fp_opaque_d()` in
     `include/dsd-neo/platform/fp_opaque.h` hide a value's origin from the optimizer (a round trip through a volatile
     object, one store and one load) before an IEEE translation unit tests it for NaN or infinity, so Clang's link-time
