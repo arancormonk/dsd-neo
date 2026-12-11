@@ -2438,7 +2438,7 @@ test_config_and_pulse_failure_variants(void) {
     g_save_rc = 1;
     act_config_save_default(&ctx);
     rc |= expect_str("save default unnamed status", g_status,
-                     "Config saved to /tmp/default.toml; autosave target not changed");
+                     "Config saved; autosave target not changed: /tmp/default.toml");
 
     reset_capture();
     g_default_config_path = "";

@@ -89,6 +89,7 @@ typedef struct {
     int squelch_gated;
     int squelch_heard;
     float squelch_gain;
+    int sample_read; /* a Pulse read gave a sample (issue #1024: the run processed its input) */
 } m17_encoder_input;
 
 /* Set up @p in for audio at @p input_rate_hz, a multiple of 8000 (m17.c). */

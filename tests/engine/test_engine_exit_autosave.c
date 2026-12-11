@@ -165,6 +165,9 @@ static const unsigned char k_imb_cookie_only[] = {'.', 'i', 'm', 'b'};
 /* An SDRTrunk call record with one well-formed DMR (AMBE) voice frame. */
 static const char k_sdrtrunk_frame[] = "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\","
                                        "\"encrypted\":\"false\",\"hex\":\"000000000000000000\"}";
+/* The same record whose one voice frame is not one (too short, not hex): it plays nothing. */
+static const char k_sdrtrunk_malformed[] = "{\"version\":\"2\",\"protocol\":\"DMR\",\"call_type\":\"GROUP\","
+                                           "\"encrypted\":\"false\",\"hex\":\"00zz\"}";
 
 /* A one-second 48 kHz mono 16-bit WAV of silence at @p path. */
 static int
@@ -357,6 +360,8 @@ main(void) {
     /* An SDRTrunk file with a voice frame plays it. */
     s_mbe_name = "voice.mbe";
     rc |= run_case("SDRTrunk voice frame", k_sdrtrunk_frame, sizeof k_sdrtrunk_frame - 1U, NULL, 0, 1);
+    rc |= run_case("SDRTrunk record with a malformed voice frame only", k_sdrtrunk_malformed,
+                   sizeof k_sdrtrunk_malformed - 1U, NULL, 0, 0);
     s_mbe_name = "voice.imb";
     /* A held config load (issue #1024): a run that processed its input still writes nothing. */
     {

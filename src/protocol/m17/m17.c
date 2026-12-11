@@ -2859,7 +2859,12 @@ m17_str_read_block_pulse(dsd_opts* opts, m17_encoder_input* in, short* out, size
     for (size_t i = 0; i < nsam; i++) {
         for (int j = 0; j < in->dec; j++) {
             short s = 0;
-            dsd_audio_read(opts->audio_in_stream, &s, 1);
+            if (dsd_audio_read(opts->audio_in_stream, &s, 1) > 0 && !in->sample_read) {
+                /* A sample arrived: the run processes its input (issue #1024). A device whose reads fail still feeds
+                   silence on, as before, but writes no config at exit. */
+                in->sample_read = 1;
+                dsd_input_processing_note_started();
+            }
             in->sample = m17_str_input_filter(&in->lowpass, (float)s);
         }
         out[i] = m17_clip_float_to_short(m17_scale_input_sample(in->sample, opts->input_volume_multiplier));
@@ -3703,8 +3708,11 @@ m17_str_run_iteration(m17_str_ctx* ctx) {
         return read_result;
     }
     /* A block was read: the run processes its input from here (issue #1024), so an input that refuses its first read
-       (a type the encoder cannot read) leaves the config as it was. */
-    dsd_input_processing_note_started();
+       (a type the encoder cannot read) leaves the config as it was. A Pulse block counts only once a sample arrived
+       (m17_str_read_block_pulse()). */
+    if (ctx->opts->audio_in_type != AUDIO_IN_PULSE) {
+        dsd_input_processing_note_started();
+    }
     m17_str_update_input_power(ctx);
     m17_str_decide_key(ctx);
     m17_str_apply_filters_and_gain(ctx);

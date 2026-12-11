@@ -11608,6 +11608,15 @@ cfg_toast_append_note(dsd_state* state, const char* note) {
     ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, note);
 }
 
+/* The status line's message with @p note before it: a message that names a long path would push a note after it out of
+   the rows a frontend shows. */
+static void
+cfg_toast_prepend_note(dsd_state* state, const char* note) {
+    char said[sizeof state->ui_msg];
+    DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+    ui_set_toast(state, 5, "%s%s", note, said);
+}
+
 static int
 cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
     const int was_on = state->config_autosave_enabled != 0;
@@ -12013,8 +12022,9 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uin
         if (svc_setting_put_back_count() != g_cfg_put_backs_before) {
             cfg_turn_autosave_off(state, "a part of it was put back after it applied (see above)", 1);
         } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
-            /* A later load refused already still holds the exit autosave: the final message keeps saying so. */
-            cfg_toast_append_note(state, "; exit autosave held (see log)");
+            /* A later load refused already still holds the exit autosave: the final message says so first, before the
+               path it may name. */
+            cfg_toast_prepend_note(state, "Exit autosave held (see log): ");
         }
         return;
     }

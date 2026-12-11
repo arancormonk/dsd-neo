@@ -56,8 +56,9 @@ Generated (do not edit/commit):
     engine also starts the run's position feed (`dsd_position_feed_start()`, below), beside the debug start time
   - Exit autosave (issue #1024): `engine_run_session()` runs the cleanup with the config autosave only when the run
     processed its input (`dsd_input_processing_started()`, `<dsd-neo/runtime/input_failure.h>`, reset at each run's
-    start): set inside the first iteration of the live scanner's loop, the M17 IP decoder's receive loop (past its
-    bind) and the M17 stream encoder's loop, by the M17 packet encoder past its UDP setup (BERT at its start), and by
+    start): set inside the first iteration of the live scanner's loop and the M17 IP decoder's receive loop (past its
+    bind), by the M17 stream encoder once it reads a block (a Pulse block once a sample arrives,
+    `m17_encoder_input::sample_read`), by the M17 packet encoder past its UDP setup (BERT at its start), and by
     the first MBE frame played (`-r`: a raw frame, or an SDRTrunk voice frame that is well formed), never by a frontend
     start hook. A start that fails, or a Stop honoured before the first pass (playback now
     plays nothing once the exit flag is set), leaves the config file as it was and logs why. The public

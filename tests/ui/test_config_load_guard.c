@@ -234,7 +234,8 @@ test_queued_success_then_read_refusal(void) {
     rc |= expect_true("newer refusal: refused", dsd_app_config_load_submit(bad) != 0);
     rc |= expect_true("older success: drained", dsd_app_drain_cmds(&g_opts, &g_state) == 1);
     rc |= expect_true("newer refusal: still held", dsd_config_load_guard_held());
-    rc |= expect_true("older success: its message keeps the hold", ends_with(g_state.ui_msg, k_held_note));
+    rc |= expect_true("older success: its message says the hold first",
+                      strncmp(g_state.ui_msg, "Exit autosave held (see log): Config loaded from ", 49) == 0);
     session_end();
     rc |= expect_true("newer refusal: the file is left", file_is(good, k_applies));
     (void)remove(good);

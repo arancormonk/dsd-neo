@@ -2304,14 +2304,27 @@ test_encoders_propagate_requested_udp_setup_failure(void) {
     });
 
     int err = 0;
+    dsd_input_processing_reset();
     err |= expect_int("stream encoder reports requested UDP failure", encodeM17STR(&opts, &state), -1);
     err |= expect_int("packet encoder reports requested UDP failure", encodeM17PKT(&opts, &state), -1);
+    /* Issue #1024: neither encoder got past its UDP setup, so neither processed its input. */
+    err |= expect_int("encoders that failed their UDP setup processed nothing", dsd_input_processing_started(), 0);
     err |= expect_int("requested UDP state is preserved", opts.m17_use_ip, 1);
     err |= expect_int("each encoder attempted UDP setup", g_m17_connect_calls, 2);
     g_m17_connect_result = 9;
     err |= expect_int("stream encoder reports positive UDP setup error", encodeM17STR(&opts, &state), -1);
     err |= expect_int("positive UDP setup error attempted once", g_m17_connect_calls, 3);
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+
+    /* Issue #1024: a Pulse input whose reads give no sample (here no stream at all) feeds silence, but processed no
+       input. */
+    opts.audio_in_stream = NULL;
+    m17_encoder_input in;
+    m17_encoder_input_init(&in, 48000);
+    short out[160];
+    dsd_input_processing_reset();
+    (void)m17_encoder_read_block(&opts, &state, &in, out, 160U);
+    err |= expect_int("pulse reads with no sample processed nothing", dsd_input_processing_started(), 0);
     return err;
 }
 

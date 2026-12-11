@@ -674,8 +674,8 @@ test_config_callbacks_apply_and_report_failures(void) {
     reset_capture();
     g_config_save_rc = 1;
     cb_config_save_as(&ctx, "/tmp/save.toml");
-    rc |= expect_str("config save unnamed status", g_status,
-                     "Config saved to /tmp/save.toml; autosave target not changed");
+    rc |=
+        expect_str("config save unnamed status", g_status, "Config saved; autosave target not changed: /tmp/save.toml");
 
     reset_capture();
     ProfileSelCtx* pctx = make_profile_ctx("/tmp/profiles.toml", "mobile");

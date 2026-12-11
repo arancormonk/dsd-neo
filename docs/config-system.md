@@ -283,7 +283,9 @@ processed its input).
 ### When the exit autosave writes nothing
 
 The exit autosave writes the session's settings only when the run got as far as processing its input: the live
-decoder's first pass, the first MBE frame played (`-r`), an M17 decoder or encoder past its UDP setup (issue #1024).
+decoder's first pass, the first MBE frame played (`-r`), the M17 decoder's first receive past its UDP bind, the M17
+stream encoder's first audio block read (a Pulse input once a sample arrives), the M17 packet encoder past its UDP
+setup, or the BERT generator's start (issue #1024).
 A start that fails before that (an input file that is not there, a device that does not open, a replay whose metadata
 does not read, an import that fails, a frontend that does not start) exits with status 1 and leaves the config file
 byte for byte as it was, its comments included; a missing config stays missing. So does a start stopped before the
