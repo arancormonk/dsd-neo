@@ -2947,19 +2947,23 @@ replay_convert_cu8_to_f32(const struct rtl_device* s, const uint8_t* in, size_t 
 }
 
 /* A receiver's IF recording (issue #947): @p frames frames of two float lanes at @p in become complex baseband at
- * @p out, through a small aligned copy, since the reader's bytes need not be float-aligned. */
-static void
+ * @p out, through a small aligned copy, since the reader's bytes need not be float-aligned. 0, or -1 when a copy did
+ * not happen (and the lanes would be read unset). */
+static int
 replay_convert_real_if(dsd_real_if* conv, const uint8_t* in, size_t frames, float* out) {
     float lanes[512];
     const size_t step = sizeof(lanes) / sizeof(lanes[0]) / 2U;
     while (frames > 0U) {
         const size_t n = frames < step ? frames : step;
-        DSD_MEMCPY(lanes, in, n * 2U * sizeof(float));
+        if (DSD_MEMCPY(lanes, in, n * 2U * sizeof(float)) == NULL) {
+            return -1;
+        }
         (void)dsd_real_if_process(conv, lanes, n, out);
         in += n * 8U;
         out += n * 2U;
         frames -= n;
     }
+    return 0;
 }
 
 static int
@@ -2978,8 +2982,7 @@ replay_convert_cf32_to_f32(const struct rtl_device* s, const uint8_t* in, size_t
         return -1;
     }
     if (s->replay_real_if) {
-        replay_convert_real_if(s->replay_real_if, in, complex_count, out_f32);
-        return (int)float_count;
+        return replay_convert_real_if(s->replay_real_if, in, complex_count, out_f32) == 0 ? (int)float_count : -1;
     }
 
     if (strcmp(s->replay_cfg.capture_stage, "post_driver_cf32_pre_ring") != 0) {
@@ -11347,7 +11350,9 @@ replay_real_if_seek(dsd_real_if* conv, dsd_iq_replay_source* src, uint64_t frame
         if (dsd_iq_replay_read(src, bytes, want * 8U, &got) != DSD_IQ_OK || got != want * 8U) {
             return -1;
         }
-        replay_convert_real_if(conv, bytes, want, out);
+        if (replay_convert_real_if(conv, bytes, want, out) != 0) {
+            return -1;
+        }
         left -= want;
     }
     return 0;
