@@ -88,6 +88,8 @@ typedef struct {
     dsd_state* state;
 } autosave_run;
 
+/* The state's argv points into the run, so each run lives in static storage, not on a caller's stack. */
+
 /* A playback run (-r) of @p mbe_bytes (NULL: no file there) with autosave armed on a config holding k_config. */
 static int
 autosave_run_open(autosave_run* run, const char* tag, const void* mbe_bytes, size_t mbe_len) {
@@ -205,7 +207,7 @@ run_live_wav_case(const char* tag, int wav_exists, int want_saved) {
 static int
 run_live_wav_case_with(const char* tag, int wav_exists, int want_saved, const dsd_engine_lifecycle_hooks* hooks,
                        live_mode mode, int want_rc_fail) {
-    autosave_run run;
+    static autosave_run run;
     int rc = expect_true(tag, autosave_run_open(&run, "dsdneo_exit_autosave_wav", NULL, 0U) == 0);
     char wav[DSD_TEST_PATH_MAX];
     wav[0] = '\0';
@@ -240,7 +242,7 @@ run_live_wav_case_with(const char* tag, int wav_exists, int want_saved, const ds
 static int
 run_case(const char* tag, const void* mbe, size_t mbe_len, const dsd_engine_lifecycle_hooks* hooks, int want_rc_fail,
          int want_saved) {
-    autosave_run run;
+    static autosave_run run;
     int rc = expect_true(tag, autosave_run_open(&run, "dsdneo_exit_autosave", mbe, mbe_len) == 0);
     if (rc == 0) {
         const int result = dsd_engine_run_with_lifecycle(run.opts, run.state, hooks);
@@ -371,7 +373,7 @@ main(void) {
     s_mbe_name = "voice.imb";
     /* A held config load (issue #1024): a run that processed its input still writes nothing. */
     {
-        autosave_run run;
+        static autosave_run run;
         rc |= expect_true("held load",
                           autosave_run_open(&run, "dsdneo_exit_autosave_held", k_imb_one_frame, sizeof k_imb_one_frame)
                               == 0);
