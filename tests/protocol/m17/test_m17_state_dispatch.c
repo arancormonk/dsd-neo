@@ -2588,50 +2588,49 @@ pipe_put_samples(int fd, int16_t value, size_t count) {
     return 1;
 }
 
-/* Issue #1024: the stream encoder (-fZ) on stdin processed its input once a whole block was read; an input that ends
-   before any block processed nothing. Run through encodeM17STR() itself, to the input's end. (One block and then the
-   input's end, read through the CLI's stdin, is RUNTIME_CLI_M17_ONE_BLOCK_AUTOSAVES.) */
+/* Issue #1024: the stream encoder (-fZ) on stdin processed its input once it read a whole block, also when the input
+   ends before the voice frame's second block; an input that ends before any block processed nothing. Run through
+   encodeM17STR() itself, to the input's end, on a file stand-in for stdin (no pipe to fill first). */
 static int
 stream_encoder_run_on_stdin(size_t samples, int* processed) {
     static dsd_opts opts;
     static dsd_state state;
+    static int16_t pcm[960];
+    char path[DSD_TEST_PATH_MAX] = {0};
     DSD_MEMSET(&opts, 0, sizeof(opts));
     DSD_MEMSET(&state, 0, sizeof(state));
-    int fds[2] = {-1, -1};
-#if DSD_PLATFORM_WIN_NATIVE
-    const int piped = _pipe(fds, 65536U, _O_BINARY);
-#else
-    const int piped = pipe(fds);
-#endif
-    if (piped != 0) {
+    for (size_t i = 0; i < sizeof pcm / sizeof pcm[0]; i++) {
+        pcm[i] = (int16_t)(((int)(i % 40U) - 20) * 300);
+    }
+    FILE* file = open_m17_stdin_input(path, sizeof(path), pcm, samples, &opts.audio_in_stdin);
+    if (file == NULL) {
+        DSD_FPRINTF(stderr, "failed to create the M17 stdin fixture\n");
         return 1;
     }
-    opts.audio_in_stdin = dsd_pcm_stream_open_fd(fds[0]);
     opts.audio_in_type = AUDIO_IN_STDIN;
     opts.audio_out_type = 9;
     opts.input_volume_multiplier = 1;
-    state.m17_rate = 48000; /* the default rate: a block is 960 samples */
-    int err = expect_int("stdin encoder: reader opens", opts.audio_in_stdin != NULL, 1);
-    err |= expect_int("stdin encoder: samples queued", samples == 0U || pipe_put_samples(fds[1], 5, samples), 1);
-    (void)dsd_close(fds[1]);
+    state.m17_can_en = -1;
+    state.m17_rate = 48000; /* the default rate: a 20 ms block is 960 samples */
     dsd_input_processing_reset();
     exitflag = 0;
     (void)encodeM17STR(&opts, &state);
     exitflag = 0;
     *processed = dsd_input_processing_started();
-    if (opts.audio_in_stdin) {
-        dsd_pcm_stream_close(opts.audio_in_stdin);
-        opts.audio_in_stdin = NULL;
-    }
-    (void)dsd_close(fds[0]);
-    return err;
+    dsd_pcm_stream_close(opts.audio_in_stdin);
+    opts.audio_in_stdin = NULL;
+    (void)fclose(file);
+    (void)remove(path);
+    /* What the run attached (the monitored call, M17's own state) goes before the next run reuses the struct. */
+    dsd_state_ext_free_all(&state);
+    return 0;
 }
 
 static int
 test_stream_encoder_processes_input_from_its_first_block(void) {
     int processed = -1;
-    int err = stream_encoder_run_on_stdin(4U * 960U, &processed);
-    err |= expect_int("whole blocks read: processed", processed, 1);
+    int err = stream_encoder_run_on_stdin(960U, &processed);
+    err |= expect_int("one whole block, then the input ended: processed", processed, 1);
     err |= stream_encoder_run_on_stdin(0U, &processed);
     err |= expect_int("the input ended before a block: nothing processed", processed, 0);
     return err;
