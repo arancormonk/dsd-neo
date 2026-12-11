@@ -15217,6 +15217,16 @@ test_a_width_retry_reaches_the_rigctl_peer(void) {
     rc |= expect_rigctl_runs("rigctl retry: peer kept 12.5 kHz", DSD_ANALOG_DEMOD_FM, 12500);
     rc |= expect_toast("rigctl retry: refusal toast", &state, "Rigctl peer refused NFM 20 kHz (see log)");
 
+    /* Issue #1024: a config file loaded (an empty one, through the queue); the retries below of the width in force put
+       nothing back, so autosave stays on through them. */
+    static const char k_empty[] = "# an operator's config\n";
+    rc |= write_file_bytes("retry_adopted.ini", k_empty, sizeof k_empty - 1U);
+    rc |= expect_int("rigctl retry: a file loaded", dsd_app_config_load_submit("retry_adopted.ini"), 0);
+    (void)dsd_app_drain_cmds(&opts, &state);
+    (void)remove("retry_adopted.ini");
+    rc |= expect_int("rigctl retry: the file adopted", state.config_file_loaded_session, 1);
+    rc |= expect_int("rigctl retry: autosave on", state.config_autosave_enabled, 1);
+
     script_rigctl_fake(RIGCTL_FAKE_TAKE, RIGCTL_FAKE_TAKE);
     rc |= submit_nfm_width(&opts, &state, 20000, "rigctl retry: the same width");
     rc |= expect_rigctl_sent("rigctl retry: the same width asked", 1, DSD_ANALOG_DEMOD_FM, 20000);
@@ -15276,6 +15286,8 @@ test_a_width_retry_reaches_the_rigctl_peer(void) {
     rc |= expect_toast("rigctl lost -B retry: toast", &state,
                        "Refused: Rigctl setmod BW -> 12500 Hz: the rigctl peer refused the passband");
     rc |= expect_int("rigctl lost -B retry: failed", dsd_app_command_test_last_failed(), 1);
+    /* Issue #1024: each rollback went back to the very setting the retry asked for, so nothing was put back. */
+    rc |= expect_int("rigctl retries: autosave stays on after the file loaded", state.config_autosave_enabled, 1);
 
     disarm_rigctl_fake(&opts);
     opts.setmod_bw = 0;
@@ -16219,8 +16231,14 @@ test_replay_refused_replan_restores_the_profile(void) {
     g_fake_replay.refuse_tetra = 1;
     g_fake_request_rate_hz = 48000;
     stereo_session_with_edacs_state(&opts, &state);
+    /* Issue #1024: after a config file loaded (the adoption itself is tested with the receive-request refusals), the
+       mode put back may be the file's: autosave off for the session. */
+    state.config_autosave_enabled = 1;
+    state.config_file_loaded_session = 1;
     dsd_scan_settings_capture(&opts, &state, &before);
     rc |= submit_and_drain_i32(&opts, &state, DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_TETRA, "refused tetra");
+    rc |= expect_int("refused tetra: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("refused tetra: for the session", state.config_autosave_off_session, 1);
     dsd_scan_settings_capture(&opts, &state, &after);
     rc |= expect_int("refused tetra: nothing reopened", g_config_rtl_creates, 0);
     rc |= expect_int("refused tetra: the profile is back", dsd_scan_settings_equal(&before, &after, 1), 1);
@@ -21077,6 +21095,35 @@ adopt_empty_config_file(dsd_opts* opts, dsd_state* state, const char* label) {
     return rc;
 }
 
+/* Issue #1024: a width refusal settled in the same drain just before a config file load is not the load's: the drain
+   counts it before the load runs, so the load adopted leaves autosave on. */
+static int
+test_put_back_before_a_load_is_not_the_loads(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    int rc = 0;
+    init_nfm_session(&opts, &state, (RtlSdrContext*)fake_ctx);
+    opts.analog_nfm_bandwidth_hz = 12500;
+    state.config_autosave_enabled = 1;
+    reset_rx_family_wrap();
+    rc |= submit_nfm_width(&opts, &state, 20000, "before a load: width");
+    rc |= expect_int("before a load: pending", opts.analog_nfm_bandwidth_hz, 20000);
+    demod_thread_refuses_analog_keeping(1, 12500);
+    static const char k_empty[] = "# an operator's config\n";
+    rc |= write_file_bytes("before_load.ini", k_empty, sizeof k_empty - 1U);
+    rc |= expect_int("before a load: queued", dsd_app_config_load_submit("before_load.ini"), 0);
+    (void)dsd_app_drain_cmds(&opts, &state);
+    (void)remove("before_load.ini");
+    rc |= expect_int("before a load: the width went back", opts.analog_nfm_bandwidth_hz, 12500);
+    rc |= expect_int("before a load: the file adopted", state.config_file_loaded_session, 1);
+    rc |= expect_int("before a load: autosave stays on", state.config_autosave_enabled, 1);
+    opts.analog_nfm_bandwidth_hz = 0;
+    state.rtl_ctx = NULL;
+    freeState(&state);
+    return rc;
+}
+
 static int
 test_refused_width_under_a_row_returns_to_the_width_run(void) {
     static dsd_opts opts;
@@ -22258,12 +22305,16 @@ test_refused_scan_leave_is_reported_and_reconciled(void) {
     static void* fake_ctx[2];
     int rc = 0;
 
-    /* Refused at once: the rate the front end publishes cannot filter 16 kHz. */
+    /* Refused at once: the rate the front end publishes cannot filter 16 kHz. After a config file loaded, the fallback
+       to the default width puts a setting back the file may have set: autosave off for the session (issue #1024). */
     rc |= init_scan_row_on_analog(&opts, &state, (RtlSdrContext*)fake_ctx, DSD_ANALOG_DEMOD_FM, 16000,
                                   DSD_SCAN_MODE_NXDN48, NULL, "leave at once");
+    rc |= adopt_empty_config_file(&opts, &state, "leave at once: a file loaded");
     g_fake_analog_req_max_hz = 13200;
     rc |= submit_scanner_stop(&opts, &state, "leave at once: stopped");
     rc |= expect_int("leave at once: back on the NFM default", opts.analog_nfm_bandwidth_hz, 0);
+    rc |= expect_int("leave at once: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("leave at once: for the session", state.config_autosave_off_session, 1);
     rc |=
         expect_int("leave at once: still Analog", opts.analog_only == 1 && opts.analog_demod == DSD_ANALOG_DEMOD_FM, 1);
     rc |= expect_last_monitor_request("leave at once: the default asked for", 2, DSD_ANALOG_DEMOD_FM, 0);
@@ -24314,13 +24365,18 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
 
     /* With no config file loaded this session a refused switch put back leaves autosave on; after one, a mode
        command's own refused switch turns it off too (fail closed: no request says whose change it carries). */
-    for (int file_loaded = 0; file_loaded <= 1; file_loaded++) {
+    /* 2: a file loaded, then autosave turned off (as a profile load leaves it): the put-back keeps it off for the
+       session, which Save as would otherwise turn back on. */
+    for (int file_loaded = 0; file_loaded <= 2; file_loaded++) {
         freeState(&state);
         init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
         dsd_engine_note_run_start(&opts, &state);
         state.config_autosave_enabled = 1;
         if (file_loaded) {
             rc |= adopt_empty_config_file(&opts, &state, "command landing: a file loaded");
+        }
+        if (file_loaded == 2) {
+            state.config_autosave_enabled = 0;
         }
         (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
         (void)dsd_app_drain_cmds(&opts, &state);
@@ -24329,6 +24385,8 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
         rc |= expect_back_on_dmr("command landing: back on DMR", &opts, &state);
         rc |= expect_int("command landing: autosave on only with no file loaded", state.config_autosave_enabled,
                          file_loaded ? 0 : 1);
+        rc |= expect_int("command landing: off for the session after a load", state.config_autosave_off_session,
+                         file_loaded ? 1 : 0);
         state.config_autosave_off_session = 0;
     }
 
@@ -36495,6 +36553,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_config_apply_width_under_scan_rows();
     rc |= test_config_apply_idle_width_under_scan_rows();
     rc |= test_refused_width_under_a_row_returns_to_the_width_run();
+    rc |= test_put_back_before_a_load_is_not_the_loads();
     rc |= test_config_apply_holds_nfm_width_to_a_new_dsp_bandwidth();
     rc |= test_config_apply_holds_nfm_width_to_the_rate_the_reopen_runs_at();
     rc |= test_config_apply_stores_an_unsupported_rtl_bw_as_the_default();

@@ -7436,6 +7436,7 @@ typedef struct {
 static void
 decode_mode_restore_profile(dsd_opts* opts, dsd_state* state, const void* ctx) {
     const decode_mode_profile_before* before = (const decode_mode_profile_before*)ctx;
+    svc_note_setting_put_back(); /* the mode the preset staged goes back (issue #1024) */
     dsd_scan_settings_restore(before->settings, opts, state);
     opts->pulse_digi_out_channels = before->audio_channels;
     opts->pulse_digi_rate_out = before->audio_rate;
@@ -10088,7 +10089,7 @@ ui_scan_leave_options_stand(const dsd_opts* opts, const svc_monitor_refusal* ref
    moved again, or a change to the default made after the leave), or the rate refuses it now, nothing is asked, the
    configured width from before the default goes back where there is one, and -1 is returned. */
 static int
-ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
+ui_scan_leave_fall_back_to_default_now(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
     const int kind = refusal->kind;
     if (refusal->width_hz == 0) {
         if (refusal->configured_before_hz >= 0) {
@@ -10109,6 +10110,17 @@ ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_m
         return -1;
     }
     return 0;
+}
+
+/* ui_scan_leave_fall_back_to_default_now(), counting a configured width it changed as a put-back (issue #1024). */
+static int
+ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
+    const int before_hz = dsd_scan_mode_configured_analog_width(opts, state, refusal->kind);
+    const int rc = ui_scan_leave_fall_back_to_default_now(opts, state, refusal);
+    if (dsd_scan_mode_configured_analog_width(opts, state, refusal->kind) != before_hz) {
+        svc_note_setting_put_back();
+    }
+    return rc;
 }
 
 /*
@@ -11643,10 +11655,17 @@ cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
  */
 static void
 cfg_note_receiver_put_back(dsd_state* state) {
-    if (state && state->config_file_loaded_session) {
-        cfg_turn_autosave_off(state, "the receiver refused a setting after a config file loaded, and it was put back",
-                              0);
+    if (!state || !state->config_file_loaded_session || state->config_autosave_off_session) {
+        return;
     }
+    if (!cfg_turn_autosave_off(state, "the receiver refused a setting after a config file loaded, and it was put back",
+                               0)) {
+        /* Off already (a profile load): it stays off now, which a later Save as would have turned back on. */
+        LOG_WARN("Config: autosave stays off for the rest of this session: the receiver refused a setting after a "
+                 "config file loaded, and it was put back.\n");
+    }
+    /* The frontends read snapshots: the autosave state goes out with the settings put back. */
+    dsd_telemetry_publish_snapshot(state);
 }
 
 /* A drain's put-backs since @p seen (svc_setting_put_back_count()): any turns autosave off after a config file loaded
@@ -13540,6 +13559,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
            only while that one is unsettled (ui_arm_analog_entry()). */
         ui_settle_receive_requests(opts, state);
         ui_settle_squelch(opts, state, 0);
+        /* What the settle put back is no command's: counted before the command runs, so a load it adopts is not
+           taken for undone by it (issue #1024). */
+        cfg_note_put_backs_since(state, &put_backs_seen);
         struct dsd_app_command cmd;
         int have = 0;
         dsd_mutex_lock(&g_mu);
@@ -13555,7 +13577,6 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
         }
         dsd_mutex_unlock(&g_mu);
         if (!have) {
-            cfg_note_put_backs_since(state, &put_backs_seen); /* the receive requests settled above */
             break;
         }
         /* A command before this one may have sealed the capture (a retune changing the device rate): its stop takes

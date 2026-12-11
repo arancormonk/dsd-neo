@@ -51,8 +51,9 @@ static int g_restore_calls;
 static int g_restore_locked_calls;
 static dsd_scan_row_edit g_restored;
 static uint32_t g_restored_fields;
-static int g_restore_width_hz;  /* the NFM width a restore leaves in force; 0: unchanged */
-static int g_restore_publishes; /* what a restore reports for publish_width */
+static int g_restore_width_hz;                           /* the NFM width a restore leaves in force; 0: unchanged */
+static int g_restore_publishes;                          /* what a restore reports for publish_width */
+static int g_restore_status = DSD_SCAN_ROW_EDIT_APPLIED; /* what a restore answers */
 static int g_publish_rc;
 static int g_publish_calls;
 static int g_not_run;
@@ -89,7 +90,7 @@ stub_restore(uint32_t fields, const dsd_scan_row_edit* edit, dsd_scan_row_edit_r
     if (g_restore_width_hz != 0) {
         g_opts.analog_nfm_bandwidth_hz = g_restore_width_hz;
     }
-    return DSD_SCAN_ROW_EDIT_APPLIED;
+    return g_restore_status;
 }
 
 void
@@ -244,6 +245,7 @@ reset(void) {
     g_engine_width_hz = 0;
     g_edit_calls = g_restore_calls = g_restore_locked_calls = g_publish_calls = g_rigctl_calls = 0;
     g_put_backs = 0U;
+    g_restore_status = DSD_SCAN_ROW_EDIT_APPLIED;
     g_restart_calls = g_recovery_calls = g_recovery_stream_stopped = 0;
     DSD_MEMSET(&g_restored, 0, sizeof g_restored);
     g_restored_fields = 0U;
@@ -411,6 +413,20 @@ test_width_refusals(void) {
     assert(g_restored_fields == DSD_SCAN_ROW_FIELD_WIDTH);
     assert(g_put_backs == 1U); /* the undo is a put-back (issue #1024) */
     expect_notice(notice, "Refused: this channel's NFM bandwidth: NFM 25000 Hz does not fit");
+
+    /* An undo that finds the row gone (the scan stopped, its map replaced) restores nothing: no put-back. */
+    reset();
+    width_edit(25000, 12500);
+    g_publish_rc = -1;
+    g_restore_status = DSD_SCAN_ROW_EDIT_UNAVAILABLE;
+    (void)apply(command(DSD_SCAN_ROW_FIELD_WIDTH, DSD_SCAN_ROW_EDIT_SET, NULL), notice, sizeof notice, &ttl);
+    assert(g_restore_calls == 1 && g_put_backs == 0U);
+    reset();
+    width_edit(25000, 12500);
+    g_publish_rc = -1;
+    g_restore_status = DSD_SCAN_ROW_EDIT_STALE;
+    (void)apply(command(DSD_SCAN_ROW_FIELD_WIDTH, DSD_SCAN_ROW_EDIT_SET, NULL), notice, sizeof notice, &ttl);
+    assert(g_restore_calls == 1 && g_put_backs == 0U);
 
     reset();
     width_edit(25000, 12500);

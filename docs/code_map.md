@@ -1455,12 +1455,17 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   command, `cfg_finish_config_command()` reads its final result: one the handler applied (`g_cfg_apply_applied`) that
   failed after it (a rigctl width refusal put back, a scope resume) turns autosave off for the session; a loaded file
   not applied says `; exit autosave held (see log)` after the reason, and a load applied while a later one holds
-  keeps that note at the end of its final message. Every site that puts a setting back after the receiver refused it
-  (`ui_revert_analog_entry()`, `svc_restore_analog_width()`, `svc_set_analog_bandwidth()` and the rigctl width and -B
-  rollbacks, a row edit's undo or settle) counts it (`svc_note_setting_put_back()`); a config command whose handler
-  applied and whose count moved turns autosave off for the session, and after a config file load was adopted
-  (`dsd_state::config_file_loaded_session`, cleared by bootstrap) any put-back a drain counts does too
-  (`cfg_note_put_backs_since()`, fail closed), as does a replay `[input]` that could not be retained
+  puts that note first on its final message. Every site that puts a setting back after the receiver refused it counts
+  it (`svc_note_setting_put_back()`) when the value actually changes back: `ui_revert_analog_entry()`,
+  `svc_restore_analog_width()`, `svc_set_analog_bandwidth()` and the rigctl width and -B rollbacks (a retry of the
+  value in force counts nothing), a row edit's undo or settle that restored a row (not a stale or gone one), the scan
+  leave's fallback to the default width, and an I/Q replay re-plan that puts the staged mode back
+  (`decode_mode_restore_profile()`). A config command whose handler applied and whose count moved turns autosave off
+  for the session; after a config file load was adopted (`dsd_state::config_file_loaded_session`, cleared by
+  bootstrap) any put-back a drain counts does too (`cfg_note_put_backs_since()`, fail closed, read once after the
+  receive requests settle and once after the command, so one settled before a load is not the load's; the snapshot is
+  published again, and an autosave already off stays off for the session, logged), as does a replay `[input]` that
+  could not be retained
   (`cfg_settle_retained_input()`). `CONFIG_METADATA_SET` takes exactly its size, and a loaded file's payload submitted
   through `dsd_app_command_submit()` without a ticket gets one. An apply that changed the
   session but did not apply in full (its input, output, recording or radio input failed, a rolled-back radio input

@@ -44,6 +44,15 @@ scan_row_edit_terminated(const char* text, size_t size) {
 
 /* Apply @p p to the engine: the edit (@p restore NULL) or, after a failed follow-up, @p p's field of the previous
    edit, which keeps any edit of another field made since. */
+/* A restore that put the row's previous edit back (issue #1024): counted as a setting put back, one the engine found no
+   row for (stale, unavailable) is not. */
+static void
+scan_row_edit_note_restored(int status) {
+    if (status == DSD_SCAN_ROW_EDIT_APPLIED || status == DSD_SCAN_ROW_EDIT_STORED) {
+        svc_note_setting_put_back();
+    }
+}
+
 static int
 scan_row_edit_engine(dsd_opts* opts, dsd_state* state, const dsd_app_scan_row_edit_payload* p,
                      const dsd_scan_row_edit_value* value, const dsd_scan_row_edit* restore,
@@ -200,8 +209,7 @@ scan_row_edit_publish_width(dsd_opts* opts, dsd_state* state, const dsd_app_scan
             return 0;
         }
         dsd_scan_row_edit_result undo;
-        (void)scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo);
-        svc_note_setting_put_back();
+        scan_row_edit_note_restored(scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo));
         (void)dsd_engine_scan_rigctl_apply_modulation(opts, state);
         DSD_SNPRINTF(why, why_size, "%s", "the rigctl peer refused the passband");
         return -1;
@@ -220,8 +228,7 @@ scan_row_edit_publish_width(dsd_opts* opts, dsd_state* state, const dsd_app_scan
         return 0;
     }
     dsd_scan_row_edit_result undo;
-    (void)scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo);
-    svc_note_setting_put_back();
+    scan_row_edit_note_restored(scan_row_edit_engine(opts, state, p, NULL, &result->previous, &undo));
     if (undo.publish_width) {
         (void)svc_publish_row_analog_width(opts, state, kind);
     }
@@ -257,8 +264,7 @@ dsd_app_scan_row_edit_settle_refusal(dsd_opts* opts, dsd_state* state, const svc
     DSD_MEMSET(&back, 0, sizeof back);
     if (g_width_request.count > 0) {
         back = *scan_row_edit_kept_baseline(refusal->kind, kept_hz);
-        (void)scan_row_edit_engine(opts, state, &width_row, NULL, &back.edit, &undo);
-        svc_note_setting_put_back();
+        scan_row_edit_note_restored(scan_row_edit_engine(opts, state, &width_row, NULL, &back.edit, &undo));
     }
     /* The edit put back can run a width the front end does not: one that follows a default changed while the request
        was out, which the row's own width kept from the front end. The front end is asked for it once; a refusal of
