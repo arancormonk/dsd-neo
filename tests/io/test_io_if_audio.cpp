@@ -167,6 +167,17 @@ struct fake_audio {
 };
 
 fake_audio* g_fake = nullptr;
+/* The double the test that runs made: the reader thread reaches it through g_fake, so it lives here, not on the test's
+   stack. A test takes a fresh one with fresh_fake(); it is freed when the next test takes its own. */
+std::unique_ptr<fake_audio> g_fake_owned;
+
+fake_audio&
+fresh_fake() {
+    g_fake_owned = std::make_unique<fake_audio>();
+    g_fake = g_fake_owned.get();
+    return *g_fake;
+}
+
 /* Calls that reached a double with arguments the reader must never pass (counted on the reader thread). */
 std::atomic<int> g_bad_calls{0};
 
@@ -385,12 +396,12 @@ reader_config(const char* device, uint8_t lane, uint32_t dsp_rate_hz, boundary_l
 
 /* One at a time: the double's calls reach the rig alive now (g_fake). */
 struct rig {
-    fake_audio fake;
+    fake_audio& fake;
     input_ring_state ring;
     boundary_log boundary;
     rtl_if_audio* a = nullptr;
 
-    rig() { g_fake = &fake; }
+    rig() : fake(fresh_fake()) {}
 
     ~rig() {
         rtl_if_audio_destroy(a);
@@ -750,8 +761,7 @@ input_ring_state g_device_ring;
 
 void
 test_availability(void) {
-    fake_audio fake;
-    g_fake = &fake;
+    fake_audio& fake = fresh_fake();
     input_ring_state& ring = g_device_ring;
     expect(input_ring_init(&ring, 1U << 16) == 0, "the ring");
     rtl_if_audio_test_set_ops(&kFakeOps);
@@ -826,9 +836,8 @@ test_availability(void) {
    the controller: the reader is stopped and joined, so nothing reaches the ring after it. */
 void
 test_soft_stop(void) {
-    fake_audio fake;
+    fake_audio& fake = fresh_fake();
     fake.endless = true;
-    g_fake = &fake;
     input_ring_state& ring = g_device_ring;
     expect(input_ring_init(&ring, 1U << 20) == 0, "the ring");
     rtl_if_audio_test_set_ops(&kFakeOps);
@@ -1393,9 +1402,8 @@ test_stream_cannot_tune(void) {
     if (dsd_if_audio_backend_refusal(dsd_audio_backend_name()) != NULL) {
         return; /* a build with no backend that can read a sound card refuses the stream at its open */
     }
-    fake_audio fake;
+    fake_audio& fake = fresh_fake();
     fake.endless = true;
-    g_fake = &fake;
     rtl_if_audio_test_set_ops(&kFakeOps);
     auto opts = std::make_unique<dsd_opts>();
     DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));
@@ -1444,9 +1452,8 @@ test_pipeline_failures_name_the_input(void) {
         return;
     }
     for (int ring = 1; ring >= 0; ring--) {
-        fake_audio fake;
+        fake_audio& fake = fresh_fake();
         fake.endless = true;
-        g_fake = &fake;
         rtl_if_audio_test_set_ops(&kFakeOps);
         auto opts = std::make_unique<dsd_opts>();
         DSD_MEMSET(opts.get(), 0, sizeof(dsd_opts));

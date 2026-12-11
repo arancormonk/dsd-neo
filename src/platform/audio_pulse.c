@@ -459,19 +459,6 @@ typedef struct {
     int current;
 } enum_context;
 
-static void
-pa_enum_state_cb(pa_context* c, void* userdata) {
-    int* ready = userdata;
-    pa_context_state_t state = pa_context_get_state(c);
-
-    switch (state) {
-        case PA_CONTEXT_READY: *ready = 1; break;
-        case PA_CONTEXT_FAILED:
-        case PA_CONTEXT_TERMINATED: *ready = 2; break;
-        default: break;
-    }
-}
-
 /* A device's index, name and description as the server lists them. A name longer than the longest one a stream can be
    opened by (DSD_AUDIO_DEVICE_NAME_MAX) is not copied, cut, as another device's name: the device is marked
    name_too_long, with an empty name. */
@@ -598,19 +585,21 @@ pulse_enum_op_done(pa_operation* op) {
 }
 
 static int
-pulse_enum_run_loop(pa_mainloop* ml, pa_context* ctx, enum_context* out_ctx, enum_context* in_ctx, const int* ready) {
+pulse_enum_run_loop(pa_mainloop* ml, pa_context* ctx, enum_context* out_ctx, enum_context* in_ctx) {
     pa_operation* op = NULL;
     int state = 0;
 
+    /* The context's state is read after each pass of the mainloop, which runs every callback: no state callback holds
+       a pointer into this call. */
     for (;;) {
-        if (*ready == 0) {
-            pa_mainloop_iterate(ml, 1, NULL);
-            continue;
-        }
-
-        if (*ready == 2) {
+        const pa_context_state_t context_state = pa_context_get_state(ctx);
+        if (context_state == PA_CONTEXT_FAILED || context_state == PA_CONTEXT_TERMINATED) {
             set_error("PulseAudio connection failed");
             break;
+        }
+        if (context_state != PA_CONTEXT_READY) {
+            pa_mainloop_iterate(ml, 1, NULL);
+            continue;
         }
 
         if (state == 0) {
@@ -676,7 +665,6 @@ int
 dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count) {
     pa_mainloop* ml = NULL;
     pa_context* ctx = NULL;
-    int ready = 0;
     int ret = 0;
 
     enum_context out_ctx = {outputs, max_count, 0};
@@ -688,11 +676,7 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     if (pulse_enum_connect(&ml, &ctx) < 0) {
         return -1;
     }
-    /* Registered only once the connect succeeded, so that every path that holds the callback (and so &ready) ends
-       at the context's unref below. */
-    pa_context_set_state_callback(ctx, pa_enum_state_cb, &ready);
-
-    ret = pulse_enum_run_loop(ml, ctx, &out_ctx, &in_ctx, &ready);
+    ret = pulse_enum_run_loop(ml, ctx, &out_ctx, &in_ctx);
     pa_context_disconnect(ctx);
     pa_context_unref(ctx);
     pa_mainloop_free(ml);
