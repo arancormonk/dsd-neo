@@ -181,6 +181,19 @@ write_bytes(const char* path, size_t n) {
     return (fclose(f) == 0 && ok) ? 0 : 1;
 }
 
+/* The error records logged since the last reset, each as written (a refusal logs one record a line). */
+static char g_error_lines[4][1024];
+static int g_error_count;
+
+static void
+note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (level == LOG_LEVEL_ERROR && text && g_error_count < 4) {
+        DSD_SNPRINTF(g_error_lines[g_error_count], sizeof g_error_lines[0], "%s", text);
+        g_error_count++;
+    }
+}
+
 /* A session on Pulse input at 48 kHz, 10 samples a symbol, with no stream open. */
 static void
 session_init(dsd_opts* opts, dsd_state* state) {
@@ -291,12 +304,22 @@ test_failed_open_changes_nothing(void) {
     static const char* const spec_names[] = {"airspy",       "rtl",     "pulse",   "udp",   "iqreplay",
                                              "-capture.wav", "IFAUDIO", "IfAudio", "Rtl:0", "AIRSPY:1"};
     for (size_t i = 0; i < sizeof spec_names / sizeof spec_names[0]; i++) {
-        rc |= write_bytes(spec_names[i], 64U);
+        /* On Windows a ':' in a name names a stream of the file before it ("Rtl:0" is stream "0" of "Rtl"), so no file
+           there has that name, and removing the stream would leave "Rtl" behind: the name alone is refused. */
+        const int as_file = !DSD_PLATFORM_WIN_NATIVE || strchr(spec_names[i], ':') == NULL;
+        if (as_file) {
+            rc |= write_bytes(spec_names[i], 64U);
+        }
+        g_error_count = 0;
         rc |= expect_int_eq(spec_names[i], switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, spec_names[i]),
                             DSD_AUDIO_INPUT_KEPT);
+        rc |= expect_true("refused for its name",
+                          g_error_count == 1 && strstr(g_error_lines[0], "reads as an input type") != NULL);
         rc |= expect_true("the file stays for a spec name", g_opts.audio_in_file == file);
         rc |= expect_str_eq("the name stays for a spec name", g_opts.audio_in_dev, "b.wav");
-        (void)remove(spec_names[i]);
+        if (as_file) {
+            rc |= expect_int_eq("spec-named file removed", remove(spec_names[i]), 0);
+        }
     }
 #if !DSD_PLATFORM_WIN_NATIVE
     /* A named pipe would block the decoder thread in its open until a writer turns up: refused at runtime. */
@@ -323,22 +346,11 @@ test_bare_names_in_another_case_are_files(void) {
         rc |= expect_int_eq(names[i], switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, names[i]),
                             DSD_AUDIO_INPUT_SWITCHED);
         rc |= expect_str_eq("the file is the input", g_opts.audio_in_dev, names[i]);
-        (void)remove(names[i]);
+        /* Closed first: Windows removes no file that is open. */
+        closeAudioInDevice(&g_opts);
+        rc |= expect_int_eq("bare-named file removed", remove(names[i]), 0);
     }
     return rc;
-}
-
-/* The error records logged since the last reset, each as written (a refusal logs one record a line). */
-static char g_error_lines[4][1024];
-static int g_error_count;
-
-static void
-note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
-    (void)ctx;
-    if (level == LOG_LEVEL_ERROR && text && g_error_count < 4) {
-        DSD_SNPRINTF(g_error_lines[g_error_count], sizeof g_error_lines[0], "%s", text);
-        g_error_count++;
-    }
 }
 
 /* Issue #947 B2: a switch to a stereo WAV is refused with the reason, and the input that runs stays: the switch said
