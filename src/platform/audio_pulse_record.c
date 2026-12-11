@@ -15,14 +15,33 @@
 #include "audio_pulse_record.h"
 
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/platform/audio.h>
 #include <pulse/context.h>
 #include <pulse/def.h>
+#include <pulse/introspect.h>
+#include <pulse/mainloop-api.h>
+#include <pulse/operation.h>
+#include <pulse/rtclock.h>
 #include <pulse/sample.h>
 #include <pulse/stream.h>
 #include <pulse/thread-mainloop.h>
+#include <pulse/timeval.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+struct timeval;
+
+/* How long an open waits for the server once pa_context_connect() returned: for its context to connect, for a pinned
+   open's default-source query, then for the stream to be ready. A server that does not answer (stalled, or a socket
+   nobody serves) fails the open with PA_ERR_TIMEOUT instead of holding its caller (issue #947). The bound covers the
+   waits after the context is created and pa_context_connect() returned: libpulse can block before that, outside it
+   (pa_context_new() may ask the X11 display for client settings). A pinned open connects without autospawn, so
+   libpulse starts no daemon itself (a socket the service manager listens on can still start one, which the open then
+   waits for within the bound); an ordinary open keeps pa_simple_new()'s autospawn, and a daemon libpulse starts and
+   waits for inside pa_context_connect() is outside the bound. */
+#define PULSE_RECORD_OPEN_TIMEOUT_US (5ULL * PA_USEC_PER_SEC)
 
 struct pulse_record {
     pa_threaded_mainloop* mainloop;
@@ -33,6 +52,25 @@ struct pulse_record {
     const uint8_t* data;
     size_t len;
     size_t index;
+    /* Audio the stream lost or skipped since it opened (issue #947): a hole skipped, a suspend of its source, a move
+       to another one. Read and written with the mainloop lock held (its callbacks run under it). */
+    uint64_t losses;
+    /* A pinned stream (PA_STREAM_DONT_MOVE), and whether the server moved it anyway (a server can override the pin):
+       from then on it records another source, so every read fails (PA_ERR_KILLED, as when the server ends a pinned
+       stream whose source went), one that would return audio an input discard kept included
+       (pulse_record_moved_off()). moved_off is under the mainloop lock; pinned is set by the open, before it returns,
+       and never changed. */
+    int pinned;
+    int moved_off;
+    /* The open's deadline (PULSE_RECORD_OPEN_TIMEOUT_US): its timer while the open waits, and whether it fired. */
+    pa_time_event* deadline;
+    int timed_out;
+    /* A pinned open of the default source: the server's default source as it is at the open, by name
+       (pulse_record_default_source_locked()), "" until the server says; default_source_bad when it named none, or one
+       too long to open by; default_source_err the error of a query the server answered with a failure (0: none). */
+    char default_source[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    int default_source_bad;
+    int default_source_err;
 };
 
 /* Every state change and every arrival of audio wakes a thread waiting on the mainloop. */
@@ -55,10 +93,56 @@ pulse_record_read_cb(pa_stream* stream, size_t bytes, void* userdata) {
     pa_threaded_mainloop_signal(((struct pulse_record*)userdata)->mainloop, 0);
 }
 
+/* The source the stream records stopped delivering (suspended): the audio from then until it resumes is lost. Its
+   resume, which this also hears, loses nothing more. Mainloop thread, lock held. */
+static void
+pulse_record_suspended_cb(pa_stream* stream, void* userdata) {
+    struct pulse_record* rec = (struct pulse_record*)userdata;
+    if (pa_stream_is_suspended(stream) > 0) {
+        rec->losses++;
+    }
+    pa_threaded_mainloop_signal(rec->mainloop, 0);
+}
+
+/* The server moved the stream to another source: what it records from now is another device's. A pinned stream that
+   moved anyway fails, so no read returns the other source's audio. Mainloop thread, lock held. */
+static void
+pulse_record_moved_cb(pa_stream* stream, void* userdata) {
+    (void)stream;
+    struct pulse_record* rec = (struct pulse_record*)userdata;
+    rec->losses++;
+    if (rec->pinned) {
+        rec->moved_off = 1;
+    }
+    pa_threaded_mainloop_signal(rec->mainloop, 0);
+}
+
+/* The open's deadline passed: the waits for the context and the stream give up. Mainloop thread, lock held. */
+static void
+pulse_record_deadline_cb(pa_mainloop_api* api, pa_time_event* event, const struct timeval* tv, void* userdata) {
+    (void)api;
+    (void)event;
+    (void)tv;
+    struct pulse_record* rec = (struct pulse_record*)userdata;
+    rec->timed_out = 1;
+    pa_threaded_mainloop_signal(rec->mainloop, 0);
+}
+
+/* The context's error, or @p fallback when it reports none. */
+static int
+pulse_record_error_or(const pa_context* context, int fallback) {
+    const int e = pa_context_errno(context);
+    return e != PA_OK ? e : fallback;
+}
+
 /* Whether the context and the stream are up; if not, the error in @p err: the context's own when either failed,
-   PA_ERR_BADSTATE when it ended. Mainloop lock held. */
+   PA_ERR_BADSTATE when it ended, PA_ERR_KILLED when a pinned stream was moved to another source. Mainloop lock held. */
 static int
 pulse_record_alive_locked(const struct pulse_record* rec, int* err) {
+    if (rec->moved_off) {
+        *err = PA_ERR_KILLED;
+        return 0;
+    }
     const pa_context_state_t cstate = pa_context_get_state(rec->context);
     const pa_stream_state_t sstate = pa_stream_get_state(rec->stream);
     if (PA_CONTEXT_IS_GOOD(cstate) && PA_STREAM_IS_GOOD(sstate)) {
@@ -84,6 +168,9 @@ pulse_record_peek_locked(struct pulse_record* rec, int* err) {
             return 0;
         }
         if (data == NULL) {
+            /* A hole: audio missing from the stream at the read index (the stream does not say why). Skipped, and
+               counted. */
+            rec->losses++;
             if (pa_stream_drop(rec->stream) < 0) {
                 *err = pa_context_errno(rec->context);
                 return -1;
@@ -116,44 +203,168 @@ pulse_record_take_locked(struct pulse_record* rec, uint8_t* out, size_t bytes, i
     return (long)n;
 }
 
-/* Wait until the context is ready: 0, or -1 when it failed or ended. Mainloop lock held. */
+/* Wait until the context is ready: 0, or -1 when it failed or ended, or the open's deadline passed (PA_ERR_TIMEOUT).
+   A deadline that fired wins over a context that got ready on the same wakeup, so nothing more is asked of the server
+   once it passed. Mainloop lock held. */
 static int
 pulse_record_wait_context_locked(const struct pulse_record* rec, int* err) {
     for (;;) {
         const pa_context_state_t state = pa_context_get_state(rec->context);
-        if (state == PA_CONTEXT_READY) {
-            return 0;
-        }
         if (!PA_CONTEXT_IS_GOOD(state)) {
             *err = pa_context_errno(rec->context);
             return -1;
         }
+        if (rec->timed_out) {
+            *err = PA_ERR_TIMEOUT;
+            return -1;
+        }
+        if (state == PA_CONTEXT_READY) {
+            return 0;
+        }
         pa_threaded_mainloop_wait(rec->mainloop);
     }
 }
 
-/* Wait until the stream is ready: 0, or -1 when it failed or ended. Mainloop lock held. */
+/* Wait until the stream is ready: 0, or -1 when it failed or ended, or the open's deadline passed (PA_ERR_TIMEOUT).
+   A deadline that fired wins over a stream that got ready on the same wakeup. Mainloop lock held. */
 static int
 pulse_record_wait_stream_locked(const struct pulse_record* rec, int* err) {
     for (;;) {
         const pa_stream_state_t state = pa_stream_get_state(rec->stream);
-        if (state == PA_STREAM_READY) {
-            return 0;
-        }
         if (!PA_STREAM_IS_GOOD(state)) {
             *err = pa_context_errno(rec->context);
             return -1;
+        }
+        if (rec->timed_out) {
+            *err = PA_ERR_TIMEOUT;
+            return -1;
+        }
+        if (state == PA_STREAM_READY) {
+            return 0;
         }
         pa_threaded_mainloop_wait(rec->mainloop);
     }
 }
 
-/* With the mainloop running and its lock held: the context connected and ready, then the stream. 0 or -1. */
+/* The server's answer to pulse_record_default_source_locked(): its default source's name, or (no @p info) the error
+   the query failed with. Mainloop thread, lock held. */
+static void
+pulse_record_server_info_cb(pa_context* context, const pa_server_info* info, void* userdata) {
+    (void)context; /* rec->context, the one context the query went to */
+    struct pulse_record* rec = (struct pulse_record*)userdata;
+    if (info == NULL) {
+        rec->default_source_err = pulse_record_error_or(rec->context, PA_ERR_UNKNOWN);
+        pa_threaded_mainloop_signal(rec->mainloop, 0);
+        return;
+    }
+    const char* name = info->default_source_name;
+    if (name == NULL || name[0] == '\0' || strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        rec->default_source_bad = 1;
+    } else {
+        DSD_SNPRINTF(rec->default_source, sizeof rec->default_source, "%s", name);
+    }
+    pa_threaded_mainloop_signal(rec->mainloop, 0);
+}
+
+/* For a pinned open with no source named: ask the server for its default source now, within the open's deadline, so
+   the stream connects to that source by name and is pinned to it (with no name, the server's stream-restore rules,
+   not the default, would choose the source the pin then holds). 0 with the name in rec->default_source, or -1 with
+   @p err set: the context's error when it failed, or when the query failed or was cancelled (a disconnect cancels
+   it); PA_ERR_TIMEOUT when the deadline fired first, even on the wakeup that brought the answer; PA_ERR_NOENTITY only
+   when the server answered and named no default source, or one too long to open by. Context ready, mainloop lock
+   held. */
+static int
+pulse_record_default_source_locked(struct pulse_record* rec, int* err) {
+    pa_operation* op = pa_context_get_server_info(rec->context, pulse_record_server_info_cb, rec);
+    if (op == NULL) {
+        *err = pa_context_errno(rec->context);
+        return -1;
+    }
+    int rc = 0;
+    for (;;) {
+        const pa_operation_state_t state = pa_operation_get_state(op);
+        if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(rec->context))) {
+            *err = pa_context_errno(rec->context);
+            rc = -1;
+            break;
+        }
+        if (rec->timed_out) {
+            if (state == PA_OPERATION_RUNNING) {
+                pa_operation_cancel(op);
+            }
+            *err = PA_ERR_TIMEOUT;
+            rc = -1;
+            break;
+        }
+        if (state != PA_OPERATION_RUNNING) {
+            if (state != PA_OPERATION_DONE) {
+                *err = pulse_record_error_or(rec->context, PA_ERR_BADSTATE);
+                rc = -1;
+            }
+            break;
+        }
+        pa_threaded_mainloop_wait(rec->mainloop);
+    }
+    pa_operation_unref(op);
+    if (rc == 0 && rec->default_source_err != 0) {
+        *err = rec->default_source_err;
+        rc = -1;
+    } else if (rc == 0 && (rec->default_source_bad || rec->default_source[0] == '\0')) {
+        *err = PA_ERR_NOENTITY;
+        rc = -1;
+    }
+    return rc;
+}
+
+/* A pinned stream once ready: whether the server attached it to @p dev, the source it was connected to by name.
+   PA_STREAM_DONT_MOVE holds a stream on the source it is attached to and says nothing of which source that is: a
+   session policy can route the stream to another as it connects, and no move is reported then. 0 when the stream
+   records @p dev; -1 otherwise, with @p err PA_ERR_KILLED when it records another source (as a pinned stream moved
+   later fails), or the context's error (PA_ERR_NOTSUPPORTED when it reports none) when the stream cannot name its
+   source. Mainloop lock held. */
+static int
+pulse_record_check_source_locked(const struct pulse_record* rec, const char* dev, int* err) {
+    const char* attached = pa_stream_get_device_name(rec->stream);
+    if (attached == NULL) {
+        *err = pulse_record_error_or(rec->context, PA_ERR_NOTSUPPORTED);
+        return -1;
+    }
+    if (strcmp(attached, dev) != 0) {
+        *err = PA_ERR_KILLED;
+        return -1;
+    }
+    return 0;
+}
+
+/* Stop the open's deadline timer, if it runs. Mainloop lock held (or the mainloop stopped). */
+static void
+pulse_record_deadline_free_locked(struct pulse_record* rec) {
+    if (rec->deadline != NULL) {
+        const pa_mainloop_api* api = pa_threaded_mainloop_get_api(rec->mainloop);
+        api->time_free(rec->deadline);
+        rec->deadline = NULL;
+    }
+}
+
+/* With the mainloop running and its lock held: the context connected and ready, then the stream, both within the
+   open's deadline. 0 or -1. */
 static int
 pulse_record_connect_locked(struct pulse_record* rec, const char* dev, const pa_sample_spec* spec,
-                            const pa_buffer_attr* attr, int* err) {
+                            const pa_buffer_attr* attr, int pin, int* err) {
+    rec->deadline = pa_context_rttime_new(rec->context, pa_rtclock_now() + PULSE_RECORD_OPEN_TIMEOUT_US,
+                                          pulse_record_deadline_cb, rec);
+    if (rec->deadline == NULL) {
+        *err = PA_ERR_INTERNAL; /* libpulse reports no error for it */
+        return -1;
+    }
     if (pulse_record_wait_context_locked(rec, err) != 0) {
         return -1;
+    }
+    if (pin && (dev == NULL || dev[0] == '\0')) {
+        if (pulse_record_default_source_locked(rec, err) != 0) {
+            return -1;
+        }
+        dev = rec->default_source;
     }
     rec->stream = pa_stream_new(rec->context, "Audio Input", spec, NULL);
     if (rec->stream == NULL) {
@@ -162,17 +373,41 @@ pulse_record_connect_locked(struct pulse_record* rec, const char* dev, const pa_
     }
     pa_stream_set_state_callback(rec->stream, pulse_record_stream_cb, rec);
     pa_stream_set_read_callback(rec->stream, pulse_record_read_cb, rec);
-    /* The latency flag pa_simple_new() sets, which has the server size its source latency to the fragment asked for.
-       The timing flags it sets beside it serve pa_simple_get_latency() only, and nothing here reads the latency. */
-    if (pa_stream_connect_record(rec->stream, dev, attr, PA_STREAM_ADJUST_LATENCY) < 0) {
+    pa_stream_set_suspended_callback(rec->stream, pulse_record_suspended_cb, rec);
+    pa_stream_set_moved_callback(rec->stream, pulse_record_moved_cb, rec);
+    rec->pinned = pin;
+    /* An unpinned stream connects with the latency flag pa_simple_new() sets, which has the server size its source
+       latency to the fragment asked for. The timing flags it sets beside it serve pa_simple_get_latency() only, and
+       nothing here reads the latency. A pinned stream stays on the source it opened on (the one named, or the default
+       one at the open): the server ends it rather than move it to another when that source goes. It connects with
+       PA_STREAM_DONT_MOVE alone, without the latency flag (the two together are no value of the flags enum), so its
+       source's latency is not sized to the fragment: the source keeps the latency it runs at. For both, the fragment
+       size in @p attr is a request: the server may settle on another (pa_stream_get_buffer_attr() gives the size in
+       force), and the reads take whatever blocks it sends. */
+    const int connected =
+        pa_stream_connect_record(rec->stream, dev, attr, pin ? PA_STREAM_DONT_MOVE : PA_STREAM_ADJUST_LATENCY);
+    if (connected < 0) {
         *err = pa_context_errno(rec->context);
         return -1;
     }
-    return pulse_record_wait_stream_locked(rec, err);
+    if (pulse_record_wait_stream_locked(rec, err) != 0) {
+        return -1;
+    }
+    if (!pin) {
+        return 0;
+    }
+    /* The server can move the stream while the open waits, away and back included: its name then matches, but the
+       move is latched and every read would fail, so the open fails now (PA_ERR_KILLED, as a read would). */
+    if (rec->moved_off) {
+        *err = PA_ERR_KILLED;
+        return -1;
+    }
+    return pulse_record_check_source_locked(rec, dev, err);
 }
 
 struct pulse_record*
-pulse_record_open(const char* app, const char* dev, const pa_sample_spec* spec, const pa_buffer_attr* attr, int* err) {
+pulse_record_open(const char* app, const char* dev, const pa_sample_spec* spec, const pa_buffer_attr* attr, int pin,
+                  int* err) {
     *err = PA_ERR_INTERNAL;
     struct pulse_record* rec = (struct pulse_record*)calloc(1, sizeof(*rec));
     if (rec == NULL) {
@@ -189,14 +424,21 @@ pulse_record_open(const char* app, const char* dev, const pa_sample_spec* spec, 
         return NULL;
     }
     pa_context_set_state_callback(rec->context, pulse_record_context_cb, rec);
-    if (pa_context_connect(rec->context, NULL, PA_CONTEXT_NOFLAGS, NULL) < 0) {
+    /* pa_simple_new() connects with autospawn, and libpulse may then start a daemon and wait for it inside
+       pa_context_connect(), where no timer reaches. A pinned open connects without it, so libpulse starts no daemon
+       there; a socket the service manager listens on can still start one, and the open waits for it within
+       PULSE_RECORD_OPEN_TIMEOUT_US. An ordinary one keeps autospawn, as before. pa_context_new() above can block too
+       (it may ask the X11 display for client settings), before any timer exists: outside the bound for both. */
+    if (pa_context_connect(rec->context, NULL, pin ? PA_CONTEXT_NOAUTOSPAWN : PA_CONTEXT_NOFLAGS, NULL) < 0) {
         *err = pa_context_errno(rec->context);
         pulse_record_free(rec);
         return NULL;
     }
     pa_threaded_mainloop_lock(rec->mainloop);
-    const int rc =
-        pa_threaded_mainloop_start(rec->mainloop) < 0 ? -1 : pulse_record_connect_locked(rec, dev, spec, attr, err);
+    const int rc = pa_threaded_mainloop_start(rec->mainloop) < 0
+                       ? -1
+                       : pulse_record_connect_locked(rec, dev, spec, attr, pin, err);
+    pulse_record_deadline_free_locked(rec);
     pa_threaded_mainloop_unlock(rec->mainloop);
     if (rc != 0) {
         pulse_record_free(rec);
@@ -264,6 +506,29 @@ pulse_record_read_held(struct pulse_record* rec, void* data, size_t bytes, int* 
     }
     pa_threaded_mainloop_unlock(rec->mainloop);
     return total;
+}
+
+int
+pulse_record_moved_off(struct pulse_record* rec, int* err) {
+    if (!rec->pinned) {
+        return 0; /* set by the open, before it returned, and never changed: only a pinned stream fails on a move */
+    }
+    pa_threaded_mainloop_lock(rec->mainloop);
+    const int moved = rec->moved_off;
+    pa_threaded_mainloop_unlock(rec->mainloop);
+    if (moved) {
+        *err = PA_ERR_KILLED;
+        return 1;
+    }
+    return 0;
+}
+
+uint64_t
+pulse_record_losses(struct pulse_record* rec) {
+    pa_threaded_mainloop_lock(rec->mainloop);
+    const uint64_t losses = rec->losses;
+    pa_threaded_mainloop_unlock(rec->mainloop);
+    return losses;
 }
 
 void

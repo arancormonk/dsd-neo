@@ -14,10 +14,12 @@
 #include <pulse/introspect.h>
 #include <pulse/mainloop-api.h>
 #include <pulse/operation.h>
+#include <pulse/rtclock.h>
 #include <pulse/sample.h>
 #include <pulse/simple.h>
 #include <pulse/stream.h>
 #include <pulse/thread-mainloop.h>
+#include <pulse/timeval.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -89,6 +91,85 @@ static int16_t g_pa_overrun_next;
 static size_t g_pa_overrun_held;
 /* The next peek finds a hole in the stream of this many bytes (issue #834), once. */
 static size_t g_pa_hole_bytes;
+/* Issue #947: the states the fake context and stream report while an open waits (a server that never answers keeps
+   them connecting), the flags the record stream connected with, the open's deadline timer (armed, fired by a wait
+   with no answer to come, freed), and the suspend and move callbacks the stream registered. */
+static pa_context_state_t g_pa_context_state;
+static pa_stream_state_t g_pa_stream_state;
+static pa_stream_flags_t g_pa_connect_flags;
+static int g_pa_deadlines_armed;
+static int g_pa_deadlines_fired;
+static int g_pa_deadlines_freed;
+static pa_time_event_cb_t g_pa_deadline_cb;
+static void* g_pa_deadline_userdata;
+static int g_pa_suspended;
+/* Issue #947: the objects an open acquires, counted as each is made and released, and whether the mainloop thread runs:
+   a stream or context released while it runs could meet a callback, and the deadline timer must be freed under the
+   mainloop lock. */
+static int g_pa_mainloops_live;
+static int g_pa_contexts_live;
+static int g_pa_streams_live;
+static int g_pa_mainloop_running;
+
+/* The server's default source, as pa_context_get_server_info() answers (NULL: it names none), and the queries made.
+   How the server meets the query (g_pa_server_info_mode): SERVER_INFO_ANSWERS, its answer delivered while the opener
+   waits for it; SERVER_INFO_FAILS, a reply with no info, delivered the same way, and the context's error set to
+   g_pa_server_info_error; SERVER_INFO_STALLS, no answer (the operation
+   runs until cancelled); SERVER_INFO_DISCONNECTS, the context fails (its error g_pa_server_info_error) and cancels
+   the operation before any answer; SERVER_INFO_CANCELLED, the operation ends cancelled with no answer while the
+   context stays up (its error g_pa_server_info_error). The operation's state, its references and its
+   cancellations. */
+enum { SERVER_INFO_ANSWERS, SERVER_INFO_FAILS, SERVER_INFO_STALLS, SERVER_INFO_DISCONNECTS, SERVER_INFO_CANCELLED };
+
+static const char* g_pa_default_source;
+static int g_pa_server_info_queries;
+static int g_pa_server_info_mode;
+static int g_pa_server_info_error;
+static pa_operation_state_t g_pa_operation_state;
+static int g_pa_operations_live;
+static int g_pa_operations_cancelled;
+/* The flags the context connected with, the streams made, the contexts disconnected, and the mainloop signals given
+   (a waiter wakes only on one). With g_pa_ready_at_deadline, the wakeup that fires the deadline also brings what the
+   open waits for (the context or the stream ready, the server-info answer), as when the two land together. A stream
+   event (g_pa_event_cb) the mainloop thread delivers, its lock held, before the next lock call returns. And the lock
+   calls made. */
+static pa_context_flags_t g_pa_context_connect_flags;
+static int g_pa_streams_made;
+static int g_pa_context_disconnects;
+static int g_pa_signals;
+static int g_pa_ready_at_deadline;
+static pa_stream_notify_cb_t g_pa_event_cb;
+static void* g_pa_event_userdata;
+static int g_pa_lock_calls;
+static pa_stream_notify_cb_t g_pa_suspended_cb;
+static pa_stream_notify_cb_t g_pa_moved_cb;
+static void* g_pa_stream_userdata;
+/* A stream event the mainloop thread delivers right after the next unlock, taking the lock again for it, once
+   (g_pa_unlock_event_cb, to g_pa_unlock_event_userdata). With g_pa_move_at_wait, the next wait of a read that found no
+   audio held brings no audio but a move of the stream, once, and checks the move's callback signals the waiter. */
+static pa_stream_notify_cb_t g_pa_unlock_event_cb;
+static void* g_pa_unlock_event_userdata;
+static int g_pa_move_at_wait;
+/* The source the ready stream reports it records (pa_stream_get_device_name()): the one it connected to, or
+   g_pa_attached_source when set (a session policy routed it elsewhere, no move reported); with g_pa_attached_unnamed,
+   none, the context's error then g_pa_attached_error. And the times it was asked. */
+static const char* g_pa_attached_source;
+static int g_pa_attached_unnamed;
+static int g_pa_attached_error;
+static int g_pa_device_name_queries;
+/* A server that answers the open (g_pa_ready_on_wait): a context or stream still connecting gets ready on the open's
+   next wait, each told by the state callback the open registered (saved here), before any deadline. With
+   g_pa_move_at_open, the server moves the stream, once, before it is ready (away and back: it then records the source
+   it connected to). With g_pa_deadline_unavailable the deadline timer cannot be made, and with
+   g_pa_server_info_unavailable the server-info query cannot be sent (the context's error g_pa_server_info_error). */
+static int g_pa_ready_on_wait;
+static int g_pa_move_at_open;
+static int g_pa_deadline_unavailable;
+static int g_pa_server_info_unavailable;
+static pa_context_notify_cb_t g_pa_context_state_cb;
+static void* g_pa_context_state_userdata;
+static pa_stream_notify_cb_t g_pa_stream_state_cb;
+static void* g_pa_stream_state_userdata;
 static int g_pa_simple_write_fail;
 static int g_pa_simple_write_calls;
 static int g_pa_simple_drain_fail;
@@ -119,6 +200,48 @@ reset_pa_simple_fakes(void) {
     g_pa_overrun_next = 0;
     g_pa_overrun_held = 0U;
     g_pa_hole_bytes = 0U;
+    g_pa_context_state = PA_CONTEXT_READY;
+    g_pa_stream_state = PA_STREAM_READY;
+    g_pa_connect_flags = PA_STREAM_NOFLAGS;
+    g_pa_deadlines_armed = 0;
+    g_pa_deadlines_fired = 0;
+    g_pa_deadlines_freed = 0;
+    g_pa_deadline_cb = NULL;
+    g_pa_deadline_userdata = NULL;
+    g_pa_suspended = 0;
+    g_pa_default_source = "fake.default.source";
+    g_pa_server_info_queries = 0;
+    g_pa_server_info_mode = SERVER_INFO_ANSWERS;
+    g_pa_server_info_error = 0;
+    g_pa_operation_state = PA_OPERATION_DONE;
+    g_pa_operations_live = 0;
+    g_pa_operations_cancelled = 0;
+    g_pa_context_connect_flags = PA_CONTEXT_NOFAIL; /* any value no open passes */
+    g_pa_streams_made = 0;
+    g_pa_context_disconnects = 0;
+    g_pa_signals = 0;
+    g_pa_ready_at_deadline = 0;
+    g_pa_event_cb = NULL;
+    g_pa_event_userdata = NULL;
+    g_pa_lock_calls = 0;
+    g_pa_suspended_cb = NULL;
+    g_pa_moved_cb = NULL;
+    g_pa_stream_userdata = NULL;
+    g_pa_unlock_event_cb = NULL;
+    g_pa_unlock_event_userdata = NULL;
+    g_pa_move_at_wait = 0;
+    g_pa_attached_source = NULL;
+    g_pa_attached_unnamed = 0;
+    g_pa_attached_error = 0;
+    g_pa_device_name_queries = 0;
+    g_pa_ready_on_wait = 0;
+    g_pa_move_at_open = 0;
+    g_pa_deadline_unavailable = 0;
+    g_pa_server_info_unavailable = 0;
+    g_pa_context_state_cb = NULL;
+    g_pa_context_state_userdata = NULL;
+    g_pa_stream_state_cb = NULL;
+    g_pa_stream_state_userdata = NULL;
     g_pa_simple_write_fail = 0;
     g_pa_simple_write_calls = 0;
     g_pa_simple_drain_fail = 0;
@@ -292,45 +415,126 @@ static size_t g_fake_hole_out;     /* bytes of a hole handed over and not droppe
 
 pa_threaded_mainloop*
 pa_threaded_mainloop_new(void) {
+    g_pa_mainloops_live++;
     return (pa_threaded_mainloop*)&g_fake_mainloop;
 }
 
 void
 pa_threaded_mainloop_free(pa_threaded_mainloop* m) {
     (void)m;
+    assert(!g_pa_mainloop_running);
+    g_pa_mainloops_live--;
     g_pa_record_frees++;
 }
 
 int
 pa_threaded_mainloop_start(pa_threaded_mainloop* m) {
     (void)m;
+    g_pa_mainloop_running = 1;
     return 0;
 }
 
 void
 pa_threaded_mainloop_stop(pa_threaded_mainloop* m) {
     (void)m;
+    assert(g_pa_lock_depth == 0);
+    g_pa_mainloop_running = 0;
 }
 
+/* The lock: a stream event the mainloop thread is delivering (g_pa_event_cb) completes, under the lock, before the
+   caller gets it. */
 void
 pa_threaded_mainloop_lock(pa_threaded_mainloop* m) {
     (void)m;
+    g_pa_lock_calls++;
     g_pa_lock_depth++;
+    if (g_pa_event_cb != NULL) {
+        const pa_stream_notify_cb_t cb = g_pa_event_cb;
+        g_pa_event_cb = NULL;
+        cb((pa_stream*)&g_fake_stream, g_pa_event_userdata);
+    }
 }
 
+/* The unlock: a stream event due at it (g_pa_unlock_event_cb) is delivered by the mainloop thread, which takes the lock
+   for it once the caller released it. */
 void
 pa_threaded_mainloop_unlock(pa_threaded_mainloop* m) {
     (void)m;
     assert(g_pa_lock_depth > 0);
     g_pa_lock_depth--;
+    if (g_pa_unlock_event_cb != NULL && g_pa_lock_depth == 0) {
+        const pa_stream_notify_cb_t cb = g_pa_unlock_event_cb;
+        g_pa_unlock_event_cb = NULL;
+        g_pa_lock_depth++;
+        cb((pa_stream*)&g_fake_stream, g_pa_unlock_event_userdata);
+        g_pa_lock_depth--;
+    }
 }
 
-/* A read that found no audio held waits here for the source. */
+static void fake_server_info_answer(void);
+static void fake_server_info_reply(void);
+
+/* A read that found no audio held waits here for the source. An open waits here for the server: a server-info query
+   the server answers (or fails) gets its reply here, which wakes the open only if the reply's callback signals the
+   mainloop (a real waiter sleeps until a signal); one that never answers (its context or stream still connecting, its
+   server-info query unanswered) wakes only when the open's deadline fires, and only if the deadline's callback
+   signals. With g_pa_ready_on_wait, a context or stream still connecting gets ready on the wait instead, told by its
+   state callback, which must signal. */
 void
 pa_threaded_mainloop_wait(pa_threaded_mainloop* m) {
     (void)m;
     assert(g_pa_lock_depth == 1);
     g_pa_waits++;
+    if (g_pa_operation_state == PA_OPERATION_RUNNING
+        && (g_pa_server_info_mode == SERVER_INFO_ANSWERS || g_pa_server_info_mode == SERVER_INFO_FAILS)) {
+        const int signals = g_pa_signals;
+        fake_server_info_reply();
+        assert(g_pa_signals > signals);
+        return;
+    }
+    if (g_pa_ready_on_wait && g_pa_context_state != PA_CONTEXT_READY) {
+        assert(g_pa_context_state_cb != NULL);
+        const int signals = g_pa_signals;
+        g_pa_context_state = PA_CONTEXT_READY;
+        g_pa_context_state_cb((pa_context*)&g_fake_context, g_pa_context_state_userdata);
+        assert(g_pa_signals > signals);
+        return;
+    }
+    if (g_pa_ready_on_wait && g_pa_stream_state != PA_STREAM_READY) {
+        assert(g_pa_stream_state_cb != NULL && g_pa_streams_live == 1);
+        if (g_pa_move_at_open) {
+            g_pa_move_at_open = 0;
+            g_pa_moved_cb((pa_stream*)&g_fake_stream, g_pa_stream_userdata);
+        }
+        const int signals = g_pa_signals;
+        g_pa_stream_state = PA_STREAM_READY;
+        g_pa_stream_state_cb((pa_stream*)&g_fake_stream, g_pa_stream_state_userdata);
+        assert(g_pa_signals > signals);
+        return;
+    }
+    if (g_pa_context_state != PA_CONTEXT_READY || g_pa_stream_state != PA_STREAM_READY
+        || g_pa_operation_state == PA_OPERATION_RUNNING) {
+        assert(g_pa_deadline_cb != NULL && g_pa_deadlines_fired < 1);
+        g_pa_deadlines_fired++;
+        const int signals = g_pa_signals;
+        g_pa_deadline_cb(&g_fake_api, (pa_time_event*)&g_fake_api, NULL, g_pa_deadline_userdata);
+        assert(g_pa_signals > signals);
+        if (g_pa_ready_at_deadline) {
+            g_pa_context_state = PA_CONTEXT_READY;
+            g_pa_stream_state = PA_STREAM_READY;
+            if (g_pa_operation_state == PA_OPERATION_RUNNING) {
+                fake_server_info_answer();
+            }
+        }
+        return;
+    }
+    if (g_pa_move_at_wait) {
+        g_pa_move_at_wait = 0;
+        const int signals = g_pa_signals;
+        g_pa_moved_cb((pa_stream*)&g_fake_stream, g_pa_stream_userdata);
+        assert(g_pa_signals > signals);
+        return;
+    }
     if (g_pa_capture_stopped) {
         g_pa_unbounded_waits++;
         g_pa_record_failed = 1;
@@ -344,6 +548,8 @@ void
 pa_threaded_mainloop_signal(pa_threaded_mainloop* m, int wait_for_accept) {
     (void)m;
     (void)wait_for_accept;
+    assert(g_pa_lock_depth > 0); /* callbacks run, and signal, under the lock */
+    g_pa_signals++;
 }
 
 pa_mainloop_api*
@@ -356,22 +562,23 @@ pa_context*
 pa_context_new(pa_mainloop_api* mainloop, const char* name) {
     (void)mainloop;
     DSD_SNPRINTF(g_pa_simple_new_app, sizeof(g_pa_simple_new_app), "%s", name ? name : "");
+    g_pa_contexts_live++;
     return (pa_context*)&g_fake_context;
 }
 
 void
 pa_context_set_state_callback(pa_context* c, pa_context_notify_cb_t cb, void* userdata) {
     (void)c;
-    (void)cb;
-    (void)userdata;
+    g_pa_context_state_cb = cb;
+    g_pa_context_state_userdata = userdata;
 }
 
 int
 pa_context_connect(pa_context* c, const char* server, pa_context_flags_t flags, const pa_spawn_api* api) {
     (void)c;
     (void)server;
-    (void)flags;
     (void)api;
+    g_pa_context_connect_flags = flags;
     g_pa_simple_new_calls++;
     return g_pa_simple_new_fail ? -1 : 0;
 }
@@ -379,7 +586,108 @@ pa_context_connect(pa_context* c, const char* server, pa_context_flags_t flags, 
 pa_context_state_t
 pa_context_get_state(const pa_context* c) {
     (void)c;
-    return PA_CONTEXT_READY;
+    return g_pa_context_state;
+}
+
+pa_usec_t
+pa_rtclock_now(void) {
+    return 1000000U;
+}
+
+static void
+fake_time_free(pa_time_event* e) {
+    assert(e == (pa_time_event*)&g_fake_api);
+    assert(g_pa_lock_depth == 1 || !g_pa_mainloop_running);
+    g_pa_deadlines_freed++;
+}
+
+static char g_fake_operation;
+static pa_server_info_cb_t g_fake_server_info_cb;
+static void* g_fake_server_info_userdata;
+
+/* The server's answer to the query in flight: its default source (the callback runs with the mainloop lock held, as on
+   the mainloop thread), and the operation is done. */
+static void
+fake_server_info_answer(void) {
+    pa_server_info info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.default_source_name = g_pa_default_source;
+    g_pa_operation_state = PA_OPERATION_DONE;
+    g_fake_server_info_cb((pa_context*)&g_fake_context, &info, g_fake_server_info_userdata);
+}
+
+/* The reply a server that answers (or fails) the query gives, delivered while the opener waits: its answer, or a
+   failure with no info and the context's error set. */
+static void
+fake_server_info_reply(void) {
+    if (g_pa_server_info_mode == SERVER_INFO_ANSWERS) {
+        fake_server_info_answer();
+        return;
+    }
+    g_pa_simple_error = g_pa_server_info_error;
+    g_pa_operation_state = PA_OPERATION_DONE;
+    g_fake_server_info_cb((pa_context*)&g_fake_context, NULL, g_fake_server_info_userdata);
+}
+
+/* The query, met as g_pa_server_info_mode says: a reply comes only while the opener waits (fake_server_info_reply()),
+   a disconnect or a cancellation here. */
+pa_operation*
+pa_context_get_server_info(pa_context* c, pa_server_info_cb_t cb, void* userdata) {
+    (void)c;
+    assert(g_pa_lock_depth == 1 && g_pa_operations_live == 0);
+    g_pa_server_info_queries++;
+    if (g_pa_server_info_unavailable) {
+        g_pa_simple_error = g_pa_server_info_error;
+        return NULL;
+    }
+    g_pa_operations_live++;
+    g_fake_server_info_cb = cb;
+    g_fake_server_info_userdata = userdata;
+    g_pa_operation_state = PA_OPERATION_RUNNING;
+    if (g_pa_server_info_mode == SERVER_INFO_DISCONNECTS) {
+        g_pa_simple_error = g_pa_server_info_error;
+        g_pa_context_state = PA_CONTEXT_FAILED;
+        g_pa_operation_state = PA_OPERATION_CANCELLED;
+    } else if (g_pa_server_info_mode == SERVER_INFO_CANCELLED) {
+        g_pa_simple_error = g_pa_server_info_error;
+        g_pa_operation_state = PA_OPERATION_CANCELLED;
+    }
+    return (pa_operation*)&g_fake_operation;
+}
+
+pa_operation_state_t
+pa_operation_get_state(const pa_operation* o) {
+    assert(o == (pa_operation*)&g_fake_operation && g_pa_operations_live == 1);
+    return g_pa_operation_state;
+}
+
+void
+pa_operation_unref(pa_operation* o) {
+    assert(o == (pa_operation*)&g_fake_operation && g_pa_operations_live == 1);
+    /* Released while it runs, its callback could still come, to a record the failed open freed. */
+    assert(g_pa_operation_state != PA_OPERATION_RUNNING);
+    g_pa_operations_live--;
+}
+
+void
+pa_operation_cancel(pa_operation* o) {
+    assert(o == (pa_operation*)&g_fake_operation && g_pa_operations_live == 1);
+    g_pa_operations_cancelled++;
+    g_pa_operation_state = PA_OPERATION_CANCELLED;
+}
+
+pa_time_event*
+pa_context_rttime_new(const pa_context* c, pa_usec_t usec, pa_time_event_cb_t cb, void* userdata) {
+    (void)c;
+    assert(usec == 1000000U + 5U * PA_USEC_PER_SEC);
+    if (g_pa_deadline_unavailable) {
+        return NULL;
+    }
+    g_pa_deadlines_armed++;
+    g_pa_deadline_cb = cb;
+    g_pa_deadline_userdata = userdata;
+    g_fake_api.time_free = fake_time_free;
+    return (pa_time_event*)&g_fake_api;
 }
 
 int
@@ -391,11 +699,19 @@ pa_context_errno(const pa_context* c) {
 void
 pa_context_disconnect(pa_context* c) {
     (void)c;
+    assert(!g_pa_mainloop_running);
+    g_pa_context_disconnects++;
 }
 
+/* The context's callbacks go with it: the state callback's userdata may be the caller's local (the enumeration's
+   ready flag), which must not outlive the call. */
 void
 pa_context_unref(pa_context* c) {
     (void)c;
+    assert(!g_pa_mainloop_running);
+    g_pa_contexts_live--;
+    g_pa_context_state_cb = NULL;
+    g_pa_context_state_userdata = NULL;
 }
 
 pa_stream*
@@ -404,14 +720,16 @@ pa_stream_new(pa_context* c, const char* name, const pa_sample_spec* ss, const p
     (void)name;
     (void)ss;
     (void)map;
+    g_pa_streams_live++;
+    g_pa_streams_made++;
     return (pa_stream*)&g_fake_stream;
 }
 
 void
 pa_stream_set_state_callback(pa_stream* s, pa_stream_notify_cb_t cb, void* userdata) {
     (void)s;
-    (void)cb;
-    (void)userdata;
+    g_pa_stream_state_cb = cb;
+    g_pa_stream_state_userdata = userdata;
 }
 
 void
@@ -421,21 +739,53 @@ pa_stream_set_read_callback(pa_stream* p, pa_stream_request_cb_t cb, void* userd
     (void)userdata;
 }
 
+void
+pa_stream_set_suspended_callback(pa_stream* p, pa_stream_notify_cb_t cb, void* userdata) {
+    (void)p;
+    g_pa_suspended_cb = cb;
+    g_pa_stream_userdata = userdata;
+}
+
+void
+pa_stream_set_moved_callback(pa_stream* p, pa_stream_notify_cb_t cb, void* userdata) {
+    (void)p;
+    g_pa_moved_cb = cb;
+    g_pa_stream_userdata = userdata;
+}
+
+int
+pa_stream_is_suspended(const pa_stream* s) {
+    (void)s;
+    return g_pa_suspended;
+}
+
 int
 pa_stream_connect_record(pa_stream* s, const char* dev, const pa_buffer_attr* attr, pa_stream_flags_t flags) {
     (void)s;
     (void)attr;
-    (void)flags;
+    g_pa_connect_flags = flags;
     DSD_SNPRINTF(g_pa_simple_new_dev, sizeof(g_pa_simple_new_dev), "%s", dev ? dev : "");
     g_fake_fragment_out = 0U;
     g_fake_hole_out = 0U;
     return 0;
 }
 
+const char*
+pa_stream_get_device_name(const pa_stream* s) {
+    (void)s;
+    assert(g_pa_lock_depth == 1 && g_pa_stream_state == PA_STREAM_READY);
+    g_pa_device_name_queries++;
+    if (g_pa_attached_unnamed) {
+        g_pa_simple_error = g_pa_attached_error;
+        return NULL;
+    }
+    return g_pa_attached_source != NULL ? g_pa_attached_source : g_pa_simple_new_dev;
+}
+
 pa_stream_state_t
 pa_stream_get_state(const pa_stream* p) {
     (void)p;
-    return g_pa_record_failed ? PA_STREAM_FAILED : PA_STREAM_READY;
+    return g_pa_record_failed ? PA_STREAM_FAILED : g_pa_stream_state;
 }
 
 /* From the next peek on, the backend's allocations fail (g_backend_alloc_fails). */
@@ -500,6 +850,8 @@ pa_stream_drop(pa_stream* p) {
 void
 pa_stream_unref(pa_stream* s) {
     (void)s;
+    assert(!g_pa_mainloop_running);
+    g_pa_streams_live--;
 }
 
 int
@@ -1371,7 +1723,7 @@ keep_carry_clear(struct audio_input_carry* carry) {
    frames start at its front is left as it is. */
 static void
 test_pulse_keep_moves_only_frames_read(void) {
-    struct audio_input_carry carry = {NULL, 0U, 0U, 0U};
+    struct audio_input_carry carry = {NULL, 0U, 0U, 0U, 0U};
     pulse_keep_ring ring = keep_ring_after(64U, 10U);
     pulse_keep_to_carry(&carry, &ring, 4U);
     assert(carry.len == 4U && carry.pos == 0U);
@@ -1414,6 +1766,508 @@ test_pulse_keep_moves_only_frames_read(void) {
     keep_carry_clear(&carry);
 }
 
+/* The source's suspend, its resume, and a move, as the server reports them on the mainloop thread (its lock held). */
+static void
+fire_stream_event_to(pa_stream_notify_cb_t cb, int suspended, void* userdata) {
+    assert(cb != NULL);
+    g_pa_suspended = suspended;
+    g_pa_lock_depth++;
+    cb((pa_stream*)&g_fake_stream, userdata);
+    g_pa_lock_depth--;
+}
+
+static void
+fire_stream_event(pa_stream_notify_cb_t cb, int suspended) {
+    fire_stream_event_to(cb, suspended, g_pa_stream_userdata);
+}
+
+static uint64_t
+loss_count(const dsd_audio_stream* in) {
+    uint64_t n = 99U;
+    assert(dsd_audio_input_loss_count(in, &n) == 0);
+    return n;
+}
+
+/* Issue #947: an input stream counts the audio it lost or skipped, once per event: a hole the reads skip, a suspend of
+   its source (not the resume), a move to another source. A reader that keeps the count across its polls sees each.
+   An output stream has no count. */
+static void
+test_pulse_input_counts_its_losses(void) {
+    dsd_audio_stream* in = open_capture_input();
+    assert(loss_count(in) == 0U);
+    int16_t frames[64] = {0};
+    g_pa_capture_held = 10U;
+    g_pa_hole_bytes = 6U;
+    assert(dsd_audio_read_held(in, frames, 64, 0) == 10);
+    assert(frames[0] == 0 && loss_count(in) == 1U);
+    assert(dsd_audio_read_held(in, frames, 64, 0) == 0 && loss_count(in) == 1U);
+    fire_stream_event(g_pa_suspended_cb, 1);
+    assert(loss_count(in) == 2U);
+    fire_stream_event(g_pa_suspended_cb, 0);
+    assert(loss_count(in) == 2U);
+    fire_stream_event(g_pa_moved_cb, 0);
+    assert(loss_count(in) == 3U);
+    dsd_audio_close(in);
+
+    /* Two inputs open: each counts its own losses. One that opens beside another starts at 0, a loss on one leaves
+       the other as it was, and the first is not reset. */
+    dsd_audio_stream* a = open_capture_input();
+    void* const a_events = g_pa_stream_userdata;
+    g_pa_hole_bytes = 6U;
+    g_pa_capture_held = 4U;
+    assert(dsd_audio_read_held(a, frames, 64, 0) == 4 && loss_count(a) == 1U);
+    dsd_audio_stream* b = open_capture_input();
+    void* const b_events = g_pa_stream_userdata;
+    assert(b_events != a_events && loss_count(b) == 0U && loss_count(a) == 1U);
+    fire_stream_event_to(g_pa_moved_cb, 0, b_events);
+    assert(loss_count(b) == 1U && loss_count(a) == 1U);
+    fire_stream_event_to(g_pa_suspended_cb, 1, a_events);
+    assert(loss_count(a) == 2U && loss_count(b) == 1U);
+    dsd_audio_close(b);
+    assert(loss_count(a) == 2U);
+    dsd_audio_close(a);
+
+    uint64_t n = 7U;
+    dsd_audio_stream out;
+    DSD_MEMSET(&out, 0, sizeof(out));
+    assert(dsd_audio_input_loss_count(&out, &n) == -1 && n == 0U);
+    assert(dsd_audio_input_loss_count(NULL, &n) == -1);
+}
+
+/* Issue #947: an input opened for exactly its device is pinned to that source (PA_STREAM_DONT_MOVE), the default one
+   included: the server ends it rather than move it. Without exact_device it moves, as every input did. */
+static void
+test_pulse_exact_device_pins_the_stream(void) {
+    reset_pa_simple_fakes();
+    dsd_audio_params params;
+    DSD_MEMSET(&params, 0, sizeof(params));
+    params.sample_rate = 48000;
+    params.channels = 2;
+    params.bits_per_sample = 16;
+    params.device = "Receiver";
+    params.exact_device = 1;
+    dsd_audio_stream* in = dsd_audio_open_input(&params);
+    assert(in != NULL && strcmp(g_pa_simple_new_dev, "Receiver") == 0);
+    assert(g_pa_connect_flags == PA_STREAM_DONT_MOVE);
+    /* It connects without autospawn: libpulse starts no daemon inside pa_context_connect() and waits for none there,
+       where the open's deadline cannot reach. */
+    assert(g_pa_context_connect_flags == PA_CONTEXT_NOAUTOSPAWN);
+    dsd_audio_close(in);
+
+    /* The pinned default is the server's default source by name, as it is at the open (with no name, stream-restore
+       rules could choose another source, which the pin would then hold). */
+    params.device = NULL;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_pa_server_info_queries == 1);
+    assert(strcmp(g_pa_simple_new_dev, "fake.default.source") == 0 && g_pa_connect_flags == PA_STREAM_DONT_MOVE);
+    dsd_audio_close(in);
+    /* A server that names no default source fails the pinned open rather than leave the choice to it. */
+    g_pa_default_source = NULL;
+    assert(dsd_audio_open_input(&params) == NULL);
+    assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_NOENTITY)) == 0);
+    g_pa_default_source = "fake.default.source";
+    /* An ordinary open of the default asks nothing and names no source. */
+    params.exact_device = 0;
+    g_pa_server_info_queries = 0;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_pa_server_info_queries == 0 && g_pa_simple_new_dev[0] == '\0');
+    dsd_audio_close(in);
+    params.exact_device = 1;
+
+    params.device = "Receiver";
+    params.exact_device = 0;
+    in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_pa_connect_flags == PA_STREAM_ADJUST_LATENCY);
+    /* An ordinary open keeps pa_simple_new()'s autospawn. */
+    assert(g_pa_context_connect_flags == PA_CONTEXT_NOFLAGS);
+    dsd_audio_close(in);
+}
+
+/* Issue #947: a pinned stream the server moves anyway (a server can override the pin) records another source from
+   then on: the move is counted, and every later read fails, the audio held at the move included, so none returns the
+   other source's audio. An unpinned stream that moves keeps reading. */
+static void
+test_pulse_pinned_stream_fails_when_moved(void) {
+    for (int pinned = 0; pinned < 2; pinned++) {
+        reset_pa_simple_fakes();
+        dsd_audio_params params;
+        DSD_MEMSET(&params, 0, sizeof(params));
+        params.sample_rate = 48000;
+        params.channels = 1;
+        params.bits_per_sample = 16;
+        params.device = "Receiver";
+        params.exact_device = pinned;
+        dsd_audio_stream* in = dsd_audio_open_input(&params);
+        assert(in != NULL);
+        g_pa_capture_on = 1;
+        int16_t frames[64] = {0};
+        g_pa_capture_held = 10U;
+        fire_stream_event(g_pa_moved_cb, 0);
+        assert(loss_count(in) == 1U);
+        if (!pinned) {
+            assert(dsd_audio_read_held(in, frames, 64, 0) == 10);
+            assert(dsd_audio_read(in, frames, 8) == 8);
+            dsd_audio_close(in);
+            continue;
+        }
+        for (int again = 0; again < 2; again++) {
+            assert(dsd_audio_read_held(in, frames, 64, 0) == -1);
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+            assert(dsd_audio_read(in, frames, 8) == -1);
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+            assert(dsd_audio_discard_input(in, g_now_ns) == -1);
+        }
+        assert(g_pa_record_peeks == 0 && g_pa_capture_held == 10U && loss_count(in) == 1U);
+        dsd_audio_close(in);
+    }
+}
+
+/* Issue #947: a pinned open of the default source whose server-info query fails reports why: a failed reply gives the
+   context's error (PA_ERR_UNKNOWN when it names none), a disconnect that cancels the query gives the connection's, a
+   query cancelled with the context up gives the context's (PA_ERR_BADSTATE when it names none), never
+   PA_ERR_NOENTITY, which is kept for an answer that names no source. The open releases what it acquired. */
+static void
+test_pulse_default_source_query_errors(void) {
+    static const struct {
+        int mode;
+        int error;
+        int expect;
+    } cases[] = {
+        {SERVER_INFO_FAILS, PA_ERR_ACCESS, PA_ERR_ACCESS},
+        {SERVER_INFO_FAILS, 0, PA_ERR_UNKNOWN},
+        {SERVER_INFO_DISCONNECTS, PA_ERR_CONNECTIONTERMINATED, PA_ERR_CONNECTIONTERMINATED},
+        {SERVER_INFO_CANCELLED, PA_ERR_KILLED, PA_ERR_KILLED},
+        {SERVER_INFO_CANCELLED, 0, PA_ERR_BADSTATE},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        reset_pa_simple_fakes();
+        g_pa_server_info_mode = cases[i].mode;
+        g_pa_server_info_error = cases[i].error;
+        dsd_audio_params params;
+        DSD_MEMSET(&params, 0, sizeof(params));
+        params.sample_rate = 48000;
+        params.channels = 1;
+        params.bits_per_sample = 16;
+        params.exact_device = 1;
+        assert(dsd_audio_open_input(&params) == NULL);
+        assert(strcmp(dsd_audio_get_error(), pa_strerror(cases[i].expect)) == 0);
+        assert(g_pa_server_info_queries == 1 && g_pa_operations_live == 0 && g_pa_streams_made == 0);
+        assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_lock_depth == 0);
+    }
+}
+
+/* Issue #947: the loss count is read under the mainloop lock, which the mainloop thread holds while it delivers a
+   stream event: a count read while a move is being delivered sees it, and the lock is released after. The count is
+   read before the unlock: a second move, delivered as soon as the lock is released, is not in that read, and is in
+   the next. */
+static void
+test_pulse_loss_count_reads_under_the_lock(void) {
+    dsd_audio_stream* in = open_capture_input();
+    assert(loss_count(in) == 0U);
+    g_pa_event_cb = g_pa_moved_cb;
+    g_pa_event_userdata = g_pa_stream_userdata;
+    g_pa_unlock_event_cb = g_pa_moved_cb;
+    g_pa_unlock_event_userdata = g_pa_stream_userdata;
+    const int calls = g_pa_lock_calls;
+    assert(loss_count(in) == 1U);
+    assert(g_pa_lock_calls == calls + 1 && g_pa_lock_depth == 0 && g_pa_event_cb == NULL);
+    assert(g_pa_unlock_event_cb == NULL);
+    assert(loss_count(in) == 2U);
+    dsd_audio_close(in);
+}
+
+/* Issue #947: an open waits for the server only until its deadline, a pinned (exact_device) open and an ordinary one
+   alike. A context, a default-source query (pinned opens of the default only) or a stream that never gets ready (a
+   stalled server) fails the open with a timeout instead of holding the caller; the deadline's callback wakes the
+   waiting open (the fake wait checks it signals); a deadline that fired wins over what got ready on the same wakeup,
+   the context included, so nothing more is asked of the server once it passed (no default-source query, no stream);
+   the deadline's timer is freed on every path, and a server that answers never sees it fire. An unanswered query is
+   cancelled before it is released, and no stream is made. A query the server answers wakes the open by its reply's
+   own signal (the fake wait checks it), before the stream is waited for. */
+static void
+test_pulse_input_open_is_bounded(void) {
+    dsd_audio_params params;
+    DSD_MEMSET(&params, 0, sizeof(params));
+    params.sample_rate = 48000;
+    params.channels = 1;
+    params.bits_per_sample = 16;
+    for (int exact = 0; exact < 2; exact++) {
+        params.exact_device = exact;
+        for (int run = 0; run < 7; run++) {
+            const int stalled = run < 4 ? run : run - 3;
+            if (!exact && stalled == 3) {
+                continue; /* an ordinary open of the default asks the server nothing */
+            }
+            reset_pa_simple_fakes();
+            g_pa_ready_at_deadline = run >= 4;
+            if (stalled == 1) {
+                g_pa_context_state = PA_CONTEXT_CONNECTING;
+            } else if (stalled == 2) {
+                g_pa_stream_state = PA_STREAM_CREATING;
+            } else if (stalled == 3) {
+                g_pa_server_info_mode = SERVER_INFO_STALLS;
+            }
+            dsd_audio_stream* in = dsd_audio_open_input(&params);
+            assert(g_pa_deadlines_armed == 1 && g_pa_deadlines_freed == 1 && g_pa_lock_depth == 0);
+            assert(g_pa_context_connect_flags == (exact ? PA_CONTEXT_NOAUTOSPAWN : PA_CONTEXT_NOFLAGS));
+            /* A failed open released everything it acquired, the mainloop stopped first (the fakes check the order). */
+            assert(in != NULL || (g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0));
+            if (stalled == 0) {
+                assert(in != NULL && g_pa_deadlines_fired == 0 && g_pa_mainloop_running);
+                assert(g_pa_server_info_queries == exact && g_pa_waits == exact);
+                dsd_audio_close(in);
+                assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+                continue;
+            }
+            /* The stalled stream's pinned open waited for the default-source answer first. */
+            assert(in == NULL && g_pa_deadlines_fired == 1 && g_pa_waits == (stalled == 2 && exact ? 2 : 1));
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_TIMEOUT)) == 0);
+            assert(g_pa_record_frees == 1 && g_pa_context_disconnects == 1 && g_pa_operations_live == 0);
+            if (stalled == 1) {
+                assert(g_pa_server_info_queries == 0 && g_pa_streams_made == 0);
+            }
+            if (stalled == 3) {
+                /* Unanswered, the query is cancelled; answered on the deadline's wakeup, it is done and needs none. */
+                assert(g_pa_operations_cancelled == (g_pa_ready_at_deadline ? 0 : 1) && g_pa_streams_made == 0);
+            }
+        }
+    }
+}
+
+static dsd_audio_params
+pinned_params(const char* device, int exact) {
+    dsd_audio_params params;
+    DSD_MEMSET(&params, 0, sizeof(params));
+    params.sample_rate = 48000;
+    params.channels = 1;
+    params.bits_per_sample = 16;
+    params.device = device;
+    params.exact_device = exact;
+    return params;
+}
+
+/* Issue #947: PA_STREAM_DONT_MOVE holds a stream on the source the server attached it to, not the one it was asked
+   for: a session policy can route it to another as it connects, and no move is reported then. A pinned open whose
+   ready stream records another source fails (PA_ERR_KILLED, as a pinned stream moved later does) rather than read
+   it, the named source and the default one alike; one whose stream cannot name its source fails with the context's
+   error (PA_ERR_NOTSUPPORTED when it reports none). The failed open releases what it acquired. An unpinned open goes
+   where the server routes it, as every input did, and asks nothing. */
+static void
+test_pulse_pinned_open_checks_its_source(void) {
+    static const struct {
+        const char* device;
+        const char* attached;
+        int unnamed;
+        int error;
+        int expect;
+    } cases[] = {
+        {"Receiver", "Receiver.filtered", 0, 0, PA_ERR_KILLED},
+        {NULL, "other.source", 0, 0, PA_ERR_KILLED},
+        {"Receiver", NULL, 1, PA_ERR_NOTSUPPORTED, PA_ERR_NOTSUPPORTED},
+        {"Receiver", NULL, 1, PA_ERR_CONNECTIONTERMINATED, PA_ERR_CONNECTIONTERMINATED},
+        {"Receiver", NULL, 1, 0, PA_ERR_NOTSUPPORTED},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        reset_pa_simple_fakes();
+        g_pa_attached_source = cases[i].attached;
+        g_pa_attached_unnamed = cases[i].unnamed;
+        g_pa_attached_error = cases[i].error;
+        const dsd_audio_params params = pinned_params(cases[i].device, 1);
+        assert(dsd_audio_open_input(&params) == NULL && g_pa_device_name_queries == 1);
+        assert(strcmp(dsd_audio_get_error(), pa_strerror(cases[i].expect)) == 0);
+        assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+        assert(g_pa_deadlines_freed == 1 && g_pa_lock_depth == 0);
+    }
+
+    /* On the source asked for (by name, or the default named by the server), the pinned open succeeds. */
+    for (int named = 0; named < 2; named++) {
+        reset_pa_simple_fakes();
+        const dsd_audio_params params = pinned_params(named ? "Receiver" : NULL, 1);
+        dsd_audio_stream* in = dsd_audio_open_input(&params);
+        assert(in != NULL && g_pa_device_name_queries == 1);
+        dsd_audio_close(in);
+    }
+
+    reset_pa_simple_fakes();
+    g_pa_attached_source = "Receiver.filtered";
+    const dsd_audio_params params = pinned_params("Receiver", 0);
+    dsd_audio_stream* in = dsd_audio_open_input(&params);
+    assert(in != NULL && g_pa_device_name_queries == 0);
+    dsd_audio_close(in);
+}
+
+/* Issue #947: an input discard keeps audio it read for the reads that follow. A pinned stream the server then moves
+   records another source, and the reads fail at once, before they return any of the kept audio: a reader that takes
+   the error as the sign to reopen does so at the move. An unpinned stream that moves still returns what was kept. */
+static void
+test_pulse_pinned_move_fails_reads_of_kept_audio(void) {
+    for (int pinned = 0; pinned < 2; pinned++) {
+        reset_pa_simple_fakes();
+        const dsd_audio_params params = pinned_params("Receiver", pinned);
+        dsd_audio_stream* in = dsd_audio_open_input(&params);
+        assert(in != NULL);
+        g_pa_capture_on = 1;
+        /* Held: frames 0..299; a mark 1 ms ago keeps the newest 48 (252..299). */
+        g_pa_capture_held = 300U;
+        assert(dsd_audio_discard_input(in, g_now_ns - 1000000U) == 252);
+        fire_stream_event(g_pa_moved_cb, 0);
+        int16_t frames[16] = {0};
+        if (!pinned) {
+            assert(dsd_audio_read_held(in, frames, 16, 0) == 16 && frames[0] == 252);
+            assert(dsd_audio_read(in, frames, 16) == 16 && frames[0] == 268);
+            dsd_audio_close(in);
+            continue;
+        }
+        for (int again = 0; again < 2; again++) {
+            frames[0] = -1;
+            assert(dsd_audio_read_held(in, frames, 16, 0) == -1 && frames[0] == -1);
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+            assert(dsd_audio_read(in, frames, 16) == -1 && frames[0] == -1);
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+        }
+        assert(g_pa_lock_depth == 0);
+        dsd_audio_close(in);
+    }
+}
+
+/* Issue #947: a read already waiting on a pinned stream that holds no audio, when the server moves the stream: the
+   move's callback wakes it (the fake wait checks it signals), and the read fails (PA_ERR_KILLED) without waiting for
+   audio from the other source. An unpinned stream's read keeps waiting, and returns the audio that comes. */
+static void
+test_pulse_move_wakes_a_waiting_read(void) {
+    for (int pinned = 0; pinned < 2; pinned++) {
+        reset_pa_simple_fakes();
+        const dsd_audio_params params = pinned_params("Receiver", pinned);
+        dsd_audio_stream* in = dsd_audio_open_input(&params);
+        assert(in != NULL);
+        g_pa_capture_on = 1;
+        g_pa_move_at_wait = 1;
+        int16_t frames[8] = {0};
+        if (pinned) {
+            assert(dsd_audio_read(in, frames, 8) == -1 && g_pa_waits == 1);
+            assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+        } else {
+            assert(dsd_audio_read(in, frames, 8) == 8 && g_pa_waits == 2 && frames[0] == 0);
+        }
+        assert(g_pa_move_at_wait == 0 && loss_count(in) == 1U && g_pa_lock_depth == 0);
+        dsd_audio_close(in);
+    }
+}
+
+/* Issue #947: an open whose context and stream are still connecting when it starts waits for them, and each wakes it
+   by its state callback's own signal (the fake wait checks it), well before the deadline: the open succeeds with the
+   deadline never fired, pinned or not, named or the default (a pinned open of the default asks the server between the
+   two). */
+static void
+test_pulse_open_waits_for_readiness(void) {
+    for (int exact = 0; exact < 2; exact++) {
+        for (int named = 0; named < 2; named++) {
+            reset_pa_simple_fakes();
+            g_pa_ready_on_wait = 1;
+            g_pa_context_state = PA_CONTEXT_CONNECTING;
+            g_pa_stream_state = PA_STREAM_CREATING;
+            const dsd_audio_params params = pinned_params(named ? "Receiver" : NULL, exact);
+            dsd_audio_stream* in = dsd_audio_open_input(&params);
+            assert(in != NULL && g_pa_deadlines_armed == 1 && g_pa_deadlines_fired == 0 && g_pa_deadlines_freed == 1);
+            assert(g_pa_context_state == PA_CONTEXT_READY && g_pa_stream_state == PA_STREAM_READY);
+            const int queried = exact && !named;
+            assert(g_pa_server_info_queries == queried && g_pa_waits == 2 + queried && g_pa_lock_depth == 0);
+            dsd_audio_close(in);
+            assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+        }
+    }
+}
+
+/* Issue #947: the server can move a pinned stream while the open waits for it to be ready, away and back included:
+   the stream then records the source asked for, but the move is latched and every read would fail. The open fails
+   at once (PA_ERR_KILLED) and releases what it acquired, rather than return a stream no read can use. An unpinned
+   stream moved while it opens counts the move and opens. */
+static void
+test_pulse_pinned_open_moved_while_waiting(void) {
+    for (int pinned = 0; pinned < 2; pinned++) {
+        for (int named = 0; named < 2; named++) {
+            reset_pa_simple_fakes();
+            g_pa_ready_on_wait = 1;
+            g_pa_move_at_open = 1;
+            g_pa_stream_state = PA_STREAM_CREATING;
+            const dsd_audio_params params = pinned_params(named ? "Receiver" : NULL, pinned);
+            dsd_audio_stream* in = dsd_audio_open_input(&params);
+            assert(g_pa_move_at_open == 0 && g_pa_deadlines_fired == 0 && g_pa_deadlines_freed == 1);
+            assert(g_pa_lock_depth == 0);
+            if (!pinned) {
+                assert(in != NULL && loss_count(in) == 1U);
+                dsd_audio_close(in);
+                continue;
+            }
+            assert(in == NULL && strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+            assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+        }
+    }
+}
+
+/* Issue #947: a step of the bounded open that fails at once, with no wait. A deadline timer that cannot be made fails
+   the open (PA_ERR_INTERNAL; libpulse gives no error for it) before anything waits or a stream is made, rather than
+   open with no bound. A pinned open of the default whose server-info query cannot be sent fails with the context's
+   error, and makes no stream. Either open releases the mainloop and the context, and the timer when one was made. */
+static void
+test_pulse_open_setup_failures(void) {
+    for (int exact = 0; exact < 2; exact++) {
+        reset_pa_simple_fakes();
+        g_pa_deadline_unavailable = 1;
+        const dsd_audio_params params = pinned_params(NULL, exact);
+        assert(dsd_audio_open_input(&params) == NULL);
+        assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_INTERNAL)) == 0);
+        assert(g_pa_deadlines_armed == 0 && g_pa_deadlines_freed == 0 && g_pa_waits == 0);
+        assert(g_pa_server_info_queries == 0 && g_pa_streams_made == 0 && g_pa_lock_depth == 0);
+        assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+    }
+
+    reset_pa_simple_fakes();
+    g_pa_server_info_unavailable = 1;
+    g_pa_server_info_error = PA_ERR_CONNECTIONTERMINATED;
+    const dsd_audio_params params = pinned_params(NULL, 1);
+    assert(dsd_audio_open_input(&params) == NULL);
+    assert(strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_CONNECTIONTERMINATED)) == 0);
+    assert(g_pa_server_info_queries == 1 && g_pa_operations_live == 0 && g_pa_streams_made == 0);
+    assert(g_pa_deadlines_armed == 1 && g_pa_deadlines_freed == 1 && g_pa_lock_depth == 0);
+    assert(g_pa_mainloops_live == 0 && g_pa_contexts_live == 0 && g_pa_streams_live == 0);
+}
+
+/* Issue #947: once the server moved a pinned stream, every read fails, one of no frames included, whether or not an
+   input discard kept audio for the reads (a read of no frames would otherwise succeed only when nothing was kept).
+   Before a move, and on an unpinned stream after one, a read of no frames returns 0. */
+static void
+test_pulse_pinned_move_fails_reads_of_no_frames(void) {
+    for (int pinned = 0; pinned < 2; pinned++) {
+        for (int kept = 0; kept < 2; kept++) {
+            reset_pa_simple_fakes();
+            const dsd_audio_params params = pinned_params("Receiver", pinned);
+            dsd_audio_stream* in = dsd_audio_open_input(&params);
+            assert(in != NULL);
+            g_pa_capture_on = 1;
+            if (kept) {
+                /* Held: frames 0..299; a mark 1 ms ago keeps the newest 48 for the reads. */
+                g_pa_capture_held = 300U;
+                assert(dsd_audio_discard_input(in, g_now_ns - 1000000U) == 252);
+            }
+            int16_t frames[4] = {-1, -1, -1, -1};
+            assert(dsd_audio_read(in, frames, 0) == 0 && dsd_audio_read_held(in, frames, 0, 0) == 0);
+            fire_stream_event(g_pa_moved_cb, 0);
+            const int expect = pinned ? -1 : 0;
+            for (int again = 0; again < 2; again++) {
+                assert(dsd_audio_read(in, frames, 0) == expect);
+                assert(!pinned || strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+                assert(dsd_audio_read_held(in, frames, 0, 0) == expect);
+                assert(!pinned || strcmp(dsd_audio_get_error(), pa_strerror(PA_ERR_KILLED)) == 0);
+            }
+            assert(frames[0] == -1 && g_pa_lock_depth == 0);
+            dsd_audio_close(in);
+        }
+    }
+}
+
 int
 main(void) {
     test_pulse_keep_moves_only_frames_read();
@@ -1433,6 +2287,19 @@ main(void) {
     test_pulse_input_discard_keeps_what_an_overrun_left();
     test_pulse_input_discard_without_memory_loses_no_new_audio();
     test_pulse_input_discard_never_waits_on_a_stopped_source();
+    test_pulse_input_counts_its_losses();
+    test_pulse_exact_device_pins_the_stream();
+    test_pulse_input_open_is_bounded();
+    test_pulse_pinned_stream_fails_when_moved();
+    test_pulse_default_source_query_errors();
+    test_pulse_loss_count_reads_under_the_lock();
+    test_pulse_pinned_open_checks_its_source();
+    test_pulse_pinned_move_fails_reads_of_kept_audio();
+    test_pulse_move_wakes_a_waiting_read();
+    test_pulse_open_waits_for_readiness();
+    test_pulse_pinned_open_moved_while_waiting();
+    test_pulse_open_setup_failures();
+    test_pulse_pinned_move_fails_reads_of_no_frames();
     return 0;
 }
 

@@ -101,7 +101,7 @@ test_stream_operation_guards(void) {
 
 static void
 test_audio_params_preserves_positional_initializer_prefix(void) {
-    dsd_audio_params params = {48000, 1, 16, "pulse-dev", "dsd-neo-positional-test", 0};
+    dsd_audio_params params = {48000, 1, 16, "pulse-dev", "dsd-neo-positional-test", 0, 1};
 
     assert(params.sample_rate == 48000);
     assert(params.channels == 1);
@@ -109,6 +109,7 @@ test_audio_params_preserves_positional_initializer_prefix(void) {
     assert(strcmp(params.device, "pulse-dev") == 0);
     assert(strcmp(params.app_name, "dsd-neo-positional-test") == 0);
     assert(params.async_output == 0);
+    assert(params.exact_device == 1);
 }
 
 int

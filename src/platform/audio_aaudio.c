@@ -1415,6 +1415,11 @@ dsd_audio_open_input(const dsd_audio_params* params) {
     if (!validate_stream_params(params)) {
         return NULL;
     }
+    /* AAudio opens the route Android chooses and follows it: it cannot hold an exact device. */
+    if (params->exact_device) {
+        set_error("AAudio cannot open an exact device");
+        return NULL;
+    }
 
     dsd_audio_stream* stream = calloc(1, sizeof(dsd_audio_stream));
     if (stream) {
@@ -1444,6 +1449,7 @@ dsd_audio_open_output(const dsd_audio_params* params) {
     if (!validate_stream_params(params)) {
         return NULL;
     }
+    /* exact_device is input only: an output open ignores it, as on every backend. */
 
     dsd_audio_stream* stream = calloc(1, sizeof(dsd_audio_stream));
     if (!stream) {
@@ -1863,6 +1869,19 @@ dsd_audio_output_health_get(dsd_audio_stream* stream, dsd_audio_output_health* o
     DSD_MEMSET(out, 0, sizeof(*out));
     /* AAudio reopens a disconnected device itself (aaudio_schedule_reopen()) and reports it only in its stats line. */
     return (stream && !stream->is_input) ? 0 : -1;
+}
+
+int
+dsd_audio_input_loss_count(const dsd_audio_stream* stream, uint64_t* out) {
+    (void)stream;
+    if (out) {
+        *out = 0U;
+    }
+    /* AAudioStream_getXRunCount() counts the xruns of one native AAudioStream, and the backend tears down and reopens
+       a disconnected input behind the same handle (dsd_audio_read_held() with recover set), replacing that native
+       stream and its count: no count for the handle's whole life to report. */
+    set_error("AAudio does not report input losses");
+    return -1;
 }
 
 const char*

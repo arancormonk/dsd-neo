@@ -543,7 +543,7 @@ pulse_enum_reset_devices(dsd_audio_device* devices, int max_count) {
 }
 
 static int
-pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out, int* ready_out) {
+pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out) {
     pa_mainloop* ml = pa_mainloop_new();
     if (!ml) {
         set_error("Failed to create PulseAudio mainloop");
@@ -565,8 +565,6 @@ pulse_enum_connect(pa_mainloop** ml_out, pa_context** ctx_out, int* ready_out) {
         return -1;
     }
 
-    *ready_out = 0;
-    pa_context_set_state_callback(ctx, pa_enum_state_cb, ready_out);
     *ml_out = ml;
     *ctx_out = ctx;
     return 0;
@@ -687,9 +685,12 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     pulse_enum_reset_devices(inputs, max_count);
     pulse_enum_reset_devices(outputs, max_count);
 
-    if (pulse_enum_connect(&ml, &ctx, &ready) < 0) {
+    if (pulse_enum_connect(&ml, &ctx) < 0) {
         return -1;
     }
+    /* Registered only once the connect succeeded, so that every path that holds the callback (and so &ready) ends
+       at the context's unref below. */
+    pa_context_set_state_callback(ctx, pa_enum_state_cb, &ready);
 
     ret = pulse_enum_run_loop(ml, ctx, &out_ctx, &in_ctx, &ready);
     pa_context_disconnect(ctx);
@@ -776,7 +777,7 @@ dsd_audio_open_input(const dsd_audio_params* params) {
         free(stream);
         return NULL;
     }
-    stream->record = pulse_record_open(app, dev, &ss, &attr, &err);
+    stream->record = pulse_record_open(app, dev, &ss, &attr, params->exact_device != 0, &err);
 
     if (!stream->record) {
         set_error_pa(err);
@@ -965,6 +966,16 @@ dsd_audio_open_output(const dsd_audio_params* params) {
     return stream;
 }
 
+/* Whether a read of @p frames must fail before it touches what an input discard kept (issue #947): a pinned stream
+   was moved off its source and records another now, so every read fails, one of no frames included. 1 with the error
+   in @p err. Only a read that would not reach the stream asks (one of no frames, or one the carry can serve in part
+   or whole; the stream's lock is taken for a pinned stream only); one that reads the stream finds the move there. */
+static int
+pulse_carry_moved_off(const dsd_audio_stream* stream, size_t frames, int* err) {
+    return (frames == 0U || audio_input_carry_left(stream->input_carry) > 0U)
+           && pulse_record_moved_off(stream->record, err);
+}
+
 int
 dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) {
     if (!stream || !buffer) {
@@ -982,12 +993,16 @@ dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) {
         return -1;
     }
 
+    int err = 0;
+    if (pulse_carry_moved_off(stream, frames, &err)) {
+        set_error_pa(err);
+        return -1;
+    }
     const size_t carried = audio_input_carry_take(stream->input_carry, stream->channels, buffer, frames);
     if (carried == frames) {
         return (int)frames;
     }
     size_t bytes = (frames - carried) * (size_t)stream->channels * sizeof(int16_t);
-    int err = 0;
 
     if (pulse_record_read(stream->record, buffer + carried * (size_t)stream->channels, bytes, &err) < 0) {
         set_error_pa(err);
@@ -1004,12 +1019,16 @@ dsd_audio_read_held(dsd_audio_stream* stream, int16_t* buffer, size_t frames, in
         set_error("Invalid arguments");
         return -1;
     }
+    int err = 0;
+    if (pulse_carry_moved_off(stream, frames, &err)) {
+        set_error_pa(err);
+        return -1;
+    }
     const size_t carried = audio_input_carry_take(stream->input_carry, stream->channels, buffer, frames);
     if (carried == frames) {
         return (int)frames;
     }
     const size_t frame_bytes = (size_t)stream->channels * sizeof(int16_t);
-    int err = 0;
     const long got = pulse_record_read_held(stream->record, buffer + carried * (size_t)stream->channels,
                                             (frames - carried) * frame_bytes, &err);
     if (got < 0) {
@@ -1017,6 +1036,19 @@ dsd_audio_read_held(dsd_audio_stream* stream, int16_t* buffer, size_t frames, in
         return -1;
     }
     return (int)(carried + (size_t)got / frame_bytes);
+}
+
+int
+dsd_audio_input_loss_count(const dsd_audio_stream* stream, uint64_t* out) {
+    if (out) {
+        *out = 0U;
+    }
+    if (!stream || !out || !stream->is_input || !stream->record) {
+        set_error("Invalid arguments");
+        return -1;
+    }
+    *out = pulse_record_losses(stream->record);
+    return 0;
 }
 
 /* An input discard (dsd_audio_discard_input()) reads 32-frame chunks, of at most 8 channels, of what the client holds,

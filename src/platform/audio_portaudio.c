@@ -450,13 +450,15 @@ device_supports_direction(const PaDeviceInfo* info, int is_input) {
     return info->maxOutputChannels > 0;
 }
 
+/* The first device from index @p first on, of the @p count PortAudio lists, that has @p name (or, with @p partial_match,
+   a name that contains it) and the direction asked for; paNoDevice when none has. */
 static PaDeviceIndex
-find_device_match(const char* name, int is_input, int count, int partial_match) {
+find_device_match(const char* name, int is_input, int first, int count, int partial_match) {
     if (!name || count <= 0) {
         return paNoDevice;
     }
 
-    for (int i = 0; i < count; i++) {
+    for (int i = first; i < count; i++) {
         const PaDeviceInfo* info = Pa_GetDeviceInfo(i);
         if (!device_supports_direction(info, is_input)) {
             continue;
@@ -482,10 +484,18 @@ find_device_match(const char* name, int is_input, int count, int partial_match) 
  *
  * @param name Device name to search for (NULL for default).
  * @param is_input Non-zero for input devices, zero for output.
+ * @param exact Non-zero to match the whole name only (dsd_audio_params::exact_device): without it, a name no device
+ *              has falls back to the first device whose name contains it, so a device that went away can land on
+ *              another ("Receiver" on "Receiver Monitor"). With it, a name two or more devices share (two receivers
+ *              of one model) finds none: the name cannot tell them apart, and the order PortAudio lists them in is no
+ *              identity. The name is matched in the device list PortAudio built at Pa_Initialize(): a host API that
+ *              renumbers its devices after a hotplug can hand that name to another device. With no name, the default
+ *              PortAudio reports, which some host APIs fix at Pa_Initialize().
+ * @param ambiguous Set to 1 when @p exact found two or more devices of the name (may be NULL).
  * @return Device index or paNoDevice if not found.
  */
 static PaDeviceIndex
-find_device_by_name(const char* name, int is_input) {
+find_device_by_name(const char* name, int is_input, int exact, int* ambiguous) {
     if (!name || !name[0]) {
         return is_input ? Pa_GetDefaultInputDevice() : Pa_GetDefaultOutputDevice();
     }
@@ -495,12 +505,18 @@ find_device_by_name(const char* name, int is_input) {
         return paNoDevice;
     }
 
-    PaDeviceIndex match = find_device_match(name, is_input, count, 0);
-    if (match != paNoDevice) {
+    PaDeviceIndex match = find_device_match(name, is_input, 0, count, 0);
+    if (exact && match != paNoDevice && find_device_match(name, is_input, match + 1, count, 0) != paNoDevice) {
+        if (ambiguous != NULL) {
+            *ambiguous = 1;
+        }
+        return paNoDevice;
+    }
+    if (match != paNoDevice || exact) {
         return match;
     }
 
-    return find_device_match(name, is_input, count, 1);
+    return find_device_match(name, is_input, 0, count, 1);
 }
 
 /*============================================================================
@@ -696,9 +712,10 @@ dsd_audio_open_input(const dsd_audio_params* params) {
         }
     }
 
-    PaDeviceIndex dev_idx = find_device_by_name(params->device, 1);
+    int ambiguous = 0;
+    PaDeviceIndex dev_idx = find_device_by_name(params->device, 1, params->exact_device, &ambiguous);
     if (dev_idx == paNoDevice) {
-        set_error("No suitable input device found");
+        set_error(ambiguous ? "More than one input device has that name" : "No suitable input device found");
         return NULL;
     }
 
@@ -809,7 +826,7 @@ portaudio_output_remember_device(dsd_audio_stream* stream, const char* device) {
    initialization is not refreshed, so this finds the same device (or the default) again. */
 static int
 portaudio_output_open_handle(dsd_audio_stream* stream) {
-    PaDeviceIndex dev_idx = find_device_by_name(stream->has_device_name ? stream->device_name : NULL, 0);
+    PaDeviceIndex dev_idx = find_device_by_name(stream->has_device_name ? stream->device_name : NULL, 0, 0, NULL);
     if (dev_idx == paNoDevice) {
         set_error("No suitable output device found");
         return -1;
@@ -949,7 +966,7 @@ dsd_audio_open_output(const dsd_audio_params* params) {
         return NULL;
     }
 
-    PaDeviceIndex dev_idx = find_device_by_name(params->device, 0);
+    PaDeviceIndex dev_idx = find_device_by_name(params->device, 0, 0, NULL);
     if (dev_idx == paNoDevice) {
         set_error("No suitable output device found");
         return NULL;
@@ -1001,6 +1018,39 @@ dsd_audio_open_output(const dsd_audio_params* params) {
     return stream;
 }
 
+/* A read reported paInputOverflowed: PortAudio threw input away since the read before (issue #947). */
+static void
+portaudio_note_overflow(const dsd_audio_stream* stream) {
+    if (stream->input_carry != NULL) {
+        stream->input_carry->losses++;
+    }
+}
+
+/* Pa_GetStreamReadAvailable() on an input: the frames it holds, or a negative PaError. Some host APIs report an overrun
+   there rather than at the read: paInputOverflowed is counted as a read's is, and is still the error the caller
+   returns. */
+static signed long
+portaudio_read_available(const dsd_audio_stream* stream) {
+    const signed long available = Pa_GetStreamReadAvailable(stream->handle);
+    if (available == (signed long)paInputOverflowed) {
+        portaudio_note_overflow(stream);
+    }
+    return available;
+}
+
+int
+dsd_audio_input_loss_count(const dsd_audio_stream* stream, uint64_t* out) {
+    if (out) {
+        *out = 0U;
+    }
+    if (!stream || !out || !stream->is_input || !stream->input_carry) {
+        set_error("Invalid arguments");
+        return -1;
+    }
+    *out = stream->input_carry->losses;
+    return 0;
+}
+
 int
 dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) {
     if (!stream || !stream->handle || !buffer) {
@@ -1023,7 +1073,9 @@ dsd_audio_read(dsd_audio_stream* stream, int16_t* buffer, size_t frames) {
     }
     PaError err =
         Pa_ReadStream(stream->handle, buffer + carried * (size_t)stream->channels, (unsigned long)(frames - carried));
-    if (err != paNoError && err != paInputOverflowed) {
+    if (err == paInputOverflowed) {
+        portaudio_note_overflow(stream);
+    } else if (err != paNoError) {
         set_error_pa(err);
         return -1;
     }
@@ -1047,7 +1099,7 @@ dsd_audio_read_held(dsd_audio_stream* stream, int16_t* buffer, size_t frames, in
     size_t take = frames - carried;
     size_t counted = stream->input_carry != NULL ? stream->input_carry->device_counted : 0U;
     if (counted < take) {
-        const signed long available = Pa_GetStreamReadAvailable(stream->handle);
+        const signed long available = portaudio_read_available(stream);
         if (available < 0) {
             set_error_pa((PaError)available);
             return -1;
@@ -1063,7 +1115,9 @@ dsd_audio_read_held(dsd_audio_stream* stream, int16_t* buffer, size_t frames, in
     if (take > 0U) {
         const PaError err =
             Pa_ReadStream(stream->handle, buffer + carried * (size_t)stream->channels, (unsigned long)take);
-        if (err != paNoError && err != paInputOverflowed) {
+        if (err == paInputOverflowed) {
+            portaudio_note_overflow(stream);
+        } else if (err != paNoError) {
             set_error_pa(err);
             return -1;
         }
@@ -1101,7 +1155,7 @@ portaudio_discard_owed(const dsd_audio_stream* stream, signed long owed, uint64_
     int dropped = 0;
     const uint64_t start_ns = now_ns();
     while (owed > 0 && now_ns() - start_ns < PORTAUDIO_DISCARD_MAX_NS) {
-        const signed long available = Pa_GetStreamReadAvailable(stream->handle);
+        const signed long available = portaudio_read_available(stream);
         if (available < 0) {
             set_error_pa((PaError)available);
             dropped = -1;
@@ -1117,6 +1171,7 @@ portaudio_discard_owed(const dsd_audio_stream* stream, signed long owed, uint64_
         const unsigned long frames = (unsigned long)want;
         const PaError err = Pa_ReadStream(stream->handle, chunk, frames);
         if (err == paInputOverflowed) {
+            portaudio_note_overflow(stream);
             audio_input_carry_adopt(stream->input_carry, chunk, frames);
             chunk = NULL;
             break;
@@ -1146,7 +1201,7 @@ portaudio_discard_input_timed(const dsd_audio_stream* stream, uint64_t marked_ns
        after the count, so frames captured before it, while the decoder waited, are kept too. A negative count is an
        error. */
     stream->input_carry->device_counted = 0U; /* the drop reads frames the held read's count included */
-    const signed long available = Pa_GetStreamReadAvailable(stream->handle);
+    const signed long available = portaudio_read_available(stream);
     if (available < 0) {
         set_error_pa((PaError)available);
         return -1;

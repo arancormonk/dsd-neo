@@ -71,6 +71,9 @@ struct audio_input_carry {
        so the held read (dsd_audio_read_held()) counts once per run of buffered frames. A blocking read and a discard
        take frames the count included, and clear it. */
     size_t device_counted;
+    /* PortAudio: the reads that reported paInputOverflowed since the stream opened, a discard's included
+       (dsd_audio_input_loss_count(), issue #947). Written and read by the thread that reads the stream. */
+    uint64_t losses;
 };
 
 /* The frames the carry still holds. */

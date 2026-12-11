@@ -13853,6 +13853,71 @@ Notes:
   written or counted) and drops under its lock; the TCP and stdin readers drop by byte count from a stream that loses
   nothing (a socket or pipe pushes back), stopping at an error, the end or a cap and keeping the rest. Tests:
   `PLATFORM_AUDIO_PORTAUDIO_RECOVERY`, `PLATFORM_AUDIO_AAUDIO`, `PLATFORM_AUDIO_PULSE_HELPERS`, `IO_UDP_INPUT`.
+- Capture for an input that reopens its own device (issue #947, a fixed live input; the reader polls
+  `dsd_audio_read_held()` with `recover` 0, which asks only for frames the backend said it holds; PortAudio can still
+  wait inside `Pa_ReadStream()` when an overrun drops frames it had counted). `dsd_audio_input_loss_count()` is a
+  per-stream count
+  of the audio a backend lost or skipped since the open, raised once per event: PulseAudio a hole that
+  `pulse_record_peek_locked()` skips (audio missing at the read index; the stream does not say why), a suspend of the
+  source (`pa_stream_set_suspended_callback()`, not the resume) and a move to another source
+  (`pa_stream_set_moved_callback()`), kept in `struct pulse_record` under the mainloop lock (`pulse_record_losses()`
+  takes it); PortAudio each read, or `Pa_GetStreamReadAvailable()` query (`portaudio_read_available()`; some host
+  APIs report an overrun there), that reports `paInputOverflowed`, a discard's included, kept in the stream's
+  `struct audio_input_carry` (written by the reading thread; the `const` discard reaches it through the carry
+  pointer). A query that reports it still fails its call. PortAudio can report a gap one read late: 19.7's ALSA
+  `ReadStream()` samples its overrun flag as the read begins, so an xrun it meets and recovers while filling that read's
+  buffer is reported (`paInputOverflowed`) by the next read, and the read that held the gap returned without a report; a
+  count change therefore shows a loss before the call, not that the reads before the last were continuous, a documented
+  limit. The null backend reports 0. AAudio fails: `AAudioStream_getXRunCount()` counts the xruns of one native stream,
+  and the backend replaces that stream behind the same handle when it reopens a disconnected input, so it has no count
+  for the handle's life. A reader that sees the count change drops what it read since the count it last accepted and
+  reopens; audio it already passed on cannot be taken back.
+- `dsd_audio_params::exact_device` opens the named input device, or the default input as it is at the open, and never
+  another; every output open, on every backend, ignores it. PulseAudio connects the record stream with
+  `PA_STREAM_DONT_MOVE` alone (the server ends it rather than move it); with no name it first asks the server for its
+  default source (`pa_context_get_server_info()`, within the open's deadline) and connects to that one by name, since
+  with no name stream-restore rules, not the default, would choose the source the pin then holds. A query the server
+  fails, or one a disconnect cancels, reports the context's error; `PA_ERR_NOENTITY` only an answer that names no
+  usable source. `PA_STREAM_DONT_MOVE` holds the stream where the server attached it, and a session policy can attach
+  it to another source as it connects with no move reported: once the stream is ready,
+  `pulse_record_check_source_locked()` compares `pa_stream_get_device_name()` with the source it connected to (the
+  name given, or the default's), and another source fails the open with `PA_ERR_KILLED`, a source the stream cannot
+  name with the context's error (`PA_ERR_NOTSUPPORTED` when it reports none). A source given by index or by a special
+  name (`@DEFAULT_SOURCE@`) reports its own name and fails. A pinned stream the server moves anyway (a server can
+  override the pin) counts the move and fails: a move while the open waits (`moved_off` latched, one back to the source
+  asked for included, whose name then matches) fails the open with `PA_ERR_KILLED` (`pulse_record_connect_locked()`);
+  after the open `pulse_record_alive_locked()` returns `PA_ERR_KILLED` for every read from then on, so no read returns
+  the other source's audio, and a read that would return what a discard kept before the move, or a read of no frames,
+  fails first (`pulse_record_moved_off()`, asked only while the carry holds frames or for a read of no frames). Without
+  `PA_STREAM_ADJUST_LATENCY` beside it (the two together are no value of `pa_stream_flags_t`, which clang-tidy's
+  enum-range check refuses), a pinned stream's source latency is not sized to the 100 ms fragment: the source keeps the
+  latency it runs at. The 100 ms fragment is a request for both: the server may settle on another size
+  (`pa_stream_get_buffer_attr()` gives the one in force), and the reads take whatever blocks it sends. PortAudio's
+  `find_device_by_name()` takes the whole name only, without its substring fallback (`Receiver` gone and
+  `Receiver Monitor` present fails the open), and refuses a name two or more inputs share (two receivers of one model;
+  the order PortAudio lists them in is no identity). It matches in the device list PortAudio built at `Pa_Initialize()`:
+  a host API that renumbers its devices after a hotplug can hand that name to another device, a documented limit. With
+  no name it opens the default input PortAudio reports (`Pa_GetDefaultInputDevice()`), which some host APIs fix at
+  `Pa_Initialize()`: a change of the system default after that is not seen, a documented limit. A name that is a routing
+  alias rather than a device (ALSA's `default`, `pulse` or `sysdefault`, Windows MME's sound mapper) can itself send the
+  audio to another device: the sound server moves the recording, or the system default changes, with no index change and
+  no overflow. An exact open of such a name is only as exact as the alias, a documented limit (it is not refused).
+  AAudio (which follows the route Android chooses) and the null backend refuse an `exact_device` input, and the null
+  backend an input of any device name but `null` (an output there discards whatever device it names).
+- A PulseAudio input open waits at most `PULSE_RECORD_OPEN_TIMEOUT_US` (5 s) for the server, where `pa_simple_new()`
+  waited without end: a `pa_context_rttime_new()` timer, armed once `pa_context_connect()` returned, wakes the waits for
+  the context, a pinned open's default-source query and the stream (`PA_ERR_TIMEOUT`); a deadline that fired wins over
+  readiness seen on the same wakeup, the context's included, so nothing more is asked of the server after it. The 5 s
+  are a mainloop deadline: they bound the waits after the context is created and `pa_context_connect()` returned,
+  while the mainloop can dispatch events. libpulse can block before that (`pa_context_new()` may ask the X11 display
+  for client settings), or block the mainloop itself (reading an authentication cookie), and the timer cannot fire
+  then: a documented limit for every open. An
+  `exact_device` open connects with `PA_CONTEXT_NOAUTOSPAWN`, so libpulse starts no daemon itself; a server socket the
+  service manager listens on (`pipewire-pulse.socket`, `pulseaudio.socket`) can still start the service on connect,
+  and the open then waits for it within the 5 s. An ordinary open keeps `pa_simple_new()`'s autospawn: a daemon
+  libpulse starts and waits for inside `pa_context_connect()` is outside the 5 s. Tests: the loss, pin, move and
+  bounded-open cases of `PLATFORM_AUDIO_PULSE_HELPERS`, the overflow and exact-device cases of
+  `PLATFORM_AUDIO_PORTAUDIO_RECOVERY`, `PLATFORM_AUDIO_AAUDIO`, `PLATFORM_AUDIO_NULL`.
 - Device names (issue #947 B1): `DSD_AUDIO_DEVICE_NAME_MAX` (511 bytes, `platform/audio.h`) is the one limit on an
   input device name, checked where a name is given (`parse_audio_input_string()` for `-i pulse:NAME`, the config
   loader and validator for `pulse_source`, a live config apply, the `PULSE_IN_SET` command, the API's `pulse_in_set`,

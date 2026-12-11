@@ -143,6 +143,31 @@ test_input_lifecycle(void) {
     rc |= expect_int("read rejects a NULL buffer", dsd_audio_read(stream, NULL, 32), -1);
     rc |= expect_int("write rejects an input stream", dsd_audio_write(stream, frames, 32), -1);
     rc |= expect_int("drain is a no-op on input", dsd_audio_drain(stream), 0);
+    /* Issue #947: paced silence loses nothing. An input of a device the null backend lacks, or an exact one, is
+       refused; an output of any device, exact_device set or not, opens and discards (a saved output device of another
+       backend must not stop a headless decoder). */
+    dsd_audio_params named = make_params();
+    named.device = "Receiver";
+    rc |= expect_true("a device the null backend lacks is refused", dsd_audio_open_input(&named) == NULL);
+    dsd_audio_stream* named_out = dsd_audio_open_output(&named);
+    rc |= expect_true("an output of any device name opens", named_out != NULL);
+    dsd_audio_close(named_out);
+    named.exact_device = 1;
+    named_out = dsd_audio_open_output(&named);
+    rc |= expect_true("an output ignores exact_device", named_out != NULL);
+    dsd_audio_close(named_out);
+    named.exact_device = 0;
+    named.device = "null";
+    dsd_audio_stream* its_own = dsd_audio_open_input(&named);
+    rc |= expect_true("its own device opens", its_own != NULL);
+    dsd_audio_close(its_own);
+    named.exact_device = 1;
+    rc |= expect_true("an exact-device open is refused", dsd_audio_open_input(&named) == NULL);
+    named.device = NULL;
+    rc |= expect_true("an exact default is refused too", dsd_audio_open_input(&named) == NULL);
+    uint64_t losses = 7U;
+    rc |= expect_int("an input reports its losses", dsd_audio_input_loss_count(stream, &losses), 0);
+    rc |= expect_true("the null input loses nothing", losses == 0U);
 
     dsd_audio_close(stream);
     return rc;

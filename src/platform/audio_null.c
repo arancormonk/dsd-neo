@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #define DSD_NEO_AUDIO_BACKEND_NULL 1
 #include "audio_error_internal.h"
 #include "audio_stream_internal.h"
@@ -58,6 +59,20 @@ static dsd_audio_stream*
 null_open(const dsd_audio_params* params, int is_input) {
     if (!validate_stream_params(params)) {
         return NULL;
+    }
+    /* The null backend has one input device, "null" (null_fill_device()): an input of any other name is refused rather
+       than opened as it, and so is an exact-device input, which it cannot honour (its paced silence never ends or
+       moves). An output discards what it is given whatever device it names (a saved output device of another backend
+       included), and ignores exact_device, as every output open does. */
+    if (is_input) {
+        if (params->device != NULL && params->device[0] != '\0' && strcmp(params->device, "null") != 0) {
+            set_error("The null audio backend has no device by that name");
+            return NULL;
+        }
+        if (params->exact_device) {
+            set_error("The null audio backend cannot open an exact device");
+            return NULL;
+        }
     }
 
     dsd_audio_stream* stream = calloc(1, sizeof(dsd_audio_stream));
@@ -227,6 +242,18 @@ dsd_audio_discard_input(const dsd_audio_stream* stream, uint64_t marked_ns) {
         return -1;
     }
     return 0; /* the null device holds nothing */
+}
+
+int
+dsd_audio_input_loss_count(const dsd_audio_stream* stream, uint64_t* out) {
+    if (out) {
+        *out = 0U;
+    }
+    if (!stream || !out || !stream->is_input) {
+        set_error("Invalid arguments");
+        return -1;
+    }
+    return 0; /* paced silence: nothing is ever lost */
 }
 
 int
