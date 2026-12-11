@@ -2433,6 +2433,13 @@ test_config_and_pulse_failure_variants(void) {
     act_config_save_default(&ctx);
     rc |= expect_str("save default failure status", g_status, "Failed to save config to /tmp/default.toml");
 
+    /* Issue #1024: written, but the queue did not take the autosave change: the status line does not claim it. */
+    reset_capture();
+    g_save_rc = 1;
+    act_config_save_default(&ctx);
+    rc |= expect_str("save default unnamed status", g_status,
+                     "Config saved to /tmp/default.toml; autosave target not changed");
+
     reset_capture();
     g_default_config_path = "";
     act_config_save_default(&ctx);

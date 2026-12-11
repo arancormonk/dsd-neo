@@ -329,7 +329,15 @@ cb_config_save_as(void* v, const char* path) {
         ui_statusf("Decoder settings are not available yet");
         return;
     }
-    ui_config_say_saved(path, dsd_app_config_save(path, c->opts, c->state, 1));
+    const int saved = dsd_app_config_save(path, c->opts, c->state, 1);
+    if (saved == 0) {
+        ui_statusf("Config saved to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else if (saved > 0) {
+        /* Written, but the session's autosave does not name it: a held exit autosave stays held (issue #1024). */
+        ui_statusf("Config saved to %.*s; autosave target not changed", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else {
+        ui_statusf("Failed to save config to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    }
 }
 
 // ---- Typed value callbacks ----
