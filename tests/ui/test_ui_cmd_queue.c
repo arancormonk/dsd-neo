@@ -34843,26 +34843,33 @@ scan_list_caller_run(void* opaque) {
     DSD_THREAD_RETURN;
 }
 
-/* Polls the retained results until told to stop, as a frontend's render loop does. */
+/* Polls the retained results until told to stop, as a frontend's render loop does, and once more after the stop, so
+   it reads everything published before it whenever the scheduler first ran it. */
 typedef struct {
     uint64_t after;
     atomic_int stop;
+    atomic_int polls;
     int out_of_order;
-    int polls;
+    int seen;
 } scan_list_reader;
 
 static DSD_THREAD_RETURN_TYPE
 scan_list_reader_run(void* opaque) {
     scan_list_reader* r = opaque;
     uint64_t seen = r->after;
-    while (!atomic_load(&r->stop)) {
+    for (;;) {
+        const int stopping = atomic_load(&r->stop);
         dsd_app_scan_list_result out[DSD_APP_RESULT_HISTORY];
         const int n = dsd_app_scan_list_results_since(seen, out, DSD_APP_RESULT_HISTORY);
         for (int i = 0; i < n; i++) {
             r->out_of_order |= out[i].sequence <= seen || out[i].code != DSD_APP_SCAN_LIST_SET_UNAVAILABLE;
             seen = out[i].sequence;
         }
-        r->polls++;
+        r->seen += n;
+        (void)atomic_fetch_add(&r->polls, 1);
+        if (stopping) {
+            break;
+        }
         dsd_thread_yield();
     }
     DSD_THREAD_RETURN;
@@ -34879,9 +34886,15 @@ test_scan_list_requests_from_two_callers(void) {
     DSD_MEMSET(&reader, 0, sizeof reader);
     reader.after = after;
     atomic_store(&reader.stop, 0);
+    atomic_store(&reader.polls, 0);
     dsd_thread_t reader_thread;
     const int reading = dsd_thread_create(&reader_thread, scan_list_reader_run, &reader) == 0;
     rc |= expect_true("reader started", reading);
+    /* The callers start once the reader is polling, so it reads while they submit and the drain publishes, however
+       late a loaded machine first schedules it. */
+    while (reading && atomic_load(&reader.polls) == 0) {
+        dsd_thread_yield();
+    }
     scan_list_caller callers[2];
     DSD_MEMSET(callers, 0, sizeof callers);
     dsd_thread_t threads[2];
@@ -34900,7 +34913,8 @@ test_scan_list_requests_from_two_callers(void) {
     if (reading) {
         atomic_store(&reader.stop, 1);
         dsd_thread_join(reader_thread);
-        rc |= expect_true("the reader polled and saw every result in order", reader.polls > 0 && !reader.out_of_order);
+        rc |= expect_int("the reader saw every result", reader.seen, 2 * SCAN_LIST_CALLER_REQUESTS);
+        rc |= expect_true("the reader saw the results in order", !reader.out_of_order);
     }
     dsd_app_scan_list_result out[2 * SCAN_LIST_CALLER_REQUESTS];
     const int n = dsd_app_scan_list_results_since(after, out, 2 * SCAN_LIST_CALLER_REQUESTS);
