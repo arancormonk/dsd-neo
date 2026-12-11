@@ -178,7 +178,7 @@ run_live_wav_case(const char* tag, int wav_exists, int want_saved) {
         rc |= expect_true(tag, write_silent_wav(wav) == 0);
     }
     if (rc == 0) {
-        dsd_opts defaults;
+        static dsd_opts defaults;
         initOpts(&defaults);
         run.opts->playfiles = 0;
         run.opts->audio_in_type = defaults.audio_in_type;
