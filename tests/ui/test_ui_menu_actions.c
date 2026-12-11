@@ -663,7 +663,11 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     if (g_audio_enum_rc < 0) {
         return g_audio_enum_rc;
     }
+    /* Every entry past the devices found is zeroed, as each backend does: the chooser stops at the first one not
+       initialized, and its arrays are uninitialized stack (which MSVC's debug build fills with nonzero bytes). */
     if (max_count > 0) {
+        DSD_MEMSET(inputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
+        DSD_MEMSET(outputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
         inputs[0] = g_audio_inputs[0];
         outputs[0] = g_audio_outputs[0];
     }

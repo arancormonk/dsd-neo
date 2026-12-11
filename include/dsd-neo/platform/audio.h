@@ -78,7 +78,8 @@ void dsd_audio_cleanup(void);
  * @param inputs    Array to receive input devices (may be NULL).
  * @param outputs   Array to receive output devices (may be NULL).
  * @param max_count Maximum devices per array (typically 16).
- * @return 0 on success, non-zero on failure.
+ * @return 0 on success, non-zero on failure. On success every entry after the devices found is zeroed
+ *         (`initialized` = 0), so a caller reads up to the first entry not initialized.
  */
 int dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count);
 
