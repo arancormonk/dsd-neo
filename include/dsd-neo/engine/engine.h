@@ -38,6 +38,12 @@ typedef struct {
  * the stop, and the run then has nothing left watching for one.
  */
 int dsd_engine_run_with_lifecycle(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks);
+/**
+ * Tear down a session's engine state and run the exit config autosave. dsd_engine_run_with_lifecycle() already calls it
+ * at the run's end, with the autosave only when the run processed its input (issue #1024: a start that failed leaves
+ * the config file as it was); this entry point always runs the autosave (unless a config file load is held,
+ * config_load_guard.h), so a host that ran its own session calls it once, never again after a run.
+ */
 void dsd_engine_cleanup(dsd_opts* opts, dsd_state* state);
 /**
  * Close the output files of a session that will not run: the symbol capture (-c), static WAV (-w) and raw WAV (-6)

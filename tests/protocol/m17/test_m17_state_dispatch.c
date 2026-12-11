@@ -34,6 +34,7 @@
 #include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
@@ -2303,14 +2304,27 @@ test_encoders_propagate_requested_udp_setup_failure(void) {
     });
 
     int err = 0;
+    dsd_input_processing_reset();
     err |= expect_int("stream encoder reports requested UDP failure", encodeM17STR(&opts, &state), -1);
     err |= expect_int("packet encoder reports requested UDP failure", encodeM17PKT(&opts, &state), -1);
+    /* Issue #1024: neither encoder got past its UDP setup, so neither processed its input. */
+    err |= expect_int("encoders that failed their UDP setup processed nothing", dsd_input_processing_started(), 0);
     err |= expect_int("requested UDP state is preserved", opts.m17_use_ip, 1);
     err |= expect_int("each encoder attempted UDP setup", g_m17_connect_calls, 2);
     g_m17_connect_result = 9;
     err |= expect_int("stream encoder reports positive UDP setup error", encodeM17STR(&opts, &state), -1);
     err |= expect_int("positive UDP setup error attempted once", g_m17_connect_calls, 3);
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
+
+    /* Issue #1024: a Pulse input whose reads give no sample (here no stream at all) feeds silence, but processed no
+       input. */
+    opts.audio_in_stream = NULL;
+    m17_encoder_input in;
+    m17_encoder_input_init(&in, 48000);
+    short out[160];
+    dsd_input_processing_reset();
+    (void)m17_encoder_read_block(&opts, &state, &in, out, 160U);
+    err |= expect_int("pulse reads with no sample processed nothing", dsd_input_processing_started(), 0);
     return err;
 }
 
@@ -2574,6 +2588,54 @@ pipe_put_samples(int fd, int16_t value, size_t count) {
     return 1;
 }
 
+/* Issue #1024: the stream encoder (-fZ) on stdin processed its input once it read a whole block, also when the input
+   ends before the voice frame's second block; an input that ends before any block processed nothing. Run through
+   encodeM17STR() itself, to the input's end, on a file stand-in for stdin (no pipe to fill first). */
+static int
+stream_encoder_run_on_stdin(size_t samples, int* processed) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static int16_t pcm[960];
+    char path[DSD_TEST_PATH_MAX] = {0};
+    DSD_MEMSET(&opts, 0, sizeof(opts));
+    DSD_MEMSET(&state, 0, sizeof(state));
+    for (size_t i = 0; i < sizeof pcm / sizeof pcm[0]; i++) {
+        pcm[i] = (int16_t)(((int)(i % 40U) - 20) * 300);
+    }
+    FILE* file = open_m17_stdin_input(path, sizeof(path), pcm, samples, &opts.audio_in_stdin);
+    if (file == NULL) {
+        DSD_FPRINTF(stderr, "failed to create the M17 stdin fixture\n");
+        return 1;
+    }
+    opts.audio_in_type = AUDIO_IN_STDIN;
+    opts.audio_out_type = 9;
+    opts.input_volume_multiplier = 1;
+    state.m17_can_en = -1;
+    state.m17_rate = 48000; /* the default rate: a 20 ms block is 960 samples */
+    dsd_input_processing_reset();
+    exitflag = 0;
+    (void)encodeM17STR(&opts, &state);
+    exitflag = 0;
+    *processed = dsd_input_processing_started();
+    dsd_pcm_stream_close(opts.audio_in_stdin);
+    opts.audio_in_stdin = NULL;
+    (void)fclose(file);
+    (void)remove(path);
+    /* What the run attached (the monitored call, M17's own state) goes before the next run reuses the struct. */
+    dsd_state_ext_free_all(&state);
+    return 0;
+}
+
+static int
+test_stream_encoder_processes_input_from_its_first_block(void) {
+    int processed = -1;
+    int err = stream_encoder_run_on_stdin(960U, &processed);
+    err |= expect_int("one whole block, then the input ended: processed", processed, 1);
+    err |= stream_encoder_run_on_stdin(0U, &processed);
+    err |= expect_int("the input ended before a block: nothing processed", processed, 0);
+    return err;
+}
+
 /* Issue #834: a rigctl peer's confirmed retune (here a manual tune's, asked for on the decoder thread) leaves a drop of
    what the input held before it. The stream encoder reads its blocks itself, not through the symbol reader, so it
    takes the drop before its next block: the old channel's queued audio is not transmitted after the tune. */
@@ -2632,7 +2694,10 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     });
 
     int err = 0;
+    dsd_input_processing_reset();
     err |= expect_int("IP decoder reports UDP bind failure", processM17IPF(&opts, &state), -1);
+    /* Issue #1024: a bind that failed processed no input, so the run's exit autosave writes nothing. */
+    err |= expect_int("IP decoder bind failure: no input processed", dsd_input_processing_started(), 0);
 
     state.event_history_s = calloc(2U, sizeof(*state.event_history_s));
     if (state.event_history_s == NULL) {
@@ -2656,12 +2721,21 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     state.event_history_s = NULL;
 
     g_m17_receiver_calls = 0;
+    dsd_input_processing_reset();
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .udp_bind = fake_m17_bind_success,
         .receiver = fake_m17_receiver_failure,
     });
     err |= expect_int("IP decoder reports UDP receive failure", processM17IPF(&opts, &state), -1);
     err |= expect_int("IP decoder stops after receive failure", g_m17_receiver_calls, 1);
+    /* Issue #1024: bound and receiving, it processed its input: a later receive failure keeps the exit autosave. */
+    err |= expect_int("IP decoder receive failure: input processed", dsd_input_processing_started(), 1);
+    /* A Stop before its first receive processes nothing. */
+    dsd_input_processing_reset();
+    exitflag = 1;
+    err |= expect_int("IP decoder stopped before its first receive", processM17IPF(&opts, &state), 0);
+    err |= expect_int("IP decoder stopped first: no input processed", dsd_input_processing_started(), 0);
+    exitflag = 0;
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
     return err;
 }
@@ -7996,6 +8070,7 @@ main(void) {
     err |= test_stream_encoder_reads_stdin_samples();
     err |= test_stream_encoder_drops_audio_queued_before_a_rigctl_retune();
     err |= test_ip_decoder_propagates_udp_backend_failure();
+    err |= test_stream_encoder_processes_input_from_its_first_block();
 
     if (err == 0) {
         printf("M17_STATE_DISPATCH: OK\n");

@@ -42,13 +42,16 @@ dsd_app_command_load_config(const dsd_app_config_load_payload* payload) {
     return g_submit_result;
 }
 
+/* Set: the queue refuses the autosave change (no session). */
+static int g_metadata_rejected;
+
 int
 dsd_app_command_set_config_metadata(const dsd_app_config_metadata_payload* payload) {
     g_sent.metadata_calls++;
     if (payload) {
         g_sent.metadata = *payload;
     }
-    return DSD_APP_COMMAND_SUBMIT_QUEUED;
+    return g_metadata_rejected ? DSD_APP_COMMAND_SUBMIT_REJECTED : DSD_APP_COMMAND_SUBMIT_QUEUED;
 }
 
 static void
@@ -206,6 +209,17 @@ test_save_writes_the_snapshot_and_adopts_on_request(void) {
     rc |= expect_int("save as: autosave on", g_sent.metadata.autosave_enabled, 1);
     rc |= expect_str("save as: autosave to the file", g_sent.metadata.path, path);
     rc |= expect_int("save as: applies nothing", g_sent.load_calls, 0);
+
+    /* Issue #1024: written, but the queue refused the autosave change: the caller is told the target did not move. */
+    reset_sent();
+    (void)remove(path);
+    g_metadata_rejected = 1;
+    rc |= expect_int("save as unnamed: written, not named", dsd_app_config_save(path, &opts, &state, 1), 1);
+    g_metadata_rejected = 0;
+    rc |= expect_int("save as unnamed: asked once", g_sent.metadata_calls, 1);
+    DSD_MEMSET(&loaded, 0, sizeof loaded);
+    rc |= expect_int("save as unnamed: the file reads back", dsd_user_config_load(path, &loaded), 0);
+    rc |= expect_str("save as unnamed: the snapshot's keys", loaded.rr_username, "bob");
 
     /* Under a regular file, where no directory can be made. */
     char unwritable[DSD_TEST_PATH_MAX + 32];

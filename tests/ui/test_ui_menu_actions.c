@@ -69,7 +69,7 @@ typedef struct {
 
 typedef struct {
     char title[128];
-    char prefill[256];
+    char prefill[1024]; /* a whole config path (issue #1024) */
     int prefill_null;
     size_t cap;
     int initial_int;
@@ -1308,6 +1308,19 @@ test_config_profile_and_env_actions(void) {
     DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "/tmp/current.toml");
     act_config_load(&ctx);
     rc |= expect_str("config load uses autosave", g_prompt.prefill, "/tmp/current.toml");
+    rc |= expect_int("config load prompt cap", (int)g_prompt.cap, 1024);
+
+    /* Issue #1024: a config path as long as the session keeps (1023 bytes) is offered whole; a 512-byte prompt cut it,
+       and Enter loaded another file. */
+    reset_capture();
+    char long_path[sizeof state.config_autosave_path];
+    DSD_MEMSET(long_path, 'd', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "%s", long_path);
+    act_config_load(&ctx);
+    rc |= expect_int("config load offers a long path whole", (int)strlen(g_prompt.prefill), (int)strlen(long_path));
+    DSD_SNPRINTF(state.config_autosave_path, sizeof state.config_autosave_path, "/tmp/current.toml");
 
     /* Issue #672 (B18): the service writes the frame's published pair (the menu's context, B9) to the session's
        autosave file, which stays the autosave (no metadata change). */
@@ -1658,7 +1671,7 @@ test_additional_prompt_and_toggle_actions(void) {
     act_config_save_as(&ctx);
     rc |= expect_str("save as prompt", g_prompt.title, "Save config to path");
     rc |= expect_str("save as default path", g_prompt.prefill, "/tmp/default.toml");
-    rc |= expect_int("save as prompt cap", (int)g_prompt.cap, 512);
+    rc |= expect_int("save as prompt cap", (int)g_prompt.cap, 1024);
 
     reset_capture();
     act_crc_relax(NULL);
@@ -2420,6 +2433,13 @@ test_config_and_pulse_failure_variants(void) {
     act_config_save_default(&ctx);
     rc |= expect_str("save default failure status", g_status, "Failed to save config to /tmp/default.toml");
 
+    /* Issue #1024: written, but the queue did not take the autosave change: the status line does not claim it. */
+    reset_capture();
+    g_save_rc = 1;
+    act_config_save_default(&ctx);
+    rc |= expect_str("save default unnamed status", g_status,
+                     "Config saved; autosave target not changed: /tmp/default.toml");
+
     reset_capture();
     g_default_config_path = "";
     act_config_save_default(&ctx);
@@ -2429,7 +2449,8 @@ test_config_and_pulse_failure_variants(void) {
     reset_capture();
     g_list_profiles_rc = -1;
     act_config_load_profile(&ctx);
-    rc |= expect_str("profile read failure", g_status, "Failed to read profiles from /tmp/default.toml");
+    rc |= expect_str("profile read failure", g_status,
+                     "Failed to read profiles (exit autosave held, see log): /tmp/default.toml");
 
     reset_capture();
     g_list_profiles_rc = 0;

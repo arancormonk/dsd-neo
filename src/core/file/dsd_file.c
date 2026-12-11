@@ -56,6 +56,7 @@
 #include <dsd-neo/protocol/p25/p25p1_const.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
@@ -3385,6 +3386,8 @@ sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* token, sd
     if (value == NULL || !sdrtrunk_json_frame_is_valid(ctx, value)) {
         LOG_WARN("Skipping malformed SDRTrunk MBE voice frame\n");
         value = NULL;
+    } else {
+        dsd_input_processing_note_started(); /* a voice frame plays: the run processed its input (issue #1024) */
     }
     if (ctx->protocol == 1) {
         sdrtrunk_json_decode_imbe_hex(opts, state, ctx, value);

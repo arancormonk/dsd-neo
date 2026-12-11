@@ -54,6 +54,17 @@ Generated (do not edit/commit):
     position feed then reads as stopped, with the run's last records). A start hook that fails adds no publish and no
     stop call. `dsd_engine_cleanup()` repeats the step, which then finds nothing left to do. At the start of every run the
     engine also starts the run's position feed (`dsd_position_feed_start()`, below), beside the debug start time
+  - Exit autosave (issue #1024): `engine_run_session()` runs the cleanup with the config autosave only when the run
+    processed its input (`dsd_input_processing_started()`, `<dsd-neo/runtime/input_failure.h>`, reset at each run's
+    start): set inside the first iteration of the live scanner's loop and the M17 IP decoder's receive loop (past its
+    bind), by the M17 stream encoder once it reads a block (a Pulse block once a sample arrives,
+    `m17_encoder_input::sample_read`), by the M17 packet encoder past its UDP setup (BERT at its start), and by
+    the first MBE frame played (`-r`: a raw frame, or an SDRTrunk voice frame that is well formed), never by a frontend
+    start hook. A start that fails, or a Stop honoured before the first pass (playback now
+    plays nothing once the exit flag is set), leaves the config file as it was and logs why. The public
+    `dsd_engine_cleanup()` always autosaves (a host that runs its own session). `autosave_user_config()` also writes
+    nothing while a config load is held (`dsd_config_load_guard_held()`). Tests: `ENGINE_EXIT_AUTOSAVE`,
+    `RUNTIME_CLI_FAILED_START_KEEPS_CONFIG`, `RUNTIME_CLI_FAILED_START_MISSING_CONFIG`, `CONFIG_LOAD_GUARD`.
   - Output files of a session that never runs (#782): the bootstrap opens the `-c` symbol capture, `-w` static WAV
     and `-6` raw WAV while it parses, and only `dsd_engine_cleanup()` closed them. `-P` opens its per-call WAVs only
     at the run's start (issue #708), so a configure leaves none. `dsd_engine_release_outputs()` closes them (and any
@@ -1433,11 +1444,34 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   scan waits for the next start. A loaded file's apply (`dsd_app_config_load_payload`, terminal Config > Load and
   profile load, read and submitted by `dsd_app_config_load_submit()` / `dsd_app_config_load_profile_submit()` in
   `<dsd-neo/app_control/config_files.h>`) carries its autosave setting, adopted only when the config stays applied
-  (`cfg_adopt_loaded_autosave()`), so a refused load leaves the exit autosave where it was. An apply that changed the
+  (`cfg_adopt_loaded_autosave()`), so a refused load leaves the autosave target where it was. Each file load takes a
+  ticket before it reads the file (`<dsd-neo/runtime/config_load_guard.h>`, issue #1024), carried in
+  `dsd_app_config_metadata_payload::load_ticket`; the decoder settles it only when it adopts the load, and a save that
+  names the autosave file (`DSD_APP_CMD_CONFIG_METADATA_SET` with a ticket) settles the tickets taken before it began.
+  While a ticket is unsettled the exit autosave writes nothing (`autosave_user_config()`): a load refused where it is
+  read, by the decoder anywhere (the checks in `apply_cmd()`, Signal search, out of memory), never drained (Quit), or
+  dropped by the queue holds it, with no path compared. `dsd_app_command_load_config()` takes a ticket for a payload
+  that has none. `CONFIG_APPLY` takes exactly two payload sizes (a config, a loaded file's). After each config apply
+  command, `cfg_finish_config_command()` reads its final result: one the handler applied (`g_cfg_apply_applied`) that
+  failed after it (a rigctl width refusal put back, a scope resume) turns autosave off for the session; a loaded file
+  not applied says `; exit autosave held (see log)` after the reason, and a load applied while a later one holds
+  puts that note first on its final message. Every site that puts a setting back after the receiver refused it counts
+  it (`svc_note_setting_put_back()`) when the value actually changes back: `ui_revert_analog_entry()`,
+  `svc_restore_analog_width()`, `svc_set_analog_bandwidth()` and the rigctl width and -B rollbacks (a retry of the
+  value in force counts nothing), a row edit's undo or settle that restored a row (not a stale or gone one), the scan
+  leave's fallback to the default width, and an I/Q replay re-plan that puts the staged mode back
+  (`decode_mode_restore_profile()`). A config command whose handler applied and whose count moved turns autosave off
+  for the session; after a config file load was adopted (`dsd_state::config_file_loaded_session`, cleared by
+  bootstrap) any put-back a drain counts does too (`cfg_note_put_backs_since()`, fail closed, read once after the
+  receive requests settle and once after the command, so one settled before a load is not the load's; the snapshot is
+  published again, and an autosave already off stays off for the session, logged), as does a replay `[input]` that
+  could not be retained
+  (`cfg_settle_retained_input()`). `CONFIG_METADATA_SET` takes exactly its size, and a loaded file's payload submitted
+  through `dsd_app_command_submit()` without a ticket gets one. An apply that changed the
   session but did not apply in full (its input, output, recording or radio input failed, a rolled-back radio input
   too) turns autosave off for the rest of the session (`cfg_turn_autosave_off()`,
   `dsd_state::config_autosave_off_session`, issue #947), said once in the log and on the status line when it was on;
-  no later load or save turns it back on. The apply
+  no later load or save turns it back on; bootstrap clears it for the next session. The apply
   toasts what waits (`Config applied; restart to use the new trunk scan list`, `cfg_note_restart_required()`), kept
   beside any other message the apply leaves, and logs it once it has applied (`cfg_keep_restart_note()`), an apply that
   kept the config with no input to put back included; a "Config not applied" apply (refused, or rolled back) leaves
@@ -8827,10 +8861,12 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   config file's reads and writes the terminal's Config menu asks for (with `import_files` below, so the terminal's menu
   callbacks and actions do no file I/O):
   `dsd_app_config_load_submit()` reads a file and submits it as a loaded file's apply (autosave on, to that file),
-  `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off),
-  `dsd_app_config_list_profiles()` lists the profiles, `dsd_app_config_save()` writes the config a snapshot pair holds
-  (`dsd_snapshot_opts_to_user_config()`, atomic save) and, when asked, makes the written file the autosave
-  (`DSD_APP_CMD_CONFIG_METADATA_SET`), and `dsd_app_config_default_missing()` answers the menu-open hint (a default path
+  `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off), each taking
+  a load ticket first and logging a load that went no further (issue #1024), `dsd_app_config_list_profiles()` lists the
+  profiles (a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
+  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save) and, when asked, makes the written file the autosave
+  (`DSD_APP_CMD_CONFIG_METADATA_SET`, carrying the last ticket taken when the save began; 1 when written but the queue
+  did not take it), a path the autosave cannot hold whole refused, and `dsd_app_config_default_missing()` answers the menu-open hint (a default path
   with no file there). A load the queue refuses returns -1, so the menu says it failed. They run on the caller's (UI)
   thread; the menu keeps the prompts, the default path and every status message. Tests: `APP_CONTROL_CONFIG_FILES` (real
   files), `UI_MENU_CALLBACKS`, `UI_MENU_ACTIONS` (neither defines a `dsd_user_config_*` reader or writer, so a menu file

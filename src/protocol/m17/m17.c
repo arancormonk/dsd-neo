@@ -50,6 +50,7 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
@@ -2858,7 +2859,12 @@ m17_str_read_block_pulse(dsd_opts* opts, m17_encoder_input* in, short* out, size
     for (size_t i = 0; i < nsam; i++) {
         for (int j = 0; j < in->dec; j++) {
             short s = 0;
-            dsd_audio_read(opts->audio_in_stream, &s, 1);
+            if (dsd_audio_read(opts->audio_in_stream, &s, 1) > 0 && !in->sample_read) {
+                /* A sample arrived: the run processes its input (issue #1024). A device whose reads fail still feeds
+                   silence on, as before, but writes no config at exit. */
+                in->sample_read = 1;
+                dsd_input_processing_note_started();
+            }
             in->sample = m17_str_input_filter(&in->lowpass, (float)s);
         }
         out[i] = m17_clip_float_to_short(m17_scale_input_sample(in->sample, opts->input_volume_multiplier));
@@ -3085,7 +3091,14 @@ m17_encoder_read_block(dsd_opts* opts, dsd_state* state, m17_encoder_input* in, 
 
 static int
 m17_str_read_audio_block(m17_str_ctx* ctx, short* out) {
-    return m17_encoder_read_block(ctx->opts, ctx->state, &ctx->input, out, ctx->nsam);
+    const int result = m17_encoder_read_block(ctx->opts, ctx->state, &ctx->input, out, ctx->nsam);
+    /* A block read whole: the run processes its input from here (issue #1024), also when the input ends before the
+       next one; an input that refuses its first read leaves the config as it was. A Pulse block counts only once a
+       sample arrived (m17_str_read_block_pulse()). */
+    if (result == M17_STR_READ_OK && ctx->opts->audio_in_type != AUDIO_IN_PULSE) {
+        dsd_input_processing_note_started();
+    }
+    return result;
 }
 
 static int
@@ -4068,6 +4081,9 @@ encodeM17PKT(dsd_opts* opts, dsd_state* state) {
     ctx.use_ip = m17_open_udp_if_enabled(opts, state);
     if (ctx.use_ip < 0) {
         return -1;
+    }
+    if (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started(); /* set up: the run encodes from here (issue #1024) */
     }
     m17_send_dead_air_frames(opts, state, ctx.nil, 25);
     m17_pkt_prepare_lsf(&ctx);
@@ -5072,6 +5088,8 @@ processM17IPF(dsd_opts* opts, dsd_state* state) {
     }
 
     while (!dsd_exitflag_load()) {
+        /* Bound: the run processes its input from here (issue #1024), so a later receive failure keeps the autosave. */
+        dsd_input_processing_note_started();
         dsd_runtime_pump_controls(opts, state);
 
         const int err = dsd_m17_udp_hook_receiver(opts, &ip_frame);

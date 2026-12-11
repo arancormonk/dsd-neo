@@ -16,6 +16,8 @@ static dsd_input_failure failure;
 static unsigned int failure_generation;
 /* dsd_input_failure_commit_receiver_end(), under failure_mutex; cleared with the latch. */
 static int receiver_ended;
+/* dsd_input_processing_note_started(): written by the decoder thread, read at the run's end on the same thread. */
+static atomic_int processing_started = 0;
 
 static void
 lock_failure(void) {
@@ -81,6 +83,21 @@ dsd_input_failure_generation(void) {
     const unsigned int generation = failure_generation;
     dsd_mutex_unlock(&failure_mutex);
     return generation;
+}
+
+void
+dsd_input_processing_reset(void) {
+    atomic_store(&processing_started, 0);
+}
+
+void
+dsd_input_processing_note_started(void) {
+    atomic_store(&processing_started, 1);
+}
+
+int
+dsd_input_processing_started(void) {
+    return atomic_load(&processing_started);
 }
 
 dsd_input_failure_kind

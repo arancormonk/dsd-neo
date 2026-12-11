@@ -98,6 +98,7 @@
 #include <dsd-neo/runtime/channel_scan_hooks.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
@@ -361,8 +362,12 @@ set_underscores(char* buf, size_t count) {
     buf[count] = '\0';
 }
 
+/* The exit autosave (issue #1024): with @p run_processed 0 (a session that ended before it processed its input: a
+   start that failed, a Stop during the start) or while a config file load has not applied
+   (dsd_config_load_guard_held()), it writes nothing and says so, so the file the session loaded, or the file a load
+   refused, is left as it is. */
 static void
-autosave_user_config(const dsd_opts* opts, const dsd_state* state) {
+autosave_user_config(const dsd_opts* opts, const dsd_state* state, int run_processed) {
     if (!opts || !state) {
         return;
     }
@@ -378,6 +383,15 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state) {
         if (!path || !*path) {
             return;
         }
+    }
+    if (!run_processed) {
+        LOG_INFO("NOTICE: Configuration not autosaved: the session processed no input, so %s is left as it is.\n",
+                 path);
+        return;
+    }
+    if (dsd_config_load_guard_held()) {
+        LOG_INFO("NOTICE: Configuration not autosaved: a config load did not apply, so %s is left as it is.\n", path);
+        return;
     }
     /* A path naming a DSD_NEO_ variable, however it was set (the start, a live load, Save As, the API, the default):
        the session's settings may have changed it to name another file (issue #947). */
@@ -5252,7 +5266,9 @@ static void
 live_scanner_main_loop(dsd_opts* opts, dsd_state* state) {
     dsd_engine_slicer_threshold_cache threshold_cache;
     dsd_engine_slicer_threshold_cache_init(&threshold_cache);
+    /* The first pass processes the input (issue #1024): a Stop the start hook honoured runs none. */
     while (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started();
         live_scanner_main_pass(opts, state, &threshold_cache);
     }
 }
@@ -5477,8 +5493,9 @@ dsd_engine_cleanup_print_stats(dsd_state* state) {
     LOG_INFO("NOTICE: Exiting.\n");
 }
 
-void
-dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
+/* dsd_engine_cleanup(), with the exit autosave only when @p run_processed (autosave_user_config()). */
+static void
+engine_cleanup(dsd_opts* opts, dsd_state* state, int run_processed) {
     if (!opts || !state) {
         return;
     }
@@ -5530,7 +5547,7 @@ dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
     dsd_engine_signal_search_shutdown(opts, state);
     dsd_engine_trunk_scan_shutdown(opts, state);
     dsd_engine_channel_scan_leave(opts, state);
-    autosave_user_config(opts, state);
+    autosave_user_config(opts, state, run_processed);
     dsd_engine_cleanup_print_stats(state);
 
     closeAudioOutput(opts);
@@ -5543,6 +5560,11 @@ dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
     m17_end_session(state);
     dsd_state_ext_free_all(state);
     dsd_socket_cleanup();
+}
+
+void
+dsd_engine_cleanup(dsd_opts* opts, dsd_state* state) {
+    engine_cleanup(opts, state, 1);
 }
 
 static void
@@ -5707,6 +5729,9 @@ dsd_engine_run_mode_m17_brt(dsd_opts* opts, dsd_state* state, const dsd_engine_l
     if (dsd_engine_lifecycle_start_if_needed(opts, state, hooks, lifecycle_started) != 0) {
         return -1;
     }
+    if (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started(); /* the BERT signal needs no input: it runs from here (issue #1024) */
+    }
     encodeM17BRT(opts, state);
     return 0;
 }
@@ -5851,6 +5876,8 @@ dsd_engine_decode_clock_leave_replay(dsd_opts* opts, dsd_state* state) {
 static int
 engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
     dsd_input_failure_clear();
+    /* Nothing of this run's input is processed yet: a run that ends so autosaves nothing (issue #1024). */
+    dsd_input_processing_reset();
     /* No Signal search visit is on the air before this session lands one (issue #809). */
     dsd_signal_search_visit_clear();
     reset_device_io_caches();
@@ -5930,7 +5957,7 @@ ENGINE_OUT:
             hooks->stop(opts, state, hooks->context);
         }
     }
-    dsd_engine_cleanup(opts, state);
+    engine_cleanup(opts, state, dsd_input_processing_started());
     /* The watchdog has stopped: what this session published and noted goes with it. */
     dsd_frame_sync_off_thread_tunes_reset(NULL);
     /* The stream has stopped: the next session's decode time is the system's again. */

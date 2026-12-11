@@ -92,6 +92,7 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/call_alert.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_load_guard.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/exitflag.h>
@@ -151,6 +152,8 @@ _Static_assert((int)DSD_APP_TG_ROW_EXACT == (int)DSD_TG_POLICY_ROW_EXACT
                "talkgroup payload row kinds are the policy's");
 _Static_assert(sizeof(((dsd_app_tg_row_payload*)0)->pattern) == sizeof(((dsd_tg_policy_row_key*)0)->pattern),
                "talkgroup payload pattern is a policy pattern");
+
+static void cfg_note_put_backs_since(dsd_state* state, unsigned int* seen);
 
 enum {
     UI_CMD_APPLY_UNHANDLED = 0,
@@ -5651,8 +5654,38 @@ apply_cfg_runtime_hot_switches(dsd_opts* opts, dsd_state* state, const dsdneoUse
     return failed;
 }
 
+/* A loaded file's apply (@p payload: the bytes of a dsd_app_config_load_payload, at any alignment) that carries no load
+   ticket: it takes one, which holds the exit autosave from here, queued or not (issue #1024), and is submitted from an
+   aligned copy that carries it. */
+static int
+app_command_submit_load_with_ticket(const void* payload) {
+    dsd_app_config_load_payload* ticketed = (dsd_app_config_load_payload*)malloc(sizeof *ticketed);
+    const uint64_t ticket = dsd_config_load_guard_begin();
+    if (!ticketed) {
+        return DSD_APP_COMMAND_SUBMIT_REJECTED;
+    }
+    DSD_MEMCPY(ticketed, payload, sizeof *ticketed);
+    ticketed->autosave.load_ticket = ticket;
+    const int rc = dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, ticketed, sizeof *ticketed);
+    DSD_SECURE_ZERO(ticketed, sizeof *ticketed);
+    free(ticketed);
+    return rc;
+}
+
 int
 dsd_app_command_submit(int cmd_id, const void* payload, size_t payload_sz) {
+    /* A loaded file's apply without a load ticket takes one first (dsd_app_command_load_config()), whichever entry point
+       submits it: it holds the exit autosave until it is adopted (issue #1024). */
+    if (cmd_id == DSD_APP_CMD_CONFIG_APPLY && payload && payload_sz == sizeof(dsd_app_config_load_payload)) {
+        uint64_t ticket = 0U;
+        DSD_MEMCPY(&ticket,
+                   (const unsigned char*)payload + offsetof(dsd_app_config_load_payload, autosave)
+                       + offsetof(dsd_app_config_metadata_payload, load_ticket),
+                   sizeof ticket);
+        if (ticket == 0U) {
+            return app_command_submit_load_with_ticket(payload);
+        }
+    }
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
     if (!g_session_open) {
@@ -5998,6 +6031,7 @@ dsd_app_command_apply_config(const dsdneoUserConfig* config) {
 
 int
 dsd_app_command_load_config(const dsd_app_config_load_payload* payload) {
+    /* dsd_app_command_submit() takes a ticket for a loaded file's payload that has none (issue #1024). */
     return payload ? dsd_app_command_submit(DSD_APP_CMD_CONFIG_APPLY, payload, sizeof *payload)
                    : DSD_APP_COMMAND_SUBMIT_REJECTED;
 }
@@ -6173,6 +6207,15 @@ ui_cmd_payload_is_valid(const struct dsd_app_command* c) {
     }
     if (ui_cmd_id_in_list(c->id, k_ui_cmd_string_ids, sizeof k_ui_cmd_string_ids / sizeof k_ui_cmd_string_ids[0])) {
         return c->n > 0U;
+    }
+    /* A config apply has two shapes, a config handed over or a loaded file's (issue #1024): a size between them would
+       apply a file's load as a bare config, its autosave and its ticket lost. */
+    if (c->id == DSD_APP_CMD_CONFIG_APPLY) {
+        return c->n == sizeof(dsdneoUserConfig) || c->n == sizeof(dsd_app_config_load_payload);
+    }
+    /* Its ticket settles held loads: only the one shape (issue #1024). */
+    if (c->id == DSD_APP_CMD_CONFIG_METADATA_SET) {
+        return c->n == sizeof(dsd_app_config_metadata_payload);
     }
     const size_t min_size = ui_cmd_payload_min_size_for_id(c->id);
     return min_size == 0U || ui_cmd_payload_has_min_size(c, min_size);
@@ -7218,6 +7261,7 @@ ui_revert_analog_entry(dsd_opts* opts, dsd_state* state, int width_hz, const svc
     /* A width set after the switch does not mean the settings moved on, and the revert keeps it. */
     const int reverted = ui_analog_entry_unmoved(&now);
     if (reverted) {
+        svc_note_setting_put_back();
         const dsd_scan_settings* rollback = ui_analog_entry_rollback(kept);
         dsd_scan_settings back = *rollback;
         ui_revert_analog_entry_addressing(state, rollback, kept);
@@ -7392,6 +7436,7 @@ typedef struct {
 static void
 decode_mode_restore_profile(dsd_opts* opts, dsd_state* state, const void* ctx) {
     const decode_mode_profile_before* before = (const decode_mode_profile_before*)ctx;
+    svc_note_setting_put_back(); /* the mode the preset staged goes back (issue #1024) */
     dsd_scan_settings_restore(before->settings, opts, state);
     opts->pulse_digi_out_channels = before->audio_channels;
     opts->pulse_digi_rate_out = before->audio_rate;
@@ -9937,6 +9982,8 @@ ui_cmd_handle_config_metadata_set(dsd_opts* opts, dsd_state* state, const struct
     state->config_autosave_enabled = (payload.autosave_enabled && !state->config_autosave_off_session) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", payload.path);
     state->config_autosave_path[sizeof state->config_autosave_path - 1] = '\0';
+    /* A save wrote the session to this file: no load before it holds the exit autosave any more (issue #1024). */
+    dsd_config_load_guard_settle(payload.load_ticket);
     return UI_CMD_APPLY_COMPLETED;
 }
 
@@ -10042,7 +10089,7 @@ ui_scan_leave_options_stand(const dsd_opts* opts, const svc_monitor_refusal* ref
    moved again, or a change to the default made after the leave), or the rate refuses it now, nothing is asked, the
    configured width from before the default goes back where there is one, and -1 is returned. */
 static int
-ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
+ui_scan_leave_fall_back_to_default_now(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
     const int kind = refusal->kind;
     if (refusal->width_hz == 0) {
         if (refusal->configured_before_hz >= 0) {
@@ -10063,6 +10110,17 @@ ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_m
         return -1;
     }
     return 0;
+}
+
+/* ui_scan_leave_fall_back_to_default_now(), counting a configured width it changed as a put-back (issue #1024). */
+static int
+ui_scan_leave_fall_back_to_default(dsd_opts* opts, dsd_state* state, const svc_monitor_refusal* refusal) {
+    const int before_hz = dsd_scan_mode_configured_analog_width(opts, state, refusal->kind);
+    const int rc = ui_scan_leave_fall_back_to_default_now(opts, state, refusal);
+    if (dsd_scan_mode_configured_analog_width(opts, state, refusal->kind) != before_hz) {
+        svc_note_setting_put_back();
+    }
+    return rc;
 }
 
 /*
@@ -11537,6 +11595,11 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
     return 0;
 }
 
+/* The config apply command running now applied (cfg_settle_autosave(): kept, completed or waiting for a restart), and a
+   loaded file's was adopted: cleared before each command runs, read once it has its final result
+   (cfg_finish_config_command(), issue #1024). */
+static int g_cfg_apply_applied;
+
 /*
  * A config that changed the session but did not apply in full (issue #947): its input, its output, its recording or
  * its radio input failed, and the rest of it is in force, so the session runs a mix no file holds. The exit autosave
@@ -11547,6 +11610,25 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
  * input that runs, if any), and with @p say_on_status the status line says so after what the apply said there, the end
  * of a long message giving way to it. Returns whether it was on.
  */
+/* The status line's message with @p note after it, the end of a long message giving way to it. */
+static void
+cfg_toast_append_note(dsd_state* state, const char* note) {
+    char said[sizeof state->ui_msg];
+    DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+    const size_t note_len = strlen(note);
+    const size_t room = sizeof state->ui_msg - 1U > note_len ? sizeof state->ui_msg - 1U - note_len : 0U;
+    ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, note);
+}
+
+/* The status line's message with @p note before it: a message that names a long path would push a note after it out of
+   the rows a frontend shows. */
+static void
+cfg_toast_prepend_note(dsd_state* state, const char* note) {
+    char said[sizeof state->ui_msg];
+    DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+    ui_set_toast(state, 5, "%s%s", note, said);
+}
+
 static int
 cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
     const int was_on = state->config_autosave_enabled != 0;
@@ -11559,13 +11641,42 @@ cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
              "config file holds. Save the config to keep this session's settings.\n",
              what);
     if (say_on_status) {
-        static const char k_note[] = "; autosave off for this session";
-        char said[sizeof state->ui_msg];
-        DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
-        const size_t room = sizeof state->ui_msg - sizeof k_note;
-        ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, k_note);
+        cfg_toast_append_note(state, "; autosave off for this session");
     }
     return 1;
+}
+
+/*
+ * The receiver refused a request and the decoder put a setting back (a mode or width the front end did not take, at once
+ * or where the request landed, during a scan scope's resume or not). After a config file loaded this session that
+ * setting may be one the file set, so the session no longer runs the file the exit autosave would write over (issue
+ * #1024): autosave goes off for the session. Fail closed: no request says whose change it carries, so a refused manual
+ * edit after a load counts too. The log says so; the status line keeps the receiver's own reason whole.
+ */
+static void
+cfg_note_receiver_put_back(dsd_state* state) {
+    if (!state || !state->config_file_loaded_session || state->config_autosave_off_session) {
+        return;
+    }
+    if (!cfg_turn_autosave_off(state, "the receiver refused a setting after a config file loaded, and it was put back",
+                               0)) {
+        /* Off already (a profile load): it stays off now, which a later Save as would have turned back on. */
+        LOG_WARN("Config: autosave stays off for the rest of this session: the receiver refused a setting after a "
+                 "config file loaded, and it was put back.\n");
+    }
+    /* The frontends read snapshots: the autosave state goes out with the settings put back. */
+    dsd_telemetry_publish_snapshot(state);
+}
+
+/* A drain's put-backs since @p seen (svc_setting_put_back_count()): any turns autosave off after a config file loaded
+   (cfg_note_receiver_put_back()). */
+static void
+cfg_note_put_backs_since(dsd_state* state, unsigned int* seen) {
+    const unsigned int now = svc_setting_put_back_count();
+    if (now != *seen) {
+        *seen = now;
+        cfg_note_receiver_put_back(state);
+    }
 }
 
 /* What a failed reopen of a config's PCM input left (@p input_outcome, CFG_INPUT_*), as the log says it. */
@@ -11797,6 +11908,11 @@ cfg_adopt_loaded_autosave(dsd_state* state, const struct dsd_app_command* c, uin
     const int held_off = autosave.autosave_enabled && state->config_autosave_off_session;
     state->config_autosave_enabled = (autosave.autosave_enabled && !held_off) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", autosave.path);
+    state->config_file_loaded_session = 1; /* a receiver put-back from here may undo what it set (issue #1024) */
+    /* The session runs the file it loaded: the loads before it no longer hold the exit autosave (issue #1024). A load
+       made after it and refused already still holds it; the command's final message says so
+       (cfg_finish_config_command()). */
+    dsd_config_load_guard_settle(autosave.load_ticket);
     /* Every toast the apply set counted (dsd_state_toast_publish()), the same text set again within its second too. */
     if (state->ui_msg_seq != msg_seq_before) {
         return;
@@ -11887,7 +12003,66 @@ cfg_keep_next_start_startable(dsd_opts* opts, dsd_state* state, const dsdneoUser
 static void
 cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t msg_seq_before, int kept, int rc) {
     if (kept && (rc == UI_CMD_APPLY_COMPLETED || rc == UI_CMD_APPLY_RESTART_REQUIRED)) {
+        g_cfg_apply_applied = 1;
         cfg_adopt_loaded_autosave(state, c, msg_seq_before);
+    }
+}
+
+/* svc_setting_put_back_count() before the command running now (cfg_begin_config_command()). */
+static unsigned int g_cfg_put_backs_before;
+
+/* Before any command runs: nothing applied or put back yet. Returns the status line's count, which
+   cfg_finish_config_command() compares. */
+static uint32_t
+cfg_begin_config_command(const dsd_state* state) {
+    g_cfg_apply_applied = 0;
+    g_cfg_put_backs_before = svc_setting_put_back_count();
+    return state ? state->ui_msg_seq : 0U;
+}
+
+/*
+ * A config apply's command has run whole (@p msg_seq_before the status line's count before it ran), issue #1024. One its
+ * handler applied that then had a setting put back (svc_note_setting_put_back(): a rigctl peer that refused the width,
+ * a scan row's resume the receiver refused) leaves the session on a mix no file holds: autosave off for the session,
+ * as for a config applied in part. One applied while a later load, refused already, holds the exit autosave says so
+ * after its own message. A loaded file that was not applied, refused anywhere (the handler, the checks before it,
+ * Signal search, out of memory), keeps its ticket unsettled, which holds the exit autosave
+ * (dsd_config_load_guard_held()); while autosave is on, the log and the status line say so, after the refusal's own
+ * reason when the command gave one.
+ */
+static void
+cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, uint32_t msg_seq_before) {
+    if (!state || !c || c->id != DSD_APP_CMD_CONFIG_APPLY) {
+        return;
+    }
+    if (g_cfg_apply_applied) {
+        /* Put back after it applied (svc_note_setting_put_back()): a refusal that kept the config (a rigctl peer that
+           refused a passband the config did not change) puts nothing back and leaves autosave as it is. */
+        if (svc_setting_put_back_count() != g_cfg_put_backs_before) {
+            cfg_turn_autosave_off(state, "a part of it was put back after it applied (see above)", 1);
+        } else if (state->config_autosave_enabled && dsd_config_load_guard_held()) {
+            /* A later load refused already still holds the exit autosave: the final message says so first, before the
+               path it may name. */
+            cfg_toast_prepend_note(state, "Exit autosave held (see log): ");
+        }
+        return;
+    }
+    if (c->n != sizeof(dsd_app_config_load_payload) || !state->config_autosave_enabled) {
+        return;
+    }
+    char path[sizeof(((dsd_app_config_metadata_payload*)0)->path)];
+    DSD_MEMCPY(path,
+               c->data + offsetof(dsd_app_config_load_payload, autosave)
+                   + offsetof(dsd_app_config_metadata_payload, path),
+               sizeof path);
+    path[sizeof path - 1U] = '\0';
+    LOG_WARN("Config: %s did not load. The exit autosave is held, so no config file is written at exit, until a config "
+             "file loads in full or Save as names a file.\n",
+             path);
+    if (state->ui_msg_seq != msg_seq_before) {
+        cfg_toast_append_note(state, "; exit autosave held (see log)");
+    } else {
+        ui_set_toast(state, 5, "Config not applied; exit autosave held (see log)");
     }
 }
 
@@ -11898,20 +12073,21 @@ cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t 
  * so one that names no source (an input_warn_db alone) keeps the source and endpoint the session saves. An apply
  * without an [input] leaves the retained one alone, a refused or rolled-back one never touched it, and an [input] no
  * config can start (a file input of an iqreplay: spec) is never retained. One that left the replay drops it with every
- * other departure (dsd_app_drain_cmds()).
+ * other departure (dsd_app_drain_cmds()). Returns -1 when the applied [input] could not be retained (out of memory): a
+ * save would write the one before, so the caller treats the apply as one in part (issue #1024); 0 otherwise.
  */
-static void
+static int
 cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int kept) {
     int has_input = 0;
     DSD_MEMCPY(&has_input, c->data + offsetof(dsdneoUserConfig, has_input), sizeof has_input);
     if (!kept || !has_input || !dsd_opts_input_saves_loaded_input(opts)) {
-        return;
+        return 0;
     }
     /* The payload bytes carry no alignment: the config is read from an aligned copy. */
     dsdneoUserConfig* applied = (dsdneoUserConfig*)malloc(sizeof *applied);
     if (!applied) {
         LOG_WARN("Config: out of memory keeping the applied [input]; a save keeps the one before.\n");
-        return;
+        return -1;
     }
     DSD_MEMCPY(applied, c->data, sizeof *applied);
     /* Only a load's payload has the fields after the config (cfg_adopt_loaded_autosave()). */
@@ -11923,6 +12099,7 @@ cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct d
     }
     DSD_SECURE_ZERO(applied, sizeof *applied);
     free(applied);
+    return retain_rc != 0 ? -1 : 0;
 }
 
 static int
@@ -11961,8 +12138,13 @@ ui_cmd_handle_config_apply(dsd_opts* opts, dsd_state* state, const struct dsd_ap
     int input_outcome = CFG_INPUT_OPENED;
     const int skip_silent_was_on = opts->scan_skip_silent != 0;
     const int skip_silent_ms_was = opts->scan_skip_silent_ms;
-    const int rc = cfg_apply(opts, state, c, &kept, &input_outcome);
-    cfg_settle_retained_input(opts, state, c, kept && input_outcome == CFG_INPUT_OPENED);
+    int rc = cfg_apply(opts, state, c, &kept, &input_outcome);
+    if (cfg_settle_retained_input(opts, state, c, kept && input_outcome == CFG_INPUT_OPENED) != 0) {
+        /* A replay's save would write the [input] from before: the session runs a mix no file holds (issue #1024). */
+        ui_set_toast(state, 5, "Config applied except its [input] for the replay's save (see log)");
+        cfg_turn_autosave_off(state, "its [input] could not be kept for the replay's save", 1);
+        rc = UI_CMD_APPLY_FAILED;
+    }
     /* An apply may write the skip-silent setting and whatever else a scan quiet check was measured under (#834). */
     const int skip_silent_now_on = opts->scan_skip_silent != 0;
     dsd_scan_quiet_setting_changed(state, !skip_silent_was_on && skip_silent_now_on,
@@ -12480,6 +12662,7 @@ apply_cmd_follow_rigctl_passband(dsd_opts* opts, dsd_state* state, const svc_rig
         return -1;
     }
     (void)svc_store_analog_width_setting(opts, state, kind, old_hz);
+    svc_note_setting_put_back();
     (void)svc_rigctl_follow_passband(opts, state, &refused, guarded);
     dsd_app_analog_width_view view;
     (void)dsd_app_analog_width_view_get(opts, state, NULL, &view);
@@ -12662,7 +12845,10 @@ command_allowed_during_search(dsd_state* state, const struct dsd_app_command* c)
             case DSD_APP_CMD_AGAIN_SET:
             case DSD_APP_CMD_AGAIN_DELTA:
             case DSD_APP_CMD_UI_MSG_CLEAR:
-            case DSD_APP_CMD_RUNTIME_CONFIG_APPLY: break;
+            case DSD_APP_CMD_RUNTIME_CONFIG_APPLY:
+            /* Names the file the session autosaves to, no receiver setting: a Save as made during a search lands, and
+               releases the loads it wrote over (issue #1024). */
+            case DSD_APP_CMD_CONFIG_METADATA_SET: break;
             default: ui_set_toast(state, 4, "Stop Signal search before changing receiver settings"); return 0;
         }
     }
@@ -13362,6 +13548,7 @@ ui_forget_saved_input_off_replay(const dsd_opts* opts, dsd_state* state) {
 int
 dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
     int n_applied = 0;
+    unsigned int put_backs_seen = svc_setting_put_back_count();
     ensure_mu_init();
     ui_publish_deferred_snapshots(opts, state);
     ui_show_stream_notice(opts, state);
@@ -13372,6 +13559,9 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
            only while that one is unsettled (ui_arm_analog_entry()). */
         ui_settle_receive_requests(opts, state);
         ui_settle_squelch(opts, state, 0);
+        /* What the settle put back is no command's: counted before the command runs, so a load it adopts is not
+           taken for undone by it (issue #1024). */
+        cfg_note_put_backs_since(state, &put_backs_seen);
         struct dsd_app_command cmd;
         int have = 0;
         dsd_mutex_lock(&g_mu);
@@ -13407,10 +13597,13 @@ dsd_app_drain_cmds(dsd_opts* opts, dsd_state* state) {
             continue;
         }
         ui_cmd_result_codes codes = {DSD_APP_SCAN_LIST_SET_INVALID, DSD_APP_DMR_CHANNEL_SET_INVALID};
+        const uint32_t msg_seq_before = cfg_begin_config_command(state);
         /* The receiver hears the gate the command leaves once it has run, whole (issue #899). */
         dsd_engine_receiver_gate_hold(1);
         const int result = apply_cmd(opts, state, &cmd, &codes);
         dsd_engine_receiver_gate_hold(0);
+        cfg_finish_config_command(state, &cmd, msg_seq_before);
+        cfg_note_put_backs_since(state, &put_backs_seen);
         ui_sync_analog_default_squelch(opts, state);
         ui_forget_saved_input_off_replay(opts, state);
 #ifdef DSD_NEO_TEST_HOOKS

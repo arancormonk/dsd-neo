@@ -646,17 +646,26 @@ typedef struct {
     uint64_t K4;
 } dsd_app_aes_key_payload;
 
+/**
+ * DSD_APP_CMD_CONFIG_METADATA_SET: the session's autosave (on or off, and the file it writes). @c load_ticket is the
+ * last config load ticket taken when a save named this file (dsd_config_load_guard_last(), issue #1024): handling the
+ * command settles it, so a save that wrote the session to the file it names releases a held exit autosave. 0 (the
+ * control API's config_metadata_set) settles nothing.
+ */
 typedef struct {
     int32_t autosave_enabled;
     char path[1024];
+    uint32_t pad; /* explicit, so a copy carries no indeterminate padding */
+    uint64_t load_ticket;
 } dsd_app_config_metadata_payload;
 
 /**
  * DSD_APP_CMD_CONFIG_APPLY of a loaded file (terminal Config > Load, a profile load): the config, and the autosave
  * setting the session adopts only when the config stays applied (issue #671). Applied ("Config applied; ..." included),
  * the session saves to @c autosave as CONFIG_METADATA_SET would set it, and the status line says what loaded unless the
- * apply said something else; not applied ("Config not applied: ..."), the autosave stays as it was, so the exit
- * autosave never writes the session into the file that did not load.
+ * apply said something else; not applied ("Config not applied: ..."), the autosave stays as it was. @c
+ * autosave.load_ticket is the load's ticket (config_load_guard.h, issue #1024), settled only when the load is adopted:
+ * a load not applied leaves the exit autosave held, so it writes neither the file that did not load nor the one before.
  */
 typedef struct {
     dsdneoUserConfig config; /* first: a CONFIG_APPLY handler reads the payload as the config */
@@ -888,7 +897,9 @@ int dsd_app_command_set_aes_key(const dsd_app_aes_key_payload* payload);
 int dsd_app_command_dsp_op(const dsd_app_dsp_payload* payload);
 int dsd_app_command_apply_config(const dsdneoUserConfig* config);
 int dsd_app_command_set_config_metadata(const dsd_app_config_metadata_payload* payload);
-/** Submit DSD_APP_CMD_CONFIG_APPLY with the loaded config and the autosave it brings (dsd_app_config_load_payload). */
+/** Submit DSD_APP_CMD_CONFIG_APPLY with the loaded config and the autosave it brings (dsd_app_config_load_payload). A
+ * payload whose autosave.load_ticket is 0 is submitted with a new ticket (dsd_config_load_guard_begin()), so the exit
+ * autosave is held until it is adopted, also when the queue does not take it (issue #1024). */
 int dsd_app_command_load_config(const dsd_app_config_load_payload* payload);
 /** Submit DSD_APP_CMD_TONE_FILTER_SET with @p mode and @p list (NULL for none) as typed. A list longer than the payload
  * holds is rejected here (DSD_APP_COMMAND_SUBMIT_REJECTED), never cut to a list nobody typed. */

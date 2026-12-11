@@ -811,6 +811,15 @@ ensure_dir_exists(const char* path) {
 
 // Default path ---------------------------------------------------------------
 
+/* A default path @p n bytes long (DSD_SNPRINTF's count) that did not fit @p size is no path: a cut one names another
+   file, which a save would write and the autosave adopt (issue #1024). */
+static void
+default_path_set(char* buf, size_t size, int n) {
+    if (n < 0 || (size_t)n >= size) {
+        buf[0] = '\0';
+    }
+}
+
 const char*
 dsd_user_config_default_path(void) {
     static char buf[1024];
@@ -826,21 +835,18 @@ dsd_user_config_default_path(void) {
     const dsd_env_value appdata_value("APPDATA");
     const char* appdata = appdata_value.c_str();
     if (appdata && *appdata) {
-        DSD_SNPRINTF(buf, sizeof buf, "%s\\dsd-neo\\config.ini", appdata);
-        buf[sizeof buf - 1] = '\0';
+        default_path_set(buf, sizeof buf, DSD_SNPRINTF(buf, sizeof buf, "%s\\dsd-neo\\config.ini", appdata));
     }
 #else
     const dsd_env_value xdg_value("XDG_CONFIG_HOME");
     const char* xdg = xdg_value.c_str();
     if (xdg && *xdg) {
-        DSD_SNPRINTF(buf, sizeof buf, "%s/dsd-neo/config.ini", xdg);
-        buf[sizeof buf - 1] = '\0';
+        default_path_set(buf, sizeof buf, DSD_SNPRINTF(buf, sizeof buf, "%s/dsd-neo/config.ini", xdg));
     } else {
         const dsd_env_value home_value("HOME");
         const char* home = home_value.c_str();
         if (home && *home) {
-            DSD_SNPRINTF(buf, sizeof buf, "%s/.config/dsd-neo/config.ini", home);
-            buf[sizeof buf - 1] = '\0';
+            default_path_set(buf, sizeof buf, DSD_SNPRINTF(buf, sizeof buf, "%s/.config/dsd-neo/config.ini", home));
         }
     }
 #endif

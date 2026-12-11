@@ -40,6 +40,14 @@ int dsd_input_failure_receiver_ended(void);
  * values read cannot tell when the write repeats the failure latched. */
 unsigned int dsd_input_failure_generation(void);
 dsd_input_failure_kind dsd_input_failure_classify_socket(int code);
+/** Whether this run got as far as processing its input (issue #1024): set where each mode starts work on it (the live
+ * scanner's first pass, the M17 IP decoder's receive loop, an M17 encoder's loop, the first MBE frame played), never
+ * by a setup or a frontend start that comes before. A run that ends without it changed nothing its config holds, so
+ * the exit autosave writes nothing. Cleared at each run's start with dsd_input_processing_reset(); not by
+ * dsd_input_failure_clear(). */
+void dsd_input_processing_reset(void);
+void dsd_input_processing_note_started(void);
+int dsd_input_processing_started(void);
 #ifdef __cplusplus
 }
 #endif

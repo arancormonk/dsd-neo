@@ -30,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dsd-neo/core/safe_api.h"
+#include "dsd-neo/core/state_fwd.h"
 #include "dsd-neo/ui/menu_core.h"
 #include "menu_actions.h"
 #include "menu_env.h"
@@ -270,9 +271,10 @@ cb_config_load(void* v, const char* path) {
         ui_statusf("Config load canceled");
         return;
     }
-    /* The decoder says whether it loaded: "Config loaded from ..." or "Config not applied: ...". */
+    /* The decoder says whether it loaded: "Config loaded from ..." or "Config not applied: ...". One that did not read
+       holds the exit autosave (issue #1024); the path gives way to saying so. */
     if (dsd_app_config_load_submit(path) != 0) {
-        ui_statusf("Failed to load config from %s", path);
+        ui_statusf("Failed to load config (exit autosave held, see log): %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
     }
 }
 
@@ -303,10 +305,14 @@ chooser_done_config_profile(void* u, int sel) {
         const char* profile = pctx->names[sel];
         /* The decoder says whether it loaded: "Profile loaded: ..." or "Config not applied: ...". */
         if (dsd_app_config_load_profile_submit(pctx->path, profile) != 0) {
-            ui_statusf("Failed to load profile %s from %s", profile, pctx->path);
+            ui_statusf("Failed to load profile (exit autosave held, see log): %.*s from %.*s",
+                       UI_CONFIG_STATUS_NAME_MAX, profile, UI_CONFIG_STATUS_PATH_MAX, pctx->path);
         }
     }
 }
+
+_Static_assert(UI_CONFIG_PATH_PROMPT_CAP == sizeof(((dsd_state*)0)->config_autosave_path),
+               "a config path prompt holds what the autosave path holds");
 
 void
 cb_config_save_as(void* v, const char* path) {
@@ -323,10 +329,14 @@ cb_config_save_as(void* v, const char* path) {
         ui_statusf("Decoder settings are not available yet");
         return;
     }
-    if (dsd_app_config_save(path, c->opts, c->state, 1) == 0) {
-        ui_statusf("Config saved to %s", path);
+    const int saved = dsd_app_config_save(path, c->opts, c->state, 1);
+    if (saved == 0) {
+        ui_statusf("Config saved to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
+    } else if (saved > 0) {
+        /* Written, but the session's autosave does not name it: a held exit autosave stays held (issue #1024). */
+        ui_statusf("Config saved; autosave target not changed: %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
     } else {
-        ui_statusf("Failed to save config to %s", path);
+        ui_statusf("Failed to save config to %.*s", UI_CONFIG_STATUS_PATH_MAX, path);
     }
 }
 

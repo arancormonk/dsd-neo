@@ -118,6 +118,11 @@ typedef struct {
     int n;
 } PulseSelCtx;
 
+/* A config path prompt holds a whole config path, as long as the session's autosave keeps (issue #1024): a cut path
+   names another file. A status line names the outcome first and then the path, cut to UI_CONFIG_STATUS_PATH_MAX bytes,
+   and a profile name, cut to UI_CONFIG_STATUS_NAME_MAX: the menu's footer shows two rows, and a long name gives way. */
+enum { UI_CONFIG_PATH_PROMPT_CAP = 1024, UI_CONFIG_STATUS_PATH_MAX = 120, UI_CONFIG_STATUS_NAME_MAX = 64 };
+
 // Config profile selection context
 typedef struct {
     char path[1024];
