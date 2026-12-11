@@ -112,10 +112,17 @@ dsd_path_resolve_relative_to_file(const char* base_file_path, const char* reques
 }
 
 #if DSD_PLATFORM_WIN_NATIVE
+/* A failed attribute lookup's errno: ENOENT only for a name or folder that is not there, so a config that is there but
+   cannot be read now (access denied, a sharing violation) is never taken for a missing one. */
+static int
+path_windows_lookup_errno(DWORD err) {
+    return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? ENOENT : EACCES;
+}
+
 static int
 path_reject_windows_attributes(DWORD attrs) {
     if (attrs == INVALID_FILE_ATTRIBUTES) {
-        errno = ENOENT;
+        errno = path_windows_lookup_errno(GetLastError());
         return -1;
     }
     if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
@@ -199,7 +206,15 @@ dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size)
     if (dsd_path_expand_user(requested, resolved, sizeof resolved) != 0) {
         return NULL;
     }
+    return dsd_path_fopen_resolved_read_file(resolved, out, out_size);
+}
 
+FILE*
+dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
+    if (!resolved || resolved[0] == '\0') {
+        errno = EINVAL;
+        return NULL;
+    }
     int fd = path_open_read_fd(resolved);
     if (fd < 0) {
         return NULL;

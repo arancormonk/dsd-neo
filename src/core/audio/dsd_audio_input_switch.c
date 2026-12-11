@@ -37,7 +37,6 @@
 #include "dsd_audio_internal.h"
 
 enum {
-    SWITCH_RRC_SAMPLE_RATE = 48000, /* an M17 .rrc file is 48 kHz whatever the raw rate, as `-i` opens it */
     SWITCH_PORT_MAX = 65535,
 };
 
@@ -78,12 +77,6 @@ dsd_audio_path_input_kind(const char* path) {
         return DSD_AUDIO_INPUT_PCM_FILE;
     }
     return strncmp(extension, ".bin", 4) == 0 ? DSD_AUDIO_INPUT_SYMBOL_BIN : DSD_AUDIO_INPUT_SYMBOL_FLT;
-}
-
-static int
-switch_path_is_rrc(const char* path) {
-    const char* extension = strrchr(path, '.');
-    return extension != NULL && strncmp(extension, ".rrc", 4) == 0;
 }
 
 static int
@@ -172,12 +165,24 @@ switch_open_pcm_file(const char* path, int raw_rate_hz, int file_rate_hz, switch
     if (!switch_regular_file(path)) {
         return -1;
     }
-    const int rrc = switch_path_is_rrc(path);
-    const int requested_hz = rrc ? SWITCH_RRC_SAMPLE_RATE : file_rate_hz;
+    /* An M17 .rrc file is headerless audio whatever its first bytes, as `-i` reads it: never probed for a header. */
+    const int rrc = dsd_audio_path_is_rrc(path);
+    const int requested_hz = rrc ? DSD_AUDIO_RRC_SAMPLE_RATE_HZ : file_rate_hz;
     int active_hz = requested_hz;
     int container = 0;
-    if (dsd_audio_open_mono_file_input(path, requested_hz, &out->file, &out->file_info, &active_hz, &container) != 0) {
-        LOG_ERROR("Input switch: couldn't open %s: %s\n", path, sf_strerror(NULL));
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    const int rc = rrc ? dsd_audio_open_raw_file_input_ex(path, requested_hz, &out->file, &out->file_info, why)
+                       : dsd_audio_open_mono_file_input_ex(path, requested_hz, &out->file, &out->file_info, &active_hz,
+                                                           &container, why);
+    if (rc != 0) {
+        if (why != NULL && why->reason[0] != '\0') {
+            dsd_audio_log_file_refusal(why, "Input switch: ", "Input switch: ");
+        } else {
+            LOG_ERROR("Input switch: couldn't open %s: %s\n", path, why != NULL ? why->error : "out of memory");
+        }
+    }
+    free(why);
+    if (rc != 0) {
         return -1;
     }
     if (container && active_hz != raw_rate_hz) {
@@ -238,7 +243,7 @@ static int
 switch_open_pulse(dsd_opts* opts, const char* device, int device_given) {
     char configured[sizeof opts->pa_input_idx];
     if (device_given && strlen(device) >= sizeof configured) {
-        LOG_ERROR("Input switch: the Pulse device name is longer than %zu characters\n", sizeof configured - 1U);
+        LOG_ERROR("Input switch: the Pulse device name is longer than %zu bytes\n", sizeof configured - 1U);
         return -1;
     }
     DSD_MEMCPY(configured, opts->pa_input_idx, sizeof configured);
@@ -415,8 +420,14 @@ switch_copy_request_path(const dsd_audio_input_request* req, char* path, size_t 
     if (!req->path || (!file_kind && req->kind != DSD_AUDIO_INPUT_PULSE)) {
         return 0;
     }
+    /* A Pulse device name is held to the device limit, said as that limit before the path's (the name a switch
+       opens, never cut: switch_open_pulse()). */
+    if (req->kind == DSD_AUDIO_INPUT_PULSE && strlen(req->path) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Input switch: the Pulse device name is longer than %d bytes\n", DSD_AUDIO_DEVICE_NAME_MAX);
+        return -1;
+    }
     if (strlen(req->path) >= path_size) {
-        LOG_ERROR("Input switch: the path is longer than %zu characters\n", path_size - 1U);
+        LOG_ERROR("Input switch: the path is longer than %zu bytes\n", path_size - 1U);
         return -1;
     }
     if (file_kind && switch_path_reads_as_input_spec(req->path)) {
@@ -440,7 +451,7 @@ switch_copy_request_strings(const dsd_audio_input_request* req, char* path, size
     }
     if (req->host && req->host[0] != '\0') {
         if (strlen(req->host) >= host_size) {
-            LOG_ERROR("Input switch: the host name is longer than %zu characters\n", host_size - 1U);
+            LOG_ERROR("Input switch: the host name is longer than %zu bytes\n", host_size - 1U);
             return -1;
         }
         DSD_SNPRINTF(host, host_size, "%s", req->host);

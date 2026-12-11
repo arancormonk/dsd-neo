@@ -11,10 +11,11 @@
  */
 
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_schema.h>
+#include <dsd-neo/runtime/log.h>
 #include <errno.h>
-#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -2053,6 +2054,253 @@ test_rdio_credential_length_validation(void) {
     return rc;
 }
 
+/* Issue #947 B1: [input] pulse_source and [output] pulse_sink (and their aliases pulse_input, pulse_output) hold a
+ * device name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes, ':' and all, whole; the loader kept 255. One byte more is an
+ * error naming the limit, and the config does not load at all (DSD_USER_CONFIG_DEVICE_NAME_REFUSED), so nothing of it
+ * opens the default device, or a cut name, in place of the one named. */
+int
+test_pulse_source_length(void) {
+    int rc = 0;
+    for (const char* key : {"pulse_source", "pulse_input", "pulse_sink", "pulse_output"}) {
+        const bool out = strcmp(key, "pulse_sink") == 0 || strcmp(key, "pulse_output") == 0;
+        for (size_t len :
+             {(size_t)255U, (size_t)256U, (size_t)DSD_AUDIO_DEVICE_NAME_MAX, (size_t)DSD_AUDIO_DEVICE_NAME_MAX + 1U}) {
+            std::string value(len, 'r');
+            value.replace(0, 13, "Receiver:USB:");
+            const std::string ini =
+                std::string(out ? "[output]\nbackend = \"pulse\"\n" : "[input]\nsource = \"pulse\"\n") + key + " = \""
+                + value + "\"\n[recording]\nrdio_system_id = 154\n";
+            char path[DSD_TEST_PATH_MAX];
+            if (write_temp_config(ini.c_str(), path, sizeof path) != 0) {
+                return 1;
+            }
+            const bool fits = len <= DSD_AUDIO_DEVICE_NAME_MAX;
+            dsdcfg_diagnostics_t diags;
+            DSD_MEMSET(&diags, 0, sizeof(diags));
+            (void)dsd_user_config_validate(path, &diags);
+            bool ok = diags.count == (fits ? 0 : 1);
+            for (int i = 0; i < diags.count; i++) {
+                ok = ok && diags.items[i].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[i].key, key) == 0
+                     && strstr(diags.items[i].message, "511 bytes") != nullptr
+                     && strstr(diags.items[i].message, "not loaded") != nullptr;
+            }
+            static dsdneoUserConfig cfg;
+            DSD_MEMSET(&cfg, 0, sizeof cfg);
+            const int load_rc = dsd_user_config_load(path, &cfg);
+            ok = ok && load_rc == (fits ? 0 : DSD_USER_CONFIG_DEVICE_NAME_REFUSED);
+            ok = ok && strcmp(out ? cfg.pulse_output : cfg.pulse_input, fits ? value.c_str() : "") == 0;
+            /* Nothing of a refused file is kept: its other keys neither. */
+            ok = ok && cfg.rdio_system_id == (fits ? 154 : 0);
+            if (!ok) {
+                DSD_FPRINTF(stderr, "FAIL: %s of %zu bytes: %d diagnostic(s), load %d, loaded %zu bytes\n", key, len,
+                            diags.count, load_rc, strlen(out ? cfg.pulse_output : cfg.pulse_input));
+                rc = 1;
+            }
+            dsdcfg_diags_free(&diags);
+            (void)remove(path);
+        }
+    }
+    return rc;
+}
+
+/* Whether @p text holds the whole line @p line, read as the loader reads a line: up to an LF, a CR before it dropped. A
+   save writes in text mode, so its lines end in CRLF on Windows. */
+static bool
+has_logical_line(const std::string& text, const char* line) {
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        size_t len = end - start;
+        if (len > 0 && text[start + len - 1] == '\r') {
+            len--;
+        }
+        if (text.compare(start, len, line) == 0 && strlen(line) == len) {
+            return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+/* @p text with each line ending written as CRLF, as a text-mode save writes it on Windows: an LF a CR already precedes
+   (a Windows save read back) is left as it is, so the conversion is the same however often it runs. */
+static std::string
+with_crlf(const std::string& text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r')) {
+            out += '\r';
+        }
+        out += text[i];
+    }
+    return out;
+}
+
+/* The bytes of the file at @p path into @p text; 0, or 1 when it does not read. */
+static int
+read_file_text(const char* path, std::string* text) {
+    text->clear();
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (!fp) {
+        return 1;
+    }
+    char buf[4096];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof buf, fp)) > 0) {
+        text->append(buf, n);
+    }
+    fclose(fp);
+    return 0;
+}
+
+/* A save, over a file holding @p before, of a config naming @p source as pulse_source and @p sink as pulse_sink (NULL:
+   a pulse_sink of 512 bytes with no terminator in its field): the save's result in *@p save_rc, the file's text after
+   it in @p text, and the config loaded back from it into *@p back (and checked by --validate-config: its diagnostics in
+   *@p diag_count). 0, or 1 when a fixture step failed. */
+static int
+save_device_names(const char* before, const char* source, const char* sink, int* save_rc, std::string* text,
+                  dsdneoUserConfig* back, int* diag_count) {
+    static dsdneoUserConfig cfg;
+    dsd_user_config_init(&cfg);
+    cfg.has_input = 1;
+    cfg.input_source = DSDCFG_INPUT_PULSE;
+    DSD_SNPRINTF(cfg.pulse_input, sizeof cfg.pulse_input, "%s", source);
+    cfg.has_output = 1;
+    cfg.output_backend = DSDCFG_OUTPUT_PULSE;
+    if (sink) {
+        DSD_SNPRINTF(cfg.pulse_output, sizeof cfg.pulse_output, "%s", sink);
+    } else {
+        DSD_MEMSET(cfg.pulse_output, 'n', sizeof cfg.pulse_output);
+        DSD_MEMSET(&cfg.frontend_kind, 0, sizeof cfg.frontend_kind); /* a zero byte just past the field */
+    }
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(before, path, sizeof path) != 0) {
+        return 1;
+    }
+    *save_rc = dsd_user_config_save_atomic(path, &cfg);
+    DSD_MEMSET(back, 0, sizeof *back);
+    int rc = read_file_text(path, text);
+    if (*save_rc == 0) {
+        rc |= dsd_user_config_load(path, back) != 0;
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof(diags));
+        (void)dsd_user_config_validate(path, &diags);
+        *diag_count = diags.count;
+        dsdcfg_diags_free(&diags);
+    }
+    (void)remove(path);
+    return rc;
+}
+
+/* save_device_names() with @p name as both names. */
+static int
+save_device_name(const char* before, const char* name, int* save_rc, std::string* text, dsdneoUserConfig* back,
+                 int* diag_count) {
+    return save_device_names(before, name, name, save_rc, text, back, diag_count);
+}
+
+static char g_log_text[4096];
+
+static void
+capture_log(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)level;
+    (void)ctx;
+    const size_t used = strlen(g_log_text);
+    if (text && used < sizeof g_log_text - 1U) {
+        DSD_SNPRINTF(g_log_text + used, sizeof g_log_text - used, "%s", text);
+    }
+}
+
+/* Issue #947: pulse_source and pulse_sink hold a device name literally, as they always have, so a config saved before
+   keeps naming the same device (a %XX form read "Receiver%20USB" as "Receiver USB"). A save writes a name literally
+   when the real loader reads its line back unchanged, judged by what breaks the physical line or its parsing: a tab,
+   a CR, another control byte, ';' or '#' inside the quotes, a '"' with no comment character after it, '%', and spaces
+   at either end all survive, and so does a '#' the name's own quotes leave inside quotes on the written line
+   (`a"b"#c`). A name the loader would not read back (a line break; a '#' or ';' outside quotes on the written line,
+   which the loader cuts at) cannot be held: the save fails and leaves the file as it was, never writing a name that
+   reads back as another device, or a marker. Each field is checked on its own: an unholdable sink beside a good
+   source, and a sink with no terminator in its field (read no further), fail the save naming pulse_sink. */
+int
+test_pulse_names_survive_save_and_load(void) {
+    int rc = 0;
+    static const char* const literal[] = {"Receiver:USB", "50% ; mix",   "Receiver#2", "a\"b",       "%22 literal",
+                                          "  spaced  ",   "\"quoted\"",  "USB\tMic",   "cr\rinside", "bell\x01here",
+                                          "trailing\r",   "\fform feed", ":",          "a\"b\"#c"};
+    static dsdneoUserConfig back;
+    std::string text;
+    for (const char* name : literal) {
+        int save_rc = -1;
+        int diags = -1;
+        const int failed = save_device_name("", name, &save_rc, &text, &back, &diags);
+        /* The saved lines as whole lines, whatever their ending: a Windows save writes CRLF, checked here too. */
+        const std::string source_line = std::string("pulse_source = \"") + name + "\"";
+        const std::string sink_line = std::string("pulse_sink = \"") + name + "\"";
+        const bool written = has_logical_line(text, source_line.c_str()) && has_logical_line(text, sink_line.c_str())
+                             && has_logical_line(with_crlf(text), source_line.c_str())
+                             && has_logical_line(with_crlf(with_crlf(text)), sink_line.c_str());
+        if (failed || save_rc != 0 || !written || strcmp(back.pulse_input, name) != 0
+            || strcmp(back.pulse_output, name) != 0 || diags != 0) {
+            DSD_FPRINTF(stderr, "FAIL: device name [%s]: save %d, written %d, back [%s] / [%s], %d diag(s)\n", name,
+                        save_rc, written ? 1 : 0, back.pulse_input, back.pulse_output, diags);
+            rc = 1;
+        }
+    }
+    static const char before[] = "[input]\nsource = \"pulse\"\npulse_source = \"Kept\"\n";
+    static const char* const unholdable[] = {"Receiver\"#1", "a\";b", "line\nbreak", "crlf\r\nbreak"};
+    for (const char* name : unholdable) {
+        int save_rc = 0;
+        int diags = 0;
+        g_log_text[0] = '\0';
+        dsd_neo_log_set_tap(capture_log, NULL);
+        const int failed = save_device_name(before, name, &save_rc, &text, &back, &diags);
+        dsd_neo_log_set_tap(NULL, NULL);
+        if (failed || save_rc == 0 || text != before || strstr(g_log_text, "pulse_source") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: device name the loader would not read back: save %d, file %s (log: '%.200s')\n",
+                        save_rc, text == before ? "kept" : "changed", g_log_text);
+            rc = 1;
+        }
+    }
+    static const char* const sink_only[] = {"Receiver\"#1", "line\nbreak", nullptr};
+    for (const char* sink : sink_only) {
+        int save_rc = 0;
+        int diags = 0;
+        g_log_text[0] = '\0';
+        dsd_neo_log_set_tap(capture_log, NULL);
+        const int failed = save_device_names(before, "Good source", sink, &save_rc, &text, &back, &diags);
+        dsd_neo_log_set_tap(NULL, NULL);
+        if (failed || save_rc == 0 || text != before || strstr(g_log_text, "pulse_sink") == nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: sink %s beside a good source: save %d, file %s (log: '%.200s')\n",
+                        sink ? "the loader would not read back" : "with no terminator", save_rc,
+                        text == before ? "kept" : "changed", g_log_text);
+            rc = 1;
+        }
+    }
+    /* A config written before: its names load literally, '%' and all. */
+    const char* legacy = "[input]\nsource = \"pulse\"\npulse_source = \"Receiver%20USB\"\n"
+                         "[output]\nbackend = \"pulse\"\npulse_sink = \"Speaker%00Left\"\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(legacy, path, sizeof path) != 0) {
+        return 1;
+    }
+    DSD_MEMSET(&back, 0, sizeof back);
+    if (dsd_user_config_load(path, &back) != 0 || strcmp(back.pulse_input, "Receiver%20USB") != 0
+        || strcmp(back.pulse_output, "Speaker%00Left") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: a saved config's names: [%s] / [%s]\n", back.pulse_input, back.pulse_output);
+        rc = 1;
+    }
+    (void)remove(path);
+    /* The conversion the line checks use is the same however often it runs: a Windows save read back already ends its
+       lines in CRLF. */
+    if (with_crlf("a\nb\r\nc\n") != "a\r\nb\r\nc\r\n" || with_crlf(with_crlf("a\nb\n")) != with_crlf("a\nb\n")) {
+        DSD_FPRINTF(stderr, "FAIL: the CRLF conversion is not idempotent\n");
+        rc = 1;
+    }
+    return rc;
+}
+
 /* Issue #888: [recording] rdio_unknown_talkgroup (0..2147483647) is refused outside its range, as the analog talkgroup
  * is: an ERROR, never the schema walk's clamping warning. */
 int
@@ -2816,6 +3064,8 @@ main(void) {
     rc |= test_rdio_analog_validation();
     rc |= test_rdio_system_by_frequency_validation();
     rc |= test_rdio_credential_length_validation();
+    rc |= test_pulse_source_length();
+    rc |= test_pulse_names_survive_save_and_load();
     rc |= test_config_line_too_long_validation();
     rc |= test_config_line_invalid_validation();
     rc |= test_config_include_after_long_indent_validation();

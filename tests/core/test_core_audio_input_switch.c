@@ -22,7 +22,9 @@
 #include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/input_failure.h>
+#include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
+#include <errno.h>
 #include <sndfile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -155,6 +157,17 @@ write_wav(const char* path, int rate_hz, int samples) {
     const int ok = samples <= 64 && sf_write_short(f, buf, samples) == samples;
     sf_close(f);
     return ok ? 0 : 1;
+}
+
+/* A WAV for libsndfile to write at @p path, described by @p info: the file created private, then opened by its name (a
+   descriptor handed to libsndfile is the CRT's on Windows, which its Win32 backend does not release). NULL on failure. */
+static SNDFILE*
+create_private_wav(const char* path, SF_INFO* info) {
+    FILE* created = dsd_fopen_private(path, "wb");
+    if (!created || fclose(created) != 0) {
+        return NULL;
+    }
+    return sf_open(path, SFM_WRITE, info);
 }
 
 static int
@@ -296,10 +309,129 @@ test_failed_open_changes_nothing(void) {
     return rc;
 }
 
+/* The error records logged since the last reset, each as written (a refusal logs one record a line). */
+static char g_error_lines[4][1024];
+static int g_error_count;
+
+static void
+note_error_line(dsd_neo_log_level_t level, const char* text, void* ctx) {
+    (void)ctx;
+    if (level == LOG_LEVEL_ERROR && text && g_error_count < 4) {
+        DSD_SNPRINTF(g_error_lines[g_error_count], sizeof g_error_lines[0], "%s", text);
+        g_error_count++;
+    }
+}
+
+/* Issue #947 B2: a switch to a stereo WAV is refused with the reason, and the input that runs stays: the switch said
+   only "couldn't open". The replay suggestions follow what the replay's reader takes (CORE_AUDIO_INPUT_RATE has every
+   case); none in a build without radio support. */
+static int
+test_a_stereo_wav_is_refused_with_the_reason(void) {
+    int rc = 0;
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.samplerate = 48000;
+    info.channels = 2;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+    SNDFILE* f = create_private_wav("st.wav", &info);
+    static short frames[2 * 960];
+    rc |= expect_true("stereo wav written", f != NULL && sf_writef_short(f, frames, 960) == 960);
+    if (f) {
+        sf_close(f);
+    }
+    SNDFILE* const file = g_opts.audio_in_file;
+    g_error_count = 0;
+    rc |= expect_int_eq("a stereo wav is refused", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "st.wav"),
+                        DSD_AUDIO_INPUT_KEPT);
+    rc |= expect_true("the file stays for a stereo wav", g_opts.audio_in_file == file);
+    static const char* const want[] = {
+        "Input switch: WAV 'st.wav' has 2 channels: -i reads one-channel audio.\n",
+#ifdef USE_RADIO
+        "Input switch: As I/Q: --iq-replay FILE\n",
+        "Input switch: As a receiver's IF: --iq-replay FILE --iq-replay-if\n",
+#endif
+    };
+    const int n = (int)(sizeof want / sizeof want[0]);
+    rc |= expect_int_eq("one record a line", g_error_count, n);
+    for (int i = 0; i < n && i < g_error_count; i++) {
+        rc |= expect_str_eq("the switch says why", g_error_lines[i], want[i]);
+    }
+    (void)remove("st.wav");
+    return rc;
+}
+
+/* Issue #947: a switch to a regular file that cannot be read says the system's reason: the checked open fails before
+   libsndfile is called, and the switch printed libsndfile's last error ("No Error.", or an earlier file's). Skipped
+   where the file reads anyway (run as root), and on native Windows, where clearing the mode bits sets the read-only
+   attribute and denies no read (the live config load's test skips it the same way). */
+static int
+test_an_unreadable_file_says_why(void) {
+#if DSD_PLATFORM_WIN_NATIVE
+    return 0;
+#else
+    int rc = write_wav("locked.wav", 48000, 32);
+    rc |= expect_int_eq("locked fixture", chmod("locked.wav", 0), 0);
+    FILE* probe = dsd_fopen_existing_regular_file("locked.wav", "rb");
+    if (probe) {
+        fclose(probe);
+        DSD_FPRINTF(stderr, "SKIP: an unreadable file reads here\n");
+    } else if (rc == 0) {
+        SNDFILE* const file = g_opts.audio_in_file;
+        g_error_count = 0;
+        rc |= expect_int_eq("an unreadable file is refused",
+                            switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "locked.wav"), DSD_AUDIO_INPUT_KEPT);
+        rc |= expect_true("the file stays for an unreadable one", g_opts.audio_in_file == file);
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want, "Input switch: couldn't open locked.wav: %s\n", strerror(EACCES));
+        rc |= expect_int_eq("one record", g_error_count, 1);
+        rc |= expect_str_eq("the switch says the system's reason", g_error_lines[0], want);
+    }
+    (void)chmod("locked.wav", 0600);
+    (void)remove("locked.wav");
+    return rc;
+#endif
+}
+
+/* Issue #947: an M17 .rrc file is headerless audio whatever its first bytes, as `-i` reads it: a switch to one that
+   starts with a stereo WAV header opens it raw at 48 kHz, the header read as samples. The switch probed it, refusing a
+   stereo header and taking a mono one's rate, so a switch and a restart read the same file two ways. */
+static int
+test_an_rrc_file_is_never_probed(void) {
+    int rc = 0;
+    SF_INFO info;
+    DSD_MEMSET(&info, 0, sizeof info);
+    info.samplerate = 24000;
+    info.channels = 2;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+    SNDFILE* f = create_private_wav("hdr.rrc", &info);
+    static short frames[2 * 64];
+    rc |= expect_true("header-shaped rrc written", f != NULL && sf_writef_short(f, frames, 64) == 64);
+    if (f) {
+        sf_close(f);
+    }
+    closeAudioInDevice(&g_opts);
+    session_init(&g_opts, &g_state);
+    rc |= expect_int_eq("a header-shaped rrc opens", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "hdr.rrc"),
+                        DSD_AUDIO_INPUT_SWITCHED);
+    rc |= expect_int_eq("at the rrc's 48 kHz", g_opts.wav_sample_rate, 48000);
+    short first = 0;
+    rc |= expect_true("read raw", g_opts.audio_in_file != NULL && sf_read_short(g_opts.audio_in_file, &first, 1) == 1);
+    rc |= expect_int_eq("its header read as a sample", (unsigned short)first, (unsigned)('R' | ('I' << 8)));
+    closeAudioInDevice(&g_opts);
+    (void)remove("hdr.rrc");
+    return rc;
+}
+
 /* A header's rate holds for its file only: the next PCM input opens at the raw rate again. */
 static int
 test_leaving_a_header_rate_returns_to_the_raw_rate(void) {
     int rc = 0;
+    closeAudioInDevice(&g_opts);
+    session_init(&g_opts, &g_state);
+    rc |= expect_int_eq("a 96 kHz wav", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "b.wav"),
+                        DSD_AUDIO_INPUT_SWITCHED);
+    rc |= expect_int_eq("its header's rate runs", g_opts.wav_sample_rate, 96000);
+    rc |= expect_int_eq("the raw rate kept aside", g_opts.wav_header_replaced_rate, 48000);
     rc |= expect_int_eq("to a headerless file", switch_to(&g_opts, &g_state, DSD_AUDIO_INPUT_PCM_FILE, "c.pcm"),
                         DSD_AUDIO_INPUT_SWITCHED);
     rc |= expect_int_eq("raw rate again", g_opts.wav_sample_rate, 48000);
@@ -627,6 +759,7 @@ main(void) {
         DSD_FPRINTF(stderr, "FAIL: dsd_socket_init\n");
         return 1;
     }
+    dsd_neo_log_set_tap(note_error_line, NULL);
     dsd_test_temp_cwd cwd;
     if (dsd_test_temp_cwd_enter(&cwd, "dsdneo_input_switch") != 0) {
         DSD_FPRINTF(stderr, "FAIL: temp working directory\n");
@@ -643,6 +776,9 @@ main(void) {
 
     rc |= test_wav_switch_replaces_the_file_and_rescales_timing();
     rc |= test_failed_open_changes_nothing();
+    rc |= test_a_stereo_wav_is_refused_with_the_reason();
+    rc |= test_an_unreadable_file_says_why();
+    rc |= test_an_rrc_file_is_never_probed();
     rc |= test_leaving_a_header_rate_returns_to_the_raw_rate();
     rc |= test_a_staged_file_rate_outlives_a_wav_header();
     rc |= test_symbol_inputs();

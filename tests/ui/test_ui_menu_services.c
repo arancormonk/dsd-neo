@@ -212,16 +212,18 @@ dsd_mkdir(const char* path, int mode) {
     return -1;
 }
 
-void
-parse_audio_output_string(dsd_opts* opts, char* input) {
+int
+parse_audio_output_string(dsd_opts* opts, const char* input) {
     (void)opts;
     (void)input;
+    return 0;
 }
 
-void
-parse_audio_input_string(dsd_opts* opts, char* input) {
+int
+parse_audio_input_string(dsd_opts* opts, const char* input) {
     (void)opts;
     (void)input;
+    return 0;
 }
 
 /* A per-call slot file that opens: svc_enable_per_call_wav() keeps what it opens only when both slots open. */

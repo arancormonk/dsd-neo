@@ -286,8 +286,8 @@ init_opts_decoder_and_input_defaults(dsd_opts* opts) {
     opts->pulse_raw_out_channels = 1;
     opts->pulse_digi_in_channels = 1;  //2
     opts->pulse_digi_out_channels = 2; //new default for AUTO
-    DSD_MEMSET(opts->pa_input_idx, 0, 100 * sizeof(char));
-    DSD_MEMSET(opts->pa_output_idx, 0, 100 * sizeof(char));
+    DSD_MEMSET(opts->pa_input_idx, 0, sizeof opts->pa_input_idx);
+    DSD_MEMSET(opts->pa_output_idx, 0, sizeof opts->pa_output_idx);
 
     opts->wav_sample_rate = 48000; //default value (DSDPlus uses 96000 on raw signal wav files)
     opts->staged_file_sample_rate = 0;

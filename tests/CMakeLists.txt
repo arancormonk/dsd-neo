@@ -9512,7 +9512,14 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     target_link_options(
         dsd-neo_test_core_audio_open_input
         PRIVATE
+            "LINKER:--wrap=sf_open"
+            "LINKER:--wrap=dsd_fopen_existing_regular_file"
+            "LINKER:--wrap=dsd_fseek64"
+            "LINKER:--wrap=dsd_path_type_nofollow"
+            "LINKER:--wrap=dsd_stat_path"
+            "LINKER:--wrap=dsd_dup"
             "LINKER:--wrap=dsd_audio_open_input"
+            "LINKER:--wrap=dsd_audio_open_output"
             "LINKER:--wrap=dsd_audio_close"
     )
     add_test(
@@ -11730,6 +11737,7 @@ if(_dsd_config_user_wrap AND DSD_TEST_HAVE_GLIBC)
         dsd-neo_test_runtime_config_user
         PRIVATE
             "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_user_read_file>"
+            "$<${_dsd_config_user_wrap}:LINKER:--wrap=dsd_path_fopen_resolved_read_file>"
     )
     target_compile_definitions(
         dsd-neo_test_runtime_config_user

@@ -24,14 +24,22 @@ extern "C" {
 /* Opaque audio stream handle */
 typedef struct dsd_audio_stream dsd_audio_stream;
 
+/** Longest device name, in bytes, an input or output can be opened by (`-i pulse:NAME`, a config's `pulse_source`, the
+ * input switch, the API's `pulse_in_set`): a longer name is refused, never cut to another device's. */
+#define DSD_AUDIO_DEVICE_NAME_MAX 511
+
 /* Audio device information */
 typedef struct dsd_audio_device {
     int index;
-    char name[512];
+    /* The name the device is opened by. Empty when name_too_long: never cut to fit. */
+    char name[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     char description[256];
     int is_input;
     int is_output;
     int initialized;
+    /* 1 when the backend's name for the device is longer than DSD_AUDIO_DEVICE_NAME_MAX bytes: it cannot be opened by
+       name, so a chooser lists it as not selectable. */
+    int name_too_long;
 } dsd_audio_device;
 
 /* Audio stream parameters */
@@ -70,7 +78,8 @@ void dsd_audio_cleanup(void);
  * @param inputs    Array to receive input devices (may be NULL).
  * @param outputs   Array to receive output devices (may be NULL).
  * @param max_count Maximum devices per array (typically 16).
- * @return 0 on success, non-zero on failure.
+ * @return 0 on success, non-zero on failure. On success every entry after the devices found is zeroed
+ *         (`initialized` = 0), so a caller reads up to the first entry not initialized.
  */
 int dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count);
 

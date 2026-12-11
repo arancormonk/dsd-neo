@@ -536,6 +536,22 @@ dsd_audio_cleanup(void) {
     }
 }
 
+/* A device's index and name as PortAudio lists them (the name is its description too). A name longer than the longest
+   one a stream can be opened by (DSD_AUDIO_DEVICE_NAME_MAX) is not copied, cut, as another device's name: the device is
+   marked name_too_long, with an empty name. */
+static void
+portaudio_enum_fill_device(dsd_audio_device* dev, int index, const char* name) {
+    dev->index = index;
+    dev->name[0] = '\0';
+    dev->name_too_long = 0;
+    if (name != NULL && strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        dev->name_too_long = 1;
+    } else if (name != NULL) {
+        DSD_SNPRINTF(dev->name, sizeof(dev->name), "%s", name);
+    }
+    DSD_SNPRINTF(dev->description, sizeof(dev->description), "%s", name != NULL ? name : "");
+}
+
 int
 dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs, int max_count) {
     if (!s_initialized) {
@@ -569,11 +585,7 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
         /* Add to input list */
         if (info->maxInputChannels > 0 && inputs && in_idx < max_count) {
             dsd_audio_device* dev = &inputs[in_idx];
-            dev->index = i;
-            DSD_STRNCPY(dev->name, info->name, sizeof(dev->name) - 1);
-            dev->name[sizeof(dev->name) - 1] = '\0';
-            DSD_STRNCPY(dev->description, info->name, sizeof(dev->description) - 1);
-            dev->description[sizeof(dev->description) - 1] = '\0';
+            portaudio_enum_fill_device(dev, i, info->name);
             dev->is_input = 1;
             dev->is_output = 0;
             dev->initialized = 1;
@@ -583,11 +595,7 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
         /* Add to output list */
         if (info->maxOutputChannels > 0 && outputs && out_idx < max_count) {
             dsd_audio_device* dev = &outputs[out_idx];
-            dev->index = i;
-            DSD_STRNCPY(dev->name, info->name, sizeof(dev->name) - 1);
-            dev->name[sizeof(dev->name) - 1] = '\0';
-            DSD_STRNCPY(dev->description, info->name, sizeof(dev->description) - 1);
-            dev->description[sizeof(dev->description) - 1] = '\0';
+            portaudio_enum_fill_device(dev, i, info->name);
             dev->is_input = 0;
             dev->is_output = 1;
             dev->initialized = 1;
@@ -596,6 +604,16 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     }
 
     return 0;
+}
+
+/* The name -O prints for a device: its own, unless it is longer than any input or output can be opened by, which is
+   then marked as such (dsd_audio_device::name_too_long), as the PulseAudio listing marks it. */
+static const char*
+portaudio_listed_name(const char* name) {
+    if (name == NULL) {
+        return "";
+    }
+    return strlen(name) > DSD_AUDIO_DEVICE_NAME_MAX ? "(longer than 511 bytes: cannot be opened by name)" : name;
 }
 
 int
@@ -628,7 +646,7 @@ dsd_audio_list_devices(void) {
 
         out_count++;
         printf("=======[ Output Device #%d ]=======%s\n", out_count, (i == default_out) ? " [DEFAULT]" : "");
-        printf("Name: %s\n", info->name);
+        printf("Name: %s\n", portaudio_listed_name(info->name));
         printf("Index: %d\n", i);
         printf("Max Channels: %d\n", info->maxOutputChannels);
         printf("Default Sample Rate: %.0f Hz\n", info->defaultSampleRate);
@@ -650,7 +668,7 @@ dsd_audio_list_devices(void) {
 
         in_count++;
         printf("=======[ Input Device #%d ]=======%s\n", in_count, (i == default_in) ? " [DEFAULT]" : "");
-        printf("Name: %s\n", info->name);
+        printf("Name: %s\n", portaudio_listed_name(info->name));
         printf("Index: %d\n", i);
         printf("Max Channels: %d\n", info->maxInputChannels);
         printf("Default Sample Rate: %.0f Hz\n", info->defaultSampleRate);

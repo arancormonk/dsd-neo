@@ -16,6 +16,7 @@
 
 #include <ctype.h>
 #include <dsd-neo/platform/env.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/config.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -247,6 +248,29 @@ try_expand_env(const char** src, char** dst, const char* dst_end) {
 
     *src = braced ? (var_end + 1) : var_end;
     return 1;
+}
+
+int
+dsd_config_path_names_variable(const char* input, const char* prefix) {
+    if (!input || !prefix) {
+        return 0;
+    }
+    const size_t prefix_len = strlen(prefix);
+    const char* src = input;
+    while (*src != '\0') {
+        const char* var_start = NULL;
+        const char* var_end = NULL;
+        int braced = 0;
+        if (*src != '$' || parse_env_reference(src, &var_start, &var_end, &braced) <= 0) {
+            src++; /* read as itself, as try_expand_env() copies it */
+            continue;
+        }
+        if ((size_t)(var_end - var_start) >= prefix_len && dsd_strncasecmp(var_start, prefix, prefix_len) == 0) {
+            return 1;
+        }
+        src = braced ? (var_end + 1) : var_end;
+    }
+    return 0;
 }
 
 int

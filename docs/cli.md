@@ -76,11 +76,44 @@ for a serial that is a plain number), and asks again, saying what to enter, when
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
-- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values)
+- PulseAudio by name/index: `-i pulse:<index|name>` (use `-O` to discover values). Everything after `pulse:` is the
+  name, `:` included (`-i pulse:Receiver:USB` opens `Receiver:USB`). A name may be up to 511 bytes; a longer one is
+  refused, here, in a config's `pulse_source`, in the input switch and in the API's `pulse_in_set`, never cut to
+  another device's. A device whose own name is longer is listed by `-O` and the terminal's device chooser as one that
+  cannot be opened by name.
 - WAV file: `-i file.wav` (48 kHz mono). For other rates (e.g., DSDPlus 96 kHz): add `-s 96000`.
+  `-i` reads one-channel audio: a WAV with more channels is refused, naming its channel count
+  (`WAV 'file.wav' has 2 channels: -i reads one-channel audio.`), at startup, in the input switch and in a live config
+  load. When `--iq-replay` with that file (no mode given, so the default 48 kHz rate plan) would replay it as I/Q, a
+  second line says `As I/Q: --iq-replay FILE`, and when `--iq-replay ... --iq-replay-if` would replay it as a
+  receiver's IF too (wider than 8 bits, at a rate that carries the 12 kHz IF), a third says
+  `As a receiver's IF: --iq-replay FILE --iq-replay-if`. `FILE` stands for the file the first line names, on every
+  platform: no quoting of a path holds for every shell, so the path is given as you would type it. Each line is a log
+  record of its own. A mu-law, big-endian (RIFX), three-channel or otherwise unreplayable file (a 4 kHz one, a
+  100 MHz one only TETRA's 72 kHz plan runs, an encoding libsndfile does not read), a file named `.json` (which the
+  replay reads as a sidecar), a path too long for `--iq-replay`, or any file in a build without radio support, gets
+  the first line only. Limit: the replay check reads the path as it is when the refusal is made, so a file put in its
+  place between the open and the check is the one the suggestions describe. The channel count is libsndfile's, or,
+  for a WAV it does not read, the fmt chunk's (found past an odd-sized chunk whether its writer padded it or not, and
+  after the data chunk, as the replay finds it).
+  A file is a WAV when its first bytes are a RIFF, RIFX, RF64 or BW64 header, whatever its name (`capture.bw64`, or
+  `capture` with no extension, included); it is never read as headerless audio. The file is opened once, as a regular
+  file (on Windows libsndfile then opens it again by its name): a symbolic link is refused (`'link.wav' is a symbolic
+  link: audio input opens regular files only; give the file it links to.`). Where libsndfile does not read BW64 (as the libsndfile 1.2 builds
+  here do not):
+  - a one-channel BW64 file is refused, naming the container
+    (`WAV 'file.wav' is a BW64 file, which this build's libsndfile cannot read.`);
+  - a BW64 file of more channels gets the multi-channel message above, with the replay suggestions where the replay
+    reads it (I/Q and IF replay read BW64).
+  Where libsndfile reads BW64, a one-channel BW64 file opens as any other WAV.
   Persisted discriminator captures that were historically saved as headerless PCM16LE with a `.wav` suffix remain
   replayable at the configured rate. Remove that mislabeled-file fallback after those captures are migrated or their
-  support window ends; explicitly raw stream and file inputs remain supported independently.
+  support window ends; explicitly raw stream and file inputs remain supported independently: a pipe or character
+  device named directly with no extension (never through a link), or stdin, opens headless, and an explicitly
+  selected symbol format (`.bin`, `.raw`, `.sym`) or `.rrc` file (headerless, at 48 kHz) is read as that format, not
+  probed, at startup, by the input switch and by a live config load alike. The format is read as it always has been,
+  from the last `.` of the whole path and the three characters after it, a folder's included (`caps.bin/plain` and
+  `x.binary` read as `.bin`), as the replay browsers class files. A name that is not there is an error.
 - OP25/FME capture BIN: `-i file.bin`.
 - Symbol files: `-i capture.bin` replays a `-c` symbol capture with the soft metrics it recorded; `-i file.raw` or
   `.sym` reads a float symbol file, one native-order 32-bit float per symbol at the nominal levels (outer ±3, inner
@@ -212,7 +245,9 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
 
 ## Outputs (`-o`)
 
-- PulseAudio: `-o pulse` or a specific sink like `-o pulse:alsa_output.pci-0000_0d_00.3.analog-stereo`
+- PulseAudio: `-o pulse` or a specific sink like `-o pulse:alsa_output.pci-0000_0d_00.3.analog-stereo`. As for
+  `-i`, everything after `pulse:` is the sink's name, `:` included, up to 511 bytes; a longer one is refused, here, in
+  a config's `pulse_sink`, in the Pulse output command and in the API's `pulse_out_set`, never cut to another sink's.
 - Null (no audio): `-o null`
 - UDP audio out (raw PCM): `-o udp[:host:port]` (default 127.0.0.1:23456). See `docs/network-audio.md`.
 - M17 UDP/IP frame out: `-o m17udp[:host:port]` (default 127.0.0.1:17000)

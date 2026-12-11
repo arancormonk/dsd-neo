@@ -2136,6 +2136,11 @@ struct dsd_state {
     // User config autosave state (set by frontend when config is active)
     int config_autosave_enabled;
     char config_autosave_path[1024];
+    /* Autosave off for the rest of the session (issue #947): a config load or apply changed the session but did not
+       apply in full (its input, output, recording or radio input failed), so the session runs a mix no file holds.
+       Set on the decoder thread with config_autosave_enabled cleared; nothing clears it, so neither a later load that
+       applies in full nor a save that adopts the autosave turns autosave back on. */
+    int config_autosave_off_session;
     int numtdulc;
     int firstframe;
     char slot0light[8];

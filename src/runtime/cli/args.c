@@ -1370,7 +1370,7 @@ cli_set_iqreplay_audio_dev(dsd_opts* opts, const char* path) {
         return -1;
     }
     size_t path_len = strlen(path);
-    if (path_len + strlen("iqreplay:") + 1 > sizeof(opts->audio_in_dev)) {
+    if (!dsd_opts_iqreplay_path_fits(path_len)) {
         return -1;
     }
     DSD_MEMCPY(opts->audio_in_dev, "iqreplay:", strlen("iqreplay:"));
@@ -1435,6 +1435,18 @@ cli_value_fits(const char* option_name, const char* noun, const char* value, siz
         return 1;
     }
     LOG_ERROR("%s %s is too long\n", option_name, noun);
+    cli_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
+/* A `pulse:NAME` spec for @p option_name (-i, -o) whose NAME (everything after `pulse:`) is longer than the longest name
+   a device is opened by is refused here, naming the limit, rather than as an over-long value or at startup. */
+static int
+cli_device_spec_fits(const char* option_name, const char* value, int* out_exit_rc) {
+    if (dsd_strncasecmp(value, "pulse:", 6) != 0 || strlen(value + 6) <= DSD_AUDIO_DEVICE_NAME_MAX) {
+        return 1;
+    }
+    LOG_ERROR("%s: the device name after pulse: is longer than %d bytes\n", option_name, DSD_AUDIO_DEVICE_NAME_MAX);
     cli_set_exit_rc(out_exit_rc, 1);
     return 0;
 }
@@ -3875,7 +3887,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             LOG_INFO("NOTICE: %s", KNRM);                                                                              \
             break;                                                                                                     \
         case 'i':                                                                                                      \
-            if (!cli_value_fits("-i", "value", optarg, sizeof opts->audio_in_dev, out_exit_rc)) {                      \
+            if (!cli_device_spec_fits("-i", optarg, out_exit_rc)                                                       \
+                || !cli_value_fits("-i", "value", optarg, sizeof opts->audio_in_dev, out_exit_rc)) {                   \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             if (strcmp(opts->audio_in_dev, optarg) != 0) {                                                             \
@@ -3910,7 +3923,8 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             }                                                                                                          \
             break;                                                                                                     \
         case 'o':                                                                                                      \
-            if (!cli_value_fits("-o", "value", optarg, sizeof opts->audio_out_dev, out_exit_rc)) {                     \
+            if (!cli_device_spec_fits("-o", optarg, out_exit_rc)                                                       \
+                || !cli_value_fits("-o", "value", optarg, sizeof opts->audio_out_dev, out_exit_rc)) {                  \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             DSD_STRNCPY(opts->audio_out_dev, optarg, 1023);                                                            \

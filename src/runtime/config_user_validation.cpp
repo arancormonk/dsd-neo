@@ -313,6 +313,38 @@ validate_rtl_serial_entry(const dsdcfg_schema_entry_t* entry, const char* val, d
     return 1;
 }
 
+/* [input] pulse_source and [output] pulse_sink (and their aliases pulse_input, pulse_output) name a device whole,
+   literally: a name longer than the field refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED), never cut to
+   another device's. */
+static int
+is_pulse_device_key(const dsdcfg_schema_entry_t* entry) {
+    if (strcmp(entry->section, "input") == 0) {
+        return strcmp(entry->key, "pulse_source") == 0 || strcmp(entry->key, "pulse_input") == 0;
+    }
+    if (strcmp(entry->section, "output") == 0) {
+        return strcmp(entry->key, "pulse_sink") == 0 || strcmp(entry->key, "pulse_output") == 0;
+    }
+    return 0;
+}
+
+static_assert(sizeof(dsdneoUserConfig::pulse_input) == sizeof(dsdneoUserConfig::pulse_output),
+              "the input and output device names share one limit");
+
+static int
+validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                            int line_num, const char* diag_section, const char* diag_key) {
+    if (!is_pulse_device_key(entry)) {
+        return 0;
+    }
+    if (strlen(val) >= sizeof(dsdneoUserConfig::pulse_input)) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Device name is longer than %zu bytes; the config is not loaded",
+                     sizeof(dsdneoUserConfig::pulse_input) - 1U);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    }
+    return 1;
+}
+
 /* A path the loader cannot expand, or whose expansion does not fit its key (user_config_path_capacity()), is refused
    by the loader (it keeps the previous value), never cut short. */
 static int
@@ -370,6 +402,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_trunk_scan_lists_off_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }
 
@@ -1187,8 +1220,9 @@ set_new_diagnostic_sources(dsdcfg_diagnostics_t* diags, int first_index, const c
 static int
 validate_included_config_path(const char* path, int directive_line, int depth, const char** include_stack,
                               int include_stack_size, dsdcfg_diagnostics_t* diags) {
+    /* @p path is resolved already (dsd_path_resolve_relative_to_file()): opened as named, as the loader opens it. */
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         char msg[256];
         DSD_SNPRINTF(msg, sizeof msg, "Cannot open included config '%s': %s", path, strerror(errno));
@@ -1347,9 +1381,10 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
         if (invalid) {
             /* Never quoted, nor any part of it read as a key: it can be a credential (issue #931). Reported against
                the file it is in, an included one too. */
-            char msg[128];
+            char msg[192];
             DSD_SNPRINTF(msg, sizeof msg,
-                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole",
+                         "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
+                         "pulse_source or pulse_sink line fails the whole load)",
                          sizeof line - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);

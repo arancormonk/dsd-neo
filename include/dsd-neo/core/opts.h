@@ -533,8 +533,11 @@ struct dsd_opts {
     dsd_real_if_settings real_if;
 
     // Strings and paths (large trailing arrays)
-    char pa_input_idx[100];
-    char pa_output_idx[100];
+    /* The Pulse/PortAudio input device by name ("" is the default), whole: one longer than DSD_AUDIO_DEVICE_NAME_MAX is
+       refused where it is given, never cut. */
+    char pa_input_idx[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    /* The output device by name, held to the same limit. */
+    char pa_output_idx[DSD_AUDIO_DEVICE_NAME_MAX + 1];
     char wav_out_dir[512];
     char rdio_api_key[256];
     char rr_username[128]; // RadioReference account; mirrored from config, never the password
@@ -942,6 +945,12 @@ dsd_opts_audio_in_dev_is_soapy_spec(const char* dev) {
 static inline int
 dsd_opts_audio_in_dev_is_iqreplay_spec(const char* dev) {
     return dsd_opts_audio_dev_is_exact_or_prefixed(dev, "iqreplay", "iqreplay:");
+}
+
+/** Whether `--iq-replay` takes a path of @p path_len bytes: its `iqreplay:<path>` spec fits dsd_opts::audio_in_dev. */
+static inline int
+dsd_opts_iqreplay_path_fits(size_t path_len) {
+    return path_len < sizeof(((dsd_opts*)0)->audio_in_dev) - sizeof "iqreplay:" + 1U;
 }
 
 /** Whether @p dev names a raw I/Q stream dsd-neo receives over TCP (`iqtcp:HOST:PORT:RATE:FORMAT[:FREQ]`). */

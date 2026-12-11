@@ -76,6 +76,17 @@ int dsd_path_resolve_user_read_file(const char* requested, char* out, size_t out
  */
 FILE* dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
 
+/**
+ * @brief Open an existing regular file at a path already expanded, as dsd_path_fopen_user_read_file() opens it,
+ * expanding nothing: `~` and `$NAME` in @p resolved are part of the name.
+ *
+ * @param resolved  Path as expanded once (dsd_path_expand_user()).
+ * @param out       Output buffer for the path opened (@p resolved).
+ * @param out_size  Output buffer size.
+ * @return Read stream, or NULL on error with errno set (ENOENT or ENOTDIR when the file is not there).
+ */
+FILE* dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+
 #ifdef __cplusplus
 }
 #endif

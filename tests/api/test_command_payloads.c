@@ -406,16 +406,25 @@ test_strings(void) {
     refused("{\"cmd\":\"udp_out_cfg\",\"params\":{\"host\":\"a\",\"port\":0}}");
     refused("{\"cmd\":\"udp_out_cfg\",\"params\":{\"host\":\"a\",\"port\":65536}}");
 
-    /* Each string command's limit is its handler's field: M17 user data holds 49 bytes, a Pulse name 99. */
+    /* Each string command's limit is its handler's field: M17 user data holds 49 bytes, a Pulse name 511 (issue
+       #947: it was 99). */
     assert(ok("{\"cmd\":\"m17_user_data_set\",\"params\":{\"value\":"
               "\"0123456789012345678901234567890123456789012345678\"}}"));
     assert(g_last_id == DSD_APP_CMD_M17_USER_DATA_SET && g_last_n == 50U);
     refused("{\"cmd\":\"m17_user_data_set\",\"params\":{\"value\":"
             "\"01234567890123456789012345678901234567890123456789\"}}");
-    char* pulse = repeat_char('n', 100U);
-    DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"pulse_out_set\",\"params\":{\"value\":\"%s\"}}", pulse);
-    refused(request);
-    free(pulse);
+    for (int out = 0; out < 2; out++) {
+        const char* cmd = out ? "pulse_out_set" : "pulse_in_set";
+        char* fits = repeat_char('n', 511U);
+        DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"%s\",\"params\":{\"value\":\"%s\"}}", cmd, fits);
+        assert(ok(request));
+        assert(g_last_id == (out ? DSD_APP_CMD_PULSE_OUT_SET : DSD_APP_CMD_PULSE_IN_SET) && g_last_n == 512U);
+        free(fits);
+        char* too_long = repeat_char('n', 512U);
+        DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"%s\",\"params\":{\"value\":\"%s\"}}", cmd, too_long);
+        refused(request);
+        free(too_long);
+    }
     char* wav = repeat_char('w', 2047U);
     DSD_SNPRINTF(request, sizeof request, "{\"cmd\":\"input_wav_set\",\"params\":{\"value\":\"%s\"}}", wav);
     assert(ok(request));

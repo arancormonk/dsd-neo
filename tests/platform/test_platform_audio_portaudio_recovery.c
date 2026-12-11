@@ -52,7 +52,9 @@ typedef struct {
     int open;
 } fake_pa_stream;
 
-static PaDeviceInfo g_device = {2, "fake output", 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0};
+/* The devices PortAudio lists: an output at index 0, and those a case adds after it. */
+static PaDeviceInfo g_devices[4] = {{2, "fake output", 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0}};
+static int g_device_count = 1;
 
 static atomic_int g_in_lifecycle; /* threads inside an open/start/stop/abort/close right now */
 static atomic_int g_lifecycle_overlap;
@@ -155,7 +157,7 @@ Pa_GetVersionText(void) {
 
 PaDeviceIndex
 Pa_GetDeviceCount(void) {
-    return 1;
+    return g_device_count;
 }
 
 PaDeviceIndex
@@ -202,7 +204,7 @@ Pa_GetDefaultInputDevice(void) {
 
 const PaDeviceInfo*
 Pa_GetDeviceInfo(PaDeviceIndex device) {
-    return device == 0 ? &g_device : NULL;
+    return device >= 0 && device < g_device_count ? &g_devices[device] : NULL;
 }
 
 const PaHostApiInfo*
@@ -779,6 +781,54 @@ test_held_reads_count_availability_once_per_run(void) {
     g_default_input = paNoDevice;
 }
 
+/* Issue #947 B1: a device name of DSD_AUDIO_DEVICE_NAME_MAX bytes is listed whole; one longer is not cut to fit (it
+   would open another device, or none): the device is listed with no name, marked name_too_long. */
+static void
+test_enumeration_never_cuts_a_name(void) {
+    static char fits[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    static char too_long[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(fits, 'f', DSD_AUDIO_DEVICE_NAME_MAX);
+    DSD_MEMSET(too_long, 't', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    const PaDeviceInfo input = {2, NULL, 0, 2, 0, 0.01, 0.01, 0.1, 0.1, 48000.0};
+    g_devices[1] = input;
+    g_devices[1].name = fits;
+    g_devices[2] = input;
+    g_devices[2].name = too_long;
+    g_device_count = 3;
+    dsd_audio_device inputs[4];
+    dsd_audio_device outputs[4];
+    assert(dsd_audio_enumerate_devices(inputs, outputs, 4) == 0);
+    assert(strcmp(outputs[0].name, "fake output") == 0 && outputs[0].name_too_long == 0);
+    assert(strcmp(inputs[0].name, fits) == 0 && inputs[0].name_too_long == 0 && inputs[0].index == 1);
+    assert(inputs[1].initialized == 1 && inputs[1].index == 2);
+    assert(inputs[1].name[0] == '\0' && inputs[1].name_too_long == 1);
+
+    /* -O lists every device; a name too long to open the device by is marked, input and output alike, never printed
+       as a name to give -i or -o. */
+    const PaDeviceInfo output = {2, too_long, 0, 0, 2, 0.01, 0.01, 0.1, 0.1, 48000.0};
+    g_devices[3] = output;
+    g_device_count = 4;
+    FILE* listing = tmpfile();
+    assert(listing != NULL);
+    assert(fflush(stdout) == 0);
+    const int saved = dup(fileno(stdout));
+    assert(saved >= 0 && dup2(fileno(listing), fileno(stdout)) >= 0);
+    const int listed = dsd_audio_list_devices();
+    assert(fflush(stdout) == 0 && dup2(saved, fileno(stdout)) >= 0);
+    close(saved);
+    static char text[8192];
+    assert(fseek(listing, 0L, SEEK_SET) == 0);
+    const size_t got = fread(text, 1, sizeof text - 1U, listing);
+    text[got] = '\0';
+    fclose(listing);
+    assert(listed == 0);
+    const char* mark = "Name: (longer than 511 bytes: cannot be opened by name)";
+    const char* first = strstr(text, mark);
+    assert(first != NULL && strstr(first + 1, mark) != NULL);
+    assert(strstr(text, fits) != NULL && strstr(text, too_long) == NULL);
+    g_device_count = 1;
+}
+
 int
 main(void) {
     assert(dsd_audio_init() == 0);
@@ -791,6 +841,7 @@ main(void) {
     test_input_discard_never_reads_past_what_is_held();
     test_input_discard_is_bounded();
     test_held_reads_count_availability_once_per_run();
+    test_enumeration_never_cuts_a_name();
     dsd_audio_cleanup();
     printf("PLATFORM_AUDIO_PORTAUDIO_RECOVERY: OK\n");
     return 0;

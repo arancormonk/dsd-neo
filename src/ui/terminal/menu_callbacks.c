@@ -18,6 +18,7 @@
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/tg_hold.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
@@ -1393,15 +1394,33 @@ pulse_sel_ctx_dispose(void* u) {
     PulseSelCtx* pc = (PulseSelCtx*)u;
     if (pc) {
         chooser_free_lists(pc->names, pc->bufs, pc->n, pc->labels);
+        free(pc->too_long);
         free(pc);
     }
+}
+
+/* The name of the device picked at @p sel, or NULL, having said why, when it cannot be opened: its own name is too long
+   to open it by, or the chooser's copy of the name failed. */
+static const char*
+pulse_sel_name(const PulseSelCtx* pc, int sel) {
+    if (pc->too_long != NULL && pc->too_long[sel]) {
+        ui_statusf("Can't open that device: its name is longer than %d bytes", DSD_AUDIO_DEVICE_NAME_MAX);
+        return NULL;
+    }
+    if (pc->names[sel] == NULL) {
+        ui_statusf("Can't open that device: out of memory");
+    }
+    return pc->names[sel];
 }
 
 void
 chooser_done_pulse_out(void* u, int sel) {
     const PulseSelCtx* pc = (const PulseSelCtx*)owned_context(u);
     if (pc && sel >= 0 && sel < pc->n) {
-        const char* name = pc->names[sel];
+        const char* name = pulse_sel_name(pc, sel);
+        if (name == NULL) {
+            return;
+        }
         (void)dsd_app_command_set_string(DSD_APP_CMD_PULSE_OUT_SET, name);
         ui_statusf("Pulse out requested: %s", name);
     }
@@ -1411,7 +1430,10 @@ void
 chooser_done_pulse_in(void* u, int sel) {
     const PulseSelCtx* pc = (const PulseSelCtx*)owned_context(u);
     if (pc && sel >= 0 && sel < pc->n) {
-        const char* name = pc->names[sel];
+        const char* name = pulse_sel_name(pc, sel);
+        if (name == NULL) {
+            return;
+        }
         (void)dsd_app_command_set_string(DSD_APP_CMD_PULSE_IN_SET, name);
         ui_statusf("Pulse in requested: %s", name);
     }

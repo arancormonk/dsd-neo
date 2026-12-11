@@ -22,6 +22,7 @@
 #include <dsd-neo/crypto/ecdsa.h>
 #include <dsd-neo/dsp/frame_sync.h>
 #include <dsd-neo/io/iq_types.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -142,6 +143,63 @@ parse_args_capture_stderr(int argc, char** argv, dsd_opts* opts, dsd_state* stat
     }
     (void)remove(cap.path);
     return rc;
+}
+
+/* Issue #947: `-i pulse:NAME` and `-o pulse:NAME` through the CLI. A name of up to DSD_AUDIO_DEVICE_NAME_MAX bytes,
+   ':' and all, is kept whole, and startup's reading of the spec (parse_audio_input_string(),
+   parse_audio_output_string()) takes it whole; one byte more, or a 2,048-byte name, is refused at the option, exit
+   status 1, naming the limit (a 2,048-byte one said only "-i value is too long"). */
+static int
+test_pulse_device_names_through_the_cli(void) {
+    int fail = 0;
+    static char spec[2048 + 16];
+    static const size_t lengths[] = {DSD_AUDIO_DEVICE_NAME_MAX, DSD_AUDIO_DEVICE_NAME_MAX + 1U, 2048U};
+    for (int out = 0; out < 2; out++) {
+        for (size_t k = 0; k < sizeof lengths / sizeof lengths[0]; k++) {
+            dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+            dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+            if (!opts || !state) {
+                free(opts);
+                free(state);
+                return 1;
+            }
+            initOpts(opts);
+            initState(state);
+            const size_t len = lengths[k];
+            DSD_MEMCPY(spec, "pulse:", 6);
+            for (size_t i = 0; i < len; i++) {
+                spec[6 + i] = (i % 50U == 49U) ? ':' : (char)('a' + (int)(i % 26U));
+            }
+            spec[6 + len] = '\0';
+            char arg0[] = "dsd-neo";
+            char opt[] = "-i";
+            opt[1] = out ? 'o' : 'i';
+            char* argv[] = {arg0, opt, spec, NULL};
+            int argc_effective = 0;
+            int exit_rc = -1;
+            static char err[8192];
+            const int rc = parse_args_capture_stderr(3, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
+            if (len <= DSD_AUDIO_DEVICE_NAME_MAX) {
+                const char* dev = out ? opts->audio_out_dev : opts->audio_in_dev;
+                const int took =
+                    rc != DSD_PARSE_ERROR && strcmp(dev, spec) == 0
+                    && (out ? parse_audio_output_string(opts, dev + 5) : parse_audio_input_string(opts, dev + 5)) == 0
+                    && strcmp(out ? opts->pa_output_idx : opts->pa_input_idx, spec + 6) == 0;
+                if (!took) {
+                    DSD_FPRINTF(stderr, "%s pulse:<%zu bytes>: not taken whole (rc=%d)\n", opt, len, rc);
+                    fail = 1;
+                }
+            } else if (rc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(err, "longer than 511 bytes") == NULL) {
+                DSD_FPRINTF(stderr, "%s pulse:<%zu bytes>: rc=%d exit=%d stderr=\"%.200s\"\n", opt, len, rc, exit_rc,
+                            err);
+                fail = 1;
+            }
+            freeState(state);
+            free(opts);
+            free(state);
+        }
+    }
+    return fail;
 }
 
 /* --rtl-list asks the CLI to list the RTL-SDR dongles (apps/dsd-cli/main.c) and takes no value. */
@@ -2386,6 +2444,365 @@ test_bootstrap_missing_explicit_config_keeps_autosave_path(void) {
     return test_rc;
 }
 
+/* A config that is there but does not load (here a version this build does not know) is left as it is: the start goes
+   on without it, and the exit autosave, which would replace it with the session's settings, is off. */
+static int
+test_bootstrap_unloadable_config_turns_autosave_off(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "out of memory\n");
+        return 1;
+    }
+
+    initOpts(opts);
+    initState(state);
+
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+
+    char cfg_path[1024];
+    if (test_create_temp_ini_in_tmpdir_with_contents("version = 2\n\n[mode]\ndecode = \"dmr\"\n", cfg_path,
+                                                     sizeof cfg_path)
+        != 0) {
+        DSD_FPRINTF(stderr, "failed to create temp ini for unloadable-config test\n");
+        freeState(state);
+        free(opts);
+        free(state);
+        return 1;
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char* argv[] = {arg0, arg1, cfg_path, NULL};
+
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+
+    int test_rc = 0;
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "expected an unloadable config to continue, got rc=%d (exit_rc=%d)\n", rc, exit_rc);
+        test_rc = 1;
+    }
+    if (state->config_autosave_enabled || state->config_autosave_path[0] != '\0') {
+        DSD_FPRINTF(stderr, "expected an unloadable config to turn autosave off, got enabled=%d path=%s\n",
+                    state->config_autosave_enabled, state->config_autosave_path);
+        test_rc = 1;
+    }
+
+    (void)remove(cfg_path);
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+/* Whether the file at @p path holds exactly @p want. */
+static int
+config_chain_file_holds(const char* path, const char* want) {
+    FILE* f = dsd_fopen_existing_regular_file(path, "rb");
+    if (!f) {
+        return 0;
+    }
+    char got[256];
+    const size_t n = fread(got, 1U, sizeof got, f);
+    (void)fclose(f);
+    return n == strlen(want) && memcmp(got, want, n) == 0;
+}
+
+/* Issue #947: `--config '$A'`, A holding `$B` and B `$C`, names the file `$B` (the path expanded once, as every path
+   is): the loader's open of that file says whether it is there, and the exit autosave writes that same file. The
+   loader expanded the expanded name twice more and found `$C`'s value missing, while the autosave, expanding it once
+   more, replaced a file literally named `$C`. With `$B` there but not loadable, autosave is off. */
+static int
+bootstrap_config_chain_case(int b_unloadable) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsdneoUserConfig* saved = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || !saved || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_config_chain") != 0) {
+        free(opts);
+        free(state);
+        free(saved);
+        DSD_FPRINTF(stderr, "config chain fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_A", "$DSD_TEST_CFG_CHAIN_B", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_B", "$DSD_TEST_CFG_CHAIN_C", 1);
+    (void)dsd_test_setenv("DSD_TEST_CFG_CHAIN_C", "missing.ini", 1);
+
+    static const char k_c[] = "# the file literally named $C\n";
+    static const char k_b[] = "version = 2\n";
+    int test_rc = 0;
+    FILE* f = dsd_fopen_private("$DSD_TEST_CFG_CHAIN_C", "wb");
+    test_rc |= (f == NULL || fputs(k_c, f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+    if (b_unloadable) {
+        f = dsd_fopen_private("$DSD_TEST_CFG_CHAIN_B", "wb");
+        test_rc |= (f == NULL || fputs(k_b, f) < 0);
+        if (f) {
+            test_rc |= fclose(f) != 0;
+        }
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char arg2[] = "$DSD_TEST_CFG_CHAIN_A";
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "config chain (b unloadable %d): rc=%d exit_rc=%d\n", b_unloadable, rc, exit_rc);
+        test_rc = 1;
+    }
+    if (b_unloadable) {
+        if (state->config_autosave_enabled) {
+            DSD_FPRINTF(stderr, "config chain: autosave on for an unloadable $B (path %s)\n",
+                        state->config_autosave_path);
+            test_rc = 1;
+        }
+    } else if (!state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "config chain: autosave off for a missing $B\n");
+        test_rc = 1;
+    } else {
+        /* The exit autosave, as the engine writes it. */
+        dsd_snapshot_opts_to_user_config(opts, state, saved);
+        if (dsd_user_config_save_atomic(state->config_autosave_path, saved) != 0) {
+            DSD_FPRINTF(stderr, "config chain: the exit autosave did not write\n");
+            test_rc = 1;
+        }
+        dsdneoUserConfig* back = (dsdneoUserConfig*)calloc(1, sizeof(dsdneoUserConfig));
+        if (!back || dsd_user_config_load("$DSD_TEST_CFG_CHAIN_A", back) != 0) {
+            DSD_FPRINTF(stderr, "config chain: the file the autosave wrote is not the one a load of $A reads\n");
+            test_rc = 1;
+        }
+        free(back);
+    }
+    if (!config_chain_file_holds("$DSD_TEST_CFG_CHAIN_C", k_c)) {
+        DSD_FPRINTF(stderr, "config chain (b unloadable %d): the file literally named $C was written\n", b_unloadable);
+        test_rc = 1;
+    }
+    if (b_unloadable && !config_chain_file_holds("$DSD_TEST_CFG_CHAIN_B", k_b)) {
+        DSD_FPRINTF(stderr, "config chain: the unloadable $B was written\n");
+        test_rc = 1;
+    }
+    (void)remove("$DSD_TEST_CFG_CHAIN_B");
+    (void)remove("$DSD_TEST_CFG_CHAIN_C");
+    (void)remove("missing.ini");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_A");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_B");
+    (void)dsd_test_unsetenv("DSD_TEST_CFG_CHAIN_C");
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    free(saved);
+    return test_rc;
+}
+
+static int
+test_bootstrap_config_chain_loads_and_saves_one_file(void) {
+    return bootstrap_config_chain_case(0) | bootstrap_config_chain_case(1);
+}
+
+/* Issue #947: --validate-config checks the files a start would load. `$A` naming a file in a directory literally named
+   `$B` (B unset) is that file once expanded, and its include beside it is `$B/sub.ini` as resolved; validating either
+   name expanded `$B` again and found no file. */
+static int
+test_bootstrap_validate_config_expands_the_path_once(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_validate_once") != 0) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "validate once fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_unsetenv("DSD_TEST_VALIDATE_B");
+    (void)dsd_test_setenv("DSD_TEST_VALIDATE_A", "$DSD_TEST_VALIDATE_B/ok.ini", 1);
+    int test_rc = dsd_mkdir("$DSD_TEST_VALIDATE_B", 0700) != 0;
+    /* Its include, beside it, is resolved against that directory: opened as resolved, as the loader opens it. */
+    FILE* f = dsd_fopen_private("$DSD_TEST_VALIDATE_B/ok.ini", "wb");
+    test_rc |= (f == NULL || fputs("version = 1\ninclude = \"sub.ini\"\n", f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+    f = dsd_fopen_private("$DSD_TEST_VALIDATE_B/sub.ini", "wb");
+    test_rc |= (f == NULL || fputs("version = 1\n", f) < 0);
+    if (f) {
+        test_rc |= fclose(f) != 0;
+    }
+
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--validate-config";
+    char arg2[] = "$DSD_TEST_VALIDATE_A";
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc == DSD_BOOTSTRAP_CONTINUE || exit_rc != 0) {
+        DSD_FPRINTF(stderr, "validate once: rc=%d exit_rc=%d (want an exit with 0)\n", rc, exit_rc);
+        test_rc = 1;
+    }
+    (void)remove("$DSD_TEST_VALIDATE_B/ok.ini");
+    (void)remove("$DSD_TEST_VALIDATE_B/sub.ini");
+    (void)dsd_test_rmdir("$DSD_TEST_VALIDATE_B");
+    (void)dsd_test_unsetenv("DSD_TEST_VALIDATE_A");
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+/* Issue #947: a config path naming a DSD_NEO_ variable, as the expander reads names, gets no autosave (the session's
+   settings may set the variable, and the exit would write another file than the one loaded), but stays the session's
+   config for an explicit save; a path naming another variable keeps its autosave. */
+static int
+bootstrap_autosave_for_named_path(const char* given, int* enabled) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    dsd_test_temp_cwd cwd;
+    if (!opts || !state || dsd_test_temp_cwd_enter(&cwd, "dsdneo_cli_autosave_var") != 0) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "autosave var fixture\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char arg2[256];
+    DSD_SNPRINTF(arg2, sizeof arg2, "%s", given);
+    char* argv[] = {arg0, arg1, arg2, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int test_rc = 0;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE) {
+        DSD_FPRINTF(stderr, "autosave var %s: rc=%d exit_rc=%d\n", given, rc, exit_rc);
+        test_rc = 1;
+    }
+    *enabled = state->config_autosave_enabled;
+    if (strcmp(state->config_autosave_path, given) != 0) {
+        DSD_FPRINTF(stderr, "autosave var %s: the session's config path is '%s'\n", given, state->config_autosave_path);
+        test_rc = 1;
+    }
+    test_rc |= dsd_test_temp_cwd_leave(&cwd) != 0;
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
+static int
+test_bootstrap_no_autosave_through_a_session_variable(void) {
+    static const struct {
+        const char* path;
+        int want_enabled;
+    } k_cases[] = {
+        {"profile$DSD_NEO_TEST_AUTOSAVE_SUFFIX.ini", 0},
+        {"profile${DSD_NEO_TEST_AUTOSAVE_SUFFIX}.ini", 0},
+        {"profile$dsd_neo_test_autosave_suffix.ini", 0},
+        {"profile$DSD_TEST_AUTOSAVE_SUFFIX.ini", 1},
+        {"profile.ini", 1},
+        /* No closing brace: the expander reads `$` as itself. A braced name is one name, `$` and all. */
+        {"profile${DSD_NEO_TEST_AUTOSAVE_SUFFIX.ini", 1},
+        {"profile${DSD_TEST_OTHER$DSD_NEO_TEST_AUTOSAVE_SUFFIX}.ini", 1},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; i++) {
+        int enabled = -1;
+        rc |= bootstrap_autosave_for_named_path(k_cases[i].path, &enabled);
+        if (enabled != k_cases[i].want_enabled) {
+            DSD_FPRINTF(stderr, "autosave for --config %s: %d, want %d\n", k_cases[i].path, enabled,
+                        k_cases[i].want_enabled);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
+/* Issue #947: the exit autosave keeps an explicit config path as given, so one too long to keep whole (whatever it
+   expands to) is refused at the start rather than autosaved through a cut name. */
+static int
+test_bootstrap_rejects_a_config_path_the_autosave_cannot_keep(void) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        DSD_FPRINTF(stderr, "out of memory\n");
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    (void)dsd_test_unsetenv("DSD_TEST_LONG_UNSET");
+    /* At least sizeof config_autosave_path characters of unset references, expanding to nothing, then a short name. */
+    static char long_path[sizeof(((dsd_state*)0)->config_autosave_path) + 64];
+    static const char k_ref[] = "${DSD_TEST_LONG_UNSET}";
+    size_t used = 0;
+    while (used < sizeof(((dsd_state*)0)->config_autosave_path)) {
+        DSD_MEMCPY(long_path + used, k_ref, sizeof k_ref - 1U);
+        used += sizeof k_ref - 1U;
+    }
+    DSD_SNPRINTF(long_path + used, sizeof long_path - used, "%s", "p.ini");
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char* argv[] = {arg0, arg1, long_path, NULL};
+    int argc_effective = 0;
+    int exit_rc = -1;
+    int test_rc = 0;
+    const int rc = dsd_runtime_bootstrap(3, argv, opts, state, &argc_effective, &exit_rc);
+    if (rc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "config path the autosave cannot keep: rc=%d exit_rc=%d autosave=%d\n", rc, exit_rc,
+                    state->config_autosave_enabled);
+        test_rc = 1;
+    }
+    freeState(state);
+
+    /* The same path as DSD_NEO_CONFIG, whose runtime config copy is cut to fit: refused by the value as set. */
+    DSD_MEMSET(opts, 0, sizeof *opts);
+    DSD_MEMSET(state, 0, sizeof *state);
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_setenv("DSD_NEO_CONFIG", long_path, 1);
+    char* argv_env[] = {arg0, NULL};
+    exit_rc = -1;
+    const int env_rc = dsd_runtime_bootstrap(1, argv_env, opts, state, &argc_effective, &exit_rc);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    if (env_rc != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || state->config_autosave_enabled) {
+        DSD_FPRINTF(stderr, "DSD_NEO_CONFIG the autosave cannot keep: rc=%d exit_rc=%d autosave=%d\n", env_rc, exit_rc,
+                    state->config_autosave_enabled);
+        test_rc = 1;
+    }
+    freeState(state);
+    free(opts);
+    free(state);
+    return test_rc;
+}
+
 static int
 test_bootstrap_rejects_too_long_explicit_config_path(void) {
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
@@ -2528,6 +2945,70 @@ test_bootstrap_validate_config_accepts_external_path(void) {
     freeState(state);
     free(opts);
     free(state);
+    return test_rc;
+}
+
+/* Issue #947: a DSD_NEO_CONFIG naming a Pulse device the loader refuses stops a start, but --validate-config opens no
+   device: it validates the file it names (exit 0 for a valid one), or, given no file, the refused config itself, which
+   the validator reports as an error (exit 1, from the validation, not the start's refusal). Its command line is parsed
+   as any other first: an unknown option fails it (exit 1), as it does whatever the config holds; it validated the file
+   and exited 0. */
+static int
+test_bootstrap_validate_config_runs_despite_refused_env_config(void) {
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    static char ini[1024];
+    DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"%s\"\n", name);
+    char refused_path[1024];
+    char good_path[1024];
+    if (test_create_temp_ini_in_tmpdir_with_contents(ini, refused_path, sizeof refused_path) != 0) {
+        return 1;
+    }
+    if (test_create_temp_ini_in_tmpdir_with_contents("[input]\nsource = \"pulse\"\n", good_path, sizeof good_path)
+        != 0) {
+        (void)remove(refused_path);
+        return 1;
+    }
+    int test_rc = 0;
+    for (int run = 0; run < 3; run++) {
+        const int own = run == 1;
+        const int bogus = run == 2;
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            test_rc = 1;
+            break;
+        }
+        initOpts(opts);
+        initState(state);
+        (void)dsd_test_setenv("DSD_NEO_CONFIG", refused_path, 1);
+        (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+        char arg0[] = "dsd-neo";
+        char arg1[] = "--validate-config";
+        char arg3[] = "--bogus";
+        char* argv[] = {arg0, arg1, good_path, arg3, NULL};
+        const int argc = own ? 2 : (bogus ? 4 : 3);
+        int argc_effective = 0;
+        int exit_rc = -1;
+        const int rc = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &exit_rc);
+        const int want_rc = bogus ? DSD_BOOTSTRAP_ERROR : DSD_BOOTSTRAP_EXIT;
+        const int want_exit = (own || bogus) ? 1 : 0;
+        if (rc != want_rc || exit_rc != want_exit) {
+            DSD_FPRINTF(stderr, "validate %s with a refused DSD_NEO_CONFIG: rc=%d exit_rc=%d (want rc %d, exit %d)\n",
+                        own ? "of that config" : (bogus ? "with an unknown option" : "of another file"), rc, exit_rc,
+                        want_rc, want_exit);
+            test_rc = 1;
+        }
+        (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    (void)remove(refused_path);
+    (void)remove(good_path);
     return test_rc;
 }
 
@@ -14059,6 +14540,113 @@ test_bootstrap_config_read_error_reported(void) {
 #endif
 }
 
+/* Issue #947: a start from a config whose pulse_source or pulse_sink the loader refuses stops, saying why, exit status
+   1: a name longer than 511 bytes, a line too long for the loader or holding a NUL byte whose first word is the key,
+   and a profile's overlay of one. The bootstrap fails before the engine runs, so no device opens (main() returns
+   with the bootstrap's status), autosave is off, and the file is left byte for byte as it was. Such a config loaded
+   with the name dropped, or marked refused for the engine to refuse, and a config naming no device opened the default
+   one in its place. */
+static int
+test_bootstrap_refused_device_name_stops_the_start(void) {
+    static char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', DSD_AUDIO_DEVICE_NAME_MAX + 1);
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    static char ini[16384];
+    static char back[16384];
+    static char err[8192];
+    int rc = 0;
+    for (int form = 0; form < 6; form++) {
+        const char* profile = form == 5 ? "p" : NULL;
+        size_t len = 0U;
+        switch (form) {
+            case 0:
+                len =
+                    (size_t)DSD_SNPRINTF(ini, sizeof ini, "[input]\nsource = \"pulse\"\npulse_source = \"%s\"\n", name);
+                break;
+            case 1: len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"%s\"\n", name); break;
+            case 2:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[input]\npulse_source%9000s= \"Receiver\"\n", "");
+                break;
+            case 3:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\npulse_sink = \"Speaker#x\"\n");
+                ini[len - 4] = '\0'; /* "Speaker" NUL "x": the line holds a NUL byte */
+                break;
+            case 4:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini, "[output]\n  PULSE_OUTPUT = \"%s%s\"\n", name, name);
+                break;
+            default:
+                len = (size_t)DSD_SNPRINTF(ini, sizeof ini,
+                                           "[input]\nsource = \"pulse\"\n\n[profile.p]\n"
+                                           "input.pulse_source = \"%s\"\n",
+                                           name);
+                break;
+        }
+        char cfg_path[1024] = "";
+        if (test_create_temp_ini_with_contents("", cfg_path, sizeof cfg_path) != 0) {
+            return 1;
+        }
+        FILE* fp = dsd_fopen_private(cfg_path, "wb");
+        if (!fp || fwrite(ini, 1, len, fp) != len) {
+            if (fp) {
+                fclose(fp);
+            }
+            (void)remove(cfg_path);
+            return 1;
+        }
+        fclose(fp);
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            (void)remove(cfg_path);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+        (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+        char arg0[] = "dsd-neo";
+        char opt_config[] = "--config";
+        char opt_profile[] = "--profile";
+        char profile_name[] = "p";
+        char* argv[] = {arg0, opt_config, cfg_path, opt_profile, profile_name, NULL};
+        const int argc = profile ? 5 : 3;
+        int argc_effective = 0;
+        int exit_rc = -1;
+        int boot = -101;
+        dsd_test_capture_stderr cap;
+        err[0] = '\0';
+        if (dsd_test_capture_stderr_begin(&cap, "runtime_cli_refused_device") == 0) {
+            boot = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &exit_rc);
+            if (dsd_test_capture_stderr_end(&cap) != 0 || read_file_to_buffer(cap.path, err, sizeof err) != 0) {
+                boot = -102;
+            }
+            (void)remove(cap.path);
+        }
+        size_t back_len = 0U;
+        FILE* in = dsd_fopen_existing_regular_file(cfg_path, "rb");
+        if (in) {
+            back_len = fread(back, 1, sizeof back, in);
+            fclose(in);
+        }
+        const int untouched = in != NULL && back_len == len && memcmp(back, ini, len) == 0;
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, "not loaded: it names a Pulse device") == NULL
+            || strstr(err, "the config is refused whole") == NULL || state->config_autosave_enabled != 0
+            || !untouched) {
+            DSD_FPRINTF(stderr, "refused device form %d: bootstrap rc=%d exit=%d autosave=%d untouched=%d\n%.400s\n",
+                        form, boot, exit_rc, state->config_autosave_enabled, untouched, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+        (void)remove(cfg_path);
+    }
+    return rc;
+}
+
 /* Issue #888: the command line's --rdio-unknown-talkgroup wins over the config's, 0 included, which turns a config's
    positive value off for the run; the config saved from that run leaves the key out. --print-config shows a positive
    value and omits an effective 0. -h lists the option. */
@@ -15388,6 +15976,7 @@ int
 main(void) {
     int rc = 0;
     rc |= test_default_decoder_set_is_auto();
+    rc |= test_pulse_device_names_through_the_cli();
     rc |= test_modulation_lock_holds_in_either_order();
     rc |= test_api_options();
     rc |= test_m17_encoder_digital_output_rates();
@@ -15427,9 +16016,15 @@ main(void) {
     rc |= test_bootstrap_config_trunking_preserves_terminal_frontend();
     rc |= test_bootstrap_config_trunking_preserves_N_terminal_alias();
     rc |= test_bootstrap_missing_explicit_config_keeps_autosave_path();
+    rc |= test_bootstrap_unloadable_config_turns_autosave_off();
+    rc |= test_bootstrap_config_chain_loads_and_saves_one_file();
+    rc |= test_bootstrap_validate_config_expands_the_path_once();
+    rc |= test_bootstrap_no_autosave_through_a_session_variable();
+    rc |= test_bootstrap_rejects_a_config_path_the_autosave_cannot_keep();
     rc |= test_bootstrap_rejects_too_long_explicit_config_path();
     rc |= test_bootstrap_guard_rejects_invalid_arguments();
     rc |= test_bootstrap_validate_config_accepts_external_path();
+    rc |= test_bootstrap_validate_config_runs_despite_refused_env_config();
     rc |= test_bootstrap_validate_config_strict_warning_exits_two();
     rc |= test_bootstrap_warns_unreachable_names();
     rc |= test_bootstrap_validate_config_reports_trunk_scan_diagnostics();
@@ -15621,6 +16216,7 @@ main(void) {
     rc |= test_print_config_leaves_out_credentials();
     rc |= test_bootstrap_steps_over_option_values();
     rc |= test_bootstrap_config_read_error_reported();
+    rc |= test_bootstrap_refused_device_name_stops_the_start();
     rc |= test_rdio_credentials_too_long_refused();
     rc |= test_rejected_long_option_value_not_echoed();
     rc |= test_config_am_on_pcm_input_falls_back();

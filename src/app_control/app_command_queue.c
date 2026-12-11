@@ -70,9 +70,11 @@
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/rtl_stream_c.h>
 #include <dsd-neo/platform/atomic_compat.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/sockets.h>
 #include <dsd-neo/platform/threading.h>
 #include <dsd-neo/protocol/dmr/dmr.h>
 #include <dsd-neo/protocol/dmr/dmr_t3_channels.h>
@@ -747,6 +749,23 @@ ui_cmd_copy_payload_path(const struct dsd_app_command* c, char* out, size_t out_
     const char* end = (const char*)memchr(c->data, '\0', c->n);
     const size_t len = end ? (size_t)(end - (const char*)c->data) : c->n;
     if (len == 0 || len >= out_sz) {
+        return 0;
+    }
+    DSD_MEMCPY(out, c->data, len);
+    out[len] = '\0';
+    return 1;
+}
+
+/* A device name payload, whole ("" names the default device): one that does not fit @p out, or that the queue cut short,
+   would name another device than the one asked for, so it is refused. 1 with the name in @p out, else 0. */
+static int
+ui_cmd_copy_payload_device(const struct dsd_app_command* c, char* out, size_t out_sz) {
+    if (!c || !out || out_sz == 0 || c->payload_truncated) {
+        return 0;
+    }
+    const char* end = (const char*)memchr(c->data, '\0', c->n);
+    const size_t len = end ? (size_t)(end - (const char*)c->data) : c->n;
+    if (len >= out_sz) {
         return 0;
     }
     DSD_MEMCPY(out, c->data, len);
@@ -3265,16 +3284,19 @@ apply_cmd_io_and_import_pulse_io(dsd_opts* opts, dsd_state* state, const struct 
         case DSD_APP_CMD_PULSE_OUT_SET: {
             int result = UI_CMD_APPLY_COMPLETED;
             if (state && c->n > 0) {
-                char name[256] = {0};
-                size_t n = c->n < sizeof(name) ? c->n : sizeof(name) - 1;
-                DSD_MEMCPY(name, c->data, n);
-                name[n] = '\0';
+                char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
+                if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
+                    ui_set_toast(state, 4, "Failed: Pulse output name is longer than %d bytes",
+                                 DSD_AUDIO_DEVICE_NAME_MAX);
+                    return UI_CMD_APPLY_FAILED;
+                }
                 int rc = svc_set_pulse_output(opts, name);
                 result = ui_cmd_apply_status_from_service_rc(rc);
+                const char* shown = name[0] ? name : "default device";
                 if (rc == 0) {
-                    ui_set_toast(state, 3, "Applied: Pulse output -> %s", name);
+                    ui_set_toast(state, 3, "Applied: Pulse output -> %s", shown);
                 } else {
-                    ui_set_toast(state, 4, "Failed: Pulse output -> %s", name);
+                    ui_set_toast(state, 4, "Failed: Pulse output -> %s", shown);
                 }
             }
             return result;
@@ -3283,10 +3305,11 @@ apply_cmd_io_and_import_pulse_io(dsd_opts* opts, dsd_state* state, const struct 
             if (!state || c->n == 0) {
                 return UI_CMD_APPLY_COMPLETED;
             }
-            char name[256] = {0};
-            size_t n = c->n < sizeof(name) ? c->n : sizeof(name) - 1;
-            DSD_MEMCPY(name, c->data, n);
-            name[n] = '\0';
+            char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
+            if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
+                ui_set_toast(state, 4, "Failed: Pulse input name is longer than %d bytes", DSD_AUDIO_DEVICE_NAME_MAX);
+                return UI_CMD_APPLY_FAILED;
+            }
             if (ui_input_switch_refused(opts, state)) {
                 return UI_CMD_APPLY_UNSUPPORTED;
             }
@@ -4862,6 +4885,11 @@ apply_cfg_rtl_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConf
    running input, and the input name the config wrote is put back. */
 enum { CFG_REOPEN_NOTHING = -1 };
 
+/* What became of the input when a config apply's reopen of it failed (issue #947), as flags: CFG_INPUT_OPENED (0)
+   when none failed; CFG_INPUT_OLD_RUNS when the input that ran before runs on (kept, or a UDP input started again);
+   CFG_INPUT_NONE_RUNS when it is lost (a UDP input that did not bind again). */
+enum { CFG_INPUT_OPENED = 0, CFG_INPUT_OLD_RUNS = 1, CFG_INPUT_NONE_RUNS = 2 };
+
 static int
 apply_cfg_tcp_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const char* old_audio_in_dev,
                           int old_audio_in_type) {
@@ -4885,9 +4913,10 @@ apply_cfg_tcp_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConf
 static int
 apply_cfg_udp_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const char* old_audio_in_dev,
                           int old_audio_in_type) {
+    /* The same endpoint is left alone only while it runs: one a failed switch lost (no context) binds again. */
     if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_UDP || old_audio_in_type != AUDIO_IN_UDP
         || strncmp(old_audio_in_dev, "udp", 3) != 0 || strncmp(opts->audio_in_dev, "udp", 3) != 0
-        || strncmp(old_audio_in_dev, opts->audio_in_dev, sizeof opts->audio_in_dev) == 0) {
+        || (strncmp(old_audio_in_dev, opts->audio_in_dev, sizeof opts->audio_in_dev) == 0 && opts->udp_in_ctx)) {
         return CFG_REOPEN_NOTHING;
     }
 
@@ -4938,9 +4967,14 @@ restore_symbol_timing_snapshot(dsd_state* state, int old_samples_per_symbol, int
     state->jitter = old_jitter;
 }
 
+/* A file config's rate staged for later file opens while the input that runs is no WAV, the live rate kept. A file
+   reopen that failed (@p input_outcome not CFG_INPUT_OPENED) put back the staged rate it found (apply_cfg_note_reopen()):
+   the refused config stages nothing. */
 static void
-restore_live_pcm_rate_after_staged_file_apply(dsd_opts* opts, const dsdneoUserConfig* cfg, int old_wav_sample_rate) {
-    if (!opts || !cfg || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE || !cfg->file_path[0]) {
+restore_live_pcm_rate_after_staged_file_apply(dsd_opts* opts, const dsdneoUserConfig* cfg, int old_wav_sample_rate,
+                                              int input_outcome) {
+    if (!opts || !cfg || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE || !cfg->file_path[0]
+        || input_outcome != CFG_INPUT_OPENED) {
         return;
     }
     if (opts->audio_in_type == AUDIO_IN_WAV) {
@@ -4990,6 +5024,10 @@ cfg_file_runtime_apply_wav_input(dsd_opts* opts, dsd_state* state, const dsdneoU
     int active_sample_rate = opts->wav_sample_rate;
     if (audio_file_info_uses_container_metadata(opts->audio_in_file_info) && opts->audio_in_file_info->samplerate > 0) {
         active_sample_rate = opts->audio_in_file_info->samplerate;
+    } else if (dsd_audio_path_is_rrc(opts->audio_in_dev)) {
+        /* An M17 .rrc file runs at 48 kHz, as `-i` and the input switch run it; the configured rate stays the raw rate
+           the next headerless file opens at (wav_header_replaced_rate). */
+        active_sample_rate = DSD_AUDIO_RRC_SAMPLE_RATE_HZ;
     }
     if (active_sample_rate <= 0) {
         active_sample_rate = 48000;
@@ -5046,10 +5084,58 @@ apply_cfg_file_runtime_rate(dsd_opts* opts, dsd_state* state, const dsdneoUserCo
                                       old_symbol_center, old_jitter);
 }
 
+/* A running file input that a config moves to a symbol capture (.bin, .raw, .sym): opened by the input switch
+   (dsd_audio_switch_input()), as a switch to it opens it, read as symbols. One that does not open leaves the running
+   file, the config's input options put back (rollback_cfg_file_hot_restart()). */
+static int
+apply_cfg_symbol_file_reopen(dsd_opts* opts, dsd_state* state, const char* old_audio_in_dev, int old_audio_in_type,
+                             int old_wav_sample_rate, int old_effective_input_rate,
+                             int configured_effective_input_rate) {
+    char path[sizeof opts->audio_in_dev];
+    DSD_SNPRINTF(path, sizeof path, "%s", opts->audio_in_dev);
+    dsd_audio_input_request req;
+    DSD_MEMSET(&req, 0, sizeof req);
+    req.kind = dsd_audio_path_input_kind(path);
+    req.path = path;
+    req.tcp_sockfd = DSD_INVALID_SOCKET;
+    if (dsd_audio_switch_input(opts, state, &req) != DSD_AUDIO_INPUT_SWITCHED) {
+        LOG_ERROR("Config: failed to open symbol file %s\n", path);
+        rollback_cfg_file_hot_restart(opts, state, old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
+                                      old_effective_input_rate, configured_effective_input_rate);
+        return DSD_AUDIO_INPUT_KEPT;
+    }
+    return DSD_AUDIO_INPUT_SWITCHED;
+}
+
+/* The PCM file the options name opened into *@p file and *@p info, as `-i` opens it: an M17 .rrc file headerless at
+   48 kHz whatever its first bytes, any other probed for a WAV header. 0, or -1 with the reason logged. */
+static int
+cfg_open_pcm_file_input(const dsd_opts* opts, SNDFILE** file, SF_INFO** info) {
+    dsd_audio_file_refusal* why = (dsd_audio_file_refusal*)calloc(1, sizeof *why);
+    const int open_rc =
+        dsd_audio_path_is_rrc(opts->audio_in_dev)
+            ? dsd_audio_open_raw_file_input_ex(opts->audio_in_dev, DSD_AUDIO_RRC_SAMPLE_RATE_HZ, file, info, why)
+            : dsd_audio_open_mono_file_input_ex(opts->audio_in_dev, opts->wav_sample_rate, file, info, NULL, NULL, why);
+    if (open_rc != 0 && why != NULL && why->reason[0] != '\0') {
+        dsd_audio_log_file_refusal(why, "Config: ", "Config: ");
+    } else if (open_rc != 0) {
+        LOG_ERROR("Config: failed to open file input %s: %s\n", opts->audio_in_dev,
+                  why != NULL ? why->error : "out of memory");
+    }
+    free(why);
+    return open_rc != 0 ? -1 : 0;
+}
+
+/* A running file input of any kind: a PCM file, or a symbol capture an earlier load or a switch opened. */
+static int
+cfg_input_type_is_file(int type) {
+    return type == AUDIO_IN_WAV || type == AUDIO_IN_SYMBOL_BIN || type == AUDIO_IN_SYMBOL_FLT;
+}
+
 static int
 apply_cfg_file_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, const char* old_audio_in_dev,
                            int old_audio_in_type, int old_wav_sample_rate, int old_effective_input_rate) {
-    if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE || old_audio_in_type != AUDIO_IN_WAV
+    if (!cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE || !cfg_input_type_is_file(old_audio_in_type)
         || strncmp(old_audio_in_dev, opts->audio_in_dev, sizeof opts->audio_in_dev) == 0) {
         return CFG_REOPEN_NOTHING;
     }
@@ -5068,10 +5154,14 @@ apply_cfg_file_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserCon
                                       old_effective_input_rate, configured_effective_input_rate);
         return DSD_AUDIO_INPUT_KEPT;
     }
-    if (dsd_audio_open_mono_file_input(opts->audio_in_dev, opts->wav_sample_rate, &new_audio_in_file,
-                                       &new_audio_in_file_info, NULL, NULL)
-        != 0) {
-        LOG_ERROR("Config: failed to open file input %s: %s\n", opts->audio_in_dev, sf_strerror(NULL));
+    /* The input kind the path names, as `-i` and the input switch read it: a symbol capture (.bin, .raw, .sym) is
+       read as symbols, never probed as audio; an M17 .rrc file is headerless audio at 48 kHz whatever its first bytes
+       (its rate set by apply_cfg_file_runtime_rate()). */
+    if (dsd_audio_path_input_kind(opts->audio_in_dev) != DSD_AUDIO_INPUT_PCM_FILE) {
+        return apply_cfg_symbol_file_reopen(opts, state, old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
+                                            old_effective_input_rate, configured_effective_input_rate);
+    }
+    if (cfg_open_pcm_file_input(opts, &new_audio_in_file, &new_audio_in_file_info) != 0) {
         rollback_cfg_file_hot_restart(opts, state, old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
                                       old_effective_input_rate, configured_effective_input_rate);
         return DSD_AUDIO_INPUT_KEPT;
@@ -5081,6 +5171,16 @@ apply_cfg_file_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserCon
         sf_close(opts->audio_in_file);
     }
     free(opts->audio_in_file_info);
+    /* A running symbol capture closes once the new file is open, and its real-time replay pacing ends with it, as a
+       switch away from it ends it. */
+    if (old_audio_in_type != AUDIO_IN_WAV) {
+        if (opts->symbolfile) {
+            fclose(opts->symbolfile);
+            opts->symbolfile = NULL;
+        }
+        state->use_throttle = 0;
+        state->symbol_replay_next_deadline_ns = 0;
+    }
 
     opts->audio_in_file = new_audio_in_file;
     opts->audio_in_file_info = new_audio_in_file_info;
@@ -5101,16 +5201,15 @@ apply_cfg_pulse_in_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUse
         return CFG_REOPEN_NOTHING;
     }
 
-    /* The device the spec names (its first ':' field, as parse_audio_input_string() reads it), or the default. */
-    char device[128] = {0};
-    if (strncmp(opts->audio_in_dev, "pulse", 5) == 0 && opts->audio_in_dev[5] == ':' && opts->audio_in_dev[6] != '\0') {
-        DSD_SNPRINTF(device, sizeof device, "%s", opts->audio_in_dev + 6);
-        char* colon = strchr(device, ':');
-        if (colon) {
-            *colon = '\0';
-        }
+    /* The device the spec names (everything after `pulse:`, as parse_audio_input_string() reads it), or the default. A
+       name too long for the input is refused (svc_set_pulse_input() keeps the running input), never cut. */
+    const char* device = "";
+    if (strncmp(opts->audio_in_dev, "pulse", 5) == 0 && opts->audio_in_dev[5] == ':') {
+        device = opts->audio_in_dev + 6;
     }
-    const int rc = svc_set_pulse_input(opts, state, device);
+    char device_copy[sizeof opts->audio_in_dev];
+    DSD_SNPRINTF(device_copy, sizeof device_copy, "%s", device);
+    const int rc = svc_set_pulse_input(opts, state, device_copy);
     if (rc != DSD_AUDIO_INPUT_SWITCHED) {
         DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", old_audio_in_dev);
         LOG_ERROR("Config: failed to open PulseAudio input\n");
@@ -5118,30 +5217,44 @@ apply_cfg_pulse_in_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUse
     return rc;
 }
 
-static void
-apply_cfg_pulse_out_hot_restart(dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg,
+/* The Pulse output a config names, reopened when it changed, or when none is open (one that failed to open is tried
+   again). -1 when it did not open (or its name was refused), said on the status line: the config's output is not in
+   force, so the apply fails. */
+static int
+apply_cfg_pulse_out_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
                                 const char* old_audio_out_dev, int old_audio_out_type) {
     if (!cfg->has_output || cfg->output_backend != DSDCFG_OUTPUT_PULSE || old_audio_out_type != 0
         || opts->audio_out_type != 0) {
-        return;
+        return 0;
     }
     if (strncmp(old_audio_out_dev, opts->audio_out_dev, sizeof opts->audio_out_dev) == 0
-        && strncmp(old_audio_out_dev, "pulse", 5) == 0) {
-        return;
+        && strncmp(old_audio_out_dev, "pulse", 5) == 0 && (opts->audio_out_stream || opts->audio_raw_out)) {
+        return 0;
     }
 
+    /* The device the spec names (everything after `pulse:`, as parse_audio_output_string() reads it), or the default.
+       A name too long for the output is refused before the running output closes: it keeps playing where it did. */
+    const int named = strncmp(opts->audio_out_dev, "pulse", 5) == 0 && opts->audio_out_dev[5] == ':'
+                      && opts->audio_out_dev[6] != '\0';
+    if (named && strlen(opts->audio_out_dev + 6) > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Config: the Pulse output name is longer than %d bytes; the output stays\n",
+                  DSD_AUDIO_DEVICE_NAME_MAX);
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", old_audio_out_dev);
+        ui_set_toast(state, 5, "Config applied, audio output unchanged: its name is too long (see log)");
+        return -1;
+    }
     closeAudioOutput(opts);
-    if (strncmp(opts->audio_out_dev, "pulse", 5) == 0 && opts->audio_out_dev[5] == ':'
-        && opts->audio_out_dev[6] != '\0') {
-        char tmp[128] = {0};
-        DSD_SNPRINTF(tmp, sizeof tmp, "%s", opts->audio_out_dev + 6);
-        parse_audio_output_string(opts, tmp);
+    if (named) {
+        (void)parse_audio_output_string(opts, opts->audio_out_dev + 5);
     } else {
         opts->pa_output_idx[0] = '\0';
     }
     if (openAudioOutput(opts, state) != 0) {
         LOG_ERROR("Config: failed to open PulseAudio output\n");
+        ui_set_toast(state, 5, "Config applied, no audio output: the Pulse output did not open (see log)");
+        return -1;
     }
+    return 0;
 }
 
 /* An Airspy [input] over a running Airspy applies live rather than reopening it. Pure option logic, so the config
@@ -5303,17 +5416,19 @@ apply_cfg_replay_replan(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig
    new one. A reopen that restarted the running UDP input, or lost it, puts back the options the config wrote, so the
    received-tone check that compares them (cfg_forget_rx_tone_on_boundary()) would see no change: the boundary is
    taken here. A reopen that failed applied none of the config's input, so the file rate it staged for later file opens
-   goes back to @p old_staged_file_sample_rate as well. */
-static void
+   goes back to @p old_staged_file_sample_rate as well. Returns what became of the input when the reopen did not open
+   the one the config names (the config's input is not applied): CFG_INPUT_OLD_RUNS, or CFG_INPUT_NONE_RUNS for a UDP
+   input that did not bind again; else CFG_INPUT_OPENED. */
+static int
 apply_cfg_note_reopen(dsd_opts* opts, dsd_state* state, int rc, int old_staged_file_sample_rate) {
     if (rc == CFG_REOPEN_NOTHING) {
-        return;
+        return CFG_INPUT_OPENED;
     }
     if (rc != DSD_AUDIO_INPUT_SWITCHED) {
         opts->staged_file_sample_rate = old_staged_file_sample_rate;
     }
     if (rc == DSD_AUDIO_INPUT_KEPT) {
-        return;
+        return CFG_INPUT_OLD_RUNS;
     }
     if (rc == DSD_AUDIO_INPUT_RESTARTED) {
         dsd_engine_note_input_restored(state); // the UDP input back on its own endpoint (issue #903)
@@ -5323,6 +5438,10 @@ apply_cfg_note_reopen(dsd_opts* opts, dsd_state* state, int rc, int old_staged_f
     if (rc == DSD_AUDIO_INPUT_RESTARTED || rc == DSD_AUDIO_INPUT_LOST) {
         ui_input_left(opts, state);
     }
+    if (rc == DSD_AUDIO_INPUT_LOST) {
+        return CFG_INPUT_NONE_RUNS;
+    }
+    return rc == DSD_AUDIO_INPUT_SWITCHED ? CFG_INPUT_OPENED : CFG_INPUT_OLD_RUNS;
 }
 
 /* The input options a config apply found, before it wrote its own. */
@@ -5334,24 +5453,29 @@ typedef struct {
     int staged_file_sample_rate;
 } cfg_input_before;
 
-static void
+/* Returns CFG_INPUT_OPENED, or the flags of what became of the input when the PCM input the config names did not open
+   (a TCP, UDP, file or Pulse reopen that failed: the input that ran before stays, or is lost). *@p output_rc is -1 when
+   the Pulse output it names did not open (apply_cfg_pulse_out_hot_restart()), else 0. */
+static int
 apply_cfg_runtime_hot_switches(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
-                               const cfg_input_before* in, const char* old_audio_out_dev, int old_audio_out_type) {
+                               const cfg_input_before* in, const char* old_audio_out_dev, int old_audio_out_type,
+                               int* output_rc) {
     /* Tighten runtime behavior when applying configs mid-run by restarting
      * active backends whose configuration changed, while avoiding cross-backend
      * hot-switches. The running RTL-family input is reopened before these, by apply_cfg_radio_input(). */
     const int staged = in->staged_file_sample_rate;
-    apply_cfg_note_reopen(opts, state, apply_cfg_tcp_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type),
-                          staged);
-    apply_cfg_note_reopen(opts, state, apply_cfg_udp_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type),
-                          staged);
-    apply_cfg_note_reopen(opts, state,
-                          apply_cfg_file_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type,
-                                                     in->wav_sample_rate, in->effective_input_rate),
-                          staged);
-    apply_cfg_note_reopen(
+    int failed = apply_cfg_note_reopen(
+        opts, state, apply_cfg_tcp_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type), staged);
+    failed |= apply_cfg_note_reopen(
+        opts, state, apply_cfg_udp_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type), staged);
+    failed |= apply_cfg_note_reopen(opts, state,
+                                    apply_cfg_file_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type,
+                                                               in->wav_sample_rate, in->effective_input_rate),
+                                    staged);
+    failed |= apply_cfg_note_reopen(
         opts, state, apply_cfg_pulse_in_hot_restart(opts, state, cfg, in->audio_in_dev, in->audio_in_type), staged);
-    apply_cfg_pulse_out_hot_restart(opts, state, cfg, old_audio_out_dev, old_audio_out_type);
+    *output_rc = apply_cfg_pulse_out_hot_restart(opts, state, cfg, old_audio_out_dev, old_audio_out_type);
+    return failed;
 }
 
 int
@@ -9626,7 +9750,10 @@ ui_cmd_handle_config_metadata_set(dsd_opts* opts, dsd_state* state, const struct
     }
     dsd_app_config_metadata_payload payload;
     DSD_MEMCPY(&payload, c->data, sizeof payload);
-    state->config_autosave_enabled = payload.autosave_enabled ? 1 : 0;
+    payload.path[sizeof payload.path - 1] = '\0';
+    /* Autosave off for the session (a config applied in part, issue #947) stays off: a save writes the file it names,
+       and only the path follows it. */
+    state->config_autosave_enabled = (payload.autosave_enabled && !state->config_autosave_off_session) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", payload.path);
     state->config_autosave_path[sizeof state->config_autosave_path - 1] = '\0';
     return UI_CMD_APPLY_COMPLETED;
@@ -9649,6 +9776,22 @@ cfg_rtl_selector_valid(const dsdneoUserConfig* cfg) {
         return 1;
     }
     return !cfg->rtl_serial_invalid && (cfg->rtl_serial[0] == '\0' || dsd_rtl_serial_is_valid(cfg->rtl_serial));
+}
+
+/* The device names @p cfg carries, terminated in their fields: a config handed over whole
+   (dsd_app_command_apply_config()) never passed the loader, which holds a name to DSD_AUDIO_DEVICE_NAME_MAX bytes and
+   refuses a config naming a longer one (DSD_USER_CONFIG_DEVICE_NAME_REFUSED). 0 with the key's name in *@p field. */
+static int
+cfg_pulse_names_valid(const dsdneoUserConfig* cfg, const char** field) {
+    if (cfg->has_input && !memchr(cfg->pulse_input, '\0', sizeof cfg->pulse_input)) {
+        *field = "pulse_source";
+        return 0;
+    }
+    if (cfg->has_output && !memchr(cfg->pulse_output, '\0', sizeof cfg->pulse_output)) {
+        *field = "pulse_sink";
+        return 0;
+    }
+    return 1;
 }
 
 static int
@@ -10309,6 +10452,25 @@ cfg_check_input_over_running_radio(const dsd_opts* opts, dsd_state* state, const
     return UI_CMD_APPLY_FAILED;
 }
 
+/* The devices @p cfg selects by name, checked before anything changes: the RTL-SDR's serial (cfg_rtl_selector_valid())
+   and the Pulse input and output names (cfg_pulse_names_valid()). UI_CMD_APPLY_COMPLETED, or UI_CMD_APPLY_FAILED with
+   the toast saying why. */
+static int
+cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
+    if (!cfg_rtl_selector_valid(cfg)) {
+        ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
+        return UI_CMD_APPLY_FAILED;
+    }
+    const char* refused_field = NULL;
+    if (!cfg_pulse_names_valid(cfg, &refused_field)) {
+        LOG_WARN("Config not applied: its %s is longer than %d bytes; the running device stays.\n", refused_field,
+                 DSD_AUDIO_DEVICE_NAME_MAX);
+        ui_set_toast(state, 5, "Config not applied: %s was refused (see log)", refused_field);
+        return UI_CMD_APPLY_FAILED;
+    }
+    return UI_CMD_APPLY_COMPLETED;
+}
+
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is
    loaded here, not installed: @p groups receives it (one reference), for cfg_begin_apply() to install once the calls of
    a scan the config stops have ended under the list they were heard with. @p groups stays NULL otherwise, and on any
@@ -10319,8 +10481,7 @@ cfg_prepare_runtime_apply(const dsd_opts* opts, dsd_state* state, const dsdneoUs
     if (!cfg_airspy_settings_valid(cfg)) {
         return UI_CMD_APPLY_INVALID_PAYLOAD;
     }
-    if (!cfg_rtl_selector_valid(cfg)) {
-        ui_set_toast(state, 5, "Config not applied: rtl_serial is not a serial an RTL-SDR can have (see log)");
+    if (cfg_check_device_selectors(state, cfg) != UI_CMD_APPLY_COMPLETED) {
         return UI_CMD_APPLY_FAILED;
     }
     const int stream_rc = cfg_check_fixed_stream_input(opts, state, cfg, loaded_file);
@@ -10849,6 +11010,7 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
     }
     char failed[sizeof target.dir + 32];
     if (svc_recording_transition(opts, state, &target, failed, sizeof failed) != 0) {
+        LOG_ERROR("Config: recording unchanged: did not open %s\n", failed);
         // The reason before the file: a long path is cut at the toast's end, never the words that say what failed.
         ui_set_toast(state, 5, "Config applied, recording unchanged: did not open %s", failed);
         return -1;
@@ -10856,15 +11018,75 @@ apply_cfg_recording(dsd_opts* opts, dsd_state* state, const cfg_recording* befor
     return 0;
 }
 
-/* The result of a config that stays applied. A failed output reconfigure, a width the front end refused after the
-   check, or a recording file that did not open (@p failed_rc nonzero) leaves the config applied, and fails it: a
-   failure is reported as one, with what waits for a restart beside it. */
+/*
+ * A config that changed the session but did not apply in full (issue #947): its input, its output, its recording or
+ * its radio input failed, and the rest of it is in force, so the session runs a mix no file holds. The exit autosave
+ * would write that mix into the session's autosave file, or, on a reload of that file, into the file just edited. So
+ * autosave is off for the rest of the session, as a profile load turns it off: no later load, however it applies, and
+ * no save turns it back on (cfg_adopt_loaded_autosave(), ui_cmd_handle_config_metadata_set()); a save still writes the
+ * file it names. When this turns autosave off (it was on), the log says so once, with @p what the config left (the
+ * input that runs, if any), and with @p say_on_status the status line says so after what the apply said there, the end
+ * of a long message giving way to it. Returns whether it was on.
+ */
 static int
-cfg_apply_kept_result(dsd_state* state, int restart_causes, const char* restart_names, int failed_rc) {
+cfg_turn_autosave_off(dsd_state* state, const char* what, int say_on_status) {
+    const int was_on = state->config_autosave_enabled != 0;
+    state->config_autosave_enabled = 0;
+    state->config_autosave_off_session = 1;
+    if (!was_on) {
+        return 0;
+    }
+    LOG_WARN("Config: autosave is off for the rest of this session: %s, and the rest of the config applied, a mix no "
+             "config file holds. Save the config to keep this session's settings.\n",
+             what);
+    if (say_on_status) {
+        static const char k_note[] = "; autosave off for this session";
+        char said[sizeof state->ui_msg];
+        DSD_SNPRINTF(said, sizeof said, "%s", state->ui_msg);
+        const size_t room = sizeof state->ui_msg - sizeof k_note;
+        ui_set_toast(state, 5, "%.*s%s", (int)(strlen(said) < room ? strlen(said) : room), said, k_note);
+    }
+    return 1;
+}
+
+/* What a failed reopen of a config's PCM input left (@p input_outcome, CFG_INPUT_*), as the log says it. */
+static const char*
+cfg_input_left_text(int input_outcome) {
+    return (input_outcome & CFG_INPUT_NONE_RUNS) ? "its input did not open, and no input runs"
+                                                 : "its input did not open, and the input that ran before runs on";
+}
+
+/* The result of a config apply that ran to its end. A failed output reconfigure, a width the front end refused after
+   the check, or a recording file that did not open (@p failed_rc nonzero) leaves the config applied, and fails it: a
+   failure is reported as one, with what waits for a restart beside it. A PCM input it names that did not open
+   (@p input_outcome, CFG_INPUT_*; the log says why: a WAV of two channels, a file that is gone, a refused device)
+   fails it too, everything else of it applied, and says so. Either turns autosave off for the session
+   (cfg_turn_autosave_off()). With another failure beside the input's, its message says both failed (each logged with
+   its reason), in place of the other's own message. The config is not taken back: its other settings are in force
+   already (the decode mode, the recording). @p loaded: a file's load, else a config handed over. */
+static int
+cfg_apply_kept_result(dsd_state* state, int restart_causes, const char* restart_names, int failed_rc, int input_outcome,
+                      int loaded) {
+    if (input_outcome != CFG_INPUT_OPENED) {
+        const char* verb = loaded ? "loaded" : "applied";
+        const char* failed = (failed_rc != 0) ? "its input and other failed settings" : "its input, which did not open";
+        /* Autosave turned off is said in place of what runs (the log has both): both do not fit beside a restart note. */
+        const char* after = (input_outcome & CFG_INPUT_NONE_RUNS) ? "no input runs" : "previous input kept";
+        if (cfg_turn_autosave_off(state, cfg_input_left_text(input_outcome), 0)) {
+            after = "autosave off for this session";
+        }
+        ui_set_toast(state, 5, "Config %s except %s; %s (see log)", verb, failed, after);
+        /* What waits for a restart is still staged: said beside it, and logged. */
+        if (restart_causes != 0) {
+            cfg_keep_restart_note(state, restart_names);
+        }
+        return UI_CMD_APPLY_FAILED;
+    }
     if (restart_causes != 0) {
         cfg_keep_restart_note(state, restart_names);
     }
     if (failed_rc != 0) {
+        cfg_turn_autosave_off(state, "a part of it did not apply (see above)", 1);
         return UI_CMD_APPLY_FAILED;
     }
     return (restart_causes != 0) ? UI_CMD_APPLY_RESTART_REQUIRED : UI_CMD_APPLY_COMPLETED;
@@ -10916,10 +11138,22 @@ cfg_begin_apply(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, i
     return UI_CMD_APPLY_COMPLETED;
 }
 
+/* A [mode] preset carries an audio layout too, but the session's output streams were opened with the layout in force
+   then, which the backend fixes for their life: the session's layout (@p channels, @p rate_hz) is kept, as
+   decode_mode_apply_value() keeps it for DSD_APP_CMD_DECODE_MODE_SET. Put back before anything opens or reopens an
+   output (a changed output device, the input-policy reconfigure, the sink a family change opens), so every stream is
+   opened with the layout the decoder writes. */
+static void
+cfg_keep_session_audio_layout(dsd_opts* opts, int channels, int rate_hz) {
+    opts->pulse_digi_out_channels = channels;
+    opts->pulse_digi_rate_out = rate_hz;
+}
+
 /* Apply the config @p c carries; @p kept is set when the config stays applied, the outcomes a "Config applied" toast (or
-   none) reports: a "Config not applied: ..." refusal or rollback leaves it 0. */
+   none) reports, and "Config ... except its input" (*@p input_outcome then not CFG_INPUT_OPENED): a "Config not
+   applied: ..." refusal or rollback leaves it 0. */
 static int
-cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int* kept) {
+cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int* kept, int* input_outcome) {
     dsdneoUserConfig cfg;
     char old_audio_in_dev[sizeof opts->audio_in_dev];
     char old_audio_out_dev[sizeof opts->audio_out_dev];
@@ -10943,6 +11177,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     DSD_SNPRINTF(old_audio_out_dev, sizeof old_audio_out_dev, "%s", opts->audio_out_dev);
 
     DSD_MEMCPY(&cfg, c->data, sizeof cfg);
+    *input_outcome = CFG_INPUT_OPENED;
     const int prepare_rc = cfg_begin_apply(opts, state, &cfg, c->n >= sizeof(dsd_app_config_load_payload));
     if (prepare_rc != UI_CMD_APPLY_COMPLETED) {
         return prepare_rc;
@@ -10962,13 +11197,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     (void)dsd_rdio_warn_journal_keeps_uploads(opts, journal_kept_uploads);
     const int recording_rc = apply_cfg_recording(opts, state, &recording_before);
     g_config_recording_applied = recording_rc == 0;
-    /* A [mode] preset carries an audio layout too, but the session's output streams were opened with the layout in
-       force then, which the backend fixes for their life: the session's layout is kept, as decode_mode_apply_value()
-       keeps it for DSD_APP_CMD_DECODE_MODE_SET. Put back before anything below opens or reopens an output (a changed
-       output device, the input-policy reconfigure, the sink a family change opens), so every stream is opened with
-       the layout the decoder writes. */
-    opts->pulse_digi_out_channels = old_audio_channels;
-    opts->pulse_digi_rate_out = old_audio_rate;
+    cfg_keep_session_audio_layout(opts, old_audio_channels, old_audio_rate);
     /* One ordered transaction (issue #671, F11): the owner the config names is taken out, the lifecycle-owned settings
        go back, trunking under a trunk scan becomes its configured setting, the input and receive profile are
        reconciled, and the owner takes the tuner last. */
@@ -10992,12 +11221,14 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
 #endif
     const cfg_input_before input_before = {old_audio_in_dev, old_audio_in_type, old_wav_sample_rate,
                                            old_effective_input_rate, old_staged_file_sample_rate};
-    apply_cfg_runtime_hot_switches(opts, state, &cfg, &input_before, old_audio_out_dev, old_audio_out_type);
-    restore_live_pcm_rate_after_staged_file_apply(opts, &cfg, old_wav_sample_rate);
+    int output_rc = 0;
+    *input_outcome = apply_cfg_runtime_hot_switches(opts, state, &cfg, &input_before, old_audio_out_dev,
+                                                    old_audio_out_type, &output_rc);
+    restore_live_pcm_rate_after_staged_file_apply(opts, &cfg, old_wav_sample_rate, *input_outcome);
     apply_cfg_file_runtime_rate(opts, state, &cfg, old_runtime_input_rate, old_samples_per_symbol, old_symbol_center,
                                 old_jitter);
     cfg_forget_rx_tone_on_boundary(opts, state, old_audio_in_type, old_audio_in_dev, old_decode_mode);
-    int reconfigure_rc = ui_reconfigure_output_for_input_policy(opts, state);
+    int reconfigure_rc = output_rc | ui_reconfigure_output_for_input_policy(opts, state);
     /* A width the front end refused after the check (put back, with a toast) fails the apply like a reconfigure. */
     reconfigure_rc |= apply_cfg_receive_family_change(opts, state, &cfg, &old_rx);
     cfg_commit_mode(opts, state, &cfg, old_edacs_session, old_mode_key);
@@ -11010,6 +11241,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
         if (!rollback.input.running && restart_causes != 0) {
             cfg_keep_restart_note(state, restart_names);
         }
+        cfg_turn_autosave_off(state, "its radio input did not run as it asks", 1); /* put back or not */
         *kept = !rollback.input.running;
         return UI_CMD_APPLY_FAILED;
     }
@@ -11017,7 +11249,8 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     cfg_settle_scan_owner(opts, state, &cfg, &owner, &lifecycle_before, 1);
 #endif
     *kept = 1;
-    return cfg_apply_kept_result(state, restart_causes, restart_names, reconfigure_rc | recording_rc);
+    return cfg_apply_kept_result(state, restart_causes, restart_names, reconfigure_rc | recording_rc, *input_outcome,
+                                 c->n >= sizeof(dsd_app_config_load_payload));
 }
 
 /*
@@ -11039,7 +11272,10 @@ cfg_adopt_loaded_autosave(dsd_state* state, const struct dsd_app_command* c, uin
     DSD_MEMCPY(profile, c->data + offsetof(dsd_app_config_load_payload, profile), sizeof profile);
     autosave.path[sizeof autosave.path - 1] = '\0';
     profile[sizeof profile - 1] = '\0';
-    state->config_autosave_enabled = autosave.autosave_enabled ? 1 : 0;
+    /* Autosave off for the session (cfg_turn_autosave_off()) stays off, and a load that would turn it on says so; the
+       path follows the file loaded, which Save current writes. */
+    const int held_off = autosave.autosave_enabled && state->config_autosave_off_session;
+    state->config_autosave_enabled = (autosave.autosave_enabled && !held_off) ? 1 : 0;
     DSD_SNPRINTF(state->config_autosave_path, sizeof state->config_autosave_path, "%s", autosave.path);
     /* Every toast the apply set counted (dsd_state_toast_publish()), the same text set again within its second too. */
     if (state->ui_msg_seq != msg_seq_before) {
@@ -11048,7 +11284,8 @@ cfg_adopt_loaded_autosave(dsd_state* state, const struct dsd_app_command* c, uin
     if (profile[0] != '\0') {
         ui_set_toast(state, 3, "Profile loaded: %s", profile);
     } else {
-        ui_set_toast(state, 3, "Config loaded from %s", autosave.path);
+        ui_set_toast(state, 3, "Config loaded from %s%s", autosave.path,
+                     held_off ? "; autosave off for this session" : "");
     }
 }
 
@@ -11124,6 +11361,16 @@ cfg_keep_next_start_startable(dsd_opts* opts, dsd_state* state, const dsdneoUser
     }
 }
 
+/* The autosave after a config apply (@p rc its result): a load that applies brings its own
+   (cfg_adopt_loaded_autosave()); one that fails leaves it where it was, or off for the session when it applied in part
+   (cfg_apply() turned it off). */
+static void
+cfg_settle_autosave(dsd_state* state, const struct dsd_app_command* c, uint32_t msg_seq_before, int kept, int rc) {
+    if (kept && (rc == UI_CMD_APPLY_COMPLETED || rc == UI_CMD_APPLY_RESTART_REQUIRED)) {
+        cfg_adopt_loaded_autosave(state, c, msg_seq_before);
+    }
+}
+
 /*
  * The [input] a replay session saves (issue #743), after an apply whose own [input] stays applied while the replay
  * keeps running: a loaded file's [input] is a whole section, which the session saves from now on; a patch (the control
@@ -11191,10 +11438,11 @@ ui_cmd_handle_config_apply(dsd_opts* opts, dsd_state* state, const struct dsd_ap
         dsd_snapshot_opts_to_user_config(opts, state, &saves[0]);
     }
     int kept = 0;
+    int input_outcome = CFG_INPUT_OPENED;
     const int skip_silent_was_on = opts->scan_skip_silent != 0;
     const int skip_silent_ms_was = opts->scan_skip_silent_ms;
-    const int rc = cfg_apply(opts, state, c, &kept);
-    cfg_settle_retained_input(opts, state, c, kept);
+    const int rc = cfg_apply(opts, state, c, &kept, &input_outcome);
+    cfg_settle_retained_input(opts, state, c, kept && input_outcome == CFG_INPUT_OPENED);
     /* An apply may write the skip-silent setting and whatever else a scan quiet check was measured under (#834). */
     const int skip_silent_now_on = opts->scan_skip_silent != 0;
     dsd_scan_quiet_setting_changed(state, !skip_silent_was_on && skip_silent_now_on,
@@ -11207,9 +11455,7 @@ ui_cmd_handle_config_apply(dsd_opts* opts, dsd_state* state, const struct dsd_ap
         cfg_keep_next_start_startable(opts, state, &saves[0], &saves[1]);
         free(saves);
     }
-    if (kept) {
-        cfg_adopt_loaded_autosave(state, c, msg_seq_before);
-    }
+    cfg_settle_autosave(state, c, msg_seq_before, kept, rc);
     free(next_before);
     return rc;
 }

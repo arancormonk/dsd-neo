@@ -31,11 +31,19 @@ char* user_config_trim_ascii_whitespace(char* text);
 /* One physical line of an INI stream into @p line, without its LF or CRLF: 1 while there is one, 0 at the end, -1 on a
    read error (ferror(), not the end: @p line is left empty, no part of a line kept). Every
    INI reader reads through it, so all read one rule (issue #931): bytes are counted as read, and a line of more than
-   @p line_size - 1 bytes or holding a NUL is consumed to its end and is one invalid line, @p line left empty and
-   *@p invalid_out (when given) set, never read as a setting or quoted. */
+   @p line_size - 1 bytes or holding a NUL is consumed to its end and is one invalid line, never read as a setting or
+   quoted: with @p invalid_out, which is set, @p line keeps the part read before it turned invalid, for the loader to
+   read the key of (a device key's line refuses the config, dropped_line_refuses_config()); without, @p line is
+   empty. */
 int user_config_read_line(FILE* stream, char* line, size_t line_size, int* invalid_out);
 void user_config_lowercase_ascii(char* text);
 void user_config_strip_wrapping_quotes(char* val);
+/* pulse_source / pulse_sink (issue #947) hold a device name literally. Whether the line `<key> = "<name>"` the writer
+   writes reads back as @p name exactly: no line break in it (an LF ends the physical line), and the loader's comment
+   strip, trim and quote strip give @p name back (a '#' or ';' outside quotes on that line is cut there). Bytes the
+   loader keeps inside the quotes (a tab, a CR, another control byte, spaces at either end) survive. 1 for an empty
+   name; 0 for one with no terminator within its @p name_size bytes, which is read no further. */
+int user_config_device_name_survives(const char* key, const char* name, size_t name_size);
 size_t user_config_path_capacity(const char* section, const char* key);
 
 #endif /* DSD_NEO_RUNTIME_CONFIG_USER_INTERNAL_H */

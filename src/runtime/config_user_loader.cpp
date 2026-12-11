@@ -14,6 +14,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -25,6 +26,7 @@
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/receive_policy.h>
+#include <errno.h>
 #include <iterator>
 #include <stdint.h>
 #include <stdio.h>
@@ -313,6 +315,92 @@ parse_demod_path_value(const char* val, dsdneoUserDemodPath* out_path) {
     return -1;
 }
 
+/* Whether @p key_lc in @p section names a Pulse device: pulse_source, pulse_sink, or an alias. */
+static int
+is_device_key(const char* section, const char* key_lc) {
+    if (strcmp(section, "input") == 0) {
+        return strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0;
+    }
+    if (strcmp(section, "output") == 0) {
+        return strcmp(key_lc, "pulse_sink") == 0 || strcmp(key_lc, "pulse_output") == 0;
+    }
+    return 0;
+}
+
+/* pulse_source / pulse_sink (issue #947): a device name, whole, as the loader reads it, up to
+   DSD_AUDIO_DEVICE_NAME_MAX bytes. A longer one refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): a name
+   cut to fit would name another device, and none would open the default device in place of the one named. 1, the key
+   logged (never the value), when @p key_lc in @p section is such a key and @p val too long. */
+static int
+device_value_refuses_config(const char* section, const char* key_lc, const char* val) {
+    if (!is_device_key(section, key_lc) || strlen(val) <= (size_t)DSD_AUDIO_DEVICE_NAME_MAX) {
+        return 0;
+    }
+    const char* field = key_lc; /* the key's name, never its value */
+    LOG_WARN("Config: %s is longer than %d bytes; the config is refused whole\n", field, DSD_AUDIO_DEVICE_NAME_MAX);
+    return 1;
+}
+
+/* @p dotted (`input.pulse_source`), a profile overlay key, split at its first '.' into lowercase @p section and
+   @p key (64 bytes each). 0 when it has no '.' or a part is longer than any section or key. */
+static int
+split_profile_key(const char* dotted, char* section, char* key) {
+    const char* dot = strchr(dotted, '.');
+    if (!dot || (size_t)(dot - dotted) >= 64U || strlen(dot + 1) >= 64U) {
+        return 0;
+    }
+    DSD_MEMCPY(section, dotted, (size_t)(dot - dotted));
+    section[dot - dotted] = '\0';
+    DSD_SNPRINTF(key, 64U, "%s", dot + 1);
+    user_config_lowercase_ascii(section);
+    user_config_lowercase_ascii(key);
+    return 1;
+}
+
+/* A line the reader refused whole (longer than it reads, or holding a NUL byte; @p line holds the part read), in
+   @p section, or, with @p dotted, a profile overlay line whose key names its section (`input.pulse_source`). Only its
+   first token is read: after the leading whitespace of the part read, up to whitespace or '=', as the loader's own
+   trim tells whitespace (isspace()), wherever the '=' is, inside the part read or past it. What follows is the value,
+   never read (it can be a credential). A token that names a Pulse device refuses the whole config, as a name too long
+   does (device_value_refuses_config()); any other line is ignored. @p line_size is the reader's buffer. 1 when it
+   refuses the config. */
+static int
+dropped_line_refuses_config(const char* section, const char* line, size_t line_size, int dotted) {
+    const char* token = line;
+    while (*token != '\0' && isspace((unsigned char)*token)) {
+        token++;
+    }
+    size_t token_len = 0U;
+    while (token[token_len] != '\0' && token[token_len] != '=' && !isspace((unsigned char)token[token_len])) {
+        token_len++;
+    }
+    char key_lc[64];
+    char overlay_section[64];
+    if (token_len == 0U || token_len >= sizeof key_lc) {
+        return 0;
+    }
+    DSD_MEMCPY(key_lc, token, token_len);
+    key_lc[token_len] = '\0';
+    user_config_lowercase_ascii(key_lc);
+    if (dotted) {
+        char overlay_token[64];
+        char overlay_key[64];
+        DSD_SNPRINTF(overlay_token, sizeof overlay_token, "%s", key_lc);
+        if (!split_profile_key(overlay_token, overlay_section, overlay_key)) {
+            return 0;
+        }
+        DSD_SNPRINTF(key_lc, sizeof key_lc, "%s", overlay_key);
+        section = overlay_section;
+    }
+    if (!is_device_key(section, key_lc)) {
+        return 0;
+    }
+    const char* field = key_lc; /* the key's name, never its value */
+    LOG_WARN("Config: a %s line is longer than %zu bytes or holds a NUL byte; the config is refused whole\n", field,
+             line_size - 1U);
+    return 1;
+}
+
 static void
 apply_input_source_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val) {
     if (strcmp(key_lc, "source") == 0) {
@@ -321,7 +409,10 @@ apply_input_source_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* v
             cfg->input_source = source;
         }
     } else if (strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0) {
-        copy_text_value(cfg->pulse_input, sizeof cfg->pulse_input, val);
+        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        if (strlen(val) < sizeof cfg->pulse_input) {
+            copy_text_value(cfg->pulse_input, sizeof cfg->pulse_input, val);
+        }
     }
 }
 
@@ -555,7 +646,10 @@ apply_output_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* 
             cfg->output_backend = backend;
         }
     } else if (strcmp(key_lc, "pulse_sink") == 0 || strcmp(key_lc, "pulse_output") == 0) {
-        copy_text_value(cfg->pulse_output, sizeof cfg->pulse_output, val);
+        /* Whole, as pulse_source is. */
+        if (strlen(val) < sizeof cfg->pulse_output) {
+            copy_text_value(cfg->pulse_output, sizeof cfg->pulse_output, val);
+        }
     } else if (strcmp(key_lc, "frontend") == 0) {
         dsd_frontend_kind frontend = DSD_FRONTEND_NONE;
         if (parse_frontend_kind_value(val, &frontend) == 0) {
@@ -1200,6 +1294,10 @@ dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char
         || !user_config_normalize_name(key, key_lc, sizeof key_lc)) {
         return 0;
     }
+    /* A device name too long is refused, as the loader refuses the file holding it: the config is not taken. */
+    if (device_value_refuses_config(section_lc, key_lc, value)) {
+        return 0;
+    }
     apply_section_key(cfg, section_lc, key_lc, value, USER_CFG_PARSE_MODE_BASE);
     return 1;
 }
@@ -1231,6 +1329,16 @@ config_line_trim_is_blank(char* line) {
     return line[0] == '\0' || line[0] == '#' || line[0] == ';';
 }
 
+/* Whether the top-level key @p key_lc is a `version` other than 1, which the loader does not read. */
+static int
+top_level_version_refused(const char* key_lc, const char* val) {
+    if (strcmp(key_lc, "version") != 0) {
+        return 0;
+    }
+    int version = 0;
+    return user_config_parse_int_value(val, &version) != 0 || version != 1;
+}
+
 /* Internal loader that does NOT reset the config struct.
  * Used for accumulating values from multiple files (includes). */
 static int
@@ -1248,6 +1356,9 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
     int got = 0;
     while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
         if (invalid) {
+            if (dropped_line_refuses_config(current_section, line, sizeof line, 0)) {
+                return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
+            }
             LOG_WARN("Config: ignored a line longer than %zu bytes or holding a NUL byte, whole\n", sizeof line - 1U);
             continue;
         }
@@ -1278,15 +1389,15 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
 
         if (current_section[0] == '\0') {
             // Top-level keys
-            if (strcmp(key_lc, "version") == 0) {
-                int version = 0;
-                if (user_config_parse_int_value(val, &version) != 0 || version != 1) {
-                    return USER_CFG_INVALID_PERSISTED_VERSION;
-                }
+            if (top_level_version_refused(key_lc, val)) {
+                return USER_CFG_INVALID_PERSISTED_VERSION;
             }
             continue;
         }
 
+        if (device_value_refuses_config(current_section, key_lc, val)) {
+            return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
+        }
         apply_section_key(cfg, current_section, key_lc, val, USER_CFG_PARSE_MODE_BASE);
     }
     return got < 0 ? DSD_USER_CONFIG_READ_ERROR : 0;
@@ -1302,6 +1413,13 @@ note_read_error(int rc, const char* opened_path) {
     }
     LOG_WARN("Config: a read error in %s; the config is not loaded\n", opened_path);
     return USER_CFG_READ_ERROR_SAID;
+}
+
+/* Whether @p rc, a file's result inside the loader, fails the whole load whatever file it is in (an include too): a read
+   error, already logged with its file, or a refused device name (DSD_USER_CONFIG_DEVICE_NAME_REFUSED). */
+static int
+user_cfg_load_failed_whole(int rc) {
+    return rc == USER_CFG_READ_ERROR_SAID || rc == DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
 }
 
 /* The public loaders' result: on any failure @p cfg is reset, holding nothing of the files (config.h); a read error
@@ -1322,7 +1440,7 @@ user_config_load_no_reset(const char* path, dsdneoUserConfig* cfg) {
     }
 
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         return -1;
     }
@@ -1344,11 +1462,12 @@ dsd_user_config_load(const char* path, dsdneoUserConfig* cfg) {
         return -1;
     }
 
-    /* Process includes first (they provide base values that can be overridden); a read error in any file fails the
-       load, and nothing of it is used. */
+    /* Process includes first (they provide base values that can be overridden); a read error or a refused device name
+       in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
-    if (process_includes(root_path, cfg, 0, stack, 1) == USER_CFG_READ_ERROR_SAID) {
-        return finish_public_load(USER_CFG_READ_ERROR_SAID, cfg);
+    const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
+    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
+        return finish_public_load(includes_rc, cfg);
     }
 
     /* Now load the main config (which overrides included values) */
@@ -1624,13 +1743,13 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
          * already composed from earlier includes; a read error in one fails the whole load (issue #931). Nested
          * includes retain their normal precedence below the file that names them. */
         dsdneoUserConfig candidate = *cfg;
-        if (process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size)
-            == USER_CFG_READ_ERROR_SAID) {
-            return USER_CFG_READ_ERROR_SAID;
+        const int nested_rc = process_nested_includes(inc_path, &candidate, depth, include_stack, include_stack_size);
+        if (user_cfg_load_failed_whole(nested_rc)) {
+            return nested_rc;
         }
         const int child_rc = user_config_load_no_reset(inc_path, &candidate);
-        if (child_rc == USER_CFG_READ_ERROR_SAID) {
-            return USER_CFG_READ_ERROR_SAID;
+        if (user_cfg_load_failed_whole(child_rc)) {
+            return child_rc;
         }
         if (child_rc == 0) {
             *cfg = candidate;
@@ -1644,9 +1763,12 @@ static int
 process_includes(const char* path, dsdneoUserConfig* cfg, int depth, const char** include_stack,
                  int include_stack_size) {
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    errno = 0;
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
-        return -1;
+        /* The root file is opened here first, at the path as the public loader expanded it, once: one that is not
+           there is told apart (DSD_USER_CONFIG_NOT_FOUND). */
+        return (depth == 0 && (errno == ENOENT || errno == ENOTDIR)) ? DSD_USER_CONFIG_NOT_FOUND : -1;
     }
 
     int rc = process_includes_stream(fp, cfg, depth, include_stack, include_stack_size);
@@ -1695,14 +1817,34 @@ should_skip_profile_overlay_line(int in_target_profile, const char* current_sect
     return 1;
 }
 
+/* A profile pass line: an overlay of the profile loaded is applied, any other line skipped (1 either way); -1 for an
+   overlay whose device name is too long, which refuses the whole config (device_value_refuses_config()). */
 static int
 handle_profile_overlay_key(dsdneoUserConfig* cfg, const char* current_section, int in_target_profile, const char* key,
                            const char* val) {
     if (in_target_profile) {
+        char section[64];
+        char key_lc[64];
+        if (split_profile_key(key, section, key_lc) && device_value_refuses_config(section, key_lc, val)) {
+            return -1;
+        }
         apply_profile_key(cfg, key, val);
         return 1;
     }
     return should_skip_profile_overlay_line(in_target_profile, current_section, key);
+}
+
+/* A line too long to read in the profile loaded (@p in_target_profile) whose key names a Pulse device refuses the whole
+   config (dropped_line_refuses_config()); @p line is the part read. */
+static int
+profile_dropped_line_refuses_config(int in_target_profile, const char* line, size_t line_size) {
+    return in_target_profile && dropped_line_refuses_config("", line, line_size, 1);
+}
+
+/* Whether the profile @p profile_name asked for was never found. */
+static int
+profile_missing(const char* profile_name, int profile_found) {
+    return profile_name && *profile_name && !profile_found;
 }
 
 static int
@@ -1724,8 +1866,17 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     int in_target_profile = 0;
     int profile_found = 0;
 
+    int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, NULL)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
+        if (invalid) {
+            /* The base pass has said it ignored the line; an overlay of the profile loaded naming a device refuses the
+               config. */
+            if (profile_dropped_line_refuses_config(in_target_profile, line, sizeof line)) {
+                return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
+            }
+            continue;
+        }
         if (config_line_trim_is_blank(line)) {
             continue;
         }
@@ -1750,8 +1901,8 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
         if (!parse_key_value_fields(line, &key, &val)) {
             continue;
         }
-        if (handle_profile_overlay_key(cfg, current_section, in_target_profile, key, val)) {
-            continue;
+        if (handle_profile_overlay_key(cfg, current_section, in_target_profile, key, val) < 0) {
+            return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
         }
     }
     if (got < 0) {
@@ -1759,7 +1910,7 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     }
 
     /* If a profile was requested but not found, return error */
-    if (profile_name && *profile_name && !profile_found) {
+    if (profile_missing(profile_name, profile_found)) {
         return -1;
     }
 
@@ -1778,7 +1929,7 @@ load_config_internal(const char* path, const char* profile_name, dsdneoUserConfi
     }
 
     char opened_path[2048];
-    FILE* fp = dsd_path_fopen_user_read_file(path, opened_path, sizeof opened_path);
+    FILE* fp = dsd_path_fopen_resolved_read_file(path, opened_path, sizeof opened_path);
     if (!fp) {
         return -1;
     }
@@ -1801,11 +1952,12 @@ dsd_user_config_load_profile(const char* path, const char* profile_name, dsdneoU
         return -1;
     }
 
-    /* Process includes first (they provide base values that can be overridden); a read error in any file fails the
-       load, and nothing of it is used. */
+    /* Process includes first (they provide base values that can be overridden); a read error or a refused device name
+       in any file fails the load, and nothing of it is used. */
     const char* stack[1] = {root_path};
-    if (process_includes(root_path, cfg, 0, stack, 1) == USER_CFG_READ_ERROR_SAID) {
-        return finish_public_load(USER_CFG_READ_ERROR_SAID, cfg);
+    const int includes_rc = process_includes(root_path, cfg, 0, stack, 1);
+    if (includes_rc == DSD_USER_CONFIG_NOT_FOUND || user_cfg_load_failed_whole(includes_rc)) {
+        return finish_public_load(includes_rc, cfg);
     }
 
     /* Now load the main config (which overrides included values) */

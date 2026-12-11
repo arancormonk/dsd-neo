@@ -210,13 +210,15 @@ void dsd_audio_apply_input_sample_rate(dsd_opts* opts, dsd_state* state, int old
 /**
  * @brief Open a mono PCM input file as either a WAV-family container or headerless raw PCM.
  *
- * `.wav` paths are treated as true WAV containers only when the file starts
- * with a supported WAV-family header such as `RIFF`, `RIFX`, or `RF64`
- * followed by `WAVE`. Headerless discriminator captures that merely use a
- * `.wav` suffix fall back to mono 16-bit
- * little-endian raw PCM at the configured sample rate. This fallback remains
- * for persisted captures produced by older deployments; remove the mislabeled
- * `.wav` branch after those captures are migrated or their support window ends.
+ * The file is opened once, through the checked regular-file open (a symbolic link is refused, never followed), and
+ * read by libsndfile through a duplicate of that descriptor alone; on native Windows libsndfile opens the checked file
+ * again by its name, so a name replaced after the checks is read (docs/code_map.md). A file whose first bytes are a WAV family's header
+ * (`RIFF`, `RIFX`, `RF64` or `BW64`, then `WAVE`), whatever its name, is a WAV container. One of more than one
+ * channel, or one libsndfile cannot read (BW64 here), is refused (dsd_audio_open_mono_file_input_ex() says why). A
+ * file with no such header (headerless discriminator captures, some of them with a `.wav` suffix) falls back to mono
+ * 16-bit little-endian raw PCM at the configured sample rate, on the same descriptor. This
+ * fallback remains for persisted captures produced by older deployments; remove the mislabeled `.wav` branch after
+ * those captures are migrated or their support window ends.
  *
  * @param path Input path to open.
  * @param configured_sample_rate_hz Configured raw PCM sample rate.
@@ -228,6 +230,63 @@ void dsd_audio_apply_input_sample_rate(dsd_opts* opts, dsd_state* state, int old
  */
 int dsd_audio_open_mono_file_input(const char* path, int configured_sample_rate_hz, SNDFILE** out_file,
                                    SF_INFO** out_info, int* out_sample_rate_hz, int* out_opened_as_container);
+
+/** Room for the reason line of a refusal (dsd_audio_file_refusal): a log record holds it beside its prefix. */
+#define DSD_AUDIO_REFUSAL_LINE_SIZE 3584
+
+/**
+ * Why `-i` refused a WAV it cannot read as one-channel audio (issue #947 B2, B3), one line a field, each logged as a
+ * record of its own (dsd_audio_log_file_refusal()):
+ * - reason: `WAV '<path>' has N channels: -i reads one-channel audio.` (the count libsndfile reads, else the fmt
+ *   chunk's, in RIFX's byte order for RIFX), or for a one-channel BW64 file this build's libsndfile does not read,
+ *   `WAV '<path>' is a BW64 file, which this build's libsndfile cannot read.`;
+ *   For a symbolic link, which the checked open refuses: `'<path>' is a symbolic link: audio input opens regular files
+ *   only; give the file it links to.`;
+ * - as_iq: `As I/Q: --iq-replay FILE` when I/Q replay takes the file (dsd_wav_replay_fit()), else "";
+ * - as_if: `As a receiver's IF: --iq-replay FILE --iq-replay-if` when IF replay does too, else "";
+ * - error: for a failure that is no refusal (reason ""), the error of the step that failed: the system's (a file that
+ *   cannot be read) or libsndfile's (a file it cannot read), never an earlier one; else "".
+ * The suggestions say `FILE` where the path goes, on every platform: the reason names the file, and no quoting of a
+ * path holds for every shell. None in a build without radio support. The replay check reads the path as it is when
+ * the refusal is made.
+ */
+typedef struct {
+    char reason[DSD_AUDIO_REFUSAL_LINE_SIZE];
+    char as_iq[64];
+    char as_if[64];
+    char error[256];
+} dsd_audio_file_refusal;
+
+/**
+ * @brief dsd_audio_open_mono_file_input(), saying in @p why (may be NULL; zeroed first) why a WAV was refused: its
+ * reason is "" for any other failure, whose error then says what failed. Both come from the one open, never from
+ * opening the name again. On failure errno is the system's error of the step that failed (EINVAL for libsndfile's).
+ */
+int dsd_audio_open_mono_file_input_ex(const char* path, int configured_sample_rate_hz, SNDFILE** out_file,
+                                      SF_INFO** out_info, int* out_sample_rate_hz, int* out_opened_as_container,
+                                      dsd_audio_file_refusal* why);
+
+/**
+ * @brief Open @p path, as dsd_audio_open_mono_file_input_ex() opens it (once, through the checked regular-file open, a
+ * symbolic link refused; by its name again on native Windows), as headerless mono 16-bit little-endian PCM at @p sample_rate_hz whatever its first bytes:
+ * an M17 `.rrc` file (dsd_audio_path_is_rrc()), which `-i` reads so, a WAV-shaped header included. @p why as for
+ * dsd_audio_open_mono_file_input_ex(). 0 when it opened, else -1.
+ */
+int dsd_audio_open_raw_file_input_ex(const char* path, int sample_rate_hz, SNDFILE** out_file, SF_INFO** out_info,
+                                     dsd_audio_file_refusal* why);
+
+/**
+ * @brief Whether @p path names an M17 `.rrc` file, as openAudioInDevice() dispatches a file: the last '.' of the whole
+ * path starts ".rrc" (the rule dsd_audio_path_input_kind() reads the symbol formats by).
+ */
+int dsd_audio_path_is_rrc(const char* path);
+
+/** The rate an M17 `.rrc` file is read at, whatever the raw rate: `-i`, the input switch and a live config load open it
+    so, the raw rate kept for the next headerless file. */
+#define DSD_AUDIO_RRC_SAMPLE_RATE_HZ 48000
+
+/** @brief Log @p why's lines as error records: the reason after @p reason_prefix, each suggestion after @p prefix. */
+void dsd_audio_log_file_refusal(const dsd_audio_file_refusal* why, const char* reason_prefix, const char* prefix);
 
 /** @brief Duplicate mono int16 samples into interleaved stereo buffer. */
 void audio_mono_to_stereo_s16(const short* in, short* out, size_t n);
@@ -477,10 +536,25 @@ int openAudioInDevice(dsd_opts* opts, dsd_state* state);
 /** @brief Close all input resources owned by the active input device. */
 void closeAudioInDevice(dsd_opts* opts);
 
-/** @brief Parse audio input device string and update opts. */
-void parse_audio_input_string(dsd_opts* opts, char* input);
-/** @brief Parse audio output device string and update opts. */
-void parse_audio_output_string(dsd_opts* opts, char* input);
+/**
+ * @brief Set the input device (dsd_opts::pa_input_idx) from what follows `pulse` in an input spec (`-i pulse:NAME`).
+ *
+ * @p input is "" or ":NAME"; everything after the one ':' is the name, whole, `:` included, and @p input is not
+ * changed. An empty name keeps the configured device. A name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes is refused,
+ * logged naming the limit, and changes nothing.
+ *
+ * @return 0, or -1 when the name is refused.
+ */
+int parse_audio_input_string(dsd_opts* opts, const char* input);
+/**
+ * @brief Set the output device (dsd_opts::pa_output_idx) from what follows `pulse` in an output spec (`-o pulse:NAME`),
+ * as parse_audio_input_string() sets the input device: everything after the one ':' is the name, whole, @p input is
+ * not changed, an empty name keeps the configured device, and a name longer than DSD_AUDIO_DEVICE_NAME_MAX bytes is
+ * refused, logged naming the limit, and changes nothing.
+ *
+ * @return 0, or -1 when the name is refused.
+ */
+int parse_audio_output_string(dsd_opts* opts, const char* input);
 
 #ifdef __cplusplus
 }

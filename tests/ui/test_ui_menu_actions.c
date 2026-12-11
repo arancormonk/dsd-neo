@@ -233,6 +233,7 @@ free_pulse_ctx(PulseSelCtx* pctx) {
     free((void*)pctx->labels);
     free((void*)pctx->names);
     free((void*)pctx->bufs);
+    free(pctx->too_long);
     free(pctx);
 }
 
@@ -662,7 +663,11 @@ dsd_audio_enumerate_devices(dsd_audio_device* inputs, dsd_audio_device* outputs,
     if (g_audio_enum_rc < 0) {
         return g_audio_enum_rc;
     }
+    /* Every entry past the devices found is zeroed, as each backend does: the chooser stops at the first one not
+       initialized, and its arrays are uninitialized stack (which MSVC's debug build fills with nonzero bytes). */
     if (max_count > 0) {
+        DSD_MEMSET(inputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
+        DSD_MEMSET(outputs, 0, (size_t)max_count * sizeof(dsd_audio_device));
         inputs[0] = g_audio_inputs[0];
         outputs[0] = g_audio_outputs[0];
     }
@@ -1407,6 +1412,30 @@ test_io_actions_and_choosers(void) {
     rc |= expect_int("pulse out label has index", strstr(g_chooser.labels[0], "[3] out0") != NULL, 1);
     rc |= expect_int("pulse out chooser owns its context", g_chooser.dispose == pulse_sel_ctx_dispose, 1);
     g_chooser.dispose(g_chooser.user);
+
+    /* Issue #947 B1: a device whose name the backend could not hand over whole is listed, marked, with no name to
+       open it by; the others keep theirs. */
+    reset_capture();
+    g_audio_inputs[0].initialized = 1;
+    g_audio_inputs[0].index = 4;
+    g_audio_inputs[0].name[0] = '\0';
+    g_audio_inputs[0].name_too_long = 1;
+    DSD_SNPRINTF(g_audio_inputs[0].description, sizeof g_audio_inputs[0].description, "Long Receiver");
+    g_audio_inputs[1].initialized = 1;
+    g_audio_inputs[1].index = 5;
+    DSD_SNPRINTF(g_audio_inputs[1].name, sizeof g_audio_inputs[1].name, "in1");
+    DSD_SNPRINTF(g_audio_inputs[1].description, sizeof g_audio_inputs[1].description, "Input One");
+    io_set_pulse_in(&ctx);
+    rc |= expect_int("pulse in count", g_chooser.n, 2);
+    rc |= expect_str("too-long name marked", g_chooser.labels[0], "[4] Long Receiver (name too long to open)");
+    rc |= expect_int("other device listed", strstr(g_chooser.labels[1], "[5] in1") != NULL, 1);
+    const PulseSelCtx* listed = (const PulseSelCtx*)g_chooser.user;
+    rc |= expect_int("too-long name has no name to open", listed->names[0] == NULL, 1);
+    rc |= expect_int("too-long name marked as such",
+                     listed->too_long != NULL && listed->too_long[0] == 1U && listed->too_long[1] == 0U, 1);
+    rc |= expect_str("other device keeps its name", listed->names[1], "in1");
+    g_chooser.dispose(g_chooser.user);
+    DSD_MEMSET(g_audio_inputs, 0, sizeof g_audio_inputs);
 
     reset_capture();
     io_set_udp_out(&ctx);

@@ -1467,6 +1467,30 @@ test_pulse_chooser_callbacks_pack_selected_names(void) {
     rc |= expect_cmd_string("pulse in selected command", DSD_APP_CMD_PULSE_IN_SET, "mic0");
     rc |= expect_int("pulse in status", strstr(g_status, "Pulse in requested: mic0") != NULL, 1);
 
+    /* Issue #947 B1: a device marked too long to open by (name_too_long) submits nothing when picked, and says why; a
+       name the chooser failed to copy also submits nothing, and says that instead, never that the name is too long. */
+    for (int dir = 0; dir < 2; dir++) {
+        reset_capture();
+        PulseSelCtx* nameless = make_pulse_ctx(&state, "mic0", "unused");
+        free((void*)nameless->names[1]);
+        nameless->names[1] = NULL;
+        nameless->too_long = (unsigned char*)calloc(2, sizeof(unsigned char));
+        assert(nameless->too_long != NULL);
+        nameless->too_long[1] = 1U;
+        answer_owned_chooser(dir ? chooser_done_pulse_in : chooser_done_pulse_out, nameless, pulse_sel_ctx_dispose, 1);
+        rc |= expect_int("too-long name picks nothing", g_cmd.calls, 0);
+        rc |= expect_int("too-long name says why", strstr(g_status, "longer than 511 bytes") != NULL, 1);
+
+        reset_capture();
+        PulseSelCtx* failed = make_pulse_ctx(&state, "mic0", "unused");
+        free((void*)failed->names[1]);
+        failed->names[1] = NULL;
+        answer_owned_chooser(dir ? chooser_done_pulse_in : chooser_done_pulse_out, failed, pulse_sel_ctx_dispose, 1);
+        rc |= expect_int("failed copy picks nothing", g_cmd.calls, 0);
+        rc |= expect_int("failed copy says so", strstr(g_status, "out of memory") != NULL, 1);
+        rc |= expect_int("failed copy is no too-long name", strstr(g_status, "longer than") == NULL, 1);
+    }
+
     reset_capture();
     PulseSelCtx* cancel = make_pulse_ctx(&state, "unused0", "unused1");
     answer_owned_chooser(chooser_done_pulse_in, cancel, pulse_sel_ctx_dispose, -1);

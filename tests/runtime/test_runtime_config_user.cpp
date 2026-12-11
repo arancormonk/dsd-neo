@@ -19,6 +19,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/udp_comp_ports.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/config.h>
@@ -6109,12 +6110,30 @@ fault_close(void* cookie) {
 // NOLINTBEGIN(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,misc-use-internal-linkage)
 extern "C" FILE* __real_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
 extern "C" FILE* __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size);
+extern "C" FILE* __real_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+extern "C" FILE* __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size);
+
+static FILE* fault_open(const char* requested, char* out, size_t out_size);
 
 extern "C" FILE*
 __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t out_size) {
     if (!g_fault_reads || (!g_fault_path.empty() && (!requested || !strstr(requested, g_fault_path.c_str())))) {
         return __real_dsd_path_fopen_user_read_file(requested, out, out_size);
     }
+    return fault_open(requested, out, out_size);
+}
+
+/* The config loader opens its files at paths it expanded once (issue #947), through this opener. */
+extern "C" FILE*
+__wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
+    if (!g_fault_reads || (!g_fault_path.empty() && (!resolved || !strstr(resolved, g_fault_path.c_str())))) {
+        return __real_dsd_path_fopen_resolved_read_file(resolved, out, out_size);
+    }
+    return fault_open(resolved, out, out_size);
+}
+
+static FILE*
+fault_open(const char* requested, char* out, size_t out_size) {
     if (out && out_size > 0) {
         DSD_SNPRINTF(out, out_size, "%s", requested ? requested : "");
     }
@@ -7987,12 +8006,141 @@ test_receive_boundary_waits_for_resume(void) {
 
 #undef RECEIVE_CHECK
 
+/* @p ini's bytes (NULs included) loaded from a file, with @p profile when given; the result. */
+static int
+load_device_config_bytes(const std::string& ini, const char* profile, dsdneoUserConfig* cfg) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsdneo_config_user_device");
+    if (fd < 0) {
+        return 1;
+    }
+    const ssize_t wr = dsd_write(fd, ini.data(), ini.size());
+    (void)dsd_close(fd);
+    int load_rc = 1;
+    if (wr >= 0 && (size_t)wr == ini.size()) {
+        load_rc = profile ? dsd_user_config_load_profile(path, profile, cfg) : dsd_user_config_load(path, cfg);
+    }
+    (void)remove(path);
+    return load_rc;
+}
+
+/* Issue #947: a config whose pulse_source or pulse_sink (or an alias, or a profile's overlay of one) the loader refuses
+   fails the whole load with DSD_USER_CONFIG_DEVICE_NAME_REFUSED, nothing of it kept (here a [recording] key beside
+   it): a name longer than 511 bytes, and a line too long for the loader (8191 bytes) or holding a NUL byte whose first
+   token, after the indent the loader's trim takes (isspace(), a form feed included), is the key, wherever its '=' is.
+   The key is logged, never the value. Each was dropped, or marked refused for the start to carry, and a config naming
+   no device opened the default one in its place. A long line naming another key is still ignored whole. */
+static int
+test_refused_device_name_fails_the_load(void) {
+    int rc = 0;
+
+    struct device_key {
+        const char* section;
+        const char* key;
+    };
+
+    static const device_key k_keys[] = {
+        {"[input]\nsource = \"pulse\"\n", "pulse_source"},
+        {"[input]\n", "pulse_input"},
+        {"[output]\nbackend = \"pulse\"\n", "pulse_sink"},
+        {"[output]\n", "PULSE_OUTPUT"},
+    };
+    const std::string kept = "[recording]\nrdio_system_id = 154\n";
+    for (const device_key& k : k_keys) {
+        /* 512 bytes; the value past the part read; a NUL in it; the '=' past the part read, after spaces or straight
+           after the key; and a form-feed indent, which the loader's trim takes as it takes a space. */
+        for (int form = 0; form < 6; form++) {
+            std::string line = form == 5 ? std::string("\f") + k.key : std::string("  ") + k.key;
+            if (form == 0) {
+                line += " = \"SECRETMARK" + std::string(DSD_AUDIO_DEVICE_NAME_MAX + 1U - 10U, 'k') + "\"\n";
+            } else if (form == 1 || form == 5) {
+                line += " = \"SECRETMARK" + std::string(8200U, 'k') + "\"\n";
+            } else if (form == 2) {
+                line += " = \"SECRETMARK" + std::string(1, '\0') + "x\"\n";
+            } else if (form == 3) {
+                line += std::string(8200U, ' ') + "= \"SECRETMARK\"\n";
+            } else {
+                line += "\t" + std::string(8200U, ' ') + "\"SECRETMARK\"\n";
+            }
+            for (int as_profile = 0; as_profile < 2; as_profile++) {
+                std::string ini = kept;
+                ini += k.section;
+                ini += line;
+                if (as_profile) {
+                    /* The overlay form: the key names its section, the line sits in the profile loaded. */
+                    const bool out = strstr(k.section, "[output]") != nullptr;
+                    std::string overlay = line;
+                    const size_t at = overlay.find(k.key);
+                    overlay.insert(at, out ? "output." : "input.");
+                    ini = kept;
+                    ini += k.section;
+                    ini += "\n[profile.p]\n";
+                    ini += overlay;
+                }
+                dsdneoUserConfig cfg{};
+                g_log_text[0] = '\0';
+                const int load_rc = load_device_config_bytes(ini, as_profile ? "p" : nullptr, &cfg);
+                if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || cfg.rdio_system_id != 0
+                    || cfg.pulse_input[0] != '\0' || cfg.pulse_output[0] != '\0'
+                    || strstr(g_log_text, "the config is refused whole") == nullptr
+                    || strstr(g_log_text, "SECRETMARK") != nullptr) {
+                    DSD_FPRINTF(stderr, "FAIL: a refused %s (form %d%s): rc %d, kept %d (log: '%.200s')\n", k.key, form,
+                                as_profile ? ", profile" : "", load_rc, cfg.rdio_system_id, g_log_text);
+                    rc = 1;
+                }
+            }
+        }
+    }
+    /* An include naming a refused device fails the load that includes it. */
+    char child[DSD_TEST_PATH_MAX];
+    char root[DSD_TEST_PATH_MAX];
+    const std::string child_ini =
+        "[output]\npulse_sink = \"" + std::string(DSD_AUDIO_DEVICE_NAME_MAX + 1U, 'n') + "\"\n";
+    if (write_temp_config(child_ini.c_str(), child, sizeof child) != 0) {
+        return 1;
+    }
+    const std::string root_ini = std::string("include = \"") + child + "\"\n" + kept;
+    if (write_temp_config(root_ini.c_str(), root, sizeof root) != 0) {
+        (void)remove(child);
+        return 1;
+    }
+    dsdneoUserConfig cfg{};
+    const int include_rc = dsd_user_config_load(root, &cfg);
+    if (include_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || cfg.rdio_system_id != 0) {
+        DSD_FPRINTF(stderr, "FAIL: an include's refused device: rc %d, kept %d\n", include_rc, cfg.rdio_system_id);
+        rc = 1;
+    }
+    (void)remove(root);
+    (void)remove(child);
+    /* Any other key's long line is ignored whole; a profile not loaded refuses nothing; 511 bytes load. */
+    const std::string other = kept + "[input]\nrtl_freq = \"" + std::string(8200U, '1') + "\"\n\n[profile.q]\n"
+                              + "input.pulse_source = \"" + std::string(8200U, 'k') + "\"\n";
+    const std::string fits = kept + "[input]\npulse_source = \"" + std::string(DSD_AUDIO_DEVICE_NAME_MAX, 'n') + "\"\n";
+    if (load_device_config_bytes(other, nullptr, &cfg) != 0 || cfg.rdio_system_id != 154
+        || load_device_config_bytes(fits, nullptr, &cfg) != 0 || strlen(cfg.pulse_input) != DSD_AUDIO_DEVICE_NAME_MAX) {
+        DSD_FPRINTF(stderr, "FAIL: a config naming no refused device did not load\n");
+        rc = 1;
+    }
+    /* The in-memory form (the control API's config_apply) refuses the key the same way. */
+    dsd_user_config_init(&cfg);
+    const std::string long_name(DSD_AUDIO_DEVICE_NAME_MAX + 1U, 'n');
+    if (dsd_user_config_apply_key(&cfg, "input", "pulse_source", long_name.c_str()) != 0
+        || dsd_user_config_apply_key(&cfg, "output", "pulse_sink", long_name.c_str()) != 0
+        || dsd_user_config_apply_key(&cfg, "output", "pulse_sink", long_name.c_str() + 1) != 1
+        || strlen(cfg.pulse_output) != DSD_AUDIO_DEVICE_NAME_MAX || cfg.pulse_input[0] != '\0') {
+        DSD_FPRINTF(stderr, "FAIL: dsd_user_config_apply_key() and a refused device name\n");
+        rc = 1;
+    }
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
     dsd_neo_log_set_tap(capture_log, NULL);
     rc |= test_imports_dir_follows_config_dir();
     rc |= test_rtl_freq_too_long_is_refused();
+    rc |= test_refused_device_name_fails_the_load();
     rc |= test_rtl_volume_out_of_range_reads_as_default();
     rc |= test_receive_defaults_and_row_inheritance();
     rc |= test_receive_boundary_waits_for_resume();

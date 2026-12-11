@@ -112,6 +112,9 @@ typedef struct {
     const char** labels;
     const char** names;
     char** bufs;
+    /* Per entry, 1 when its device's own name is too long to open it by (dsd_audio_device::name_too_long): it is
+       listed, never picked. NULL for none. A NULL name with no mark is a copy that failed. */
+    unsigned char* too_long;
     int n;
 } PulseSelCtx;
 

@@ -379,6 +379,14 @@ autosave_user_config(const dsd_opts* opts, const dsd_state* state) {
             return;
         }
     }
+    /* A path naming a DSD_NEO_ variable, however it was set (the start, a live load, Save As, the API, the default):
+       the session's settings may have changed it to name another file (issue #947). */
+    if (dsd_user_config_path_names_session_variable(path)) {
+        LOG_WARN("WARNING: Configuration not autosaved: %s names a DSD_NEO_ variable, which the session's settings "
+                 "may change.\n",
+                 path);
+        return;
+    }
 
     dsdneoUserConfig cfg;
     dsd_snapshot_opts_to_user_config(opts, state, &cfg);
@@ -1169,13 +1177,13 @@ dsd_engine_setup_parse_rtl_input(dsd_opts* opts, dsd_state* state) {
 #endif
 }
 
-static void
+static int
 dsd_engine_setup_parse_pulse_input(dsd_opts* opts) {
     if (!dsd_opts_audio_in_dev_is_pulse_spec(opts->audio_in_dev)) {
-        return;
+        return 0;
     }
     opts->audio_in_type = AUDIO_IN_PULSE;
-    parse_audio_input_string(opts, opts->audio_in_dev + 5);
+    return parse_audio_input_string(opts, opts->audio_in_dev + 5);
 }
 
 static int
@@ -1218,7 +1226,9 @@ static int
 dsd_engine_setup_parse_simple_outputs(dsd_opts* opts) {
     if (strncmp(opts->audio_out_dev, "pulse", 5) == 0) {
         opts->audio_out_type = 0;
-        parse_audio_output_string(opts, opts->audio_out_dev + 5);
+        if (parse_audio_output_string(opts, opts->audio_out_dev + 5) != 0) {
+            return -1;
+        }
     }
     if (strncmp(opts->audio_out_dev, "null", 4) == 0) {
         opts->audio_out_type = 9;
@@ -1408,7 +1418,9 @@ dsd_engine_setup_io(dsd_opts* opts, dsd_state* state) {
     if (dsd_engine_setup_parse_rtl_input(opts, state) != 0) {
         return -1;
     }
-    dsd_engine_setup_parse_pulse_input(opts);
+    if (dsd_engine_setup_parse_pulse_input(opts) != 0) {
+        return -1;
+    }
     /* The squelch the receiver opens with: the analog default on an analog channel of a radio input while no squelch
        was set (issue #899), from the decoder the CLI and a config left; and the AM monitor's notice. */
     (void)dsd_squelch_analog_default_sync(opts, state);
