@@ -651,6 +651,33 @@ elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "failed-start-keeps-config")
         "couldn't open input file.*Configuration not autosaved: the session processed no input"
     )
     set(_forbid_output_regex "Autosaved configuration")
+elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "m17-one-block-autosaves")
+    # Issue #1024: the M17 stream encoder on stdin that reads one whole 20 ms block (960 samples at 48 kHz) and then
+    # meets the input's end processed its input, so the exit autosave writes the config.
+    set(_cleanup_file "${CMAKE_CURRENT_BINARY_DIR}/m17_one_block.ini")
+    file(
+        WRITE "${_cleanup_file}"
+        "# the operator's own comment\n[input]\nsource = \"pulse\"\n"
+    )
+    set(_stdin_file "${CMAKE_CURRENT_BINARY_DIR}/m17_one_block.pcm")
+    string(REPEAT "A" 1920 _one_block)
+    file(WRITE "${_stdin_file}" "${_one_block}")
+    set(_args
+        --config
+        "${_cleanup_file}"
+        -fZ
+        -i
+        -
+        -o
+        null
+        --frontend
+        none
+    )
+    set(_want_rc 0)
+    set(_want_stdout_regex "")
+    set(_want_stderr_regex "")
+    set(_want_output_regex "Autosaved configuration")
+    set(_forbid_output_regex "Configuration not autosaved")
 elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "failed-start-missing-config")
     # Issue #1024: with no config file there yet (a first run), a start that fails creates none.
     set(_absent_file "${CMAKE_CURRENT_BINARY_DIR}/failed_start_absent.ini")
@@ -677,15 +704,29 @@ else()
 endif()
 
 # A config in the caller's environment never reaches a row: --no-config does nothing (it says so).
-execute_process(
-    COMMAND
-        "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG "${DSD_NEO_CLI}"
-        ${_args}
-    RESULT_VARIABLE _rc
-    OUTPUT_VARIABLE _stdout
-    ERROR_VARIABLE _stderr
-    TIMEOUT 25
-)
+if(DEFINED _stdin_file)
+    execute_process(
+        COMMAND
+            "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG "${DSD_NEO_CLI}"
+            ${_args}
+        INPUT_FILE "${_stdin_file}"
+        RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _stdout
+        ERROR_VARIABLE _stderr
+        TIMEOUT 25
+    )
+    file(REMOVE "${_stdin_file}")
+else()
+    execute_process(
+        COMMAND
+            "${CMAKE_COMMAND}" -E env --unset=DSD_NEO_CONFIG "${DSD_NEO_CLI}"
+            ${_args}
+        RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _stdout
+        ERROR_VARIABLE _stderr
+        TIMEOUT 25
+    )
+endif()
 
 # A file the run must leave byte for byte (issue #1024), compared before the cleanup below removes it.
 set(_keep_differs "")

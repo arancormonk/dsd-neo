@@ -12902,7 +12902,11 @@ foreach(_mode IN ITEMS rtl-bad-squelch soapy-bad-squelch rtl-rounded-squelch)
     )
 endforeach()
 # Issue #1024: a start that fails leaves the config it loaded byte for byte, and creates none that was not there.
-foreach(_mode IN ITEMS failed-start-keeps-config failed-start-missing-config)
+foreach(
+    _mode
+    IN
+    ITEMS failed-start-keeps-config failed-start-missing-config m17-one-block-autosaves
+)
     string(TOUPPER "${_mode}" _mode_upper)
     string(REPLACE "-" "_" _mode_upper "${_mode_upper}")
     add_test(

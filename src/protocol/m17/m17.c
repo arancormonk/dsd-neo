@@ -3091,7 +3091,14 @@ m17_encoder_read_block(dsd_opts* opts, dsd_state* state, m17_encoder_input* in, 
 
 static int
 m17_str_read_audio_block(m17_str_ctx* ctx, short* out) {
-    return m17_encoder_read_block(ctx->opts, ctx->state, &ctx->input, out, ctx->nsam);
+    const int result = m17_encoder_read_block(ctx->opts, ctx->state, &ctx->input, out, ctx->nsam);
+    /* A block read whole: the run processes its input from here (issue #1024), also when the input ends before the
+       next one; an input that refuses its first read leaves the config as it was. A Pulse block counts only once a
+       sample arrived (m17_str_read_block_pulse()). */
+    if (result == M17_STR_READ_OK && ctx->opts->audio_in_type != AUDIO_IN_PULSE) {
+        dsd_input_processing_note_started();
+    }
+    return result;
 }
 
 static int
@@ -3706,12 +3713,6 @@ m17_str_run_iteration(m17_str_ctx* ctx) {
     }
     if (read_result != M17_STR_READ_OK) {
         return read_result;
-    }
-    /* A block was read: the run processes its input from here (issue #1024), so an input that refuses its first read
-       (a type the encoder cannot read) leaves the config as it was. A Pulse block counts only once a sample arrived
-       (m17_str_read_block_pulse()). */
-    if (ctx->opts->audio_in_type != AUDIO_IN_PULSE) {
-        dsd_input_processing_note_started();
     }
     m17_str_update_input_power(ctx);
     m17_str_decide_key(ctx);

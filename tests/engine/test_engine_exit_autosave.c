@@ -30,6 +30,9 @@
 #include "test_env.h"
 #include "test_support.h"
 
+/* A run's temp dir that could not be removed (a file left in it). */
+static int g_cleanup_failed;
+
 /* The playback file's name: its extension picks the format (".imb" raw IMBE, ".mbe" SDRTrunk JSON). */
 static const char* s_mbe_name = "voice.imb";
 
@@ -126,9 +129,12 @@ autosave_run_close(autosave_run* run) {
     }
     free(run->state);
     free(run->opts);
-    (void)remove(run->cfg);
-    (void)remove(run->mbe);
-    (void)dsd_test_rmdir(run->dir);
+    (void)dsd_remove_file(run->cfg);
+    (void)dsd_remove_file(run->mbe);
+    if (run->dir[0] != '\0' && dsd_test_rmdir(run->dir) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the temp dir %s was left behind\n", run->dir);
+        g_cleanup_failed = 1;
+    }
     dsd_exitflag_store(0);
 }
 
@@ -225,7 +231,7 @@ run_live_wav_case_with(const char* tag, int wav_exists, int want_saved, const ds
         rc |= expect_true(what, want_saved ? config_saved_p25p1(run.cfg) : config_untouched(run.cfg));
     }
     if (wav[0] != '\0') {
-        (void)remove(wav);
+        (void)dsd_remove_file(wav);
     }
     autosave_run_close(&run);
     return rc;
@@ -375,6 +381,7 @@ main(void) {
         autosave_run_close(&run);
         dsd_config_load_guard_reset();
     }
+    rc |= g_cleanup_failed;
     if (rc == 0) {
         printf("ENGINE_EXIT_AUTOSAVE: OK\n");
     }

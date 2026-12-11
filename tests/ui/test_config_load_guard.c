@@ -145,7 +145,7 @@ test_decoder_refused_reload(void) {
     rc |= expect_true("decoder refusal: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("decoder refusal: the edited file is left byte for byte", file_is(session, k_decoder_refuses));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -161,7 +161,7 @@ test_read_refused_reload(void) {
     rc |= expect_true("read refusal: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("read refusal: the edited file is left byte for byte", file_is(session, k_read_refused));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -178,8 +178,8 @@ test_refused_other_file(void) {
     session_end();
     rc |= expect_true("other file: the session's file is left", file_is(session, k_applies));
     rc |= expect_true("other file: the refused file is left", file_is(other, k_read_refused));
-    (void)remove(session);
-    (void)remove(other);
+    (void)dsd_remove_file(session);
+    (void)dsd_remove_file(other);
     return rc;
 }
 
@@ -201,8 +201,8 @@ test_refusal_then_applied_load(void) {
     session_end();
     rc |= expect_true("then applied: the exit writes the session into the file that loaded", file_saved_p25p1(good));
     rc |= expect_true("then applied: the refused file is left", file_is(bad, k_read_refused));
-    (void)remove(bad);
-    (void)remove(good);
+    (void)dsd_remove_file(bad);
+    (void)dsd_remove_file(good);
     return rc;
 }
 
@@ -217,7 +217,7 @@ test_queued_load_never_drained(void) {
     rc |= expect_true("never drained: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("never drained: the file is left", file_is(session, k_applies));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -238,8 +238,8 @@ test_queued_success_then_read_refusal(void) {
                       strncmp(g_state.ui_msg, "Exit autosave held (see log): Config loaded from ", 49) == 0);
     session_end();
     rc |= expect_true("newer refusal: the file is left", file_is(good, k_applies));
-    (void)remove(good);
-    (void)remove(bad);
+    (void)dsd_remove_file(good);
+    (void)dsd_remove_file(bad);
     return rc;
 }
 
@@ -268,7 +268,7 @@ test_profile_refusals(void) {
     rc |= expect_true("profile gone: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("profile gone: the file is left", file_is(session, k_applies));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -293,8 +293,8 @@ test_saves_after_a_refusal(void) {
     session_end();
     rc |= expect_true("save as: the exit writes the session into the file it named", file_saved_p25p1(saved));
     rc |= expect_true("save as: the refused file is left", file_is(bad, k_read_refused));
-    (void)remove(bad);
-    (void)remove(saved);
+    (void)dsd_remove_file(bad);
+    (void)dsd_remove_file(saved);
     return rc;
 }
 
@@ -316,7 +316,7 @@ test_public_load_without_a_ticket(void) {
     rc |= expect_true("no ticket: refused, still held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("no ticket: the file is left", file_is(session, k_decoder_refuses));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -348,7 +348,7 @@ test_config_apply_payload_sizes(void) {
     rc |= expect_true("bare size: applied", dsd_infer_decode_mode_preset(&g_opts) == (int)cfg->decode_mode);
     rc |= expect_true("bare size: no ticket, nothing held", !dsd_config_load_guard_held());
     session_end();
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -369,7 +369,7 @@ test_load_evicted_from_the_queue(void) {
     rc |= expect_true("evicted: held", dsd_config_load_guard_held());
     session_end();
     rc |= expect_true("evicted: the file is left", file_is(session, k_applies));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -414,8 +414,8 @@ test_metadata_releases_only_what_came_before(void) {
     rc |= write_text(saved, k_applies);
     session_end();
     rc |= expect_true("metadata: the files are left", file_is(saved, k_applies) && file_is(bad, k_read_refused));
-    (void)remove(bad);
-    (void)remove(saved);
+    (void)dsd_remove_file(bad);
+    (void)dsd_remove_file(saved);
     return rc;
 }
 
@@ -436,7 +436,7 @@ test_generic_submit_takes_a_ticket(void) {
     (void)dsd_app_drain_cmds(&g_opts, &g_state);
     session_end();
     rc |= expect_true("generic: refused, the file is left", file_is(session, k_decoder_refuses));
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -462,7 +462,7 @@ test_paths_that_do_not_fit(void) {
     rc |= expect_true("long save as: nothing written", file_is(session, k_read_refused));
     rc |= expect_true("long save as: nothing submitted", dsd_app_drain_cmds(&g_opts, &g_state) == 0);
     session_end();
-    (void)remove(session);
+    (void)dsd_remove_file(session);
     return rc;
 }
 
@@ -487,7 +487,7 @@ test_loaded_am_falls_back_and_keeps_the_file(void) {
         session_end();
         rc |= expect_true("loaded am: the file keeps decode = am", file_is(shared, k_am));
     }
-    (void)remove(shared);
+    (void)dsd_remove_file(shared);
     return rc;
 }
 
@@ -513,7 +513,10 @@ main(void) {
     rc |= test_generic_submit_takes_a_ticket();
     rc |= test_paths_that_do_not_fit();
     rc |= test_loaded_am_falls_back_and_keeps_the_file();
-    (void)dsd_test_rmdir(g_dir);
+    if (dsd_test_rmdir(g_dir) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the temp dir %s was left behind\n", g_dir);
+        rc = 1;
+    }
     if (rc == 0) {
         printf("CONFIG_LOAD_GUARD: OK\n");
     }
