@@ -345,9 +345,10 @@ and `p2_voice[2]` (each `{valid,errs_per_frame,samples}`).
 `slots[{slot,state,name,src_text,tg_id,emergency,enc}]`, `synctype`, and:
 
 * `tunable`: `true` while DSD-neo can tune the radio that feeds it (a live
-  RTL-SDR, rtl_tcp, SoapySDR or Airspy input). It is `false` on an I/Q replay
-  and on an I/Q stream (`-i iqtcp:` / `-i iqudp:`), whose channel is fixed, and
-  on audio input, which has no radio of its own.
+  RTL-SDR, rtl_tcp, SoapySDR or Airspy input). It is `false` on an I/Q replay,
+  on an I/Q stream (`-i iqtcp:` / `-i iqudp:`) and on a receiver's IF audio
+  input (`-i ifaudio`, whose `radio_input` is `true`), whose channel is fixed,
+  and on audio input, which has no radio of its own.
   * While `radio_input` is `true` and `tunable` is `false` (a replay or a
     stream), grey out tuning, gain and PPM controls: the decoder refuses those
     commands there.

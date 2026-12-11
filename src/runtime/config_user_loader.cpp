@@ -21,6 +21,7 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
@@ -244,6 +245,10 @@ parse_input_source_value(const char* val, dsdneoUserInputSource* out_source) {
         *out_source = DSDCFG_INPUT_IQUDP;
         return 0;
     }
+    if (dsd_strcasecmp(val, "ifaudio") == 0) {
+        *out_source = DSDCFG_INPUT_IFAUDIO;
+        return 0;
+    }
     return -1;
 }
 
@@ -315,11 +320,13 @@ parse_demod_path_value(const char* val, dsdneoUserDemodPath* out_path) {
     return -1;
 }
 
-/* Whether @p key_lc in @p section names a Pulse device: pulse_source, pulse_sink, or an alias. */
+/* Whether @p key_lc in @p section names an audio device: pulse_source, pulse_sink, an alias, or the IF audio input's
+   if_device. */
 static int
 is_device_key(const char* section, const char* key_lc) {
     if (strcmp(section, "input") == 0) {
-        return strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0;
+        return strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0
+               || strcmp(key_lc, "if_device") == 0;
     }
     if (strcmp(section, "output") == 0) {
         return strcmp(key_lc, "pulse_sink") == 0 || strcmp(key_lc, "pulse_output") == 0;
@@ -601,8 +608,165 @@ apply_input_iq_stream_keys(dsdneoUserConfig* cfg, const char* key_lc, const char
     return 1;
 }
 
+/* The [input] section being read (issue #947): the source it names and the first IF key it names, settled when the
+   section ends (input_scope_end()). A file's [input] ends at the next section header or the end of the file; a
+   profile's input.* keys end with the profile pass. The loader in progress on this thread holds its scope in
+   t_input_scope (t_input_scope_active); none outside a load. */
+namespace {
+struct input_scope {
+    bool open = false;
+    int source = -1;              /* a dsdneoUserInputSource the section named, -1 for none */
+    const char* if_key = nullptr; /* one of input_scope_note()'s static key names */
+};
+
+thread_local bool t_input_scope_active = false;
+thread_local input_scope t_input_scope;
+
+/* Gives a loader a fresh t_input_scope for its lifetime, putting back the one before (a load inside a load). */
+class input_scope_guard {
+  public:
+    input_scope_guard() : previous_active_(t_input_scope_active), previous_(t_input_scope) {
+        t_input_scope_active = true;
+        t_input_scope = input_scope{};
+    }
+
+    ~input_scope_guard() {
+        t_input_scope_active = previous_active_;
+        t_input_scope = previous_;
+    }
+
+    input_scope_guard(const input_scope_guard&) = delete;
+    input_scope_guard& operator=(const input_scope_guard&) = delete;
+
+  private:
+    bool previous_active_;
+    input_scope previous_;
+};
+} // namespace
+
+/* An [input] key the section names: its source, and the first IF key, named whether its value is taken or not. A config
+   built key by key with no file (dsd_user_config_apply_key(): no scope) keeps the IF key in if_key_named, judged
+   against the source once every key is in (dsd_user_config_if_keys_refused_key()). */
+static void
+input_scope_note(dsdneoUserConfig* cfg, const char* key_lc, const char* val) {
+    static const char* const k_if_keys[] = {"if_device", "if_freq", "if_hz", "if_spectrum", "if_channel"};
+    const char* if_key = nullptr;
+    for (const char* key : k_if_keys) {
+        if (strcmp(key_lc, key) == 0) {
+            if_key = key;
+        }
+    }
+    if (!t_input_scope_active) {
+        if (if_key != nullptr && cfg->if_key_named[0] == '\0') {
+            DSD_SNPRINTF(cfg->if_key_named, sizeof cfg->if_key_named, "%s", if_key);
+        }
+        return;
+    }
+    input_scope* scope = &t_input_scope;
+    scope->open = true;
+    dsdneoUserInputSource source = DSDCFG_INPUT_UNSET;
+    if (strcmp(key_lc, "source") == 0 && parse_input_source_value(val, &source) == 0) {
+        scope->source = (int)source;
+        return;
+    }
+    if (scope->if_key == nullptr) {
+        scope->if_key = if_key;
+    }
+}
+
+/* The [input] section read ends (issue #947): an IF key it named without naming source = "ifaudio" itself refuses the
+   config (if_key_refused, the first such key kept); a section that names another source drops the IF keys an earlier
+   one left, as it replaces that input. */
+static void
+input_scope_end(dsdneoUserConfig* cfg) {
+    input_scope* scope = &t_input_scope;
+    if (!scope->open) {
+        return;
+    }
+    if (scope->if_key != nullptr && scope->source != (int)DSDCFG_INPUT_IFAUDIO) {
+        if (cfg->if_key_refused[0] == '\0') {
+            DSD_SNPRINTF(cfg->if_key_refused, sizeof cfg->if_key_refused, "%s", scope->if_key);
+        }
+        LOG_WARN("Config: [input] %s needs source = \"ifaudio\" in the same section; the config is refused\n",
+                 scope->if_key);
+    } else if (scope->source >= 0 && scope->source != (int)DSDCFG_INPUT_IFAUDIO) {
+        dsd_user_config_drop_if_keys(cfg);
+    }
+    *scope = input_scope{};
+}
+
+/* if_spectrum / if_channel: one of @p names (lower case, any case read), its index in @p out; -1 for any other value. */
+static int
+if_settings_word(const char* val, const char* const* names, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (dsd_strcasecmp(val, names[i]) == 0) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+/* A receiver's IF audio input and the IF settings (issue #947). A value the loader refuses keeps what was there and
+   leaves the key unnamed, as other keys do; the validator names it. */
+static int
+apply_input_if_audio_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* val) {
+    static const char* const k_spectrum[] = {"upright", "inverted"};
+    static const char* const k_channel[] = {"mix", "left", "right"};
+    if (strcmp(key_lc, "if_device") == 0) {
+        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        if (strlen(val) < sizeof cfg->if_device) {
+            copy_text_value(cfg->if_device, sizeof cfg->if_device, val);
+            cfg->if_device_is_set = 1;
+        }
+        return 1;
+    }
+    if (strcmp(key_lc, "if_freq") == 0) {
+        if (strlen(val) < sizeof cfg->if_freq) {
+            copy_text_value(cfg->if_freq, sizeof cfg->if_freq, val);
+        } else {
+            /* No frequency is that long: the field keeps a text that is none, so the validator, the start and a live
+               apply refuse the input it names, never taking it for one with no FREQ or an earlier one. */
+            LOG_WARN("Config: invalid if_freq; longer than %zu bytes\n", sizeof cfg->if_freq - 1U);
+            DSD_SNPRINTF(cfg->if_freq, sizeof cfg->if_freq, "(longer than %zu bytes)", sizeof cfg->if_freq - 1U);
+        }
+        cfg->if_freq_is_set = 1;
+        return 1;
+    }
+    if (strcmp(key_lc, "if_hz") == 0) {
+        const uint32_t hz = dsd_parse_freq_hz(val);
+        if (hz != 0U) {
+            cfg->if_settings.if_hz = hz;
+            cfg->if_hz_is_set = 1;
+            return 1;
+        }
+    } else if (strcmp(key_lc, "if_spectrum") == 0) {
+        const int word = if_settings_word(val, k_spectrum, 2U);
+        if (word >= 0) {
+            cfg->if_settings.inverted = (uint8_t)word;
+            cfg->if_spectrum_is_set = 1;
+            return 1;
+        }
+    } else if (strcmp(key_lc, "if_channel") == 0) {
+        const int word = if_settings_word(val, k_channel, 3U);
+        if (word >= 0) {
+            cfg->if_settings.lane = (uint8_t)word;
+            cfg->if_channel_is_set = 1;
+            return 1;
+        }
+    } else {
+        return 0;
+    }
+    /* The rejected text is not quoted: it may hold anything pasted there (a key, a password). */
+    const char* expected = strcmp(key_lc, "if_hz") == 0         ? "a frequency above 0 (Hz, or with k, M or G)"
+                           : strcmp(key_lc, "if_spectrum") == 0 ? "upright or inverted"
+                                                                : "mix, left or right";
+    LOG_WARN("Config: invalid %s; expected %s; keeping previous/default value\n", key_lc, expected);
+    return 1;
+}
+
 static void
 apply_input_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* val, user_cfg_parse_mode_t mode) {
+    input_scope_note(cfg, key_lc, val);
     /* Source-independent advisory threshold; LOW advisories exist for every input family. */
     if (strcmp(key_lc, "input_warn_db") == 0) {
         double parsed = 0.0;
@@ -635,7 +799,10 @@ apply_input_section_key(dsdneoUserConfig* cfg, const char* key_lc, const char* v
     if (apply_input_file_network_keys(cfg, key_lc, val, mode)) {
         return;
     }
-    (void)apply_input_iq_stream_keys(cfg, key_lc, val, mode);
+    if (apply_input_iq_stream_keys(cfg, key_lc, val, mode)) {
+        return;
+    }
+    (void)apply_input_if_audio_keys(cfg, key_lc, val);
 }
 
 static void
@@ -1347,6 +1514,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
         return -1;
     }
     trunk_scan_lists_begin_layer(cfg);
+    const input_scope_guard scope_guard;
 
     char line[8192];
     char current_section[64];
@@ -1368,6 +1536,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
 
         int section_result = parse_section_header_line(line, current_section, sizeof current_section);
         if (section_result > 0) {
+            input_scope_end(cfg);
             note_section_present(cfg, current_section);
             continue;
         }
@@ -1400,6 +1569,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
         }
         apply_section_key(cfg, current_section, key_lc, val, USER_CFG_PARSE_MODE_BASE);
     }
+    input_scope_end(cfg);
     return got < 0 ? DSD_USER_CONFIG_READ_ERROR : 0;
 }
 
@@ -1856,6 +2026,7 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
 
     /* Includes are already processed by dsd_user_config_load_profile() before
      * calling this function. This function only extracts profile overlay keys. */
+    const input_scope_guard scope_guard; /* the profile's input.* keys, one section */
 
     char line[8192];
     char current_section[64];
@@ -1908,6 +2079,7 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     if (got < 0) {
         return DSD_USER_CONFIG_READ_ERROR;
     }
+    input_scope_end(cfg);
 
     /* If a profile was requested but not found, return error */
     if (profile_missing(profile_name, profile_found)) {

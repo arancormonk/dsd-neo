@@ -12,9 +12,11 @@
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/lrrp_ports.h>
 #include <dsd-neo/core/opts.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/core/udp_comp_ports.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -22,6 +24,7 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/config.h>
 #include <dsd-neo/runtime/config_schema.h>
+#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <dsd-neo/runtime/receive_policy.h>
@@ -313,13 +316,15 @@ validate_rtl_serial_entry(const dsdcfg_schema_entry_t* entry, const char* val, d
     return 1;
 }
 
-/* [input] pulse_source and [output] pulse_sink (and their aliases pulse_input, pulse_output) name a device whole,
+/* [input] pulse_source, the IF audio input's if_device, and [output] pulse_sink (and the aliases pulse_input,
+   pulse_output) name a device whole,
    literally: a name longer than the field refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED), never cut to
    another device's. */
 static int
 is_pulse_device_key(const dsdcfg_schema_entry_t* entry) {
     if (strcmp(entry->section, "input") == 0) {
-        return strcmp(entry->key, "pulse_source") == 0 || strcmp(entry->key, "pulse_input") == 0;
+        return strcmp(entry->key, "pulse_source") == 0 || strcmp(entry->key, "pulse_input") == 0
+               || strcmp(entry->key, "if_device") == 0;
     }
     if (strcmp(entry->section, "output") == 0) {
         return strcmp(entry->key, "pulse_sink") == 0 || strcmp(entry->key, "pulse_output") == 0;
@@ -327,8 +332,25 @@ is_pulse_device_key(const dsdcfg_schema_entry_t* entry) {
     return 0;
 }
 
-static_assert(sizeof(dsdneoUserConfig::pulse_input) == sizeof(dsdneoUserConfig::pulse_output),
+static_assert(sizeof(dsdneoUserConfig::pulse_input) == sizeof(dsdneoUserConfig::pulse_output)
+                  && sizeof(dsdneoUserConfig::pulse_input) == sizeof(dsdneoUserConfig::if_device),
               "the input and output device names share one limit");
+
+/* [input] if_hz (issue #947): a centre in Hz, or with a k suffix, as --if-hz reads it (the loader keeps the previous
+   value for one that is not); whether a sound card's 48 kHz can carry it is judged with the IF audio input
+   (validate_composed_if_audio()). */
+static int
+validate_if_hz_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags, int line_num,
+                     const char* diag_section, const char* diag_key) {
+    if (strcmp(entry->section, "input") != 0 || strcmp(entry->key, "if_hz") != 0) {
+        return 0;
+    }
+    if (dsd_parse_freq_hz(val) == 0U) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key,
+                         "Not a frequency (Hz, or a number with k); the previous value is kept");
+    }
+    return 1;
+}
 
 static int
 validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
@@ -403,6 +425,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_if_hz_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }
 
@@ -594,7 +617,7 @@ struct trunk_scan_start_rule {
        (trunk_scan_rule_message()). */
     const char* message;
     /* For a rule a fixed live stream [input] breaks (issues #743 D8, #947): turns the key off, as a session save writes
-       it (dsd_user_config_turn_off_beside_iq_stream()). NULL for the others. */
+       it (dsd_user_config_turn_off_beside_fixed_stream()). NULL for the others. */
     void (*turn_off)(dsdneoUserConfig* cfg);
 };
 
@@ -882,8 +905,7 @@ validate_fixed_stream_input_spec(const dsdneoUserConfig* cfg, char* out, size_t 
     switch ((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg)) {
         case DSD_FIXED_STREAM_NONE: return -1;
         case DSD_FIXED_STREAM_IQ: return dsd_user_config_iq_stream_input_spec(cfg, out, out_size, nullptr, 0U);
-        /* An IF audio [input] (issue #947) is synthesized for the next-start rules only: it builds no spec here. */
-        case DSD_FIXED_STREAM_IF_AUDIO: return -1;
+        case DSD_FIXED_STREAM_IF_AUDIO: return dsd_user_config_if_audio_input_spec(cfg, out, out_size, nullptr, 0U);
     }
     return -1;
 }
@@ -995,8 +1017,9 @@ const file_path_spec_kind k_file_path_spec_kinds[] = {
                                           "use source = \"iqtcp\" with iq_host, iq_port, iq_rate and iq_format"},
     {dsd_opts_audio_in_dev_is_iqudp_spec, "file_path is an I/Q stream (iqudp:...), which a file input cannot start; "
                                           "use source = \"iqudp\" with iq_host, iq_port, iq_rate and iq_format"},
-    {dsd_opts_audio_in_dev_is_if_audio_spec, "file_path is an IF audio input (ifaudio:...), which a file input cannot "
-                                             "start; give it on the command line with -i ifaudio[:FREQ[:DEVICE]]"},
+    {dsd_opts_audio_in_dev_is_if_audio_spec,
+     "file_path is an IF audio input (ifaudio:...), which a file input cannot start; use source = \"ifaudio\" with "
+     "if_device and if_freq"},
 };
 } // namespace
 
@@ -1102,6 +1125,94 @@ validate_composed_iq_stream(const dsdneoUserConfig* cfg, const char* section, co
     return true;
 }
 
+int
+dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t if_hz, char* why, size_t why_size) {
+    const int kind = am ? DSD_ANALOG_DEMOD_AM : DSD_ANALOG_DEMOD_FM;
+    int need_hz = 0;
+    if (configured_hz > 0 || am) {
+        need_hz = configured_hz > 0 ? configured_hz : dsd_analog_width_default_hz(kind); /* the filter runs it */
+    } else if (rate_hz >= 20000) {
+        need_hz = dsd_analog_width_default_hz(kind); /* the filtered 16 kHz default the rate turns the filter on for */
+    } else {
+        return 0; /* the older filter, or none, below 20 kHz: the open judges it */
+    }
+    const int band_hz = (int)dsd_real_if_usable_hz(48000U, if_hz);
+    if (need_hz <= band_hz) {
+        return 0;
+    }
+    if (why != nullptr && why_size > 0U) {
+        const char* which = configured_hz > 0 ? "" : (am ? "the AM default " : "the NFM monitor's default ");
+        DSD_SNPRINTF(why, why_size,
+                     "%s%d Hz is wider than the %d Hz of channel an IF of %u Hz carries at the sound card's 48 kHz "
+                     "([input] source = \"ifaudio\")%s",
+                     which, need_hz, band_hz, (unsigned)if_hz, configured_hz > 0 ? "" : "; set a narrower width");
+    }
+    return 1;
+}
+
+/* The analog monitor a receiver's IF audio [input] runs (issue #947): under decode = analog or am, a width certain from
+   the config alone (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, and the filtered NFM default
+   at a planned DSP rate of 20 kHz and up) wider than the channel its IF carries at 48 kHz is an error on the width.
+   Below a 20 kHz rate, and whatever DSD_NEO_CHANNEL_LPF says (the environment is not read), the open judges it. */
+int
+dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size) {
+    if (cfg == nullptr || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return 0;
+    }
+    const bool am = cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_AM;
+    if (!cfg->has_mode || (!am && cfg->decode_mode != DSDCFG_MODE_ANALOG)) {
+        return 0;
+    }
+    const int configured_hz = cfg->has_analog ? (am ? cfg->analog_am_bandwidth_hz : cfg->analog_nfm_bandwidth_hz) : 0;
+    const uint32_t if_hz = cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+    return dsd_if_audio_band_width_refusal(am ? 1 : 0, configured_hz, validate_configured_width_rate_hz(cfg), if_hz,
+                                           why, why_size)
+               ? 1
+               : 0;
+}
+
+static void
+validate_composed_if_band_width(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
+                                dsdcfg_diagnostics_t* diags) {
+    char msg[256];
+    if (!dsd_user_config_if_band_width_refused(cfg, msg, sizeof msg)) {
+        return;
+    }
+    const bool am = cfg->decode_mode == DSDCFG_MODE_AM;
+    char diag_section[64];
+    DSD_SNPRINTF(diag_section, sizeof diag_section, "%s", prefix[0] != '\0' ? section : "analog");
+    char key[64];
+    DSD_SNPRINTF(key, sizeof key, "%s%s", prefix[0] != '\0' ? "analog." : "",
+                 am ? "am_bandwidth_hz" : "nfm_bandwidth_hz");
+    dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, diag_section, key, msg);
+}
+
+/* A receiver's IF audio [input] (issue #947): an if_freq that is no frequency is an error on it, and so is an if_hz a
+   sound card's 48 kHz cannot carry (the converter's reason). Returns false when its keys build no spec. */
+static bool
+validate_composed_if_audio(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
+                           dsdcfg_diagnostics_t* diags) {
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    char why[DSD_IF_AUDIO_SPEC_TEXT_MAX + 128];
+    char key[64];
+    if (dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, why, sizeof why) != 0) {
+        DSD_SNPRINTF(key, sizeof key, "%s%s", prefix, strncmp(why, "if_device", 9) == 0 ? "if_device" : "if_freq");
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section, key, why);
+        return false;
+    }
+    const dsd_real_if_status status = dsd_real_if_check(48000U, cfg->if_settings.if_hz);
+    if (status != DSD_REAL_IF_OK) {
+        char msg[256];
+        DSD_SNPRINTF(msg, sizeof msg, "an IF of %u Hz at the sound card's 48 kHz cannot be converted: %s",
+                     (unsigned)cfg->if_settings.if_hz, dsd_real_if_status_text(status));
+        DSD_SNPRINTF(key, sizeof key, "%sif_hz", prefix);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section, key, msg);
+        return true;
+    }
+    validate_composed_if_band_width(cfg, section, prefix, diags);
+    return true;
+}
+
 /* A fixed live stream [input] (issues #743, #947): its own kind's checks first (a raw I/Q stream's spec and rate), then
    the keys of the inputs DSD-neo tunes are a warning, unless its keys build no input at all. @p prefix is "" for the
    file's [input], "input." in a profile. */
@@ -1118,7 +1229,11 @@ validate_composed_fixed_stream(const dsdneoUserConfig* cfg, const char* section,
                 return;
             }
             break;
-        case DSD_FIXED_STREAM_IF_AUDIO: break;
+        case DSD_FIXED_STREAM_IF_AUDIO:
+            if (!validate_composed_if_audio(cfg, section, prefix, diags)) {
+                return;
+            }
+            break;
     }
     validate_fixed_stream_unused_keys(cfg, section, prefix, diags);
 }
@@ -1160,6 +1275,23 @@ validate_composed_receive_names(const dsdneoUserConfig* cfg, const char* section
     }
 }
 
+/* An IF key in an [input] that does not name source = "ifaudio" itself (issue #947): the section is refused, naming the
+   key, as the start and a live load refuse it (dsd_user_config_if_keys_refused_key()). @p prefix is "" for the root's
+   [input], "input." for a profile's. */
+static void
+validate_composed_if_keys(const dsdneoUserConfig* cfg, const char* section, const char* prefix,
+                          dsdcfg_diagnostics_t* diags) {
+    const char* key = dsd_user_config_if_keys_refused_key(cfg);
+    if (key == nullptr) {
+        return;
+    }
+    char name[64];
+    DSD_SNPRINTF(name, sizeof name, "%s%s", prefix, key);
+    dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section, name,
+                     "an IF audio key belongs to source = \"ifaudio\"; name that source in the same section (a "
+                     "profile names it again)");
+}
+
 static void
 validate_composed_config_base(const dsdneoUserConfig* cfg, dsdcfg_diagnostics_t* diags) {
     validate_composed_trunk_scan_start(cfg, nullptr, diags);
@@ -1172,10 +1304,13 @@ validate_composed_config_base(const dsdneoUserConfig* cfg, dsdcfg_diagnostics_t*
     validate_composed_receive_names(cfg, "receive", "names", diags);
     validate_composed_file_path(cfg, "input", "file_path", diags);
     validate_composed_fixed_stream(cfg, "input", "", diags);
+    validate_composed_if_keys(cfg, "input", "", diags);
 }
 
+/* @p root_if_refused: the root's [input] was refused for an IF key already, which every profile inherits. */
 static void
-validate_composed_profile_config(const char* profile_name, const dsdneoUserConfig* cfg, dsdcfg_diagnostics_t* diags) {
+validate_composed_profile_config(const char* profile_name, const dsdneoUserConfig* cfg, int root_if_refused,
+                                 dsdcfg_diagnostics_t* diags) {
     char section[64];
     DSD_SNPRINTF(section, sizeof section, "profile.%s", profile_name ? profile_name : "");
     section[sizeof section - 1] = '\0';
@@ -1189,6 +1324,9 @@ validate_composed_profile_config(const char* profile_name, const dsdneoUserConfi
     validate_composed_receive_names(cfg, section, "receive.names", diags);
     validate_composed_file_path(cfg, section, "input.file_path", diags);
     validate_composed_fixed_stream(cfg, section, "input.", diags);
+    if (!root_if_refused) {
+        validate_composed_if_keys(cfg, section, "input.", diags);
+    }
 }
 
 static void
@@ -1204,6 +1342,7 @@ validate_composed_config_path(const char* path, dsdcfg_diagnostics_t* diags) {
         return;
     }
     validate_composed_config_base(&cfg, diags);
+    const int root_if_refused = dsd_user_config_if_keys_refused_key(&cfg) != nullptr;
 
     const char* names[DSD_CONFIG_VALIDATE_MAX_PROFILES];
     char names_buf[DSD_CONFIG_VALIDATE_PROFILE_BUF_SIZE];
@@ -1222,7 +1361,7 @@ validate_composed_config_path(const char* path, dsdcfg_diagnostics_t* diags) {
                              "composed profile or included file could not be loaded");
             return;
         }
-        validate_composed_profile_config(names[i], &cfg, diags);
+        validate_composed_profile_config(names[i], &cfg, root_if_refused, diags);
     }
 }
 
@@ -1410,7 +1549,7 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
             char msg[192];
             DSD_SNPRINTF(msg, sizeof msg,
                          "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
-                         "pulse_source or pulse_sink line fails the whole load)",
+                         "pulse_source, pulse_sink or if_device line fails the whole load)",
                          sizeof line - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);
@@ -1472,7 +1611,7 @@ dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg) {
 }
 
 int
-dsd_user_config_iq_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key) {
+dsd_user_config_fixed_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key) {
     if (cfg == nullptr) {
         return 0;
     }
@@ -1494,7 +1633,7 @@ dsd_user_config_iq_stream_refused_key(const dsdneoUserConfig* cfg, const char** 
 }
 
 void
-dsd_user_config_turn_off_beside_iq_stream(dsdneoUserConfig* cfg) {
+dsd_user_config_turn_off_beside_fixed_stream(dsdneoUserConfig* cfg) {
     if (cfg == nullptr) {
         return;
     }

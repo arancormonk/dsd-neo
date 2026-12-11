@@ -21,6 +21,7 @@
 #include <dsd-neo/core/nxdn_channel_access.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
@@ -896,6 +897,18 @@ static const char* g_iq_stream_state = "connected";
 const char*
 dsd_app_frontend_iq_stream_state(const dsd_opts* opts) {
     return dsd_opts_input_is_iq_stream(opts) ? g_iq_stream_state : NULL;
+}
+
+/* Where the IF audio input stands (dsd_app_frontend_if_audio_state()) and its channels; NULL off one. */
+static const char* g_if_audio_state = "receiving";
+static int g_if_audio_channels = 2;
+
+const char*
+dsd_app_frontend_if_audio_state(const dsd_opts* opts, int* out_channels) {
+    if (out_channels) {
+        *out_channels = g_if_audio_channels;
+    }
+    return dsd_opts_input_is_if_audio(opts) ? g_if_audio_state : NULL;
 }
 
 int
@@ -1860,21 +1873,6 @@ test_radio_input_identity_rows(void) {
                           "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
                           "| SQL: off;\n");
 
-    /* A receiver's IF audio input (issue #947) is named for its sound card, as the Input menu names it, never as the
-       RTL-SDR at index 0. */
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio:851012500:Receiver");
-    opts.rtlsdr_center_freq = 851012500;
-    reset_printw_capture();
-    ui_render_rtl_input_source(&opts, &state);
-    assert_capture_equals("| IF audio: Receiver;\n"
-                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:  851.012500 MHz;\n"
-                          "| SQL: off;\n");
-    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio");
-    reset_printw_capture();
-    ui_render_rtl_input_source(&opts, &state);
-    assert_capture_contains("| IF audio: default input;\n");
-    opts.rtlsdr_center_freq = 0;
-
     DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev),
                  "iqtcp:a-sending-program-host-with-a-long-name.example.internal:1234:240000:cs16");
     g_iq_stream_state = "waiting for data";
@@ -1884,6 +1882,71 @@ test_radio_input_identity_rows(void) {
                           "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
                           "| SQL: off;\n");
     g_iq_stream_state = "connected";
+
+    /* Issue #947: a receiver's IF audio input names its sound card, the IF it reads and where it stands, last; one that
+       fell back to mono reads "mono" for the channel; a long device name is cut so the state stays on the row. */
+    dsd_real_if_settings_default(&opts.real_if);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio:851012500:Receiver");
+    opts.rtlsdr_center_freq = 851012500U;
+    static const char* const k_if_states[] = {"opening", "receiving", "no input", "reopening", "stopped"};
+    for (size_t i = 0; i < sizeof k_if_states / sizeof k_if_states[0]; i++) {
+        g_if_audio_state = k_if_states[i];
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want,
+                     "| IF audio: Receiver; 12 kHz IF, 48 kHz, mix; %s\n"
+                     "| Mon: 2X; DSP-BW: 48 kHz; FRQ:  851.012500 MHz;\n"
+                     "| SQL: off;\n",
+                     k_if_states[i]);
+        reset_printw_capture();
+        ui_render_rtl_input_source(&opts, &state);
+        assert_capture_equals(want);
+    }
+    opts.real_if.inverted = 1U;
+    opts.real_if.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    g_if_audio_state = "receiving";
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_equals("| IF audio: Receiver; 12 kHz IF inverted, 48 kHz, right; receiving\n"
+                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:  851.012500 MHz;\n"
+                          "| SQL: off;\n");
+    g_if_audio_channels = 1;
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_equals("| IF audio: Receiver; 12 kHz IF inverted, 48 kHz, mono; receiving\n"
+                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:  851.012500 MHz;\n"
+                          "| SQL: off;\n");
+    g_if_audio_channels = 2;
+    dsd_real_if_settings_default(&opts.real_if);
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev),
+                 "ifaudio::alsa_input.usb-Burr-Brown_from_TI_USB_Audio_CODEC-00.analog-stereo");
+    opts.rtlsdr_center_freq = 0;
+    g_if_audio_state = "no input";
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_equals("| IF audio: alsa_input.usb-Burr-Brown_from...; 12 kHz IF, 48 kHz, mix; no input\n"
+                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
+                          "| SQL: off;\n");
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "ifaudio");
+    g_if_audio_state = "receiving";
+    reset_printw_capture();
+    ui_render_rtl_input_source(&opts, &state);
+    assert_capture_equals("| IF audio: default input; 12 kHz IF, 48 kHz, mix; receiving\n"
+                          "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
+                          "| SQL: off;\n");
+    /* Measured in cells, not bytes: a name of 30 two-byte characters (60 bytes) takes 30 cells and fits whole, each
+       drawn as this ASCII capture draws a character it cannot ('?'), never cut inside one. */
+    {
+        char wide[128] = "ifaudio::";
+        for (int i = 0; i < 30; i++) {
+            DSD_SNPRINTF(wide + strlen(wide), sizeof wide - strlen(wide), "%s", "\xc3\xa9");
+        }
+        DSD_SNPRINTF(opts.audio_in_dev, sizeof(opts.audio_in_dev), "%s", wide);
+        reset_printw_capture();
+        ui_render_rtl_input_source(&opts, &state);
+        assert_capture_equals("| IF audio: ??????????????????????????????; 12 kHz IF, 48 kHz, mix; receiving\n"
+                              "| Mon: 2X; DSP-BW: 48 kHz; FRQ:           - MHz;\n"
+                              "| SQL: off;\n");
+    }
 }
 
 /* Issue #669: the input level row keeps its columns while the status word and the readings change, and a reading that

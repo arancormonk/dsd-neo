@@ -24,6 +24,7 @@
 #include <dsd-neo/core/iq_replay_checkpoint.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/io/rtl_stream_fwd.h>
 
 #ifdef __cplusplus
@@ -403,6 +404,15 @@ typedef enum {
  * the mono fallback, 0 while none is open.
  */
 rtl_if_audio_input_state rtl_stream_if_audio_state(int* out_channels);
+
+/**
+ * @brief rtl_stream_if_audio_state() of the open of the IF audio input @p spec names (any form of it) with the IF
+ * settings @p settings: STOPPED, 0 channels, when the running or last published open is another one (another input, or
+ * the same input with other IF settings), so a frontend that renders an options snapshot never shows the state of an
+ * open other than the one its snapshot describes.
+ */
+rtl_if_audio_input_state rtl_stream_if_audio_state_of(const char* spec, const dsd_real_if_settings* settings,
+                                                      int* out_channels);
 
 /** The capture event reasons of the stream gaps rtl_stream_note_discontinuity() records, which an I/Q replay of the
  *  capture applies as gaps again. A raw I/Q stream (issue #743) notes its own: a new connection or a new UDP sender

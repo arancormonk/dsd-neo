@@ -42,6 +42,7 @@
 #include <dsd-neo/core/p25_patch_policy.h>
 #include <dsd-neo/core/p25p2_playout.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/received_identity.h>
 #include <dsd-neo/core/safe_api.h>
@@ -1702,6 +1703,9 @@ typedef struct {
     char soapy_settings[sizeof(((dsd_opts*)0)->soapy_settings)];
     char soapy_gains[sizeof(((dsd_opts*)0)->soapy_gains)];
     int soapy_bandwidth_hz;
+    /* The IF settings the input ran (issue #947): a replay a config leaves running keeps them, and a restore puts them
+       back. */
+    dsd_real_if_settings real_if;
     dsd_input_failure failure;
     /* The frequency the receiver was tuned to (dsd_opts_tuned_freq_hz()): during a replay, the centre its capture
        recorded last. Read only to tell a carrier boundary (issue #575); nothing puts it back. */
@@ -1749,6 +1753,7 @@ ui_capture_radio_input(const dsd_opts* opts, const dsd_state* state, ui_radio_in
     DSD_MEMCPY(out->soapy_settings, opts->soapy_settings, sizeof out->soapy_settings);
     DSD_MEMCPY(out->soapy_gains, opts->soapy_gains, sizeof out->soapy_gains);
     out->soapy_bandwidth_hz = opts->soapy_bandwidth_hz;
+    out->real_if = opts->real_if;
     dsd_input_failure_get(&out->failure);
 }
 
@@ -1785,6 +1790,7 @@ ui_restore_radio_input(dsd_opts* opts, const ui_radio_input* in) {
     DSD_MEMCPY(opts->soapy_settings, in->soapy_settings, sizeof opts->soapy_settings);
     DSD_MEMCPY(opts->soapy_gains, in->soapy_gains, sizeof opts->soapy_gains);
     opts->soapy_bandwidth_hz = in->soapy_bandwidth_hz;
+    opts->real_if = in->real_if;
 }
 
 /* The squelch fields and the analog default's standing @p in holds (issue #899), as dsd_squelch_standing_capture()
@@ -1994,6 +2000,25 @@ ui_next_start_rtl_row_iq_stream(dsdneoUserConfig* save, const char* destination)
     }
 }
 
+/* The save the RTL-SDR row leaves when it opens a remembered IF audio input (issue #947): its spec as the input's
+   [input] keys. */
+static void
+ui_next_start_rtl_row_if_audio(dsdneoUserConfig* save, const char* destination) {
+    dsd_if_audio_spec spec;
+    if (dsd_if_audio_spec_parse(destination, &spec, NULL, 0U) != 0) {
+        return;
+    }
+    save->has_input = 1;
+    save->input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_SNPRINTF(save->if_device, sizeof save->if_device, "%s", spec.device);
+    save->if_device_is_set = 1;
+    save->if_freq[0] = '\0';
+    if (spec.freq_hz != 0U) {
+        DSD_SNPRINTF(save->if_freq, sizeof save->if_freq, "%u", spec.freq_hz);
+    }
+    save->if_freq_is_set = 1;
+}
+
 /* The save the RTL-SDR row leaves when it opens a remembered fixed live stream (svc_rtl_row_destination(), issue #743):
    the stream as the input, by its kind (dsd_opts_audio_in_dev_fixed_stream_kind()), the rest as it stands. @p ctx is
    the row's destination (const char*). */
@@ -2003,13 +2028,7 @@ ui_next_start_rtl_row_input(dsdneoUserConfig* save, const void* ctx) {
     switch (dsd_opts_audio_in_dev_fixed_stream_kind(destination)) {
         case DSD_FIXED_STREAM_NONE: return;
         case DSD_FIXED_STREAM_IQ: ui_next_start_rtl_row_iq_stream(save, destination); return;
-        /* An IF audio input (issue #947) has no [input] form in this build's config, so the save keeps the [input] the
-           session loaded (dsd_opts_input_saves_loaded_input()); the next-start rules are asked of the input it runs,
-           as the startup asks them of a command line's -i ifaudio. */
-        case DSD_FIXED_STREAM_IF_AUDIO:
-            save->has_input = 1;
-            save->input_source = DSDCFG_INPUT_IFAUDIO;
-            return;
+        case DSD_FIXED_STREAM_IF_AUDIO: ui_next_start_rtl_row_if_audio(save, destination); return;
     }
 }
 
@@ -2202,9 +2221,8 @@ ui_restore_released_pulse(dsd_opts* opts, dsd_state* state) {
 /*
  * The input a radio row leaves for an I/Q replay (issue #743): the RTL-SDR row reopens the replay a switch to PCM left
  * (svc_rtl_row_destination()), and the replay session saves the input it ran until then, the last one a save could
- * describe, so leaving the replay and coming back never drops the [input] from the save; so does a receiver's IF audio
- * input the row reopens (issue #947), which has no [input] form either. NULL when the row opens neither, the session
- * already runs one, or the copy cannot be allocated.
+ * describe, so leaving the replay and coming back never drops the [input] from the save. NULL when the row opens no
+ * replay, the session already runs one, or the copy cannot be allocated.
  */
 static dsdneoUserConfig*
 ui_input_left_for_replay(const dsd_opts* opts, const dsd_state* state, int cmd_id) {
@@ -4795,8 +4813,14 @@ cfg_is_iq_stream_source(const dsdneoUserConfig* cfg) {
            && (cfg->input_source == DSDCFG_INPUT_IQTCP || cfg->input_source == DSDCFG_INPUT_IQUDP);
 }
 
-/* A fixed live stream source (issues #743, #947; a raw I/Q stream): an RTL-family input whose rate its source sets and
-   whose channel DSD-neo cannot tune. */
+/* A receiver's IF audio source (issue #947): its spec and IF settings are checked as its start reads them. */
+static int
+cfg_is_if_audio_source(const dsdneoUserConfig* cfg) {
+    return cfg && cfg->has_input && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
+}
+
+/* A fixed live stream source (issues #743, #947; a raw I/Q stream or a receiver's IF audio): an RTL-family input whose
+   rate its source sets and whose channel DSD-neo cannot tune. */
 static int
 cfg_is_fixed_stream_source(const dsdneoUserConfig* cfg) {
     return dsd_user_config_fixed_stream_kind(cfg) != DSD_FIXED_STREAM_NONE;
@@ -5509,6 +5533,8 @@ apply_cfg_replay_restore(dsd_opts* opts, dsd_state* state, const void* ctx) {
     ui_restore_receive_settings(opts, state, &before->receive);
     ui_cfg_restore_mode_extras(opts, state, &before->mode);
     dsd_opts_set_rtl_dsp_bw(opts, before->input.rtl_dsp_bw_khz, before->input.rtl_dsp_bw_source);
+    /* And the IF settings the input or the replay ran (issue #947): the restore restarts it with those. */
+    opts->real_if = before->input.real_if;
 }
 
 /* A config applied during an I/Q replay it leaves running (issue #701): its RTL-family [input]'s rtl_bw_khz is a
@@ -5545,6 +5571,17 @@ apply_cfg_replay_replan(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig
         return ui_cfg_settle_reopen(opts, state, -1, before);
     }
     return 0;
+}
+
+/* An I/Q replay a config leaves running keeps converting with the IF settings it opened with (its --if-* options):
+   nothing the config stages reaches the running options a later re-plan would open with (issue #947). A config naming
+   IF keys is refused while a replay runs; the IF input its session saves changes only in the config the next start
+   reads. */
+static void
+apply_cfg_keep_replay_if(dsd_opts* opts, const ui_cfg_rollback* rollback) {
+    if (dsd_opts_input_is_iq_replay(opts)) {
+        opts->real_if = rollback->input.real_if;
+    }
 }
 #endif
 
@@ -9931,6 +9968,20 @@ cfg_pulse_names_valid(const dsdneoUserConfig* cfg, const char** field) {
         *field = "pulse_source";
         return 0;
     }
+    /* The IF audio input's device and FREQ (issue #947), read within their bytes whatever the source. */
+    if (cfg->has_input && !memchr(cfg->if_device, '\0', sizeof cfg->if_device)) {
+        *field = "if_device";
+        return 0;
+    }
+    if (cfg->has_input && !memchr(cfg->if_freq, '\0', sizeof cfg->if_freq)) {
+        *field = "if_freq";
+        return 0;
+    }
+    /* The digital resample policy (issue #947): read by name, so one with no end within its field is refused. */
+    if (cfg->has_input && !memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample)) {
+        *field = "digital_resample";
+        return 0;
+    }
     if (cfg->has_output && !memchr(cfg->pulse_output, '\0', sizeof cfg->pulse_output)) {
         *field = "pulse_sink";
         return 0;
@@ -10540,6 +10591,41 @@ cfg_check_iq_stream_spec(const dsd_opts* opts, dsd_state* state, const dsdneoUse
     return UI_CMD_APPLY_FAILED;
 }
 
+/* Whether the IF audio [input] @p input builds a spec this build can run, with IF settings a sound card's 48 kHz can
+   carry: the config's own IF settings where it names them, else @p fallback's (the running input's for a config
+   applied to it, the next start's defaults for the [input] a session saves). With @p selects, the build must be able to
+   run it too (selecting or opening it); an [input] a replay's session only keeps for its save opens nothing, so it is
+   judged on its values alone. The reason on the status line when not, so nothing changes (issue #947). */
+static int
+cfg_check_if_audio_spec(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* input,
+                        const dsd_real_if_settings* fallback, int selects) {
+    char spec[sizeof opts->audio_in_dev];
+    char why[256];
+    const uint32_t if_hz = input->if_hz_is_set ? input->if_settings.if_hz : fallback->if_hz;
+    const char* refusal = NULL;
+    if (selects) {
+#ifdef USE_RADIO
+        refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+#else
+        refusal = "it requires a build with radio pipeline support";
+#endif
+    }
+    const dsd_real_if_status status = dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, if_hz);
+    if (refusal) {
+        DSD_SNPRINTF(why, sizeof why, "%s", refusal);
+    } else if (dsd_user_config_if_audio_input_spec(input, spec, sizeof spec, why, sizeof why) != 0) {
+        /* why holds the parser's reason */
+    } else if (status != DSD_REAL_IF_OK) {
+        DSD_SNPRINTF(why, sizeof why, "an IF of %u Hz at 48 kHz cannot be converted: %s", (unsigned)if_hz,
+                     dsd_real_if_status_text(status));
+    } else {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: %s.\n", why);
+    ui_set_toast(state, 5, "Config not applied: %s", why);
+    return UI_CMD_APPLY_FAILED;
+}
+
 /* During an I/Q replay a patch's [input] (the control API's config_apply; @p loaded_file 0) that keeps the replay
    merges into the [input] the session saves (cfg_settle_retained_input()), so one that leaves that [input] a raw I/Q
    stream is judged on the stream it leaves, as the next start judges it. Before, a sourceless patch with a FORMAT no
@@ -10561,6 +10647,12 @@ cfg_check_retained_stream_patch(const dsd_opts* opts, dsd_state* state, const ds
         ui_set_toast(state, 5, "Config not applied: out of memory");
     } else if (held == 1 && cfg_is_iq_stream_source(merged)) {
         rc = cfg_check_iq_stream_spec(opts, state, merged, cfg);
+    } else if (held == 1 && cfg_is_if_audio_source(merged)) {
+        /* The [input] the session saves, judged as the next start reads it: on its own IF settings, else the
+           defaults, never a running replay's --if-* overrides. */
+        dsd_real_if_settings next_start;
+        dsd_real_if_settings_default(&next_start);
+        rc = cfg_check_if_audio_spec(opts, state, merged, &next_start, 0);
     }
     DSD_SECURE_ZERO(merged, sizeof *merged);
     free(merged);
@@ -10585,6 +10677,9 @@ cfg_check_fixed_stream_input(const dsd_opts* opts, dsd_state* state, const dsdne
         LOG_WARN("Config not applied: %s cannot run a scan; stop the scan first.\n", words->a_input);
         ui_set_toast(state, 5, "Config not applied: stop the scan first");
         return UI_CMD_APPLY_FAILED;
+    }
+    if (cfg_is_if_audio_source(cfg)) {
+        return cfg_check_if_audio_spec(opts, state, cfg, &opts->real_if, 1);
     }
     return cfg_is_iq_stream_source(cfg) ? cfg_check_iq_stream_spec(opts, state, cfg, cfg) : UI_CMD_APPLY_COMPLETED;
 }
@@ -10650,12 +10745,207 @@ cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
     }
     const char* refused_field = NULL;
     if (!cfg_pulse_names_valid(cfg, &refused_field)) {
-        LOG_WARN("Config not applied: its %s is longer than %d bytes; the running device stays.\n", refused_field,
-                 DSD_AUDIO_DEVICE_NAME_MAX);
+        LOG_WARN("Config not applied: its %s does not end within its field (a device name holds at most %d bytes); "
+                 "nothing of the config applies.\n",
+                 refused_field, DSD_AUDIO_DEVICE_NAME_MAX);
         ui_set_toast(state, 5, "Config not applied: %s was refused (see log)", refused_field);
         return UI_CMD_APPLY_FAILED;
     }
     return UI_CMD_APPLY_COMPLETED;
+}
+
+/* The IF keys of a config's [input] (issue #947), refused whole before anything stops or is retained: one outside an IF
+   audio [input] (a loaded section that named one without source = "ifaudio", or a C caller's config flagging one
+   beside another source; dsd_user_config_if_keys_refused_key()), and a flagged IF lane or orientation no INI text
+   gives, which the converter would refuse at the open and a save would write as another
+   (dsd_user_config_if_settings_refused_key()). */
+static int
+cfg_check_if_settings_values(dsd_state* state, const dsdneoUserConfig* cfg) {
+    const char* if_key = dsd_user_config_if_keys_refused_key(cfg);
+    if (if_key != NULL) {
+        LOG_WARN("Config not applied: its [input] names %s, which needs source = \"ifaudio\" in the same section.\n",
+                 if_key);
+        ui_set_toast(state, 5, "Config not applied: [input] %s needs source = \"ifaudio\"", if_key);
+        return UI_CMD_APPLY_FAILED;
+    }
+    if_key = dsd_user_config_if_settings_refused_key(cfg);
+    if (if_key == NULL) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: its [input] %s is not a value a config can hold.\n", if_key);
+    ui_set_toast(state, 5, "Config not applied: [input] %s was refused (see log)", if_key);
+    return UI_CMD_APPLY_FAILED;
+}
+
+/* The IF audio spec a config leaves while one runs (@p running, parsed from the options), into @p out: the config's
+   own spec for an ifaudio source, else the running one (no other [input] names an IF key:
+   cfg_check_if_settings_values()). 0, or -1 when its keys build none (a refusal of its own reports it). */
+static int
+cfg_if_audio_spec_after(const dsdneoUserConfig* cfg, const dsd_if_audio_spec* running, dsd_if_audio_spec* out) {
+    char text[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (cfg->input_source == DSDCFG_INPUT_IFAUDIO) {
+        return (dsd_user_config_if_audio_input_spec(cfg, text, sizeof text, NULL, 0U) == 0
+                && dsd_if_audio_spec_parse(text, out, NULL, 0U) == 0)
+                   ? 0
+                   : -1;
+    }
+    *out = *running;
+    return 0;
+}
+
+/* Whether a config moves a running IF audio input to another device or FREQ, or to another input (@p opts holds the
+   running spec): a source other than ifaudio, or the device and FREQ it leaves (cfg_if_audio_spec_after()). */
+static const char*
+cfg_if_audio_input_change(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
+    if (!cfg->has_input) {
+        return NULL;
+    }
+    if (cfg->input_source != DSDCFG_INPUT_UNSET && cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        /* Refused as named, even one that would leave the device (a file source with no file_path): a load that names
+           another source is refused, whatever else it holds. */
+        return "its [input] names another source";
+    }
+    dsd_if_audio_spec running;
+    dsd_if_audio_spec after;
+    if (dsd_if_audio_spec_parse(opts->audio_in_dev, &running, NULL, 0U) != 0
+        || cfg_if_audio_spec_after(cfg, &running, &after) != 0 || after.freq_hz != running.freq_hz
+        || strcmp(after.device, running.device) != 0) {
+        return "its device or frequency (if_device, if_freq)";
+    }
+    return NULL;
+}
+
+/* An IF setting a config names other than the one the running IF audio input converts with, named in @p what. A config
+   with no [input] names none: its old flags are not read. */
+static const char*
+cfg_if_settings_change(const dsd_opts* opts, const dsdneoUserConfig* cfg, char* what, size_t what_size) {
+    if (!cfg->has_input) {
+        return NULL;
+    }
+    if (cfg->if_hz_is_set && cfg->if_settings.if_hz != opts->real_if.if_hz) {
+        DSD_SNPRINTF(what, what_size, "if_hz (%u Hz, running %u Hz)", (unsigned)cfg->if_settings.if_hz,
+                     (unsigned)opts->real_if.if_hz);
+        return what;
+    }
+    if (cfg->if_spectrum_is_set && cfg->if_settings.inverted != opts->real_if.inverted) {
+        return "if_spectrum";
+    }
+    if (cfg->if_channel_is_set && cfg->if_settings.lane != opts->real_if.lane) {
+        DSD_SNPRINTF(what, what_size, "if_channel (%s, running %s)",
+                     dsd_real_if_settings_lane_name(cfg->if_settings.lane),
+                     dsd_real_if_settings_lane_name(opts->real_if.lane));
+        return what;
+    }
+    return NULL;
+}
+
+/* Whether a config moves the DSP plan an IF audio input runs (its rtl_bw_khz, TETRA's 72 kHz, or the digital resample
+   policy, which the stream copies only when it is configured), which re-plans it through a reopen. Of the options the
+   radio stream reads only at its configuration (rtl_demod_config.cpp), the decoder frames and the analog kind follow a
+   running stream live (the receive profile a mode change publishes); these are the ones a config can change that do
+   not. */
+static int
+cfg_if_audio_rate_changes(const dsd_opts* opts, const dsdneoUserConfig* cfg) {
+    if (dsd_user_config_digital_resample_after(cfg, opts->digital_resample_mode) != opts->digital_resample_mode) {
+        return 1;
+    }
+    /* The bandwidth staging takes (apply_cfg_replay_replan()): a source-less [input]'s rtl_bw_khz is not. */
+#ifdef USE_RADIO
+    const int staged_bw = cfg_uses_rtl_runtime(cfg) && cfg->rtl_bw_khz;
+#else
+    const int staged_bw = 0; /* no radio input to stage it for */
+#endif
+    const int bw_after = staged_bw ? dsd_analog_rtl_dsp_bw_or_default(cfg->rtl_bw_khz) : opts->rtl_dsp_bw_khz;
+    const int has_mode = cfg->has_mode && cfg->decode_mode != DSDCFG_MODE_UNSET;
+    const int tetra_after = has_mode ? cfg->decode_mode == DSDCFG_MODE_TETRA : opts->frame_tetra == 1;
+    return bw_after != opts->rtl_dsp_bw_khz
+           || dsd_input_dsp_target_hz(bw_after, 1, 0, tetra_after)
+                  != dsd_input_dsp_target_hz(opts->rtl_dsp_bw_khz, 1, 0, opts->frame_tetra == 1);
+}
+
+/* What a config loaded while an IF audio input is the input would change of it (issue #947, D5), named for the log in
+   @p what: another input or source, another device or FREQ, an IF setting other than the running one, or a DSP rate
+   that re-plans the input. NULL when it changes none of them. */
+static const char*
+cfg_if_audio_change(const dsd_opts* opts, const dsdneoUserConfig* cfg, char* what, size_t what_size) {
+    const char* change = cfg_if_audio_input_change(opts, cfg);
+    if (change == NULL) {
+        change = cfg_if_settings_change(opts, cfg, what, what_size);
+    }
+    if (change == NULL && cfg_if_audio_rate_changes(opts, cfg)) {
+        change = "its DSP plan (rtl_bw_khz, TETRA's 72 kHz, or digital_resample), which reopens it";
+    }
+    return change;
+}
+
+/* The analog monitor a config leaves a running IF audio input on (issue #947): the kind and width staging leaves
+   (cfg_analog_kind_after(), cfg_analog_width_after(): an [analog] section without the width resets it to the default),
+   asked of the front end, which holds it to the IF band the running stream converts at the rate it runs
+   (rtl_stream_check_analog_profile()). Refused here, before any section applies, never after staging. 0 when it fits
+   or no analog monitor runs; -1 when the front end refuses it (its log says why). */
+#ifdef USE_RADIO
+static int
+cfg_if_audio_monitor_refused(const dsd_opts* opts, const dsd_state* state, const dsdneoUserConfig* cfg) {
+    const int kind = cfg_analog_kind_after(opts, cfg);
+    if (kind < 0 || !state->rtl_ctx) {
+        return 0;
+    }
+    return rtl_stream_check_analog_profile(DSD_RX_FAMILY_ANALOG, kind, cfg_analog_width_after(opts, cfg, kind)) == 0
+               ? 0
+               : -1;
+}
+#endif
+
+/* A live config load never starts, stops or restarts a receiver's IF audio input (issue #947, D5): IF audio settings
+   change only at a restart. While one is the input, a config that would change it (cfg_if_audio_change()) is refused
+   whole, before anything changes, and so is one whose analog monitor (an explicit width, or the default an [analog]
+   section without the width resets to) the running IF band cannot carry (cfg_if_audio_monitor_refused()); one that
+   keeps its input, IF settings and rate applies, squelch included. While another input runs, a config that selects an
+   IF audio input is refused the same way. The menu's input switch is not a config load. */
+static int
+cfg_check_if_audio_live_load(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg) {
+    if (dsd_opts_input_is_if_audio(opts)) {
+        char what[96];
+        const char* change = cfg_if_audio_change(opts, cfg, what, sizeof what);
+#ifdef USE_RADIO
+        if (change == NULL && cfg_if_audio_monitor_refused(opts, state, cfg) != 0) {
+            LOG_WARN("Config not applied: the running IF audio input cannot carry its analog monitor (see above).\n");
+            ui_set_toast(state, 5,
+                         "Config not applied: the receiver's IF band cannot carry its analog width (see log)");
+            return UI_CMD_APPLY_FAILED;
+        }
+#endif
+        if (change == NULL) {
+            return UI_CMD_APPLY_COMPLETED;
+        }
+        LOG_WARN("Config not applied: it changes the running IF audio input: %s. IF audio settings change only at a "
+                 "restart; restart dsd-neo with this config.\n",
+                 change);
+        ui_set_toast(state, 5, "Refused: IF audio settings change only at a restart; restart dsd-neo with this config");
+        return UI_CMD_APPLY_FAILED;
+    }
+    if (!cfg_is_if_audio_source(cfg)) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    LOG_WARN("Config not applied: its [input] selects the IF audio input, which opens only at a restart; restart "
+             "dsd-neo with this config.\n");
+    ui_set_toast(state, 5, "Refused: the IF audio input opens only at a restart; restart dsd-neo with this config");
+    return UI_CMD_APPLY_FAILED;
+}
+
+/* The [input] of @p cfg as the session would take it, checked before anything changes (issues #743, #947): its flagged
+   IF values (cfg_check_if_settings_values()), a fixed live stream it names (cfg_check_fixed_stream_input()), and the
+   IF audio input's live-load rule (cfg_check_if_audio_live_load()). */
+static int
+cfg_check_input_values(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
+    if (cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED) {
+        return UI_CMD_APPLY_FAILED;
+    }
+    const int stream_rc = cfg_check_fixed_stream_input(opts, state, cfg, loaded_file);
+    if (stream_rc != UI_CMD_APPLY_COMPLETED) {
+        return stream_rc;
+    }
+    return cfg_check_if_audio_live_load(opts, state, cfg);
 }
 
 /* Check that the config @p cfg applies, before anything changes. A group file it names in place of the session's is
@@ -10692,11 +10982,12 @@ cfg_check_if_audio_replan(const dsd_opts* opts, dsd_state* state, const dsdneoUs
 #endif
 }
 
-/* A config's input checks before anything changes: the fixed live stream it names (cfg_check_fixed_stream_input()),
-   then a DSP plan a running IF audio input it keeps cannot take (cfg_check_if_audio_replan()). */
+/* A config's input checks before anything changes: its [input] values, the fixed live stream it names and the IF audio
+   live-load rule (cfg_check_input_values()), then a DSP plan a running IF audio input it keeps cannot take
+   (cfg_check_if_audio_replan(), which the live-load rule has answered first). */
 static int
 cfg_check_input_rules(const dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg, int loaded_file) {
-    const int stream_rc = cfg_check_fixed_stream_input(opts, state, cfg, loaded_file);
+    const int stream_rc = cfg_check_input_values(opts, state, cfg, loaded_file);
     if (stream_rc != UI_CMD_APPLY_COMPLETED) {
         return stream_rc;
     }
@@ -11439,6 +11730,7 @@ cfg_apply(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int
     cfg_store_configured_trunking(opts, state, &cfg);
 #ifdef USE_RADIO
     rollback.scanner_after = owner.scanner_mode;
+    apply_cfg_keep_replay_if(opts, &rollback); /* nothing above reads the IF settings the staging wrote */
     /* A reopen whose start fails puts the receive side back (ui_cfg_settle_reopen()), so everything below sees the
        input, mode and widths the session ran, and publishes nothing for the settings the start refused; with no stream
        running before it there is nothing to put back, and no stream to publish to. */
@@ -12441,7 +12733,14 @@ config_refused_over_running_radio(const dsd_opts* opts, dsd_state* state, const 
         return 1;
     }
     DSD_MEMCPY(cfg, c->data, sizeof *cfg);
-    const int refused = cfg_check_input_over_running_radio(opts, state, cfg) != UI_CMD_APPLY_COMPLETED;
+    /* And the refusals of its [input] that refuse the load whole (issue #947): a file_path that names an input, a
+       flagged IF value no INI text gives, a fixed live stream it cannot run, a change to the running IF audio input, or
+       a switch to one. Found after the suspend, they too ended the call a resumed row's polarity reset. */
+    const int loaded_file = c->n >= sizeof(dsd_app_config_load_payload);
+    const int refused = cfg_check_device_selectors(state, cfg) != UI_CMD_APPLY_COMPLETED
+                        || cfg_check_if_settings_values(state, cfg) != UI_CMD_APPLY_COMPLETED
+                        || cfg_check_input_over_running_radio(opts, state, cfg) != UI_CMD_APPLY_COMPLETED
+                        || cfg_check_input_values(opts, state, cfg, loaded_file) != UI_CMD_APPLY_COMPLETED;
     DSD_SECURE_ZERO(cfg, sizeof *cfg);
     free(cfg);
     return refused;
@@ -13051,8 +13350,8 @@ ui_publish_deferred_snapshots(const dsd_opts* opts, const dsd_state* state) {
     }
 }
 
-/* A command that took the session off its I/Q replay (or its IF audio input, issue #947) leaves its input saveable
-   again: the loaded config's [input] the replay saved goes (issue #743). */
+/* A command that took the session off its I/Q replay leaves its input saveable again: the loaded config's [input] the
+   replay saved goes (issue #743). */
 static void
 ui_forget_saved_input_off_replay(const dsd_opts* opts, dsd_state* state) {
     if (!dsd_opts_input_saves_loaded_input(opts)) {

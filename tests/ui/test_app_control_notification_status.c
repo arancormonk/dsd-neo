@@ -334,6 +334,8 @@ test_publish_opts_carries_tunable(void) {
         {"iqreplay:capture.iq.json", AUDIO_IN_RTL, 1U, 0U},
         {"iqtcp:127.0.0.1:5000:240000:cs16", AUDIO_IN_RTL, 1U, 0U},
         {"iqudp:0.0.0.0:5000:48000:cu8:426700000", AUDIO_IN_RTL, 1U, 0U},
+        {"ifaudio:851012500:Receiver", AUDIO_IN_RTL, 1U, 0U}, /* issue #947: a receiver's IF audio, fixed too */
+        {"ifaudio", AUDIO_IN_PULSE, 0U, 0U},
         {"capture.wav", AUDIO_IN_WAV, 0U, 0U},
     };
 

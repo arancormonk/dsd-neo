@@ -6,8 +6,10 @@
 #include <dsd-neo/app_control/radio_source_view.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <stddef.h>
 #include <string.h>
@@ -55,28 +57,55 @@ radio_source_iq_stream_name(const char* dev, char* out, size_t out_size) {
     }
 }
 
-/* "IF audio DEVICE" (issue #947): the sound card a receiver's IF audio input opens, or "default input" for the system's
-   default; a name too long for @p out_size is cut, and marked so. */
-static void
-radio_source_if_audio_name(const char* dev, char* out, size_t out_size) {
+int
+dsd_app_if_audio_describe(const dsd_opts* opts, const char* spec, int channels, char* device, size_t device_size,
+                          char* detail, size_t detail_size) {
+    if (!device || device_size == 0U || !detail || detail_size == 0U) {
+        return -1;
+    }
+    device[0] = '\0';
+    detail[0] = '\0';
     dsd_if_audio_spec parsed;
-    if (!dev || dsd_if_audio_spec_parse(dev, &parsed, NULL, 0U) != 0) {
+    if (!spec || dsd_if_audio_spec_parse(spec, &parsed, NULL, 0U) != 0) {
+        return -1;
+    }
+    DSD_SNPRINTF(device, device_size, "%s", parsed.device[0] ? parsed.device : "default input");
+    dsd_real_if_settings settings;
+    dsd_real_if_settings_default(&settings);
+    if (opts) {
+        settings = opts->real_if;
+    }
+    char if_text[DSD_ANALOG_WIDTH_TEXT_MAX];
+    if (dsd_analog_width_format((int)settings.if_hz, if_text, sizeof if_text) != 0) {
+        DSD_SNPRINTF(if_text, sizeof if_text, "%u Hz", (unsigned)settings.if_hz);
+    }
+    /* One channel (the mono fallback) leaves no lane to choose. */
+    const char* lane = channels == 1 ? "mono" : dsd_real_if_settings_lane_name(settings.lane);
+    DSD_SNPRINTF(detail, detail_size, "%s IF%s, 48 kHz, %s", if_text, settings.inverted ? " inverted" : "", lane);
+    return 0;
+}
+
+/* "IF audio DEVICE (DETAIL)", the device name cut to leave room for the detail, described with @p channels (the running
+   input's, the mono fallback leaving no lane to choose; 0 for its settings). */
+static void
+radio_source_if_audio_name(const dsd_opts* opts, const char* dev, int channels, char* out, size_t out_size) {
+    char device[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    char detail[64];
+    if (dsd_app_if_audio_describe(opts, dev, channels, device, sizeof device, detail, sizeof detail) != 0) {
         DSD_SNPRINTF(out, out_size, "IF audio");
         return;
     }
-    const char* device = parsed.device[0] ? parsed.device : "default input";
-    const size_t fixed = strlen("IF audio ");
+    const size_t fixed = strlen("IF audio  ()") + strlen(detail);
     const size_t room = out_size > fixed + 1U ? out_size - fixed - 1U : 0U;
     if (strlen(device) <= room) {
-        DSD_SNPRINTF(out, out_size, "IF audio %s", device);
+        DSD_SNPRINTF(out, out_size, "IF audio %s (%s)", device, detail);
     } else {
-        /* Cut between characters, never inside one: a UTF-8 continuation byte (10xxxxxx) after the cut goes with the
-           character it belongs to. */
-        size_t cut = room > 3U ? room - 3U : 0U;
-        while (cut > 0U && ((unsigned char)device[cut] & 0xC0U) == 0x80U) {
-            cut--;
+        /* Cut between UTF-8 code points, never inside one. */
+        size_t keep = room > 3U ? room - 3U : 0U;
+        while (keep > 0U && ((unsigned char)device[keep] & 0xC0U) == 0x80U) {
+            keep--;
         }
-        DSD_SNPRINTF(out, out_size, "IF audio %.*s...", (int)cut, device);
+        DSD_SNPRINTF(out, out_size, "IF audio %.*s... (%s)", (int)keep, device, detail);
     }
 }
 
@@ -135,8 +164,33 @@ radio_source_rtl_name(const dsd_opts* opts, int running, char* out, size_t out_s
     }
 }
 
+/* "Airspy SERIAL" for the running one that read its serial, else "Airspy". */
+static void
+radio_source_airspy_name(const dsd_opts* opts, int running, char* out, size_t out_size) {
+    if (running && opts->airspy_info.serial[0] != '\0') {
+        DSD_SNPRINTF(out, out_size, "Airspy %s", opts->airspy_info.serial);
+    } else {
+        DSD_SNPRINTF(out, out_size, "Airspy");
+    }
+}
+
+/* "SoapySDR [ARGS]", or "SoapySDR" for a bare spec. */
+static void
+radio_source_soapy_name(const char* dev, char* out, size_t out_size) {
+    if (strncmp(dev, "soapy:", 6) == 0 && dev[6] != '\0') {
+        DSD_SNPRINTF(out, out_size, "SoapySDR [%s]", dev + 6);
+    } else {
+        DSD_SNPRINTF(out, out_size, "SoapySDR");
+    }
+}
+
 void
 dsd_app_radio_source_name(const dsd_opts* opts, const char* dev, char* out, size_t out_size) {
+    dsd_app_radio_source_name_ex(opts, dev, 0, out, out_size);
+}
+
+void
+dsd_app_radio_source_name_ex(const dsd_opts* opts, const char* dev, int if_channels, char* out, size_t out_size) {
     if (!out || out_size == 0U) {
         return;
     }
@@ -147,23 +201,15 @@ dsd_app_radio_source_name(const dsd_opts* opts, const char* dev, char* out, size
     if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
         radio_source_iq_stream_name(dev, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
-        radio_source_if_audio_name(dev, out, out_size);
+        radio_source_if_audio_name(opts, dev, running ? if_channels : 0, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         radio_source_replay_name(dev, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_rtltcp_spec(dev)) {
         radio_source_rtltcp_name(opts, running, dev, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_airspy_spec(dev)) {
-        if (running && opts->airspy_info.serial[0] != '\0') {
-            DSD_SNPRINTF(out, out_size, "Airspy %s", opts->airspy_info.serial);
-        } else {
-            DSD_SNPRINTF(out, out_size, "Airspy");
-        }
+        radio_source_airspy_name(opts, running, out, out_size);
     } else if (dsd_opts_audio_in_dev_is_soapy_spec(dev)) {
-        if (strncmp(dev, "soapy:", 6) == 0 && dev[6] != '\0') {
-            DSD_SNPRINTF(out, out_size, "SoapySDR [%s]", dev + 6);
-        } else {
-            DSD_SNPRINTF(out, out_size, "SoapySDR");
-        }
+        radio_source_soapy_name(dev, out, out_size);
     } else {
         radio_source_rtl_name(opts, running, out, out_size);
     }

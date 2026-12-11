@@ -165,21 +165,33 @@ option_tokens(const QString& tokens) {
     return options;
 }
 
-/* Whether the extra options @p tokens pick a fixed live stream input (issue #743): an -i the decoder reads whose value
-   names one (dsd_opts_audio_in_dev_is_fixed_stream_spec(): an iqtcp: or iqudp: spec), read as option_tokens() reads
-   the options. Each value is read as -i reads it, its scheme lower-cased first when it names a known input in another
-   case (dsd_input_spec_normalize_scheme()): the decoder opens "IQTCP:..." as the stream "iqtcp:..." is. */
-bool
-extra_names_fixed_stream(const QString& tokens) {
+/* The fixed live stream @p input names as -i reads it (dsd_opts_audio_in_dev_fixed_stream_kind()), its scheme
+   lower-cased first when it names a known input in another case, or is `ifaudio` alone in any case
+   (dsd_input_spec_normalize_scheme()): the decoder opens "IQTCP:..." as the stream "iqtcp:..." is, and "IFAUDIO" as
+   the IF audio input. "./ifaudio" stays a file name. */
+dsd_fixed_stream_kind
+input_fixed_stream_kind(const QString& input) {
+    QByteArray spec = input.toUtf8();
+    dsd_input_spec_normalize_scheme(spec.data());
+    return dsd_opts_audio_in_dev_fixed_stream_kind(spec.constData());
+}
+
+/* The fixed live stream input the extra options @p tokens pick (issues #743, #947), DSD_FIXED_STREAM_NONE for none:
+   the first -i the decoder reads whose value names one (an iqtcp:, iqudp: or ifaudio spec, input_fixed_stream_kind()),
+   read as option_tokens() reads the options. */
+dsd_fixed_stream_kind
+extra_fixed_stream_kind(const QString& tokens) {
     const QStringList split = tokens.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
     QStringList options;
     QStringList inputs;
     short_option_tokens(long_option_tokens(split, &options), &options, QLatin1Char('i'), &inputs);
-    return std::any_of(inputs.cbegin(), inputs.cend(), [](const QString& input) {
-        QByteArray spec = input.toUtf8();
-        dsd_input_spec_normalize_scheme(spec.data());
-        return dsd_opts_audio_in_dev_is_fixed_stream_spec(spec.constData()) != 0;
-    });
+    for (const QString& input : inputs) {
+        const dsd_fixed_stream_kind kind = input_fixed_stream_kind(input);
+        if (kind != DSD_FIXED_STREAM_NONE) {
+            return kind;
+        }
+    }
+    return DSD_FIXED_STREAM_NONE;
 }
 
 /** @brief Whether @p token is the long option @p name, alone or in its "=value" form. */
@@ -1123,8 +1135,9 @@ constexpr SessionArgsErrorText k_error_texts[] = {
      "arguments to listen without recording."},
     {SessionArgsError::TetraRate, "TETRA needs a bandwidth of 72 kHz: no other bandwidth decodes it. Set the bandwidth "
                                   "to 72 kHz, or choose another decode mode."},
-    {SessionArgsError::IqStreamExtra, "An I/Q stream input is not available from saved systems yet. Run dsd-neo from "
-                                      "the command line, or remove the -i option from the extra decoder arguments."},
+    {SessionArgsError::FixedStreamInput,
+     "A saved system can't start an I/Q stream or IF audio input. Run dsd-neo from the command line, or remove that "
+     "input from the system."},
     {SessionArgsError::ExtraIncomplete,
      "The extra decoder arguments contain \"--\" or end with an option that needs a value. Remove the \"--\", or give "
      "the option its value."},
@@ -1499,8 +1512,9 @@ session_args_source_error(const QVariantMap& system, const QString& decodeFlag, 
 
 /* What the extra options refuse: one that could reveal keys (WP-F5), a field that would hide what follows it (issue
    #899, B17: each of the system's and the app's on its own, since the system's is followed by the app's and both by
-   what the app appends), a fixed live stream input (an I/Q stream), which every check before the extras would judge as
-   the saved source (issue #743, D4), then a call recording option (issue #708). @p tokens is every field together. */
+   what the app appends), a fixed live stream input (an I/Q stream or IF audio), which every check before the extras
+   would judge as the saved source (issues #743 D4, #947), then a call recording option (issue #708). @p tokens is every
+   field together. */
 static SessionArgsError
 session_args_extra_error(const QVariantMap& system, const QString& tokens, const SessionArgPrefs& prefs) {
     if (!session_args_extra_safe(tokens)) {
@@ -1510,8 +1524,8 @@ session_args_extra_error(const QVariantMap& system, const QString& tokens, const
         || session_args_extra_incomplete(prefs.extraArgs)) {
         return SessionArgsError::ExtraIncomplete;
     }
-    if (extra_names_fixed_stream(tokens)) {
-        return SessionArgsError::IqStreamExtra;
+    if (extra_fixed_stream_kind(tokens) != DSD_FIXED_STREAM_NONE) {
+        return SessionArgsError::FixedStreamInput;
     }
     return session_args_recording_extra_error(tokens, prefs.recordCalls, prefs.recordingUnavailable);
 }
@@ -1811,8 +1825,60 @@ source_preflight(const QVariantMap& system, const SessionArgPrefs& prefs, QStrin
     return airspy_frequency_error(system, sourceType, message);
 }
 
-/* Every refusal before the argv is assembled: the app receiver's (app_receiver_refusal()), the extra options, the
-   radio settings, then the source's (source_preflight()). */
+/* What the start says when the extra options pick the fixed live stream @p kind (issue #947): the input it names. */
+QString
+fixed_stream_extra_text(dsd_fixed_stream_kind kind) {
+    return kind == DSD_FIXED_STREAM_IF_AUDIO
+               ? QStringLiteral("An IF audio input is not available from saved systems. Run dsd-neo from the command "
+                                "line, or remove the -i option from the extra decoder arguments.")
+               : QStringLiteral("An I/Q stream input is not available from saved systems yet. Run dsd-neo from the "
+                                "command line, or remove the -i option from the extra decoder arguments.");
+}
+
+/* A file source whose path the decoder would open as a fixed live stream (issue #947): `-i <path>` reads an
+   "ifaudio:..." path, or an "iqtcp:" / "iqudp:" one, in any case, as that input, not as a recording
+   (input_fixed_stream_kind()). Refused with the input named in @p message (may be NULL). */
+SessionArgsError
+fixed_stream_file_error(const QVariantMap& system, QString* message) {
+    if (system.value(QStringLiteral("sourceType")).toString() != QLatin1String("file")) {
+        return SessionArgsError::None;
+    }
+    const dsd_fixed_stream_kind kind = input_fixed_stream_kind(system.value(QStringLiteral("filePath")).toString());
+    if (kind == DSD_FIXED_STREAM_NONE) {
+        return SessionArgsError::None;
+    }
+    if (message != nullptr) {
+        *message = kind == DSD_FIXED_STREAM_IF_AUDIO
+                       ? QStringLiteral("This system's file path names an IF audio input (ifaudio:), not a recording. "
+                                        "Edit the system and choose a recording, or run dsd-neo from the command line.")
+                       : QStringLiteral("This system's file path names an I/Q stream (iqtcp: or iqudp:), not a "
+                                        "recording. Edit the system and choose a recording, or run dsd-neo from the "
+                                        "command line.");
+    }
+    return SessionArgsError::FixedStreamInput;
+}
+
+/* A fixed live stream the start would open (issue #947), which a saved system cannot run: the input the extra options
+   pick (-i ifaudio, -i iqtcp:...), else a file path that names one (fixed_stream_file_error()). Asked by the start's
+   preflight as well as the build, so the start screen gives this reason before it asks for USB access or judges the
+   file's decode mode. */
+SessionArgsError
+fixed_stream_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
+    const QString tokens = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs
+                           + QLatin1Char(' ') + system.value(QStringLiteral("decodeFlag")).toString();
+    const dsd_fixed_stream_kind extra = extra_fixed_stream_kind(tokens);
+    if (extra != DSD_FIXED_STREAM_NONE) {
+        if (message != nullptr) {
+            *message = fixed_stream_extra_text(extra);
+        }
+        return SessionArgsError::FixedStreamInput;
+    }
+    return fixed_stream_file_error(system, message);
+}
+
+/* Every refusal before the argv is assembled: the app receiver's (app_receiver_refusal()), the extra options, a file
+   path that names a fixed live stream (fixed_stream_file_error()), the radio settings, then the source's
+   (source_preflight()). */
 SessionArgsError
 build_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* message) {
     const SessionArgsError receiverError = app_receiver_refusal(system, prefs);
@@ -1823,8 +1889,15 @@ build_refusal(const QVariantMap& system, const SessionArgPrefs& prefs, QString* 
     const QString tokens = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs
                            + QLatin1Char(' ') + system.value(QStringLiteral("decodeFlag")).toString();
     const SessionArgsError extraError = session_args_extra_error(system, tokens, prefs);
+    if (extraError == SessionArgsError::FixedStreamInput && message != nullptr) {
+        *message = fixed_stream_extra_text(extra_fixed_stream_kind(tokens));
+    }
     if (extraError != SessionArgsError::None) {
         return extraError;
+    }
+    const SessionArgsError fileError = fixed_stream_file_error(system, message);
+    if (fileError != SessionArgsError::None) {
+        return fileError;
     }
     if (!radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
         return SessionArgsError::UnsafeOption;
@@ -1934,7 +2007,11 @@ SessionArgsError
 session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs, QString* message) {
     const QVariantMap system = session_args_apply_app_receiver(map, prefs.appReceiver);
     const SessionArgsError receiverError = app_receiver_refusal(system, prefs);
-    return receiverError != SessionArgsError::None ? receiverError : source_preflight(system, prefs, message);
+    if (receiverError != SessionArgsError::None) {
+        return receiverError;
+    }
+    const SessionArgsError fixedError = fixed_stream_refusal(system, prefs, message);
+    return fixedError != SessionArgsError::None ? fixedError : source_preflight(system, prefs, message);
 }
 
 SessionArgsBuilder::SessionArgsBuilder(const AppPrefs* prefs, QObject* parent) : QObject(parent), m_prefs(prefs) {
@@ -2072,7 +2149,7 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::CallRecordingOption, "call-recording-option"},
         {SessionArgsError::CallRecordingNoStorage, "call-recording-option"},
         {SessionArgsError::CallRecordingStaticWav, "call-recording-static-wav"},
-        {SessionArgsError::IqStreamExtra, "iq-stream-extra"},
+        {SessionArgsError::FixedStreamInput, "fixed-stream-input"},
         {SessionArgsError::ExtraIncomplete, "extra-incomplete"},
         {SessionArgsError::RtlSerial, "rtl-serial"},
         {SessionArgsError::Source, "source"},
@@ -2137,6 +2214,18 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
     QString message;
     if (error == SessionArgsError::None || session_args_preflight_error(system, prefs, &message) != error) {
         message.clear();
+    }
+    if (error == SessionArgsError::FixedStreamInput) {
+        /* The input the refusal names (issue #947), in build_refusal()'s order: the extra options', else the file
+           path's. */
+        const QString tokens = system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ') + prefs.extraArgs
+                               + QLatin1Char(' ') + system.value(QStringLiteral("decodeFlag")).toString();
+        const dsd_fixed_stream_kind extra = extra_fixed_stream_kind(tokens);
+        if (extra != DSD_FIXED_STREAM_NONE) {
+            message = fixed_stream_extra_text(extra);
+        } else {
+            (void)fixed_stream_file_error(system, &message);
+        }
     }
     QVariantMap result = validationResult(error, message, session_args_error_owner(error, system, prefs));
     // Why the system's decryption profile cannot serve it, which the profile and not the key fields fixes: the start

@@ -52,6 +52,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/synctype_ids.h>
 #include <dsd-neo/dsp/analog_audio.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/protocol/dpmr/dpmr.h>
 #include <dsd-neo/protocol/edacs/edacs_afs.h>
 #include <dsd-neo/protocol/m17/m17_parse.h>
@@ -664,6 +665,38 @@ ui_row_iq_stream_identity(ui_row* row, const dsd_opts* opts) {
     ui_row_field(row, " %s", standing);
 }
 
+/* A receiver's IF audio input's identity row (issue #947): the sound card, the IF it reads, and where it stands, last
+   ("receiving", "no input", "reopening", dsd_app_frontend_if_audio_state()). The state and the IF take their room
+   first; the device name gets what is left, measured and cut in terminal cells (between code points, the cut marked),
+   and is left out when not even a cell of it and the marker fit. */
+static void
+ui_row_if_audio_identity(ui_row* row, const dsd_opts* opts) {
+    char device[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    char detail[64];
+    int channels = 0;
+    const char* standing = dsd_app_frontend_if_audio_state(opts, &channels);
+    if (!standing) {
+        standing = "stopped";
+    }
+    if (dsd_app_if_audio_describe(opts, opts->audio_in_dev, channels, device, sizeof device, detail, sizeof detail)
+        != 0) {
+        ui_row_field(row, "| IF audio;");
+    } else {
+        const int rest = (int)(strlen("| IF audio: ;") + strlen(" ;") + strlen(detail) + 1U + strlen(standing));
+        const int room = row->budget - rest;
+        const char* marker = NULL;
+        const size_t len = strlen(device);
+        const size_t cut = room > 0 ? ui_text_fit(row->unicode, device, len, room, &marker) : 0U;
+        if (cut == 0U || (cut < len && marker == NULL)) {
+            ui_row_field(row, "| IF audio;");
+        } else {
+            ui_row_field(row, "| IF audio: %.*s%s;", (int)cut, device, marker ? marker : "");
+        }
+        ui_row_field(row, " %s;", detail);
+    }
+    ui_row_field(row, " %s", standing);
+}
+
 /* A radio input named on a row of its own, ahead of its readings (issue #669; #743 B5): an Airspy's serial and rate,
    an rtl_tcp server, an I/Q replay's file, an I/Q stream, a receiver's IF audio input (issue #947) and an RTL-SDR
    chosen by USB serial, whose names leave the
@@ -680,16 +713,7 @@ ui_render_radio_identity_row(const dsd_opts* opts) {
     } else if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
         ui_row_iq_stream_identity(&row, opts);
     } else if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
-        /* A receiver's IF on a sound card (issue #947): the device, as the Input menu names it ("IF audio Receiver",
-           "IF audio default input"). */
-        static const char k_if_audio[] = "IF audio ";
-        char name[DSD_APP_RADIO_SOURCE_NAME_MAX];
-        dsd_app_radio_source_name(opts, dev, name, sizeof name);
-        if (strncmp(name, k_if_audio, sizeof k_if_audio - 1U) == 0) {
-            ui_row_field(&row, "| IF audio: %s;", name + sizeof k_if_audio - 1U);
-        } else {
-            ui_row_field(&row, "| IF audio;");
-        }
+        ui_row_if_audio_identity(&row, opts);
     } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         /* The capture's file name, as the Input menu names it ("I/Q replay capture.iq.json"). */
         static const char k_replay[] = "I/Q replay ";

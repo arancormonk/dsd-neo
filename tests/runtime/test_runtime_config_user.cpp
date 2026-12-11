@@ -15,10 +15,12 @@
 #include <dsd-neo/core/frontend_types.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/tetra_publication.h>
 #include <dsd-neo/core/udp_comp_ports.h>
+#include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
@@ -1689,72 +1691,6 @@ set_iq_replay_session(dsd_opts& opts, const char* replay_dev) {
 }
 
 /*
- * Issue #947: nor has a receiver's IF audio input in this build. A session on one (running, or named on the command
- * line before it opens, as --print-config sees it) saves the [input] of the config it loaded, never source = "file"
- * with file_path = "ifaudio:...", which would open a sound card at the next start and lose the IF settings.
- */
-static int
-test_if_audio_snapshot_saves_the_loaded_input(void) {
-    static const char* ini = "[input]\n"
-                             "source = \"rtltcp\"\n"
-                             "rtltcp_host = \"radio.example\"\n"
-                             "rtltcp_port = 1235\n";
-    char path[DSD_TEST_PATH_MAX];
-    if (write_temp_config(ini, path, sizeof path) != 0) {
-        return 1;
-    }
-    /* The decoder fixtures and the configs, on the heap, never static. */
-    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
-    dsdneoUserConfig* snap = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
-    if (cfg == nullptr || snap == nullptr) {
-        free(cfg);
-        free(snap);
-        (void)remove(path);
-        return 1;
-    }
-    const int load_rc = dsd_user_config_load(path, cfg);
-    (void)remove(path);
-    if (load_rc != 0) {
-        DSD_FPRINTF(stderr, "FAIL: IF audio [input] config did not load\n");
-        free(cfg);
-        free(snap);
-        return 1;
-    }
-    int rc = 0;
-    for (int running = 0; running <= 1; running++) {
-        dsd_opts* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
-        dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
-        if (opts == nullptr || state == nullptr) {
-            free(opts);
-            free(state);
-            rc = 1;
-            break;
-        }
-        dsd_apply_user_config_to_opts(cfg, opts, state);
-        opts->audio_in_type = running ? AUDIO_IN_RTL : AUDIO_IN_PULSE;
-        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851000000:Receiver");
-        rc |= dsd_user_config_retain_input(state, cfg) == 0 ? 0 : 1;
-        dsd_snapshot_opts_to_user_config(opts, state, snap);
-        char rendered[8192];
-        const int rendered_rc = render_config_to_buffer(snap, rendered, sizeof rendered);
-        dsd_state_ext_free_all(state);
-        free(opts);
-        free(state);
-        if (rendered_rc != 0) {
-            rc = 1;
-            break;
-        }
-        rc |= expect_contains("IF audio save: the loaded source", rendered, "[input]\nsource = \"rtltcp\"\n");
-        rc |= expect_contains("IF audio save: the loaded host", rendered, "rtltcp_host = \"radio.example\"\n");
-        rc |= expect_absent_quiet("IF audio save: no IF spec", rendered, "ifaudio");
-        rc |= expect_absent_quiet("IF audio save: no file input", rendered, "source = \"file\"");
-    }
-    free(cfg);
-    free(snap);
-    return rc;
-}
-
-/*
  * Issue #743 (B1): an I/Q replay has no INI form, so a replay session saves the [input] of the config it loaded as it
  * loaded it (none of the replay's centre, gain or input threshold), or no [input] when it loaded none. Before, it saved
  * source = "file" with file_path = "iqreplay:...", which the next start refuses.
@@ -2480,9 +2416,10 @@ test_validate_refuses_a_replay_file_path(void) {
          "profile.replay", "input.file_path", 1, "--iq-replay <path>"},
         {"[input]\nsource = \"file\"\nfile_path = \"tcp\"\n", "", "", 0, ""},
         {"[input]\nsource = \"file\"\nfile_path = \"/captures/iqreplay.wav\"\n", "", "", 0, ""},
-        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", "input", "file_path", 1, "-i ifaudio"},
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", "input", "file_path", 1,
+         "source = \"ifaudio\""},
         {"[profile.if]\ninput.source = \"file\"\ninput.file_path = \"ifaudio\"\n", "profile.if", "input.file_path", 1,
-         "-i ifaudio"},
+         "source = \"ifaudio\""},
         {"[input]\nsource = \"file\"\nfile_path = \"./ifaudio\"\n", "", "", 0, ""},
     };
 
@@ -2613,6 +2550,776 @@ test_iq_stream_input_load_apply_snapshot(void) {
         DSD_FPRINTF(stderr, "FAIL: a stream with no port replaced the input: \"%s\"\n", opts.audio_in_dev);
         rc |= 1;
     }
+    return rc;
+}
+
+/* Issue #947: a receiver's IF audio [input] (source = "ifaudio") loads its device and FREQ whole and the IF settings,
+   applies the spec they build (canonical, FREQ in Hz) and the IF settings to the options, and none of the tuner keys of
+   the inputs DSD-neo tunes. A save writes it back as its own source with every IF setting, which loads to the same
+   input; a device the INI cannot hold refuses the save. The IF settings beside any other source are saved and applied
+   only as named. */
+static int
+test_if_audio_input_load_apply_snapshot(void) {
+    static const char* ini = "[input]\n"
+                             "source = \"IfAudio\"\n"
+                             "if_device = \"Receiver: USB Audio CODEC #2\"\n"
+                             "if_freq = \"851.0125M\"\n"
+                             "if_hz = 11.5k\n"
+                             "if_spectrum = \"Inverted\"\n"
+                             "if_channel = \"right\"\n"
+                             "rtl_bw_khz = 24\n"
+                             "rtl_gain = 30\n"
+                             "rtl_freq = \"460.5M\"\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(ini, path, sizeof path) != 0) {
+        return 1;
+    }
+    static dsdneoUserConfig cfg;
+    const int load_rc = dsd_user_config_load(path, &cfg);
+    (void)remove(path);
+    int rc = 0;
+    if (load_rc != 0 || cfg.input_source != DSDCFG_INPUT_IFAUDIO
+        || strcmp(cfg.if_device, "Receiver: USB Audio CODEC #2") != 0 || strcmp(cfg.if_freq, "851.0125M") != 0
+        || cfg.if_settings.if_hz != 11500U || cfg.if_settings.inverted != 1U
+        || cfg.if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT || !cfg.if_device_is_set || !cfg.if_freq_is_set
+        || !cfg.if_hz_is_set || !cfg.if_spectrum_is_set || !cfg.if_channel_is_set) {
+        DSD_FPRINTF(stderr, "FAIL: ifaudio load: rc=%d source %d device \"%s\" freq \"%s\" if %u inv %u lane %u\n",
+                    load_rc, cfg.input_source, cfg.if_device, cfg.if_freq, (unsigned)cfg.if_settings.if_hz,
+                    (unsigned)cfg.if_settings.inverted, (unsigned)cfg.if_settings.lane);
+        rc |= 1;
+    }
+    /* The decoder fixtures on the heap, never static. */
+    std::unique_ptr<dsd_opts, decltype(&free)> opts_heap(static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts))), &free);
+    std::unique_ptr<dsd_state, decltype(&free)> state_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                           &free);
+    if (!opts_heap || !state_heap) {
+        return 1;
+    }
+    dsd_opts& opts = *opts_heap;
+    dsd_state& state = *state_heap;
+    dsd_real_if_settings_default(&opts.real_if);
+    opts.rtl_gain_value = 7;
+    dsd_apply_user_config_to_opts(&cfg, &opts, &state);
+    if (strcmp(opts.audio_in_dev, "ifaudio:851012500:Receiver: USB Audio CODEC #2") != 0 || opts.rtl_dsp_bw_khz != 24
+        || opts.real_if.if_hz != 11500U || opts.real_if.inverted != 1U
+        || opts.real_if.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT || opts.rtl_gain_value != 7) {
+        DSD_FPRINTF(stderr, "FAIL: ifaudio apply: dev \"%s\" bw %d if %u gain %d\n", opts.audio_in_dev,
+                    opts.rtl_dsp_bw_khz, (unsigned)opts.real_if.if_hz, opts.rtl_gain_value);
+        rc |= 1;
+    }
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_user_config_radio_input_spec(&cfg, &opts, spec, sizeof spec) != 0 || strcmp(spec, opts.audio_in_dev) != 0
+        || dsd_user_config_input_sets_device(&cfg) != 1
+        || dsd_user_config_fixed_stream_kind(&cfg) != DSD_FIXED_STREAM_IF_AUDIO) {
+        DSD_FPRINTF(stderr, "FAIL: ifaudio radio input spec \"%s\"\n", spec);
+        rc |= 1;
+    }
+
+    opts.audio_in_type = AUDIO_IN_RTL;
+    static dsdneoUserConfig saved;
+    dsd_snapshot_opts_to_user_config(&opts, &state, &saved);
+    static char text[16384];
+    rc |= render_config_to_buffer(&saved, text, sizeof text);
+    rc |= expect_contains("ifaudio save source", text, "source = \"ifaudio\"\n");
+    rc |= expect_contains("ifaudio save device", text, "if_device = \"Receiver: USB Audio CODEC #2\"\n");
+    rc |= expect_contains("ifaudio save freq", text, "if_freq = \"851012500\"\n");
+    rc |= expect_contains("ifaudio save if_hz", text, "if_hz = 11500\n");
+    rc |= expect_contains("ifaudio save spectrum", text, "if_spectrum = \"inverted\"\n");
+    rc |= expect_contains("ifaudio save channel", text, "if_channel = \"right\"\n");
+    rc |= expect_contains("ifaudio save bw", text, "rtl_bw_khz = 24\n");
+    for (const char* tuner : {"rtl_gain", "rtl_ppm", "auto_ppm", "rtl_freq", "file_path", "pulse_source"}) {
+        rc |= expect_absent_quiet("ifaudio save tuner key", text, tuner);
+    }
+    if (write_temp_config(text, path, sizeof path) != 0) {
+        return 1;
+    }
+    static dsdneoUserConfig reloaded;
+    const int reload_rc = dsd_user_config_load(path, &reloaded);
+    (void)remove(path);
+    if (reload_rc != 0 || dsd_user_config_radio_input_spec(&reloaded, &opts, spec, sizeof spec) != 0
+        || strcmp(spec, opts.audio_in_dev) != 0 || reloaded.if_settings.if_hz != 11500U
+        || reloaded.if_settings.inverted != 1U || reloaded.if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT) {
+        DSD_FPRINTF(stderr, "FAIL: ifaudio save reloads as \"%s\"\n", spec);
+        rc |= 1;
+    }
+
+    /* A device name the INI cannot hold refuses the save, leaving the file as it was, byte for byte. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "ifaudio::Receiver\nB");
+    dsd_snapshot_opts_to_user_config(&opts, &state, &saved);
+    static const char k_kept[] = "[input]\nsource = \"pulse\"\n";
+    if (write_temp_config(k_kept, path, sizeof path) != 0) {
+        return 1;
+    }
+    if (dsd_user_config_save_atomic(path, &saved) == 0) {
+        DSD_FPRINTF(stderr, "FAIL: an IF audio device with a line break was saved\n");
+        rc |= 1;
+    }
+    {
+        char back[256];
+        size_t got = 0U;
+        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+        if (in) {
+            got = fread(back, 1, sizeof back - 1U, in);
+            fclose(in);
+        }
+        back[got] = '\0';
+        if (!in || strcmp(back, k_kept) != 0) {
+            DSD_FPRINTF(stderr, "FAIL: the refused IF audio save changed the file: \"%s\"\n", back);
+            rc |= 1;
+        }
+    }
+    (void)remove(path);
+
+    /* A device and FREQ set explicitly empty (the default input, an unknown frequency) save as such, and reload with
+       their presence: as an overlay, the saved file resets them as the one it came from did. */
+    {
+        static dsdneoUserConfig empty;
+        dsd_user_config_init(&empty);
+        empty.has_input = 1;
+        empty.input_source = DSDCFG_INPUT_IFAUDIO;
+        empty.if_device_is_set = 1;
+        empty.if_freq_is_set = 1;
+        rc |= render_config_to_buffer(&empty, text, sizeof text);
+        rc |= expect_contains("ifaudio save: an empty device", text, "if_device = \"\"\n");
+        rc |= expect_contains("ifaudio save: an empty FREQ", text, "if_freq = \"\"\n");
+        if (write_temp_config(text, path, sizeof path) != 0) {
+            return 1;
+        }
+        static dsdneoUserConfig back;
+        const int back_rc = dsd_user_config_load(path, &back);
+        (void)remove(path);
+        if (back_rc != 0 || !back.if_device_is_set || !back.if_freq_is_set || back.if_device[0] || back.if_freq[0]) {
+            DSD_FPRINTF(stderr, "FAIL: an empty IF device and FREQ do not reload as set (%d, %d)\n",
+                        back.if_device_is_set, back.if_freq_is_set);
+            rc |= 1;
+        }
+    }
+
+    /* The physical line limit holds for every key (a documented limit, as for pulse_source): an if_device key that
+       starts past the first 8191 bytes of its line is not seen, and the line is ignored like any other overlong line;
+       so is an ordinary setting indented as far. */
+    {
+        static char indented[24000];
+        DSD_SNPRINTF(
+            indented, sizeof indented,
+            "[input]\nsource = \"ifaudio\"\n%9000sif_device = \"Receiver\"\n[trunking]\n%9000senabled = true\n", "",
+            "");
+        if (write_temp_config(indented, path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdneoUserConfig* back = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+        if (back == nullptr) {
+            (void)remove(path);
+            return 1;
+        }
+        const int back_rc = dsd_user_config_load(path, back);
+        (void)remove(path);
+        if (back_rc != 0 || back->if_device_is_set || back->if_device[0] != '\0' || back->trunk_enabled) {
+            DSD_FPRINTF(stderr, "FAIL: a key past the line limit was read (rc %d, if_device \"%s\", trunking %d)\n",
+                        back_rc, back->if_device, back->trunk_enabled);
+            rc |= 1;
+        }
+        free(back);
+    }
+
+    /* An IF audio [input] whose keys build no spec is never retained for a session's save (a replay overrode it). */
+    {
+        static dsdneoUserConfig bad;
+        dsd_user_config_init(&bad);
+        bad.has_input = 1;
+        bad.input_source = DSDCFG_INPUT_IFAUDIO;
+        DSD_SNPRINTF(bad.if_freq, sizeof bad.if_freq, "%s", "oops");
+        bad.if_freq_is_set = 1;
+        std::unique_ptr<dsd_state, decltype(&free)> kept_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                              &free);
+        if (!kept_heap) {
+            return 1;
+        }
+        dsd_state& kept_state = *kept_heap;
+        static dsdneoUserConfig kept;
+        DSD_MEMSET(&kept, 0, sizeof kept);
+        if (dsd_user_config_retain_input(&kept_state, &bad) != 0 || dsd_user_config_retained_input(&kept_state, &kept)
+            || kept.has_input) {
+            DSD_FPRINTF(stderr, "FAIL: an IF audio [input] that builds no spec was retained\n");
+            rc |= 1;
+        }
+        /* A raw I/Q stream whose rate is past the stream ceiling is not kept either; one within it is. */
+        for (int within = 0; within <= 1; within++) {
+            static dsdneoUserConfig stream;
+            dsd_user_config_init(&stream);
+            stream.has_input = 1;
+            stream.input_source = DSDCFG_INPUT_IQTCP;
+            DSD_SNPRINTF(stream.iq_host, sizeof stream.iq_host, "%s", "127.0.0.1");
+            stream.iq_port = 1234;
+            DSD_SNPRINTF(stream.iq_rate, sizeof stream.iq_rate, "%s", within ? "3200000" : "4000000");
+            DSD_SNPRINTF(stream.iq_format, sizeof stream.iq_format, "%s", "cs16");
+            dsd_state_ext_free_all(&kept_state);
+            DSD_MEMSET(&kept, 0, sizeof kept);
+            const int retained = dsd_user_config_retain_input(&kept_state, &stream) == 0
+                                 && dsd_user_config_retained_input(&kept_state, &kept) && kept.has_input;
+            if (retained != within) {
+                DSD_FPRINTF(stderr, "FAIL: an I/Q stream at %s Hz retained %d\n", stream.iq_rate, retained);
+                rc |= 1;
+            }
+        }
+        dsd_state_ext_free_all(&kept_state);
+    }
+
+    /* Beside another source the IF settings never save: they belong to an IF audio [input]. */
+    static dsdneoUserConfig other;
+    reset_opts_and_state(opts, state);
+    dsd_real_if_settings_default(&opts.real_if);
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "pulse");
+    dsd_snapshot_opts_to_user_config(&opts, &state, &other);
+    rc |= render_config_to_buffer(&other, text, sizeof text);
+    rc |= expect_absent_quiet("pulse save: no default IF setting", text, "if_hz");
+    rc |= expect_absent_quiet("pulse save: no default IF setting", text, "if_channel");
+    opts.real_if.lane = DSD_REAL_IF_SETTINGS_LANE_LEFT;
+    dsd_snapshot_opts_to_user_config(&opts, &state, &other);
+    rc |= render_config_to_buffer(&other, text, sizeof text);
+    rc |= expect_absent_quiet("pulse save: no changed IF channel", text, "if_channel");
+    rc |= expect_absent_quiet("pulse save: no IF centre", text, "if_hz");
+    return rc;
+}
+
+/* Issue #947: --validate-config judges an IF audio [input]: an if_freq that is no frequency is an error on it, an IF a
+   sound card's 48 kHz cannot carry an error on if_hz, refused IF words errors on their keys, the tuner keys warnings in
+   the IF words, trunking and scanning beside it errors, and a file_path naming it an error. */
+static int
+test_validate_if_audio_input(void) {
+    static const char base[] = "[input]\nsource = \"ifaudio\"\nif_device = \"Receiver\"\n";
+
+    static const struct {
+        const char* extra;
+        const char* base;
+        int level;
+        const char* section;
+        const char* key;
+        const char* text;
+    } cases[] = {
+        {"", NULL, -1, "", "", ""},
+        {"if_freq = \"851x\"\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_freq", "if_freq is not a frequency: Hz"},
+        {"if_hz = 23000\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_hz",
+         "at the sound card's 48 kHz cannot be converted"},
+        {"if_hz = twelve\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_hz", "Not a frequency"},
+        {"if_spectrum = \"sideways\"\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_spectrum", "upright|inverted"},
+        {"if_channel = \"both\"\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_channel", "mix|left|right"},
+        {"rtl_gain = 30\n", NULL, DSDCFG_DIAG_WARNING, "input", "rtl_gain",
+         "rtl_gain is not used by an IF audio input: the receiver runs the radio"},
+        {"rtl_freq = \"851M\"\n", NULL, DSDCFG_DIAG_WARNING, "input", "rtl_freq",
+         "give its receiver frequency as if_freq"},
+        {"[trunking]\nenabled = true\n", NULL, DSDCFG_DIAG_ERROR, "trunking", "enabled",
+         "trunking.enabled cannot be used with an IF audio input; it decodes only the channel the receiver is tuned "
+         "to"},
+        {"[trunk_scan]\nenabled = true\ntargets_csv = \"t.csv\"\n", NULL, DSDCFG_DIAG_ERROR, "trunk_scan", "enabled",
+         "cannot be used with an IF audio input"},
+        {"", "[input]\nsource = \"file\"\nfile_path = \"ifaudio:851M:Receiver\"\n", DSDCFG_DIAG_ERROR, "input",
+         "file_path", "use source = \"ifaudio\" with if_device and if_freq"},
+        {"", "[input]\nsource = \"file\"\nfile_path = \"ifaudio\"\n", DSDCFG_DIAG_ERROR, "input", "file_path",
+         "file_path is an IF audio input"},
+        {"", "[input]\nsource = \"file\"\nfile_path = \"./ifaudio\"\n", -1, "", "", ""},
+        /* The frequency is its own field: a ':' in it is no separator to the device name. */
+        {"if_freq = \"851M:other\"\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_freq", "if_freq is not a frequency"},
+        /* The value is never echoed: it may hold anything pasted there. */
+        {"if_freq = \"demo:key-value\"\n", NULL, DSDCFG_DIAG_ERROR, "input", "if_freq", "if_freq is not a frequency"},
+        /* No frequency is longer than the field: the input it names is refused, never taken as one with no FREQ. */
+        {"if_freq = \"8510000000000000000000000000000000000000000000000000000000000000000000\"\n", NULL,
+         DSDCFG_DIAG_ERROR, "input", "if_freq", "is not a frequency"},
+        /* A monitor width wider than the channel the IF carries at 48 kHz (a 6 kHz IF carries 10 kHz). */
+        {"if_hz = 6000\n[mode]\ndecode = \"analog\"\n[analog]\nnfm_bandwidth_hz = 16000\n", NULL, DSDCFG_DIAG_ERROR,
+         "analog", "nfm_bandwidth_hz", "wider than the"},
+        {"if_hz = 6000\n[mode]\ndecode = \"analog\"\n[analog]\nnfm_bandwidth_hz = 8000\n", NULL, -1, "", "", ""},
+        /* The unset NFM default where it is certain from the config: its filtered 16 kHz channel at the 48 kHz DSP
+           rate, past a 6 kHz IF's 10 kHz, with no [analog] section at all. Below a 20 kHz DSP rate an older filter, or
+           none, runs: not judged here (the open judges it), whatever the IF. */
+        {"if_hz = 6000\n[mode]\ndecode = \"analog\"\n", NULL, DSDCFG_DIAG_ERROR, "analog", "nfm_bandwidth_hz",
+         "the NFM monitor's default 16000 Hz is wider than the"},
+        {"if_hz = 8000\nrtl_bw_khz = 12\n[mode]\ndecode = \"analog\"\n", NULL, -1, "", "", ""},
+        {"if_hz = 6000\nrtl_bw_khz = 12\n[mode]\ndecode = \"analog\"\n", NULL, -1, "", "", ""},
+        /* An explicit width below 20 kHz is judged: the filter runs it. */
+        {"if_hz = 6000\nrtl_bw_khz = 16\n[mode]\ndecode = \"analog\"\n[analog]\nnfm_bandwidth_hz = 12500\n", NULL,
+         DSDCFG_DIAG_ERROR, "analog", "nfm_bandwidth_hz", "12500 Hz is wider than the"},
+        {"if_hz = 12000\n[mode]\ndecode = \"analog\"\n", NULL, -1, "", "", ""},
+        /* The AM default (6 kHz) fits every IF band a convertible IF leaves (8 kHz at least). */
+        {"if_hz = 6000\n[mode]\ndecode = \"am\"\n", NULL, -1, "", "", ""},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char ini[1024];
+        DSD_SNPRINTF(ini, sizeof ini, "%s%s", cases[i].base ? cases[i].base : base, cases[i].extra);
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(ini, path, sizeof path) != 0) {
+            return 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        (void)remove(path);
+        int found = cases[i].level < 0 ? (diags.count == 0) : 0;
+        for (int d = 0; d < diags.count && !found; d++) {
+            found = (int)diags.items[d].level == cases[i].level && strcmp(diags.items[d].section, cases[i].section) == 0
+                    && strcmp(diags.items[d].key, cases[i].key) == 0
+                    && strstr(diags.items[d].message, cases[i].text) != NULL;
+        }
+        for (int d = 0; d < diags.count; d++) {
+            if (strstr(diags.items[d].message, "key-value") != NULL || strstr(diags.items[d].message, "851x") != NULL) {
+                found = 0; /* a rejected if_freq is never quoted */
+            }
+        }
+        const int want_rc = cases[i].level == DSDCFG_DIAG_ERROR ? -1 : 0;
+        if (!found || validate_rc != want_rc) {
+            DSD_FPRINTF(stderr, "FAIL: ifaudio validate case %zu: rc=%d, %d diagnostic(s)%s%s%s%s\n", i, validate_rc,
+                        diags.count, diags.count ? ", first: [" : "", diags.count ? diags.items[0].key : "",
+                        diags.count ? "] " : "", diags.count ? diags.items[0].message : "");
+            rc |= 1;
+        }
+        dsdcfg_diags_free(&diags);
+    }
+    return rc;
+}
+
+/* Whether the file at @p path holds exactly @p want. */
+static bool
+file_holds(const char* path, const char* want) {
+    char back[512];
+    size_t got = 0U;
+    FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+    if (in == nullptr) {
+        return false;
+    }
+    got = fread(back, 1, sizeof back - 1U, in);
+    fclose(in);
+    back[got] = '\0';
+    return strcmp(back, want) == 0;
+}
+
+/* Issue #947: the IF values a C caller hands the config layer are held at its boundaries. A save whose IF audio
+   if_freq builds no spec ("oops", or a field with no end inside it), whose if_hz the sound card's 48 kHz cannot convert,
+   or whose flagged lane or orientation no INI text gives, replaces nothing; the renderer reads if_freq bounded; and no
+   such [input] is retained for a replay's save, nor an IF audio [input] whose if_hz the sound card's 48 kHz cannot
+   convert. */
+/* Issue #947: a save refuses an IF audio [input] whose analog monitor is wider than its IF carries, as
+   --validate-config and the start refuse it (a replay over such a config autosaved its NFM width beside the retained
+   input), and leaves the file as it was; a width that fits saves. A 6 kHz IF carries 10 kHz at 48 kHz. */
+static int
+test_if_audio_save_refuses_a_monitor_wider_than_the_if(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr) {
+        return 1;
+    }
+    static const char k_kept[] = "[input]\nsource = \"pulse\"\n";
+
+    static const struct {
+        int width_hz;
+        bool saves;
+    } k_cases[] = {{16000, false}, {8000, true}};
+
+    int rc = 0;
+    for (const auto& c : k_cases) {
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+        cfg->if_settings.if_hz = 6000U;
+        cfg->if_hz_is_set = 1;
+        cfg->has_mode = 1;
+        cfg->decode_mode = DSDCFG_MODE_ANALOG;
+        cfg->has_analog = 1;
+        cfg->analog_nfm_bandwidth_hz = c.width_hz;
+        char why[256];
+        const bool refused = dsd_user_config_if_band_width_refused(cfg, why, sizeof why) != 0;
+        if (refused == c.saves) {
+            DSD_FPRINTF(stderr, "FAIL: IF band width %d Hz: refused %d\n", c.width_hz, refused ? 1 : 0);
+            rc |= 1;
+        }
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(k_kept, path, sizeof path) != 0) {
+            rc = 1;
+            break;
+        }
+        const int save_rc = dsd_user_config_save_atomic(path, cfg);
+        if ((save_rc == 0) != c.saves || (!c.saves && !file_holds(path, k_kept))) {
+            DSD_FPRINTF(stderr, "FAIL: IF band width %d Hz: save rc %d\n", c.width_hz, save_rc);
+            rc |= 1;
+        }
+        (void)remove(path);
+    }
+    /* Another input has no IF band: never refused here. */
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_PULSE;
+    cfg->has_mode = 1;
+    cfg->decode_mode = DSDCFG_MODE_ANALOG;
+    cfg->has_analog = 1;
+    cfg->analog_nfm_bandwidth_hz = 25000;
+    if (dsd_user_config_if_band_width_refused(cfg, nullptr, 0U) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: IF band width judged for a Pulse input\n");
+        rc |= 1;
+    }
+    free(cfg);
+    return rc;
+}
+
+static int
+test_if_audio_values_held_at_the_boundaries(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+    if (cfg == nullptr || state == nullptr) {
+        free(cfg);
+        free(state);
+        return 1;
+    }
+    static const char k_kept[] = "[input]\nsource = \"pulse\"\n";
+    char path[DSD_TEST_PATH_MAX];
+    int rc = 0;
+
+    enum { FREQ_OOPS, FREQ_UNTERMINATED, LANE, SPECTRUM, IF_HZ, IF_HZ_ZERO, VALID, UNFLAGGED_ZERO, CASES };
+
+    for (int c = 0; c < CASES; c++) {
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+        DSD_SNPRINTF(cfg->if_freq, sizeof cfg->if_freq, "%s", "851M");
+        cfg->if_freq_is_set = 1;
+        const char* want_key = nullptr;
+        switch (c) {
+            case FREQ_OOPS: DSD_SNPRINTF(cfg->if_freq, sizeof cfg->if_freq, "%s", "oops"); break;
+            case FREQ_UNTERMINATED: DSD_MEMSET(cfg->if_freq, '8', sizeof cfg->if_freq); break;
+            case LANE:
+                cfg->if_settings.lane = 3U;
+                cfg->if_channel_is_set = 1;
+                want_key = "if_channel";
+                break;
+            case SPECTRUM:
+                cfg->if_settings.inverted = 2U;
+                cfg->if_spectrum_is_set = 1;
+                want_key = "if_spectrum";
+                break;
+            case IF_HZ:
+                cfg->if_settings.if_hz = 23000U;
+                cfg->if_hz_is_set = 1;
+                break;
+            case IF_HZ_ZERO: /* a flagged 0 Hz, which the loader refuses */
+                cfg->if_settings.if_hz = 0U;
+                cfg->if_hz_is_set = 1;
+                want_key = "if_hz";
+                break;
+            case UNFLAGGED_ZERO: /* no if_hz named: the default 12 kHz, whatever the field holds */
+                cfg->if_settings.if_hz = 0U;
+                cfg->if_hz_is_set = 0;
+                break;
+            default: break;
+        }
+        const char* key = dsd_user_config_if_settings_refused_key(cfg);
+        if ((want_key == nullptr) != (key == nullptr) || (want_key != nullptr && strcmp(key, want_key) != 0)) {
+            DSD_FPRINTF(stderr, "FAIL: IF boundary case %d: refused key %s\n", c, key ? key : "(none)");
+            rc |= 1;
+        }
+        /* The save: refused, the file as it was byte for byte, except for a valid config: an if_hz the sound card's
+           48 kHz cannot convert is refused too, as --validate-config and the start refuse it. */
+        if (write_temp_config(k_kept, path, sizeof path) != 0) {
+            rc = 1;
+            break;
+        }
+        const bool saves = c == VALID || c == UNFLAGGED_ZERO;
+        const int save_rc = dsd_user_config_save_atomic(path, cfg);
+        if ((save_rc == 0) != saves || (!saves && !file_holds(path, k_kept))) {
+            DSD_FPRINTF(stderr, "FAIL: IF boundary case %d: save rc %d\n", c, save_rc);
+            rc |= 1;
+        }
+        (void)remove(path);
+        /* The replay's retained [input]: none of the refused ones. */
+        DSD_MEMSET(state, 0, sizeof *state);
+        dsdneoUserConfig* kept = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+        if (kept == nullptr) {
+            rc = 1;
+            break;
+        }
+        const int retained = dsd_user_config_retain_input(state, cfg) == 0
+                             && dsd_user_config_retained_input(state, kept) && kept->has_input;
+        if (retained != (c == VALID || c == UNFLAGGED_ZERO)) {
+            DSD_FPRINTF(stderr, "FAIL: IF boundary case %d: retained %d\n", c, retained);
+            rc |= 1;
+        }
+        free(kept);
+        dsd_state_ext_free_all(state);
+    }
+    /* The renderer reads a field with no end inside it bounded: exactly the field's bytes, then the closing quote. */
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_MEMSET(cfg->if_freq, '8', sizeof cfg->if_freq);
+    cfg->if_freq_is_set = 1;
+    char text[8192];
+    char want[sizeof cfg->if_freq + 16];
+    DSD_SNPRINTF(want, sizeof want, "if_freq = \"%.*s\"\n", (int)sizeof cfg->if_freq, cfg->if_freq);
+    rc |= render_config_to_buffer(cfg, text, sizeof text);
+    rc |= expect_contains("an unterminated if_freq renders bounded", text, want);
+    /* So is a digital resample policy with no end inside its field, and a save of one replaces nothing. */
+    dsd_user_config_init(cfg);
+    cfg->has_input = 1;
+    cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_MEMCPY(cfg->digital_resample, "autoXXXX", sizeof cfg->digital_resample);
+    DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "after.wav");
+    rc |= render_config_to_buffer(cfg, text, sizeof text);
+    rc |=
+        expect_contains("an unterminated digital_resample renders bounded", text, "digital_resample = \"autoXXXX\"\n");
+    if (write_temp_config(k_kept, path, sizeof path) != 0) {
+        rc = 1;
+    } else {
+        if (dsd_user_config_save_atomic(path, cfg) == 0 || !file_holds(path, k_kept)) {
+            DSD_FPRINTF(stderr, "FAIL: a save of an unterminated digital_resample replaced the file\n");
+            rc |= 1;
+        }
+        (void)remove(path);
+    }
+    free(cfg);
+    free(state);
+    return rc;
+}
+
+/* Issue #947: the IF keys (if_device, if_freq, if_hz, if_spectrum, if_channel) belong to source = "ifaudio". An [input]
+   section that names one without naming that source itself (none, another, or a profile over an ifaudio root that
+   does not name it again) loads with the key it named in if_key_refused, which --validate-config reports and a save
+   refuses, the file left byte for byte; a C caller's config flagging one beside another source is refused the same
+   way. A profile that names the source again loads, and one naming another source drops the root's IF keys. */
+static int
+test_if_keys_need_their_source(void) {
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr) {
+        return 1;
+    }
+
+    static const struct {
+        const char* ini;
+        const char* profile; /* NULL: the root */
+        const char* refused; /* NULL: loads clean */
+    } cases[] = {
+        {"[input]\nif_freq = \"oops\"\n", nullptr, "if_freq"},
+        {"[input]\nsource = \"pulse\"\nif_channel = \"left\"\nif_hz = 11000\n", nullptr, "if_channel"},
+        {"[input]\nif_spectrum = \"inverted\"\nsource = \"ifaudio\"\n", nullptr, nullptr},
+        {"[input]\nsource = \"ifaudio\"\n[profile.p]\ninput.if_channel = \"left\"\n", "p", "if_channel"},
+        {"[input]\nsource = \"ifaudio\"\n[profile.p]\ninput.source = \"ifaudio\"\ninput.if_device = \"R\"\n", "p",
+         nullptr},
+        {"[input]\nsource = \"ifaudio\"\nif_device = \"R\"\nif_hz = 11000\n[profile.p]\ninput.source = \"pulse\"\n",
+         "p", nullptr},
+        {"[input]\nsource = \"ifaudio\"\nif_device = \"R\"\n[input]\nsource = \"rtl\"\n", nullptr, nullptr},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config(cases[i].ini, path, sizeof path) != 0) {
+            rc = 1;
+            break;
+        }
+        const int load_rc = dsd_user_config_load_profile(path, cases[i].profile, cfg);
+        const char* key = dsd_user_config_if_keys_refused_key(cfg);
+        const bool key_ok =
+            cases[i].refused == nullptr ? key == nullptr : key != nullptr && strcmp(key, cases[i].refused) == 0;
+        if (load_rc != 0 || !key_ok) {
+            DSD_FPRINTF(stderr, "FAIL: IF keys case %zu: load %d, refused key %s\n", i, load_rc, key ? key : "(none)");
+            rc |= 1;
+        }
+        if (cases[i].refused == nullptr && cfg->input_source != DSDCFG_INPUT_IFAUDIO
+            && (cfg->if_device_is_set || cfg->if_hz_is_set || cfg->if_device[0] != '\0')) {
+            DSD_FPRINTF(stderr, "FAIL: IF keys case %zu: another source kept the IF keys\n", i);
+            rc |= 1;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        bool named = false;
+        for (int d = 0; d < diags.count; d++) {
+            named = named
+                    || (cases[i].refused != nullptr && strstr(diags.items[d].key, cases[i].refused) != nullptr
+                        && strstr(diags.items[d].message, "belongs to source = \"ifaudio\"") != nullptr);
+        }
+        if (cases[i].refused != nullptr && (validate_rc != -1 || !named)) {
+            DSD_FPRINTF(stderr, "FAIL: IF keys case %zu: --validate-config rc %d, key named %d\n", i, validate_rc,
+                        named ? 1 : 0);
+            rc |= 1;
+        }
+        dsdcfg_diags_free(&diags);
+        if (cases[i].refused != nullptr) {
+            static const char k_kept[] = "[input]\nsource = \"pulse\"\n";
+            char save_path[DSD_TEST_PATH_MAX];
+            if (write_temp_config(k_kept, save_path, sizeof save_path) != 0) {
+                rc = 1;
+            } else if (dsd_user_config_save_atomic(save_path, cfg) == 0 || !file_holds(save_path, k_kept)) {
+                DSD_FPRINTF(stderr, "FAIL: IF keys case %zu: the save replaced the file\n", i);
+                rc |= 1;
+            }
+            (void)remove(save_path);
+        }
+        (void)remove(path);
+    }
+    /* A loader-made config refused for an IF key: with its [input] left out (has_input 0, to submit or save the other
+       sections), the marker is not read, and a save of the rest goes through. */
+    {
+        char path[DSD_TEST_PATH_MAX];
+        if (write_temp_config("[input]\nif_channel = \"left\"\n[mode]\ndecode = \"dmr\"\n", path, sizeof path) != 0) {
+            rc = 1;
+        } else {
+            const int load_rc = dsd_user_config_load(path, cfg);
+            const char* key = dsd_user_config_if_keys_refused_key(cfg);
+            cfg->has_input = 0;
+            const char* key_without_input = dsd_user_config_if_keys_refused_key(cfg);
+            const int save_rc = dsd_user_config_save_atomic(path, cfg);
+            if (load_rc != 0 || key == nullptr || key_without_input != nullptr || save_rc != 0) {
+                DSD_FPRINTF(stderr,
+                            "FAIL: a loaded IF-key refusal read with no [input]: load %d, key %s, then %s, save %d\n",
+                            load_rc, key ? key : "(none)", key_without_input ? key_without_input : "(none)", save_rc);
+                rc |= 1;
+            }
+            (void)remove(path);
+        }
+    }
+
+    /* A config built key by key (the API's config_apply): an IF key is named whether or not its value is taken, and
+       judged against the source once every key is in, whichever comes first. */
+    static const struct {
+        const char* source;
+        const char* channel;
+        int source_first;
+        const char* want;
+    } k_api[] = {
+        {"pulse", "typo", 1, "if_channel"}, {nullptr, "typo", 1, "if_channel"}, {"pulse", "left", 0, "if_channel"},
+        {"ifaudio", "typo", 0, nullptr},    {"ifaudio", "left", 1, nullptr},
+    };
+
+    for (size_t i = 0; i < sizeof k_api / sizeof k_api[0]; i++) {
+        dsd_user_config_init(cfg);
+        int applied = dsd_user_config_apply_section(cfg, "input");
+        if (k_api[i].source != nullptr && k_api[i].source_first) {
+            applied &= dsd_user_config_apply_key(cfg, "input", "source", k_api[i].source);
+        }
+        applied &= dsd_user_config_apply_key(cfg, "input", "if_channel", k_api[i].channel);
+        applied &= dsd_user_config_apply_key(cfg, "input", "input_warn_db", "-20");
+        if (k_api[i].source != nullptr && !k_api[i].source_first) {
+            applied &= dsd_user_config_apply_key(cfg, "input", "source", k_api[i].source);
+        }
+        const char* key = dsd_user_config_if_keys_refused_key(cfg);
+        const bool ok = k_api[i].want == nullptr ? key == nullptr : key != nullptr && strcmp(key, k_api[i].want) == 0;
+        if (!applied || !ok) {
+            DSD_FPRINTF(stderr, "FAIL: API IF key case %zu: refused key %s\n", i, key ? key : "(none)");
+            rc |= 1;
+        }
+    }
+    /* An API-built IF input kept for a replay's save, then a patch to another source: the IF keys go with the key the
+       config named, so the merged input is the new source's and is kept. */
+    {
+        std::unique_ptr<dsd_state, decltype(&free)> kept_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                              &free);
+        dsdneoUserConfig* patch = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+        if (!kept_heap || patch == nullptr) {
+            free(patch);
+            free(cfg);
+            return 1;
+        }
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_apply_section(cfg, "input");
+        (void)dsd_user_config_apply_key(cfg, "input", "source", "ifaudio");
+        (void)dsd_user_config_apply_key(cfg, "input", "if_channel", "left");
+        dsd_user_config_init(patch);
+        (void)dsd_user_config_apply_section(patch, "input");
+        (void)dsd_user_config_apply_key(patch, "input", "source", "pulse");
+        const int kept = dsd_user_config_retain_input(kept_heap.get(), cfg);
+        const int merged = dsd_user_config_merge_retained_input(kept_heap.get(), patch);
+        dsd_user_config_init(cfg);
+        (void)dsd_user_config_retained_input(kept_heap.get(), cfg);
+        if (kept != 0 || merged != 0 || cfg->input_source != DSDCFG_INPUT_PULSE || cfg->if_key_named[0] != '\0'
+            || dsd_user_config_if_keys_refused_key(cfg) != nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: a patch to another source kept the IF key the config named: source %d\n",
+                        (int)cfg->input_source);
+            rc |= 1;
+        }
+        dsd_state_ext_free_all(kept_heap.get());
+        free(patch);
+    }
+    /* A C caller's config: an IF key flagged beside another source, or with none named. */
+    for (int source = 0; source <= 1; source++) {
+        dsd_user_config_init(cfg);
+        cfg->has_input = 1;
+        cfg->input_source = source ? DSDCFG_INPUT_PULSE : DSDCFG_INPUT_UNSET;
+        cfg->if_spectrum_is_set = 1;
+        const char* key = dsd_user_config_if_keys_refused_key(cfg);
+        if (key == nullptr || strcmp(key, "if_spectrum") != 0) {
+            DSD_FPRINTF(stderr, "FAIL: a C config's IF key beside source %d was not refused\n", source);
+            rc |= 1;
+        }
+        cfg->has_input = 0;
+        cfg->if_settings.lane = 3U;
+        cfg->if_channel_is_set = 1;
+        if (dsd_user_config_if_keys_refused_key(cfg) != nullptr
+            || dsd_user_config_if_settings_refused_key(cfg) != nullptr) {
+            DSD_FPRINTF(stderr, "FAIL: a config with no [input] was refused for its old IF flags\n");
+            rc |= 1;
+        }
+    }
+    free(cfg);
+    return rc;
+}
+
+/* Issue #947: an IF audio patch naming the IF audio keys or the IF settings at their defaults (the default input, an
+   unknown FREQ, 12000, upright, mix) applies them to a retained [input], as the flagged keys of the merge; a patch
+   naming none of them, or flagging them with no source, keeps what was retained; a patch naming another source drops
+   them. */
+static int
+test_if_audio_retained_merge(void) {
+    static dsdneoUserConfig retained;
+    dsd_user_config_init(&retained);
+    retained.has_input = 1;
+    retained.input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_SNPRINTF(retained.if_device, sizeof retained.if_device, "%s", "Receiver");
+    DSD_SNPRINTF(retained.if_freq, sizeof retained.if_freq, "%s", "851M");
+    retained.if_settings.if_hz = 11000U;
+    retained.if_settings.inverted = 1U;
+    retained.if_settings.lane = DSD_REAL_IF_SETTINGS_LANE_RIGHT;
+    retained.if_device_is_set = retained.if_freq_is_set = 1;
+    retained.if_hz_is_set = retained.if_spectrum_is_set = retained.if_channel_is_set = 1;
+    /* The decoder fixture on the heap, never static. */
+    std::unique_ptr<dsd_state, decltype(&free)> state_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                           &free);
+    if (!state_heap) {
+        return 1;
+    }
+    dsd_state& state = *state_heap;
+    int rc = dsd_user_config_retain_input(&state, &retained) == 0 ? 0 : 1;
+
+    static dsdneoUserConfig patch;
+    static dsdneoUserConfig merged;
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    if (dsd_user_config_retained_input_patched(&state, &patch, &merged) != 1
+        || strcmp(merged.if_device, "Receiver") != 0 || merged.if_settings.if_hz != 11000U
+        || merged.if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_RIGHT) {
+        DSD_FPRINTF(stderr, "FAIL: a patch naming no IF key changed the retained IF audio input\n");
+        rc |= 1;
+    }
+    patch.if_device_is_set = patch.if_freq_is_set = 1;
+    patch.if_hz_is_set = patch.if_spectrum_is_set = patch.if_channel_is_set = 1;
+    if (dsd_user_config_retained_input_patched(&state, &patch, &merged) != 1
+        || strcmp(merged.if_device, "Receiver") != 0 || merged.if_settings.if_hz != 11000U) {
+        DSD_FPRINTF(stderr, "FAIL: a source-less patch flagging IF keys changed the retained IF audio input\n");
+        rc |= 1;
+    }
+    patch.input_source = DSDCFG_INPUT_PULSE;
+    if (dsd_user_config_retained_input_patched(&state, &patch, &merged) != 1 || merged.if_device_is_set
+        || merged.if_hz_is_set || merged.if_device[0] != '\0') {
+        DSD_FPRINTF(stderr, "FAIL: a patch to another source kept the IF keys\n");
+        rc |= 1;
+    }
+    patch.input_source = DSDCFG_INPUT_IFAUDIO;
+    if (dsd_user_config_retained_input_patched(&state, &patch, &merged) != 1 || merged.if_device[0] != '\0'
+        || merged.if_freq[0] != '\0' || merged.if_settings.if_hz != 12000U || merged.if_settings.inverted != 0U
+        || merged.if_settings.lane != DSD_REAL_IF_SETTINGS_LANE_MIX || merged.input_source != DSDCFG_INPUT_IFAUDIO) {
+        DSD_FPRINTF(stderr, "FAIL: a patch naming the IF defaults did not apply them: device \"%s\" if %u lane %u\n",
+                    merged.if_device, (unsigned)merged.if_settings.if_hz, (unsigned)merged.if_settings.lane);
+        rc |= 1;
+    }
+    dsd_state_ext_free_all(&state);
     return rc;
 }
 
@@ -2893,7 +3600,7 @@ test_fixed_stream_config_wording(void) {
     }
     const char* section = nullptr;
     const char* key = nullptr;
-    if (dsd_user_config_iq_stream_refused_key(&after, &section, &key) != 1 || section == nullptr
+    if (dsd_user_config_fixed_stream_refused_key(&after, &section, &key) != 1 || section == nullptr
         || strcmp(section, "trunking") != 0 || key == nullptr || strcmp(key, "scanner") != 0) {
         DSD_FPRINTF(stderr, "FAIL: fixed stream refused key\n");
         rc |= 1;
@@ -8116,10 +8823,9 @@ test_refused_device_name_fails_the_load(void) {
     };
 
     static const device_key k_keys[] = {
-        {"[input]\nsource = \"pulse\"\n", "pulse_source"},
-        {"[input]\n", "pulse_input"},
-        {"[output]\nbackend = \"pulse\"\n", "pulse_sink"},
-        {"[output]\n", "PULSE_OUTPUT"},
+        {"[input]\nsource = \"pulse\"\n", "pulse_source"}, {"[input]\n", "pulse_input"},
+        {"[output]\nbackend = \"pulse\"\n", "pulse_sink"}, {"[output]\n", "PULSE_OUTPUT"},
+        {"[input]\nsource = \"ifaudio\"\n", "if_device"},
     };
     const std::string kept = "[recording]\nrdio_system_id = 154\n";
     for (const device_key& k : k_keys) {
@@ -8253,7 +8959,6 @@ main(void) {
     rc |= test_snapshot_names_switched_inputs();
     rc |= test_snapshot_bare_network_inputs_save_as_their_source();
     rc |= test_replay_snapshot_saves_the_loaded_input();
-    rc |= test_if_audio_snapshot_saves_the_loaded_input();
     rc |= test_replay_snapshot_turns_off_tuning_beside_a_stream_input();
     rc |= test_retained_input_merges_a_patch();
     rc |= test_retained_input_merge_clears_the_rounding_note();
@@ -8265,6 +8970,12 @@ main(void) {
     rc |= test_rtl_input_spec_is_whole_or_none();
     rc |= test_validate_refuses_a_replay_file_path();
     rc |= test_iq_stream_input_load_apply_snapshot();
+    rc |= test_if_audio_input_load_apply_snapshot();
+    rc |= test_validate_if_audio_input();
+    rc |= test_if_audio_retained_merge();
+    rc |= test_if_audio_values_held_at_the_boundaries();
+    rc |= test_if_audio_save_refuses_a_monitor_wider_than_the_if();
+    rc |= test_if_keys_need_their_source();
     rc |= test_validate_iq_stream_input();
     rc |= test_check_iq_stream_startable();
     rc |= test_fixed_stream_config_wording();

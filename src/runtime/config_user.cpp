@@ -20,10 +20,12 @@
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/core/receive_types.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/core/udp_comp_ports.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
@@ -289,6 +291,7 @@ user_cfg_reset(dsdneoUserConfig* cfg) {
     cfg->soapy_bandwidth_hz_is_set = 0;
     cfg->input_warn_db = -40.0;
     cfg->input_warn_db_is_set = 0;
+    dsd_real_if_settings_default(&cfg->if_settings);
 
     cfg->call_alert_enabled = 0;
     cfg->call_alert_events = DSD_CALL_ALERT_EVENT_ALL;
@@ -506,8 +509,10 @@ apply_shared_radio_tuning_from_config(const dsdneoUserConfig* cfg, dsd_opts* opt
     opts->rtl_volume_multiplier = dsd_opts_rtl_volume_multiplier_or_default(vol);
 }
 
+/* The digital resample policy @p name names (DSD_DIGITAL_RESAMPLE_*), anything else read as "auto"; said with
+   @p say_unknown. */
 static int
-digital_resample_mode_from_name(const char* name) {
+digital_resample_mode_of(const char* name, int say_unknown) {
     if (!name || !name[0] || dsd_strcasecmp(name, "auto") == 0) {
         return 0; /* DSD_DIGITAL_RESAMPLE_AUTO */
     }
@@ -517,8 +522,26 @@ digital_resample_mode_from_name(const char* name) {
     if (dsd_strcasecmp(name, "off") == 0) {
         return 2; /* DSD_DIGITAL_RESAMPLE_OFF */
     }
-    DSD_FPRINTF(stderr, "Config: unrecognized digital_resample value \"%s\"; using \"auto\".\n", name);
+    if (say_unknown) {
+        DSD_FPRINTF(stderr, "Config: unrecognized digital_resample value \"%s\"; using \"auto\".\n", name);
+    }
     return 0;
+}
+
+static int
+digital_resample_mode_from_name(const char* name) {
+    return digital_resample_mode_of(name, 1);
+}
+
+int
+dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current) {
+    /* An [input] applies its digital_resample whatever its source, as apply_input_config() does: none named is
+       "auto". */
+    if (!cfg || !cfg->has_input) {
+        return current;
+    }
+    return digital_resample_mode_of(
+        memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "", 0);
 }
 
 static const char*
@@ -900,6 +923,15 @@ config_replace_temp_file(const char* tmp, const char* save_path) {
 /* Whether every device name @p cfg would save reads back unchanged (user_config_device_name_survives()): one that
    would not fails the save, the file at @p path left as it was, the log naming the key, so a later load never opens
    another device, or none, in place of the one the session ran. */
+static int format_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why,
+                                      size_t why_size);
+
+/* Whether a save writes the IF audio input's keys (render_input_section()): an ifaudio [input] only (issue #947). */
+static bool
+config_renders_if_endpoint(const dsdneoUserConfig* cfg) {
+    return cfg->has_input && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
+}
+
 static int
 config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
     const char* field = NULL;
@@ -907,6 +939,9 @@ config_device_names_survive(const char* path, const dsdneoUserConfig* cfg) {
     if (cfg->has_input && cfg->input_source == DSDCFG_INPUT_PULSE
         && !user_config_device_name_survives("pulse_source", cfg->pulse_input, sizeof cfg->pulse_input)) {
         field = "pulse_source";
+    } else if (config_renders_if_endpoint(cfg)
+               && !user_config_device_name_survives("if_device", cfg->if_device, sizeof cfg->if_device)) {
+        field = "if_device";
     } else if (cfg->has_output
                && !user_config_device_name_survives("pulse_sink", cfg->pulse_output, sizeof cfg->pulse_output)) {
         field = "pulse_sink";
@@ -925,12 +960,64 @@ dsd_user_config_path_names_session_variable(const char* path) {
     return dsd_config_path_names_variable(path, "DSD_NEO_");
 }
 
+/* The IF values a save writes read back as they are held and start (issue #947): no IF key outside an IF audio
+   [input] (dsd_user_config_if_keys_refused_key()); an IF audio [input]'s if_freq builds a spec
+   (dsd_user_config_if_audio_input_spec(), which reads the field bounded) and its if_hz is one the sound card's 48 kHz
+   converts (dsd_real_if_check()); and no flagged IF lane or orientation is one no INI text gives
+   (dsd_user_config_if_settings_refused_key()); and its analog monitor fits the band its IF carries
+   (dsd_user_config_if_band_width_refused(), as --validate-config judges it). A save that would write a config the next
+   start refuses, or one that reads as other settings, replaces nothing. */
+static int
+config_if_values_survive(const char* path, const dsdneoUserConfig* cfg) {
+    const char* field = dsd_user_config_if_keys_refused_key(cfg);
+    if (field == nullptr) {
+        field = dsd_user_config_if_settings_refused_key(cfg);
+    }
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (field == nullptr && config_renders_if_endpoint(cfg)) {
+        const uint32_t if_hz = cfg->if_hz_is_set ? cfg->if_settings.if_hz : DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+        if (format_if_audio_input_spec(cfg, spec, sizeof spec, nullptr, 0U) != 0) {
+            field = "if_freq";
+        } else if (dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, if_hz) != DSD_REAL_IF_OK) {
+            field = "if_hz";
+        }
+    }
+    if (field == nullptr && config_renders_if_endpoint(cfg)) {
+        char why[256];
+        if (dsd_user_config_if_band_width_refused(cfg, why, sizeof why)) {
+            LOG_WARN("WARNING: Config not saved to %s: %s; the file is left as it was.\n", path, why);
+            return 0;
+        }
+    }
+    if (field == nullptr) {
+        return 1;
+    }
+    LOG_WARN("WARNING: Config not saved to %s: its [input] %s is not a value the config can hold; the file is left as "
+             "it was.\n",
+             path, field);
+    return 0;
+}
+
+/* An [input]'s digital resample policy that ends within its field (a C caller's may not): a save that would write one
+   that does not replaces nothing. */
+static int
+config_digital_resample_survives(const char* path, const dsdneoUserConfig* cfg) {
+    if (!cfg->has_input || memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr) {
+        return 1;
+    }
+    LOG_WARN("WARNING: Config not saved to %s: its [input] digital_resample does not end within its field; the file is "
+             "left as it was.\n",
+             path);
+    return 0;
+}
+
 int
 dsd_user_config_save_atomic(const char* path, const dsdneoUserConfig* cfg) {
     if (!path || !*path || !cfg) {
         return -1;
     }
-    if (!config_device_names_survive(path, cfg)) {
+    if (!config_device_names_survive(path, cfg) || !config_if_values_survive(path, cfg)
+        || !config_digital_resample_survives(path, cfg)) {
         return -1;
     }
 
@@ -1042,6 +1129,7 @@ render_input_source(FILE* out, dsdneoUserInputSource source) {
         case DSDCFG_INPUT_UDP: DSD_FPRINTF(out, "source = \"udp\"\n"); break;
         case DSDCFG_INPUT_IQTCP: DSD_FPRINTF(out, "source = \"iqtcp\"\n"); break;
         case DSDCFG_INPUT_IQUDP: DSD_FPRINTF(out, "source = \"iqudp\"\n"); break;
+        case DSDCFG_INPUT_IFAUDIO: DSD_FPRINTF(out, "source = \"ifaudio\"\n"); break;
         default: break;
     }
 }
@@ -1076,6 +1164,16 @@ render_input_pcm_squelch(FILE* out, const dsdneoUserConfig* cfg) {
     }
 }
 
+/* The digital resample policy an [input] names, read within its field (a C caller's field may not end inside it; a save
+   refuses one, config_digital_resample_survives()). */
+static void
+render_digital_resample(FILE* out, const dsdneoUserConfig* cfg) {
+    if (cfg->digital_resample[0]) {
+        DSD_FPRINTF(out, "digital_resample = \"%.*s\"\n",
+                    (int)strnlen(cfg->digital_resample, sizeof cfg->digital_resample), cfg->digital_resample);
+    }
+}
+
 static void
 render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto_ppm) {
     if (!out || !cfg) {
@@ -1100,9 +1198,7 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (include_auto_ppm) {
         DSD_FPRINTF(out, "auto_ppm = %s\n", ini_bool(cfg->rtl_auto_ppm));
     }
-    if (cfg->digital_resample[0]) {
-        DSD_FPRINTF(out, "digital_resample = \"%s\"\n", cfg->digital_resample);
-    }
+    render_digital_resample(out, cfg);
 }
 
 /* pulse_source or pulse_sink (@p key): the name, literally, quoted. A save never gets here with a name the loader would
@@ -1256,9 +1352,46 @@ render_input_iq_stream(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    if (cfg->digital_resample[0]) {
-        DSD_FPRINTF(out, "digital_resample = \"%s\"\n", cfg->digital_resample);
+    render_digital_resample(out, cfg);
+}
+
+/* The IF settings an IF audio [input] names (issue #947). */
+static void
+render_input_if_settings(FILE* out, const dsdneoUserConfig* cfg) {
+    if (cfg->if_hz_is_set) {
+        DSD_FPRINTF(out, "if_hz = %u\n", (unsigned)cfg->if_settings.if_hz);
     }
+    if (cfg->if_spectrum_is_set) {
+        DSD_FPRINTF(out, "if_spectrum = \"%s\"\n", cfg->if_settings.inverted ? "inverted" : "upright");
+    }
+    if (cfg->if_channel_is_set) {
+        DSD_FPRINTF(out, "if_channel = \"%s\"\n", dsd_real_if_settings_lane_name(cfg->if_settings.lane));
+    }
+}
+
+/* A receiver's IF audio input (issue #947): the device and the receiver's frequency (either set explicitly empty, the
+   default input or an unknown frequency, written so), the IF settings, then the keys that act on it, as on an I/Q
+   stream. No tuner key: the receiver tunes. */
+static void
+render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
+    if (cfg->if_device[0] == '\0' && cfg->if_device_is_set) {
+        DSD_FPRINTF(out, "if_device = \"\"\n");
+    } else {
+        render_device_name(out, "if_device", cfg->if_device, sizeof cfg->if_device);
+    }
+    if (cfg->if_freq[0] || cfg->if_freq_is_set) {
+        /* Read bounded: a C caller's field need not end inside it (a save refuses one, config_if_values_survive()). */
+        DSD_FPRINTF(out, "if_freq = \"%.*s\"\n", (int)strnlen(cfg->if_freq, sizeof cfg->if_freq), cfg->if_freq);
+    }
+    render_input_if_settings(out, cfg);
+    if (cfg->rtl_bw_khz) {
+        DSD_FPRINTF(out, "rtl_bw_khz = %d\n", cfg->rtl_bw_khz);
+    }
+    render_input_pcm_squelch(out, cfg);
+    if (cfg->rtl_volume) {
+        DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
+    }
+    render_digital_resample(out, cfg);
 }
 
 static void
@@ -1291,6 +1424,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
             break;
         case DSDCFG_INPUT_IQTCP:
         case DSDCFG_INPUT_IQUDP: render_input_iq_stream(out, cfg); break;
+        case DSDCFG_INPUT_IFAUDIO: render_input_if_audio(out, cfg); break;
         /* An [input] that names no source (an I/Q replay's retained input) keeps the squelch keys it applies (issue
            #899), with no source invented for them. */
         case DSDCFG_INPUT_UNSET: render_input_pcm_squelch(out, cfg); break;
@@ -1801,6 +1935,60 @@ dsd_user_config_iq_stream_input_spec(const dsdneoUserConfig* cfg, char* out, siz
     return format_iq_stream_input_spec(cfg, out, out_size, why, why_size);
 }
 
+/* A receiver's IF audio [input] (issue #947): ifaudio:if_freq:if_device in its canonical form. -1, with the parser's
+   reason in @p why (may be NULL), when if_freq is no frequency. */
+static int
+format_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why, size_t why_size) {
+    /* A config built in memory (the control API's config_apply) may hold fields no loader wrote: each is read only
+       within its own bytes. */
+    if (!memchr(cfg->if_freq, '\0', sizeof cfg->if_freq) || !memchr(cfg->if_device, '\0', sizeof cfg->if_device)) {
+        if (why && why_size > 0U) {
+            DSD_SNPRINTF(why, why_size, "%s", "if_freq or if_device is not a terminated string");
+        }
+        return -1;
+    }
+    /* The frequency is a field on its own, whole: a ':' in it is no separator to a device name. Parsed alone, then the
+       device joined as the config names it, colons and all. A refusal names the key and what it takes, never the text
+       (it may hold anything pasted there: a key, a password). */
+    char text[DSD_IF_AUDIO_SPEC_TEXT_MAX + 64];
+    DSD_SNPRINTF(text, sizeof text, "ifaudio:%s", cfg->if_freq);
+    dsd_if_audio_spec spec;
+    if (strchr(cfg->if_freq, ':') != nullptr || dsd_if_audio_spec_parse(text, &spec, nullptr, 0U) != 0) {
+        if (why && why_size > 0U) {
+            DSD_SNPRINTF(why, why_size, "%s",
+                         "if_freq is not a frequency: Hz, or a number with k, M or G, up to 4294.967295 MHz (empty or "
+                         "0 for unknown)");
+        }
+        return -1;
+    }
+    DSD_SNPRINTF(text, sizeof text, "ifaudio:%s:%s", cfg->if_freq, cfg->if_device);
+    if (dsd_if_audio_spec_parse(text, &spec, nullptr, 0U) != 0) {
+        if (why && why_size > 0U) {
+            DSD_SNPRINTF(why, why_size, "%s", "if_device is not a device name the IF audio input can open");
+        }
+        return -1;
+    }
+    if (dsd_if_audio_spec_format(&spec, out, out_size) < 0) {
+        if (why && why_size > 0U) {
+            DSD_SNPRINTF(why, why_size, "%s", "the IF audio spec does not fit");
+        }
+        return -1;
+    }
+    return 0;
+}
+
+int
+dsd_user_config_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why,
+                                    size_t why_size) {
+    if (why && why_size > 0U) {
+        why[0] = '\0';
+    }
+    if (!cfg || !out || out_size == 0U || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return -1;
+    }
+    return format_if_audio_input_spec(cfg, out, out_size, why, why_size);
+}
+
 int
 dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* opts, char* out, size_t out_size) {
     if (!cfg || !opts || !out || out_size == 0U || !cfg->has_input) {
@@ -1813,6 +2001,7 @@ dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts* op
         case DSDCFG_INPUT_AIRSPY: DSD_SNPRINTF(out, out_size, "%s", kAirspyInputSpec); return 0;
         case DSDCFG_INPUT_IQTCP:
         case DSDCFG_INPUT_IQUDP: return format_iq_stream_input_spec(cfg, out, out_size, NULL, 0U);
+        case DSDCFG_INPUT_IFAUDIO: return format_if_audio_input_spec(cfg, out, out_size, NULL, 0U);
         default: return -1;
     }
 }
@@ -1822,7 +2011,7 @@ dsd_user_config_input_sets_device(const dsdneoUserConfig* cfg) {
     if (!cfg || !cfg->has_input) {
         return 0;
     }
-    char spec[DSD_IQ_NET_SPEC_TEXT_MAX];
+    char spec[DSD_IF_AUDIO_SPEC_TEXT_MAX];
     switch (cfg->input_source) {
         case DSDCFG_INPUT_PULSE:
         case DSDCFG_INPUT_SOAPY:
@@ -1834,6 +2023,7 @@ dsd_user_config_input_sets_device(const dsdneoUserConfig* cfg) {
         case DSDCFG_INPUT_UDP: return cfg->udp_addr[0] != '\0';
         case DSDCFG_INPUT_IQTCP:
         case DSDCFG_INPUT_IQUDP: return format_iq_stream_input_spec(cfg, spec, sizeof spec, NULL, 0U) == 0;
+        case DSDCFG_INPUT_IFAUDIO: return format_if_audio_input_spec(cfg, spec, sizeof spec, NULL, 0U) == 0;
         default: return 0;
     }
 }
@@ -1896,6 +2086,29 @@ apply_input_source_iq_stream(const dsdneoUserConfig* cfg, dsd_opts* opts) {
     apply_input_rtl_bw_request(cfg, opts);
     DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", spec);
     opts->rtltcp_enabled = 0;
+    apply_squelch_keys_from_config(cfg, opts);
+    if (cfg->rtl_volume) {
+        opts->rtl_volume_multiplier = dsd_opts_rtl_volume_multiplier_or_default(cfg->rtl_volume);
+    }
+}
+
+/* A receiver's IF audio [input] (issue #947): as an I/Q stream's (apply_input_source_iq_stream()); if_freq names the
+   receiver's frequency, and no tuner key applies (the receiver tunes). */
+static void
+apply_input_source_if_audio(const dsdneoUserConfig* cfg, dsd_opts* opts) {
+    char spec[sizeof opts->audio_in_dev];
+    char why[DSD_IF_AUDIO_SPEC_TEXT_MAX + 128];
+    /* The endpoint apart from the receive settings: an if_freq that builds no spec leaves the input as it was (the start
+       refuses it unless -i names the input), and the bandwidth, squelch and volume still apply, as they would to the
+       IF audio input a -i names in its place. */
+    if (format_if_audio_input_spec(cfg, spec, sizeof spec, why, sizeof why) != 0) {
+        LOG_WARN("Config: [input] source = \"ifaudio\" builds no IF audio input (%s); the input is left as it was\n",
+                 why);
+    } else {
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", spec);
+        opts->rtltcp_enabled = 0;
+    }
+    apply_input_rtl_bw_request(cfg, opts);
     apply_squelch_keys_from_config(cfg, opts);
     if (cfg->rtl_volume) {
         opts->rtl_volume_multiplier = dsd_opts_rtl_volume_multiplier_or_default(cfg->rtl_volume);
@@ -2008,6 +2221,7 @@ apply_input_source_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply
         case DSDCFG_INPUT_UDP: apply_input_source_udp(cfg, opts); break;
         case DSDCFG_INPUT_IQTCP:
         case DSDCFG_INPUT_IQUDP: apply_input_source_iq_stream(cfg, opts); break;
+        case DSDCFG_INPUT_IFAUDIO: apply_input_source_if_audio(cfg, opts); break;
         default: break;
     }
 }
@@ -2035,7 +2249,21 @@ apply_input_config(const dsdneoUserConfig* cfg, dsd_opts* opts, int apply_file_i
     }
     /* The digital resample policy governs the whole rtl-family demod chain, including IQ
        replay, which can run under any configured input source — apply it unconditionally. */
-    opts->digital_resample_mode = digital_resample_mode_from_name(cfg->digital_resample);
+    opts->digital_resample_mode = digital_resample_mode_from_name(
+        memchr(cfg->digital_resample, '\0', sizeof cfg->digital_resample) != nullptr ? cfg->digital_resample : "");
+    /* The IF settings an IF audio [input] names (issue #947): no other source holds one. */
+    if (cfg->input_source != DSDCFG_INPUT_IFAUDIO) {
+        return;
+    }
+    if (cfg->if_hz_is_set) {
+        opts->real_if.if_hz = cfg->if_settings.if_hz;
+    }
+    if (cfg->if_spectrum_is_set) {
+        opts->real_if.inverted = cfg->if_settings.inverted;
+    }
+    if (cfg->if_channel_is_set) {
+        opts->real_if.lane = cfg->if_settings.lane;
+    }
 }
 
 static void
@@ -2543,7 +2771,34 @@ snapshot_iq_stream_input_config(const dsd_opts* opts, const dsd_state* state, ds
     }
 }
 
-/* An RTL-SDR, rtl_tcp, SoapySDR or raw I/Q stream input saved as its source; 0 when @p opts runs none of them. */
+/* A receiver's IF audio input (issue #947) saves as its own source: the device and the receiver's frequency from its
+   spec, with the keys that act on it, as an I/Q stream does (snapshot_iq_stream_input_config()). The IF settings save
+   with every input (snapshot_input_config()). A spec that does not read saves no [input]. */
+static void
+snapshot_if_audio_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
+    dsd_if_audio_spec spec;
+    if (dsd_if_audio_spec_parse(opts->audio_in_dev, &spec, NULL, 0U) != 0) {
+        cfg->has_input = 0;
+        return;
+    }
+    cfg->input_source = DSDCFG_INPUT_IFAUDIO;
+    DSD_SNPRINTF(cfg->if_device, sizeof cfg->if_device, "%s", spec.device);
+    cfg->if_device_is_set = 1;
+    if (spec.freq_hz != 0U) {
+        DSD_SNPRINTF(cfg->if_freq, sizeof cfg->if_freq, "%u", spec.freq_hz);
+    }
+    cfg->if_freq_is_set = 1;
+    cfg->rtl_bw_khz = opts->rtl_dsp_bw_khz;
+    snapshot_squelch_values(opts, state, cfg);
+    cfg->rtl_sql_is_set = 1;
+    cfg->rtl_volume = opts->rtl_volume_multiplier;
+    if (opts->digital_resample_mode != 0) {
+        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
+                          digital_resample_mode_name(opts->digital_resample_mode));
+    }
+}
+
+/* An RTL-SDR, rtl_tcp, SoapySDR, raw I/Q stream or IF audio input saved as its source; 0 when @p opts runs none. */
 static int
 snapshot_radio_spec_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     /* A bare "rtl" or "rtltcp" too: the RTL-SDR row names its device "rtl" when no radio ran (issue #634). */
@@ -2562,6 +2817,8 @@ snapshot_radio_spec_input_config(const dsd_opts* opts, const dsd_state* state, d
         snapshot_apply_live_soapy_values(opts, cfg);
     } else if (dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev)) {
         snapshot_iq_stream_input_config(opts, state, cfg);
+    } else if (dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) {
+        snapshot_if_audio_input_config(opts, state, cfg);
     } else {
         return 0;
     }
@@ -2619,8 +2876,8 @@ static void
 snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     /* An I/Q replay has no INI form: its session saves the [input] of the config it loaded as it was loaded, with none
        of the replay's own centre or gain, or no [input] at all when it loaded none (issue #743). Written as a file
-       input, it broke the config: the next start refuses a direct iqreplay: input. Nor has a receiver's IF audio input
-       (issue #947): written as a file input it would name a file `ifaudio:...` and lose its IF settings. */
+       input, it broke the config: the next start refuses a direct iqreplay: input. A receiver's IF audio input saves as
+       its own source (issue #947). */
     if (dsd_opts_input_saves_loaded_input(opts)) {
         (void)dsd_user_config_retained_input(state, cfg);
         return;
@@ -2637,6 +2894,17 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
     /* LOW advisories exist for every input source, so the threshold snapshots unconditionally. */
     cfg->input_warn_db = opts->input_warn_db;
     cfg->input_warn_db_is_set = 1;
+    /* The IF settings an IF audio input runs (issue #947); no other source saves one. */
+    if (cfg->has_input && cfg->input_source == DSDCFG_INPUT_IFAUDIO) {
+        cfg->if_settings = opts->real_if;
+        if (opts->real_if.if_hz == 0U) {
+            /* Options never given an IF (zeroed, not initialized): no centre to save. */
+            cfg->if_settings.if_hz = DSD_REAL_IF_SETTINGS_DEFAULT_HZ;
+        }
+        cfg->if_hz_is_set = opts->real_if.if_hz != 0U;
+        cfg->if_spectrum_is_set = 1;
+        cfg->if_channel_is_set = 1;
+    }
 }
 
 static void
@@ -2918,7 +3186,7 @@ dsd_snapshot_opts_to_user_config(const dsd_opts* opts, const dsd_state* state, d
     dsd_snapshot_opts_to_user_config_as_run(opts, state, cfg);
     /* Last, over the next-start values too: a save beside an I/Q stream [input] (a replay session's retained one) must
        start (issue #743, D8). */
-    dsd_user_config_turn_off_beside_iq_stream(cfg);
+    dsd_user_config_turn_off_beside_fixed_stream(cfg);
 }
 
 void

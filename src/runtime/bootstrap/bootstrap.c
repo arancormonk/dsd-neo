@@ -10,9 +10,12 @@
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/dsp/real_if.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
+#include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/bootstrap.h>
 #include <dsd-neo/runtime/cli.h>
 #include <dsd-neo/runtime/config.h>
@@ -25,6 +28,7 @@
 #include <dsd-neo/runtime/rdio_export.h>
 #include <dsd-neo/runtime/scan_options.h>
 #include <mbelib-neo/mbelib.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -295,7 +299,8 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
         if (args->validate_config_cli) {
             return DSD_BOOTSTRAP_CONTINUE;
         }
-        LOG_ERROR("Config %s not loaded: it names a Pulse device the loader refuses (see above); not starting.\n",
+        LOG_ERROR("Config %s not loaded: it names an audio device (pulse_source, pulse_sink or if_device) the loader "
+                  "refuses (see above); not starting.\n",
                   cfg_path);
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return DSD_BOOTSTRAP_ERROR;
@@ -326,6 +331,23 @@ bootstrap_handle_failed_user_config_load(dsd_state* state, const bootstrap_cli_a
         LOG_WARN("WARNING: Autosave off: %s did not load, so it is left as it is.\n", cfg_path);
     }
     return DSD_BOOTSTRAP_CONTINUE;
+}
+
+/* A loaded config whose [input] names an IF key (if_device, if_freq, if_hz, if_spectrum, if_channel) in a section that
+   does not name source = "ifaudio" itself (issue #947) stops the start with exit 1, before it applies: the keys belong
+   to the IF audio input only. --validate-config reports it instead. 1 when refused. */
+static int
+bootstrap_refuse_if_keys_without_source(const bootstrap_cli_args* args, const dsdneoUserConfig* cfg,
+                                        const char* cfg_path, int* out_exit_rc) {
+    const char* key = dsd_user_config_if_keys_refused_key(cfg);
+    if (key == NULL || args->validate_config_cli) {
+        return 0;
+    }
+    LOG_ERROR("Config %s not loaded: its [input] names %s, which needs source = \"ifaudio\" in the same section (a "
+              "profile names the source again); not starting.\n",
+              cfg_path, key);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return 1;
 }
 
 static int
@@ -369,6 +391,9 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
     }
 
     if (load_rc == 0) {
+        if (bootstrap_refuse_if_keys_without_source(args, user_cfg, cfg_path, out_exit_rc)) {
+            return DSD_BOOTSTRAP_ERROR;
+        }
         bootstrap_handle_loaded_user_config(opts, state, args, explicit_profile_selected, user_cfg, user_cfg_loaded,
                                             cfg_path);
         return DSD_BOOTSTRAP_CONTINUE;
@@ -560,11 +585,31 @@ bootstrap_print_config_drop_secrets(dsdneoUserConfig* eff) {
     }
 }
 
+static int bootstrap_refuse_config_file_path_spec(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc);
+static int bootstrap_refuse_config_if_audio_without_spec(const dsd_opts* opts, const dsdneoUserConfig* cfg,
+                                                         int* out_exit_rc);
+static int bootstrap_refuse_if_audio_settings(const dsd_opts* opts, int* out_exit_rc);
+
+/* The effective config, exported. An IF audio input it would run is checked first as the start checks it (issue #947):
+   a config whose keys build no IF audio spec, or an IF centre or monitor width its open would refuse, fails the export
+   with exit 1 instead of printing what the start would not run; so does a file input whose file_path names another
+   input, which the snapshot would otherwise export as that input. A -i or --iq-replay on the command line runs instead
+   of the config's input, as at the start. @p cfg is the loaded config, NULL for none. */
 static int
 bootstrap_handle_print_config(const bootstrap_cli_args* args, dsd_opts* opts, const dsd_state* state,
-                              int* out_exit_rc) {
+                              const dsdneoUserConfig* cfg, int* out_exit_rc) {
     if (!args->print_config_cli) {
         return DSD_BOOTSTRAP_CONTINUE;
+    }
+    int if_rc = bootstrap_refuse_config_file_path_spec(opts, cfg, out_exit_rc);
+    if (if_rc == DSD_BOOTSTRAP_CONTINUE) {
+        if_rc = bootstrap_refuse_config_if_audio_without_spec(opts, cfg, out_exit_rc);
+    }
+    if (if_rc == DSD_BOOTSTRAP_CONTINUE) {
+        if_rc = bootstrap_refuse_if_audio_settings(opts, out_exit_rc);
+    }
+    if (if_rc != DSD_BOOTSTRAP_CONTINUE) {
+        return if_rc;
     }
     int soapy_tuning_applied = 0;
     if (dsd_normalize_soapy_input_spec(opts, &soapy_tuning_applied) != 0) {
@@ -802,8 +847,8 @@ bootstrap_apply_trunk_cli_gating(dsd_opts* opts, int argc_effective, char** argv
 
 static int
 bootstrap_handle_post_parse_actions(const bootstrap_cli_args* args, dsd_opts* opts, const dsd_state* state,
-                                    const char* config_env, int* out_exit_rc) {
-    int boot_rc = bootstrap_handle_print_config(args, opts, state, out_exit_rc);
+                                    const dsdneoUserConfig* cfg, const char* config_env, int* out_exit_rc) {
+    int boot_rc = bootstrap_handle_print_config(args, opts, state, cfg, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
@@ -837,7 +882,7 @@ bootstrap_config_tuning_flags(const dsd_opts* opts, const dsdneoUserConfig* cfg,
    bootstrap_apply_trunk_scan_pre_cli_gating()): the rule is the config's, as --validate-config and the next-start rules
    judge it. The session's flags are asked too, for a config the profile composed. The command line's own -T, -Y and
    --trunk-scan were refused while it was parsed. Which key is the next-start rule table's
-   (dsd_user_config_iq_stream_refused_key()), asked of a config of the stream with those flags
+   (dsd_user_config_fixed_stream_refused_key()), asked of a config of the stream with those flags
    (bootstrap_config_tuning_flags()). */
 static int
 bootstrap_config_tuning_key(const dsd_opts* opts, const dsdneoUserConfig* cfg, char* out, size_t out_size) {
@@ -855,7 +900,7 @@ bootstrap_config_tuning_key(const dsd_opts* opts, const dsdneoUserConfig* cfg, c
     bootstrap_config_tuning_flags(opts, cfg, judged);
     const char* section = NULL;
     const char* key = NULL;
-    const int refused = dsd_user_config_iq_stream_refused_key(judged, &section, &key);
+    const int refused = dsd_user_config_fixed_stream_refused_key(judged, &section, &key);
     free(judged);
     if (!refused) {
         return 0;
@@ -933,19 +978,96 @@ bootstrap_refuse_config_file_path_spec(const dsd_opts* opts, const dsdneoUserCon
     return DSD_BOOTSTRAP_ERROR;
 }
 
-/* The loaded config's refusals around its [input] (issue #743): a file_path that is an input spec, an I/Q stream
-   [input] that builds none, then trunking or a scan beside any fixed live stream. */
+/* A loaded config whose [input] source is ifaudio but whose if_freq is no frequency (issue #947), refused as an I/Q
+   stream [input] that builds no spec is (bootstrap_refuse_config_iq_stream_without_spec()). */
+static int
+bootstrap_refuse_config_if_audio_without_spec(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
+    if (!cfg || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_IFAUDIO || opts->input_cli_seen
+        || opts->iq_replay_requested) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    char spec[sizeof opts->audio_in_dev];
+    char why[DSD_IF_AUDIO_SPEC_TEXT_MAX + 128];
+    if (dsd_user_config_if_audio_input_spec(cfg, spec, sizeof spec, why, sizeof why) == 0) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    LOG_ERROR("Invalid IF audio input: [input] %s\n", why);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return DSD_BOOTSTRAP_ERROR;
+}
+
+/* An IF audio input the config names (-i refused its own while it was parsed) in a build that cannot run one: no radio
+   pipeline, or an audio backend that cannot open a sound card input exactly (AAudio, none; issue #947). */
+static int
+bootstrap_refuse_if_audio_build(const dsd_opts* opts, int* out_exit_rc) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) || opts->iq_replay_requested) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+#ifdef USE_RADIO
+    const char* refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (!refusal) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    LOG_ERROR("[input] source = \"ifaudio\": %s\n", refusal);
+#else
+    LOG_ERROR("[input] source = \"ifaudio\": requires a build with radio pipeline support\n");
+#endif
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return DSD_BOOTSTRAP_ERROR;
+}
+
+/* An IF audio input the start runs (from the config or -i; issue #947) whose open would refuse it, refused here with
+   exit 1 before the input opens: an IF centre the sound card's 48 kHz cannot convert, and an analog monitor certain
+   from the options to be wider than the channel that IF carries
+   (dsd_if_audio_band_width_refusal(): an explicit width, the AM default, the filtered NFM default at 20 kHz and up). */
+static int
+bootstrap_refuse_if_audio_settings(const dsd_opts* opts, int* out_exit_rc) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev) || opts->iq_replay_requested) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    char why[256];
+    const dsd_real_if_status status = dsd_real_if_check(DSD_IF_AUDIO_RATE_HZ, opts->real_if.if_hz);
+    uint32_t rate_hz = 0U;
+    const int am = opts->analog_demod == DSD_ANALOG_DEMOD_AM;
+    if (status != DSD_REAL_IF_OK) {
+        DSD_SNPRINTF(why, sizeof why, "an IF of %u Hz at 48 kHz cannot be converted: %s", (unsigned)opts->real_if.if_hz,
+                     dsd_real_if_status_text(status));
+    } else if (!dsd_opts_is_analog_family(opts)
+               || dsd_input_dsp_stream_plan_check(opts->audio_in_dev, opts->rtl_dsp_bw_khz, opts->frame_tetra == 1,
+                                                  &rate_hz, NULL, 0U)
+                      != 0
+               || !dsd_if_audio_band_width_refusal(am,
+                                                   am ? opts->analog_am_bandwidth_hz : opts->analog_nfm_bandwidth_hz,
+                                                   (int)rate_hz, opts->real_if.if_hz, why, sizeof why)) {
+        return DSD_BOOTSTRAP_CONTINUE;
+    }
+    LOG_ERROR("IF audio: %s\n", why);
+    bootstrap_set_exit_rc(out_exit_rc, 1);
+    return DSD_BOOTSTRAP_ERROR;
+}
+
+/* The loaded config's refusals around its [input] (issues #743, #947): a file_path that is an input spec, an I/Q stream
+   or IF audio [input] that builds none, an IF audio input this build cannot run or whose settings its open would
+   refuse, then trunking or a scan beside any fixed live stream. */
 static int
 bootstrap_refuse_config_on_fixed_stream(const dsd_opts* opts, const dsdneoUserConfig* cfg, int* out_exit_rc) {
     int rc = bootstrap_refuse_config_file_path_spec(opts, cfg, out_exit_rc);
-    if (rc != DSD_BOOTSTRAP_CONTINUE) {
-        return rc;
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        rc = bootstrap_refuse_config_iq_stream_without_spec(opts, cfg, out_exit_rc);
     }
-    rc = bootstrap_refuse_config_iq_stream_without_spec(opts, cfg, out_exit_rc);
-    if (rc != DSD_BOOTSTRAP_CONTINUE) {
-        return rc;
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        rc = bootstrap_refuse_config_if_audio_without_spec(opts, cfg, out_exit_rc);
     }
-    return bootstrap_refuse_config_tuning_on_fixed_stream(opts, cfg, out_exit_rc);
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        rc = bootstrap_refuse_if_audio_build(opts, out_exit_rc);
+    }
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        rc = bootstrap_refuse_if_audio_settings(opts, out_exit_rc);
+    }
+    if (rc == DSD_BOOTSTRAP_CONTINUE) {
+        rc = bootstrap_refuse_config_tuning_on_fixed_stream(opts, cfg, out_exit_rc);
+    }
+    return rc;
 }
 
 static void
@@ -1049,11 +1171,12 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
         bootstrap_set_exit_rc(out_exit_rc, 1);
         return boot_rc;
     }
-    boot_rc = bootstrap_handle_post_parse_actions(&args, opts, state, config_env, out_exit_rc);
+    const dsdneoUserConfig* loaded_cfg = user_cfg_loaded ? &user_cfg : NULL;
+    boot_rc = bootstrap_handle_post_parse_actions(&args, opts, state, loaded_cfg, config_env, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }
-    boot_rc = bootstrap_refuse_config_on_fixed_stream(opts, user_cfg_loaded ? &user_cfg : NULL, out_exit_rc);
+    boot_rc = bootstrap_refuse_config_on_fixed_stream(opts, loaded_cfg, out_exit_rc);
     if (boot_rc != DSD_BOOTSTRAP_CONTINUE) {
         return boot_rc;
     }

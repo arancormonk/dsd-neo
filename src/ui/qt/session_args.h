@@ -184,9 +184,11 @@ enum class SessionArgsError {
     /* Issue #803: a TETRA system (-fT) on a radio whose DSP bandwidth is not a TETRA rate
        (session_args_tetra_runs_on()). */
     TetraRate,
-    /* Issue #743 (D4 a): extra options that pick an I/Q stream input (-i iqtcp:... / -i iqudp:...). Every check before
-       the extras describes the saved source, so a start would be judged, and argued, as that source. */
-    IqStreamExtra,
+    /* Issues #743 (D4 a), #947: a fixed live stream input a saved system would start, which the app does not offer:
+       extra options that pick one (-i iqtcp:... / -i iqudp:... / -i ifaudio..., in any case), whose every earlier check
+       describes the saved source, so a start would be judged, and argued, as that source; or a file source whose path
+       the decoder would open as one (an ifaudio:, iqtcp: or iqudp: path). The build's message names the input. */
+    FixedStreamInput,
     /* Issue #899 (B17): an extra-options field with a "--" the decoder reads as the end of its options, or one that
        ends with an option still waiting for its value (session_args_extra_incomplete()). Either would turn what the
        app appends after it, a saved squelch among them, into something else. */

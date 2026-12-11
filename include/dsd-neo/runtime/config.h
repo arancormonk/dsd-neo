@@ -23,6 +23,7 @@
 
 /* Include schema types first (before extern "C" for C++ compat) */
 #include <dsd-neo/core/frontend_types.h>
+#include <dsd-neo/core/real_if_settings.h>
 #include <dsd-neo/runtime/config_schema.h>
 
 #ifdef __cplusplus
@@ -620,6 +621,28 @@ typedef struct dsdneoUserConfig {
     char iq_rate[32];
     char iq_format[8];
     char iq_freq[64];
+    /* A receiver's IF audio input (source = "ifaudio", issue #947): ifaudio:if_freq:if_device
+       (dsd_user_config_if_audio_input_spec()). if_device is the sound card input by its whole name ("" the default
+       input), held as pulse_input is: one longer than DSD_AUDIO_DEVICE_NAME_MAX refuses the whole load, and a save of a
+       name the loader would not read back unchanged fails. if_freq is the receiver's tuned frequency as text ("" or "0"
+       unknown). The IF settings are if_hz, if_spectrum = upright | inverted and if_channel = mix | left | right. These
+       five keys belong to source = "ifaudio" only: an [input] section (the root's, an include's or a profile's) that
+       names one without naming that source itself is refused, and if_key_refused names the first such key. A section
+       that names another source drops the IF keys an earlier one left. Each *_is_set says the config names the key, so
+       a patch naming a default value (mix, upright, 12000, "", unknown FREQ) applies it. A value the loader refuses
+       keeps what was there, unflagged, as other keys do; the validator names it. */
+    char if_device[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    char if_freq[64];
+    dsd_real_if_settings if_settings;
+    int if_device_is_set;
+    int if_freq_is_set;
+    int if_hz_is_set;
+    int if_spectrum_is_set;
+    int if_channel_is_set;
+    char if_key_refused[16]; /* the first IF key a section named without source = "ifaudio"; "" for none */
+    /* The first IF key a config built key by key (dsd_user_config_apply_key(), the API's config_apply) named in
+       [input], whether its value was taken or not; "" for none. Judged once every key is in, against the source. */
+    char if_key_named[16];
     double input_warn_db;     /* low input-level advisory threshold in dBFS */
     int input_warn_db_is_set; /* distinguish explicit value from default */
 
@@ -931,8 +954,9 @@ int dsd_user_config_scanner_after(const dsdneoUserConfig* cfg, const dsd_opts* o
  *
  * What dsd_apply_user_config_to_opts() writes to opts->audio_in_dev for an `rtl` source with `rtl_freq`, an `rtltcp`
  * source with `rtltcp_host` ("rtl:dev:freq:gain:ppm:bw:sql:vol", "rtltcp:host:port[:freq:...]"), a `soapy` source
- * ("soapy" or "soapy:<soapy_args>"), an `airspy` source ("airspy") or an `iqtcp` / `iqudp` source whose iq_* keys build
- * a raw I/Q stream spec (dsd_user_config_iq_stream_input_spec()), with the values the config leaves out taken from
+ * ("soapy" or "soapy:<soapy_args>"), an `airspy` source ("airspy"), an `iqtcp` / `iqudp` source whose iq_* keys build
+ * a raw I/Q stream spec (dsd_user_config_iq_stream_input_spec()) or an `ifaudio` source whose keys build an IF audio
+ * spec (dsd_user_config_if_audio_input_spec()), with the values the config leaves out taken from
  * @p opts as the apply takes them. A caller compares it with the running input to know whether the apply reopens the
  * device, and which kind of device then sets the rate.
  *
@@ -944,8 +968,8 @@ int dsd_user_config_radio_input_spec(const dsdneoUserConfig* cfg, const dsd_opts
 /**
  * @brief Whether applying @p cfg's [input] sets the input device (opts->audio_in_dev): a `pulse`, `soapy` or `airspy`
  *        source always, an `rtl` source with `rtl_freq`, an `rtltcp` one with `rtltcp_host`, a `file` one with
- *        `file_path`, a `tcp` one with `tcp_host`, a `udp` one with `udp_addr`, and an `iqtcp` / `iqudp` one whose keys
- *        build a spec. Otherwise the input stays as it was, and so does the [input] a save writes.
+ *        `file_path`, a `tcp` one with `tcp_host`, a `udp` one with `udp_addr`, and an `iqtcp` / `iqudp` / `ifaudio`
+ *        one whose keys build a spec. Otherwise the input stays as it was, and so does the [input] a save writes.
  *
  * @return 1 when it does, 0 otherwise (no [input], or NULL).
  */
@@ -973,6 +997,68 @@ int dsd_user_config_iq_stream_input_spec(const dsdneoUserConfig* cfg, char* out,
  * @return The key, or NULL when the keys build a spec or the [input] is no stream source.
  */
 const char* dsd_user_config_iq_stream_bad_key(const dsdneoUserConfig* cfg);
+
+/**
+ * @brief The IF audio spec an `ifaudio` [input] builds (issue #947): `ifaudio[:if_freq[:if_device]]` in its canonical
+ *        form (dsd_if_audio_spec_format()), which `-i` takes too.
+ *
+ * @param why Receives the spec parser's reason when the keys build none (an if_freq that is no frequency; may be NULL).
+ * @return 0 when it builds one, -1 when the [input] is no IF audio source or its keys build no spec.
+ */
+int dsd_user_config_if_audio_input_spec(const dsdneoUserConfig* cfg, char* out, size_t out_size, char* why,
+                                        size_t why_size);
+
+/**
+ * @brief The IF setting key of @p cfg a caller flagged with a value no INI text gives (issue #947): "if_channel" for a
+ * lane other than mix, left or right; "if_spectrum" for an orientation other than upright (0) or inverted (1);
+ * "if_hz" for a centre of 0 Hz, which the loader refuses. NULL
+ * when every flagged one reads back, when the config has no [input], and for NULL. A config apply refuses such a config
+ * whole, a save writes none, and no [input] holding one is retained. An unflagged value is not read.
+ */
+const char* dsd_user_config_if_settings_refused_key(const dsdneoUserConfig* cfg);
+
+/**
+ * @brief The IF key (if_device, if_freq, if_hz, if_spectrum, if_channel) @p cfg names outside an IF audio [input]
+ * (issue #947): the key a loaded section named without source = "ifaudio" (dsdneoUserConfig::if_key_refused), or, for
+ * a config built in memory, the first one flagged in an [input] whose source is not ifaudio. NULL when none, and for
+ * NULL. Such a config is refused whole: at load (the start stops with exit status 1, a live load applies nothing), by
+ * --validate-config, by a config apply and by a save.
+ */
+const char* dsd_user_config_if_keys_refused_key(const dsdneoUserConfig* cfg);
+
+/**
+ * @brief Drop the IF audio input's keys and the IF settings from @p cfg (issue #947): if_device and if_freq empty and
+ * the IF settings at their defaults, none flagged. For an [input] that names another source. Safe with NULL.
+ */
+void dsd_user_config_drop_if_keys(dsdneoUserConfig* cfg);
+
+/**
+ * @brief The digital resample policy (DSD_DIGITAL_RESAMPLE_*) the options hold once @p cfg is applied: its [input]'s
+ * digital_resample (none named is "auto"), or @p current when it has no [input]. The radio stream copies the policy
+ * only when it is configured, so a change to it needs a reopen.
+ */
+int dsd_user_config_digital_resample_after(const dsdneoUserConfig* cfg, int current);
+
+/**
+ * @brief Whether a receiver's IF audio input refuses an analog monitor that is certain from the config alone (issue
+ * #947): @p am (AM, else NFM) at @p configured_hz (0: the kind's default) and DSP rate @p rate_hz, against the channel
+ * an IF of @p if_hz carries at the sound card's 48 kHz. Judged: an explicit width, the AM default, and the filtered
+ * 16 kHz NFM default at a rate of 20 kHz and up, where the channel filter runs by default. Not judged (0): the NFM
+ * default below 20 kHz, where an older filter runs, and DSD_NEO_CHANNEL_LPF, which is not read; the open judges those.
+ * --validate-config and the start ask it.
+ *
+ * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise.
+ */
+int dsd_if_audio_band_width_refusal(int am, int configured_hz, int rate_hz, uint32_t if_hz, char* why, size_t why_size);
+
+/**
+ * @brief The composed config's analog monitor against its IF audio [input]'s band (issue #947): for an IF audio
+ * [input] under decode = analog or am, dsd_if_audio_band_width_refusal() at the config's width, planned DSP rate and IF. --validate-config reports
+ * it, and a save refuses a config it refuses.
+ *
+ * @return 1 when refused, @p why (may be NULL) saying why; 0 otherwise.
+ */
+int dsd_user_config_if_band_width_refused(const dsdneoUserConfig* cfg, char* why, size_t why_size);
 
 /**
  * @brief Whether @p cfg names a tuner gain: an `rtl_gain` key that was read (0 included, which is AGC), or a nonzero
@@ -1018,8 +1104,8 @@ void dsd_finalize_user_config_file_input_after_cli(const dsdneoUserConfig* cfg, 
 void dsd_snapshot_opts_to_user_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg);
 
 /**
- * @brief The snapshot dsd_snapshot_opts_to_user_config() takes, before its last step turns off the keys an I/Q stream
- * [input] cannot start beside (dsd_user_config_turn_off_beside_iq_stream()): trunking, the -Y scanner and a trunk
+ * @brief The snapshot dsd_snapshot_opts_to_user_config() takes, before its last step turns off the keys a fixed live
+ * stream [input] cannot start beside (dsd_user_config_turn_off_beside_fixed_stream()): trunking, the -Y scanner and a trunk
  * scan as the session runs them (issue #743). A replay session with a retained stream [input] runs them, which every
  * save hides; a change that replaces the replay with that input must be judged on them.
  *
@@ -1265,8 +1351,9 @@ int dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg);
 /**
  * @brief The first key a fixed live stream [input] cannot start beside that @p cfg turns on (issues #743 D8, #947).
  *
- * The same rules as dsd_user_config_check_trunk_scan_startable() and dsd_user_config_turn_off_beside_iq_stream():
- * with @p cfg's [input] a fixed live stream (dsd_user_config_fixed_stream_kind(): a raw I/Q stream, iqtcp or iqudp),
+ * The same rules as dsd_user_config_check_trunk_scan_startable() and dsd_user_config_turn_off_beside_fixed_stream():
+ * with @p cfg's [input] a fixed live stream (dsd_user_config_fixed_stream_kind(): a raw I/Q stream, iqtcp or iqudp, or
+ * a receiver's IF audio, ifaudio),
  * `trunking.enabled`, else `trunking.scanner` (trunking off), else `trunk_scan.enabled`. Startup names it in its
  * refusal.
  *
@@ -1274,19 +1361,19 @@ int dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg);
  * @param key [out] The rule's key, such as "enabled" (may be NULL).
  * @return 1 when @p cfg breaks one (@p section and @p key set); 0 otherwise.
  */
-int dsd_user_config_iq_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key);
+int dsd_user_config_fixed_stream_refused_key(const dsdneoUserConfig* cfg, const char** section, const char** key);
 
 /**
  * @brief Turn off in a config each key a fixed live stream [input] cannot start beside (issues #743 D8, #947).
  *
  * When @p cfg's [input] is a fixed live stream (dsd_user_config_fixed_stream_kind(): a raw I/Q stream, iqtcp or
- * iqudp), every key the stream's next-start rule refuses
+ * iqudp, or a receiver's IF audio, ifaudio), every key the stream's next-start rule refuses
  * (dsd_user_config_check_trunk_scan_startable(): trunking, the -Y scanner, a trunk scan) is set to off, so the config
  * passes that rule. Driven by the same rules. Any other [input] is left as it is. A session snapshot
  * (dsd_snapshot_opts_to_user_config()) ends with it: a replay session that runs trunking or a scan beside the stream
  * [input] it loaded saves that [input] with them off, a config the next start runs.
  */
-void dsd_user_config_turn_off_beside_iq_stream(dsdneoUserConfig* cfg);
+void dsd_user_config_turn_off_beside_fixed_stream(dsdneoUserConfig* cfg);
 
 #ifdef __cplusplus
 }

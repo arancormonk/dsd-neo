@@ -51,7 +51,7 @@ app_check_next_start_input(const dsd_opts* opts, const dsd_state* state, app_nex
     }
     change(after, ctx);
     if (replay && !replaces_input) {
-        dsd_user_config_turn_off_beside_iq_stream(after);
+        dsd_user_config_turn_off_beside_fixed_stream(after);
     }
     const int rc = dsd_user_config_check_trunk_scan_startable(after, before, why, why_size);
     free(before);

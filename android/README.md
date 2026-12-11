@@ -10,6 +10,9 @@ service renders into its notification).
 
 Supported inputs: a directly attached RTL-SDR or native Airspy R2/Mini over USB-OTG,
 `rtl_tcp`, UDP PCM, TCP PCM, and local files. See [native Airspy setup](../docs/airspy.md).
+A receiver's IF audio input (`-i ifaudio`) is desktop only: the AAudio backend cannot open a sound card input by name,
+so a system whose Advanced arguments name one, or a file system whose path is an `ifaudio:` or `iqtcp:`/`iqudp:`
+spec, does not start, and says why.
 
 An Airspy decodes every mode an RTL-SDR does, TETRA included, at the same DSP
 bandwidths. With its sample rate on auto, the app picks the Airspy's lowest rate
