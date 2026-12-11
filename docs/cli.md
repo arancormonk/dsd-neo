@@ -68,8 +68,9 @@ for a serial that is a plain number), and asks again, saying what to enter, when
   keys first, as the engine reads it when the input opens.
 - In Soapy mode, shorthand `-i soapy[:args]:freq[:gain[:ppm[:bw[:sql[:vol]]]]]` is normalized first, so output shows
   `soapy_args` plus shared `rtl_*` tuning keys.
-- When config is enabled, the final settings are autosaved on exit. Explicit `--profile NAME` runs disable autosave for
-  that process. See `docs/config-system.md` for details.
+- When config is enabled, the final settings are autosaved on exit, once the run has processed its input: a start that
+  fails (an input that does not open, exit status 1) or is stopped before it decodes leaves the config file as it was.
+  Explicit `--profile NAME` runs disable autosave for that process. See `docs/config-system.md` for details.
 - `--profile` always takes the next argument as the profile name, whatever it starts with: `--profile --` names a
   profile `[profile.--]` and does not end the options, so an option after it still applies.
 
@@ -195,8 +196,8 @@ for a serial that is a plain number), and asks again, saying what to enter, when
   Examples: `-fs -i ifaudio:851.0125M:alsa_input.usb-Burr-Brown_from_TI_USB_Audio_CODEC-00.analog-stereo`,
   `-f1 -i ifaudio --if-spectrum inverted`.
   - The device named is opened exactly, never another (a PulseAudio source is pinned; PortAudio takes the whole name
-    only). One that does not open at the start, stereo or then mono, ends it with exit status 1; the exit autosave
-    still writes the config the start loaded (issue #1024). A device that opens
+    only). One that does not open at the start, stereo or then mono, ends it with exit status 1 and leaves the config
+    the start loaded as it was (issue #1024). A device that opens
     with one channel only says so: then every `--if-channel` reads that channel.
   - A device that fails later, or reports lost audio, is closed and opened again, at once and then every 0.2 s more up
     to 2 s apart; the decoder ends what it was decoding at the gap, and the level meter shows `No input` meanwhile.

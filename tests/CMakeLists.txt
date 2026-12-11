@@ -10533,6 +10533,33 @@ else()
 endif()
 add_test(NAME ENGINE_CLEANUP_AUDIO COMMAND dsd-neo_test_engine_cleanup_audio)
 
+# Issue #1024: a run's exit autosave writes the config only when the run processed its input.
+add_executable(
+    dsd-neo_test_engine_exit_autosave
+    engine/test_engine_exit_autosave.c
+)
+target_include_directories(
+    dsd-neo_test_engine_exit_autosave
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_engine_exit_autosave
+        PRIVATE
+            "-Wl,--start-group"
+            dsd-neo_engine
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_engine_exit_autosave
+        PRIVATE dsd-neo_engine ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME ENGINE_EXIT_AUTOSAVE COMMAND dsd-neo_test_engine_exit_autosave)
+
 # The cleanup's order around the receiver (issue #979): the journal and the session's output files are final when
 # the radio stream's stop begins, and the rdio upload queue is drained only after the stream is destroyed. The
 # stream's stop and destroy and the upload shutdown are stood in for by --wrap, so GNU ld and a radio build.
@@ -12430,6 +12457,30 @@ if(
 endif()
 add_test(NAME APP_COMMAND_QUEUE COMMAND dsd-neo_test_app_command_queue)
 set_tests_properties(APP_COMMAND_QUEUE PROPERTIES TIMEOUT 120)
+
+# Issue #1024: a live config file load that does not apply holds the exit autosave.
+add_executable(dsd-neo_test_config_load_guard ui/test_config_load_guard.c)
+target_include_directories(
+    dsd-neo_test_config_load_guard
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src/app_control
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_config_load_guard
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CONFIG_APPLY_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_config_load_guard
+        PRIVATE ${_DSD_RUNTIME_CONFIG_APPLY_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME CONFIG_LOAD_GUARD COMMAND dsd-neo_test_config_load_guard)
 if(
     DSD_HAS_RADIO
     AND NOT APPLE
@@ -12848,6 +12899,18 @@ foreach(_mode IN ITEMS rtl-bad-squelch soapy-bad-squelch rtl-rounded-squelch)
     set_tests_properties(
         RUNTIME_BOOTSTRAP_PRINT_CONFIG_${_mode_upper}
         PROPERTIES WORKING_DIRECTORY "${_DSD_BOOTSTRAP_FIXTURE_DIR}"
+    )
+endforeach()
+# Issue #1024: a start that fails leaves the config it loaded byte for byte, and creates none that was not there.
+foreach(_mode IN ITEMS failed-start-keeps-config failed-start-missing-config)
+    string(TOUPPER "${_mode}" _mode_upper)
+    string(REPLACE "-" "_" _mode_upper "${_mode_upper}")
+    add_test(
+        NAME RUNTIME_CLI_${_mode_upper}
+        COMMAND
+            ${CMAKE_COMMAND} -D DSD_NEO_CLI=$<TARGET_FILE:dsd-neo> -D
+            DSD_NEO_CLI_SMOKE_MODE=${_mode} -P
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/RunCliSmoke.cmake
     )
 endforeach()
 # --no-config does nothing since config loading became opt-in; it says so.

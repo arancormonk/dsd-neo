@@ -11978,7 +11978,8 @@ cfg_finish_config_command(dsd_state* state, const struct dsd_app_command* c, int
  * so one that names no source (an input_warn_db alone) keeps the source and endpoint the session saves. An apply
  * without an [input] leaves the retained one alone, a refused or rolled-back one never touched it, and an [input] no
  * config can start (a file input of an iqreplay: spec) is never retained. One that left the replay drops it with every
- * other departure (dsd_app_drain_cmds()).
+ * other departure (dsd_app_drain_cmds()). Returns -1 when the applied [input] could not be retained (out of memory): a
+ * save would write the one before, so the caller treats the apply as one in part (issue #1024); 0 otherwise.
  */
 static int
 cfg_settle_retained_input(const dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c, int kept) {
@@ -12986,8 +12987,9 @@ ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
     }
     if (changed && refusal.from_config) {
         /* What a config set is put back: the session no longer runs the file it loaded, which the exit autosave would
-           otherwise write over (issue #1024). */
-        cfg_turn_autosave_off(state, "the receiver refused what it set, which was put back", 1);
+           otherwise write over (issue #1024). The status line keeps the refusal's own reason whole; the log says
+           autosave is off. */
+        cfg_turn_autosave_off(state, "the receiver refused what it set, which was put back", 0);
     }
     if (changed) {
         /* The settings put back run their squelch, the analog default where it belongs (issue #899), before the

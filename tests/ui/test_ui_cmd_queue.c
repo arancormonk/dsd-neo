@@ -15318,7 +15318,11 @@ test_config_apply_asks_the_rigctl_peer(void) {
 
     script_rigctl_fake(RIGCTL_FAKE_REFUSE, RIGCTL_FAKE_TAKE);
     g_rigctl_log[0] = '\0';
+    /* Issue #1024: the width put back after the config applied leaves a mix no file holds: autosave off. */
+    state.config_autosave_enabled = 1;
     rc |= submit_config_am_width(&opts, &state, 10000, "rigctl config am 10000 refused");
+    rc |= expect_int("rigctl config refused: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("rigctl config refused: for the session", state.config_autosave_off_session, 1);
     rc |= expect_int("rigctl config refused: width back", opts.analog_am_bandwidth_hz, 8000);
     rc |= expect_int("rigctl config refused: configured back",
                      dsd_scan_mode_configured_view(&state)->analog_am_bandwidth_hz, 8000);
@@ -15327,10 +15331,12 @@ test_config_apply_asks_the_rigctl_peer(void) {
     rc |= expect_rigctl_runs("rigctl config refused: peer kept 8 kHz", DSD_ANALOG_DEMOD_AM, 8000);
     rc |= expect_int("rigctl config refused: failed", dsd_app_command_test_last_failed(), 1);
     rc |= expect_toast("rigctl config refused: toast", &state,
-                       "Config applied; the rigctl peer refused AM 10 kHz: the AM width stays 8 kHz");
+                       "Config applied; the rigctl peer refused AM 10 kHz: the AM width stays 8 kHz; autosave off for "
+                       "this session");
     rc |= expect_true(
         "rigctl config refused: logged",
         strstr(g_rigctl_log, "rigctl peer refused AM 10 kHz after a config apply; the AM width stays 8 kHz") != NULL);
+    state.config_autosave_off_session = 0;
 
     script_rigctl_fake(RIGCTL_FAKE_LOSE, RIGCTL_FAKE_TAKE);
     rc |= submit_config_am_width(&opts, &state, 10000, "rigctl config am 10000 lost");
@@ -24245,17 +24251,35 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_int("moved on: P25 stays", dsd_infer_decode_mode_preset(&opts) == DSDCFG_MODE_P25P1, 1);
 
-    /* A config's [mode] onto Analog, refused where it landed. */
+    /* A config's [mode] onto Analog, refused where it landed. Issue #1024: the session is no longer on the config it
+       applied, so autosave goes off for the session (it would write DMR into a file asking for Analog). */
     freeState(&state);
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     dsd_engine_note_run_start(&opts, &state);
+    state.config_autosave_enabled = 1;
     rc |= submit_config_mode(&opts, &state, DSDCFG_MODE_ANALOG, "config landing");
     rc |= expect_int("config landing: on Analog while pending", opts.analog_only, 1);
+    rc |= expect_int("config landing: autosave on while pending", state.config_autosave_enabled, 1);
     demod_thread_refuses_analog_keeping(0, 0);
     state.ui_msg[0] = '\0';
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_back_on_dmr("config landing: back on DMR", &opts, &state);
     rc |= expect_int("config landing: put back, the start tuning stays", dsd_state_tuning_moved(&state), 0);
+    rc |= expect_int("config landing: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("config landing: for the session", state.config_autosave_off_session, 1);
+    state.config_autosave_off_session = 0;
+
+    /* A mode command's own switch refused where it landed is no config's: autosave stays on. */
+    freeState(&state);
+    init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
+    dsd_engine_note_run_start(&opts, &state);
+    state.config_autosave_enabled = 1;
+    (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
+    (void)dsd_app_drain_cmds(&opts, &state);
+    demod_thread_refuses_analog_keeping(0, 0);
+    (void)dsd_app_drain_cmds(&opts, &state);
+    rc |= expect_back_on_dmr("command landing: back on DMR", &opts, &state);
+    rc |= expect_int("command landing: autosave stays on", state.config_autosave_enabled, 1);
 
     /* ... and refused by its request: the apply fails. */
     freeState(&state);

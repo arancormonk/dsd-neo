@@ -257,7 +257,8 @@ If the file cannot be read or parsed:
 - Log a warning (path + reason).
 - Proceed without applying any user config values (defaults + env + CLI).
 - If config loading was enabled (`--config` or `DSD_NEO_CONFIG`) and the file is not there, autosave stays enabled for
-  decode runs and the effective settings are written on exit (this creates the file). A file that is there but did not
+  decode runs and the effective settings are written on exit (this creates the file), once the run has processed its
+  input (a start that fails creates none). A file that is there but did not
   load (a read error, a `version` this build does not know, a file it may not open) is left as it is: autosave is
   turned off for the run, with a warning, so the exit does not replace it with the session's settings.
 - If `--profile NAME` is specified and that profile is missing, startup fails instead of falling back silently.
@@ -276,7 +277,31 @@ config location is used:
   - `%APPDATA%\dsd-neo\config.ini`
 
 If the default file does not exist, it will be created when settings are saved
-(DSD-neo autosaves on exit whenever config loading is enabled and the config loaded or was not there).
+(DSD-neo autosaves on exit whenever config loading is enabled and the config loaded or was not there, and the run
+processed its input).
+
+### When the exit autosave writes nothing
+
+The exit autosave writes the session's settings only when the run got as far as processing its input: the live
+decoder's first pass, the first MBE frame played (`-r`), an M17 decoder or encoder past its UDP setup (issue #1024).
+A start that fails before that (an input file that is not there, a device that does not open, a replay whose metadata
+does not read, an import that fails, a frontend that does not start) exits with status 1 and leaves the config file
+byte for byte as it was, its comments included; a missing config stays missing. So does a start stopped before the
+decoder's first pass. The log says `NOTICE: Configuration not autosaved: the session processed no input, so <path> is
+left as it is.` A run that processed its input and then failed (a receiver lost mid-run) still autosaves: settings
+changed during the session are kept.
+
+The exit autosave is also held while a config file load the session started has not applied (terminal Config >
+Load or Load profile): one refused where the file is read (a `version` this build does not know, a refused device
+name, a file that is not there), one the decoder refuses (`Config not applied: ...`), one that cannot read the file's
+profile list, or one still queued when the session ends. The refused file is often the session's own autosave file,
+which Config > Load offers, edited by the operator; the hold leaves it, and every other config file, as it is. The
+status line says `exit autosave held (see log)` after the reason (`Failed to load config from <path>; exit autosave
+held (see log)` for a file that did not read), and the log says `Config: <path> did not load. The exit autosave is
+held, ...`. A later load that applies in full, or Save as / Save as default config (which name the file the session
+then autosaves to), releases the hold; Save current writes its file and keeps the hold. At exit the log says
+`NOTICE: Configuration not autosaved: a config load did not apply, so <path> is left as it is.` A refused load of a
+file other than the autosave file holds the autosave too: the rule does not compare paths.
 
 A config loaded into a running session (terminal Config > Load, Qt, the API `config_apply`) cannot change what only
 startup sets: the frontend, `[trunk_scan] enabled`, `[trunking] chan_csv`, an Airspy input chosen over audio input, and
@@ -323,8 +348,8 @@ program sends, and nothing can retune it (issue #743). So `[trunking] enabled`, 
   `Config not applied: stop the scan first`.
 
 Terminal Config > Load points the autosave at the file it loads, and a profile load turns the autosave off, only once
-the config is applied; a load that is not applied leaves the autosave as it was, so exit never writes the session into
-that file.
+the config is applied; a load that is not applied leaves the autosave target as it was and holds the exit autosave
+(see "When the exit autosave writes nothing"), so exit writes no config file.
 
 A load (a profile load, or a config applied over the control API) that does not apply in full turns autosave off for
 the rest of the session, as a profile load does. One whose audio input does not open, such as a two-channel WAV,
@@ -337,9 +362,12 @@ setting the load staged still waits, and the status line and log say so beside i
 no file holds, so the exit autosave writes nothing: neither the previous autosave file nor the file loaded (the same
 file when it was a reload). Nothing turns autosave back on during the session: not a later load that applies in full,
 nor a save. Save, Save as, Save as default config and the API's `config_metadata_set` still write or name the file the
-user picks; autosave stays off until the next start. A load the decoder refuses before it changes anything leaves
-autosave as it was: when the refused file is the session's own autosave file, the exit autosave still writes the
-session over it (issue #1024).
+user picks; autosave stays off until the next start. The same holds when a config applied and something of it was put
+back after it: the rigctl peer refused its analog width, a scan scope did not resume, the receiver refused the mode or
+width it asked for where the request landed (the log says autosave is off; the status line keeps the receiver's
+reason), or, while an I/Q replay runs, its `[input]` could not be kept for the replay's save (issue #1024). A load the
+decoder refuses before it changes anything leaves autosave on its target and holds the exit autosave, so the refused
+file, often the session's own autosave file, is left as edited (issue #1024).
 
 A frequency entry, a tuner release (Qt/Android **Explore from here**, the API's `tuner_release`) and `y` under a trunk
 scan pause a scan instead of stopping it (issue #671; see `docs/cli.md` and `docs/trunk-scan.md`); an entry on a row of
@@ -911,8 +939,8 @@ Output format:
     the squelch keys, and an analog width the running IF band carries. A width it cannot carry is refused whole before
     any section applies, an `[analog]` section without the width included (it resets the width to the default). While
     another input runs, a config that selects the IF audio input is refused the same way. The message says to restart
-    dsd-neo with the config; the Input menu's switches are not config loads. A refused load leaves autosave as it was,
-    so the exit autosave can still write the session over the file just loaded (issue #1024). While an I/Q replay runs,
+    dsd-neo with the config; the Input menu's switches are not config loads. A refused load holds the exit autosave, so
+    the file just loaded is left as it is (issue #1024). While an I/Q replay runs,
     a live load that names an IF key is refused too, with or without `source = "ifaudio"`: the replay's session keeps
     the IF audio `[input]` its config named for its save, and changing that input's IF keys means editing the config
     the next start reads. A load that names none of them (an `input_warn_db` alone) still applies.

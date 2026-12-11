@@ -623,6 +623,52 @@ elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "am-width-fits-low-rate")
     set(_want_stderr_regex "")
     set(_want_output_regex "Failed to open radio stream")
     set(_forbid_output_regex "does not fit|cannot be filtered")
+elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "failed-start-keeps-config")
+    # Issue #1024: a start whose input does not open exits 1 and leaves the config it loaded byte for byte: its comment,
+    # its layout and its [input] (the exit autosave wrote the failed input over it).
+    set(_cleanup_file "${CMAKE_CURRENT_BINARY_DIR}/failed_start_keeps.ini")
+    set(_keep_copy "${CMAKE_CURRENT_BINARY_DIR}/failed_start_keeps.ini.orig")
+    file(
+        WRITE "${_cleanup_file}"
+        "# the operator's own comment\n[input]\nsource = \"pulse\"\n"
+    )
+    configure_file("${_cleanup_file}" "${_keep_copy}" COPYONLY)
+    set(_keep_check_file "${_cleanup_file}")
+    set(_args
+        --config
+        "${_cleanup_file}"
+        -i
+        "${CMAKE_CURRENT_BINARY_DIR}/failed_start_missing.wav"
+        -o
+        null
+        --frontend
+        none
+    )
+    set(_want_rc 1)
+    set(_want_stdout_regex "")
+    set(_want_stderr_regex "")
+    set(_want_output_regex
+        "couldn't open input file.*Configuration not autosaved: the session processed no input"
+    )
+    set(_forbid_output_regex "Autosaved configuration")
+elseif(DSD_NEO_CLI_SMOKE_MODE STREQUAL "failed-start-missing-config")
+    # Issue #1024: with no config file there yet (a first run), a start that fails creates none.
+    set(_absent_file "${CMAKE_CURRENT_BINARY_DIR}/failed_start_absent.ini")
+    file(REMOVE "${_absent_file}")
+    set(_args
+        --config
+        "${_absent_file}"
+        -i
+        "${CMAKE_CURRENT_BINARY_DIR}/failed_start_missing.wav"
+        -o
+        null
+        --frontend
+        none
+    )
+    set(_want_rc 1)
+    set(_want_stdout_regex "")
+    set(_want_stderr_regex "")
+    set(_want_output_regex "Configuration not autosaved")
 else()
     message(
         FATAL_ERROR
@@ -640,6 +686,23 @@ execute_process(
     ERROR_VARIABLE _stderr
     TIMEOUT 25
 )
+
+# A file the run must leave byte for byte (issue #1024), compared before the cleanup below removes it.
+set(_keep_differs "")
+if(DEFINED _keep_check_file)
+    execute_process(
+        COMMAND
+            "${CMAKE_COMMAND}" -E compare_files "${_keep_check_file}"
+            "${_keep_copy}"
+        RESULT_VARIABLE _keep_differs
+    )
+    file(REMOVE "${_keep_copy}")
+endif()
+set(_absent_created 0)
+if(DEFINED _absent_file AND EXISTS "${_absent_file}")
+    set(_absent_created 1)
+    file(REMOVE "${_absent_file}")
+endif()
 
 if(DEFINED _cleanup_file)
     file(REMOVE "${_cleanup_file}")
@@ -672,6 +735,20 @@ if(_want_output_regex AND NOT _combined MATCHES "${_want_output_regex}")
     message(
         FATAL_ERROR
         "expected ${DSD_NEO_CLI_SMOKE_MODE} output to match ${_want_output_regex}\n${_combined}"
+    )
+endif()
+
+if(DEFINED _keep_check_file AND NOT _keep_differs EQUAL 0)
+    message(
+        FATAL_ERROR
+        "expected ${DSD_NEO_CLI_SMOKE_MODE} to leave the config byte for byte\n${_combined}"
+    )
+endif()
+
+if(_absent_created)
+    message(
+        FATAL_ERROR
+        "expected ${DSD_NEO_CLI_SMOKE_MODE} to create no config file\n${_combined}"
     )
 endif()
 
