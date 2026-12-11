@@ -143,7 +143,8 @@ int dsd_rtl_spec_select_device(dsd_opts* opts, const char* spec);
  * @brief Lower-case the scheme of an input spec written in another case (`RTL:0:851M` → `rtl:0:851M`), in place.
  *
  * Only a scheme followed by ':' that matches a known input kind (pulse, rtl, rtltcp, airspy, soapy, iqreplay, iqtcp,
- * iqudp, tcp, udp, m17udp) ignoring case is changed; the rest of the spec, and any other input, is left as written.
+ * iqudp, ifaudio, tcp, udp, m17udp) ignoring case is changed, and a spec that is `ifaudio` alone in any case (the IF
+ * audio input takes no field); the rest of the spec, and any other input, is left as written.
  */
 void dsd_input_spec_normalize_scheme(char* spec);
 

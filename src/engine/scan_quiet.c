@@ -329,10 +329,15 @@ quiet_format_receiver_warn(char* out, size_t out_size, int rate_line, int detail
             return DSD_SNPRINTF(out, out_size,
                                 "WARNING: scan: silent channel skip cannot check channels in an I/Q replay; it needs a "
                                 "live radio input. Normal scan timing applies.\n");
-        case SCAN_QUIET_WARN_STREAM:
+        case SCAN_QUIET_WARN_FIXED_STREAM:
+        case SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO:
             return DSD_SNPRINTF(out, out_size,
-                                "WARNING: scan: silent channel skip cannot check channels on an I/Q stream; it needs a "
-                                "radio input DSD-neo tunes. Normal scan timing applies.\n");
+                                "WARNING: scan: silent channel skip cannot check channels on %s; it needs a radio "
+                                "input DSD-neo tunes. Normal scan timing applies.\n",
+                                dsd_fixed_stream_words_of(detail == SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO
+                                                              ? DSD_FIXED_STREAM_IF_AUDIO
+                                                              : DSD_FIXED_STREAM_IQ)
+                                    ->a_name);
         case SCAN_QUIET_WARN_NO_RADIO:
             return DSD_SNPRINTF(out, out_size,
                                 "WARNING: scan: silent channel skip cannot check channels: this build has no radio "
@@ -566,7 +571,8 @@ static int
 quiet_input_detail(const dsd_opts* opts) {
 #ifdef USE_RADIO
     if (dsd_opts_input_is_fixed_stream(opts)) {
-        return SCAN_QUIET_WARN_STREAM;
+        /* Named for the input that runs (issue #947), never a replay. */
+        return dsd_opts_input_is_if_audio(opts) ? SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO : SCAN_QUIET_WARN_FIXED_STREAM;
     }
     if (opts->audio_in_type == AUDIO_IN_RTL) {
         return SCAN_QUIET_WARN_REPLAY; /* any other RTL-family input the session refuses is an I/Q replay */

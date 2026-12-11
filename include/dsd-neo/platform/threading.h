@@ -316,6 +316,21 @@ int dsd_thread_set_affinity(int cpu_index);
  */
 void dsd_thread_yield(void);
 
+/**
+ * @brief Prepare this thread to open and use audio devices for its life: on Windows, a COM apartment, as PortAudio's
+ * WASAPI host API activates a device on the thread that opens it and creates no apartment for a blocking stream. A
+ * no-op elsewhere. Pair with dsd_thread_audio_leave() on the same thread, after its last stream closed.
+ *
+ * @return 1 when the thread must leave (it entered an apartment, or joined one it was already in), 0 when there is
+ *         nothing to undo (another platform, or an apartment of another kind already set), -1 when COM refused.
+ */
+int dsd_thread_audio_enter(void);
+
+/**
+ * @brief Undo dsd_thread_audio_enter() on the thread that called it; @p entered is what it returned.
+ */
+void dsd_thread_audio_leave(int entered);
+
 #ifdef __cplusplus
 }
 #endif

@@ -971,6 +971,13 @@ dsd_opts_audio_in_dev_is_iq_stream_spec(const char* dev) {
     return dsd_opts_audio_in_dev_is_iqtcp_spec(dev) || dsd_opts_audio_in_dev_is_iqudp_spec(dev);
 }
 
+/** Whether @p dev names a receiver's IF output on a sound card (`ifaudio[:FREQ[:DEVICE]]`, issue #947). -i lower-cases
+ *  the scheme first (dsd_input_spec_normalize_scheme()), so `IFAUDIO` and `IfAudio:...` name it too there. */
+static inline int
+dsd_opts_audio_in_dev_is_if_audio_spec(const char* dev) {
+    return dsd_opts_audio_dev_is_exact_or_prefixed(dev, "ifaudio", "ifaudio:");
+}
+
 /**
  * @brief The kinds of fixed live stream: a live radio input whose one channel a device outside DSD-neo picks, which
  * DSD-neo receives and cannot tune (issue #947).
@@ -981,17 +988,22 @@ dsd_opts_audio_in_dev_is_iq_stream_spec(const char* dev) {
  * rate check) asks that kind's own predicate.
  */
 typedef enum dsd_fixed_stream_kind {
-    DSD_FIXED_STREAM_NONE = 0, /**< Not a fixed live stream. */
-    DSD_FIXED_STREAM_IQ = 1,   /**< A raw I/Q stream another program sends (`iqtcp:` / `iqudp:`, issue #743). */
+    DSD_FIXED_STREAM_NONE = 0,     /**< Not a fixed live stream. */
+    DSD_FIXED_STREAM_IQ = 1,       /**< A raw I/Q stream another program sends (`iqtcp:` / `iqudp:`, issue #743). */
+    DSD_FIXED_STREAM_IF_AUDIO = 2, /**< A receiver's IF output on a sound card (`ifaudio:`, issue #947). */
 } dsd_fixed_stream_kind;
 
 /** The fixed live stream @p dev names (dsd_fixed_stream_kind), DSD_FIXED_STREAM_NONE for any other input or NULL. */
 static inline dsd_fixed_stream_kind
 dsd_opts_audio_in_dev_fixed_stream_kind(const char* dev) {
-    return dsd_opts_audio_in_dev_is_iq_stream_spec(dev) ? DSD_FIXED_STREAM_IQ : DSD_FIXED_STREAM_NONE;
+    if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
+        return DSD_FIXED_STREAM_IQ;
+    }
+    return dsd_opts_audio_in_dev_is_if_audio_spec(dev) ? DSD_FIXED_STREAM_IF_AUDIO : DSD_FIXED_STREAM_NONE;
 }
 
-/** Whether @p dev names a fixed live stream (dsd_fixed_stream_kind): today a raw I/Q stream (`iqtcp:` / `iqudp:`). */
+/** Whether @p dev names a fixed live stream (dsd_fixed_stream_kind): a raw I/Q stream (`iqtcp:` / `iqudp:`) or a
+ *  receiver's IF audio (`ifaudio:`). */
 static inline int
 dsd_opts_audio_in_dev_is_fixed_stream_spec(const char* dev) {
     return dsd_opts_audio_in_dev_fixed_stream_kind(dev) != DSD_FIXED_STREAM_NONE ? 1 : 0;
@@ -1023,10 +1035,29 @@ typedef struct dsd_fixed_stream_words {
 /**
  * @brief The words for the fixed live stream @p kind (dsd_fixed_stream_words); never NULL.
  *
- * Callers ask it of a fixed live stream. Any other kind, DSD_FIXED_STREAM_NONE included, reads the I/Q stream's.
+ * Callers ask it of a fixed live stream. Any other kind, DSD_FIXED_STREAM_NONE included, reads the I/Q stream's. An IF
+ * audio input's words point at the receiver, whose own controls pick and tune its channel.
  */
 static inline const dsd_fixed_stream_words*
 dsd_fixed_stream_words_of(dsd_fixed_stream_kind kind) {
+    static const dsd_fixed_stream_words k_if_audio = {
+        "IF audio input",
+        "an IF audio input",
+        "an IF audio input",
+        "the receiver",
+        "the channel the receiver is tuned to",
+        "An IF audio input cannot retune: tune the channel on the receiver.",
+        "An IF audio input has no tuner controls: adjust the receiver itself.",
+        "adjust the receiver itself",
+        "if_freq",
+        "record the receiver's IF output as a WAV instead",
+        "it plays back with --iq-replay FILE --iq-replay-if",
+        "the input reopens",
+        "reopened",
+    };
+    if (kind == DSD_FIXED_STREAM_IF_AUDIO) {
+        return &k_if_audio;
+    }
     static const dsd_fixed_stream_words k_iq = {
         "I/Q stream",
         "an I/Q stream",
@@ -1042,7 +1073,6 @@ dsd_fixed_stream_words_of(dsd_fixed_stream_kind kind) {
         "the stream reconnects",
         "reconnected",
     };
-    (void)kind;
     return &k_iq;
 }
 
@@ -1282,7 +1312,8 @@ dsd_opts_input_is_iq_stream(const dsd_opts* opts) {
 
 /**
  * @brief Return 1 while the input in force is a fixed live stream (dsd_fixed_stream_kind), 0 otherwise: a live radio
- * input whose one channel a device outside DSD-neo picks. Today the raw I/Q stream (dsd_opts_input_is_iq_stream()).
+ * input whose one channel a device outside DSD-neo picks. The raw I/Q stream (dsd_opts_input_is_iq_stream()) and a
+ * receiver's IF audio (dsd_opts_input_is_if_audio()).
  *
  * The question for every rule about the input being a fixed channel DSD-neo cannot tune: the refusals of trunking,
  * scanning, tunes and tuner controls, and the re-plan of its fixed source rate. Like dsd_opts_input_is_iq_stream(), it
@@ -1294,6 +1325,37 @@ dsd_opts_input_is_iq_stream(const dsd_opts* opts) {
 static inline int
 dsd_opts_input_is_fixed_stream(const dsd_opts* opts) {
     return (dsd_opts_input_is_radio(opts) && dsd_opts_audio_in_dev_is_fixed_stream_spec(opts->audio_in_dev)) ? 1 : 0;
+}
+
+/**
+ * @brief Return 1 while the input in force is a receiver's IF output on a sound card (`ifaudio:`, issue #947), 0
+ * otherwise. Like dsd_opts_input_is_iq_stream(), it reads the input type and device string the session runs.
+ */
+static inline int
+dsd_opts_input_is_if_audio(const dsd_opts* opts) {
+    return (dsd_opts_input_is_radio(opts) && dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) ? 1 : 0;
+}
+
+/**
+ * @brief Whether the device @p dev names has no `[input]` form in the config: an I/Q replay (`iqreplay:`, issue #743)
+ * or a receiver's IF audio input (`ifaudio`, issue #947). A session on one saves the `[input]` of the config it loaded
+ * (dsd_user_config_retained_input()), never the device as a file input.
+ */
+static inline int
+dsd_opts_audio_in_dev_saves_loaded_input(const char* dev) {
+    return (dsd_opts_audio_in_dev_is_iqreplay_spec(dev) || dsd_opts_audio_in_dev_is_if_audio_spec(dev)) ? 1 : 0;
+}
+
+/**
+ * @brief Return 1 while the session runs, or is about to open, an input with no `[input]` form
+ * (dsd_opts_audio_in_dev_saves_loaded_input()): an I/Q replay in force, or an IF audio device named, whose input type
+ * the start sets only as it opens (a --print-config before it).
+ */
+static inline int
+dsd_opts_input_saves_loaded_input(const dsd_opts* opts) {
+    return (dsd_opts_input_is_iq_replay(opts) || (opts && dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)))
+               ? 1
+               : 0;
 }
 
 /**

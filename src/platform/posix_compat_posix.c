@@ -18,6 +18,8 @@
 
 #if !DSD_PLATFORM_WIN_NATIVE
 
+#include <unistd.h>
+
 #if defined(__APPLE__) && defined(__MACH__)
 /*
  * Some Apple SDK feature-level combinations still hide mkdtemp from stdlib.h.
@@ -26,6 +28,19 @@
  */
 extern char* mkdtemp(char* tmpl);
 #endif
+
+void
+dsd_getopt_reset(void) {
+#if defined(__linux__)
+    optind = 0; /* glibc, musl and bionic start a new parse at 0 */
+#else
+    optind = 1;
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+    extern int optreset; /* not declared under a strict _POSIX_C_SOURCE on FreeBSD */
+    optreset = 1;
+#endif
+}
 
 int
 dsd_mkdir(const char* path, int mode) {

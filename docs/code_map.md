@@ -2384,6 +2384,10 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     (`test_fd_discard_keeps_a_debt_not_ready()`). A mark made on another input or attachment, and a descriptor that is not a
     pipe, FIFO or socket (`dsd_fd_is_stream()`: a regular file, a console), drop nothing.
     `PLATFORM_PCM_STREAM` drives real pipes, sockets and files.
+  - Command-line parsing: MSVC has no getopt(), so `posix_compat_win32.c` carries one. A new parse starts only through
+    `dsd_getopt_reset()` (`include/dsd-neo/platform/posix_compat.h`), which asks each C library its own way (optind = 0,
+    or optreset on the BSDs and macOS): optind = 1 is also where a parse stands while it reads the options clustered in
+    argv[1] ("-Ni"). `PLATFORM_GETOPT` covers clusters and a reset after a parse that stopped inside one.
   - Fast-math-proof value checks: `dsd_fp_opaque_f()`/`dsd_fp_opaque_d()` in
     `include/dsd-neo/platform/fp_opaque.h` hide a value's origin from the optimizer (a round trip through a volatile
     object, one store and one load) before an IEEE translation unit tests it for NaN or infinity, so Clang's link-time
@@ -5334,8 +5338,10 @@ suite runs under this compiler.
   with an `iqreplay` spec), from the input type and device string rather than `iq_replay_active`, which an input switch
   does not clear. The tunability predicates read the same way (issue #743): `dsd_opts_input_is_iq_stream()` is an RTL
   input with an `iqtcp` or `iqudp` spec (`dsd_opts_audio_in_dev_is_iqtcp_spec()` / `_iqudp_spec()`, both radio specs,
-  either one `dsd_opts_audio_in_dev_is_iq_stream_spec()`). A fixed live stream (issue #947) is a live radio input whose
-  one channel a device outside DSD-neo picks, today exactly the I/Q stream: `dsd_opts_audio_in_dev_fixed_stream_kind()`
+  either one `dsd_opts_audio_in_dev_is_iq_stream_spec()`), and `dsd_opts_input_is_if_audio()` an RTL input with an
+  `ifaudio` spec (`dsd_opts_audio_in_dev_is_if_audio_spec()`, a receiver's IF on a sound card). A fixed live stream
+  (issue #947) is a live radio input whose one channel a device outside DSD-neo picks: the I/Q stream
+  (`DSD_FIXED_STREAM_IQ`) or the IF audio input (`DSD_FIXED_STREAM_IF_AUDIO`), `dsd_opts_audio_in_dev_fixed_stream_kind()`
   (`dsd_fixed_stream_kind`), `dsd_opts_audio_in_dev_is_fixed_stream_spec()` and `dsd_opts_input_is_fixed_stream()` (an
   RTL input with such a spec), and for a config `dsd_user_config_fixed_stream_kind()`. Every rule about the input being
   a fixed, untunable channel asks these (the CLI, bootstrap and config refusals, live config apply, the rate policy's
@@ -5343,7 +5349,8 @@ suite runs under this compiler.
   frequency key and submenu name, Qt's extra-options refusal, the RadioReference verdict), and names the input through
   `dsd_fixed_stream_words_of()` / `dsd_opts_fixed_stream_words()`: one `dsd_fixed_stream_words` per kind holds every
   phrase those messages use ("an I/Q stream", "the channel the sending program streams", the whole `cannot_retune` and
-  `no_tuner` sentences, ...), so a new kind adds its predicate member and its words. What belongs to the I/Q stream
+  `no_tuner` sentences, ...; the IF audio input's point at the receiver: "an IF audio input", "the channel the receiver
+  is tuned to"), so a new kind adds its predicate member and its words. What belongs to the I/Q stream
   alone stays on its own predicates: the network endpoint and its state (`dsd_app_frontend_iq_stream_state()`, the
   source names and the terminal identity row), reconnects, the spec parse and rate checks (`cli_read_iq_stream_spec()`,
   `dsd_engine_setup_parse_iq_stream_input()`, `cfg_check_iq_stream_spec()`, `validate_composed_iq_stream()`), the rate
@@ -13007,8 +13014,14 @@ Key public headers:
     (`rtl_stream_get_request_rate_hz()`) restarts nothing, and a failed start restarts the previous chain, then takes
     the caller's start-failure path. `svc_replay_planned_rate_hz()` answers for a stream too, so the width checks and
     `cfg_radio_reopen()` (`CFG_REOPEN_AT_REPLAY_RATE`) hold widths to the rate it will run at; the RR import's dry
-    check is `rr_apply_check_fixed_stream()`, and its receiver verdict reads a stream as `DSD_APP_RR_INPUT_IQ_STREAM`,
-    which re-plans to TETRA's rate as a replay does. A config's gain restarts no stream. Tests: `APP_COMMAND_QUEUE`
+    check is `rr_apply_check_fixed_stream()`, and its receiver verdict reads a fixed live stream as
+    `DSD_APP_RR_INPUT_FIXED_STREAM`, whose `fixed_stream_kind` names it (`DSD_FIXED_STREAM_IQ` for a raw I/Q stream,
+    `DSD_FIXED_STREAM_IF_AUDIO` for a receiver's IF audio input, issue #947), which re-plans to TETRA's rate as a
+    replay does, except a running IF audio input, which keeps its start's rate: a DSP bandwidth, mode or config that
+    needs another is refused (`svc_if_audio_replan_refused()`; a config before any section applies,
+    `cfg_check_if_audio_replan()`; and in `svc_fixed_stream_replan_locked()`). The verdict refuses every RR import
+    while the input is an IF audio input, running or stopped.
+    A config's gain restarts no stream. Tests: `APP_COMMAND_QUEUE`
     (`test_stream_*`).
   - No tuner (issue #743 B2, B9): every tuner setter of a replay device, and of a raw I/Q stream's (frequency, sample
     rate, gain and nearest gain, PPM, direct sampling, offset tuning, tuner bandwidth, bias tee, rtl_tcp autotune,
@@ -13129,6 +13142,85 @@ Key public headers:
     (`tests/iq_stream_live_check.py`: the UDP notice once bound, a TETRA re-plan that reconnects, rigctl refused) and
     `DECODE_IQ_NET_TCP`, `_UDP` and `_ANALOG` (`tests/iq_net_decode_check.py`: committed fixtures sent at real time in
     each wire format, decode counts asserted; see `docs/testing.md`, "Raw I/Q over the network").
+
+- Receiver IF audio backend (issue #947): `RTL_BACKEND_IF_AUDIO` in `rtl_device.cpp`, `RADIO_SOURCE_IF_AUDIO` /
+  `kStreamSourceIfAudio` in `rtl_sdr_fm.cpp` (an `ifaudio` spec, `dsd_if_audio_spec_parse()` in `iq_net_spec.c`:
+  `ifaudio[:FREQ[:DEVICE]]`, the device everything after the second ':', at most `DSD_AUDIO_DEVICE_NAME_MAX` bytes),
+  the reader in `src/io/radio/rtl_if_audio.{h,cpp}` (private). A fixed, live source as the raw I/Q stream is
+  (`radio_source_is_fixed_stream()`, `rtl_device_source_is_fixed()`, `stream_is_fixed_stream_active()`: no tuner
+  calls, a tune FAILED, `--iq-capture` refused, the stream's ring and pipeline, `centered_iq = 1`); the backend name is
+  "if-audio". The CLI (`cli_read_if_audio_spec()`) and the open (`stream_open_prepare_if_audio_config()`) refuse it in a
+  build whose audio backend is AAudio or none (`dsd_if_audio_backend_refusal()`).
+  - Open: planned as a virtual cf32 capture at `DSD_IF_AUDIO_RATE_HZ` (48 kHz, the converter's output rate) with FREQ
+    as its centre, after `dsd_real_if_check()` of the options' IF at 48 kHz; the IF band (`dsd_real_if_usable_hz()`)
+    is published for the analog width checks as an IF replay's is (`stream_set_real_if_band(band, 1)`: the refusals
+    name "the receiver's IF"), and the auto squelch's floor is keyed by the IF settings too. `rtl_if_audio_create()`
+    builds the converter and starts the reader thread, which makes the first open (48 kHz 16-bit stereo, else one mono
+    open; `dsd_audio_params::exact_device`; a backend with no loss count fails it) and hands its result back before
+    the create returns: a device that does not open fails the start (exit 1 at startup). The reader then holds the
+    device until `rtl_if_audio_start()` (the backend reader's start) lets it write.
+  - Read loop, on the reader thread, which owns the device, the converter and the ingest: `dsd_audio_read_held()`
+    with recover 0 (never a blocking read), a 5 ms wait between empty polls that a stop ends (a condition variable);
+    the loss count (`dsd_audio_input_loss_count()`) after every poll, an empty one included. A read that fails, or a
+    count that moved, drops that read's frames, closes the device (dropping what it still holds) and reopens it at
+    once, then after `DSD_IQ_NET_BACKOFF_STEP_MS` more per attempt of the outage up to `DSD_IQ_NET_BACKOFF_MAX_MS` (an
+    open whose first read fails counts; the first audio accepted ends the outage), quietly. A handle's count starts at
+    0, so one already moved at the first poll is a loss too. One
+    log line when it went down and one when audio came back; the outage (unavailable, `REOPENING`,
+    `rtl_stream_input_level_reset()`, `No input`) is published before the handle's close, whose host call may block.
+    The one-channel notice is said at the start and once on the first audio after each outage, never per tentative
+    handle. A stall (no audio for 2 s) after audio latches one boundary, run before the first frame after it; a device
+    silent since the last boundary makes none.
+    Before the first sample of a reopened device: `rtl_iq_ingest_restart()` (partial block, resampler),
+    `dsd_real_if_reset()`, the level's collection, then `controller_net_iq_boundary()` with
+    `RTL_STREAM_GAP_REASON_NET_RECONNECT` (the same-carrier stream gap). Each read: int16 / 32768 into two float lanes
+    (a mono read in both), the level over at least a block's frames (`rtl_real_if_level()`, the IF recording's
+    measurement, `DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF`), the converter, then the ingest.
+  - Shared ingest: `rtl_iq_ingest` in `rtl_net_iq.{h,cpp}` is the raw I/Q stream's block writer and resampler,
+    unchanged, taken out so both readers run it: whole blocks of `dsd_iq_live_block_samples()`, drop-on-full with a gap
+    mark, the resampler's slices ending where a block does (`rtl_iq_ingest_push()`), `_restart()`, `_drop_partial()`.
+  - Stop: latched under the reader's lock and broadcast; `rtl_if_audio_stop()` joins, from `rtl_device_stop_async()`
+    as well (the stream's soft stop, before it frees the ring and the controller) as from `rtl_device_destroy()`. It
+    never waits on a read; it waits for an open or close in progress (a host call: PortAudio's run under its lock, a
+    PulseAudio open bounds only its waits for the server), and a device that opened as the stop landed is closed before
+    the thread ends (a stop seen between the stereo and the mono open skips the mono one). A stop that lands during a
+    poll drops that poll, and no boundary runs. The first open is between two checks of the latch: none starts once
+    the process is exiting, and one the exit lands in is closed and fails the create without a device failure.
+  - Stream availability (`rtl_device_has_stream()` → `rtl_if_audio_available()`): none while the device is down or
+    reopening, nor from a 2 s stall, until a block of what came after reached the ring, so a decoder waiting mid-frame
+    takes a queued command or a no-stream read.
+  - Published state for frontends: `rtl_stream_if_audio_state()` (`<dsd-neo/io/rtl_stream_c.h>`: opening, receiving,
+    no input after 2 s without audio, reopening, stopped) with the open device's channels, one value for both.
+  - Carrier identity: `carrier_source_key_fixed_stream()` keys it by its canonical spec (the device and FREQ);
+    `dsd_engine_setup_parse_if_audio_input()` makes it a radio input on FREQ before the startup's squelch checks, and
+    `note_iq_stream_started()` puts the receiver on FREQ, or 0. A switch away from it to any input (Pulse, a file, UDP,
+    TCP audio: every app-control switch goes through `svc_switch_input_request()`, `svc_tcp_connect_audio()` too)
+    stops and joins it first (an IF reader left behind a file or TCP input would still hold the card), once the
+    request passes the checks that need no device (`dsd_audio_switch_input_check()`); a new input that does not open
+    then leaves none (`DSD_AUDIO_INPUT_LOST`, one boundary), which the RTL-SDR row reopens; so does a radio row
+    (Airspy, RTL-SDR) whose destination does not start once it stopped the IF input (`ui_radio_row_start_locked()`,
+    no rollback). The reader starts the audio backend on the creating thread (`rtl_if_audio_ops::init`) and holds the
+    thread's audio state, a COM apartment on Windows, for its life (`dsd_thread_audio_enter()`). That row's way back from a
+    Pulse input is refused while rigctl is on, or for an analog monitor the IF band cannot carry
+    (`ui_rtl_row_fixed_stream_refused()`), before it closes the Pulse input first and opens it again when the IF input
+    does not start, a restored stream boundary with its PCM staging reset (`ui_restore_released_pulse()`). A config
+    applied while it runs, keeping it, that turns trunking or a scan on is refused (`cfg_check_fixed_stream_kept()`),
+    and a live config whose file input's `file_path` is an input spec is refused whole (`cfg_check_device_selectors()`).
+    The terminal's
+    receiver panel names it "IF audio: DEVICE" and "IF Audio Visual Aids". The
+    scan-quiet warning names it (`SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO`); RadioReference refuses every import over it
+    (`dsd_app_rr_receiver_verdict()`). The config
+    has no `[input]`
+    form for it in this build: the session saves the `[input]` it loaded (`dsd_opts_input_saves_loaded_input()`, as
+    an I/Q replay does), a config `file_path` naming `ifaudio` (or an I/Q stream or replay, in any case) is refused by
+    `--validate-config` and by the start before any input opens (`bootstrap_refuse_config_file_path_spec()`), and the
+    Switch source row names it "IF audio DEVICE".
+  - Tests: `IO_IF_AUDIO` (the reader against a double of the platform input, `rtl_if_audio_test_set_ops()`),
+    `DECODE_IF_AUDIO_LOSS` (`tests/io/test_if_audio_decode.cpp`: dsd-neo's own start over a double that plays IF
+    recordings, a loss mid-call), `RUNTIME_IF_AUDIO_LIVE` (opt-in, label `live-audio`: a pipe source on the running
+    sound server, `tests/if_audio_live_check.py`, a PulseAudio build), `ENGINE_RUN_SETUP`, `APP_COMMAND_QUEUE` (the
+    switches, the row, the re-plan refusals), `APP_CONTROL_RR_VERDICT`, `RUNTIME_CONFIG_USER` (the save, the file path), and the
+    CLI, spec, opts and trunk-scan cases.
 
 Notes:
 

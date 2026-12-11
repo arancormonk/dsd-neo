@@ -21,6 +21,7 @@
 #include <dsd-neo/crypto/dmr_keystream.h>
 #include <dsd-neo/crypto/ecdsa.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/io/iq_net_spec.h>
 #include <dsd-neo/io/iq_types.h>
 #include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/env.h>
@@ -3983,6 +3984,8 @@ test_bootstrap_inherited_trunk_scan_disables_for_positional_input(void) {
 }
 
 static int print_config_with_ini(const char* ini, const char* const* args, int nargs, char* out, size_t out_size);
+static int bootstrap_with_ini(const char* ini, const char* const* args, int nargs, int* exit_rc, char* err,
+                              size_t err_size, dsd_opts* opts, dsd_state* state);
 
 /* Issue #931 (gate r2): what follows an unconsumed "--" is an operand, a positional input, whatever it reads like: it
    turns the config's [trunk_scan] off ("-- --iq-replay" as "-- input.amb"). Without one the scan stays on. */
@@ -6225,7 +6228,8 @@ test_real_if_option_refusals(void) {
     char hz[] = "--if-hz";
     char hz_v[] = "12k";
     char* no_if[] = {a0, hz, hz_v, NULL};
-    rc |= expect_real_if_refusal(opts, state, no_if, "--if-hz describes a receiver's IF output");
+    rc |= expect_real_if_refusal(opts, state, no_if,
+                                 "describe a receiver's IF output: use them with --iq-replay-if or -i ifaudio");
     char flag[] = "--iq-replay-if";
     char* no_replay[] = {a0, flag, NULL};
     rc |= expect_real_if_refusal(opts, state, no_replay, "--iq-replay-if describes the recording --iq-replay plays");
@@ -6240,6 +6244,11 @@ test_real_if_option_refusals(void) {
     char chan[] = "--if-channel=centre";
     char* bad_chan[] = {a0, info, info_v, flag, chan, NULL};
     rc |= expect_real_if_refusal(opts, state, bad_chan, "--if-channel: 'centre' is not mix, left or right");
+    /* --iq-info reads a recording, never a live input: an --if-* option without --iq-replay-if is refused before it
+       prints anything, whatever the file (issue #947). */
+    char* info_no_if[] = {a0, info, info_v, hz, hz_v, NULL};
+    rc |= expect_real_if_refusal(opts, state, info_no_if,
+                                 "--if-hz describes a receiver's IF output: use it with --iq-replay-if");
     char bad_hz_v[] = "twelve";
     char* bad_hz[] = {a0, info, info_v, flag, hz, bad_hz_v, NULL};
     rc |= expect_real_if_refusal(opts, state, bad_hz, "--if-hz: 'twelve' is not a frequency");
@@ -13993,6 +14002,225 @@ test_iq_stream_spec_on_the_command_line(void) {
     return rc;
 }
 
+/* A 48 kHz two-channel 16-bit WAV of silence, an I/Q recording a replay opens, at a fresh temporary path. */
+static int
+write_temp_iq_wav(char* out_path, size_t out_size) {
+    int fd = dsd_test_mkstemp(out_path, out_size, "dsdneo_iq_cli");
+    if (fd < 0) {
+        return -1;
+    }
+    static const uint8_t header[44] = {'R', 'I', 'F', 'F', 36 + 192, 0, 0,   0,   'W', 'A',  'V',  'E', 'f', 'm', 't',
+                                       ' ', 16,  0,   0,   0,        1, 0,   2,   0,   0x80, 0xBB, 0,   0,   0,   0xEE,
+                                       2,   0,   4,   0,   16,       0, 'd', 'a', 't', 'a',  192,  0,   0,   0};
+    uint8_t zeros[192];
+    DSD_MEMSET(zeros, 0, sizeof zeros);
+    const int ok = (size_t)dsd_write(fd, header, sizeof header) == sizeof header
+                   && (size_t)dsd_write(fd, zeros, sizeof zeros) == sizeof zeros;
+    if (dsd_close(fd) != 0 || !ok) {
+        (void)remove(out_path);
+        return -1;
+    }
+    return 0;
+}
+
+/* Issue #947: --if-* with no IF to describe is refused before any short option runs, so an output a short option opens
+   is never touched: an existing -6 recording keeps its bytes, whichever side of it the option stands, and so does one
+   whose -i (the last one) names a file. -i ifaudio after the option, attached or in any case, satisfies it. */
+static int
+test_if_settings_refused_before_outputs(void) {
+    static const char k_kept[] = "RIFF an existing recording the refusal must not truncate";
+    char wav[1024];
+    char replay_path[1024];
+    if (test_create_temp_ini_with_contents(k_kept, wav, sizeof wav) != 0
+        || write_temp_iq_wav(replay_path, sizeof replay_path) != 0) {
+        return 1;
+    }
+    const char* const before[] = {"--if-channel", "left", "-6", wav};
+    const char* const after[] = {"-6", wav, "--if-hz", "11000"};
+    const char* const file_last[] = {"--if-channel", "left", "-iifaudio", "-6", wav, "-icapture.wav"};
+    /* A replay (a valid I/Q recording) runs in place of any -i: an -i ifaudio beside it is no IF to describe. */
+    const char* const replay[] = {"-iifaudio", "--if-channel", "left", "--iq-replay", replay_path, "-6", wav};
+    const char* const* const cases[] = {before, after, file_last, replay};
+    const int counts[] = {4, 4, 6, 7};
+#ifdef USE_RADIO
+    const size_t case_count = 4U;
+#else
+    const size_t case_count = 3U; /* no replay in this build: --iq-replay is refused for that */
+#endif
+    int rc = 0;
+    for (size_t c = 0; c < case_count; c++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            rc = 1;
+            break;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        static char err[4096];
+        const int boot = bootstrap_with_ini("", cases[c], counts[c], &exit_rc, err, sizeof err, opts, state);
+        char back[256];
+        back[0] = '\0';
+        const int read_rc = read_file_to_buffer(wav, back, sizeof back);
+        if (boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || read_rc != 0 || strcmp(back, k_kept) != 0
+            || (strstr(err, "use them with --iq-replay-if or -i ifaudio") == NULL
+                && strstr(err, "describes a receiver's IF output") == NULL)) {
+            DSD_FPRINTF(stderr, "FAIL: --if-* without an IF, case %zu: boot=%d exit=%d, file \"%s\"\n%.300s\n", c, boot,
+                        exit_rc, back, err);
+            rc = 1;
+        }
+        close_parse_outputs(opts);
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    (void)remove(wav);
+    (void)remove(replay_path);
+#ifdef USE_RADIO
+    if (dsd_if_audio_backend_refusal(dsd_audio_backend_name()) == NULL) {
+        static const cli_stream_row rows[] = {
+            {{"--if-channel", "left", "-iIFAUDIO", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio"},
+            {{"--if-hz", "11000", "-Ni", "ifaudio", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio"},
+        };
+        for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            rc |= run_cli_stream_row(&rows[i]);
+        }
+    }
+#endif
+    return rc;
+}
+
+/* Issue #947: -i ifaudio[:FREQ[:DEVICE]] is read while the command line is parsed, its scheme in any case, attached
+   to -i too, and kept in its canonical form; a FREQ it refuses fails the parse with exit 1 naming the field. A device
+   name keeps its colons. A build without radio support, or whose audio backend cannot open a sound card input exactly
+   (AAudio, none), refuses the input. */
+static int
+test_if_audio_spec_on_the_command_line(void) {
+#ifdef USE_RADIO
+    const char* backend_refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (backend_refusal) {
+        const cli_stream_row refused = {{"-i", "ifaudio", NULL}, DSD_PARSE_ERROR, "-i ifaudio: this build", NULL};
+        return run_cli_stream_row(&refused);
+    }
+    static const cli_stream_row rows[] = {
+        {{"-i", "ifaudio", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio"},
+        {{"-i", "IFAUDIO", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio"},
+        {{"-iIfAudio:851.0125M", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio:851012500"},
+        {{"-i", "ifaudio:0:", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio"},
+        {{"-i", "ifaudio::Receiver: USB Audio CODEC", NULL},
+         DSD_PARSE_CONTINUE,
+         NULL,
+         "ifaudio::Receiver: USB Audio CODEC"},
+        {{"-i", "ifaudio:462.5625M:alsa_input.usb-0:1", NULL},
+         DSD_PARSE_CONTINUE,
+         NULL,
+         "ifaudio:462562500:alsa_input.usb-0:1"},
+        {{"-i", "ifaudio:851x", NULL},
+         DSD_PARSE_ERROR,
+         "-i: ifaudio: FREQ '851x' is not a frequency (Hz, or a number with k, M or G) (expected "
+         "ifaudio[:FREQ[:DEVICE]])",
+         NULL},
+        {{"-i", "ifaudio:5G:Receiver", NULL}, DSD_PARSE_ERROR, "FREQ '5G' is above 4294.967295 MHz", NULL},
+        /* A file whose name only starts so stays a file. */
+        {{"-i", "./ifaudio", NULL}, DSD_PARSE_CONTINUE, NULL, "./ifaudio"},
+        {{"-i", "ifaudio.wav", NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio.wav"},
+    };
+#else
+    static const cli_stream_row rows[] = {
+        {{"-i", "ifaudio", NULL}, DSD_PARSE_ERROR, "-i ifaudio: requires a build with radio pipeline support", NULL},
+        {{"-i", "ifaudio:851x", NULL}, DSD_PARSE_ERROR, "FREQ '851x' is not a frequency", NULL},
+    };
+#endif
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        rc |= run_cli_stream_row(&rows[i]);
+    }
+    return rc;
+}
+
+#ifdef USE_RADIO
+/* Issue #947 (D5): an IF audio input decodes the one channel its receiver is tuned to: the tuning, trunking and
+   scanning options are refused with exit 1 naming the flag and pointing at the receiver, on either side of -i; its
+   tuner options as controls the receiver has; --iq-capture for a WAV of the receiver's IF instead. The IF settings
+   take -i ifaudio in place of --iq-replay-if, before or after it, and stay refused without either. */
+static int
+test_if_audio_refuses_tuning_options(void) {
+    if (dsd_if_audio_backend_refusal(dsd_audio_backend_name())) {
+        return 0;
+    }
+    static const char k_if[] = "ifaudio:851.375M:Receiver";
+    static const cli_stream_row rows[] = {
+        {{"-i", k_if, "-T", NULL},
+         DSD_PARSE_ERROR,
+         "-T: an IF audio input cannot retune; it decodes only the channel the receiver is tuned to.\n",
+         NULL},
+        {{"-Y", "-i", k_if, NULL}, DSD_PARSE_ERROR, "-Y: an IF audio input cannot retune", NULL},
+        {{"-i", k_if, "--trunk-scan", "targets.csv", NULL}, DSD_PARSE_ERROR, "--trunk-scan: an IF audio input", NULL},
+        {{"-U", "4532", "-i", k_if, NULL}, DSD_PARSE_ERROR, "-U: an IF audio input cannot retune", NULL},
+        {{"-i", k_if, "--rtl-udp-control", "6020", NULL},
+         DSD_PARSE_ERROR,
+         "--rtl-udp-control: an IF audio input",
+         NULL},
+        {{"-i", k_if, "--auto-ppm", NULL},
+         DSD_PARSE_ERROR,
+         "--auto-ppm: an IF audio input has no tuner controls; adjust the receiver itself.\n",
+         NULL},
+        {{"-i", k_if, "--rtltcp-autotune", NULL}, DSD_PARSE_ERROR, "--rtltcp-autotune: an IF audio input has no", NULL},
+        {{"-i", k_if, "--iq-capture", "if.iq", NULL},
+         DSD_PARSE_ERROR,
+         "--iq-capture: an IF audio input cannot be recorded here; record the receiver's IF output as a WAV instead "
+         "(it "
+         "plays back with --iq-replay FILE --iq-replay-if).\n",
+         NULL},
+        {{"--if-hz", "11.5k", "-i", k_if, NULL}, DSD_PARSE_CONTINUE, NULL, "ifaudio:851375000:Receiver"},
+        {{"-i", k_if, "--if-spectrum", "inverted", "--if-channel", "right"}, DSD_PARSE_CONTINUE, NULL, NULL},
+        {{"-i", "rtl:0:851.375M", "--if-channel", "right", NULL},
+         DSD_PARSE_ERROR,
+         "describe a receiver's IF output: use them with --iq-replay-if or -i ifaudio",
+         NULL},
+    };
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        rc |= run_cli_stream_row(&rows[i]);
+    }
+    /* The settings reach the options. */
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    initOpts(opts);
+    initState(state);
+    char a0[] = "dsd-neo";
+    char a1[] = "--if-hz=11500";
+    char a2[] = "--if-spectrum=inverted";
+    char a3[] = "--if-channel=left";
+    char a4[] = "-i";
+    char a5[] = "ifaudio";
+    char* argv[] = {a0, a1, a2, a3, a4, a5, NULL};
+    int argc_effective = 0;
+    int exit_rc = 0;
+    char err[4096];
+    const int parsed = parse_args_capture_stderr(6, argv, opts, state, &argc_effective, &exit_rc, err, sizeof err);
+    if (parsed != DSD_PARSE_CONTINUE || opts->real_if.if_hz != 11500U || opts->real_if.inverted != 1U
+        || opts->real_if.lane != DSD_REAL_IF_SETTINGS_LANE_LEFT || opts->iq_replay_real_if != 0) {
+        DSD_FPRINTF(stderr, "FAIL: the IF settings beside -i ifaudio: rc=%d if_hz=%u inverted=%u lane=%u\n%s\n", parsed,
+                    (unsigned)opts->real_if.if_hz, (unsigned)opts->real_if.inverted, (unsigned)opts->real_if.lane, err);
+        rc = 1;
+    }
+    close_parse_outputs(opts);
+    freeState(state);
+    free(opts);
+    free(state);
+    return rc;
+}
+#endif
+
 #ifdef USE_RADIO
 /* Issue #743 (D8, D5): an I/Q stream decodes the one channel its sending program streams, so the command line's tuning,
    trunking and scanning options are refused with exit 1 naming the flag, whichever side of -i they are written on; its
@@ -14822,6 +15050,7 @@ test_bootstrap_refuses_config_tuning_on_iq_stream(void) {
                                    "iq_format = \"cs16\"\n";
     static const char* const k_alone[] = {"{ini}"};
     static const char* const k_cli_stream[] = {"--config", "{ini}", "-i", "iqudp:127.0.0.1:7356:240k:cs16"};
+    static const char* const k_cli_if[] = {"--config", "{ini}", "-i", "ifaudio::Receiver"};
 
     static const char k_rtl[] = "[input]\n"
                                 "source = \"rtl\"\n"
@@ -14845,10 +15074,19 @@ test_bootstrap_refuses_config_tuning_on_iq_stream(void) {
         /* A config of an RTL-SDR with trunking on: refused with a stream on the command line, started without one. */
         {"[trunking]\nenabled = true\n", k_cli_stream, 4, "[trunking] enabled", k_rtl},
         {"[trunking]\nenabled = true\n", k_alone, 1, NULL, k_rtl},
+        /* An IF audio input on the command line beside a config's trunking (issue #947): its own words. */
+        {"[trunking]\nenabled = true\n", k_cli_if, 4, "[trunking] enabled", k_rtl},
+        {"[trunk_scan]\nenabled = true\ntargets_csv = \"targets.csv\"\n", k_cli_if, 4, "[trunk_scan] enabled", k_rtl},
     };
 
+    /* A build whose audio backend cannot open a sound card refuses -i ifaudio as it is read, before any config is
+       looked at (test_if_audio_spec_on_the_command_line() covers that): its cases do not apply there. */
+    const int if_audio_opens = dsd_if_audio_backend_refusal(dsd_audio_backend_name()) == NULL;
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        if (cases[i].args == k_cli_if && !if_audio_opens) {
+            continue;
+        }
         dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
         dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
         if (!opts || !state) {
@@ -14866,7 +15104,10 @@ test_bootstrap_refuses_config_tuning_on_iq_stream(void) {
         int fail = 0;
         if (cases[i].want_key != NULL) {
             char want[160];
-            DSD_SNPRINTF(want, sizeof want, "%s: an I/Q stream cannot retune", cases[i].want_key);
+            DSD_SNPRINTF(want, sizeof want, "%s: %s cannot retune; it decodes only %s.", cases[i].want_key,
+                         cases[i].args == k_cli_if ? "an IF audio input" : "an I/Q stream",
+                         cases[i].args == k_cli_if ? "the channel the receiver is tuned to"
+                                                   : "the channel the sending program streams");
             fail =
                 boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, want) == NULL
                 || strstr(err,
@@ -15134,6 +15375,70 @@ test_bootstrap_refuses_config_iq_stream_without_spec(void) {
         if (fail) {
             DSD_FPRINTF(stderr, "FAIL: stream config without a spec, case %zu: boot=%d exit=%d stderr:\n%s\n", i, boot,
                         exit_rc, err);
+            rc = 1;
+        }
+        freeState(state);
+        free(opts);
+        free(state);
+    }
+    return rc;
+}
+
+/* Issue #947: a config whose file input's file_path is an input spec (the IF audio input, an I/Q stream or an I/Q
+   replay, its scheme in any case) is refused at a normal start with exit 1, root and profile alike, before anything
+   opens. A -i on the command line runs instead; ./ifaudio is a file. */
+static int
+test_bootstrap_refuses_config_file_path_input_spec(void) {
+    static const char* const k_alone[] = {"{ini}"};
+    static const char* const k_profile[] = {"--config", "{ini}", "--profile", "p"};
+    static const char* const k_cli_input[] = {"--config", "{ini}", "-i", "udp:127.0.0.1:17356"};
+
+    static const struct {
+        const char* ini;
+        const char* const* args;
+        int nargs;
+        const char* want; /* NULL: the start goes on */
+    } cases[] = {
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", k_alone, 1,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IFAUDIO::Receiver\"\n", k_alone, 1,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IfAudio\"\n", k_alone, 1, "file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"IQTCP:127.0.0.1:1:48000:cu8\"\n", k_alone, 1,
+         "file_path is an I/Q stream (iqtcp:...)"},
+        {"[input]\nsource = \"file\"\nfile_path = \"iqudp:0.0.0.0:7356:48000:cu8\"\n", k_alone, 1,
+         "file_path is an I/Q stream (iqudp:...)"},
+        {"[input]\nsource = \"file\"\nfile_path = \"iqreplay:/x.iq.json\"\n", k_alone, 1, "file_path is an I/Q replay"},
+        {"[profile.p]\ninput.source = \"file\"\ninput.file_path = \"Ifaudio:851M:Receiver\"\n", k_profile, 4,
+         "Invalid file input: [input] file_path is an IF audio input"},
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", k_cli_input, 4, NULL},
+        {"[input]\nsource = \"file\"\nfile_path = \"./ifaudio\"\n", k_alone, 1, NULL},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        if (!opts || !state) {
+            free(opts);
+            free(state);
+            return 1;
+        }
+        initOpts(opts);
+        initState(state);
+        int exit_rc = -1;
+        char err[4096];
+        const int boot =
+            bootstrap_with_ini(cases[i].ini, cases[i].args, cases[i].nargs, &exit_rc, err, sizeof err, opts, state);
+        int fail = 0;
+        if (cases[i].want != NULL) {
+            fail = boot != DSD_BOOTSTRAP_ERROR || exit_rc != 1 || strstr(err, cases[i].want) == NULL;
+        } else {
+            fail = boot != DSD_BOOTSTRAP_CONTINUE || exit_rc != 0;
+        }
+        if (fail) {
+            DSD_FPRINTF(stderr, "FAIL: file_path input spec at startup, case %zu: boot=%d exit=%d stderr:\n%s\n", i,
+                        boot, exit_rc, err);
             rc = 1;
         }
         freeState(state);
@@ -16090,12 +16395,16 @@ main(void) {
     rc |= test_nfm_bandwidth_quiet_on_iq_replay();
     rc |= test_bootstrap_replay_saves_the_loaded_input();
     rc |= test_iq_stream_refuses_tuning_options();
+    rc |= test_if_audio_refuses_tuning_options();
     rc |= test_bootstrap_refuses_config_tuning_on_iq_stream();
     rc |= test_fixed_stream_refusals_keep_the_iq_stream_wording();
     rc |= test_fixed_stream_timing_ignores_the_file_rate();
 #endif
     rc |= test_bootstrap_refuses_config_iq_stream_without_spec();
+    rc |= test_bootstrap_refuses_config_file_path_input_spec();
     rc |= test_iq_stream_spec_on_the_command_line();
+    rc |= test_if_audio_spec_on_the_command_line();
+    rc |= test_if_settings_refused_before_outputs();
     rc |= test_bootstrap_analog_config_and_cli_override();
     rc |= test_input_source_tcp_ipv4_roundtrip();
     rc |= test_trunk_scan_long_options_parse();

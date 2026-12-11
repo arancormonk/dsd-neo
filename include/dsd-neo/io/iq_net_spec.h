@@ -5,7 +5,8 @@
 
 /**
  * @file
- * @brief The raw I/Q network input's spec (`iqtcp:` / `iqudp:`) and its wire-format names.
+ * @brief The raw I/Q network input's spec (`iqtcp:` / `iqudp:`) and its wire-format names, and the spec of the other
+ * fixed live stream, a receiver's IF audio input (`ifaudio:`).
  *
  * The socket-free part of the network I/Q input (<dsd-neo/io/iq_net.h>): the spec parser, its canonical text and the
  * wire formats' names and sizes. It is in every build, radio support or not, so the command line, the config and the
@@ -16,6 +17,7 @@
 #ifndef DSD_NEO_INCLUDE_DSD_NEO_IO_IQ_NET_SPEC_H_
 #define DSD_NEO_INCLUDE_DSD_NEO_IO_IQ_NET_SPEC_H_
 
+#include <dsd-neo/platform/audio.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -120,6 +122,50 @@ dsd_iq_net_format dsd_iq_net_format_from_name(const char* name);
 
 /** Bytes in one complex sample of @p format (2, 4 or 8), or 0 for one that is not a wire format. */
 size_t dsd_iq_net_format_sample_bytes(dsd_iq_net_format format);
+
+/* ---- A receiver's IF audio input (`ifaudio:`, issue #947) ------------------------------------------------------ */
+
+/** The rate an IF audio input reads its sound card at, which sets its chain's rate plan: the codec's highest, which
+ *  gives a 12 kHz IF the most room. */
+#define DSD_IF_AUDIO_RATE_HZ       48000U
+/** Room dsd_if_audio_spec_format() needs for any spec, terminator included. */
+#define DSD_IF_AUDIO_SPEC_TEXT_MAX (sizeof "ifaudio:4294967295:" + DSD_AUDIO_DEVICE_NAME_MAX)
+
+/** A parsed `ifaudio[:FREQ[:DEVICE]]` spec: the other fixed live stream, a receiver's real IF on a sound card input. */
+typedef struct dsd_if_audio_spec {
+    uint32_t freq_hz;                           /**< the receiver's tuned frequency; 0 = unknown (FREQ omitted) */
+    char device[DSD_AUDIO_DEVICE_NAME_MAX + 1]; /**< the input device by its whole name; "" = the system default */
+} dsd_if_audio_spec;
+
+/**
+ * @brief Parse `ifaudio`, `ifaudio:FREQ` or `ifaudio:FREQ:DEVICE` (the scheme in lower case, as -i leaves it).
+ *
+ * FREQ reads as an I/Q stream's FREQ does (Hz with an optional k, M or G suffix, rounded half up to a whole Hz, within
+ * uint32); an empty FREQ, or 0, is unknown. DEVICE is everything after the second ':', colons included, so a device name
+ * that holds ':' is read whole; empty is the system default input. A DEVICE longer than DSD_AUDIO_DEVICE_NAME_MAX bytes
+ * is refused, never cut.
+ *
+ * @return 0 with @p out written, or -1 with a one-line reason in @p err (may be NULL).
+ */
+int dsd_if_audio_spec_parse(const char* text, dsd_if_audio_spec* out, char* err, size_t err_size);
+
+/**
+ * @brief Write @p spec as its canonical text: `ifaudio`, `ifaudio:FREQ`, `ifaudio::DEVICE` or `ifaudio:FREQ:DEVICE`,
+ *        FREQ in plain Hz.
+ *
+ * @return The text's length, or -1 when @p out is too small (DSD_IF_AUDIO_SPEC_TEXT_MAX always fits) or the device
+ *         name is not terminated within its field.
+ */
+int dsd_if_audio_spec_format(const dsd_if_audio_spec* spec, char* out, size_t out_size);
+
+/**
+ * @brief Why a build whose audio backend is @p backend (dsd_audio_backend_name()) cannot run the IF audio input, or
+ *        NULL when it can (PulseAudio, PortAudio).
+ *
+ * AAudio follows the route Android picks and ignores a device name, and the null backend would read paced silence
+ * forever: neither can open a sound card input exactly, which the input needs (dsd_audio_params::exact_device).
+ */
+const char* dsd_if_audio_backend_refusal(const char* backend);
 
 #ifdef __cplusplus
 }

@@ -634,6 +634,35 @@ test_udp_eof_uses_socket_defaults_and_default_pulse_output(void) {
     return rc;
 }
 
+/* Issue #947: a file path that names an input a file input cannot start (the IF audio input, an I/Q stream or replay,
+   its scheme in any case) is asked for again, as the start would open that input instead; ./ifaudio is a file. */
+static int
+test_file_input_refuses_an_input_spec(void) {
+    int rc = 0;
+    dsd_opts* opts = (dsd_opts*)calloc(1U, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof *state);
+    if (opts == NULL || state == NULL) {
+        free(opts);
+        free(state);
+        return 1;
+    }
+    const char* input = "4\n"
+                        "IFAUDIO\n"
+                        "iqtcp:127.0.0.1:1:48000:cu8\n"
+                        "./ifaudio\n"
+                        "\n"
+                        "14\n"
+                        "n\n"
+                        "n\n"
+                        "n\n";
+    reset_harness();
+    rc |= with_stdin_text(input, dsd_bootstrap_interactive, opts, state);
+    rc |= expect_str("file-input-spec-asked-again", opts->audio_in_dev, "./ifaudio");
+    free(opts);
+    free(state);
+    return rc;
+}
+
 static int
 test_file_input_applies_clamped_low_sample_rate(void) {
     int rc = 0;
@@ -847,6 +876,7 @@ main(void) {
     rc |= test_am_entry_needs_a_dsp_bandwidth_that_fits();
     rc |= test_udp_eof_uses_socket_defaults_and_default_pulse_output();
     rc |= test_file_input_applies_clamped_low_sample_rate();
+    rc |= test_file_input_refuses_an_input_spec();
     rc |= test_empty_file_path_falls_back_to_pulse_devices();
     rc |= test_rtl_input_formats_clamped_radio_options();
     rc |= test_invalid_prompt_values_use_documented_defaults();

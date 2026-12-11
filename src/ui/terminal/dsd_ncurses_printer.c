@@ -665,7 +665,8 @@ ui_row_iq_stream_identity(ui_row* row, const dsd_opts* opts) {
 }
 
 /* A radio input named on a row of its own, ahead of its readings (issue #669; #743 B5): an Airspy's serial and rate,
-   an rtl_tcp server, an I/Q replay's file, an I/Q stream and an RTL-SDR chosen by USB serial, whose names leave the
+   an rtl_tcp server, an I/Q replay's file, an I/Q stream, a receiver's IF audio input (issue #947) and an RTL-SDR
+   chosen by USB serial, whose names leave the
    readings no room at 80 columns.
    Returns 1 when it drew one: the readings row then starts with its own border. */
 static int
@@ -678,6 +679,17 @@ ui_render_radio_identity_row(const dsd_opts* opts) {
         ui_row_field(&row, " %u samples/s;", opts->airspy_info.sample_rate);
     } else if (dsd_opts_audio_in_dev_is_iq_stream_spec(dev)) {
         ui_row_iq_stream_identity(&row, opts);
+    } else if (dsd_opts_audio_in_dev_is_if_audio_spec(dev)) {
+        /* A receiver's IF on a sound card (issue #947): the device, as the Input menu names it ("IF audio Receiver",
+           "IF audio default input"). */
+        static const char k_if_audio[] = "IF audio ";
+        char name[DSD_APP_RADIO_SOURCE_NAME_MAX];
+        dsd_app_radio_source_name(opts, dev, name, sizeof name);
+        if (strncmp(name, k_if_audio, sizeof k_if_audio - 1U) == 0) {
+            ui_row_field(&row, "| IF audio: %s;", name + sizeof k_if_audio - 1U);
+        } else {
+            ui_row_field(&row, "| IF audio;");
+        }
     } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(dev)) {
         /* The capture's file name, as the Input menu names it ("I/Q replay capture.iq.json"). */
         static const char k_replay[] = "I/Q replay ";
@@ -1712,6 +1724,8 @@ ui_render_rtl_visual_aids(dsd_opts* opts, dsd_state* state) {
             title = "SoapySDR Visual Aids";
         } else if (dsd_opts_audio_in_dev_is_iq_stream_spec(opts->audio_in_dev)) {
             title = "I/Q Stream Visual Aids"; /* issue #743: named for the input, as the source row is */
+        } else if (dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) {
+            title = "IF Audio Visual Aids"; /* issue #947 */
         } else if (dsd_opts_audio_in_dev_is_iqreplay_spec(opts->audio_in_dev)) {
             title = "I/Q Replay Visual Aids";
         }

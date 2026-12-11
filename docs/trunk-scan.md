@@ -907,6 +907,12 @@ rotating across unrelated scan targets.
 An I/Q stream (`-i iqtcp:` or `-i iqudp:`) carries the one channel another program picks, and DSD-neo cannot retune it.
 Run trunk scan on a radio DSD-neo tunes. The command line refuses `--trunk-scan` beside a stream before this check.
 
+`--trunk-scan cannot use an IF audio input: it decodes only the channel the receiver is tuned to`
+
+An IF audio input (`-i ifaudio`, a receiver's IF on a sound card) carries the one channel the receiver is tuned to, which
+DSD-neo cannot tune. The command line refuses `--trunk-scan` beside it before this check, and silent channel skip says
+`... channels on an IF audio input; it needs a radio input DSD-neo tunes.`
+
 ## Analog NFM and AM targets
 
 An `nfm-conventional` target parks on one analog narrowband FM channel and plays it through the analog FM monitor (the
@@ -1388,7 +1394,7 @@ brackets below), and the log says how to fix it; see
   1.6, 1.8, 1.92, 2.048 and 2.4 Msps, and an Airspy's 2.5, 3, 6 and 10 MS/s, exactly. An RTL-SDR or rtl_tcp stream
   runs 1.024, 1.152 or 1.536 Msps at every DSP bandwidth; a SoapySDR device picks its own rate and gets no check at
   any other. An Airspy HF+ through SoapySDR runs its own rates below 1 MS/s and gets no check.
-- Audio inputs (rigctl with TCP, UDP or Pulse audio, files), I/Q replay, an I/Q stream (`-i iqtcp:`, `-i iqudp:`,
+- Audio inputs (rigctl with TCP, UDP or Pulse audio, files), I/Q replay, an IF audio input (`-i ifaudio`), an I/Q stream (`-i iqtcp:`, `-i iqudp:`,
   which no scan starts on), and builds without radio support (`input`).
 - An analog width the calibration did not cover (`width`). Checked NFM widths are 8, 10, 11.25, 12, 12.5, 15, 16, 20
   and 25 kHz; checked AM widths are 5, 6, 8, 8.333 (8333 Hz), 10, 15 and 20 kHz, exactly. Any other width gets no

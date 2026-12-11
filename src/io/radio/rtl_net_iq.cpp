@@ -8,7 +8,8 @@
  * @brief The raw I/Q network input's ingest (issue #743): level, resampling, whole blocks into the input ring.
  *
  * Everything here but create, start, stop and destroy runs on the socket reader's thread (its callbacks), so the
- * block being filled, the resampler and the level scratch need no lock. The reader never waits on the ring: a block
+ * block being filled, the resampler and the level scratch need no lock. The block writer and its resampler
+ * (rtl_iq_ingest) are shared with the receiver IF audio input (rtl_if_audio.cpp), whose reader thread runs them alike. The reader never waits on the ring: a block
  * the ring cannot take whole is dropped whole and leaves a gap mark, as a SoapySDR or Airspy device drops what a full
  * ring cannot take, so the queued samples and the decoder's generation stay as they are. The demod starts its filters
  * over at the gap mark, so a resampler starts over there too, with the input after the dropped block (its calls end
@@ -42,17 +43,9 @@ static const size_t kNetIqResampleSliceSamples = 4096U;
 
 struct rtl_net_iq {
     dsd_iq_net_reader* reader = nullptr;
-    struct input_ring_state* ring = nullptr;
     dsd_iq_net_format format = DSD_IQ_NET_FORMAT_NONE;
-    uint32_t dsp_input_rate_hz = 0U;
-    /* The block: chunk_pairs complex samples at the DSP input rate, filled to fill. */
-    uint32_t chunk_pairs = 0U;
-    float* chunk = nullptr;
-    size_t fill = 0U;
-    /* Made at create when the stream's rate is not the DSP input rate; NULL otherwise. */
-    dsd_iq_resampler* resampler = nullptr;
-    float* resampled = nullptr;
-    size_t resampled_cap = 0U;
+    /* The block writer and resampler the stream shares with the IF audio input (rtl_iq_ingest). */
+    rtl_iq_ingest ingest;
     /* The input level's integer view of what it measures (cu8 bytes, or cs8/cs16 as 16-bit samples), and the samples
        of short reads it collects until they span a block (level_fill complex samples). */
     uint8_t* level_u8 = nullptr;
@@ -61,16 +54,10 @@ struct rtl_net_iq {
     size_t level_fill = 0U;
     rtl_net_iq_boundary_fn on_boundary = nullptr;
     void* boundary_ctx = nullptr;
-    std::atomic<uint64_t> blocks_written{0U};
-    std::atomic<uint64_t> blocks_dropped{0U};
     std::atomic<uint64_t> boundaries{0U};
     std::atomic<uint64_t> known_losses{0U};
-    std::atomic<uint64_t> input_restarts{0U};
-    std::atomic<uint64_t> resampler_clears{0U};
-    std::atomic<uint64_t> drop_clears{0U};
     /* Samples whose callback has returned, every count above it written first (a test waits for it, issue #899). */
     std::atomic<uint64_t> samples_ingested{0U};
-    std::atomic<uint64_t> resampler_errors{0U};
 };
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -129,7 +116,7 @@ net_iq_measure_level(struct rtl_net_iq* n, const float* iq, size_t pairs) {
  * read as clipping. A read of a block or more is measured as it came. */
 static void
 net_iq_publish_level(struct rtl_net_iq* n, const float* iq, size_t pairs) {
-    const size_t span = n->chunk_pairs;
+    const size_t span = n->ingest.chunk_pairs;
     while (pairs > 0U) {
         if (n->level_fill == 0U && pairs >= span) {
             net_iq_measure_level(n, iq, pairs);
@@ -149,9 +136,9 @@ net_iq_publish_level(struct rtl_net_iq* n, const float* iq, size_t pairs) {
 
 /* Write the full block to the input ring, or drop it whole when the ring cannot take it: 1 when it was dropped. */
 static int
-net_iq_write_block(struct rtl_net_iq* n) {
-    struct input_ring_state* ring = n->ring;
-    const size_t need = (size_t)n->chunk_pairs * 2U;
+iq_ingest_write_block(rtl_iq_ingest* g) {
+    struct input_ring_state* ring = g->ring;
+    const size_t need = (size_t)g->chunk_pairs * 2U;
     const uint64_t discard_generation = input_ring_discard_generation(ring);
     float* p1 = nullptr;
     float* p2 = nullptr;
@@ -161,13 +148,15 @@ net_iq_write_block(struct rtl_net_iq* n) {
         /* Drop-on-full: the samples queued stay, and the block after this one does not follow them. */
         ring->producer_drops.fetch_add((uint64_t)need);
         input_ring_note_gap(ring);
-        n->blocks_dropped.fetch_add(1U, std::memory_order_relaxed);
-        dsd_iq_net_reader_note_drop(n->reader);
+        g->blocks_dropped.fetch_add(1U, std::memory_order_relaxed);
+        if (g->on_dropped) {
+            g->on_dropped(g->note_ctx);
+        }
         return 1;
     }
-    DSD_MEMCPY(p1, n->chunk, n1 * sizeof(float));
+    DSD_MEMCPY(p1, g->chunk, n1 * sizeof(float));
     if (n2 > 0U) {
-        DSD_MEMCPY(p2, n->chunk + n1, n2 * sizeof(float));
+        DSD_MEMCPY(p2, g->chunk + n1, n2 * sizeof(float));
     }
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
     const rtl_net_iq_test_commit_fn before_commit = g_test_before_commit.load(std::memory_order_acquire);
@@ -182,32 +171,34 @@ net_iq_write_block(struct rtl_net_iq* n) {
         ring->producer_drops.fetch_add((uint64_t)need);
         return 0;
     }
-    n->blocks_written.fetch_add(1U, std::memory_order_relaxed);
-    dsd_iq_net_reader_note_written(n->reader);
+    g->blocks_written.fetch_add(1U, std::memory_order_relaxed);
+    if (g->on_written) {
+        g->on_written(g->note_ctx);
+    }
     return 0;
 }
 
 /* Add @p pairs samples at the DSP input rate to the block, writing each block as it fills. Returns 1 when a block was
  * dropped behind a resampler, which then starts over, so that its next output is the first after the gap mark; the
  * rest of @p iq, made before the gap, is not written, and @p rest gets its length. The resampler's calls end where a
- * block does (net_iq_resample_slice()), so that rest is at most a few outputs of one input (net_iq_on_samples()). */
+ * block does (iq_ingest_resample_slice()), so that rest is at most a few outputs of one input (rtl_iq_ingest_push()). */
 static int
-net_iq_append(struct rtl_net_iq* n, const float* iq, size_t pairs, size_t* rest) {
+iq_ingest_append(rtl_iq_ingest* g, const float* iq, size_t pairs, size_t* rest) {
     *rest = 0U;
     while (pairs > 0U) {
-        const size_t room = (size_t)n->chunk_pairs - n->fill;
+        const size_t room = (size_t)g->chunk_pairs - g->fill;
         const size_t take = pairs < room ? pairs : room;
-        DSD_MEMCPY(n->chunk + n->fill * 2U, iq, take * 2U * sizeof(float));
-        n->fill += take;
+        DSD_MEMCPY(g->chunk + g->fill * 2U, iq, take * 2U * sizeof(float));
+        g->fill += take;
         iq += take * 2U;
         pairs -= take;
-        if (n->fill == (size_t)n->chunk_pairs) {
-            const int dropped = net_iq_write_block(n);
-            n->fill = 0U;
-            if (dropped && n->resampler) {
+        if (g->fill == (size_t)g->chunk_pairs) {
+            const int dropped = iq_ingest_write_block(g);
+            g->fill = 0U;
+            if (dropped && g->resampler) {
                 *rest = pairs;
-                dsd_iq_resampler_clear(n->resampler);
-                n->drop_clears.fetch_add(1U, std::memory_order_relaxed);
+                dsd_iq_resampler_clear(g->resampler);
+                g->drop_clears.fetch_add(1U, std::memory_order_relaxed);
                 return 1;
             }
         }
@@ -220,9 +211,9 @@ net_iq_append(struct rtl_net_iq* n, const float* iq, size_t pairs, size_t* rest)
    ceil(k L / M) <= room outputs. Only a one-input call, on an upsampling reader with less room left than the input's
    L / M outputs, makes more (at most ceil(L / M) - 1 past the block). */
 static size_t
-net_iq_resample_slice(const struct rtl_net_iq* n, size_t pairs) {
-    const uint64_t room = (uint64_t)n->chunk_pairs - (uint64_t)n->fill;
-    uint64_t fit = room * (uint64_t)n->resampler->M / (uint64_t)n->resampler->L;
+iq_ingest_resample_slice(const rtl_iq_ingest* g, size_t pairs) {
+    const uint64_t room = (uint64_t)g->chunk_pairs - (uint64_t)g->fill;
+    uint64_t fit = room * (uint64_t)g->resampler->M / (uint64_t)g->resampler->L;
     if (fit < 1U) {
         fit = 1U;
     }
@@ -233,27 +224,23 @@ net_iq_resample_slice(const struct rtl_net_iq* n, size_t pairs) {
     return slice;
 }
 
-static void
-net_iq_on_samples(void* ctx, const float* iq, size_t pairs) {
-    struct rtl_net_iq* n = static_cast<struct rtl_net_iq*>(ctx);
-    if (!n || !iq || pairs == 0U) {
+void
+rtl_iq_ingest_push(rtl_iq_ingest* g, const float* iq, size_t pairs) {
+    if (!g || !iq || pairs == 0U) {
         return;
     }
-    const size_t total = pairs;
-    net_iq_publish_level(n, iq, pairs);
-    if (!n->resampler) {
+    if (!g->resampler) {
         size_t rest = 0U;
-        (void)net_iq_append(n, iq, pairs, &rest);
-        n->samples_ingested.fetch_add((uint64_t)total, std::memory_order_release);
+        (void)iq_ingest_append(g, iq, pairs, &rest);
         return;
     }
     const float* refed = nullptr;
     while (pairs > 0U) {
-        const size_t slice = net_iq_resample_slice(n, pairs);
-        const int made = dsd_iq_resampler_process(n->resampler, iq, slice, n->resampled, n->resampled_cap);
+        const size_t slice = iq_ingest_resample_slice(g, pairs);
+        const int made = dsd_iq_resampler_process(g->resampler, iq, slice, g->resampled, g->resampled_cap);
         size_t used = slice;
         size_t rest = 0U;
-        if (made > 0 && net_iq_append(n, n->resampled, (size_t)made, &rest) && rest > 0U) {
+        if (made > 0 && iq_ingest_append(g, g->resampled, (size_t)made, &rest) && rest > 0U) {
             /* A dropped block ended inside the call's one input: the started-over reader takes that input again, so
                its outputs start the next block and the drop costs the block alone. Once: an input whose outputs alone
                fill a block and drop it again lets the rest go, counted as dropped. */
@@ -262,16 +249,118 @@ net_iq_on_samples(void* ctx, const float* iq, size_t pairs) {
                 refed = last;
                 used = slice - 1U;
             } else {
-                n->ring->producer_drops.fetch_add((uint64_t)rest * 2U);
+                g->ring->producer_drops.fetch_add((uint64_t)rest * 2U);
             }
         } else if (made < 0) {
             /* Cannot happen with slices within the design's max_in; counted, so a misconfiguration shows. */
-            n->resampler_errors.fetch_add(1U, std::memory_order_relaxed);
+            g->resampler_errors.fetch_add(1U, std::memory_order_relaxed);
         }
         iq += used * 2U;
         pairs -= used;
     }
-    n->samples_ingested.fetch_add((uint64_t)total, std::memory_order_release);
+}
+
+void
+rtl_iq_ingest_restart(rtl_iq_ingest* g) {
+    if (!g) {
+        return;
+    }
+    g->fill = 0U;
+    g->input_restarts.fetch_add(1U, std::memory_order_relaxed);
+    if (g->resampler) {
+        dsd_iq_resampler_clear(g->resampler);
+        g->resampler_clears.fetch_add(1U, std::memory_order_relaxed);
+    }
+}
+
+void
+rtl_iq_ingest_drop_partial(rtl_iq_ingest* g) {
+    if (g) {
+        g->fill = 0U;
+    }
+}
+
+int
+rtl_iq_ingest_init(rtl_iq_ingest* g, const rtl_iq_ingest_config* cfg) {
+    if (!g || !cfg || !cfg->ring || cfg->dsp_input_rate_hz == 0U || cfg->source_rate_hz == 0U) {
+        return -1;
+    }
+    g->ring = cfg->ring;
+    g->chunk_pairs = dsd_iq_live_block_samples(cfg->dsp_input_rate_hz);
+    g->on_written = cfg->on_written;
+    g->on_dropped = cfg->on_dropped;
+    g->note_ctx = cfg->note_ctx;
+    g->chunk = static_cast<float*>(calloc((size_t)g->chunk_pairs * 2U, sizeof(float)));
+    if (!g->chunk) {
+        return -1;
+    }
+    if (cfg->source_rate_hz != cfg->dsp_input_rate_hz) {
+        if (rtl_iq_resampler_open(cfg->who, cfg->source_noun, cfg->source_rate_hz, cfg->dsp_input_rate_hz,
+                                  cfg->final_dsp_rate_hz, kNetIqResampleSliceSamples, &g->resampler)
+            != 0) {
+            return -1;
+        }
+        g->resampled_cap = dsd_iq_resampler_max_out(g->resampler, kNetIqResampleSliceSamples);
+        g->resampled = static_cast<float*>(calloc(g->resampled_cap * 2U, sizeof(float)));
+        if (!g->resampled) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+void
+rtl_iq_ingest_free(rtl_iq_ingest* g) {
+    if (!g) {
+        return;
+    }
+    if (g->resampler) {
+        dsd_iq_resampler_free(g->resampler);
+        free(g->resampler);
+        g->resampler = nullptr;
+    }
+    free(g->resampled);
+    g->resampled = nullptr;
+    free(g->chunk);
+    g->chunk = nullptr;
+}
+
+int
+rtl_iq_ingest_resample_info(const rtl_iq_ingest* g, int* out_l, int* out_m, double* out_ppm) {
+    if (!g || !g->resampler) {
+        return 0;
+    }
+    if (out_l) {
+        *out_l = g->resampler->L;
+    }
+    if (out_m) {
+        *out_m = g->resampler->M;
+    }
+    if (out_ppm) {
+        *out_ppm = dsd_iq_resampler_ratio_error_ppm(g->resampler);
+    }
+    return 1;
+}
+
+static void
+net_iq_note_written(void* ctx) {
+    dsd_iq_net_reader_note_written(static_cast<struct rtl_net_iq*>(ctx)->reader);
+}
+
+static void
+net_iq_note_dropped(void* ctx) {
+    dsd_iq_net_reader_note_drop(static_cast<struct rtl_net_iq*>(ctx)->reader);
+}
+
+static void
+net_iq_on_samples(void* ctx, const float* iq, size_t pairs) {
+    struct rtl_net_iq* n = static_cast<struct rtl_net_iq*>(ctx);
+    if (!n || !iq || pairs == 0U) {
+        return;
+    }
+    net_iq_publish_level(n, iq, pairs);
+    rtl_iq_ingest_push(&n->ingest, iq, pairs);
+    n->samples_ingested.fetch_add((uint64_t)pairs, std::memory_order_release);
 }
 
 /* The samples after this point do not follow the ones before it: the block being filled and the samples a level block
@@ -279,13 +368,8 @@ net_iq_on_samples(void* ctx, const float* iq, size_t pairs) {
  * over at the gap, as the demod's filters do (from the first sample after it, so a carrier is no step from silence). */
 static void
 net_iq_restart_input(struct rtl_net_iq* n) {
-    n->fill = 0U;
     n->level_fill = 0U;
-    n->input_restarts.fetch_add(1U, std::memory_order_relaxed);
-    if (n->resampler) {
-        dsd_iq_resampler_clear(n->resampler);
-        n->resampler_clears.fetch_add(1U, std::memory_order_relaxed);
-    }
+    rtl_iq_ingest_restart(&n->ingest);
 }
 
 static void
@@ -312,12 +396,12 @@ net_iq_on_event(void* ctx, const dsd_iq_net_event* event) {
             /* The locked sender's samples were lost before the resampler: a gap in the ring, as a driver overflow
                leaves, with the queued samples kept. */
             net_iq_restart_input(n);
-            input_ring_note_gap(n->ring);
+            input_ring_note_gap(n->ingest.ring);
             n->known_losses.fetch_add(1U, std::memory_order_relaxed);
             break;
         case DSD_IQ_NET_EVENT_DISCONNECTED:
             /* Nothing more follows the partial block; the reconnect's boundary comes before anything does. */
-            n->fill = 0U;
+            rtl_iq_ingest_drop_partial(&n->ingest);
             break;
         case DSD_IQ_NET_EVENT_CONNECTED:
         case DSD_IQ_NET_EVENT_STALL:
@@ -331,38 +415,30 @@ net_iq_free(struct rtl_net_iq* n) {
         return;
     }
     dsd_iq_net_reader_destroy(n->reader);
-    if (n->resampler) {
-        dsd_iq_resampler_free(n->resampler);
-        free(n->resampler);
-    }
-    free(n->resampled);
-    free(n->chunk);
+    rtl_iq_ingest_free(&n->ingest);
     free(n->level_u8);
     free(n->level_s16);
     free(n->level_pending);
     delete n;
 }
 
-/* The buffers the reader thread fills: the block, the resampler's output for one slice, the level's integer view. */
+/* The buffers the reader thread fills: the block and the resampler (the ingest's), the level's integer view. */
 static int
-net_iq_alloc_buffers(struct rtl_net_iq* n, const struct rtl_net_iq_config* cfg) {
-    n->chunk = static_cast<float*>(calloc((size_t)n->chunk_pairs * 2U, sizeof(float)));
-    if (!n->chunk) {
+net_iq_alloc_buffers(struct rtl_net_iq* n, const struct rtl_net_iq_config* cfg, struct input_ring_state* ring) {
+    rtl_iq_ingest_config icfg = {};
+    icfg.ring = ring;
+    icfg.source_rate_hz = cfg->spec.rate_hz;
+    icfg.dsp_input_rate_hz = cfg->dsp_input_rate_hz;
+    icfg.final_dsp_rate_hz = cfg->final_dsp_rate_hz;
+    icfg.who = "I/Q stream";
+    icfg.source_noun = "stream";
+    icfg.on_written = net_iq_note_written;
+    icfg.on_dropped = net_iq_note_dropped;
+    icfg.note_ctx = n;
+    if (rtl_iq_ingest_init(&n->ingest, &icfg) != 0) {
         return -1;
     }
-    if (cfg->spec.rate_hz != cfg->dsp_input_rate_hz) {
-        if (rtl_iq_resampler_open("I/Q stream", "stream", cfg->spec.rate_hz, cfg->dsp_input_rate_hz,
-                                  cfg->final_dsp_rate_hz, kNetIqResampleSliceSamples, &n->resampler)
-            != 0) {
-            return -1;
-        }
-        n->resampled_cap = dsd_iq_resampler_max_out(n->resampler, kNetIqResampleSliceSamples);
-        n->resampled = static_cast<float*>(calloc(n->resampled_cap * 2U, sizeof(float)));
-        if (!n->resampled) {
-            return -1;
-        }
-    }
-    n->level_pending = static_cast<float*>(calloc((size_t)n->chunk_pairs * 2U, sizeof(float)));
+    n->level_pending = static_cast<float*>(calloc((size_t)n->ingest.chunk_pairs * 2U, sizeof(float)));
     if (!n->level_pending) {
         return -1;
     }
@@ -387,13 +463,10 @@ rtl_net_iq_create(const struct rtl_net_iq_config* cfg, struct input_ring_state* 
     if (!n) {
         return nullptr;
     }
-    n->ring = ring;
     n->format = cfg->spec.format;
-    n->dsp_input_rate_hz = cfg->dsp_input_rate_hz;
-    n->chunk_pairs = dsd_iq_live_block_samples(cfg->dsp_input_rate_hz);
     n->on_boundary = cfg->on_boundary;
     n->boundary_ctx = cfg->boundary_ctx;
-    if (net_iq_alloc_buffers(n, cfg) != 0) {
+    if (net_iq_alloc_buffers(n, cfg, ring) != 0) {
         LOG_ERROR("I/Q stream: cannot set up its input buffers.\n");
         net_iq_free(n);
         return nullptr;
@@ -453,24 +526,12 @@ rtl_net_iq_spec(const struct rtl_net_iq* n) {
 
 uint32_t
 rtl_net_iq_block_samples(const struct rtl_net_iq* n) {
-    return n ? n->chunk_pairs : 0U;
+    return n ? n->ingest.chunk_pairs : 0U;
 }
 
 int
 rtl_net_iq_resample_info(const struct rtl_net_iq* n, int* out_l, int* out_m, double* out_ppm) {
-    if (!n || !n->resampler) {
-        return 0;
-    }
-    if (out_l) {
-        *out_l = n->resampler->L;
-    }
-    if (out_m) {
-        *out_m = n->resampler->M;
-    }
-    if (out_ppm) {
-        *out_ppm = dsd_iq_resampler_ratio_error_ppm(n->resampler);
-    }
-    return 1;
+    return n ? rtl_iq_ingest_resample_info(&n->ingest, out_l, out_m, out_ppm) : 0;
 }
 
 void
@@ -483,14 +544,14 @@ rtl_net_iq_get_state(const struct rtl_net_iq* n, rtl_net_iq_state* out) {
         return;
     }
     out->samples_ingested = n->samples_ingested.load(std::memory_order_acquire);
-    out->blocks_written = n->blocks_written.load(std::memory_order_relaxed);
-    out->blocks_dropped = n->blocks_dropped.load(std::memory_order_relaxed);
+    out->blocks_written = n->ingest.blocks_written.load(std::memory_order_relaxed);
+    out->blocks_dropped = n->ingest.blocks_dropped.load(std::memory_order_relaxed);
     out->boundaries = n->boundaries.load(std::memory_order_acquire);
     out->known_losses = n->known_losses.load(std::memory_order_relaxed);
-    out->input_restarts = n->input_restarts.load(std::memory_order_relaxed);
-    out->resampler_clears = n->resampler_clears.load(std::memory_order_relaxed);
-    out->drop_clears = n->drop_clears.load(std::memory_order_relaxed);
-    out->resampler_errors = n->resampler_errors.load(std::memory_order_relaxed);
+    out->input_restarts = n->ingest.input_restarts.load(std::memory_order_relaxed);
+    out->resampler_clears = n->ingest.resampler_clears.load(std::memory_order_relaxed);
+    out->drop_clears = n->ingest.drop_clears.load(std::memory_order_relaxed);
+    out->resampler_errors = n->ingest.resampler_errors.load(std::memory_order_relaxed);
     out->local_port = dsd_iq_net_reader_local_port(n->reader);
     dsd_iq_net_reader_get_counters(n->reader, &out->reader);
 }

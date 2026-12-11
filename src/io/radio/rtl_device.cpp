@@ -74,6 +74,7 @@
 struct airspy_source;
 #include "rtl_capture_phase.h"
 #include "rtl_finite.h"
+#include "rtl_if_audio.h"
 #include "rtl_net_iq.h"
 #include "rtl_perf.h"
 #include "rtl_replay_device.h"
@@ -352,6 +353,8 @@ enum RtlBackend : unsigned char {
     RTL_BACKEND_AIRSPY = 4,
     /* Raw I/Q another program sends over the network (issue #743): a fixed source with no tuner (rtl_net_iq.h). */
     RTL_BACKEND_NET_IQ = 5,
+    /* A receiver's IF output on a sound card (issue #947): a fixed source with no tuner (rtl_if_audio.h). */
+    RTL_BACKEND_IF_AUDIO = 6,
 };
 } // namespace
 
@@ -489,6 +492,8 @@ struct rtl_device {
     dsd_iq_replay_checkpoint replay_committed{};
     /* The raw I/Q network input's ingest (RTL_BACKEND_NET_IQ): its socket reader, resampler and block writer. */
     struct rtl_net_iq* net_iq = nullptr;
+    /* The receiver IF audio input's reader (RTL_BACKEND_IF_AUDIO): its device, converter and block writer. */
+    struct rtl_if_audio* if_audio = nullptr;
     /* SoapySDR backend */
     SoapySDR::Device* soapy_dev = nullptr;
     SoapySDR::Stream* soapy_stream = nullptr;
@@ -996,8 +1001,8 @@ rtl_device_signal_rotation_hz(const struct rtl_device* dev, int fs4_shift_active
            events never change (the reader refuses a file whose events do), ahead of its resampler. */
         return dev->replay_cfg.fs4_shift_enabled ? (int32_t)(dev->replay_initial_sample_rate_hz / 4U) : 0;
     }
-    if (dev && dev->backend == RTL_BACKEND_NET_IQ) {
-        /* The sender's samples are centred: nothing rotates them. */
+    if (dev && (dev->backend == RTL_BACKEND_NET_IQ || dev->backend == RTL_BACKEND_IF_AUDIO)) {
+        /* The sender's samples, and the IF converter's output, are centred: nothing rotates them. */
         return 0;
     }
     return fs4_shift_active ? (int32_t)(rate_hz / 4U) : 0;
@@ -1630,27 +1635,18 @@ replay_real_if_lane_level(const uint8_t* raw, size_t frames, size_t lane, float*
     return dsd_input_level_metrics_from_cf32(scratch, frames, DSD_INPUT_LEVEL_SOURCE_RECEIVER_IF, out);
 }
 
-/* The level of an IF recording's chunk (issue #947), @p frames frames of two float lanes at @p raw, measured on each
- * channel the replay reads, before they are mixed, each with its own mean taken off: two channels with opposite offsets
- * read as the silence they mix to. Under mix the peak and clipping are the channel's that needs the operator more
- * (clipping, then hot, then the higher peak, then the higher RMS), so a clipping channel shows beside a louder, cleaner
- * one, and the RMS is the stronger channel's, so a channel holding only an offset (a high peak, no signal) does not read
- * a healthy IF on the other as quiet. A one-channel recording, whose sample both lanes repeat, is measured once.
- * @p scratch holds frames floats. */
-static int
-replay_real_if_level(const struct rtl_device* s, const uint8_t* raw, size_t frames, float* scratch,
-                     dsd_input_level_snapshot* out) {
-    const dsd_real_if_params* params = dsd_real_if_get_params(s->replay_real_if);
-    const int stereo = s->replay_cfg.wav.channels == 2U;
-    const int mix = stereo && params && params->lane == DSD_REAL_IF_LANE_MIX;
-    const size_t first = (stereo && params && params->lane == DSD_REAL_IF_LANE_RIGHT) ? 1U : 0U;
-    if (replay_real_if_lane_level(raw, frames, first, scratch, out) != 0) {
-        return -1;
-    }
-    dsd_input_level_snapshot other;
-    if (!mix || replay_real_if_lane_level(raw, frames, 1U, scratch, &other) != 0) {
-        return 0;
-    }
+/* The level of a receiver's IF (issue #947), @p frames frames of two float lanes at @p raw, measured on each channel the
+ * IF is read from, before they are mixed, each with its own mean taken off: two channels with opposite offsets read as
+ * the silence they mix to. Under mix the peak and clipping are the channel's that needs the operator more (clipping,
+ * then hot, then the higher peak, then the higher RMS), so a clipping channel shows beside a louder, cleaner one, and
+ * the RMS is the stronger channel's, so a channel holding only an offset (a high peak, no signal) does not read a healthy
+ * IF on the other as quiet. A one-channel source, whose sample both lanes repeat, is measured once. An IF recording's
+ * chunk and the live IF audio input's reads are measured alike. @p scratch holds frames floats. */
+/* Of two channels' readings (@p out the first, @p other the second), the one a mix reports in @p out: the peak and
+   clipping of the channel that needs the operator more, the stronger channel's RMS (rtl_real_if_level()). */
+static void
+real_if_level_pick(dsd_input_level_snapshot* out, const dsd_input_level_snapshot* other_level) {
+    const dsd_input_level_snapshot other = *other_level;
     const int rank_gap = replay_real_if_level_rank(&other) - replay_real_if_level_rank(out);
     const double peak_gap = other.peak_dbfs - out->peak_dbfs;
     const double stronger_rms_dbfs = other.rms_dbfs > out->rms_dbfs ? other.rms_dbfs : out->rms_dbfs;
@@ -1659,7 +1655,32 @@ replay_real_if_level(const struct rtl_device* s, const uint8_t* raw, size_t fram
         *out = other;
     }
     out->rms_dbfs = stronger_rms_dbfs;
+}
+
+int
+rtl_real_if_level(const void* raw, size_t frames, int two_channels, int lane, float* scratch,
+                  dsd_input_level_snapshot* out) {
+    const uint8_t* bytes = static_cast<const uint8_t*>(raw);
+    const int mix = two_channels && lane == DSD_REAL_IF_LANE_MIX;
+    const size_t first = (two_channels && lane == DSD_REAL_IF_LANE_RIGHT) ? 1U : 0U;
+    if (!bytes || !scratch || !out || frames == 0U
+        || replay_real_if_lane_level(bytes, frames, first, scratch, out) != 0) {
+        return -1;
+    }
+    dsd_input_level_snapshot other;
+    if (mix && replay_real_if_lane_level(bytes, frames, 1U, scratch, &other) == 0) {
+        real_if_level_pick(out, &other);
+    }
     return 0;
+}
+
+/* The level of an IF recording's chunk (rtl_real_if_level()), on the lanes its settings read. */
+static int
+replay_real_if_level(const struct rtl_device* s, const uint8_t* raw, size_t frames, float* scratch,
+                     dsd_input_level_snapshot* out) {
+    const dsd_real_if_params* params = dsd_real_if_get_params(s->replay_real_if);
+    return rtl_real_if_level(raw, frames, s->replay_cfg.wav.channels == 2U, params ? (int)params->lane : 0, scratch,
+                             out);
 }
 
 /* The level of a cf32 replay chunk (a WAV recording's, an IF one's included) of @p raw_bytes bytes at @p raw_block. */
@@ -9680,7 +9701,7 @@ rtl_device_print_offset_capability(struct rtl_device* dev) {
         DSD_FPRINTF(stderr, "IQ replay: offset tuning capability query is not applicable.\n");
         return;
     }
-    if (dev->backend == RTL_BACKEND_NET_IQ) {
+    if (dev->backend == RTL_BACKEND_NET_IQ || dev->backend == RTL_BACKEND_IF_AUDIO) {
         return;
     }
     if (dev->backend == RTL_BACKEND_SOAPY) {
@@ -11478,6 +11499,40 @@ rtl_device_net_iq(const struct rtl_device* dev) {
     return (dev && dev->backend == RTL_BACKEND_NET_IQ) ? dev->net_iq : nullptr;
 }
 
+struct rtl_device*
+rtl_device_create_if_audio(const struct rtl_if_audio_config* cfg, struct input_ring_state* input_ring) {
+    if (!cfg || !input_ring) {
+        return NULL;
+    }
+    struct rtl_device* dev = static_cast<rtl_device*>(calloc(1, sizeof(struct rtl_device)));
+    if (!dev) {
+        return NULL;
+    }
+    if (rtl_device_init_common_state(dev) != 0) {
+        free(dev);
+        return nullptr;
+    }
+    dev->backend = RTL_BACKEND_IF_AUDIO;
+    dev->dev_index = -1;
+    dev->input_ring = input_ring;
+    /* What the user says the receiver is tuned to (0 when unknown), and the sound card's rate, ahead of the
+       resampler. */
+    dev->freq = cfg->spec.freq_hz;
+    dev->rate = RTL_IF_AUDIO_RATE_HZ;
+    dev->if_audio = rtl_if_audio_create(cfg, input_ring);
+    if (!dev->if_audio) {
+        rtl_device_cleanup_common_state(dev);
+        free(dev);
+        return NULL;
+    }
+    return dev;
+}
+
+struct rtl_if_audio*
+rtl_device_if_audio(const struct rtl_device* dev) {
+    return (dev && dev->backend == RTL_BACKEND_IF_AUDIO) ? dev->if_audio : nullptr;
+}
+
 static void
 rtl_device_signal_replay_forced_stop(struct rtl_device* dev) {
     if (!dev || dev->backend != RTL_BACKEND_IQ_REPLAY) {
@@ -11600,6 +11655,11 @@ rtl_device_close_backend_resources(struct rtl_device* dev) {
         rtl_net_iq_destroy(dev->net_iq);
         dev->net_iq = nullptr;
     }
+    if (dev->backend == RTL_BACKEND_IF_AUDIO) {
+        /* Its reader is joined: the device is closed, and the converter and buffers go. */
+        rtl_if_audio_destroy(dev->if_audio);
+        dev->if_audio = nullptr;
+    }
 }
 
 static void
@@ -11640,6 +11700,9 @@ rtl_device_destroy(struct rtl_device* dev) {
         }
     } else if (dev->backend == RTL_BACKEND_NET_IQ) {
         rtl_net_iq_stop(dev->net_iq);
+        dev->thread_started = 0;
+    } else if (dev->backend == RTL_BACKEND_IF_AUDIO) {
+        rtl_if_audio_stop(dev->if_audio);
         dev->thread_started = 0;
     } else if (dev->thread_started) {
         rtl_device_request_thread_stop(dev);
@@ -11993,7 +12056,8 @@ rtl_usb_set_if_gain(struct rtl_device* dev, int stage, int gain_tenth_db) {
  * tells a control that is not there from one that took. Its getters go on reporting what the source recorded. */
 static inline bool
 rtl_device_source_is_fixed(const struct rtl_device* dev) {
-    return dev->backend == RTL_BACKEND_IQ_REPLAY || dev->backend == RTL_BACKEND_NET_IQ;
+    return dev->backend == RTL_BACKEND_IQ_REPLAY || dev->backend == RTL_BACKEND_NET_IQ
+           || dev->backend == RTL_BACKEND_IF_AUDIO;
 }
 
 #ifdef DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
@@ -12349,6 +12413,9 @@ rtl_device_rate_plan_backend(const struct rtl_device* dev) {
             /* As the stream's general plan (dsd_iq_plan_general_rate()) names it. */
             return rtl_net_iq_resample_info(dev->net_iq, NULL, NULL, NULL) ? DSD_RATE_PLAN_BACKEND_REPLAY_RESAMPLED
                                                                            : DSD_RATE_PLAN_BACKEND_REPLAY_EXACT;
+        case RTL_BACKEND_IF_AUDIO:
+            return rtl_if_audio_resample_info(dev->if_audio, NULL, NULL, NULL) ? DSD_RATE_PLAN_BACKEND_REPLAY_RESAMPLED
+                                                                               : DSD_RATE_PLAN_BACKEND_REPLAY_EXACT;
         default: return DSD_RATE_PLAN_BACKEND_RTL_USB;
     }
 }
@@ -12718,7 +12785,9 @@ rtl_device_get_tuner_gain(struct rtl_device* dev, int* out_tenth_db) {
     if (!out_tenth_db) {
         return -1;
     }
-    if (dev && (dev->backend == RTL_BACKEND_AIRSPY || dev->backend == RTL_BACKEND_NET_IQ)) {
+    if (dev
+        && (dev->backend == RTL_BACKEND_AIRSPY || dev->backend == RTL_BACKEND_NET_IQ
+            || dev->backend == RTL_BACKEND_IF_AUDIO)) {
         return DSD_ERR_NOT_SUPPORTED;
     }
     if (!dev) {
@@ -13272,6 +13341,9 @@ rtl_device_start_backend_reader(struct rtl_device* dev) {
         case RTL_BACKEND_NET_IQ:
             /* The socket reader's own thread, which applies the session's floating-point mode first. */
             return rtl_net_iq_start(dev->net_iq);
+        case RTL_BACKEND_IF_AUDIO:
+            /* The reader, running since the device opened, starts writing. */
+            return rtl_if_audio_start(dev->if_audio);
         default: return -1;
     }
 }
@@ -13390,6 +13462,14 @@ rtl_device_stop_async(struct rtl_device* dev) {
     if (dev && dev->backend == RTL_BACKEND_TCP) {
         /* Latched and admission closed whether or not a reader runs, before it is joined (rtl_tcp_stop()). */
         rtl_tcp_stop(dev);
+    }
+    if (dev && dev->backend == RTL_BACKEND_IF_AUDIO) {
+        /* The reader runs from the device's open, before any start: it is stopped and joined whatever started, so a
+           soft stop that tears down the ring and the controller next never leaves it writing to them. */
+        rtl_if_audio_stop(dev->if_audio);
+        const int was_started = dev->thread_started;
+        dev->thread_started = 0;
+        return was_started ? 0 : -1;
     }
     if (!dev || !dev->thread_started) {
         return -1;
@@ -14104,6 +14184,11 @@ rtl_device_has_stream(const struct rtl_device* dev) {
         /* While connected (a UDP sender locked) and delivering: none while it connects or reconnects, nor from a
            stall until the boundary after it ran and its first block reached the ring (issue #743 G1). */
         return rtl_net_iq_available(dev->net_iq);
+    }
+    if (dev->backend == RTL_BACKEND_IF_AUDIO) {
+        /* While the device delivers: none while it is down or reopening, nor from a stall, until a block of what came
+           after reached the ring (issue #947). */
+        return rtl_if_audio_available(dev->if_audio);
     }
     /* Every other backend has one while it runs. */
     return 1;
@@ -14966,7 +15051,8 @@ rtl_device_mute(struct rtl_device* dev, int bytes) {
     if (!dev) {
         return;
     }
-    if (dev->backend == RTL_BACKEND_IQ_REPLAY || dev->backend == RTL_BACKEND_NET_IQ) {
+    if (dev->backend == RTL_BACKEND_IQ_REPLAY || dev->backend == RTL_BACKEND_NET_IQ
+        || dev->backend == RTL_BACKEND_IF_AUDIO) {
         return;
     }
     int mute_bytes = rtl_capture_align_u8_iq_bytes(bytes);

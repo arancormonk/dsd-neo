@@ -185,6 +185,28 @@ for a serial that is a plain number), and asks again, saying what to enter, when
     dsd-neo runs. A UDP port another program holds stops the start. A stream that goes silent is waited for.
   - Rate chain, setups for sending programs, reconnects, stalls and limits: "Raw I/Q Over The Network" in
     `docs/iq-capture-replay.md`.
+- A receiver's IF output on a sound card: `-i ifaudio[:FREQ[:DEVICE]]` (issue #947). A receiver such as the
+  IC-R8600 sends its real 12 kHz IF over USB audio (`Output Select = IF`); dsd-neo reads the sound card at 48 kHz,
+  16-bit stereo, converts the IF to I/Q and decodes it as a radio input, every demodulator included. FREQ is the
+  frequency the receiver is tuned to (Hz, or with `k`, `M` or `G`; empty or `0` for unknown), read as an I/Q stream's
+  FREQ is. DEVICE is the input device by its whole name (`pulse:` names, as `-O` lists them), everything after the
+  second `:`, colons included, at most 511 bytes; none is the system default input. The scheme is read in any case
+  (`-i IFAUDIO`). `--if-hz`, `--if-spectrum` and `--if-channel` set the IF as for an IF recording (`--iq-replay-if`).
+  Examples: `-fs -i ifaudio:851.0125M:alsa_input.usb-Burr-Brown_from_TI_USB_Audio_CODEC-00.analog-stereo`,
+  `-f1 -i ifaudio --if-spectrum inverted`.
+  - The device named is opened exactly, never another (a PulseAudio source is pinned; PortAudio takes the whole name
+    only). One that does not open at the start, stereo or then mono, ends it with exit status 1; the exit autosave
+    still writes the config the start loaded (issue #1024). A device that opens
+    with one channel only says so: then every `--if-channel` reads that channel.
+  - A device that fails later, or reports lost audio, is closed and opened again, at once and then every 0.2 s more up
+    to 2 s apart; the decoder ends what it was decoding at the gap, and the level meter shows `No input` meanwhile.
+  - Like an I/Q stream it is a radio input with a fixed channel, which the receiver picks: `-T`, `-Y`, `--trunk-scan`,
+    `-U`, `--rtl-udp-control`, `--auto-ppm`, `--rtltcp-autotune` and `--iq-capture` stop startup with exit status 1
+    (`-T: an IF audio input cannot retune; it decodes only the channel the receiver is tuned to.`), and so does a
+    loaded config that turns trunking or a scan on beside it. A config loaded while it runs that keeps it and turns
+    one of them on is refused whole, naming the key.
+  - It needs a build with radio support and the PulseAudio or PortAudio backend; a build with AAudio (Android) or no
+    audio backend refuses it at startup with exit status 1. See "A Receiver's IF Output" in `docs/iq-capture-replay.md`.
 - TCP raw PCM16LE input (mono): `-i tcp[:host:port]` (bare `tcp` connects to `localhost:7355`; sample rate uses `-s`, default 48000)
   For a LAN host, use the IPv4 address of the computer running the TCP audio producer, and make sure that producer is
   listening on that LAN interface, not just on `localhost`.
@@ -375,6 +397,10 @@ Windows console runs:
   `$env:DSD_NEO_CONFIG = "$env:APPDATA\dsd-neo\config.ini"`.
 
 ## Recording & Files
+
+Some outputs are opened while the command line is read, so a start that is refused or ends at once still leaves them
+so (issue #1023): `-6` and `-c` create or truncate their files, `-w` creates its WAV or opens an existing one to append
+to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder its file goes in.
 
 - `-6 <file>` Save raw audio WAV (48k/mono), in every decode mode, with or without a sync (NXDN, dPMR and M17 noise
   is held back by those protocols' CRC confirmation, not left out of the recording): the input before the monitor's
@@ -1035,8 +1061,8 @@ Limits:
 - `--iq-replay-if` The WAV given to `--iq-replay` or `--iq-info` is a receiver's real IF output (one or two channels),
   such as the IC-R8600's 12 kHz IF, not I/Q. `--if-hz <Hz>` sets the IF centre (default 12000), `--if-spectrum
   <upright|inverted>` its orientation against RF (default `upright`) and `--if-channel <mix|left|right>` the channel it
-  is read from (default `mix`, the average of both). These three need `--iq-replay-if`. See "Replaying A Receiver's IF
-  Output" in `docs/iq-capture-replay.md`.
+  is read from (default `mix`, the average of both). These three need `--iq-replay-if` or an IF audio input
+  (`-i ifaudio`). See "A Receiver's IF Output" in `docs/iq-capture-replay.md`.
 - `--iq-replay-freq <frequency>` The WAV recording's centre, in MHz or with a unit (`851.0125`, `851.0125M`,
   `851012500Hz`); `0` means unknown. For an IF recording it is the receiver's tuned frequency. It wins over the WAV's
   `auxi` chunk and, for an I/Q recording, its file name (an IF recording's name is not read for the centre); a

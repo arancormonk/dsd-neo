@@ -648,6 +648,12 @@ input_is_iq_stream(const dsdneoUserConfig* cfg) {
     return cfg->has_input != 0 && (cfg->input_source == DSDCFG_INPUT_IQTCP || cfg->input_source == DSDCFG_INPUT_IQUDP);
 }
 
+/* A receiver's IF audio input (issue #947). */
+bool
+input_is_if_audio(const dsdneoUserConfig* cfg) {
+    return cfg->has_input != 0 && cfg->input_source == DSDCFG_INPUT_IFAUDIO;
+}
+
 /* A fixed live stream input (issues #743 D8, #947) decodes the one channel a device outside DSD-neo picks: nothing can
    retune it, so a config that runs one cannot also follow a trunked system, scan with -Y or run a trunk scan. */
 bool
@@ -876,6 +882,8 @@ validate_fixed_stream_input_spec(const dsdneoUserConfig* cfg, char* out, size_t 
     switch ((dsd_fixed_stream_kind)dsd_user_config_fixed_stream_kind(cfg)) {
         case DSD_FIXED_STREAM_NONE: return -1;
         case DSD_FIXED_STREAM_IQ: return dsd_user_config_iq_stream_input_spec(cfg, out, out_size, nullptr, 0U);
+        /* An IF audio [input] (issue #947) is synthesized for the next-start rules only: it builds no spec here. */
+        case DSD_FIXED_STREAM_IF_AUDIO: return -1;
     }
     return -1;
 }
@@ -987,18 +995,38 @@ const file_path_spec_kind k_file_path_spec_kinds[] = {
                                           "use source = \"iqtcp\" with iq_host, iq_port, iq_rate and iq_format"},
     {dsd_opts_audio_in_dev_is_iqudp_spec, "file_path is an I/Q stream (iqudp:...), which a file input cannot start; "
                                           "use source = \"iqudp\" with iq_host, iq_port, iq_rate and iq_format"},
+    {dsd_opts_audio_in_dev_is_if_audio_spec, "file_path is an IF audio input (ifaudio:...), which a file input cannot "
+                                             "start; give it on the command line with -i ifaudio[:FREQ[:DEVICE]]"},
 };
 } // namespace
 
+/* The input spec kind @p path names as a file_path, its scheme in any case as -i reads it
+   (dsd_input_spec_normalize_scheme()), or NULL. Only the scheme is read: the copy holds every scheme and its colon. */
+static const file_path_spec_kind*
+file_path_spec_kind_of(const char* path) {
+    if (path == nullptr) {
+        return nullptr;
+    }
+    char scheme[32];
+    const size_t len = strnlen(path, sizeof scheme - 1U);
+    DSD_MEMCPY(scheme, path, len);
+    scheme[len] = '\0';
+    dsd_input_spec_normalize_scheme(scheme);
+    const file_path_spec_kind* kind =
+        std::find_if(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
+                     [&scheme](const file_path_spec_kind& candidate) { return candidate.matches(scheme) != 0; });
+    return kind != std::end(k_file_path_spec_kinds) ? kind : nullptr;
+}
+
 int
 dsd_user_config_file_path_is_input_spec(const char* path) {
-    if (path == nullptr) {
-        return 0;
-    }
-    return std::any_of(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
-                       [path](const file_path_spec_kind& kind) { return kind.matches(path) != 0; })
-               ? 1
-               : 0;
+    return file_path_spec_kind_of(path) != nullptr ? 1 : 0;
+}
+
+const char*
+dsd_user_config_file_path_refusal(const char* path) {
+    const file_path_spec_kind* kind = file_path_spec_kind_of(path);
+    return kind != nullptr ? kind->message : nullptr;
 }
 
 static void
@@ -1007,12 +1035,9 @@ validate_composed_file_path(const dsdneoUserConfig* cfg, const char* section, co
     if (!cfg || !diags || !cfg->has_input || cfg->input_source != DSDCFG_INPUT_FILE) {
         return;
     }
-    const file_path_spec_kind* kind =
-        std::find_if(std::begin(k_file_path_spec_kinds), std::end(k_file_path_spec_kinds),
-                     [cfg](const file_path_spec_kind& candidate) { return candidate.matches(cfg->file_path) != 0; });
-    if (kind != std::end(k_file_path_spec_kinds)) {
-        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section ? section : "input", key ? key : "file_path",
-                         kind->message);
+    const char* refusal = dsd_user_config_file_path_refusal(cfg->file_path);
+    if (refusal != nullptr) {
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, 0, section ? section : "input", key ? key : "file_path", refusal);
     }
 }
 
@@ -1093,6 +1118,7 @@ validate_composed_fixed_stream(const dsdneoUserConfig* cfg, const char* section,
                 return;
             }
             break;
+        case DSD_FIXED_STREAM_IF_AUDIO: break;
     }
     validate_fixed_stream_unused_keys(cfg, section, prefix, diags);
 }
@@ -1436,7 +1462,13 @@ dsd_user_config_validate(const char* path, dsdcfg_diagnostics_t* diags) {
 
 int
 dsd_user_config_fixed_stream_kind(const dsdneoUserConfig* cfg) {
-    return (cfg != nullptr && input_is_iq_stream(cfg)) ? DSD_FIXED_STREAM_IQ : DSD_FIXED_STREAM_NONE;
+    if (cfg == nullptr) {
+        return DSD_FIXED_STREAM_NONE;
+    }
+    if (input_is_iq_stream(cfg)) {
+        return DSD_FIXED_STREAM_IQ;
+    }
+    return input_is_if_audio(cfg) ? DSD_FIXED_STREAM_IF_AUDIO : DSD_FIXED_STREAM_NONE;
 }
 
 int

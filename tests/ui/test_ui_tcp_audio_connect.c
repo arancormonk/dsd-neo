@@ -4,8 +4,9 @@
  */
 
 /*
- * The TCP audio connect service: a bounded connect, then the input switch (issue #634), which keeps the running input
- * when the new one does not open (that half is CORE_AUDIO_INPUT_SWITCH's). Here the connect and the switch are fakes.
+ * The TCP audio connect service: a bounded connect, then the app-control input switch (svc_switch_input_request(),
+ * issue #634), which keeps the running input when the new one does not open (that half is CORE_AUDIO_INPUT_SWITCH's)
+ * and hands a receiver's IF audio input over (UI_CMD_QUEUE's). Here the connect and the switch are fakes.
  */
 
 #include <assert.h>
@@ -86,7 +87,7 @@ ConnectKeepTcpAudioAddress(const char* hostname, int portno) {
 }
 
 int
-dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* req) {
+svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* req) {
     (void)opts;
     (void)state;
     g_switch_calls++;
@@ -133,6 +134,20 @@ test_a_switch_that_keeps_the_input_closes_the_new_socket(void) {
     assert(g_socket_close_calls == 1);
     assert(g_closed_socket == (dsd_socket_t)77);
     /* The running input's reconnect keeps going back to the address it had. */
+    assert(g_keep_calls == 0);
+}
+
+/* A switch that lost the input (the IF audio input it stopped for the switch stays stopped, issue #947) did not take
+   the socket either: it is closed, and the reconnect address stays. */
+static void
+test_a_switch_that_lost_the_input_closes_the_new_socket(void) {
+    reset_fakes();
+    g_connect_result = (dsd_socket_t)78;
+    g_switch_result = DSD_AUDIO_INPUT_LOST;
+    assert(svc_tcp_connect_audio(&g_opts, &g_state, "127.0.0.1", 9000) == DSD_AUDIO_INPUT_LOST);
+    assert(g_switch_calls == 1);
+    assert(g_socket_close_calls == 1);
+    assert(g_closed_socket == (dsd_socket_t)78);
     assert(g_keep_calls == 0);
 }
 
@@ -193,6 +208,7 @@ int
 main(void) {
     test_a_failed_connect_switches_nothing();
     test_a_switch_that_keeps_the_input_closes_the_new_socket();
+    test_a_switch_that_lost_the_input_closes_the_new_socket();
     test_a_switch_takes_the_socket();
     test_the_host_may_be_the_options_own();
     test_the_connect_is_cancelled_by_shutdown();

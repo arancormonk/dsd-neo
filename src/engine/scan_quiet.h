@@ -267,12 +267,14 @@ enum {
     SCAN_QUIET_WARN_NO_RADIO = 2,     /**< INPUT: a build without radio support */
     SCAN_QUIET_WARN_AIRSPY = 3,       /**< TUNER: a native Airspy capture that is not centred */
     SCAN_QUIET_WARN_CENTRED = 4,      /**< TUNER: offset tuning, or the Fs/4 shift off */
-    SCAN_QUIET_WARN_STREAM = 5,       /**< INPUT: a fixed live stream, an I/Q stream (iqtcp:, iqudp:) */
+    SCAN_QUIET_WARN_FIXED_STREAM = 5, /**< INPUT: a fixed live stream that is an I/Q stream (iqtcp:, iqudp:) */
     SCAN_QUIET_WARN_RATE = 6,         /**< RATE: a rate the calibration did not validate (any other detail too) */
     SCAN_QUIET_WARN_SOAPY_AIRSPY = 7, /**< RATE: an Airspy through SoapySDR, at any rate */
     SCAN_QUIET_WARN_SOAPY_UNKNOWN =
         8, /**< RATE: a SoapySDR device that may be an Airspy (a proxy, unknown keys), at any rate */
     SCAN_QUIET_WARN_AIRSPY_RATE = 9, /**< RATE: a native Airspy at a rate its centred calibration did not validate */
+    SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO =
+        10, /**< INPUT: a fixed live stream that is a receiver's IF audio (ifaudio:, issue #947) */
 };
 
 /** The channel detail scan_quiet_format_warn() takes (bits): what in the session gives MODES (the ProVoice, X2-TDMA

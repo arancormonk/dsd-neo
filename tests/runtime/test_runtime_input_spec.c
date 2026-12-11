@@ -5,6 +5,8 @@
 
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/power.h>
+#include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/spec_fields.h>
@@ -1436,6 +1438,160 @@ test_input_spec_scheme_case(void) {
     return rc;
 }
 
+/* Issue #947: the IF audio input is named by its scheme in any case, and alone too (`-i IFAUDIO`); a file whose name
+   only starts so (`./ifaudio`, `ifaudio.wav`) stays a file. */
+static int
+test_if_audio_scheme_case(void) {
+    static const struct {
+        const char* in;
+        const char* out;
+    } rows[] = {
+        {"IFAUDIO", "ifaudio"},
+        {"IfAudio:851M:Receiver", "ifaudio:851M:Receiver"},
+        {"IFAUDIO::USB Audio CODEC", "ifaudio::USB Audio CODEC"},
+        {"./ifaudio", "./ifaudio"},
+        {"IFAUDIO.wav", "IFAUDIO.wav"},
+        {"ifaudiox", "ifaudiox"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char spec[64];
+        DSD_SNPRINTF(spec, sizeof spec, "%s", rows[i].in);
+        dsd_input_spec_normalize_scheme(spec);
+        rc |= expect_spec(rows[i].in, spec, rows[i].out);
+        rc |= expect_spec("the kind follows", dsd_opts_audio_in_dev_is_if_audio_spec(spec) ? "if" : "other",
+                          strncmp(rows[i].out, "ifaudio", 7) == 0 && (rows[i].out[7] == '\0' || rows[i].out[7] == ':')
+                              ? "if"
+                              : "other");
+    }
+    return rc;
+}
+
+/* Issue #947: `ifaudio[:FREQ[:DEVICE]]`: FREQ as an I/Q stream's (k/M/G, rounded to the Hz, empty or 0 unknown),
+   DEVICE everything after the second ':' (colons kept), at most DSD_AUDIO_DEVICE_NAME_MAX bytes; the canonical text
+   leaves out what is unset. */
+static int
+test_if_audio_spec_parse(void) {
+    static const struct {
+        const char* text;
+        int ok;
+        uint32_t freq_hz;
+        const char* device;
+        const char* canonical;
+        const char* why;
+    } rows[] = {
+        {"ifaudio", 1, 0U, "", "ifaudio", NULL},
+        {"ifaudio:", 1, 0U, "", "ifaudio", NULL},
+        {"ifaudio:0", 1, 0U, "", "ifaudio", NULL},
+        {"ifaudio:851.0125M", 1, 851012500U, "", "ifaudio:851012500", NULL},
+        {"ifaudio:462.5625m", 1, 462562500U, "", "ifaudio:462562500", NULL},
+        {"ifaudio:155340k:", 1, 155340000U, "", "ifaudio:155340000", NULL},
+        {"ifaudio::Receiver", 1, 0U, "Receiver", "ifaudio::Receiver", NULL},
+        {"ifaudio:1.2G:alsa_input.usb-Example:Codec-00.analog-stereo", 1, 1200000000U,
+         "alsa_input.usb-Example:Codec-00.analog-stereo",
+         "ifaudio:1200000000:alsa_input.usb-Example:Codec-00.analog-stereo", NULL},
+        {"ifaudio:abc", 0, 0U, "", "", "FREQ 'abc' is not a frequency"},
+        {"ifaudio:5G", 0, 0U, "", "", "FREQ '5G' is above 4294.967295 MHz"},
+        {"ifaudio:-1:Receiver", 0, 0U, "", "", "FREQ '-1' is not a frequency"},
+        {"ifaudiox", 0, 0U, "", "", "not an ifaudio spec"},
+        {"pulse:Receiver", 0, 0U, "", "", "not an ifaudio spec"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        dsd_if_audio_spec spec;
+        DSD_MEMSET(&spec, 0x5A, sizeof spec);
+        char why[256];
+        const int got = dsd_if_audio_spec_parse(rows[i].text, &spec, why, sizeof why);
+        if (rows[i].ok) {
+            char canonical[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+            if (got != 0 || spec.freq_hz != rows[i].freq_hz || strcmp(spec.device, rows[i].device) != 0
+                || dsd_if_audio_spec_format(&spec, canonical, sizeof canonical) < 0
+                || strcmp(canonical, rows[i].canonical) != 0) {
+                DSD_FPRINTF(stderr, "IF audio spec \"%s\": rc %d, freq %u, device \"%s\"\n", rows[i].text, got,
+                            (unsigned)spec.freq_hz, got == 0 ? spec.device : "");
+                rc = 1;
+            }
+        } else if (got == 0 || !strstr(why, rows[i].why)) {
+            DSD_FPRINTF(stderr, "IF audio spec \"%s\": rc %d, why \"%s\"; want a refusal naming \"%s\"\n", rows[i].text,
+                        got, why, rows[i].why);
+            rc = 1;
+        }
+    }
+    /* The device name's limit: 511 bytes whole, 512 refused, never cut. */
+    char text[DSD_AUDIO_DEVICE_NAME_MAX + 32];
+    char name[DSD_AUDIO_DEVICE_NAME_MAX + 2];
+    DSD_MEMSET(name, 'n', sizeof name);
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = '\0';
+    DSD_SNPRINTF(text, sizeof text, "ifaudio::%s", name);
+    dsd_if_audio_spec spec;
+    char canonical[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_if_audio_spec_parse(text, &spec, NULL, 0U) != 0 || strlen(spec.device) != DSD_AUDIO_DEVICE_NAME_MAX
+        || dsd_if_audio_spec_format(&spec, canonical, sizeof canonical) < 0 || strcmp(canonical, text) != 0) {
+        DSD_FPRINTF(stderr, "a %d-byte IF audio device name does not read whole\n", DSD_AUDIO_DEVICE_NAME_MAX);
+        rc = 1;
+    }
+    name[DSD_AUDIO_DEVICE_NAME_MAX] = 'n';
+    name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = '\0';
+    DSD_SNPRINTF(text, sizeof text, "ifaudio::%s", name);
+    char why[256];
+    if (dsd_if_audio_spec_parse(text, &spec, why, sizeof why) == 0 || !strstr(why, "longer than 511 bytes")) {
+        DSD_FPRINTF(stderr, "a 512-byte IF audio device name is not refused\n");
+        rc = 1;
+    }
+
+    /* FREQ reads as an I/Q stream's does, whatever its length: zero-padded to 64 and to 300 digits both read, as a
+       network FREQ does, and a long one past the range is refused by both. */
+    static const struct {
+        size_t digits;
+        const char* value;
+    } k_long[] = {{64U, "851000000"}, {300U, "851000000"}, {300U, "5000000000"}};
+
+    for (size_t i = 0; i < sizeof k_long / sizeof k_long[0]; i++) {
+        char freq[320];
+        const size_t pad = k_long[i].digits - strlen(k_long[i].value);
+        DSD_MEMSET(freq, '0', pad);
+        DSD_SNPRINTF(freq + pad, sizeof freq - pad, "%s", k_long[i].value);
+        char long_text[400];
+        DSD_SNPRINTF(long_text, sizeof long_text, "iqtcp:h:1:48000:cu8:%s", freq);
+        dsd_iq_net_spec net;
+        const int net_rc = dsd_iq_net_spec_parse(long_text, &net, NULL, 0U);
+        DSD_SNPRINTF(long_text, sizeof long_text, "ifaudio:%s:Receiver", freq);
+        const int if_rc = dsd_if_audio_spec_parse(long_text, &spec, why, sizeof why);
+        if (net_rc != if_rc || (if_rc == 0 && spec.freq_hz != net.freq_hz)
+            || (i < 2U && (if_rc != 0 || spec.freq_hz != 851000000U))) {
+            DSD_FPRINTF(stderr, "a %zu-digit FREQ: iqtcp rc %d, ifaudio rc %d (%s)\n", k_long[i].digits, net_rc, if_rc,
+                        if_rc != 0 ? why : "");
+            rc = 1;
+        }
+    }
+    /* A buffer too small for the text writes nothing. */
+    DSD_SNPRINTF(spec.device, sizeof spec.device, "%s", "Receiver");
+    spec.freq_hz = 0U;
+    if (dsd_if_audio_spec_format(&spec, canonical, 8U) != -1 || canonical[0] != '\0') {
+        DSD_FPRINTF(stderr, "a short buffer takes a cut IF audio spec\n");
+        rc = 1;
+    }
+    return rc;
+}
+
+/* Issue #947: only PulseAudio and PortAudio can run the IF audio input. */
+static int
+test_if_audio_backend_refusal(void) {
+    int rc = 0;
+    rc |= dsd_if_audio_backend_refusal("pulse") == NULL ? 0 : 1;
+    rc |= dsd_if_audio_backend_refusal("portaudio") == NULL ? 0 : 1;
+    const char* null_why = dsd_if_audio_backend_refusal("null");
+    const char* aaudio_why = dsd_if_audio_backend_refusal("aaudio");
+    rc |= (null_why && strstr(null_why, "no audio backend")) ? 0 : 1;
+    rc |= (aaudio_why && strstr(aaudio_why, "AAudio")) ? 0 : 1;
+    if (rc) {
+        DSD_FPRINTF(stderr, "the IF audio backend refusal is wrong\n");
+    }
+    return rc;
+}
+
 static int
 test_spec_empty_fields_keep_their_place(void) {
     return test_spec_empty_device_keeps_its_place() | test_spec_empty_port_keeps_its_place()
@@ -1615,6 +1771,9 @@ main(void) {
     rc |= test_rtl_spec_set_device();
     rc |= test_rtl_spec_select_device();
     rc |= test_input_spec_scheme_case();
+    rc |= test_if_audio_scheme_case();
+    rc |= test_if_audio_spec_parse();
+    rc |= test_if_audio_backend_refusal();
     rc |= test_spec_squelch_field_parse();
     rc |= test_spec_squelch_field_refused();
     rc |= test_soapy_tuning_fields_keep_their_place();

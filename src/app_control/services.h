@@ -16,6 +16,7 @@
 #define DSD_NEO_INCLUDE_DSD_NEO_APP_CONTROL_SERVICES_H_
 
 #include <dsd-neo/core/airspy_config.h>
+#include <dsd-neo/core/audio_input_switch.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/power.h> // IWYU pragma: keep (dsd_squelch_setting in svc_rtl_set_sql_setting())
@@ -123,11 +124,19 @@ int svc_udp_input_config(dsd_opts* opts, dsd_state* state, const char* bindaddr,
 /** @brief End a playback by switching to the configured Pulse input. */
 int svc_stop_playback(dsd_opts* opts, dsd_state* state);
 /**
- * @brief Connect to a PCM16LE audio stream over TCP, within a bound (ConnectBounded()), and switch the input to it. A
- * connection that fails changes nothing (DSD_AUDIO_INPUT_KEPT). Also reached from a config apply's TCP reopen, which
- * holds the tick guard.
+ * @brief Connect to a PCM16LE audio stream over TCP, within a bound (ConnectBounded()), and switch the input to it
+ * through svc_switch_input_request(). A connection that fails changes nothing (DSD_AUDIO_INPUT_KEPT). Also reached from
+ * a config apply's TCP reopen, which holds the tick guard.
  */
 int svc_tcp_connect_audio(dsd_opts* opts, dsd_state* state, const char* host, int port);
+/**
+ * @brief Run the input switch @p request asks for (dsd_audio_switch_input()), for every app-control switch. One away
+ * from a receiver's IF audio input (issue #947) stops the IF input and joins its reader first, whatever the new input
+ * is, once the request passes every check that needs no device (dsd_audio_switch_input_check()): a request refused
+ * there keeps the IF input running (DSD_AUDIO_INPUT_KEPT). A new input that does not open then leaves no input
+ * (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. Callers hold the P25 SM tick guard.
+ */
+int svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request);
 /**
  * @brief Connect to a rigctl server and enable rigctl control if successful. Both app-control rigctl connects, the '9'
  * key and the menu's host and port, go through here (issue #589); the engine's startup connection
@@ -1125,6 +1134,17 @@ int svc_rtl_restart_locked(dsd_opts* opts, dsd_state* state);
  */
 int svc_replay_planned_rate_hz(const dsd_opts* opts, const dsd_state* state, int bw_khz, int bw_source, int frame_tetra,
                                int analog_family);
+
+/**
+ * @brief Whether a running receiver's IF audio input refuses a request for DSP bandwidth @p bw_khz with the TETRA
+ *        decoder on or off (@p frame_tetra), because its source rate plans another DSP rate for it than the one it
+ *        runs (issue #947): the input keeps the rate its start planned, and changes it only at a restart. Decoder
+ *        thread.
+ *
+ * @return 1 when refused, @p why (may be NULL) then saying why; 0 otherwise, and for any other input.
+ */
+int svc_if_audio_replan_refused(const dsd_opts* opts, const dsd_state* state, int bw_khz, int frame_tetra, char* why,
+                                size_t why_size);
 
 /** What svc_rtl_replay_replan_locked() did (issue #701). */
 typedef enum {

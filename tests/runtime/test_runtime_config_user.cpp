@@ -1689,6 +1689,72 @@ set_iq_replay_session(dsd_opts& opts, const char* replay_dev) {
 }
 
 /*
+ * Issue #947: nor has a receiver's IF audio input in this build. A session on one (running, or named on the command
+ * line before it opens, as --print-config sees it) saves the [input] of the config it loaded, never source = "file"
+ * with file_path = "ifaudio:...", which would open a sound card at the next start and lose the IF settings.
+ */
+static int
+test_if_audio_snapshot_saves_the_loaded_input(void) {
+    static const char* ini = "[input]\n"
+                             "source = \"rtltcp\"\n"
+                             "rtltcp_host = \"radio.example\"\n"
+                             "rtltcp_port = 1235\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(ini, path, sizeof path) != 0) {
+        return 1;
+    }
+    /* The decoder fixtures and the configs, on the heap, never static. */
+    dsdneoUserConfig* cfg = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    dsdneoUserConfig* snap = static_cast<dsdneoUserConfig*>(calloc(1, sizeof(dsdneoUserConfig)));
+    if (cfg == nullptr || snap == nullptr) {
+        free(cfg);
+        free(snap);
+        (void)remove(path);
+        return 1;
+    }
+    const int load_rc = dsd_user_config_load(path, cfg);
+    (void)remove(path);
+    if (load_rc != 0) {
+        DSD_FPRINTF(stderr, "FAIL: IF audio [input] config did not load\n");
+        free(cfg);
+        free(snap);
+        return 1;
+    }
+    int rc = 0;
+    for (int running = 0; running <= 1; running++) {
+        dsd_opts* opts = static_cast<dsd_opts*>(calloc(1, sizeof(dsd_opts)));
+        dsd_state* state = static_cast<dsd_state*>(calloc(1, sizeof(dsd_state)));
+        if (opts == nullptr || state == nullptr) {
+            free(opts);
+            free(state);
+            rc = 1;
+            break;
+        }
+        dsd_apply_user_config_to_opts(cfg, opts, state);
+        opts->audio_in_type = running ? AUDIO_IN_RTL : AUDIO_IN_PULSE;
+        DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", "ifaudio:851000000:Receiver");
+        rc |= dsd_user_config_retain_input(state, cfg) == 0 ? 0 : 1;
+        dsd_snapshot_opts_to_user_config(opts, state, snap);
+        char rendered[8192];
+        const int rendered_rc = render_config_to_buffer(snap, rendered, sizeof rendered);
+        dsd_state_ext_free_all(state);
+        free(opts);
+        free(state);
+        if (rendered_rc != 0) {
+            rc = 1;
+            break;
+        }
+        rc |= expect_contains("IF audio save: the loaded source", rendered, "[input]\nsource = \"rtltcp\"\n");
+        rc |= expect_contains("IF audio save: the loaded host", rendered, "rtltcp_host = \"radio.example\"\n");
+        rc |= expect_absent_quiet("IF audio save: no IF spec", rendered, "ifaudio");
+        rc |= expect_absent_quiet("IF audio save: no file input", rendered, "source = \"file\"");
+    }
+    free(cfg);
+    free(snap);
+    return rc;
+}
+
+/*
  * Issue #743 (B1): an I/Q replay has no INI form, so a replay session saves the [input] of the config it loaded as it
  * loaded it (none of the replay's centre, gain or input threshold), or no [input] when it loaded none. Before, it saved
  * source = "file" with file_path = "iqreplay:...", which the next start refuses.
@@ -2035,6 +2101,9 @@ test_retained_input_merges_a_patch(void) {
     }
     if (dsd_user_config_file_path_is_input_spec("iqreplay:/x.iq.json") != 1
         || dsd_user_config_file_path_is_input_spec("/captures/iqreplay.wav") != 0
+        || dsd_user_config_file_path_is_input_spec("IFAUDIO::Receiver") != 1
+        || dsd_user_config_file_path_is_input_spec("IqTcp:127.0.0.1:1:48000:cu8") != 1
+        || dsd_user_config_file_path_is_input_spec("./ifaudio") != 0
         || dsd_user_config_file_path_is_input_spec(NULL) != 0) {
         DSD_FPRINTF(stderr, "FAIL: dsd_user_config_file_path_is_input_spec()\n");
         rc |= 1;
@@ -2394,7 +2463,8 @@ test_rtl_input_spec_is_whole_or_none(void) {
 }
 
 /* Issue #743 (B1): --validate-config refuses a file_path that is an I/Q replay spec, which no config can start; a file
-   input named like a network input (the "tcp" an older save wrote) still opens it, and validates. */
+   input named like a network input (the "tcp" an older save wrote) still opens it, and validates. So is one that is an
+   IF audio input (issue #947), which the start would open as a sound card; ./ifaudio is a file. */
 static int
 test_validate_refuses_a_replay_file_path(void) {
     static const struct {
@@ -2402,12 +2472,18 @@ test_validate_refuses_a_replay_file_path(void) {
         const char* section;
         const char* key;
         int errors;
+        const char* advice;
     } cases[] = {
-        {"[input]\nsource = \"file\"\nfile_path = \"iqreplay:/captures/site.iq.json\"\n", "input", "file_path", 1},
+        {"[input]\nsource = \"file\"\nfile_path = \"iqreplay:/captures/site.iq.json\"\n", "input", "file_path", 1,
+         "--iq-replay <path>"},
         {"[profile.replay]\ninput.source = \"file\"\ninput.file_path = \"iqreplay:/captures/site.iq.json\"\n",
-         "profile.replay", "input.file_path", 1},
-        {"[input]\nsource = \"file\"\nfile_path = \"tcp\"\n", "", "", 0},
-        {"[input]\nsource = \"file\"\nfile_path = \"/captures/iqreplay.wav\"\n", "", "", 0},
+         "profile.replay", "input.file_path", 1, "--iq-replay <path>"},
+        {"[input]\nsource = \"file\"\nfile_path = \"tcp\"\n", "", "", 0, ""},
+        {"[input]\nsource = \"file\"\nfile_path = \"/captures/iqreplay.wav\"\n", "", "", 0, ""},
+        {"[input]\nsource = \"file\"\nfile_path = \"ifaudio::Receiver\"\n", "input", "file_path", 1, "-i ifaudio"},
+        {"[profile.if]\ninput.source = \"file\"\ninput.file_path = \"ifaudio\"\n", "profile.if", "input.file_path", 1,
+         "-i ifaudio"},
+        {"[input]\nsource = \"file\"\nfile_path = \"./ifaudio\"\n", "", "", 0, ""},
     };
 
     int rc = 0;
@@ -2424,7 +2500,7 @@ test_validate_refuses_a_replay_file_path(void) {
         for (int d = 0; d < diags.count && !named; d++) {
             named = diags.items[d].level == DSDCFG_DIAG_ERROR && strcmp(diags.items[d].section, cases[i].section) == 0
                     && strcmp(diags.items[d].key, cases[i].key) == 0
-                    && strstr(diags.items[d].message, "--iq-replay <path>") != NULL;
+                    && strstr(diags.items[d].message, cases[i].advice) != NULL;
         }
         if ((validate_rc != 0) != (cases[i].errors != 0) || diags.error_count != cases[i].errors || !named) {
             DSD_FPRINTF(stderr, "FAIL: validate case %zu: rc=%d errors=%d (want %d), named=%d\n", i, validate_rc,
@@ -8177,6 +8253,7 @@ main(void) {
     rc |= test_snapshot_names_switched_inputs();
     rc |= test_snapshot_bare_network_inputs_save_as_their_source();
     rc |= test_replay_snapshot_saves_the_loaded_input();
+    rc |= test_if_audio_snapshot_saves_the_loaded_input();
     rc |= test_replay_snapshot_turns_off_tuning_beside_a_stream_input();
     rc |= test_retained_input_merges_a_patch();
     rc |= test_retained_input_merge_clears_the_rounding_note();

@@ -11,6 +11,7 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/io/iq_net_spec.h>
+#include <dsd-neo/platform/audio.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -177,12 +178,12 @@ iq_net_scan_decimal(const char* text, size_t len, unsigned places, iq_net_decima
     return IQ_NET_HZ_OK;
 }
 
-int
-iq_net_parse_hz(const char* text, const char* suffixes, int whole_only, uint32_t* out_hz) {
-    if (!text || !suffixes || !out_hz || text[0] == '\0') {
+/* iq_net_parse_hz() of the @p len bytes at @p text, which need not end there. */
+static int
+iq_net_parse_hz_n(const char* text, size_t len, const char* suffixes, int whole_only, uint32_t* out_hz) {
+    if (!text || !suffixes || !out_hz || len == 0U) {
         return IQ_NET_HZ_SYNTAX;
     }
-    size_t len = strlen(text);
     unsigned places = 0;
     if (strchr(suffixes, text[len - 1])) {
         places = iq_net_suffix_places(text[len - 1]);
@@ -203,6 +204,11 @@ iq_net_parse_hz(const char* text, const char* suffixes, int whole_only, uint32_t
     }
     *out_hz = (uint32_t)hz;
     return IQ_NET_HZ_OK;
+}
+
+int
+iq_net_parse_hz(const char* text, const char* suffixes, int whole_only, uint32_t* out_hz) {
+    return iq_net_parse_hz_n(text, text ? strlen(text) : 0U, suffixes, whole_only, out_hz);
 }
 
 typedef struct {
@@ -450,4 +456,115 @@ dsd_iq_net_spec_format(const dsd_iq_net_spec* spec, char* out, size_t out_size) 
         return -1;
     }
     return len;
+}
+
+/* ---- A receiver's IF audio input (issue #947) ---- */
+
+static int
+if_audio_fail(char* err, size_t err_size, const char* reason) {
+    if (err && err_size > 0) {
+        DSD_SNPRINTF(err, err_size, "ifaudio: %s (expected ifaudio[:FREQ[:DEVICE]])", reason);
+    }
+    return -1;
+}
+
+/* FREQ, @p len bytes at @p text, into @p out_hz (empty: 0, unknown), read as an I/Q stream's FREQ is
+   (iq_net_parse_freq()), whatever its length. 0, or -1 with the reason in @p err. */
+static int
+if_audio_parse_freq(const char* text, size_t len, uint32_t* out_hz, char* err, size_t err_size) {
+    char reason[160];
+    *out_hz = 0U;
+    if (len == 0U) {
+        return 0;
+    }
+    const int rc = iq_net_parse_hz_n(text, len, "kKmMgG", 0, out_hz);
+    if (rc == IQ_NET_HZ_OK) {
+        return 0;
+    }
+    const int quoted = len < 32U ? (int)len : 32;
+    if (rc == IQ_NET_HZ_RANGE) {
+        DSD_SNPRINTF(reason, sizeof(reason), "FREQ '%.*s' is above 4294.967295 MHz", quoted, text);
+    } else {
+        DSD_SNPRINTF(reason, sizeof(reason), "FREQ '%.*s' is not a frequency (Hz, or a number with k, M or G)", quoted,
+                     text);
+    }
+    return if_audio_fail(err, err_size, reason);
+}
+
+/* DEVICE, everything at @p device, into @p out whole: -1 with the reason in @p err when it is too long. */
+static int
+if_audio_parse_device(const char* device, dsd_if_audio_spec* out, char* err, size_t err_size) {
+    const size_t device_len = strlen(device);
+    if (device_len > DSD_AUDIO_DEVICE_NAME_MAX) {
+        char reason[96];
+        DSD_SNPRINTF(reason, sizeof(reason), "DEVICE is longer than %d bytes", DSD_AUDIO_DEVICE_NAME_MAX);
+        return if_audio_fail(err, err_size, reason);
+    }
+    DSD_MEMCPY(out->device, device, device_len + 1U);
+    return 0;
+}
+
+int
+dsd_if_audio_spec_parse(const char* text, dsd_if_audio_spec* out, char* err, size_t err_size) {
+    if (err && err_size > 0) {
+        err[0] = '\0';
+    }
+    if (!text || !out || strncmp(text, "ifaudio", 7) != 0 || (text[7] != '\0' && text[7] != ':')) {
+        if (err && err_size > 0) {
+            DSD_SNPRINTF(err, err_size, "not an ifaudio spec");
+        }
+        return -1;
+    }
+    dsd_if_audio_spec spec;
+    DSD_MEMSET(&spec, 0, sizeof(spec));
+    const char* freq = text[7] == ':' ? text + 8 : "";
+    const char* device_sep = strchr(freq, ':');
+    const size_t freq_len = device_sep ? (size_t)(device_sep - freq) : strlen(freq);
+    if (if_audio_parse_freq(freq, freq_len, &spec.freq_hz, err, err_size) != 0
+        || (device_sep && if_audio_parse_device(device_sep + 1, &spec, err, err_size) != 0)) {
+        return -1;
+    }
+    *out = spec;
+    return 0;
+}
+
+int
+dsd_if_audio_spec_format(const dsd_if_audio_spec* spec, char* out, size_t out_size) {
+    if (!out || out_size == 0) {
+        return -1;
+    }
+    out[0] = '\0';
+    if (!spec || memchr(spec->device, '\0', sizeof(spec->device)) == NULL) {
+        return -1;
+    }
+    int len = 0;
+    if (spec->device[0] != '\0') {
+        if (spec->freq_hz != 0U) {
+            len = DSD_SNPRINTF(out, out_size, "ifaudio:%u:%s", (unsigned)spec->freq_hz, spec->device);
+        } else {
+            len = DSD_SNPRINTF(out, out_size, "ifaudio::%s", spec->device);
+        }
+    } else if (spec->freq_hz != 0U) {
+        len = DSD_SNPRINTF(out, out_size, "ifaudio:%u", (unsigned)spec->freq_hz);
+    } else {
+        len = DSD_SNPRINTF(out, out_size, "ifaudio");
+    }
+    if (len < 0 || (size_t)len >= out_size) {
+        out[0] = '\0';
+        return -1;
+    }
+    return len;
+}
+
+const char*
+dsd_if_audio_backend_refusal(const char* backend) {
+    if (!backend || strcmp(backend, "null") == 0) {
+        return "this build has no audio backend, so it cannot read a sound card (it would read silence); build with "
+               "PulseAudio or PortAudio";
+    }
+    if (strcmp(backend, "aaudio") == 0) {
+        return "this build's audio backend (AAudio) follows the route Android picks and cannot open a sound card "
+               "input by name";
+    }
+    return NULL;
 }

@@ -59,7 +59,9 @@ typedef enum {
     /** The new UDP endpoint did not bind, and the UDP input it replaced runs again on its own endpoint: a new stream
         on the old input (its socket and queue were closed to free the port). */
     DSD_AUDIO_INPUT_RESTARTED = 2,
-    /** The new UDP endpoint did not bind, and the one it replaced did not bind again either: no UDP input runs. */
+    /** The new UDP endpoint did not bind, and the one it replaced did not bind again either: no UDP input runs. Also
+        what an app-control switch away from a receiver's IF audio input returns when the new input does not open: the
+        IF input was stopped for it, and no input runs. */
     DSD_AUDIO_INPUT_LOST = 3,
 } dsd_audio_input_switch_result;
 
@@ -81,6 +83,14 @@ typedef enum {
  * @return A dsd_audio_input_switch_result.
  */
 int dsd_audio_switch_input(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* req);
+
+/**
+ * @brief Run the checks of dsd_audio_switch_input() that need no device: the request is valid, and its path and host
+ * fit and are not refused (a file name that reads as another input). Logs the reason, as the switch would.
+ *
+ * @return 0 when the switch would go on to open the input; -1 when it would refuse it (DSD_AUDIO_INPUT_KEPT).
+ */
+int dsd_audio_switch_input_check(const dsd_opts* opts, const dsd_audio_input_request* req);
 
 /**
  * @brief The input kind `-i <path>` opens a file path as: `.raw` and `.sym` are float symbol streams, `.bin` a symbol

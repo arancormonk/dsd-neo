@@ -984,6 +984,7 @@ enum {
     CLI_RTL_UDP_CONTROL_SEEN = 1 << 14,
     CLI_AUTO_PPM_SEEN = 1 << 15,
     CLI_RTLTCP_AUTOTUNE_SEEN = 1 << 16,
+    CLI_IF_SETTINGS_SEEN = 1 << 17, /* --if-hz, --if-spectrum or --if-channel, without --iq-replay-if */
 };
 
 /**
@@ -1147,6 +1148,44 @@ cli_check_preset_input(dsd_opts* opts, dsd_state* state, dsdneoUserDecodeMode cl
         return -1;
     }
     return cli_check_tetra_input(opts, cli_mode == DSDCFG_MODE_TETRA, out_exit_rc);
+}
+
+/* -i ifaudio[:FREQ[:DEVICE]] (issue #947): read and kept in its canonical form, as an I/Q stream's spec is
+   (the I/Q stream reader above it), and refused in a build without radio support or with an audio backend that cannot open
+   a sound card input exactly (AAudio, the null backend). Returns 0 when -i named no IF audio input or one it took, -1
+   when refused. */
+static int
+cli_read_if_audio_spec(dsd_opts* opts, int* out_exit_rc) {
+    if (!dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev)) {
+        return 0;
+    }
+    char why[DSD_IF_AUDIO_SPEC_TEXT_MAX + 128];
+    dsd_if_audio_spec spec;
+    if (dsd_if_audio_spec_parse(opts->audio_in_dev, &spec, why, sizeof why) != 0) {
+        LOG_ERROR("-i: %s\n", why);
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
+    char canonical[DSD_IF_AUDIO_SPEC_TEXT_MAX];
+    if (dsd_if_audio_spec_format(&spec, canonical, sizeof canonical) < 0) {
+        LOG_ERROR("-i: the input is not an IF audio spec\n");
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", canonical);
+#ifdef USE_RADIO
+    const char* refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (refusal) {
+        LOG_ERROR("-i ifaudio: %s\n", refusal);
+        cli_set_exit_rc(out_exit_rc, 1);
+        return -1;
+    }
+    return 0;
+#else
+    LOG_ERROR("-i ifaudio: requires a build with radio pipeline support\n");
+    cli_set_exit_rc(out_exit_rc, 1);
+    return -1;
+#endif
 }
 
 /* -i iqtcp:... / -i iqudp:... (issue #743): the spec is read here, so a field it refuses fails the parse naming that
@@ -1314,7 +1353,8 @@ cli_apply_replay_freq(dsd_opts* opts, const char* text) {
 }
 
 /* What the IF options need: a replay for --iq-replay-if and --iq-replay-freq (@p have_replay: --iq-replay or --iq-info
- * was given), and --iq-replay-if for --if-*. 0, or -1 with the reason logged. */
+ * was given). --if-* need --iq-replay-if or an IF audio input, which -i may give after them (cli_finish_parse()). 0, or
+ * -1 with the reason logged. */
 static int
 cli_check_real_if_needs(const cli_real_if_args* a, int have_replay) {
     if ((a->iq_replay_if || a->iq_replay_freq) && !have_replay) {
@@ -1322,15 +1362,107 @@ cli_check_real_if_needs(const cli_real_if_args* a, int have_replay) {
                   a->iq_replay_if ? "--iq-replay-if" : "--iq-replay-freq");
         return -1;
     }
-    const char* if_word = a->if_hz ? "--if-hz"
-                                   : (a->if_spectrum  ? "--if-spectrum"
-                                      : a->if_channel ? "--if-channel"
-                                                      : NULL);
-    if (if_word && !a->iq_replay_if) {
-        LOG_ERROR("%s describes a receiver's IF output: use it with --iq-replay-if\n", if_word);
+    return 0;
+}
+
+/* The first --if-* option @p a holds, or NULL. */
+static const char*
+cli_real_if_settings_word(const cli_real_if_args* a) {
+    return a->if_hz ? "--if-hz" : (a->if_spectrum ? "--if-spectrum" : (a->if_channel ? "--if-channel" : NULL));
+}
+
+/* --iq-info reads a recording's metadata, never a live input: --if-* describe it only beside --iq-replay-if. 0, or -1
+   with the reason logged. */
+static int
+cli_refuse_if_settings_for_iq_info(const cli_real_if_args* a) {
+    const char* word = cli_real_if_settings_word(a);
+    if (word && !a->iq_replay_if) {
+        LOG_ERROR("%s describes a receiver's IF output: use it with --iq-replay-if\n", word);
         return -1;
     }
     return 0;
+}
+
+/* The value of the last -i on the command line, read from @p argv before any short option runs (issue #947), as getopt
+   will read it: in its own token (-iVALUE, or after other flags, -NiVALUE) or the next one; long options are stepped
+   over by their arity (dsd_cli_long_option_span()), and the options end at "--". NULL when there is none. */
+static const char*
+cli_argv_last_input(int argc, char** argv) {
+    const char* last = NULL;
+    for (int i = 1, advance = 1; i < argc && argv[i] != NULL; i += advance) {
+        const char* arg = argv[i];
+        advance = 1;
+        if (strcmp(arg, "--") == 0) {
+            break;
+        }
+        if (arg[0] == '-' && arg[1] == '-') {
+            const int span = dsd_cli_long_option_span(argc, argv, i);
+            advance = span > 0 ? span : 1;
+            continue;
+        }
+        if (arg[0] != '-') {
+            continue;
+        }
+        for (const char* p = arg + 1; *p != '\0'; p++) {
+            if (!dsd_cli_short_option_takes_value(*p)) {
+                continue;
+            }
+            const char* value = p[1] != '\0' ? p + 1 : (i + 1 < argc ? argv[i + 1] : NULL);
+            advance = p[1] != '\0' ? 1 : 2;
+            if (*p == 'i' && value != NULL) {
+                last = value;
+            }
+            break;
+        }
+    }
+    return last;
+}
+
+/* Whether the input the command line leaves is a receiver's IF audio input, before any short option has run: never
+   with --iq-replay, which runs in place of any -i; else its last -i in any case (dsd_input_spec_normalize_scheme()), or,
+   with no -i, the input in force (a config's). */
+static int
+cli_input_will_be_if_audio(const dsd_opts* opts, int argc, char** argv) {
+    if (opts->iq_replay_requested) {
+        return 0;
+    }
+    const char* input = cli_argv_last_input(argc, argv);
+    if (input == NULL) {
+        return dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev);
+    }
+    char spec[32];
+    DSD_SNPRINTF(spec, sizeof spec, "%s", input);
+    dsd_input_spec_normalize_scheme(spec);
+    return dsd_opts_audio_in_dev_is_if_audio_spec(spec);
+}
+
+static const char k_if_settings_need_if[] =
+    "--if-hz, --if-spectrum and --if-channel describe a receiver's IF output: use them with --iq-replay-if or "
+    "-i ifaudio\n";
+
+/* --if-* with neither --iq-replay-if nor an IF audio input the command line will run, refused before any short option
+   runs: one that opens an output (-6, -c, -w) would otherwise touch the file first. 0, or -1 with the reason logged. */
+static int
+cli_refuse_if_settings_before_short_opts(const dsd_opts* opts, const cli_real_if_args* a, int argc, char** argv) {
+    if (cli_real_if_settings_word(a) == NULL || a->iq_replay_if || cli_input_will_be_if_audio(opts, argc, argv)) {
+        return 0;
+    }
+    LOG_ERROR("%s", k_if_settings_need_if);
+    return -1;
+}
+
+/* --if-* given (CLI_IF_SETTINGS_SEEN) with neither --iq-replay-if nor an IF audio input (-i ifaudio) to describe: the
+   input the parse settled on, which the check before the short options read ahead
+   (cli_refuse_if_settings_before_short_opts()). */
+static int
+cli_refuse_if_settings_without_if(const dsd_opts* opts, int seen, int parse_rc, int* out_exit_rc) {
+    if (parse_rc != DSD_PARSE_CONTINUE || (seen & CLI_IF_SETTINGS_SEEN) == 0 || opts->iq_replay_real_if
+        || (!opts->iq_replay_requested && dsd_opts_audio_in_dev_is_if_audio_spec(opts->audio_in_dev))) {
+        return parse_rc;
+    }
+    LOG_ERROR("%s", k_if_settings_need_if);
+    cli_set_exit_rc(out_exit_rc, 1);
+    return DSD_PARSE_ERROR;
 }
 
 /* Check the IF options and store them (issue #947). 0, or -1 with the reason logged. */
@@ -2958,6 +3090,9 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         cli_set_exit_rc(out_exit_rc, 1);                                                                               \
         return DSD_PARSE_ERROR;                                                                                        \
     }                                                                                                                  \
+    if (cli_real_if_settings_word(&real_if_cli) && !real_if_cli.iq_replay_if) {                                        \
+        analog_cli_seen |= CLI_IF_SETTINGS_SEEN;                                                                       \
+    }                                                                                                                  \
     if (iq_replay_rate_cli) {                                                                                          \
         if (strcmp(iq_replay_rate_cli, "fast") == 0) {                                                                 \
             opts->iq_replay_rate_mode = DSD_IQ_REPLAY_RATE_FAST;                                                       \
@@ -2976,6 +3111,14 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
         return DSD_PARSE_ERROR;                                                                                        \
     }                                                                                                                  \
                                                                                                                        \
+    if (iq_info_cli && cli_refuse_if_settings_for_iq_info(&real_if_cli) != 0) {                                        \
+        cli_set_exit_rc(out_exit_rc, 1);                                                                               \
+        return DSD_PARSE_ERROR;                                                                                        \
+    }                                                                                                                  \
+    if (cli_refuse_if_settings_before_short_opts(opts, &real_if_cli, argc, argv) != 0) {                               \
+        cli_set_exit_rc(out_exit_rc, 1);                                                                               \
+        return DSD_PARSE_ERROR;                                                                                        \
+    }                                                                                                                  \
     if (iq_info_cli) {                                                                                                 \
         dsd_iq_replay_config info_cfg;                                                                                 \
         DSD_MEMSET(&info_cfg, 0, sizeof(info_cfg));                                                                    \
@@ -3417,20 +3560,10 @@ cli_finish_force_options(dsd_opts* opts, dsd_state* state, unsigned int choices,
     }
 }
 
+/* getopt() runs once per parse, and a process parses more than once (unit tests, bootstrap flows). */
 static void
 cli_reset_getopt(void) {
-    // Reset getopt index and parse short options here (migrated)
-    // NOTE: We invoke getopt() multiple times (unit tests, bootstrap flows).
-    // Linux getopt supports optind=0 full reset; BSD variants use optreset.
-#if defined(__linux__)
-    optind = 0;
-#else
-    optind = 1;
-#endif
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
-    extern int optreset;
-    optreset = 1;
-#endif
+    dsd_getopt_reset();
 }
 
 static int
@@ -3486,6 +3619,7 @@ dsd_warn_ineffective_scan_opts(const dsd_opts* opts, unsigned int seen) {
 static int
 cli_finish_parse(dsd_opts* opts, const dsd_state* state, int parse_rc, int analog_cli_seen, int* out_exit_rc) {
     parse_rc = cli_refuse_tuning_on_fixed_stream(opts, analog_cli_seen, parse_rc, out_exit_rc);
+    parse_rc = cli_refuse_if_settings_without_if(opts, analog_cli_seen, parse_rc, out_exit_rc);
     parse_rc = cli_finish_airspy_input(opts, parse_rc, out_exit_rc);
     if (parse_rc == DSD_PARSE_CONTINUE && (analog_cli_seen & (1 << DSD_ANALOG_DEMOD_FM))) {
         cli_warn_analog_width_without_radio(opts, DSD_ANALOG_DEMOD_FM, "--nfm-bandwidth-hz");
@@ -3899,6 +4033,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             dsd_input_spec_normalize_scheme(opts->audio_in_dev);                                                       \
             opts->input_cli_seen = 1;                                                                                  \
             if (cli_read_iq_stream_spec(opts, out_exit_rc) != 0) {                                                     \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            if (cli_read_if_audio_spec(opts, out_exit_rc) != 0) {                                                      \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             break;                                                                                                     \

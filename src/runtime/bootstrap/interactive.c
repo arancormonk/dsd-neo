@@ -240,10 +240,28 @@ interactive_configure_rtltcp_input(dsd_opts* opts) {
     dsd_opts_set_rtl_dsp_bw(opts, interactive_dsp_bw_khz(bw), DSD_RTL_DSP_BW_SOURCE_EXPLICIT);
 }
 
+/* Whether @p path, entered as a file, reads as an input a file input cannot start: an I/Q replay, an I/Q stream or
+   the IF audio input, its scheme in any case, as -i and a config's file_path read it (issue #947,
+   dsd_user_config_file_path_is_input_spec()). Only the scheme is read: the copy holds every scheme and its ':'. */
+static int
+interactive_file_names_an_input(const char* path) {
+    char scheme[32];
+    DSD_SNPRINTF(scheme, sizeof scheme, "%s", path);
+    dsd_input_spec_normalize_scheme(scheme);
+    return dsd_opts_audio_in_dev_is_iqreplay_spec(scheme) || dsd_opts_audio_in_dev_is_iqtcp_spec(scheme)
+           || dsd_opts_audio_in_dev_is_iqudp_spec(scheme) || dsd_opts_audio_in_dev_is_if_audio_spec(scheme);
+}
+
 static void
 interactive_configure_file_input(dsd_opts* opts, dsd_state* state, int* src) {
     char path[1024];
-    prompt_string("Path to WAV/BIN/RAW/SYM file", "", path, sizeof path);
+    for (;;) {
+        prompt_string("Path to WAV/BIN/RAW/SYM file", "", path, sizeof path);
+        if (path[0] == '\0' || !interactive_file_names_an_input(path)) {
+            break;
+        }
+        DSD_FPRINTF(stderr, "\"%s\" names an input, not a file; for a file of that name, enter ./%s\n", path, path);
+    }
     if (path[0] == '\0') {
         LOG_WARN("WARNING: No file provided; falling back to PulseAudio input.\n");
         *src = 1;

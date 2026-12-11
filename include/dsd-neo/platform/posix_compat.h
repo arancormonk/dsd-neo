@@ -56,6 +56,15 @@ extern int optopt;
 int getopt(int argc, char* const argv[], const char* optstring);
 #endif
 
+/**
+ * @brief Make the next getopt() call start a new parse from argv[1].
+ *
+ * Each C library asks for this its own way: optind = 0 for glibc, musl, the MinGW CRT and the MSVC implementation in
+ * posix_compat_win32.c, optreset on the BSDs and macOS. In the MSVC implementation optind = 1 is also where a parse
+ * stands while it reads the options clustered in argv[1] ("-Ni"), so only optind = 0 starts it over.
+ */
+void dsd_getopt_reset(void);
+
 /* ============================================================================
  * Directory Creation (mkdir)
  * ============================================================================ */

@@ -12349,6 +12349,7 @@ if(NOT APPLE AND NOT WIN32 AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             "LINKER:--wrap=svc_tcp_connect_audio"
             "LINKER:--wrap=svc_rigctl_connect"
             "LINKER:--wrap=openAudioInput"
+            "LINKER:--wrap=closeAudioInput"
             "LINKER:--wrap=dsd_audio_reconfigure_output_for_input_policy"
             "LINKER:--wrap=SetScanRowModulation"
             "LINKER:--wrap=SetModulationKind"
@@ -20902,6 +20903,16 @@ target_include_directories(
 target_link_libraries(dsd-neo_test_platform_nonce PRIVATE dsd-neo_platform)
 add_test(NAME PLATFORM_NONCE COMMAND dsd-neo_test_platform_nonce)
 
+# getopt() through dsd_getopt_reset(): a cluster in argv[1] ("-Ni") is read once on every C library, the MSVC
+# implementation included.
+add_executable(dsd-neo_test_platform_getopt platform/test_platform_getopt.c)
+target_include_directories(
+    dsd-neo_test_platform_getopt
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(dsd-neo_test_platform_getopt PRIVATE dsd-neo_platform)
+add_test(NAME PLATFORM_GETOPT COMMAND dsd-neo_test_platform_getopt)
+
 # The environment override store (#782): every in-process reader goes through it and nothing writes the process
 # environment. The threads test races readers against a writer; run it under tsan-debug too.
 add_executable(
@@ -22535,6 +22546,140 @@ if(DSD_HAS_RADIO)
     endif()
     add_test(NAME IO_NET_IQ_STREAM COMMAND dsd-neo_test_io_net_iq_stream)
     set_tests_properties(IO_NET_IQ_STREAM PROPERTIES TIMEOUT 180)
+
+    # A receiver's IF audio input's reader (issue #947) against a test double of the platform audio input: the open's
+    # parameters, the lanes into the converter, read failures and the reopen backoff, losses (with old audio queued, and
+    # on an empty poll) and the boundary, prompt stops, a full ring, zeros, the mono fallback and failed first opens.
+    add_executable(dsd-neo_test_io_if_audio io/test_io_if_audio.cpp)
+    target_include_directories(
+        dsd-neo_test_io_if_audio
+        PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+    )
+    target_compile_definitions(
+        dsd-neo_test_io_if_audio
+        PRIVATE DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+    )
+    if(NOT APPLE AND NOT MSVC AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
+        target_link_libraries(
+            dsd-neo_test_io_if_audio
+            PRIVATE
+                "-Wl,--start-group"
+                dsd-neo_io_radio_private_test_support
+                dsd-neo_dsp_private_test_support
+                dsd-neo_io_iq
+                "-Wl,--end-group"
+                dsd-neo_core
+                ${LIBS}
+        )
+    else()
+        target_link_libraries(
+            dsd-neo_test_io_if_audio
+            PRIVATE
+                dsd-neo_io_radio_private_test_support
+                dsd-neo_dsp_private_test_support
+                dsd-neo_io_iq
+                dsd-neo_core
+                ${LIBS}
+        )
+    endif()
+    add_test(NAME IO_IF_AUDIO COMMAND dsd-neo_test_io_if_audio)
+    set_tests_properties(IO_IF_AUDIO PROPERTIES TIMEOUT 120)
+
+    # A config the start refuses whole (a device name past 511 bytes), which the IF audio tests below name with
+    # DSD_NEO_CONFIG: one that let the caller's config in would stop at it, as it would load and autosave over a real
+    # one.
+    string(REPEAT "x" 600 _if_audio_refused_device)
+    file(
+        WRITE "${CMAKE_CURRENT_BINARY_DIR}/if_audio_refused_config.ini"
+        "[input]\npulse_source = \"${_if_audio_refused_device}\"\n"
+    )
+
+    # The receiver IF audio input end to end (issue #947): dsd-neo's own start with -i ifaudio over a test double of
+    # the platform audio input that plays IF recordings at real time. The DMR call (dmr_voice_synth) is cut by a
+    # reported loss mid-call; the reopened device plays P25 C4FM (p25p1_c4fm_vc) after a hold. The driver checks the
+    # call ended at the loss, before any P25 sample was delivered, with one stream gap; the script checks the call's
+    # fields, its voice frames (32 bursts precede the cut at 60 %: none after it, a few fewer if a loaded runner drops a
+    # block) and the P25 call's (-ft decodes 2 to 3 of the vc fixture's group voice LCs, as its replay does). About 9 s
+    # in real time. GNU-style linkers, as for the radio test archives above, and an audio backend that can open a sound
+    # card input (a build with none or AAudio refuses -i ifaudio as it is read; RUNTIME_CLI_PARSE checks that).
+    if(
+        NOT APPLE
+        AND NOT WIN32
+        AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        AND DSD_AUDIO_BACKEND MATCHES "^(pulse|portaudio)$"
+    )
+        add_executable(dsd-neo_test_if_audio_decode io/test_if_audio_decode.cpp)
+        target_include_directories(
+            dsd-neo_test_if_audio_decode
+            PRIVATE ${PROJECT_SOURCE_DIR}/src/io/radio
+        )
+        target_compile_definitions(
+            dsd-neo_test_if_audio_decode
+            PRIVATE
+                DSD_NEO_ENABLE_INTERNAL_TEST_HOOKS
+                "DSD_NEO_TEST_IF_AUDIO_FIRST_WAV=\"${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/dmr_voice_synth_mono.wav\""
+                "DSD_NEO_TEST_IF_AUDIO_NEXT_WAV=\"${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/p25p1_c4fm_vc_mono.wav\""
+        )
+        target_link_libraries(
+            dsd-neo_test_if_audio_decode
+            PRIVATE
+                dsd-neo_io_radio_private_test_support
+                dsd-neo_engine
+                dsd-neo_feature_rtlsdr
+                dsd-neo_feature_codec2
+                ${LIBS}
+        )
+        add_test(
+            NAME DECODE_IF_AUDIO_LOSS
+            COMMAND
+                ${CMAKE_COMMAND}
+                "-DDSD_BIN=$<TARGET_FILE:dsd-neo_test_if_audio_decode>"
+                "-DMODE=-ft -i ifaudio:851.375M:Receiver" "-DFIXTURE="
+                "-DEXPECTED=IF_AUDIO_TEST: call TGT=100 SRC=1001 ended \\(reason 1\\) [0-9.]+ s before the next recording. 1 gap"
+                "-DEXPECTED2=Sync: .DMR [^\n]*Color Code=02 \\| VC[1-6]"
+                -DMIN_MATCHES2=28 -DMAX_MATCHES2=32
+                "-DEXPECTED3=Group Voice Channel User - Group 1 Source 1"
+                -DMIN_MATCHES3=2 -DMAX_MATCHES3=3 -P
+                "${CMAKE_CURRENT_SOURCE_DIR}/iq_decode_check.cmake"
+        )
+        set_tests_properties(
+            DECODE_IF_AUDIO_LOSS
+            PROPERTIES
+                LABELS "iq-decode"
+                TIMEOUT 120
+                FIXTURES_REQUIRED IQ_WAV_FIXTURES
+                ENVIRONMENT
+                    "DSD_IF_AUDIO_TEST_CUT_PERMILLE=600;DSD_NEO_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/if_audio_refused_config.ini"
+        )
+    endif()
+    # The receiver IF audio input on a real sound server (issue #947): a pipe source fed the DMR IF recording at real
+    # time, read by -i ifaudio::<source>, then taken away under the running input. Opt-in (it loads a module into the
+    # user's server): DSD_NEO_TEST_LIVE_AUDIO=1 ctest -L live-audio; skipped (77) otherwise and with no server, as on
+    # CI. About 7 s in real time. A PulseAudio build only: the source is a PulseAudio one, named as PulseAudio names it.
+    if(
+        Python3_Interpreter_FOUND
+        AND NOT WIN32
+        AND DSD_AUDIO_BACKEND STREQUAL "pulse"
+    )
+        add_test(
+            NAME RUNTIME_IF_AUDIO_LIVE
+            COMMAND
+                ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/if_audio_live_check.py
+                $<TARGET_FILE:dsd-neo>
+                ${CMAKE_CURRENT_BINARY_DIR}/iq_wav_fixtures/if/dmr_voice_synth_mono.wav
+        )
+        set_tests_properties(
+            RUNTIME_IF_AUDIO_LIVE
+            PROPERTIES
+                LABELS "live-audio"
+                SKIP_RETURN_CODE 77
+                TIMEOUT 60
+                FIXTURES_REQUIRED IQ_WAV_FIXTURES
+                ENVIRONMENT
+                    "DSD_NEO_CONFIG=${CMAKE_CURRENT_BINARY_DIR}/if_audio_refused_config.ini"
+        )
+    endif()
 
     # Paced USB ingest benchmark (not a test); run under perf stat.
     add_executable(

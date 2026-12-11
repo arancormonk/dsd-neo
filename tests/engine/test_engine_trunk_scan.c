@@ -31114,15 +31114,40 @@ test_scan_quiet_trunk_publishes_each_cause(void) {
     qt_pass(&opts, state_p);
     qt_pass(&opts, state_p);
     rc |= qt_expect_quiet(state_p, "an I/Q stream", DSD_SCAN_QUIET_STATUS_NO_CHECK, DSD_SCAN_QUIET_REASON_INPUT);
-    rc |= qt_expect_warn("an I/Q stream: one line", 5, DSD_SCAN_QUIET_REASON_INPUT, SCAN_QUIET_WARN_STREAM, 0U, NULL,
-                         0U, 0, 0U);
+    rc |= qt_expect_warn("an I/Q stream: one line", 5, DSD_SCAN_QUIET_REASON_INPUT, SCAN_QUIET_WARN_FIXED_STREAM, 0U,
+                         NULL, 0U, 0, 0U);
+    /* Nor does a receiver's IF audio input (issue #947), and its line names it, never an I/Q stream. */
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", "ifaudio:851375000:Receiver");
+    qt_decode_at(57U);
+    qt_pass(&opts, state_p);
+    qt_pass(&opts, state_p);
+    rc |= qt_expect_quiet(state_p, "an IF audio input", DSD_SCAN_QUIET_STATUS_NO_CHECK, DSD_SCAN_QUIET_REASON_INPUT);
+    rc |= qt_expect_warn("an IF audio input: one line", 6, DSD_SCAN_QUIET_REASON_INPUT,
+                         SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO, 0U, NULL, 0U, 0, 0U);
+    {
+        char line[256];
+        (void)scan_quiet_format_warn(line, sizeof line, DSD_SCAN_QUIET_REASON_INPUT,
+                                     SCAN_QUIET_WARN_FIXED_STREAM_IF_AUDIO, 0U, NULL, 0, 0U, 0, 0U);
+        if (!strstr(line, "cannot check channels on an IF audio input; it needs a radio input DSD-neo tunes")) {
+            DSD_FPRINTF(stderr, "FAIL #947 scan quiet: the IF audio line reads '%s'\n", line);
+            rc |= 1;
+        }
+        (void)scan_quiet_format_warn(line, sizeof line, DSD_SCAN_QUIET_REASON_INPUT, SCAN_QUIET_WARN_FIXED_STREAM, 0U,
+                                     NULL, 0, 0U, 0, 0U);
+        if (strcmp(line, "WARNING: scan: silent channel skip cannot check channels on an I/Q stream; it needs a radio "
+                         "input DSD-neo tunes. Normal scan timing applies.\n")
+            != 0) {
+            DSD_FPRINTF(stderr, "FAIL #947 scan quiet: the I/Q stream line reads '%s'\n", line);
+            rc |= 1;
+        }
+    }
 
     /* A trunked target is never checked: nothing to say, even on this input. */
     qt_next_target(&opts, state_p, 454000000U, 384000);
     qt_decode_at(60U);
     qt_pass(&opts, state_p);
     rc |= qt_expect_quiet(state_p, "a trunked target", DSD_SCAN_QUIET_STATUS_NONE, DSD_SCAN_QUIET_REASON_NONE);
-    rc |= qt_expect("no line for a trunked target", g_qt_warns == 5);
+    rc |= qt_expect("no line for a trunked target", g_qt_warns == 6);
     DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", live_dev);
     quiet_rig_finish(&opts, state_p, dir, path);
     return rc;

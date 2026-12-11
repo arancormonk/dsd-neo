@@ -8,7 +8,8 @@
  * @brief The input DSP rate policy (dsd_input_dsp_rate_for(), _policy(), _planned()); see
  * <dsd-neo/runtime/analog_channel.h>.
  *
- * Apart from analog_channel.c because a raw I/Q stream's rate comes from its spec and the I/Q rate planner
+ * Apart from analog_channel.c because a raw I/Q stream's rate comes from its spec (an IF audio input's is its sound
+ * card's 48 kHz) and the I/Q rate planner
  * (dsd-neo_io_iq), which the callers that build analog_channel.c on its own do not link.
  */
 
@@ -46,10 +47,19 @@ dsd_input_dsp_rate_planned(uint32_t stream_rate_hz, int dsp_bw_khz, int frame_te
 }
 
 /* The source rate of the fixed live stream @p audio_in_dev names (dsd_opts_audio_in_dev_fixed_stream_kind()), which
-   sets the rate its chain is planned from: a raw I/Q stream's spec RATE. Returns 0, or -1 with the spec parser's reason
-   in @p why (may be NULL) for a spec that does not parse. */
+   sets the rate its chain is planned from: a raw I/Q stream's spec RATE, an IF audio input's sound card rate (48 kHz,
+   its converter's output rate). Returns 0, or -1 with the spec parser's reason in @p why (may be NULL) for a spec that
+   does not parse. */
 static int
 fixed_stream_source_rate_hz(const char* audio_in_dev, uint32_t* out_rate_hz, char* why, size_t why_size) {
+    if (dsd_opts_audio_in_dev_fixed_stream_kind(audio_in_dev) == DSD_FIXED_STREAM_IF_AUDIO) {
+        dsd_if_audio_spec if_spec;
+        if (dsd_if_audio_spec_parse(audio_in_dev, &if_spec, why, why_size) != 0) {
+            return -1;
+        }
+        *out_rate_hz = DSD_IF_AUDIO_RATE_HZ;
+        return 0;
+    }
     dsd_iq_net_spec spec;
     if (dsd_iq_net_spec_parse(audio_in_dev, &spec, why, why_size) != 0) {
         return -1;

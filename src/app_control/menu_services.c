@@ -442,13 +442,45 @@ svc_open_symbol_out(dsd_opts* opts, dsd_state* state, const char* filename) {
     return (opts->symbol_out_f != NULL) ? 0 : -1;
 }
 
-/* Run an input switch (issue #634) for a menu service. */
+#ifdef USE_RADIO
+static void svc_rtl_stop_locked(dsd_opts* opts, dsd_state* state);
+#endif
+
+/* Run an input switch (issue #634) for an app-control service. A switch away from a receiver's IF audio input (issue
+   #947) stops the IF input and joins its reader first, whatever the new input is: a Pulse input may be the same sound
+   card, which some hosts open once, and an IF reader left running behind a file, UDP or TCP input would still hold the
+   card when a later switch opens it. A request refused by a check that needs no device (dsd_audio_switch_input_check())
+   is refused before the IF input stops, so it keeps running. A new input that does not open then leaves no input,
+   reported as lost (DSD_AUDIO_INPUT_LOST); choosing the IF input again reopens it. Callers leaving the IF input hold the
+   P25 SM tick guard, as a stop needs (every command handler of an input switch does). */
+int
+svc_switch_input_request(dsd_opts* opts, dsd_state* state, const dsd_audio_input_request* request) {
+    if (!opts || !state || !request) {
+        return DSD_AUDIO_INPUT_KEPT;
+    }
+#ifdef USE_RADIO
+    if (!dsd_opts_input_is_if_audio(opts) || !state->rtl_ctx) {
+        return dsd_audio_switch_input(opts, state, request);
+    }
+    if (dsd_audio_switch_input_check(opts, request) != 0) {
+        return DSD_AUDIO_INPUT_KEPT;
+    }
+    svc_rtl_stop_locked(opts, state);
+    const int rc = dsd_audio_switch_input(opts, state, request);
+    if (rc == DSD_AUDIO_INPUT_SWITCHED || opts->audio_in_type != AUDIO_IN_RTL) {
+        return rc;
+    }
+    LOG_ERROR("Input switch: the new input did not open, and the IF audio input it replaced is stopped; no input runs. "
+              "Choose the IF audio input again to reopen it.\n");
+    return DSD_AUDIO_INPUT_LOST;
+#else
+    return dsd_audio_switch_input(opts, state, request);
+#endif
+}
+
 static int
 svc_switch_input(dsd_opts* opts, dsd_state* state, dsd_audio_input_kind kind, const char* path, const char* host,
                  int port) {
-    if (!opts || !state) {
-        return DSD_AUDIO_INPUT_KEPT;
-    }
     dsd_audio_input_request request;
     DSD_MEMSET(&request, 0, sizeof request);
     request.kind = kind;
@@ -456,7 +488,7 @@ svc_switch_input(dsd_opts* opts, dsd_state* state, dsd_audio_input_kind kind, co
     request.host = host;
     request.port = port;
     request.tcp_sockfd = DSD_INVALID_SOCKET;
-    return dsd_audio_switch_input(opts, state, &request);
+    return svc_switch_input_request(opts, state, &request);
 }
 
 const char*
@@ -1461,6 +1493,26 @@ svc_fixed_stream_planned_rate_hz(const dsd_opts* opts, int bw_khz, int frame_tet
     return rate_hz > (uint32_t)INT_MAX ? INT_MAX : (int)rate_hz;
 }
 
+/* The words a refused re-plan of a running IF audio input says, as a live config load's refusal says them. */
+static const char k_if_audio_rate_refusal[] = "the IF audio input's DSP rate changes only at a restart";
+
+int
+svc_if_audio_replan_refused(const dsd_opts* opts, const dsd_state* state, int bw_khz, int frame_tetra, char* why,
+                            size_t why_size) {
+    if (!opts || !dsd_opts_input_is_if_audio(opts) || !svc_rtl_stream_running(opts, state)) {
+        return 0;
+    }
+    const int rate_hz = svc_fixed_stream_planned_rate_hz(opts, bw_khz, frame_tetra);
+    if (rate_hz <= 0) {
+        return 0;
+    }
+    LOG_WARN("IF audio: the change needs a %d Hz DSP rate, and the IF audio input keeps the %d Hz its start planned "
+             "until a restart.\n",
+             rate_hz, rtl_stream_get_request_rate_hz());
+    svc_why(why, why_size, "%s", k_if_audio_rate_refusal);
+    return 1;
+}
+
 int
 svc_replay_planned_rate_hz(const dsd_opts* opts, const dsd_state* state, int bw_khz, int bw_source, int frame_tetra,
                            int analog_family) {
@@ -2257,6 +2309,12 @@ svc_fixed_stream_replan_locked(dsd_opts* opts, dsd_state* state, const char* rea
         svc_why(why, why_size, "%s", reason_text);
         return SVC_REPLAY_REPLAN_REFUSED;
     }
+    if (dsd_opts_input_is_if_audio(opts) && (int)rate_hz != rtl_stream_get_request_rate_hz()) {
+        LOG_WARN("%s: %s needs a %u Hz DSP rate; %s.\n", words->name, what, (unsigned)rate_hz, k_if_audio_rate_refusal);
+        restore(opts, state, restore_ctx);
+        svc_why(why, why_size, "%s", k_if_audio_rate_refusal);
+        return SVC_REPLAY_REPLAN_REFUSED;
+    }
     if (out_dsp_rate_hz) {
         *out_dsp_rate_hz = rate_hz;
     }
@@ -2833,6 +2891,33 @@ svc_rtl_bw_request_restore(dsd_opts* opts, dsd_state* state, const void* ctx) {
     dsd_opts_set_rtl_dsp_bw(opts, req->khz, req->source);
 }
 
+/* RTL_SET_BW on a running replay or fixed live stream, whose rate follows the bandwidth (issue #701): a replay reopens at
+   the chain the request plans, where it stopped; a raw I/Q stream restarts and reconnects (issue #743), once its spec is
+   known to plan the request. A refused re-plan puts @p before back and says why. 0, or -1 when refused or failed. */
+static int
+svc_rtl_bandwidth_replan_locked(dsd_opts* opts, dsd_state* state, int khz, const svc_rtl_bw_request* before, char* why,
+                                size_t why_size) {
+    char reason[64];
+    DSD_SNPRINTF(reason, sizeof reason, "a %d kHz DSP bandwidth", khz);
+    const int stream = dsd_opts_input_is_fixed_stream(opts);
+    const int replan = stream ? svc_fixed_stream_replan_locked(opts, state, reason, svc_rtl_bw_request_restore, before,
+                                                               NULL, why, why_size)
+                              : svc_rtl_replay_replan_locked(opts, state, reason, svc_rtl_bw_request_restore, before,
+                                                             NULL, NULL, why, why_size);
+    opts->rtl_needs_restart = 0;
+    if (replan != SVC_REPLAY_REPLAN_REFUSED) {
+        return replan == SVC_REPLAY_REPLAN_FAILED ? -1 : 0;
+    }
+    if (why && why_size > 0U && why[0] == '\0') {
+        if (stream) {
+            svc_why(why, why_size, "the %s cannot run at that bandwidth", dsd_opts_fixed_stream_words(opts)->name);
+        } else {
+            svc_why(why, why_size, "the replay cannot run at that bandwidth");
+        }
+    }
+    return -1;
+}
+
 int
 svc_rtl_set_bandwidth_locked(dsd_opts* opts, dsd_state* state, int khz, char* why, size_t why_size) {
     svc_why(why, why_size, "%s", "");
@@ -2840,6 +2925,9 @@ svc_rtl_set_bandwidth_locked(dsd_opts* opts, dsd_state* state, int khz, char* wh
         return -1;
     }
     khz = dsd_analog_rtl_dsp_bw_or_default(khz);
+    if (svc_if_audio_replan_refused(opts, state, khz, opts->frame_tetra == 1, why, why_size)) {
+        return -1;
+    }
     if (!svc_rtl_bandwidth_fits_analog_width(opts, state, khz, why, why_size)) {
         return -1;
     }
@@ -2848,29 +2936,7 @@ svc_rtl_set_bandwidth_locked(dsd_opts* opts, dsd_state* state, int khz, char* wh
     /* Tuner bandwidth change requires reopen */
     opts->rtl_needs_restart = 1;
     if (opts->audio_in_type == AUDIO_IN_RTL && dsd_opts_input_rate_is_fixed(opts) && state->rtl_ctx) {
-        /* A replay's rate follows the bandwidth (issue #701): it reopens at the chain the request plans, where it
-           stopped. A raw I/Q stream's does too, through a restart that reconnects (issue #743), once its spec is known
-           to plan the request. */
-        char reason[64];
-        DSD_SNPRINTF(reason, sizeof reason, "a %d kHz DSP bandwidth", khz);
-        const int replan = dsd_opts_input_is_fixed_stream(opts)
-                               ? svc_fixed_stream_replan_locked(opts, state, reason, svc_rtl_bw_request_restore,
-                                                                &before, NULL, why, why_size)
-                               : svc_rtl_replay_replan_locked(opts, state, reason, svc_rtl_bw_request_restore, &before,
-                                                              NULL, NULL, why, why_size);
-        opts->rtl_needs_restart = 0;
-        if (replan == SVC_REPLAY_REPLAN_REFUSED) {
-            if (why && why_size > 0U && why[0] == '\0') {
-                if (dsd_opts_input_is_fixed_stream(opts)) {
-                    svc_why(why, why_size, "the %s cannot run at that bandwidth",
-                            dsd_opts_fixed_stream_words(opts)->name);
-                } else {
-                    svc_why(why, why_size, "the replay cannot run at that bandwidth");
-                }
-            }
-            return -1;
-        }
-        return replan == SVC_REPLAY_REPLAN_FAILED ? -1 : 0;
+        return svc_rtl_bandwidth_replan_locked(opts, state, khz, &before, why, why_size);
     }
     if (opts->audio_in_type == AUDIO_IN_RTL) {
         return svc_rtl_restart_locked(opts, state);
