@@ -13008,15 +13008,6 @@ ui_settle_refused_row_edit(dsd_opts* opts, dsd_state* state, const svc_monitor_r
  * is neither taken nor refused: what replaced it decides the front end, nothing is reconciled, and a switch armed
  * before it stays armed for the next monitor request to settle, as for a scan leave left to later (issue #578).
  */
-/* A refused receive request put settings back (ui_settle_receive_requests()): they run their squelch, the analog default
-   where it belongs (issue #899), before the frontends see them. */
-static void
-ui_publish_put_back_settings(dsd_opts* opts, dsd_state* state) {
-    ui_sync_analog_default_squelch(opts, state);
-    dsd_telemetry_publish_opts_snapshot(opts);
-    dsd_telemetry_publish_snapshot(state);
-}
-
 static void
 ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
     if (!opts || !state) {
@@ -13063,7 +13054,11 @@ ui_settle_receive_requests(dsd_opts* opts, dsd_state* state) {
         }
     }
     if (changed) {
-        ui_publish_put_back_settings(opts, state);
+        /* The settings put back run their squelch, the analog default where it belongs (issue #899), before the
+           frontends see them. */
+        ui_sync_analog_default_squelch(opts, state);
+        dsd_telemetry_publish_opts_snapshot(opts);
+        dsd_telemetry_publish_snapshot(state);
     }
 }
 
