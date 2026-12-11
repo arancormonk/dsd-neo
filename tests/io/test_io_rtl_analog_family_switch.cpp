@@ -661,7 +661,11 @@ test_monitor_output_scale(void) {
        stay where they were under 750 us and with none. */
     const char* const deemph[] = {"nfm", "off"};
     for (const char* d : deemph) {
-        (void)dsd_test_setenv("DSD_NEO_DEEMPH", d, 1);
+        if (dsd_test_setenv("DSD_NEO_DEEMPH", d, 1) != 0) {
+            DSD_FPRINTF(stderr, "output scale: setting DSD_NEO_DEEMPH=%s failed\n", d ? d : "(null)");
+            rc |= 1;
+            continue;
+        }
         dsd_neo_config_init();
         char name[96];
         DSD_SNPRINTF(name, sizeof name, "FM @48k under DSD_NEO_DEEMPH=%s keeps the scale", d);

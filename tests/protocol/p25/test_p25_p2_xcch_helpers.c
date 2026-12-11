@@ -90,6 +90,7 @@ static int g_flush_burst_r;
 static int g_flush_gate_l;
 static int g_flush_gate_r;
 static int g_flush_slot;
+static int g_flush_bad_slot_count; // calls with no state or a slot other than 0 and 1
 static int g_flush_crypto_state;
 static int g_flush_close_l_count;
 static int g_flush_close_r_count;
@@ -591,20 +592,23 @@ dsd_p25p2_flush_partial_audio_slot(dsd_opts* opts, dsd_state* state, int slot) {
     g_flush_count++;
     g_flush_slot = slot;
 
-    if (!state || slot < 0 || slot > 1) {
-        return;
+    // Only a slot 0 or 1 is read or written. A slot out of range is recorded, and the caller's code after the call
+    // runs as it would on any other return: an early return here would hand GCC a path on which the caller indexes a
+    // two-slot array with that slot, which it then reports (-Warray-bounds) once this stub is inlined into it.
+    if (!state || (slot != 0 && slot != 1)) {
+        g_flush_bad_slot_count++;
+    } else {
+        g_flush_burst_l = (int)state->dmrburstL;
+        g_flush_burst_r = (int)state->dmrburstR;
+        g_flush_gate_l = state->p25_p2_audio_allowed[0];
+        g_flush_gate_r = state->p25_p2_audio_allowed[1];
+        g_flush_crypto_state = state->p25_crypto_state[slot];
+        g_flush_close_l_count = g_close_l_count;
+        g_flush_close_r_count = g_close_r_count;
+
+        // The real slot flush closes the slot's playout stream and keeps its queued frames for their pair (#651).
+        state->p25p2_playout.slot[slot].open = 0U;
     }
-
-    g_flush_burst_l = (int)state->dmrburstL;
-    g_flush_burst_r = (int)state->dmrburstR;
-    g_flush_gate_l = state->p25_p2_audio_allowed[0];
-    g_flush_gate_r = state->p25_p2_audio_allowed[1];
-    g_flush_crypto_state = state->p25_crypto_state[slot];
-    g_flush_close_l_count = g_close_l_count;
-    g_flush_close_r_count = g_close_r_count;
-
-    // The real slot flush closes the slot's playout stream and keeps its queued frames for their pair (issue #651).
-    state->p25p2_playout.slot[slot].open = 0U;
 }
 
 // A playout stream open on @p slot with @p frames queued.
@@ -700,6 +704,7 @@ reset_stubs(void) {
     g_close_l_count = 0;
     g_close_r_count = 0;
     g_flush_count = 0;
+    g_flush_bad_slot_count = 0;
     g_flush_burst_l = -1;
     g_flush_burst_r = -1;
     g_flush_gate_l = -1;
@@ -909,6 +914,7 @@ test_slot_ptt_and_end_helpers(void) {
     rc |= expect_int("end slot0 audio clear", state.p25_p2_audio_allowed[0], 0);
     rc |= expect_int("end slot0 tail flush", g_flush_count, 1);
     rc |= expect_int("end slot0 tail flush slot", g_flush_slot, 0);
+    rc |= expect_int("end slot0 flushes only a real slot", g_flush_bad_slot_count, 0);
     rc |= expect_int("end slot0 tail flush before crypto reset", g_flush_crypto_state, DSD_P25_CRYPTO_DECRYPTABLE);
     rc |= expect_int("end slot0 tail flush before close", g_flush_close_l_count, 0);
     rc |= expect_int("end slot0 tail flush sees gate", g_flush_gate_l, 1);
