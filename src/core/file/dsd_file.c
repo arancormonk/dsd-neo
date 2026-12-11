@@ -3386,6 +3386,8 @@ sdrtrunk_json_handle_hex(dsd_opts* opts, dsd_state* state, const char* token, sd
     if (value == NULL || !sdrtrunk_json_frame_is_valid(ctx, value)) {
         LOG_WARN("Skipping malformed SDRTrunk MBE voice frame\n");
         value = NULL;
+    } else {
+        dsd_input_processing_note_started(); /* a voice frame plays: the run processed its input (issue #1024) */
     }
     if (ctx->protocol == 1) {
         sdrtrunk_json_decode_imbe_hex(opts, state, ctx, value);
@@ -4148,8 +4150,6 @@ read_sdrtrunk_json_format(dsd_opts* opts, dsd_state* state) {
         return;
     }
     dsd_mbe_file_end_replayed_call(opts, state);
-    /* Read and checked: it plays from here, so the run processed its input (issue #1024). */
-    dsd_input_processing_note_started();
     sdrtrunk_json_context ctx;
     sdrtrunk_json_context_init(&ctx);
     sdrtrunk_json_reset_event_state(state);

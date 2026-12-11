@@ -287,7 +287,8 @@ decoder's first pass, the first MBE frame played (`-r`), an M17 decoder or encod
 A start that fails before that (an input file that is not there, a device that does not open, a replay whose metadata
 does not read, an import that fails, a frontend that does not start) exits with status 1 and leaves the config file
 byte for byte as it was, its comments included; a missing config stays missing. So does a start stopped before the
-decoder's first pass. The log says `NOTICE: Configuration not autosaved: the session processed no input, so <path> is
+decoder's first pass, and a `-r` playback that plays no frame (files that are not there, are empty or hold no voice
+frame), which exits with status 0 as before. The log says `NOTICE: Configuration not autosaved: the session processed no input, so <path> is
 left as it is.` A run that processed its input and then failed (a receiver lost mid-run) still autosaves: settings
 changed during the session are kept.
 
@@ -301,7 +302,9 @@ held (see log)` for a file that did not read), and the log says `Config: <path> 
 held, ...`. A later load that applies in full, or Save as / Save as default config (which name the file the session
 then autosaves to), releases the hold; Save current writes its file and keeps the hold. At exit the log says
 `NOTICE: Configuration not autosaved: a config load did not apply, so <path> is left as it is.` A refused load of a
-file other than the autosave file holds the autosave too: the rule does not compare paths.
+file other than the autosave file holds the autosave too: the rule does not compare paths. The hold is for loads of a
+config file; a config the control API's `config_apply` hands over that is refused before it changes anything holds
+nothing (it names no file), and the API's `config_metadata_set` does not release a hold.
 
 A config loaded into a running session (terminal Config > Load, Qt, the API `config_apply`) cannot change what only
 startup sets: the frontend, `[trunk_scan] enabled`, `[trunking] chan_csv`, an Airspy input chosen over audio input, and
@@ -363,9 +366,13 @@ no file holds, so the exit autosave writes nothing: neither the previous autosav
 file when it was a reload). Nothing turns autosave back on during the session: not a later load that applies in full,
 nor a save. Save, Save as, Save as default config and the API's `config_metadata_set` still write or name the file the
 user picks; autosave stays off until the next start. The same holds when a config applied and something of it was put
-back after it: the rigctl peer refused its analog width, a scan scope did not resume, the receiver refused the mode or
-width it asked for where the request landed (the log says autosave is off; the status line keeps the receiver's
-reason), or, while an I/Q replay runs, its `[input]` could not be kept for the replay's save (issue #1024). A load the
+back after it: the rigctl peer refused its analog width, a scan scope did not resume, or, while an I/Q replay runs, its
+`[input]` could not be kept for the replay's save (issue #1024). Once a config file has loaded in a session, any
+receiver refusal that puts a mode or width back (refused at once or where the request landed, during a scan row's
+resume or not) turns autosave off for the session too: the setting put back may be the file's, and no request says
+whose change it carries, so a refused manual edit after a load counts as well (the log says autosave is off; the status
+line keeps the receiver's reason). Exiting while such a request is still unanswered writes the configured values,
+which are the ones the file set. A load the
 decoder refuses before it changes anything leaves autosave on its target and holds the exit autosave, so the refused
 file, often the session's own autosave file, is left as edited (issue #1024).
 

@@ -71,7 +71,11 @@ dsd_app_config_load_submit(const char* path) {
     /* The decoder says whether it loaded: "Config loaded from ..." or "Config not applied: ...". */
     const int submitted = dsd_app_command_load_config(load);
     free(load);
-    return submitted > 0 ? 0 : -1;
+    if (submitted <= 0) {
+        config_load_refused(path); /* no session took it */
+        return -1;
+    }
+    return 0;
 }
 
 int
@@ -93,7 +97,11 @@ dsd_app_config_load_profile_submit(const char* path, const char* profile) {
     /* The decoder says whether it loaded: "Profile loaded: ..." or "Config not applied: ...". */
     const int submitted = dsd_app_command_load_config(load);
     free(load);
-    return submitted > 0 ? 0 : -1;
+    if (submitted <= 0) {
+        config_load_refused(path); /* no session took it */
+        return -1;
+    }
+    return 0;
 }
 
 int

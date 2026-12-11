@@ -2593,6 +2593,11 @@ play_mbe_file_frames(dsd_opts* opts, dsd_state* state, int want_static_wav) {
     char ambe_d[49];
     char file_err_str[260];
     int played = 0;
+    /* A Stop made while the file opened plays none of it (issue #1024); the caller closes it. */
+    if (dsd_exitflag_load() == 1) {
+        dsd_request_shutdown(opts, state);
+        return;
+    }
     while (opts->mbe_in_f != NULL && feof(opts->mbe_in_f) == 0) {
         if (state->mbe_file_type == 0) {
             if (play_imbe_file_frame(opts, state, imbe_d, file_err_str, want_static_wav) != 0) {

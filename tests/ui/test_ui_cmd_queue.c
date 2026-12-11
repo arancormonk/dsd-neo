@@ -21084,14 +21084,38 @@ test_refused_width_under_a_row_returns_to_the_width_run(void) {
     rc |= expect_refused_back_to(&opts, &state, 12500, "landed edit: the first one's width stands");
     dsd_scan_mode_leave(&opts, &state);
 
+    /* No config file loaded this session: a width the receiver puts back leaves autosave on (issue #1024). */
+    state.config_autosave_enabled = 1;
+    rc |= expect_int("edits: autosave stays on with no file loaded", state.config_autosave_enabled, 1);
+
+    /* A config file loaded earlier (issue #1024): the width the row's resume asked for, refused where it lands and put
+       back, may be the file's, so autosave goes off for the session. */
+    state.config_file_loaded_session = 1;
     rc |= enter_inheriting_nfm_row(&opts, &state, 8000, "config width: row");
     rc |= submit_config_nfm_width(&opts, &state, DSDCFG_MODE_UNSET, 12500, "config width: apply");
     rc |= expect_int("config width: requested once the row is back",
                      g_analog_req_calls >= 1 && g_analog_req_width_hz == 12500, 1);
+    rc |= expect_int("config width: autosave on while pending", state.config_autosave_enabled, 1);
     demod_thread_refuses_analog_keeping(1, 8000);
     rc |= expect_refused_back_to(&opts, &state, 8000, "config width: back to the width before the apply");
+    rc |= expect_int("config width: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("config width: for the session", state.config_autosave_off_session, 1);
     dsd_scan_mode_leave(&opts, &state);
     rc |= expect_int("config width: the leave keeps it", opts.analog_nfm_bandwidth_hz, 8000);
+
+    /* Refused at once by the row's resume (issue #1024): the width goes back at once, the command reporting no failure,
+       and after a config file loaded autosave goes off for the session all the same. */
+    state.config_autosave_enabled = 1;
+    state.config_autosave_off_session = 0;
+    rc |= enter_inheriting_nfm_row(&opts, &state, 8000, "config width at once: row");
+    reset_rx_family_wrap();
+    g_analog_req_result = -1;
+    rc |= submit_config_nfm_width(&opts, &state, DSDCFG_MODE_UNSET, 12500, "config width at once: apply");
+    g_analog_req_result = 0;
+    rc |= expect_int("config width at once: put back", opts.analog_nfm_bandwidth_hz, 8000);
+    rc |= expect_int("config width at once: autosave off", state.config_autosave_enabled, 0);
+    rc |= expect_int("config width at once: for the session", state.config_autosave_off_session, 1);
+    dsd_scan_mode_leave(&opts, &state);
 
     opts.analog_nfm_bandwidth_hz = 0;
     state.rtl_ctx = NULL;
@@ -24251,12 +24275,14 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
     (void)dsd_app_drain_cmds(&opts, &state);
     rc |= expect_int("moved on: P25 stays", dsd_infer_decode_mode_preset(&opts) == DSDCFG_MODE_P25P1, 1);
 
-    /* A config's [mode] onto Analog, refused where it landed. Issue #1024: the session is no longer on the config it
-       applied, so autosave goes off for the session (it would write DMR into a file asking for Analog). */
+    /* A config's [mode] onto Analog, refused where it landed. Issue #1024: after a config file loaded the session may
+       no longer be on that file, so autosave goes off for the session (it would write DMR into a file asking for
+       Analog). */
     freeState(&state);
     init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
     dsd_engine_note_run_start(&opts, &state);
     state.config_autosave_enabled = 1;
+    state.config_file_loaded_session = 1;
     rc |= submit_config_mode(&opts, &state, DSDCFG_MODE_ANALOG, "config landing");
     rc |= expect_int("config landing: on Analog while pending", opts.analog_only, 1);
     rc |= expect_int("config landing: autosave on while pending", state.config_autosave_enabled, 1);
@@ -24269,17 +24295,23 @@ test_refused_switch_onto_analog_puts_the_mode_back(void) {
     rc |= expect_int("config landing: for the session", state.config_autosave_off_session, 1);
     state.config_autosave_off_session = 0;
 
-    /* A mode command's own switch refused where it landed is no config's: autosave stays on. */
-    freeState(&state);
-    init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
-    dsd_engine_note_run_start(&opts, &state);
-    state.config_autosave_enabled = 1;
-    (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
-    (void)dsd_app_drain_cmds(&opts, &state);
-    demod_thread_refuses_analog_keeping(0, 0);
-    (void)dsd_app_drain_cmds(&opts, &state);
-    rc |= expect_back_on_dmr("command landing: back on DMR", &opts, &state);
-    rc |= expect_int("command landing: autosave stays on", state.config_autosave_enabled, 1);
+    /* With no config file loaded this session a refused switch put back leaves autosave on; after one, a mode
+       command's own refused switch turns it off too (fail closed: no request says whose change it carries). */
+    for (int file_loaded = 0; file_loaded <= 1; file_loaded++) {
+        freeState(&state);
+        init_dmr_session_with_nfm_width(&opts, &state, (RtlSdrContext*)fake_ctx, 16000);
+        dsd_engine_note_run_start(&opts, &state);
+        state.config_autosave_enabled = 1;
+        state.config_file_loaded_session = file_loaded;
+        (void)dsd_app_command_set_i32(DSD_APP_CMD_DECODE_MODE_SET, (int32_t)DSDCFG_MODE_ANALOG);
+        (void)dsd_app_drain_cmds(&opts, &state);
+        demod_thread_refuses_analog_keeping(0, 0);
+        (void)dsd_app_drain_cmds(&opts, &state);
+        rc |= expect_back_on_dmr("command landing: back on DMR", &opts, &state);
+        rc |= expect_int("command landing: autosave on only with no file loaded", state.config_autosave_enabled,
+                         file_loaded ? 0 : 1);
+        state.config_autosave_off_session = 0;
+    }
 
     /* ... and refused by its request: the apply fails. */
     freeState(&state);

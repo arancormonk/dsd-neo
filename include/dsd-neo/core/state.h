@@ -3920,6 +3920,11 @@ struct dsd_state {
      * audio output buffers, the vocoder parameters): the state is safe to freeState() but not to run, and every
      * frontend that starts a decoder refuses (apps/dsd-cli/main.c, the Android nativeInit). */
     uint8_t init_failed;
+    /* A config file load was adopted this session (issue #1024): from then on a receiver refusal that puts a setting
+       back may undo what the file set, so it turns autosave off for the session (fail closed: a refused manual edit
+       does too). Decoder-owned, outside the snapshot's copy ranges; bootstrap clears it with
+       config_autosave_off_session. */
+    uint8_t config_file_loaded_session;
 };
 
 // cppcheck-suppress-end uninitMemberVarNoCtor

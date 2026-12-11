@@ -56,9 +56,10 @@ Generated (do not edit/commit):
     engine also starts the run's position feed (`dsd_position_feed_start()`, below), beside the debug start time
   - Exit autosave (issue #1024): `engine_run_session()` runs the cleanup with the config autosave only when the run
     processed its input (`dsd_input_processing_started()`, `<dsd-neo/runtime/input_failure.h>`, reset at each run's
-    start): set on the live scanner's first pass, the M17 IP decoder's receive loop (past its bind), the M17 encoders
-    past their UDP setup (BERT at its start), and the first MBE frame played (`-r`; an SDRTrunk file once it reads and
-    checks), never by a frontend start hook. A start that fails, or a Stop honoured before the first pass (playback now
+    start): set inside the first iteration of the live scanner's loop, the M17 IP decoder's receive loop (past its
+    bind) and the M17 stream encoder's loop, by the M17 packet encoder past its UDP setup (BERT at its start), and by
+    the first MBE frame played (`-r`: a raw frame, or an SDRTrunk voice frame that is well formed), never by a frontend
+    start hook. A start that fails, or a Stop honoured before the first pass (playback now
     plays nothing once the exit flag is set), leaves the config file as it was and logs why. The public
     `dsd_engine_cleanup()` always autosaves (a host that runs its own session). `autosave_user_config()` also writes
     nothing while a config load is held (`dsd_config_load_guard_held()`). Tests: `ENGINE_EXIT_AUTOSAVE`,
@@ -1452,10 +1453,13 @@ the CLI/config options live in `docs/trunk-scan.md`; `include/dsd-neo/engine/tru
   that has none. `CONFIG_APPLY` takes exactly two payload sizes (a config, a loaded file's). After each config apply
   command, `cfg_finish_config_command()` reads its final result: one the handler applied (`g_cfg_apply_applied`) that
   failed after it (a rigctl width refusal put back, a scope resume) turns autosave off for the session; a loaded file
-  not applied says `; exit autosave held (see log)` after the reason. A receive request a config apply made
-  (`svc_config_apply_scope()`, `svc_monitor_refusal::from_config`) refused where it lands and put back turns autosave
-  off for the session too (`ui_settle_receive_requests()`), as does a replay `[input]` that could not be retained
-  (`cfg_settle_retained_input()`). An apply that changed the
+  not applied says `; exit autosave held (see log)` after the reason, and a load adopted while a later one holds keeps
+  that note. After a config file load was adopted (`dsd_state::config_file_loaded_session`, cleared by bootstrap), a
+  receiver refusal that puts a setting back (`ui_revert_analog_entry()`, `ui_restore_refused_analog_width()`, a row
+  edit's settle, the put-back publish in `ui_settle_receive_requests()`) turns autosave off for the session
+  (`cfg_note_receiver_put_back()`, fail closed), as does a replay `[input]` that could not be retained
+  (`cfg_settle_retained_input()`). `CONFIG_METADATA_SET` takes exactly its size, and a loaded file's payload submitted
+  through `dsd_app_command_submit()` without a ticket gets one. An apply that changed the
   session but did not apply in full (its input, output, recording or radio input failed, a rolled-back radio input
   too) turns autosave off for the rest of the session (`cfg_turn_autosave_off()`,
   `dsd_state::config_autosave_off_session`, issue #947), said once in the log and on the status line when it was on;

@@ -66,7 +66,8 @@ int dsd_app_config_default_missing(char* path, size_t path_size);
  * @brief Write the config @p opts and @p state hold (a frontend's published snapshot pair) to @p path, atomically.
  * With @p adopt_autosave set, a written file then becomes the session's autosave (DSD_APP_CMD_CONFIG_METADATA_SET:
  * on, @p path), which also releases an exit autosave held by the loads made before the save began (issue #1024).
- * @return 0 when written (and, with @p adopt_autosave, named as the autosave); 1 when written but the queue did not take
+ * @return 0 when written (with @p adopt_autosave, the autosave change is queued; the decoder names the file when it
+ * runs the command, which a stop that discards the queue first never does); 1 when written but the queue did not take
  * the autosave change; -1 when not written (nothing submitted), also without a path or a snapshot, or with
  * @p adopt_autosave a path longer than the autosave holds.
  */

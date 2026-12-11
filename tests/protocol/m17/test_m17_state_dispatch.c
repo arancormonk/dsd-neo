@@ -34,6 +34,7 @@
 #include <dsd-neo/runtime/control_pump.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/exitflag.h>
+#include <dsd-neo/runtime/input_failure.h>
 #include <dsd-neo/runtime/m17_udp_hooks.h>
 #include <dsd-neo/runtime/net_audio_input_hooks.h>
 #include <dsd-neo/runtime/signal_search_hooks.h>
@@ -2632,7 +2633,10 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     });
 
     int err = 0;
+    dsd_input_processing_reset();
     err |= expect_int("IP decoder reports UDP bind failure", processM17IPF(&opts, &state), -1);
+    /* Issue #1024: a bind that failed processed no input, so the run's exit autosave writes nothing. */
+    err |= expect_int("IP decoder bind failure: no input processed", dsd_input_processing_started(), 0);
 
     state.event_history_s = calloc(2U, sizeof(*state.event_history_s));
     if (state.event_history_s == NULL) {
@@ -2656,12 +2660,21 @@ test_ip_decoder_propagates_udp_backend_failure(void) {
     state.event_history_s = NULL;
 
     g_m17_receiver_calls = 0;
+    dsd_input_processing_reset();
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){
         .udp_bind = fake_m17_bind_success,
         .receiver = fake_m17_receiver_failure,
     });
     err |= expect_int("IP decoder reports UDP receive failure", processM17IPF(&opts, &state), -1);
     err |= expect_int("IP decoder stops after receive failure", g_m17_receiver_calls, 1);
+    /* Issue #1024: bound and receiving, it processed its input: a later receive failure keeps the exit autosave. */
+    err |= expect_int("IP decoder receive failure: input processed", dsd_input_processing_started(), 1);
+    /* A Stop before its first receive processes nothing. */
+    dsd_input_processing_reset();
+    exitflag = 1;
+    err |= expect_int("IP decoder stopped before its first receive", processM17IPF(&opts, &state), 0);
+    err |= expect_int("IP decoder stopped first: no input processed", dsd_input_processing_started(), 0);
+    exitflag = 0;
     dsd_m17_udp_hooks_set((dsd_m17_udp_hooks){0});
     return err;
 }

@@ -968,17 +968,7 @@ typedef struct {
                            profile), and decides what the front end runs; one that replaced this request before it
                            reached the front end carries its record on instead, so it never counts. */
     int row_edit;     /**< 1: a "this channel" width edit's request (svc_publish_row_analog_width()). */
-    int from_config; /**< 1: made by a config apply (svc_config_apply_scope()), or carried on by a request that replaced
-                           one before it reached the front end: putting it back leaves the session off the config it
-                           loaded (issue #1024). */
 } svc_monitor_refusal;
-
-/**
- * @brief Mark the analog monitor requests made from here on as a config apply's (@p active 1) or not (0): the config
- * apply handler brackets its run with it, so a refusal where its request lands is known as the config's
- * (svc_monitor_refusal::from_config). Decoder thread only.
- */
-void svc_config_apply_scope(int active);
 
 /**
  * @brief Collect what became of the last analog monitor request queued from app-control: a width change

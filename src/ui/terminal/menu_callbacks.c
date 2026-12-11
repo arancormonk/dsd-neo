@@ -305,8 +305,8 @@ chooser_done_config_profile(void* u, int sel) {
         const char* profile = pctx->names[sel];
         /* The decoder says whether it loaded: "Profile loaded: ..." or "Config not applied: ...". */
         if (dsd_app_config_load_profile_submit(pctx->path, profile) != 0) {
-            ui_statusf("Failed to load profile %s from %.*s; exit autosave held (see log)", profile,
-                       UI_CONFIG_STATUS_PATH_MAX, pctx->path);
+            ui_statusf("Failed to load profile %.*s from %.*s; exit autosave held (see log)", UI_CONFIG_STATUS_NAME_MAX,
+                       profile, UI_CONFIG_STATUS_PATH_MAX, pctx->path);
         }
     }
 }

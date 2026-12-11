@@ -119,9 +119,9 @@ typedef struct {
 } PulseSelCtx;
 
 /* A config path prompt holds a whole config path, as long as the session's autosave keeps (issue #1024): a cut path
-   names another file. A status line that names one cuts it to UI_CONFIG_STATUS_PATH_MAX bytes, so what follows it
-   shows. */
-enum { UI_CONFIG_PATH_PROMPT_CAP = 1024, UI_CONFIG_STATUS_PATH_MAX = 120 };
+   names another file. A status line that names one cuts it to UI_CONFIG_STATUS_PATH_MAX bytes, and a profile name to
+   UI_CONFIG_STATUS_NAME_MAX, so what follows them shows. */
+enum { UI_CONFIG_PATH_PROMPT_CAP = 1024, UI_CONFIG_STATUS_PATH_MAX = 120, UI_CONFIG_STATUS_NAME_MAX = 64 };
 
 // Config profile selection context
 typedef struct {

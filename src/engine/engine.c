@@ -5267,10 +5267,8 @@ live_scanner_main_loop(dsd_opts* opts, dsd_state* state) {
     dsd_engine_slicer_threshold_cache threshold_cache;
     dsd_engine_slicer_threshold_cache_init(&threshold_cache);
     /* The first pass processes the input (issue #1024): a Stop the start hook honoured runs none. */
-    if (!dsd_exitflag_load()) {
-        dsd_input_processing_note_started();
-    }
     while (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started();
         live_scanner_main_pass(opts, state, &threshold_cache);
     }
 }

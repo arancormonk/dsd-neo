@@ -670,6 +670,13 @@ test_config_callbacks_apply_and_report_failures(void) {
     rc |= expect_int("config save failure asks the service", g_cfg_svc.save_calls, 1);
     rc |= expect_str("config save failure status", g_status, "Failed to save config to /tmp/save-fail.toml");
 
+    /* Issue #1024: written, but the queue did not take the autosave change. */
+    reset_capture();
+    g_config_save_rc = 1;
+    cb_config_save_as(&ctx, "/tmp/save.toml");
+    rc |= expect_str("config save unnamed status", g_status,
+                     "Config saved to /tmp/save.toml; autosave target not changed");
+
     reset_capture();
     ProfileSelCtx* pctx = make_profile_ctx("/tmp/profiles.toml", "mobile");
     answer_owned_chooser(chooser_done_config_profile, pctx, config_profile_ctx_dispose, 0);
@@ -686,6 +693,20 @@ test_config_callbacks_apply_and_report_failures(void) {
     rc |= expect_int("profile failure asks the service", g_cfg_svc.profile_calls, 1);
     rc |= expect_str("profile load failure", g_status,
                      "Failed to load profile field from /tmp/profiles.toml; exit autosave held (see log)");
+
+    /* Issue #1024: a listed name far too long to load still leaves room to say the exit autosave is held. */
+    reset_capture();
+    static char long_name[400];
+    DSD_MEMSET(long_name, 'p', sizeof long_name - 1U);
+    long_name[sizeof long_name - 1U] = '\0';
+    pctx = make_profile_ctx("/tmp/profiles.toml", long_name);
+    g_profile_load_rc = -1;
+    answer_owned_chooser(chooser_done_config_profile, pctx, config_profile_ctx_dispose, 0);
+    static const char k_held[] = "; exit autosave held (see log)";
+    rc |= expect_int("long profile failure: the hold shows",
+                     strlen(g_status) >= sizeof k_held - 1U
+                         && strcmp(g_status + strlen(g_status) - (sizeof k_held - 1U), k_held) == 0,
+                     1);
 
     reset_capture();
     pctx = make_profile_ctx("/tmp/profiles.toml", "base");

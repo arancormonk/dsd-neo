@@ -29,6 +29,9 @@
 #include "test_env.h"
 #include "test_support.h"
 
+/* The playback file's name: its extension picks the format (".imb" raw IMBE, ".mbe" SDRTrunk JSON). */
+static const char* s_mbe_name = "voice.imb";
+
 static const char k_config[] = "# the operator's own comment\n[input]\nsource = \"pulse\"\n";
 
 static int
@@ -78,7 +81,7 @@ autosave_run_open(autosave_run* run, const char* tag, const void* mbe_bytes, siz
     DSD_MEMSET(run, 0, sizeof *run);
     if (!dsd_test_mkdtemp(run->dir, sizeof run->dir, tag)
         || dsd_test_path_join(run->cfg, sizeof run->cfg, run->dir, "cfg.ini") != 0
-        || dsd_test_path_join(run->mbe, sizeof run->mbe, run->dir, "voice.imb") != 0
+        || dsd_test_path_join(run->mbe, sizeof run->mbe, run->dir, s_mbe_name) != 0
         || write_bytes(run->cfg, k_config, sizeof k_config - 1U) != 0
         || (mbe_bytes && write_bytes(run->mbe, mbe_bytes, mbe_len) != 0)) {
         return 1;
@@ -149,6 +152,50 @@ fail_receiver_at_start(dsd_opts* opts, dsd_state* state, void* context) {
 static const unsigned char k_imb_one_frame[] = {'.', 'i', 'm', 'b', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static const unsigned char k_imb_cookie_only[] = {'.', 'i', 'm', 'b'};
 
+/* A one-second 48 kHz mono 16-bit WAV of silence at @p path. */
+static int
+write_silent_wav(const char* path) {
+    enum { RATE = 48000, BYTES = RATE * 2 };
+
+    static unsigned char wav[44 + BYTES];
+    DSD_MEMSET(wav, 0, sizeof wav);
+    static const unsigned char header[44] = {'R', 'I', 'F',  'F',  0x24, 0x77, 0x01, 0x00, 'W',  'A',  'V',
+                                             'E', 'f', 'm',  't',  ' ',  16,   0,    0,    0,    1,    0,
+                                             1,   0,   0x80, 0xBB, 0,    0,    0x00, 0x77, 0x01, 0x00, 2,
+                                             0,   16,  0,    'd',  'a',  't',  'a',  0x00, 0x77, 0x01, 0x00};
+    DSD_MEMCPY(wav, header, sizeof header);
+    return write_bytes(path, wav, sizeof wav);
+}
+
+/* The live decoder on a WAV input (-i file.wav): @p wav_exists 1 decodes it to its end, 0 names a file not there. */
+static int
+run_live_wav_case(const char* tag, int wav_exists, int want_saved) {
+    autosave_run run;
+    int rc = expect_true(tag, autosave_run_open(&run, "dsdneo_exit_autosave_wav", NULL, 0U) == 0);
+    char wav[DSD_TEST_PATH_MAX];
+    rc |= expect_true(tag, dsd_test_path_join(wav, sizeof wav, run.dir, "input.wav") == 0);
+    if (rc == 0 && wav_exists) {
+        rc |= expect_true(tag, write_silent_wav(wav) == 0);
+    }
+    if (rc == 0) {
+        dsd_opts defaults;
+        initOpts(&defaults);
+        run.opts->playfiles = 0;
+        run.opts->audio_in_type = defaults.audio_in_type;
+        DSD_SNPRINTF(run.opts->audio_in_dev, sizeof run.opts->audio_in_dev, "%s", wav);
+        const int result = dsd_engine_run_with_lifecycle(run.opts, run.state, NULL);
+        char what[160];
+        DSD_SNPRINTF(what, sizeof what, "%s: run result", tag);
+        rc |= expect_true(what, wav_exists ? result == 0 : result != 0);
+        DSD_SNPRINTF(what, sizeof what, "%s: %s", tag,
+                     want_saved ? "the config is autosaved" : "the config is left byte for byte");
+        rc |= expect_true(what, want_saved ? !config_untouched(run.cfg) : config_untouched(run.cfg));
+    }
+    (void)remove(wav);
+    autosave_run_close(&run);
+    return rc;
+}
+
 static int
 run_case(const char* tag, const void* mbe, size_t mbe_len, const dsd_engine_lifecycle_hooks* hooks, int want_rc_fail,
          int want_saved) {
@@ -185,7 +232,32 @@ test_default_path_too_long(void) {
     }
     const char* def = dsd_user_config_default_path();
     (void)dsd_test_unsetenv(var);
-    return expect_true("default path too long: none", def == NULL);
+    int rc = expect_true("default path too long: none", def == NULL);
+    /* A profile asked for with no default config to read it from stops the start (it did not with the path cut). */
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof *opts);
+    dsd_state* state = (dsd_state*)calloc(1, sizeof *state);
+    if (!opts || !state) {
+        free(opts);
+        free(state);
+        return rc | expect_true("default path: alloc", 0);
+    }
+    initOpts(opts);
+    initState(state);
+    (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
+    char arg0[] = "dsd-neo";
+    char arg1[] = "--config";
+    char arg2[] = "--profile";
+    char arg3[] = "absent";
+    char* argv[] = {arg0, arg1, arg2, arg3, NULL};
+    int argc_effective = 0;
+    int exit_rc = 0;
+    const int boot = dsd_runtime_bootstrap(4, argv, opts, state, &argc_effective, &exit_rc);
+    rc |= expect_true("no default path: a profile asked for stops the start",
+                      boot == DSD_BOOTSTRAP_ERROR && exit_rc == 1);
+    freeState(state);
+    free(state);
+    free(opts);
+    return rc;
 }
 
 /* A new session on a reused state (an embedder's): the sticky autosave off and the load hold of the one before are
@@ -236,6 +308,15 @@ main(void) {
     /* Runs that processed their input. */
     rc |= run_case("a frame played", k_imb_one_frame, sizeof k_imb_one_frame, NULL, 0, 1);
     rc |= run_case("a frame played, then a failure exit", k_imb_one_frame, sizeof k_imb_one_frame, &lost, 1, 1);
+    /* Each run starts unprocessed: a failed start after runs that processed their input writes nothing. */
+    rc |= run_case("missing input file after processed runs", NULL, 0U, NULL, 0, 0);
+    /* An SDRTrunk file with no voice frame (empty) plays nothing. */
+    s_mbe_name = "voice.mbe";
+    rc |= run_case("empty SDRTrunk file", "", 0U, NULL, 0, 0);
+    s_mbe_name = "voice.imb";
+    /* The live decoder: a WAV decoded to its end autosaves; one that is not there leaves the config. */
+    rc |= run_live_wav_case("WAV decoded to its end", 1, 1);
+    rc |= run_live_wav_case("WAV not there", 0, 0);
     /* A held config load (issue #1024): a run that processed its input still writes nothing. */
     {
         autosave_run run;

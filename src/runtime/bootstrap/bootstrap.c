@@ -351,6 +351,23 @@ bootstrap_refuse_if_keys_without_source(const bootstrap_cli_args* args, const ds
     return 1;
 }
 
+/* Config loading asked for the default config, and there is no default path: HOME, XDG_CONFIG_HOME or APPDATA unset,
+   or a path too long to hold whole (issue #1024: a cut one names another file). A --profile needs the file, so the
+   start stops; otherwise it runs without a config, and nothing is autosaved. */
+static int
+bootstrap_no_default_config_path(const bootstrap_cli_args* args, int explicit_profile_selected, int* out_exit_rc) {
+    if (explicit_profile_selected) {
+        LOG_ERROR("Error: profile '%s' needs a config file, and there is no default config path (its directory is "
+                  "unset or too long).\n",
+                  args->profile_cli);
+        bootstrap_set_exit_rc(out_exit_rc, 1);
+        return DSD_BOOTSTRAP_ERROR;
+    }
+    LOG_WARN("WARNING: No default config path (its directory is unset or too long): running without a config, and "
+             "nothing is autosaved.\n");
+    return DSD_BOOTSTRAP_CONTINUE;
+}
+
 static int
 bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const bootstrap_cli_args* args,
                                         const char* config_env, int explicit_profile_selected,
@@ -384,7 +401,7 @@ bootstrap_load_user_config_if_requested(dsd_opts* opts, dsd_state* state, const 
     } else {
         const char* default_cfg_path = dsd_user_config_default_path();
         if (!default_cfg_path || !*default_cfg_path) {
-            return DSD_BOOTSTRAP_CONTINUE;
+            return bootstrap_no_default_config_path(args, explicit_profile_selected, out_exit_rc);
         }
         cfg_path = default_cfg_path;
         bootstrap_enable_autosave_for_path(state, cfg_path);
@@ -1151,6 +1168,7 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     /* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
        nothing here; an embedder may run sessions on one reused state. */
     state->config_autosave_off_session = 0;
+    state->config_file_loaded_session = 0;
     dsd_config_load_guard_reset();
     dsd_user_config_forget_retained_input(state);
 

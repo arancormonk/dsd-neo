@@ -3765,10 +3765,8 @@ encodeM17STR(dsd_opts* opts, dsd_state* state) {
     }
 
     int result = 0;
-    if (!dsd_exitflag_load()) {
-        dsd_input_processing_note_started(); /* set up: the run processes its input from here (issue #1024) */
-    }
     while (!dsd_exitflag_load()) {
+        dsd_input_processing_note_started(); /* set up: the run processes its input from here (issue #1024) */
         const int iteration_result = m17_str_run_iteration(&ctx);
         if (iteration_result != M17_STR_READ_OK) {
             result = iteration_result == M17_STR_READ_ERROR ? -1 : 0;
@@ -5078,11 +5076,9 @@ processM17IPF(dsd_opts* opts, dsd_state* state) {
         return -1;
     }
 
-    /* Bound: the run processes its input from here (issue #1024), so a later receive failure keeps the autosave. */
-    if (!dsd_exitflag_load()) {
-        dsd_input_processing_note_started();
-    }
     while (!dsd_exitflag_load()) {
+        /* Bound: the run processes its input from here (issue #1024), so a later receive failure keeps the autosave. */
+        dsd_input_processing_note_started();
         dsd_runtime_pump_controls(opts, state);
 
         const int err = dsd_m17_udp_hook_receiver(opts, &ip_frame);
