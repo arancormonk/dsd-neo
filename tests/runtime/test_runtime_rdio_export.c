@@ -3268,23 +3268,16 @@ test_api_url_with_query_is_refused(void) {
     static const char* const tails[] = {"/?p=1", "#top", "/base?x", "/#/api/trunk-recorder-call-upload",
                                         "/?u=/api/trunk-recorder-call-upload"};
     for (size_t i = 0; i < sizeof tails / sizeof tails[0]; i++) {
-        rdio_test_http_server idle;
-        char idle_url[160] = {0};
-        if (rdio_test_http_server_start_ex(&idle, idle_url, sizeof(idle_url), NULL, 1, 1000U) != 0) {
-            return 1;
-        }
+        /* Nothing listens there: the request hook's count shows no request was set up. */
         char api_url[192];
-        DSD_SNPRINTF(api_url, sizeof(api_url), "%s%s", idle_url, tails[i]);
+        DSD_SNPRINTF(api_url, sizeof(api_url), "http://127.0.0.1:9%s", tails[i]);
         char log[4096] = "";
         atomic_store(&g_rdio_test_requests, 0);
-        int up = rdio_test_upload_once(api_url, log, sizeof(log));
-        if (dsd_thread_join(idle.thread) != 0) {
-            up = 1;
-        }
-        if (up != 0 || idle.rc != 0 || idle.saw_request || atomic_load(&g_rdio_test_requests) != 0
+        const int up = rdio_test_upload_once(api_url, log, sizeof(log));
+        if (up != 0 || atomic_load(&g_rdio_test_requests) != 0
             || strstr(log, "has a query or fragment (? or #)") == NULL || strstr(log, tails[i]) != NULL) {
-            DSD_FPRINTF(stderr, "API URL ending \"%s\": server rc=%d saw=%d requests=%d\n%s\n", tails[i], idle.rc,
-                        idle.saw_request, atomic_load(&g_rdio_test_requests), log);
+            DSD_FPRINTF(stderr, "API URL ending \"%s\": requests=%d\n%s\n", tails[i],
+                        atomic_load(&g_rdio_test_requests), log);
             rc = 1;
         }
     }
@@ -3322,7 +3315,8 @@ test_api_failure_line_names_the_error(void) {
     char want[160];
     DSD_SNPRINTF(want, sizeof(want), "Rdio API upload attempt 1/1 failed (curl=%d: %s, http=0)",
                  (int)CURLE_UNSUPPORTED_PROTOCOL, curl_easy_strerror(CURLE_UNSUPPORTED_PROTOCOL));
-    if (rdio_test_upload_once("ftp://127.0.0.1:9", log, sizeof(log)) != 0 || strstr(log, want) == NULL) {
+    /* A scheme no libcurl has, so the refusal does not depend on which protocols the build allows. */
+    if (rdio_test_upload_once("nosuch://127.0.0.1:9", log, sizeof(log)) != 0 || strstr(log, want) == NULL) {
         DSD_FPRINTF(stderr, "transport failure line: want \"%s\"\n%s\n", want, log);
         rc = 1;
     }

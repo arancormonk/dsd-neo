@@ -76,9 +76,10 @@ dsd_cli_usage_rdio_options(void) {
     printf("                 (audio input, or an SDRTrunk .mbe call played with -r; 0 to 2147483647, 0 = not\n");
     printf("                 exported, the default. A call with a frequency is exported under it in kHz.)\n");
     printf("      --rdio-api-url <url>  rdio-scanner API base URL; the option needs the URL after it. A URL\n");
-    printf("                 without a scheme is http, but one whose host starts with ftp., imap. and the like\n");
-    printf("                 needs http:// or https:// in front; a scheme must be http:// or https://. Leave the\n");
-    printf("                 option out to keep the config's rdio_api_url or the default, http://127.0.0.1:3000\n");
+    printf("                 without a scheme is http, but one whose host starts with ftp., imap. and the like, or\n");
+    printf("                 one with user:password@, needs http:// or https:// in front; a scheme must be http://\n");
+    printf("                 or https://. Leave the option out to keep the config's rdio_api_url or the default,\n");
+    printf("                 http://127.0.0.1:3000\n");
     printf("      --rdio-api-key <key>  rdio-scanner API key for trunk-recorder-call-upload\n");
     printf("      --rdio-upload-timeout-ms <ms>  API upload timeout per call (default 5000)\n");
     printf("      --rdio-upload-retries <n>  API upload retry attempts per call (default 1)\n");

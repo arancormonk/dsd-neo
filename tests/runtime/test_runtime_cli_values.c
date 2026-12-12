@@ -485,9 +485,9 @@ test_help_text(void) {
     int rc = 0;
     static const char* const want[] = {
         "--rdio-api-url <url>  rdio-scanner API base URL; the option needs the URL after it",
-        "without a scheme is http, but one whose host starts with ftp., imap. and the like",
-        "needs http:// or https:// in front; a scheme must be http:// or https://",
-        "option out to keep the config's rdio_api_url or the default, http://127.0.0.1:3000",
+        "without a scheme is http, but one whose host starts with ftp., imap. and the like, or",
+        "one with user:password@, needs http:// or https:// in front; a scheme must be http://",
+        "or https://. Leave the option out to keep the config's rdio_api_url or the default,",
         "  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)",
         "  -m4           P25p2 6000 sps timing",
     };
