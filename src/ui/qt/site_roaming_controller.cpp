@@ -1012,10 +1012,10 @@ SiteRoaming::roamingSites(int row) const {
             const QString identity = m_systems->receiverIdentity(at);
             if (!on.contains(identity)) {
                 order.append(identity);
+                on.insert(identity, QVariantList());
             }
-            QVariantList& its = on[identity];
             if (m_systems->roamable(at)) {
-                its.append(at);
+                on[identity].append(at);
             }
         }
         for (const QString& identity : order) {
