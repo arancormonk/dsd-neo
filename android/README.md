@@ -79,6 +79,19 @@ session yourself after **Save**, or unplug the dongle and plug it in again. Each
 kind's fields are kept when you pick another kind, so switching back to the
 Airspy brings its settings back.
 
+**Switching on Listen.** The **Receiver** row at the top of Listen, on every
+tab, shows the same choice and switches it in two taps: tap the row, then pick
+**As saved**, **RTL-SDR**, **RTL-TCP** or **Airspy** (the current choice is
+checked). The pick is stored at once with that kind's details as Settings →
+Receiver last kept them: the dongle serial (or any dongle), the rtl_tcp host and
+port, the Airspy's settings, and the shared bias tee unchanged. A kind that is
+not set up yet (RTL-TCP with no host, say) opens the Receiver sheet on that kind
+instead, and while the stored choice is damaged the row opens the sheet to
+repair it. The details are still edited in Settings → Receiver. If the choice
+cannot be stored, the old one stays and the sheet's message says why. Like a
+change in Settings it applies at the next start, and auto-start starts nothing
+while the choice is open.
+
 **What it replaces.** While a receiver is set, every start whose own receiver is
 a radio (an RTL-SDR, an Airspy or an rtl_tcp server) runs on it: a saved system
 from its card, a pin or the site chooser, Retry, a start that waited for USB
@@ -172,12 +185,25 @@ remembers only Explore's frequency: the radio each one remembers stays for As
 saved. Home's Explore card and its pin start at once when a frequency is
 remembered, else they open Explore setup.
 
-**Cards and identity.** Cards, pins, site groups and GPS roaming go by the
-receiver each system is saved with. Setting Receiver does not merge them: a
-system saved for two receivers stays two cards, and their receiver line reads
-"Saved on USB 00000102" while a receiver is set. A card's line drops its
-"RTL-TCP" marker then, since every radio card starts on the app receiver. A
-pinned site starts that site on the app receiver.
+**Cards and identity.** Cards, pins, site groups and GPS roaming go by what is
+saved with each system, and setting Receiver changes none of them. The sites of
+one RadioReference system are one card whatever receiver each is saved on; a
+card whose sites use more than one receiver names the receiver of the site it
+shows and says "Sites use N receivers". Systems saved outside RadioReference
+under one name on two receivers stay two cards, each naming its receiver. While
+a receiver is set, a receiver line reads "Saved on USB 00000102", and a card's
+line drops its "RTL-TCP" marker, since every radio card starts on the app
+receiver. GPS roaming switches only between sites saved on the receiver of the
+site you started, with or without an app receiver. A pinned site starts that
+site on the app receiver.
+
+**One site's receiver.** To move one saved site to another receiver for good,
+use **Receiver** on its row in the site chooser, or **More → Receiver…** on a
+card with one site, instead of its editor. The sheet offers RTL-SDR, RTL-TCP and
+Airspy for that site only and saves into the site, which stays on its card;
+the change applies at the next start. While a receiver is set in Settings, the sheet says that starts use the app
+receiver until Receiver is As saved. See [Changing a site's
+receiver](../docs/radioreference-import.md#changing-a-sites-receiver).
 
 **Backup.** Receiver is a setting, so a backup carries it (see [Backup and
 restore](#backup-and-restore)), as one setting holding the whole choice. A
@@ -188,9 +214,9 @@ Settings → Receiver after restoring one.
 
 Limits:
 
-- Saved identity stays as it is, as described under Cards and identity: rows
-  saved on different receivers stay separate cards, site groups and roaming
-  groups.
+- Saved identity stays as it is, as described under Cards and identity: GPS
+  roaming keeps to the sites saved on one receiver, and systems saved outside
+  RadioReference on different receivers stay separate cards.
 - PPM and bias tee for RTL-SDR and RTL-TCP are one shared setting, not one per
   dongle or server.
 - An rtl_tcp server is never told to turn its bias tee off.
@@ -198,8 +224,8 @@ Limits:
   permission) behaves as before: it can start, prompt for permission and then
   say "Requested RTL-SDR serial not found" (see [Auto-start on USB
   attachment](#auto-start-on-usb-attachment)).
-- Listen's pill keeps showing USB access only, and Receiver is changed only in
-  Settings.
+- Listen's pill keeps showing USB access only. Listen's Receiver row switches
+  the kind; a kind's details are changed only in Settings.
 
 ## Squelch
 
@@ -2750,8 +2776,9 @@ module behind it, so androiddeployqt has nothing extra to package.
   location permission off, or from precise to approximate, while it runs makes
   Android close the app, and listening stops. Sites with Extra decoder arguments of
   their own never roam, and Extra decoder arguments in Settings keep roaming from
-  working while they are set. A switch resets what was changed only for the old
-  session, as **Stop and switch** does. If Android reopens DSD-neo's screen while it
+  working while they are set. Roaming switches only between sites saved on the
+  receiver of the site you started. A switch resets what was changed only for the
+  old session, as **Stop and switch** does. If Android reopens DSD-neo's screen while it
   was still listening in the background, roaming stays off for that session; stop and
   start listening to use it again. See
   [GPS roaming](../docs/radioreference-import.md#gps-roaming-android) for the rest.
@@ -3590,11 +3617,10 @@ TalkBack reads the result count once after you stop typing.
   hours is not used, and the list falls back to name order until you update it.
 - **Last listened**: the most recently heard first; a system you have not listened to follows, by name.
 
-Each phone remembers its sort; it is not in backups, and a restore keeps it. Sorting never changes your saved
-list, only how it is shown. A system saved for two receivers appears as two cards (also while Settings → **Receiver**
-names one; see [App receiver](#app-receiver)), and a system with several
-sites is one card with a site button. With TalkBack, a sort or search reorders the list in one step, so swiping
-follows what is on the screen.
+Each phone remembers its sort; it is not in backups, and a restore keeps it. Sorting never changes your saved list,
+only how it is shown. A system with several sites is one card with a site button, also when its sites are saved on
+different receivers (see [App receiver](#app-receiver)). With TalkBack, a sort or search reorders the list in one
+step, so swiping follows what is on the screen.
 
 Place and Nearest need to know where each system is. A system you imported from RadioReference carries its places;
 for the rest, **Update from RadioReference** (offered under the sort button in Place or Nearest order when systems
@@ -3615,8 +3641,9 @@ the next one cut short with "…" when there is room for a few letters of it (Ta
 whose system, site or scan list is not found right now (its saved file could not be read, say) stays pinned and still
 counts toward the 6: the row leaves it out, and the sheet shows it greyed out, to unpin, until it is found again.
 Removing a saved system, site or scan list unpins it; a pinned system moves to another of its sites when one site is
-removed or edited out of the group. A pin never changes what auto-start resumes. The row is shown only while something
-is pinned, and pins are kept in backups.
+removed or edited out of the group. A card has one system pin: when two pinned cards become one (an update that groups
+a system's sites on several receivers into one card), the first pin is kept. A pin never changes what auto-start
+resumes. The row is shown only while something is pinned, and pins are kept in backups.
 
 To pin something, choose **Pin to Listen**; once pinned, the same place offers **Unpin from Listen**:
 
@@ -3632,22 +3659,23 @@ own card's More menu unpins it.
 
 ### Saved RadioReference sites
 
-The Qt import screen ticks one or several trunked sites (**Select all** ticks every one), and two or more are
-saved as one system per site, sharing one talkgroup list. Each site uses its own recorded simulcast setting
-unless one answer is chosen for every site. **Add sites…** in a card's More menu, or **+ Add sites from
-RadioReference** in its site chooser, adds more sites of that system to the card with the card's receiver and
-settings ([Adding sites to a saved system](../docs/radioreference-import.md#adding-sites-to-a-saved-system)). Home groups
-these rows behind one button on the card, **1 site** or **N sites**. **Use my location** orders sites by distance
-and names the nearest eligible saved site. Distances use miles or the metric preference; location accuracy and missing
-site coordinates are explained. Avoided sites and sites without coordinates are excluded from
-nearest selection. **Listen to nearest site** starts while Idle; while listening, **Stop and switch to nearest**
-and each site's **Stop and switch** wait for the
-service's Idle acknowledgement before starting the selected site's saved configuration. Any intervening
-user input cancels that pending restart. This is a full session restart, with no live automatic hop. **GPS
-roaming** switches between these sites by the same full restart as you move (see
-[GPS roaming](../docs/radioreference-import.md#gps-roaming-android)); taps and Back never cancel one of its switches.
-See [RadioReference import](../docs/radioreference-import.md#saved-sites-in-qt-and-android) for migration
-and editing behavior.
+The Qt import screen ticks one or several trunked sites (**Select all** ticks every one), and two or more are saved as
+one system per site, sharing one talkgroup list. Each site uses its own recorded simulcast setting unless one answer
+is chosen for every site. **Add sites…** in a card's More menu, or **+ Add sites from RadioReference** in its site
+chooser, adds more sites of that system to the card with its first site's receiver and settings ([Adding sites to a
+saved system](../docs/radioreference-import.md#adding-sites-to-a-saved-system)). Home groups these rows behind one
+button on the card, **1 site** or **N sites**, whatever receiver each site is saved on; each site's row there has
+**Receiver**, to move that site to another receiver, and **Remove site…** while nothing is listening ([Changing a
+site's receiver](../docs/radioreference-import.md#changing-a-sites-receiver)). **Use my location** orders sites by
+distance and names the nearest eligible saved site. Distances use miles or the metric preference; location accuracy
+and missing site coordinates are explained. Avoided sites and sites without coordinates are excluded from nearest
+selection. **Listen to nearest site** starts while Idle; while listening, **Stop and switch to nearest** and each
+site's **Stop and switch** wait for the service's Idle acknowledgement before starting the selected site's saved
+configuration. Any intervening user input cancels that pending restart. This is a full session restart, with no live
+automatic hop. **GPS roaming** switches between these sites by the same full restart as you move (see [GPS
+roaming](../docs/radioreference-import.md#gps-roaming-android)); taps and Back never cancel one of its switches. See
+[RadioReference import](../docs/radioreference-import.md#saved-sites-in-qt-and-android) for migration and editing
+behavior.
 
 After a failed run, Retry acknowledges the USB diagnostic and Play can start the
 saved system again once the service is inactive. The site chooser also offers
