@@ -4674,7 +4674,8 @@ suite runs under this compiler.
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
-    live decoder state, so a reload or clear retakes a waiting call's verdict.
+    live decoder state, so a reload or clear retakes a waiting call's verdict, and the call's checked-zero source mark
+    (`source_zero_checked`), so a call marked after its frames were queued retakes it too.
   - A source checked as the literal 0 (issue #1036, `dsd_call_snapshot::source_zero_checked`). Only `p25_lcw.c`'s LCO
     $00 (complete format $00, S=0) and $03 handlers mark it (`p25_sm_event_t::source_zero_checked`): explicit MFID $00,
     P=0, a hard RS decode (`lc_hard`), a nonzero target, the source field 0. Only the conventional Phase 1 publication
@@ -5147,7 +5148,7 @@ suite runs under this compiler.
     gate judged the call on), or the one taken (`dsd_p25p2_playout_note_policy()`) by every path
     that changes a verdict or ends the calls before the playout drains, and each emission checks, cheaply
     (`dsd_p25p2_playout_policy_key()`), whether anything a waiting call's verdict reads moved since (its source named
-    by signaling, a patch change, a policy row learned from an alias, a radio-list reload, the hold, the allow list,
+    by signaling or checked as the literal 0, a patch change, a policy row learned from an alias, a radio-list reload, the hold, the allow list,
     or the decode clock's next second as a bound for anything that runs out with time), taking its verdict again if
     so. The paths that note: a user block
     (`apply_user_block_transition_locked()`), the SM release before its return tune (whose engine hook ends the calls),

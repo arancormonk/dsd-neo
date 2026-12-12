@@ -406,6 +406,7 @@ dsd_p25p2_call_policy_key(const dsd_opts* opts, const dsd_state* state, const ds
     key->radio_store = dsd_source_alias_store_id(state);
     key->ota_target = (call->ota_target_id <= UINT32_MAX) ? (uint32_t)call->ota_target_id : 0U;
     key->source = (call->ota_source_id <= UINT32_MAX) ? (uint32_t)call->ota_source_id : 0U;
+    key->source_zero_checked = dsd_call_snapshot_source_zero_checked(call) ? 1U : 0U;
     key->kind = (uint8_t)call->kind;
     dsd_audio_judged_init(judged, key->ota_target);
     if (call->kind != DSD_CALL_KIND_PRIVATE_VOICE && call->ota_target_id <= UINT32_MAX) {
