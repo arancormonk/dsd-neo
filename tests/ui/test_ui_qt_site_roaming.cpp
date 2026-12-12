@@ -1772,6 +1772,32 @@ check_executor_metadata_changes() {
                   && rig.roaming.recoveryActionText() == QStringLiteral("Listen to Hilltop"),
               "metadata: the notice follows a rename");
     }
+    {
+        // Hill and Lake saved again on a dongle: one card holds each twice, so the notice and its action name which
+        // copy, as the card's site lists do, and follow that copy when it moves to another receiver.
+        Rig rig;
+        for (int i = 0; i < 2; ++i) {
+            QVariantMap copy = rig.systems.get(i);
+            copy.remove("uid");
+            copy.insert("sourceType", "usb");
+            copy.remove("host");
+            copy.remove("port");
+            check(rig.systems.add(copy), "labels: a copy on a dongle");
+        }
+        rig.qualifyB();
+        rig.prefs.setRoamingEnabled(false);
+        const QString hill = rig.systems.siteLabel(rig.uids[0]);
+        check(hill.startsWith(QStringLiteral("Hill · RTL-TCP"))
+                  && rig.roaming.recoveryNotice()
+                         == QStringLiteral("Roaming did not switch to %1. Listening stopped.")
+                                .arg(rig.systems.siteLabel(rig.uids[1]))
+                  && rig.roaming.recoveryNotice().contains(QStringLiteral("Lake · RTL-TCP"))
+                  && rig.roaming.recoveryActionText() == QStringLiteral("Listen to ") + hill,
+              "labels: the notice names the copies roaming used");
+        check(rig.systems.update(0, {{"sourceType", "airspy"}}), "labels: that Hill moves to an Airspy");
+        check(rig.roaming.recoveryActionText() == QStringLiteral("Listen to Hill · Airspy"),
+              "labels: the action names the copy it starts now");
+    }
 }
 
 /* A system's sites on two receivers are one card, but GPS roaming keeps to the receiver the running site was started

@@ -1553,7 +1553,8 @@ SiteRoaming::deriveLabels(View& view) const {
     view.action = actionOf(view.reason);
 }
 
-/* The recovery notice names two sites: derived again from the names saved now, announced only when it changed. */
+/* The recovery notice names two sites as the card's site lists do (SavedSystemsModel::siteLabel(): a copy of a site on
+ * another receiver is told apart), derived again from the rows saved now, announced only when it changed. */
 void
 SiteRoaming::refreshNotice() {
     if (m_noticeUid.isEmpty()) {
@@ -1573,7 +1574,7 @@ SiteRoaming::recoveryTextFor(const QString& toUid) const {
     if (m_systems == nullptr || m_systems->rowForUid(toUid) < 0) {
         return tr("Roaming did not switch sites. Listening stopped.");
     }
-    return tr("Roaming did not switch to %1. Listening stopped.").arg(siteName(toUid));
+    return tr("Roaming did not switch to %1. Listening stopped.").arg(m_systems->siteLabel(toUid));
 }
 
 QString
@@ -1581,7 +1582,7 @@ SiteRoaming::recoveryActionFor(const QString& uid) const {
     if (m_systems == nullptr || m_systems->rowForUid(uid) < 0) {
         return QString();
     }
-    return tr("Listen to %1").arg(siteName(uid));
+    return tr("Listen to %1").arg(m_systems->siteLabel(uid));
 }
 
 /* The session has had no fix yet and first waited for one less than kLocatingMs before @p nowMs. */

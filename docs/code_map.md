@@ -22898,7 +22898,8 @@ Qt Quick frontend (`src/ui/qt`):
   Rule: every value QML reads on `changed()` is in the published `View` and derived in `publish()` (the site and
   system names, `statusText`, `headerText`, `headerShortText`, `action`, the reason's site or distance argument), so a
   change of a name alone (a site renamed by an RR update) or of the unit shown is a change of the view and is
-  announced; the recovery notice is derived again from its two sites' names (`refreshNotice()`, its own signal), with
+  announced; the recovery notice is derived again from its two sites' labels (`SavedSystemsModel::siteLabel()`, so a copy
+  of a site on another receiver is named apart, as in the card's site lists; `refreshNotice()`, its own signal), with
   no name for a destination no longer saved (`recoveryTextFor()`) and no action (`recoveryActionFor()` empty, Home
   hides the button) for a source no longer saved. Tests: `check_executor_metadata_changes()`,
   `check_executor_removed_site()`, `tst_site_roaming.qml` `test_24c`, `test_14c`.
