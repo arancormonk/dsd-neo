@@ -4012,7 +4012,8 @@ test_add_sites_carries_site_freqs() {
                      {"rrSiteId", 8},
                      {"siteName", "East"},
                      {"rrSiteFreqsHz", site_freqs({853012500, 853512500})}};
-    const QVariantMap added = model.addSitesLike(model.get(0).value("uid").toString(), model.siteGroupKey(0), {site});
+    const QVariantMap added = model.addSitesLike(model.get(0).value("uid").toString(), model.siteGroupKey(0),
+                                                 model.receiverIdentity(0), {site});
     expect("add sites freqs: added", added.value("ok").toBool() && model.count() == 2);
     expect("add sites freqs: the new site keeps its own frequencies",
            model.get(1).value("rrSiteFreqsHz").toList() == site_freqs({853012500, 853512500}));
