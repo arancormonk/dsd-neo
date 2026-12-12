@@ -482,6 +482,133 @@ test_store_id(void) {
     free(state);
 }
 
+/* Append a row of @p kind for [first, last] (a pattern row takes @p pattern) with mode @p mode (NULL: labels only). */
+static void
+add_row(dsd_source_alias_store* store, uint8_t kind, uint32_t first, uint32_t last, const char* pattern,
+        const char* mode, const char* name) {
+    dsd_source_alias_entry e;
+    DSD_MEMSET(&e, 0, sizeof(e));
+    e.kind = kind;
+    e.id_start = first;
+    e.id_end = last;
+    if (pattern) {
+        DSD_SNPRINTF(e.pattern, sizeof(e.pattern), "%s", pattern);
+    }
+    DSD_SNPRINTF(e.name, sizeof(e.name), "%s", name);
+    if (mode) {
+        e.has_policy = 1;
+        DSD_SNPRINTF(e.mode, sizeof(e.mode), "%s", mode);
+        e.audio = e.record = e.stream = 1;
+    }
+    assert(dsd_source_alias_store_append(store, &e) == 0);
+}
+
+/* The exact `0` row of @p state, checked against the full lookup of ID 0: the same row when that row covers 0 alone,
+ * none otherwise. Returns its name, or NULL when there is none. */
+static const char*
+exact_zero_name(const dsd_state* state, dsd_source_policy_match* m) {
+    DSD_MEMSET(m, 0xA5, sizeof(*m));
+    const int rc = dsd_source_policy_lookup_exact_zero(state, m);
+    assert(rc == m->matched);
+    dsd_source_policy_match full = policy(state, 0);
+    const int alone = full.matched && full.entry.kind != DSD_TG_POLICY_ROW_PATTERN && full.entry.id_start == 0U
+                      && full.entry.id_end == 0U;
+    assert(rc == alone);
+    if (!rc) {
+        return NULL;
+    }
+    const dsd_source_alias_entry* a = &m->entry;
+    const dsd_source_alias_entry* b = &full.entry;
+    assert(a->id_start == b->id_start && a->id_end == b->id_end && a->kind == b->kind
+           && a->has_policy == b->has_policy);
+    assert(strcmp(a->pattern, b->pattern) == 0 && strcmp(a->name, b->name) == 0 && strcmp(a->mode, b->mode) == 0);
+    assert(a->audio == b->audio && a->record == b->record && a->stream == b->stream);
+    return m->entry.name;
+}
+
+/* The exact `0` row a checked 0 reads (issue #1036) is the row the full lookup of ID 0 picks, kept by the store as its
+ * rows are appended rather than found by a pass over them: the first exact `0` row, even one without policy (then
+ * none applies); else the last `0-0` range row; never a wider range or a pattern. A snapshot copy keeps it. */
+static void
+test_exact_zero_row(void) {
+    dsd_state* state = calloc(1, sizeof(*state));
+    dsd_state* dst = calloc(1, sizeof(*dst));
+    assert(state && dst);
+    dsd_source_policy_match m;
+
+    dsd_source_alias_store* store = dsd_source_alias_store_create();
+    assert(store);
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 100, NULL, "B", "Low");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 42, 42, NULL, "B", "Control");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 0, 0, NULL, "A", "First zero");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 0, 0, NULL, "DE", "Later zero");
+    dsd_source_alias_install(state, store);
+    const char* name = exact_zero_name(state, &m);
+    assert(name && strcmp(name, "First zero") == 0 && strcmp(m.entry.mode, "A") == 0);
+
+    /* A snapshot copy reads the same row, and follows the source store when it changes. */
+    assert(dsd_source_alias_copy_snapshot(dst, state) == 0);
+    name = exact_zero_name(dst, &m);
+    assert(name && strcmp(name, "First zero") == 0);
+
+    /* The first exact 0 row wins even without policy: no policy applies to a checked 0. */
+    store = dsd_source_alias_store_create();
+    assert(store);
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 0, 0, NULL, NULL, "Label zero");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 0, 0, NULL, "B", "Policy zero");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 42, 42, NULL, "B", "Control");
+    dsd_source_alias_install(state, store);
+    assert(exact_zero_name(state, &m) == NULL);
+    assert(dsd_source_alias_copy_snapshot(dst, state) == 0);
+    assert(exact_zero_name(dst, &m) == NULL);
+
+    /* Without an exact row the last 0-0 range wins, a wider range later changes nothing, and an exact row appended
+       after them all still wins. */
+    store = dsd_source_alias_store_create();
+    assert(store);
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 0, NULL, "A", "Range zero");
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 0, NULL, "B", "Later range zero");
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 5, NULL, "DE", "Wider");
+    add_row(store, DSD_TG_POLICY_ROW_PATTERN, 0, 0, "*", "DE", "All");
+    dsd_source_alias_install(state, store);
+    name = exact_zero_name(state, &m);
+    assert(name && strcmp(name, "Later range zero") == 0 && strcmp(m.entry.mode, "B") == 0);
+    store = dsd_source_alias_store_create();
+    assert(store);
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 0, NULL, "A", "Range zero");
+    add_row(store, DSD_TG_POLICY_ROW_EXACT, 0, 0, NULL, "DE", "Exact zero");
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 0, NULL, "B", "Range after exact");
+    dsd_source_alias_install(state, store);
+    name = exact_zero_name(state, &m);
+    assert(name && strcmp(name, "Exact zero") == 0);
+    assert(dsd_source_alias_copy_snapshot(dst, state) == 0);
+    name = exact_zero_name(dst, &m);
+    assert(name && strcmp(name, "Exact zero") == 0);
+
+    /* A wider range or a pattern winning ID 0 is no exact 0 row; nor is a store without policy, or none. */
+    store = dsd_source_alias_store_create();
+    assert(store);
+    add_row(store, DSD_TG_POLICY_ROW_RANGE, 0, 100, NULL, "B", "Low");
+    add_row(store, DSD_TG_POLICY_ROW_PATTERN, 0, 0, "*", "B", "All");
+    dsd_source_alias_install(state, store);
+    assert(policy(state, 0).matched == 1 && exact_zero_name(state, &m) == NULL);
+    assert(dsd_source_alias_copy_snapshot(dst, state) == 0);
+    assert(exact_zero_name(dst, &m) == NULL);
+    import_text(state, "id,name,mode\n00,Zero,B\n42,Control,A\n");
+    name = exact_zero_name(state, &m);
+    assert(name && strcmp(name, "Zero") == 0);
+    import_text(state, "id,name\n0,Zero\n");
+    assert(exact_zero_name(state, &m) == NULL);
+    assert(dsd_source_alias_clear(state) == 0);
+    assert(exact_zero_name(state, &m) == NULL);
+    assert(dsd_source_policy_lookup_exact_zero(state, NULL) == 0);
+
+    dsd_state_ext_free_all(state);
+    dsd_state_ext_free_all(dst);
+    free(state);
+    free(dst);
+}
+
 int
 main(void) {
     test_store();
@@ -494,5 +621,6 @@ main(void) {
     test_source_mode_from_radio_policy();
     test_unnamed_policy_row_is_no_label();
     test_store_id();
+    test_exact_zero_row();
     return 0;
 }

@@ -29,6 +29,10 @@ struct dsd_source_alias_store {
     size_t count, capacity;
     /* Pattern rows (0 skips the pattern pass and the ID formatting) and policy rows (0 skips policy lookups). */
     size_t pattern_count, policy_count;
+    /* The row that wins ID 0 when it covers 0 alone (dsd_source_policy_lookup_exact_zero()), as index + 1 (0: none):
+     * the first exact `0` row, else the last `0-0` range row, as alias_find() would pick them. Kept as rows are
+     * appended, so a checked 0 never scans the rows. */
+    size_t zero_row;
     uint64_t generation, store_id, snapshot_source_id;
 };
 
@@ -115,6 +119,22 @@ alias_entry_normalize(const dsd_source_alias_entry* in, dsd_source_alias_entry* 
     return 0;
 }
 
+/* Keep the store's exact-zero winner (dsd_source_alias_store::zero_row) as row @p i is appended: the first exact `0`
+ * row wins ID 0 for good (alias_find() stops at it); until one comes, a `0-0` range row is the narrowest range there
+ * can be and the last of those wins the tie. */
+static void
+alias_note_zero_row(dsd_source_alias_store* store, size_t i) {
+    const dsd_source_alias_entry* e = &store->entries[i];
+    if (e->kind == DSD_TG_POLICY_ROW_PATTERN || e->id_start != 0U || e->id_end != 0U) {
+        return;
+    }
+    const int held_exact =
+        store->zero_row != 0U && store->entries[store->zero_row - 1U].kind == DSD_TG_POLICY_ROW_EXACT;
+    if (!held_exact) {
+        store->zero_row = i + 1U;
+    }
+}
+
 int
 dsd_source_alias_store_append(dsd_source_alias_store* store, const dsd_source_alias_entry* entry) {
     dsd_source_alias_entry row;
@@ -137,6 +157,7 @@ dsd_source_alias_store_append(dsd_source_alias_store* store, const dsd_source_al
         store->capacity = cap;
     }
     store->entries[store->count++] = row;
+    alias_note_zero_row(store, store->count - 1U);
     store->pattern_count += row.kind == DSD_TG_POLICY_ROW_PATTERN ? 1u : 0u;
     store->policy_count += row.has_policy ? 1u : 0u;
     if (++store->generation == 0) {
@@ -354,16 +375,22 @@ dsd_source_policy_lookup(const dsd_state* state, uint32_t id, dsd_source_policy_
 
 int
 dsd_source_policy_lookup_exact_zero(const dsd_state* state, dsd_source_policy_match* out) {
-    dsd_source_policy_match m;
-    if (!dsd_source_policy_lookup(state, 0U, &m) || m.entry.kind == DSD_TG_POLICY_ROW_PATTERN || m.entry.id_start != 0U
-        || m.entry.id_end != 0U) {
-        if (out) {
-            DSD_MEMSET(out, 0, sizeof(*out));
-        }
+    const dsd_source_alias_store* s = alias_get(state);
+    if (out) {
+        DSD_MEMSET(out, 0, sizeof(*out));
+    }
+    /* The row dsd_source_policy_lookup(state, 0) would find, when it covers 0 alone, read from the store's note of it
+     * rather than from a pass over the rows: a wider range or a pattern winning 0 is no exact row. */
+    if (!s || s->policy_count == 0u || s->zero_row == 0U) {
+        return 0;
+    }
+    const dsd_source_alias_entry* row = &s->entries[s->zero_row - 1U];
+    if (!row->has_policy) {
         return 0;
     }
     if (out) {
-        *out = m;
+        out->matched = 1;
+        out->entry = *row;
     }
     return 1;
 }
@@ -477,6 +504,7 @@ dsd_source_alias_copy_snapshot(dsd_state* dst, const dsd_state* src) {
     clone->count = clone->capacity = s->count;
     clone->pattern_count = s->pattern_count;
     clone->policy_count = s->policy_count;
+    clone->zero_row = s->zero_row;
     clone->generation = s->generation;
     clone->snapshot_source_id = s->store_id;
     dsd_source_alias_install(dst, clone);
