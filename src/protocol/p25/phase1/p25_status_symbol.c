@@ -104,47 +104,36 @@ p25_status_accum_add(dsd_state* state, int dibit_value) {
     }
 }
 
+/*
+ * Match the sdrtrunk channel status semantics: 00 increments the subscriber count, 01/11 increment the repeater count,
+ * and 10 is ignored because it can be sent by either side. Use a conservative majority so one noisy repeater-only
+ * symbol does not classify a mostly subscriber-originated frame as infrastructure. No symbols, or only 10s: UNKNOWN.
+ */
+static p25_ss_classification_t
+p25_status_symbols_classify(const uint8_t* buf, uint8_t count) {
+    unsigned int subscriber_count = 0;
+    unsigned int repeater_count = 0;
+    for (uint8_t i = 0; i < count; i++) {
+        const uint8_t sym = buf[i];
+        if (sym == 0x01 || sym == 0x03) {
+            repeater_count++;
+        } else if (sym == 0x00) {
+            subscriber_count++;
+        }
+    }
+    if (repeater_count > subscriber_count) {
+        return P25_SS_CLASS_INFRASTRUCTURE;
+    }
+    return subscriber_count > 0 ? P25_SS_CLASS_SUBSCRIBER : P25_SS_CLASS_UNKNOWN;
+}
+
 void
 p25_status_accum_classify(dsd_state* state) {
     if (!state) {
         return;
     }
 
-    p25_ss_classification_t classification = P25_SS_CLASS_UNKNOWN;
-
-    if (state->p25_ss_count == 0) {
-        /* No symbols collected: conservative classify as UNKNOWN. */
-        classification = P25_SS_CLASS_UNKNOWN;
-    } else {
-        /*
-         * Match the sdrtrunk channel status semantics: 00 increments the
-         * subscriber count, 01/11 increment the repeater count, and 10 is
-         * ignored because it can be sent by either side. Use a conservative
-         * majority so one noisy repeater-only symbol does not classify a mostly
-         * subscriber-originated frame as infrastructure.
-         */
-        unsigned int subscriber_count = 0;
-        unsigned int repeater_count = 0;
-
-        for (uint8_t i = 0; i < state->p25_ss_count; i++) {
-            uint8_t sym = state->p25_ss_buf[i];
-
-            if (sym == 0x01 || sym == 0x03) {
-                repeater_count++;
-            } else if (sym == 0x00) {
-                subscriber_count++;
-            }
-        }
-
-        if (repeater_count > subscriber_count) {
-            classification = P25_SS_CLASS_INFRASTRUCTURE;
-        } else if (subscriber_count > 0) {
-            classification = P25_SS_CLASS_SUBSCRIBER;
-        } else {
-            /* Empty or all 0x02 symbols. */
-            classification = P25_SS_CLASS_UNKNOWN;
-        }
-    }
+    const p25_ss_classification_t classification = p25_status_symbols_classify(state->p25_ss_buf, state->p25_ss_count);
 
     state->p25_ss_classification = (uint8_t)classification;
     state->p25_ss_frame_active = 0;

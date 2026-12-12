@@ -289,7 +289,7 @@ dmr_cspdu_abs_params(const uint8_t cs_pdu_bits[], dmr_abs_params* ap) {
 static int
 dmr_cspdu_pf0_parse_absolute_grant(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[], long int* freq,
                                    uint16_t* chan) {
-    dmr_abs_params ap;
+    dmr_abs_params ap = {0};
     if (!dmr_cspdu_abs_params(cs_pdu_bits, &ap)) {
         return 0;
     }
@@ -564,7 +564,7 @@ dmr_cspdu_pf0_handle_move(dsd_opts* opts, dsd_state* state, uint8_t cs_pdu_bits[
 
     uint16_t chan = pcn;
     long int freq = 0;
-    dmr_abs_params ap;
+    dmr_abs_params ap = {0};
     int abs_ok = 0;
     if (pcn == 0xFFF) {
         abs_ok = dmr_abs_params_decode(cs_pdu_bits, dmr_cspdu_current_shape(), &ap);
@@ -1198,7 +1198,7 @@ dmr_cspdu_pf0_p_clear_note_tscc(dsd_opts* opts, dsd_state* state, const uint8_t 
         return;
     }
     if (lpcn == 0xFFFU) {
-        dmr_abs_params ap;
+        dmr_abs_params ap = {0};
         if (!dmr_cspdu_abs_params(cs_pdu_bits, &ap)) {
             return;
         }
@@ -1385,7 +1385,7 @@ dmr_cspdu_pf0_c_bcast_print_unknown_cdef(const dmr_cspdu_pf0_c_bcast_fields* f, 
 static int
 dmr_cspdu_pf0_c_bcast_abs(const uint8_t cs_pdu_bits[], const dmr_cspdu_pf0_c_bcast_fields* f, int include_cc, int apcn,
                           dmr_cspdu_pf0_c_bcast_abs_freqs* abs_freqs) {
-    dmr_abs_params ap;
+    dmr_abs_params ap = {0};
     if (!dmr_abs_params_decode(cs_pdu_bits, dmr_cspdu_current_shape(), &ap)) {
         if (ap.cdeftype != 0U) {
             dmr_cspdu_pf0_c_bcast_print_unknown_cdef(f, include_cc);
@@ -3379,7 +3379,7 @@ dmr_cspdu_malformed(const dsd_state* state, const uint8_t cs_pdu_bits[], int csb
     if (chan != 0xFFF && !(csbk_o == 40 && dmr_cspdu_c_bcast_uses_abs_params(cs_pdu_bits, shape))) {
         return 0;
     }
-    dmr_abs_params ap;
+    dmr_abs_params ap = {0};
     return !dmr_abs_params_decode(cs_pdu_bits, shape, &ap);
 }
 
