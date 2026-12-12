@@ -741,6 +741,21 @@ Window {
             homeScreen.revealTop();
     }
     /**
+     * Why a running session should not be stopped to start saved system
+     * @p uid, or empty: the saved start's own refusal, then (issue #924) the
+     * receiver checks its start runs before any USB request. Signal search's
+     * handoff and the site chooser's switches ask before anything stops; the
+     * start checks again, for what changes while the session stops.
+     */
+    function savedSwitchRefusal(uid) {
+        var refusal = savedStartRefusal(uid);
+        if (refusal.length)
+            return refusal;
+        var saved = savedSystems.get(savedSystems.rowForUid(uid));
+        var refused = mainRoot.startRefusal(saved, false, []);
+        return refused ? mainRoot.startErrorText(refused, saved.name) : "";
+    }
+    /**
      * Leave Signal search for another session, as one operation.
      *
      * @a request is {kind: "explore", system, remember: false} or
@@ -753,15 +768,7 @@ Window {
      */
     function leaveSearchFor(request) {
         if (request.kind === "saved") {
-            var refusal = savedStartRefusal(request.uid);
-            // Issue #924 (PR follow-up): and the start's own receiver checks,
-            // before the search stops for a start they would refuse. The
-            // start checks again, for what changes while the search stops.
-            if (!refusal.length) {
-                var saved = savedSystems.get(savedSystems.rowForUid(request.uid));
-                var refused = mainRoot.startRefusal(saved, false, []);
-                refusal = refused ? mainRoot.startErrorText(refused, saved.name) : "";
-            }
+            var refusal = savedSwitchRefusal(request.uid);
             if (refusal.length) {
                 signalSearchScreen.localFailure = refusal;
                 return;
@@ -3703,6 +3710,10 @@ Window {
         id: siteChooser
         anchors.fill: safeArea
         currentSiteUid: mainRoot.sessionSystem ? (mainRoot.sessionSystem.uid || "") : ""
+        // A switch whose start would be refused keeps the session running.
+        switchCheck: function (uid) {
+            return mainRoot.savedSwitchRefusal(uid);
+        }
         // Any input cancels a site restart still waiting; a Signal search
         // handoff instead takes no input until it finishes (leavingSearch). A
         // GPS roam's restart is no restart the user asked for: input leaves it

@@ -141,6 +141,33 @@ Item {
             compare(loader.item.sessionSystem.uid, uid)
             compare(loader.item.pendingRestart, null)
         }
+        // B8: a switch to a site its start would refuse (here an rtl_tcp server the endpoint rule refuses) is checked
+        // before the running session stops: it keeps running and the chooser says why, from a row and from the
+        // nearest-site button.
+        function test_refused_switch_keeps_the_session() {
+            savedSystems.update(0, {siteLat:42,siteLon:-91,hasSitePos:true})
+            savedSystems.update(1, {siteLat:41,siteLon:-91,hasSitePos:true, host:"bad host"})
+            var running = savedSystems.get(0).uid
+            var chooser = findChild(loader.item, "siteChooserSheet")
+            chooser.openFor(0)
+            compare(decoderHost.sessionState, 2)
+            var refusal = loader.item.savedSwitchRefusal(savedSystems.get(1).uid)
+            verify(refusal.length > 0, "the endpoint is refused")
+            compare(loader.item.savedSwitchRefusal(running), "", "a valid site is not")
+            findChild(chooser, "siteSwitch1").clicked()
+            compare(decoderHost.sessionState, 2, "the session was stopped")
+            compare(loader.item.pendingRestart, null)
+            verify(chooser.visible)
+            compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
+            chooser.useLocation()
+            decoderHost.locationResult(chooser.locationId, true, 41.01, -91, 25, Date.now(), false, "", "", "")
+            compare(chooser.nearest, 1)
+            findChild(chooser, "nearestSiteButton").clicked()
+            compare(decoderHost.sessionState, 2)
+            compare(loader.item.pendingRestart, null)
+            compare(findChild(chooser, "nearestSwitchRefusal").text, refusal)
+            compare(loader.item.sessionSystem.uid, running)
+        }
         function test_deleted_uid_cannot_start_shifted_row() {
             loader.item.restartSite(savedSystems.get(1).uid)
             savedSystems.remove(1)
