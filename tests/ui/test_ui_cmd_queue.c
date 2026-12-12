@@ -17198,38 +17198,10 @@ expect_if_audio_config_refused_by_backend(dsd_opts* opts, dsd_state* state, dsdn
     return rc;
 }
 
-/*
- * Issue #947 (D5): a live config load never starts, stops or restarts the IF audio input; IF audio settings change
- * only at a restart. While it runs, a config that would change it is refused whole, with nothing changed: another
- * if_channel or if_hz; another source (a file source with no file_path, naming nothing else); another device or FREQ;
- * a new DSP bandwidth, TETRA or digital_resample, which re-plan it. One that keeps its input, IF settings and rate
- * applies (the same config again, with the squelch it names), and so does one an IF band of the running stream would
- * carry; one the running front end refuses for its band is refused as any width is. An impossible IF or FREQ is refused with its own reason.
- * While Pulse or an RTL-SDR runs, a config that selects the IF audio input is refused the same way, and the running
- * input runs on.
- */
+/* Each change of the running IF input, its settings or its plan: refused whole. */
 static int
-test_if_audio_config_apply(void) {
-    dsd_opts* opts = NULL;
-    dsd_state* state = NULL;
-    if (heap_fixture_new(&opts, &state) != 0) {
-        return 1;
-    }
-    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
-    if (cfg == NULL) {
-        heap_fixture_free(opts, state);
-        return 1;
-    }
-    static void* fake_ctx[2];
+if_apply_refused_changes(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx) {
     int rc = 0;
-
-    const char* backend_refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
-    if (backend_refusal != NULL) {
-        rc = expect_if_audio_config_refused_by_backend(opts, state, cfg, fake_ctx, backend_refusal);
-        free(cfg);
-        heap_fixture_free(opts, state);
-        return rc;
-    }
 
     enum { LANE, IF_HZ, SPECTRUM, FILE_SOURCE, DEVICE, FREQ, BANDWIDTH, TETRA, RESAMPLE, CHANGES };
 
@@ -17275,6 +17247,13 @@ test_if_audio_config_apply(void) {
         freeState(state);
     }
 
+    return rc;
+}
+
+/* Configs that keep the running IF input (or name none): applied, nothing restarts. */
+static int
+if_apply_kept_input(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx) {
+    int rc = 0;
     /* A source-less [input] with an rtl_bw_khz staging would not take (no RTL-family source) and a squelch: the plan
        stays, so the squelch applies. */
     init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
@@ -17337,6 +17316,13 @@ test_if_audio_config_apply(void) {
                           && strcmp(opts->audio_in_dev, k_if_audio) == 0);
     freeState(state);
 
+    return rc;
+}
+
+/* The analog width a load names, checked against the running IF band. */
+static int
+if_apply_analog_widths(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx) {
+    int rc = 0;
     /* The analog monitor a load leaves on the running IF band (10 kHz here; the unset NFM default stands for 16 kHz),
        checked before any section applies: an [analog] section without the width resets it to the default, too wide,
        and an explicit 16 kHz too, refused whole with nothing staged (the input_warn_db beside it included); an
@@ -17386,6 +17372,14 @@ test_if_audio_config_apply(void) {
         g_analog_check_result = 0;
         freeState(state);
     }
+
+    return rc;
+}
+
+/* Impossible IF or FREQ values, the IF input over another input, and unterminated fields: refused. */
+static int
+if_apply_refused_values(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx) {
+    int rc = 0;
 
     static const struct {
         const char* label;
@@ -17451,6 +17445,13 @@ test_if_audio_config_apply(void) {
     rc |= expect_int("if unterminated resample: failed", dsd_app_command_test_last_failed(), 1);
     freeState(state);
 
+    return rc;
+}
+
+/* IF values no INI text gives, and IF keys without source = "ifaudio": refused whole. */
+static int
+if_apply_bad_keys(dsd_opts* opts, dsd_state* state, dsdneoUserConfig* cfg, void** fake_ctx) {
+    int rc = 0;
     /* A flagged lane or orientation no INI text gives, in an IF audio [input] over a Pulse input: refused whole. */
     for (int spectrum = 0; spectrum <= 1; spectrum++) {
         init_stream_replan_context(opts, state, fake_ctx, k_if_audio, 48, 48000);
@@ -17501,6 +17502,47 @@ test_if_audio_config_apply(void) {
                               && fabs(opts->input_warn_db - warn_before) < 1e-9 && g_config_rtl_creates == 0);
         freeState(state);
     }
+    return rc;
+}
+
+/*
+ * Issue #947 (D5): a live config load never starts, stops or restarts the IF audio input; IF audio settings change
+ * only at a restart. While it runs, a config that would change it is refused whole, with nothing changed: another
+ * if_channel or if_hz; another source (a file source with no file_path, naming nothing else); another device or FREQ;
+ * a new DSP bandwidth, TETRA or digital_resample, which re-plan it. One that keeps its input, IF settings and rate
+ * applies (the same config again, with the squelch it names), and so does one an IF band of the running stream would
+ * carry; one the running front end refuses for its band is refused as any width is. An impossible IF or FREQ is refused with its own reason.
+ * While Pulse or an RTL-SDR runs, a config that selects the IF audio input is refused the same way, and the running
+ * input runs on.
+ */
+static int
+test_if_audio_config_apply(void) {
+    dsd_opts* opts = NULL;
+    dsd_state* state = NULL;
+    if (heap_fixture_new(&opts, &state) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig* cfg = (dsdneoUserConfig*)calloc(1, sizeof *cfg);
+    if (cfg == NULL) {
+        heap_fixture_free(opts, state);
+        return 1;
+    }
+    static void* fake_ctx[2];
+    int rc = 0;
+
+    const char* backend_refusal = dsd_if_audio_backend_refusal(dsd_audio_backend_name());
+    if (backend_refusal != NULL) {
+        rc = expect_if_audio_config_refused_by_backend(opts, state, cfg, fake_ctx, backend_refusal);
+        free(cfg);
+        heap_fixture_free(opts, state);
+        return rc;
+    }
+
+    rc |= if_apply_refused_changes(opts, state, cfg, fake_ctx);
+    rc |= if_apply_kept_input(opts, state, cfg, fake_ctx);
+    rc |= if_apply_analog_widths(opts, state, cfg, fake_ctx);
+    rc |= if_apply_refused_values(opts, state, cfg, fake_ctx);
+    rc |= if_apply_bad_keys(opts, state, cfg, fake_ctx);
     reset_rx_family_wrap();
     free(cfg);
     heap_fixture_free(opts, state);

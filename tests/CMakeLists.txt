@@ -10002,6 +10002,34 @@ else()
 endif()
 add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 
+# Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
+# for them.
+add_executable(
+    dsd-neo_test_runtime_cli_values
+    runtime/test_runtime_cli_values.c
+)
+target_include_directories(
+    dsd-neo_test_runtime_cli_values
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_runtime_cli_values
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+            dsd-neo_test_support
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_runtime_cli_values
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS} dsd-neo_test_support
+    )
+endif()
+add_test(NAME RUNTIME_CLI_VALUES COMMAND dsd-neo_test_runtime_cli_values)
+
 add_executable(dsd-neo_test_core_frame_log core/test_core_frame_log.c)
 target_include_directories(
     dsd-neo_test_core_frame_log

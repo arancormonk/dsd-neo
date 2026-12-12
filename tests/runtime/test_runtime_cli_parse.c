@@ -14632,7 +14632,10 @@ test_bootstrap_steps_over_option_values(void) {
     } cases[] = {
         {"key --print-config", {"--rdio-api-key", "--print-config"}, 2, DSD_BOOTSTRAP_CONTINUE, 0, "--print-config"},
         {"key --config", {"--rdio-api-key", "--config", "{ini}"}, 3, DSD_BOOTSTRAP_CONTINUE, 0, "--config"},
-        {"url --print-config", {"--rdio-api-url", "--print-config"}, 2, DSD_BOOTSTRAP_CONTINUE, 0, ""},
+        /* The parser refuses a URL argument that starts with '-', and --print-config does not run (issue #931). */
+        {"url --print-config", {"--rdio-api-url", "--print-config"}, 2, DSD_BOOTSTRAP_ERROR, 0, ""},
+        /* Bootstrap steps over the refused value too: no config is loaded from it (the system would be 77). */
+        {"url --config", {"--rdio-api-url", "--config", "{ini}"}, 3, DSD_BOOTSTRAP_ERROR, 0, ""},
         {"key-profile-ref --list-profiles",
          {"--key-profile-ref", "--list-profiles", "--config", "{ini}"},
          4,
@@ -14648,7 +14651,9 @@ test_bootstrap_steps_over_option_values(void) {
         if (boot_values(ini, cases[i].args, cases[i].nargs, &run) != 0) {
             return 1;
         }
-        const int url_ok = strcmp(cases[i].args[0], "--rdio-api-url") != 0 || strcmp(run.url, "--print-config") == 0;
+        const int url_ok = strcmp(cases[i].args[0], "--rdio-api-url") != 0
+                           || (run.exit_rc == 1 && strcmp(run.url, "--print-config") != 0
+                               && strstr(run.err, "--rdio-api-url requires a URL") != NULL);
         if (run.boot != cases[i].want_boot || run.system_id != cases[i].want_system
             || strcmp(run.key, cases[i].want_key) != 0 || !url_ok) {
             DSD_FPRINTF(stderr,

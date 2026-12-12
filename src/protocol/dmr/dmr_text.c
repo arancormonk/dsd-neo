@@ -77,19 +77,20 @@ dmr_text_remove_last_scalar(dmr_text_builder* builder) {
     builder->result->text[start] = '\0';
 }
 
+/* The ellipsis (3 bytes) and its NUL always fit an empty result, so trimming ends before the text is empty. */
+_Static_assert(DMR_TEXT_RESULT_CAPACITY > 3, "DMR text result too small for the ellipsis");
+
 static void
 dmr_text_append_ellipsis(dmr_text_builder* builder) {
     static const uint8_t ellipsis[] = {0xE2U, 0x80U, 0xA6U};
     const size_t limit = sizeof(builder->result->text) - 1U;
-    while (builder->length + sizeof(ellipsis) > limit && builder->length > 0U) {
+    while (builder->length + sizeof(ellipsis) > limit) {
         dmr_text_remove_last_scalar(builder);
     }
-    if (builder->length + sizeof(ellipsis) <= limit) {
-        for (size_t i = 0; i < sizeof(ellipsis); i++) {
-            builder->result->text[builder->length++] = (char)ellipsis[i];
-        }
-        builder->result->text[builder->length] = '\0';
+    for (size_t i = 0; i < sizeof(ellipsis); i++) {
+        builder->result->text[builder->length++] = (char)ellipsis[i];
     }
+    builder->result->text[builder->length] = '\0';
 }
 
 static void

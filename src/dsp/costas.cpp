@@ -1299,10 +1299,12 @@ op25_costas_loop_cc(struct demod_state* d) {
     costas_loop_context_t ctx;
     costas_prepare_loop_context(c, &ctx);
     ctx.rail_step = d->tetra_chain ? 1 : 0;
+    /* Both instantiations get the session's timing, so neither hands the carrier read a null pointer; the plain loop
+       never reads it. */
     if (d->ted_state.ul_lookahead_live) {
         costas_run_loop<true>(&ctx, iq, pairs, &d->tetra_ul_timing);
     } else {
-        costas_run_loop<false>(&ctx, iq, pairs, nullptr);
+        costas_run_loop<false>(&ctx, iq, pairs, &d->tetra_ul_timing);
     }
 
     costas_commit_loop(c, &ctx);

@@ -580,15 +580,17 @@ test_m17_udp_input_and_output_specs(void) {
     return test_rc;
 }
 
+/* -M accepts its M17: prefix in any case, as the terminal menu passes it as typed: a lowercase m17: was ignored, and
+   the encoder ran on the defaults. */
 static int
-test_m17_userdata_is_normalized_during_common_setup(void) {
+test_m17_userdata_is_normalized_during_common_setup_case(const char* userdata) {
     dsd_opts* opts = NULL;
     dsd_state* state = NULL;
     if (init_test_runtime(&opts, &state) != 0) {
         return 1;
     }
 
-    DSD_SNPRINTF(state->m17dat, sizeof state->m17dat, "%s", "M17:31:n0call:all:16000:7");
+    DSD_SNPRINTF(state->m17dat, sizeof state->m17dat, "%s", userdata);
     int rc = dsd_engine_run_with_lifecycle(opts, state, NULL);
 
     int test_rc = 0;
@@ -598,9 +600,17 @@ test_m17_userdata_is_normalized_during_common_setup(void) {
     test_rc |= expect_true("m17 destination uppercased", strcmp(state->str50b, "ALL") == 0);
     test_rc |= expect_true("m17 rate parsed", state->m17_rate == 16000);
     test_rc |= expect_true("m17 vox clamps to enabled", state->m17_vox == 1);
+    /* Kept whole, uppercased, for the terminal menu's label and edit prefill: the field split used to cut it to "M17". */
+    test_rc |= expect_true("m17 userdata kept whole", strcmp(state->m17dat, "M17:31:N0CALL:ALL:16000:7") == 0);
 
     free_test_runtime(opts, state);
     return test_rc;
+}
+
+static int
+test_m17_userdata_is_normalized_during_common_setup(void) {
+    return test_m17_userdata_is_normalized_during_common_setup_case("M17:31:n0call:all:16000:7")
+           | test_m17_userdata_is_normalized_during_common_setup_case("m17:31:n0call:all:16000:7");
 }
 
 /* The stream encoder keeps one input sample in INPUT_RATE / 8000: a rate below 8000 kept none and hung reading nothing,

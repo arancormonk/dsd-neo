@@ -520,9 +520,20 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   `--no-rdio-system-by-frequency` turns it off (the default); the last one given wins, over the config file too. INI:
   `[recording] rdio_system_by_frequency`. See [One rdio-scanner system per
   frequency](#one-rdio-scanner-system-per-frequency).
-- `--rdio-api-url <url>` Set rdio-scanner API base URL (default `http://127.0.0.1:3000`). The URL is never printed,
-  since it can carry a user name and password: the log says `NOTICE: Rdio API URL configured`. A URL longer than 1023
-  bytes is refused (exit code 1), never cut short to another address.
+- `--rdio-api-url <url>` Set rdio-scanner API base URL. The option always needs its URL: given last, with an empty
+  value, or followed by an argument starting with `-` (another option, or `--`) it is refused (exit code 1), rather
+  than taking that option as the URL; a URL that starts with `-` (a user name) is written with its `http://`.
+  Leave the option out to keep `rdio_api_url` from the config file, or the default, `http://127.0.0.1:3000`. A URL
+  without a scheme (`127.0.0.1:3000`) is sent over http, except one whose host starts with `ftp.`, `dict.`, `ldap.`,
+  `imap.`, `smtp.` or `pop3.`: libcurl takes that protocol from the name and the upload is refused (`curl=1: Unsupported
+  protocol`), so write `http://` or `https://` in front of such a host, and of any URL with a user name and password
+  (libcurl before 7.81 guesses from the text before the `@`). A URL with a scheme must use `http://` or `https://`
+  (any other is refused at upload). A URL with a query or a fragment (`?` or `#`) is refused at upload, since the
+  upload path would end up inside it: give the base URL. The URL is never printed, since it can carry a user name and
+  password: the log says `NOTICE: Rdio API URL configured`. A URL longer than 1023 bytes is refused (exit
+  code 1), never cut short to another address. An upload attempt that fails once its request is under way is logged
+  with libcurl's code and, for a connection or transfer error, its text (`curl=6: Could not resolve hostname,
+  http=0`); one the server refused shows the HTTP status (`curl=0, http=401`).
 - `--rdio-api-key <key>` Set API key for `/api/trunk-recorder-call-upload`. The key is never printed. A key longer than
   255 bytes is refused (exit code 1), never cut short to another key.
 - `--rdio-upload-timeout-ms <ms>` API timeout per call (default 5000 ms)
@@ -2922,7 +2933,12 @@ setting, shown apart from what is received, and it is off by default: then the o
   run on each slot's decoded frames before the gain, so every output that takes digital voice gets it, in both output
   formats; each slot keeps its own filter state, which starts over at a new transmission (not after a fade inside one)
   or protocol. `-v 0` plays the demodulator's audio unfiltered, and the analog AGC then hears it unfiltered too.
-- Modulation optimizations: `-ma` (auto), `-mc` (C4FM), `-mg` (GFSK), `-mq` (QPSK), `-m2` (P25p2 QPSK 6000 sps)
+- Modulation optimizations: `-ma` (auto), `-mc` (C4FM), `-mg` (GFSK), `-mq` (QPSK), `-m2` (P25p2 QPSK 6000 sps),
+  `-m3` (the C4FM demodulator with P25p2 sync at its own timing, 10 samples per symbol at 48 kHz, locks the
+  demodulator; it turns no decoder on, and a later `-f2` sets the 6000 sps timing again and keeps the lock), `-m4`
+  (P25p2 6000 sps timing, all optimizations, no lock). Each takes exactly one letter: any other value (another letter,
+  an empty one, or more than one character) is refused (exit code 1) before it changes a setting, as is a `-x` value
+  other than one of `x`, `r`, `d` or `z`.
   - `-mc`, `-mg` and `-mq` lock the demodulator, and the lock holds on either side of a `-f` preset: `-mq -f1` and
     `-f1 -mq` both run P25 Phase 1 on the CQPSK chain. A preset sets its own modulation only when no lock is in force.
 - Relax CRC checks: `-F` (P25p1 data, P25p2 MAC_SIGNAL, DMR RAS/CRC, M17 LSF/PKT; a DMR burst is accepted as RAS only
@@ -3834,6 +3850,8 @@ The local encoders emit unencrypted, unsigned frames. M17 CSMA channel access is
 
 M17 `-M` details
 
+- The value starts with `M17:` (any case; the fields are uppercased) and is at most 49 bytes; any other value is
+  refused (exit code 1), rather than ignored or cut short.
 - `CAN` 0–15 (default 7; values > 15 clamp to 15)
 - `SRC`/`DST` up to 9 UPPER base40 chars (` ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.`)
 - `INPUT_RATE` default 48000; a multiple of 8000 up to 48000 (any other value warns and uses 48000)

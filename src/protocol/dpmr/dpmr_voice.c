@@ -628,35 +628,44 @@ dpmr_play_half(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_F
     state->nxdn_cipher_type = 0;
 }
 
-/* The frame's halves in order: each half's place in the superframe's scrambler (dsd_state::dpmr_scramble_place) is
- * learned from its checked frame number, or follows the half before it; a confirmed transmission (@p confirmed)
- * plays the halves that play. A frame not confirmed plays nothing and writes nothing but dPMR's own place: it may be
- * noise where an NXDN call works, whose cipher, register and IV it must leave alone. */
+/* A half's place in the superframe's scrambler (dsd_state::dpmr_scramble_place): learned from its checked frame number,
+ * or kept from the half before it. */
 static void
-dpmr_route_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24],
-                        int confirmed) {
-    for (short o = 0; o < 2; o++) {
-        const int fn = dpmr_half_frame_number(&state->dPMRVoiceFS2Frame, o);
-        if (fn >= 0) {
-            state->dpmr_scramble_place = (uint8_t)((4 * fn) + 1); /* the half's first AMBE frame, plus one */
-        }
-        if (confirmed && dpmr_half_plays(state, o)) {
-            dpmr_play_half(opts, state, ambe_fr, o);
-        }
-        if (state->dpmr_scramble_place != 0U) {
-            state->dpmr_scramble_place = (uint8_t)(((state->dpmr_scramble_place - 1U + 4U) % 16U) + 1U);
-        }
+dpmr_half_learn_place(dsd_state* state, short o) {
+    const int fn = dpmr_half_frame_number(&state->dPMRVoiceFS2Frame, o);
+    if (fn >= 0) {
+        state->dpmr_scramble_place = (uint8_t)((4 * fn) + 1); /* the half's first AMBE frame, plus one */
     }
 }
 
-void
-dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]) {
-    dpmr_route_voice_frames(opts, state, ambe_fr, 1);
+/* The place the next half follows on with: four AMBE frames on. */
+static void
+dpmr_half_advance_place(dsd_state* state) {
+    if (state->dpmr_scramble_place != 0U) {
+        state->dpmr_scramble_place = (uint8_t)(((state->dpmr_scramble_place - 1U + 4U) % 16U) + 1U);
+    }
 }
 
+/* The frame's halves in order, each at its place: a confirmed transmission plays the halves that play. */
+void
+dpmr_play_voice_frames(dsd_opts* opts, dsd_state* state, char ambe_fr[NB_OF_DPMR_VOICE_FRAME_TO_DECODE * 4][4][24]) {
+    for (short o = 0; o < 2; o++) {
+        dpmr_half_learn_place(state, o);
+        if (dpmr_half_plays(state, o)) {
+            dpmr_play_half(opts, state, ambe_fr, o);
+        }
+        dpmr_half_advance_place(state);
+    }
+}
+
+/* A frame not confirmed plays nothing and writes nothing but dPMR's own place: it may be noise where an NXDN call
+ * works, whose cipher, register and IV it must leave alone. */
 void
 dpmr_track_voice_frames(dsd_state* state) {
-    dpmr_route_voice_frames(NULL, state, NULL, 0);
+    for (short o = 0; o < 2; o++) {
+        dpmr_half_learn_place(state, o);
+        dpmr_half_advance_place(state);
+    }
 }
 
 int
