@@ -290,8 +290,9 @@ ListenPins::resolveTarget(const QString& kind, const QString& uid) const {
 
 /* A system is named as its Home card is, by its group's title (site_group_title() of the lead, the row the card stands
    on), and starts as that card does: the one site it can play, else the site chooser. A site is that same title, then
-   its own site name (else its own name, said once when it is the title), with its receiver where its card holds that
-   name twice (SavedSystemsModel::siteLabel()). Empty when the row is not saved. */
+   its own site name (else its own name), with its receiver where its card holds that name twice
+   (SavedSystemsModel::siteLabel()); a row with no site name whose own name is the title, and the only row of that name
+   on its card, is the title alone. Empty when the row is not saved. */
 QVariantMap
 ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const int row = m_systems != nullptr ? m_systems->rowForUid(uid) : -1;
@@ -303,12 +304,13 @@ ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const QString title = site_group_title(m_systems->get(lead));
     if (kind == kSite) {
         // The site as its card's lists name it (its site name, else its own name, then what tells it apart). A row with
-        // no site name whose own name is the title says it once, with what tells it apart where the card needs that.
+        // no site name whose own name is the title says it once, but only while that name is unique on its card (no
+        // disambiguation): a shortened label of a copy could read as another site's full one ("Valley · USB").
         const QVariantMap site = m_systems->get(row);
         const bool titleOnly = site.value(QStringLiteral("siteName")).toString().isEmpty()
-                               && site.value(QStringLiteral("name")).toString() == title;
-        const QString label = titleOnly ? site_label_join(title, m_systems->siteDisambiguation(uid))
-                                        : text(Text::SiteLabel, title, m_systems->siteLabel(uid));
+                               && site.value(QStringLiteral("name")).toString() == title
+                               && m_systems->siteDisambiguation(uid).isEmpty();
+        const QString label = titleOnly ? title : text(Text::SiteLabel, title, m_systems->siteLabel(uid));
         return named(label, text(Text::StartName, label));
     }
     const auto playable = std::count_if(siblings.cbegin(), siblings.cend(), [this](const QVariant& sibling) {

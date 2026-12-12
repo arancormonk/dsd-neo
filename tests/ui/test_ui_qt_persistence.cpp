@@ -5555,8 +5555,9 @@ test_group_title_labels() {
 }
 
 /* A site pin of a row with no site name (a RadioReference site imported without a description) is named apart like
- * any other: by the row's own name and, where the card holds that name twice, its receiver; its name is said once when
- * it is the group's title. */
+ * any other: by the row's own name and, where the card holds that name twice, its receiver. Its name is said once when
+ * it is the group's title and the only row of that name on the card; a copy's pin is the full label, so it never reads
+ * as another site's ("Valley · USB" for a site named "USB"). */
 void
 test_site_pin_without_site_name() {
     PinsWorld w;
@@ -5571,11 +5572,17 @@ test_site_pin_without_site_name() {
     }
     const auto label = [&pins](const QString& key) { return entry_for(pins, key).value("label").toString(); };
     const auto spoken = [&pins](const QString& key) { return entry_for(pins, key).value("accessibleName").toString(); };
-    expect("no site name: each copy names its receiver, the title once",
-           label("site:" + lead) == QStringLiteral("Valley · USB")
-               && label("site:" + again) == QStringLiteral("Valley · RTL-TCP 192.0.2.10:1234"));
+    expect("no site name: each copy names its receiver, in full",
+           label("site:" + lead) == QStringLiteral("Valley · Valley · USB")
+               && label("site:" + again) == QStringLiteral("Valley · Valley · RTL-TCP 192.0.2.10:1234"));
     expect("no site name: the start names differ too", spoken("site:" + lead) != spoken("site:" + again));
     expect("no site name: another name follows the title", label("site:" + other) == QStringLiteral("Valley · Ridge"));
+    // A site named like a copy's receiver: every pin still reads apart, and so does what a screen reader says.
+    const QString named = w.site("Valley — USB", 9, 4, QStringLiteral("USB"), usb);
+    expect("no site name: pin the site named USB", pins.pin("site", named).isEmpty());
+    expect("no site name: it reads apart from the USB copy", label("site:" + named) == QStringLiteral("Valley · USB")
+                                                                 && label("site:" + lead) != label("site:" + named)
+                                                                 && spoken("site:" + lead) != spoken("site:" + named));
     expect("no site name: remove the copy", w.systems.remove(w.systems.rowForUid(again)));
     expect("no site name: the title alone again", label("site:" + lead) == QStringLiteral("Valley"));
 }

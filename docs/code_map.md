@@ -24185,7 +24185,10 @@ Qt Quick frontend (`src/ui/qt`):
   ordinal on that receiver when it is not ("USB (2)"), and for a receiver with no text its ordinal among the name's
   rows with none. Joined labels never collide: names shown as they are and receiver labels only one row would show
   are held first; any other row is numbered in its series, in row order, skipping every held or already given label
-  (a site named "North (1)", a serial that reads "(1)"). Every label of a card is unique.
+  (a site named "North (1)", a serial that reads "(1)"). A receiver's text goes into a numbered suffix as typed (one
+  multi-argument `arg()`, so a serial or path holding "%1" stays literal). Documented limit: a site whose own name
+  already looks like a generated label ("North (2)", "Valley · USB") can still share a label with a generated one,
+  in the chooser or on a pin; renaming it tells them apart, and no further collision handling is added.
   `site_disambiguation(card, index)` and `site_disambiguated_name()`
   read one row of it, `site_label_join()` joins a name and its entry ("North · RTL-TCP 192.0.2.10:1234", "North (2)").
   The model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`) for the chooser, pins, removal, the
@@ -24193,8 +24196,9 @@ Qt Quick frontend (`src/ui/qt`):
   uid's card from the rows' fields (no row maps) and keeps them in `m_siteLabels` until the rows change (any
   `dataChanged`, insertion, removal, move, reset or `sitesChanged`, connected first in the constructor), so a card of
   n sites costs one pass, not n (`siteLabelBuildsForTest()`, `UI_QT_PERSISTENCE`). A site pin of a row with no
-  `siteName` whose own name is the group's title says it once with its disambiguation ("Valley · USB"); any other
-  site pin is "<title> · <siteLabel()>".
+  `siteName` whose own name is the group's title, and the only row of that name on the card (no disambiguation), is
+  the title alone; any other site pin, a copy of that row included ("Valley · Valley · USB"), is
+  "<title> · <siteLabel()>", so a copy's pin never reads as the pin of a site named after its receiver.
   `rtlSerial` (a saved system's and a scan list's flat field, like `gainDb`) names the USB dongle by serial, kept exactly
   as typed: `session_args_build()` opens it as `rtl:serial=<sn>` (always the explicit form; none is `rtl:0`) and refuses
   a serial no spec can carry (`session_args_rtl_serial_valid()`, the decoder's `dsd_rtl_serial_is_valid()`:

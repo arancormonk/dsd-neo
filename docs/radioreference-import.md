@@ -251,6 +251,8 @@ receiver the site is saved on. Two copies of one site on one card are told apart
 192.0.2.10:1234"), or by number when every copy is on the same receiver ("North (2)"); copies on more than one
 receiver, with two or more on one of them, are told apart by both ("North · USB (2)"). A number skips any name the
 card already shows: with sites named "North", "North" and "North (1)" the copies read "North (2)" and "North (3)".
+A limit: a site whose own name already looks like one of these labels ("North (2)", "Valley · USB") can still read
+the same as a label the app makes for another site, in a list or on a pin. Rename the site to tell them apart.
 A card for several sites
 takes its name from the system, without the " — Site" a per-site import added. A system an older version showed
 as one card per receiver shows as one card after the upgrade; when more than one of those cards was pinned, the
