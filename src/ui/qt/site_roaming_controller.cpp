@@ -992,11 +992,13 @@ SiteRoaming::roamableRows(const QString& key, const QString& receiver) const {
 QVariantMap
 SiteRoaming::roamingSites(int row) const {
     if (m_systems == nullptr) {
-        return {{QStringLiteral("count"), 0},
-                {QStringLiteral("receiver"), QString()},
-                {QStringLiteral("rows"), QVariantList()},
-                {QStringLiteral("session"), false},
-                {QStringLiteral("receiverEdited"), false}};
+        return {
+            {QStringLiteral("count"), 0},
+            {QStringLiteral("receiver"), QString()},
+            {QStringLiteral("rows"), QVariantList()},
+            {QStringLiteral("session"), false},
+            {QStringLiteral("receiverEdited"), false},
+        };
     }
     const QString key = m_systems->groupKey(row);
     const bool session =
@@ -1026,11 +1028,13 @@ SiteRoaming::roamingSites(int row) const {
             }
         }
     }
-    return {{QStringLiteral("count"), static_cast<int>(rows.size())},
-            {QStringLiteral("receiver"), receiver},
-            {QStringLiteral("rows"), rows},
-            {QStringLiteral("session"), session},
-            {QStringLiteral("receiverEdited"), session && m_session.receiverEdited}};
+    return {
+        {QStringLiteral("count"), static_cast<int>(rows.size())},
+        {QStringLiteral("receiver"), receiver},
+        {QStringLiteral("rows"), rows},
+        {QStringLiteral("session"), session},
+        {QStringLiteral("receiverEdited"), session && m_session.receiverEdited},
+    };
 }
 
 std::vector<SiteRoamingCandidate>
