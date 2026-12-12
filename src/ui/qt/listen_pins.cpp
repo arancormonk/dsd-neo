@@ -290,7 +290,8 @@ ListenPins::resolveTarget(const QString& kind, const QString& uid) const {
 
 /* A system is named as its Home card is, by its group's title (site_group_title() of the lead, the row the card stands
    on), and starts as that card does: the one site it can play, else the site chooser. A site is that same title, then
-   its own site name. Empty when the row is not saved. */
+   its own site name, with its receiver where its card holds that site twice (SavedSystemsModel::siteLabel()). Empty
+   when the row is not saved. */
 QVariantMap
 ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const int row = m_systems != nullptr ? m_systems->rowForUid(uid) : -1;
@@ -302,7 +303,7 @@ ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const QString title = site_group_title(m_systems->get(lead));
     if (kind == kSite) {
         const QString siteName = m_systems->get(row).value(QStringLiteral("siteName")).toString();
-        const QString label = siteName.isEmpty() ? title : text(Text::SiteLabel, title, siteName);
+        const QString label = siteName.isEmpty() ? title : text(Text::SiteLabel, title, m_systems->siteLabel(uid));
         return named(label, text(Text::StartName, label));
     }
     const auto playable = std::count_if(siblings.cbegin(), siblings.cend(), [this](const QVariant& sibling) {

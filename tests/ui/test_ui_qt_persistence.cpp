@@ -5539,6 +5539,16 @@ test_group_title_labels() {
            label("site:" + customPolk) == QStringLiteral("My SARA · Polk"));
     expect("titles: Pin to Listen names the group",
            pins.action("system", polk).value("accessibleName").toString() == ListenPins::actionName(true, "SARA"));
+    // The same site saved again on another receiver: each pin of it names its receiver, on that card only.
+    const QString polkTcp =
+        w.site("SARA — Polk", 9, 2, "Polk", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    expect("titles: pin the copy", pins.pin("site", polkTcp).isEmpty());
+    expect("titles: a site the card holds twice names its receiver",
+           label("site:" + polk) == QStringLiteral("SARA · Polk · USB")
+               && label("site:" + polkTcp) == QStringLiteral("SARA · Polk · RTL-TCP 192.0.2.10:1234"));
+    expect("titles: another card's site stays plain", label("site:" + customPolk) == QStringLiteral("My SARA · Polk"));
+    expect("titles: remove the copy", w.systems.remove(w.systems.rowForUid(polkTcp)));
+    expect("titles: named plainly again", label("site:" + polk) == QStringLiteral("SARA · Polk"));
     expect("titles: remove the lead", w.systems.remove(w.systems.rowForUid(lead)));
     expect("titles: the group keeps its name",
            label("system:" + polk) == QStringLiteral("SARA") && label("system:" + polk) == cardTitle(polk));
