@@ -4728,6 +4728,150 @@ test_system_pin_spans_receivers() {
     expect("receivers: the pin moves to a site that stays", pin_keys(pins) == QStringList{"system:" + south});
 }
 
+/* The sites of one card on two receivers (two cards before a system's sites were one group) and the pins stored for
+ * them. */
+struct MergedCardPins {
+    PinsWorld w;
+    QString usb;
+    QString tcp;
+
+    MergedCardPins() {
+        usb = w.site("County", 7, 1, "North", {{"sourceType", "usb"}});
+        tcp = w.site("County", 7, 2, "South", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    }
+
+    /* Whether @p pins shows two system pins of one card. */
+    bool
+    repeated(const ListenPins& pins) const {
+        QSet<QString> cards;
+        for (const QVariant& value : pins.entries()) {
+            const QVariantMap entry = value.toMap();
+            const int row = w.systems.rowForUid(entry.value("uid").toString());
+            const QString card = entry.value("kind") == "system" && row >= 0 ? w.systems.groupKey(row) : QString();
+            if (!card.isEmpty() && cards.contains(card)) {
+                return true;
+            }
+            cards.insert(card);
+        }
+        return false;
+    }
+
+    static QStringList
+    stored_keys() {
+        const AppPrefs reread;
+        QStringList keys;
+        for (const QVariant& value : reread.pinned()) {
+            keys.append(value.toMap().value("kind").toString() + ":" + value.toMap().value("uid").toString());
+        }
+        return keys;
+    }
+};
+
+/* A card has one system pin. Two stored for the sites of one card (the USB card and the rtl_tcp card of a system,
+ * one card now) are one: the later one is removed from the store, the first position kept, at startup and when the
+ * pins are restored, and no intermediate entries show both. Site pins and missing targets stay. */
+void
+test_one_system_pin_per_card() {
+    MergedCardPins m;
+    const QString solo = m.w.system("Solo");
+    const QString gone = new_uid();
+    m.w.prefs.setPinned(
+        {pin_of("system", m.usb), pin_of("system", solo), pin_of("system", m.tcp), pin_of("system", gone)});
+    ListenPins pins(&m.w.prefs, &m.w.systems, &m.w.lists);
+    const QStringList atStart{"system:" + m.usb, "system:" + solo, "system:" + gone};
+    expect("one pin: a repeat is dropped at startup", pin_keys(pins) == atStart && pins.count() == 3);
+    expect("one pin: and from the store", MergedCardPins::stored_keys() == atStart);
+
+    bool published = false;
+    QObject::connect(&pins, &ListenPins::entriesChanged, &pins,
+                     [&m, &pins, &published]() { published = published || m.repeated(pins); });
+    m.w.prefs.setPinned({pin_of("system", m.tcp), pin_of("site", m.usb), pin_of("system", m.usb)});
+    const QStringList restored{"system:" + m.tcp, "site:" + m.usb};
+    expect("one pin: a restored repeat is dropped, the first kept, a site pin too",
+           pin_keys(pins) == restored && MergedCardPins::stored_keys() == restored);
+    expect("one pin: never published with both", !published);
+}
+
+/* Two cards that become one (a site re-identified as another system's) keep the first of their system pins, and no
+ * entries are published with both. */
+void
+test_merged_cards_keep_one_pin() {
+    PinsWorld w;
+    const QString a = w.system("County", 7, 1, "North");
+    const QString b = w.system("Metro", 8, 1, "Hill");
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    expect("merge: pin both cards", pins.pin("system", a).isEmpty() && pins.pin("system", b).isEmpty());
+    int publishedTwo = 0;
+    QObject::connect(&pins, &ListenPins::entriesChanged, &pins, [&w, &pins, &publishedTwo]() {
+        int system = 0;
+        for (const QVariant& entry : pins.entries()) {
+            system += entry.toMap().value("kind") == "system" ? 1 : 0;
+        }
+        publishedTwo += system > 1 && w.systems.groupKey(0) == w.systems.groupKey(1) ? 1 : 0;
+    });
+    expect("merge: the second becomes a site of the first's system",
+           w.systems.update(w.systems.rowForUid(b), {{"rrSid", 7}, {"rrSiteId", 2}}));
+    expect("merge: one card", w.systems.siblingRows(0) == QVariantList({0, 1}));
+    expect("merge: its first pin stays", pin_keys(pins) == QStringList{"system:" + a} && publishedTwo == 0);
+}
+
+/* The cap counts the pins a card keeps: a repeat removed makes room, and both unpin paths and a removal see the one
+ * pin. */
+void
+test_one_system_pin_capacity_and_unpin() {
+    MergedCardPins m;
+    QVariantList six{pin_of("system", m.usb), pin_of("system", m.tcp)};
+    for (int i = 0; i < 3; ++i) {
+        six.append(pin_of("system", m.w.system(QStringLiteral("System %1").arg(i))));
+    }
+    six.append(pin_of("search"));
+    m.w.prefs.setPinned(six);
+    ListenPins pins(&m.w.prefs, &m.w.systems, &m.w.lists);
+    expect("capacity: six stored with a repeat are five", pins.count() == 5 && !pins.full());
+    expect("capacity: a sixth pins", pins.pin("explore", QString()).isEmpty() && pins.full());
+    expect("capacity: then a seventh is refused",
+           pins.pin("scan", m.w.list("Patrol")) == ListenPins::text(ListenPins::Text::FullRefusal));
+
+    m.w.prefs.setPinned({pin_of("system", m.usb), pin_of("system", m.tcp)});
+    expect("unpin: one pin", pin_keys(pins) == QStringList{"system:" + m.usb});
+    pins.unpin("system", m.tcp);
+    expect("unpin: the card unpins through any site", pins.count() == 0 && !pins.isPinned("system", m.usb));
+
+    m.w.prefs.setPinned({pin_of("system", m.tcp), pin_of("system", m.usb)});
+    pins.unpinKey("system:" + m.usb);
+    expect("unpinKey: the removed repeat's key is no pin", pin_keys(pins) == QStringList{"system:" + m.tcp});
+    pins.unpinKey("system:" + m.tcp);
+    expect("unpinKey: the kept one's key unpins the card", pins.count() == 0);
+
+    m.w.prefs.setPinned({pin_of("system", m.usb), pin_of("system", m.tcp)});
+    expect("removal: remove the pinned site", m.w.systems.remove(m.w.systems.rowForUid(m.usb)));
+    expect("removal: one pin moves to the site that stays", pin_keys(pins) == QStringList{"system:" + m.tcp});
+}
+
+/* Startup's missing-file clear and a provenance edit split a card after its repeat was removed: the pin follows the
+ * card's sites as it does for any pin, and the removed repeat does not come back on the site that left. */
+void
+test_one_system_pin_through_splits() {
+    const QString path = QStringLiteral("/data/imports/county.csv");
+    PinsWorld w;
+    const QString a = w.site("County", 7, 1, "North", {{"sourceType", "usb"}, {"groupCsvPath", path}});
+    const QString b =
+        w.site("County", 7, 2, "South", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    const QString c = w.site("County", 7, 3, "East", {{"sourceType", "usb"}});
+    w.prefs.setPinned({pin_of("system", a), pin_of("system", b)});
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    expect("splits: one pin at startup", pin_keys(pins) == QStringList{"system:" + a});
+    expect("splits: startup clears the missing file", w.systems.clearCsvPath(path));
+    expect("splits: the pin follows the card", pin_keys(pins) == QStringList{"system:" + b});
+    expect("splits: the site that left is not pinned", !pins.isPinned("system", a));
+    expect("splits: a provenance edit splits another site",
+           w.systems.update(w.systems.rowForUid(c), {{"freqMhz", "853.5"}}));
+    expect("splits: no pin comes back on it",
+           pin_keys(pins) == QStringList{"system:" + b} && !pins.isPinned("system", c));
+    const AppPrefs reread;
+    expect("splits: stored once", reread.pinned().size() == 1);
+}
+
 /* Startup clears every missing library file in one turn, one after another (prune_missing_csv_paths()). Each clear
  * moves a pin as it lands: A leaves and the pin goes to B, then B leaves too and, the group's last site, keeps it. */
 void
@@ -5162,6 +5306,10 @@ main(int argc, char** argv) {
     test_system_pin_rehomes_to_sibling();
     test_system_pin_follows_group_when_row_leaves();
     test_system_pin_spans_receivers();
+    test_one_system_pin_per_card();
+    test_merged_cards_keep_one_pin();
+    test_one_system_pin_capacity_and_unpin();
+    test_one_system_pin_through_splits();
     test_system_pin_through_sequential_invalidations();
     test_group_title_labels();
     test_site_pin_after_leaving_group();

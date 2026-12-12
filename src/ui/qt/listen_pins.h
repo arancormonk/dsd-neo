@@ -10,7 +10,8 @@
  * The pins themselves are AppPrefs' `listen/pinned`: a kind and a UID each, in the order they were pinned. This object
  * names them from the saved systems and scan lists, says whether each is found, and pins, unpins and prunes them. A
  * pin whose target is missing stays stored (a store that failed to load reads as empty, and comes back); only a
- * removal the model has saved drops one.
+ * removal the model has saved drops one. A card has one system pin: a later system pin of a card already pinned (two
+ * cards that became one) is dropped from the store, the first kept.
  */
 
 #ifndef DSD_NEO_SRC_UI_QT_LISTEN_PINS_H_
@@ -118,6 +119,7 @@ class ListenPins : public QObject {
 
   private:
     void refresh(bool topology);
+    void dropRepeatedSystems();
     QVariantMap resolve(const QVariantMap& stored);
     QVariantMap resolveTarget(const QString& kind, const QString& uid) const;
     QVariantMap resolveSaved(const QString& kind, const QString& uid) const;

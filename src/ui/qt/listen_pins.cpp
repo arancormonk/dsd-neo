@@ -153,6 +153,9 @@ ListenPins::full() const {
 
 void
 ListenPins::refresh(bool topology) {
+    // Before anything is resolved: the store it writes signals pinnedChanged at once, and the refresh that runs inside
+    // it and this one both read the store without the repeat, so no entries with it are ever published.
+    dropRepeatedSystems();
     QVariantList next;
     if (m_prefs != nullptr) {
         for (const QVariant& stored : m_prefs->pinned()) {
@@ -179,6 +182,36 @@ ListenPins::refresh(bool topology) {
     rememberGroups();
 }
 
+/* A card has one system pin: a system pin whose row's card already has an earlier system pin is removed from
+   the store, the first position kept. Groups that merge (one system's sites on two receivers, once two cards) leave
+   such a repeat, as can a restored store. Site pins, pins of rows in no group and pins whose target is missing stay. */
+void
+ListenPins::dropRepeatedSystems() {
+    if (m_prefs == nullptr || m_systems == nullptr) {
+        return;
+    }
+    const QVariantList pins = m_prefs->pinned();
+    QVariantList kept;
+    QSet<QString> cards;
+    for (const QVariant& value : pins) {
+        const QVariantMap stored = value.toMap();
+        const int row = stored.value(QStringLiteral("kind")).toString() == kSystem
+                            ? m_systems->rowForUid(stored.value(QStringLiteral("uid")).toString())
+                            : -1;
+        const QString card = row >= 0 ? m_systems->groupKey(row) : QString();
+        if (!card.isEmpty() && cards.contains(card)) {
+            continue;
+        }
+        if (!card.isEmpty()) {
+            cards.insert(card);
+        }
+        kept.append(value);
+    }
+    if (kept.size() != pins.size()) {
+        store(kept);
+    }
+}
+
 /* Each saved row's group as this refresh saw it, so the next change can tell a row that left its group. */
 void
 ListenPins::rememberGroups() {
@@ -196,7 +229,7 @@ ListenPins::modelChanged() {
 }
 
 /* A system pin is the system, not the row it names. When that row leaves its group (an edit of its frequency, decode
-   flag, a CSV field or its receiver, or the removal of a library file it names) and the group still has sites, the pin
+   flag or a CSV field, or the removal of a library file it names) and the group still has sites, the pin
    moves to the group's lead, as a removal moves it; with none left it stays with the row. Each change is followed as it
    lands, so several in one turn (startup's missing-file clears) move the pin one step at a time. */
 void
