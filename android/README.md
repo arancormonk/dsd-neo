@@ -195,8 +195,9 @@ under one name on two receivers stay two cards, each naming its receiver. While
 a receiver is set, a receiver line reads "Saved on USB 00000102", and a card's
 line drops its "RTL-TCP" marker, since every radio card starts on the app
 receiver. GPS roaming switches only between sites saved on the receiver of the
-site you started, with or without an app receiver. A pinned site starts that
-site on the app receiver.
+site you started, with or without an app receiver. A pinned site saved on a
+radio starts that site on the app receiver; one on network audio or a file
+keeps its own input.
 
 **One site's receiver.** To move one saved site to another receiver for good,
 use **Receiver** on its row in the site chooser, or **More → Receiver…** on a

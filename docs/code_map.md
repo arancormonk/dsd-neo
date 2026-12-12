@@ -22882,13 +22882,16 @@ Qt Quick frontend (`src/ui/qt`):
   `noteReceiverEdit()`, first in every evaluation, sets the session's sticky `receiverEdited` when the running row's
   saved receiver differs from the captured one, so `siteShapeReason()` reads `NotGrouped` until the next
   `noteSessionStart()`, even after an edit back; an edit that keeps the identity (a host with blanks) changes nothing.
+  It latches the same on a transaction under way (`Transaction::receiverEdited`) for its source or destination row,
+  in every stage (live or not: stopping, waiting for USB access), and `destinationFailure()` then refuses the start as
+  "receiverEdit" (not silent), even after an edit back.
   At the boundary a source that left the (key, receiver) pair is "source" (not silent: a stopped session shows the
   notice), a destination that left it "destination". `roamingSites(row)` gives the site chooser {count, receiver, rows,
   session}: while a saved session of the row's card runs, the roamable rows on the session's receiver; otherwise those
   of the card's saved receiver holding the most (first in row order on a tie). Manual Listen to nearest still ranks
   every unavoided site of the card. Tests: `UI_QT_SITE_ROAMING` (`check_executor_mixed_receivers()`,
-  `check_executor_receiver_edits()`: source and destination edits during the call wait, stop and USB wait; each with
-  and without an app receiver), `UI_QT_SITE_GROUPS` (`check_roamable()`: SoapySDR not roamable).
+  `check_executor_receiver_edits()`: source and destination edits during the call wait, stop and USB wait, and edits
+  undone during the stop and the USB wait; each with and without an app receiver), `UI_QT_SITE_GROUPS` (`check_roamable()`: SoapySDR not roamable).
   Rule: every value QML reads on `changed()` is in the published `View` and derived in `publish()` (the site and
   system names, `statusText`, `headerText`, `headerShortText`, `action`, the reason's site or distance argument), so a
   change of a name alone (a site renamed by an RR update) or of the unit shown is a change of the view and is
@@ -24165,12 +24168,21 @@ Qt Quick frontend (`src/ui/qt`):
   identity), cards count it (`receiverCount`), Add sites checks the lead's, and the quick receiver edit refuses a
   same-site, same-receiver copy. `receiver_label()` names one ("USB", "USB <serial>", "RTL-TCP <host>:<port>",
   "Airspy", "Airspy <SERIAL>"; empty for other sources), shared by the cards and the disambiguation below.
-  `site_disambiguation(card, index)` names a row apart from the card's other rows of the same name (its `siteName`,
-  else `name`): empty when the name is unique on the card; else its `receiver_label()` (for network audio and a file
-  "TCP <host>:<port>", "UDP :<port>" or the path) when no other row of that name is on the same receiver; else its
-  ordinal among the same-name rows on that receiver ("(1)", "(2)"). `site_disambiguated_name()` joins them ("North ·
-  RTL-TCP 192.0.2.10:1234", "North (2)"); the model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`,
-  built from `cardRows()`), for the chooser, removal, the editor's title and Play, Stop and switch.
+  `site_disambiguations(keys)` names every row of a card apart from its other rows of the same name (its `siteName`,
+  else `name`) in one pass over `SiteLabelKey`s (name, `receiver_identity()`, `site_receiver_text()`): empty when the
+  name is unique on the card; its ordinal in row order when every row of that name is on one receiver ("(1)",
+  "(2)"); otherwise its `site_receiver_text()` (`receiver_label()`, or for network audio and a file "TCP
+  <host>:<port>", "UDP :<port>" or the path) when it is the only row of that name on its receiver, its text and its
+  ordinal on that receiver when it is not ("USB (2)"), and for a receiver with no text its ordinal among the name's
+  rows with none. Every label of a card is unique. `site_disambiguation(card, index)` and `site_disambiguated_name()`
+  read one row of it, `site_label_join()` joins a name and its entry ("North · RTL-TCP 192.0.2.10:1234", "North (2)").
+  The model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`) for the chooser, pins, removal, the
+  editor's title, Add sites and Play, Stop and switch, from `siteLabelOf()`: the first ask works out every label of the
+  uid's card from the rows' fields (no row maps) and keeps them in `m_siteLabels` until the rows change (any
+  `dataChanged`, insertion, removal, move, reset or `sitesChanged`, connected first in the constructor), so a card of
+  n sites costs one pass, not n (`siteLabelBuildsForTest()`, `UI_QT_PERSISTENCE`). A site pin of a row with no
+  `siteName` whose own name is the group's title says it once with its disambiguation ("Valley · USB"); any other
+  site pin is "<title> · <siteLabel()>".
   `rtlSerial` (a saved system's and a scan list's flat field, like `gainDb`) names the USB dongle by serial, kept exactly
   as typed: `session_args_build()` opens it as `rtl:serial=<sn>` (always the explicit form; none is `rtl:0`) and refuses
   a serial no spec can carry (`session_args_rtl_serial_valid()`, the decoder's `dsd_rtl_serial_is_valid()`:
@@ -24279,8 +24291,11 @@ Qt Quick frontend (`src/ui/qt`):
   `SessionArgsBuilder::receiverOptionConflict()` → `session_args_receiver_option_conflict(system, kind, prefs)`, which
   reads the decode flag, the row's extras and the Settings extras field by field as an As saved start would
   (`typed_input_chosen()`'s reading: `-i`, `--iq-replay`, `-r`, `-fU`/`-fB`/`-fP`), plus `--airspy-serial` for an
-  Airspy, then the fields joined for an option split across them (named as the extras'); unrelated options are left
-  alone. Tests: `UI_QT_PERSISTENCE`, `UI_QT_SITE_GROUPS`, `UI_QT_REPLAY_STORE`, `UI_QT_BACKUP_ARCHIVE` and
+  Airspy; an `-i` a field ends on, with no value, counts as that field's (the start writes generated options after
+  the decode flag, which would become its value). Then the two extra fields, which the start writes one after the
+  other, joined for an option split across them (named as the extras'); unrelated options are left alone. The no-op
+  check compares the rows as stored (`storedForm()`, their JSON), so a switch that repairs a restored Airspy serial
+  stored as a number to its string is saved. Tests: `UI_QT_PERSISTENCE`, `UI_QT_SITE_GROUPS`, `UI_QT_REPLAY_STORE`, `UI_QT_BACKUP_ARCHIVE` and
   `UI_QT_BACKUP_APPLY` (`place` through a backup and its restore), `UI_QT_SESSION_ARGS`
   (`test_ui_qt_session_args_receiver_edit.cpp`: option conflicts per field, `updateReceiver()` through the real builder
   checks), `UI_QT_RADIO_REFERENCE` (`rr_site_freqs_hz()`, each import path carrying its site's list),
@@ -28340,13 +28355,22 @@ overlays count for the auto-start block, and the pending-start cancellation on a
 saved site's own receiver is changed through `ReceiverSheet`'s saved-site mode (the site chooser's per-row Receiver,
 More → Receiver… on a one-site card; only for rows on usb, rtltcp or airspy): kinds RTL-SDR, RTL-TCP and Airspy, no As
 saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-only, the app-receiver and
-damaged-store notices; prefill for another kind is the row's own retained fields, then the app receiver store's, then
-empty, and the save is `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). The chooser's
+damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included);
+prefill for another kind is the row's own retained fields, then the app receiver store's, then empty, where a row's
+host and port that are exactly the editor's unchosen RTL-TCP prefill (`ReceiverText.isRtlTcpPlaceholder()`, the
+constants the wizard fills in) count as kept only when the store has no server. The wizard saves a host only for
+rtltcp and tcp and a port only for those and udp on a new system; an edit keeps the row's. The save is
+`savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). A draft lives from `openEditor()` or
+`openForSite()` until the sheet closes; hidden with its screen (a start that leaves Home, the chooser closing) the
+sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
-the resolved start, shared with `leaveSearchFor()`) before it stops anything. Card More → Edit on a card of several sites opens the site the card describes
+the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`)
+before it stops anything; a refusal under the nearest-site button shows only while its uid is still the nearest, and
+goes when another site becomes the nearest. Card More → Edit on a card of several sites opens the site the card describes
 (its sole playable row), else the chooser, and the wizard's title names the site ("Edit site <Site>") for a row in a
-group of two or more.
+group of two or more, in two lines at most (elided; the whole title is its accessible name, and `wizardSiteLabel`
+shows the site in full at the top of the form while the title is cut short).
 
 Gate rules (r1-r5). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
 never "any": the stored choice is damaged, a saved row with such an Airspy serial refused

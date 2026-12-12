@@ -243,11 +243,13 @@ Home groups sibling sites under one card with an **n sites ›** chooser. Sites 
 alone, whatever receiver each is saved on: a system whose East site is saved on a dongle and West site on an
 rtl_tcp server is one card with both sites. A card whose sites use more than one receiver names the receiver of
 the site it shows (the one site you have not avoided, when only one is left, else its first site) and adds
-"Sites use N receivers". While Settings → **Receiver** names an app receiver, every site starts on the app
-receiver ([App receiver](../android/README.md#app-receiver)) and the receiver the card names reads "Saved on …";
-the grouping does not change. In the site chooser each site's **Receiver** button names the receiver the site is
-saved on. Two copies of one site on one card are told apart by their receiver ("North · RTL-TCP
-192.0.2.10:1234"), or by number when they are on the same receiver too ("North (2)"). A card for several sites
+"Sites use N receivers". While Settings → **Receiver** names an app receiver, every site saved on a radio (an
+RTL-SDR, an rtl_tcp server or an Airspy) starts on the app receiver ([App receiver](../android/README.md#app-receiver))
+and the receiver the card names reads "Saved on …"; a site on another source (SoapySDR, TCP or UDP audio, a file)
+keeps its own input. The grouping does not change. In the site chooser each site's **Receiver** button names the
+receiver the site is saved on. Two copies of one site on one card are told apart by their receiver ("North · RTL-TCP
+192.0.2.10:1234"), or by number when every copy is on the same receiver ("North (2)"); copies on more than one
+receiver, with two or more on one of them, are told apart by both ("North · USB (2)"). A card for several sites
 takes its name from the system, without the " — Site" a per-site import added. A system an older version showed
 as one card per receiver shows as one card after the upgrade; when more than one of those cards was pinned, the
 first pin is kept. **Use my location** requests a foreground fix, names the nearest eligible saved site in this
@@ -285,10 +287,14 @@ site to another receiver without opening the editor. The site stays on its card 
 identity. They are offered for a site saved on an RTL-SDR, an rtl_tcp server or an Airspy; a site on another
 kind of source (SoapySDR, TCP or UDP audio, a file or a replay) shows its source and is changed in its editor.
 The sheet offers **RTL-SDR**, **RTL-TCP** and **Airspy**, with each one's own fields (the dongle's serial, empty
-for any dongle; the server's host and port; the Airspy's settings). It has no **As saved** and no bias tee
-switch: the site's PPM and bias tee are shown for reference and stay as they are. For a kind the site is not on,
-the fields start from what the site kept from an earlier switch, else from that kind's fields in Settings →
-**Receiver**, else empty; the dongle serial is cleared when the site leaves RTL-SDR, as in the editor. The
+for any dongle; the server's host and port; the Airspy's settings, its own bias tee among them). It has no **As
+saved** and no switch for the RTL bias tee that Settings shares: the site's PPM and RTL bias tee are shown for
+reference and stay as they are. The kind the site is on starts from the site as it is (an Airspy site with no
+settings of its own is any Airspy, with its defaults). For a kind the site is not on, the fields start from what
+the site kept from an earlier switch, else from that kind's fields in Settings → **Receiver**, else empty; the
+dongle serial is cleared when the site leaves RTL-SDR, as in the editor. A site added in the editor before this
+version kept the editor's unchosen RTL-TCP prefill; a switch to RTL-TCP offers the server in Settings in its place
+when one is there. The
 change applies at the next start: a session that is running keeps its receiver. While Settings → **Receiver**
 names an app receiver the sheet says so, since starts use the app receiver until it is set back to **As saved**.
 
@@ -366,7 +372,7 @@ Roaming follows a session when all of these hold:
 A site roaming can switch to is one of these sites that is saved on the same receiver as the site you started, is
 not avoided, has coordinates, and is within **Roam to sites within**. On a card whose sites use a dongle and an
 rtl_tcp server, a session started on a dongle site roams only between the dongle sites. That holds while Settings →
-**Receiver** names an app receiver too: every site starts on the app receiver, but roaming still keeps to the sites
+**Receiver** names an app receiver too: every site roaming can use starts on the app receiver, but roaming still keeps to the sites
 saved on the receiver of the site you started. On a card whose sites use two or more receivers, the site chooser
 says which sites roaming uses: "GPS roaming uses the N sites saved on <receiver>." While you are not listening to the
 card, it counts the card's receiver that holds the most sites roaming can use.
