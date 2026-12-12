@@ -768,6 +768,34 @@ cli_rdio_api_url_value_ok(char** argv, int i, int argc, int* out_exit_rc) {
     return 0;
 }
 
+/* A one-letter choice for @p option (-m, -x): exactly one of @p letters. Anything else (another letter, an empty value,
+   more than one character, as `-x dmr` that read as `-xd`) is refused before the option changes a setting, rather than
+   ignored. The value is not echoed: it can be another option's value that the choice took in place of its own. */
+static int
+cli_letter_choice_ok(const char* option, const char* value, const char* letters, const char* listed, int* out_exit_rc) {
+    if (value[0] != '\0' && value[1] == '\0' && strchr(letters, value[0]) != NULL) {
+        return 1;
+    }
+    LOG_ERROR("%s takes one of %s; see dsd-neo -h\n", option, listed);
+    cli_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
+/* -M's M17 encoder user data: refused unless it starts with M17: (in any case) and fits the 49 bytes it is kept in,
+   rather than ignored at startup or cut short. The value is not echoed. */
+static int
+cli_m17_user_data_ok(const char* value, size_t capacity, int* out_exit_rc) {
+    if (dsd_strncasecmp(value, "M17:", 4) != 0) {
+        LOG_ERROR("-M takes M17:CAN:SRC:DST[:INPUT_RATE[:VOX]]\n");
+    } else if (strlen(value) >= capacity) {
+        LOG_ERROR("-M value is longer than %d bytes\n", (int)capacity - 1);
+    } else {
+        return 1;
+    }
+    cli_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
 static int
 cli_parse_ulong_option(const char* option_name, const char* in, int base, unsigned long* out, int* out_exit_rc) {
     if (cli_parse_ulong_base(in, base, out)) {
@@ -3819,8 +3847,10 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             cli_set_exit_rc(out_exit_rc, 0);                                                                           \
             return DSD_PARSE_ONE_SHOT;                                                                                 \
         case 'M':                                                                                                      \
-            DSD_STRNCPY(state->m17dat, optarg, 49);                                                                    \
-            state->m17dat[49] = '\0';                                                                                  \
+            if (!cli_m17_user_data_ok(optarg, sizeof state->m17dat, out_exit_rc)) {                                    \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
+            DSD_SNPRINTF(state->m17dat, sizeof state->m17dat, "%s", optarg);                                           \
             break;                                                                                                     \
         case 'I':                                                                                                      \
             if (!cli_parse_tg_hold(optarg, state, out_exit_rc)) {                                                      \
@@ -4541,6 +4571,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             break;                                                                                                     \
         }                                                                                                              \
         case 'm':                                                                                                      \
+            if (!cli_letter_choice_ok("-m", optarg, "acgq234", "a, c, g, q, 2, 3 or 4", out_exit_rc)) {                \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             opts->mod_p25p2_c4fm = 0;                                                                                  \
             opts->mod_p25p2_profile_lock = 0;                                                                          \
             if (optarg[0] == 'a') {                                                                                    \
@@ -4600,7 +4633,7 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                 cli_decode_timing_source = CLI_TIMING_SOURCE_MANUAL;                                                   \
                 cli_manual_timing_sps = 10;                                                                            \
                 cli_manual_timing_center = 4;                                                                          \
-                LOG_INFO("NOTICE: Enabling 6000 sps P25p2 C4FM.\n");                                                   \
+                LOG_INFO("NOTICE: C4FM demodulator with P25p2 sync, 10 samples per symbol at 48 kHz.\n"); \
             } else if (optarg[0] == '4') {                                                                             \
                 opts->mod_c4fm = 1;                                                                                    \
                 opts->mod_qpsk = 1;                                                                                    \
@@ -4653,6 +4686,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
             LOG_INFO("NOTICE: LRRP output file: %s\n", opts->lrrp_out_file);                                           \
             break;                                                                                                     \
         case 'x':                                                                                                      \
+            if (!cli_letter_choice_ok("-x", optarg, "xrdz", "x, r, d or z", out_exit_rc)) {                            \
+                return DSD_PARSE_ERROR;                                                                                \
+            }                                                                                                          \
             if (optarg[0] == 'x') {                                                                                    \
                 opts->inverted_x2tdma = 0;                                                                             \
                 LOG_INFO("NOTICE: Expecting non-inverted X2-TDMA signals.\n");                                         \

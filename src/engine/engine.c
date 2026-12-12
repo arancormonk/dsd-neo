@@ -1560,7 +1560,8 @@ static void
 dsd_engine_parse_m17_userdata(dsd_opts* opts, dsd_state* state) {
     UNUSED(opts);
 
-    if (strncmp(state->m17dat, "M17", 3) != 0) {
+    /* Any case: -M accepts m17:..., and the terminal menu passes the string as typed. */
+    if (dsd_strncasecmp(state->m17dat, "M17", 3) != 0) {
         return;
     }
 

@@ -293,7 +293,7 @@ dsd_cli_usage_section_radio_and_encoder(void) {
            "analog output device\n");
     printf("\n");
     printf("  -fP           M17 Packet Encoder\n");
-    printf(" Example: dsd-neo -fP -M M17:9:DSD-NEO:ARANCORMO -6 m17pkt.wav -8 -S 'Hello World'\n");
+    printf(" Example: dsd-neo -fP -M M17:9:DSD-NEO:ARANCORMO -6 m17pkt.wav -8\n");
     printf("\n");
     printf("  -fB           M17 BERT Encoder\n");
     printf(" Example: dsd-neo -fB -M M17:9:DSD-NEO:ARANCORMO -6 m17bert.wav -8\n");
@@ -424,6 +424,8 @@ dsd_cli_usage_section_advanced_decoder_options(void) {
     printf("  -mg           Only GFSK optimizations (locks demod; no auto override)\n");
     printf("  -mq           Only QPSK optimizations (locks demod; no auto override)\n");
     printf("  -m2           P25p2 6000 sps QPSK (locks demod)\n");
+    printf("  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)\n");
+    printf("  -m4           P25p2 6000 sps timing with all optimizations (no lock)\n");
     printf("  -F            Relax P25 Phase 2 MAC_SIGNAL CRC Checksum Pass/Fail\n");
     printf("                 Use this feature to allow MAC_SIGNAL even if CRC errors.\n");
     printf("  -F            Relax DMR RAS/CRC CSBK/DATA Pass/Fail\n");

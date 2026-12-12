@@ -2932,7 +2932,12 @@ setting, shown apart from what is received, and it is off by default: then the o
   run on each slot's decoded frames before the gain, so every output that takes digital voice gets it, in both output
   formats; each slot keeps its own filter state, which starts over at a new transmission (not after a fade inside one)
   or protocol. `-v 0` plays the demodulator's audio unfiltered, and the analog AGC then hears it unfiltered too.
-- Modulation optimizations: `-ma` (auto), `-mc` (C4FM), `-mg` (GFSK), `-mq` (QPSK), `-m2` (P25p2 QPSK 6000 sps)
+- Modulation optimizations: `-ma` (auto), `-mc` (C4FM), `-mg` (GFSK), `-mq` (QPSK), `-m2` (P25p2 QPSK 6000 sps),
+  `-m3` (the C4FM demodulator with P25p2 sync at its own timing, 10 samples per symbol at 48 kHz, locks the
+  demodulator; it turns no decoder on, and a later `-f2` sets the 6000 sps timing again and keeps the lock), `-m4`
+  (P25p2 6000 sps timing, all optimizations, no lock). Each takes exactly one letter: any other value (another letter,
+  an empty one, or more than one character) is refused (exit code 1) before it changes a setting, as is a `-x` value
+  other than one of `x`, `r`, `d` or `z`.
   - `-mc`, `-mg` and `-mq` lock the demodulator, and the lock holds on either side of a `-f` preset: `-mq -f1` and
     `-f1 -mq` both run P25 Phase 1 on the CQPSK chain. A preset sets its own modulation only when no lock is in force.
 - Relax CRC checks: `-F` (P25p1 data, P25p2 MAC_SIGNAL, DMR RAS/CRC, M17 LSF/PKT; a DMR burst is accepted as RAS only
@@ -3844,6 +3849,8 @@ The local encoders emit unencrypted, unsigned frames. M17 CSMA channel access is
 
 M17 `-M` details
 
+- The value starts with `M17:` (any case; the fields are uppercased) and is at most 49 bytes; any other value is
+  refused (exit code 1), rather than ignored or cut short.
 - `CAN` 0–15 (default 7; values > 15 clamp to 15)
 - `SRC`/`DST` up to 9 UPPER base40 chars (` ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.`)
 - `INPUT_RATE` default 48000; a multiple of 8000 up to 48000 (any other value warns and uses 48000)

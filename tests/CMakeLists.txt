@@ -10002,7 +10002,8 @@ else()
 endif()
 add_test(NAME RUNTIME_CLI_PARSE COMMAND dsd-neo_test_runtime_cli_parse)
 
-# Issue #931: option values the parser refuses (--rdio-api-url without its URL) and the help text for them.
+# Issue #931: option values the parser refuses (--rdio-api-url without its URL, -m/-x letters, -M) and the help text
+# for them.
 add_executable(
     dsd-neo_test_runtime_cli_values
     runtime/test_runtime_cli_values.c

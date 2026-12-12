@@ -3,8 +3,8 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 /*
- * Option values the parser refuses rather than takes or ignores (issue #931): --rdio-api-url without its URL. Also the
- * help text the option prints.
+ * Option values the parser refuses rather than takes or ignores (issue #931): --rdio-api-url without its URL, a -m or
+ * -x letter it does not know, and a -M string that is not M17 user data. Also the help text those options print.
  */
 
 #include <dsd-neo/core/init.h>
@@ -337,7 +337,139 @@ test_rdio_api_url_left_out_keeps_the_config(void) {
     return rc;
 }
 
-/* The help: --rdio-api-url says it needs its URL. */
+static void
+seed_modulation(dsd_opts* opts) {
+    opts->mod_p25p2_c4fm = 1;
+    opts->mod_p25p2_profile_lock = 1;
+    opts->mod_c4fm = 0;
+    opts->mod_qpsk = 1;
+    opts->mod_gfsk = 0;
+    opts->mod_cli_lock = 1;
+    opts->inverted_x2tdma = 1;
+    opts->inverted_dmr = 0;
+    opts->inverted_dpmr = 0;
+    opts->inverted_m17 = 0;
+}
+
+static int
+modulation_unchanged(const dsd_opts* a, const dsd_opts* b) {
+    return a->mod_p25p2_c4fm == b->mod_p25p2_c4fm && a->mod_p25p2_profile_lock == b->mod_p25p2_profile_lock
+           && a->mod_c4fm == b->mod_c4fm && a->mod_qpsk == b->mod_qpsk && a->mod_gfsk == b->mod_gfsk
+           && a->mod_cli_lock == b->mod_cli_lock && a->inverted_x2tdma == b->inverted_x2tdma
+           && a->inverted_dmr == b->inverted_dmr && a->inverted_dpmr == b->inverted_dpmr
+           && a->inverted_m17 == b->inverted_m17;
+}
+
+/* -m and -x take one of their letters. Any other, or none, is refused before the option touches a setting: -m used to
+   clear the P25p2 C4FM profile and its lock first, then ignore the letter. The refusal does not echo the value. */
+static int
+test_letter_choices_refuse_unknown_letters(void) {
+    static const struct {
+        const char* option;
+        const char* value;
+        const char* want;
+    } refused[] = {
+        {"-m", "z", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-m", "", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-m", "5", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-m", "-SENTINEL", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-m", "25", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-m", "qq", "-m takes one of a, c, g, q, 2, 3 or 4"},
+        {"-x", "q", "-x takes one of x, r, d or z"},
+        {"-x", "", "-x takes one of x, r, d or z"},
+        {"-x", "SENTINEL", "-x takes one of x, r, d or z"},
+        {"-x", "dmr", "-x takes one of x, r, d or z"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        const char* const args[] = {"dsd-neo", refused[i].option, refused[i].value, NULL};
+        cli_run run;
+        if (cli_parse(args, seed_modulation, &run) != 0) {
+            return 1;
+        }
+        char what[64];
+        DSD_SNPRINTF(what, sizeof what, "%s \"%s\"", refused[i].option, refused[i].value);
+        rc |= cli_refused(what, &run, refused[i].want);
+        if (!modulation_unchanged(run.opts, run.before) || strstr(run.cap.err, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "%s changed a setting or echoed its value\n%s\n", what, run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+
+    static const char* const accepted[] = {"-ma", "-mc", "-mg", "-mq", "-m2", "-m3", "-m4", "-xx", "-xr", "-xd", "-xz"};
+    for (size_t i = 0; i < sizeof accepted / sizeof accepted[0]; i++) {
+        const char* const args[] = {"dsd-neo", accepted[i], NULL};
+        cli_run run;
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        /* -m3's notice says what it does: the C4FM demodulator's own timing, not 6000 sps. */
+        const int notice_ok =
+            strcmp(accepted[i], "-m3") != 0
+            || strstr(run.cap.err, "NOTICE: C4FM demodulator with P25p2 sync, 10 samples per symbol at 48 kHz.")
+                   != NULL;
+        if (run.rc != DSD_PARSE_CONTINUE || !notice_ok) {
+            DSD_FPRINTF(stderr, "%s: rc=%d\n%s\n", accepted[i], run.rc, run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* -M takes M17 user data: M17: in any case, at most 49 bytes, kept whole. Anything else is refused, rather than
+   ignored at startup (a lowercase prefix, another delimiter) or cut to 49 bytes. */
+static int
+test_m17_user_data_is_checked(void) {
+    char longest[64];
+    char too_long[64];
+    DSD_SNPRINTF(longest, sizeof longest, "M17:9:SRC:%039d", 0);   /* 49 bytes */
+    DSD_SNPRINTF(too_long, sizeof too_long, "M17:9:SRC:%040d", 0); /* 50 bytes */
+    if (strlen(longest) != 49U || strlen(too_long) != 50U) {
+        return 1;
+    }
+
+    const struct {
+        const char* value;
+        const char* want_refusal; /* NULL: accepted and kept whole */
+    } cases[] = {
+        {"M17:9:N0CALL:ALL", NULL},
+        {"m17:9:n0call:all", NULL},
+        {longest, NULL},
+        {too_long, "-M value is longer than 49 bytes"},
+        {"M17;9;N0CALL;ALL", "-M takes M17:CAN:SRC:DST[:INPUT_RATE[:VOX]]"},
+        {"9:N0CALL:ALL", "-M takes M17:CAN:SRC:DST[:INPUT_RATE[:VOX]]"},
+        {"", "-M takes M17:CAN:SRC:DST[:INPUT_RATE[:VOX]]"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* const args[] = {"dsd-neo", "-M", cases[i].value, NULL};
+        cli_run run;
+        DSD_MEMSET(&run, 0, sizeof run);
+        if (cli_parse(args, NULL, &run) != 0) {
+            return 1;
+        }
+        if (cases[i].want_refusal) {
+            rc |= cli_refused(cases[i].value, &run, cases[i].want_refusal);
+            if (run.state->m17dat[0] != '\0') {
+                DSD_FPRINTF(stderr, "-M %s was stored as \"%s\"\n", cases[i].value, run.state->m17dat);
+                rc = 1;
+            }
+        } else if (run.rc != DSD_PARSE_CONTINUE || strcmp(run.state->m17dat, cases[i].value) != 0) {
+            DSD_FPRINTF(stderr, "-M %s: rc=%d stored \"%s\"\n%s\n", cases[i].value, run.rc, run.state->m17dat,
+                        run.cap.err);
+            rc = 1;
+        }
+        cli_free(&run);
+    }
+    return rc;
+}
+
+/* The help: --rdio-api-url says it needs its URL, -m lists every letter it takes, and no example fails to parse (the
+   -fP example passed -S 'Hello World', which is no keystream). */
 static int
 test_help_text(void) {
     cli_capture* cap = (cli_capture*)calloc(1, sizeof(cli_capture));
@@ -356,12 +488,18 @@ test_help_text(void) {
         "without a scheme is http, but one whose host starts with ftp., imap. and the like",
         "needs http:// or https:// in front; a scheme must be http:// or https://",
         "option out to keep the config's rdio_api_url or the default, http://127.0.0.1:3000",
+        "  -m3           C4FM demod with P25p2 sync, 10 samples per symbol at 48 kHz (locks demod)",
+        "  -m4           P25p2 6000 sps timing",
     };
     for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
         if (strstr(cap->out, want[i]) == NULL) {
             DSD_FPRINTF(stderr, "help lacks \"%s\"\n", want[i]);
             rc = 1;
         }
+    }
+    if (strstr(cap->out, "Hello World") != NULL) {
+        DSD_FPRINTF(stderr, "help still passes -S 'Hello World'\n");
+        rc = 1;
     }
     free(cap);
     return rc;
@@ -380,6 +518,8 @@ main(void) {
     rc |= test_rdio_api_url_refuses_a_missing_url();
     rc |= test_rdio_api_url_every_occurrence_is_checked();
     rc |= test_rdio_api_url_left_out_keeps_the_config();
+    rc |= test_letter_choices_refuse_unknown_letters();
+    rc |= test_m17_user_data_is_checked();
     rc |= test_help_text();
     if (rc == 0) {
         printf("RUNTIME_CLI_VALUES: OK\n");
