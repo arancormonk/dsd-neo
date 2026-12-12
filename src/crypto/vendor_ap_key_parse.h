@@ -2,8 +2,8 @@
 #ifndef DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 #define DSD_NEO_CRYPTO_VENDOR_AP_KEY_PARSE_H
 
-#include <ctype.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,7 +34,7 @@ dsd_vendor_ap_key_reset(dsd_vendor_ap_key* out) {
 
 static inline const unsigned char*
 dsd_vendor_ap_key_skip_space(const unsigned char* p) {
-    while (*p != '\0' && isspace(*p)) {
+    while (*p != '\0' && dsd_ascii_isspace((unsigned char)*p)) {
         p++;
     }
     return p;
@@ -45,12 +45,12 @@ dsd_vendor_ap_key_parse_hex_run(const unsigned char** cursor, dsd_vendor_ap_key*
     const unsigned char* p = *cursor;
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
         p += 2;
-        if (*p == '\0' || isspace(*p)) {
+        if (*p == '\0' || dsd_ascii_isspace((unsigned char)*p)) {
             return DSD_VENDOR_AP_KEY_INVALID;
         }
     }
 
-    while (*p != '\0' && !isspace(*p)) {
+    while (*p != '\0' && !dsd_ascii_isspace((unsigned char)*p)) {
         const int nibble = dsd_hex_nibble_value((int)*p);
         if (nibble < 0) {
             return DSD_VENDOR_AP_KEY_INVALID;

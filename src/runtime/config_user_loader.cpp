@@ -8,7 +8,6 @@
  */
 
 #include <algorithm>
-#include <ctype.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/parse.h>
@@ -38,6 +37,9 @@
 #include "dsd-neo/core/frontend_types.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/runtime/call_alert.h"
+#if DSD_PLATFORM_WIN_NATIVE
+#include <ctype.h> /* tolower(): Windows path identity keeps the C runtime's folding */
+#endif
 
 static int
 seek_config_stream_to_start(FILE* stream) {
@@ -367,18 +369,18 @@ split_profile_key(const char* dotted, char* section, char* key) {
 /* A line the reader refused whole (longer than it reads, or holding a NUL byte; @p line holds the part read), in
    @p section, or, with @p dotted, a profile overlay line whose key names its section (`input.pulse_source`). Only its
    first token is read: after the leading whitespace of the part read, up to whitespace or '=', as the loader's own
-   trim tells whitespace (isspace()), wherever the '=' is, inside the part read or past it. What follows is the value,
+   trim tells whitespace (dsd_ascii_isspace()), wherever the '=' is, inside the part read or past it. What follows is the value,
    never read (it can be a credential). A token that names a Pulse device refuses the whole config, as a name too long
    does (device_value_refuses_config()); any other line is ignored. @p line_size is the reader's buffer. 1 when it
    refuses the config. */
 static int
 dropped_line_refuses_config(const char* section, const char* line, size_t line_size, int dotted) {
     const char* token = line;
-    while (*token != '\0' && isspace((unsigned char)*token)) {
+    while (*token != '\0' && dsd_ascii_isspace((unsigned char)*token)) {
         token++;
     }
     size_t token_len = 0U;
-    while (token[token_len] != '\0' && token[token_len] != '=' && !isspace((unsigned char)token[token_len])) {
+    while (token[token_len] != '\0' && token[token_len] != '=' && !dsd_ascii_isspace((unsigned char)token[token_len])) {
         token_len++;
     }
     char key_lc[64];
@@ -1501,7 +1503,7 @@ user_config_line_section_kind(char* line) {
     if (line == nullptr || config_line_trim_is_blank(line)) {
         return -1;
     }
-    char section[64];
+    char section[USER_CONFIG_SECTION_BYTES];
     if (parse_section_header_line(line, section, sizeof section) <= 0) {
         return -1;
     }
@@ -1697,7 +1699,7 @@ skip_ascii_spaces(char* p, char** out_next) {
         return -1;
     }
     char* cur = p;
-    while (cur && *cur && isspace((unsigned char)*cur)) {
+    while (cur && *cur && dsd_ascii_isspace((unsigned char)*cur)) {
         cur++;
     }
     *out_next = cur;
@@ -1761,7 +1763,7 @@ static size_t
 normalize_include_path_prefix(const std::string& input, std::string& prefix) {
     size_t pos = 0;
 #if DSD_PLATFORM_WIN_NATIVE
-    if (input.size() >= 2 && isalpha((unsigned char)input[0]) && input[1] == ':') {
+    if (input.size() >= 2 && dsd_ascii_isalpha((unsigned char)input[0]) && input[1] == ':') {
         prefix.push_back((char)tolower((unsigned char)input[0]));
         prefix.push_back(':');
         pos = 2;
@@ -2164,7 +2166,11 @@ extract_profile_section_name(char* line, const char** out_profile_name) {
         return 0;
     }
     *end = '\0';
-    const char* section = line + 1;
+    /* Bounded and trimmed as the loader reads a header (parse_section_header_line(): at most 63 bytes, then trimmed),
+       so a listed name is one that loads. */
+    char* section = line + 1;
+    section[strnlen(section, USER_CONFIG_SECTION_BYTES - 1U)] = '\0';
+    user_config_trim_ascii_whitespace(section);
     char prefix[9];
     DSD_SNPRINTF(prefix, sizeof prefix, "%.8s", section);
     user_config_lowercase_ascii(prefix); /* ASCII whatever the locale, as the loader reads headers (issue #1042) */

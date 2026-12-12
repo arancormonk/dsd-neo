@@ -22,6 +22,7 @@
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/platform/platform.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/decode_clock.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -2568,8 +2569,8 @@ tg_policy_ascii_casecmp(const char* a, const char* b) {
         return (a == b) ? 0 : 1;
     }
     while (*a && *b) {
-        unsigned char ca = (unsigned char)tolower((unsigned char)*a);
-        unsigned char cb = (unsigned char)tolower((unsigned char)*b);
+        unsigned char ca = (unsigned char)dsd_ascii_tolower((unsigned char)*a);
+        unsigned char cb = (unsigned char)dsd_ascii_tolower((unsigned char)*b);
         if (ca != cb) {
             return (int)ca - (int)cb;
         }

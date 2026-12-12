@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com> */
 
-#include <ctype.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -12,6 +11,7 @@
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/dsp/frame_sync.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/channel_scan_hooks.h>
 #include <dsd-neo/runtime/config.h>
@@ -103,11 +103,11 @@ dsd_scan_mode_analog_kind(dsd_scan_mode mode) {
 /* Trim @p text into [*begin, *begin + *len). */
 static void
 scan_mode_trim(const char* text, const char** begin, size_t* len) {
-    while (isspace((unsigned char)*text)) {
+    while (dsd_ascii_isspace((unsigned char)*text)) {
         text++;
     }
     size_t n = strlen(text);
-    while (n && isspace((unsigned char)text[n - 1])) {
+    while (n && dsd_ascii_isspace((unsigned char)text[n - 1])) {
         n--;
     }
     *begin = text;
@@ -121,7 +121,7 @@ scan_mode_text_is(const char* text, size_t len, const char* lower) {
         return 0;
     }
     for (size_t i = 0; i < len; i++) {
-        if (tolower((unsigned char)text[i]) != lower[i]) {
+        if (dsd_ascii_tolower((unsigned char)text[i]) != lower[i]) {
             return 0;
         }
     }

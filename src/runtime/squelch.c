@@ -15,6 +15,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_fwd.h>
 #include <dsd-neo/platform/fp_opaque.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/number_text.h>
@@ -112,11 +113,11 @@ dsd_squelch_setting_equal(const dsd_squelch_setting* a, const dsd_squelch_settin
 /* @p text with leading and trailing spaces dropped, as [*start, *start + *len). */
 static void
 squelch_trim(const char* text, const char** start, size_t* len) {
-    while (*text && isspace((unsigned char)*text)) {
+    while (*text && dsd_ascii_isspace((unsigned char)*text)) {
         text++;
     }
     size_t n = strlen(text);
-    while (n > 0U && isspace((unsigned char)text[n - 1U])) {
+    while (n > 0U && dsd_ascii_isspace((unsigned char)text[n - 1U])) {
         n--;
     }
     *start = text;
@@ -131,7 +132,7 @@ squelch_starts_with(const char* text, size_t len, const char* word) {
         return 0;
     }
     for (size_t i = 0; i < wlen; i++) {
-        if (tolower((unsigned char)text[i]) != word[i]) {
+        if (dsd_ascii_tolower((unsigned char)text[i]) != word[i]) {
             return 0;
         }
     }
@@ -141,7 +142,7 @@ squelch_starts_with(const char* text, size_t len, const char* word) {
 /* The index of the first non-space at or after @p i in [@p text, @p text + @p len). */
 static size_t
 squelch_skip_space(const char* text, size_t len, size_t i) {
-    while (i < len && isspace((unsigned char)text[i])) {
+    while (i < len && dsd_ascii_isspace((unsigned char)text[i])) {
         i++;
     }
     return i;
@@ -550,7 +551,7 @@ squelch_default_text_names_dynamic(const char* text) {
     static const char* const names[] = {"auto", "noise"};
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         size_t k = 0;
-        while (names[i][k] != '\0' && tolower((unsigned char)text[k]) == names[i][k]) {
+        while (names[i][k] != '\0' && dsd_ascii_tolower((unsigned char)text[k]) == names[i][k]) {
             k++;
         }
         if (names[i][k] == '\0') {

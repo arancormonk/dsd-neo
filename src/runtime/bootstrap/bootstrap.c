@@ -3,7 +3,6 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#include <ctype.h>
 #include <dsd-neo/core/csv_import.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
@@ -79,8 +78,7 @@ bootstrap_is_ini_path(const char* path) {
         return 0;
     }
     const char* ext = path + (n - 4);
-    return ext[0] == '.' && tolower((unsigned char)ext[1]) == 'i' && tolower((unsigned char)ext[2]) == 'n'
-           && tolower((unsigned char)ext[3]) == 'i';
+    return ext[0] == '.' && dsd_strcasecmp(ext + 1, "ini") == 0;
 }
 
 typedef struct {

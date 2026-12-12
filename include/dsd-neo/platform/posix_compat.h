@@ -18,9 +18,6 @@
 #include <dsd-neo/platform/platform.h>
 #include <stdint.h>
 #include <string.h> // IWYU pragma: keep
-#if !DSD_COMPILER_MSVC
-#include <strings.h> // IWYU pragma: keep
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,14 +30,78 @@ extern "C" {
 #if DSD_PLATFORM_WIN_NATIVE
 #define dsd_strdup                        _strdup
 #define dsd_strtok_r(str, delim, saveptr) strtok_s(str, delim, saveptr)
-#define dsd_strcasecmp                    _stricmp
-#define dsd_strncasecmp                   _strnicmp
 #else
-#define dsd_strdup      strdup
-#define dsd_strtok_r    strtok_r
-#define dsd_strcasecmp  strcasecmp
-#define dsd_strncasecmp strncasecmp
+#define dsd_strdup   strdup
+#define dsd_strtok_r strtok_r
 #endif
+
+/* Case folding in ASCII, whatever the locale. tolower(), strcasecmp() and _stricmp() follow LC_CTYPE, which dsd-neo
+ * sets from the environment for its Unicode output: under a Turkish or Azerbaijani locale they leave 'I' and 'i'
+ * apart, so "INPUT" no longer matched "input". dsd-neo compares ASCII keywords, suffixes, host names and environment
+ * names, so only A-Z fold. */
+
+/** @brief @p c with A-Z lowered, every other value as it is (an unsigned char value or EOF, as for tolower()). */
+static inline int
+dsd_ascii_tolower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+/** @brief @p c with a-z raised, every other value as it is (see dsd_ascii_tolower()). */
+static inline int
+dsd_ascii_toupper(int c) {
+    return (c >= 'a' && c <= 'z') ? c - ('a' - 'A') : c;
+}
+
+/** @brief Nonzero for an ASCII letter, whatever the locale (isalpha() can count bytes above 0x7F). */
+static inline int
+dsd_ascii_isalpha(int c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+/** @brief Nonzero for an ASCII letter or digit, whatever the locale. */
+static inline int
+dsd_ascii_isalnum(int c) {
+    return dsd_ascii_isalpha(c) || (c >= '0' && c <= '9');
+}
+
+/** @brief Nonzero for an ASCII control character (0x00-0x1F, 0x7F), whatever the locale: a single-byte locale's
+ * iscntrl() can count 0x80-0x9F too, which are bytes of UTF-8 text. */
+static inline int
+dsd_ascii_iscntrl(int c) {
+    return (c >= 0 && c < 0x20) || c == 0x7F;
+}
+
+/** @brief Nonzero for the C locale's white space (space, \t, \n, \v, \f, \r), whatever the locale: a single-byte
+ * locale's isspace() can count a byte above 0x7F too (0xA0, no-break space, in ISO 8859-1). */
+static inline int
+dsd_ascii_isspace(int c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+/**
+ * @brief Compares at most @p n bytes of @p a and @p b, folding A-Z only (see dsd_ascii_tolower()).
+ * @return Less than, equal to or greater than zero as @p a sorts before, with or after @p b.
+ */
+static inline int
+dsd_strncasecmp(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char ua = (unsigned char)a[i];
+        const unsigned char ub = (unsigned char)b[i];
+        const int ca = dsd_ascii_tolower(ua);
+        const int cb = dsd_ascii_tolower(ub);
+        /* Either string's end stops the walk on its own byte, so neither is read past its terminator. */
+        if (ca != cb || ua == '\0' || ub == '\0') {
+            return ca - cb;
+        }
+    }
+    return 0;
+}
+
+/** @brief Compares @p a and @p b, folding A-Z only (see dsd_ascii_tolower()). */
+static inline int
+dsd_strcasecmp(const char* a, const char* b) {
+    return dsd_strncasecmp(a, b, (size_t)-1);
+}
 
 /* ============================================================================
  * getopt (MSVC)

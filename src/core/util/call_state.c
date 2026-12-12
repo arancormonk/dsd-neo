@@ -22,7 +22,6 @@
 #include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/receive_policy.h>
 
-#include <ctype.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,6 +29,7 @@
 
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include "call_state_internal.h"
 
 _Static_assert(offsetof(dsd_call_state_ext, mutex) == 0U,
@@ -246,12 +246,12 @@ call_state_normalize_text(char dst[DSD_CALL_IDENTITY_TEXT_SIZE], const char* src
     if (!src) {
         return;
     }
-    while (*src != '\0' && isspace((unsigned char)*src)) {
+    while (*src != '\0' && dsd_ascii_isspace((unsigned char)*src)) {
         src++;
     }
     for (; *src != '\0'; src++) {
         unsigned char ch = (unsigned char)*src;
-        if (isspace(ch)) {
+        if (dsd_ascii_isspace(ch)) {
             pending_space = out != 0U;
             continue;
         }

@@ -12,7 +12,6 @@
  */
 
 #include <cmath>
-#include <ctype.h>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/frontend_types.h>

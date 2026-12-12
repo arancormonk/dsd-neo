@@ -7,10 +7,10 @@
 
 #include <dsd-neo/core/input_level.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/analog_channel.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <iterator>
 #include <limits.h>
@@ -25,7 +25,7 @@ namespace {
 std::string
 lower_copy(const std::string& value) {
     std::string out(value);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return (char)dsd_ascii_tolower(c); });
     return out;
 }
 
@@ -55,11 +55,11 @@ equals_ci(const std::string& lhs, const char* rhs) {
 std::string
 trim_copy(const std::string& value) {
     size_t start = 0;
-    while (start < value.size() && std::isspace((unsigned char)value[start])) {
+    while (start < value.size() && dsd_ascii_isspace((unsigned char)value[start])) {
         start++;
     }
     size_t end = value.size();
-    while (end > start && std::isspace((unsigned char)value[end - 1])) {
+    while (end > start && dsd_ascii_isspace((unsigned char)value[end - 1])) {
         end--;
     }
     return value.substr(start, end - start);

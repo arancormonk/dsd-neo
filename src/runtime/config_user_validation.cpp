@@ -61,7 +61,7 @@ validate_enum_value(const char* val, const char* allowed) {
     buf[sizeof buf - 1] = '\0';
 
     char* save = NULL;
-    char* tok = dsd_strtok_r(buf, "|", &save);
+    const char* tok = dsd_strtok_r(buf, "|", &save);
     while (tok) {
         if (dsd_strcasecmp(val, tok) == 0) {
             return 0;

@@ -7,7 +7,6 @@
  * Unicode/ASCII fallback utilities implementation.
  */
 
-#include <ctype.h>
 #include <dsd-neo/core/string_utils.h>
 #include <dsd-neo/platform/env.h>
 #include <dsd-neo/platform/posix_compat.h>
@@ -90,7 +89,7 @@ str_icontains(const char* haystack, const char* needle) {
             if (!hc) {
                 break;
             }
-            if (tolower(hc) != tolower(nc)) {
+            if (dsd_ascii_tolower(hc) != dsd_ascii_tolower(nc)) {
                 break;
             }
         }

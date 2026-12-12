@@ -22,10 +22,12 @@
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/rtl_stream_io_hooks.h>
 #include <dsd-neo/runtime/squelch.h>
+#include <locale.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "locale_test_support.h"
 
 static void
 parses_to(const char* text, int mode, double level, int margin_db) {
@@ -658,8 +660,24 @@ test_analog_calls_allowed(void) {
     assert(!dsd_squelch_analog_calls_allowed(NULL, &state));
 }
 
+/* Issue #1042: a setting is trimmed of ASCII white space only, whatever the locale: a no-break space (0xA0, which some
+   C libraries' ISO 8859-1 locales count as space) is no part of the grammar in a single-byte locale either. */
+static void
+test_trim_is_ascii_in_any_locale(void) {
+    refused("\xA0noise+6", "");
+    refused("noise\xA0+6", "");
+    refused("-40\xA0", "");
+    if (dsd_test_use_latin1_locale()) {
+        refused("\xA0noise+6", "");
+        refused("noise\xA0+6", "");
+        refused("-40\xA0", "");
+        (void)setlocale(LC_CTYPE, "C");
+    }
+}
+
 int
 main(void) {
+    test_trim_is_ascii_in_any_locale();
     test_grammar();
     test_noise_has_no_fm();
     test_level_finite();

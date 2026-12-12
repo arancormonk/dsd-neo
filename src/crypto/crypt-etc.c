@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: ISC
-#include <ctype.h>
 #include <dsd-neo/core/bit_packing.h>
 #include <dsd-neo/core/bp.h>
 #include <dsd-neo/core/parse.h>
@@ -44,7 +43,7 @@ dmr_static_spec_fail(char* err, size_t err_cap, const char* message) {
 
 static const char*
 skip_ascii_ws_const(const char* p) {
-    while (*p != '\0' && isspace((unsigned char)*p)) {
+    while (*p != '\0' && dsd_ascii_isspace((unsigned char)*p)) {
         p++;
     }
     return p;
@@ -53,7 +52,7 @@ skip_ascii_ws_const(const char* p) {
 static int
 ascii_tail_is_ws(const char* p) {
     while (*p != '\0') {
-        if (!isspace((unsigned char)*p)) {
+        if (!dsd_ascii_isspace((unsigned char)*p)) {
             return 0;
         }
         p++;
@@ -74,7 +73,7 @@ parse_hex_u16_truncating_strict(const char* token, uint16_t* out) {
 
     uint16_t value = 0U;
     int digits = 0;
-    while (*p != '\0' && !isspace((unsigned char)*p)) {
+    while (*p != '\0' && !dsd_ascii_isspace((unsigned char)*p)) {
         int nib = dsd_hex_nibble_value((int)*p);
         if (nib < 0) {
             return 0;
@@ -96,11 +95,11 @@ trim_ascii_ws(char* s) {
     if (s == NULL) {
         return NULL;
     }
-    while (*s != '\0' && isspace((unsigned char)*s)) {
+    while (*s != '\0' && dsd_ascii_isspace((unsigned char)*s)) {
         s++;
     }
     size_t n = strlen(s);
-    while (n > 0 && isspace((unsigned char)s[n - 1])) {
+    while (n > 0 && dsd_ascii_isspace((unsigned char)s[n - 1])) {
         s[--n] = '\0';
     }
     return s;
@@ -117,7 +116,7 @@ parse_hex_bytes_strict(const char* input, uint8_t* out, size_t out_cap, size_t* 
     int hi = 0;
 
     for (const unsigned char* p = (const unsigned char*)input; *p != '\0'; p++) {
-        if (isspace(*p)) {
+        if (dsd_ascii_isspace((unsigned char)*p)) {
             continue;
         }
         int nib = dsd_hex_nibble_value((int)*p);

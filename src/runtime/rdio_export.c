@@ -3,7 +3,6 @@
  * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
  */
 
-#include <ctype.h>
 #include <dsd-neo/core/access_code.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/opts.h>
@@ -1037,7 +1036,7 @@ dsd_rdio_json_write_ascii(FILE* fp, unsigned char c) {
         case '\r': fputs("\\r", fp); break;
         case '\t': fputs("\\t", fp); break;
         default:
-            if (iscntrl(c)) {
+            if (dsd_ascii_iscntrl(c)) {
                 DSD_FPRINTF(fp, "\\u%04x", (unsigned int)c);
             } else {
                 fputc((int)c, fp);

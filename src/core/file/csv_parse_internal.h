@@ -15,10 +15,10 @@
 #ifndef DSD_NEO_SRC_CORE_FILE_CSV_PARSE_INTERNAL_H_
 #define DSD_NEO_SRC_CORE_FILE_CSV_PARSE_INTERNAL_H_
 
-#include <ctype.h>
 #include <dsd-neo/core/csv_validate.h>
 #include <dsd-neo/core/id_pattern.h>
 #include <dsd-neo/core/parse.h>
+#include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/path_policy.h>
 #include <errno.h>
@@ -400,8 +400,8 @@ csv_ascii_casecmp(const char* a, const char* b) {
         return (a == b) ? 0 : 1;
     }
     while (*a && *b) {
-        unsigned char ca = (unsigned char)tolower((unsigned char)*a);
-        unsigned char cb = (unsigned char)tolower((unsigned char)*b);
+        unsigned char ca = (unsigned char)dsd_ascii_tolower((unsigned char)*a);
+        unsigned char cb = (unsigned char)dsd_ascii_tolower((unsigned char)*b);
         if (ca != cb) {
             return (int)ca - (int)cb;
         }

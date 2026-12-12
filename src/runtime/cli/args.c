@@ -88,14 +88,14 @@ cli_collect_hex_digits(const char* in, char* out, size_t out_cap, size_t* out_le
     }
     size_t w = 0;
     const char* p = in;
-    while (*p && isspace((unsigned char)*p)) {
+    while (*p && dsd_ascii_isspace((unsigned char)*p)) {
         ++p;
     }
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
         p += 2;
     }
     for (; *p; ++p) {
-        if (isspace((unsigned char)*p)) {
+        if (dsd_ascii_isspace((unsigned char)*p)) {
             continue;
         }
         if (!isxdigit((unsigned char)*p)) {
