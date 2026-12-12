@@ -700,6 +700,28 @@ Item {
             compare(decoderHost.sessionState, 0, "a later grant starts nothing");
         }
 
+        // The site the roam left removed during its USB wait (Idle allows a
+        // removal): the grant's start is refused and listening stays stopped,
+        // so the notice says so, but offers no site to listen to.
+        function test_14c_source_removed_during_the_usb_wait() {
+            while (savedSystems.count)
+                savedSystems.remove(0);
+            addSites("usb", "-fp");
+            testContext.setDongleStatus(true, 0, "");
+            qualifyB();
+            testContext.setDongleStatus(false, 0, "No RTL-SDR attached");
+            testContext.setLifecyclePhase(0);
+            tryVerify(function () { return app.awaitingUsbAccess; });
+            verify(savedSystems.remove(savedSystems.rowForUid(uids[0])), "Hill goes");
+            testContext.setDongleStatus(true, 0, "");
+            verify(!siteRoaming.transactionActive);
+            compare(decoderHost.sessionState, 0, "nothing starts");
+            verify(roamNotice().visible, "listening stopped: the notice");
+            compare(siteRoaming.recoveryNotice, "Roaming did not switch to Lake. Listening stopped.");
+            verify(!findChild(app, "homeRoamNoticeListen").visible, "no site to listen to");
+            siteRoaming.clearRecoveryNotice();
+        }
+
         // Issue #924 (D6): roaming keys on the stored sites, so with an app
         // receiver set a roam goes to a real sibling of the site, which then
         // starts on the app receiver with its own files.

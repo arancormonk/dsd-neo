@@ -1984,6 +1984,46 @@ check_executor_receiver_edits(bool appReceiver) {
     }
 }
 
+/* A site removed while the switch waits for USB access (the decoder is Idle, so it can be removed): the start the
+ * grant resumes is refused and listening stays stopped, so the notice says so. Its action listens to the site the
+ * switch left, which a removed source no longer is: the notice then offers none, also after a rename refreshes it. */
+void
+check_executor_removed_site() {
+    using Phase = dsd_qt::DecoderHost::SessionState;
+    Rig rig;
+    rig.qualifyB();
+    rig.host.setPhase(Phase::Idle);
+    check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "removed site: the plan before the wait");
+    rig.roaming.noteWaitingForUsb(rig.roamId());
+    check(rig.systems.remove(0), "removed site: the source goes during the wait");
+    const int lake = rig.systems.rowForUid(rig.uids[1]);
+    check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+              && rig.ended == QStringList{QStringLiteral("cancelled")},
+          "removed site: the start the grant resumes is dropped");
+    check(rig.roaming.recoveryNotice() == QStringLiteral("Roaming did not switch to Lake. Listening stopped.")
+              && rig.roaming.recoveryActionText().isEmpty(),
+          "removed site: the notice says listening stopped and offers no site to listen to");
+    check(rig.systems.update(lake, {{"siteName", "Lakeside"}})
+              && rig.roaming.recoveryNotice()
+                     == QStringLiteral("Roaming did not switch to Lakeside. Listening stopped.")
+              && rig.roaming.recoveryActionText().isEmpty(),
+          "removed site: a refresh offers none either");
+    {
+        // The destination removed during the wait: the notice names no site it no longer has.
+        Rig other;
+        other.qualifyB();
+        other.host.setPhase(Phase::Idle);
+        check(other.roaming.startPlan(other.roamId()).value("ok").toBool(), "removed site: the plan, again");
+        other.roaming.noteWaitingForUsb(other.roamId());
+        check(other.systems.remove(1), "removed site: the destination goes during the wait");
+        check(!other.roaming.startPlan(other.roamId()).value("ok").toBool() && !other.roaming.transactionActive(),
+              "removed site: that start is dropped too");
+        check(other.roaming.recoveryNotice() == QStringLiteral("Roaming did not switch sites. Listening stopped.")
+                  && other.roaming.recoveryActionText() == QStringLiteral("Listen to Hill"),
+              "removed site: the notice names no removed destination, and offers the site the switch left");
+    }
+}
+
 /* Asked for a start out of turn (the session it leaves still stopping), no one asks again: the roam ends, with the
  * notice, rather than sit in its stop. */
 void
@@ -2350,6 +2390,7 @@ main(int argc, char** argv) {
     check_executor_mixed_receivers(true);
     check_executor_receiver_edits(false);
     check_executor_receiver_edits(true);
+    check_executor_removed_site();
     check_executor_same_tick();
     check_executor_end_precedence();
     check_executor_notice_withdrawn();

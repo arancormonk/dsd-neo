@@ -417,6 +417,8 @@ What pauses, holds or cancels roaming:
 - Leaving DSD-neo (Home, another app on top, or the screen turning off) forgets the readings collected so far and
   cancels a switch that has not yet started the new site. If the old site had already stopped, listening stays
   stopped and Home says "Roaming did not switch to …. Listening stopped." with **Listen to …** for the site it left.
+  A site removed meanwhile is not named: the notice then reads "Roaming did not switch sites", and has no **Listen
+  to …** when the site it left is gone.
 - Changing the receiver of the site you are listening to (its **Receiver**, or its editor) ends roaming for that
   session, even if you change it back: "Roaming works while listening to a site of a multi-site system". It works
   again from the next start. A change of receiver on the site a switch leaves or on its destination, while the switch

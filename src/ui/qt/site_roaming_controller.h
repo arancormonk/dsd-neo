@@ -481,6 +481,10 @@ class SiteRoaming : public QObject {
     QString systemNameOf(const QString& key) const;
     static Action actionOf(Reason reason);
     void refreshNotice();
+    // The recovery notice for a switch to site @p toUid, which names it while it is saved, and its action for the site
+    // @p uid the switch left: none once that site is no longer saved.
+    QString recoveryTextFor(const QString& toUid) const;
+    QString recoveryActionFor(const QString& uid) const;
     void deriveLabels(View& view) const;
     qint64 now() const;
 

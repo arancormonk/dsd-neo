@@ -1240,8 +1240,8 @@ SiteRoaming::finishTransaction(const QString& outcome, bool notice) {
     m_callWait.reset();
     m_verdictUid.clear();
     if (notice) {
-        m_noticeText = tr("Roaming did not switch to %1. Listening stopped.").arg(siteName(tx.toUid));
-        m_noticeAction = tr("Listen to %1").arg(siteName(tx.fromUid));
+        m_noticeText = recoveryTextFor(tx.toUid);
+        m_noticeAction = recoveryActionFor(tx.fromUid);
         m_noticeUid = tx.fromUid;
         m_noticeToUid = tx.toUid;
         m_noticeSessionId = tx.sessionId;
@@ -1549,13 +1549,29 @@ SiteRoaming::refreshNotice() {
     if (m_noticeUid.isEmpty()) {
         return;
     }
-    const QString text = tr("Roaming did not switch to %1. Listening stopped.").arg(siteName(m_noticeToUid));
-    const QString listen = tr("Listen to %1").arg(siteName(m_noticeUid));
+    const QString text = recoveryTextFor(m_noticeToUid);
+    const QString listen = recoveryActionFor(m_noticeUid);
     if (text != m_noticeText || listen != m_noticeAction) {
         m_noticeText = text;
         m_noticeAction = listen;
         Q_EMIT recoveryNoticeChanged();
     }
+}
+
+QString
+SiteRoaming::recoveryTextFor(const QString& toUid) const {
+    if (m_systems == nullptr || m_systems->rowForUid(toUid) < 0) {
+        return tr("Roaming did not switch sites. Listening stopped.");
+    }
+    return tr("Roaming did not switch to %1. Listening stopped.").arg(siteName(toUid));
+}
+
+QString
+SiteRoaming::recoveryActionFor(const QString& uid) const {
+    if (m_systems == nullptr || m_systems->rowForUid(uid) < 0) {
+        return QString();
+    }
+    return tr("Listen to %1").arg(siteName(uid));
 }
 
 /* The session has had no fix yet and first waited for one less than kLocatingMs before @p nowMs. */

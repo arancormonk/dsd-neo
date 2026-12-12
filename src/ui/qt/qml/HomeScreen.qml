@@ -1193,9 +1193,11 @@ Item {
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSize(15)
                     }
+                    // None once the site the roam left is no longer saved.
                     OutlineButton {
                         objectName: "homeRoamNoticeListen"
                         width: parent.width
+                        visible: screen.roamNoticeAction.length > 0
                         text: screen.roamNoticeAction
                         enabled: !decoderHost.sessionActive && !decoderHost.transitioning
                         onClicked: screen.roamNoticeListen()
