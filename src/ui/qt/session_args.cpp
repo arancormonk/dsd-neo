@@ -1138,6 +1138,9 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::Source, "This system's source is not one the app knows. Edit it."},
     {SessionArgsError::Endpoint, "Enter a host name or IPv4 address, and a port from 1 to 65535."},
     {SessionArgsError::AirspySerial, kAppReceiverAirspySerialText},
+    {SessionArgsError::AirspySettings,
+     "This system's Airspy settings are outside what an Airspy takes (a sample rate from 225000 to 10000000, or auto). "
+     "Edit its source to correct them."},
     {SessionArgsError::ReceiverDamaged,
      "The receiver chosen in Settings can't be read. Choose it again in Settings, or "
      "set Receiver to As saved."},
@@ -1419,8 +1422,10 @@ is_known_source(const QString& source) {
    (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()), or a UDP input's
    port that is none (gate r5y); a USB dongle's
    serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
-   (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. @p typedInput: the extra
-   options choose the input (typed_input_chosen()); then only the source is judged (R19). */
+   (A-B4), or Airspy settings the engine's configuration refuses outright, such as a sample rate above 10000000
+   (AirspySettings: a rate the device itself cannot run stays the open's to refuse). Imported and restored rows never
+   pass the editors' checks, so the start makes them. @p typedInput: the extra options choose the input
+   (typed_input_chosen()); then only the source is judged (R19). */
 static SessionArgsError
 receiver_field_error(const QVariantMap& system, const QString& sourceType, bool typedInput) {
     if (!is_known_source(sourceType)) {
@@ -1444,10 +1449,14 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
     if (sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)) {
         return SessionArgsError::RtlSerial;
     }
-    return sourceType == QLatin1String("airspy")
-                   && !app_receiver_airspy_map_serial_valid(system.value(QStringLiteral("airspy")).toMap())
-               ? SessionArgsError::AirspySerial
-               : SessionArgsError::None;
+    if (sourceType != QLatin1String("airspy")) {
+        return SessionArgsError::None;
+    }
+    const QVariantMap airspy = system.value(QStringLiteral("airspy")).toMap();
+    if (!app_receiver_airspy_map_serial_valid(airspy)) {
+        return SessionArgsError::AirspySerial;
+    }
+    return app_receiver_airspy_error(airspy).isEmpty() ? SessionArgsError::None : SessionArgsError::AirspySettings;
 }
 
 /* What the source allows. A radio source needs a frequency it can tune. Issue #524: -fM demodulates AM from the radio's
@@ -2200,6 +2209,7 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::Source, "source"},
         {SessionArgsError::Endpoint, "endpoint"},
         {SessionArgsError::AirspySerial, "airspy-serial"},
+        {SessionArgsError::AirspySettings, "airspy-settings"},
         {SessionArgsError::ReceiverDamaged, "receiver-damaged"},
         {SessionArgsError::ReceiverOptionDecode, "receiver-option"},
         {SessionArgsError::ReceiverOptionExtras, "receiver-option"},
@@ -2227,6 +2237,7 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::Endpoint:
         case SessionArgsError::RtlSerial:
         case SessionArgsError::AirspySerial:
+        case SessionArgsError::AirspySettings:
             return session_args_app_receiver_overridden(system) ? QStringLiteral("receiver") : QStringLiteral("item");
         case SessionArgsError::ReceiverOptionAppExtras:
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");

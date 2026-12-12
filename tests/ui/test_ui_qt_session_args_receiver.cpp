@@ -552,6 +552,42 @@ test_airspy_serial_not_text(void) {
     expect("no serial is any Airspy", dsd_qt::app_receiver_airspy_error(QVariantMap()).isEmpty());
 }
 
+/* A saved Airspy's settings the engine's Airspy configuration refuses (a sample rate above 10000000 or below 225000, a
+   gain mode it does not know) refuse the start before anything stops, with their own error; a rate in range, or auto,
+   starts. The site chooser's switch check asks the same build, so a running session is not stopped for it. */
+void
+test_airspy_settings_refused(void) {
+    for (const char* rate : {"25000000", "100000"}) {
+        QVariantMap sys = stored_system("airspy");
+        sys.insert("airspy", QVariantMap{{"serial", "0000000000000001"}, {"sample_rate", rate}});
+        SessionArgsError error = SessionArgsError::None;
+        expect(QStringLiteral("a saved sample rate of %1 refuses the start").arg(QString::fromLatin1(rate)),
+               session_args_build(sys, SessionArgPrefs(), &error).isEmpty()
+                   && error == SessionArgsError::AirspySettings);
+        expect("its category and owner",
+               dsd_qt::session_args_error_code(error) == "airspy-settings"
+                   && dsd_qt::session_args_error_owner(error, sys, SessionArgPrefs()) == "item");
+    }
+    QVariantMap badMode = stored_system("airspy");
+    badMode.insert("airspy", QVariantMap{{"gain_mode", "loudest"}});
+    SessionArgsError modeError = SessionArgsError::None;
+    expect("an unknown gain mode refuses the start",
+           session_args_build(badMode, SessionArgPrefs(), &modeError).isEmpty()
+               && modeError == SessionArgsError::AirspySettings);
+    for (const char* rate : {"10000000", "auto"}) {
+        QVariantMap sys = stored_system("airspy");
+        sys.insert("airspy", QVariantMap{{"sample_rate", rate}});
+        SessionArgsError error = SessionArgsError::None;
+        expect(QStringLiteral("a saved sample rate of %1 starts").arg(QString::fromLatin1(rate)),
+               !session_args_build(sys, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::None);
+    }
+    QVariantMap usb = stored_system("usb");
+    usb.insert("airspy", QVariantMap{{"sample_rate", "25000000"}});
+    SessionArgsError usbError = SessionArgsError::None;
+    expect("another receiver ignores the Airspy settings it keeps",
+           !session_args_build(usb, SessionArgPrefs(), &usbError).isEmpty() && usbError == SessionArgsError::None);
+}
+
 /* Gate r2 R19: the checks before USB judge the receiver the app builds (the saved row As saved, or the app receiver).
    When an As saved start's decode flag or extra options choose the input themselves (an -i, an --iq-replay), its
    serial, endpoint, Airspy range and AM/TETRA widths are the decoder's to judge at start, as before the app receiver;
@@ -990,6 +1026,7 @@ test_no_storage_owner(void) {
 int
 session_args_receiver_tests(void) {
     test_airspy_serial_not_text();
+    test_airspy_settings_refused();
     test_typed_input_is_the_decoders();
     test_port_digits();
     test_receiver_fields_are_text();

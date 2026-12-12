@@ -205,6 +205,9 @@ enum class SessionArgsError {
     Endpoint,
     /* Issue #924 (A-B4): an Airspy serial that is neither empty nor 16 hexadecimal digits, which no Airspy matches. */
     AirspySerial,
+    /* A saved Airspy's settings the engine's Airspy configuration refuses outright (app_receiver_airspy_error()), such as
+       a sample rate above 10000000: the start would fail after a running session stopped for it. */
+    AirspySettings,
     /* Issue #924: the app receiver stored in Settings fails its rules (AppReceiver::damaged): a radio start it would
        replace refuses rather than run on any receiver. */
     ReceiverDamaged,
@@ -432,10 +435,10 @@ bool session_args_app_receiver_overridden(const QVariantMap& map);
 /**
  * @brief Why @p map cannot start, by the checks a start makes before any USB request (issue #924), or None: on the map
  * with the app receiver applied, a damaged receiver (ReceiverDamaged); on a replaced start, the decode flag, the
- * system's and the app's extra options (ReceiverArgs*, ReceiverOption*); the source (Source), endpoint (Endpoint) and
- * serials (RtlSerial, AirspySerial); the frequency, AM and TETRA on the radio it runs on; an Airspy's tuning range for
- * the frequency and every enabled range of a Signal search ("searchRanges", AirspyFrequency, its sentence in
- * @p message). session_args_build() makes every one of them too.
+ * system's and the app's extra options (ReceiverArgs*, ReceiverOption*); the source (Source), endpoint (Endpoint),
+ * serials (RtlSerial, AirspySerial) and Airspy settings (AirspySettings); the frequency, AM and TETRA on the radio it
+ * runs on; an Airspy's tuning range for the frequency and every enabled range of a Signal search ("searchRanges",
+ * AirspyFrequency, its sentence in @p message). session_args_build() makes every one of them too.
  */
 SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
                                               QString* message = nullptr);

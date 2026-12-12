@@ -2273,8 +2273,8 @@ Window {
         return null;
     }
     // Issue #924: the start errors whose own sentence says what to change.
-    readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "receiver-damaged", "receiver-option",
-                                           "receiver-args", "airspy-frequency"]
+    readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "airspy-settings", "receiver-damaged",
+                                           "receiver-option", "receiver-args", "airspy-frequency"]
     /**
      * The sentence for a refused start of system @p name, from the verdict
      * @p built ({error, errorText, bandwidthChoices}) the build or the
