@@ -600,6 +600,8 @@ test_m17_userdata_is_normalized_during_common_setup_case(const char* userdata) {
     test_rc |= expect_true("m17 destination uppercased", strcmp(state->str50b, "ALL") == 0);
     test_rc |= expect_true("m17 rate parsed", state->m17_rate == 16000);
     test_rc |= expect_true("m17 vox clamps to enabled", state->m17_vox == 1);
+    /* Kept whole, uppercased, for the terminal menu's label and edit prefill: the field split used to cut it to "M17". */
+    test_rc |= expect_true("m17 userdata kept whole", strcmp(state->m17dat, "M17:31:N0CALL:ALL:16000:7") == 0);
 
     free_test_runtime(opts, state);
     return test_rc;
