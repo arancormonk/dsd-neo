@@ -1496,6 +1496,18 @@ config_line_trim_is_blank(char* line) {
     return line[0] == '\0' || line[0] == '#' || line[0] == ';';
 }
 
+int
+user_config_line_section_kind(char* line) {
+    if (line == nullptr || config_line_trim_is_blank(line)) {
+        return -1;
+    }
+    char section[64];
+    if (parse_section_header_line(line, section, sizeof section) <= 0) {
+        return -1;
+    }
+    return strncmp(section, "profile.", 8) == 0 ? 1 : 0;
+}
+
 /* Whether the top-level key @p key_lc is a `version` other than 1, which the loader does not read. */
 static int
 top_level_version_refused(const char* key_lc, const char* val) {
@@ -1667,13 +1679,9 @@ apply_profile_key(dsdneoUserConfig* cfg, const char* dotted_key, const char* val
     char* section = buf;
     char* key = dot + 1;
 
-    /* Lowercase for comparison */
-    for (char* c = section; *c; ++c) {
-        *c = (char)tolower((unsigned char)*c);
-    }
-    for (char* c = key; *c; ++c) {
-        *c = (char)tolower((unsigned char)*c);
-    }
+    /* Lowercase for comparison, in ASCII whatever the locale, as section headers are (issue #1042). */
+    user_config_lowercase_ascii(section);
+    user_config_lowercase_ascii(key);
 
     apply_section_key(cfg, section, key, val, USER_CFG_PARSE_MODE_PROFILE);
 }
@@ -2157,7 +2165,10 @@ extract_profile_section_name(char* line, const char** out_profile_name) {
     }
     *end = '\0';
     const char* section = line + 1;
-    if (dsd_strncasecmp(section, "profile.", 8) != 0) {
+    char prefix[9];
+    DSD_SNPRINTF(prefix, sizeof prefix, "%.8s", section);
+    user_config_lowercase_ascii(prefix); /* ASCII whatever the locale, as the loader reads headers (issue #1042) */
+    if (strcmp(prefix, "profile.") != 0) {
         return 0;
     }
     const char* profile_name = section + 8;

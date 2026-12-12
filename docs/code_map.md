@@ -8866,7 +8866,9 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   `dsd_app_config_load_profile_submit()` reads the base config with `[profile.NAME]` on top (autosave off), each taking
   a load ticket first and logging a load that went no further (issue #1024), `dsd_app_config_list_profiles()` lists the
   profiles (a file that does not read counts as a refused load), `dsd_app_config_save()` writes the config a snapshot
-  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save) and, when asked, makes the written file the autosave
+  pair holds (`dsd_snapshot_opts_to_user_config()`, atomic save, which keeps the file's `[profile.NAME]` sections
+  verbatim, found by the loader's own line and header rules (`user_config_line_section_kind()`), and replaces nothing
+  when it cannot read them or a write falls short, issue #1042) and, when asked, makes the written file the autosave
   (`DSD_APP_CMD_CONFIG_METADATA_SET`, carrying the last ticket taken when the save began; 1 when written but the queue
   did not take it), a path the autosave cannot hold whole refused, and `dsd_app_config_default_missing()` answers the menu-open hint (a default path
   with no file there). A load the queue refuses returns -1, so the menu says it failed. They run on the caller's (UI)

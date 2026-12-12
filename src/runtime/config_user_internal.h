@@ -36,6 +36,14 @@ char* user_config_trim_ascii_whitespace(char* text);
    read the key of (a device key's line refuses the config, dropped_line_refuses_config()); without, @p line is
    empty. */
 int user_config_read_line(FILE* stream, char* line, size_t line_size, int* invalid_out);
+
+/* The bytes of the buffer each INI reader reads a line into (user_config_read_line()), NUL included. */
+enum { USER_CONFIG_LINE_BYTES = 8192 };
+
+/* What the loader makes of @p line, one valid line as user_config_read_line() gives it (modified in place): 1 the
+   header of a `[profile.NAME]` section, 0 the header of another section, -1 no header (a blank or comment line, a key,
+   or a `[` without `]`, which leaves the section as it was). Shared with the config save (issue #1042). */
+int user_config_line_section_kind(char* line);
 void user_config_lowercase_ascii(char* text);
 void user_config_strip_wrapping_quotes(char* val);
 /* pulse_source / pulse_sink (issue #947) hold a device name literally. Whether the line `<key> = "<name>"` the writer

@@ -10,6 +10,7 @@
  * without touching CLI or environment precedence.
  */
 
+#include <clocale>
 #include <cmath>
 #include <dsd-neo/core/analog_tone.h>
 #include <dsd-neo/core/frontend_types.h>
@@ -25,6 +26,7 @@
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/analog_tones.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/decode_clock.h>
 #include <dsd-neo/runtime/decode_mode.h>
 #include <dsd-neo/runtime/frame_sync_hooks.h>
 #include <dsd-neo/runtime/input_spec.h>
@@ -57,6 +59,10 @@
 #include <direct.h>
 #define DSD_TEST_RMDIR _rmdir
 #else
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define DSD_TEST_RMDIR rmdir
 #endif
@@ -429,6 +435,259 @@ test_rtl_bw_khz_72_round_trip(void) {
     }
     return rc;
 }
+
+/* The whole file at @p path, or "" when it cannot be read. */
+static std::string
+read_whole_file(const char* path) {
+    std::string text;
+    FILE* fp = dsd_fopen_existing_regular_file(path, "rb");
+    if (fp == nullptr) {
+        return text;
+    }
+    for (int c = fgetc(fp); c != EOF; c = fgetc(fp)) {
+        text.push_back((char)c);
+    }
+    fclose(fp);
+    return text;
+}
+
+/* @p len bytes of @p bytes (NULs included) into a new private temp file, its path in @p out_path. */
+static int
+write_temp_bytes(const char* bytes, size_t len, char* out_path, size_t out_sz) {
+    int fd = dsd_test_mkstemp(out_path, out_sz, "dsdneo_config_user_bytes");
+    if (fd < 0) {
+        return 1;
+    }
+    const ssize_t wr = dsd_write(fd, bytes, len);
+    (void)dsd_close(fd);
+    return (wr < 0 || (size_t)wr != len) ? 1 : 0;
+}
+
+/* Issue #1042: a save rewrites the file from the session's settings, which hold no profile, and keeps the file's
+   [profile.NAME] sections as they were, byte for byte, through EOF: headers in any case or spacing (a vertical tab
+   before one), a CRLF line, a comment holding a NUL, a `[` without `]` and an over-long line that starts like a header
+   (both of which the loader ignores, so the profile goes on past them), and a last line without a newline. A section
+   the loader reads as another one (a form feed before `[recording]`) is the save's, not kept. A second save writes
+   the same bytes, and the profiles still load. */
+static int
+test_save_keeps_profile_sections(void) {
+    std::string night = "[profile.night]\nmode.decode = \"dmr\"\n# comment";
+    night.push_back('\0');
+    night += " after a NUL\r\n[unfinished\nrecording.rdio_analog_system_id = 41\n[recording] ";
+    night += std::string(9000, 'x');
+    night += "\n[recording]";
+    night.push_back('\0'); /* a header holding a NUL: ignored whole */
+    night += "\n[recording]";
+    night += std::string(8192U - 11U, ' '); /* 8192 content bytes: one more than a line holds, ignored whole */
+    night += "\nrecording.rdio_unknown_talkgroup = 42\n";
+    /* The boundary control: a header of exactly 8191 content bytes (CRLF) is read, and ends the profile. */
+    std::string base_8191 = "[recording]";
+    base_8191 += std::string(8191U - 11U, ' ');
+    base_8191 += "\r\nrdio_system_id = 66\n";
+    const std::string vt = "\v[ Profile.VT ]\nmode.decode = \"p25p1\"";
+    std::string original = "[input]\nsource = \"pulse\"\n\n";
+    /* A profile right before a form-feed header, which ends it: the base section after it is not kept. */
+    const std::string ff = "[profile.ff]\nmode.decode = \"dmr\"\n";
+    original += night;
+    original += base_8191;
+    original += ff;
+    original += "\f[recording]\nrdio_system_id = 77\n";
+    original += vt;
+    const std::string kept = night + ff + vt;
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_bytes(original.data(), original.size(), path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_recording = 1;
+    cfg.rdio_system_id = 5;
+    int rc = 0;
+    std::string first;
+    for (int save = 1; save <= 2; save++) {
+        const int saved = dsd_user_config_save_atomic(path, &cfg);
+        const std::string text = read_whole_file(path);
+        const int ends_kept =
+            text.size() > kept.size() && text.compare(text.size() - kept.size(), kept.size(), kept) == 0;
+        if (saved != 0 || !ends_kept || text.find("rdio_system_id = 77") != std::string::npos
+            || text.find("rdio_system_id = 66") != std::string::npos
+            || text.find("rdio_system_id = 5") == std::string::npos || (save == 2 && text != first)) {
+            DSD_FPRINTF(stderr, "FAIL: save %d did not keep the profile sections byte for byte (rc=%d)\n", save, saved);
+            rc |= 1;
+        }
+        first = text;
+    }
+    dsdneoUserConfig loaded;
+    if (dsd_user_config_load_profile(path, "night", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_DMR
+        || loaded.rdio_system_id != 5 || loaded.rdio_analog_system_id != 41 || loaded.rdio_unknown_talkgroup != 42) {
+        DSD_FPRINTF(stderr, "FAIL: the kept profile 'night' does not load over the saved settings\n");
+        rc |= 1;
+    }
+    if (dsd_user_config_load_profile(path, "vt", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_P25P1) {
+        DSD_FPRINTF(stderr, "FAIL: the kept profile 'vt' does not load\n");
+        rc |= 1;
+    }
+    (void)remove(path);
+    return rc;
+}
+
+/* Issue #1042: a setting that would write a line reading as a [profile.NAME] header (a value with a line break) fails
+   the save, the file left as it was, rather than add a profile at every save. */
+static int
+test_save_refuses_a_rendered_profile_header(void) {
+    static const char k_before[] = "[recording]\nrdio_system_id = 77\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_bytes(k_before, sizeof k_before - 1U, path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_recording = 1;
+    DSD_SNPRINTF(cfg.rdio_api_url, sizeof cfg.rdio_api_url, "%s",
+                 "http://h.invalid/\n[profile.x]\nmode.decode = \"dmr");
+    g_log_text[0] = '\0';
+    const int saved = dsd_user_config_save_atomic(path, &cfg);
+    int rc = 0;
+    if (saved == 0 || read_whole_file(path) != k_before || strstr(g_log_text, "would read as a [profile]") == nullptr) {
+        DSD_FPRINTF(stderr, "FAIL: a rendered profile header: rc=%d (log: '%s')\n", saved, g_log_text);
+        rc |= 1;
+    }
+    (void)remove(path);
+    return rc;
+}
+
+#if defined(__linux__)
+/* Issue #1042: a save whose write falls short (here a 4 KiB file-size limit, in a child process) replaces nothing; the
+   file keeps all its bytes rather than turning into the prefix written. */
+static int
+test_save_refused_on_a_short_write(void) {
+    std::string before = "[recording]\nrdio_system_id = 77\n\n[profile.big]\n";
+    while (before.size() < (size_t)17U * 1024U) {
+        before += "# a long profile comment line to grow the file past the limit\n";
+    }
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_bytes(before.data(), before.size(), path, sizeof path) != 0) {
+        return 1;
+    }
+    const pid_t child = fork();
+    if (child == 0) {
+        struct rlimit lim;
+        lim.rlim_cur = 4096;
+        lim.rlim_max = 4096;
+        (void)signal(SIGXFSZ, SIG_IGN);
+        if (setrlimit(RLIMIT_FSIZE, &lim) != 0) {
+            _exit(2);
+        }
+        dsdneoUserConfig cfg;
+        DSD_MEMSET(&cfg, 0, sizeof cfg);
+        cfg.has_recording = 1;
+        _exit(dsd_user_config_save_atomic(path, &cfg) == 0 ? 1 : 0);
+    }
+    int status = 0;
+    int rc = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0
+        || read_whole_file(path) != before) {
+        DSD_FPRINTF(stderr, "FAIL: a save cut short by a write limit replaced the file (status %d)\n", status);
+        rc |= 1;
+    }
+    (void)remove(path);
+    return rc;
+}
+#endif
+
+/* Issue #1042: a profile header in capitals reads the same whatever the locale (ASCII case folding): under tr_TR,
+   tolower() leaves 'I' as it is, and a save after logging set the locale dropped a [PROFILE.x] the start had loaded. */
+static int
+test_save_keeps_profiles_under_any_locale(void) {
+    const std::string saved_locale = setlocale(LC_CTYPE, nullptr) ? setlocale(LC_CTYPE, nullptr) : "C";
+    if (setlocale(LC_CTYPE, "tr_TR.UTF-8") == nullptr && setlocale(LC_CTYPE, "tr_TR.utf8") == nullptr) {
+        return 0; /* no Turkish locale installed here */
+    }
+    /* A dotted key in capitals with an 'I' too: it applies, under tr_TR as anywhere. */
+    static const char k_profile[] = "[PROFILE.NIGHT]\nmode.decode = \"dmr\"\nRECORDING.RDIO_SYSTEM_ID = 9\n";
+    std::string original = "[recording]\nrdio_system_id = 77\n\n";
+    original += k_profile;
+    char path[DSD_TEST_PATH_MAX];
+    int rc = write_temp_bytes(original.data(), original.size(), path, sizeof path);
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_recording = 1;
+    dsdneoUserConfig loaded;
+    if (rc == 0
+        && (dsd_user_config_save_atomic(path, &cfg) != 0 || read_whole_file(path).find(k_profile) == std::string::npos
+            || dsd_user_config_load_profile(path, "night", &loaded) != 0 || loaded.decode_mode != DSDCFG_MODE_DMR
+            || loaded.rdio_system_id != 9)) {
+        DSD_FPRINTF(stderr, "FAIL: a [PROFILE.NIGHT] header under tr_TR was not kept or not loaded\n");
+        rc = 1;
+    }
+    /* Listed too, as the menu and --validate-config see it. */
+    const char* names[4] = {nullptr};
+    char names_buf[256];
+    if (rc == 0
+        && (dsd_user_config_list_profiles(path, names, names_buf, sizeof names_buf, 4) != 1 || names[0] == nullptr
+            || strcmp(names[0], "NIGHT") != 0)) {
+        DSD_FPRINTF(stderr, "FAIL: a [PROFILE.NIGHT] header under tr_TR is not listed\n");
+        rc = 1;
+    }
+    (void)setlocale(LC_CTYPE, saved_locale.c_str());
+    (void)remove(path);
+    return rc;
+}
+
+#if !DSD_PLATFORM_WIN_NATIVE
+/* Issue #1042: a save to a FIFO with no writer fails at once (the file is no regular file), never hanging the save
+   that reads it for its profiles. Run in a child with a deadline, so a regression fails here instead of hanging. */
+static int
+test_save_to_a_fifo_does_not_hang(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(dir, sizeof dir, "dsdneo_config_fifo") == nullptr) {
+        return 1;
+    }
+    char path[DSD_TEST_PATH_MAX];
+    if (dsd_test_path_join(path, sizeof path, dir, "c.ini") != 0 || mkfifo(path, 0600) != 0) {
+        (void)remove_test_dir(dir);
+        return 1;
+    }
+    const pid_t child = fork();
+    if (child < 0) {
+        DSD_FPRINTF(stderr, "FAIL: fork for the FIFO save failed\n");
+        (void)remove(path);
+        (void)remove_test_dir(dir);
+        return 1;
+    }
+    if (child == 0) {
+        dsdneoUserConfig cfg;
+        DSD_MEMSET(&cfg, 0, sizeof cfg);
+        cfg.has_recording = 1;
+        _exit(dsd_user_config_save_atomic(path, &cfg) == 0 ? 1 : 0);
+    }
+    int rc = 0;
+    int status = 0;
+    const uint64_t start = dsd_realtime_mono_ms();
+    for (;;) {
+        const pid_t r = waitpid(child, &status, WNOHANG);
+        if (r == child) {
+            rc |= (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+            break;
+        }
+        if (r != 0 || dsd_realtime_mono_ms() - start > 5000U) {
+            (void)kill(child, SIGKILL);
+            (void)waitpid(child, &status, 0);
+            rc |= 1;
+            break;
+        }
+        usleep(5000);
+    }
+    struct stat st;
+    if (rc != 0 || stat(path, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+        DSD_FPRINTF(stderr, "FAIL: a save to a FIFO did not fail at once (status %d)\n", status);
+        rc |= 1;
+    }
+    (void)remove(path);
+    rc |= remove_test_dir(dir);
+    return rc;
+}
+#endif
 
 static int
 test_radioreference_save_atomic_roundtrip(void) {
@@ -6907,10 +7166,17 @@ __wrap_dsd_path_fopen_user_read_file(const char* requested, char* out, size_t ou
 }
 
 /* The config loader opens its files at paths it expanded once (issue #947), through this opener. */
+/* An open that fails with this errno instead of opening (0: opens), while g_fault_reads. */
+static int g_fault_open_errno;
+
 extern "C" FILE*
 __wrap_dsd_path_fopen_resolved_read_file(const char* resolved, char* out, size_t out_size) {
     if (!g_fault_reads || (!g_fault_path.empty() && (!resolved || !strstr(resolved, g_fault_path.c_str())))) {
         return __real_dsd_path_fopen_resolved_read_file(resolved, out, out_size);
+    }
+    if (g_fault_open_errno != 0) {
+        errno = g_fault_open_errno;
+        return nullptr;
     }
     return fault_open(resolved, out, out_size);
 }
@@ -6937,6 +7203,7 @@ fault_arm(const char* content, int from_open) {
     g_fault_from_open = from_open;
     g_fault_opens = 0;
     g_fault_hits = 0;
+    g_fault_open_errno = 0;
     g_fault_reads = 1;
 }
 
@@ -7056,6 +7323,47 @@ test_config_read_error_mid_line(void) {
         }
         dsdcfg_diags_free(&diags);
     }
+    return rc;
+}
+
+/* Issue #1042: a save that cannot read the file it replaces, to keep its profile sections, replaces nothing: a read
+   error mid-file, or an open that fails for any reason but the file not being there (EACCES); a file that is not
+   there keeps nothing and is written. */
+static int
+test_save_refused_when_profiles_unreadable(void) {
+    static const char k_before[] = "[recording]\nrdio_system_id = 77\n\n[profile.p]\nrecording.rdio_system_id = 9\n";
+    char path[DSD_TEST_PATH_MAX];
+    if (write_temp_config(k_before, path, sizeof path) != 0) {
+        return 1;
+    }
+    dsdneoUserConfig cfg;
+    DSD_MEMSET(&cfg, 0, sizeof cfg);
+    cfg.has_recording = 1;
+    cfg.rdio_system_id = 5;
+    int rc = 0;
+    for (int open_errno : {0, EACCES, ENOENT}) {
+        g_log_text[0] = '\0';
+        fault_arm(k_before, 1);
+        g_fault_open_errno = open_errno;
+        const int saved = dsd_user_config_save_atomic(path, &cfg);
+        g_fault_reads = 0;
+        const std::string text = read_whole_file(path);
+        const int kept_as_it_was = text == k_before;
+        const int want_refused = open_errno != ENOENT;
+        if ((want_refused && (saved == 0 || !kept_as_it_was || strstr(g_log_text, "profile sections") == nullptr))
+            || (!want_refused && (saved != 0 || text.find("rdio_system_id = 5") == std::string::npos))) {
+            DSD_FPRINTF(stderr, "FAIL: a save over a file that opens with errno %d: rc=%d (log: '%s')\n", open_errno,
+                        saved, g_log_text);
+            rc |= 1;
+        }
+        if (!want_refused) {
+            (void)remove(path);
+            if (write_temp_config(k_before, path, sizeof path) != 0) {
+                return rc | 1;
+            }
+        }
+    }
+    (void)remove(path);
     return rc;
 }
 #endif
@@ -8939,6 +9247,16 @@ main(void) {
     rc |= test_recording_refused_number_not_quoted();
 #if defined(DSD_TEST_FAULT_READS)
     rc |= test_config_read_error_mid_line();
+    rc |= test_save_refused_when_profiles_unreadable();
+#endif
+    rc |= test_save_keeps_profile_sections();
+    rc |= test_save_refuses_a_rendered_profile_header();
+    rc |= test_save_keeps_profiles_under_any_locale();
+#if !DSD_PLATFORM_WIN_NATIVE
+    rc |= test_save_to_a_fifo_does_not_hang();
+#endif
+#if defined(__linux__)
+    rc |= test_save_refused_on_a_short_write();
 #endif
     rc |= test_recording_rdio_unknown_talkgroup_roundtrip();
     rc |= test_recording_rdio_system_by_frequency_roundtrip();

@@ -281,7 +281,10 @@ bootstrap_handle_loaded_user_config(dsd_opts* opts, dsd_state* state, const boot
     }
     if (explicit_profile_selected) {
         state->config_autosave_enabled = 0;
-        LOG_INFO("NOTICE: Autosave disabled for profiled config %s to avoid overwriting profile sections.\n", cfg_path);
+        LOG_INFO(
+            "NOTICE: Autosave disabled for profiled config %s so the profile's settings are not saved into its base "
+            "sections.\n",
+            cfg_path);
         LOG_INFO("NOTICE: Loaded user config from %s (profile: %s)\n", cfg_path, args->profile_cli);
         return;
     }
