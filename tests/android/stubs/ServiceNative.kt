@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit
 // The real service runs its real worker. Native work is held at explicit boundaries, never by timing sleeps.
 object DsdNative {
     const val STATUS_OK = 0
+    const val STATUS_ERROR = -1
     const val STATUS_CONFIG_EXIT = 1
     const val RUN_PENDING = 0
     const val RUN_COMPLETED = 1
@@ -46,6 +47,8 @@ object DsdNative {
         finishRun = CountDownLatch(1)
         configureHook = null
         configureCode = STATUS_OK
+        checkRefusal = null
+        checkHook = null
         initCode = STATUS_OK
         initHook = null
         nativeStopCode = STATUS_OK
@@ -57,6 +60,10 @@ object DsdNative {
         lifecycle = null
         diagnostics.clear()
         configured.clear()
+        checks = 0
+        checked.clear()
+        checkRefusal = null
+        checkHook = null
         discards = 0
         inits = 0
         startupArms = 0
@@ -64,6 +71,21 @@ object DsdNative {
         UsbSourceManager.reset()
     }
     fun nativeInit(config: String): Int { inits++; initHook?.invoke(); return initCode }
+    /** The structural check's answer (#1037): null passes, a reason refuses. */
+    @Volatile var checkRefusal: String? = null
+    var checks = 0
+    /** Runs inside nativeCheckArgv, before it answers: a boundary inside a start. */
+    @Volatile var checkHook: (() -> Unit)? = null
+    /** The arguments of every check, in order. */
+    val checked = CopyOnWriteArrayList<List<String>>()
+    fun nativeCheckArgv(args: Array<String>, message: Array<String?>): Int {
+        checks++
+        checked += args.toList()
+        checkHook?.invoke()
+        val why = checkRefusal ?: return STATUS_OK
+        message[0] = why
+        return STATUS_ERROR
+    }
     fun nativeConfigure(args: Array<String>, id: Long): Int {
         configured += args.toList()
         configureHook?.invoke()
@@ -140,6 +162,7 @@ object R {
         const val decoder_stopping = 8
         const val error_busy = 9
         const val error_configure_failed = 10
+        const val error_command_line_refused = 28
         const val error_init_failed = 11
         const val notif_alg = 12
         const val notif_control_freq = 13

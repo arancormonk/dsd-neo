@@ -1143,6 +1143,32 @@ bootstrap_reset_session(dsd_state* state) {
     dsd_user_config_forget_retained_input(state);
 }
 
+int
+dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size) {
+    if (msg != NULL && msg_size > 0U) {
+        msg[0] = '\0';
+    }
+    int readable = argc >= 1 && argv != NULL;
+    for (int i = 0; readable && i < argc; i++) {
+        readable = argv[i] != NULL; /* the pre-scan reads every counted element */
+    }
+    if (!readable) {
+        if (msg != NULL && msg_size > 0U) {
+            DSD_SNPRINTF(msg, msg_size, "%s", "the start's arguments could not be read");
+        }
+        return 1;
+    }
+    bootstrap_cli_args args;
+    bootstrap_parse_cli_args(argc, argv, &args);
+    bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
+    dsd_cli_argv_check chk;
+    if (dsd_cli_check_argv(args.cfg_path_positional_ini ? 1 : argc, argv, &chk) == DSD_CLI_ARGV_OK) {
+        return 0;
+    }
+    (void)dsd_cli_format_argv_refusal(&chk, msg, msg_size);
+    return 1;
+}
+
 /* The argv's structure first (issue #1037): a refused command line loads no config, prints no notice, opens no file and
    runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
 static int

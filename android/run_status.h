@@ -45,7 +45,10 @@ enum AttemptFailureKind {
     /* A start naming an RTL-SDR serial: the service's text says which serial and what to do, and Main.qml leads with
        it (UsbSessionTake.message). */
     kAttemptUsbSerialDuplicate = 13, // "usb_serial_duplicate": two readable dongles carry the serial
-    kAttemptUsbSerialMissing = 14    // "usb_serial_missing": no attached dongle carries it
+    kAttemptUsbSerialMissing = 14,   // "usb_serial_missing": no attached dongle carries it
+    /* The start's arguments refused for their structure (#1037), before any receiver is taken: the service's text
+       names the option or argument, never a value, and Main.qml leads with it. */
+    kAttemptConfiguration = 15 // "configuration"
 };
 
 /** A DecoderService "failureKind" wire value; empty, null or unknown is kAttemptNone. */
@@ -71,6 +74,9 @@ attempt_failure_from_wire(const char* wire) {
     }
     if (strcmp(wire, "usb_serial_missing") == 0) {
         return kAttemptUsbSerialMissing;
+    }
+    if (strcmp(wire, "configuration") == 0) {
+        return kAttemptConfiguration;
     }
     return kAttemptNone;
 }

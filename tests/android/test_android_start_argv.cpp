@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Copyright (C) 2026 by arancormonk <180709949+arancormonk@users.noreply.github.com>
+ */
+
+/* Issue #1037: the Android service's check of a start's arguments (android/start_argv.cpp), given the UTF-16 units the
+   JVM holds: one program name put first, a lone .ini file in any case, empty values, and arguments that cannot be read
+   (a null element, U+0000 inside one) refused; every message printable ASCII, so a valid JNI string. */
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include <dsd-neo/core/safe_api.h>
+
+#include "start_argv.h"
+
+namespace {
+
+int g_failures = 0;
+
+void
+expect(bool ok, const char* what) {
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: %s\n", what);
+        g_failures++;
+    }
+}
+
+/* An argument from UTF-8 text with only ASCII, or from explicit units. */
+std::vector<uint16_t>
+units_of(const char* ascii) {
+    std::vector<uint16_t> out;
+    for (const char* p = ascii; *p != '\0'; p++) {
+        out.push_back(static_cast<unsigned char>(*p));
+    }
+    return out;
+}
+
+struct Case {
+    std::vector<std::vector<uint16_t>> args;
+    std::vector<bool> present;
+    int want_refused;
+    const char* want_text;
+    const char* what;
+};
+
+void
+run(const Case& c) {
+    std::vector<dsd_android::Utf16Arg> items;
+    for (size_t i = 0; i < c.args.size(); i++) {
+        const bool present = i < c.present.size() ? c.present[i] : true;
+        items.push_back(
+            dsd_android::Utf16Arg{present ? c.args[i].data() : nullptr, present ? c.args[i].size() : 0U, present});
+    }
+    char msg[256];
+    DSD_MEMSET(msg, 'x', sizeof msg);
+    const int refused =
+        dsd_android::check_start_argv_utf16(items.empty() ? nullptr : items.data(), items.size(), msg, sizeof msg);
+    bool printable = true;
+    for (const char* m = msg; *m != '\0'; m++) {
+        printable = printable && *m >= ' ' && *m < 0x7F;
+    }
+    const bool ok = refused == c.want_refused && std::strstr(msg, c.want_text) != nullptr && printable
+                    && (refused || msg[0] == '\0');
+    if (!ok) {
+        DSD_FPRINTF(stderr, "  %s: refused %d \"%s\"\n", c.what, refused, msg);
+    }
+    expect(ok, c.what);
+}
+
+} // namespace
+
+int
+main() {
+    const uint16_t nul_inside[] = {'r', 't', 0, 'l'};
+    const uint16_t e_acute_short[] = {'-', 0x00E9};
+    const uint16_t lone_surrogate[] = {0xD800};
+    const std::vector<Case> cases = {
+        {{}, {}, 0, "", "no arguments: the program name alone"},
+        {{units_of("Saved.INI")}, {}, 0, "", "a lone .ini file in any case is the config"},
+        {{units_of("stray")},
+         {},
+         1,
+         "argument 1 is an unexpected file name",
+         "one program name: argument 1 is the first"},
+        {{units_of("--api-token"), units_of(""), units_of("-i"), units_of("rtl")}, {}, 0, "", "an empty value"},
+        {{units_of("-i"), units_of("rtl"), units_of("--frame-log"), units_of("--print-config")},
+         {},
+         1,
+         "--frame-log needs a value, but an option follows it",
+         "an option where a value belongs"},
+        {{units_of("-i"), std::vector<uint16_t>(nul_inside, nul_inside + 4)},
+         {},
+         1,
+         "could not be read",
+         "U+0000 inside an argument"},
+        {{units_of("-i"), units_of("rtl")}, {true, false}, 1, "could not be read", "a null element"},
+        {{std::vector<uint16_t>(e_acute_short, e_acute_short + 2)},
+         {},
+         1,
+         "Unrecognized option (argument 1)",
+         "a non-ASCII short option, named by position"},
+        {{units_of("-J"), std::vector<uint16_t>(lone_surrogate, lone_surrogate + 1)},
+         {},
+         0,
+         "",
+         "a lone surrogate in a value reads as U+FFFD"},
+    };
+    for (const Case& c : cases) {
+        run(c);
+    }
+    char msg[8];
+    expect(dsd_android::check_start_argv_utf16(nullptr, 2, msg, sizeof msg) == 1, "null arguments with a count");
+    if (g_failures == 0) {
+        std::printf("ANDROID_START_ARGV: OK\n");
+    }
+    return g_failures == 0 ? 0 : 1;
+}

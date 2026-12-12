@@ -39,23 +39,31 @@ noCarrier(dsd_opts* opts, dsd_state* state) { // NOLINT(misc-use-internal-linkag
 #pragma GCC diagnostic pop
 #endif
 
-#define ARGS_MAX 16
+#define ARGS_MAX  16
+#define ARG_BYTES (DSD_TEST_PATH_MAX + 64)
 
-/* @p args (NULL-terminated, no program name) as an argv with "dsd-neo" first, in @p storage. Returns argc. */
+/* @p args (NULL-terminated, no program name) as an argv with "dsd-neo" first, in @p storage. Returns argc, or -1 when
+   an argument does not fit (a test path), never a cut one. */
 static int
-build_argv(const char* const* args, char storage[][256], char** argv) {
+build_argv(const char* const* args, char storage[][ARG_BYTES], char** argv) {
     int argc = 0;
-    DSD_SNPRINTF(storage[argc], 256, "%s", "dsd-neo");
+    DSD_SNPRINTF(storage[argc], ARG_BYTES, "%s", "dsd-neo");
     argv[argc] = storage[argc];
     argc++;
-    for (int i = 0; args[i] != NULL && argc < ARGS_MAX; i++) {
-        DSD_SNPRINTF(storage[argc], 256, "%s", args[i]);
+    for (int i = 0; args[i] != NULL; i++) {
+        if (argc >= ARGS_MAX || strlen(args[i]) >= ARG_BYTES) {
+            DSD_FPRINTF(stderr, "build_argv: argument %d does not fit\n", i + 1);
+            return -1;
+        }
+        DSD_SNPRINTF(storage[argc], ARG_BYTES, "%s", args[i]);
         argv[argc] = storage[argc];
         argc++;
     }
     argv[argc] = NULL;
     return argc;
 }
+
+static char storage_for_wording[ARGS_MAX + 1][ARG_BYTES];
 
 /* The verdicts, in argument order: the two-pass reading of `--`, missing values, an option where a value belongs (three
    follower classes), malformed and unknown options, operands without -r; the values that stay values. */
@@ -77,6 +85,8 @@ test_check_verdicts(void) {
         {{"-J", "--airspy-sample_rate=auto", NULL}, DSD_CLI_ARGV_UNKNOWN_LONG, 2, ""},
         {{"-J", "--no-slot-filter=", NULL}, DSD_CLI_ARGV_TAKES_NO_VALUE, 2, "--no-slot-filter"},
         {{"-J", "--my.log", "-h", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--frame-log", "--airspy-trace.log", "-h", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--frame-log", "--airspy-sample_rate=1", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         /* `--`: a long option's value, a short option's value, the long pre-scan's end, getopt's end */
         {{"--api-token", "--", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
         {{"-L", "--", "-h", NULL}, DSD_CLI_ARGV_OK, 0, ""},
@@ -117,16 +127,33 @@ test_check_verdicts(void) {
         {{"-fr", "stray", NULL}, DSD_CLI_ARGV_OPERAND, 2, ""},
         {{"--api-token", "-r", "stray", NULL}, DSD_CLI_ARGV_OPERAND, 3, ""},
         {{"-", NULL}, DSD_CLI_ARGV_OPERAND, 1, ""},
-        /* the first refusal by argument order wins over a later one; an operand only when nothing else is wrong */
+        /* the first refusal in argument order is reported; a stray word only when nothing else is wrong */
         {{"-J", "--print-config", "-u", NULL}, DSD_CLI_ARGV_COLLISION, 1, "-J"},
         {{"stray", "-J", NULL}, DSD_CLI_ARGV_MISSING_VALUE, 2, "-J"},
+        {{"stray", "--unknown", NULL}, DSD_CLI_ARGV_UNKNOWN_LONG, 2, ""},
+        {{"-J", "--print-config", "stray", NULL}, DSD_CLI_ARGV_COLLISION, 1, "-J"},
+        {{"stray", "-J", "--api-token", "-r", NULL}, DSD_CLI_ARGV_COLLISION, 2, "-J"},
+        {{"a.amb", "--frame-log", "--api-token", "--", "-r", NULL}, DSD_CLI_ARGV_COLLISION, 2, "--frame-log"},
+        /* a supported attached form is an option in a value slot too, never a value */
+        {{"--frame-log", "--api-token=SENTINEL", NULL}, DSD_CLI_ARGV_COLLISION, 1, "--frame-log"},
+        {{"-J", "--airspy-serial=", NULL}, DSD_CLI_ARGV_COLLISION, 1, "-J"},
+        /* a short option in a value slot is the value: only a long option is refused there */
+        {{"-J", "-h", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        {{"--frame-log", "-P", "--print-config", NULL}, DSD_CLI_ARGV_OK, 0, ""},
+        /* an unknown short option that is no printable ASCII letter is named by its position, never copied */
+        {{"-\xC3\xA9", NULL}, DSD_CLI_ARGV_UNKNOWN_SHORT, 1, ""},
+        {{"-N\x01", NULL}, DSD_CLI_ARGV_UNKNOWN_SHORT, 1, ""},
     };
 
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        char storage[ARGS_MAX + 1][256];
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
         char* argv[ARGS_MAX + 2];
         const int argc = build_argv(cases[i].args, storage, argv);
+        if (argc < 0) {
+            rc = 1;
+            continue;
+        }
         dsd_cli_argv_check chk;
         const dsd_cli_argv_status got = dsd_cli_check_argv(argc, argv, &chk);
         if (got != cases[i].status || chk.index != cases[i].index || strcmp(chk.option, cases[i].option) != 0) {
@@ -143,26 +170,82 @@ test_check_verdicts(void) {
 static int
 test_messages_carry_no_argument_text(void) {
     static const char* const argvs[][ARGS_MAX] = {
-        {"--rdio-api-keySENTINEL", NULL},        {"--rdio-api-key=SENTINEL", NULL},
-        {"-J", "--rdio-api-url=SENTINEL", NULL}, {"--frame-log", "--print-config", "SENTINEL", NULL},
-        {"-HSENTINEL", "SENTINELWORD", NULL},    {"--no-such=SENTINEL", NULL},
-        {"-J", "--airspy-SENTINEL=1", NULL},     {"-uSENTINEL", NULL},
+        {"--rdio-api-keySENTINEL", NULL},
+        {"--rdio-api-key=SENTINEL", NULL},
+        {"-J", "--rdio-api-url=SENTINEL", NULL},
+        {"--frame-log", "--print-config", "SENTINEL", NULL},
+        {"-HSENTINEL", "SENTINELWORD", NULL},
+        {"--no-such=SENTINEL", NULL},
+        {"-J", "--airspy-SENTINEL=1", NULL},
+        {"-uSENTINEL", NULL},
+        {"-\xC3\xA9SENTINEL", NULL},
+        {"-\x01SENTINEL", NULL},
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof argvs / sizeof argvs[0]; i++) {
-        char storage[ARGS_MAX + 1][256];
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
         char* argv[ARGS_MAX + 2];
         const int argc = build_argv(argvs[i], storage, argv);
         dsd_cli_argv_check chk;
         char msg[256];
+        if (argc < 0) {
+            rc = 1;
+            continue;
+        }
         if (dsd_cli_check_argv(argc, argv, &chk) == DSD_CLI_ARGV_OK) {
             DSD_FPRINTF(stderr, "message case %zu was not refused\n", i);
             rc = 1;
             continue;
         }
         (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
-        if (msg[0] == '\0' || strstr(msg, "SENTINEL") != NULL) {
+        int printable = 1;
+        for (const char* m = msg; *m != '\0'; m++) {
+            printable = printable && *m >= ' ' && *m < 0x7F; /* valid UTF-8 for the app's JNI string too */
+        }
+        if (msg[0] == '\0' || strstr(msg, "SENTINEL") != NULL || !printable) {
             DSD_FPRINTF(stderr, "message case %zu: \"%s\"\n", i, msg);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* A missing value keeps the wording the parser gave it, its choices or format included (each row holds what follows
+   the option's name). */
+static int
+test_missing_value_wording(void) {
+    static const struct {
+        const char* option;
+        const char* tail;
+    } cases[] = {
+        {"--frontend", "requires a value (none|terminal|native)"},
+        {"--iq-capture-format", "requires a value (cu8|cf32)"},
+        {"--symbol-capture-format", "requires a value (soft|legacy)"},
+        {"--iq-replay-rate", "requires a value (fast|realtime)"},
+        {"--tetra-net", "requires mcc,mnc,colour (for example 262,1001,0x19)"},
+        {"--squelch", "requires a setting: off, a level in dB, auto[+N] or noise[+N]"},
+        {"--frame-log", "requires a value"},
+        {"--m17-aes-key", "expects a nonzero 32/48/64-digit hex key"},
+        {"--m17-scrambler-key", "expects a nonzero 2/4/6-digit hex seed"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const char* args[] = {cases[i].option, NULL};
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(args, storage_for_wording, argv);
+        dsd_cli_argv_check chk;
+        char msg[256] = {0};
+        if (argc < 0 || dsd_cli_check_argv(argc, argv, &chk) != DSD_CLI_ARGV_MISSING_VALUE) {
+            DSD_FPRINTF(stderr, "wording of %s: not a missing value\n", cases[i].option);
+            rc = 1;
+            continue;
+        }
+        (void)dsd_cli_format_argv_refusal(&chk, msg, sizeof msg);
+        char want[256];
+        DSD_SNPRINTF(want, sizeof want, "%s %s", cases[i].option, cases[i].tail);
+        if (strcmp(msg, want) != 0) {
+            DSD_FPRINTF(stderr, "wording of %s: \"%s\"\n", cases[i].option, msg);
             rc = 1;
         }
     }
@@ -185,13 +268,20 @@ test_compaction_puts_options_before_files(void) {
         {{"-r", "a.amb", "--", "-x.amb", NULL}, {"-r", "--", "a.amb", "-x.amb", NULL}},
         {{"-o", "null", "-r", "a.amb", "-h", NULL}, {"-o", "null", "-r", "-h", "a.amb", NULL}},
         {{"-r", "--", "--print-config", NULL}, {"-r", "--", "--print-config", NULL}},
+        /* a last cluster missing its value stays after the files: it takes none of them as its value */
+        {{"-r", "one.amb", "-J", NULL}, {"-r", "one.amb", "-J", NULL}},
+        {{"one.amb", "-N", "-rJ", NULL}, {"-N", "one.amb", "-rJ", NULL}},
     };
 
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        char storage[ARGS_MAX + 1][256];
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
         char* argv[ARGS_MAX + 2];
         const int argc = build_argv(cases[i].args, storage, argv);
+        if (argc < 0) {
+            rc = 1;
+            continue;
+        }
         const int got = dsd_cli_compact_args(argc, argv);
         int want_n = 1;
         int same = 1;
@@ -220,52 +310,116 @@ read_file_to_buffer(const char* path, char* out, size_t out_size) {
     return failed ? -1 : 0;
 }
 
-/* One dsd_runtime_bootstrap() of @p args (program name added), with stderr in @p err. */
+/* A session the bootstrap runs in, reused across runs as the app reuses its decoder. */
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* state;
+} boot_session;
+
+static int
+boot_session_open(boot_session* s) {
+    s->opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+    s->state = (dsd_state*)calloc(1, sizeof(dsd_state));
+    if (!s->opts || !s->state) {
+        free(s->opts);
+        free(s->state);
+        return -1;
+    }
+    initOpts(s->opts);
+    initState(s->state);
+    return 0;
+}
+
+static void
+boot_session_close(boot_session* s) {
+    freeState(s->state);
+    free(s->opts);
+    free(s->state);
+}
+
+/* One dsd_runtime_bootstrap() of @p args (program name added) in @p session, with both streams captured. */
 typedef struct {
     int boot;
     int exit_rc;
-    int system_id;
+    int argc_effective;
+    char out[65536];
     char err[8192];
 } boot_run;
 
 static int
-bootstrap_args(const char* const* args, boot_run* run) {
-    char storage[ARGS_MAX + 1][256];
+bootstrap_args_in(boot_session* session, const char* const* args, boot_run* run) {
+    static char storage[ARGS_MAX + 1][ARG_BYTES];
     char* argv[ARGS_MAX + 2];
     const int argc = build_argv(args, storage, argv);
-    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
-    dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
-    if (!opts || !state) {
-        free(opts);
-        free(state);
+    char out_path[DSD_TEST_PATH_MAX];
+    const int out_fd = dsd_test_mkstemp(out_path, sizeof out_path, "runtime_cli_argv_check_stdout");
+    if (argc < 0 || out_fd < 0) {
+        if (out_fd >= 0) {
+            dsd_close(out_fd);
+            (void)dsd_remove_file(out_path);
+        }
         return -1;
     }
-    initOpts(opts);
-    initState(state);
     dsd_test_capture_stderr cap;
     if (dsd_test_capture_stderr_begin(&cap, "runtime_cli_argv_check") != 0) {
-        freeState(state);
-        free(opts);
-        free(state);
+        dsd_close(out_fd);
+        (void)dsd_remove_file(out_path);
         return -1;
     }
-    int argc_effective = 0;
+    (void)fflush(stdout);
+    const int saved_out = dsd_dup(DSD_STDOUT_FILENO);
+    (void)dsd_dup2(out_fd, DSD_STDOUT_FILENO);
+    dsd_close(out_fd);
     run->exit_rc = -1;
-    run->boot = dsd_runtime_bootstrap(argc, argv, opts, state, &argc_effective, &run->exit_rc);
-    run->system_id = opts->rdio_system_id;
+    run->argc_effective = -1;
+    run->boot = dsd_runtime_bootstrap(argc, argv, session->opts, session->state, &run->argc_effective, &run->exit_rc);
+    (void)fflush(stdout);
+    if (saved_out >= 0) {
+        (void)dsd_dup2(saved_out, DSD_STDOUT_FILENO);
+        dsd_close(saved_out);
+    }
     const int end_rc = dsd_test_capture_stderr_end(&cap);
     const int read_rc = dsd_test_capture_stderr_read(&cap, run->err, sizeof run->err);
-    freeState(state);
-    free(opts);
-    free(state);
-    return (end_rc == 0 && read_rc == 0) ? 0 : -1;
+    const int out_rc = read_file_to_buffer(out_path, run->out, sizeof run->out);
+    (void)dsd_remove_file(out_path);
+    return (end_rc == 0 && read_rc == 0 && out_rc == 0) ? 0 : -1;
 }
 
-/* A refused argv loads no config (a valid one carrying a marker), prints no load notice and runs no one-shot; the
-   same argv without its fault loads it (the positive control). */
+static int
+bootstrap_args(const char* const* args, boot_run* run, int* system_id) {
+    boot_session session;
+    if (boot_session_open(&session) != 0) {
+        return -1;
+    }
+    const int rc = bootstrap_args_in(&session, args, run);
+    *system_id = session.opts->rdio_system_id;
+    boot_session_close(&session);
+    return rc;
+}
+
+/* @p refused with "{ini}" and "{dir}" replaced, into @p args. */
+static void
+fill_args(const char* const* refused, const char* ini, const char* dir, const char** args) {
+    size_t n = 0;
+    for (; refused[n] != NULL; n++) {
+        args[n] = refused[n];
+        if (strcmp(refused[n], "{ini}") == 0) {
+            args[n] = ini;
+        } else if (strcmp(refused[n], "{dir}") == 0) {
+            args[n] = dir;
+        }
+    }
+    args[n] = NULL;
+}
+
+/* A refused argv loads no config (a valid one carrying a marker), prints no load notice, makes no folder (-d makes
+   one as it is parsed), prints no help and runs no one-shot, and says why on stderr; the same argv without its fault
+   does each of those (the positive controls). */
 static int
 test_refusal_comes_before_any_side_effect(void) {
     char ini[DSD_TEST_PATH_MAX];
+    char parent[DSD_TEST_PATH_MAX];
+    char made[DSD_TEST_PATH_MAX];
     const int fd = dsd_test_mkstemp(ini, sizeof ini, "runtime_cli_argv_check_ini");
     if (fd < 0) {
         return 1;
@@ -273,63 +427,226 @@ test_refusal_comes_before_any_side_effect(void) {
     static const char k_marker[] = "[recording]\nrdio_system_id = 77\n";
     const int wrote = (size_t)dsd_write(fd, k_marker, sizeof k_marker - 1U) == sizeof k_marker - 1U;
     dsd_close(fd);
+    if (dsd_test_mkdtemp(parent, sizeof parent, "runtime_cli_argv_check_dir") == NULL
+        || dsd_test_path_join(made, sizeof made, parent, "made") != 0) {
+        (void)dsd_remove_file(ini);
+        return 1;
+    }
     (void)dsd_test_unsetenv("DSD_NEO_CONFIG");
     (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
     int rc = wrote ? 0 : 1;
     boot_run* run = (boot_run*)calloc(1, sizeof *run);
     if (run == NULL) {
         (void)dsd_remove_file(ini);
+        (void)dsd_test_rmdir(parent);
         return 1;
     }
-    const char* const control[] = {"--config", ini, "--frontend", "none", NULL};
-    if (bootstrap_args(control, run) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE || run->system_id != 77
+    int system_id = 0;
+    const char* args[ARGS_MAX];
+    /* Controls: the config loads, --print-config prints it, -h prints help, -d makes its folder. */
+    static const char* const loads[] = {"--config", "{ini}", "--frontend", "none", NULL};
+    fill_args(loads, ini, made, args);
+    if (bootstrap_args(args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE || system_id != 77
         || strstr(run->err, "Loaded user config") == NULL) {
-        DSD_FPRINTF(stderr, "control: the config did not load (boot %d system %d)\n%s\n", run->boot, run->system_id,
+        DSD_FPRINTF(stderr, "control: the config did not load (boot %d system %d)\n%s\n", run->boot, system_id,
                     run->err);
         rc = 1;
     }
-    static const char* const refused[][ARGS_MAX] = {
-        {"--config", "{ini}", "-J", NULL},
-        {"-o", "--config", "{ini}", "null", "-h", NULL},
-        {"--config", "{ini}", "-h", "--validate-config=x", NULL},
-        {"--config", "{ini}", "--print-config", "stray", NULL},
-    };
-    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+    static const char* const prints[] = {"--config", "{ini}", "--print-config", NULL};
+    fill_args(prints, ini, made, args);
+    if (bootstrap_args(args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_EXIT
+        || strstr(run->out, "rdio_system_id = 77") == NULL) {
+        DSD_FPRINTF(stderr, "control: --print-config did not print (boot %d)\n", run->boot);
+        rc = 1;
+    }
+    static const char* const no_config[] = {"--no-config", "--frontend", "none", NULL};
+    if (bootstrap_args(no_config, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE
+        || strstr(run->err, "--no-config has no effect") == NULL) {
+        DSD_FPRINTF(stderr, "control: --no-config printed no notice (boot %d)\n", run->boot);
+        rc = 1;
+    }
+    static const char* const help[] = {"-h", NULL};
+    if (bootstrap_args(help, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_EXIT || run->exit_rc != 0
+        || strstr(run->out, "Usage") == NULL) {
+        DSD_FPRINTF(stderr, "control: -h printed no help (boot %d exit %d)\n", run->boot, run->exit_rc);
+        rc = 1;
+    }
+    static const char* const makes[] = {"-d", "{dir}", "--frontend", "none", NULL};
+    fill_args(makes, ini, made, args);
+    dsd_stat_t st;
+    if (bootstrap_args(args, run, &system_id) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE
+        || dsd_stat_path(made, &st) != 0) {
+        DSD_FPRINTF(stderr, "control: -d made no folder (boot %d)\n", run->boot);
+        rc = 1;
+    }
+    (void)dsd_test_rmdir(made);
+
+    static const struct {
         const char* args[ARGS_MAX];
-        size_t n = 0;
-        for (; refused[i][n] != NULL; n++) {
-            args[n] = strcmp(refused[i][n], "{ini}") == 0 ? ini : refused[i][n];
+        const char* says;
+        int usage; /* the refusal prints the usage text itself */
+    } refused[] = {
+        {{"--config", "{ini}", "-J", NULL}, "Option -J requires an argument", 1},
+        {{"-o", "--config", "{ini}", "null", "-h", NULL}, "-o needs a value, but an option follows it", 0},
+        {{"--config", "{ini}", "-h", "--validate-config=x", NULL},
+         "--validate-config takes its value as the next argument",
+         0},
+        {{"--config", "{ini}", "--print-config", "stray", NULL}, "argument 4 is an unexpected file name", 0},
+        {{"-d", "{dir}", "-J", NULL}, "Option -J requires an argument", 1},
+        /* the IF options take no value starting with '-': refused before the config loads, whatever follows */
+        {{"--config", "{ini}", "--if-hz", "-", NULL}, "--if-hz requires a value", 0},
+        {{"--config", "{ini}", "--if-channel", "--unknown", NULL}, "--if-channel requires a value", 0},
+        {{"--config", "{ini}", "--if-spectrum", "--frame-log=x", NULL}, "--if-spectrum requires a value", 0},
+        {{"--config", "{ini}", "--iq-replay-freq", "--print-config", NULL}, "--iq-replay-freq requires a value", 0},
+        {{"--config", "{ini}", "--if-hz", "-1", NULL}, "--if-hz requires a value", 0},
+        /* a refusal comes before the --no-config notice too */
+        {{"--no-config", "-J", NULL}, "Option -J requires an argument", 1},
+    };
+
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        fill_args(refused[i].args, ini, made, args);
+        system_id = -1;
+        const int ok = bootstrap_args(args, run, &system_id) == 0;
+        const int usage_shown = strstr(run->out, "Usage") != NULL;
+        if (!ok || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1 || system_id != 0
+            || strstr(run->err, "Loaded user config") != NULL || strstr(run->err, "--no-config has no effect") != NULL
+            || strstr(run->err, refused[i].says) == NULL || usage_shown != refused[i].usage
+            || strstr(run->out, "rdio_system_id") != NULL || dsd_stat_path(made, &st) == 0) {
+            DSD_FPRINTF(stderr, "refused case %zu: boot %d exit %d system %d usage %d\n%s\n", i, run->boot,
+                        run->exit_rc, system_id, usage_shown, run->err);
+            rc = 1;
         }
-        args[n] = NULL;
-        if (bootstrap_args(args, run) != 0 || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1
-            || run->system_id != 0 || strstr(run->err, "Loaded user config") != NULL
-            || strstr(run->err, "Usage") != NULL) {
-            DSD_FPRINTF(stderr, "refused case %zu: boot %d exit %d system %d\n%s\n", i, run->boot, run->exit_rc,
-                        run->system_id, run->err);
+        (void)dsd_test_rmdir(made);
+    }
+
+    /* A session reused after a run that loaded a config is reset by a refused start too: nothing autosaves into the
+       earlier run's file. */
+    boot_session session;
+    if (boot_session_open(&session) == 0) {
+        fill_args(loads, ini, made, args);
+        const int first = bootstrap_args_in(&session, args, run) == 0 && session.state->config_autosave_enabled
+                          && strcmp(session.state->config_autosave_path, ini) == 0;
+        static const char* const bad[] = {"-J", NULL};
+        const int second = bootstrap_args_in(&session, bad, run) == 0 && run->boot == DSD_BOOTSTRAP_ERROR;
+        if (!first || !second || session.state->config_autosave_enabled != 0
+            || session.state->config_autosave_path[0] != '\0') {
+            DSD_FPRINTF(stderr, "a refused start left the earlier run's autosave on (%d %d %d)\n", first, second,
+                        session.state->config_autosave_enabled);
+            rc = 1;
+        }
+        boot_session_close(&session);
+    } else {
+        rc = 1;
+    }
+    free(run);
+    (void)dsd_remove_file(ini);
+    (void)dsd_test_rmdir(parent);
+    return rc;
+}
+
+/* A refusal prints no argument's text anywhere, with --show-keys too: the whole of stderr (the refusal) and of stdout
+   (the usage text, about 38 kB, which the capture holds whole) are searched for a credential-shaped sentinel. */
+static int
+test_refusal_output_holds_no_secret(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        const char* says;
+        int usage;
+    } cases[] = {
+        {{"--show-keys", "--rdio-api-keySENTINEL_KEY_1", NULL}, "Unrecognized option (argument 2)", 1},
+        {{"--show-keys", "--rdio-api-key=SENTINEL_KEY_2", NULL}, "takes its value as the next argument", 0},
+        {{"--show-keys", "-J", "--rdio-api-url=SENTINEL_KEY_3", NULL}, "--rdio-api-url takes its value", 0},
+        {{"--show-keys", "-uSENTINEL_KEY_4", NULL}, "Unrecognized option '-u'", 1},
+        {{"--show-keys", "--api-token", "SENTINEL_KEY_5", "SENTINEL_KEY_6", NULL},
+         "argument 4 is an unexpected file name",
+         0},
+    };
+
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL) {
+        return 1;
+    }
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        int system_id = 0;
+        const int ok = bootstrap_args(cases[i].args, run, &system_id) == 0;
+        const int usage_shown = strstr(run->out, "Usage") != NULL;
+        const size_t out_len = strlen(run->out);
+        if (!ok || run->boot != DSD_BOOTSTRAP_ERROR || run->exit_rc != 1 || strstr(run->err, cases[i].says) == NULL
+            || usage_shown != cases[i].usage || out_len + 1U >= sizeof run->out
+            || strlen(run->err) + 1U >= sizeof run->err /* a full capture may have cut something off */
+            || strstr(run->out, "SENTINEL") != NULL || strstr(run->err, "SENTINEL") != NULL) {
+            DSD_FPRINTF(stderr, "secret case %zu: boot %d exit %d usage %d out %zu bytes\n%s\n", i, run->boot,
+                        run->exit_rc, usage_shown, out_len, run->err);
             rc = 1;
         }
     }
     free(run);
-    (void)dsd_remove_file(ini);
     return rc;
 }
 
-/* dsd_parse_args() of @p args (program name added) with what it printed on stdout in @p out. */
+/* Playback through the bootstrap: files before, between and after the options, and past a getopt `--`, are the
+   suffix the parse keeps (state->cli_argv), in order, every option before them blanked. */
 static int
-parse_capturing_stdout(const char* const* args, int* exit_rc, char* out, size_t out_size) {
-    char storage[ARGS_MAX + 1][256];
+test_bootstrap_keeps_the_playback_files(void) {
+    static const char* const args[] = {"one.amb", "--frontend", "none", "-Nr",   "--api-token", "-r",     "-L",
+                                       "--",      "two.amb",    "-s",   "48000", "--",          "-x.amb", NULL};
+    static const char* const files[] = {"one.amb", "two.amb", "-x.amb"};
+    boot_session session;
+    boot_run* run = (boot_run*)calloc(1, sizeof *run);
+    if (run == NULL || boot_session_open(&session) != 0) {
+        free(run);
+        return 1;
+    }
+    (void)dsd_test_setenv("DSD_NEO_NO_BOOTSTRAP", "1", 1);
+    int rc = 0;
+    const dsd_state* st = session.state;
+    if (bootstrap_args_in(&session, args, run) != 0 || run->boot != DSD_BOOTSTRAP_CONTINUE
+        || session.opts->playfiles != 1 || run->argc_effective != 10 || st->optind != 7 || st->cli_argc_effective != 10
+        || st->cli_argv == NULL || st->cli_argv[10] != NULL) {
+        DSD_FPRINTF(stderr, "playback: boot %d argc %d optind %d\n%s\n", run->boot, run->argc_effective, st->optind,
+                    run->err);
+        rc = 1;
+    }
+    for (int i = 0; rc == 0 && i < 10; i++) {
+        const char* want = i < 7 ? "" : files[i - 7];
+        if (strcmp(st->cli_argv[i], want) != 0) {
+            DSD_FPRINTF(stderr, "playback: kept argument %d is '%s', want '%s'\n", i, st->cli_argv[i], want);
+            rc = 1;
+        }
+    }
+    boot_session_close(&session);
+    free(run);
+    return rc;
+}
+
+/* dsd_parse_args() of @p args (program name added) with what it printed on stdout in @p out and on stderr in @p err.
+   -100 when it could not run or a capture filled its buffer (something may have been cut off). */
+static int
+parse_capturing(const char* const* args, int* exit_rc, char* out, size_t out_size, char* err, size_t err_size) {
+    static char storage[ARGS_MAX + 1][ARG_BYTES];
     char* argv[ARGS_MAX + 2];
     const int argc = build_argv(args, storage, argv);
+    if (argc < 0) {
+        return -100;
+    }
     dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
     dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
     char path[DSD_TEST_PATH_MAX];
     const int fd = dsd_test_mkstemp(path, sizeof path, "runtime_cli_argv_check_out");
-    if (!opts || !state || fd < 0) {
+    dsd_test_capture_stderr cap;
+    const int capturing = fd >= 0 && dsd_test_capture_stderr_begin(&cap, "runtime_cli_argv_check_err") == 0;
+    if (!opts || !state || !capturing) {
         free(opts);
         free(state);
         if (fd >= 0) {
             dsd_close(fd);
             (void)dsd_remove_file(path);
+        }
+        if (capturing) {
+            (void)dsd_test_capture_stderr_end(&cap);
+            (void)dsd_test_capture_stderr_read(&cap, err, err_size);
         }
         return -100;
     }
@@ -339,25 +656,23 @@ parse_capturing_stdout(const char* const* args, int* exit_rc, char* out, size_t 
     const int saved = dsd_dup(DSD_STDOUT_FILENO);
     (void)dsd_dup2(fd, DSD_STDOUT_FILENO);
     dsd_close(fd);
-    dsd_test_quiet_stderr quiet;
-    const int quieted = dsd_test_quiet_stderr_begin(&quiet) == 0;
     int argc_effective = 0;
     *exit_rc = -1;
     const int rc = dsd_parse_args(argc, argv, opts, state, &argc_effective, exit_rc);
-    if (quieted) {
-        (void)dsd_test_quiet_stderr_end(&quiet);
-    }
     (void)fflush(stdout);
     if (saved >= 0) {
         (void)dsd_dup2(saved, DSD_STDOUT_FILENO);
         dsd_close(saved);
     }
+    const int end_rc = dsd_test_capture_stderr_end(&cap);
+    const int err_rc = dsd_test_capture_stderr_read(&cap, err, err_size);
     const int read_rc = read_file_to_buffer(path, out, out_size);
     (void)dsd_remove_file(path);
     freeState(state);
     free(opts);
     free(state);
-    return read_rc == 0 ? rc : -100;
+    const int full = strlen(out) + 1U >= out_size || strlen(err) + 1U >= err_size;
+    return (read_rc == 0 && end_rc == 0 && err_rc == 0 && !full) ? rc : -100;
 }
 
 /* A refused argv runs no one-shot: the DMR channel calculator, which runs before getopt, prints its map for
@@ -374,21 +689,75 @@ test_refusal_runs_no_one_shot(void) {
     dsd_close(fd);
     (void)dsd_test_unsetenv("DSD_NEO_DMR_T3_CALC_CSV");
     int rc = wrote ? 0 : 1;
-    static char out[16384];
+    static char out[65536]; /* the usage text the refusal prints is about 38 kB */
+    static char err[8192];
     int exit_rc = -1;
     const char* const control[] = {"--calc-lcn", csv, NULL};
-    const int control_rc = parse_capturing_stdout(control, &exit_rc, out, sizeof out);
+    const int control_rc = parse_capturing(control, &exit_rc, out, sizeof out, err, sizeof err);
     if (control_rc != DSD_PARSE_ONE_SHOT || exit_rc != 0 || strstr(out, "450000000") == NULL) {
         DSD_FPRINTF(stderr, "control: the calculator did not run (rc %d exit %d)\n%s\n", control_rc, exit_rc, out);
         rc = 1;
     }
     const char* const refused[] = {"--calc-lcn", csv, "-J", NULL};
-    const int refused_rc = parse_capturing_stdout(refused, &exit_rc, out, sizeof out);
-    if (refused_rc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(out, "450000000") != NULL) {
+    const int refused_rc = parse_capturing(refused, &exit_rc, out, sizeof out, err, sizeof err);
+    if (refused_rc != DSD_PARSE_ERROR || exit_rc != 1 || strstr(out, "450000000") != NULL
+        || strstr(err, "Option -J requires an argument") == NULL || strstr(out, "Usage") == NULL) {
         DSD_FPRINTF(stderr, "--calc-lcn CSV -J: rc %d exit %d, the calculator ran\n%s\n", refused_rc, exit_rc, out);
         rc = 1;
     }
     (void)dsd_remove_file(csv);
+    return rc;
+}
+
+/* The check the Android service runs before it takes a receiver (dsd_runtime_check_start_argv()): the lone .ini
+   shortcut in any case, empty words, a NULL argv, and a value-free message. */
+static int
+test_start_argv_check(void) {
+    static const struct {
+        const char* args[ARGS_MAX];
+        int want_refused;
+        const char* want_text;
+    } cases[] = {
+        {{"saved.INI", NULL}, 0, ""},
+        {{"saved.ini", "-h", NULL}, 1, "argument 1 is an unexpected file name"},
+        {{"stray", NULL}, 1, "argument 1 is an unexpected file name"},
+        {{"", NULL}, 1, "argument 1 is an unexpected file name"},
+        {{"--api-token", "", "-i", "rtl", NULL}, 0, ""},
+        {{"-i", "rtl", "--frame-log", "--print-config", NULL},
+         1,
+         "--frame-log needs a value, but an option follows it"},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char storage[ARGS_MAX + 1][ARG_BYTES];
+        char* argv[ARGS_MAX + 2];
+        const int argc = build_argv(cases[i].args, storage, argv);
+        char msg[256];
+        if (argc < 0) {
+            rc = 1;
+            continue;
+        }
+        const int refused = dsd_runtime_check_start_argv(argc, argv, msg, sizeof msg);
+        if (refused != cases[i].want_refused || strstr(msg, cases[i].want_text) == NULL
+            || (!refused && msg[0] != '\0')) {
+            DSD_FPRINTF(stderr, "start case %zu: refused %d \"%s\"\n", i, refused, msg);
+            rc = 1;
+        }
+    }
+    char msg[256];
+    if (dsd_runtime_check_start_argv(0, NULL, msg, sizeof msg) != 1 || strstr(msg, "could not be read") == NULL) {
+        DSD_FPRINTF(stderr, "a NULL argv is not refused: \"%s\"\n", msg);
+        rc = 1;
+    }
+    /* A NULL element inside argc is refused before anything reads it (the bootstrap's pre-scan would). */
+    char prog[] = "dsd-neo";
+    char config[] = "--config";
+    char* holed[] = {prog, config, NULL, NULL};
+    if (dsd_runtime_check_start_argv(3, holed, msg, sizeof msg) != 1 || strstr(msg, "could not be read") == NULL) {
+        DSD_FPRINTF(stderr, "a NULL element is not refused: \"%s\"\n", msg);
+        rc = 1;
+    }
     return rc;
 }
 
@@ -397,9 +766,13 @@ main(void) {
     int rc = 0;
     rc |= test_check_verdicts();
     rc |= test_messages_carry_no_argument_text();
+    rc |= test_missing_value_wording();
     rc |= test_compaction_puts_options_before_files();
     rc |= test_refusal_comes_before_any_side_effect();
+    rc |= test_refusal_output_holds_no_secret();
+    rc |= test_bootstrap_keeps_the_playback_files();
     rc |= test_refusal_runs_no_one_shot();
+    rc |= test_start_argv_check();
     if (rc == 0) {
         printf("RUNTIME_CLI_ARGV_CHECK: OK\n");
     }

@@ -304,8 +304,21 @@ class DecoderService : Service() {
             initialized = true
         }
 
-        // A retirement that landed since IDLE->STARTING ends the start here, before it reopens a receiver or pays for
-        // a bootstrap (#782).
+        // The arguments' structure as the bootstrap checks it first (#1037): a start it refuses (an option where a value
+        // belongs, a stray word) takes no receiver and configures nothing. The reason, which names an option and can
+        // name a key's (--rdio-api-key), goes on the start card only, never into the log.
+        val refusal = arrayOfNulls<String>(1)
+        if (DsdNative.nativeCheckArgv(args, refusal) != DsdNative.STATUS_OK) {
+            val why = refusal[0] ?: "the start's arguments could not be read"
+            failStart(
+                "start refused before configure: its arguments were refused",
+                getString(R.string.error_command_line_refused, why),
+                FAILURE_CONFIGURATION
+            )
+            return
+        }
+        // A retirement that landed since IDLE->STARTING, the check above included, ends the start here, before it
+        // reopens a receiver or pays for a bootstrap (#782).
         if (cancelledBeforeConfigure(attempt)) {
             return
         }
@@ -1059,6 +1072,8 @@ class DecoderService : Service() {
 
     companion object {
         private const val TAG = "dsd-neo"
+        /** The "failureKind" of a start whose arguments were refused for their structure (#1037, run_status.h). */
+        const val FAILURE_CONFIGURATION = "configuration"
         private const val CHANNEL_ID = "dsdneo_decoder"
         private const val NOTIFICATION_ID = 1
         /**

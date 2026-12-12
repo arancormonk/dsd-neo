@@ -12,6 +12,7 @@
 
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,21 @@ extern "C" {
  */
 int dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                           int* out_exit_rc);
+
+/**
+ * @brief The start's argv checked as dsd_runtime_bootstrap() checks it first (issue #1037): a lone `.ini` argument is
+ * the config's path, and the rest must pass dsd_cli_check_argv(). Pure: no config is read, nothing is printed.
+ *
+ * A host that must decide before it opens a receiver (the Android service) calls it with the argv it will hand the
+ * bootstrap.
+ *
+ * @param argc Argument count, the program name included.
+ * @param argv Argument vector.
+ * @param msg [out] The refusal's value-free message, or "" (may be NULL).
+ * @param msg_size Size of @p msg.
+ * @return 0 when the argv's structure is sound, 1 when it is refused (also for argc < 1 or a NULL @p argv).
+ */
+int dsd_runtime_check_start_argv(int argc, char** argv, char* msg, size_t msg_size);
 
 #ifdef __cplusplus
 }

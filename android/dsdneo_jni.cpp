@@ -59,6 +59,7 @@
 #include "dsdneo_jni.h"
 #include "run_status.h"
 #include "session_objects.h"
+#include "start_argv.h"
 #include "teardown_receiver.h"
 
 namespace {
@@ -205,6 +206,23 @@ clear_pending_exception(JNIEnv* env) {
     return true;
 }
 
+/** Erases @p size bytes at @p data when it goes out of scope, however the scope is left. */
+struct WipeOnExit {
+    void* data;
+    size_t size;
+
+    WipeOnExit(void* d, size_t n) : data(d), size(n) {}
+
+    WipeOnExit(const WipeOnExit&) = delete;
+    WipeOnExit& operator=(const WipeOnExit&) = delete;
+
+    ~WipeOnExit() {
+        if (data != nullptr && size > 0U) {
+            DSD_SECURE_ZERO(data, size);
+        }
+    }
+};
+
 /**
  * @brief Converts a Java string to standard UTF-8.
  *
@@ -239,6 +257,8 @@ jstring_to_utf8(JNIEnv* env, jstring value, bool* ok) {
         return failed();
     }
     std::vector<uint16_t> units(static_cast<size_t>(length));
+    /* The units are the argument's text (a key, a token): erased on every way out, an exception's included. */
+    const WipeOnExit units_wipe(units.data(), units.size() * sizeof(uint16_t));
     static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar is a UTF-16 code unit");
     if (length > 0) {
         env->GetStringRegion(value, 0, length, reinterpret_cast<jchar*>(units.data()));
@@ -249,6 +269,7 @@ jstring_to_utf8(JNIEnv* env, jstring value, bool* ok) {
     std::string out(units.size() * 3U + 1U, '\0');
     const size_t used = dsd_utf16_to_utf8(units.data(), units.size(), &out[0], out.size());
     if (used == DSD_UTF16_TO_UTF8_FAILED) {
+        DSD_SECURE_ZERO(&out[0], out.size()); /* what it encoded before it failed */
         return failed();
     }
     out.resize(used);
@@ -347,12 +368,28 @@ free_argv(cli_argv* cli) {
     cli->argc = 0;
 }
 
+/** build_argv()'s conversion, which may throw std::bad_alloc; build_argv() catches it. */
+bool build_argv_converting(JNIEnv* env, jobjectArray args, cli_argv* out);
+
 /**
  * @brief Converts a Java String[] into a CLI-shaped argv with a placeholder argv[0].
+ *
+ * No exception leaves it: a conversion that runs out of memory frees and erases what it built and answers false.
  * @return True on success; release with free_argv().
  */
 bool
 build_argv(JNIEnv* env, jobjectArray args, cli_argv* out) {
+    try {
+        return build_argv_converting(env, args, out);
+    } catch (...) {
+        free_argv(out);
+        *out = cli_argv{};
+        return false;
+    }
+}
+
+bool
+build_argv_converting(JNIEnv* env, jobjectArray args, cli_argv* out) {
     const jsize extra = (args != nullptr) ? env->GetArrayLength(args) : 0;
     const int argc = static_cast<int>(extra) + 1;
 
@@ -564,6 +601,73 @@ Java_io_github_arancormonk_dsdneo_DsdNative_nativeInit(JNIEnv* env, jclass clazz
     g_configured = false;
     g_initialized.store(true);
     return kStatusOk;
+}
+
+/**
+ * The start's arguments checked as the bootstrap checks them first (issue #1037), before the service takes a receiver:
+ * DSD_STATUS_OK when their structure is sound, kStatusError when it is refused, in which case @p message[0] holds the
+ * value-free reason when it could be made. Fails closed: a null array or element, a conversion or an allocation that
+ * fails is a refusal. Nothing is configured, read or printed; the converted copies are erased.
+ */
+JNIEXPORT jint JNICALL
+Java_io_github_arancormonk_dsdneo_DsdNative_nativeCheckArgv(JNIEnv* env, jclass clazz, jobjectArray args,
+                                                            jobjectArray message) {
+    (void)clazz;
+    static const char k_unreadable[] = "the start's arguments could not be read";
+    char msg[256];
+    msg[0] = '\0';
+    const jsize count = args != nullptr ? env->GetArrayLength(args) : 0;
+    /* Each argument's UTF-16 units in a native buffer erased before it is freed; no C++ allocation, so nothing throws
+       across the JNI boundary. */
+    auto* items = static_cast<dsd_android::Utf16Arg*>(
+        calloc(static_cast<size_t>(count > 0 ? count : 1), sizeof(dsd_android::Utf16Arg)));
+    bool readable = args != nullptr && count >= 0 && items != nullptr;
+    for (jsize i = 0; readable && i < count; i++) {
+        auto item = static_cast<jstring>(env->GetObjectArrayElement(args, i));
+        readable = !clear_pending_exception(env) && item != nullptr; /* a null element is unreadable, never "" */
+        const jsize length = readable ? env->GetStringLength(item) : 0;
+        readable = readable && !clear_pending_exception(env) && length >= 0;
+        uint16_t* units =
+            readable ? static_cast<uint16_t*>(calloc(static_cast<size_t>(length) + 1U, sizeof(uint16_t))) : nullptr;
+        if (units != nullptr) {
+            static_assert(sizeof(jchar) == sizeof(uint16_t), "jchar is a UTF-16 code unit");
+            items[i] = dsd_android::Utf16Arg{units, static_cast<size_t>(length), true};
+            if (length > 0) {
+                env->GetStringRegion(item, 0, length, reinterpret_cast<jchar*>(units));
+                readable = !clear_pending_exception(env);
+            }
+        } else {
+            readable = false;
+        }
+        if (item != nullptr) {
+            env->DeleteLocalRef(item);
+        }
+    }
+    int refused = 1;
+    if (readable) {
+        /* Refusing, it always words why: the structural reason, or that the arguments could not be read. */
+        refused = dsd_android::check_start_argv_utf16(items, static_cast<size_t>(count), msg, sizeof msg);
+    } else {
+        DSD_SNPRINTF(msg, sizeof msg, "%s", k_unreadable);
+    }
+    for (jsize i = 0; items != nullptr && i < count; i++) {
+        if (items[i].units != nullptr) {
+            auto* units = const_cast<uint16_t*>(items[i].units);
+            DSD_SECURE_ZERO(units, (items[i].length + 1U) * sizeof(uint16_t));
+            free(units);
+        }
+    }
+    free(items);
+    if (refused && message != nullptr && env->GetArrayLength(message) > 0) {
+        /* The message is printable ASCII (dsd_cli_format_argv_refusal()), so valid modified UTF-8. */
+        jstring text = env->NewStringUTF(msg);
+        if (text != nullptr) {
+            env->SetObjectArrayElement(message, 0, text);
+            env->DeleteLocalRef(text);
+        }
+        (void)clear_pending_exception(env);
+    }
+    return refused ? kStatusError : kStatusOk;
 }
 
 JNIEXPORT jint JNICALL

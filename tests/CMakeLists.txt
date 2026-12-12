@@ -10061,6 +10061,34 @@ add_test(
     COMMAND dsd-neo_test_runtime_cli_argv_check
 )
 
+# The Android service's check of a start's arguments (#1037), free of JNI: the UTF-16 units the JVM holds, converted,
+# with one program name, unreadable ones refused.
+add_executable(
+    dsd-neo_test_android_start_argv
+    android/test_android_start_argv.cpp
+    ${PROJECT_SOURCE_DIR}/android/start_argv.cpp
+)
+target_include_directories(
+    dsd-neo_test_android_start_argv
+    PRIVATE ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/android
+)
+if(NOT APPLE AND (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_link_libraries(
+        dsd-neo_test_android_start_argv
+        PRIVATE
+            "-Wl,--start-group"
+            ${_DSD_RUNTIME_CLI_PARSE_LIBS}
+            "-Wl,--end-group"
+            ${LIBS}
+    )
+else()
+    target_link_libraries(
+        dsd-neo_test_android_start_argv
+        PRIVATE ${_DSD_RUNTIME_CLI_PARSE_LIBS} ${LIBS}
+    )
+endif()
+add_test(NAME ANDROID_START_ARGV COMMAND dsd-neo_test_android_start_argv)
+
 add_executable(dsd-neo_test_core_frame_log core/test_core_frame_log.c)
 target_include_directories(
     dsd-neo_test_core_frame_log

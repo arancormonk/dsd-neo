@@ -32,6 +32,12 @@ object DsdNative {
 
     external fun nativeInit(configDir: String): Int
 
+    /**
+     * The start's [args] checked as the engine's bootstrap checks them first (#1037), before a receiver is taken:
+     * [STATUS_OK] when their structure is sound, else [STATUS_ERROR] with the reason, naming no value, in
+     * `message[0]` when it could be made. Refuses when the arguments cannot be read.
+     */
+    external fun nativeCheckArgv(args: Array<String>, message: Array<String?>): Int
     external fun nativeConfigure(args: Array<String>, sessionId: Long): Int
 
     /**
