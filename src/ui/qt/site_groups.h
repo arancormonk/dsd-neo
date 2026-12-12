@@ -100,7 +100,7 @@ int site_nearest_among(const QVariantList& indices, const std::function<QVariant
                        double lon);
 /*
  * @p row with every piece of RadioReference provenance and geography cleared: rrSid, rrSiteId, avoidSite, siteName,
- * siteLat, siteLon, hasSitePos and place. The one rule for a row whose tuning, files or library file no longer
+ * siteLat, siteLon, hasSitePos, place and rrSiteFreqsHz. The one rule for a row whose tuning, files or library file no longer
  * describe the site it was imported from.
  */
 QVariantMap rr_provenance_cleared(const QVariantMap& row);

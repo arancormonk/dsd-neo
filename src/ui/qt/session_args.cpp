@@ -8,6 +8,7 @@
 #include "app_receiver.h"
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
+#include "freq_mhz.h"
 #include "json_store.h"
 #include "radio_settings.h"
 #include "recording_sessions.h"
@@ -42,7 +43,6 @@
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/cli.h>
-#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/tetra_rate.h>
@@ -917,15 +917,8 @@ session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& pr
 
 quint32
 session_args_freq_hz(const QString& freqMhz) {
-    const QString text = freqMhz.trimmed();
-    bool ok = false;
-    const double mhz = text.toDouble(&ok);
-    if (!ok || !std::isfinite(mhz) || mhz <= 0.0) {
-        return 0U;
-    }
-    /* The start path splices "<text>M" into the rtl spec; use the runtime's own exact rounding and 1..UINT32_MAX range. */
-    const QByteArray spec = text.toLatin1() + 'M';
-    return dsd_parse_freq_hz(spec.constData());
+    /* The start path splices "<text>M" into the rtl spec; freq_mhz_hz() reads it so, shared with the saved systems. */
+    return freq_mhz_hz(freqMhz);
 }
 
 bool
@@ -1745,6 +1738,17 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     return replay || !spec.isEmpty() || chooses_other_input(typed);
 }
 
+/* Whether @p tokens, one field's options, choose the input themselves as typed_input_chosen() reads them, or, for an
+   Airspy @p kind, replace its serial (--airspy-serial, either form). */
+bool
+tokens_choose_receiver(const QString& tokens, const QString& kind) {
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    bool replay = false;
+    const QString spec = last_input_spec(tokens.split(whitespace, Qt::SkipEmptyParts), &replay);
+    return replay || !spec.isEmpty() || chooses_other_input(tokens)
+           || (kind == QLatin1String("airspy") && extra_sets_long_option(tokens, QLatin1String("--airspy-serial")));
+}
+
 /* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves
    (--am-bandwidth-hz, either form; gate r4 K4). */
 bool
@@ -2116,6 +2120,43 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
         return QString();
     }
     return message.isEmpty() ? session_args_error_text(error) : message;
+}
+
+QVariantMap
+session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
+    const struct {
+        const char* field;
+        QString tokens;
+        const char* message;
+    } fields[] = {
+        {"decodeFlag", system.value(QStringLiteral("decodeFlag")).toString(),
+         "This site's decode options choose the receiver. Edit the site to change it."},
+        {"extraArgs", system.value(QStringLiteral("extraArgs")).toString(),
+         "This site's extra options choose the receiver. Edit the site to change it."},
+        {"appExtraArgs", prefs.extraArgs,
+         "The extra options in Settings choose the receiver. Remove them there to change it here."},
+    };
+
+    for (const auto& field : fields) {
+        if (tokens_choose_receiver(field.tokens, kind)) {
+            return {{QStringLiteral("field"), QString::fromLatin1(field.field)},
+                    {QStringLiteral("message"), QString::fromLatin1(field.message)}};
+        }
+    }
+    // An option split across the fields ("-i" ending one, its value starting the next) is read as the start reads it.
+    QVariantMap asSaved = system;
+    asSaved.remove(QStringLiteral("appReceiver"));
+    const QString joined = fields[0].tokens + QLatin1Char(' ') + fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
+    if (typed_input_chosen(asSaved, prefs) || tokens_choose_receiver(joined, kind)) {
+        return {{QStringLiteral("field"), QStringLiteral("extraArgs")},
+                {QStringLiteral("message"), QString::fromLatin1(fields[1].message)}};
+    }
+    return {};
+}
+
+QVariantMap
+SessionArgsBuilder::receiverOptionConflict(const QVariantMap& system, const QString& kind) const {
+    return session_args_receiver_option_conflict(system, kind, session_args_prefs(m_prefs));
 }
 
 QString

@@ -448,6 +448,17 @@ SessionArgsError session_args_preflight_error(const QVariantMap& map, const Sess
  * or a refusal's own sentence where the build gives one (AirspyFrequency).
  */
 QString session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+/**
+ * @brief Why the options typed for saved system @p system would choose another input than the receiver @p kind
+ * ("usb", "rtltcp" or "airspy") a quick receiver edit writes (SavedSystemsModel::updateReceiver()), or an empty map:
+ * {field, message}. As an As saved start reads them (typed_input_chosen()): an -i or --iq-replay, or an input that
+ * opens no receiver (-r, -fU, -fB, -fP), in its decode flag (field "decodeFlag"), its extra options ("extraArgs") or
+ * the app's extra options of @p prefs ("appExtraArgs"), the first field that holds one named; for an Airspy also an
+ * --airspy-serial, which would replace the serial chosen. Options split across the fields count as the extra
+ * options'. Any other option is left alone.
+ */
+QVariantMap session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind,
+                                                  const SessionArgPrefs& prefs);
 /** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
  *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
@@ -577,6 +588,9 @@ class SessionArgsBuilder : public QObject {
      * checks each row it builds through it.
      */
     Q_INVOKABLE QString savedRowError(const QVariantMap& system, const QString& keySourceUid = QString()) const;
+    /** @brief session_args_receiver_option_conflict() with the live prefs: what SavedSystemsModel::updateReceiver()
+     *         holds a row to before it switches the row to receiver @p kind. */
+    QVariantMap receiverOptionConflict(const QVariantMap& system, const QString& kind) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */

@@ -882,6 +882,43 @@ test_update_partial_success() {
     expect_int("partial: one read per system", h.fake.count("getTrsSites:6673"), 1);
 }
 
+/* D8: Update from RadioReference replaces a site's frequencies (rrSiteFreqsHz) with every one its record lists now,
+ * never adding the old ones back: a frequency the site no longer lists is gone after it. A system that does not
+ * answer leaves the row's list as it was. */
+void
+test_update_replaces_site_freqs() {
+    clear_store();
+    Harness h;
+    h.model.loadSystem(6673);
+    settle(h);
+    const QVariantMap plan = h.model.buildImportPlan({0}, {});
+    const QVariantList fresh = plan.value("rrSiteFreqsHz").toList();
+    expect("freqs: the import's site lists frequencies", plan.value("rrSiteId").toInt() == 16863 && fresh.size() >= 2);
+    QVariantList stale = fresh;
+    stale.removeLast();
+    stale.append(qint64{100000}); /* one it no longer lists, one it lists that the row lacks */
+    QVariantMap row = site_row("SARA — Johnson Co Simulcast", 6673, 16863, "Johnson Co Simulcast");
+    row.insert("rrSiteFreqsHz", stale);
+    expect("freqs: a saved site", h.systems.add(row));
+    const QString uid = h.systems.get(0).value("uid").toString();
+    const QVariantList kept = SavedSystemsModel::validSiteFreqsHz(stale);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.failSids = {6673};
+    }
+    expect("freqs: an update RadioReference does not answer", h.service.updateFromRadioReference({uid}));
+    settle(h);
+    expect("freqs: leaves the list", h.systems.get(0).value("rrSiteFreqsHz").toList() == kept);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.failSids.clear();
+    }
+    expect("freqs: an update", h.service.updateFromRadioReference({uid}));
+    settle(h);
+    expect("freqs: the site's list replaces the row's", h.systems.get(0).value("rrSiteFreqsHz").toList() == fresh);
+    expect("freqs: saved", SavedSystemsModel().get(0).value("rrSiteFreqsHz").toList() == fresh);
+}
+
 /* A save that fails while an update writes a system's sites leaves those rows as they were and counts them. */
 void
 test_update_failed_save() {
@@ -1496,6 +1533,7 @@ main(int argc, char** argv) {
     test_update_names_count_only_current_rows();
     test_update_partial_success();
     test_update_failed_save();
+    test_update_replaces_site_freqs();
     test_update_failed_name_save();
     test_cancel_keeps_what_was_saved();
     test_update_while_updating_is_refused();

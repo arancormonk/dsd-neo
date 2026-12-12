@@ -186,14 +186,22 @@ wire_decryption_profiles(QQmlApplicationEngine& engine, DecoderHost* host, Saved
     return decryptionProfiles;
 }
 
-/* The builder reads the saved systems' private keys for a start, and Add sites (issue #962) holds every row it builds
-   to the builder's start check, as saved: the systems model knows nothing of the prefs or profiles it reads. */
+/* The builder reads the saved systems' private keys for a start, and Add sites (issue #962) and the quick receiver edit
+   hold every row they build to the builder's start check, as saved: the systems model knows nothing of the prefs or
+   profiles it reads. */
 static void
 wire_saved_systems(SessionArgsBuilder* sessionArgs, SavedSystemsModel* systems) {
     sessionArgs->setSavedSystems(systems);
     const QPointer<SessionArgsBuilder> guarded(sessionArgs);
     systems->setSavedRowCheck([guarded](const QVariantMap& system) {
         return guarded.isNull() ? QStringLiteral("Its settings could not be checked.") : guarded->savedRowError(system);
+    });
+    // A quick receiver edit is refused where the typed options would choose another input than the one it writes.
+    systems->setReceiverOptionCheck([guarded](const QVariantMap& system, const QString& kind) {
+        return guarded.isNull()
+                   ? QVariantMap{{QStringLiteral("field"), QString()},
+                                 {QStringLiteral("message"), QStringLiteral("Its settings could not be checked.")}}
+                   : guarded->receiverOptionConflict(system, kind);
     });
 }
 
