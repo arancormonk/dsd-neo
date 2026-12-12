@@ -42,14 +42,22 @@ ModalSheet {
     property string siteLabel: ""
     property var siteRow: ({})
     readonly property bool siteMode: siteUid.length > 0
-    // A draft exists from openEditor() until the sheet closes: only then is
-    // there a choice to judge.
+    // A draft exists from openEditor() or openForSite() until the sheet
+    // closes: only then is there a choice to judge, and only one of the kind
+    // it was opened for ("app" or "site") can be saved.
     property bool editing: false
+    property string draftMode: ""
+    // Hidden with the screen it is on (a start that leaves Home, the sheet
+    // under it closing), it closes as well and the draft goes: it never shows
+    // again later over what changed meanwhile, and a site's draft never turns
+    // into one for the app receiver.
     onVisibleChanged: {
-        if (!visible) {
-            editing = false;
-            siteUid = "";
-        }
+        if (visible)
+            return;
+        visible = false;
+        editing = false;
+        draftMode = "";
+        siteUid = "";
     }
 
     readonly property bool rtlKind: kind === "usb" || kind === "rtltcp"
@@ -91,6 +99,7 @@ ModalSheet {
         airspyControls.resetText();
         localMessage = "";
         openedValue = value();
+        draftMode = siteMode ? "site" : "app";
         editing = true;
         open();
         if (opener)
@@ -116,9 +125,12 @@ ModalSheet {
 
     /**
      * Open on saved site @p uid's own receiver (RTL-SDR, RTL-TCP or Airspy);
-     * focus goes back to @p opener when it closes. Another kind starts from
-     * what the row kept of it, else from the app receiver's settings for it,
-     * else empty: the serial only a USB row keeps.
+     * focus goes back to @p opener when it closes. The kind the row is on
+     * starts from the row as it is (an Airspy with no settings is any Airspy
+     * with its defaults). Another kind starts from what the row kept of it,
+     * else from the app receiver's settings for it, else empty: the serial
+     * only a USB row keeps, and the editor's unchosen RTL-TCP prefill
+     * (ReceiverText.isRtlTcpPlaceholder()) only when nothing else is kept.
      */
     function openForSite(uid, opener) {
         var row = savedSystems.getByUid(uid);
@@ -126,15 +138,17 @@ ModalSheet {
             return;
         var stored = prefs.appReceiver || {};
         var usb = row.sourceType === "usb";
-        var ownHost = String(row.host || "").trim().length > 0;
-        var ownAirspy = Object.keys(row.airspy || {}).length > 0;
+        var rowHost = String(row.host || "").trim();
+        var ownHost = row.sourceType === "rtltcp" || (rowHost.length > 0 && !ReceiverText.isRtlTcpPlaceholder(rowHost, row.port));
+        var rowEndpoint = ownHost || String(stored.host || "").trim().length === 0;
+        var ownAirspy = row.sourceType === "airspy" || Object.keys(row.airspy || {}).length > 0;
         siteUid = uid;
         siteLabel = savedSystems.siteLabel(uid);
         siteRow = row;
         openedDamaged = false;
         begin({kind: row.sourceType, rtlSerial: usb ? row.rtlSerial || "" : row.rtlSerial || stored.rtlSerial || "",
-               host: ownHost ? row.host : stored.host || "", port: ownHost ? row.port : stored.port,
-               airspy: ownAirspy ? row.airspy : stored.airspy || {}}, opener);
+               host: rowEndpoint ? row.host || "" : stored.host, port: rowEndpoint ? row.port : stored.port,
+               airspy: ownAirspy ? row.airspy || {} : stored.airspy || {}}, opener);
     }
     function closeEditor() {
         visible = false;
@@ -161,6 +175,9 @@ ModalSheet {
     }
     function save() {
         if (!Navigation.allows(saveButton))
+            return;
+        // Only the draft the sheet was opened on, for what it was opened for.
+        if (!editing || draftMode !== (siteMode ? "site" : "app"))
             return;
         if (validation.length) {
             // The field in error, else the line the store's own reason shows on.

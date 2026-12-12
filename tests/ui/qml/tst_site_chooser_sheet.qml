@@ -4,6 +4,7 @@ import QtTest
 import DsdNeo 1.0
 import "../../../src/ui/qt/qml" as Ui
 import "../../../src/ui/qt/qml/Util.js" as Util
+import "../../../src/ui/qt/qml/ReceiverText.js" as ReceiverText
 Item {
     id: root
     width: 420; height: 900
@@ -395,6 +396,83 @@ Item {
             pickKind(receiver, "rtltcp")
             receiver.closeEditor()
             compare(savedSystems.get(savedSystems.rowForUid(uid)).sourceType, "usb")
+        }
+        // The app receiver's stored fields, as the round trip leaves them, cleared.
+        function clearStoredReceiver() {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined)
+        }
+        // An Airspy site with no settings of its own is any Airspy with its defaults: opened and saved unchanged, it
+        // stays so, whatever Airspy settings the app receiver kept from an earlier choice.
+        function test_receiver_keeps_an_empty_airspy() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "0123456789ABCDEF", bias_tee: true}}))
+            verify(prefs.setAppReceiver({kind: ""}))
+            try {
+                savedSystems.update(0, {sourceType: "airspy", airspy: {}})
+                sheet.openFor(0)
+                findChild(sheet, "siteReceiver0").clicked()
+                var receiver = receiverSheet()
+                verify(receiver.visible && receiver.siteMode)
+                compare(JSON.stringify(receiver.airspyDraft), "{}", "the site's own settings: none")
+                findChild(receiver, "appReceiverSave").clicked()
+                verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+                var row = savedSystems.get(0)
+                compare(row.sourceType, "airspy")
+                compare(JSON.stringify(row.airspy), "{}", "no serial or bias tee taken from the app receiver")
+            } finally {
+                clearStoredReceiver()
+            }
+        }
+        // The editor once stored its unchosen RTL-TCP prefill on every new system: a USB site holding exactly it
+        // offers the app receiver's server instead, and the prefill only when none is kept. A server of its own
+        // is the site's.
+        function test_receiver_skips_the_editor_prefill() {
+            var prefill = ReceiverText.rtlTcpPlaceholderHost
+            savedSystems.update(0, {host: prefill, port: ReceiverText.rtlTcpPlaceholderPort})
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            compare(findChild(receiver, "appReceiverHost").text, prefill, "nothing else kept: the row's")
+            receiver.closeEditor()
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "192.0.2.30", port: 1235}))
+            verify(prefs.setAppReceiver({kind: ""}))
+            try {
+                findChild(sheet, "siteReceiver0").clicked()
+                pickKind(receiver, "rtltcp")
+                compare(findChild(receiver, "appReceiverHost").text, "192.0.2.30", "the app receiver's server")
+                compare(findChild(receiver, "appReceiverPort").text, "1235")
+                receiver.closeEditor()
+                savedSystems.update(0, {host: prefill, port: 1240})
+                findChild(sheet, "siteReceiver0").clicked()
+                pickKind(receiver, "rtltcp")
+                compare(findChild(receiver, "appReceiverHost").text, prefill, "a server of its own")
+                compare(findChild(receiver, "appReceiverPort").text, "1240")
+                receiver.closeEditor()
+            } finally {
+                clearStoredReceiver()
+            }
+        }
+        // Hidden with the sheet under it (a start that leaves the screen), the site's receiver sheet closes with
+        // its draft: shown again, it is not there, and nothing it held can be saved, least of all as the app
+        // receiver.
+        function test_receiver_sheet_closes_with_its_screen() {
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode)
+            pickKind(receiver, "airspy")
+            sheet.visible = false
+            verify(!receiver.visible)
+            sheet.visible = true
+            verify(!receiver.visible, "it does not come back with the sheet")
+            receiver.save()
+            compare(prefs.appReceiver.kind, "", "no app receiver saved")
+            compare(savedSystems.get(0).sourceType, "usb", "the site as it was")
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode, "it opens again on the site")
+            compare(receiver.kind, "usb")
+            receiver.closeEditor()
         }
         // Each refusal shows in the sheet, which stays open, and the row is as it was.
         function test_receiver_refusals() {

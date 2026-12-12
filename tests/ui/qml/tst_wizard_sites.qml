@@ -632,6 +632,40 @@ Item {
             compare(title.text, "Add system");
         }
 
+        // A new system keeps a server and port only for a source that uses
+        // them, as the dongle serial only for USB: not the RTL-TCP prefill a
+        // USB system never showed. An edit keeps what its row had, for a
+        // switch back.
+        function test_new_system_keeps_no_unused_endpoint() {
+            var wizard = loader.item;
+            compare(wizard.sourceType, "usb");
+            wizard.nameText = "Dongle";
+            wizard.commit();
+            compare(savedSystems.count, 1);
+            compare(savedSystems.get(0).host, "", "no server on a USB system");
+            compare(savedSystems.get(0).port, 0, "no port either");
+            wizard.openForAdd(true);
+            compare(wizard.sourceType, "rtltcp");
+            wizard.hostText = "192.0.2.10";
+            wizard.nameText = "Server";
+            wizard.commit();
+            compare(savedSystems.get(1).host, "192.0.2.10");
+            compare(savedSystems.get(1).port, 1234);
+            wizard.openForAdd(false);
+            wizard.sourceType = "udp";
+            wizard.portText = "7355";
+            wizard.nameText = "Audio";
+            wizard.commit();
+            compare(savedSystems.get(2).host, "", "UDP audio listens on a port alone");
+            compare(savedSystems.get(2).port, 7355);
+            verify(savedSystems.update(0, {host: "192.0.2.20", port: 1240}));
+            wizard.openForEdit(0);
+            wizard.nameText = "Dongle 2";
+            wizard.commit();
+            compare(savedSystems.get(0).host, "192.0.2.20", "an edit keeps the server kept for a switch back");
+            compare(savedSystems.get(0).port, 1240);
+        }
+
         // An edit opened before Update from RadioReference renamed the site
         // (and the generated name with it) saves without touching the name:
         // the refreshed name stays, not the one the editor opened with. A
