@@ -876,6 +876,10 @@ typedef struct {
     // YSF call that has not ended on a decoded terminator. Set by each render from the call; 0 for a row never
     // rendered. Bookkeeping as stream_blocked is.
     uint8_t fallback_blocked;
+    // 1 when the row's call has its source checked as the literal 0 (dsd_call_snapshot::source_zero_checked, issue
+    // #1036): the source 0 is that call's own, so a merged reacquisition never fills another source into the row. Set
+    // by each render from the call; 0 for a row never rendered. Bookkeeping as stream_blocked is.
+    uint8_t source_zero_checked;
     // Who held the tuner when this row's call was first rendered; frozen with channel_label, so a
     // call a later release or resume ends keeps the identity it began with. operator_tuned: the
     // operator held the receiver (a paused scan, a tuner release, a manual tune). scan_member: a scan was running,

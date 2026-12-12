@@ -352,6 +352,22 @@ dsd_source_policy_lookup(const dsd_state* state, uint32_t id, dsd_source_policy_
     return 1;
 }
 
+int
+dsd_source_policy_lookup_exact_zero(const dsd_state* state, dsd_source_policy_match* out) {
+    dsd_source_policy_match m;
+    if (!dsd_source_policy_lookup(state, 0U, &m) || m.entry.kind == DSD_TG_POLICY_ROW_PATTERN || m.entry.id_start != 0U
+        || m.entry.id_end != 0U) {
+        if (out) {
+            DSD_MEMSET(out, 0, sizeof(*out));
+        }
+        return 0;
+    }
+    if (out) {
+        *out = m;
+    }
+    return 1;
+}
+
 /* Clear an optional output string. */
 static void
 label_out_clear(char* out, size_t out_sz) {

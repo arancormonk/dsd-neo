@@ -16,6 +16,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include "test_support.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,6 +69,33 @@ dsd_test_install_radio_policy(dsd_state* state, uint32_t id, const char* mode, i
         id, mode, (uint8_t)(audio != 0), (uint8_t)(record != 0), (uint8_t)(stream != 0), "",
     };
     return dsd_test_install_radio_rows(state, &row, 1);
+}
+
+/* Install the radio list file whose text is @p csv, read by the CSV loader as an import of that file is (its header,
+ * ranges, patterns, and `0-0` or `00` read as the exact row `0`). 0 installed, -1 on failure. */
+static inline int
+dsd_test_install_radio_csv(dsd_state* state, const char* csv) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "radio_list");
+    if (fd < 0) {
+        return -1;
+    }
+    FILE* f = dsd_test_fdopen(fd, "wb");
+    if (!f) {
+        (void)remove(path);
+        return -1;
+    }
+    const int wrote = fputs(csv, f) >= 0;
+    const int closed = fclose(f) == 0;
+    dsd_source_alias_store* store = NULL;
+    const int loaded = wrote && closed && dsd_source_alias_load(path, &store) == 0 && store != NULL;
+    (void)remove(path);
+    if (!loaded) {
+        dsd_source_alias_store_free(store);
+        return -1;
+    }
+    dsd_source_alias_install(state, store);
+    return 0;
 }
 
 #ifdef __cplusplus

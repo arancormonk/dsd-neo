@@ -162,6 +162,13 @@ typedef struct {
      */
     uint8_t identity_unread;
     /**
+     * Non-zero when the message names a source field that holds the literal value 0 and passed its check, so a source
+     * list's exact `0` row may restrict the call (issue #1036). Set only by a conventional P25 Phase 1 publication of a
+     * hard-decoded standard voice user (LCO $00 with S=0 or $03, explicit MFID $00, a nonzero target); with
+     * @ref ota_source_id 0 only. 0 says nothing: a source of 0 stays unknown (dsd_call_snapshot::source_zero_checked).
+     */
+    uint8_t source_zero_checked;
+    /**
      * dsd_analog_mode (<dsd-neo/core/analog_mode.h>) of an analog (DSD_SYNC_ANALOG) call; 0 (unknown) otherwise.
      * Taken by the observation that begins an epoch; a later observation never changes it.
      */
@@ -380,6 +387,16 @@ typedef struct {
      */
     uint8_t identity_unread;
     /**
+     * 1 when a checked message of this call named its source field as the literal 0 while ota_source_id is 0
+     * (dsd_call_observation::source_zero_checked, issue #1036): the policy judges the call by the source list's exact
+     * `0` row (dsd_tg_policy_apply_checked_zero_source()), as it judges a known radio by its row. Sticky for the epoch,
+     * as a known source is: kept through the end, and carried into a reacquired epoch with the identity. In the
+     * identity comparison it counts as a source, so an observation naming a nonzero source opens a new epoch, and an
+     * observation carrying it opens one on a call with a nonzero source. Display, aliases, history labels and position
+     * attribution still treat source 0 as no radio.
+     */
+    uint8_t source_zero_checked;
+    /**
      * 1 when the call ended on a terminator its own protocol's decoder verified, of a call kind that does not
      * contradict its own (dsd_call_state_end_own_terminator()), 0 for any other end, another protocol's terminator or
      * another call's on the slot included, a restored context's teardown (dsd_call_context_restore_snapshot()), and
@@ -500,6 +517,13 @@ dsd_call_snapshot_transmission(const dsd_call_snapshot* call) {
         return 0U;
     }
     return call->transmission_epoch != 0U ? call->transmission_epoch : call->epoch;
+}
+
+/** Whether @p call's source is 0 checked as the literal 0 (dsd_call_snapshot::source_zero_checked, issue #1036), so the
+ * radio list's exact `0` row judges it; 0 for NULL. */
+static inline int
+dsd_call_snapshot_source_zero_checked(const dsd_call_snapshot* call) {
+    return call != NULL && call->source_zero_checked != 0U && call->ota_source_id == 0U;
 }
 
 typedef struct {
