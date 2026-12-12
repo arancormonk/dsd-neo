@@ -198,14 +198,14 @@ user_config_trim_ascii_whitespace(char* text) {
         return text;
     }
     const char* first = text;
-    while (*first && isspace((unsigned char)*first)) {
+    while (*first && dsd_ascii_isspace((unsigned char)*first)) {
         first++;
     }
     if (first != text) {
         DSD_MEMMOVE(text, first, strlen(first) + 1U);
     }
     size_t text_len = strlen(text);
-    while (text_len > 0U && isspace((unsigned char)text[text_len - 1U])) {
+    while (text_len > 0U && dsd_ascii_isspace((unsigned char)text[text_len - 1U])) {
         text[--text_len] = '\0';
     }
     return text;
@@ -1027,7 +1027,7 @@ config_render_with_profiles(FILE* tmp, const dsdneoUserConfig* cfg, const char* 
     const int holds = config_rendered_holds_profile_header(tmp);
     if (holds > 0) {
         LOG_WARN("WARNING: Config not saved to %s: a setting holds a line break that would read as a [profile] "
-                 "section; the file is left as it was.\n",
+                 "section or a section header the save keeps; the file is left as it was.\n",
                  shown_path);
         return -1;
     }

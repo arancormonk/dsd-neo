@@ -151,25 +151,69 @@ apply_integer_setting(const char* value, int base_default, user_cfg_parse_mode_t
     return 0;
 }
 
+int
+user_config_parse_section_header(const char* line, char* out, size_t out_size, int fold) {
+    if (line == nullptr || line[0] != '[') {
+        return 0;
+    }
+    const char* end = strchr(line, ']');
+    if (end == nullptr) {
+        return -1;
+    }
+    const char* first = line + 1;
+    while (first < end && dsd_ascii_isspace((unsigned char)*first)) {
+        first++;
+    }
+    const char* last = end;
+    while (last > first && dsd_ascii_isspace((unsigned char)last[-1])) {
+        last--;
+    }
+    const size_t len = (size_t)(last - first);
+    size_t limit = USER_CONFIG_SECTION_BYTES;
+    if (out != nullptr && out_size < limit) {
+        limit = out_size;
+    }
+    if (len >= limit) {
+        if (out != nullptr && out_size > 0U) {
+            out[0] = '\0'; /* the section before it ends here */
+        }
+        return -2;
+    }
+    if (out != nullptr) {
+        DSD_MEMCPY(out, first, len);
+        out[len] = '\0';
+        if (fold) {
+            user_config_lowercase_ascii(out);
+        }
+    }
+    return 1;
+}
+
+/* @p line's section into @p out_section, lowercased; a name too long (-2) leaves @p out_section empty. */
 static int
-parse_section_header_line(char* line, char* out_section, size_t out_section_size) {
+parse_section_header_line(const char* line, char* out_section, size_t out_section_size) {
     if (!line || !out_section || out_section_size == 0) {
         return 0;
     }
-    if (line[0] != '[') {
-        return 0;
+    return user_config_parse_section_header(line, out_section, out_section_size, 1);
+}
+
+static thread_local int t_section_warnings = 1;
+
+int
+user_config_set_section_warnings(int on) {
+    const int was = t_section_warnings;
+    t_section_warnings = on ? 1 : 0;
+    return was;
+}
+
+static void
+warn_section_too_long(void) {
+    if (!t_section_warnings) {
+        return;
     }
-    char* end = strchr(line, ']');
-    if (!end) {
-        return -1;
-    }
-    *end = '\0';
-    size_t section_len = strnlen(line + 1, out_section_size - 1U);
-    DSD_MEMCPY(out_section, line + 1, section_len);
-    out_section[section_len] = '\0';
-    user_config_trim_ascii_whitespace(out_section);
-    user_config_lowercase_ascii(out_section);
-    return 1;
+    LOG_WARN("Config: ignored a section whose name is longer than %d bytes, with its lines\n",
+             (int)USER_CONFIG_SECTION_BYTES - 1);
 }
 
 static int
@@ -1504,7 +1548,11 @@ user_config_line_section_kind(char* line) {
         return -1;
     }
     char section[USER_CONFIG_SECTION_BYTES];
-    if (parse_section_header_line(line, section, sizeof section) <= 0) {
+    const int parsed = parse_section_header_line(line, section, sizeof section);
+    if (parsed == -2) {
+        return 1; /* a section no reader takes: kept as it is, as a profile is */
+    }
+    if (parsed <= 0) {
         return -1;
     }
     return strncmp(section, "profile.", 8) == 0 ? 1 : 0;
@@ -1520,6 +1568,28 @@ top_level_version_refused(const char* key_lc, const char* val) {
     return user_config_parse_int_value(val, &version) != 0 || version != 1;
 }
 
+/* The base pass's reading of @p line as a section line: a header ends the section before it, one whose name is too long
+   ignores the lines after it (*@p section_ignored). Nonzero when the line is consumed: a header, or a line under an
+   ignored one. */
+static int
+base_section_line(dsdneoUserConfig* cfg, const char* line, char* current_section, size_t current_section_size,
+                  int* section_ignored) {
+    const int section_result = parse_section_header_line(line, current_section, current_section_size);
+    if (section_result > 0) {
+        *section_ignored = 0;
+        input_scope_end(cfg);
+        note_section_present(cfg, current_section);
+        return 1;
+    }
+    if (section_result == -2) {
+        *section_ignored = 1; /* its lines belong to no section, never to the one before it */
+        input_scope_end(cfg);
+        warn_section_too_long();
+        return 1;
+    }
+    return *section_ignored;
+}
+
 /* Internal loader that does NOT reset the config struct.
  * Used for accumulating values from multiple files (includes). */
 static int
@@ -1531,8 +1601,9 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
     const input_scope_guard scope_guard;
 
     char line[8192];
-    char current_section[64];
+    char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
+    int section_ignored = 0; /* under a header whose name is too long */
 
     int invalid = 0;
     int got = 0;
@@ -1548,10 +1619,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
             continue;
         }
 
-        int section_result = parse_section_header_line(line, current_section, sizeof current_section);
-        if (section_result > 0) {
-            input_scope_end(cfg);
-            note_section_present(cfg, current_section);
+        if (base_section_line(cfg, line, current_section, sizeof current_section, &section_ignored)) {
             continue;
         }
 
@@ -1965,8 +2033,12 @@ build_target_profile_name(const char* profile_name, char* target_profile, size_t
     if (!profile_name || profile_name[0] == '\0') {
         return 0;
     }
+    /* A name that does not fit a section name whole selects nothing, never a section its first bytes name. */
+    const size_t prefixed = strlen("profile.") + strlen(profile_name);
+    if (prefixed >= target_profile_size || prefixed >= USER_CONFIG_SECTION_BYTES) {
+        return 0;
+    }
     DSD_SNPRINTF(target_profile, target_profile_size, "profile.%s", profile_name);
-    target_profile[target_profile_size - 1] = '\0';
     user_config_lowercase_ascii(target_profile);
     return 1;
 }
@@ -2027,6 +2099,27 @@ profile_missing(const char* profile_name, int profile_found) {
     return profile_name && *profile_name && !profile_found;
 }
 
+/* The profile pass's reading of @p line as a section line (see base_section_line(); the base pass warned). */
+static int
+profile_section_line(const char* line, char* current_section, size_t current_section_size, const char* target_profile,
+                     int* section_ignored, int* in_target_profile, int* profile_found) {
+    const int section_result = parse_section_header_line(line, current_section, current_section_size);
+    if (section_result == -2) {
+        *section_ignored = 1; /* its lines are no profile's */
+        *in_target_profile = 0;
+        return 1;
+    }
+    if (section_result < 0) {
+        return 1;
+    }
+    if (section_result > 0) {
+        *section_ignored = 0;
+        update_profile_section_state(current_section, target_profile, in_target_profile, profile_found);
+        return 1;
+    }
+    return *section_ignored;
+}
+
 static int
 load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig* cfg) {
     if (!fp || !cfg) {
@@ -2039,8 +2132,9 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
     const input_scope_guard scope_guard; /* the profile's input.* keys, one section */
 
     char line[8192];
-    char current_section[64];
+    char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
+    int section_ignored = 0; /* under a header whose name is too long */
     char target_profile[64];
     (void)build_target_profile_name(profile_name, target_profile, sizeof target_profile);
 
@@ -2062,12 +2156,8 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
             continue;
         }
 
-        int section_result = parse_section_header_line(line, current_section, sizeof current_section);
-        if (section_result < 0) {
-            continue;
-        }
-        if (section_result > 0) {
-            update_profile_section_state(current_section, target_profile, &in_target_profile, &profile_found);
+        if (profile_section_line(line, current_section, sizeof current_section, target_profile, &section_ignored,
+                                 &in_target_profile, &profile_found)) {
             continue;
         }
 
@@ -2165,11 +2255,13 @@ extract_profile_section_name(char* line, const char** out_profile_name) {
     if (!end) {
         return 0;
     }
+    /* Read as the loader reads a header (user_config_parse_section_header()): trimmed, and none when its name is too
+       long, so a listed name is one that loads. The name keeps its case. */
+    if (user_config_parse_section_header(line, nullptr, 0U, 0) != 1) {
+        return 0;
+    }
     *end = '\0';
-    /* Bounded and trimmed as the loader reads a header (parse_section_header_line(): at most 63 bytes, then trimmed),
-       so a listed name is one that loads. */
     char* section = line + 1;
-    section[strnlen(section, USER_CONFIG_SECTION_BYTES - 1U)] = '\0';
     user_config_trim_ascii_whitespace(section);
     char prefix[9];
     DSD_SNPRINTF(prefix, sizeof prefix, "%.8s", section);

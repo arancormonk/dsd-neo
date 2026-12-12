@@ -40,6 +40,32 @@ int user_config_read_line(FILE* stream, char* line, size_t line_size, int* inval
 /* The bytes of the buffer each INI reader reads a line into (user_config_read_line()), NUL included. */
 enum { USER_CONFIG_LINE_BYTES = 8192 };
 
+/** A section name's buffer: a name longer than 63 bytes (trimmed) names no section (issue #1042). */
+enum { USER_CONFIG_SECTION_BYTES = 64 };
+
+/**
+ * @brief The section a header line names, as every reader takes it (loader, profile list, validator, save).
+ *
+ * @p line starts with '[' (leading white space already trimmed); the text up to the first ']' is the name, trimmed of
+ * ASCII white space. A name longer than USER_CONFIG_SECTION_BYTES - 1 bytes is refused whole, never cut: the section is
+ * ignored, its lines included.
+ *
+ * @param out [out] The trimmed name, lowercased in ASCII when @p fold; "" for a name too long; untouched for no
+ *            header or a malformed one (may be NULL with @p out_size 0).
+ * @return 1 for a section, 0 for no header line, -1 for a '[' without ']', -2 for a name that is too long.
+ *         user_config_line_section_kind() calls a too-long one kept (1), as a profile is: the save keeps it, and
+ *         refuses a rendered setting that would write one.
+ */
+int user_config_parse_section_header(const char* line, char* out, size_t out_size, int fold);
+
+/**
+ * @brief Whether this thread's loads warn about a section whose name is too long (on by default).
+ *
+ * The validator composes the config once and again per profile; it reports such a section once, as a diagnostic,
+ * and turns the loader's own warning off for its passes. Returns the previous setting.
+ */
+int user_config_set_section_warnings(int on);
+
 /* What the loader makes of @p line, one valid line as user_config_read_line() gives it (modified in place): 1 the
    header of a `[profile.NAME]` section, 0 the header of another section, -1 no header (a blank or comment line, a key,
    or a `[` without `]`, which leaves the section as it was). Shared with the config save (issue #1042). */

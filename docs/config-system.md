@@ -36,7 +36,15 @@ loading is opt-in, CLI arguments override loaded values, and documented
 
 We use a minimal INI-style format:
 
-- Sections: `[section-name]`
+- Sections: `[section-name]`. The name is the text inside the brackets, with
+  ASCII white space around it trimmed (spaces, tabs, and the other C white
+  space characters; `[ profile.night ]` is `profile.night`). A name longer
+  than 63 bytes after that trim is no section: it is ignored with a warning, and
+  so are its lines, which never join the section before it. `--validate-config`
+  reports it; a save keeps it as it is. Section and key names, and keyword
+  values (`true`, `rtl`, `dirwatch`), match without regard to the case of the
+  ASCII letters A-Z, whatever the system's locale; any other byte, in a profile
+  name too, must match exactly (`[profile.Café]` is not `--profile CAFÉ`).
 - Key-value pairs: `key = value`
 - Comments: lines starting with `#` or `;`, plus quote-aware inline comments
   introduced by either character.

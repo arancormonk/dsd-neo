@@ -474,21 +474,28 @@ is_known_config_section(const char* section) {
     return 0;
 }
 
-static void
-handle_section_header(char* p, int line_num, char* current_section, size_t current_section_size,
+/* The section @p p names, read as the loader reads it (user_config_parse_section_header()). Returns 1 when the lines
+   after it belong to no section: its name is too long, so the loader ignores them. */
+static int
+handle_section_header(const char* p, int line_num, char* current_section, size_t current_section_size,
                       int* is_profile_section, dsdcfg_diagnostics_t* diags) {
     if (!p || !current_section || current_section_size == 0 || !is_profile_section || !diags) {
-        return;
+        return 0;
     }
 
-    char* end = strchr(p, ']');
-    if (!end) {
+    const int parsed = user_config_parse_section_header(p, current_section, current_section_size, 1);
+    if (parsed == -1) {
         dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", "Malformed section header");
-        return;
+        return -1; /* no header: the section before it goes on, an ignored one included, as the loader reads it */
     }
-    *end = '\0';
-    DSD_SNPRINTF(current_section, current_section_size, "%s", p + 1);
-    user_config_lowercase_ascii(current_section);
+    if (parsed == -2) {
+        char msg[128];
+        DSD_SNPRINTF(msg, sizeof msg, "Section name longer than %d bytes; the section and its lines are ignored",
+                     (int)USER_CONFIG_SECTION_BYTES - 1);
+        dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, "", "", msg);
+        *is_profile_section = 0;
+        return 1;
+    }
 
     *is_profile_section = (strncmp(current_section, "profile.", 8) == 0);
     if (!(*is_profile_section) && !is_known_config_section(current_section)) {
@@ -496,6 +503,7 @@ handle_section_header(char* p, int line_num, char* current_section, size_t curre
         DSD_SNPRINTF(msg, sizeof msg, "Unknown section [%s]", current_section);
         dsdcfg_diags_add(diags, DSDCFG_DIAG_WARNING, line_num, current_section, "", msg);
     }
+    return 0;
 }
 
 static void
@@ -1335,6 +1343,15 @@ validate_composed_config_path(const char* path, dsdcfg_diagnostics_t* diags) {
         return;
     }
 
+    /* The syntax pass reported each too-long section once; these composition loads say nothing of them again. */
+    const int warned = user_config_set_section_warnings(0);
+
+    struct restore_warnings {
+        int on;
+
+        ~restore_warnings() { (void)user_config_set_section_warnings(on); }
+    } const restore{warned};
+
     dsdneoUserConfig cfg;
     int load_rc = dsd_user_config_load_profile(path, NULL, &cfg);
     if (load_rc != 0) {
@@ -1441,8 +1458,9 @@ struct config_validation_scan_t {
     int depth;
     const char** include_stack;
     int include_stack_size;
-    char current_section[64];
+    char current_section[USER_CONFIG_SECTION_BYTES];
     int is_profile_section;
+    int section_ignored; /* under a header whose name is too long: its lines are no section's */
     int scan_includes;
 };
 
@@ -1483,8 +1501,11 @@ validate_config_stream_line(char* line, int line_num, config_validation_scan_t* 
 
     if (p[0] == '[') {
         int first_diag = diags->count;
-        handle_section_header(p, line_num, scan->current_section, sizeof scan->current_section,
-                              &scan->is_profile_section, diags);
+        const int ignored = handle_section_header(p, line_num, scan->current_section, sizeof scan->current_section,
+                                                  &scan->is_profile_section, diags);
+        if (ignored >= 0) {
+            scan->section_ignored = ignored;
+        }
         set_scan_diagnostic_sources(scan, diags, first_diag);
         return;
     }
@@ -1496,7 +1517,11 @@ validate_config_stream_line(char* line, int line_num, config_validation_scan_t* 
     }
 
     int first_diag = diags->count;
-    validate_config_line(p, line_num, scan->current_section, scan->is_profile_section, diags);
+    /* Under a section the loader ignores, a key is no section's. (An include there is read by neither: includes are
+       read only before the first section header.) */
+    if (!scan->section_ignored) {
+        validate_config_line(p, line_num, scan->current_section, scan->is_profile_section, diags);
+    }
     set_scan_diagnostic_sources(scan, diags, first_diag);
     if (include_parse_rc <= 0) {
         return;
