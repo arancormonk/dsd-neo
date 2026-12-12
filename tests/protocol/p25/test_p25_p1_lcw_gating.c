@@ -17,16 +17,19 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/core/talkgroup_policy.h>
 #include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/decode_clock.h>
+#include <dsd-neo/runtime/trunk_scan_hooks.h>
 #include <dsd-neo/runtime/trunk_tuning_hooks.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../../test_support/radio_policy_test.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_fwd.h"
@@ -1274,6 +1277,82 @@ test_source_extension_fork_carries_crypto(void) {
     return rc;
 }
 
+/* The conventional activity reports the trunk scan's hold reads (dsd_trunk_scan_hook_p25_conventional_activity()), each
+ * judged as the engine judges it: the call's policy decision, restricted by the exact `0` row when the report carries
+ * the checked-zero mark. */
+typedef struct {
+    int count;
+    uint32_t source;
+    int marked;
+    int tune_allowed;
+} zero_activity_report;
+
+static zero_activity_report g_zero_reports[4];
+static int g_zero_report_count;
+
+static void
+observe_zero_activity(const dsd_opts* opts, const dsd_state* state, int protocol, int slot, uint32_t target,
+                      uint32_t source, int is_private, int encrypted, int data_call, int source_zero_checked) {
+    (void)protocol;
+    (void)slot;
+    dsd_tg_policy_decision decision;
+    const int rc =
+        is_private ? dsd_tg_policy_evaluate_private_call(opts, state, source, target, encrypted, data_call, &decision)
+                   : dsd_tg_policy_evaluate_group_call(opts, state, target, source, encrypted, data_call, &decision);
+    if (rc == 0 && source_zero_checked && source == 0U) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, &decision);
+    }
+    if (g_zero_report_count < (int)(sizeof g_zero_reports / sizeof g_zero_reports[0])) {
+        zero_activity_report* r = &g_zero_reports[g_zero_report_count];
+        r->source = source;
+        r->marked = source_zero_checked != 0;
+        r->tune_allowed = rc == 0 && decision.tune_allowed;
+    }
+    g_zero_report_count++;
+}
+
+/* Issue #1036: the trunk scan's conventional hold sees the mark on the very report the first eligible link control
+ * makes, so a call under an exact `0,B` row never earns a hold; the same link control decoded only by a soft-erasure
+ * retry, or with S=1, reports an unknown source, which the row does not touch. Through the real LCW dispatch. */
+static int
+test_checked_zero_source_scan_report(void) {
+    static const struct {
+        const char* tag;
+        uint8_t format;
+        uint32_t target;
+        int s_bit, soft, marked;
+    } cases[] = {
+        {"$00 hard", 0x00, ZERO_TG, 0, 0, 1},
+        {"$03 hard", 0x03, ZERO_UNIT, 0, 0, 1},
+        {"$00 soft RS", 0x00, ZERO_TG, 0, 1, 0},
+        {"$00 S=1", 0x00, ZERO_TG, 1, 0, 0},
+    };
+
+    int rc = 0;
+    dsd_trunk_scan_hooks_set(&(dsd_trunk_scan_hooks){.p25_conventional_activity = observe_zero_activity});
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        zero_fixture f = zero_fixture_open(0);
+        f.opts->trunk_tune_group_calls = f.opts->trunk_tune_private_calls = 1;
+        rc |= expect_eq_int("scan report: zero row list",
+                            dsd_test_install_radio_csv(f.st, "id,name,mode\n0,Zero,B\n42,Control,B\n"), 0);
+        g_zero_report_count = 0;
+        DSD_MEMSET(g_zero_reports, 0, sizeof g_zero_reports);
+        send_zero_lc(&f, cases[i].format, 0x00, cases[i].target, 0U, cases[i].s_bit, cases[i].soft, 0);
+        char tag[96];
+        DSD_SNPRINTF(tag, sizeof tag, "scan report: %s reported", cases[i].tag);
+        rc |= expect_eq_int(tag, g_zero_report_count >= 1, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "scan report: %s first report's source", cases[i].tag);
+        rc |= expect_eq_int(tag, (int)g_zero_reports[0].source, 0);
+        DSD_SNPRINTF(tag, sizeof tag, "scan report: %s first report marked", cases[i].tag);
+        rc |= expect_eq_int(tag, g_zero_reports[0].marked, cases[i].marked);
+        DSD_SNPRINTF(tag, sizeof tag, "scan report: %s first report holds", cases[i].tag);
+        rc |= expect_eq_int(tag, g_zero_reports[0].tune_allowed, !cases[i].marked);
+        zero_fixture_close(&f);
+    }
+    dsd_trunk_scan_hooks_set(NULL);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1467,6 +1546,7 @@ main(void) {
     rc |= test_checked_zero_source_eligibility();
     rc |= test_checked_zero_source_lifetime();
     rc |= test_source_extension_fork_carries_crypto();
+    rc |= test_checked_zero_source_scan_report();
 
     dsd_state_ext_free_all(&st);
     return rc;

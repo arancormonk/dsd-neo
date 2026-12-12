@@ -781,7 +781,11 @@ test_midcall_checked_zero_source(dsd_opts* opts, dsd_state* st) {
             rc |= expect_eq("checked zero list loaded", dsd_tg_policy_radio_blocked(st, 42), 1);
             uint64_t ota = 300U;
             uint64_t stored = 300U;
-            if (sc == PATCH_KEPT || sc == PATCH_SELECTED) {
+            const int patched = sc == PATCH_KEPT || sc == PATCH_SELECTED;
+            if (patched) {
+                /* Under the allow list with only member 22 listed, the unlisted supergroup cannot play on its own
+                   decision: a call stored on it is judged on the member the resolver selects. */
+                opts->trunk_use_allow_list = 1;
                 seed_active_patch_member(st, 500, 22);
                 rc |= expect_eq("checked zero member row", seed_policy_group(st, 22U, "A", "MEMBER"), 0);
                 ota = 500U;
@@ -829,6 +833,14 @@ test_midcall_checked_zero_source(dsd_opts* opts, dsd_state* st) {
             rc |= expect_eq(tag, dsd_audio_record_policy_gate_slot(opts, st, 0, &record) == 0 ? record : -1, records);
             DSD_SNPRINTF(tag, sizeof tag, "%s %s: a Phase 2 frame judges the marked call", names[sc], rows[r].row);
             rc |= expect_eq(tag, dsd_p25p2_decode_audio_allowed(opts, st, 0, 0), plays);
+            if (patched) {
+                uint64_t epoch = 0;
+                dsd_p25p2_policy_key key;
+                DSD_SNPRINTF(tag, sizeof tag, "%s %s: judged on member 22", names[sc], rows[r].row);
+                rc |= expect_eq(
+                    tag, dsd_p25p2_playout_policy_key(opts, st, 0, &epoch, &key) == 1 ? (int)key.policy_target : -1,
+                    22);
+            }
         }
     }
     return rc;

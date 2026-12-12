@@ -82,6 +82,7 @@ dsd_test_install_radio_csv(dsd_state* state, const char* csv) {
     }
     FILE* f = dsd_test_fdopen(fd, "wb");
     if (!f) {
+        (void)dsd_close(fd);
         (void)remove(path);
         return -1;
     }

@@ -3797,7 +3797,12 @@ typedef struct {
     long long wav_frames;
     unsigned long long wav_hash;
     int published;
+    int publishes;           /* publish records the run's journal holds */
+    int same_recording;      /* the recording open before the mark is the one open after it */
+    int staged_zero_checked; /* the staged row's mark after the mark */
     int row_found;
+    int row_zero_checked;
+    char row_s_name[64];
     uint32_t row_source;
     uint32_t row_target;
     int64_t row_freq;
@@ -3866,6 +3871,8 @@ zero_read_row(const rig* r, zero_run* out) {
         const Event_History* row = &ring->Event_History_Items[i];
         if (row->category == DSD_EVENT_CATEGORY_VOICE) {
             out->row_found = 1;
+            out->row_zero_checked = row->source_zero_checked;
+            DSD_SNPRINTF(out->row_s_name, sizeof out->row_s_name, "%s", row->s_name);
             out->row_source = row->source_id;
             out->row_target = row->target_id;
             out->row_freq = row->freq_hz;
@@ -3879,6 +3886,7 @@ zero_read_export(const rig* r, const char* id, zero_run* out) {
     reload(r);
     const char* pub = publish_of(id);
     out->published = pub != NULL;
+    out->publishes = count_records(&g_j, "publish");
     zero_read_recording(r, pub, out);
     char body[4096];
     read_published_sidecar(r, pub, body, sizeof body);
@@ -3919,14 +3927,18 @@ zero_p25_run(const char* csv, int checked, int before, int after, zero_run* out)
     for (; f < before; f++) {
         zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, out);
     }
+    char before_id[64];
+    slot_id(&r, 0, before_id, sizeof before_id);
     call.source_zero_checked = (uint8_t)checked;
     (void)dsd_call_state_observe(r.state, &call, DSD_CALL_BOUNDARY_CONTINUE);
     dsd_event_sync_slot(r.opts, r.state, 0);
+    out->staged_zero_checked = r.state->event_history_s[0].Event_History_Items[0].source_zero_checked;
     for (; f < before + after; f++) {
         zero_vocoder_frame(&r, DSD_VOICE_PROTOCOL_P25P1, f, out);
     }
     char id[64];
     slot_id(&r, 0, id, sizeof id);
+    out->same_recording = strcmp(before_id, id) == 0;
     end_call(&r, DSD_CALL_END_TERMINATOR);
     zero_read_export(&r, id, out);
     rdio_fallback_off(&r);
@@ -3938,7 +3950,9 @@ zero_p25_run(const char* csv, int checked, int before, int after, zero_run* out)
    as 0, as a known radio's row acts when the radio is learned mid-call: the start plays and is recorded; after the
    mark, B, DE and audio=off mute it and stop the recording, record=off stops the recording only, stream=off keeps the
    call's recording, which holds both parts or the start alone, out of the rdio-scanner export. An unchecked 0 and a
-   catch-all row change nothing. */
+   catch-all row change nothing. The call keeps one recording, published once, whose samples are exactly those of a
+   run without a list (the whole call, or the start a run ending at the mark records), and its staged and committed
+   history rows carry the mark. */
 static int
 test_checked_zero_source_mid_call_recording(void) {
     static const struct {
@@ -3963,19 +3977,36 @@ test_checked_zero_source_mid_call_recording(void) {
     rc |= expect_int("no list: every frame plays", base.played, BEFORE + AFTER);
     rc |= expect_true("no list: the whole call is recorded", base.wav_frames >= (long long)(BEFORE + AFTER) * 160);
     rc |= expect_str("no list: exported under its talkgroup", base.talkgroup, "300");
+    rc |= expect_int("no list: published once", base.publishes, 1);
+    /* The start alone: the same call ended at the mark. */
+    zero_run start;
+    rc |= zero_p25_run(NULL, 1, BEFORE, 0, &start);
+    rc |= expect_int("no list, start only: recording", start.wav_frames, base.wav_frames - (long long)AFTER * 160);
+    rc |= expect_true("no list, start only: a different recording", start.wav_hash != base.wav_hash);
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         zero_run run;
         rc |= zero_p25_run(cases[i].csv, cases[i].checked, BEFORE, AFTER, &run);
         char tag[200];
         DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: frames played", i);
         rc |= expect_int(tag, run.played, BEFORE + (cases[i].plays ? AFTER : 0));
+        const zero_run* want = cases[i].records ? &base : &start;
         DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: recording", i);
-        const long long want_frames = cases[i].records ? base.wav_frames : base.wav_frames - (long long)AFTER * 160;
-        rc |= expect_int(tag, run.wav_frames, want_frames);
+        rc |= expect_int(tag, run.wav_frames, want->wav_frames);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: recording samples", i);
+        rc |= expect_true(tag, run.wav_hash == want->wav_hash);
         DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: export", i);
         rc |= expect_str(tag, run.talkgroup, cases[i].exports ? "300" : "");
-        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: published, one file", i);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: published", i);
         rc |= expect_int(tag, run.published, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: one publication", i);
+        rc |= expect_int(tag, run.publishes, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: one recording across the mark", i);
+        rc |= expect_int(tag, run.same_recording, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: staged row's mark", i);
+        rc |= expect_int(tag, run.staged_zero_checked, cases[i].checked);
+        DSD_SNPRINTF(tag, sizeof tag, "zero case %zu: committed row's mark", i);
+        rc |= expect_true(tag, run.row_found && run.row_source == 0U && run.row_zero_checked == cases[i].checked
+                                   && run.row_s_name[0] == '\0');
     }
     return rc;
 }
@@ -4043,7 +4074,116 @@ test_checked_zero_source_replaced_by_a_radio(void) {
     rc |= expect_int("the radio's call plays", radio.played, RADIO);
     rc |= expect_int("the radio's call is recorded", radio.wav_frames, (long long)RADIO * 160);
     rc |= expect_str("the radio's call is exported", radio.talkgroup, "300");
+    rc |= expect_int("two recordings published", radio.publishes, 2);
     rdio_fallback_off(&r);
+    rig_close(&r);
+    return rc;
+}
+
+/* One P25 Phase 1 group observation on talkgroup 300 with source @p src, checked as 0 when @p checked, then the sync. */
+static void
+zero_history_observe(rig* r, uint32_t src, int checked, dsd_call_boundary boundary) {
+    const dsd_call_observation call = {.protocol = DSD_SYNC_P25P1_POS,
+                                       .kind = DSD_CALL_KIND_GROUP_VOICE,
+                                       .ota_target_id = 300U,
+                                       .policy_target_id = 300U,
+                                       .ota_source_id = src,
+                                       .source_zero_checked = (uint8_t)checked};
+    (void)dsd_call_state_observe(r->state, &call, boundary);
+    dsd_event_sync_slot(r->opts, r->state, 0U);
+}
+
+/* Issue #1036: the checked-zero mark in history rows. A sync-loss-interrupted call whose reacquired segment first
+   checks its source as 0 stays one row, and the merge gives that row the mark. A radio that follows within the
+   reacquisition window is another talker: it opens a row of its own, and the marked row takes neither its source nor
+   its label. */
+static int
+test_checked_zero_source_history_rows(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_history");
+    rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, "id,name,mode\n0,Zero,B\n4321,Named,A\n"), 0);
+    const Event_History* staged = &r.state->event_history_s[0].Event_History_Items[0];
+    clock_at(k_t0 + 20);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_BEGIN);
+    rc |= expect_int("unchecked segment: staged row unmarked", staged->source_zero_checked, 0);
+    clock_at(k_t0 + 21);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    const uint64_t row = r.state->event_history_s[0].push_seq;
+    const Event_History* retained = &r.state->event_history_s[0].Event_History_Items[1];
+    rc |= expect_true("unchecked segment: committed unmarked",
+                      retained->category == DSD_EVENT_CATEGORY_VOICE && retained->source_zero_checked == 0U);
+
+    const uint64_t first_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 21, 300);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("reacquired", call_epoch(&r) != first_epoch);
+    zero_history_observe(&r, 0U, 1, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_int("the reacquired segment checks the zero: staged row marked", staged->source_zero_checked, 1);
+    clock_at(k_t0 + 22);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    rc |= expect_int("merged: one row", (long long)r.state->event_history_s[0].push_seq, (long long)row);
+    rc |= expect_true("merged: the row takes the mark",
+                      retained->source_zero_checked == 1U && retained->source_id == 0U && retained->s_name[0] == '\0');
+
+    /* The radio within the window: another talker, another row; the marked row is untouched. */
+    const uint64_t marked_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 22, 300);
+    zero_history_observe(&r, 4321U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("the radio is another call", call_epoch(&r) != marked_epoch);
+    rc |= expect_true("its staged row is its own", staged->source_id == 4321U && staged->source_zero_checked == 0U
+                                                       && strcmp(staged->s_name, "Named") == 0);
+    clock_at(k_t0 + 23);
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    rc |= expect_int("the radio's row is pushed", (long long)r.state->event_history_s[0].push_seq, (long long)row + 1);
+    const Event_History* radio = &r.state->event_history_s[0].Event_History_Items[1];
+    const Event_History* marked = &r.state->event_history_s[0].Event_History_Items[2];
+    rc |= expect_true("the radio's row", radio->source_id == 4321U && radio->source_zero_checked == 0U
+                                             && strcmp(radio->s_name, "Named") == 0);
+    rc |=
+        expect_true("the marked row keeps its zero and no label",
+                    marked->category == DSD_EVENT_CATEGORY_VOICE && marked->source_id == 0U
+                        && marked->source_zero_checked == 1U && marked->s_name[0] == '\0' && marked->s_mode[0] == '\0');
+    rig_close(&r);
+    return rc;
+}
+
+/* Issue #1036: the history merge on its own. A row whose source was checked as 0 names that source, so a staged row
+   folded into it fills in no other: it keeps its 0 and takes no label or mode
+   (watchdog_event_merge_source_fields()). The call layer never lets a radio into a marked epoch (it opens another), so
+   the fixture marks the committed row in place: an unknown-source call is interrupted, its row is marked as one a
+   checked 0 reached, and the reacquired segment, unmarked like the call it reopens, learns a labelled radio before it
+   merges. */
+static int
+test_checked_zero_source_row_takes_no_merged_radio(void) {
+    rig r;
+    int rc = rig_open(&r, "dsdneo_journal_zero_merge");
+    rc |= expect_int("radio list", dsd_test_install_radio_csv(r.state, "id,name,mode\n0,Zero,B\n4321,Named,A\n"), 0);
+    const Event_History* staged = &r.state->event_history_s[0].Event_History_Items[0];
+    clock_at(k_t0 + 20);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_BEGIN);
+    clock_at(k_t0 + 21);
+    end_call(&r, DSD_CALL_END_SYNC_LOSS);
+    const uint64_t row = r.state->event_history_s[0].push_seq;
+    Event_History* retained = &r.state->event_history_s[0].Event_History_Items[1];
+    rc |= expect_true("committed: an unknown-source voice row",
+                      retained->category == DSD_EVENT_CATEGORY_VOICE && retained->source_id == 0U);
+    retained->source_zero_checked = 1U;
+
+    const uint64_t first_epoch = call_epoch(&r);
+    clock_at_ms(k_t0 + 21, 300);
+    zero_history_observe(&r, 0U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    const uint64_t reacquired_epoch = call_epoch(&r);
+    rc |= expect_true("reacquired", reacquired_epoch != first_epoch);
+    zero_history_observe(&r, 4321U, 0, DSD_CALL_BOUNDARY_CONTINUE);
+    rc |= expect_true("the radio is learned in the reacquired epoch", call_epoch(&r) == reacquired_epoch);
+    rc |= expect_true("its staged row names it",
+                      staged->source_id == 4321U && strcmp(staged->s_name, "Named") == 0 && staged->s_mode[0] != '\0');
+    clock_at(k_t0 + 22);
+    end_call(&r, DSD_CALL_END_TERMINATOR);
+    rc |= expect_int("merged: one row", (long long)r.state->event_history_s[0].push_seq, (long long)row);
+    rc |= expect_true("merged: the row keeps its zero and no label",
+                      retained->source_zero_checked == 1U && retained->source_id == 0U && retained->s_name[0] == '\0'
+                          && retained->s_mode[0] == '\0');
     rig_close(&r);
     return rc;
 }
@@ -6957,6 +7097,8 @@ main(void) {
     rc |= test_d7_stream_off_stays_local();
     rc |= test_checked_zero_source_mid_call_recording();
     rc |= test_checked_zero_source_replaced_by_a_radio();
+    rc |= test_checked_zero_source_history_rows();
+    rc |= test_checked_zero_source_row_takes_no_merged_radio();
     rc |= test_888_calls_unchanged_by_zero_rows();
     rc |= test_888_controls_unchanged_by_zero_rows();
     rc |= test_edacs_grant_closes_unowned_audio_first();
