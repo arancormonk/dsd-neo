@@ -8586,6 +8586,18 @@ p25_sm_conventional_note_identity(dsd_state* state, const p25_sm_event_t* ev, in
     p25_sm_merge_published_identity(&p25_sm_get_ctx()->slots[slot].published, state, slot, &claim);
 }
 
+/* A voice user whose checked source field is the literal 0 (issue #1036) marks the call before anything reads it: the
+ * observe, the crypto update, the activity report and the event sync of p25_sm_publish_conventional_voice(). A Phase 1
+ * call published with trunking off only. */
+static uint8_t
+p25_sm_conventional_source_zero_checked(const dsd_opts* opts, const p25_sm_event_t* ev,
+                                        const p25_sm_conventional_call_t* call) {
+    if (!opts || opts->trunk_enable == 1 || !ev->identity_valid || ev->source_zero_checked == 0U) {
+        return 0U;
+    }
+    return (uint8_t)(call->source == 0U && DSD_SYNC_IS_P25P1(call->protocol));
+}
+
 static int
 p25_sm_publish_conventional_voice(dsd_opts* opts, dsd_state* state, const p25_sm_event_t* ev, int ptt_retransmit) {
     if (!state || !ev) {
@@ -8610,6 +8622,7 @@ p25_sm_publish_conventional_voice(dsd_opts* opts, dsd_state* state, const p25_sm
         .emergency = (uint8_t)((service_options & 0x80) != 0),
         .priority = (uint8_t)(service_options & 0x07),
         .has_service_metadata = (uint8_t)has_service_metadata,
+        .source_zero_checked = p25_sm_conventional_source_zero_checked(opts, ev, &call),
     };
     dsd_call_boundary boundary = DSD_CALL_BOUNDARY_CONTINUE;
     if (ev->identity_valid && ev->type == P25_SM_EV_PTT && !ptt_retransmit) {

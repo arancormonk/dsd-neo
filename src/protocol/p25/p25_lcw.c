@@ -118,6 +118,8 @@ typedef struct p25_lcw_ctx {
     uint8_t lc_sf;
     uint8_t allow_voice_start;
     uint8_t lc_hard; /* the link control passed a hard RS decode (not a soft-erasure retry; spec 2.20) */
+    /* The voice user names its source field as a checked literal 0 (p25_lcw_voice_user_source_zero(), issue #1036). */
+    uint8_t source_zero_checked;
     int is_standard_mfid;
     const dsd_event_closing_call* closing; /* the call the TDULC carrying this LC ended; NULL otherwise */
     uint64_t ended_epoch;                  /* TDULC: the call it ended, or whose end it repeats (0: none) */
@@ -252,7 +254,19 @@ p25_lcw_emit_voice_user(p25_lcw_ctx* ctx, int tg, int dst, uint32_t source, int 
     p25_sm_event_t ev = p25_sm_ev_active_call(0, tg, dst, (int)source, is_group, ctx->lc_svcopt);
     ev.identity_checked = ctx->lc_hard ? P25_SM_IDENTITY_CHECKED_ALL : 0U;
     ev.source_nonlocal = (uint8_t)(source_local ? 0U : 1U);
+    ev.source_zero_checked = ctx->source_zero_checked;
     return p25_sm_emit_voice_start(ctx->opts, ctx->state, &ev);
+}
+
+/* Whether a standard voice user names its source field as a checked literal 0 (issue #1036): the complete format $00
+ * (Group Voice Channel User, S=0) or $03 (Unit to Unit Voice Channel User), so PF=0 and SF=0 with an explicit MFID $00
+ * (TIA-102.AABF-D §§7.3.1, 7.3.3), from a hard RS decode (lc_hard), with a nonzero target and the field 0. "No unit"
+ * as the field reads (AABF-D §8): the trunk state machine's conventional publication alone may give it to the call
+ * (p25_sm_event_t::source_zero_checked). The caller has already ruled out S=1. */
+static uint8_t
+p25_lcw_voice_user_source_zero(const p25_lcw_ctx* ctx, uint32_t target, uint32_t source) {
+    return (uint8_t)((ctx->lc_format == 0x00U || ctx->lc_format == 0x03U) && ctx->lc_mfid == 0x00U && ctx->lc_pf == 0U
+                     && ctx->lc_sf == 0U && ctx->lc_hard != 0U && target != 0U && source == 0U);
 }
 
 /* A talker alias belongs to its call. The voice user repeats in every LDU1 of a transmission while the alias is sent
@@ -337,6 +351,7 @@ p25_lcw_handle_format_00(p25_lcw_ctx* ctx) {
     DSD_FPRINTF(stderr, " - Group %d Source %d", group, source);
     UNUSED(res);
 
+    ctx->source_zero_checked = explicit_src == 0U ? p25_lcw_voice_user_source_zero(ctx, group, source) : 0U;
     (void)p25_lcw_accept_group_voice_user(ctx, group, source, explicit_src == 0U, 0);
     p25_lcw_note_checked_identity(ctx, group, source, 1U, explicit_src == 0U);
 }
@@ -348,6 +363,7 @@ p25_lcw_handle_format_03(p25_lcw_ctx* ctx) {
     uint32_t source = (uint32_t)convert_bits_into_output(&ctx->bits[48], 24);
     DSD_FPRINTF(stderr, " - Target %d Source %d", target, source);
 
+    ctx->source_zero_checked = p25_lcw_voice_user_source_zero(ctx, target, source);
     (void)p25_lcw_accept_private_voice_user(ctx, target, source, 1);
     p25_lcw_note_checked_identity(ctx, target, source, 0U, 1);
 }

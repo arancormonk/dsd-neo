@@ -932,6 +932,256 @@ test_explicit_update_follows_held_patch_member(void) {
     return rc;
 }
 
+/* Issue #1036: the voice users that may mark a conventional call's source as a checked literal 0. */
+enum {
+    ZERO_TG = 1001,
+    ZERO_UNIT = 2002,
+    ZERO_RADIO = 4321,
+};
+
+typedef struct {
+    dsd_opts* opts;
+    dsd_state* st;
+} zero_fixture;
+
+/* A conventional P25 Phase 1 receiver (trunking off), no call yet. */
+static zero_fixture
+zero_fixture_open(int trunked) {
+    zero_fixture f = {(dsd_opts*)calloc(1, sizeof(dsd_opts)), (dsd_state*)calloc(1, sizeof(dsd_state))};
+    Event_History_I* history = (Event_History_I*)calloc(2U, sizeof(Event_History_I));
+    if (!f.opts || !f.st || !history) {
+        DSD_FPRINTF(stderr, "allocation failed\n");
+        exit(2);
+    }
+    f.st->event_history_s = history;
+    init_event_history(&history[0], 0, DSD_EVENT_HISTORY_LEN);
+    init_event_history(&history[1], 0, DSD_EVENT_HISTORY_LEN);
+    f.st->synctype = DSD_SYNC_P25P1_POS;
+    f.st->lastsynctype = DSD_SYNC_P25P1_POS;
+    if (trunked) {
+        if (!init_retained_p1_call(f.opts, f.st, ZERO_TG, ZERO_RADIO)) {
+            DSD_FPRINTF(stderr, "trunked fixture failed\n");
+            exit(2);
+        }
+        f.st->event_history_s = history;
+    } else {
+        p25_sm_init_ctx(p25_sm_get_ctx(), f.opts, f.st);
+    }
+    return f;
+}
+
+static void
+zero_fixture_close(zero_fixture* f) {
+    dsd_state_ext_free_all(f->st);
+    free(f->st->event_history_s);
+    free(f->st);
+    free(f->opts);
+}
+
+/* A link control as LDU1 dispatches it: @p format (PF, SF, LCO), @p mfid, the target (group octets 4-5 for $00 and
+ * $40, unit octets 3-5 for $03, $43, $4A; octets 6-8 for $46), the S bit of $00, and the source octets 6-8 (the SUID's
+ * unit for $49, whose WACN and System ID are fixed). @p soft marks a soft-erasure RS recovery; @p irrecoverable is the
+ * caller's uncorrectable verdict. */
+static void
+send_zero_lc(zero_fixture* f, uint8_t format, uint8_t mfid, uint32_t target, uint32_t source, int s_bit, int soft,
+             int irrecoverable) {
+    uint8_t lcw[72];
+    DSD_MEMSET(lcw, 0, sizeof lcw);
+    set_bits_msb(lcw, 0, 8, format);
+    set_bits_msb(lcw, 8, 8, mfid);
+    switch (format & 0x3FU) {
+        case 0x00:
+            set_bits_msb(lcw, 31, 1, (unsigned)s_bit);
+            set_bits_msb(lcw, 32, 16, target);
+            break;
+        case 0x06: set_bits_msb(lcw, 48, 24, target); break;
+        case 0x09:
+            set_bits_msb(lcw, 16, 20, 0xBEE00U);
+            set_bits_msb(lcw, 36, 12, 0x123U);
+            break;
+        default: set_bits_msb(lcw, 24, 24, target); break;
+    }
+    if ((format & 0x3FU) != 0x06) {
+        set_bits_msb(lcw, 48, 24, source);
+    }
+    f->st->p25_p1_lcw_soft = (uint8_t)(soft != 0);
+    p25_lcw(f->opts, f->st, lcw, (uint8_t)irrecoverable);
+    f->st->p25_p1_lcw_soft = 0U;
+}
+
+static dsd_call_snapshot
+zero_call(const zero_fixture* f) {
+    dsd_call_snapshot call;
+    DSD_MEMSET(&call, 0, sizeof call);
+    (void)dsd_call_state_get(f->st, 0U, &call);
+    return call;
+}
+
+/* Only $00 with S=0 and $03, explicit MFID $00, hard-decoded, a nonzero target and the source field 0, published by
+ * the conventional state machine, mark the call. Every other voice user, protected or vendor form, soft recovery,
+ * TDULC or trunked voice start leaves it unmarked. */
+static int
+test_checked_zero_source_eligibility(void) {
+    static const struct {
+        const char* tag;
+        uint8_t format, mfid;
+        uint32_t target;
+        int s_bit, soft, irrecoverable, marks;
+    } cases[] = {
+        {"$00 S=0 hard", 0x00, 0x00, ZERO_TG, 0, 0, 0, 1},
+        {"$03 hard", 0x03, 0x00, ZERO_UNIT, 0, 0, 0, 1},
+        {"$00 soft RS", 0x00, 0x00, ZERO_TG, 0, 1, 0, 0},
+        {"$03 soft RS", 0x03, 0x00, ZERO_UNIT, 0, 1, 0, 0},
+        {"$00 uncorrectable", 0x00, 0x00, ZERO_TG, 0, 0, 1, 0},
+        {"$00 S=1", 0x00, 0x00, ZERO_TG, 1, 0, 0, 0},
+        {"$00 MFID $01", 0x00, 0x01, ZERO_TG, 0, 0, 0, 0},
+        {"$03 MFID $01", 0x03, 0x01, ZERO_UNIT, 0, 0, 0, 0},
+        {"MFID90 LCGRGR", 0x00, 0x90, ZERO_TG, 0, 0, 0, 0},
+        {"$40 implicit MFID", 0x40, 0x00, ZERO_TG, 0, 0, 0, 0},
+        {"$43 implicit MFID", 0x43, 0x00, ZERO_UNIT, 0, 0, 0, 0},
+        {"$46 telephone", 0x46, 0x00, ZERO_UNIT, 0, 0, 0, 0},
+        {"$49 source extension", 0x49, 0x00, 0U, 0, 0, 0, 0},
+        {"$4A extended", 0x4A, 0x00, ZERO_UNIT, 0, 0, 0, 0},
+        {"$4A extended, target 0", 0x4A, 0x00, 0U, 0, 0, 0, 0},
+        {"$00 target 0", 0x00, 0x00, 0U, 0, 0, 0, 0},
+        {"$03 target 0", 0x03, 0x00, 0U, 0, 0, 0, 0},
+        {"$00 protected", 0x80, 0x00, ZERO_TG, 0, 0, 0, 0},
+        {"$03 protected", 0x83, 0x00, ZERO_UNIT, 0, 0, 0, 0},
+    };
+
+    int rc = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        zero_fixture f = zero_fixture_open(0);
+        send_zero_lc(&f, cases[i].format, cases[i].mfid, cases[i].target, 0U, cases[i].s_bit, cases[i].soft,
+                     cases[i].irrecoverable);
+        const dsd_call_snapshot call = zero_call(&f);
+        char tag[96];
+        DSD_SNPRINTF(tag, sizeof tag, "checked zero: %s", cases[i].tag);
+        rc |= expect_eq_int(tag, call.source_zero_checked, cases[i].marks);
+        if (cases[i].marks) {
+            DSD_SNPRINTF(tag, sizeof tag, "checked zero: %s publishes the call", cases[i].tag);
+            rc |= expect_eq_int(tag,
+                                call.phase == DSD_CALL_PHASE_ACTIVE && call.ota_source_id == 0U
+                                    && call.ota_target_id == cases[i].target,
+                                1);
+        }
+        zero_fixture_close(&f);
+    }
+
+    /* A TDULC's voice user starts nothing, so it marks nothing. */
+    {
+        zero_fixture f = zero_fixture_open(0);
+        uint8_t lcw[72];
+        DSD_MEMSET(lcw, 0, sizeof lcw);
+        set_bits_msb(lcw, 32, 16, ZERO_TG);
+        p25_lcw_from_tdulc(f.opts, f.st, lcw, 0, NULL, 0U);
+        rc |= expect_eq_int("checked zero: TDULC", zero_call(&f).source_zero_checked, 0);
+        zero_fixture_close(&f);
+    }
+
+    /* Trunked: a source 0 is the roaming form; it never marks. After a fresh grant to the same target and kind the
+     * voice start keeps the grant's talker. After the granted transmission ended (and, for $03, with another target and
+     * kind than the grant's), no talker is inherited: the call starts with no source, still unmarked. */
+    for (int fresh = 0; fresh <= 1; fresh++) {
+        for (int private_call = 0; private_call <= 1; private_call++) {
+            const uint64_t t0 = UINT64_C(1000000000000);
+            dsd_decode_clock_use_test(t0);
+            zero_fixture f = zero_fixture_open(1);
+            const uint32_t target = private_call ? ZERO_UNIT : ZERO_TG;
+            if (fresh) {
+                dsd_decode_clock_test_set_ns(t0 + UINT64_C(1000000000));
+                p25_sm_event_t grant = private_call
+                                           ? p25_sm_ev_indiv_grant(0x100A, 851125000, (int)target, ZERO_RADIO, 0)
+                                           : p25_sm_ev_group_grant(0x100A, 851125000, (int)target, ZERO_RADIO, 0);
+                p25_sm_event(p25_sm_get_ctx(), f.opts, f.st, &grant);
+                dsd_decode_clock_test_set_ns(t0 + UINT64_C(1500000000));
+            }
+            send_zero_lc(&f, private_call ? 0x03 : 0x00, 0x00, target, 0U, 0, 0, 0);
+            const dsd_call_snapshot call = zero_call(&f);
+            char tag[96];
+            DSD_SNPRINTF(tag, sizeof tag, "checked zero: trunked %s, %s grant", private_call ? "$03" : "$00",
+                         fresh ? "fresh" : "stale");
+            rc |= expect_eq_int(
+                tag,
+                call.phase == DSD_CALL_PHASE_ACTIVE && call.ota_target_id == target
+                    && call.kind == (private_call ? DSD_CALL_KIND_PRIVATE_VOICE : DSD_CALL_KIND_GROUP_VOICE)
+                    && call.ota_source_id == (fresh ? (uint32_t)ZERO_RADIO : 0U) && call.source_zero_checked == 0U,
+                1);
+            zero_fixture_close(&f);
+            dsd_decode_clock_use_system();
+        }
+    }
+
+    /* A conventional state machine fed a Phase 2 voice start with the mark (no producer sends one) marks nothing. */
+    {
+        zero_fixture f = zero_fixture_open(0);
+        f.st->synctype = DSD_SYNC_P25P2_POS;
+        f.st->lastsynctype = DSD_SYNC_P25P2_POS;
+        p25_sm_event_t ev = p25_sm_ev_active_call(0, ZERO_TG, 0, 0, 1, 0);
+        ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+        ev.source_zero_checked = 1U;
+        rc |=
+            expect_eq_int("checked zero: Phase 2 voice start accepted", p25_sm_emit_voice_start(f.opts, f.st, &ev), 1);
+        const dsd_call_snapshot call = zero_call(&f);
+        rc |= expect_eq_int("checked zero: Phase 2 never marks",
+                            DSD_SYNC_IS_P25P2(call.protocol) && call.source_zero_checked == 0U, 1);
+        zero_fixture_close(&f);
+    }
+    return rc;
+}
+
+/* Issue #1036: once marked, the checked 0 belongs to the call as a known radio would. A soft or sourceless voice user
+ * continues it and keeps the mark; a radio named on it, hard or soft, is another talker (a new epoch, unmarked); a
+ * checked 0 after a radio is another talker too; a Phase 2 voice start after a phase change is another call. */
+static int
+test_checked_zero_source_lifetime(void) {
+    int rc = 0;
+    zero_fixture f = zero_fixture_open(0);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 0, 0);
+    dsd_call_snapshot call = zero_call(&f);
+    const uint64_t marked = call.epoch;
+    rc |= expect_eq_int("lifetime: marked", call.source_zero_checked, 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 1, 0);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: soft continuation keeps it", call.epoch == marked && call.source_zero_checked, 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 1, 0, 0);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: S=1 continuation keeps it", call.epoch == marked && call.source_zero_checked, 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 1, 0);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: a soft radio is another talker",
+                        call.epoch != marked && call.ota_source_id == ZERO_RADIO && !call.source_zero_checked, 1);
+    const uint64_t radio = call.epoch;
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 0, 0);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: a checked 0 after a radio is another talker",
+                        call.epoch != radio && call.ota_source_id == 0U && call.source_zero_checked, 1);
+    const uint64_t marked_again = call.epoch;
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 0, 0, 0);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: a hard radio is another talker",
+                        call.epoch != marked_again && call.ota_source_id == ZERO_RADIO && !call.source_zero_checked, 1);
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 0, 0);
+    rc |= expect_eq_int("lifetime: marked a third time", zero_call(&f).source_zero_checked, 1);
+    const uint64_t before_end = zero_call(&f).epoch;
+    p25_sm_emit_tdu(f.opts, f.st);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: the end keeps it",
+                        call.epoch == before_end && call.phase == DSD_CALL_PHASE_ENDED && call.source_zero_checked, 1);
+
+    /* A phase change: the Phase 2 voice start of the same talkgroup is another call, which carries no mark. */
+    send_zero_lc(&f, 0x00, 0x00, ZERO_TG, 0U, 0, 0, 0);
+    const uint64_t p1 = zero_call(&f).epoch;
+    f.st->synctype = DSD_SYNC_P25P2_POS;
+    f.st->lastsynctype = DSD_SYNC_P25P2_POS;
+    rc |= expect_eq_int("lifetime: Phase 2 voice start", p25_sm_emit_ptt_call(f.opts, f.st, 0, ZERO_TG, 0, 0, 1, 0), 1);
+    call = zero_call(&f);
+    rc |= expect_eq_int("lifetime: a phase change drops it",
+                        call.epoch != p1 && DSD_SYNC_IS_P25P2(call.protocol) && !call.source_zero_checked, 1);
+    zero_fixture_close(&f);
+    return rc;
+}
+
 int
 main(void) {
     int rc = 0;
@@ -1122,6 +1372,8 @@ main(void) {
     rc |= test_lcw_identities_go_only_to_the_p25_call();
     rc |= test_talker_end_takes_its_talkgroup_from_the_call_it_ends();
     rc |= test_explicit_update_follows_held_patch_member();
+    rc |= test_checked_zero_source_eligibility();
+    rc |= test_checked_zero_source_lifetime();
 
     dsd_state_ext_free_all(&st);
     return rc;
