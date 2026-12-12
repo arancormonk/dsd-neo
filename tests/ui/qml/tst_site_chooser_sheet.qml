@@ -712,6 +712,32 @@ Item {
                 sheet.switchCheck = null
             }
         }
+        // A refused switch's reason that appears below the view (the chooser
+        // short, its button low) is scrolled into view.
+        function test_switch_refusal_scrolls_into_view() {
+            root.height = 455
+            sheet.switchCheck = function (uid) {
+                return uid === savedSystems.get(1).uid ? "South cannot start." : ""
+            }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                var scroll = findChild(sheet, "modalSheetScroll")
+                scroll.contentY = 0
+                findChild(sheet, "siteSwitch1").clicked()
+                var line = findChild(sheet, "siteSwitchRefusal1")
+                verify(line.visible)
+                // Laid out and drawn first: before that the line has no place.
+                waitForRendering(sheet)
+                verify(line.height > 0)
+                var top = line.mapToItem(scroll.contentItem, 0, 0).y
+                verify(top > scroll.height, "it was laid out below the view")
+                verify(top >= scroll.contentY && top + line.height <= scroll.contentY + scroll.height, "the refusal is in view")
+            } finally {
+                sheet.switchCheck = null
+                root.height = 900
+            }
+        }
         // A refusal recorded before a saved site changed (its receiver repaired here, or any edit) goes, at the row
         // and under the nearest button: the next tap checks again.
         function test_refusal_goes_when_a_site_changes() {
@@ -1337,7 +1363,7 @@ Item {
                 savedSystems.update(valleyRow(0), {host: "127.0.0.1"})
                 sheet.refresh()
                 verify(line("siteRoamingToggle").enabled, "roaming stays switchable off")
-                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming resumes the next time you start listening.")
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
                 verify(unavailable.visible)
                 verify(!line("siteRoamingSites").visible, "no count while the session cannot roam")
                 // Started again, it can roam; then its only peers move to another receiver.
@@ -1352,6 +1378,30 @@ Item {
                 tryCompare(unavailable, "text", "Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
                 verify(!line("siteRoamingSites").visible)
             } finally {
+                roamingOff()
+            }
+        }
+        // Roaming off, the switch cannot be turned on once the running site
+        // left its receiver: the receiver edit is still the reason, never a
+        // site count taken on the receiver the session no longer runs.
+        function test_roaming_off_receiver_edit_says_why() {
+            roamingOn()
+            try {
+                prefs.roamingEnabled = false
+                runSite(valley[0])
+                savedSystems.update(valleyRow(1), {sourceType: "usb"})
+                savedSystems.update(valleyRow(2), {sourceType: "usb"})
+                savedSystems.update(valleyRow(0), {sourceType: "usb"})
+                sheet.openFor(valleyRow(0))
+                var unavailable = line("siteRoamingUnavailable")
+                verify(!line("siteRoamingToggle").enabled, "too few sites on the session's receiver")
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
+                verify(unavailable.visible)
+                prefs.extraArgs = "--squelch-analog-default"
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session. "
+                           + siteRoaming.globalExtraArgsText)
+            } finally {
+                prefs.extraArgs = ""
                 roamingOff()
             }
         }

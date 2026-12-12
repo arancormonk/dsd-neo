@@ -141,11 +141,11 @@ ModalSheet {
     readonly property string fewSitesReason: receiverCount > 1
         ? qsTr("Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
         : qsTr("Needs two or more sites in this system that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
-    // Why the running session of this card cannot roam, said whether or not
-    // the switch can be turned off: its site's receiver was changed while it
-    // runs (until its next start), or its receiver holds too few sites.
+    // Why the running session of this card cannot roam, said whatever the
+    // switch's state: its site's receiver was changed while it runs (for the
+    // rest of that session), or its receiver holds too few sites.
     readonly property string roamingSessionReason: !roamingSites.session ? ""
-        : roamingSites.receiverEdited ? qsTr("The receiver of the site you are listening to changed. GPS roaming resumes the next time you start listening.")
+        : roamingSites.receiverEdited ? qsTr("The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
         : roamableCount < 2 ? fewSitesReason : ""
     // On a card whose sites use more than one receiver, the ones roaming uses
     // (never while the running session cannot roam).
@@ -303,10 +303,32 @@ ModalSheet {
         switchRefusedUid = refusal.length ? site.uid : "";
         switchRefusal = refusal;
         switchRefusedNearest = refusal.length > 0 && fromNearest === true;
-        if (refusal.length)
+        if (refusal.length) {
+            Qt.callLater(revealSwitchRefusal);
             return;
+        }
         visible = false;
         restartSite(site.uid);
+    }
+    // A refused switch's reason, scrolled into view once laid out: it shows
+    // under the button pressed, which can sit at the bottom of the view.
+    function revealSwitchRefusal() {
+        if (!visible || !switchRefusal.length)
+            return;
+        if (switchRefusedNearest) {
+            reveal(nearestRefusal);
+            return;
+        }
+        for (var i = 0; i < siteRows.count; ++i) {
+            var item = siteRows.itemAt(i);
+            if (item && item.siteUid === switchRefusedUid) {
+                // The row first, which the line just grew: reveal() lays out
+                // only the sheet's own column.
+                item.forceLayout();
+                reveal(item.switchRefusalLine);
+                return;
+            }
+        }
     }
     function chooseNearest() {
         if (locationId || nearest < 0 || listeningToNearest)
@@ -581,6 +603,7 @@ ModalSheet {
         onClicked: sheet.chooseNearest()
     }
     ReadableText {
+        id: nearestRefusal
         objectName: "nearestSwitchRefusal"
         width: parent.width
         visible: sheet.switchRefusedNearest && sheet.switchRefusal.length > 0 && sheet.switchRefusedUid === sheet.nearestUid
@@ -642,7 +665,16 @@ ModalSheet {
             objectName: "siteRoamingUnavailable"
             width: parent.width
             visible: text.length > 0
-            text: !roamingToggle.enabled ? sheet.roamingBlockedReason : sheet.roamingSessionReason
+            // The running session's reason, whatever the switch's state (a
+            // site count taken on the receiver it no longer runs would
+            // mislead), with the Settings extra options where they also keep
+            // the switch off; else why the switch cannot be turned on.
+            text: {
+                var session = sheet.roamingSessionReason;
+                if (!session.length)
+                    return !roamingToggle.enabled ? sheet.roamingBlockedReason : "";
+                return !roamingToggle.enabled && sheet.globalExtraArgs ? session + " " + sheet.roamingBlockedReason : session;
+            }
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)
@@ -749,6 +781,7 @@ ModalSheet {
             required property var modelData
             readonly property bool isSiteRow: true
             readonly property string siteUid: modelData
+            readonly property Item switchRefusalLine: rowRefusal
             readonly property int row: (sheet.revision, savedSystems.rowForUid(modelData))
             width: parent.width
             spacing: 6
@@ -901,6 +934,7 @@ ModalSheet {
                 onClicked: sheet.stopAndSwitch(siteRow.row, false)
             }
             ReadableText {
+                id: rowRefusal
                 objectName: "siteSwitchRefusal" + siteRow.row
                 width: parent.width
                 visible: !sheet.switchRefusedNearest && sheet.switchRefusal.length > 0 && sheet.switchRefusedUid === siteRow.siteUid
