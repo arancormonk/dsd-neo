@@ -8,6 +8,7 @@
 #include "app_receiver.h"
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
+#include "freq_mhz.h"
 #include "json_store.h"
 #include "radio_settings.h"
 #include "recording_sessions.h"
@@ -42,7 +43,6 @@
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/cli.h>
-#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/tetra_rate.h>
@@ -917,15 +917,8 @@ session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& pr
 
 quint32
 session_args_freq_hz(const QString& freqMhz) {
-    const QString text = freqMhz.trimmed();
-    bool ok = false;
-    const double mhz = text.toDouble(&ok);
-    if (!ok || !std::isfinite(mhz) || mhz <= 0.0) {
-        return 0U;
-    }
-    /* The start path splices "<text>M" into the rtl spec; use the runtime's own exact rounding and 1..UINT32_MAX range. */
-    const QByteArray spec = text.toLatin1() + 'M';
-    return dsd_parse_freq_hz(spec.constData());
+    /* The start path splices "<text>M" into the rtl spec; freq_mhz_hz() reads it so, shared with the saved systems. */
+    return freq_mhz_hz(freqMhz);
 }
 
 bool
