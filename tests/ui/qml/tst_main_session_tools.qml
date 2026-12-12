@@ -904,11 +904,18 @@ Item {
                     {tag: "live change, result read after Stop", snapshot: null, moved: true, stopped: true, attached: false},
                     {tag: "result with no tuning record", snapshot: null, moved: undefined, stopped: false, attached: false},
                     {tag: "saved receiver edited to another host", snapshot: null, moved: false, stopped: false, attached: false, edit: {host: "127.0.0.2"}},
-                    {tag: "saved receiver edited to another port", snapshot: null, moved: false, stopped: false, attached: false, edit: {port: 1235}}];
+                    {tag: "saved receiver edited to another port", snapshot: null, moved: false, stopped: false, attached: false, edit: {port: 1235}},
+                    // B9: the saved row re-imported as another site at the same tuning is no longer the site the
+                    // session ran; the frequency spelled another way is the same tuning.
+                    {tag: "re-imported as another site, same tuning", snapshot: null, moved: false, stopped: false, attached: false,
+                     edit: {rrSid: 9, rrSiteId: 91, siteName: "Other", importIntent: "accepted"}},
+                    {tag: "frequency spelled another way", snapshot: null, moved: false, stopped: false, attached: true,
+                     edit: {freqMhz: "851.50"}}];
         }
         function test_the_export_record_decides_the_attachment(data) {
             testContext.setLifecyclePhase(0);
-            savedSystems.add({name: "Result site", sourceType: "rtltcp", host: "127.0.0.1", port: 1234, freqMhz: "851.5", decodeFlag: "-fs"});
+            savedSystems.add({name: "Result site", sourceType: "rtltcp", host: "127.0.0.1", port: 1234, freqMhz: "851.5", decodeFlag: "-fs",
+                              rrSid: 9, rrSiteId: 90, siteName: "Result"});
             var row = savedSystems.count - 1;
             var uid = savedSystems.get(row).uid;
             var flow = findChild(app, "talkgroupSave");
