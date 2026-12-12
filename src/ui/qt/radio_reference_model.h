@@ -60,6 +60,14 @@ QString rr_zip_from_postal(const QString& postalCode, const QString& countryCode
  */
 QVariantMap rr_site_place(const QList<int>& countyIds, const QVariantList& systemStateIds);
 
+/**
+ * @brief Every frequency RadioReference lists for @p site, whatever its use, as a saved site keeps them
+ *        (rrSiteFreqsHz): the whole Hz of each from kSiteFreqMinHz to kSiteFreqMaxHz (freq_mhz.h), read as the
+ *        integers the record holds, ascending, each once, with no cap. Pure, so a worker thread can copy them out of a
+ *        reply before it is freed.
+ */
+QVariantList rr_site_freqs_hz(const dsd_rr_site& site);
+
 class AppPrefs;
 class DecoderHost;
 class ImportedFilesModel;

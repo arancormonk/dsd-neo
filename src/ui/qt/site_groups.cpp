@@ -270,6 +270,8 @@ rr_provenance_cleared(const QVariantMap& row) {
     cleared.insert(QStringLiteral("siteLon"), 0.0);
     cleared.insert(QStringLiteral("hasSitePos"), false);
     cleared.insert(QStringLiteral("place"), QVariantMap());
+    // The site's own frequencies, which let a retune within the site keep it.
+    cleared.insert(QStringLiteral("rrSiteFreqsHz"), QVariantList());
     return cleared;
 }
 

@@ -3624,6 +3624,440 @@ test_reimport_empty_place_clears() {
     empty_systems(model);
 }
 
+/* A site's frequencies as an import stores them (rrSiteFreqsHz), in Hz. */
+QVariantList
+site_freqs(std::initializer_list<qint64> hz) {
+    QVariantList out;
+    for (const qint64 freq : hz) {
+        out.append(freq);
+    }
+    return out;
+}
+
+/* grouped_site() that RadioReference lists at 851.0125 and 852.0125 MHz. */
+QVariantMap
+listed_site(const char* name, int site) {
+    QVariantMap row = grouped_site(name, site);
+    row.insert("rrSiteFreqsHz", site_freqs({852012500, 851012500}));
+    return row;
+}
+
+/* A grouped site's frequencies (rrSiteFreqsHz) come back sorted, each once, from the model and from disk; a stored
+ * value that is not a list of whole numbers in range is dropped on load (and the store saved so), and a row outside a
+ * group keeps none. */
+void
+test_site_freqs_round_trip() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap row = grouped_site("Metro — North", 3);
+    row.insert("rrSiteFreqsHz", site_freqs({852012500, 851012500, 852012500}));
+    expect("site freqs: a site with frequencies", model.add(row));
+    const QVariantList want = site_freqs({851012500, 852012500});
+    expect("site freqs: sorted, each once", model.get(0).value("rrSiteFreqsHz").toList() == want);
+    expect("site freqs: none is an empty list",
+           model.add(grouped_site("Metro — South", 4)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("site freqs: persist", reloaded.get(0).value("rrSiteFreqsHz").toList() == want);
+    }
+    expect("site freqs: the bounds are kept",
+           SavedSystemsModel::validSiteFreqsHz(QVariantList{100000, 2147483647.0}) == site_freqs({100000, 2147483647}));
+    const QString store = QStringLiteral("saved_systems.json");
+    const auto stored = [](const QJsonValue& freqs, int sid) {
+        return QJsonObject{{"uid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                           {"name", "Restored"},
+                           {"rrSid", sid},
+                           {"rrSiteId", sid > 0 ? 7 : 0},
+                           {"rrSiteFreqsHz", freqs}};
+    };
+    const QJsonArray malformed{
+        stored(QJsonArray{851012500, true}, 12),     stored(QJsonArray{851012500.5}, 12),
+        stored(QJsonArray{"851012500"}, 12),         stored(QJsonArray{99999}, 12),
+        stored(QJsonArray{2147483648.0}, 12),        stored(QJsonValue(QStringLiteral("851012500")), 12),
+        stored(QJsonObject{{"hz", 851012500}}, 12),  stored(QJsonArray{852012500.0, 851012500}, 12),
+        stored(QJsonArray{851012500, 852012500}, 0),
+    };
+    expect("site freqs: a restored store", json_store_save_array(store, malformed));
+    {
+        SavedSystemsModel restored;
+        bool dropped = true;
+        for (int i = 0; i < 7; ++i) {
+            dropped = dropped && restored.get(i).value("rrSiteFreqsHz").toList().isEmpty();
+        }
+        expect("site freqs: a bool, a fraction, text, a value out of range or no list is dropped", dropped);
+        expect("site freqs: whole doubles are kept, sorted", restored.get(7).value("rrSiteFreqsHz").toList() == want);
+        expect("site freqs: a row in no group keeps none", restored.get(8).value("rrSiteFreqsHz").toList().isEmpty());
+    }
+    const QJsonArray repaired = json_store_load_array(store);
+    expect("site freqs: the repairs are saved without an edit",
+           repaired.at(0).toObject().value("rrSiteFreqsHz").toArray().isEmpty()
+               && repaired.at(5).toObject().value("rrSiteFreqsHz").toArray().size() == 0
+               && repaired.at(7).toObject().value("rrSiteFreqsHz").toArray().first().toDouble() < 851100000.0
+               && repaired.at(8).toObject().value("rrSiteFreqsHz").toArray().isEmpty());
+    SavedSystemsModel cleanup;
+    empty_systems(cleanup);
+}
+
+/* The one rule for whether an edit ends the imported site (tuningChangeEndsSite()): an omitted field is unchanged,
+ * the frequency compares as the Hz it tunes, another frequency of the site keeps it while nothing else changed. */
+void
+test_tuning_change_ends_site() {
+    const SavedSystemsModel model;
+    const QVariantMap previous{{"freqMhz", "851.0125"},
+                               {"decodeFlag", "-ft"},
+                               {"chanCsvPath", "/data/imports/chan.csv"},
+                               {"rrSiteFreqsHz", site_freqs({851012500, 852012500})}};
+    const auto ends = [&](const QVariantMap& draft) { return model.tuningChangeEndsSite(previous, draft); };
+    expect("rule: nothing carried is no change", !ends({}) && !ends({{"name", "Renamed"}}));
+    expect("rule: the same text is no change", !ends({{"freqMhz", "851.0125"}, {"decodeFlag", "-ft"}}));
+    expect("rule: another spelling of the same Hz is no change (B2)",
+           !ends({{"freqMhz", "851.01250"}}) && !ends({{"freqMhz", " +851.0125 "}}));
+    expect("rule: another frequency the site lists keeps it", !ends({{"freqMhz", "852.0125"}}));
+    expect("rule: with another field changed it ends",
+           ends({{"freqMhz", "852.0125"}, {"decodeFlag", "-fs"}})
+               && ends({{"freqMhz", "852.0125"}, {"chanCsvPath", "/data/imports/other.csv"}}));
+    expect("rule: a frequency the site does not list ends it", ends({{"freqMhz", "853.0125"}}));
+    expect("rule: one Hz apart is another frequency", ends({{"freqMhz", "852.012501"}}));
+    expect("rule: a frequency that tunes nothing ends it", ends({{"freqMhz", "852.0125M"}}) && ends({{"freqMhz", ""}}));
+    expect("rule: any other watched field ends it",
+           ends({{"decodeFlag", "-fs"}}) && ends({{"keyCsvHex", true}}) && ends({{"groupCsvPath", "/g.csv"}}));
+    expect("rule: two empty frequency fields are no change",
+           !model.tuningChangeEndsSite({{"freqMhz", ""}}, {{"freqMhz", ""}})
+               && !model.tuningChangeEndsSite({}, {{"freqMhz", ""}}));
+    QVariantMap unparsed = previous;
+    unparsed.insert("freqMhz", "851.0125 MHz");
+    expect("rule: a stored text that tunes nothing cannot match a listed frequency",
+           model.tuningChangeEndsSite(unparsed, {{"freqMhz", "851.0125"}}));
+    QVariantMap unlisted = previous;
+    unlisted.remove("rrSiteFreqsHz");
+    expect("rule: a site without its frequencies keeps today's rule",
+           model.tuningChangeEndsSite(unlisted, {{"freqMhz", "852.0125"}})
+               && !model.tuningChangeEndsSite(unlisted, {{"freqMhz", "851.01250"}}));
+    expect("rule: the import fields name every provenance field",
+           model.importProvenanceFields()
+               == QStringList{"rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos", "place",
+                              "rrSiteFreqsHz"});
+}
+
+/* An ordinary edit (D8, B2): another spelling of the frequency, or another frequency RadioReference lists for the site,
+ * keeps the row's site, its avoid and its place; any other frequency, or a listed one with another change, ends it as
+ * before, and so does a retune of a row that keeps no frequencies. */
+void
+test_update_keeps_site_on_listed_freq() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("listed: a site", model.add(listed_site("Metro — North", 3)));
+    expect("listed: another spelling saves", model.update(0, {{"freqMhz", "851.01250"}}));
+    expect("listed: another spelling keeps the site (B2)", site_kept(model.get(0), 3));
+    expect("listed: a listed frequency saves", model.update(0, {{"freqMhz", "852.0125"}}));
+    expect("listed: a listed frequency keeps the site",
+           site_kept(model.get(0), 3) && model.get(0).value("freqMhz") == "852.0125"
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    {
+        SavedSystemsModel reloaded;
+        expect("listed: and persists", site_kept(reloaded.get(0), 3));
+    }
+    expect("listed: an unlisted frequency saves", model.update(0, {{"freqMhz", "853.0125"}}));
+    expect("listed: an unlisted frequency ends the site",
+           geography_cleared(model.get(0)) && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+
+    expect("listed: a second site", model.add(listed_site("Metro — North", 4)));
+    expect("listed: one Hz off", model.update(1, {{"freqMhz", "852.012501"}}) && geography_cleared(model.get(1)));
+    expect("listed: a third site", model.add(listed_site("Metro — North", 5)));
+    expect("listed: a listed frequency with a new decode flag",
+           model.update(2, {{"freqMhz", "852.0125"}, {"decodeFlag", "-fs"}}) && geography_cleared(model.get(2)));
+    expect("listed: a site with no frequencies", model.add(grouped_site("Metro — North", 6)));
+    expect("listed: its retune ends it as before",
+           model.update(3, {{"freqMhz", "852.0125"}}) && geography_cleared(model.get(3)));
+    expect("listed: a fourth site", model.add(listed_site("Metro — North", 7)));
+    expect("listed: a frequency that tunes nothing ends it",
+           model.update(4, {{"freqMhz", "abc"}}) && geography_cleared(model.get(4)));
+    empty_systems(model);
+}
+
+/* Two sites of one system list disjoint frequencies: each keeps only its own, so a retune of one onto the other's
+ * frequency ends it. */
+void
+test_site_freqs_disjoint_sites() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap north = grouped_site("Metro — North", 3);
+    north.insert("rrSiteFreqsHz", site_freqs({851012500, 851512500}));
+    QVariantMap south = grouped_site("Metro — South", 4);
+    south.insert("freqMhz", "852.0125");
+    south.insert("rrSiteFreqsHz", site_freqs({852012500, 852512500}));
+    expect("disjoint: two sites", model.add(north) && model.add(south));
+    expect("disjoint: north on its own other frequency",
+           model.update(0, {{"freqMhz", "851.5125"}}) && site_kept(model.get(0), 3));
+    expect("disjoint: south on north's frequency ends south",
+           model.update(1, {{"freqMhz", "851.0125"}}) && geography_cleared(model.get(1)));
+    expect("disjoint: north is untouched", site_kept(model.get(0), 3));
+    empty_systems(model);
+}
+
+/* A1, B4: an edit-mode re-import says what it is. An accepted re-import of another site at the same tuning replaces
+ * the old site as a unit, its avoid included (B4); of the same site, it keeps the avoid and replaces the rest, its
+ * frequencies too (never merged); a rejected one, or one without a usable site, keeps none of either site's provenance
+ * but a place the import gave; an unknown intent is refused. */
+void
+test_reimport_intent() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("intent: an avoided site", model.add(listed_site("Metro — North", 3)));
+    QVariantMap other{{"importIntent", "accepted"},
+                      {"freqMhz", "851.0125"},
+                      {"decodeFlag", "-ft"},
+                      {"rrSid", 12},
+                      {"rrSiteId", 9},
+                      {"siteName", "South"},
+                      {"siteLat", 40.5},
+                      {"siteLon", -90.25},
+                      {"hasSitePos", true},
+                      {"place", illinois_place()},
+                      {"rrSiteFreqsHz", site_freqs({851012500})}};
+    expect("intent: another site accepted at the same tuning", model.update(0, other));
+    QVariantMap row = model.get(0);
+    expect("intent: the other site's identity", row.value("rrSiteId").toInt() == 9 && row.value("siteName") == "South"
+                                                    && row.value("place").toMap() == illinois_place());
+    expect("intent: the old site's avoid does not carry (B4)", !row.value("avoidSite").toBool());
+    expect("intent: its frequencies replace the old site's",
+           row.value("rrSiteFreqsHz").toList() == site_freqs({851012500}));
+    expect("intent: the intent is never stored", !row.contains("importIntent"));
+
+    expect("intent: avoided again", model.setAvoidSite(0, true));
+    QVariantMap same = other;
+    same.insert("siteName", "South Hills");
+    same.insert("rrSiteFreqsHz", site_freqs({852512500}));
+    same.remove("place");
+    expect("intent: the same site accepted again", model.update(0, same));
+    row = model.get(0);
+    expect("intent: the same site keeps its avoid", row.value("avoidSite").toBool()
+                                                        && row.value("rrSiteId").toInt() == 9
+                                                        && row.value("siteName") == "South Hills");
+    expect("intent: its frequencies are replaced, not merged",
+           row.value("rrSiteFreqsHz").toList() == site_freqs({852512500}));
+    expect("intent: a provenance field it does not carry goes with the rest", row.value("place").toMap().isEmpty());
+
+    QVariantMap rejected = other;
+    rejected.insert("importIntent", "rejected");
+    expect("intent: a rejected re-import", model.update(0, rejected));
+    row = model.get(0);
+    expect("intent: a rejected re-import keeps no site",
+           row.value("rrSid").toInt() == 0 && row.value("rrSiteId").toInt() == 0 && !row.value("avoidSite").toBool()
+               && row.value("siteName").toString().isEmpty() && !row.value("hasSitePos").toBool()
+               && row.value("rrSiteFreqsHz").toList().isEmpty());
+    expect("intent: but the place it gave", row.value("place").toMap() == illinois_place());
+
+    expect("intent: a site again", model.add(listed_site("Metro — North", 4)));
+    QVariantMap siteless = other;
+    siteless.insert("rrSiteId", 0);
+    siteless.remove("place");
+    expect("intent: an accepted import without a site", model.update(1, siteless));
+    expect("intent: clears the old site as a rejected one does",
+           geography_cleared(model.get(1)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+
+    expect("intent: a site to refuse an edit on", model.add(listed_site("Metro — North", 5)));
+    QVariantMap unknown = other;
+    unknown.insert("importIntent", "maybe");
+    expect("intent: an unknown intent is refused", !model.update(2, unknown) && site_kept(model.get(2), 5));
+    QVariantMap none = other;
+    none.insert("importIntent", "none");
+    none.insert("freqMhz", "851.01250");
+    expect("intent: none is an ordinary edit", model.update(2, none) && model.get(2).value("rrSiteId").toInt() == 9
+                                                   && model.get(2).value("avoidSite").toBool());
+    empty_systems(model);
+}
+
+/* r2 finding 1: an avoided site A saved at 851.0125 MHz; the user re-imports mapless site B at 852 MHz, then edits the
+ * draft back to 851.0125, which B does not list. The draft compared with B ends B, so the re-import is rejected, and
+ * A's identity and avoid go too: the row was never compared with A's own frequencies. */
+void
+test_reimport_rejected_back_to_old_frequency() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap siteA = grouped_site("Metro — North", 3);
+    siteA.insert("rrSiteFreqsHz", site_freqs({851012500}));
+    expect("851-852-851: site A", model.add(siteA));
+    // What the wizard compares the draft with: B's answers, and the row's own for what B does not answer.
+    QVariantMap importedB = model.get(0);
+    for (const auto& field :
+         std::initializer_list<std::pair<const char*, QVariant>>{{"freqMhz", "852"},
+                                                                 {"decodeFlag", "-ft"},
+                                                                 {"chanCsvPath", ""},
+                                                                 {"groupCsvPath", ""},
+                                                                 {"rrSid", 12},
+                                                                 {"rrSiteId", 9},
+                                                                 {"rrSiteFreqsHz", site_freqs({852000000})}}) {
+        importedB.insert(QLatin1String(field.first), field.second);
+    }
+    // The wizard's draft: the row's fields as edited, none of a site's provenance (a rejected import copies none).
+    QVariantMap draft = model.get(0);
+    for (const QString& key : model.importProvenanceFields()) {
+        draft.remove(key);
+    }
+    draft.remove("avoidSite");
+    draft.insert("freqMhz", "851.0125");
+    expect("851-852-851: the draft ends B", model.tuningChangeEndsSite(importedB, draft));
+    expect("851-852-851: though it is A's own frequency", !model.tuningChangeEndsSite(model.get(0), draft));
+    draft.insert("importIntent", "rejected");
+    expect("851-852-851: the rejected re-import saves", model.update(0, draft));
+    expect("851-852-851: A's identity and avoid are gone",
+           geography_cleared(model.get(0)) && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("851-852-851: and stay gone", geography_cleared(reloaded.get(0)));
+    }
+    empty_systems(model);
+}
+
+/* addAll() takes update()'s import intents per row: an accepted site keeps what it carries, a rejected one only its
+ * place, and an unknown intent refuses every row. */
+void
+test_add_all_import_intent() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap accepted = listed_site("Metro — North", 3);
+    accepted.insert("importIntent", "accepted");
+    accepted.remove("avoidSite");
+    QVariantMap rejected = listed_site("Metro — North", 4);
+    rejected.insert("importIntent", "rejected");
+    QVariantMap plain = listed_site("Metro — North", 5);
+    expect("add intents: three rows", model.addAll({accepted, rejected, plain}, QString()) == 0 && model.count() == 3);
+    expect("add intents: the accepted site with its frequencies",
+           model.get(0).value("rrSiteId").toInt() == 3
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("add intents: the rejected site keeps only its place",
+           model.get(1).value("rrSiteId").toInt() == 0 && model.get(1).value("rrSiteFreqsHz").toList().isEmpty()
+               && !model.get(1).value("avoidSite").toBool() && model.get(1).value("place").toMap() == iowa_place());
+    expect("add intents: a row without an intent as given", site_kept(model.get(2), 5));
+    QVariantMap unknown = plain;
+    unknown.insert("importIntent", "later");
+    expect("add intents: an unknown intent adds nothing",
+           model.addAll({plain, unknown}, QString()) < 0 && model.count() == 3);
+    empty_systems(model);
+}
+
+/* A row's frequencies go with the rest of its provenance (rr_provenance_cleared()): a removed or replaced library file
+ * clears them, while the user's own talkgroup list removed from a site keeps them with its site. */
+void
+test_site_freqs_cleared_with_provenance() {
+    expect("cleared: rr_provenance_cleared() empties the frequencies",
+           dsd_qt::rr_provenance_cleared({{"rrSiteFreqsHz", site_freqs({851012500})}})
+               .value("rrSiteFreqsHz")
+               .toList()
+               .isEmpty());
+    const QString mine = QStringLiteral("/data/imports/talkgroups-0004.csv");
+    const QString chan = QStringLiteral("/data/imports/chan-0004.csv");
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap own = listed_site("Metro — North", 3);
+    own.insert("groupCsvPath", mine);
+    QVariantMap mapped = listed_site("Metro — North", 4);
+    mapped.insert("chanCsvPath", chan);
+    expect("cleared: fixture", model.add(own) && model.add(mapped) && model.add(listed_site("Metro — North", 5)));
+    expect("cleared: the user's list goes", model.clearCsvPath(mine, false));
+    expect("cleared: its site keeps its frequencies",
+           site_kept(model.get(0), 3)
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("cleared: a library file replaced", model.invalidatePathProvenance(chan));
+    expect("cleared: its site loses them",
+           geography_cleared(model.get(1)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("cleared: a third site untouched", model.get(2).value("rrSiteFreqsHz").toList().size() == 2);
+    empty_systems(model);
+}
+
+/* Update from RadioReference replaces a site's frequencies with what its record lists now (an empty list included),
+ * never merging; a row that is no longer the site the refresh names, or a failed save, keeps its own. */
+void
+test_refresh_replaces_site_freqs() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("refresh freqs: two sites",
+           model.add(listed_site("Metro — North", 3)) && model.add(listed_site("Metro — North", 4)));
+    const QString north = model.get(0).value("uid").toString();
+    const QString south = model.get(1).value("uid").toString();
+    SavedSystemsModel::SiteRefresh dropped{north, 12, 3, {{"rrSiteFreqsHz", site_freqs({851012500})}}};
+    SavedSystemsModel::SiteRefresh moved{south, 12, 99, {{"rrSiteFreqsHz", site_freqs({853012500})}}};
+    expect("refresh freqs: the save is blocked", block_systems_store());
+    expect("refresh freqs: a failed save", model.refreshSites({dropped}) == -1);
+    expect("refresh freqs: a failed save keeps the list", model.get(0).value("rrSiteFreqsHz").toList().size() == 2);
+    expect("refresh freqs: the save is unblocked", unblock_systems_store());
+    expect("refresh freqs: one applied", model.refreshSites({dropped, moved}) == 1);
+    expect("refresh freqs: a frequency it no longer lists is gone",
+           model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500}) && site_kept(model.get(0), 3));
+    expect("refresh freqs: another site's record leaves a row alone",
+           model.get(1).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("refresh freqs: a retune to the dropped frequency ends the site now",
+           model.update(0, {{"freqMhz", "852.0125"}}) && geography_cleared(model.get(0)));
+    SavedSystemsModel::SiteRefresh none{south, 12, 4, {{"rrSiteFreqsHz", QVariantList()}}};
+    expect("refresh freqs: an empty record", model.refreshSites({none}) == 1);
+    expect("refresh freqs: replaces the list with none",
+           model.get(1).value("rrSiteFreqsHz").toList().isEmpty() && site_kept(model.get(1), 4));
+    empty_systems(model);
+}
+
+/* Add sites (issue #962) takes each site's frequencies with the rest of what the import gives of it. */
+void
+test_add_sites_carries_site_freqs() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    model.setSavedRowCheck([](const QVariantMap&) { return QString(); });
+    QVariantMap lead = listed_site("Metro — North", 3);
+    lead.insert("trunking", true);
+    expect("add sites freqs: the lead", model.add(lead));
+    QVariantMap site{{"freqMhz", "853.0125"},
+                     {"decodeFlag", "-ft"},
+                     {"trunking", true},
+                     {"rrSid", 12},
+                     {"rrSiteId", 8},
+                     {"siteName", "East"},
+                     {"rrSiteFreqsHz", site_freqs({853012500, 853512500})}};
+    const QVariantMap added = model.addSitesLike(model.get(0).value("uid").toString(), model.siteGroupKey(0), {site});
+    expect("add sites freqs: added", added.value("ok").toBool() && model.count() == 2);
+    expect("add sites freqs: the new site keeps its own frequencies",
+           model.get(1).value("rrSiteFreqsHz").toList() == site_freqs({853012500, 853512500}));
+    model.setSavedRowCheck({});
+    empty_systems(model);
+}
+
+/* B9: a talkgroup list saved from a session attaches only while the row is still the RadioReference site the session
+ * started, apart from the frequency rule: a re-import of another site at the same tuning is refused, as is another
+ * frequency of the same site; another spelling of the frequency, or a refresh of the site's frequencies, attaches. */
+void
+test_attach_group_list_site_identity() {
+    const QString path = QStringLiteral("/data/imports/talkgroups-0009.csv");
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("attach id: a site", model.add(listed_site("Metro — North", 3)));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap tuning = captured_tuning(model, 0);
+    expect("attach id: the ids are captured", tuning.value("rrSid").toInt() == 12
+                                                  && tuning.value("rrSiteId").toInt() == 3
+                                                  && model.groupListAttachable(uid, tuning));
+    QVariantMap noIds = tuning;
+    noIds.remove("rrSiteId");
+    expect("attach id: a request that captured no site is refused", !model.groupListAttachable(uid, noIds));
+
+    expect("attach id: another spelling", model.update(0, {{"freqMhz", "851.01250"}}));
+    expect("attach id: another spelling attaches", model.groupListAttachable(uid, tuning));
+    expect("attach id: a refresh of the frequencies",
+           model.refreshSites({{uid, 12, 3, {{"rrSiteFreqsHz", site_freqs({851012500})}}}}) == 1);
+    expect("attach id: a refresh alone attaches", model.groupListAttachable(uid, tuning));
+
+    QVariantMap other{{"importIntent", "accepted"}, {"rrSid", 12}, {"rrSiteId", 9}, {"siteName", "South"}};
+    expect("attach id: another site re-imported at the same tuning", model.update(0, other));
+    expect("attach id: another site is refused",
+           !model.groupListAttachable(uid, tuning) && !model.attachGroupList(uid, path, tuning));
+
+    expect("attach id: a second site", model.add(listed_site("Metro — North", 4)));
+    const QString second = model.get(1).value("uid").toString();
+    const QVariantMap before = captured_tuning(model, 1);
+    expect("attach id: retuned to a frequency its site lists",
+           model.update(1, {{"freqMhz", "852.0125"}}) && site_kept(model.get(1), 4));
+    expect("attach id: another frequency of the site is refused", !model.groupListAttachable(second, before));
+    empty_systems(model);
+}
+
 /* Every insertion signal @p model sends, with its row range, in order, into @p log (declared before the model). */
 void
 record_inserts(SavedSystemsModel& model, QStringList& log) {
@@ -5146,6 +5580,17 @@ main(int argc, char** argv) {
     test_place_name_cache();
     test_reimport_keeps_place_names();
     test_reimport_empty_place_clears();
+    test_site_freqs_round_trip();
+    test_tuning_change_ends_site();
+    test_update_keeps_site_on_listed_freq();
+    test_site_freqs_disjoint_sites();
+    test_reimport_intent();
+    test_reimport_rejected_back_to_old_frequency();
+    test_add_all_import_intent();
+    test_site_freqs_cleared_with_provenance();
+    test_refresh_replaces_site_freqs();
+    test_add_sites_carries_site_freqs();
+    test_attach_group_list_site_identity();
     test_add_with_retained_key();
     test_add_all_atomic_on_save_failure();
     test_add_all_invalid_later_row();

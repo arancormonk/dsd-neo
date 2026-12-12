@@ -30,12 +30,14 @@
 #include <vector>
 
 #include <dsd-neo/core/safe_api.h>
+#include <dsd-neo/core/state.h>
 #include <dsd-neo/runtime/radioreference.h>
 #include <dsd-neo/runtime/radioreference_generate.h>
 #include <dsd-neo/runtime/radioreference_import.h>
 
 #include "app_prefs.h"
 #include "decoder_host.h"
+#include "freq_mhz.h"
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "location_requests.h"
@@ -868,6 +870,26 @@ RadioReferenceModel::checkAccount() {
     if (id == 0U) {
         setAccountState(AccountFailed, m_errorText);
     }
+}
+
+QVariantList
+rr_site_freqs_hz(const dsd_rr_site& site) {
+    static_assert(kSiteFreqMaxHz == static_cast<qint64>(DSD_TRUNK_FREQ_MAX_HZ), "the import's frequency ceiling");
+    std::vector<qint64> freqs;
+    for (size_t i = 0; site.freqs != nullptr && i < site.freq_count; i++) {
+        const long long hz = site.freqs[i].freq_hz;
+        if (hz >= kSiteFreqMinHz && hz <= kSiteFreqMaxHz) {
+            freqs.push_back(static_cast<qint64>(hz));
+        }
+    }
+    std::sort(freqs.begin(), freqs.end());
+    freqs.erase(std::unique(freqs.begin(), freqs.end()), freqs.end());
+    QVariantList out;
+    out.reserve(static_cast<qsizetype>(freqs.size()));
+    for (const qint64 hz : freqs) {
+        out.append(hz);
+    }
+    return out;
 }
 
 QVariantMap
@@ -1821,6 +1843,10 @@ RadioReferenceModel::buildPlanFor(const std::vector<size_t>& selected, const QVa
         map.insert("hasSitePos", positioned);
         map.insert("siteLat", positioned ? site.lat : 0);
         map.insert("siteLon", positioned ? site.lon : 0);
+        // Every frequency it lists: a saved row retuned to one of them stays this site (tuningChangeEndsSite()).
+        if (site.site_db_id > 0) {
+            map.insert("rrSiteFreqsHz", rr_site_freqs_hz(site));
+        }
     }
 
     dsd_rr_import_plan_free(&plan);
@@ -1933,7 +1959,7 @@ RadioReferenceModel::batchRows(const QString& systemName, const QStringList& pat
             row.insert(QStringLiteral("chanCsvPath"), paths.value(next++));
         }
         for (const char* key : {"freqMhz", "decodeFlag", "trunking", "rrSid", "rrSiteId", "siteName", "siteLat",
-                                "siteLon", "hasSitePos", "place"}) {
+                                "siteLon", "hasSitePos", "place", "rrSiteFreqsHz"}) {
             if (site.contains(QLatin1String(key))) {
                 row.insert(QLatin1String(key), site.value(QLatin1String(key)));
             }
@@ -2043,7 +2069,8 @@ RadioReferenceModel::performImport(const QVariantMap& plan, const QString& syste
     result.insert(QStringLiteral("decodeFlag"), plan.value(QStringLiteral("decodeFlag")));
     result.insert(QStringLiteral("trunking"), plan.value(QStringLiteral("trunking")));
     result.insert(QStringLiteral("savedRow"), savedRow);
-    for (const char* key : {"rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos", "place"}) {
+    for (const char* key :
+         {"rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos", "place", "rrSiteFreqsHz"}) {
         if (plan.contains(key)) {
             result.insert(key, plan.value(key));
         }

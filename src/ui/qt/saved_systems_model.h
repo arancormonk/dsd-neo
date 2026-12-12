@@ -106,6 +106,14 @@ class SavedSystemsModel : public QAbstractListModel {
      */
     static QVariantList validDmrChannels(const QVariant& raw);
 
+    /**
+     * @brief @p raw as a stored rrSiteFreqsHz: every frequency RadioReference lists for the row's site, in Hz, ascending,
+     * each once. Only a list whose every entry is a whole number (an integer, or a double with no fraction; never a
+     * bool, text or a fraction) from kSiteFreqMinHz to kSiteFreqMaxHz (freq_mhz.h) is kept, sorted and with repeats
+     * dropped; anything else is an empty list.
+     */
+    static QVariantList validSiteFreqsHz(const QVariant& raw);
+
     /** @brief Where a start of saved system @p uid (a canonical uid) writes its --dmr-chan-overrides file; remove()
      *  deletes it with the system. */
     static QString dmrChannelsFilePath(const QString& uid);
@@ -215,6 +223,8 @@ class SavedSystemsModel : public QAbstractListModel {
      * key as addWithKeyFrom() would; an empty @p keySourceUid takes keys from the maps, as add() does. Each row gets
      * a fresh UID, its replay copy is adopted before the save (a copy adopted before a save that fails stays kept, as
      * add()'s does), and its place is filled from the place-name cache. One rowsInserted range follows the save.
+     * Each map may carry update()'s "importIntent": "rejected", or "accepted" without a usable site, saves the row with
+     * none of the map's RadioReference provenance but its place; any value other than those and "none" refuses all.
      *
      * @return The first inserted row, or -1 when nothing was inserted (an empty list, a refused row or key, a replay
      *         copy that could not be adopted, or a failed save); no signal then.
@@ -258,13 +268,39 @@ class SavedSystemsModel : public QAbstractListModel {
     /**
      * @brief Replace one system's fields. Unknown keys are ignored. Persists first; false leaves the row as it was.
      *
-     * A changed frequency, decode flag or CSV field no longer describes the imported site: the row's stored
-     * RadioReference provenance and geography are cleared (rr_provenance_cleared(): its group, its avoid, which only
-     * the group's site chooser could lift, its site name, position and place). What @p system itself carries of
-     * rrSid, rrSiteId, siteName, siteLat, siteLon, hasSitePos and place is then applied, validated: an edit-mode
-     * re-import keeps its fresh identity. A changed siteName there renames a generated "base — oldSite" name.
+     * @p system may carry "importIntent", which is never stored and says what the edit is:
+     *
+     * - absent or "none": an ordinary edit or patch. When tuningChangeEndsSite() of the saved row and @p system says
+     *   the row no longer tunes its imported site, the row's stored RadioReference provenance and geography are
+     *   cleared (rr_provenance_cleared(): its group, its avoid, which only the group's site chooser could lift, its
+     *   site name, position, place and rrSiteFreqsHz). What @p system itself carries of importProvenanceFields() is
+     *   then applied, validated. Otherwise every field @p system carries is applied over the row and the rest stay (a
+     *   place-only patch keeps the site).
+     * - "accepted": an edit-mode re-import whose fresh provenance the caller kept (tuningChangeEndsSite() of the
+     *   imported site and the draft said no). With a usable site (rrSid and rrSiteId above 0) the row's provenance is
+     *   replaced as a unit by what @p system carries of it; the avoid stays only when the site is the row's own
+     *   (same rrSid and rrSiteId), and is cleared for another. Without one it is "rejected".
+     * - "rejected": a re-import whose provenance the caller dropped: the row's provenance is cleared and none of
+     *   @p system's is taken, but for a place it carries (an import without a site, such as a conventional repeater
+     *   list, still places the row).
+     *
+     * Any other value is refused (false). A changed siteName of the row's own site renames a generated
+     * "base — oldSite" name (never on a rejected import).
      */
     Q_INVOKABLE bool update(int row, const QVariantMap& system);
+
+    /**
+     * @brief Whether the edit @p draft ends the RadioReference site @p previous was imported as (one rule for update()
+     * and the wizard). @p previous is the saved row for an ordinary edit, or the imported site (its tuning answers and
+     * its rrSiteFreqsHz) for a re-import draft.
+     *
+     * Only the tuningProvenanceFields() @p draft carries are compared; an omitted one is unchanged. freqMhz is compared
+     * as the Hz it tunes (freq_mhz_hz()): the same text (two empty fields of audio or file rows included) or the same
+     * Hz in another spelling is no change; a text that tunes nothing on either side is a change; another Hz (one Hz
+     * apart included) keeps the site only when it is one of @p previous's rrSiteFreqsHz and no other field changed.
+     * Every other field changes on any other value.
+     */
+    Q_INVOKABLE bool tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft) const;
 
     /** Persist confirmed Radio controls by stable identity, preserving unrelated wizard fields. */
     Q_INVOKABLE bool updateRadioSettings(const QString& uid, const QVariantMap& changes);
@@ -272,8 +308,11 @@ class SavedSystemsModel : public QAbstractListModel {
     /**
      * @brief Whether attachGroupList() would attach a list to system @p uid: it exists, has no group list, every
      * tuningProvenanceFields() value equals what @p tuning (captured when the list was requested, with
-     * groupListTuningFields()) holds for it, a missing one included, and @p tuning names the same receiver: source and
-     * endpoint (receiver_identity()), every receiver field captured. Lets the caller tell a refusal from a failed save.
+     * groupListTuningFields()) holds for it, a missing one included (freqMhz as the Hz it tunes, so another spelling
+     * is the same tuning while another frequency of the same site is not), it is still the RadioReference site
+     * (rrSid and rrSiteId, both captured) the session started, and @p tuning names the same receiver: source and
+     * endpoint (receiver_identity()), every receiver field captured. A refresh of rrSiteFreqsHz alone changes none of
+     * that. Lets the caller tell a refusal from a failed save.
      */
     Q_INVOKABLE bool groupListAttachable(const QString& uid, const QVariantMap& tuning) const;
     /**
@@ -305,8 +344,12 @@ class SavedSystemsModel : public QAbstractListModel {
 
     /** @brief The field names whose change in update() clears a row's RadioReference provenance. */
     Q_INVOKABLE QStringList tuningProvenanceFields() const;
+    /** @brief The RadioReference provenance fields a re-import carries of its site and update() replaces or clears as
+     *  a unit: rrSid, rrSiteId, siteName, siteLat, siteLon, hasSitePos, place and rrSiteFreqsHz. */
+    Q_INVOKABLE QStringList importProvenanceFields() const;
     /** @brief The fields a Save talkgroup list request captures for groupListAttachable() (issue #903): the
-     *  tuningProvenanceFields() and the receiver's (sourceType, host, port, filePath, airspy, rtlSerial). */
+     *  tuningProvenanceFields(), the saved site's rrSid and rrSiteId, and the receiver's (sourceType, host, port,
+     *  filePath, airspy, rtlSerial). */
     Q_INVOKABLE QStringList groupListTuningFields() const;
     /** @brief One system as a field map, for the wizard's edit path and argv building. */
     Q_INVOKABLE QVariantMap get(int row) const;
@@ -413,7 +456,8 @@ class SavedSystemsModel : public QAbstractListModel {
         QString uid;
         int rrSid = 0;
         int rrSiteId = 0;
-        /** What the record says now: siteName, siteLat, siteLon, hasSitePos and place, each optional. */
+        /** What the record says now: siteName, siteLat, siteLon, hasSitePos, place and rrSiteFreqsHz, each optional
+         *  (a list given replaces the stored one, an empty list included). */
         QVariantMap fields;
     };
 
@@ -422,7 +466,8 @@ class SavedSystemsModel : public QAbstractListModel {
      * the site @p rrSid / @p rrSiteId it describes (a row edited onto another site meanwhile is left alone).
      *
      * Metadata only, as update() takes them without a tuning change: the site name (a changed one renames a generated
-     * "base — oldSite" name), the position, the place (filled from the place-name cache when its ids are new). One
+     * "base — oldSite" name), the position, the place (filled from the place-name cache when its ids are new), the
+     * site's frequencies (rrSiteFreqsHz, replaced, never merged). One
      * save, then one dataChanged spanning the changed rows and sitesChanged.
      *
      * @return The rows that were still the site they describe (changed or not), or -1 when the save failed (every
@@ -458,6 +503,9 @@ class SavedSystemsModel : public QAbstractListModel {
         /* Issue #903: on unless turned off, rows saved before the field existed included. */
         bool rememberTalkgroups = true;
         QVariantMap place; // validPlace()'s form
+        /* Every frequency RadioReference lists for the site, in Hz (validSiteFreqsHz()'s form): a retune to one of
+           them keeps the site (tuningChangeEndsSite()). Empty for a row imported before it was kept. */
+        QList<qint64> rrSiteFreqsHz;
         // QString copies cannot promise secret erasure. Key values belong only to
         // private persistence and argv assembly, never labels or diagnostics.
         QString name;
