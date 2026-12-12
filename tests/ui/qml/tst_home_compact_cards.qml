@@ -742,7 +742,7 @@ Item {
             // a copy saved outside RadioReference shares its title, on a card of its own.
             site("Twin Mesa", 35, 1, undefined, undefined, {sourceType: "usb", freqMhz: "851.0125"});
             site("Twin Mesa", 35, 1, undefined, undefined, {host: "10.20.30.40", port: 61234, freqMhz: "852.0125"});
-            add("Twin Mesa", {host: "10.20.30.41", port: 61235, freqMhz: "853.0125"});
+            add("Twin Mesa", {host: "192.0.2.41", port: 61235, freqMhz: "853.0125"});
             settle();
             var heights = function () {
                 var out = [];
