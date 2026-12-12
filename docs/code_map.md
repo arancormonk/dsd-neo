@@ -4688,22 +4688,35 @@ suite runs under this compiler.
     epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source, either
     way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
     still read 0 as no radio, and a history row whose call carries it takes no other source from a merge
-    (`Event_History::source_zero_checked`). The radio list's exact `0` row (`dsd_source_policy_lookup_exact_zero()`:
-    the row that wins ID 0 and covers it alone; a wider range or a pattern matches nothing) restricts the decision each
+    (`Event_History::source_zero_checked`). The Qt/Android history does not carry the mark: there a checked 0 is a
+    source of 0 like any other, so a row may fold with a radio's on the same talkgroup inside the merge window
+    (decided limit, as for every call whose source is unknown).
+    The radio list's exact `0` row (`dsd_source_policy_lookup_exact_zero()`: the row that wins ID 0 and covers it alone;
+    a wider range or a pattern matches nothing, though the epoch split above applies with or without that row, so a
+    checked 0 after a radio opens a call that a `*` or range row does not match; the store notes it as rows are
+    appended and its snapshot copies the note, so judging the checked source never scans the list; a private call's
+    nonzero destination is still looked up in the list as before) restricts the decision each
     reader finally uses, as `tg_policy_radio_restrict()` restricts a known radio, without re-running the radio parts
     (which would overwrite the saved `tg_*` talkgroup part): the audio gate and Phase 2 verdicts, the record decision
     (per-call WAV, static WAV, MBE capture, export verdict), the `-Y` voice check on its numeric and patched paths
     (`DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE`; a dPMR or TETRA DMO `KNOWN_SOURCE` of 0 stays unknown), the trunk-scan
     conventional hold (the P25 activity hook's `source_zero_checked`) and the Qt block label. Every bare `uint32_t`
     source of 0 keeps meaning unknown. Decided limits: the call plays and records as unknown until its first such
-    link control (at least one superframe); after a missed end of transmission the next one continues the call and
-    keeps the mark, as a known radio does; a Phase 2 frame still reading a marked Phase 1 call is judged with it.
+    link control is dispatched (after the nine voice frames of the first eligible LDU1, about 180 ms, longer when that
+    LDU1's link control is missed); after a missed end of transmission the next one continues the call and
+    keeps the mark, as a known radio does; a Phase 2 frame still reading a marked Phase 1 call is judged with it;
+    Phase 2 frames already waiting to play when a marked call ends before the next playout keep the verdict they were
+    queued with and can still play, at most one burst.
     Tests: `CORE_CALL_STATE` (`test_source_zero_checked_belongs_to_the_call`), `CORE_TALKGROUP_POLICY`,
-    `P25_P1_LCW_GATING` (`test_checked_zero_source_eligibility`, `_lifetime`), `P25_LCW_SRC_ZERO_GUARD`,
+    `P25_P1_LCW_GATING` (`test_checked_zero_source_eligibility`, `_lifetime`, `_scan_report`,
+    `test_source_extension_fork_carries_crypto`), `P25_LCW_SRC_ZERO_GUARD`,
     `P25_P1_HARRIS_GPS`, `CORE_AUDIO_GROUP_GATE` (`test_midcall_checked_zero_source`), `CORE_WAV_JOURNAL`
     (`test_checked_zero_source_mid_call_recording`, `test_checked_zero_source_replaced_by_a_radio`,
-    `test_888_calls_unchanged_by_zero_rows`), `ENGINE_SCAN_VOICE_GATE`, `ENGINE_P25_PATCH_SCAN`, `ENGINE_TRUNK_SCAN`,
-    `RUNTIME_TRUNK_SCAN_HOOKS`, `UI_QT_METRICS_MODEL`.
+    `test_checked_zero_source_history_rows`, `test_checked_zero_source_row_takes_no_merged_radio`,
+    `test_888_calls_unchanged_by_zero_rows`), `CORE_SOURCE_ALIAS`
+    (`test_exact_zero_row`), `CORE_P25P2_PLAYOUT` (`test_checked_zero_source_retakes_the_verdict`),
+    `ENGINE_SCAN_VOICE_GATE`, `ENGINE_P25_PATCH_SCAN`, `ENGINE_TRUNK_SCAN`, `RUNTIME_TRUNK_SCAN_HOOKS`,
+    `UI_QT_METRICS_MODEL`.
   - Tests: `CORE_TALKGROUP_POLICY` (`test_radio_policy_matrix`, `test_no_radio_policy_no_change`),
     `CORE_AUDIO_GROUP_GATE` (`test_hold_keeps_radio_restrictions`, `test_midcall_source_mute`), `CORE_P25P2_PLAYOUT`,
     `P25_SM_UNIFIED_CORE`, `DMR_PREEMPT`, `DMR_GRANT_POLICY`, `NXDN_GRANT_POLICY`, `EDACS_GRANT_TUNE_MATRIX`,

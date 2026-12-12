@@ -185,7 +185,9 @@ int dsd_tg_policy_radio_blocked(const dsd_state* state, uint32_t radio_id);
  * holds (a private call's destination row). The talkgroup part (tg_*) is left as it was. A caller applies it to the
  * decision it finally uses, only for such a call: an evaluator given source 0 treats the source as unknown.
  *
- * @return 1 when the row restricted @p decision, 0 when nothing matched (no radio policy, no exact `0` row, NULL).
+ * @return 1 when an exact `0` row matched and was applied to @p decision (radio_match set; a row that restricts
+ * nothing, such as mode A with every medium on, leaves the permissions as they were), 0 when nothing matched (no radio
+ * policy, no exact `0` row, NULL). Read the decision, not the return value, to tell whether the call is restricted.
  */
 int dsd_tg_policy_apply_checked_zero_source(const dsd_state* state, dsd_tg_policy_decision* decision);
 
