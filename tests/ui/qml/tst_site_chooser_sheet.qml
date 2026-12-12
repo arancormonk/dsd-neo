@@ -738,6 +738,38 @@ Item {
                 root.height = 900
             }
         }
+        // A second refusal is revealed where it lands once the row refused
+        // before has lost its own reason above it.
+        function test_second_switch_refusal_scrolls_into_view() {
+            root.height = 455
+            var long = "This site cannot start. " + "Check its receiver and its options in the editor first. ".repeat(4)
+            for (var n of ["East", "West", "Ridge"])
+                savedSystems.add({name: n, rrSid: 12, rrSiteId: 100 + n.length, siteName: n, sourceType: "usb", freqMhz: "853.0125"})
+            sheet.openFor(0)
+            sheet.switchCheck = function (uid) { return uid !== savedSystems.get(0).uid ? long : "" }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                var scroll = findChild(sheet, "modalSheetScroll")
+                var rows = sheet.order.map(function (uid) { return savedSystems.rowForUid(uid) })
+                var first = rows[1], second = rows[2]
+                findChild(sheet, "siteSwitch" + first).clicked()
+                waitForRendering(sheet)
+                var button = findChild(sheet, "siteSwitch" + second)
+                // The next row's button at the top of the view, the reason above it.
+                scroll.contentY = Math.min(button.mapToItem(scroll.contentItem, 0, 0).y, scroll.contentHeight - scroll.height)
+                button.clicked()
+                waitForRendering(sheet)
+                var line = findChild(sheet, "siteSwitchRefusal" + second)
+                verify(line.visible && line.height > 0)
+                verify(!findChild(sheet, "siteSwitchRefusal" + first).visible)
+                var top = line.mapToItem(scroll.contentItem, 0, 0).y
+                verify(top >= scroll.contentY && top + line.height <= scroll.contentY + scroll.height, "the second refusal is in view")
+            } finally {
+                sheet.switchCheck = null
+                root.height = 900
+            }
+        }
         // A refusal recorded before a saved site changed (its receiver repaired here, or any edit) goes, at the row
         // and under the nearest button: the next tap checks again.
         function test_refusal_goes_when_a_site_changes() {
@@ -1397,6 +1429,7 @@ Item {
                 verify(!line("siteRoamingToggle").enabled, "too few sites on the session's receiver")
                 tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
                 verify(unavailable.visible)
+                compare(line("siteRoamingToggle").Accessible.description, unavailable.text, "the switch says the same")
                 prefs.extraArgs = "--squelch-analog-default"
                 tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session. "
                            + siteRoaming.globalExtraArgsText)

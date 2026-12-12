@@ -147,6 +147,17 @@ ModalSheet {
     readonly property string roamingSessionReason: !roamingSites.session ? ""
         : roamingSites.receiverEdited ? qsTr("The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
         : roamableCount < 2 ? fewSitesReason : ""
+    // The line under the GPS roaming switch, and the disabled switch's
+    // accessible description: the running session's reason, whatever the
+    // switch's state (a site count taken on the receiver it no longer runs
+    // would mislead), with the Settings extra options where they also keep
+    // the switch off; else why the switch cannot be turned on.
+    readonly property string roamingUnavailableText: {
+        var off = !siteRoaming.enabled && roamingBlockedReason.length > 0;
+        if (!roamingSessionReason.length)
+            return off ? roamingBlockedReason : "";
+        return off && globalExtraArgs ? roamingSessionReason + " " + roamingBlockedReason : roamingSessionReason;
+    }
     // On a card whose sites use more than one receiver, the ones roaming uses
     // (never while the running session cannot roam).
     readonly property string roamingSitesText: {
@@ -315,20 +326,21 @@ ModalSheet {
     function revealSwitchRefusal() {
         if (!visible || !switchRefusal.length)
             return;
-        if (switchRefusedNearest) {
-            reveal(nearestRefusal);
-            return;
-        }
+        // Every row first: the refused one grew its line and the one refused
+        // before lost its own, and reveal() lays out only the sheet's column.
+        var refused = null;
         for (var i = 0; i < siteRows.count; ++i) {
             var item = siteRows.itemAt(i);
-            if (item && item.siteUid === switchRefusedUid) {
-                // The row first, which the line just grew: reveal() lays out
-                // only the sheet's own column.
-                item.forceLayout();
-                reveal(item.switchRefusalLine);
-                return;
-            }
+            if (!item)
+                continue;
+            item.forceLayout();
+            if (item.siteUid === switchRefusedUid)
+                refused = item.switchRefusalLine;
         }
+        if (switchRefusedNearest)
+            reveal(nearestRefusal);
+        else if (refused)
+            reveal(refused);
     }
     function chooseNearest() {
         if (locationId || nearest < 0 || listeningToNearest)
@@ -636,7 +648,7 @@ ModalSheet {
             // roaming can use and Settings has no extra options. While it
             // cannot be switched on, a screen reader hears why on the switch.
             enabled: siteRoaming.enabled || sheet.roamingBlockedReason.length === 0
-            Accessible.description: !navigationAllowed || !visible || enabled ? "" : sheet.roamingBlockedReason
+            Accessible.description: !navigationAllowed || !visible || enabled ? "" : sheet.roamingUnavailableText
             onToggled: {
                 sheet.setRoaming(checked);
                 checked = Qt.binding(function () { return siteRoaming.enabled; });
@@ -665,16 +677,7 @@ ModalSheet {
             objectName: "siteRoamingUnavailable"
             width: parent.width
             visible: text.length > 0
-            // The running session's reason, whatever the switch's state (a
-            // site count taken on the receiver it no longer runs would
-            // mislead), with the Settings extra options where they also keep
-            // the switch off; else why the switch cannot be turned on.
-            text: {
-                var session = sheet.roamingSessionReason;
-                if (!session.length)
-                    return !roamingToggle.enabled ? sheet.roamingBlockedReason : "";
-                return !roamingToggle.enabled && sheet.globalExtraArgs ? session + " " + sheet.roamingBlockedReason : session;
-            }
+            text: sheet.roamingUnavailableText
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)
