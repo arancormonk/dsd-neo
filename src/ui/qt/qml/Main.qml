@@ -743,9 +743,12 @@ Window {
     /**
      * Why a running session should not be stopped to start saved system
      * @p uid, or empty: the saved start's own refusal, then (issue #924) the
-     * receiver checks its start runs before any USB request. Signal search's
-     * handoff and the site chooser's switches ask before anything stops; the
-     * start checks again, for what changes while the session stops.
+     * receiver checks its start runs before any USB request, then the whole
+     * build of its arguments on the receiver it would run on (an incomplete
+     * extra option, a key or profile that cannot be used), which changes
+     * nothing. Signal search's handoff and the site chooser's switches ask
+     * before anything stops; the start checks again, for what changes while
+     * the session stops.
      */
     function savedSwitchRefusal(uid) {
         var refusal = savedStartRefusal(uid);
@@ -753,7 +756,10 @@ Window {
             return refusal;
         var saved = savedSystems.get(savedSystems.rowForUid(uid));
         var refused = mainRoot.startRefusal(saved, false, []);
-        return refused ? mainRoot.startErrorText(refused, saved.name) : "";
+        if (refused)
+            return mainRoot.startErrorText(refused, saved.name);
+        var built = sessionArgs.build(saved);
+        return built.ok ? "" : mainRoot.startErrorText(built, saved.name);
     }
     /**
      * Leave Signal search for another session, as one operation.

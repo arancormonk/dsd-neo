@@ -544,11 +544,12 @@ Item {
 
         // A switch whose start the build refuses (a bad PPM) holds nothing on a later start either.
         function test_09f_a_switch_the_build_refuses_holds_nothing_later() {
-            verify(savedSystems.update(1, {ppm: "x"}));
             startSite(0);
             var chooser = findChild(app, "siteChooserSheet");
             chooser.openFor(0);
             chooser.stopAndSwitch(1);
+            // Broken while the session stops: the check before the stop passed, the start's own refuses it.
+            verify(savedSystems.update(1, {ppm: "x"}));
             testContext.setLifecyclePhase(0);
             tryVerify(function () { return app.startError.length > 0; });
             verify(savedSystems.update(1, {ppm: ""}));

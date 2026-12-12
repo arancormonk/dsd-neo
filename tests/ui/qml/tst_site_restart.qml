@@ -168,6 +168,25 @@ Item {
             compare(findChild(chooser, "nearestSwitchRefusal").text, refusal)
             compare(loader.item.sessionSystem.uid, running)
         }
+        // B8 with the whole build: options its argument check refuses (an option missing its value) are refused
+        // before the running session stops too, not only the receiver checks.
+        function test_switch_refused_by_the_build_keeps_the_session() {
+            savedSystems.update(1, {extraArgs: "-v"})
+            compare(sessionArgs.build(savedSystems.get(1)).error, "extra-incomplete")
+            var running = savedSystems.get(0).uid
+            var chooser = findChild(loader.item, "siteChooserSheet")
+            chooser.openFor(0)
+            compare(decoderHost.sessionState, 2)
+            var refusal = loader.item.savedSwitchRefusal(savedSystems.get(1).uid)
+            compare(refusal, sessionArgs.build(savedSystems.get(1)).errorText, "the build's own sentence")
+            verify(refusal.length > 0)
+            findChild(chooser, "siteSwitch1").clicked()
+            compare(decoderHost.sessionState, 2, "the session was stopped")
+            compare(loader.item.pendingRestart, null)
+            verify(chooser.visible)
+            compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
+            compare(loader.item.sessionSystem.uid, running)
+        }
         function test_deleted_uid_cannot_start_shifted_row() {
             loader.item.restartSite(savedSystems.get(1).uid)
             savedSystems.remove(1)
