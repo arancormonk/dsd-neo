@@ -9,6 +9,7 @@
 #include <QDebug>
 #include <QLatin1String>
 #include <QList>
+#include <QSet>
 #include <QStringList>
 #include <QVariant>
 #include <QVariantList>
@@ -320,6 +321,7 @@ SiteRoaming::evaluateOnce() {
     const qint64 t = now();
     noteForeground();
     clearAppliedIntents();
+    noteReceiverEdit();
     if (active() && m_tx.stage != Stage::WaitingForCall) {
         progressTransaction();
         if (active()) {
@@ -355,7 +357,7 @@ void
 SiteRoaming::judge(qint64 nowMs) {
     const Reason stream = streamReason();
     const SiteRoamingVerdict verdict =
-        m_core.evaluate(nowMs, candidates(m_session.groupKey), m_session.uid.toStdString(),
+        m_core.evaluate(nowMs, candidates(m_session.groupKey, m_session.receiver), m_session.uid.toStdString(),
                         stream == NoReason ? usableMeasurement() : nullptr, settings());
     noteQualification();
     if (m_session.stopObserved) {
@@ -480,7 +482,7 @@ SiteRoaming::boundaryFailure(qint64 nowMs) {
     if (!destination.isEmpty()) {
         return destination;
     }
-    const SiteRoamingVerdict verdict = judgeAgainst(nowMs, m_tx.groupKey, m_tx.fromUid);
+    const SiteRoamingVerdict verdict = judgeAgainst(nowMs, m_tx.groupKey, m_tx.receiver, m_tx.fromUid);
     if (verdict.kind != SiteRoamingVerdict::Kind::Switch || QString::fromStdString(verdict.uid) != m_tx.toUid) {
         return QStringLiteral("verdict");
     }
@@ -500,24 +502,31 @@ SiteRoaming::settingsFailure() const {
     return globalExtras() ? QStringLiteral("extras") : QString();
 }
 
-/* boundaryFailure()'s part on the destination: still saved, in the group captured at the session's start, roamable and
- * not avoided. */
+/* boundaryFailure()'s part on the two sites: the one the switch leaves still saved in the group and on the receiver
+ * captured at the session's start, and the destination too, roamable and not avoided. A receiver edit of either while
+ * the switch waits, stops or waits for USB access drops it: the destination would start on another receiver than the
+ * one roaming keeps to. */
 QString
 SiteRoaming::destinationFailure() const {
+    const int from = m_systems->rowForUid(m_tx.fromUid);
+    if (from < 0 || !site_roam_peer(m_systems->get(from), m_tx.groupKey, m_tx.receiver)) {
+        return QStringLiteral("source");
+    }
     const int row = m_systems->rowForUid(m_tx.toUid);
     if (row < 0) {
         return QStringLiteral("removed");
     }
-    if (m_systems->groupKey(row) != m_tx.groupKey || !m_systems->roamable(row)
-        || m_systems->get(row).value(QStringLiteral("avoidSite")).toBool()) {
+    const QVariantMap site = m_systems->get(row);
+    if (!site_roam_peer(site, m_tx.groupKey, m_tx.receiver) || !m_systems->roamable(row)
+        || site.value(QStringLiteral("avoidSite")).toBool()) {
         return QStringLiteral("destination");
     }
     return QString();
 }
 
 SiteRoamingVerdict
-SiteRoaming::judgeAgainst(qint64 nowMs, const QString& key, const QString& fromUid) {
-    return m_core.evaluate(nowMs, candidates(key), fromUid.toStdString(),
+SiteRoaming::judgeAgainst(qint64 nowMs, const QString& key, const QString& receiver, const QString& fromUid) {
+    return m_core.evaluate(nowMs, candidates(key, receiver), fromUid.toStdString(),
                            streamReason() == NoReason ? usableMeasurement() : nullptr, settings());
 }
 
@@ -529,9 +538,9 @@ SiteRoaming::judgeAgainst(qint64 nowMs, const QString& key, const QString& fromU
 void
 SiteRoaming::feedTransaction(qint64 nowMs) {
     if (m_tx.stage == Stage::Starting) {
-        (void)judgeAgainst(nowMs, m_session.groupKey, m_session.uid);
+        (void)judgeAgainst(nowMs, m_session.groupKey, m_session.receiver, m_session.uid);
     } else {
-        (void)judgeAgainst(nowMs, m_tx.groupKey, m_tx.fromUid);
+        (void)judgeAgainst(nowMs, m_tx.groupKey, m_tx.receiver, m_tx.fromUid);
     }
 }
 
@@ -886,16 +895,18 @@ SiteRoaming::sessionShapeReason() const {
 }
 
 /* What makes the running saved site one roaming can follow: no extra options anywhere, its row still in the group it
- * started in, roamable, beside at least one other roamable site. Extra options and the row's roamability count as the
- * session started (the decoder runs what it was started with) and as they are now (an edit applies at the next start,
- * and roaming must not restart into it): either one rules roaming out. */
+ * started in and on the receiver it started from (a receiver edit since ends roaming for the session, noteReceiverEdit()),
+ * roamable, beside at least one other roamable site on that receiver. Extra options and the row's roamability count as
+ * the session started (the decoder runs what it was started with) and as they are now (an edit applies at the next
+ * start, and roaming must not restart into it): either one rules roaming out. */
 SiteRoaming::Reason
 SiteRoaming::siteShapeReason() const {
     if (globalExtras() || m_session.globalExtrasAtStart) {
         return GlobalExtraArgs;
     }
     const int row = m_systems->rowForUid(m_session.uid);
-    if (row < 0 || m_session.groupKey.isEmpty() || m_systems->groupKey(row) != m_session.groupKey) {
+    if (row < 0 || m_session.groupKey.isEmpty() || m_session.receiverEdited
+        || !site_roam_peer(m_systems->get(row), m_session.groupKey, m_session.receiver)) {
         return NotGrouped;
     }
     if (!m_session.roamableAtStart || !m_systems->roamable(row)) {
@@ -935,15 +946,66 @@ SiteRoaming::globalExtras() const {
     return m_prefs == nullptr || !m_prefs->extraArgs().trimmed().isEmpty();
 }
 
+/* The running row's saved receiver moved off the one the session started from: roaming ends for the session, even if
+ * it is edited back (the decoder runs what it was started with, and roaming must not restart into an edit). */
+void
+SiteRoaming::noteReceiverEdit() {
+    if (!m_sessionLive || m_session.receiverEdited || m_systems == nullptr) {
+        return;
+    }
+    const int row = m_systems->rowForUid(m_session.uid);
+    m_session.receiverEdited = row >= 0 && m_systems->receiverIdentity(row) != m_session.receiver;
+}
+
 int
 SiteRoaming::roamableSiblings() const {
-    const QVariantList rows = m_systems->groupRows(m_session.groupKey);
-    return static_cast<int>(std::count_if(rows.cbegin(), rows.cend(),
-                                          [this](const QVariant& row) { return m_systems->roamable(row.toInt()); }));
+    return static_cast<int>(roamableRows(m_session.groupKey, m_session.receiver).size());
+}
+
+/* The rows of group @p key that are roaming peers on @p receiver (site_roam_peer()) and roamable, in row order. */
+QVariantList
+SiteRoaming::roamableRows(const QString& key, const QString& receiver) const {
+    QVariantList out;
+    for (const QVariant& entry : m_systems != nullptr ? m_systems->groupRows(key) : QVariantList()) {
+        const int row = entry.toInt();
+        if (site_roam_peer(m_systems->get(row), key, receiver) && m_systems->roamable(row)) {
+            out.append(row);
+        }
+    }
+    return out;
+}
+
+QVariantMap
+SiteRoaming::roamingSites(int row) const {
+    const QString key = m_systems != nullptr ? m_systems->groupKey(row) : QString();
+    const bool session =
+        !key.isEmpty() && m_sessionLive && m_session.kind == QLatin1String("saved") && m_session.groupKey == key;
+    QString receiver = session ? m_session.receiver : QString();
+    QVariantList rows = session ? roamableRows(key, receiver) : QVariantList();
+    if (!session) {
+        // Idle on this card: the saved receiver holding the most roamable sites, the first in row order on a tie.
+        QSet<QString> seen;
+        for (const QVariant& entry : m_systems != nullptr ? m_systems->groupRows(key) : QVariantList()) {
+            const QString identity = m_systems->receiverIdentity(entry.toInt());
+            if (seen.contains(identity)) {
+                continue;
+            }
+            seen.insert(identity);
+            const QVariantList on = roamableRows(key, identity);
+            if (on.size() > rows.size()) {
+                receiver = identity;
+                rows = on;
+            }
+        }
+    }
+    return {{QStringLiteral("count"), static_cast<int>(rows.size())},
+            {QStringLiteral("receiver"), receiver},
+            {QStringLiteral("rows"), rows},
+            {QStringLiteral("session"), session}};
 }
 
 std::vector<SiteRoamingCandidate>
-SiteRoaming::candidates(const QString& key) const {
+SiteRoaming::candidates(const QString& key, const QString& receiver) const {
     std::vector<SiteRoamingCandidate> out;
     if (m_systems == nullptr) {
         return out;
@@ -951,6 +1013,9 @@ SiteRoaming::candidates(const QString& key) const {
     for (const QVariant& entry : m_systems->groupRows(key)) {
         const int row = entry.toInt();
         const QVariantMap site = m_systems->get(row);
+        if (!site_roam_peer(site, key, receiver)) {
+            continue; // a site of the system saved on another receiver: roaming keeps to the session's
+        }
         SiteRoamingCandidate candidate;
         candidate.uid = site.value(QStringLiteral("uid")).toString().toStdString();
         candidate.avoid = site.value(QStringLiteral("avoidSite")).toBool();
@@ -993,7 +1058,8 @@ SiteRoaming::noteQualification() {
 void
 SiteRoaming::revoke(qint64 nowMs) {
     // Judged with no fix: the evidence goes, the fixes already seen stay seen.
-    m_core.evaluate(nowMs, candidates(m_session.groupKey), m_session.uid.toStdString(), nullptr, settings());
+    m_core.evaluate(nowMs, candidates(m_session.groupKey, m_session.receiver), m_session.uid.toStdString(), nullptr,
+                    settings());
     m_qualifyingUid.clear();
     m_verdictUid.clear();
     m_callWait.reset();
@@ -1067,6 +1133,7 @@ SiteRoaming::beginTransaction(const QString& uid) {
     m_tx.fromUid = m_session.uid;
     m_tx.toUid = uid;
     m_tx.groupKey = m_session.groupKey;
+    m_tx.receiver = m_session.receiver;
     m_tx.sessionId = m_session.id;
     m_tx.stopGeneration = m_session.stopGeneration;
     m_tx.epoch = m_seenEpoch;
@@ -1258,6 +1325,7 @@ SiteRoaming::noteSessionStart(const QString& kind, const QString& uid, qint64 ro
     next.uid = uid;
     const int row = m_systems != nullptr ? m_systems->rowForUid(uid) : -1;
     next.groupKey = row >= 0 ? m_systems->groupKey(row) : QString();
+    next.receiver = row >= 0 ? m_systems->receiverIdentity(row) : QString();
     // A roam's destination keeps the generation its switch carried, so a user stop since then is never absorbed.
     next.stopGeneration = own ? m_tx.stopGeneration : (m_host != nullptr ? m_host->userStopGeneration() : -1);
     next.stopObserved = next.stopGeneration < 0;
