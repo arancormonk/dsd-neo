@@ -454,8 +454,9 @@ QString session_args_saved_row_error(const QVariantMap& system, const SessionArg
  * {field, message}. As an As saved start reads them (typed_input_chosen()): an -i or --iq-replay, or an input that
  * opens no receiver (-r, -fU, -fB, -fP), in its decode flag (field "decodeFlag"), its extra options ("extraArgs") or
  * the app's extra options of @p prefs ("appExtraArgs"), the first field that holds one named; for an Airspy also an
- * --airspy-serial, which would replace the serial chosen. Options split across the fields count as the extra
- * options'. Any other option is left alone.
+ * --airspy-serial, which would replace the serial chosen. An -i a field ends on counts as that field's though it has
+ * no value there: what the start writes after the field would become its value. Options split across the two extra
+ * fields, which the start writes one after the other, count as the extra options'. Any other option is left alone.
  */
 QVariantMap session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind,
                                                   const SessionArgPrefs& prefs);

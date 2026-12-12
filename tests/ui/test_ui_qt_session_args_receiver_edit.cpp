@@ -102,8 +102,17 @@ test_option_conflicts() {
                       == "appExtraArgs");
     expect("options: an Airspy serial is no RTL's concern",
            conflict_field({{"extraArgs", "--airspy-serial=0123456789ABCDEF"}}, "usb").isEmpty());
-    expect("options: an input split across the fields",
-           conflict_field({{"decodeFlag", "-ft -i"}, {"extraArgs", "rtl:0:851M"}}, "usb") == "extraArgs");
+    // The start writes generated options right after the decode field, so an -i it ends on would take one of them as
+    // its value: the decode field is named, whatever follows it.
+    expect("options: an input the decode field ends on",
+           conflict_field({{"decodeFlag", "-ft -i"}}, "usb") == "decodeFlag"
+               && conflict_field({{"decodeFlag", "-ft -i"}, {"extraArgs", "rtl:0:851M"}}, "usb") == "decodeFlag");
+    expect("options: an input an extra field ends on",
+           conflict_field({{"extraArgs", "-v 3 -i"}}, "rtltcp") == "extraArgs"
+               && conflict_field(plain, "airspy", QStringLiteral("-i")) == "appExtraArgs");
+    // The two extra fields are written one after the other: an option split across them is the extra options'.
+    expect("options: a mode split across the extra fields",
+           conflict_field({{"extraArgs", "-f"}}, "usb", QStringLiteral("U")) == "extraArgs");
 }
 
 /* A USB site of a P25 system, with a tuner of its own. */

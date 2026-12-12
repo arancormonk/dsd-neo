@@ -1739,13 +1739,15 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
 }
 
 /* Whether @p tokens, one field's options, choose the input themselves as typed_input_chosen() reads them, or, for an
-   Airspy @p kind, replace its serial (--airspy-serial, either form). */
+   Airspy @p kind, replace its serial (--airspy-serial, either form). An -i the field ends on counts though it has no
+   value there: the options written after the field (the generated ones after the decode flag) would become it. */
 bool
 tokens_choose_receiver(const QString& tokens, const QString& kind) {
-    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    bool replay = false;
-    const QString spec = last_input_spec(tokens.split(whitespace, Qt::SkipEmptyParts), &replay);
-    return replay || !spec.isEmpty() || chooses_other_input(tokens)
+    const QStringList options = option_tokens(tokens);
+    const bool input = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
+        return token == QLatin1String("-i") || long_option_is(token, QLatin1String("--iq-replay"));
+    });
+    return input || chooses_other_input(tokens)
            || (kind == QLatin1String("airspy") && extra_sets_long_option(tokens, QLatin1String("--airspy-serial")));
 }
 
@@ -2143,10 +2145,12 @@ session_args_receiver_option_conflict(const QVariantMap& system, const QString& 
         return {{QStringLiteral("field"), QString::fromLatin1(chosen->field)},
                 {QStringLiteral("message"), QString::fromLatin1(chosen->message)}};
     }
-    // An option split across the fields ("-i" ending one, its value starting the next) is read as the start reads it.
+    // An option split across the two extra fields, which the start writes one after the other ("-i" ending the site's,
+    // its value starting the app's), is read as the start reads it. The decode flag is followed by generated options,
+    // so it is read alone above.
     QVariantMap asSaved = system;
     asSaved.remove(QStringLiteral("appReceiver"));
-    const QString joined = fields[0].tokens + QLatin1Char(' ') + fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
+    const QString joined = fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
     if (typed_input_chosen(asSaved, prefs) || tokens_choose_receiver(joined, kind)) {
         return {{QStringLiteral("field"), QStringLiteral("extraArgs")},
                 {QStringLiteral("message"), QString::fromLatin1(fields[1].message)}};
