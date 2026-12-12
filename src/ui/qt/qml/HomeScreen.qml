@@ -1085,40 +1085,6 @@ Item {
                 height: screen.tabsFixed ? 0 : listenTabs.implicitHeight
             }
 
-            // The app receiver for the next start, on every tab: a tap offers
-            // the four kinds (issue #924, from Settings' Receiver).
-            UiPanel {
-                objectName: "listenReceiverPanel"
-                width: parent.width
-                height: listenReceiverRow.height + (listenReceiverError.visible ? listenReceiverError.height : 0)
-                DisclosureRow {
-                    id: listenReceiverRow
-                    objectName: "listenReceiverRow"
-                    readonly property var receiver: prefs.appReceiver || ({})
-                    verticalPadding: 16
-                    title: qsTr("Receiver · next start")
-                    subtitle: ReceiverText.summary(receiver)
-                    subtitleColor: receiver.damaged === true ? Theme.alert : ReceiverText.isSet(receiver) ? Theme.textSecondary : Theme.textSubdued
-                    onTapped: screen.openReceiverChoices()
-                }
-                ReadableText {
-                    id: listenReceiverError
-                    objectName: "listenReceiverError"
-                    x: Theme.cardPadding
-                    y: listenReceiverRow.height
-                    width: parent.width - 2 * Theme.cardPadding
-                    bottomPadding: 12
-                    visible: screen.receiverMessage.length > 0
-                    text: screen.receiverMessage
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    font.family: Theme.sans
-                    font.pixelSize: Theme.fontSize(13)
-                    color: Theme.alert
-                    Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
-                }
-            }
-
             // Issue #580: what this start's restore did, first thing, until dismissed.
             BackupResultCard {
                 width: parent.width
@@ -1234,6 +1200,41 @@ Item {
                         enabled: !decoderHost.sessionActive && !decoderHost.transitioning
                         onClicked: screen.roamNoticeListen()
                     }
+                }
+            }
+
+            // The app receiver for the next start, on every tab, under any
+            // status card and over the section: a tap offers the four kinds
+            // (issue #924, from Settings' Receiver).
+            UiPanel {
+                objectName: "listenReceiverPanel"
+                width: parent.width
+                height: listenReceiverRow.height + (listenReceiverError.visible ? listenReceiverError.height : 0)
+                DisclosureRow {
+                    id: listenReceiverRow
+                    objectName: "listenReceiverRow"
+                    readonly property var receiver: prefs.appReceiver || ({})
+                    verticalPadding: 16
+                    title: qsTr("Receiver · next start")
+                    subtitle: ReceiverText.summary(receiver)
+                    subtitleColor: receiver.damaged === true ? Theme.alert : ReceiverText.isSet(receiver) ? Theme.textSecondary : Theme.textSubdued
+                    onTapped: screen.openReceiverChoices()
+                }
+                ReadableText {
+                    id: listenReceiverError
+                    objectName: "listenReceiverError"
+                    x: Theme.cardPadding
+                    y: listenReceiverRow.height
+                    width: parent.width - 2 * Theme.cardPadding
+                    bottomPadding: 12
+                    visible: screen.receiverMessage.length > 0
+                    text: screen.receiverMessage
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    color: Theme.alert
+                    Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
                 }
             }
 

@@ -227,8 +227,8 @@ Item {
         }
 
         // D4: each section starts with its creation action (Systems with its hint under it), right under the status
-        // cards and in view however long the lists are; Explore with Signal search, then the Explore card. The body
-        // itself starts with the Receiver row every tab shares.
+        // cards and the Receiver row every tab shares, in view however long the lists are; Explore with Signal
+        // search, then the Explore card.
         function test_sections_start_with_their_action() {
             addSystems(20);
             addLists(20);
@@ -242,7 +242,7 @@ Item {
                 var next = item(seconds[id]);
                 compare(rectIn(first, wrapper).y, 0, firsts[id] + " starts the " + id + " section");
                 var receiver = item("listenReceiverPanel");
-                compare(receiver.y, 0, "the Receiver row starts the body");
+                compare(receiver.y, 0, "with no status card the Receiver row starts the body");
                 compare(wrapper.y, receiver.height + Ui.Theme.gap, "with no status card the section follows it");
                 verify(inView(first), firsts[id] + " in view at the top");
                 verify(rectIn(first, wrapper).y + first.height <= rectIn(next, wrapper).y, seconds[id] + " follows it");

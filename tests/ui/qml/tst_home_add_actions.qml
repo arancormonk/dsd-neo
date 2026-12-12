@@ -206,8 +206,9 @@ Item {
                 }
             }
         }
-        // Issue #646: Tab goes from the current tab to its section's action, then (on Systems past the search field
-        // and Sort) to the section's first card; Backtab returns; Return, Enter and Space each activate it.
+        // Issue #646: Tab goes from the current tab, past the Receiver row every tab starts its body with, to its
+        // section's action, then (on Systems past the search field and Sort) to the section's first card; Backtab
+        // returns; Return, Enter and Space each activate it.
         function test_keyboard_order_and_activation() {
             populate(1);
             for (var scale of [1, 1.6]) {
@@ -218,7 +219,9 @@ Item {
                     var button = item(action.button);
                     tab.forceActiveFocus();
                     keyClick(Qt.Key_Tab);
-                    verify(button.activeFocus, "Tab from the tab reaches " + action.button);
+                    verify(item("listenReceiverRow").activeFocus, "Tab from the tab reaches the Receiver row");
+                    keyClick(Qt.Key_Tab);
+                    verify(button.activeFocus, "then " + action.button);
                     keyClick(Qt.Key_Tab);
                     for (var stop of action.between) {
                         verify(Ui.Navigation.contains(item(stop), root.Window.window.activeFocusItem), "then " + stop);
