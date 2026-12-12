@@ -28374,7 +28374,8 @@ Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offere
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
 the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`)
 before it stops anything; a refusal under the nearest-site button shows only while its uid is still the nearest, and
-goes when another site becomes the nearest. Card More → Edit on a card of several sites opens the site the card describes
+goes when another site becomes the nearest; any saved-site change (`sitesChanged`, `dataChanged`: a receiver repaired
+in the sheet, an edit) clears both the row's and the nearest refusal, and the next tap checks again. Card More → Edit on a card of several sites opens the site the card describes
 (its sole playable row), else the chooser, and the wizard's title names the site ("Edit site <Site>") for a row in a
 group of two or more, in two lines at most (elided; the whole title is its accessible name, and `wizardSiteLabel`
 shows the site in full at the top of the form while the title is cut short).

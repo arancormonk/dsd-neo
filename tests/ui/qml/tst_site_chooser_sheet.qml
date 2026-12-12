@@ -681,6 +681,35 @@ Item {
                 sheet.switchCheck = null
             }
         }
+        // A refusal recorded before a saved site changed (its receiver repaired here, or any edit) goes, at the row
+        // and under the nearest button: the next tap checks again.
+        function test_refusal_goes_when_a_site_changes() {
+            var refused = true
+            sheet.switchCheck = function (uid) {
+                return refused && uid === savedSystems.get(1).uid ? "South cannot start." : ""
+            }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                findChild(sheet, "siteSwitch1").clicked()
+                var line = findChild(sheet, "siteSwitchRefusal1")
+                verify(line.visible)
+                refused = false
+                verify(savedSystems.updateReceiver(savedSystems.get(1).uid, {kind: "rtltcp", host: "192.0.2.10", port: "1234"}).ok)
+                verify(!line.visible, "the row's refusal goes with the repair")
+                compare(sheet.switchRefusal, "")
+                refused = true
+                prefs.setLocationFix(41.01, -91, Date.now(), 25)
+                findChild(sheet, "nearestSiteButton").clicked()
+                verify(findChild(sheet, "nearestSwitchRefusal").visible)
+                savedSystems.touch(1)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "and the nearest one with any row change")
+                compare(sheet.switchRefusal, "")
+                compare(switches.count, 0)
+            } finally {
+                sheet.switchCheck = null
+            }
+        }
         function test_idle_starts() { sheet.choose(1); compare(starts.count, 1); compare(switches.count, 0) }
         function test_running_requires_restart() {
             sheet.sessionState = 2; sheet.choose(1)

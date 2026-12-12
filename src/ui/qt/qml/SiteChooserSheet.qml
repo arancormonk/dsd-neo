@@ -180,11 +180,15 @@ ModalSheet {
     // nearest: another one taking its place (a fix, an avoid) drops it.
     readonly property string nearestUid: nearestSite.uid || ""
     onNearestUidChanged: {
-        if (switchRefusedNearest && nearestUid !== switchRefusedUid) {
-            switchRefusedUid = "";
-            switchRefusal = "";
-            switchRefusedNearest = false;
-        }
+        if (switchRefusedNearest && nearestUid !== switchRefusedUid)
+            clearSwitchRefusal();
+    }
+    // A saved site changed (its receiver repaired, say): a refusal recorded
+    // before may no longer hold, so it goes; the next tap checks again.
+    function clearSwitchRefusal() {
+        switchRefusedUid = "";
+        switchRefusal = "";
+        switchRefusedNearest = false;
     }
     signal editSite(int row)
     signal userAction
@@ -465,7 +469,11 @@ ModalSheet {
     Connections {
         target: savedSystems
         function onSitesChanged() {
+            sheet.clearSwitchRefusal();
             sheet.refresh();
+        }
+        function onDataChanged() {
+            sheet.clearSwitchRefusal();
         }
     }
     // What an update changed (names, positions) shows at once.
