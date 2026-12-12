@@ -452,6 +452,27 @@ Item {
                 clearStoredReceiver()
             }
         }
+        // An RTL-TCP site whose stored port is missing or malformed (0, which every start refuses) opens with the
+        // port empty, not the default: Save waits for a port, so the row never moves to another service unasked.
+        function test_receiver_keeps_a_site_without_a_port() {
+            savedSystems.update(0, {sourceType: "rtltcp", host: "192.0.2.10", port: 0})
+            compare(savedSystems.get(0).port, 0)
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode)
+            compare(receiver.kind, "rtltcp")
+            compare(findChild(receiver, "appReceiverHost").text, "192.0.2.10")
+            compare(findChild(receiver, "appReceiverPort").text, "", "no port stays no port")
+            verify(!findChild(receiver, "appReceiverSave").inputValid, "Save waits for a port")
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            compare(savedSystems.get(0).port, 0, "nothing saved")
+            findChild(receiver, "appReceiverPort").text = "1240"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+            compare(savedSystems.get(0).port, 1240, "the port typed")
+        }
         // Hidden with the sheet under it (a start that leaves the screen), the site's receiver sheet closes with
         // its draft: shown again, it is not there, and nothing it held can be saved, least of all as the app
         // receiver.

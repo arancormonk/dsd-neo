@@ -28355,8 +28355,9 @@ overlays count for the auto-start block, and the pending-start cancellation on a
 saved site's own receiver is changed through `ReceiverSheet`'s saved-site mode (the site chooser's per-row Receiver,
 More → Receiver… on a one-site card; only for rows on usb, rtltcp or airspy): kinds RTL-SDR, RTL-TCP and Airspy, no As
 saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-only, the app-receiver and
-damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included);
-prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
+damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included;
+an rtltcp row's port 0, missing or malformed, stays an empty field rather than the 1234 default, `keepNoPort` in
+`begin()`); prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
 Documented limit: the wizard stores its host and port fields on every system, so a row it first saved
 on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
 `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). A draft lives from `openEditor()` or

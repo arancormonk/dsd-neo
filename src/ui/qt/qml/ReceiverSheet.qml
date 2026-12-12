@@ -94,7 +94,9 @@ ModalSheet {
         kind = fields.kind;
         rtlSerialField.text = fields.rtlSerial;
         hostField.text = fields.host;
-        portField.text = String(fields.port > 0 ? fields.port : 1234);
+        // No port (0) starts as 1234, except a port the draft keeps unset
+        // (keepNoPort): the site's own missing or malformed one stays empty.
+        portField.text = fields.port > 0 ? String(fields.port) : fields.keepNoPort === true ? "" : "1234";
         airspyDraft = Object.assign({}, fields.airspy);
         airspyControls.resetText();
         localMessage = "";
@@ -127,9 +129,10 @@ ModalSheet {
      * Open on saved site @p uid's own receiver (RTL-SDR, RTL-TCP or Airspy);
      * focus goes back to @p opener when it closes. The kind the row is on
      * starts from the row as it is (an Airspy with no settings is any Airspy
-     * with its defaults). Another kind starts from what the row kept of it,
-     * else from the app receiver's settings for it, else empty: the serial
-     * only a USB row keeps.
+     * with its defaults; an RTL-TCP row's missing or malformed port stays
+     * empty, for the validation to ask for one). Another kind starts from
+     * what the row kept of it, else from the app receiver's settings for it,
+     * else empty: the serial only a USB row keeps.
      */
     function openForSite(uid, opener) {
         var row = savedSystems.getByUid(uid);
@@ -145,7 +148,7 @@ ModalSheet {
         siteRow = row;
         openedDamaged = false;
         begin({kind: row.sourceType, rtlSerial: usb ? row.rtlSerial || "" : row.rtlSerial || stored.rtlSerial || "",
-               host: ownHost ? row.host || "" : stored.host || "", port: ownHost ? row.port : stored.port,
+               host: ownHost ? row.host || "" : stored.host || "", port: ownHost ? row.port : stored.port, keepNoPort: rtltcp,
                airspy: ownAirspy ? row.airspy || {} : stored.airspy || {}}, opener);
     }
     function closeEditor() {

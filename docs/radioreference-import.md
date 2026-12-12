@@ -290,7 +290,8 @@ The sheet offers **RTL-SDR**, **RTL-TCP** and **Airspy**, with each one's own fi
 for any dongle; the server's host and port; the Airspy's settings, its own bias tee among them). It has no **As
 saved** and no switch for the RTL bias tee that Settings shares: the site's PPM and RTL bias tee are shown for
 reference and stay as they are. The kind the site is on starts from the site as it is (an Airspy site with no
-settings of its own is any Airspy, with its defaults). For a kind the site is not on, the fields start from what the site kept from an earlier
+settings of its own is any Airspy, with its defaults; an rtl_tcp site with no valid port opens with the port empty,
+so **Save** asks for one). For a kind the site is not on, the fields start from what the site kept from an earlier
 switch, else from that kind's fields in Settings → **Receiver**, else empty; the dongle serial is cleared when the
 site leaves RTL-SDR, as in the editor. A limit: a site first saved on another source by the setup wizard keeps the
 wizard's example rtl_tcp server (`192.168.1.10:1234`), and the sheet offers that server when you switch the site to
