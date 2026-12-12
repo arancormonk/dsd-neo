@@ -176,6 +176,16 @@ ModalSheet {
     property string switchRefusedUid: ""
     property string switchRefusal: ""
     property bool switchRefusedNearest: false
+    // A refusal under the nearest-site button names the site that was the
+    // nearest: another one taking its place (a fix, an avoid) drops it.
+    readonly property string nearestUid: nearestSite.uid || ""
+    onNearestUidChanged: {
+        if (switchRefusedNearest && nearestUid !== switchRefusedUid) {
+            switchRefusedUid = "";
+            switchRefusal = "";
+            switchRefusedNearest = false;
+        }
+    }
     signal editSite(int row)
     signal userAction
     // Update from RadioReference needs the account: signed out, the sheet
@@ -550,7 +560,7 @@ ModalSheet {
     ReadableText {
         objectName: "nearestSwitchRefusal"
         width: parent.width
-        visible: sheet.switchRefusedNearest && sheet.switchRefusal.length > 0
+        visible: sheet.switchRefusedNearest && sheet.switchRefusal.length > 0 && sheet.switchRefusedUid === sheet.nearestUid
         text: visible ? sheet.switchRefusal : ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap

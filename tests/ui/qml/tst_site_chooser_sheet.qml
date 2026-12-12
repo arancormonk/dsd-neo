@@ -568,6 +568,14 @@ Item {
                 compare(switches.count, 0)
                 verify(findChild(sheet, "nearestSwitchRefusal").visible)
                 verify(!line.visible)
+                // Another site becomes the nearest: the refusal named the one before.
+                prefs.setLocationFix(42.01, -91, Date.now(), 25)
+                compare(sheet.nearest, 0)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "the refusal goes with its site")
+                compare(sheet.switchRefusal, "")
+                prefs.setLocationFix(41.01, -91, Date.now(), 25)
+                compare(sheet.nearest, 1)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "and does not come back with it")
                 sheet.currentSiteUid = savedSystems.get(1).uid
                 sheet.stopAndSwitch(0, false)
                 compare(switches.count, 1, "an allowed switch goes")
