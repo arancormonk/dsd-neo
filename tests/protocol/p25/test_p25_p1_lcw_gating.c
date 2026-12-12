@@ -17,6 +17,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/core/state_ext.h>
 #include <dsd-neo/core/synctype_ids.h>
+#include <dsd-neo/protocol/p25/p25_crypto.h>
 #include <dsd-neo/protocol/p25/p25_lcw.h>
 #include <dsd-neo/protocol/p25/p25_trunk_sm.h>
 #include <dsd-neo/runtime/decode_clock.h>
@@ -978,10 +979,13 @@ zero_fixture_close(zero_fixture* f) {
     free(f->opts);
 }
 
+/* A $00 voice user's service options (octet 2) for send_zero_lc(); 0 (clear, no emergency, priority 0) by default. */
+static uint8_t g_zero_lc_svcopt;
+
 /* A link control as LDU1 dispatches it: @p format (PF, SF, LCO), @p mfid, the target (group octets 4-5 for $00 and
  * $40, unit octets 3-5 for $03, $43, $4A; octets 6-8 for $46), the S bit of $00, and the source octets 6-8 (the SUID's
  * unit for $49, whose WACN and System ID are fixed). @p soft marks a soft-erasure RS recovery; @p irrecoverable is the
- * caller's uncorrectable verdict. */
+ * caller's uncorrectable verdict. A $00 carries g_zero_lc_svcopt as its service options. */
 static void
 send_zero_lc(zero_fixture* f, uint8_t format, uint8_t mfid, uint32_t target, uint32_t source, int s_bit, int soft,
              int irrecoverable) {
@@ -991,6 +995,7 @@ send_zero_lc(zero_fixture* f, uint8_t format, uint8_t mfid, uint32_t target, uin
     set_bits_msb(lcw, 8, 8, mfid);
     switch (format & 0x3FU) {
         case 0x00:
+            set_bits_msb(lcw, 16, 8, g_zero_lc_svcopt);
             set_bits_msb(lcw, 31, 1, (unsigned)s_bit);
             set_bits_msb(lcw, 32, 16, target);
             break;
@@ -1179,6 +1184,93 @@ test_checked_zero_source_lifetime(void) {
     rc |= expect_eq_int("lifetime: a phase change drops it",
                         call.epoch != p1 && DSD_SYNC_IS_P25P2(call.protocol) && !call.source_zero_checked, 1);
     zero_fixture_close(&f);
+    return rc;
+}
+
+/* Issue #1036: a full SUID ($49) naming another talker than the call's opens a new epoch, whose terminator-less
+ * predecessor left the live crypto behind: a radio on a call whose source is a checked 0, or radio B on radio A's call.
+ * As at any conventional fork, decryption keeps the live ALG ID, key id and MI, but the new call never publishes them
+ * as its own: its voice users publish them as carried. The new call has none of its predecessor's service options,
+ * emergency flag or priority either, so an anonymous voice start before its own service options leaves the carried
+ * crypto unclassified rather than clear. A $49 naming the call's own radio forks nothing, marks nothing and keeps the
+ * call's service options. */
+static int
+test_source_extension_fork_carries_crypto(void) {
+    enum { SUID_SAME = 0, SUID_AFTER_ZERO, SUID_OTHER_RADIO };
+
+    static const char* const names[] = {"suid same radio", "suid after a checked 0", "suid radio A to radio B"};
+    static const uint32_t first_source[] = {ZERO_RADIO, 0U, ZERO_UNIT};
+    int rc = 0;
+    for (int mode = SUID_SAME; mode <= SUID_OTHER_RADIO; mode++) {
+        const int other = mode != SUID_SAME;
+        char tag[160];
+        zero_fixture f = zero_fixture_open(0);
+        g_zero_lc_svcopt = 0x85U; // emergency, clear, priority 5
+        send_zero_lc(&f, 0x00, 0x00, ZERO_TG, first_source[mode], mode == SUID_SAME, 0, 0);
+        g_zero_lc_svcopt = 0U;
+        /* The clear service options make one encrypted tuple a conflict, held back until a second matching tuple
+         * corroborates it: after the second, the first call has received its ALG ID and key id. */
+        for (int repeat = 0; repeat < 2; repeat++) {
+            (void)p25_crypto_resolve(f.opts, f.st, DSD_P25_CRYPTO_PHASE1, 0, 0x84, 0x1234, UINT64_C(0x0102030405060708),
+                                     ZERO_TG);
+        }
+        dsd_call_snapshot call = zero_call(&f);
+        const uint64_t first = call.epoch;
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the first call", names[mode]);
+        rc |= expect_eq_int(tag,
+                            call.ota_source_id == first_source[mode]
+                                && call.source_zero_checked == (uint8_t)(mode == SUID_AFTER_ZERO) && call.algid == 0x84
+                                && call.kid == 0x1234,
+                            1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: the first call received its crypto", names[mode]);
+        rc |= expect_eq_int(tag, call.crypto_received, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+        send_zero_lc(&f, 0x49, 0x00, 0U, ZERO_RADIO, 0, 0, 0);
+        call = zero_call(&f);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "another talker" : "same call");
+        rc |= expect_eq_int(tag, (call.epoch != first) == other && call.ota_source_id == ZERO_RADIO, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: crypto %s", names[mode], other ? "marked inherited" : "not inherited");
+        rc |= expect_eq_int(tag, p25_crypto_live_is_inherited(f.st, 0), other);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode],
+                     other ? "no service options of the previous talker" : "keeps its service options");
+        rc |= expect_eq_int(tag,
+                            other ? call.has_service_metadata == 0U && call.service_options == 0U
+                                        && call.emergency == 0U && call.priority == 0U
+                                  : call.has_service_metadata == 1U && call.service_options == 0x85U
+                                        && call.emergency == 1U && call.priority == 5U,
+                            1);
+        const uint64_t extended = call.epoch;
+        if (other) {
+            /* A voice start naming no identity and no service options continues the new call, whose carried crypto
+             * has no service options of its own to be classified from. */
+            rc |= expect_eq_int("suid fork: anonymous voice start accepted", p25_sm_emit_active(f.opts, f.st, 0), 1);
+            call = zero_call(&f);
+            DSD_SNPRINTF(tag, sizeof tag, "%s: anonymous voice start continues the new call", names[mode]);
+            rc |= expect_eq_int(tag, call.epoch == extended && call.phase == DSD_CALL_PHASE_ACTIVE, 1);
+            DSD_SNPRINTF(tag, sizeof tag, "%s: not classified from the previous talker", names[mode]);
+            rc |= expect_eq_int(tag, (int)call.crypto, (int)DSD_CALL_CRYPTO_UNKNOWN);
+        }
+        /* The radio's next voice user (S=1, its source extended) continues the new call and publishes the crypto. */
+        send_zero_lc(&f, 0x00, 0x00, ZERO_TG, ZERO_RADIO, 1, 0, 0);
+        call = zero_call(&f);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode],
+                     other ? "voice user continues the new call" : "still one call");
+        rc |= expect_eq_int(tag, call.epoch == extended && call.ota_source_id == ZERO_RADIO, 1);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "the full SUID forked" : "no fork");
+        rc |= expect_eq_int(tag, extended != first, other);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "no inherited ALG ID" : "own ALG ID");
+        rc |= expect_eq_int(tag, call.algid, other ? 0 : 0x84);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "no inherited key id" : "own key id");
+        rc |= expect_eq_int(tag, call.kid, other ? 0 : 0x1234);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: %s", names[mode], other ? "nothing received" : "still received");
+        rc |= expect_eq_int(tag, call.crypto_received, other ? 0 : DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: live ALG ID untouched", names[mode]);
+        rc |= expect_eq_int(tag, f.st->payload_algid, 0x84);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: live key id untouched", names[mode]);
+        rc |= expect_eq_int(tag, f.st->payload_keyid, 0x1234);
+        DSD_SNPRINTF(tag, sizeof tag, "%s: live MI untouched", names[mode]);
+        rc |= expect_eq_int(tag, f.st->payload_miP == UINT64_C(0x0102030405060708), 1);
+        zero_fixture_close(&f);
+    }
     return rc;
 }
 
@@ -1374,6 +1466,7 @@ main(void) {
     rc |= test_explicit_update_follows_held_patch_member();
     rc |= test_checked_zero_source_eligibility();
     rc |= test_checked_zero_source_lifetime();
+    rc |= test_source_extension_fork_carries_crypto();
 
     dsd_state_ext_free_all(&st);
     return rc;

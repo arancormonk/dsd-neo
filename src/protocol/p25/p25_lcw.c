@@ -614,7 +614,8 @@ p25_lcw_handle_format_47(p25_lcw_ctx* ctx) {
 }
 
 /* A full SUID (WACN, System ID, unit) naming the open Phase 1 call's talker (the Source ID Extension $49, Tait's
- * Subscriber FQ-SUID): the call takes the unit ID for display. A home of another system, or one not known yet, is no
+ * Subscriber FQ-SUID): the call takes the unit ID for display, or, naming another talker than the call's, opens a new
+ * call that carries the live crypto instead of claiming it. A home of another system, or one not known yet, is no
  * local radio: the trunk state machine's record withdraws the source's verdict, even when the number is the one a local
  * voice user checked, so no alias is learned for it (dsd_call_state_source_learnable()). */
 static void
@@ -623,6 +624,8 @@ p25_lcw_note_full_suid_source(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sy
     if (src == 0U || !p25p1_current_call(ctx->state, &call)) {
         return;
     }
+    /* No service options, emergency flag or priority: the $49 carries none. The same call keeps its own; a new talker's
+     * call has only what its own voice users publish, never its predecessor's (p25_crypto_carried_classification()). */
     const dsd_call_observation observation = {
         .protocol = call.protocol,
         .slot = 0U,
@@ -632,12 +635,15 @@ p25_lcw_note_full_suid_source(const p25_lcw_ctx* ctx, uint32_t wacn, uint16_t sy
         .ota_source_id = src,
         .channel = call.channel,
         .frequency_hz = call.frequency_hz,
-        .service_options = call.service_options,
-        .emergency = call.emergency,
-        .priority = call.priority,
-        .has_service_metadata = call.has_service_metadata,
     };
     (void)dsd_call_state_observe(ctx->state, &observation, DSD_CALL_BOUNDARY_CONTINUE);
+    dsd_call_snapshot current;
+    if (dsd_call_state_get(ctx->state, 0U, &current) > 0 && current.epoch != call.epoch) {
+        /* Another talker (another radio than the call's, or one after a checked 0, issue #1036) opened a new call
+         * whose predecessor's terminator was missed: the live crypto is still that call's. Decryption keeps it; the
+         * new call does not publish it as its own (as p25_sm_publish_conventional_voice() marks it). */
+        p25_crypto_note_inherited(ctx->state, 0);
+    }
     if (!p25_sm_suid_home_is_local(ctx->state, wacn, sysid) && call.ota_target_id <= UINT32_MAX) {
         p25_sm_note_call_identity(ctx->state, 0, src, (uint32_t)call.ota_target_id,
                                   call.kind == DSD_CALL_KIND_GROUP_VOICE, 0U, 1U);

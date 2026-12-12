@@ -2961,7 +2961,8 @@ suite runs under this compiler.
   behave exactly as before at every fork (`FORK_DECRYPT_INPUTS`, which records the same values against the
   pre-feature decoder). When a new call's link control forks such a call, the protocol marks the slot's live ALG ID
   and key id as inherited (DMR `dmr_flco_publish_voice()`: `dsd_state::dmr_crypto_inherited*`; conventional P25
-  `p25_sm_publish_conventional_voice()`: `p25_crypto_note_inherited()`), and publishes them as
+  `p25_sm_publish_conventional_voice()`, and a Phase 1 full SUID naming another talker,
+  `p25_lcw_note_full_suid_source()`: `p25_crypto_note_inherited()`), and publishes them as
   `dsd_call_crypto_update::carried` while they are unchanged: the record keeps its own values (none on the new
   epoch) and takes only the classification (P25: from the new call's own service options,
   `p25_crypto_carried_classification()`; DMR: its LC's privacy bit). Any PI, P25 resolution or new classification
