@@ -5554,6 +5554,73 @@ test_group_title_labels() {
            label("system:" + polk) == QStringLiteral("SARA") && label("system:" + polk) == cardTitle(polk));
 }
 
+/* A site pin of a row with no site name (a RadioReference site imported without a description) is named apart like
+ * any other: by the row's own name and, where the card holds that name twice, its receiver; its name is said once when
+ * it is the group's title. */
+void
+test_site_pin_without_site_name() {
+    PinsWorld w;
+    const QVariantMap usb{{"sourceType", "usb"}};
+    const QVariantMap tcp{{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}};
+    const QString lead = w.site("Valley", 9, 1, QString(), usb);
+    const QString again = w.site("Valley", 9, 2, QString(), tcp);
+    const QString other = w.site("Ridge", 9, 3, QString(), usb);
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    for (const QString& uid : {lead, again, other}) {
+        expect("no site name: pin", pins.pin("site", uid).isEmpty());
+    }
+    const auto label = [&pins](const QString& key) { return entry_for(pins, key).value("label").toString(); };
+    const auto spoken = [&pins](const QString& key) { return entry_for(pins, key).value("accessibleName").toString(); };
+    expect("no site name: each copy names its receiver, the title once",
+           label("site:" + lead) == QStringLiteral("Valley · USB")
+               && label("site:" + again) == QStringLiteral("Valley · RTL-TCP 192.0.2.10:1234"));
+    expect("no site name: the start names differ too", spoken("site:" + lead) != spoken("site:" + again));
+    expect("no site name: another name follows the title", label("site:" + other) == QStringLiteral("Valley · Ridge"));
+    expect("no site name: remove the copy", w.systems.remove(w.systems.rowForUid(again)));
+    expect("no site name: the title alone again", label("site:" + lead) == QStringLiteral("Valley"));
+}
+
+/* The site labels of a card are worked out once for all its rows and kept until the rows change: asking for every row's
+ * label (as the site chooser's rows and the pins do) builds the card once, and an edit, an insertion or a removal is
+ * seen at once. */
+void
+test_site_labels_built_once_per_card() {
+    PinsWorld w;
+    const QVariantMap usb{{"sourceType", "usb"}};
+    QStringList uids;
+    for (int i = 0; i < 40; ++i) {
+        uids.append(w.site(QStringLiteral("Metro — Site %1").arg(i % 20), 5, i + 1,
+                           QStringLiteral("Site %1").arg(i % 20),
+                           i < 20 ? usb : QVariantMap{{"sourceType", "airspy"}}));
+    }
+    const auto labels = [&w, &uids]() {
+        QStringList out;
+        for (const QString& uid : uids) {
+            out.append(w.systems.siteLabel(uid));
+            (void)w.systems.siteDisambiguation(uid);
+        }
+        return out;
+    };
+    const int before = w.systems.siteLabelBuildsForTest();
+    QStringList first = labels();
+    (void)labels();
+    expect("label cache: one build for the card", w.systems.siteLabelBuildsForTest() == before + 1);
+    expect("label cache: the labels", first.at(0) == QStringLiteral("Site 0 · USB")
+                                          && first.at(20) == QStringLiteral("Site 0 · Airspy")
+                                          && QSet<QString>(first.cbegin(), first.cend()).size() == uids.size());
+    expect("label cache: rename a site", w.systems.update(w.systems.rowForUid(uids.at(20)), {{"siteName", "Harbor"}}));
+    first = labels();
+    expect("label cache: an edit is seen", first.at(20) == QStringLiteral("Harbor")
+                                               && first.at(0) == QStringLiteral("Site 0")
+                                               && w.systems.siteLabelBuildsForTest() == before + 2);
+    const QString added = w.site("Metro — Harbor", 5, 99, "Harbor", usb);
+    expect("label cache: an insertion is seen", w.systems.siteLabel(uids.at(20)) == QStringLiteral("Harbor · Airspy")
+                                                    && w.systems.siteLabel(added) == QStringLiteral("Harbor · USB"));
+    expect("label cache: a removal is seen", w.systems.remove(w.systems.rowForUid(added))
+                                                 && w.systems.siteLabel(uids.at(20)) == QStringLiteral("Harbor"));
+    expect("label cache: a removed site names nothing", w.systems.siteLabel(added).isEmpty());
+}
+
 /* A site edited out of its group keeps its pin, and its new standalone card shows it pinned: the revision moves so a
  * binding that asks again sees it, though no entry changed. */
 void
@@ -5952,6 +6019,8 @@ main(int argc, char** argv) {
     test_one_system_pin_through_splits();
     test_system_pin_through_sequential_invalidations();
     test_group_title_labels();
+    test_site_pin_without_site_name();
+    test_site_labels_built_once_per_card();
     test_site_pin_after_leaving_group();
     test_labels_follow_rename_and_site();
     test_failed_remove_keeps_pin();

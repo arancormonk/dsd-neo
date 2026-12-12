@@ -605,6 +605,15 @@ SavedSystemsModel::fillPlaceNames(Row& row, const QVariantMap& previous) const {
 
 SavedSystemsModel::SavedSystemsModel(QObject* parent)
     : QAbstractListModel(parent), m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
+    // The site labels follow the rows: connected first, so they are dropped before any other receiver asks again.
+    const auto dropSiteLabels = [this] { m_siteLabels.clear(); };
+    connect(this, &QAbstractItemModel::dataChanged, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsInserted, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsMoved, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::modelReset, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::layoutChanged, this, dropSiteLabels);
+    connect(this, &SavedSystemsModel::sitesChanged, this, dropSiteLabels);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
     }
@@ -1842,40 +1851,69 @@ SavedSystemsModel::receiverIdentity(int row) const {
                              at.rtlSerial, at.filePath);
 }
 
-QList<QVariantMap>
-SavedSystemsModel::cardRows(int row, int* index) const {
-    QList<QVariantMap> card;
-    *index = -1;
-    const QVariantList siblings = siblingRows(row);
-    for (const QVariant& sibling : siblings.isEmpty() ? QVariantList{row} : siblings) {
-        if (sibling.toInt() == row) {
-            *index = static_cast<int>(card.size());
-        }
-        card.append(get(sibling.toInt()));
+SavedSystemsModel::SiteLabel
+SavedSystemsModel::siteLabelOf(const QString& uid) const {
+    const auto cached = m_siteLabels.constFind(uid);
+    if (cached != m_siteLabels.cend()) {
+        return *cached;
     }
-    return card;
+    const int row = rowForUid(uid);
+    if (row < 0) {
+        return {};
+    }
+    QVariantList card = siblingRows(row);
+    if (card.isEmpty()) {
+        card.append(row);
+    }
+    QList<SiteLabelKey> keys;
+    keys.reserve(card.size());
+    for (const QVariant& entry : card) {
+        const Row& at = m_rows.at(entry.toInt());
+        SiteLabelKey key;
+        key.name = at.siteName.isEmpty() ? at.name : at.siteName;
+        key.receiver = receiverIdentity(entry.toInt());
+        key.receiverText =
+            site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                               at.rtlSerial, at.filePath);
+        keys.append(key);
+    }
+    const QStringList suffixes = site_disambiguations(keys);
+    for (qsizetype i = 0; i < card.size(); ++i) {
+        SiteLabel label;
+        label.disambiguation = suffixes.at(i);
+        label.label = site_label_join(keys.at(i).name, suffixes.at(i));
+        m_siteLabels.insert(m_rows.at(card.at(i).toInt()).uid, label);
+    }
+    ++m_siteLabelBuilds;
+    return m_siteLabels.value(uid);
 }
+
+#ifdef DSD_NEO_TEST_HOOKS
+int
+SavedSystemsModel::siteLabelBuildsForTest() const {
+    return m_siteLabelBuilds;
+}
+#endif
 
 QString
 SavedSystemsModel::siteDisambiguation(const QString& uid) const {
-    const int row = rowForUid(uid);
-    int index = -1;
-    const QList<QVariantMap> card = row >= 0 ? cardRows(row, &index) : QList<QVariantMap>();
-    return site_disambiguation(card, index);
+    return siteLabelOf(uid).disambiguation;
 }
 
 QString
 SavedSystemsModel::receiverLabel(const QString& uid) const {
     const int row = rowForUid(uid);
-    return row >= 0 ? site_receiver_text(mapFromRow(m_rows.at(row))) : QString();
+    if (row < 0) {
+        return QString();
+    }
+    const Row& at = m_rows.at(row);
+    return site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                              at.rtlSerial, at.filePath);
 }
 
 QString
 SavedSystemsModel::siteLabel(const QString& uid) const {
-    const int row = rowForUid(uid);
-    int index = -1;
-    const QList<QVariantMap> card = row >= 0 ? cardRows(row, &index) : QList<QVariantMap>();
-    return site_disambiguated_name(card, index);
+    return siteLabelOf(uid).label;
 }
 
 QString

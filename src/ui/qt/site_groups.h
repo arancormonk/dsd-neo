@@ -4,6 +4,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
@@ -81,17 +82,35 @@ QString receiver_label(const QString& source, const QString& host, int port, con
  * ("TCP <host>:<port>", "UDP :<port>", the file's path); empty for any other source.
  */
 QString site_receiver_text(const QVariantMap& row);
+// The same from the fields themselves (sourceType, host, port, the Airspy serial, rtlSerial, filePath).
+QString site_receiver_text(const QString& source, const QString& host, int port, const QString& airspySerial,
+                           const QString& rtlSerial, const QString& filePath);
+
+/* What site_disambiguations() reads of a row: its name in a list of its card's sites (its siteName, else its name),
+ * its receiver_identity() and its site_receiver_text(). */
+struct SiteLabelKey {
+    QString name;
+    QString receiver;
+    QString receiverText;
+};
+
+SiteLabelKey site_label_key(const QVariantMap& row);
 /*
- * What names row @p index of @p card (the rows of one card, each a saved row's field map, in row order) apart from the
- * card's other rows of the same name (its siteName, else its name): empty when no other row has that name; else its
- * receiver_label(), or for network audio and a file the source ("TCP <host>:<port>", "UDP :<port>", the file's path),
- * when no other row of that name is saved on the same receiver (receiver_identity()); else its place among the rows of
- * that name on that receiver, in row order ("(1)", "(2)"). Empty for an index out of range.
+ * What names each row of @p card (the rows of one card, in row order) apart from the card's other rows of the same
+ * name, in one pass: empty for a name no other row has. Rows of one name all saved on one receiver are numbered in row
+ * order ("(1)", "(2)"). Rows of one name on several receivers are named by their receiver ("USB", "RTL-TCP
+ * <host>:<port>", for network audio and a file its source), and copies on one receiver by that receiver and their
+ * place among the copies on it ("USB (1)", "USB (2)"); a row whose receiver has no text is numbered among the rows of
+ * its name that have none ("(1)"). Every label of the card's rows is so unique.
  */
+QStringList site_disambiguations(const QList<SiteLabelKey>& card);
+// Row @p index of @p card's site_disambiguations() entry; empty for an index out of range.
 QString site_disambiguation(const QList<QVariantMap>& card, int index);
+// @p name with @p suffix (a site_disambiguations() entry): "<name> (2)", "<name> · <receiver>", or @p name alone.
+QString site_label_join(const QString& name, const QString& suffix);
 /*
  * Row @p index of @p card as a list names it: its siteName (else its name), then its site_disambiguation(), as
- * "<name> · <receiver>" or "<name> (2)".
+ * "<name> · <receiver>" or "<name> (2)" (site_label_join()).
  */
 QString site_disambiguated_name(const QList<QVariantMap>& card, int index);
 // The rows of @p row's group (site_group_key()) in row order; empty for a row in no group.

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QCoreApplication>
 #include <QEvent>
+#include <QHash>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QPair>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVariantMap>
 #include <algorithm>
@@ -241,10 +245,8 @@ site_row_name(const QVariantMap& row) {
 } // namespace
 
 QString
-site_receiver_text(const QVariantMap& row) {
-    const QString source = row.value(QStringLiteral("sourceType")).toString();
-    const QString host = row.value(QStringLiteral("host")).toString();
-    const int port = stored_int_or(row.value(QStringLiteral("port")), 0);
+site_receiver_text(const QString& source, const QString& host, int port, const QString& airspySerial,
+                   const QString& rtlSerial, const QString& filePath) {
     if (source == QLatin1String("tcp")) {
         return QStringLiteral("TCP %1:%2").arg(host.trimmed(), QString::number(port));
     }
@@ -252,11 +254,60 @@ site_receiver_text(const QVariantMap& row) {
         return QStringLiteral("UDP :%1").arg(port);
     }
     if (source == QLatin1String("file")) {
-        return row.value(QStringLiteral("filePath")).toString();
+        return filePath;
     }
-    return receiver_label(source, host, port,
-                          row.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString(),
-                          row.value(QStringLiteral("rtlSerial")).toString());
+    return receiver_label(source, host, port, airspySerial, rtlSerial);
+}
+
+QString
+site_receiver_text(const QVariantMap& row) {
+    return site_receiver_text(
+        row.value(QStringLiteral("sourceType")).toString(), row.value(QStringLiteral("host")).toString(),
+        stored_int_or(row.value(QStringLiteral("port")), 0),
+        row.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString(),
+        row.value(QStringLiteral("rtlSerial")).toString(), row.value(QStringLiteral("filePath")).toString());
+}
+
+SiteLabelKey
+site_label_key(const QVariantMap& row) {
+    SiteLabelKey key;
+    key.name = site_row_name(row);
+    key.receiver = receiver_identity(row);
+    key.receiverText = site_receiver_text(row);
+    return key;
+}
+
+QStringList
+site_disambiguations(const QList<SiteLabelKey>& card) {
+    using Copy = QPair<QString, QString>;
+    QHash<QString, int> named;
+    QHash<QString, QSet<QString>> receivers;
+    QHash<Copy, int> copies;
+    for (const SiteLabelKey& key : card) {
+        ++named[key.name];
+        receivers[key.name].insert(key.receiver);
+        ++copies[Copy(key.name, key.receiver)];
+    }
+    QStringList out;
+    out.reserve(card.size());
+    QHash<QString, int> placeByName;
+    QHash<QString, int> placeWithoutText;
+    QHash<Copy, int> placeOnReceiver;
+    for (const SiteLabelKey& key : card) {
+        if (named.value(key.name) < 2) {
+            out.append(QString());
+        } else if (receivers.value(key.name).size() == 1) {
+            out.append(QStringLiteral("(%1)").arg(++placeByName[key.name]));
+        } else if (key.receiverText.isEmpty()) {
+            out.append(QStringLiteral("(%1)").arg(++placeWithoutText[key.name]));
+        } else if (copies.value(Copy(key.name, key.receiver)) == 1) {
+            out.append(key.receiverText);
+        } else {
+            out.append(
+                QStringLiteral("%1 (%2)").arg(key.receiverText).arg(++placeOnReceiver[Copy(key.name, key.receiver)]));
+        }
+    }
+    return out;
 }
 
 QString
@@ -264,26 +315,21 @@ site_disambiguation(const QList<QVariantMap>& card, int index) {
     if (index < 0 || index >= card.size()) {
         return QString();
     }
-    const QString name = site_row_name(card.at(index));
-    const QString receiver = receiver_identity(card.at(index));
-    bool named = false;
-    int ordinal = 0;
-    int copies = 0;
-    for (int i = 0; i < card.size(); ++i) {
-        if (site_row_name(card.at(i)) != name) {
-            continue;
-        }
-        named = named || i != index;
-        if (receiver_identity(card.at(i)) == receiver) {
-            ++copies;
-            ordinal = i <= index ? copies : ordinal;
-        }
+    QList<SiteLabelKey> keys;
+    keys.reserve(card.size());
+    for (const QVariantMap& row : card) {
+        keys.append(site_label_key(row));
     }
-    if (!named) {
-        return QString();
+    return site_disambiguations(keys).at(index);
+}
+
+QString
+site_label_join(const QString& name, const QString& suffix) {
+    if (suffix.isEmpty()) {
+        return name;
     }
-    const QString text = site_receiver_text(card.at(index));
-    return copies > 1 || text.isEmpty() ? QStringLiteral("(%1)").arg(ordinal) : text;
+    return suffix.startsWith(QLatin1Char('(')) ? name + QLatin1Char(' ') + suffix
+                                               : name + QStringLiteral(" · ") + suffix;
 }
 
 QString
@@ -291,13 +337,7 @@ site_disambiguated_name(const QList<QVariantMap>& card, int index) {
     if (index < 0 || index >= card.size()) {
         return QString();
     }
-    QString name = site_row_name(card.at(index));
-    const QString suffix = site_disambiguation(card, index);
-    if (suffix.isEmpty()) {
-        return name;
-    }
-    return suffix.startsWith(QLatin1Char('(')) ? name + QLatin1Char(' ') + suffix
-                                               : name + QStringLiteral(" · ") + suffix;
+    return site_label_join(site_row_name(card.at(index)), site_disambiguation(card, index));
 }
 
 QVariantList

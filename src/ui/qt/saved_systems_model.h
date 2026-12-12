@@ -445,6 +445,8 @@ class SavedSystemsModel : public QAbstractListModel {
 #ifdef DSD_NEO_TEST_HOOKS
     /** @brief Read @p clock (ms since the Unix epoch) for realtimeNowMs() and touch(); null is the real clock again. */
     void setRealtimeClockForTest(qint64 (*clock)());
+    /** How many cards' site labels were worked out since the model was made (siteLabel(), siteDisambiguation()). */
+    int siteLabelBuildsForTest() const;
 #endif
 
     /** @brief Names of systems whose CSV fields reference @p path; for delete warnings. */
@@ -608,8 +610,16 @@ class SavedSystemsModel : public QAbstractListModel {
      *  of @p sites: its refusal, empty when the sites can be built. */
     QVariantMap addSitesRefusal(int lead, const QString& expectedKey, const QString& expectedReceiver,
                                 const QVariantList& sites) const;
-    /** The rows of row @p row's card (siblingRows(), else the row alone) as field maps, and its place among them. */
-    QList<QVariantMap> cardRows(int row, int* index) const;
+
+    /* A row's site label (siteLabel()) and its disambiguation (siteDisambiguation()). */
+    struct SiteLabel {
+        QString disambiguation;
+        QString label;
+    };
+
+    /** System @p uid's SiteLabel; an unknown uid's is empty. Every label of its card is worked out at once, from the
+     *  rows' fields alone, and kept until the rows change (m_siteLabels). */
+    SiteLabel siteLabelOf(const QString& uid) const;
     /** addSitesLike()'s rows, one per site, built from row @p lead and passed by the start check; false with
      *  @p refusal set when one cannot be. */
     bool buildSitesLike(int lead, const QVariantList& sites, QList<Row>* added, QVariantMap* refusal) const;
@@ -641,6 +651,10 @@ class SavedSystemsModel : public QAbstractListModel {
     SavedRowCheck m_savedRowCheck;
     ReceiverOptionCheck m_receiverOptionCheck;
     bool m_storeLoaded = true;
+    /* The site labels worked out since the rows last changed, by uid; any change of the rows (a dataChanged, an
+       insertion, a removal, a reset) empties it. */
+    mutable QHash<QString, SiteLabel> m_siteLabels;
+    mutable int m_siteLabelBuilds = 0;
     /* The one real clock, in ms since the Unix epoch, that touch() stamps lastHeard from and realtimeNowMs() ages it
        against. */
     qint64 (*m_realtime_now_ms)();

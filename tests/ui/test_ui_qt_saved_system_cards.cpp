@@ -949,6 +949,15 @@ test_two_copies_of_one_site() {
           f.systems->siteDisambiguation(f.uidOf(0)) == QStringLiteral("USB")
               && f.systems->siteLabel(f.uidOf(2)) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
               && f.at(0, SavedSystemCards::ReceiverCountRole) == 2);
+    // Two copies on each receiver: every one reads apart, for its pin, its row and its removal.
+    f.add({north, on_receiver(north, QStringLiteral("192.0.2.10"))});
+    settle();
+    check(
+        "copies: two on each receiver, four labels",
+        QStringList({f.systems->siteLabel(f.uidOf(0)), f.systems->siteLabel(f.uidOf(2)),
+                     f.systems->siteLabel(f.uidOf(3)), f.systems->siteLabel(f.uidOf(4))})
+            == QStringList({QStringLiteral("North · USB (1)"), QStringLiteral("North · RTL-TCP 192.0.2.10:1234 (1)"),
+                            QStringLiteral("North · USB (2)"), QStringLiteral("North · RTL-TCP 192.0.2.10:1234 (2)")}));
 }
 
 /* Two RadioReference systems of one title on two receivers are unrelated cards: each keeps today's shared-title

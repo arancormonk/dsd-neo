@@ -5,6 +5,7 @@
 #include <QMap>
 #include <QStandardPaths>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVariantList>
 #include <QVariantMap>
@@ -347,6 +348,20 @@ check_disambiguation() {
           "disambiguation: a name the card holds once needs nothing");
     check(site_disambiguation(card, -1).isEmpty() && site_disambiguation(card, 10).isEmpty(),
           "disambiguation: out of range");
+    // Copies of one name on several receivers: each copy by its receiver and its place on it, so no two rows of the
+    // card read alike; a receiver with no text numbers its copies among the name's rows with none.
+    const QVariantMap rtltcp{{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}};
+    const QVariantMap soapy{{"sourceType", "soapy"}};
+    const QList<QVariantMap> copies{row("North", usb),    row("North", rtltcp), row("North", usb),
+                                    row("North", rtltcp), row("North", soapy),  row("North", soapy)};
+    QStringList labels;
+    for (int i = 0; i < copies.size(); ++i) {
+        labels.append(site_disambiguated_name(copies, i));
+    }
+    check(labels
+              == QStringList({"North · USB (1)", "North · RTL-TCP 192.0.2.10:1234 (1)", "North · USB (2)",
+                              "North · RTL-TCP 192.0.2.10:1234 (2)", "North (1)", "North (2)"}),
+          "disambiguation: copies on several receivers read apart");
     check(site_disambiguated_name(card, 1) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
               && site_disambiguated_name(card, 3) == "South (2)" && site_disambiguated_name(card, 6) == "West"
               && site_disambiguated_name(card, 9) == "Valley" && site_disambiguated_name(card, 10).isEmpty(),
@@ -363,10 +378,10 @@ check_disambiguation() {
     check(model.add(north) && model.add({{"name", "Loose"}, {"freqMhz", "852"}}) && model.add(copy) && model.add(tcp),
           "disambiguation: add the rows");
     const auto uid = [&model](int at) { return model.get(at).value("uid").toString(); };
-    check(model.siteDisambiguation(uid(0)) == "(1)" && model.siteDisambiguation(uid(2)) == "(2)"
+    check(model.siteDisambiguation(uid(0)) == "USB (1)" && model.siteDisambiguation(uid(2)) == "USB (2)"
               && model.siteDisambiguation(uid(3)) == "RTL-TCP 192.0.2.10:1234",
           "disambiguation: the model reads the card of the row");
-    check(model.siteLabel(uid(2)) == "North (2)" && model.siteLabel(uid(1)) == "Loose"
+    check(model.siteLabel(uid(2)) == "North · USB (2)" && model.siteLabel(uid(1)) == "Loose"
               && model.siteDisambiguation(uid(1)).isEmpty(),
           "disambiguation: a row in no group is its own card");
     check(model.siteLabel(QStringLiteral("gone")).isEmpty() && model.siteDisambiguation(QString()).isEmpty(),
