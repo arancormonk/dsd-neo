@@ -294,11 +294,11 @@ The sheet offers **RTL-SDR**, **RTL-TCP** and **Airspy**, with each one's own fi
 for any dongle; the server's host and port; the Airspy's settings, its own bias tee among them). It has no **As
 saved** and no switch for the RTL bias tee that Settings shares: the site's PPM and RTL bias tee are shown for
 reference and stay as they are. The kind the site is on starts from the site as it is (an Airspy site with no
-settings of its own is any Airspy, with its defaults; an rtl_tcp site whose stored port is missing or malformed,
-stored as none, opens with the port empty, so **Save** asks for one, and one whose port is out of range, such as
-70000, opens with that port and its range error). For a kind the site is not on, the fields start from what the site kept from an earlier
-switch, else from that kind's fields in Settings → **Receiver**, else empty; the dongle serial is cleared when the
-site leaves RTL-SDR, as in the editor. A limit: a site first saved on another source by the setup wizard keeps the
+settings of its own is any Airspy, with its defaults; an rtl_tcp site whose stored port is missing, malformed, zero
+or negative opens with the port empty, so **Save** asks for one, and one whose port is above 65535, such as 70000,
+opens with that port and its range error). For a kind the site is not on, the fields start from what the site kept
+from an earlier switch, else from that kind's fields in Settings → **Receiver**, else empty; the dongle serial is
+cleared when the site leaves RTL-SDR, as in the editor. A limit: a site first saved on another source by the setup wizard keeps the
 wizard's example rtl_tcp server (`192.168.1.10:1234`), and the sheet offers that server when you switch the site to
 **RTL-TCP**. Change it there before saving. The change applies at the next start: a session that is running keeps its receiver. While Settings → **Receiver**
 names an app receiver the sheet says so, since starts use the app receiver until it is set back to **As saved**.
@@ -312,7 +312,8 @@ its own receiver. The change is refused, with the reason and nothing saved, when
   example "This site's extra options choose the receiver. Edit the site to change it.";
 - the site would not start as saved on the new receiver (an Airspy cannot tune its frequency, say);
 - another copy of the same site is already saved on that receiver: "North is already saved on this receiver."
-  (Saving a site without changing it always succeeds, even when a copy was saved on its receiver before.);
+  (A copy saved on the same receiver before does not stop you saving a site you did not change; the other checks
+  still apply.);
 - the save fails: "Could not save the receiver."
 
 To change several sites, change each one's row; there is no change for a whole card.
@@ -383,7 +384,7 @@ saved on the receiver of the site you started. On a card whose sites use two or 
 says which sites roaming uses: "GPS roaming uses the N sites saved on <receiver>." While you are not listening to the
 card, it counts the card's receiver that holds the most sites roaming can use. While you are listening to a site of
 the card that roaming cannot follow, the chooser says why instead: the site's receiver was changed while you listen
-(roaming resumes the next time you start listening, even if you changed it back), or fewer than two sites roaming can
+(roaming stays off for the rest of that session, even if you changed it back), or fewer than two sites roaming can
 use are saved on its receiver.
 
 The rule: about every 10 seconds the app reads your precise location. It switches when another site is nearer than
@@ -424,7 +425,8 @@ What pauses, holds or cancels roaming:
 - Leaving DSD-neo (Home, another app on top, or the screen turning off) forgets the readings collected so far and
   cancels a switch that has not yet started the new site. If the old site had already stopped, listening stays
   stopped and Home says "Roaming did not switch to …. Listening stopped." with **Listen to …** for the site it left.
-  Both name the site as the site chooser does, with its receiver where the card holds that site more than once.
+  Both name the site as the site chooser does, with its receiver or a number where the card holds that site more
+  than once.
   A site removed meanwhile is not named: the notice then reads "Roaming did not switch sites", and has no **Listen
   to …** when the site it left is gone.
 - Changing the receiver of the site you are listening to (its **Receiver**, or its editor) ends roaming for that

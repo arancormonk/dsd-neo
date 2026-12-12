@@ -22981,9 +22981,11 @@ Qt Quick frontend (`src/ui/qt`):
   needs two roamable sites on one saved receiver of the card, `roamingSites(row)`, and no extra
   options in Settings, the reason on the switch's accessible description), its disclosure (the count names that
   receiver's set: "GPS roaming uses the N sites saved on <receiver>"; while the running session of the card cannot
-  roam, `roamingSessionReason` replaces that count with why, whether or not the switch can be turned off: its site's
-  receiver was edited (the latch, until the next start), or its receiver keeps fewer than two roamable sites;
-  `tst_site_chooser_sheet.qml` `test_roaming_session_says_why_it_cannot_roam`), and for the card of the
+  roam, `roamingSessionReason` replaces that count with why, whatever the switch's state: its site's receiver was
+  edited (the latch, until the next start; it also outranks a disabled switch's site-count reason, which is taken on
+  the receiver the session no longer runs, and is followed only by the Settings extra-options block), or its receiver
+  keeps fewer than two roamable sites; `tst_site_chooser_sheet.qml` `test_roaming_session_says_why_it_cannot_roam`,
+  `test_roaming_off_receiver_edit_says_why`), and for the card of the
   session roaming follows "Listening to <site> · <distance>" (the distance left out of the accessible name) with the
   state line and its action (`performAction()`), else one line naming the system roaming follows or the idle reason; a
   row with extra options says it is not used. While `fix` is there the chooser measures from it and keeps its row order
@@ -28390,8 +28392,10 @@ back after a session over rows that changed meanwhile (`tst_main_app_receiver.qm
 `test_listen_overlays_close_with_listen`). The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
-the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`)
-before it stops anything; a refusal under the nearest-site button shows only while its uid is still the nearest, and
+the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`;
+Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings")
+before it stops anything, and `revealSwitchRefusal()` scrolls the refusal into view (its row laid out first); a
+refusal under the nearest-site button shows only while its uid is still the nearest, and
 goes when another site becomes the nearest; any saved-site change (`sitesChanged`, `dataChanged`: a receiver repaired
 in the sheet, an edit) clears both the row's and the nearest refusal, and the next tap checks again. Card More → Edit on a card of several sites opens the site the card describes
 (its sole playable row), else the chooser, and the wizard's title names the site ("Edit site <Site>") for a row in a
