@@ -239,16 +239,19 @@ check_roamable() {
     const QVariantMap base{{"name", "Valley — Hill"}, {"rrSid", 7},          {"rrSiteId", 70},
                            {"trunking", true},        {"sourceType", "usb"}, {"freqMhz", "851.0125"}};
     check(site_roamable(base), "roamable: a grouped trunking site on an RTL-SDR");
-    for (const char* source : {"rtltcp", "airspy", "soapy"}) {
+    for (const char* source : {"rtltcp", "airspy"}) {
         QVariantMap row = base;
         row["sourceType"] = source;
-        check(site_roamable(row), "roamable: rtl_tcp, Airspy and SoapySDR retune too");
+        check(site_roamable(row), "roamable: rtl_tcp and Airspy retune too");
     }
     for (const char* source : {"tcp", "udp", "file", ""}) {
         QVariantMap row = base;
         row["sourceType"] = source;
         check(!site_roamable(row), "roamable: network audio, a file or a replay cannot retune");
     }
+    QVariantMap soapy = base;
+    soapy["sourceType"] = "soapy";
+    check(!site_roamable(soapy), "roamable: a saved SoapySDR row cannot be started, so never");
     QVariantMap row = base;
     row["trunking"] = false;
     check(!site_roamable(row), "roamable: trunking off");

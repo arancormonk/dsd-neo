@@ -191,8 +191,9 @@ site_group_key(const QVariantMap& row) {
 bool
 site_roamable(const QVariantMap& row) {
     const QString source = row.value(QStringLiteral("sourceType")).toString();
-    const bool tunable = source == QLatin1String("usb") || source == QLatin1String("rtltcp")
-                         || source == QLatin1String("airspy") || source == QLatin1String("soapy");
+    // A saved start opens no SoapySDR input (SessionArgsBuilder has none), so a Soapy row is never a destination.
+    const bool tunable =
+        source == QLatin1String("usb") || source == QLatin1String("rtltcp") || source == QLatin1String("airspy");
     return site_grouped(row.value(QStringLiteral("rrSid")).toInt(), row.value(QStringLiteral("rrSiteId")).toInt())
            && row.value(QStringLiteral("trunking")).toBool() && tunable
            && row.value(QStringLiteral("extraArgs")).toString().trimmed().isEmpty();
