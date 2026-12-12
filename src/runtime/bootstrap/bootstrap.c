@@ -1132,6 +1132,35 @@ bootstrap_maybe_run_interactive(const bootstrap_cli_args* args, int argc, int us
     }
 }
 
+/* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
+   nothing here; an embedder may run sessions on one reused state. Done before anything can refuse the start. */
+static void
+bootstrap_reset_session(dsd_state* state) {
+    bootstrap_disable_autosave(state);
+    state->config_autosave_off_session = 0;
+    state->config_file_loaded_session = 0;
+    dsd_config_load_guard_reset();
+    dsd_user_config_forget_retained_input(state);
+}
+
+/* The argv's structure first (issue #1037): a refused command line loads no config, prints no notice, opens no file and
+   runs no one-shot. A lone .ini argument is the config's path, not an operand. 1 when refused (said, exit code 1). */
+static int
+bootstrap_refuse_malformed_argv(int argc, char** argv, const bootstrap_cli_args* args, int* out_exit_rc) {
+    return dsd_cli_refuse_malformed_argv(args->cfg_path_positional_ini ? 1 : argc, argv, out_exit_rc);
+}
+
+/* Config loading has been opt-in since --no-config stopped doing anything; it is still accepted, so a command line that
+   passes it to keep a config out says it keeps nothing out. */
+static void
+bootstrap_note_no_config(const bootstrap_cli_args* args) {
+    if (args->no_config_cli) {
+        LOG_INFO(
+            "NOTICE: --no-config has no effect: a config loads only with --config, a single .ini file argument, or "
+            "DSD_NEO_CONFIG.\n");
+    }
+}
+
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
@@ -1149,13 +1178,11 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     bootstrap_cli_args args;
     bootstrap_parse_cli_args(argc, argv, &args);
     bootstrap_apply_positional_ini_shortcut(argc, argv, &args);
-    /* Config loading has been opt-in since --no-config stopped doing anything; it is still accepted, so a command line
-       that passes it to keep a config out says it keeps nothing out. */
-    if (args.no_config_cli) {
-        LOG_INFO(
-            "NOTICE: --no-config has no effect: a config loads only with --config, a single .ini file argument, or "
-            "DSD_NEO_CONFIG.\n");
+    bootstrap_reset_session(state);
+    if (bootstrap_refuse_malformed_argv(argc, argv, &args, out_exit_rc)) {
+        return DSD_BOOTSTRAP_ERROR;
     }
+    bootstrap_note_no_config(&args);
 
     const char* config_env = bootstrap_get_config_env_path();
 
@@ -1163,14 +1190,6 @@ dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, i
     int user_cfg_loaded = 0;
     dsdneoUserConfig user_cfg;
     DSD_MEMSET(&user_cfg, 0, sizeof user_cfg);
-
-    bootstrap_disable_autosave(state);
-    /* A new session (issue #1024): an earlier session's config applied in part, or its loads that did not apply, hold
-       nothing here; an embedder may run sessions on one reused state. */
-    state->config_autosave_off_session = 0;
-    state->config_file_loaded_session = 0;
-    dsd_config_load_guard_reset();
-    dsd_user_config_forget_retained_input(state);
 
     int boot_rc = bootstrap_load_user_config_if_requested(opts, state, &args, config_env, explicit_profile_selected,
                                                           &user_cfg, &user_cfg_loaded, out_exit_rc);

@@ -101,13 +101,13 @@ internal object UsbReceiverKind {
     )
 
     /**
-     * Long options whose value is free text, taken whatever it starts with: an API token, a target id or the name of
-     * a CSV file to read (DMR channels, talkgroup keys, a P25 band plan, source names) may begin with '-'.
-     * `k_free_value_options`.
+     * Long options whose value is free text, taken whatever it starts with: an API token, an Rdio API key, a profile
+     * name, a key profile reference, a target id or the name of a CSV file to read (DMR channels, talkgroup keys, a P25
+     * band plan, source names) may begin with '-', even with another option's name. `k_free_value_options`.
      */
     private val LONG_FREE_VALUE: Set<String> = setOf(
-        "--api-token", "--api-token-file", "--trunk-scan-hold", "--dmr-chan-overrides", "--dmr-tg-key-csv",
-        "--p25-bandplan", "--src-csv",
+        "--api-token", "--api-token-file", "--rdio-api-key", "--profile", "--key-profile-ref", "--trunk-scan-hold",
+        "--dmr-chan-overrides", "--dmr-tg-key-csv", "--p25-bandplan", "--src-csv",
     )
 
     /** Long options that take the next argument only when it does not start with '-'. `k_skip_exact_next_nonopt`. */
@@ -127,7 +127,7 @@ internal object UsbReceiverKind {
         "--dmr-vertex-ks-csv=", "--dmr-tg-key-csv=", "--dmr-chan-overrides=", "--p25-bandplan=", "--src-csv=",
         "--p25-bandplan-export=",
         "--dmr-force-algid=", "--m17-signature-public-key=", "--m17-scrambler-key=", "--m17-aes-key=",
-        "--key-profile-ref=", "--config=", "--trunk-scan=", "--trunk-scan-off=", "--trunk-scan-hold=",
+        "--key-profile-ref=", "--trunk-scan=", "--trunk-scan-off=", "--trunk-scan-hold=",
         "--trunk-scan-dwell-ms=",
         "--trunk-scan-activity-hold-ms=", "--scan-voice-qualify-ms=", "--scan-voice-hold-ms=", "--scan-max-visit-ms=",
         "--scan-skip-silent-ms=",

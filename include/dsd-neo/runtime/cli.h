@@ -16,6 +16,8 @@
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/state_fwd.h>
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -110,6 +112,55 @@ const char* dsd_cli_short_options(void);
 
 /** @brief Nonzero when the short option @p letter takes a value (attached, or else the next argument). */
 int dsd_cli_short_option_takes_value(char letter);
+
+/** @brief What dsd_cli_check_argv() found wrong with an argv's structure (issue #1037). */
+typedef enum {
+    DSD_CLI_ARGV_OK = 0,
+    DSD_CLI_ARGV_MISSING_VALUE,  /**< the option at index takes a value and has none */
+    DSD_CLI_ARGV_EMPTY_PROFILE,  /**< `--profile ""` */
+    DSD_CLI_ARGV_COLLISION,      /**< the option at index takes a value, and the next argument is an option */
+    DSD_CLI_ARGV_MALFORMED,      /**< a known option at index spelled as the parser does not take it (`--name=` form) */
+    DSD_CLI_ARGV_TAKES_NO_VALUE, /**< a switch at index given `=value` */
+    DSD_CLI_ARGV_UNKNOWN_LONG,   /**< the `--word` at index is no option the parser knows */
+    DSD_CLI_ARGV_UNKNOWN_SHORT,  /**< the short option letter in the cluster at index is none the parser knows */
+    DSD_CLI_ARGV_OPERAND,        /**< the argument at index is no option or value, and no -r plays files */
+} dsd_cli_argv_status;
+
+/** @brief dsd_cli_check_argv()'s verdict: never a raw argument's text, only its index and a name from the tables. */
+typedef struct {
+    dsd_cli_argv_status status;
+    int index;       /**< argv index of the argument at fault; 0 when OK */
+    char option[48]; /**< the option's canonical name ("-J", "--frame-log"), or "" when only the index is safe */
+} dsd_cli_argv_check;
+
+/**
+ * @brief Check the structure of @p argv as the parser will read it, before anything runs (issue #1037).
+ *
+ * Pure: no I/O, no globals, no getopt. It reads the long options as the long pre-scan does (by the arity tables,
+ * from argv[1] until a `--` that is no long option's value) and the rest as getopt does (a value letter takes the
+ * rest of its cluster or the next argument, which may be that `--`; the first `--` reached as no value ends options),
+ * and finds, in argument order: a missing value (`-J` last; a `NEXT_NON_OPTION` option followed by a word starting
+ * with '-'; `--profile ""`), an option where a value belongs (the next argument of a short value slot, or of a long
+ * one that is no free-value option, is a supported long option), a known option in a form the parser does not take
+ * (`--frame-log=x`, `--no-slot-filter=`, a non-canonical `--airspy-` spelling, `--config=`), an unknown option, and
+ * then an operand when no `-r` plays files. An unknown `--word` in a value slot stays a value.
+ *
+ * @return @p out->status (DSD_CLI_ARGV_OK when the argv is sound); @p out may be NULL.
+ */
+dsd_cli_argv_status dsd_cli_check_argv(int argc, char** argv, dsd_cli_argv_check* out);
+
+/**
+ * @brief The message for a refusal @p chk (value-free) into @p out; "" for DSD_CLI_ARGV_OK.
+ * @return 1 when the parser also prints the usage for it (an unknown option, a missing short value), else 0.
+ */
+int dsd_cli_format_argv_refusal(const dsd_cli_argv_check* chk, char* out, size_t out_size);
+
+/**
+ * @brief Check @p argv (dsd_cli_check_argv()); when it is refused, log the message (and the usage where the parser
+ * prints it) and set *@p out_exit_rc to 1.
+ * @return 1 when refused, 0 when the argv is sound.
+ */
+int dsd_cli_refuse_malformed_argv(int argc, char** argv, int* out_exit_rc);
 
 /** @brief Print the CLI usage/help text. */
 void dsd_cli_usage(void);

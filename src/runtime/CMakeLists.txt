@@ -73,6 +73,7 @@ target_sources(
         rt_sched.cpp
         unicode.cpp
         cli/args.c
+        cli/argv_check.c
         cli/compact.c
         cli/usage.c
         cli/oneshot_dmr_t3.c

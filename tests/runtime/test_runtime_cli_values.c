@@ -198,8 +198,9 @@ test_rdio_api_url_refuses_a_missing_url(void) {
         {"-P", "--rdio-api-url requires a URL, not an argument starting with '-'"},
         {"--x-unknown", "--rdio-api-url requires a URL, not an argument starting with '-'"},
         {"--", "--rdio-api-url requires a URL, not an argument starting with '-'"},
-        {"--rdio-api-delete-after-upload", "--rdio-api-url requires a URL, not an argument starting with '-'"},
-        {"--print-config", "--rdio-api-url requires a URL, not an argument starting with '-'"},
+        /* An option the parser knows: the structural check refuses it first (issue #1037). */
+        {"--rdio-api-delete-after-upload", "--rdio-api-url needs a value, but an option follows it"},
+        {"--print-config", "--rdio-api-url needs a value, but an option follows it"},
         {"-SENTINELPW@host.invalid", "--rdio-api-url requires a URL, not an argument starting with '-'"},
     };
 
