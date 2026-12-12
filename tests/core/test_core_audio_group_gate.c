@@ -742,6 +742,98 @@ test_midcall_source_mute(dsd_opts* opts, dsd_state* st) {
     return rc;
 }
 
+/* Issue #1036, D6: a conventional P25 call whose source is checked as the literal 0 mid-call is judged from then on by
+ * the radio list's exact `0` row, as a radio learned mid-call is by its row: before the mark it plays and records as
+ * unknown; after it, B or DE and audio=off mute it and stop its recording, record=off stops the recording only and
+ * stream=off keeps it out of the export only (CORE_WAV_JOURNAL judges the export). Group and private calls,
+ * under a Hold, on a patch (the stored member kept, or one the resolver selects for a call stored on the supergroup),
+ * and a Phase 2 frame still reading the marked call; the record gate's policy half, which the static WAV and the MBE
+ * capture ask, agrees. An unchecked 0 stays unknown. */
+static int
+test_midcall_checked_zero_source(dsd_opts* opts, dsd_state* st) {
+    static const struct {
+        const char* row; /* mode,audio,record,stream */
+        int plays, records;
+    } rows[] = {
+        {"B,,,", 0, 0}, {"DE,,,", 0, 0}, {"A,off,,", 0, 0}, {"A,on,off,on", 1, 0}, {"A,on,on,off", 1, 1},
+    };
+
+    enum { PLAIN_GROUP, PRIVATE_CALL, HELD_GROUP, PATCH_KEPT, PATCH_SELECTED, UNCHECKED, SCENARIOS };
+
+    static const char* const names[SCENARIOS] = {"group",      "private",        "held",
+                                                 "patch kept", "patch selected", "unchecked"};
+    int rc = 0;
+    for (size_t r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+        for (int sc = 0; sc < SCENARIOS; sc++) {
+            char tag[128];
+            DSD_MEMSET(opts, 0, sizeof(*opts));
+            reset_state(st);
+            opts->trunk_tune_group_calls = 1;
+            opts->trunk_tune_private_calls = 1;
+            st->synctype = DSD_SYNC_P25P1_POS;
+            st->currentslot = 0;
+            st->p25_crypto_state[0] = DSD_P25_CRYPTO_CLEAR;
+            st->p25_p2_audio_allowed[0] = 1;
+            char csv[128];
+            DSD_SNPRINTF(csv, sizeof csv, "id,name,mode,audio,record,stream\n0,Zero,%s\n42,Control,B,,,\n",
+                         rows[r].row);
+            rc |= expect_eq("checked zero list", dsd_test_install_radio_csv(st, csv), 0);
+            rc |= expect_eq("checked zero list loaded", dsd_tg_policy_radio_blocked(st, 42), 1);
+            uint64_t ota = 300U;
+            uint64_t stored = 300U;
+            if (sc == PATCH_KEPT || sc == PATCH_SELECTED) {
+                seed_active_patch_member(st, 500, 22);
+                rc |= expect_eq("checked zero member row", seed_policy_group(st, 22U, "A", "MEMBER"), 0);
+                ota = 500U;
+                stored = sc == PATCH_KEPT ? 22U : 500U;
+            }
+            if (sc == HELD_GROUP) {
+                st->tg_hold = 300U;
+            }
+            dsd_call_observation observation = {
+                .protocol = DSD_SYNC_P25P1_POS,
+                .slot = 0,
+                .kind = sc == PRIVATE_CALL ? DSD_CALL_KIND_PRIVATE_VOICE : DSD_CALL_KIND_GROUP_VOICE,
+                .ota_target_id = ota,
+                .policy_target_id = stored,
+                .observed_m = 1.0,
+            };
+            rc |= expect_eq("checked zero opens", dsd_call_state_observe(st, &observation, DSD_CALL_BOUNDARY_BEGIN), 1);
+            int muted = -1;
+            int record = -1;
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: before the mark plays", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_audio_group_gate_mono(opts, st, (unsigned long)ota, 0, &muted) == 0 && muted == 0,
+                            1);
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: before the mark records", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_audio_record_gate_mono(opts, st, &record) == 0 && record == 1, 1);
+
+            observation.source_zero_checked = sc == UNCHECKED ? 0U : 1U;
+            observation.observed_m = 2.0;
+            rc |= expect_eq("checked zero continues",
+                            dsd_call_state_observe(st, &observation, DSD_CALL_BOUNDARY_CONTINUE), 0);
+            const int checked = sc != UNCHECKED;
+            const int plays = checked ? rows[r].plays : 1;
+            const int records = checked ? rows[r].records : 1;
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: audio", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_audio_group_gate_mono(opts, st, (unsigned long)ota, 0, &muted) == 0 ? !muted : -1,
+                            plays);
+            int left = -1;
+            int right = -1;
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: dual audio", names[sc], rows[r].row);
+            rc |= expect_eq(
+                tag, dsd_audio_group_gate_dual(opts, st, (unsigned long)ota, 0, 0, 0, &left, &right) == 0 ? !left : -1,
+                plays);
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: record", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_audio_record_gate_mono(opts, st, &record) == 0 ? record : -1, records);
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: static WAV and MBE capture", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_audio_record_policy_gate_slot(opts, st, 0, &record) == 0 ? record : -1, records);
+            DSD_SNPRINTF(tag, sizeof tag, "%s %s: a Phase 2 frame judges the marked call", names[sc], rows[r].row);
+            rc |= expect_eq(tag, dsd_p25p2_decode_audio_allowed(opts, st, 0, 0), plays);
+        }
+    }
+    return rc;
+}
+
 /* The scenarios of test_patch_media_keep_or_resolve(). */
 typedef enum {
     PATCH_MEDIA_LONG_DWELL = 0,
@@ -1334,6 +1426,7 @@ main(void) {
     rc |= test_record_unknown_only_p25_unmute(opts, st);
     rc |= test_hold_keeps_radio_restrictions(opts, st);
     rc |= test_midcall_source_mute(opts, st);
+    rc |= test_midcall_checked_zero_source(opts, st);
     rc |= test_patch_media_keep_or_resolve(opts, st);
     if (rc == 0) {
         printf("CORE_AUDIO_GROUP_GATE: OK\n");

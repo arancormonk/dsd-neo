@@ -8553,7 +8553,8 @@ p25_sm_note_conventional_activity(const dsd_opts* opts, const dsd_state* state, 
     const int encrypted = p25_sm_conventional_call_encrypted(&call);
     dsd_trunk_scan_hook_p25_conventional_activity(opts, state, call.protocol, slot, target,
                                                   (uint32_t)call.ota_source_id,
-                                                  call.kind == DSD_CALL_KIND_PRIVATE_VOICE, encrypted, 0);
+                                                  call.kind == DSD_CALL_KIND_PRIVATE_VOICE, encrypted, 0,
+                                                  call.source_zero_checked != 0U && call.ota_source_id == 0U);
 }
 
 /* The talkgroup a conventional call on @p slot is judged on. No grant chose a member here, so a group call on a live

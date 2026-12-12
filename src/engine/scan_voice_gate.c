@@ -178,6 +178,42 @@ scan_activity_restrictions_allow(const dsd_opts* opts, const dsd_trunk_scan_acti
     return 1;
 }
 
+/* Whether an identity's source is 0 checked as the literal 0 (issue #1036): judged by the radio list's exact `0` row. */
+static int
+scan_activity_source_zero_checked(const dsd_trunk_scan_activity_identity* identity, uint32_t source) {
+    return (identity->known & DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE) != 0U && source == 0U;
+}
+
+/* Whether the radio list blocks an identity's known source: a radio by its row, a checked 0 by the exact `0` row. */
+static int
+scan_activity_source_blocked(const dsd_state* state, const dsd_trunk_scan_activity_identity* identity,
+                             uint32_t source) {
+    return scan_activity_source_zero_checked(identity, source) ? dsd_tg_policy_checked_zero_source_blocked(state)
+                                                               : dsd_tg_policy_radio_blocked(state, source);
+}
+
+/* A numeric identity with a known target through the talkgroup and radio lists, its known source @p source. */
+static int
+scan_activity_targeted_allows(const dsd_opts* opts, const dsd_state* state,
+                              const dsd_trunk_scan_activity_identity* identity, uint32_t source) {
+    const int encrypted = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_ENCRYPTED) ? identity->encrypted : 0;
+    const int data_call = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_DATA) ? identity->data_call : 0;
+    dsd_tg_policy_decision decision;
+    int rc = 0;
+    if ((identity->known & DSD_SCAN_ACTIVITY_KNOWN_PARTY) && identity->is_private) {
+        rc =
+            dsd_tg_policy_evaluate_private_call(opts, state, source, identity->target, encrypted, data_call, &decision);
+    } else {
+        /* A group call, or one whose party the protocol does not say (dPMR, TS 102 658 A.1.3.3.5): by its target's
+           talkgroup row and its source's radio row. */
+        rc = dsd_tg_policy_evaluate_group_call(opts, state, identity->target, source, encrypted, data_call, &decision);
+    }
+    if (rc == 0 && scan_activity_source_zero_checked(identity, source)) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, &decision);
+    }
+    return rc == 0 && decision.tune_allowed;
+}
+
 /* A numeric family's identity through the talkgroup and radio lists (dsd_scan_activity_policy_allows()). */
 static int
 scan_activity_numeric_allows(const dsd_opts* opts, const dsd_state* state,
@@ -192,21 +228,10 @@ scan_activity_numeric_allows(const dsd_opts* opts, const dsd_state* state,
         }
         /* Any other anonymous report never passes a talkgroup Hold or the allow list (fail closed); the radio list
            acts once the radio is known. */
-        return state->tg_hold == 0U && opts->trunk_use_allow_list != 1 && !dsd_tg_policy_radio_blocked(state, source);
+        return state->tg_hold == 0U && opts->trunk_use_allow_list != 1
+               && !scan_activity_source_blocked(state, identity, source);
     }
-    const int encrypted = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_ENCRYPTED) ? identity->encrypted : 0;
-    const int data_call = (identity->known & DSD_SCAN_ACTIVITY_KNOWN_DATA) ? identity->data_call : 0;
-    dsd_tg_policy_decision decision;
-    int rc = 0;
-    if ((identity->known & DSD_SCAN_ACTIVITY_KNOWN_PARTY) && identity->is_private) {
-        rc =
-            dsd_tg_policy_evaluate_private_call(opts, state, source, identity->target, encrypted, data_call, &decision);
-    } else {
-        /* A group call, or one whose party the protocol does not say (dPMR, TS 102 658 A.1.3.3.5): by its target's
-           talkgroup row and its source's radio row. */
-        rc = dsd_tg_policy_evaluate_group_call(opts, state, identity->target, source, encrypted, data_call, &decision);
-    }
-    return rc == 0 && decision.tune_allowed;
+    return scan_activity_targeted_allows(opts, state, identity, source);
 }
 
 int
@@ -236,6 +261,8 @@ scan_voice_call_identity(const dsd_call_snapshot* call, dsd_trunk_scan_activity_
         if (call->ota_source_id != 0U && call->ota_source_id <= UINT32_MAX) {
             id->source = (uint32_t)call->ota_source_id;
             id->known |= DSD_SCAN_ACTIVITY_KNOWN_SOURCE;
+        } else if (dsd_call_snapshot_source_zero_checked(call)) {
+            id->known |= DSD_SCAN_ACTIVITY_CHECKED_ZERO_SOURCE;
         }
     }
     if (call->kind == DSD_CALL_KIND_PRIVATE_VOICE || call->kind == DSD_CALL_KIND_GROUP_VOICE) {
@@ -282,13 +309,16 @@ scan_voice_call_patch_sg(const dsd_state* state, const dsd_call_snapshot* call) 
  * media ranking put below it could be followed (decided limit: one resolution per frame, the audio's). */
 static int
 scan_voice_patch_allows(const dsd_opts* opts, const dsd_state* state, const dsd_call_snapshot* call, uint32_t sg,
-                        uint32_t source, int encrypted) {
+                        const dsd_trunk_scan_activity_identity* identity) {
     const uint32_t stored = call->policy_target_id <= UINT32_MAX ? (uint32_t)call->policy_target_id : 0U;
     dsd_p25_patch_resolution patch;
-    if (dsd_p25_patch_media_resolve(opts, state, sg, stored, source, &patch) != 1) {
+    if (dsd_p25_patch_media_resolve(opts, state, sg, stored, identity->source, &patch) != 1) {
         return 0;
     }
-    return patch.decision.tune_allowed && !dsd_tg_policy_encrypted_tune_denied(opts, encrypted);
+    if (scan_activity_source_zero_checked(identity, identity->source)) {
+        (void)dsd_tg_policy_apply_checked_zero_source(state, &patch.decision);
+    }
+    return patch.decision.tune_allowed && !dsd_tg_policy_encrypted_tune_denied(opts, identity->encrypted);
 }
 
 static int
@@ -309,7 +339,7 @@ scan_voice_snapshot_policy_allows(const dsd_opts* opts, const dsd_state* state, 
     }
     const uint32_t patch_sg = scan_voice_call_patch_sg(state, call);
     if (patch_sg != 0U) {
-        return scan_voice_patch_allows(opts, state, call, patch_sg, identity.source, identity.encrypted);
+        return scan_voice_patch_allows(opts, state, call, patch_sg, &identity);
     }
     return dsd_scan_activity_policy_allows(opts, state, call->protocol, &identity);
 }
