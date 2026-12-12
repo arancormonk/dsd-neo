@@ -7,9 +7,9 @@
 
 #include <QAbstractItemModel>
 #include <QDebug>
+#include <QHash>
 #include <QLatin1String>
 #include <QList>
-#include <QSet>
 #include <QStringList>
 #include <QVariant>
 #include <QVariantList>
@@ -975,13 +975,14 @@ SiteRoaming::roamableSiblings() const {
     return static_cast<int>(roamableRows(m_session.groupKey, m_session.receiver).size());
 }
 
-/* The rows of group @p key that are roaming peers on @p receiver (site_roam_peer()) and roamable, in row order. */
+/* The rows of group @p key that are roaming peers on @p receiver (site_roam_peer()) and roamable, in row order. A row
+ * of the group is a peer on its own receiver, read from its fields as roamable() is. */
 QVariantList
 SiteRoaming::roamableRows(const QString& key, const QString& receiver) const {
     QVariantList out;
     for (const QVariant& entry : m_systems != nullptr ? m_systems->groupRows(key) : QVariantList()) {
         const int row = entry.toInt();
-        if (site_roam_peer(m_systems->get(row), key, receiver) && m_systems->roamable(row)) {
+        if (m_systems->receiverIdentity(row) == receiver && m_systems->roamable(row)) {
             out.append(row);
         }
     }
@@ -1002,18 +1003,25 @@ SiteRoaming::roamingSites(int row) const {
     QString receiver = session ? m_session.receiver : QString();
     QVariantList rows = session ? roamableRows(key, receiver) : QVariantList();
     if (!session) {
-        // Idle on this card: the saved receiver holding the most roamable sites, the first in row order on a tie.
-        QSet<QString> seen;
+        // Idle on this card: the saved receiver holding the most roamable sites, the first in row order on a tie, from
+        // one pass over the card that sorts its roamable rows by receiver.
+        QStringList order;
+        QHash<QString, QVariantList> on;
         for (const QVariant& entry : m_systems->groupRows(key)) {
-            const QString identity = m_systems->receiverIdentity(entry.toInt());
-            if (seen.contains(identity)) {
-                continue;
+            const int at = entry.toInt();
+            const QString identity = m_systems->receiverIdentity(at);
+            if (!on.contains(identity)) {
+                order.append(identity);
             }
-            seen.insert(identity);
-            const QVariantList on = roamableRows(key, identity);
-            if (on.size() > rows.size()) {
+            QVariantList& its = on[identity];
+            if (m_systems->roamable(at)) {
+                its.append(at);
+            }
+        }
+        for (const QString& identity : order) {
+            if (on.value(identity).size() > rows.size()) {
                 receiver = identity;
-                rows = on;
+                rows = on.value(identity);
             }
         }
     }

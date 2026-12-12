@@ -22888,8 +22888,10 @@ Qt Quick frontend (`src/ui/qt`):
   At the boundary a source that left the (key, receiver) pair is "source" (not silent: a stopped session shows the
   notice), a destination that left it "destination". `roamingSites(row)` gives the site chooser {count, receiver, rows,
   session}: while a saved session of the row's card runs, the roamable rows on the session's receiver; otherwise those
-  of the card's saved receiver holding the most (first in row order on a tie). Manual Listen to nearest still ranks
-  every unavoided site of the card. Tests: `UI_QT_SITE_ROAMING` (`check_executor_mixed_receivers()`,
+  of the card's saved receiver holding the most (first in row order on a tie), sorted by receiver in one pass over the
+  card that reads each row's fields (`receiverIdentity()`, `roamable()`, neither builds the row's map). Manual Listen
+  to nearest still ranks every unavoided site of the card. Tests: `UI_QT_SITE_ROAMING`
+  (`check_executor_mixed_receivers()`, `check_roaming_sites_by_receiver()`,
   `check_executor_receiver_edits()`: source and destination edits during the call wait, stop and USB wait, and edits
   undone during the stop and the USB wait; each with and without an app receiver), `UI_QT_SITE_GROUPS` (`check_roamable()`: SoapySDR not roamable).
   Rule: every value QML reads on `changed()` is in the published `View` and derived in `publish()` (the site and

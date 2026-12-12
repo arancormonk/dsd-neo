@@ -1942,7 +1942,11 @@ SavedSystemsModel::groupRows(const QString& key) const {
 
 bool
 SavedSystemsModel::roamable(int row) const {
-    return row >= 0 && row < m_rows.size() && site_roamable(get(row));
+    if (row < 0 || row >= m_rows.size()) {
+        return false;
+    }
+    const Row& at = m_rows.at(row);
+    return site_roamable(at.rrSid, at.rrSiteId, at.trunking, at.sourceType, at.extraArgs);
 }
 
 int

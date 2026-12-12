@@ -64,6 +64,8 @@ bool site_roam_peer(const QVariantMap& row, const QString& groupKey, const QStri
  * which the caller checks: this reads the row alone.
  */
 bool site_roamable(const QVariantMap& row);
+// The same from the fields themselves.
+bool site_roamable(int rrSid, int rrSiteId, bool trunking, const QString& source, const QString& extraArgs);
 /*
  * A group's name, from its lead row: the name without the " — <siteName>" an import generated, else the name as it is.
  * The card and its pin both show it.

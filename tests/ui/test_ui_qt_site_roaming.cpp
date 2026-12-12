@@ -1843,6 +1843,68 @@ check_executor_mixed_receivers(bool appReceiver) {
     }
 }
 
+/* The idle chooser's roaming set, from one pass over the card: the receiver holding the most roamable sites wins, a
+ * tie goes to the receiver that comes first in row order (counted from every site of the card, roamable or not), and a
+ * site that cannot roam counts for none. */
+void
+check_roaming_sites_by_receiver() {
+    Rig rig;
+    const auto site = [&rig](int id, const QVariantMap& receiver) {
+        QVariantMap row{{"name", QStringLiteral("Valley — S%1").arg(id)},
+                        {"siteName", QStringLiteral("S%1").arg(id)},
+                        {"rrSid", 7},
+                        {"rrSiteId", id},
+                        {"trunking", true},
+                        {"freqMhz", QString::number(860 + id)}};
+        for (auto it = receiver.cbegin(); it != receiver.cend(); ++it) {
+            row.insert(it.key(), it.value());
+        }
+        check(rig.systems.add(row), "by receiver: add a site");
+        return rig.systems.count() - 1;
+    };
+    const QVariantMap usb{{"sourceType", "usb"}};
+    const int usbA = site(80, usb);
+    const int usbB = site(81, usb);
+    const int usbExtra = site(82, {{"sourceType", "usb"}, {"extraArgs", "-Y"}});
+    const int air = site(83, {{"sourceType", "airspy"}});
+    check(usbExtra == 5 && air == 6, "by receiver: seven sites on three receivers");
+    const auto set = [&rig](int row) { return rig.roaming.roamingSites(row); };
+    check(set(air).value("count").toInt() == 3 && set(air).value("receiver").toString() == "rtltcp|127.0.0.1:1234"
+              && set(air).value("rows").toList() == QVariantList({0, 1, 2}),
+          "by receiver: three on rtl_tcp beat two on USB, the USB site with extra options counted for none");
+    check(rig.systems.update(0, {{"extraArgs", "-Y"}}), "by receiver: Hill takes extra options");
+    check(set(air).value("count").toInt() == 2 && set(air).value("receiver").toString() == "rtltcp|127.0.0.1:1234"
+              && set(air).value("rows").toList() == QVariantList({1, 2}),
+          "by receiver: two and two, the receiver of the first site wins though that site cannot roam");
+    check(rig.systems.update(1, {{"trunking", false}}), "by receiver: Lake stops trunking");
+    check(set(0).value("count").toInt() == 2 && set(0).value("receiver").toString() == "usb"
+              && set(0).value("rows").toList() == QVariantList({usbA, usbB}),
+          "by receiver: then USB holds the most");
+    check(rig.systems.update(usbA, {{"trunking", false}}) && rig.systems.update(usbB, {{"trunking", false}})
+              && rig.systems.update(2, {{"trunking", false}}),
+          "by receiver: only the Airspy site can still roam");
+    check(set(0).value("count").toInt() == 1 && set(0).value("receiver").toString() == "airspy|"
+              && set(0).value("rows").toList() == QVariantList{air},
+          "by receiver: one site on one receiver");
+    check(rig.systems.update(air, {{"trunking", false}}), "by receiver: none can roam");
+    check(set(0).value("count").toInt() == 0 && set(0).value("receiver").toString().isEmpty()
+              && set(0).value("rows").toList().isEmpty(),
+          "by receiver: no receiver and no rows");
+    // Many receivers of one site each and one of two: the two, wherever it sits in row order.
+    while (rig.systems.count() > 0 && rig.systems.remove(0)) {}
+    for (int i = 0; i < 40; ++i) {
+        (void)site(100 + i, {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 2000 + i}});
+    }
+    (void)site(140, {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 2030}});
+    check(set(0).value("count").toInt() == 2 && set(0).value("receiver").toString() == "rtltcp|192.0.2.10:2030"
+              && set(0).value("rows").toList() == QVariantList({30, 40}),
+          "by receiver: the one receiver of two among forty");
+    check(rig.systems.remove(40), "by receiver: back to one site each");
+    check(set(5).value("count").toInt() == 1 && set(5).value("receiver").toString() == "rtltcp|192.0.2.10:2000"
+              && set(5).value("rows").toList() == QVariantList{0},
+          "by receiver: a tie of forty goes to the first");
+}
+
 /* Edits of a receiver while roaming judges or switches (#786): one of the running site ends roaming for the
  * session, even edited back, until the next start; one of the destination takes it out of the candidates while the
  * switch waits, and refuses the switch at its start (after the stop, after a USB wait). With and without an app
@@ -2391,6 +2453,7 @@ main(int argc, char** argv) {
     check_executor_receiver_edits(false);
     check_executor_receiver_edits(true);
     check_executor_removed_site();
+    check_roaming_sites_by_receiver();
     check_executor_same_tick();
     check_executor_end_precedence();
     check_executor_notice_withdrawn();
