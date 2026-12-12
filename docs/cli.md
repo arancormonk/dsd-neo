@@ -528,8 +528,9 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   `imap.`, `smtp.` or `pop3.`: libcurl takes that protocol from the name and the upload is refused (`curl=1: Unsupported
   protocol`), so write `http://` or `https://` in front of such a host, and of any URL with a user name and password
   (libcurl before 7.81 guesses from the text before the `@`). A URL with a scheme must use `http://` or `https://`
-  (any other is refused at upload). The URL is never printed, since it can carry a user name and password: the log
-  says `NOTICE: Rdio API URL configured`. A URL longer than 1023 bytes is refused (exit
+  (any other is refused at upload). A URL with a query or a fragment (`?` or `#`) is refused at upload, since the
+  upload path would end up inside it: give the base URL. The URL is never printed, since it can carry a user name and
+  password: the log says `NOTICE: Rdio API URL configured`. A URL longer than 1023 bytes is refused (exit
   code 1), never cut short to another address. An upload attempt that fails once its request is under way is logged
   with libcurl's code and, for a connection or transfer error, its text (`curl=6: Could not resolve hostname,
   http=0`); one the server refused shows the HTTP status (`curl=0, http=401`).

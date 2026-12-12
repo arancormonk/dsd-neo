@@ -1612,11 +1612,18 @@ dsd_rdio_discard_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata) 
     return size * nmemb;
 }
 
+/* 0, -1 when the endpoint does not fit @p out_size, or -2 when the URL has a query or a fragment the upload path would
+   end up in. */
 static int
 dsd_rdio_build_api_endpoint(const dsd_rdio_api_config* api, char* out, size_t out_size) {
     const char* base = "http://127.0.0.1:3000";
     if (api && api->api_url[0] != '\0') {
         base = api->api_url;
+    }
+
+    /* First: a query or fragment can also hold the upload path, which then is no path at all. */
+    if (strpbrk(base, "?#") != NULL) {
+        return -2;
     }
 
     if (strstr(base, "/api/trunk-recorder-call-upload") != NULL) {
@@ -1827,7 +1834,11 @@ dsd_rdio_upload_trunk_recorder(const dsd_rdio_api_config* api, const dsd_rdio_up
        config take (1023 bytes) and the upload path after it. */
     char endpoint[sizeof(api->api_url) + sizeof("/api/trunk-recorder-call-upload")];
     int rc = -1;
-    if (dsd_rdio_build_api_endpoint(api, endpoint, sizeof(endpoint)) != 0) {
+    const int built = dsd_rdio_build_api_endpoint(api, endpoint, sizeof(endpoint));
+    if (built == -2) {
+        LOG_ERROR("Rdio API upload: the API URL has a query or fragment (? or #) that the upload path would end up in; "
+                  "give the base URL without it\n");
+    } else if (built != 0) {
         LOG_ERROR("Rdio API upload: endpoint too long\n");
     } else {
         rc = dsd_rdio_upload_attempts(api, endpoint, inputs);

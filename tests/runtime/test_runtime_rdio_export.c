@@ -3120,8 +3120,12 @@ api_upload_with_delete_after(int journaled) {
 /* Names the test points at the loopback address (CURLOPT_RESOLVE), or NULL; any proxy from the environment is off. */
 static struct curl_slist* g_rdio_test_resolve = NULL;
 
+/* Requests the upload worker set up (the hook's calls), read after the worker's shutdown joined it. */
+static atomic_int g_rdio_test_requests;
+
 static void
 rdio_test_request_hook(void* handle) {
+    atomic_fetch_add(&g_rdio_test_requests, 1);
     CURL* curl = (CURL*)handle;
     (void)curl_easy_setopt(curl, CURLOPT_PROXY, "");
     if (g_rdio_test_resolve) {
@@ -3246,6 +3250,60 @@ test_api_url_without_scheme(void) {
                         server.request_line, log);
             rc = 1;
         }
+    }
+    dsd_socket_cleanup();
+    return rc;
+#endif
+}
+
+/* An API URL with a query or a fragment is refused before any request: the upload path went after the whole URL, into
+   the query (`http://host/?p=1/api/trunk-recorder-call-upload` posts to `/`), and one that holds the path only inside
+   its query or fragment was taken as complete. Without one, the same server takes it. */
+static int
+test_api_url_with_query_is_refused(void) {
+#if !defined(USE_CURL) || DSD_PLATFORM_WIN_NATIVE
+    return 0;
+#else
+    int rc = 0;
+    static const char* const tails[] = {"/?p=1", "#top", "/base?x", "/#/api/trunk-recorder-call-upload",
+                                        "/?u=/api/trunk-recorder-call-upload"};
+    for (size_t i = 0; i < sizeof tails / sizeof tails[0]; i++) {
+        rdio_test_http_server idle;
+        char idle_url[160] = {0};
+        if (rdio_test_http_server_start_ex(&idle, idle_url, sizeof(idle_url), NULL, 1, 1000U) != 0) {
+            return 1;
+        }
+        char api_url[192];
+        DSD_SNPRINTF(api_url, sizeof(api_url), "%s%s", idle_url, tails[i]);
+        char log[4096] = "";
+        atomic_store(&g_rdio_test_requests, 0);
+        int up = rdio_test_upload_once(api_url, log, sizeof(log));
+        if (dsd_thread_join(idle.thread) != 0) {
+            up = 1;
+        }
+        if (up != 0 || idle.rc != 0 || idle.saw_request || atomic_load(&g_rdio_test_requests) != 0
+            || strstr(log, "has a query or fragment (? or #)") == NULL || strstr(log, tails[i]) != NULL) {
+            DSD_FPRINTF(stderr, "API URL ending \"%s\": server rc=%d saw=%d requests=%d\n%s\n", tails[i], idle.rc,
+                        idle.saw_request, atomic_load(&g_rdio_test_requests), log);
+            rc = 1;
+        }
+    }
+
+    rdio_test_http_server server;
+    char server_url[128] = {0};
+    if (rdio_test_http_server_start(&server, server_url, sizeof(server_url)) != 0) {
+        return 1;
+    }
+    char log[4096] = "";
+    atomic_store(&g_rdio_test_requests, 0);
+    int up = rdio_test_upload_once(server_url, log, sizeof(log));
+    if (dsd_thread_join(server.thread) != 0) {
+        up = 1;
+    }
+    if (up != 0 || server.rc != 0 || atomic_load(&g_rdio_test_requests) != 1) {
+        DSD_FPRINTF(stderr, "API URL without a query: server rc=%d requests=%d\n%s\n", server.rc,
+                    atomic_load(&g_rdio_test_requests), log);
+        rc = 1;
     }
     dsd_socket_cleanup();
     return rc;
@@ -5934,6 +5992,7 @@ main(void) {
     rc |= test_api_url_without_scheme();
     rc |= test_api_failure_line_names_the_error();
     rc |= test_api_longest_url_uploads();
+    rc |= test_api_url_with_query_is_refused();
     rc |= test_both_mode_delete_after_warning_once_a_run();
     /* Last: it leaves the upload worker failed for good. */
     rc |= test_failed_join_releases_queued_jobs();
