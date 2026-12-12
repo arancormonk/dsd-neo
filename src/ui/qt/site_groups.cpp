@@ -293,7 +293,9 @@ struct SiteSuffixPlan {
 
 QString
 site_suffix_text(const QString& base, int place) {
-    return base.isEmpty() ? QStringLiteral("(%1)").arg(place) : QStringLiteral("%1 (%2)").arg(base).arg(place);
+    // One arg() call for both: a receiver text that holds "%1" (a serial, a file path) stays as typed.
+    return base.isEmpty() ? QStringLiteral("(%1)").arg(place)
+                          : QStringLiteral("%1 (%2)").arg(base, QString::number(place));
 }
 
 /* The next place in @p plan's series (counted in @p places) whose label no row of the card holds or will hold:

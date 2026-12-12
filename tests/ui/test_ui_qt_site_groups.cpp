@@ -383,6 +383,10 @@ check_disambiguation() {
     check(labelsOf({row("North", usb), row("North", rtltcp), row("North · USB", usb)})
               == QStringList({"North · USB (1)", "North · RTL-TCP 192.0.2.10:1234", "North · USB"}),
           "disambiguation: a receiver label a site's own name holds is numbered");
+    check(labelsOf({row("North", {{"sourceType", "usb"}, {"rtlSerial", "rack%1"}}),
+                    row("North", {{"sourceType", "usb"}, {"rtlSerial", "rack%1"}}), row("North", rtltcp)})
+              == QStringList({"North · USB rack%1 (1)", "North · USB rack%1 (2)", "North · RTL-TCP 192.0.2.10:1234"}),
+          "disambiguation: a receiver text with a placeholder in it stays as typed");
     check(site_disambiguated_name(card, 1) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
               && site_disambiguated_name(card, 3) == "South (2)" && site_disambiguated_name(card, 6) == "West"
               && site_disambiguated_name(card, 9) == "Valley" && site_disambiguated_name(card, 10).isEmpty(),
