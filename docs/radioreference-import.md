@@ -312,8 +312,9 @@ its own receiver. The change is refused, with the reason and nothing saved, when
   example "This site's extra options choose the receiver. Edit the site to change it.";
 - the site would not start as saved on the new receiver (an Airspy cannot tune its frequency, say);
 - another copy of the same site is already saved on that receiver: "North is already saved on this receiver."
-  (A copy saved on the same receiver before does not stop you saving a site you did not change; the other checks
-  still apply.);
+  (A copy saved on the same receiver before does not stop a save that leaves the site's stored receiver exactly as
+  it was; the sheet writes some values in a standard form, such as an Airspy gain mode in lower case, and a save
+  that changes one of those is checked. The other checks still apply.);
 - the save fails: "Could not save the receiver."
 
 To change several sites, change each one's row; there is no change for a whole card.
@@ -430,8 +431,9 @@ What pauses, holds or cancels roaming:
   A site removed meanwhile is not named: the notice then reads "Roaming did not switch sites", and has no **Listen
   to …** when the site it left is gone.
 - Changing the receiver of the site you are listening to (its **Receiver**, or its editor) ends roaming for that
-  session, even if you change it back: "Roaming works while listening to a site of a multi-site system". It works
-  again from the next start. A change of receiver on the site a switch leaves or on its destination, while the switch
+  session, even if you change it back: "Roaming works while listening to a site of a multi-site system". The next
+  start lifts that, and roaming then works if that start meets its usual conditions (two or more sites roaming can use
+  saved on the receiver it starts from). A change of receiver on the site a switch leaves or on its destination, while the switch
   waits for a call, stops the old site or waits for USB access, drops the switch; if the old site had already
   stopped, Home shows the notice above.
 - A switch that cannot start shows the usual failure card, and roaming pauses with "Could not switch to …". It does

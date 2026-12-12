@@ -22985,7 +22985,8 @@ Qt Quick frontend (`src/ui/qt`):
   edited (the latch, until the next start; it also outranks a disabled switch's site-count reason, which is taken on
   the receiver the session no longer runs, and is followed only by the Settings extra-options block), or its receiver
   keeps fewer than two roamable sites; `tst_site_chooser_sheet.qml` `test_roaming_session_says_why_it_cannot_roam`,
-  `test_roaming_off_receiver_edit_says_why`), and for the card of the
+  `test_roaming_off_receiver_edit_says_why`; that line, `roamingUnavailableText`, is also the disabled switch's
+  accessible description), and for the card of the
   session roaming follows "Listening to <site> · <distance>" (the distance left out of the accessible name) with the
   state line and its action (`performAction()`), else one line naming the system roaming follows or the idle reason; a
   row with extra options says it is not used. While `fix` is there the chooser measures from it and keeps its row order
@@ -24269,7 +24270,8 @@ Qt Quick frontend (`src/ui/qt`):
   stored: absent or "none" is an ordinary edit, which applies `rr_provenance_cleared()` when the rule says the edit
   ends the site, then what the edit carries of `importProvenanceFields()` (`kFreshProvenanceKeys`: `rrSid`,
   `rrSiteId`, `siteName`, the position, `place`, `rrSiteFreqsHz`; validated), else every field it carries over the
-  row (a place-only patch keeps the site); "accepted" with `rrSid` and `rrSiteId` above 0 replaces the provenance as a
+  row (a place-only patch keeps the site); "accepted" with `rrSid` and `rrSiteId` whole numbers above 0 (an integer,
+  a double with no fraction or an integer's text; never a bool or a fraction) replaces the provenance as a
   unit, keeping the stored avoid only for the same `rrSid`/`rrSiteId`; "rejected", or "accepted" without a usable site,
   clears it and keeps only a `place` the draft carries; any other value refuses (false). `addAll()` takes the same
   intents per map over a row with no provenance yet (an unknown one refuses the batch). Any edit carrying a changed
@@ -28393,8 +28395,9 @@ back after a session over rows that changed meanwhile (`tst_main_app_receiver.qm
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
 the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`;
-Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings")
-before it stops anything, and `revealSwitchRefusal()` scrolls the refusal into view (its row laid out first); a
+Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings", also when the
+extra options choose the input, since the `--airspy-*` options still carry them) before it stops anything, and
+`revealSwitchRefusal()` scrolls the refusal into view (every row laid out first, the one refused before included); a
 refusal under the nearest-site button shows only while its uid is still the nearest, and
 goes when another site becomes the nearest; any saved-site change (`sitesChanged`, `dataChanged`: a receiver repaired
 in the sheet, an edit) clears both the row's and the nearest refusal, and the next tap checks again. Card More → Edit on a card of several sites opens the site the card describes
