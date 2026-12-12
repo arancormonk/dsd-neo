@@ -1418,26 +1418,37 @@ is_known_source(const QString& source) {
            || source == QLatin1String("file");
 }
 
+/* Why an Airspy @p system's settings cannot start, or None: its serial no Airspy matches (A-B4, judged only when the
+   start builds the input, not under a typed one, R19), then settings the engine's configuration refuses outright, such
+   as a sample rate above 10000000 (AirspySettings, always: its --airspy-* options carry them whatever chooses the
+   input). A rate the device itself cannot run stays the open's to refuse. */
+static SessionArgsError
+airspy_field_error(const QVariantMap& system, bool typedInput) {
+    QVariantMap airspy = system.value(QStringLiteral("airspy")).toMap();
+    if (typedInput) {
+        airspy.remove(QStringLiteral("serial"));
+    } else if (!app_receiver_airspy_map_serial_valid(airspy)) {
+        return SessionArgsError::AirspySerial;
+    }
+    return app_receiver_airspy_error(airspy).isEmpty() ? SessionArgsError::None : SessionArgsError::AirspySettings;
+}
+
 /* Why @p system's receiver fields cannot open @p sourceType, or None (issue #924): a source the app does not know
    (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()), or a UDP input's
-   port that is none (gate r5y); a USB dongle's
-   serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
-   (A-B4), or Airspy settings the engine's configuration refuses outright, such as a sample rate above 10000000
-   (AirspySettings: a rate the device itself cannot run stays the open's to refuse). Imported and restored rows never
-   pass the editors' checks, so the start makes them. @p typedInput: the extra options choose the input
-   (typed_input_chosen()); then only the source is judged (R19), and an Airspy's settings, which its --airspy-* options
-   still carry. */
+   port that is none (gate r5y); a USB dongle's serial no `rtl:serial=` spec can carry (none, the first device, always
+   is); an Airspy's serial or settings (airspy_field_error()). Imported and restored rows never pass the editors'
+   checks, so the start makes them. @p typedInput: the extra options choose the input (typed_input_chosen()); then
+   only the source is judged (R19), and an Airspy's settings. */
 static SessionArgsError
 receiver_field_error(const QVariantMap& system, const QString& sourceType, bool typedInput) {
     if (!is_known_source(sourceType)) {
         return SessionArgsError::Source;
     }
+    if (sourceType == QLatin1String("airspy")) {
+        return airspy_field_error(system, typedInput);
+    }
     if (typedInput) {
-        QVariantMap settings = system.value(QStringLiteral("airspy")).toMap();
-        settings.remove(QStringLiteral("serial"));
-        return sourceType == QLatin1String("airspy") && !app_receiver_airspy_error(settings).isEmpty()
-                   ? SessionArgsError::AirspySettings
-                   : SessionArgsError::None;
+        return SessionArgsError::None;
     }
     if ((sourceType == QLatin1String("rtltcp") || sourceType == QLatin1String("tcp"))
         && !session_args_endpoint_error(system.value(QStringLiteral("host")).toString(),
@@ -1451,17 +1462,9 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
         return SessionArgsError::Endpoint;
     }
     const QString rtlSerial = system.value(QStringLiteral("rtlSerial")).toString();
-    if (sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)) {
-        return SessionArgsError::RtlSerial;
-    }
-    if (sourceType != QLatin1String("airspy")) {
-        return SessionArgsError::None;
-    }
-    const QVariantMap airspy = system.value(QStringLiteral("airspy")).toMap();
-    if (!app_receiver_airspy_map_serial_valid(airspy)) {
-        return SessionArgsError::AirspySerial;
-    }
-    return app_receiver_airspy_error(airspy).isEmpty() ? SessionArgsError::None : SessionArgsError::AirspySettings;
+    return sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)
+               ? SessionArgsError::RtlSerial
+               : SessionArgsError::None;
 }
 
 /* What the source allows. A radio source needs a frequency it can tune. Issue #524: -fM demodulates AM from the radio's
