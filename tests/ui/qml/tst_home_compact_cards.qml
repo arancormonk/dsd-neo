@@ -718,7 +718,8 @@ Item {
 
         // A card is as tall with a screen reader as without, compact or full: the lines it holds take no room,
         // spacing included (a Column skips a slot of no height, its spacing with it), at any width and text size,
-        // and the receiver line that stays is the same height either way.
+        // and the receiver lines that stay (a shared title's receiver, a mixed card's receiver and count) are the
+        // same height either way.
         function test_screen_reader_keeps_the_card_height_data() {
             var rows = [];
             for (var compact of [true, false]) {
@@ -737,8 +738,11 @@ Item {
             add("Placed Vale", {keyConfigured: true, place: {states: [{stid: 90, name: "Westmark"}], counties: [],
                 candidateStates: [90]}});
             site("Single Vale", 31, 1);
+            // One system's site saved on two receivers is one card, naming its receiver and how many its sites use;
+            // a copy saved outside RadioReference shares its title, on a card of its own.
             site("Twin Mesa", 35, 1, undefined, undefined, {sourceType: "usb", freqMhz: "851.0125"});
             site("Twin Mesa", 35, 1, undefined, undefined, {host: "10.20.30.40", port: 61234, freqMhz: "852.0125"});
+            add("Twin Mesa", {host: "10.20.30.41", port: 61235, freqMhz: "853.0125"});
             settle();
             var heights = function () {
                 var out = [];
@@ -748,6 +752,14 @@ Item {
             };
             var without = heights();
             compare(without.length, 5);
+            var mixed = null;
+            for (var entry of entries()) {
+                if (entry.title === "Twin Mesa" && entry.receiverCount === 2)
+                    mixed = findChild(entry, "savedSystemCard");
+            }
+            verify(mixed !== null, "the two receivers' sites are one card");
+            verify(part(mixed, "savedSystemReceiver").opacity === 1 && part(mixed, "savedSystemReceiverCount").opacity === 1);
+            compare(part(mixed, "savedSystemReceiverCount").text, "Sites use 2 receivers");
             savedSystemCards.screenReaderActive = true;
             settle();
             var withReader = heights();
@@ -755,7 +767,7 @@ Item {
             // The held slots are there, of no height, and what is drawn sits where it did.
             var plain = cardOf("Plain Vale");
             var held = data.compact ? [part(cardOf("Placed Vale"), "savedSystemPlace"), part(plain, "savedSystemMeta")]
-                : [part(plain, "savedSystemPlace"), part(plain, "savedSystemReceiver")];
+                : [part(plain, "savedSystemPlace"), part(plain, "savedSystemReceiver"), part(plain, "savedSystemReceiverCount")];
             for (var line of held) {
                 verify(line.visible, line.objectName + " is held, not hidden");
                 compare(line.parent.height, 0, line.objectName + " takes no room");

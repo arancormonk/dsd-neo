@@ -743,7 +743,8 @@ Item {
                 return menu.actions.map(function (action) { return action.key; }).join();
             };
             var menu = openManage().sheet;
-            compare(keys(menu), "edit,pin,remove");
+            // A card of one site on a dongle switches its receiver here; a card of several does it per site.
+            compare(keys(menu), "edit,receiver,pin,remove");
             menu.cancel();
             savedSystems.update(0, {rrSid: 12, rrSiteId: 100});
             savedSystems.add({name: "County radio", sourceType: "usb", freqMhz: "852.5",
@@ -754,6 +755,96 @@ Item {
             tap(item("sitesSavedSystemButton", menu));
             verify(!menu.visible);
             tryCompare(item("siteChooserSheet"), "visible", true);
+        }
+        // B3: Edit on a card of several sites edits the site the card describes (the one it plays), named in the
+        // editor's title; with several to play, it opens the sites to choose from.
+        function test_card_edit_opens_the_site_it_describes() {
+            savedSystems.update(0, {rrSid: 12, rrSiteId: 100, siteName: "North"});
+            savedSystems.add({name: "County radio", sourceType: "usb", freqMhz: "852.5", rrSid: 12, rrSiteId: 101,
+                siteName: "South"});
+            verify(savedSystems.setAvoidSite(0, true));
+            var southUid = savedSystems.get(1).uid;
+            var opened = openManage();
+            tap(item("editSavedSystemButton", opened.sheet));
+            tryCompare(opened.sheet, "visible", false);
+            verify(app.wizardOpen, "the editor opened");
+            var wizard = item("wizardScreen");
+            compare(wizard.editRow, savedSystems.rowForUid(southUid), "the site the card plays, not its avoided lead");
+            compare(item("wizardTitle", wizard).text, "Edit site South");
+            app.wizardOpen = false;
+            verify(savedSystems.setAvoidSite(0, false));
+            opened = openManage();
+            tap(item("editSavedSystemButton", opened.sheet));
+            tryCompare(opened.sheet, "visible", false);
+            verify(!app.wizardOpen, "two sites to play: no site to edit");
+            tryCompare(item("siteChooserSheet"), "visible", true);
+        }
+        // D6: a card of one site switches its receiver from More; Back asks before an edit goes, and a saved switch
+        // keeps the site in its system.
+        function test_one_site_card_receiver() {
+            savedSystems.update(0, {rrSid: 12, rrSiteId: 100, siteName: "North", gainDb: 30});
+            var uid = savedSystems.get(0).uid;
+            var key = savedSystems.siteGroupKey(0);
+            var opened = openManage();
+            tap(item("receiverSavedSystemButton", opened.sheet));
+            var sheet = item("listenReceiverSheet");
+            tryCompare(sheet, "visible", true);
+            verify(sheet.siteMode);
+            verify(uiController.autoStartBlocked);
+            compare(sheet.accessibleName, "Receiver for North");
+            sheet.chooseKind("rtltcp");
+            verify(Ui.Navigation.back(app), "Back consumes the sheet");
+            var discard = item("appReceiverDiscard", sheet);
+            tryCompare(discard, "visible", true);
+            item("discardDialogDiscard", discard).clicked();
+            tryCompare(sheet, "visible", false);
+            compare(savedSystems.get(0).sourceType, "usb", "nothing saved");
+            tryCompare(opened.opener, "activeFocus", true);
+
+            opened = openManage();
+            tap(item("receiverSavedSystemButton", opened.sheet));
+            tryCompare(sheet, "visible", true);
+            sheet.chooseKind("rtltcp");
+            item("appReceiverHost", sheet).text = "192.0.2.10";
+            tap(item("appReceiverSave", sheet));
+            tryCompare(sheet, "visible", false);
+            var row = savedSystems.get(savedSystems.rowForUid(uid));
+            compare(row.sourceType, "rtltcp");
+            compare(row.host, "192.0.2.10");
+            compare(row.gainDb, 30);
+            compare(savedSystems.siteGroupKey(savedSystems.rowForUid(uid)), key);
+        }
+        // B6/A3: Remove site… in the site list, over Main: Back leaves the site, and a removed site's pin goes.
+        function test_chooser_removes_a_site() {
+            savedSystems.update(0, {rrSid: 12, rrSiteId: 100, siteName: "North"});
+            savedSystems.add({name: "County radio", sourceType: "usb", freqMhz: "852.5", rrSid: 12, rrSiteId: 101,
+                siteName: "South"});
+            var southUid = savedSystems.get(1).uid;
+            compare(listenPins.pin("site", southUid), "");
+            try {
+                app.openSiteChooser(0);
+                var chooser = item("siteChooserSheet");
+                tryCompare(chooser, "visible", true);
+                var remove = item("siteRemove1", chooser);
+                remove.forceActiveFocus();
+                tap(remove);
+                var confirm = item("siteRemoveConfirm", chooser);
+                tryCompare(confirm, "visible", true);
+                verify(uiController.autoStartBlocked);
+                verify(Ui.Navigation.back(app), "Back consumes the confirmation");
+                tryCompare(confirm, "visible", false);
+                verify(chooser.visible, "the site list stays");
+                compare(savedSystems.rowForUid(southUid), 1, "Back removed nothing");
+                tap(remove);
+                tryCompare(confirm, "visible", true);
+                tap(item("confirmActionButton", confirm));
+                tryCompare(confirm, "visible", false);
+                compare(savedSystems.rowForUid(southUid), -1);
+                verify(!listenPins.isPinned("site", southUid), "its pin went with it");
+                verify(chooser.visible);
+            } finally {
+                listenPins.unpin("site", southUid);
+            }
         }
         function test_session_menu_routes_data() {
             var rows = [];
