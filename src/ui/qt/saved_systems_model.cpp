@@ -35,6 +35,7 @@
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
+#include "app_receiver.h"
 #include "freq_mhz.h"
 #include "json_store.h"
 #include "local_day_watch.h"
@@ -567,6 +568,11 @@ SavedSystemsModel::setPlaceNameCache(PlaceNameFill fill) {
 void
 SavedSystemsModel::setSavedRowCheck(SavedRowCheck check) {
     m_savedRowCheck = std::move(check);
+}
+
+void
+SavedSystemsModel::setReceiverOptionCheck(ReceiverOptionCheck check) {
+    m_receiverOptionCheck = std::move(check);
 }
 
 bool
@@ -1619,6 +1625,152 @@ SavedSystemsModel::remove(int row) {
     releaseReplayIfUnused(file);
     Q_EMIT systemRemoved(uid);
     return true;
+}
+
+namespace {
+
+/* updateReceiver()'s refusal: @p reason (its code), the receiver or option @p field at fault and the sentence. */
+QVariantMap
+receiver_refused(const char* reason, const QString& field, const QString& message) {
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("reason"), QString::fromLatin1(reason)},
+            {QStringLiteral("field"), field},
+            {QStringLiteral("message"), message}};
+}
+
+/* Whether a quick receiver edit can write or replace @p kind: an RTL-SDR, rtl_tcp or an Airspy. */
+bool
+quick_receiver_kind(const QString& kind) {
+    return kind == QLatin1String("usb") || kind == QLatin1String("rtltcp") || kind == QLatin1String("airspy");
+}
+
+/* Why a row saved on @p current cannot take the receiver @p receiver, or an empty map: the kinds, then the chosen
+   kind's own fields as the app receiver holds them (app_receiver_error()). */
+QVariantMap
+receiver_choice_refusal(const QString& current, const QVariantMap& receiver) {
+    if (!quick_receiver_kind(current)) {
+        return receiver_refused(
+            "unsupported", QString(),
+            QCoreApplication::translate("SavedSystemsModel", "Change this site's receiver in its editor."));
+    }
+    const QVariant kindValue = receiver.value(QStringLiteral("kind"));
+    const QString kind = kindValue.toString();
+    if (kindValue.typeId() != QMetaType::QString || !quick_receiver_kind(kind)) {
+        return receiver_refused("invalid", QStringLiteral("kind"),
+                                QCoreApplication::translate("SavedSystemsModel", "Choose RTL-SDR, RTL-TCP or Airspy."));
+    }
+    const QString error = app_receiver_error(receiver);
+    if (error.isEmpty()) {
+        return {};
+    }
+    QString field = QStringLiteral("airspy");
+    if (kind == QLatin1String("usb")) {
+        field = QStringLiteral("rtlSerial");
+    } else if (kind == QLatin1String("rtltcp")) {
+        field = error == QLatin1String(kAppReceiverHostText) ? QStringLiteral("host") : QStringLiteral("port");
+    }
+    return receiver_refused("invalid", field, error);
+}
+
+} // namespace
+
+bool
+SavedSystemsModel::duplicatesSite(int row, const Row& candidate) const {
+    if (!site_grouped(candidate.rrSid, candidate.rrSiteId)) {
+        return false;
+    }
+    const auto receiverOf = [](const Row& at) {
+        return receiver_identity(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                                 at.rtlSerial, at.filePath);
+    };
+    const QString receiver = receiverOf(candidate);
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row& other = m_rows.at(i);
+        if (i != row && other.rrSid == candidate.rrSid && other.rrSiteId == candidate.rrSiteId
+            && receiverOf(other) == receiver) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* switched, QVariantMap* refusal) const {
+    if (row < 0) {
+        *refusal = receiver_refused("gone", QString(),
+                                    QCoreApplication::translate("SavedSystemsModel", "This site is no longer saved."));
+        return false;
+    }
+    *refusal = receiver_choice_refusal(m_rows.at(row).sourceType, receiver);
+    if (!refusal->isEmpty()) {
+        return false;
+    }
+    // The wizard's Source step: the chosen kind's endpoint; the other kinds' fields stay for a switch back, but for
+    // the dongle serial, which only a USB row keeps.
+    Row next = m_rows.at(row);
+    next.sourceType = receiver.value(QStringLiteral("kind")).toString();
+    next.rtlSerial =
+        next.sourceType == QLatin1String("usb") ? receiver.value(QStringLiteral("rtlSerial")).toString() : QString();
+    if (next.sourceType == QLatin1String("rtltcp")) {
+        next.host = receiver.value(QStringLiteral("host")).toString().trimmed();
+        map_take_port(receiver, QStringLiteral("port"), &next.port);
+    } else if (next.sourceType == QLatin1String("airspy")) {
+        next.airspy = receiver.value(QStringLiteral("airspy")).toMap();
+    }
+    // Judged as a start of it would run: its private key included, which stays in C++.
+    QVariantMap checked = mapFromRow(next);
+    checked.insert(QStringLiteral("encKeyValue"), next.encKeyValue);
+    if (!m_receiverOptionCheck || !m_savedRowCheck) {
+        *refusal =
+            receiver_refused("start-refused", QString(),
+                             QCoreApplication::translate("SavedSystemsModel", "Its settings could not be checked."));
+        return false;
+    }
+    const QVariantMap conflict = m_receiverOptionCheck(checked, next.sourceType);
+    if (!conflict.isEmpty()) {
+        *refusal = receiver_refused("options", conflict.value(QStringLiteral("field")).toString(),
+                                    conflict.value(QStringLiteral("message")).toString());
+        return false;
+    }
+    const QString reason = m_savedRowCheck(checked);
+    if (!reason.isEmpty()) {
+        *refusal = receiver_refused("start-refused", QString(), reason);
+        return false;
+    }
+    if (duplicatesSite(row, next)) {
+        const QString site = next.siteName.isEmpty() ? next.name : next.siteName;
+        *refusal = receiver_refused(
+            "duplicate", QString(),
+            QCoreApplication::translate("SavedSystemsModel", "%1 is already saved on this receiver.").arg(site));
+        return false;
+    }
+    *switched = next;
+    return true;
+}
+
+QVariantMap
+SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receiver) {
+    const int row = rowForUid(uid);
+    Row switched;
+    QVariantMap refusal;
+    if (!receiverSwitched(row, receiver, &switched, &refusal)) {
+        return refusal;
+    }
+    const QVariantMap ok{{QStringLiteral("ok"), true}};
+    if (mapFromRow(switched) == mapFromRow(m_rows.at(row))) {
+        return ok;
+    }
+    auto next = m_rows;
+    next[row] = switched;
+    if (!saveRows(next)) {
+        return receiver_refused("not-saved", QString(),
+                                QCoreApplication::translate("SavedSystemsModel", "Could not save the receiver."));
+    }
+    m_rows = std::move(next);
+    const QModelIndex idx = index(row);
+    Q_EMIT dataChanged(idx, idx);
+    Q_EMIT sitesChanged();
+    return ok;
 }
 
 QStringList

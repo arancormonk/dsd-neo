@@ -4058,6 +4058,188 @@ test_attach_group_list_site_identity() {
     empty_systems(model);
 }
 
+/* The receiver a saved site was given, every field the quick edit must keep around it. */
+QVariantMap
+receiver_site() {
+    QVariantMap row = listed_site("Metro — North", 3);
+    row.insert("sourceType", "usb");
+    row.insert("rtlSerial", "abc");
+    row.insert("host", "192.0.2.10");
+    row.insert("port", 1234);
+    row.insert("airspy", QVariantMap{{"serial", "0123456789ABCDEF"}, {"lna_gain", "5"}});
+    row.insert("gainDb", 33);
+    row.insert("ppm", "5");
+    row.insert("biasTee", 0);
+    row.insert("bandwidthKhz", 24);
+    row.insert("hangtime", "2");
+    row.insert("radioSettings", QVariantMap{{"squelch", "auto+6"}});
+    row.insert("extraArgs", "-v 3");
+    row.insert("chanCsvPath", "/data/imports/chan.csv");
+    row.insert("keyCsvPath", "/data/imports/keys.csv");
+    row.insert("encKeyType", "hex");
+    row.insert("encKeyValue", "0A1B2C3D4E");
+    return row;
+}
+
+/* @p row without the fields a receiver switch writes, for comparing everything else. */
+QVariantMap
+without_receiver(QVariantMap row) {
+    for (const char* key : {"sourceType", "rtlSerial", "host", "port", "airspy"}) {
+        row.remove(QLatin1String(key));
+    }
+    return row;
+}
+
+/* D6: the quick receiver switch writes the receiver kind and that kind's endpoint as the wizard's Source step does, and
+ * nothing else: USB → RTL-TCP → Airspy → USB keeps the tuner settings, the site and the other kinds' fields; each
+ * switch is one save, one dataChanged, then sitesChanged; one to what the row holds saves nothing. The checks see the
+ * switched row with its own key. */
+void
+test_update_receiver_round_trip() {
+    QStringList log;
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantList seen;
+    model.setSavedRowCheck([&seen](const QVariantMap& system) {
+        seen.append(system);
+        return QString();
+    });
+    model.setReceiverOptionCheck([](const QVariantMap&, const QString&) { return QVariantMap(); });
+    expect("switch: a USB site", model.add(receiver_site()));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap kept = without_receiver(model.get(0));
+    record_signals(model, log);
+
+    QVariantMap result = model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", " 192.0.2.20 "}, {"port", "1235"}});
+    QVariantMap row = model.get(0);
+    expect("switch: to RTL-TCP", result.value("ok").toBool() && row.value("sourceType") == "rtltcp"
+                                     && row.value("host") == "192.0.2.20" && row.value("port").toInt() == 1235);
+    expect("switch: the dongle serial goes with USB", row.value("rtlSerial").toString().isEmpty());
+    expect("switch: the Airspy settings stay for a switch back", row.value("airspy").toMap().value("lna_gain") == "5");
+    expect("switch: everything else stays", without_receiver(row) == kept);
+    expect("switch: one dataChanged, then sitesChanged", log == QStringList{"dataChanged", "sitesChanged"});
+    expect("switch: the check saw the switched row with its key",
+           seen.size() == 1 && seen.at(0).toMap().value("sourceType") == "rtltcp"
+               && seen.at(0).toMap().value("encKeyValue") == "0A1B2C3D4E");
+
+    const QVariantMap airspy{{"serial", "FEDCBA9876543210"}, {"gain_mode", "linearity"}, {"linearity_gain", "10"}};
+    result = model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", airspy}});
+    row = model.get(0);
+    expect("switch: to Airspy", result.value("ok").toBool() && row.value("sourceType") == "airspy");
+    expect("switch: its settings are one unit", row.value("airspy").toMap() == airspy);
+    expect("switch: the rtl_tcp endpoint stays for a switch back",
+           row.value("host") == "192.0.2.20" && row.value("port").toInt() == 1235);
+    expect("switch: everything else still stays", without_receiver(row) == kept);
+
+    result = model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "def"}});
+    row = model.get(0);
+    expect("switch: back to USB", result.value("ok").toBool() && row.value("sourceType") == "usb"
+                                      && row.value("rtlSerial") == "def" && row.value("airspy").toMap() == airspy);
+    expect("switch: the round trip kept the tuner and the site",
+           without_receiver(row) == kept && row.value("gainDb").toInt() == 33 && row.value("biasTee").toInt() == 0
+               && site_kept(row, 3));
+    {
+        SavedSystemsModel reloaded;
+        expect("switch: persists", reloaded.get(0).value("rtlSerial") == "def"
+                                       && without_receiver(reloaded.get(0)) == kept
+                                       && reloaded.keyValueForUid(uid) == QStringLiteral("0A1B2C3D4E"));
+    }
+    log.clear();
+    expect("switch: to what it holds is no change",
+           model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "def"}}).value("ok").toBool() && log.isEmpty());
+    expect("switch: an empty serial is any dongle",
+           model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", ""}}).value("ok").toBool()
+               && model.get(0).value("rtlSerial").toString().isEmpty());
+    model.setSavedRowCheck({});
+    model.setReceiverOptionCheck({});
+    empty_systems(model);
+}
+
+/* Whether @p result refuses with @p reason and @p field. */
+bool
+refused(const QVariantMap& result, const char* reason, const char* field = "") {
+    return !result.value("ok").toBool() && result.value("reason") == QLatin1String(reason)
+           && result.value("field") == QLatin1String(field) && !result.value("message").toString().isEmpty();
+}
+
+/* D6, A2: every refusal of the quick receiver switch writes nothing and signals nothing. */
+void
+test_update_receiver_refusals() {
+    QStringList log;
+    SavedSystemsModel model;
+    empty_systems(model);
+    QString rowRefusal;
+    QVariantMap optionConflict;
+    expect("refuse: a USB site", model.add(receiver_site()));
+    QVariantMap audio = receiver_site();
+    audio.insert("sourceType", "tcp");
+    audio.insert("rrSiteId", 4);
+    expect("refuse: a TCP audio site", model.add(audio));
+    QVariantMap twin = receiver_site();
+    twin.insert("sourceType", "rtltcp");
+    twin.insert("host", "192.0.2.30");
+    twin.insert("port", 1240);
+    expect("refuse: the same site on rtl_tcp", model.add(twin));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap before = model.get(0);
+    const QVariantMap tcp{{"kind", "rtltcp"}, {"host", "192.0.2.20"}, {"port", 1235}};
+    expect("refuse: no checks installed", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    model.setSavedRowCheck([&rowRefusal](const QVariantMap&) { return rowRefusal; });
+    expect("refuse: no option check installed", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    model.setReceiverOptionCheck([&optionConflict](const QVariantMap&, const QString&) { return optionConflict; });
+    record_signals(model, log);
+
+    expect("refuse: a removed site",
+           refused(model.updateReceiver(QStringLiteral("00000000-0000-4000-8000-000000000962"), tcp), "gone"));
+    expect("refuse: a site on another source",
+           refused(model.updateReceiver(model.get(1).value("uid").toString(), tcp), "unsupported"));
+    for (const QVariant& kind : {QVariant(QStringLiteral("soapy")), QVariant(QString()), QVariant(3)}) {
+        expect("refuse: a kind the switch does not offer",
+               refused(model.updateReceiver(uid, {{"kind", kind}}), "invalid", "kind"));
+    }
+    expect("refuse: a dongle serial no spec can carry",
+           refused(model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "a:b"}}), "invalid", "rtlSerial"));
+    expect("refuse: a host",
+           refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "bad host"}, {"port", 1235}}), "invalid",
+                   "host"));
+    expect("refuse: no host",
+           refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"port", 1235}}), "invalid", "host"));
+    for (const QVariant& port : {QVariant(0), QVariant(70000), QVariant(QStringLiteral("1e3")), QVariant(1235.5)}) {
+        expect("refuse: a port",
+               refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.20"}, {"port", port}}),
+                       "invalid", "port"));
+    }
+    expect("refuse: an Airspy serial",
+           refused(model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", "xyz"}}}}),
+                   "invalid", "airspy"));
+    expect("refuse: an Airspy setting",
+           refused(model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", QVariantMap{{"gain_mode", "turbo"}}}}),
+                   "invalid", "airspy"));
+    optionConflict = {{"field", "extraArgs"}, {"message", "The extra options choose the receiver."}};
+    expect("refuse: options that choose the input", refused(model.updateReceiver(uid, tcp), "options", "extraArgs"));
+    optionConflict.clear();
+    rowRefusal = QStringLiteral("It would not start.");
+    expect("refuse: a row that would not start as saved", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    rowRefusal.clear();
+    expect(
+        "refuse: the same site on the same receiver",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
+    expect("refuse: the store blocked", block_systems_store());
+    expect("refuse: a failed save", refused(model.updateReceiver(uid, tcp), "not-saved"));
+    expect("refuse: the store unblocked", unblock_systems_store());
+    expect("refuse: nothing changed and nothing was signalled", model.get(0) == before && log.isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("refuse: nothing was saved", reloaded.get(0) == before);
+    }
+    expect(
+        "refuse: the same site on another port is no duplicate",
+        model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1241}}).value("ok").toBool());
+    model.setSavedRowCheck({});
+    model.setReceiverOptionCheck({});
+    empty_systems(model);
+}
+
 /* Every insertion signal @p model sends, with its row range, in order, into @p log (declared before the model). */
 void
 record_inserts(SavedSystemsModel& model, QStringList& log) {
@@ -5591,6 +5773,8 @@ main(int argc, char** argv) {
     test_refresh_replaces_site_freqs();
     test_add_sites_carries_site_freqs();
     test_attach_group_list_site_identity();
+    test_update_receiver_round_trip();
+    test_update_receiver_refusals();
     test_add_with_retained_key();
     test_add_all_atomic_on_save_failure();
     test_add_all_invalid_later_row();

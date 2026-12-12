@@ -692,6 +692,34 @@ expect(const char* what, bool ok) {
     check(ok);
 }
 
+/* D6: a quick receiver switch of a saved site changes only the site. A scan list holding it keeps the list's own
+   receiver, and its target still takes the site's own gain (the list's entry naming none). */
+static void
+test_receiver_switch_keeps_scan_list() {
+    check(json_store_save_array(QStringLiteral("saved_systems.json"), QJsonArray{}));
+    SavedSystemsModel model;
+    model.setSavedRowCheck([](const QVariantMap&) { return QString(); });
+    model.setReceiverOptionCheck([](const QVariantMap&, const QString&) { return QVariantMap(); });
+    check(model.add(
+        {{"name", "Site"}, {"sourceType", "usb"}, {"decodeFlag", "-ft"}, {"freqMhz", "851.5"}, {"gainDb", 33}}));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap entry{{"uid", "switch-entry"}, {"kind", "system"}, {"systemUid", uid}, {"enabled", true}};
+    const QVariantMap list{{"uid", "switch-list"},
+                           {"sourceType", "rtltcp"},
+                           {"host", "192.0.2.40"},
+                           {"port", 1234},
+                           {"entries", QVariantList{entry}}};
+    const auto before = scan_list_targets(list, QVariantList{model.get(0)});
+    check(model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", QVariantMap()}}).value("ok").toBool());
+    const auto after = scan_list_targets(list, QVariantList{model.get(0)});
+    check(before.ok && after.ok && after.csv == before.csv && after.csv.contains(",33,\"Site\""));
+    QString error;
+    const QStringList args = session_args_scan_build(list, "851.5", "/targets.csv", SessionArgPrefs(), &error);
+    check(error.isEmpty() && args.join(QLatin1Char(' ')).contains("rtltcp:192.0.2.40:1234")
+          && !args.join(QLatin1Char(' ')).contains("airspy"));
+    check(json_store_save_array(QStringLiteral("saved_systems.json"), QJsonArray{}));
+}
+
 /* Issue #834: the Skip silent channels box owns --scan-skip-silent and --no-scan-skip-silent, but not how long the
    check reads. A list's extra options may set that length in either spelling, the space form's value as the next
    token; the decoder checks the range. */
@@ -1125,5 +1153,6 @@ main(int argc, char** argv) {
     test_nxdn_row_keys();
     test_key_switch_table_matches_engine();
     test_profile_mismatch_named_first();
+    test_receiver_switch_keeps_scan_list();
     return failures ? 1 : 0;
 }

@@ -1738,6 +1738,17 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     return replay || !spec.isEmpty() || chooses_other_input(typed);
 }
 
+/* Whether @p tokens, one field's options, choose the input themselves as typed_input_chosen() reads them, or, for an
+   Airspy @p kind, replace its serial (--airspy-serial, either form). */
+bool
+tokens_choose_receiver(const QString& tokens, const QString& kind) {
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    bool replay = false;
+    const QString spec = last_input_spec(tokens.split(whitespace, Qt::SkipEmptyParts), &replay);
+    return replay || !spec.isEmpty() || chooses_other_input(tokens)
+           || (kind == QLatin1String("airspy") && extra_sets_long_option(tokens, QLatin1String("--airspy-serial")));
+}
+
 /* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves
    (--am-bandwidth-hz, either form; gate r4 K4). */
 bool
@@ -2109,6 +2120,43 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
         return QString();
     }
     return message.isEmpty() ? session_args_error_text(error) : message;
+}
+
+QVariantMap
+session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
+    const struct {
+        const char* field;
+        QString tokens;
+        const char* message;
+    } fields[] = {
+        {"decodeFlag", system.value(QStringLiteral("decodeFlag")).toString(),
+         "This site's decode options choose the receiver. Edit the site to change it."},
+        {"extraArgs", system.value(QStringLiteral("extraArgs")).toString(),
+         "This site's extra options choose the receiver. Edit the site to change it."},
+        {"appExtraArgs", prefs.extraArgs,
+         "The extra options in Settings choose the receiver. Remove them there to change it here."},
+    };
+
+    for (const auto& field : fields) {
+        if (tokens_choose_receiver(field.tokens, kind)) {
+            return {{QStringLiteral("field"), QString::fromLatin1(field.field)},
+                    {QStringLiteral("message"), QString::fromLatin1(field.message)}};
+        }
+    }
+    // An option split across the fields ("-i" ending one, its value starting the next) is read as the start reads it.
+    QVariantMap asSaved = system;
+    asSaved.remove(QStringLiteral("appReceiver"));
+    const QString joined = fields[0].tokens + QLatin1Char(' ') + fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
+    if (typed_input_chosen(asSaved, prefs) || tokens_choose_receiver(joined, kind)) {
+        return {{QStringLiteral("field"), QStringLiteral("extraArgs")},
+                {QStringLiteral("message"), QString::fromLatin1(fields[1].message)}};
+    }
+    return {};
+}
+
+QVariantMap
+SessionArgsBuilder::receiverOptionConflict(const QVariantMap& system, const QString& kind) const {
+    return session_args_receiver_option_conflict(system, kind, session_args_prefs(m_prefs));
 }
 
 QString

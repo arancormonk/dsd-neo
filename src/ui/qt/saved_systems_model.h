@@ -342,6 +342,35 @@ class SavedSystemsModel : public QAbstractListModel {
      */
     Q_INVOKABLE bool remove(int row);
 
+    /** Why the receiver options typed for a row would choose another input than the receiver @p kind
+     *  ("usb", "rtltcp" or "airspy") a quick edit writes, or an empty map: {field, message}, field "decodeFlag",
+     *  "extraArgs" or "appExtraArgs" (Settings). SessionArgsBuilder::receiverOptionConflict(). */
+    using ReceiverOptionCheck = std::function<QVariantMap(const QVariantMap& system, const QString& kind)>;
+    /** @brief The option check updateReceiver() holds a row to. Without one it changes nothing. */
+    void setReceiverOptionCheck(ReceiverOptionCheck check);
+
+    /**
+     * @brief Switch saved system @p uid to the receiver @p receiver ({kind, rtlSerial, host, port, airspy}), as the
+     * wizard's Source step writes it: kind "usb" sets rtlSerial (exactly as given; empty is any dongle); "rtltcp" sets
+     * host and port and clears rtlSerial; "airspy" sets the airspy settings as one map and clears rtlSerial. Every other
+     * field stays: tuner gain, PPM, bias tee, bandwidth, hang time, radio settings, extra options, files, keys,
+     * RadioReference provenance, avoid, name, and the other kinds' host, port and airspy fields, which a later switch
+     * back can offer again (get() returns them).
+     *
+     * Refused, with nothing written and no signal, when: the row is gone ("gone"); it is not saved on usb, rtltcp or
+     * airspy ("unsupported"); the kind or its fields fail app_receiver_error() ("invalid", field "kind", "rtlSerial",
+     * "host", "port" or "airspy"); the decode flag, extra options or Settings extras choose the input or override the
+     * endpoint (setReceiverOptionCheck(); "options", its field); the switched row would not start as saved with its
+     * own key and profile (setSavedRowCheck(); "start-refused"); it would be the same site (rrSid, rrSiteId) on the same
+     * receiver (receiver_identity()) as another row ("duplicate"); or the save failed ("not-saved"). Without either
+     * check nothing is written ("start-refused").
+     *
+     * @return {ok: true} (a switch to what the row already holds saves nothing and signals nothing), or {ok: false,
+     *         reason, field, message}: field the receiver field or the option field at fault, empty when none;
+     *         message a sentence to show. A switch that saves sends one dataChanged, then sitesChanged.
+     */
+    Q_INVOKABLE QVariantMap updateReceiver(const QString& uid, const QVariantMap& receiver);
+
     /** @brief The field names whose change in update() clears a row's RadioReference provenance. */
     Q_INVOKABLE QStringList tuningProvenanceFields() const;
     /** @brief The RadioReference provenance fields a re-import carries of its site and update() replaces or clears as
@@ -570,6 +599,10 @@ class SavedSystemsModel : public QAbstractListModel {
     /** Keep @p previous's names and links for the same ids in @p row's place, then run the place-name fill on it when
      *  its ids differ from @p previous's or it still lacks a name. */
     void fillPlaceNames(Row& row, const QVariantMap& previous) const;
+    /** updateReceiver()'s row @p row switched to @p receiver, or false with its refusal in @p refusal. */
+    bool receiverSwitched(int row, const QVariantMap& receiver, Row* switched, QVariantMap* refusal) const;
+    /** Whether a row other than @p row is @p candidate's site (rrSid, rrSiteId) on @p candidate's receiver. */
+    bool duplicatesSite(int row, const Row& candidate) const;
     /** Clear the provenance of every row with a CSV field naming @p path, blanking those fields too if asked. */
     bool clearPathProvenance(const QString& path, bool clearFields, bool fromRadioReference = true);
     /** Install @p next, saved, and signal one dataChanged from @p first to @p last. */
@@ -589,6 +622,7 @@ class SavedSystemsModel : public QAbstractListModel {
     QPointer<ReplayStore> m_replays;
     PlaceNameFill m_placeNames;
     SavedRowCheck m_savedRowCheck;
+    ReceiverOptionCheck m_receiverOptionCheck;
     bool m_storeLoaded = true;
     /* The one real clock, in ms since the Unix epoch, that touch() stamps lastHeard from and realtimeNowMs() ages it
        against. */
