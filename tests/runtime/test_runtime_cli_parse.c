@@ -9418,6 +9418,14 @@ test_help_describes_recording_options(void) {
         DSD_FPRINTF(stderr, "-h --rdio-system-id text is wrong:\n%s\n", text);
         return 1;
     }
+    /* Issue #1036: a source list with policy columns can block or mute radios; it is not labels only. */
+    const char* const src_csv = strstr(text, "--src-csv <file>");
+    const char* const src_policy = src_csv ? strstr(src_csv, "it can also block or mute them") : NULL;
+    const char* const next_option = src_csv ? strstr(src_csv, "--p25-bandplan <file>") : NULL;
+    if (strstr(text, "labels only, no policy") || !src_policy || !next_option || src_policy > next_option) {
+        DSD_FPRINTF(stderr, "-h --src-csv text is wrong:\n%s\n", text);
+        return 1;
+    }
     return 0;
 }
 

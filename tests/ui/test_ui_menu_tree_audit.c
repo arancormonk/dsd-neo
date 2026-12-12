@@ -735,6 +735,19 @@ audit_skip_silent_help(const NcMenuItem* root, size_t n) {
     }
 }
 
+/* Issue #1036: the source list row's help names the rules a list with policy columns applies, never that the list is
+   labels only. */
+static void
+audit_source_list_help(const NcMenuItem* root, size_t n) {
+    const NcMenuItem* it = find_row(root, n, "lists.src");
+    if (!it) {
+        fail("root/trunk", "lists.src", "no Import source ID list CSV... row");
+    } else if (!it->help || strstr(it->help, "labels only")
+               || !strstr(it->help, "block, mute, recording and export rules")) {
+        fail("root/trunk", it->id, "the help does not name the rules a list with policy columns applies");
+    }
+}
+
 int
 main(void) {
     const NcMenuItem* root = NULL;
@@ -754,6 +767,7 @@ main(void) {
     audit_scan_lists_row();
     audit_group_reload_row();
     audit_skip_silent_help(root, n);
+    audit_source_list_help(root, n);
     if (g_rc == 0) {
         printf(AUDIT_NAME ": OK (%d handlers, %d submenus, %d hotkey rows)\n", g_action_count, g_submenu_count,
                g_hotkey_count);
