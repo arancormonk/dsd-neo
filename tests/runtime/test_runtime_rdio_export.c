@@ -405,8 +405,8 @@ typedef struct {
     char meta[4096];
     // The upload's "system" part, or "" when the request carried none.
     char system[32];
-    // The last request's request line ("POST /path HTTP/1.1"), cut to fit.
-    char request_line[256];
+    // The last request's request line ("POST /path HTTP/1.1"), cut to fit: room for the longest API URL's path.
+    char request_line[1280];
     // Per request, in arrival order (the first RDIO_TEST_REQUESTS_MAX): the "meta" part, the "audio" part's bytes, and
     // the file names the two parts carry.
     int requests_seen;
@@ -3291,6 +3291,41 @@ test_api_failure_line_names_the_error(void) {
 #endif
 }
 
+/* The longest API URL the CLI and the config take (1023 bytes) still has room for the upload path: the endpoint was
+   built in 1024 bytes, so a URL of more than 992 passed the option and every upload failed as "endpoint too long". */
+static int
+test_api_longest_url_uploads(void) {
+#if !defined(USE_CURL) || DSD_PLATFORM_WIN_NATIVE
+    return 0;
+#else
+    rdio_test_http_server server;
+    char server_url[128] = {0};
+    if (rdio_test_http_server_start(&server, server_url, sizeof(server_url)) != 0) {
+        return 1;
+    }
+    char api_url[sizeof(((dsd_opts*)0)->rdio_api_url)];
+    const size_t base_len = strlen(server_url);
+    DSD_MEMCPY(api_url, server_url, base_len);
+    api_url[base_len] = '/';
+    DSD_MEMSET(api_url + base_len + 1U, 'a', sizeof(api_url) - base_len - 2U);
+    api_url[sizeof(api_url) - 1U] = '\0';
+    char log[4096] = "";
+    int rc = rdio_test_upload_once(api_url, log, sizeof(log));
+    if (dsd_thread_join(server.thread) != 0) {
+        rc = 1;
+    }
+    char want_line[sizeof(server.request_line)];
+    DSD_SNPRINTF(want_line, sizeof(want_line), "POST %s/api/trunk-recorder-call-upload HTTP/1.1", api_url + base_len);
+    if (rc != 0 || server.rc != 0 || strcmp(server.request_line, want_line) != 0
+        || strstr(log, "endpoint too long") != NULL || strstr(log, "failed") != NULL) {
+        DSD_FPRINTF(stderr, "a %zu-byte API URL was not uploaded: server rc=%d\n%s\n", strlen(api_url), server.rc, log);
+        rc = 1;
+    }
+    dsd_socket_cleanup();
+    return rc;
+#endif
+}
+
 static int
 test_api_delete_after_successful_upload(void) {
     return api_upload_with_delete_after(0);
@@ -5898,6 +5933,7 @@ main(void) {
     rc |= test_api_no_system_skip_in_every_build();
     rc |= test_api_url_without_scheme();
     rc |= test_api_failure_line_names_the_error();
+    rc |= test_api_longest_url_uploads();
     rc |= test_both_mode_delete_after_warning_once_a_run();
     /* Last: it leaves the upload worker failed for good. */
     rc |= test_failed_join_releases_queued_jobs();

@@ -1823,8 +1823,9 @@ dsd_rdio_upload_trunk_recorder(const dsd_rdio_api_config* api, const dsd_rdio_up
         return -1;
     }
 
-    /* Built from the API URL, which can carry credentials: wiped on every exit. */
-    char endpoint[1024];
+    /* Built from the API URL, which can carry credentials: wiped on every exit. Room for the longest URL the CLI and the
+       config take (1023 bytes) and the upload path after it. */
+    char endpoint[sizeof(api->api_url) + sizeof("/api/trunk-recorder-call-upload")];
     int rc = -1;
     if (dsd_rdio_build_api_endpoint(api, endpoint, sizeof(endpoint)) != 0) {
         LOG_ERROR("Rdio API upload: endpoint too long\n");
