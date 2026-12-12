@@ -226,11 +226,11 @@ Item {
     }
 
     function defaultHostFor(type) {
-        return type === "tcp" ? "127.0.0.1" : ReceiverText.rtlTcpPlaceholderHost;
+        return type === "tcp" ? "127.0.0.1" : "192.168.1.10";
     }
 
     function defaultPortFor(type) {
-        return (type === "udp" || type === "tcp") ? "7355" : String(ReceiverText.rtlTcpPlaceholderPort);
+        return (type === "udp" || type === "tcp") ? "7355" : "1234";
     }
 
     // Swap the prefill when the source type changes, but never text the user
@@ -850,16 +850,11 @@ Item {
     function commit() {
         if (!sourceKnown || !hangtimeValid() || !gainValid() || !ppmValid() || !rtlSerialValid() || !airspyValid() || !endpointValid() || !encryptionValid || replayPending)
             return;
-        // A new system keeps a host and port only for a source that uses them,
-        // as the dongle serial only for USB: not the prefill it never showed.
-        // An edit keeps what its row had, for a switch back.
-        var hostKept = editRow >= 0 || sourceType === "rtltcp" || sourceType === "tcp";
-        var portKept = hostKept || sourceType === "udp";
         var sys = {
             name: nameText.trim(),
             sourceType: sourceType,
-            host: hostKept ? hostText : "",
-            port: portKept && portText.length > 0 ? intOr(portText, 0) : 0,
+            host: hostText,
+            port: portText.length > 0 ? intOr(portText, 0) : 0,
             freqMhz: freqText,
             decodeFlag: decodeFlag,
             trunking: trunking,
@@ -1293,7 +1288,7 @@ Item {
                         error: sessionArgs.endpointError(text, "1")
                         width: parent.width
                         mono: true
-                        text: ReceiverText.rtlTcpPlaceholderHost
+                        text: "192.168.1.10"
                         inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
                     }
                 }
@@ -1318,7 +1313,7 @@ Item {
                         error: sessionArgs.endpointError("localhost", text)
                         width: parent.width
                         mono: true
-                        text: String(ReceiverText.rtlTcpPlaceholderPort)
+                        text: "1234"
                         // The hint only picks the soft keyboard; without the
                         // validator a hardware-keyboard "7,355" truncates to
                         // port 7 with no error.

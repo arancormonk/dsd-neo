@@ -8,16 +8,6 @@
 
 .pragma library
 
-// The RTL-TCP server the system editor fills in before one is typed (and
-// once stored on new systems of any source). A row holding exactly it never
-// had a server chosen: a switch to RTL-TCP offers the app receiver's instead.
-var rtlTcpPlaceholderHost = "192.168.1.10"
-var rtlTcpPlaceholderPort = 1234
-
-function isRtlTcpPlaceholder(host, port) {
-    return String(host || "").trim() === rtlTcpPlaceholderHost && Number(port) === rtlTcpPlaceholderPort
-}
-
 // Whether a receiver other than As saved is stored, a damaged one included:
 // while it is, every radio start runs on it (or, damaged, refuses).
 function isSet(receiver) {

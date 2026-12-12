@@ -4,7 +4,6 @@ import QtTest
 import DsdNeo 1.0
 import "../../../src/ui/qt/qml" as Ui
 import "../../../src/ui/qt/qml/Util.js" as Util
-import "../../../src/ui/qt/qml/ReceiverText.js" as ReceiverText
 Item {
     id: root
     width: 420; height: 900
@@ -423,17 +422,17 @@ Item {
                 clearStoredReceiver()
             }
         }
-        // The editor once stored its unchosen RTL-TCP prefill on every new system: a USB site holding exactly it
-        // offers the app receiver's server instead, and the prefill only when none is kept. A server of its own
-        // is the site's.
-        function test_receiver_skips_the_editor_prefill() {
-            var prefill = ReceiverText.rtlTcpPlaceholderHost
-            savedSystems.update(0, {host: prefill, port: ReceiverText.rtlTcpPlaceholderPort})
+        // A9: a kind the site is not on starts from the row's own fields for it, then the app receiver's, then
+        // empty. A server the row kept is the row's, whatever it is: the editor's example server included, which a
+        // site it saved on another source keeps (a documented limit).
+        function test_receiver_prefill_order() {
+            savedSystems.update(0, {host: "", port: 0})
             sheet.openFor(0)
             var receiver = receiverSheet()
             findChild(sheet, "siteReceiver0").clicked()
             pickKind(receiver, "rtltcp")
-            compare(findChild(receiver, "appReceiverHost").text, prefill, "nothing else kept: the row's")
+            compare(findChild(receiver, "appReceiverHost").text, "", "nothing kept anywhere: empty")
+            compare(findChild(receiver, "appReceiverPort").text, "1234", "the default port for a newly chosen kind")
             receiver.closeEditor()
             verify(prefs.setAppReceiver({kind: "rtltcp", host: "192.0.2.30", port: 1235}))
             verify(prefs.setAppReceiver({kind: ""}))
@@ -443,11 +442,11 @@ Item {
                 compare(findChild(receiver, "appReceiverHost").text, "192.0.2.30", "the app receiver's server")
                 compare(findChild(receiver, "appReceiverPort").text, "1235")
                 receiver.closeEditor()
-                savedSystems.update(0, {host: prefill, port: 1240})
+                savedSystems.update(0, {host: "192.168.1.10", port: 1234})
                 findChild(sheet, "siteReceiver0").clicked()
                 pickKind(receiver, "rtltcp")
-                compare(findChild(receiver, "appReceiverHost").text, prefill, "a server of its own")
-                compare(findChild(receiver, "appReceiverPort").text, "1240")
+                compare(findChild(receiver, "appReceiverHost").text, "192.168.1.10", "the server the row kept")
+                compare(findChild(receiver, "appReceiverPort").text, "1234")
                 receiver.closeEditor()
             } finally {
                 clearStoredReceiver()

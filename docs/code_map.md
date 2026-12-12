@@ -28356,10 +28356,9 @@ saved site's own receiver is changed through `ReceiverSheet`'s saved-site mode (
 More → Receiver… on a one-site card; only for rows on usb, rtltcp or airspy): kinds RTL-SDR, RTL-TCP and Airspy, no As
 saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-only, the app-receiver and
 damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included);
-prefill for another kind is the row's own retained fields, then the app receiver store's, then empty, where a row's
-host and port that are exactly the editor's unchosen RTL-TCP prefill (`ReceiverText.isRtlTcpPlaceholder()`, the
-constants the wizard fills in) count as kept only when the store has no server. The wizard saves a host only for
-rtltcp and tcp and a port only for those and udp on a new system; an edit keeps the row's. The save is
+prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
+Documented limit: the wizard stores its host and port fields on every system, so a row it first saved
+on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
 `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). A draft lives from `openEditor()` or
 `openForSite()` until the sheet closes; hidden with its screen (a start that leaves Home, the chooser closing) the
 sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. The chooser's

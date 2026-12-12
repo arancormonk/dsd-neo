@@ -129,8 +129,7 @@ ModalSheet {
      * starts from the row as it is (an Airspy with no settings is any Airspy
      * with its defaults). Another kind starts from what the row kept of it,
      * else from the app receiver's settings for it, else empty: the serial
-     * only a USB row keeps, and the editor's unchosen RTL-TCP prefill
-     * (ReceiverText.isRtlTcpPlaceholder()) only when nothing else is kept.
+     * only a USB row keeps.
      */
     function openForSite(uid, opener) {
         var row = savedSystems.getByUid(uid);
@@ -138,16 +137,15 @@ ModalSheet {
             return;
         var stored = prefs.appReceiver || {};
         var usb = row.sourceType === "usb";
-        var rowHost = String(row.host || "").trim();
-        var ownHost = row.sourceType === "rtltcp" || (rowHost.length > 0 && !ReceiverText.isRtlTcpPlaceholder(rowHost, row.port));
-        var rowEndpoint = ownHost || String(stored.host || "").trim().length === 0;
+        var rtltcp = row.sourceType === "rtltcp";
+        var ownHost = rtltcp || String(row.host || "").trim().length > 0;
         var ownAirspy = row.sourceType === "airspy" || Object.keys(row.airspy || {}).length > 0;
         siteUid = uid;
         siteLabel = savedSystems.siteLabel(uid);
         siteRow = row;
         openedDamaged = false;
         begin({kind: row.sourceType, rtlSerial: usb ? row.rtlSerial || "" : row.rtlSerial || stored.rtlSerial || "",
-               host: rowEndpoint ? row.host || "" : stored.host, port: rowEndpoint ? row.port : stored.port,
+               host: ownHost ? row.host || "" : stored.host || "", port: ownHost ? row.port : stored.port,
                airspy: ownAirspy ? row.airspy || {} : stored.airspy || {}}, opener);
     }
     function closeEditor() {

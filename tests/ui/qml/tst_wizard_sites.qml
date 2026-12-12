@@ -632,38 +632,30 @@ Item {
             compare(title.text, "Add system");
         }
 
-        // A new system keeps a server and port only for a source that uses
-        // them, as the dongle serial only for USB: not the RTL-TCP prefill a
-        // USB system never showed. An edit keeps what its row had, for a
-        // switch back.
-        function test_new_system_keeps_no_unused_endpoint() {
+        // A new USB system keeps the editor's host and port as it always has,
+        // so editing it later and choosing a network source starts from that
+        // source's defaults (TCP audio 127.0.0.1:7355, UDP audio port 7355),
+        // and the Source step is complete without typing.
+        function test_edit_of_a_new_usb_system_keeps_network_defaults() {
             var wizard = loader.item;
             compare(wizard.sourceType, "usb");
             wizard.nameText = "Dongle";
             wizard.commit();
             compare(savedSystems.count, 1);
-            compare(savedSystems.get(0).host, "", "no server on a USB system");
-            compare(savedSystems.get(0).port, 0, "no port either");
-            wizard.openForAdd(true);
-            compare(wizard.sourceType, "rtltcp");
-            wizard.hostText = "192.0.2.10";
-            wizard.nameText = "Server";
-            wizard.commit();
-            compare(savedSystems.get(1).host, "192.0.2.10");
-            compare(savedSystems.get(1).port, 1234);
-            wizard.openForAdd(false);
-            wizard.sourceType = "udp";
-            wizard.portText = "7355";
-            wizard.nameText = "Audio";
-            wizard.commit();
-            compare(savedSystems.get(2).host, "", "UDP audio listens on a port alone");
-            compare(savedSystems.get(2).port, 7355);
-            verify(savedSystems.update(0, {host: "192.0.2.20", port: 1240}));
+            compare(savedSystems.get(0).host, "192.168.1.10");
+            compare(savedSystems.get(0).port, 1234);
             wizard.openForEdit(0);
-            wizard.nameText = "Dongle 2";
-            wizard.commit();
-            compare(savedSystems.get(0).host, "192.0.2.20", "an edit keeps the server kept for a switch back");
-            compare(savedSystems.get(0).port, 1240);
+            var prev = wizard.sourceType;
+            wizard.sourceType = "tcp";
+            wizard.applySourceDefaults(prev);
+            compare(wizard.hostText, "127.0.0.1");
+            compare(wizard.portText, "7355");
+            verify(wizard.endpointValid());
+            prev = wizard.sourceType;
+            wizard.sourceType = "udp";
+            wizard.applySourceDefaults(prev);
+            compare(wizard.portText, "7355");
+            verify(wizard.portValid());
         }
 
         // An edit opened before Update from RadioReference renamed the site
