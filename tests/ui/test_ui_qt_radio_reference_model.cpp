@@ -1189,7 +1189,7 @@ test_add_sites_shows_shared_ids_apart() {
     const QVariantList sites = h.model.sites();
     const int sharedId = sites.value(0).toMap().value("siteId").toInt();
     auto target = [](const QVariantList& ids) {
-        return QVariantMap{{"leadUid", "lead"},      {"rrSid", 6673},       {"groupKey", "6673|usb"},
+        return QVariantMap{{"leadUid", "lead"},      {"rrSid", 6673},       {"groupKey", "6673"},
                            {"title", "Test System"}, {"savedSiteIds", ids}, {"reuseGroupPath", ""},
                            {"reuseName", ""}};
     };
@@ -1366,7 +1366,7 @@ test_batch_screen_with_live_model() {
     }
     screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
                                                  {"rrSid", 6673},
-                                                 {"groupKey", "6673|usb"},
+                                                 {"groupKey", "6673"},
                                                  {"title", "Test System"},
                                                  {"savedSiteIds", allIds},
                                                  {"reuseGroupPath", ""},
@@ -1397,7 +1397,7 @@ test_add_sites_lone_site_preview() {
     }
     screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
                                                  {"rrSid", 12574},
-                                                 {"groupKey", "12574|usb"},
+                                                 {"groupKey", "12574"},
                                                  {"title", "Cap+"},
                                                  {"savedSiteIds", QVariantList{999999}},
                                                  {"reuseGroupPath", ""},

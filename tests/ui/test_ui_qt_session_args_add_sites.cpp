@@ -252,7 +252,7 @@ test_copied_fields() {
     const QString leadUid = add_copy_lead(model);
     const QVariantMap lead = model.get(0);
     const QVariantList sites{site(12, "South", "-ft"), site(13, "East", "-f1")};
-    const QVariantMap result = model.addSitesLike(leadUid, model.groupKey(0), sites);
+    const QVariantMap result = model.addSitesLike(leadUid, model.groupKey(0), model.receiverIdentity(0), sites);
     expect("copy: added", result.value("ok").toBool() && result.value("first").toInt() == 1
                               && result.value("count").toInt() == 2 && model.count() == 3);
     for (int row = 1; row <= 2; ++row) {
@@ -283,7 +283,8 @@ test_private_key_lead() {
     keyed.insert("encKeyValue", QString::fromLatin1(kSecret));
     expect("key: the lead is added", model.add(keyed));
     const QString leadUid = model.get(0).value("uid").toString();
-    const QVariantMap result = model.addSitesLike(leadUid, model.groupKey(0), {site(12, "South", "-ft")});
+    const QVariantMap result =
+        model.addSitesLike(leadUid, model.groupKey(0), model.receiverIdentity(0), {site(12, "South", "-ft")});
     expect("key: added", result.value("ok").toBool() && model.count() == 2);
     const QString uid = model.get(1).value("uid").toString();
     expect("key: the new row holds the lead's key",
@@ -326,7 +327,9 @@ test_profile_lead() {
     expect("profile: the lead is added", model.add(profiled));
     const QString leadUid = model.get(0).value("uid").toString();
     const QString key = model.groupKey(0);
-    QVariantMap refused = model.addSitesLike(leadUid, key, {site(12, "South", "-ft"), site(14, "Harbor", "-fs")});
+    const QString receiver = model.receiverIdentity(0);
+    QVariantMap refused =
+        model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-ft"), site(14, "Harbor", "-fs")});
     expect("profile: a DMR site under a P25 profile is refused",
            !refused.value("ok").toBool() && refused.value("error") == "start-refused"
                && refused.value("site") == "Harbor" && refused.value("message").toString().startsWith("Harbor"));
@@ -335,7 +338,7 @@ test_profile_lead() {
                "The decryption profile is for another protocol. Choose a profile for this system's protocol.")
                && !refused.value("message").toString().contains("Choose one encryption key type."));
     expect("profile: and nothing is saved", model.count() == 1);
-    const QVariantMap result = model.addSitesLike(leadUid, key, {site(12, "South", "-ft")});
+    const QVariantMap result = model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-ft")});
     expect("profile: a P25 site is added", result.value("ok").toBool() && model.count() == 2
                                                && model.get(1).value("decryptionProfileUid") == "profile-p25");
     QVariantMap resolved = model.get(1);
@@ -345,7 +348,7 @@ test_profile_lead() {
     empty(model);
 }
 
-/* The lead gone or regrouped, and site ids that do not belong. */
+/* The lead gone, regrouped or moved to another receiver, and site ids that do not belong. */
 void
 test_refusals() {
     SavedSystemsModel model;
@@ -354,17 +357,18 @@ test_refusals() {
     builder.setSavedSystems(&model);
     wire_check(model, builder);
     expect("refuse: the lead is added", model.add(lead_system()));
-    // The same site on another receiver is no site of this group.
+    // A site of the system on another receiver is a site of this card.
     QVariantMap elsewhere = lead_system();
     elsewhere.insert("sourceType", "rtltcp");
     elsewhere.insert("host", "10.0.2.2");
     elsewhere.insert("port", 1234);
     elsewhere.insert("rrSiteId", 12);
-    expect("refuse: the same site on another receiver", model.add(elsewhere));
+    expect("refuse: a site on another receiver", model.add(elsewhere));
     const QString leadUid = model.get(0).value("uid").toString();
     const QString key = model.groupKey(0);
+    const QString receiver = model.receiverIdentity(0);
     const auto error = [&](const QVariantList& sites) {
-        return model.addSitesLike(leadUid, key, sites).value("error").toString();
+        return model.addSitesLike(leadUid, key, receiver, sites).value("error").toString();
     };
     QVariantMap foreign = site(15, "Far", "-ft");
     foreign.insert("rrSid", kSid + 1);
@@ -374,20 +378,31 @@ test_refusals() {
     expect("refuse: a repeated id", error({site(15, "One", "-ft"), site(15, "Two", "-ft")}) == "invalid-site");
     expect("refuse: another system's site", error({site(16, "Near", "-ft"), foreign}) == "invalid-site");
     expect("refuse: no map", error({QStringLiteral("site")}) == "invalid-site");
-    const QVariantMap saved = model.addSitesLike(leadUid, key, {site(16, "Near", "-ft"), site(11, "North", "-ft")});
+    const QVariantMap saved =
+        model.addSitesLike(leadUid, key, receiver, {site(16, "Near", "-ft"), site(11, "North", "-ft")});
     expect("refuse: a site already in the group, named",
            saved.value("error") == "already-saved" && saved.value("site") == "North"
                && saved.value("message") == QStringLiteral("North is already saved on this card."));
     expect("refuse: nothing saved", model.count() == 2);
-    expect("refuse: the same site on another receiver can join this one",
-           model.addSitesLike(leadUid, key, {site(12, "South", "-ft")}).value("ok").toBool() && model.count() == 3);
+    const QVariantMap other = model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-ft")});
+    expect("refuse: a site saved on the card on another receiver is already saved",
+           other.value("error") == "already-saved" && other.value("site") == "South" && model.count() == 2);
     expect("refuse: a stale group key",
-           model.addSitesLike(leadUid, key + "x", {site(17, "West", "-ft")}).value("error") == "lead-changed");
-    expect("refuse: the lead regrouped", model.update(0, {{"rtlSerial", "00000202"}}));
-    expect("refuse: a regrouped lead is refused",
-           model.addSitesLike(leadUid, key, {site(17, "West", "-ft")}).value("error") == "lead-changed");
+           model.addSitesLike(leadUid, key + "x", receiver, {site(17, "West", "-ft")}).value("error")
+               == "lead-changed");
+    expect("refuse: a stale receiver",
+           model.addSitesLike(leadUid, key, receiver + "x", {site(17, "West", "-ft")}).value("error")
+               == "lead-changed");
+    expect("refuse: the lead moved to another dongle", model.update(0, {{"rtlSerial", "00000202"}}));
+    expect("refuse: on the same card", model.groupKey(0) == key && model.receiverIdentity(0) != receiver);
+    expect("refuse: a lead on another receiver than the one read is refused",
+           model.addSitesLike(leadUid, key, receiver, {site(17, "West", "-ft")}).value("error") == "lead-changed"
+               && model.count() == 2);
+    expect("refuse: read again, its receiver adds",
+           model.addSitesLike(leadUid, key, model.receiverIdentity(0), {site(17, "West", "-ft")}).value("ok").toBool()
+               && model.get(2).value("rtlSerial") == "00000202" && model.count() == 3);
     expect("refuse: the lead removed", model.remove(0));
-    const QVariantMap gone = model.addSitesLike(leadUid, key, {site(17, "West", "-ft")});
+    const QVariantMap gone = model.addSitesLike(leadUid, key, receiver, {site(18, "Bay", "-ft")});
     expect("refuse: a removed lead is refused",
            gone.value("error") == "lead-changed" && !gone.value("message").toString().isEmpty() && model.count() == 2);
     empty(model);
@@ -408,11 +423,13 @@ test_nothing_saved() {
     expect("none: an audio lead is added", model.add(audio));
     const QString leadUid = model.get(0).value("uid").toString();
     const QString key = model.groupKey(0);
-    const QVariantMap unchecked = model.addSitesLike(leadUid, key, {site(12, "South", "-fs")});
+    const QString receiver = model.receiverIdentity(0);
+    const QVariantMap unchecked = model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-fs")});
     expect("none: without a start check nothing is added",
            unchecked.value("error") == "start-refused" && model.count() == 1);
     wire_check(model, builder);
-    const QVariantMap tetra = model.addSitesLike(leadUid, key, {site(12, "South", "-fs"), site(13, "East", "-fT")});
+    const QVariantMap tetra =
+        model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-fs"), site(13, "East", "-fT")});
     expect("none: a TETRA site on audio is refused, named, with the start's reason",
            tetra.value("error") == "start-refused" && tetra.value("site") == "East"
                && tetra.value("message").toString().contains(
@@ -421,14 +438,15 @@ test_nothing_saved() {
 
     const QString store = dsd_qt::json_store_path(QStringLiteral("saved_systems.json"));
     expect("none: store blocked", QFile::rename(store, store + ".saved") && QDir().mkpath(store));
-    const QVariantMap failed = model.addSitesLike(leadUid, key, {site(12, "South", "-fs")});
+    const QVariantMap failed = model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-fs")});
     expect("none: a failed save says so", failed.value("error") == "not-saved" && model.count() == 1);
     expect("none: store unblocked", QDir().rmdir(store) && QFile::rename(store + ".saved", store));
     {
         SavedSystemsModel reloaded;
         expect("none: nothing reached the disk", reloaded.count() == 1);
     }
-    expect("none: the retry adds", model.addSitesLike(leadUid, key, {site(12, "South", "-fs")}).value("ok").toBool());
+    expect("none: the retry adds",
+           model.addSitesLike(leadUid, key, receiver, {site(12, "South", "-fs")}).value("ok").toBool());
     empty(model);
 }
 
@@ -449,7 +467,9 @@ test_app_receiver_and_extras() {
     expect("receiver: the lead is added", model.add(extras));
     const QString leadUid = model.get(0).value("uid").toString();
     expect("receiver: added",
-           model.addSitesLike(leadUid, model.groupKey(0), {site(12, "South", "-ft")}).value("ok").toBool());
+           model.addSitesLike(leadUid, model.groupKey(0), model.receiverIdentity(0), {site(12, "South", "-ft")})
+               .value("ok")
+               .toBool());
     const QVariantMap added = model.get(1);
     expect("receiver: the row keeps the lead's receiver",
            added.value("sourceType") == "usb" && added.value("rtlSerial") == "00000101" && added.value("host") == ""

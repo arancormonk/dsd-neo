@@ -4703,29 +4703,29 @@ test_system_pin_follows_group_when_row_leaves() {
            entry_for(pins, "system:" + lone).value("label") == "Lone" && pins.isPinned("system", lone));
 }
 
-/* A system saved for two receivers is two cards, so a system pin never crosses to the other receiver's: not when
- * the pinned site leaves its group, not when it is removed, and the other card never shows as pinned. */
+/* A system's sites on two receivers are one card, so a system pin stands for all of them: pinning the card through a
+ * site on the other receiver is a repeat, and when the pinned site leaves or is removed the pin moves to a site of the
+ * system on either receiver. */
 void
-test_system_pin_stays_on_its_receiver() {
+test_system_pin_spans_receivers() {
     PinsWorld w;
     const QVariantMap usb{{"sourceType", "usb"}};
-    // The rtl_tcp copy comes first, so a group of the system alone would lead with it.
+    // The rtl_tcp copy comes first, so the group leads with it.
     const QString tcp =
-        w.site("County", 7, 1, "North", {{"sourceType", "rtltcp"}, {"host", "127.0.0.1"}, {"port", 1234}});
+        w.site("County", 7, 1, "North", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
     const QString north = w.site("County", 7, 1, "North", usb);
     const QString south = w.site("County", 7, 2, "South", usb);
-    const QString east = w.site("County", 7, 3, "East", usb);
     ListenPins pins(&w.prefs, &w.systems, &w.lists);
-    expect("receiver: pin the USB card", pins.pin("system", north).isEmpty());
-    expect("receiver: the USB card is pinned", pins.isPinned("system", south) && pins.isPinned("system", east));
-    expect("receiver: the rtl_tcp card is not", !pins.isPinned("system", tcp));
-    expect("receiver: the pinned site leaves its group",
+    expect("receivers: pin the card through a USB site", pins.pin("system", north).isEmpty());
+    expect("receivers: every receiver's sites are the card",
+           pins.isPinned("system", south) && pins.isPinned("system", tcp));
+    expect("receivers: pinning it through the rtl_tcp site is a repeat",
+           pins.pin("system", tcp).isEmpty() && pins.count() == 1);
+    expect("receivers: the pinned site leaves its group",
            w.systems.update(w.systems.rowForUid(north), {{"freqMhz", "852.5"}}));
-    expect("receiver: the pin moves to the USB lead, not the rtl_tcp site",
-           pin_keys(pins) == QStringList{"system:" + south});
-    expect("receiver: remove the USB lead", w.systems.remove(w.systems.rowForUid(south)));
-    expect("receiver: the pin moves to a USB site that stays", pin_keys(pins) == QStringList{"system:" + east});
-    expect("receiver: still not the rtl_tcp card", !pins.isPinned("system", tcp));
+    expect("receivers: the pin moves to the group's lead, on rtl_tcp", pin_keys(pins) == QStringList{"system:" + tcp});
+    expect("receivers: remove the lead", w.systems.remove(w.systems.rowForUid(tcp)));
+    expect("receivers: the pin moves to a site that stays", pin_keys(pins) == QStringList{"system:" + south});
 }
 
 /* Startup clears every missing library file in one turn, one after another (prune_missing_csv_paths()). Each clear
@@ -5161,7 +5161,7 @@ main(int argc, char** argv) {
     test_prune_on_remove();
     test_system_pin_rehomes_to_sibling();
     test_system_pin_follows_group_when_row_leaves();
-    test_system_pin_stays_on_its_receiver();
+    test_system_pin_spans_receivers();
     test_system_pin_through_sequential_invalidations();
     test_group_title_labels();
     test_site_pin_after_leaving_group();

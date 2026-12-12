@@ -232,10 +232,11 @@ class SavedSystemsModel : public QAbstractListModel {
      * @brief Add RadioReference sites to the site group of saved system @p leadUid (issue #962, Add sites), each a new
      * row built from that lead row, all in one save or none.
      *
-     * The lead must still exist and still be in group @p leadGroupKey (site_group_key(), as the caller read it). Each of
+     * The lead must still exist, still be in group @p leadGroupKey (site_group_key(), as the caller read it) and still be
+     * saved on receiver @p leadReceiver (receiverIdentity(), as the caller read it: the new sites copy it). Each of
      * @p sites is what an import gives per site: {freqMhz, decodeFlag, trunking, chanCsvPath, groupCsvPath, rrSid,
      * rrSiteId, siteName, siteLat, siteLon, hasSitePos, place}; any other key is ignored. Every rrSid must be the
-     * lead's, every rrSiteId positive, distinct and not already in the group.
+     * lead's, every rrSiteId positive, distinct and not already in the group (on any receiver).
      *
      * A new row takes from the lead its receiver and tuner (sourceType, host, port, filePath, rtlSerial, airspy, gainDb,
      * ppm, hangtime, bandwidthKhz, biasTee), extraArgs, rememberTalkgroups, its key list, key type, force key and
@@ -247,13 +248,13 @@ class SavedSystemsModel : public QAbstractListModel {
      * before anything is saved, then all are appended as addAll() appends them.
      *
      * @return {ok: true, first: <first new row>, count: <rows added>}, or {ok: false, error, message, site}: error
-     *         "lead-changed" (the lead is gone or no longer in @p leadGroupKey), "invalid-site" (no sites, a site that is
+     *         "lead-changed" (the lead is gone, no longer in @p leadGroupKey or no longer on @p leadReceiver), "invalid-site" (no sites, a site that is
      *         no map, a site id that is not positive or repeats, or a site of another system), "already-saved" (a site
      *         already in the group), "start-refused" (a row the start check refuses) or "not-saved" (the save failed);
      *         message the sentence to show and site the site it names, empty when none. Nothing is saved then.
      */
     Q_INVOKABLE QVariantMap addSitesLike(const QString& leadUid, const QString& leadGroupKey,
-                                         const QVariantList& sites);
+                                         const QString& leadReceiver, const QVariantList& sites);
 
     /**
      * @brief Replace one system's fields. Unknown keys are ignored. Persists first; false leaves the row as it was.
@@ -310,14 +311,23 @@ class SavedSystemsModel : public QAbstractListModel {
     Q_INVOKABLE QStringList groupListTuningFields() const;
     /** @brief One system as a field map, for the wizard's edit path and argv building. */
     Q_INVOKABLE QVariantMap get(int row) const;
-    /** @brief Row @p row's site group key (site_group_key(): its RadioReference system on its receiver), read from
-     *         its fields; empty for a row in no group or out of range. */
+    /** @brief Row @p row's site group key (site_group_key(): its RadioReference system), read from its fields; empty
+     *         for a row in no group or out of range. */
     QString groupKey(int row) const;
     /** @brief The rows of @p row's site group (groupKey()), in row order; empty for a row in no group. nearestRow()
      *         and siteCount() read the same group. */
     Q_INVOKABLE QVariantList siblingRows(int row) const;
     /** @brief Row @p row's site group key (groupKey()) for QML; empty out of range or for a row in no group. */
     Q_INVOKABLE QString siteGroupKey(int row) const;
+    /** @brief The receiver row @p row is saved on (receiver_identity()); empty out of range. */
+    Q_INVOKABLE QString receiverIdentity(int row) const;
+    /** @brief What names system @p uid apart from the other sites of its card that have its name
+     *         (site_disambiguation()): its receiver, its source, or its place among copies on one receiver ("(2)");
+     *         empty when its name is the only one of its kind on its card, for a row in no group, or an unknown uid. */
+    Q_INVOKABLE QString siteDisambiguation(const QString& uid) const;
+    /** @brief System @p uid's name in a list of its card's sites (site_disambiguated_name()): its site name (else its
+     *         name), with siteDisambiguation() where it has one; empty for an unknown uid. */
+    Q_INVOKABLE QString siteLabel(const QString& uid) const;
     /** @brief The title of row @p row's site group: site_group_title() of the group's lead, its first row in row order
      *         (siblingRows()); empty out of range or for a row in no group. */
     Q_INVOKABLE QString siteGroupTitle(int row) const;
@@ -513,9 +523,12 @@ class SavedSystemsModel : public QAbstractListModel {
     bool newRow(const QVariant& system, int keySource, Row* row) const;
     /** Adopt @p added's replay copies, save the rows with it appended, insert it as one range: its first row or -1. */
     int appendRows(const QList<Row>& added);
-    /** addSitesLike()'s check of row @p lead (-1: gone) against @p expectedKey and of the ids of @p sites: its refusal,
-     *  empty when the sites can be built. */
-    QVariantMap addSitesRefusal(int lead, const QString& expectedKey, const QVariantList& sites) const;
+    /** addSitesLike()'s check of row @p lead (-1: gone) against @p expectedKey and @p expectedReceiver and of the ids
+     *  of @p sites: its refusal, empty when the sites can be built. */
+    QVariantMap addSitesRefusal(int lead, const QString& expectedKey, const QString& expectedReceiver,
+                                const QVariantList& sites) const;
+    /** The rows of row @p row's card (siblingRows(), else the row alone) as field maps, and its place among them. */
+    QList<QVariantMap> cardRows(int row, int* index) const;
     /** addSitesLike()'s rows, one per site, built from row @p lead and passed by the start check; false with
      *  @p refusal set when one cannot be. */
     bool buildSitesLike(int lead, const QVariantList& sites, QList<Row>* added, QVariantMap* refusal) const;

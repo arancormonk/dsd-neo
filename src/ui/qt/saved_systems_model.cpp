@@ -1234,8 +1234,11 @@ add_sites_refused(const QString& code, const QString& site, const QString& reaso
 } // namespace
 
 QVariantMap
-SavedSystemsModel::addSitesRefusal(int lead, const QString& expectedKey, const QVariantList& sites) const {
-    if (lead < 0 || expectedKey.isEmpty() || groupKey(lead) != expectedKey) {
+SavedSystemsModel::addSitesRefusal(int lead, const QString& expectedKey, const QString& expectedReceiver,
+                                   const QVariantList& sites) const {
+    // The group is the system on every receiver; the receiver the new sites copy from the lead is checked apart.
+    if (lead < 0 || expectedKey.isEmpty() || groupKey(lead) != expectedKey
+        || receiverIdentity(lead) != expectedReceiver) {
         return add_sites_refused(QStringLiteral("lead-changed"), QString());
     }
     if (sites.isEmpty()) {
@@ -1303,9 +1306,10 @@ SavedSystemsModel::buildSitesLike(int lead, const QVariantList& sites, QList<Row
 }
 
 QVariantMap
-SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QVariantList& sites) {
+SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QString& leadReceiver,
+                                const QVariantList& sites) {
     const int lead = rowForUid(leadUid);
-    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, sites);
+    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, leadReceiver, sites);
     QList<Row> added;
     if (!refusal.isEmpty() || !buildSitesLike(lead, sites, &added, &refusal)) {
         return refusal;
@@ -1485,14 +1489,52 @@ SavedSystemsModel::groupKey(int row) const {
     if (!site_grouped(at.rrSid, at.rrSiteId)) {
         return QString();
     }
-    return site_group_key(at.rrSid, receiver_identity(at.sourceType, at.host, at.port,
-                                                      at.airspy.value(QStringLiteral("serial")).toString(),
-                                                      at.rtlSerial, at.filePath));
+    return site_group_key(at.rrSid);
 }
 
 QString
 SavedSystemsModel::siteGroupKey(int row) const {
     return groupKey(row);
+}
+
+QString
+SavedSystemsModel::receiverIdentity(int row) const {
+    if (row < 0 || row >= m_rows.size()) {
+        return QString();
+    }
+    const Row& at = m_rows.at(row);
+    return receiver_identity(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                             at.rtlSerial, at.filePath);
+}
+
+QList<QVariantMap>
+SavedSystemsModel::cardRows(int row, int* index) const {
+    QList<QVariantMap> card;
+    *index = -1;
+    const QVariantList siblings = siblingRows(row);
+    for (const QVariant& sibling : siblings.isEmpty() ? QVariantList{row} : siblings) {
+        if (sibling.toInt() == row) {
+            *index = static_cast<int>(card.size());
+        }
+        card.append(get(sibling.toInt()));
+    }
+    return card;
+}
+
+QString
+SavedSystemsModel::siteDisambiguation(const QString& uid) const {
+    const int row = rowForUid(uid);
+    int index = -1;
+    const QList<QVariantMap> card = row >= 0 ? cardRows(row, &index) : QList<QVariantMap>();
+    return site_disambiguation(card, index);
+}
+
+QString
+SavedSystemsModel::siteLabel(const QString& uid) const {
+    const int row = rowForUid(uid);
+    int index = -1;
+    const QList<QVariantMap> card = row >= 0 ? cardRows(row, &index) : QList<QVariantMap>();
+    return site_disambiguated_name(card, index);
 }
 
 QString

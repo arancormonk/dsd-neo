@@ -175,8 +175,8 @@ site_grouped(int rrSid, int rrSiteId) {
 }
 
 QString
-site_group_key(int rrSid, const QString& receiver) {
-    return QString::number(rrSid) + QLatin1Char('|') + receiver;
+site_group_key(int rrSid) {
+    return QString::number(rrSid);
 }
 
 QString
@@ -185,7 +185,12 @@ site_group_key(const QVariantMap& row) {
     if (!site_grouped(sid, row.value(QStringLiteral("rrSiteId")).toInt())) {
         return QString();
     }
-    return site_group_key(sid, receiver_identity(row));
+    return site_group_key(sid);
+}
+
+bool
+site_roam_peer(const QVariantMap& row, const QString& groupKey, const QString& receiver) {
+    return !groupKey.isEmpty() && site_group_key(row) == groupKey && receiver_identity(row) == receiver;
 }
 
 bool
@@ -208,6 +213,92 @@ site_group_title(const QVariantMap& lead) {
         return name;
     }
     return name.left(name.size() - suffix.size());
+}
+
+QString
+receiver_label(const QString& source, const QString& host, int port, const QString& airspySerial,
+               const QString& rtlSerial) {
+    if (source == QLatin1String("usb")) {
+        return rtlSerial.isEmpty() ? QStringLiteral("USB") : QStringLiteral("USB %1").arg(rtlSerial);
+    }
+    if (source == QLatin1String("rtltcp")) {
+        return QStringLiteral("RTL-TCP %1:%2").arg(host.trimmed(), QString::number(port));
+    }
+    if (source == QLatin1String("airspy")) {
+        const QString serial = airspySerial.trimmed().toUpper();
+        return serial.isEmpty() ? QStringLiteral("Airspy") : QStringLiteral("Airspy %1").arg(serial);
+    }
+    return QString();
+}
+
+namespace {
+/* A row's name in a list of its card's sites: its site name, else its own name. */
+QString
+site_row_name(const QVariantMap& row) {
+    const QString site = row.value(QStringLiteral("siteName")).toString();
+    return site.isEmpty() ? row.value(QStringLiteral("name")).toString() : site;
+}
+
+/* receiver_label() of @p row, or for network audio and a file what its source line says of the source. */
+QString
+receiver_text_of(const QVariantMap& row) {
+    const QString source = row.value(QStringLiteral("sourceType")).toString();
+    const QString host = row.value(QStringLiteral("host")).toString();
+    const int port = stored_int_or(row.value(QStringLiteral("port")), 0);
+    if (source == QLatin1String("tcp")) {
+        return QStringLiteral("TCP %1:%2").arg(host.trimmed(), QString::number(port));
+    }
+    if (source == QLatin1String("udp")) {
+        return QStringLiteral("UDP :%1").arg(port);
+    }
+    if (source == QLatin1String("file")) {
+        return row.value(QStringLiteral("filePath")).toString();
+    }
+    return receiver_label(source, host, port,
+                          row.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString(),
+                          row.value(QStringLiteral("rtlSerial")).toString());
+}
+} // namespace
+
+QString
+site_disambiguation(const QList<QVariantMap>& card, int index) {
+    if (index < 0 || index >= card.size()) {
+        return QString();
+    }
+    const QString name = site_row_name(card.at(index));
+    const QString receiver = receiver_identity(card.at(index));
+    bool named = false;
+    int ordinal = 0;
+    int copies = 0;
+    for (int i = 0; i < card.size(); ++i) {
+        if (site_row_name(card.at(i)) != name) {
+            continue;
+        }
+        named = named || i != index;
+        if (receiver_identity(card.at(i)) == receiver) {
+            ++copies;
+            ordinal = i <= index ? copies : ordinal;
+        }
+    }
+    if (!named) {
+        return QString();
+    }
+    const QString text = receiver_text_of(card.at(index));
+    return copies > 1 || text.isEmpty() ? QStringLiteral("(%1)").arg(ordinal) : text;
+}
+
+QString
+site_disambiguated_name(const QList<QVariantMap>& card, int index) {
+    if (index < 0 || index >= card.size()) {
+        return QString();
+    }
+    const QString name = site_row_name(card.at(index));
+    const QString suffix = site_disambiguation(card, index);
+    if (suffix.isEmpty()) {
+        return name;
+    }
+    return suffix.startsWith(QLatin1Char('(')) ? name + QLatin1Char(' ') + suffix
+                                               : name + QStringLiteral(" · ") + suffix;
 }
 
 QVariantList

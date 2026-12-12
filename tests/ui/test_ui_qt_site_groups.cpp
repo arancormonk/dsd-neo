@@ -28,8 +28,9 @@ check(bool ok, const char* label) {
     }
 }
 
-/* One RadioReference system saved for several receivers is one group per receiver, as a scan list tells its
- * receivers apart: a USB dongle, an rtl_tcp server by host (any case, blanks trimmed) and port, an Airspy by serial. */
+/* One RadioReference system saved for several receivers is one group, whatever receiver each site is saved on; GPS
+ * roaming tells the receivers apart as a scan list does (site_roam_peer()): a USB dongle, an rtl_tcp server by host
+ * (any case, blanks trimmed) and port, an Airspy by serial. */
 void
 check_receiver_groups() {
     dsd_qt::SavedSystemsModel model;
@@ -51,22 +52,38 @@ check_receiver_groups() {
               && site(5, 41.0, {{"sourceType", "airspy"}, {"airspy", QVariantMap{{"serial", "B2"}}}})
               && site(6, 41.5, usb),
           "receivers: add the sites");
-    check(model.siblingRows(0) == QVariantList{0, 5} && model.siteCount(5) == 2,
-          "receivers: a USB site groups with USB sites only");
-    check(model.siblingRows(1) == QVariantList{1, 2} && model.siblingRows(2) == QVariantList{1, 2},
+    const QVariantList all{0, 1, 2, 3, 4, 5};
+    check(model.siblingRows(0) == all && model.siblingRows(3) == all && model.siteCount(5) == 6,
+          "receivers: every receiver's sites are one group");
+    const auto peers = [&model](int of) {
+        QVariantList rows;
+        for (int row = 0; row < model.count(); ++row) {
+            if (dsd_qt::site_roam_peer(model.get(row), model.groupKey(of), model.receiverIdentity(of))) {
+                rows.append(row);
+            }
+        }
+        return rows;
+    };
+    check(peers(0) == QVariantList({0, 5}), "receivers: a USB site's roaming peers are the USB sites");
+    check(peers(1) == QVariantList({1, 2}) && peers(2) == QVariantList({1, 2}),
           "receivers: one rtl_tcp server, its host in any case and blanks trimmed");
-    check(model.siblingRows(3) == QVariantList{3} && model.siblingRows(4) == QVariantList{4},
-          "receivers: two Airspy serials are two groups");
-    // The rtl_tcp site at 41.1 is the closest to the fix; the USB group's nearest is still its own.
-    check(model.nearestRow(0, 41.1, -91) == 5, "receivers: nearest never crosses to another receiver");
-    check(model.nearestRow(3, 41.1, -91) == 3, "receivers: nearest of a one-site group is itself");
+    check(peers(3) == QVariantList{3} && peers(4) == QVariantList{4}, "receivers: two Airspy serials are two");
+    check(!dsd_qt::site_roam_peer(model.get(0), QString(), model.receiverIdentity(0))
+              && !dsd_qt::site_roam_peer(model.get(0), QStringLiteral("21"), model.receiverIdentity(0)),
+          "receivers: no peer of no group or another group");
+    check(model.receiverIdentity(1) == "rtltcp|a:1234" && model.receiverIdentity(-1).isEmpty()
+              && model.receiverIdentity(model.count()).isEmpty(),
+          "receivers: the model names a row's receiver");
+    // The rtl_tcp site at 41.1 is the closest to the fix, on any receiver.
+    check(model.nearestRow(0, 41.1, -91) == 1 && model.nearestRow(3, 41.1, -91) == 1,
+          "receivers: nearest ranks every site of the group");
     QVariantList maps;
     for (int row = 0; row < model.count(); ++row) {
         maps.append(model.get(row));
     }
     check(dsd_qt::site_sibling_rows(maps, 0) == model.siblingRows(0)
               && dsd_qt::site_sibling_rows(maps, 1) == model.siblingRows(1)
-              && dsd_qt::site_nearest_row(maps, 0, 41.1, -91) == 5,
+              && dsd_qt::site_nearest_row(maps, 0, 41.1, -91) == 1,
           "receivers: the field-map helpers group as the model does");
     // The model keys a row from its fields as site_group_key() keys its field map.
     check(model.add({{"name", "Manual"}, {"sourceType", "file"}, {"filePath", "/x.wav"}})
@@ -81,14 +98,14 @@ check_receiver_groups() {
     for (int row = 0; row < model.count(); ++row) {
         same = same && model.groupKey(row) == dsd_qt::site_group_key(model.get(row));
     }
-    check(same && model.groupKey(6).isEmpty() && model.groupKey(7) == "20|file|/x/Cap.wav"
-              && model.groupKey(8) == "20|udp|7355",
+    check(same && model.groupKey(6).isEmpty() && model.groupKey(7) == "20" && model.groupKey(8) == "20",
           "receivers: the model's key is site_group_key() of its row");
     while (model.count() > 0 && model.remove(0)) {}
 }
 
 /* An RTL-SDR chosen by serial is a receiver of its own: matched exactly (case kept, as the decoder opens it), while a
- * dongle with no serial keeps the plain "usb" key every group and pin saved before the field existed has. */
+ * dongle with no serial keeps the plain "usb" identity rows saved before the field existed have. The group is the
+ * system on every dongle; roaming keeps to one. */
 void
 check_rtl_serial_groups() {
     using dsd_qt::receiver_identity;
@@ -119,12 +136,18 @@ check_rtl_serial_groups() {
               && site(3, {{"sourceType", "usb"}, {"rtlSerial", "ABC"}})
               && site(4, {{"sourceType", "usb"}, {"rtlSerial", "abc"}}) && site(5, {{"sourceType", "usb"}}),
           "rtl serial: add the sites");
-    check(model.groupKey(0) == "20|usb" && model.groupKey(4) == "20|usb",
-          "rtl serial: no serial keeps the legacy group key");
-    check(model.groupKey(1) == "20|usb|abc" && model.groupKey(2) == "20|usb|ABC", "rtl serial: the key names it");
-    check(model.siblingRows(0) == QVariantList({0, 4}) && model.siblingRows(1) == QVariantList({1, 3})
-              && model.siblingRows(2) == QVariantList{2},
-          "rtl serial: each serial is a group of its own, case-distinct");
+    check(model.receiverIdentity(0) == "usb" && model.receiverIdentity(4) == "usb",
+          "rtl serial: no serial keeps the legacy receiver");
+    check(model.receiverIdentity(1) == "usb|abc" && model.receiverIdentity(2) == "usb|ABC",
+          "rtl serial: the receiver names it");
+    check(model.groupKey(0) == "20" && model.groupKey(1) == "20" && model.groupKey(2) == "20"
+              && model.siblingRows(2) == QVariantList({0, 1, 2, 3, 4}),
+          "rtl serial: every dongle's sites are one group");
+    const auto peer = [&model](int row, int of) {
+        return dsd_qt::site_roam_peer(model.get(row), model.groupKey(of), model.receiverIdentity(of));
+    };
+    check(peer(4, 0) && peer(3, 1) && !peer(2, 1) && !peer(1, 0) && !peer(2, 3),
+          "rtl serial: each serial roams apart, case-distinct");
     check(model.get(1).value("rtlSerial").toString() == "abc", "rtl serial: the model keeps it as stored");
     while (model.count() > 0 && model.remove(0)) {}
 }
@@ -147,7 +170,12 @@ check_keys_and_titles() {
     check(receiver_identity({{"sourceType", "file"}, {"filePath", "/x/Cap.wav"}}) == "file|/x/Cap.wav",
           "receiver: a file by its path, case kept");
     const QVariantMap usbSite{{"sourceType", "usb"}, {"rrSid", 20}, {"rrSiteId", 1}};
-    check(site_group_key(usbSite) == "20|usb", "group key: system then receiver");
+    check(site_group_key(usbSite) == "20" && site_group_key(20) == "20", "group key: the system alone");
+    QVariantMap tcpSite = usbSite;
+    tcpSite["sourceType"] = "rtltcp";
+    tcpSite["host"] = "192.0.2.10";
+    tcpSite["port"] = 1234;
+    check(site_group_key(tcpSite) == site_group_key(usbSite), "group key: any receiver");
     QVariantMap noSite = usbSite;
     noSite["rrSiteId"] = 0;
     QVariantMap noSystem = usbSite;
@@ -281,6 +309,71 @@ check_roamable() {
     while (model.count() > 0 && model.remove(0)) {}
 }
 
+/* A site is named apart from the card's other sites of its name: by its receiver, by the source of network audio or a
+ * file, and by its place in row order among copies saved on one receiver. A name the card holds once needs nothing. */
+void
+check_disambiguation() {
+    using dsd_qt::site_disambiguated_name;
+    using dsd_qt::site_disambiguation;
+    const auto row = [](const QString& site, const QVariantMap& receiver) {
+        QVariantMap out{{"name", "Valley"}, {"siteName", site}, {"rrSid", 7}, {"rrSiteId", 1}};
+        for (auto it = receiver.cbegin(); it != receiver.cend(); ++it) {
+            out.insert(it.key(), it.value());
+        }
+        return out;
+    };
+    const QVariantMap usb{{"sourceType", "usb"}};
+    const QList<QVariantMap> card{
+        row("North", usb),
+        row("North", {{"sourceType", "rtltcp"}, {"host", " 192.0.2.10 "}, {"port", 1234}}),
+        row("South", usb),
+        row("South", usb),
+        row("East", {{"sourceType", "tcp"}, {"host", "192.0.2.20"}, {"port", 7355}}),
+        row("East", {{"sourceType", "file"}, {"filePath", "/x/East.wav"}}),
+        row("West", {{"sourceType", "usb"}, {"rtlSerial", "abc"}}),
+        row("Hill", {{"sourceType", "airspy"}, {"airspy", QVariantMap{{"serial", "a1b2"}}}}),
+        row("Hill", {{"sourceType", "usb"}, {"rtlSerial", "abc"}}),
+        row("", usb),
+    };
+    check(site_disambiguation(card, 0) == "USB" && site_disambiguation(card, 1) == "RTL-TCP 192.0.2.10:1234",
+          "disambiguation: two receivers name theirs");
+    check(site_disambiguation(card, 2) == "(1)" && site_disambiguation(card, 3) == "(2)",
+          "disambiguation: copies on one receiver go by row order");
+    check(site_disambiguation(card, 4) == "TCP 192.0.2.20:7355" && site_disambiguation(card, 5) == "/x/East.wav",
+          "disambiguation: network audio and a file name their source");
+    check(site_disambiguation(card, 7) == "Airspy A1B2" && site_disambiguation(card, 8) == "USB abc",
+          "disambiguation: serials as the card shows them");
+    check(site_disambiguation(card, 6).isEmpty() && site_disambiguation(card, 9).isEmpty(),
+          "disambiguation: a name the card holds once needs nothing");
+    check(site_disambiguation(card, -1).isEmpty() && site_disambiguation(card, 10).isEmpty(),
+          "disambiguation: out of range");
+    check(site_disambiguated_name(card, 1) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
+              && site_disambiguated_name(card, 3) == "South (2)" && site_disambiguated_name(card, 6) == "West"
+              && site_disambiguated_name(card, 9) == "Valley" && site_disambiguated_name(card, 10).isEmpty(),
+          "disambiguation: the name with it, a row with no site name by its own");
+
+    dsd_qt::SavedSystemsModel model;
+    while (model.count() > 0 && model.remove(0)) {}
+    QVariantMap north = card.at(0);
+    north["freqMhz"] = "851.0125";
+    QVariantMap copy = north;
+    copy["rrSiteId"] = 2;
+    QVariantMap tcp = card.at(1);
+    tcp["freqMhz"] = "851.0125";
+    check(model.add(north) && model.add({{"name", "Loose"}, {"freqMhz", "852"}}) && model.add(copy) && model.add(tcp),
+          "disambiguation: add the rows");
+    const auto uid = [&model](int at) { return model.get(at).value("uid").toString(); };
+    check(model.siteDisambiguation(uid(0)) == "(1)" && model.siteDisambiguation(uid(2)) == "(2)"
+              && model.siteDisambiguation(uid(3)) == "RTL-TCP 192.0.2.10:1234",
+          "disambiguation: the model reads the card of the row");
+    check(model.siteLabel(uid(2)) == "North (2)" && model.siteLabel(uid(1)) == "Loose"
+              && model.siteDisambiguation(uid(1)).isEmpty(),
+          "disambiguation: a row in no group is its own card");
+    check(model.siteLabel(QStringLiteral("gone")).isEmpty() && model.siteDisambiguation(QString()).isEmpty(),
+          "disambiguation: an unknown uid names nothing");
+    while (model.count() > 0 && model.remove(0)) {}
+}
+
 } // namespace
 
 int
@@ -343,6 +436,7 @@ main(int argc, char** argv) {
     check_keys_and_titles();
     check_rtl_serial_groups();
     check_roamable();
+    check_disambiguation();
     QDir(dir).removeRecursively();
     return g_failures ? 1 : 0;
 }
