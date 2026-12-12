@@ -28331,9 +28331,9 @@ settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_exp
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
 
 Quick receiver switches. Listen (`HomeScreen.qml`) shows a `DisclosureRow` "Receiver · next start" (subtitle
-`ReceiverText.summary()`) at the top of the scrolling body under the tabs, on every tab; a tap opens a `ChoiceSheet`
-of As saved, RTL-SDR, RTL-TCP and Airspy, the current one checked (none while the store is damaged: the tap opens the
-repair sheet). A kind whose stored fields make a complete, valid choice is stored at once through
+`ReceiverText.summary()`) in the scrolling body under the tabs, after the start's status cards (the restore result
+stays first), on every tab; a tap opens a `ChoiceSheet` of As saved, RTL-SDR, RTL-TCP and Airspy, the current one
+checked (none while the store is damaged: any pick then opens the repair sheet). A kind whose stored fields make a complete, valid choice is stored at once through
 `prefs.setAppReceiver()` with those fields and the shared bias tee unchanged; an incomplete kind opens `ReceiverSheet`
 on that kind before its baseline is captured; a failed write keeps the old choice and shows the sheet's message. Both
 overlays count for the auto-start block, and the pending-start cancellation on an app-receiver change is unchanged. A
@@ -28343,8 +28343,8 @@ saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-o
 damaged-store notices; prefill for another kind is the row's own retained fields, then the app receiver store's, then
 empty, and the save is `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
-is Idle and not transitioning; a manual switch preflights the destination with `startRefusal()` before it stops
-anything, as `leaveSearchFor()` does. Card More → Edit on a card of several sites opens the site the card describes
+is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
+the resolved start, shared with `leaveSearchFor()`) before it stops anything. Card More → Edit on a card of several sites opens the site the card describes
 (its sole playable row), else the chooser, and the wizard's title names the site ("Edit site <Site>") for a row in a
 group of two or more.
 

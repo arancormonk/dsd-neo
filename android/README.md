@@ -79,15 +79,16 @@ session yourself after **Save**, or unplug the dongle and plug it in again. Each
 kind's fields are kept when you pick another kind, so switching back to the
 Airspy brings its settings back.
 
-**Switching on Listen.** The **Receiver** row at the top of Listen, on every
+**Switching on Listen.** The **Receiver · next start** row near the top of
+Listen (under a status card such as a restore result, when one shows), on every
 tab, shows the same choice and switches it in two taps: tap the row, then pick
 **As saved**, **RTL-SDR**, **RTL-TCP** or **Airspy** (the current choice is
 checked). The pick is stored at once with that kind's details as Settings →
 Receiver last kept them: the dongle serial (or any dongle), the rtl_tcp host and
 port, the Airspy's settings, and the shared bias tee unchanged. A kind that is
-not set up yet (RTL-TCP with no host, say) opens the Receiver sheet on that kind
-instead, and while the stored choice is damaged the row opens the sheet to
-repair it. The details are still edited in Settings → Receiver. If the choice
+not set up yet (RTL-TCP with no host reads "RTL-TCP · set up a server") opens
+the Receiver sheet on that kind instead. While the stored choice is damaged
+nothing is checked, and any pick opens the sheet to repair it. The details are still edited in Settings → Receiver. If the choice
 cannot be stored, the old one stays and the sheet's message says why. Like a
 change in Settings it applies at the next start, and auto-start starts nothing
 while the choice is open.
@@ -3642,7 +3643,8 @@ whose system, site or scan list is not found right now (its saved file could not
 counts toward the 6: the row leaves it out, and the sheet shows it greyed out, to unpin, until it is found again.
 Removing a saved system, site or scan list unpins it; a pinned system moves to another of its sites when one site is
 removed or edited out of the group. A card has one system pin: when two pinned cards become one (an update that groups
-a system's sites on several receivers into one card), the first pin is kept. A pin never changes what auto-start
+a system's sites on several receivers into one card), the first pin is kept. A site pin names the site's receiver
+too ("<System> · North · USB") when its card holds that site more than once. A pin never changes what auto-start
 resumes. The row is shown only while something is pinned, and pins are kept in backups.
 
 To pin something, choose **Pin to Listen**; once pinned, the same place offers **Unpin from Listen**:

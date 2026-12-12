@@ -181,7 +181,7 @@ start as saved on that source; a site that would not (a TETRA site on an audio s
 reason, and nothing is saved. The sites are saved together: if the save fails, none of them is added and Save
 can be tried again without making copies. A site whose protocol or channel/group CSV you edited, or whose
 frequency you changed to one RadioReference does not list for that site, is saved without its RadioReference
-site, position and place (see [Editing a saved site](#editing-a-saved-site)). A single-site import records the
+site, site name and position; it keeps the place the import gave (see [Editing a saved site](#editing-a-saved-site)). A single-site import records the
 same site identity. Identity uses RadioReference's database site ID, not the RF site number.
 
 The talkgroups are the system's, not a site's: RadioReference lists them for the whole system, and its
@@ -309,7 +309,7 @@ To change several sites, change each one's row; there is no change for a whole c
 
 **Remove site…** on each row of the site chooser removes that site alone, after a confirmation that names it
 (with its receiver when the card holds another copy of it). It is offered only while nothing is listening or
-starting. Removing a site unpins it; a pinned card moves to another of its sites.
+starting, and checked again when you confirm: "Stop listening first, then remove the site." Removing a site unpins it; a pinned card moves to another of its sites.
 
 ### Editing a saved site
 
@@ -367,9 +367,9 @@ A site roaming can switch to is one of these sites that is saved on the same rec
 not avoided, has coordinates, and is within **Roam to sites within**. On a card whose sites use a dongle and an
 rtl_tcp server, a session started on a dongle site roams only between the dongle sites. That holds while Settings →
 **Receiver** names an app receiver too: every site starts on the app receiver, but roaming still keeps to the sites
-saved on the receiver of the site you started. The site chooser says which sites roaming uses: "GPS roaming uses the N
-sites saved on <receiver>". While you are not listening to the card, it counts the card's receiver that holds the
-most sites roaming can use.
+saved on the receiver of the site you started. On a card whose sites use two or more receivers, the site chooser
+says which sites roaming uses: "GPS roaming uses the N sites saved on <receiver>." While you are not listening to the
+card, it counts the card's receiver that holds the most sites roaming can use.
 
 The rule: about every 10 seconds the app reads your precise location. It switches when another site is nearer than
 the one you are on by at least **Switch when another site is closer by**, plus twice the accuracy Android reports
