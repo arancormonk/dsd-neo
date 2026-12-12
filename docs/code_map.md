@@ -24174,7 +24174,10 @@ Qt Quick frontend (`src/ui/qt`):
   "(2)"); otherwise its `site_receiver_text()` (`receiver_label()`, or for network audio and a file "TCP
   <host>:<port>", "UDP :<port>" or the path) when it is the only row of that name on its receiver, its text and its
   ordinal on that receiver when it is not ("USB (2)"), and for a receiver with no text its ordinal among the name's
-  rows with none. Every label of a card is unique. `site_disambiguation(card, index)` and `site_disambiguated_name()`
+  rows with none. Joined labels never collide: names shown as they are and receiver labels only one row would show
+  are held first; any other row is numbered in its series, in row order, skipping every held or already given label
+  (a site named "North (1)", a serial that reads "(1)"). Every label of a card is unique.
+  `site_disambiguation(card, index)` and `site_disambiguated_name()`
   read one row of it, `site_label_join()` joins a name and its entry ("North · RTL-TCP 192.0.2.10:1234", "North (2)").
   The model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`) for the chooser, pins, removal, the
   editor's title, Add sites and Play, Stop and switch, from `siteLabelOf()`: the first ask works out every label of the

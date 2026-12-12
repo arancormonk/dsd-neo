@@ -362,6 +362,27 @@ check_disambiguation() {
               == QStringList({"North · USB (1)", "North · RTL-TCP 192.0.2.10:1234 (1)", "North · USB (2)",
                               "North · RTL-TCP 192.0.2.10:1234 (2)", "North (1)", "North (2)"}),
           "disambiguation: copies on several receivers read apart");
+    // A generated label never takes a name the card already shows, nor another generated label: a numbered copy
+    // skips the number a site's own name (or a serial that reads like one) holds, in row order.
+    const auto labelsOf = [](const QList<QVariantMap>& rows) {
+        QStringList out;
+        for (int i = 0; i < rows.size(); ++i) {
+            out.append(site_disambiguated_name(rows, i));
+        }
+        return out;
+    };
+    check(labelsOf({row("North", usb), row("North", usb), row("North (2)", usb)})
+              == QStringList({"North (1)", "North (3)", "North (2)"}),
+          "disambiguation: a copy's number skips a name the card holds");
+    check(labelsOf({row("North", usb), row("North", usb), row("North (1)", usb)})
+              == QStringList({"North (2)", "North (3)", "North (1)"}),
+          "disambiguation: from the first number on");
+    check(labelsOf({row("North", usb), row("North", usb), row("North", {{"sourceType", "usb"}, {"rtlSerial", "(1)"}})})
+              == QStringList({"North · USB (2)", "North · USB (3)", "North · USB (1)"}),
+          "disambiguation: a copy's number skips a receiver that reads like it");
+    check(labelsOf({row("North", usb), row("North", rtltcp), row("North · USB", usb)})
+              == QStringList({"North · USB (1)", "North · RTL-TCP 192.0.2.10:1234", "North · USB"}),
+          "disambiguation: a receiver label a site's own name holds is numbered");
     check(site_disambiguated_name(card, 1) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
               && site_disambiguated_name(card, 3) == "South (2)" && site_disambiguated_name(card, 6) == "West"
               && site_disambiguated_name(card, 9) == "Valley" && site_disambiguated_name(card, 10).isEmpty(),

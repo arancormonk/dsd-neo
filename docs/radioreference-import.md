@@ -249,7 +249,9 @@ and the receiver the card names reads "Saved on …"; a site on another source (
 keeps its own input. The grouping does not change. In the site chooser each site's **Receiver** button names the
 receiver the site is saved on. Two copies of one site on one card are told apart by their receiver ("North · RTL-TCP
 192.0.2.10:1234"), or by number when every copy is on the same receiver ("North (2)"); copies on more than one
-receiver, with two or more on one of them, are told apart by both ("North · USB (2)"). A card for several sites
+receiver, with two or more on one of them, are told apart by both ("North · USB (2)"). A number skips any name the
+card already shows: with sites named "North", "North" and "North (1)" the copies read "North (2)" and "North (3)".
+A card for several sites
 takes its name from the system, without the " — Site" a per-site import added. A system an older version showed
 as one card per receiver shows as one card after the upgrade; when more than one of those cards was pinned, the
 first pin is kept. **Use my location** requests a foreground fix, names the nearest eligible saved site in this

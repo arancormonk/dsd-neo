@@ -101,7 +101,11 @@ SiteLabelKey site_label_key(const QVariantMap& row);
  * order ("(1)", "(2)"). Rows of one name on several receivers are named by their receiver ("USB", "RTL-TCP
  * <host>:<port>", for network audio and a file its source), and copies on one receiver by that receiver and their
  * place among the copies on it ("USB (1)", "USB (2)"); a row whose receiver has no text is numbered among the rows of
- * its name that have none ("(1)"). Every label of the card's rows is so unique.
+ * its name that have none ("(1)"). Labels (site_label_join()) never collide: a receiver label that a site's own name
+ * or another row also reads as is numbered too, and a number skips any label the card already shows, a site's name
+ * ("North (1)") or a receiver that reads like it included, so "North", "North", "North (1)" read "North (2)",
+ * "North (3)", "North (1)". Every label of the card's rows is so unique, and the same for the same rows in the same
+ * order.
  */
 QStringList site_disambiguations(const QList<SiteLabelKey>& card);
 // Row @p index of @p card's site_disambiguations() entry; empty for an index out of range.

@@ -277,8 +277,36 @@ site_label_key(const QVariantMap& row) {
     return key;
 }
 
-QStringList
-site_disambiguations(const QList<SiteLabelKey>& card) {
+namespace {
+/* What a row of a card is named apart by before labels are checked against each other: nothing, its receiver's text
+ * alone, or a number in a series (counted per series key) after its receiver's text or alone. */
+struct SiteSuffixPlan {
+    QString base;
+    QString series;
+    bool numbered = false;
+};
+
+QString
+site_suffix_text(const QString& base, int place) {
+    return base.isEmpty() ? QStringLiteral("(%1)").arg(place) : QStringLiteral("%1 (%2)").arg(base).arg(place);
+}
+
+/* The next place in @p plan's series (counted in @p places) whose label no row of the card holds or will hold:
+ * none of @p taken, none of @p unnumbered. */
+QString
+site_next_free_suffix(const QString& name, const SiteSuffixPlan& plan, QHash<QString, int>& places,
+                      const QSet<QString>& taken, const QHash<QString, int>& unnumbered) {
+    QString suffix;
+    QString label;
+    do {
+        suffix = site_suffix_text(plan.base, ++places[plan.series]);
+        label = site_label_join(name, suffix);
+    } while (taken.contains(label) || unnumbered.contains(label));
+    return suffix;
+}
+
+QList<SiteSuffixPlan>
+site_suffix_plans(const QList<SiteLabelKey>& card) {
     using Copy = QPair<QString, QString>;
     QHash<QString, int> named;
     QHash<QString, QSet<QString>> receivers;
@@ -288,24 +316,67 @@ site_disambiguations(const QList<SiteLabelKey>& card) {
         receivers[key.name].insert(key.receiver);
         ++copies[Copy(key.name, key.receiver)];
     }
+    QList<SiteSuffixPlan> plans;
+    plans.reserve(card.size());
+    for (const SiteLabelKey& key : card) {
+        SiteSuffixPlan plan;
+        if (named.value(key.name) < 2) {
+            plans.append(plan);
+            continue;
+        }
+        // A name's rows on one receiver are one series, its rows with no receiver text another, and each
+        // receiver's copies of it one more.
+        if (receivers.value(key.name).size() == 1) {
+            plan.series = QStringLiteral("n:") + key.name;
+        } else if (key.receiverText.isEmpty()) {
+            plan.series = QStringLiteral("t:") + key.name;
+        } else {
+            plan.base = key.receiverText;
+            plan.series = QStringLiteral("r:") + key.name + QLatin1Char('\n') + key.receiver;
+        }
+        plan.numbered = plan.base.isEmpty() || copies.value(Copy(key.name, key.receiver)) > 1;
+        plans.append(plan);
+    }
+    return plans;
+}
+} // namespace
+
+QStringList
+site_disambiguations(const QList<SiteLabelKey>& card) {
+    const QList<SiteSuffixPlan> plans = site_suffix_plans(card);
+    // Held before any number is given: every name a row shows as it is (taken), and every receiver label a row would
+    // show without a number, with how many rows would (unnumbered). One that a single row and no name shows is that
+    // row's; any other row gets a number, and a number skips every label held here or given before.
+    QHash<QString, int> unnumbered;
+    QSet<QString> taken;
+    for (int i = 0; i < card.size(); ++i) {
+        if (plans.at(i).base.isEmpty() && !plans.at(i).numbered) {
+            taken.insert(card.at(i).name);
+        } else if (!plans.at(i).numbered) {
+            ++unnumbered[site_label_join(card.at(i).name, plans.at(i).base)];
+        }
+    }
     QStringList out;
     out.reserve(card.size());
-    QHash<QString, int> placeByName;
-    QHash<QString, int> placeWithoutText;
-    QHash<Copy, int> placeOnReceiver;
-    for (const SiteLabelKey& key : card) {
-        if (named.value(key.name) < 2) {
+    QHash<QString, int> places;
+    for (int i = 0; i < card.size(); ++i) {
+        const SiteSuffixPlan& plan = plans.at(i);
+        const QString& name = card.at(i).name;
+        if (!plan.numbered && plan.base.isEmpty()) {
             out.append(QString());
-        } else if (receivers.value(key.name).size() == 1) {
-            out.append(QStringLiteral("(%1)").arg(++placeByName[key.name]));
-        } else if (key.receiverText.isEmpty()) {
-            out.append(QStringLiteral("(%1)").arg(++placeWithoutText[key.name]));
-        } else if (copies.value(Copy(key.name, key.receiver)) == 1) {
-            out.append(key.receiverText);
-        } else {
-            out.append(
-                QStringLiteral("%1 (%2)").arg(key.receiverText).arg(++placeOnReceiver[Copy(key.name, key.receiver)]));
+            continue;
         }
+        if (!plan.numbered) {
+            const QString label = site_label_join(name, plan.base);
+            if (unnumbered.value(label) == 1 && !taken.contains(label)) {
+                taken.insert(label);
+                out.append(plan.base);
+                continue;
+            }
+        }
+        const QString suffix = site_next_free_suffix(name, plan, places, taken, unnumbered);
+        taken.insert(site_label_join(name, suffix));
+        out.append(suffix);
     }
     return out;
 }
