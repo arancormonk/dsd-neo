@@ -504,10 +504,13 @@ SiteRoaming::settingsFailure() const {
 
 /* boundaryFailure()'s part on the two sites: the one the switch leaves still saved in the group and on the receiver
  * captured at the session's start, and the destination too, roamable and not avoided. A receiver edit of either while
- * the switch waits, stops or waits for USB access drops it: the destination would start on another receiver than the
- * one roaming keeps to. */
+ * the switch waits, stops or waits for USB access drops it, edited back or not (noteReceiverEdit() latches it): the
+ * destination would start on another receiver than the one roaming keeps to, or into an edit. */
 QString
 SiteRoaming::destinationFailure() const {
+    if (m_tx.receiverEdited) {
+        return QStringLiteral("receiverEdit");
+    }
     const int from = m_systems->rowForUid(m_tx.fromUid);
     if (from < 0 || !site_roam_peer(m_systems->get(from), m_tx.groupKey, m_tx.receiver)) {
         return QStringLiteral("source");
@@ -947,14 +950,24 @@ SiteRoaming::globalExtras() const {
 }
 
 /* The running row's saved receiver moved off the one the session started from: roaming ends for the session, even if
- * it is edited back (the decoder runs what it was started with, and roaming must not restart into an edit). */
+ * it is edited back (the decoder runs what it was started with, and roaming must not restart into an edit). A roam
+ * under way latches the same of the site it leaves and of its destination, whatever the session is doing (stopping,
+ * waiting for USB access): its start is refused (destinationFailure()). */
 void
 SiteRoaming::noteReceiverEdit() {
-    if (!m_sessionLive || m_session.receiverEdited || m_systems == nullptr) {
+    if (m_systems == nullptr) {
         return;
     }
-    const int row = m_systems->rowForUid(m_session.uid);
-    m_session.receiverEdited = row >= 0 && m_systems->receiverIdentity(row) != m_session.receiver;
+    const auto moved = [this](const QString& uid, const QString& receiver) {
+        const int row = m_systems->rowForUid(uid);
+        return row >= 0 && m_systems->receiverIdentity(row) != receiver;
+    };
+    if (active() && !m_tx.receiverEdited) {
+        m_tx.receiverEdited = moved(m_tx.fromUid, m_tx.receiver) || moved(m_tx.toUid, m_tx.receiver);
+    }
+    if (m_sessionLive && !m_session.receiverEdited) {
+        m_session.receiverEdited = moved(m_session.uid, m_session.receiver);
+    }
 }
 
 int

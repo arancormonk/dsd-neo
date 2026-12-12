@@ -375,6 +375,9 @@ class SiteRoaming : public QObject {
          * a Running between the two is a stop the host gave up on, one after them the destination's own start. */
         bool stopShown = false;
         bool stopDone = false;
+        /* The saved receiver of the site it leaves or of its destination moved off the receiver it keeps to at some
+         * point while it was under way (noteReceiverEdit()): its start is refused even once edited back. */
+        bool receiverEdited = false;
     };
 
     struct View {

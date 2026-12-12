@@ -1943,6 +1943,35 @@ check_executor_receiver_edits(bool appReceiver) {
               "receiver edits: the start the grant resumes is dropped");
         asSaved(rig);
     }
+    for (const int site : {0, 1}) {
+        // Either site edited and edited back while the session stops: the start after the stop is still refused.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops again");
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back while it stops");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "receiver edits: the start after an edit undone is dropped too");
+        asSaved(rig);
+    }
+    for (const int site : {0, 1}) {
+        // Either site edited and edited back during the wait for USB access: the start the grant resumes is refused.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the plan before the wait");
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back during the USB wait");
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")},
+              "receiver edits: the start after an edit undone during the wait is dropped");
+        asSaved(rig);
+    }
     {
         // An edit that leaves both sites on the receiver the session started from changes nothing.
         Rig rig;
