@@ -90,6 +90,9 @@ Item {
             verify(radioReference.busy)
             loader.item.radioReferenceOpen = false
             verify(!radioReference.busy)
+            // Back on Listen the chooser opens again (a screen that hides Listen closes it).
+            chooser.openFor(0)
+            verify(chooser.visible)
             chooser.useLocation()
             verify(chooser.locationId > first)
             chooser.visible = false
