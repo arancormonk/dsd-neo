@@ -1966,10 +1966,13 @@ dmr_flco_print_branding(dmr_flco_ctx* ctx) {
     DSD_FPRINTF(stderr, "%s ", KNRM);
 }
 
+/* The label of the LC's target as the call history names it. Target 0 is unknown, never an ID, so it has none. */
 static void
 dmr_flco_print_tg_label(const dmr_flco_ctx* ctx) {
     char name[DSD_SOURCE_ALIAS_NAME_MAX];
-    if (dsd_call_target_label_lookup(ctx->state, dmr_flco_call_kind(ctx), ctx->target, NULL, 0, name, sizeof(name))) {
+    if (ctx->target != 0U
+        && dsd_call_target_label_lookup(ctx->state, dmr_flco_call_kind(ctx), ctx->target, NULL, 0, name,
+                                        sizeof(name))) {
         DSD_FPRINTF(stderr, "%s", KCYN);
         DSD_FPRINTF(stderr, "[%s] ", name);
         DSD_FPRINTF(stderr, "%s", KNRM);
