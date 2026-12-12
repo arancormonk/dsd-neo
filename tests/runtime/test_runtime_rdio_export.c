@@ -43,6 +43,9 @@
 #include <direct.h>
 #else
 #endif
+#ifdef USE_CURL
+#include <curl/curl.h>
+#endif
 
 static void
 remove_empty_dir(const char* path) {
@@ -402,6 +405,8 @@ typedef struct {
     char meta[4096];
     // The upload's "system" part, or "" when the request carried none.
     char system[32];
+    // The last request's request line ("POST /path HTTP/1.1"), cut to fit.
+    char request_line[256];
     // Per request, in arrival order (the first RDIO_TEST_REQUESTS_MAX): the "meta" part, the "audio" part's bytes, and
     // the file names the two parts carry.
     int requests_seen;
@@ -548,6 +553,9 @@ rdio_test_http_serve_one(rdio_test_http_server* server, dsd_socket_t client) {
     }
     rdio_test_capture_part(request, used, "name=\"meta\"", server->meta, sizeof(server->meta));
     rdio_test_capture_part(request, used, "name=\"system\"", server->system, sizeof(server->system));
+    const char* line_end = rdio_test_find_bytes(request, used, "\r\n"); /* used can be 0: no string yet */
+    const size_t line_len = line_end ? (size_t)(line_end - request) : 0U;
+    DSD_SNPRINTF(server->request_line, sizeof(server->request_line), "%.*s", (int)line_len, request);
     const int seen = server->requests_seen++;
     if (seen < RDIO_TEST_REQUESTS_MAX) {
         rdio_test_capture_part(request, used, "name=\"meta\"", server->req_meta[seen], sizeof(server->req_meta[seen]));
@@ -3104,6 +3112,181 @@ api_upload_with_delete_after(int journaled) {
     dsd_socket_cleanup();
     free(hist);
     free(opts);
+    return rc;
+#endif
+}
+
+#if defined(USE_CURL) && !DSD_PLATFORM_WIN_NATIVE
+/* Names the test points at the loopback address (CURLOPT_RESOLVE), or NULL; any proxy from the environment is off. */
+static struct curl_slist* g_rdio_test_resolve = NULL;
+
+static void
+rdio_test_request_hook(void* handle) {
+    CURL* curl = (CURL*)handle;
+    (void)curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    if (g_rdio_test_resolve) {
+        (void)curl_easy_setopt(curl, CURLOPT_RESOLVE, g_rdio_test_resolve);
+    }
+}
+
+/* One API upload of a one-second call to @p api_url, one attempt, drained before it returns; what it logged in @p log.
+   Returns 0 when the call was queued and the log was read. */
+static int
+rdio_test_upload_once(const char* api_url, char* log, size_t log_size) {
+    log[0] = '\0';
+    char dir[DSD_TEST_PATH_MAX] = {0};
+    if (!dsd_test_mkdtemp(dir, sizeof(dir), "dsdneo_rdio_export_url")) {
+        DSD_FPRINTF(stderr, "mkdtemp failed: %s\n", strerror(errno));
+        return 1;
+    }
+    char wav_path[DSD_TEST_PATH_MAX] = {0};
+    char json_path[DSD_TEST_PATH_MAX] = {0};
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    Event_History_I* hist = (Event_History_I*)calloc(1, sizeof(*hist));
+    int rc = 1;
+    if (opts && hist && dsd_test_path_join(wav_path, sizeof(wav_path), dir, "call_url.wav") == 0
+        && dsd_test_path_join(json_path, sizeof(json_path), dir, "call_url.json") == 0
+        && write_pcm16_mono_wav(wav_path, 8000, 1) == 0) {
+        opts->rdio_mode = DSD_RDIO_MODE_API;
+        opts->rdio_system_id = 48;
+        opts->rdio_upload_timeout_ms = 5000;
+        opts->rdio_upload_retries = 1;
+        DSD_SNPRINTF(opts->rdio_api_url, sizeof(opts->rdio_api_url), "%s", api_url);
+        DSD_SNPRINTF(opts->rdio_api_key, sizeof(opts->rdio_api_key), "%s", "test-key");
+        hist->Event_History_Items[0].event_start_time = (time_t)1699999985;
+        hist->Event_History_Items[0].event_time = (time_t)1700000000;
+        hist->Event_History_Items[0].target_id = 1201;
+
+        dsd_test_capture_stderr cap;
+        if (dsd_test_capture_stderr_begin(&cap, "rdio_export_url") == 0) {
+            dsd_rdio_set_curl_request_hook(rdio_test_request_hook);
+            const int queued = dsd_rdio_export_call(opts, hist, wav_path, 0);
+            dsd_rdio_upload_shutdown();
+            dsd_rdio_set_curl_request_hook(NULL);
+            const int end_rc = dsd_test_capture_stderr_end(&cap);
+            const int read_rc = dsd_test_capture_stderr_read(&cap, log, log_size); /* deletes the capture file */
+            rc = (queued == 0 && end_rc == 0 && read_rc == 0) ? 0 : 1;
+            if (queued != 0) {
+                DSD_FPRINTF(stderr, "api enqueue path failed\n%s\n", log);
+            }
+        }
+    }
+    (void)remove(json_path);
+    (void)remove(wav_path);
+    remove_empty_dir(dir);
+    free(hist);
+    free(opts);
+    return rc;
+}
+#endif
+
+/* Issue #931: a URL without a scheme is http to libcurl (127.0.0.1:3000, as rdio-scanner's own docs give it). One
+   whose host starts with ftp., imap. and the like is taken as that protocol and refused by the http/https allowlist,
+   with no request made and libcurl's text in the line; written with http:// in front, it uploads. */
+static int
+test_api_url_without_scheme(void) {
+#if !defined(USE_CURL) || DSD_PLATFORM_WIN_NATIVE
+    return 0;
+#else
+    int rc = 0;
+    char log[4096] = "";
+    char api_url[96];
+    char resolve[96];
+
+    /* The refusal comes from the http/https allowlist, which a libcurl without TLS cannot take (#1039). */
+    const curl_version_info_data* ver = curl_version_info(CURLVERSION_NOW);
+    if (ver && (ver->features & CURL_VERSION_SSL)) {
+        rdio_test_http_server idle;
+        char idle_url[128] = {0};
+        if (rdio_test_http_server_start_ex(&idle, idle_url, sizeof(idle_url), NULL, 1, 1500U) != 0) {
+            return 1;
+        }
+        const char* idle_port = strrchr(idle_url, ':') + 1;
+        DSD_SNPRINTF(resolve, sizeof(resolve), "ftp.rdio.invalid:%s:127.0.0.1", idle_port);
+        g_rdio_test_resolve = curl_slist_append(NULL, resolve);
+        DSD_SNPRINTF(api_url, sizeof(api_url), "ftp.rdio.invalid:%s", idle_port);
+        int up = (g_rdio_test_resolve && rdio_test_upload_once(api_url, log, sizeof(log)) == 0) ? 0 : 1;
+        curl_slist_free_all(g_rdio_test_resolve);
+        g_rdio_test_resolve = NULL;
+        if (dsd_thread_join(idle.thread) != 0) {
+            up = 1;
+        }
+        char want[160];
+        DSD_SNPRINTF(want, sizeof(want), "failed (curl=%d: %s, http=0)", (int)CURLE_UNSUPPORTED_PROTOCOL,
+                     curl_easy_strerror(CURLE_UNSUPPORTED_PROTOCOL));
+        if (up != 0 || idle.rc != 0 || idle.saw_request || strstr(log, want) == NULL) {
+            DSD_FPRINTF(stderr, "scheme-less ftp.* URL: server rc=%d saw=%d (want \"%s\")\n%s\n", idle.rc,
+                        idle.saw_request, want, log);
+            rc = 1;
+        }
+    }
+
+    /* The same host with http:// in front, and a scheme-less 127.0.0.1: both upload over http. */
+    for (int with_scheme = 1; with_scheme >= 0; with_scheme--) {
+        rdio_test_http_server server;
+        char server_url[128] = {0};
+        if (rdio_test_http_server_start(&server, server_url, sizeof(server_url)) != 0) {
+            return 1;
+        }
+        const char* port = strrchr(server_url, ':') + 1;
+        DSD_SNPRINTF(resolve, sizeof(resolve), "ftp.rdio.invalid:%s:127.0.0.1", port);
+        g_rdio_test_resolve = curl_slist_append(NULL, resolve);
+        DSD_SNPRINTF(api_url, sizeof(api_url), with_scheme ? "http://ftp.rdio.invalid:%s" : "127.0.0.1:%s", port);
+        log[0] = '\0';
+        int up = (g_rdio_test_resolve && rdio_test_upload_once(api_url, log, sizeof(log)) == 0) ? 0 : 1;
+        curl_slist_free_all(g_rdio_test_resolve);
+        g_rdio_test_resolve = NULL;
+        if (dsd_thread_join(server.thread) != 0) {
+            up = 1;
+        }
+        if (up != 0 || server.rc != 0 || strcmp(server.system, "48") != 0
+            || strcmp(server.request_line, "POST /api/trunk-recorder-call-upload HTTP/1.1") != 0
+            || strstr(log, "failed") != NULL) {
+            DSD_FPRINTF(stderr, "%s was not uploaded over http: server rc=%d \"%s\"\n%s\n", api_url, server.rc,
+                        server.request_line, log);
+            rc = 1;
+        }
+    }
+    dsd_socket_cleanup();
+    return rc;
+#endif
+}
+
+/* Issue #931: a failed attempt's line carries libcurl's text for its error when the transfer itself failed, and only
+   the HTTP status when the server answered with a refusal. */
+static int
+test_api_failure_line_names_the_error(void) {
+#if !defined(USE_CURL) || DSD_PLATFORM_WIN_NATIVE
+    return 0;
+#else
+    int rc = 0;
+    char log[4096] = "";
+    char want[160];
+    DSD_SNPRINTF(want, sizeof(want), "Rdio API upload attempt 1/1 failed (curl=%d: %s, http=0)",
+                 (int)CURLE_UNSUPPORTED_PROTOCOL, curl_easy_strerror(CURLE_UNSUPPORTED_PROTOCOL));
+    if (rdio_test_upload_once("ftp://127.0.0.1:9", log, sizeof(log)) != 0 || strstr(log, want) == NULL) {
+        DSD_FPRINTF(stderr, "transport failure line: want \"%s\"\n%s\n", want, log);
+        rc = 1;
+    }
+
+    rdio_test_http_server server;
+    char server_url[128] = {0};
+    if (rdio_test_http_server_start_ex(&server, server_url, sizeof(server_url),
+                                       "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", 0,
+                                       5000U)
+        != 0) {
+        return 1;
+    }
+    const int up = rdio_test_upload_once(server_url, log, sizeof(log));
+    if (dsd_thread_join(server.thread) != 0) {
+        rc = 1;
+    }
+    if (up != 0 || server.rc != 0 || strstr(log, "Rdio API upload attempt 1/1 failed (curl=0, http=401)") == NULL
+        || strstr(log, "curl=0:") != NULL) {
+        DSD_FPRINTF(stderr, "HTTP refusal line: server rc=%d\n%s\n", server.rc, log);
+        rc = 1;
+    }
+    dsd_socket_cleanup();
     return rc;
 #endif
 }
@@ -5713,6 +5896,8 @@ main(void) {
     rc |= test_api_no_system_skip_said_once_a_run();
     rc |= test_api_no_system_skip_keeps_the_sidecar_rule();
     rc |= test_api_no_system_skip_in_every_build();
+    rc |= test_api_url_without_scheme();
+    rc |= test_api_failure_line_names_the_error();
     rc |= test_both_mode_delete_after_warning_once_a_run();
     /* Last: it leaves the upload worker failed for good. */
     rc |= test_failed_join_releases_queued_jobs();

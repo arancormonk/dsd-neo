@@ -520,9 +520,19 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   `--no-rdio-system-by-frequency` turns it off (the default); the last one given wins, over the config file too. INI:
   `[recording] rdio_system_by_frequency`. See [One rdio-scanner system per
   frequency](#one-rdio-scanner-system-per-frequency).
-- `--rdio-api-url <url>` Set rdio-scanner API base URL (default `http://127.0.0.1:3000`). The URL is never printed,
-  since it can carry a user name and password: the log says `NOTICE: Rdio API URL configured`. A URL longer than 1023
-  bytes is refused (exit code 1), never cut short to another address.
+- `--rdio-api-url <url>` Set rdio-scanner API base URL. The option always needs its URL: given last, with an empty
+  value, or followed by an argument starting with `-` (another option, or `--`) it is refused (exit code 1), rather
+  than taking that option as the URL; a URL that starts with `-` (a user name) is written with its `http://`.
+  Leave the option out to keep `rdio_api_url` from the config file, or the default, `http://127.0.0.1:3000`. A URL
+  without a scheme (`127.0.0.1:3000`) is sent over http, except one whose host starts with `ftp.`, `dict.`, `ldap.`,
+  `imap.`, `smtp.` or `pop3.`: libcurl takes that protocol from the name and the upload is refused (`curl=1: Unsupported
+  protocol`), so write `http://` or `https://` in front of such a host, and of any URL with a user name and password
+  (libcurl before 7.81 guesses from the text before the `@`). A URL with a scheme must use `http://` or `https://`
+  (any other is refused at upload). The URL is never printed, since it can carry a user name and password: the log
+  says `NOTICE: Rdio API URL configured`. A URL longer than 1023 bytes is refused (exit
+  code 1), never cut short to another address. An upload attempt that fails once its request is under way is logged
+  with libcurl's code and, for a connection or transfer error, its text (`curl=6: Could not resolve hostname,
+  http=0`); one the server refused shows the HTTP status (`curl=0, http=401`).
 - `--rdio-api-key <key>` Set API key for `/api/trunk-recorder-call-upload`. The key is never printed. A key longer than
   255 bytes is refused (exit code 1), never cut short to another key.
 - `--rdio-upload-timeout-ms <ms>` API timeout per call (default 5000 ms)

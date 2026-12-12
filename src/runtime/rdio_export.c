@@ -125,6 +125,15 @@ dsd_rdio_upload_set_release_observer(dsd_rdio_upload_release_observer observer) 
     g_rdio_upload_release_observer = observer;
 }
 
+/* Called with each upload attempt's curl handle once its options are set, just before the transfer; NULL but in tests
+ * (rdio_export_internal.h). */
+static dsd_rdio_curl_request_hook g_rdio_curl_request_hook = NULL;
+
+void
+dsd_rdio_set_curl_request_hook(dsd_rdio_curl_request_hook hook) {
+    g_rdio_curl_request_hook = hook;
+}
+
 static void
 dsd_rdio_remove_after_upload(const char* path, const char* kind) {
     if (!path || path[0] == '\0') {
@@ -838,6 +847,11 @@ dsd_rdio_upload_cancel_reset(void) {}
 void
 dsd_rdio_upload_set_release_observer(dsd_rdio_upload_release_observer observer) {
     (void)observer;
+}
+
+void
+dsd_rdio_set_curl_request_hook(dsd_rdio_curl_request_hook hook) {
+    (void)hook;
 }
 #endif
 
@@ -1661,6 +1675,8 @@ dsd_rdio_cancel_pred(const void* ctx) {
     return atomic_load(&g_rdio_upload_cancel) != 0 ? 1 : 0;
 }
 
+/* A URL without a scheme is http to libcurl, unless its host starts with ftp., imap. and the like: libcurl then takes
+   that protocol, and the http/https allowlist (dsd_curl_apply_hardening()) refuses it, logged as curl=1 (issue #931). */
 static void
 dsd_rdio_configure_curl_request(CURL* curl, curl_mime* mime, const char* endpoint, int timeout_ms) {
     curl_easy_setopt(curl, CURLOPT_URL, endpoint);
@@ -1671,6 +1687,9 @@ dsd_rdio_configure_curl_request(CURL* curl, curl_mime* mime, const char* endpoin
     /* CURLOPT_NOPROGRESS defaults to 1, and while it is set libcurl never calls the xferinfo callback. */
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, dsd_rdio_xferinfo_cb);
+    if (g_rdio_curl_request_hook) {
+        g_rdio_curl_request_hook(curl);
+    }
 }
 
 static void
@@ -1778,7 +1797,13 @@ dsd_rdio_upload_attempts(const dsd_rdio_api_config* api, const char* endpoint, c
             return outcome;
         }
 
-        LOG_WARN("Rdio API upload attempt %d/%d failed (curl=%d, http=%ld)\n", attempt, attempts, (int)res, http_code);
+        if (res != CURLE_OK) { /* libcurl's text for its code; an HTTP failure has only its status to tell */
+            LOG_WARN("Rdio API upload attempt %d/%d failed (curl=%d: %s, http=%ld)\n", attempt, attempts, (int)res,
+                     curl_easy_strerror(res), http_code);
+        } else {
+            LOG_WARN("Rdio API upload attempt %d/%d failed (curl=%d, http=%ld)\n", attempt, attempts, (int)res,
+                     http_code);
+        }
 
         if (attempt < attempts) {
             dsd_sleep_ms(DSD_RDIO_RETRY_BACKOFF_MS);

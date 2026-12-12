@@ -746,6 +746,28 @@ cli_has_value(const char* option_name, int i, int argc, int* out_exit_rc) {
     return 0;
 }
 
+/* --rdio-api-url's value, the argument after it: refused when it is left out, empty, or starts with '-' (another option
+   or `--`; the one URL that does, a scheme-less one whose user name starts with '-', is written with its http://),
+   rather than taken as the endpoint, which drops that option and sends every upload to a URL that cannot work (issue
+   #931). The value is not echoed: a URL can carry credentials. */
+static int
+cli_rdio_api_url_value_ok(char** argv, int i, int argc, int* out_exit_rc) {
+    if (!cli_has_value("--rdio-api-url", i, argc, out_exit_rc)) {
+        return 0;
+    }
+    if (argv[i + 1][0] == '\0') {
+        LOG_ERROR(
+            "--rdio-api-url requires a URL, not an empty value; leave the option out to keep the configured URL\n");
+    } else if (argv[i + 1][0] == '-') {
+        LOG_ERROR("--rdio-api-url requires a URL, not an argument starting with '-' (another option?); leave the "
+                  "option out to keep the configured URL, and write a URL that starts with '-' with its http://\n");
+    } else {
+        return 1;
+    }
+    cli_set_exit_rc(out_exit_rc, 1);
+    return 0;
+}
+
 static int
 cli_parse_ulong_option(const char* option_name, const char* in, int base, unsigned long* out, int* out_exit_rc) {
     if (cli_parse_ulong_base(in, base, out)) {
@@ -2692,7 +2714,7 @@ cli_parse_tetra_net(const char* spec, dsd_opts* opts) {
             continue;                                                                                                  \
         }                                                                                                              \
         if (strcmp(argv[i], "--rdio-api-url") == 0) {                                                                  \
-            if (!cli_has_value("--rdio-api-url", i, argc, out_exit_rc)) {                                              \
+            if (!cli_rdio_api_url_value_ok(argv, i, argc, out_exit_rc)) {                                              \
                 return DSD_PARSE_ERROR;                                                                                \
             }                                                                                                          \
             rdio_api_url_cli = DSD_PARSE_ARGS_NEXT_ARG(); /* refused, never cut to another endpoint (issue #931) */    \

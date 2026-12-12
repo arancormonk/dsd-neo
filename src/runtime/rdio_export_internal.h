@@ -61,6 +61,14 @@ typedef void (*dsd_rdio_upload_release_observer)(const char* api_key, size_t api
 void dsd_rdio_upload_set_release_observer(dsd_rdio_upload_release_observer observer);
 
 /*
+ * For tests: @p hook (NULL for none) is called with each upload attempt's curl handle (a CURL*) once its options are
+ * set, just before the transfer, so a test can add its own (a name to resolve, no proxy). Called on the upload worker.
+ * A build with no libcurl makes no request and never calls it.
+ */
+typedef void (*dsd_rdio_curl_request_hook)(void* curl);
+void dsd_rdio_set_curl_request_hook(dsd_rdio_curl_request_hook hook);
+
+/*
  * For tests: @p observer (NULL for none) sees each rdio-scanner sidecar the moment it is in place under its public
  * name, its path in @p meta_path, as a DirWatch could first take the pair. Called on the exporting thread.
  */
