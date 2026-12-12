@@ -73,6 +73,19 @@ Item {
         }
         function test_nearby_back_chooser_reopen() {
             testContext.setLifecyclePhase(0)
+            // Onboarding not done, Home never shows, so opening RadioReference
+            // over the chooser hides no Listen that would close it: only the
+            // chooser's own handling of a new location owner retires its
+            // request, whatever an earlier test file left in prefs.
+            var onboardingDone = prefs.onboardingDone
+            prefs.onboardingDone = false
+            try {
+                nearbyBackChooserReopen()
+            } finally {
+                prefs.onboardingDone = onboardingDone
+            }
+        }
+        function nearbyBackChooserReopen() {
             loader.item.radioReferenceOpen = true
             radioReference.lookupNearby()
             verify(radioReference.busy)
@@ -85,6 +98,8 @@ Item {
             verify(first > 0)
             // A new D3 owner explicitly retires the chooser, even before dismissal.
             loader.item.radioReferenceOpen = true
+            verify(chooser.visible, "the chooser still owns its request")
+            compare(chooser.locationId, first)
             radioReference.lookupNearby()
             compare(chooser.locationId, 0)
             verify(radioReference.busy)
