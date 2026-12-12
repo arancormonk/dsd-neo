@@ -28374,7 +28374,7 @@ More → Receiver… on a one-site card; only for rows on usb, rtltcp or airspy)
 saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-only, the app-receiver and
 damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included;
 an rtltcp row's port 0, missing or malformed, stays an empty field rather than the 1234 default, `keepNoPort` in
-`begin()`); prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
+`begin()`, while a positive out-of-range port such as 70000 opens as stored, with the field's range error); prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
 Documented limit: the wizard stores its host and port fields on every system, so a row it first saved
 on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
 `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed; the message goes with any change to
