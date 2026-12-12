@@ -470,12 +470,30 @@ rename_generated_name(const QVariantMap& previous, const QVariantMap& system, QV
     fields->insert(nameKey, site_generated_name(name, oldSite, newSite));
 }
 
-/** Whether @p system names a usable RadioReference site: rrSid and rrSiteId whole numbers above 0, in @p sid and
- *  @p site. */
+bool stored_whole_number(const QVariant& raw, qint64* value);
+
+/** An import's RadioReference ID @p raw as an int in @p value: a whole number (an integer, a double with no fraction,
+ *  or the text of an integer), never a bool or a fraction, which QVariant would read as 1 or round to another site. */
+bool
+import_id(const QVariant& raw, int* value) {
+    if (raw.typeId() == QMetaType::QString) {
+        return stored_int(raw, value);
+    }
+    qint64 whole = 0;
+    if (!stored_whole_number(raw, &whole) || whole < std::numeric_limits<int>::min()
+        || whole > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    *value = static_cast<int>(whole);
+    return true;
+}
+
+/** Whether @p system names a usable RadioReference site: rrSid and rrSiteId whole numbers above 0 (import_id()), in
+ *  @p sid and @p site. */
 bool
 import_site_usable(const QVariantMap& system, int* sid, int* site) {
-    return stored_int(system.value(QStringLiteral("rrSid")), sid)
-           && stored_int(system.value(QStringLiteral("rrSiteId")), site) && site_grouped(*sid, *site);
+    return import_id(system.value(QStringLiteral("rrSid")), sid)
+           && import_id(system.value(QStringLiteral("rrSiteId")), site) && site_grouped(*sid, *site);
 }
 
 /** A re-import's fields with none of its provenance but the place it carries (update()'s "rejected"). */

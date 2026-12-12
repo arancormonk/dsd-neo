@@ -3935,6 +3935,30 @@ test_add_all_import_intent() {
     expect("add intents: an unknown intent adds nothing",
            model.addAll({plain, unknown}, QString()) < 0 && model.count() == 3);
     empty_systems(model);
+    // An accepted site whose IDs are not whole numbers names no site: a bool read as 1 and a fraction rounded would
+    // name another site, so each is saved as a rejected one is, with only its place.
+    QVariantMap boolSid = listed_site("Metro — North", 3);
+    boolSid.insert("importIntent", "accepted");
+    boolSid.insert("rrSid", true);
+    QVariantMap fractionSite = listed_site("Metro — North", 3);
+    fractionSite.insert("importIntent", "accepted");
+    fractionSite.insert("rrSiteId", 1.5);
+    QVariantMap wholeDouble = listed_site("Metro — North", 3);
+    wholeDouble.insert("importIntent", "accepted");
+    wholeDouble.insert("rrSiteId", 4.0);
+    QVariantMap text = listed_site("Metro — North", 3);
+    text.insert("importIntent", "accepted");
+    text.insert("rrSiteId", QStringLiteral("5"));
+    expect("add intents: malformed IDs still add",
+           model.addAll({boolSid, fractionSite, wholeDouble, text}, QString()) == 0 && model.count() == 4);
+    expect("add intents: a bool system ID names no site",
+           model.get(0).value("rrSid").toInt() == 0 && model.get(0).value("rrSiteId").toInt() == 0
+               && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("add intents: a fractional site ID names no site",
+           model.get(1).value("rrSiteId").toInt() == 0 && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("add intents: a whole double and an integer's text are that site",
+           model.get(2).value("rrSiteId").toInt() == 4 && model.get(3).value("rrSiteId").toInt() == 5);
+    empty_systems(model);
 }
 
 /* A row's frequencies go with the rest of its provenance (rr_provenance_cleared()): a removed or replaced library file
