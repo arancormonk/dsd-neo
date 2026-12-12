@@ -1750,7 +1750,9 @@ SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* s
         *refusal = receiver_refused("start-refused", QString(), reason);
         return false;
     }
-    if (duplicatesSite(row, next)) {
+    // Unchanged as stored, a save is a no-op that makes no duplicate (a pair saved before stays savable); a switch that
+    // would make one is refused.
+    if (storedForm(next) != storedForm(m_rows.at(row)) && duplicatesSite(row, next)) {
         const QString site = next.siteName.isEmpty() ? next.name : next.siteName;
         *refusal = receiver_refused(
             "duplicate", QString(),

@@ -24301,8 +24301,9 @@ Qt Quick frontend (`src/ui/qt`):
   `rtlSerial`, `host`, `port` or `airspy`: `app_receiver_error()`, the app receiver's own rule); "options" (field
   `decodeFlag`, `extraArgs` or `appExtraArgs`: `setReceiverOptionCheck()`'s `ReceiverOptionCheck`); "start-refused"
   (`setSavedRowCheck()`'s check of the switched row with its own key, or either check not installed); "duplicate" (the
-  same `rrSid`/`rrSiteId` on the same `receiver_identity()` as another row, `duplicatesSite()`); "not-saved". A switch
-  to what the row holds returns ok with no save; one that saves sends one `dataChanged`, then `sitesChanged`. Both
+  same `rrSid`/`rrSiteId` on the same `receiver_identity()` as another row, `duplicatesSite()`, asked only of a switch
+  that changes the stored row, so a duplicate pair saved before saves unchanged); "not-saved". A switch to what the
+  row holds returns ok with no save; one that saves sends one `dataChanged`, then `sitesChanged`. Both
   checks are wired in `qt_ui.cpp` `wire_saved_systems()`: the option check is
   `SessionArgsBuilder::receiverOptionConflict()` → `session_args_receiver_option_conflict(system, kind, prefs)`, which
   reads the decode flag, the row's extras and the Settings extras field by field as an As saved start would

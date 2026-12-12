@@ -4236,6 +4236,23 @@ test_update_receiver_refusals() {
     expect(
         "refuse: the same site on another port is no duplicate",
         model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1241}}).value("ok").toBool());
+    // A pair saved before (a restore, an older version): either copy saves unchanged, as a no-op.
+    expect(
+        "refuse: back to the other copy's server is a duplicate again",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
+    QVariantMap pair = twin;
+    pair.remove("rtlSerial"); // a dongle serial on an rtl_tcp row would be cleared: a change, not a no-op
+    expect("refuse: a pair saved before", model.add(pair));
+    const QString pairUid = model.get(model.count() - 1).value("uid").toString();
+    const QVariantMap pairBefore = model.get(model.count() - 1);
+    log.clear();
+    expect(
+        "refuse: a copy of the pair saves unchanged",
+        model.updateReceiver(pairUid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}).value("ok").toBool()
+            && model.get(model.count() - 1) == pairBefore && log.isEmpty());
+    expect(
+        "refuse: a switch into that pair is still a duplicate",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
     model.setSavedRowCheck({});
     model.setReceiverOptionCheck({});
     empty_systems(model);

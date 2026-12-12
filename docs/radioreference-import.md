@@ -310,7 +310,8 @@ its own receiver. The change is refused, with the reason and nothing saved, when
   receiver themselves (`-i`, `--iq-replay`, `-r`, `-fU`, `-fB`, `-fP`, or `--airspy-serial` for an Airspy), for
   example "This site's extra options choose the receiver. Edit the site to change it.";
 - the site would not start as saved on the new receiver (an Airspy cannot tune its frequency, say);
-- another copy of the same site is already saved on that receiver: "North is already saved on this receiver.";
+- another copy of the same site is already saved on that receiver: "North is already saved on this receiver."
+  (Saving a site without changing it always succeeds, even when a copy was saved on its receiver before.);
 - the save fails: "Could not save the receiver."
 
 To change several sites, change each one's row; there is no change for a whole card.
