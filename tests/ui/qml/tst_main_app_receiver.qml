@@ -1163,6 +1163,27 @@ Item {
             compare(app.pendingStart, null);
         }
 
+        // Open while a start waits on USB access, the choices close when the granted start hides Listen: they never
+        // come back after the session with the choices of before, whose tap would store what the store says now.
+        function test_listen_receiver_choices_close_with_listen() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            app.startSystem(addSaved({}));
+            verify(app.awaitingUsbAccess, "the start waits");
+            app.currentTab = 0;
+            var choices = openChoices();
+            var home = findChild(app, "homeScreen");
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setDongleStatus(true, 0, "Ready");
+            verify(decoderHost.sessionState !== 0, "the granted start runs");
+            tryVerify(function () { return !home.visible; }, 2000, "the session hides Listen");
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            tryVerify(function () { return home.visible; }, 1000, "Listen is back");
+            verify(!choices.visible, "the choices did not come back with it");
+            compare(prefs.appReceiver.kind, "", "nothing chosen");
+        }
+
         // A long server wraps in the row and in its choice, at the largest text, never cut.
         function test_listen_receiver_long_endpoint_large_text() {
             verify(prefs.setAppReceiver({kind: "rtltcp", host: "receiver-in-the-garage.home.example.org", port: 61234}));

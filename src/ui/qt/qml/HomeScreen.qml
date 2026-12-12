@@ -2225,10 +2225,16 @@ Item {
 
     // Listen's Receiver row: the kinds, the one in force checked, and the
     // sheet a kind that is not complete yet (or a damaged choice) opens.
+    // Hidden with Listen (a start that leaves it), it closes: it never shows
+    // again later with choices the store no longer holds.
     ChoiceSheet {
         id: receiverChoices
         objectName: "listenReceiverChoices"
         choiceObjectNamePrefix: "listenReceiverChoice"
+        onVisibleChanged: {
+            if (!visible)
+                visible = false;
+        }
     }
     // Also a one-site card's More, Receiver… (the site's own receiver).
     ReceiverSheet {
