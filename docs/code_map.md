@@ -28369,7 +28369,14 @@ Documented limit: the wizard stores its host and port fields on every system, so
 on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
 `savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). A draft lives from `openEditor()` or
 `openForSite()` until the sheet closes; hidden with its screen (a start that leaves Home, the chooser closing) the
-sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. The chooser's
+sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. One rule
+covers every Listen overlay: when Home hides (a start a USB grant completes, another tab, the wizard), its
+`onVisibleChanged` runs `closeOverlays()`, which closes each overlay `HomeScreen.qml` owns (the More menus, the
+receiver choices and sheet, Sort, Pinned, Scan with other lists, the Remove confirmations and failure notices, a
+recent call) and drops the uids they hold; Main's `HomeScreen` closes `siteChooser` at the same time, and the chooser's
+own `onVisibleChanged` closes its Remove confirmation and drops its uid (its `ReceiverSheet` closes itself). None comes
+back after a session over rows that changed meanwhile (`tst_main_app_receiver.qml`
+`test_listen_overlays_close_with_listen`). The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
 the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`)

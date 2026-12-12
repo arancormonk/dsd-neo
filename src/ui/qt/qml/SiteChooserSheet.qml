@@ -456,6 +456,13 @@ ModalSheet {
     onVisibleChanged: {
         if (!visible)
             keyboardPlace = null;
+        // Closed (or hidden with Home, which closes it), its Remove
+        // confirmation closes too and drops its site; its Receiver sheet
+        // closes itself.
+        if (!visible) {
+            removeConfirm.visible = false;
+            removeConfirm.siteUid = "";
+        }
         if (!visible && locationId) {
             locationRequests.cancel(locationId);
             locationId = 0;

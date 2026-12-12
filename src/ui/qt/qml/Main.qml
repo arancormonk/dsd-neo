@@ -2798,6 +2798,12 @@ Window {
             onEditFailure: mainRoot.editFailedSource()
             onDismissFailure: mainRoot.dismissFailureCard()
             onFailureDetails: failureDetails.visible = true
+            // Home hidden, the site chooser it opened closes with Home's own
+            // overlays (HomeScreen.closeOverlays()).
+            onVisibleChanged: {
+                if (!visible)
+                    siteChooser.visible = false;
+            }
             onReplayAgain: mainRoot.retrySource()
             x: mainRoot.expanded ? nav.width : 0
             y: 0

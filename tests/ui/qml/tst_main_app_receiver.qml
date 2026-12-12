@@ -1163,16 +1163,65 @@ Item {
             compare(app.pendingStart, null);
         }
 
-        // Open while a start waits on USB access, the choices close when the granted start hides Listen: they never
-        // come back after the session with the choices of before, whose tap would store what the store says now.
-        function test_listen_receiver_choices_close_with_listen() {
+        // Every overlay Listen owns, and the site chooser it opens with what that owns: opened while a start waits
+        // on USB access, each closes, its target dropped, when the granted start hides Listen. None comes back after
+        // the session over rows that changed meanwhile (a Remove that names one copy of a site and deletes another, an
+        // Edit of a site the card no longer plays, receiver choices the store no longer holds).
+        function test_listen_overlays_close_with_listen_data() {
+            return [
+                {tag: "Add a system", name: "addSystemMenu"},
+                {tag: "a card's More", name: "savedSystemManageSheet", draft: "systemUid"},
+                {tag: "a scan list's More", name: "scanListManageSheet"},
+                {tag: "Explore's More", name: "exploreManageSheet"},
+                {tag: "Signal search's More", name: "signalSearchManageSheet"},
+                {tag: "the receiver choices", name: "listenReceiverChoices"},
+                {tag: "a site's Receiver sheet", name: "listenReceiverSheet", draft: "siteUid"},
+                {tag: "Sort", name: "systemsSortSheet"},
+                {tag: "Pinned", name: "pinnedSheet"},
+                {tag: "Scan with other lists", name: "scanTogetherSheet"},
+                {tag: "Remove a scan list", name: "removeScanListConfirm"},
+                {tag: "a scan list removal failure", name: "scanListRemovalError"},
+                {tag: "Remove a site", name: "removeSystemConfirm", draft: "systemUid"},
+                {tag: "a site removal failure", name: "systemRemovalError"},
+                {tag: "a recent call", name: "homeRecentDetailSheet"},
+                {tag: "the site chooser", name: "siteChooserSheet", chooser: true},
+                {tag: "the chooser's Remove", name: "siteRemoveConfirm", chooser: true, draft: "siteUid"},
+                {tag: "the chooser's Receiver sheet", name: "siteReceiverSheet", chooser: true, draft: "siteUid"}
+            ];
+        }
+        function test_listen_overlays_close_with_listen(data) {
             useHost(true);
             testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
-            app.startSystem(addSaved({}));
+            var row = addSaved({name: "Metro — North", siteName: "North", rrSid: 9, rrSiteId: 90});
+            addSaved({name: "Metro — South", siteName: "South", rrSid: 9, rrSiteId: 91});
+            var uid = savedSystems.get(row).uid;
+            app.startSystem(row);
             verify(app.awaitingUsbAccess, "the start waits");
             app.currentTab = 0;
-            var choices = openChoices();
             var home = findChild(app, "homeScreen");
+            var overlay = findChild(data.chooser ? app : home, data.name);
+            verify(overlay !== null, data.name);
+            if (data.chooser)
+                app.openSiteChooser(row);
+            if (data.name === "listenReceiverChoices")
+                openChoices();
+            else if (data.name === "systemsSortSheet")
+                overlay.open("Sort", ["Name"], function () {}, 0);
+            else if (data.name === "savedSystemManageSheet")
+                overlay.openFor(row, "Metro", false, true, uid);
+            else if (data.name === "removeSystemConfirm")
+                overlay.openFor(row);
+            else if (data.name === "listenReceiverSheet" || data.name === "siteReceiverSheet")
+                overlay.openForSite(uid, null);
+            else if (data.name === "siteRemoveConfirm")
+                overlay.openFor(uid);
+            else if (data.name === "homeRecentDetailSheet")
+                overlay.open({});
+            else if (data.name !== "siteChooserSheet")
+                overlay.open();
+            verify(overlay.visible, "it opens");
+            if (data.draft)
+                compare(overlay[data.draft], uid, "on the site");
             testContext.setLocalDeviceRecord("usb", false, "usb");
             testContext.setDongleStatus(true, 0, "Ready");
             verify(decoderHost.sessionState !== 0, "the granted start runs");
@@ -1180,7 +1229,10 @@ Item {
             decoderHost.stop();
             tryCompare(decoderHost, "sessionState", 0);
             tryVerify(function () { return home.visible; }, 1000, "Listen is back");
-            verify(!choices.visible, "the choices did not come back with it");
+            verify(!overlay.visible, "it did not come back with Listen");
+            if (data.draft)
+                compare(overlay[data.draft], "", "and its site is dropped");
+            verify(!findChild(app, "siteChooserSheet").visible, "nor did the site chooser");
             compare(prefs.appReceiver.kind, "", "nothing chosen");
         }
 

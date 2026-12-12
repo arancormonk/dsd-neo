@@ -167,11 +167,29 @@ Item {
     readonly property font pinLabelFont: Theme.pinLabelFont
     onVisibleChanged: {
         takePins();
-        if (!visible)
+        if (!visible) {
             leaveSystems();
+            closeOverlays();
+        }
         if (visible && restorePending)
             restoreTimer.restart();
         refreshSystemsTreeLater();
+    }
+    // Hidden (a start a USB grant completes, another tab, the wizard), every
+    // overlay Home owns closes and drops its target: none comes back later
+    // over rows that changed meanwhile, where its action could reach another
+    // site than the one it names. The site chooser Home opens closes with
+    // Home too (Main).
+    function closeOverlays() {
+        for (var overlay of [addSystemMenu, manageMenu, scanMenu, exploreMenu, searchMenu, receiverChoices, receiverSheet,
+                             sortSheet, pinnedSheet, scanTogether, removeScanList, scanListRemovalError, removeSystem,
+                             systemRemovalError, recentDetail])
+            overlay.visible = false;
+        manageMenu.systemUid = "";
+        manageMenu.playUid = "";
+        scanMenu.listUid = "";
+        removeScanList.listUid = "";
+        removeSystem.systemUid = "";
     }
     onColumnWidthChanged: takePins()
     onPinLabelFontChanged: takePins()
@@ -2227,16 +2245,10 @@ Item {
 
     // Listen's Receiver row: the kinds, the one in force checked, and the
     // sheet a kind that is not complete yet (or a damaged choice) opens.
-    // Hidden with Listen (a start that leaves it), it closes: it never shows
-    // again later with choices the store no longer holds.
     ChoiceSheet {
         id: receiverChoices
         objectName: "listenReceiverChoices"
         choiceObjectNamePrefix: "listenReceiverChoice"
-        onVisibleChanged: {
-            if (!visible)
-                visible = false;
-        }
     }
     // Also a one-site card's More, Receiver… (the site's own receiver).
     ReceiverSheet {
