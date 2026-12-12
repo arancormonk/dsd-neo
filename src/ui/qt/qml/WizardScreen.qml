@@ -1122,6 +1122,11 @@ Item {
             font.letterSpacing: -0.22
             color: Theme.textPrimary
             wrapMode: Text.Wrap
+            // A site's name and receiver can be long: two lines at most, so
+            // the form keeps its room. The whole title is still its accessible
+            // name, and the form's first line shows the site in full.
+            maximumLineCount: 2
+            elide: Text.ElideRight
         }
 
         Row {
@@ -1157,6 +1162,7 @@ Item {
 
     PlexFlickable {
         id: wizardScroll
+        objectName: "wizardScroll"
         onHeightChanged: Qt.callLater(wizard.revealFocus)
         anchors.top: stepLabel.bottom
         anchors.left: parent.left
@@ -1173,6 +1179,20 @@ Item {
             x: (parent.width - width) / 2
             width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
             spacing: Theme.gap
+
+            // The site the title had to cut short, in full.
+            ReadableText {
+                objectName: "wizardSiteLabel"
+                width: parent.width
+                visible: title.truncated && wizard.editSiteLabel.length > 0
+                text: visible ? wizard.editSiteLabel : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(15)
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+            }
 
             // ---- Step 1: source ----
             Column {

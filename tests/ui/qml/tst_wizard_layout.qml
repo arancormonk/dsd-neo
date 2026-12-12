@@ -38,7 +38,10 @@ Item {
         function cleanup() {
             Ui.Theme.fontScale = 1;
             root.width = 360;
+            root.height = 800;
             tc.wizard.openForAdd(false);
+            while (savedSystems.count)
+                savedSystems.remove(0);
         }
         // The text item under @p item that shows @p text.
         function textItem(item, text) {
@@ -92,6 +95,35 @@ Item {
             verify(step !== null, "the step label is missing");
             verify(step.mapToItem(tc.wizard, 0, 0).y >= title.mapToItem(tc.wizard, 0, title.height).y,
                    "the step label overlaps the title");
+        }
+
+        // A site's title names the site and, where its card holds the name
+        // twice, its receiver: a long one stops at two lines, so the form
+        // below keeps its room on a small phone at the largest text. The whole
+        // title stays its accessible name, and the form opens on it in full.
+        function test_long_site_title_keeps_the_form() {
+            root.width = 320;
+            root.height = 640;
+            Ui.Theme.fontScale = 1.6;
+            var name = "North County Regional Public Safety Simulcast";
+            var base = {name: "Metro — " + name, siteName: name, rrSid: 12, rrSiteId: 7, freqMhz: "851.0125", trunking: true};
+            verify(savedSystems.add(Object.assign({}, base, {sourceType: "usb"})));
+            verify(savedSystems.add(Object.assign({}, base, {sourceType: "rtltcp", host: "receiver-at-home.example.org", port: 1234})));
+            tc.wizard.openForEdit(1);
+            var full = name + " · RTL-TCP receiver-at-home.example.org:1234";
+            var title = findChild(tc.wizard, "wizardTitle");
+            var scroll = findChild(tc.wizard, "wizardScroll");
+            waitForRendering(tc.wizard);
+            compare(title.text, "Edit site " + full);
+            verify(title.lineCount <= 2, "the title takes " + title.lineCount + " lines");
+            verify(title.truncated, "the title is cut short");
+            compare(title.Accessible.name, "Edit site " + full, "the whole title is its accessible name");
+            verify(scroll.height >= tc.wizard.height / 3, "the form is " + scroll.height + " px of " + tc.wizard.height);
+            var label = findChild(tc.wizard, "wizardSiteLabel");
+            verify(label.visible, "the form names the site in full");
+            compare(label.text, full);
+            tc.wizard.openForAdd(false);
+            verify(!findChild(tc.wizard, "wizardSiteLabel").visible, "a title shown whole needs no line");
         }
 
         function test_questions_wrap_at_large_font_data() {
