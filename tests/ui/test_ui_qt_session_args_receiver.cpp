@@ -581,6 +581,18 @@ test_airspy_settings_refused(void) {
         expect(QStringLiteral("a saved sample rate of %1 starts").arg(QString::fromLatin1(rate)),
                !session_args_build(sys, SessionArgPrefs(), &error).isEmpty() && error == SessionArgsError::None);
     }
+    // Extra options that choose the input themselves still run with the Airspy settings the start writes.
+    QVariantMap typed = stored_system("airspy");
+    typed.insert("airspy", QVariantMap{{"sample_rate", "25000000"}});
+    typed.insert("extraArgs", "-i airspy:851.5M");
+    SessionArgsError typedError = SessionArgsError::None;
+    expect("a typed input does not pass the settings",
+           session_args_build(typed, SessionArgPrefs(), &typedError).isEmpty()
+               && typedError == SessionArgsError::AirspySettings);
+    typed.insert("airspy", QVariantMap{{"serial", "not hex"}, {"sample_rate", "auto"}});
+    expect("a typed input still leaves the serial to the decoder",
+           !session_args_build(typed, SessionArgPrefs(), &typedError).isEmpty()
+               && typedError == SessionArgsError::None);
     QVariantMap usb = stored_system("usb");
     usb.insert("airspy", QVariantMap{{"sample_rate", "25000000"}});
     SessionArgsError usbError = SessionArgsError::None;

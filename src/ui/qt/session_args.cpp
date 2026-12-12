@@ -1425,14 +1425,19 @@ is_known_source(const QString& source) {
    (A-B4), or Airspy settings the engine's configuration refuses outright, such as a sample rate above 10000000
    (AirspySettings: a rate the device itself cannot run stays the open's to refuse). Imported and restored rows never
    pass the editors' checks, so the start makes them. @p typedInput: the extra options choose the input
-   (typed_input_chosen()); then only the source is judged (R19). */
+   (typed_input_chosen()); then only the source is judged (R19), and an Airspy's settings, which its --airspy-* options
+   still carry. */
 static SessionArgsError
 receiver_field_error(const QVariantMap& system, const QString& sourceType, bool typedInput) {
     if (!is_known_source(sourceType)) {
         return SessionArgsError::Source;
     }
     if (typedInput) {
-        return SessionArgsError::None;
+        QVariantMap settings = system.value(QStringLiteral("airspy")).toMap();
+        settings.remove(QStringLiteral("serial"));
+        return sourceType == QLatin1String("airspy") && !app_receiver_airspy_error(settings).isEmpty()
+                   ? SessionArgsError::AirspySettings
+                   : SessionArgsError::None;
     }
     if ((sourceType == QLatin1String("rtltcp") || sourceType == QLatin1String("tcp"))
         && !session_args_endpoint_error(system.value(QStringLiteral("host")).toString(),
