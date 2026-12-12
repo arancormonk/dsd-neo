@@ -53,8 +53,11 @@ int dsd_parse_args(int argc, char** argv, dsd_opts* opts, dsd_state* state, int*
  *
  * Removes runtime long options (including `--config` and related flags) so that
  * short-option parsing can be handled by `getopt()` without tripping on unknown
- * `--*` tokens. Always keeps `argv[0]` as the program name and terminates the
- * resulting argv list with a NULL pointer.
+ * `--*` tokens. Then moves every short option, with its separate value, ahead of
+ * the operands, in order (getopt's `--`, when one is reached as no value, stays
+ * between them), so every getopt reads all options and -r's files are the suffix
+ * (issue #1037). In place, allocation-free. Always keeps `argv[0]` as the program
+ * name and terminates the resulting argv list with a NULL pointer.
  *
  * @param argc Argument count.
  * @param argv Argument vector (modified in-place).
@@ -65,12 +68,15 @@ int dsd_cli_compact_args(int argc, char** argv);
 /**
  * @brief Nonzero when @p arg is an option whose separate value may be any text.
  *
- * An API token (`--api-token`), its file (`--api-token-file`), a trunk-scan
- * target id (`--trunk-scan-hold`) or a CSV file to read (`--dmr-chan-overrides`,
- * `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`) can read like an option of
- * its own ("--print-config", "--trunk-scan"). The parser and dsd_cli_compact_args()
- * take such a value whatever it starts with; a pre-scan of the raw argv steps over it,
- * and over every other long option's value, by dsd_cli_long_option_span().
+ * An API token (`--api-token`), its file (`--api-token-file`), an Rdio API key
+ * (`--rdio-api-key`), a profile name (`--profile`), a key profile reference
+ * (`--key-profile-ref`), a trunk-scan target id (`--trunk-scan-hold`) or a CSV file
+ * to read (`--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`)
+ * can read like an option of its own ("--print-config", "--trunk-scan"). The parser
+ * and dsd_cli_compact_args() take such a value whatever it starts with, and the
+ * structural check (dsd_cli_check_argv()) lets an option's name stand as it; a
+ * pre-scan of the raw argv steps over it, and over every other long option's value,
+ * by dsd_cli_long_option_span().
  */
 int dsd_cli_option_takes_free_value(const char* arg);
 

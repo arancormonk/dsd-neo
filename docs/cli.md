@@ -74,6 +74,40 @@ for a serial that is a plain number), and asks again, saying what to enter, when
 - `--profile` always takes the next argument as the profile name, whatever it starts with: `--profile --` names a
   profile `[profile.--]` and does not end the options, so an option after it still applies.
 
+## How the command line is read
+
+dsd-neo checks the command line's structure before it loads a config, prints a notice or runs anything; a command line
+it refuses ends with exit code 1 and a message that names the option or the argument's position, never a value:
+
+- A value-taking option takes the next argument, or the text attached to a short option (`-J log`, `-Jlog`). A long
+  option dsd-neo knows where a value belongs is refused: `-J --frame-log log` says `-J needs a value, but an option
+  follows it`. Write a file named like one with a path (`-J ./--frame-log`). Anything else that starts with `-` is the
+  value: a short option (`-J -h` logs to a file named `-h`; `--frame-log -P` to one named `-P`), a negative number
+  (`--squelch -60`), `-` for stdin (`-i -`) and a `--word` dsd-neo does not know (`-J --my.log`). The exceptions:
+  `--if-hz`, `--if-channel`, `--if-spectrum` and `--iq-replay-freq` take no value that starts with `-`, so one there
+  is refused as missing; `--config` and `--validate-config` take their path only when it does not start with `-`, and
+  read without one otherwise; and after a short option an `--airspy-` word is an Airspy option, refused when it names
+  none (`-J --airspy-trace.log`), while a long option takes it as its value (`--frame-log --airspy-trace.log`). A
+  file name that starts with `-` is safest written as `./-name`.
+- These options take any next argument, an option's name included, since their value is a name, a secret or a path
+  you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
+  `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
+  `--profile ""` is refused: a profile needs a name.
+- A value goes after `=` only for the options that take that form, among them `--squelch=-60`, `--api-token=...`,
+  `--frontend=none`, `--api=0` and the `--airspy-` options. `--config=PATH`, `--frame-log=x` and the like are refused (write `--config PATH`), and so is
+  `=value` on a switch (`--no-slot-filter=`).
+- A word that is no option or value is refused unless `-r` plays files. With `-r`, the files may come before or after
+  the other options, on every platform (`dsd-neo -r a.amb -w out.wav`, `dsd-neo a.amb -r`). A `--` that is no
+  option's value ends the options, and every word after it is a file (`-r -- -x.amb`). A `--` given as an option's
+  value is that value: after a long option's (`--api-token -- --print-config`) every option still reads; after a
+  short option's, short options still read (`-L -- -h` names the LRRP file `--` and prints help) but long options no
+  longer do (`-L -- --print-config` is refused as an unknown option). A single `.ini` argument is a config file, as
+  above.
+- An unknown option is refused by its position (`Unrecognized option (argument 3)`), since a mistyped option can be a
+  key; an unknown short option by its letter (`Unrecognized option '-u'`), or by its position when it is no printable
+  ASCII letter. When several things are wrong, the first in argument order is reported, and a stray word only when
+  nothing else is.
+
 ## Inputs (`-i`)
 
 - PulseAudio: `-i pulse` (default). List sources/sinks: `-O`.
@@ -542,7 +576,8 @@ to it, `-d` creates the folder it names, and `-Q` creates `./DSP`, the folder it
   `--wav-journal` is set. With `--rdio-mode both` it is ignored, with one warning a run (each Android session too).
 - A call whose talkgroup or radio policy row has `stream=off` is recorded but not exported (no sidecar, no upload);
   see `docs/csv-formats.md`. An analog call has no talkgroup or radio, so no row's `stream` applies to it.
-- `-r <files>` Play saved MBE files
+- `-r <files>` Play saved MBE files; the files may come before or after the other options. A word that is no option or
+  value is refused without `-r` (see "How the command line is read").
   SDRTrunk JSON exports support P25, DMR, and NXDN enhanced-half-rate voice. NXDN playback accepts clear voice,
   the 15-bit scrambler, DES-OFB, and AES-256-OFB; use `-R`, `-1`, or `-H`, respectively, or a key CSV indexed by
   the recorded key ID. For an encrypted NXDN scrambler export without algorithm metadata, use `-4 -R <key>`.

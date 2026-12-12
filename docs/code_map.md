@@ -5981,12 +5981,29 @@ suite runs under this compiler.
     is (`--rdio-api-url` then refuses a value that is empty or starts with `-`, rather than sending uploads there) (the eight that validate a port, an address or a TETRA value
     included, so `--api -T --api 0` turns no trunking on). Bootstrap reads its own options in place, `--config`'s
     optional path, `--validate-config`'s and `--profile`'s name with them, and leaves `-s` to getopt itself: the parse
-    sets `opts->input_rate_cli_seen` where it reads `-s`, so `-o -s` sets no rate and a `-s` after an operand counts
-    only where that getopt reads past operands (glibc's does, unless `POSIXLY_CORRECT`; MSVC's does not). So
-    `--rdio-api-key --print-config` is a key, a profile named `--` ends no options, and `--no-config -- --print-config`
-    runs no one-shot.
-    `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with
-    (`--api-token`, `--dmr-chan-overrides`, ...), which compaction steps over even when it starts with `-`. The Android
+    sets `opts->input_rate_cli_seen` where it reads `-s`, so `-o -s` sets no rate. So `--rdio-api-key --print-config`
+    is a key and a profile named `--` ends no options.
+    The structural check runs first (issue #1037): `dsd_cli_check_argv()` (`src/runtime/cli/argv_check.c`, pure) reads the
+    argv as the two passes do, in one walk (the long pre-scan while it lasts, then getopt's clusters, a short value letter
+    taking the rest of its cluster or the next argument, which may be the pre-scan's `--`), and refuses, in argument order:
+    a missing value (a short value letter last, a required long value last, a `NEXT_NON_OPTION` IF option followed by a
+    word starting with `-`, `--profile ""`), a supported long option where a short value or a non-free long value belongs
+    (judged on the original follower; an unknown `--word` there stays a value), a known option in a form the parser does
+    not take (`--name=` without a prefix entry, `=value` on a switch, a non-canonical `--airspy-` spelling) or an unknown
+    option (a short one that is no printable ASCII letter by position, never copied); the walk stops at the first of
+    those. An operand is refused only when nothing else is, and no `-r` is read anywhere (a decided rule: which reason
+    a malformed line names after its first refusal would need getopt's reading of the rest replayed). Its verdict carries an index and a canonical name from the tables,
+    never an argument's text; `dsd_cli_format_argv_refusal()` words it (the missing-value wording the parser used stays,
+    `k_missing_value_words`), `dsd_cli_refuse_malformed_argv()` logs it. `dsd_runtime_bootstrap()` runs it right after
+    the positional-`.ini` shortcut, the session reset moved above it, before any notice, config load or one-shot;
+    `dsd_parse_args()` runs it before `cli_parse_sound_args()`; `dsd_runtime_check_start_argv()` is the same check for a
+    host deciding before it opens a receiver (the Android service, through `nativeCheckArgv()`). Compaction then puts
+    every short option, with its separate value, ahead of the operands (`compact_partition_operands()`, a stable in-place
+    partition after the long options are taken out), so every getopt reads all options and `-r`'s files are the suffix.
+    `dsd_cli_option_takes_free_value()` names the options whose value is any text whatever it starts with, an option's
+    name included (`--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
+    `--trunk-scan-hold` and the CSV paths), which compaction steps over even when it starts with `-` and the structural
+    check lets stand as their value. The Android
     receiver's `UsbReceiverKind.kt` mirrors the lists (`ANDROID_USB_RECEIVER_JVM`). A frontend reading options a user
     typed walks them by the parser's own arity: `dsd_cli_long_option_arity()` (the tables compaction steps by) and
     `dsd_cli_short_option_takes_value()` (the getopt string `dsd_cli_short_options()` the parser reads), in the
@@ -21070,11 +21087,14 @@ Qt Quick frontend (`src/ui/qt`):
     taken for an option and an option never for a value: the long options first, out of the whole list wherever they
     stand (a short option's value position included), up to the first `--` that is no long option's value, as the
     pre-scan and compaction take them, then getopt's own reading of what is left, that `--` and its tail included
-    (`-o --wav-journal x null` names the journal; `-o --strict-crc -7 x` gives `-o` the value `-7`; `-o -- -7 x` gives
-    `-o` the value `--` and applies `-7`; `-o x -- -7 y` ends the options before `-7`). Short options are read letter by
-    letter (`-F7x` is `-F`, then `-7` with `x`), an operand is stepped over (glibc's getopt permutes past it; one that
-    stops there reads fewer options, never more), and an unknown option ends the walk where the parse fails; a long
-    option the first pass does not know (`--wav-journal=x`) is still refused by name. Validation by running the parser
+    (`-o -- -7 x` gives `-o` the value `--` and applies `-7`; `-o x -- -7 y` ends the options before `-7`). The walk
+    predicts how the extras would be read; the decoder's structural check (`dsd_cli_check_argv()`, issue #1037) refuses
+    some of those lines outright, so they apply nothing: a long option where a short option's value belongs
+    (`-o --wav-journal x null`, `-o --strict-crc -7 x`) and a word after the options' end without `-r`. The app refuses
+    what the walk says would be honoured either way. Short options are read letter by letter (`-F7x` is `-F`, then `-7`
+    with `x`), an operand is stepped over (every getopt reads past it now: compaction puts the options first), and an
+    unknown option ends the walk where the parse fails; a long option the first pass does not know (`--wav-journal=x`)
+    is still refused by name. Validation by running the parser
     on a scratch copy was ruled out: the parse has side effects (Runtime, CLI). A target CSV's options cell refuses
     every recording switch already (`dsd_scan_options_parse()` has none). `qt_ui.cpp` hands the store
     `recordingLimitMb` before `start()` and on every change.
@@ -26617,7 +26637,12 @@ applied) did not move meanwhile. `deviceStatus()` names the ready connection (`d
 from; `connection`, a process-wide generation); while a session's `reopen()` runs it answers the record from before the
 reopen (`reopening`), so the poll never reads the gap between the old connection's close and the new one's publish as
 not ready, and a failed reopen then publishes its own. Every session gets a connection of its own:
-`DecoderService.startDecoding()`, after IDLE→STARTING and before `nativeConfigure()`, classifies the start's `-i` as
+`DecoderService.startDecoding()`, after IDLE→STARTING and before `nativeConfigure()`, first checks the arguments'
+structure as the bootstrap checks it first (`DsdNative.nativeCheckArgv()` → `dsd_runtime_check_start_argv()`, issue
+#1037; it fails closed; `android/start_argv.cpp` converts the UTF-16 arguments, without JNI, `ANDROID_START_ARGV`), before
+the checkpoint that ends a retired attempt: a refused start ends before any take or configure as the attempt's `configuration` failure
+(`kAttemptConfiguration`, 15), its text "The decoder arguments were refused: <reason>." naming an option or an argument's
+position, never a value; Main.qml leads with it and points at Extra decoder arguments. The log line names no option. It then classifies the start's `-i` as
 the engine's parser would (`UsbReceiverKind.sourceOfArgs()`: the long-option pass's tables from `compact.c` take long
 options and their values out, then getopt's string from `args.c` reads the short options, so another option's operand,
 such as an API token `-irtl`, is never an input; the last `-i` before any `--` wins, and arguments getopt refuses take
@@ -28433,9 +28458,8 @@ themselves (an `-i` there, or an input that opens no receiver: `--iq-replay`, `-
 `-fP`, as `chooses_other_input()` classifies them for a replaced start, r5f/r5m; `typed_input_chosen()`), its serial, endpoint, Airspy 24..1700 MHz range
 and AM/TETRA needs are left to the decoder at start, as before the app receiver, on an audio source too (r5m; a radio
 source's frequency is still checked). The tokens are read by the app's getopt walk, which reads options past an
-operand as glibc does: where the decoder's getopt stops at the first operand (MSVC, or `POSIXLY_CORRECT`), an `-r` or
-`-i` after one (`capture.mbe -r`) skips these checks though the decoder never reads it, so it opens the saved receiver
-unchecked, as main always did (documented limit, R26); so an Advanced `-i airspy:145M` on a 10 MHz Airspy row starts. The USB gate (Main reads the resolved map's
+operand, as the decoder does on every C library since compaction moves the options ahead of the operands (issue
+#1037): an `-r` or `-i` after one (`capture.mbe -r`) is read by both. The USB gate (Main reads the resolved map's
 kind and serial), auto-start (`startReceiver()`, the same receiver), the accepted record and the failure card name the
 receiver the app builds (R22), the saved one in that case; no argv is read for them. A saved system or an Explore here (resolved through `onAttachedReceiver()` and the app receiver, as its start resolves
 it) that a running Signal search hands off to is refused on the search screen, before the search stops, by the start's
