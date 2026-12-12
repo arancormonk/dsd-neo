@@ -741,6 +741,27 @@ Window {
             homeScreen.revealTop();
     }
     /**
+     * Why a running session should not be stopped to start saved system
+     * @p uid, or empty: the saved start's own refusal, then (issue #924) the
+     * receiver checks its start runs before any USB request, then the whole
+     * build of its arguments on the receiver it would run on (an incomplete
+     * extra option, a key or profile that cannot be used), which changes
+     * nothing. Signal search's handoff and the site chooser's switches ask
+     * before anything stops; the start checks again, for what changes while
+     * the session stops.
+     */
+    function savedSwitchRefusal(uid) {
+        var refusal = savedStartRefusal(uid);
+        if (refusal.length)
+            return refusal;
+        var saved = savedSystems.get(savedSystems.rowForUid(uid));
+        var refused = mainRoot.startRefusal(saved, false, []);
+        if (refused)
+            return mainRoot.startErrorText(refused, saved.name);
+        var built = sessionArgs.build(saved);
+        return built.ok ? "" : mainRoot.startErrorText(built, saved.name);
+    }
+    /**
      * Leave Signal search for another session, as one operation.
      *
      * @a request is {kind: "explore", system, remember: false} or
@@ -753,15 +774,7 @@ Window {
      */
     function leaveSearchFor(request) {
         if (request.kind === "saved") {
-            var refusal = savedStartRefusal(request.uid);
-            // Issue #924 (PR follow-up): and the start's own receiver checks,
-            // before the search stops for a start they would refuse. The
-            // start checks again, for what changes while the search stops.
-            if (!refusal.length) {
-                var saved = savedSystems.get(savedSystems.rowForUid(request.uid));
-                var refused = mainRoot.startRefusal(saved, false, []);
-                refusal = refused ? mainRoot.startErrorText(refused, saved.name) : "";
-            }
+            var refusal = savedSwitchRefusal(request.uid);
             if (refusal.length) {
                 signalSearchScreen.localFailure = refusal;
                 return;
@@ -2260,8 +2273,8 @@ Window {
         return null;
     }
     // Issue #924: the start errors whose own sentence says what to change.
-    readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "receiver-damaged", "receiver-option",
-                                           "receiver-args", "airspy-frequency"]
+    readonly property var receiverErrors: ["source", "endpoint", "airspy-serial", "airspy-settings", "receiver-damaged",
+                                           "receiver-option", "receiver-args", "airspy-frequency"]
     /**
      * The sentence for a refused start of system @p name, from the verdict
      * @p built ({error, errorText, bandwidthChoices}) the build or the
@@ -2523,7 +2536,9 @@ Window {
      * read from its lead row (the first of its group), or null for a row in
      * no RadioReference site group or one whose lead does not trunk. The
      * talkgroup list new sites reuse is the first of the group's rows that has
-     * one in the library; with none, the import generates one.
+     * one in the library; with none, the import generates one. The new sites
+     * copy the lead's receiver (leadReceiver, its receiver identity), which
+     * the save checks again with the lead, the group, its sites and the list.
      */
     function addSitesTarget(row) {
         var siblings = row >= 0 ? savedSystems.siblingRows(row) : [];
@@ -2544,10 +2559,13 @@ Window {
             leadUid: lead.uid,
             rrSid: lead.rrSid,
             groupKey: savedSystems.siteGroupKey(siblings[0]),
+            leadReceiver: savedSystems.receiverIdentity(siblings[0]),
+            leadReceiverLabel: savedSystems.receiverLabel(lead.uid),
+            leadName: savedSystems.siteLabel(lead.uid),
             title: savedSystems.siteGroupTitle(siblings[0]),
             savedSiteIds: savedIds,
             reuseGroupPath: reuse ? reuse.groupCsvPath : "",
-            reuseName: reuse ? reuse.name : ""
+            reuseName: reuse ? savedSystems.siteLabel(reuse.uid) : ""
         };
     }
 
@@ -2592,12 +2610,14 @@ Window {
             row = leadRow;
         var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
         var added = null;
-        // The card as the sites were chosen against: its group, its saved sites (one removed meanwhile is offered
-        // again on review) and the talkgroup list the new sites use, still readable.
-        var unchanged = current !== null && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
+        // The card as the sites were chosen against: its lead and the receiver the new sites copy from it, its group,
+        // its saved sites (one removed meanwhile is offered again on review) and the talkgroup list the new sites use,
+        // still readable.
+        var unchanged = current !== null && current.leadUid === target.leadUid && current.leadReceiver === target.leadReceiver
+            && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
             && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",");
         if (unchanged)
-            added = savedSystems.addSitesLike(target.leadUid, target.groupKey, result.rows || []);
+            added = savedSystems.addSitesLike(target.leadUid, target.groupKey, target.leadReceiver, result.rows || []);
         if (added === null || added.ok !== true) {
             var cleaned = radioReference.discardImport(result.adoptedPaths || []);
             var message = added === null ? (current === null ? qsTr("That system is no longer saved, so no sites were added.") : qsTr("The system changed while you were choosing sites. Review them again.")) : added.message;
@@ -2778,6 +2798,12 @@ Window {
             onEditFailure: mainRoot.editFailedSource()
             onDismissFailure: mainRoot.dismissFailureCard()
             onFailureDetails: failureDetails.visible = true
+            // Home hidden, the site chooser it opened closes with Home's own
+            // overlays (HomeScreen.closeOverlays()).
+            onVisibleChanged: {
+                if (!visible)
+                    siteChooser.visible = false;
+            }
             onReplayAgain: mainRoot.retrySource()
             x: mainRoot.expanded ? nav.width : 0
             y: 0
@@ -3696,6 +3722,10 @@ Window {
         id: siteChooser
         anchors.fill: safeArea
         currentSiteUid: mainRoot.sessionSystem ? (mainRoot.sessionSystem.uid || "") : ""
+        // A switch whose start would be refused keeps the session running.
+        switchCheck: function (uid) {
+            return mainRoot.savedSwitchRefusal(uid);
+        }
         // Any input cancels a site restart still waiting; a Signal search
         // handoff instead takes no input until it finishes (leavingSearch). A
         // GPS roam's restart is no restart the user asked for: input leaves it

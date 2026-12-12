@@ -80,6 +80,9 @@ ModalSheet {
     }
     readonly property int nearest: nearestEntry ? nearestEntry.row : -1
     readonly property var nearestSite: (revision, savedSystems.get(nearest))
+    // The nearest site as the rows name it: with its receiver where the card
+    // holds its name twice.
+    readonly property string nearestName: (revision, nearestSite.uid ? savedSystems.siteLabel(nearestSite.uid) : "")
     readonly property real nearestDistance: nearestEntry ? nearestEntry.distance : -1
     readonly property bool listeningToNearest: sessionState === 2 && !!nearestSite.uid && nearestSite.uid === currentSiteUid
     readonly property string accuracyText: accuracyFor(activeFix ? activeFix.accuracyM : 0)
@@ -118,14 +121,51 @@ ModalSheet {
     }
     // #786 GPS roaming, as this sheet shows it. Roaming follows one session
     // (siteRoaming says which); this card is that session's system when the
-    // site it runs is one of these.
-    readonly property int roamableCount: (revision, rows.filter(function (row) { return savedSystems.roamable(row); }).length)
+    // site it runs is one of these. It moves only between sites saved on one
+    // receiver: the running session's, else the one holding the most of this
+    // card's sites (siteRoaming.roamingSites()).
+    readonly property var roamingSites: (revision, sessionState, siteRoaming.state, siteRoaming.reason, siteRoaming.currentUid,
+                                         groupRow >= 0 ? siteRoaming.roamingSites(groupRow) : ({count: 0, rows: []}))
+    readonly property int roamableCount: roamingSites.count || 0
+    // How many receivers this card's sites are saved on.
+    readonly property int receiverCount: (revision, rows.reduce(function (seen, row) {
+        var receiver = savedSystems.receiverIdentity(row);
+        return seen.indexOf(receiver) < 0 ? seen.concat([receiver]) : seen;
+    }, []).length)
     // Roaming also needs the extra options in Settings to be empty.
     readonly property bool globalExtraArgs: String(prefs.extraArgs || "").trim().length > 0
     // Why roaming cannot be switched on for this card; empty when it can. The
     // extra-options sentence is the executor's own (its GlobalExtraArgs reason).
     readonly property string roamingBlockedReason: globalExtraArgs ? siteRoaming.globalExtraArgsText
-        : roamableCount < 2 ? qsTr("Needs two or more sites in this system that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.") : ""
+        : roamableCount >= 2 ? "" : fewSitesReason
+    readonly property string fewSitesReason: receiverCount > 1
+        ? qsTr("Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+        : qsTr("Needs two or more sites in this system that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+    // Why the running session of this card cannot roam, said whatever the
+    // switch's state: its site's receiver was changed while it runs (for the
+    // rest of that session), or its receiver holds too few sites.
+    readonly property string roamingSessionReason: !roamingSites.session ? ""
+        : roamingSites.receiverEdited ? qsTr("The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
+        : roamableCount < 2 ? fewSitesReason : ""
+    // The line under the GPS roaming switch, and the disabled switch's
+    // accessible description: the running session's reason, whatever the
+    // switch's state (a site count taken on the receiver it no longer runs
+    // would mislead), with the Settings extra options where they also keep
+    // the switch off; else why the switch cannot be turned on.
+    readonly property string roamingUnavailableText: {
+        var off = !siteRoaming.enabled && roamingBlockedReason.length > 0;
+        if (!roamingSessionReason.length)
+            return off ? roamingBlockedReason : "";
+        return off && globalExtraArgs ? roamingSessionReason + " " + roamingBlockedReason : roamingSessionReason;
+    }
+    // On a card whose sites use more than one receiver, the ones roaming uses
+    // (never while the running session cannot roam).
+    readonly property string roamingSitesText: {
+        if (roamingSessionReason.length > 0 || receiverCount < 2 || roamableCount < 2)
+            return "";
+        var first = savedSystems.get(roamingSites.rows[0]);
+        return Util.fill(qsTr("GPS roaming uses the %1 sites saved on %2."), [roamableCount, savedSystems.receiverLabel(first.uid || "")]);
+    }
     readonly property bool roamingHere: siteRoaming.currentUid.length > 0 && order.indexOf(siteRoaming.currentUid) >= 0
     readonly property int roamingState: siteRoaming.state
     // Roaming judges the session (neither Off nor Idle): it follows a site,
@@ -147,6 +187,28 @@ ModalSheet {
     }
     signal startSite(int row)
     signal restartSite(string uid)
+    // Why a switch to saved site @a uid would be refused, checked before the
+    // running session is stopped for it (Main's start checks); "" lets it go.
+    property var switchCheck: null
+    // The switch last refused here: the site's uid, why, and whether the
+    // nearest-site button asked for it (its line is under that button).
+    property string switchRefusedUid: ""
+    property string switchRefusal: ""
+    property bool switchRefusedNearest: false
+    // A refusal under the nearest-site button names the site that was the
+    // nearest: another one taking its place (a fix, an avoid) drops it.
+    readonly property string nearestUid: nearestSite.uid || ""
+    onNearestUidChanged: {
+        if (switchRefusedNearest && nearestUid !== switchRefusedUid)
+            clearSwitchRefusal();
+    }
+    // A saved site changed (its receiver repaired, say): a refusal recorded
+    // before may no longer hold, so it goes; the next tap checks again.
+    function clearSwitchRefusal() {
+        switchRefusedUid = "";
+        switchRefusal = "";
+        switchRefusedNearest = false;
+    }
     signal editSite(int row)
     signal userAction
     // Update from RadioReference needs the account: signed out, the sheet
@@ -225,6 +287,8 @@ ModalSheet {
         groupUid = savedSystems.get(row).uid || "";
         notice = "";
         avoidFailedUid = "";
+        switchRefusedUid = "";
+        switchRefusal = "";
         locationUpdated = false;
         rrUpdateStarted = false;
         keyboardPlace = null;
@@ -240,21 +304,79 @@ ModalSheet {
         visible = false;
         startSite(row);
     }
-    function stopAndSwitch(row) {
+    function stopAndSwitch(row, fromNearest) {
         userAction();
         var site = savedSystems.get(row);
         if (sessionState !== 2 || !site.uid || site.avoidSite || rows.indexOf(row) < 0)
             return;
+        // A switch its start would refuse leaves the session running.
+        var refusal = typeof switchCheck === "function" ? switchCheck(site.uid) : "";
+        switchRefusedUid = refusal.length ? site.uid : "";
+        switchRefusal = refusal;
+        switchRefusedNearest = refusal.length > 0 && fromNearest === true;
+        if (refusal.length) {
+            Qt.callLater(revealSwitchRefusal);
+            return;
+        }
         visible = false;
         restartSite(site.uid);
+    }
+    // A refused switch's reason, scrolled into view once laid out: it shows
+    // under the button pressed, which can sit at the bottom of the view.
+    function revealSwitchRefusal() {
+        if (!visible || !switchRefusal.length)
+            return;
+        // Every row first: the refused one grew its line and the one refused
+        // before lost its own, and reveal() lays out only the sheet's column.
+        var refused = null;
+        for (var i = 0; i < siteRows.count; ++i) {
+            var item = siteRows.itemAt(i);
+            if (!item)
+                continue;
+            item.forceLayout();
+            if (item.siteUid === switchRefusedUid)
+                refused = item.switchRefusalLine;
+        }
+        if (switchRefusedNearest)
+            reveal(nearestRefusal);
+        else if (refused)
+            reveal(refused);
     }
     function chooseNearest() {
         if (locationId || nearest < 0 || listeningToNearest)
             return;
         if (sessionState === 2)
-            stopAndSwitch(nearest);
+            stopAndSwitch(nearest, true);
         else
             choose(nearest);
+    }
+    // Remove site… (only while nothing runs or starts).
+    readonly property bool removalAllowed: sessionState === 0 && !decoderHost.transitioning
+    function askRemove(uid) {
+        userAction();
+        var row = savedSystems.rowForUid(uid);
+        if (!removalAllowed || row < 0 || rows.indexOf(row) < 0)
+            return;
+        removeConfirm.openFor(uid);
+    }
+    // After site @a uid of rows @a cardUids (in row order) was removed: a
+    // sheet opened on it opens on the card's next site, else the one before,
+    // and closes with none left.
+    function reanchor(uid, cardUids) {
+        if (uid !== groupUid) {
+            refresh();
+            return;
+        }
+        var at = cardUids.indexOf(uid);
+        var rest = cardUids.slice(at + 1).concat(cardUids.slice(0, at).reverse()).filter(function (other) {
+            return savedSystems.rowForUid(other) >= 0;
+        });
+        if (rest.length === 0) {
+            visible = false;
+            return;
+        }
+        groupUid = rest[0];
+        refresh();
     }
     function setAvoid(row, avoid) {
         userAction();
@@ -376,6 +498,13 @@ ModalSheet {
     onVisibleChanged: {
         if (!visible)
             keyboardPlace = null;
+        // Closed (or hidden with Home, which closes it), its Remove
+        // confirmation closes too and drops its site; its Receiver sheet
+        // closes itself.
+        if (!visible) {
+            removeConfirm.visible = false;
+            removeConfirm.siteUid = "";
+        }
         if (!visible && locationId) {
             locationRequests.cancel(locationId);
             locationId = 0;
@@ -389,7 +518,11 @@ ModalSheet {
     Connections {
         target: savedSystems
         function onSitesChanged() {
+            sheet.clearSwitchRefusal();
             sheet.refresh();
+        }
+        function onDataChanged() {
+            sheet.clearSwitchRefusal();
         }
     }
     // What an update changed (names, positions) shows at once.
@@ -450,10 +583,10 @@ ModalSheet {
         objectName: "nearestSiteSummary"
         width: parent.width
         visible: sheet.activeFix !== null && !sheet.locationId
-        text: sheet.nearest >= 0 ? Util.fill(qsTr("Nearest site: %1 · %2"), [sheet.nearestSite.siteName || sheet.nearestSite.name, Util.fmtDistanceKm(sheet.nearestDistance, prefs.metricUnits).replace(" ", "\u00a0")]) : qsTr("No site can be ranked. Check the sites’ coordinates and Avoid settings below.")
+        text: sheet.nearest >= 0 ? Util.fill(qsTr("Nearest site: %1 · %2"), [sheet.nearestName, Util.fmtDistanceKm(sheet.nearestDistance, prefs.metricUnits).replace(" ", "\u00a0")]) : qsTr("No site can be ranked. Check the sites’ coordinates and Avoid settings below.")
         // While GPS roaming moves the distance with each fix, a screen reader
         // hears the site alone, so a focused line is not read out again.
-        Accessible.name: !reachable ? "" : sheet.liveFix && sheet.nearest >= 0 ? qsTr("Nearest site: %1").arg(sheet.nearestSite.siteName || sheet.nearestSite.name) : text
+        Accessible.name: !reachable ? "" : sheet.liveFix && sheet.nearest >= 0 ? qsTr("Nearest site: %1").arg(sheet.nearestName) : text
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: Theme.sans
@@ -481,6 +614,19 @@ ModalSheet {
         enabled: (sheet.sessionState === 0 || sheet.sessionState === 2) && sheet.nearest >= 0 && !sheet.locationId && !sheet.listeningToNearest
         onClicked: sheet.chooseNearest()
     }
+    ReadableText {
+        id: nearestRefusal
+        objectName: "nearestSwitchRefusal"
+        width: parent.width
+        visible: sheet.switchRefusedNearest && sheet.switchRefusal.length > 0 && sheet.switchRefusedUid === sheet.nearestUid
+        text: visible ? sheet.switchRefusal : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: Theme.sans
+        font.pixelSize: Theme.fontSize(14)
+        color: Theme.alert
+        Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
+    }
     // #786: GPS roaming, the same switch as Settings' (one for the app). Off
     // it says what it would do; on, what it is doing for the session it
     // follows. Hidden where the platform has no location feed.
@@ -502,7 +648,7 @@ ModalSheet {
             // roaming can use and Settings has no extra options. While it
             // cannot be switched on, a screen reader hears why on the switch.
             enabled: siteRoaming.enabled || sheet.roamingBlockedReason.length === 0
-            Accessible.description: !navigationAllowed || !visible || enabled ? "" : sheet.roamingBlockedReason
+            Accessible.description: !navigationAllowed || !visible || enabled ? "" : sheet.roamingUnavailableText
             onToggled: {
                 sheet.setRoaming(checked);
                 checked = Qt.binding(function () { return siteRoaming.enabled; });
@@ -518,10 +664,20 @@ ModalSheet {
             color: Theme.textSecondary
         }
         ReadableText {
+            objectName: "siteRoamingSites"
+            width: parent.width
+            visible: text.length > 0
+            text: sheet.roamingSitesText
+            wrapMode: Text.Wrap
+            font.family: Theme.sans
+            font.pixelSize: Theme.fontSize(14)
+            color: Theme.textSecondary
+        }
+        ReadableText {
             objectName: "siteRoamingUnavailable"
             width: parent.width
-            visible: !roamingToggle.enabled
-            text: sheet.roamingBlockedReason
+            visible: text.length > 0
+            text: sheet.roamingUnavailableText
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)
@@ -628,13 +784,18 @@ ModalSheet {
             required property var modelData
             readonly property bool isSiteRow: true
             readonly property string siteUid: modelData
+            readonly property Item switchRefusalLine: rowRefusal
             readonly property int row: (sheet.revision, savedSystems.rowForUid(modelData))
             width: parent.width
             spacing: 6
             property var site: (sheet.revision, savedSystems.getByUid(modelData))
             readonly property real distance: sheet.distanceOf(modelData)
             readonly property string distanceText: Util.fmtDistanceKm(distance, prefs.metricUnits)
-            readonly property string name: site.siteName || site.name || ""
+            // With its receiver where the card holds its name twice.
+            readonly property string name: (sheet.revision, savedSystems.siteLabel(modelData))
+            readonly property string receiverText: (sheet.revision, savedSystems.receiverLabel(modelData))
+            // RTL-SDR, RTL-TCP and Airspy sites switch receivers here; others in their editor.
+            readonly property bool receiverEditable: ["usb", "rtltcp", "airspy"].indexOf(site.sourceType) >= 0
             readonly property string title: name + (distanceText.length > 0 ? " · " + distanceText : "")
             // While GPS roaming moves the distances, a screen reader hears the
             // site alone: a focused row is not read out again on every fix.
@@ -683,6 +844,27 @@ ModalSheet {
                 wrapMode: Text.Wrap
                 font.family: Theme.sans
                 font.pixelSize: Theme.fontSize(14)
+                color: Theme.textSecondary
+            }
+            // The receiver it is saved on: switched here for a radio the
+            // quick switch knows, read-only for any other source.
+            OutlineButton {
+                objectName: "siteReceiver" + siteRow.row
+                width: parent.width
+                visible: siteRow.receiverEditable
+                text: Util.fill(qsTr("Receiver · %1"), [siteRow.receiverText])
+                accessibleName: Util.fill(qsTr("Receiver for %1: %2"), [siteRow.name, siteRow.receiverText])
+                onClicked: sheet.openReceiver(siteRow.siteUid)
+            }
+            ReadableText {
+                objectName: "siteSource" + siteRow.row
+                width: parent.width
+                visible: !siteRow.receiverEditable
+                text: Util.fill(qsTr("Source · %1"), [siteRow.receiverText.length > 0 ? siteRow.receiverText : siteRow.site.sourceType === "soapy" ? qsTr("SoapySDR") : qsTr("Other")])
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: Theme.mono
+                font.pixelSize: Theme.fontSize(12)
                 color: Theme.textSecondary
             }
             // A screen reader hears which site each row's actions are for
@@ -752,7 +934,29 @@ ModalSheet {
                 accessibleName: qsTr("Stop and switch to %1").arg(siteRow.name)
                 visible: sheet.sessionState === 2
                 enabled: !siteRow.site.avoidSite
-                onClicked: sheet.stopAndSwitch(siteRow.row)
+                onClicked: sheet.stopAndSwitch(siteRow.row, false)
+            }
+            ReadableText {
+                id: rowRefusal
+                objectName: "siteSwitchRefusal" + siteRow.row
+                width: parent.width
+                visible: !sheet.switchRefusedNearest && sheet.switchRefusal.length > 0 && sheet.switchRefusedUid === siteRow.siteUid
+                text: visible ? sheet.switchRefusal : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(14)
+                color: Theme.alert
+                Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
+            }
+            OutlineButton {
+                objectName: "siteRemove" + siteRow.row
+                width: parent.width
+                text: qsTr("Remove site…")
+                accessibleName: qsTr("Remove %1…").arg(siteRow.name)
+                textColor: Theme.magenta
+                visible: sheet.removalAllowed
+                onClicked: sheet.askRemove(siteRow.siteUid)
             }
         }
     }
@@ -774,5 +978,66 @@ ModalSheet {
             sheet.userAction();
             sheet.visible = false;
         }
+    }
+
+    function openReceiver(uid) {
+        userAction();
+        receiverSheet.openForSite(uid, null);
+    }
+    // A site's own receiver, over this sheet.
+    ReceiverSheet {
+        id: receiverSheet
+        objectName: "siteReceiverSheet"
+        parent: sheet
+    }
+    // Remove site… : named with its receiver where the card holds its name
+    // twice, resolved by uid, and only while nothing runs or starts.
+    ConfirmDialog {
+        id: removeConfirm
+        objectName: "siteRemoveConfirm"
+        parent: sheet
+        destructive: true
+        closeOnConfirm: false
+        property string siteUid: ""
+        property bool grouped: false
+        property string label: ""
+        property string groupTitle: ""
+        function openFor(uid) {
+            var row = savedSystems.rowForUid(uid);
+            siteUid = uid;
+            grouped = savedSystems.siblingRows(row).length > 1;
+            label = savedSystems.siteLabel(uid);
+            groupTitle = savedSystems.siteGroupTitle(row);
+            error = "";
+            title = grouped ? Util.fill(qsTr("Remove site %1 of %2?"), [label, groupTitle]) : qsTr("Remove %1?").arg(label);
+            message = grouped
+                ? qsTr("This deletes the saved site and its settings. Other sites remain. Imported files stay in the library.")
+                : qsTr("This deletes the saved system and its settings. Imported files stay in the library.");
+            confirmText = grouped ? qsTr("Remove site") : qsTr("Remove system");
+            open();
+        }
+        onConfirmed: {
+            var row = savedSystems.rowForUid(siteUid);
+            if (row < 0) {
+                visible = false;
+                sheet.refresh();
+                return;
+            }
+            if (!sheet.removalAllowed) {
+                error = qsTr("Stop listening first, then remove the site.");
+                return;
+            }
+            var cardUids = sheet.rows.map(function (at) { return savedSystems.get(at).uid || ""; });
+            if (!savedSystems.remove(row)) {
+                error = grouped ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [label, groupTitle])
+                    : qsTr("Could not remove %1. It is still saved. Try again.").arg(label);
+                return;
+            }
+            var removed = siteUid;
+            siteUid = "";
+            visible = false;
+            sheet.reanchor(removed, cardUids);
+        }
+        onCancelled: siteUid = ""
     }
 }

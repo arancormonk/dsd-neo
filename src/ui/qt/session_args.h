@@ -205,6 +205,9 @@ enum class SessionArgsError {
     Endpoint,
     /* Issue #924 (A-B4): an Airspy serial that is neither empty nor 16 hexadecimal digits, which no Airspy matches. */
     AirspySerial,
+    /* A saved Airspy's settings the engine's Airspy configuration refuses outright (app_receiver_airspy_error()), such as
+       a sample rate above 10000000: the start would fail after a running session stopped for it. */
+    AirspySettings,
     /* Issue #924: the app receiver stored in Settings fails its rules (AppReceiver::damaged): a radio start it would
        replace refuses rather than run on any receiver. */
     ReceiverDamaged,
@@ -432,10 +435,10 @@ bool session_args_app_receiver_overridden(const QVariantMap& map);
 /**
  * @brief Why @p map cannot start, by the checks a start makes before any USB request (issue #924), or None: on the map
  * with the app receiver applied, a damaged receiver (ReceiverDamaged); on a replaced start, the decode flag, the
- * system's and the app's extra options (ReceiverArgs*, ReceiverOption*); the source (Source), endpoint (Endpoint) and
- * serials (RtlSerial, AirspySerial); the frequency, AM and TETRA on the radio it runs on; an Airspy's tuning range for
- * the frequency and every enabled range of a Signal search ("searchRanges", AirspyFrequency, its sentence in
- * @p message). session_args_build() makes every one of them too.
+ * system's and the app's extra options (ReceiverArgs*, ReceiverOption*); the source (Source), endpoint (Endpoint),
+ * serials (RtlSerial, AirspySerial) and Airspy settings (AirspySettings); the frequency, AM and TETRA on the radio it
+ * runs on; an Airspy's tuning range for the frequency and every enabled range of a Signal search ("searchRanges",
+ * AirspyFrequency, its sentence in @p message). session_args_build() makes every one of them too.
  */
 SessionArgsError session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs,
                                               QString* message = nullptr);
@@ -448,6 +451,18 @@ SessionArgsError session_args_preflight_error(const QVariantMap& map, const Sess
  * or a refusal's own sentence where the build gives one (AirspyFrequency).
  */
 QString session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& prefs);
+/**
+ * @brief Why the options typed for saved system @p system would choose another input than the receiver @p kind
+ * ("usb", "rtltcp" or "airspy") a quick receiver edit writes (SavedSystemsModel::updateReceiver()), or an empty map:
+ * {field, message}. As an As saved start reads them (typed_input_chosen()): an -i or --iq-replay, or an input that
+ * opens no receiver (-r, -fU, -fB, -fP), in its decode flag (field "decodeFlag"), its extra options ("extraArgs") or
+ * the app's extra options of @p prefs ("appExtraArgs"), the first field that holds one named; for an Airspy also an
+ * --airspy-serial, which would replace the serial chosen. An -i a field ends on counts as that field's though it has
+ * no value there: what the start writes after the field would become its value. Options split across the two extra
+ * fields, which the start writes one after the other, count as the extra options'. Any other option is left alone.
+ */
+QVariantMap session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind,
+                                                  const SessionArgPrefs& prefs);
 /** @brief AirspyFrequency when an enabled range of the Signal search ranges @p ranges reaches outside the 24 to 1700
  *         MHz an Airspy tunes (its sentence, naming the range, in @p message), else None. */
 SessionArgsError session_args_airspy_ranges_error(const QVariantList& ranges, QString* message = nullptr);
@@ -577,6 +592,9 @@ class SessionArgsBuilder : public QObject {
      * checks each row it builds through it.
      */
     Q_INVOKABLE QString savedRowError(const QVariantMap& system, const QString& keySourceUid = QString()) const;
+    /** @brief session_args_receiver_option_conflict() with the live prefs: what SavedSystemsModel::updateReceiver()
+     *         holds a row to before it switches the row to receiver @p kind. */
+    QVariantMap receiverOptionConflict(const QVariantMap& system, const QString& kind) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */

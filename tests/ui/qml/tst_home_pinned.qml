@@ -734,7 +734,8 @@ Item {
             var sites = addGroup("rtltcp");
             showHome();
             var menu = openMenu(cardMore("Solo"), "savedSystemManageSheet");
-            compare(keys(menu), "edit,pin,remove");
+            // A card of one site on an RTL-TCP server also switches its receiver.
+            compare(keys(menu), "edit,receiver,pin,remove");
             tapPin(menu, "pinSavedSystemButton", "Pin to Listen", "Pin Solo to Listen");
             comparePinned("system:" + solo);
             verify(findChild(app, "pinnedStrip").shown, "the strip shows the pin");
@@ -769,9 +770,9 @@ Item {
             verify(!listenPins.isPinned("scan", other));
         }
 
-        // One system saved for USB and for rtl_tcp is two cards of two sites each, and a pin through one card's
-        // menu pins only that card.
-        function test_receivers_are_separate_cards() {
+        // One system saved for USB and for rtl_tcp is one card of four sites (D1a): the card names how many
+        // receivers its sites use, and a pin through its menu pins the system through every site, either receiver's.
+        function test_receivers_are_one_card() {
             var usb = addGroup("usb");
             var tcp = addGroup("rtltcp");
             var home = showHome();
@@ -788,16 +789,19 @@ Item {
                     siteButtons.push(entry.text);
                 return false;
             });
-            compare(siteButtons, ["2 sites", "2 sites"], "a card per receiver, each with its own sites");
-            verify(cardOf(usb[0]) !== null && cardOf(tcp[0]) !== null, "both receivers' cards");
-            var menu = openMenu(cardOf(tcp[0]), "savedSystemManageSheet");
+            compare(siteButtons, ["4 sites"], "one card for the system, with every receiver's sites");
+            verify(cardOf(usb[0]) !== null, "the card stands on its lead");
+            verify(cardOf(tcp[0]) === null, "no second card for the other receiver");
+            var count = visualChild(home, function (entry) {
+                return entry.objectName === "savedSystemReceiverCount" && entry.visible && entry.opacity === 1;
+            });
+            verify(count !== null);
+            compare(count.text, "Sites use 2 receivers");
+            var menu = openMenu(cardOf(usb[0]), "savedSystemManageSheet");
             tapPin(menu, "pinSavedSystemButton", "Pin to Listen", "Pin County to Listen");
-            comparePinned("system:" + tcp[0]);
-            verify(listenPins.isPinned("system", tcp[1]), "the rtl_tcp card is pinned through either site");
-            verify(!listenPins.isPinned("system", usb[0]) && !listenPins.isPinned("system", usb[1]),
-                "the USB card is not");
-            menu = openMenu(cardOf(usb[0]), "savedSystemManageSheet");
-            compare(findChild(menu, "pinSavedSystemButton").text, "Pin to Listen", "the USB card offers its own pin");
+            comparePinned("system:" + usb[0]);
+            for (var uid of usb.concat(tcp))
+                verify(listenPins.isPinned("system", uid), "the card is pinned through each of its sites");
         }
 
         // Review focus 2: a pinned site edited out of its group is its own card, whose menu unpins it.
@@ -813,7 +817,7 @@ Item {
             });
             verify(more !== null, "the standalone card's More");
             var menu = openMenu(more, "savedSystemManageSheet");
-            compare(keys(menu), "edit,pin,remove");
+            compare(keys(menu), "edit,receiver,pin,remove");
             tapPin(menu, "pinSavedSystemButton", "Unpin from Listen", "Unpin County from Listen");
             comparePinned("", "the site's pin is gone");
         }

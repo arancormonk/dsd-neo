@@ -227,7 +227,8 @@ Item {
         }
 
         // D4: each section starts with its creation action (Systems with its hint under it), right under the status
-        // cards and in view however long the lists are; Explore with Signal search, then the Explore card.
+        // cards and the Receiver row every tab shares, in view however long the lists are; Explore with Signal
+        // search, then the Explore card.
         function test_sections_start_with_their_action() {
             addSystems(20);
             addLists(20);
@@ -240,7 +241,9 @@ Item {
                 var first = item(firsts[id]);
                 var next = item(seconds[id]);
                 compare(rectIn(first, wrapper).y, 0, firsts[id] + " starts the " + id + " section");
-                compare(wrapper.y, 0, "with no status card the section starts the body");
+                var receiver = item("listenReceiverPanel");
+                compare(receiver.y, 0, "with no status card the Receiver row starts the body");
+                compare(wrapper.y, receiver.height + Ui.Theme.gap, "with no status card the section follows it");
                 verify(inView(first), firsts[id] + " in view at the top");
                 verify(rectIn(first, wrapper).y + first.height <= rectIn(next, wrapper).y, seconds[id] + " follows it");
                 if (id !== "explore") {
@@ -469,7 +472,8 @@ Item {
             choose("explore");
         }
 
-        // §6: Tab runs pill, pins, More, the current tab, then the body; Backtab from the body returns to the tab.
+        // §6: Tab runs pill, pins, More, the current tab, then the body: the Receiver row every tab starts with, then
+        // the section; Backtab from the body returns to the tab.
         function test_keyboard_order_data() {
             return [{tag: "brokered with pins", brokered: true, pins: true, start: "systems"},
                 {tag: "desktop with pins", brokered: false, pins: true, start: "systems"},
@@ -505,12 +509,15 @@ Item {
                 order = order.concat(pins, [item("pinnedStripMore")]);
             }
             order.push(tab(data.start));
+            order.push(item("listenReceiverRow"));
             order.push(item(data.start === "explore" ? "homeSignalSearch" : "addSystemButton"));
             root.forceActiveFocus();
             for (var i = 0; i < order.length; ++i) {
                 keyClick(Qt.Key_Tab);
                 verify(order[i].activeFocus, "Tab " + (i + 1) + " reaches " + (order[i].objectName || order[i].text) + ", not " + focused());
             }
+            keyClick(Qt.Key_Backtab);
+            verify(item("listenReceiverRow").activeFocus, "Backtab goes back up the body");
             keyClick(Qt.Key_Backtab);
             verify(tab(data.start).activeFocus, "Backtab from the body lands on the current tab");
         }
@@ -723,7 +730,9 @@ Item {
             verify(home.tabsFixed);
             verify(tab("scanLists").activeFocus, "kept moving back");
             keyClick(Qt.Key_Tab);
-            verify(item("addScanListButton").activeFocus, "Tab goes on into the body");
+            verify(item("listenReceiverRow").activeFocus, "Tab goes on into the body");
+            keyClick(Qt.Key_Tab);
+            verify(item("addScanListButton").activeFocus, "and on to the section");
         }
 
         // With no height (not laid out yet, or hidden at zero size) the last placement stands, either way.
@@ -774,12 +783,14 @@ Item {
                 return a.x - b.x;
             });
             verify(pins.length >= 1);
-            order = order.concat(pins, [item("pinnedStripMore"), tab("systems"), item("addSystemButton")]);
+            order = order.concat(pins, [item("pinnedStripMore"), tab("systems"), item("listenReceiverRow"), item("addSystemButton")]);
             root.forceActiveFocus();
             for (var i = 0; i < order.length; ++i) {
                 keyClick(Qt.Key_Tab);
                 verify(order[i].activeFocus, "Tab " + (i + 1) + " reaches " + (order[i].objectName || order[i].text) + ", not " + focused());
             }
+            keyClick(Qt.Key_Backtab);
+            verify(item("listenReceiverRow").activeFocus, "Backtab goes back up the body");
             keyClick(Qt.Key_Backtab);
             verify(tab("systems").activeFocus, "Backtab from the body lands on the current tab");
             settle();

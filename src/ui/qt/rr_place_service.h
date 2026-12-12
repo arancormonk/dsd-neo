@@ -170,6 +170,7 @@ class RrPlaceService : public QObject {
         bool positioned = false;
         double lat = 0;
         double lon = 0;
+        QVariantList freqsHz; /* rr_site_freqs_hz(): every frequency it lists, copied before the reply is freed */
     };
 
     /** @brief Which RadioReference site a row was when the update began. */

@@ -138,6 +138,7 @@ RrPlaceService::convertResult(Fetch kind, void* result, Reply* reply) {
                 record.positioned = site.has_position != 0 && site_position_valid(site.lat, site.lon);
                 record.lat = record.positioned ? site.lat : 0;
                 record.lon = record.positioned ? site.lon : 0;
+                record.freqsHz = rr_site_freqs_hz(site);
                 reply->sites.append(record);
             }
             dsd_rr_site_list_free(list);
@@ -581,6 +582,9 @@ RrPlaceService::refreshSystemRows(int sid, const QList<SiteRecord>& sites) {
         refresh.fields.insert(QStringLiteral("siteLon"), site->lon);
         /* Ids only: refreshSites() keeps the names the row already has for them (SavedSystemsModel::fillPlaceNames()). */
         refresh.fields.insert(kPlace, rr_site_place({site->countyId}, m_update.stateIds));
+        /* What it lists now replaces what the row kept, an empty list included: a frequency it no longer lists no
+         * longer keeps the site on a retune. */
+        refresh.fields.insert(QStringLiteral("rrSiteFreqsHz"), site->freqsHz);
         refreshes.append(refresh);
     }
     /* Each still the site it was read for, so all of them are applied, or none when the save fails. */

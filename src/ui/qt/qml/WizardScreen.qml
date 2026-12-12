@@ -71,6 +71,9 @@ Item {
     property int step: 0
     // -1 appends a new system; >= 0 edits in place.
     property int editRow: -1
+    // B3: the site an edit is of, named as its card's sites are, for a row
+    // in a group of two sites or more; empty for any other edit.
+    property string editSiteLabel: ""
     // The edited system's name as the edit opened: a save sends the name only
     // when the field no longer says this, so an update that renamed the system
     // meanwhile (a generated name following its site) is not undone.
@@ -391,6 +394,7 @@ Item {
         resetImport();
         decryptionProfileUid = "";
         editRow = -1;
+        editSiteLabel = "";
         step = 0;
         sourceType = preferNetwork ? "rtltcp" : "usb";
         hostField.text = defaultHostFor(sourceType);
@@ -466,6 +470,7 @@ Item {
         retainedKeySourceUid = "";
         decryptionProfileUid = "";
         editRow = -1;
+        editSiteLabel = "";
         step = 1;
         sourceType = sys && sys.sourceType === "airspy" ? "airspy" : (sys && sys.sourceType === "rtltcp") ? "rtltcp" : "usb";
         hostField.text = sys && sys.host ? sys.host : defaultHostFor(sourceType);
@@ -537,6 +542,7 @@ Item {
         retainedKeySourceUid = sys.uid || "";
         decryptionProfileUid = sys.decryptionProfileUid || "";
         editRow = row;
+        editSiteLabel = savedSystems.siblingRows(row).length >= 2 ? savedSystems.siteLabel(sys.uid || "") : "";
         step = 0;
         sourceType = sys.sourceType;
         hostField.text = sys.host;
@@ -778,36 +784,47 @@ Item {
     }
 
     // Whether @a sys still tunes what the import answered (@a imported): only
-    // then do the import's site, position and place describe it. It checks
-    // exactly the fields SavedSystemsModel::update() treats as ending an
-    // import's provenance. A field the import answers is compared with the
-    // import; one it does not (keys, bandplan, source) with the system being
-    // edited, which is what update() compares with.
+    // then do the import's site, position and place describe it. One rule
+    // with SavedSystemsModel::update() (tuningChangeEndsSite()): the
+    // frequency as the Hz it tunes, and another frequency the imported site
+    // lists (its rrSiteFreqsHz, never the edited row's) keeps it. A field the
+    // import answers is compared with the import; one it does not (keys,
+    // bandplan, source) with the system being edited, which is what update()
+    // compares with, and an unanswered channel or talkgroup file is none.
     function keepsImportedTuning(sys, imported) {
         var stored = editRow >= 0 ? savedSystems.get(editRow) : null;
+        var previous = {rrSiteFreqsHz: imported.rrSiteFreqsHz || []};
+        var draft = {};
         for (var field of savedSystems.tuningProvenanceFields()) {
             var base = imported[field];
             if (base === undefined && (field === "chanCsvPath" || field === "groupCsvPath"))
                 base = "";
             if (base === undefined && stored)
                 base = stored[field];
-            if (base !== undefined && (sys[field] || "") !== (base || ""))
-                return false;
+            if (base === undefined)
+                continue;
+            previous[field] = base || "";
+            draft[field] = sys[field] || "";
         }
-        return true;
+        return !savedSystems.tuningChangeEndsSite(previous, draft);
+    }
+    // What update() and addAll() are told of an import's provenance (A1):
+    // "accepted" when the shared rule keeps the imported site, "rejected"
+    // when it ends it; "none" with no import.
+    function importIntent(sys, imported) {
+        return !imported ? "none" : keepsImportedTuning(sys, imported) ? "accepted" : "rejected";
     }
 
     // A per-site batch: every site receives the source/tuner answers, its
     // protocol and CSVs stay site-specific, and one save adds every site or
-    // none of them. An edited site keeps none of its import's RadioReference
-    // details (the keys SavedSystemsModel clears for an edit).
+    // none of them. A site whose edit ends its imported site is saved with
+    // none of its RadioReference details but its place (addAll()'s
+    // "rejected"); no avoid ever comes from the draft.
     function commitSites(sys) {
         var sites = importedSites.map(function (imported, i) {
             var site = i === 0 ? Object.assign({}, imported, sys) : Object.assign({}, sys, imported);
-            if (!keepsImportedTuning(site, imported)) {
-                for (var key of ["rrSid", "rrSiteId", "avoidSite", "siteName", "siteLat", "siteLon", "hasSitePos", "place"])
-                    delete site[key];
-            }
+            delete site.avoidSite;
+            site.importIntent = importIntent(site, imported);
             return site;
         });
         var keySource = encryptionEditor.keepingKey ? retainedKeySourceUid : "";
@@ -867,19 +884,23 @@ Item {
             commitSites(sys);
             return;
         }
-        if (importedSite && keepsImportedTuning(sys, importedSite)) {
-            var copied = importedSite.rrSiteId > 0 ? ["rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos"] : [];
-            // A conventional multi-repeater import has a place and no site. A
-            // RadioReference import always answers one, empty when it sent no
-            // county or state: saved as such, it clears the old site's place.
-            if (importedSite.place !== undefined)
-                copied.push("place");
-            for (var key of copied)
-                sys[key] = importedSite[key];
+        // The import's provenance, as one unit (importProvenanceFields()): all
+        // of it when the rule keeps the imported site, none but its place when
+        // it ends it. A conventional multi-repeater import has a place and no
+        // site. A RadioReference import always answers one, empty when it sent
+        // no county or state: saved as such, it clears the old site's place.
+        var intent = importIntent(sys, importedSite);
+        if (intent !== "none") {
+            for (var key of savedSystems.importProvenanceFields()) {
+                var siteField = key !== "place";
+                if (importedSite[key] !== undefined && (!siteField || (intent === "accepted" && importedSite.rrSiteId > 0)))
+                    sys[key] = importedSite[key];
+            }
         }
         if (editRow >= 0) {
             if (sys.name === editOpenedName.trim())
                 delete sys.name;
+            sys.importIntent = intent;
             if (!savedSystems.update(editRow, sys)) {
                 showSaveProblem(qsTr("Could not save the system."));
                 return;
@@ -962,6 +983,7 @@ Item {
         });
         if (importedSites.length > 0) {
             editRow = -1;
+            editSiteLabel = "";
             result = importedSites[0];
         }
         importedSite = result;
@@ -1087,13 +1109,19 @@ Item {
             x: back.width + 14
             y: lineCount > 1 ? 0 : (header.height - height) / 2
             width: progress.x - 12 - x
-            text: wizard.editRow >= 0 ? qsTr("Edit system") : qsTr("Add system")
+            text: wizard.editRow < 0 ? qsTr("Add system")
+                : wizard.editSiteLabel.length > 0 ? qsTr("Edit site %1").arg(wizard.editSiteLabel) : qsTr("Edit system")
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(22)
             font.weight: Font.Bold
             font.letterSpacing: -0.22
             color: Theme.textPrimary
             wrapMode: Text.Wrap
+            // A site's name and receiver can be long: two lines at most, so
+            // the form keeps its room. The whole title is still its accessible
+            // name, and the form's first line shows the site in full.
+            maximumLineCount: 2
+            elide: Text.ElideRight
         }
 
         Row {
@@ -1129,6 +1157,7 @@ Item {
 
     PlexFlickable {
         id: wizardScroll
+        objectName: "wizardScroll"
         onHeightChanged: Qt.callLater(wizard.revealFocus)
         anchors.top: stepLabel.bottom
         anchors.left: parent.left
@@ -1145,6 +1174,20 @@ Item {
             x: (parent.width - width) / 2
             width: Math.min(Theme.formWidth, parent.width - 2 * Theme.screenPadding)
             spacing: Theme.gap
+
+            // The site the title had to cut short, in full.
+            ReadableText {
+                objectName: "wizardSiteLabel"
+                width: parent.width
+                visible: title.truncated && wizard.editSiteLabel.length > 0
+                text: visible ? wizard.editSiteLabel : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                font.family: Theme.sans
+                font.pixelSize: Theme.fontSize(15)
+                font.weight: Font.DemiBold
+                color: Theme.textPrimary
+            }
 
             // ---- Step 1: source ----
             Column {

@@ -3,6 +3,7 @@
 
 import QtQuick
 import QtTest
+import "../../../src/ui/qt/qml" as Ui
 import "../../../src/ui/qt/qml/Util.js" as Util
 
 // Issue #924: Main's start path on the app receiver. A start runs on the
@@ -135,6 +136,9 @@ Item {
             // The Receiver sheet reads the real AppPrefs: closed before prefs goes back to the fixture's map.
             for (var name of ["idleSettingsScreen", "sessionSettingsScreen"])
                 findChild(findChild(app, name), "appReceiverSheet").visible = false;
+            findChild(app, "listenReceiverChoices").visible = false;
+            findChild(app, "listenReceiverSheet").visible = false;
+            Ui.Theme.resetFontScale();
             app.currentTab = 0;
             app.wizardOpen = false;
             findChild(app, "siteChooserSheet").visible = false;
@@ -967,17 +971,21 @@ Item {
 
         // ---- Identity stays on the stored rows (D6) ----
 
-        // One system saved on two receivers stays two cards while an app
-        // receiver runs both; a pinned site starts that site, on the receiver.
+        // One system saved on two receivers is one card (its system), and
+        // an app receiver running every site changes nothing of it: the
+        // receivers the sites were saved on stay theirs, two of them; a
+        // pinned site starts that site, on the app receiver.
         function test_identity_stays_on_the_stored_rows() {
-            addSaved({name: "Metro", rrSid: 9, rrSiteId: 90});
+            var usb = addSaved({name: "Metro", rrSid: 9, rrSiteId: 90});
             var tcp = addSaved({name: "Metro", sourceType: "rtltcp", host: "10.0.0.5", port: 1234, rrSid: 9, rrSiteId: 90});
             var other = addSaved({name: "Metro", sourceType: "rtltcp", host: "10.0.0.5", port: 1234, rrSid: 9, rrSiteId: 91});
-            tryCompare(savedSystemCards, "totalCount", 2);
+            tryCompare(savedSystemCards, "totalCount", 1);
             verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
             wait(0);
-            compare(savedSystemCards.totalCount, 2, "still two cards: the receivers they were saved on");
-            compare(savedSystems.siblingRows(tcp).length, 2, "the RTL-TCP sites stay one group");
+            compare(savedSystemCards.totalCount, 1, "still one card: the system");
+            compare(savedSystems.siblingRows(tcp).length, 3, "every receiver's sites in one group");
+            verify(savedSystems.receiverIdentity(usb) !== savedSystems.receiverIdentity(tcp), "each keeps its saved receiver");
+            compare(savedSystems.receiverIdentity(tcp), savedSystems.receiverIdentity(other));
             var uid = savedSystems.get(other).uid;
             listenPins.pin("site", uid);
             try {
@@ -987,6 +995,268 @@ Item {
                 compare(receiverOf(testContext.lastStartArgs()).kind, "airspy", "on the app receiver");
             } finally {
                 listenPins.unpin("site", uid);
+            }
+        }
+
+        // ---- D7/A11: the app receiver from Listen ----
+
+        function receiverRow() {
+            var row = findChild(app, "listenReceiverRow");
+            verify(row !== null);
+            return row;
+        }
+        // Taps the Receiver row; the choices it opens.
+        function openChoices() {
+            receiverRow().activate();
+            var choices = findChild(app, "listenReceiverChoices");
+            verify(choices.visible, "the choices open");
+            return choices;
+        }
+        function choose(choices, index) {
+            var button = findChild(choices, "listenReceiverChoice" + index);
+            verify(button !== null && button.visible);
+            button.clicked();
+        }
+
+        // The row shows the receiver of the next start on every Listen tab, in Settings' words.
+        function test_listen_receiver_row_on_every_tab() {
+            var home = findChild(app, "homeScreen");
+            for (var tab of ["systems", "scanLists", "explore"]) {
+                home.showSection(tab);
+                verify(receiverRow().visible, tab);
+            }
+            home.showSection("systems");
+            compare(receiverRow().title, "Receiver · next start");
+            compare(receiverRow().subtitle, "As saved");
+            verify(prefs.setAppReceiver({kind: "usb", rtlSerial: ""}));
+            compare(receiverRow().subtitle, "RTL-SDR · any available dongle");
+            compare(receiverRow().subtitleColor, Ui.Theme.textSecondary);
+        }
+
+        // A kind whose stored fields make a complete choice is stored at once, its fields and the shared bias tee as
+        // they were; the choice in force is checked, and while either overlay is open nothing auto-starts.
+        function test_listen_receiver_stores_a_complete_kind() {
+            prefs.biasTee = true;
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: airspyA}}));
+            verify(prefs.setAppReceiver({kind: ""}));
+            var choices = openChoices();
+            verify(uiController.autoStartBlocked, "no auto-start while the choices are open");
+            compare(choices.accessibleName, "Receiver · next start");
+            compare(choices.choices, ["As saved", "RTL-SDR · any available dongle", "RTL-TCP · set up a server",
+                                      "Airspy · " + airspyA]);
+            compare(choices.currentIndex, 0, "As saved checked");
+            verify(findChild(choices, "listenReceiverChoice0").checked);
+            choose(choices, 3);
+            verify(!choices.visible);
+            verify(!findChild(app, "listenReceiverSheet").visible, "complete: no sheet");
+            compare(prefs.appReceiver.kind, "airspy");
+            compare(prefs.appReceiver.airspy.serial, airspyA, "its stored settings");
+            verify(prefs.biasTee, "the shared bias tee as it was");
+            compare(receiverRow().subtitle, "Airspy · " + airspyA);
+            choices = openChoices();
+            compare(choices.currentIndex, 3);
+            choose(choices, 1);
+            compare(prefs.appReceiver.kind, "usb");
+            choices = openChoices();
+            choose(choices, 0);
+            compare(prefs.appReceiver.kind, "", "back to As saved");
+            prefs.biasTee = false;
+        }
+
+        // An Airspy with nothing stored is any Airspy: complete, stored at once.
+        function test_listen_receiver_default_airspy() {
+            var choices = openChoices();
+            compare(choices.choices[3], "Airspy · any available");
+            choose(choices, 3);
+            compare(prefs.appReceiver.kind, "airspy");
+            verify(!findChild(app, "listenReceiverSheet").visible);
+        }
+
+        // RTL-TCP with no server yet opens the Receiver sheet on it, nothing stored; its Cancel leaves nothing to
+        // discard (the kind is part of its baseline) and the focus goes back to the row.
+        function test_listen_receiver_incomplete_kind_opens_the_sheet() {
+            receiverRow().forceActiveFocus();
+            var choices = openChoices();
+            verify(uiController.autoStartBlocked);
+            choose(choices, 2);
+            var sheet = findChild(app, "listenReceiverSheet");
+            verify(sheet.visible, "the sheet opens on the kind");
+            verify(uiController.autoStartBlocked, "and nothing auto-starts while it is open");
+            compare(sheet.kind, "rtltcp");
+            verify(!sheet.siteMode);
+            compare(prefs.appReceiver.kind, "", "nothing stored");
+            sheet.requestClose();
+            verify(!sheet.visible, "Cancel asks nothing: the kind was where it opened");
+            compare(prefs.appReceiver.kind, "");
+            tryVerify(function () { return receiverRow().activeFocus; }, 1000, "the focus is back on the row");
+
+            choices = openChoices();
+            choose(choices, 2);
+            findChild(sheet, "appReceiverHost").text = "192.0.2.10";
+            findChild(sheet, "appReceiverSave").clicked();
+            verify(!sheet.visible);
+            compare(prefs.appReceiver.kind, "rtltcp");
+            compare(receiverRow().subtitle, "RTL-TCP · 192.0.2.10:1234");
+            choices = openChoices();
+            compare(choices.choices[2], "RTL-TCP · 192.0.2.10:1234");
+            choices.visible = false;
+        }
+
+        // A damaged stored choice has no kind checked; any kind opens the sheet that repairs it.
+        function test_listen_receiver_damaged_choice() {
+            testContext.storeAppReceiverField("kind", "soapy");
+            compare(prefs.appReceiver.damaged, true);
+            var home = findChild(app, "homeScreen");
+            home.showSection("explore");
+            home.showSection("systems");
+            var choices = openChoices();
+            compare(choices.currentIndex, -1, "nothing checked");
+            verify(!findChild(choices, "listenReceiverChoice1").checkable);
+            choose(choices, 1);
+            var sheet = findChild(app, "listenReceiverSheet");
+            verify(sheet.visible);
+            compare(sheet.kind, "usb");
+            verify(findChild(sheet, "appReceiverDamagedNote").visible);
+            findChild(sheet, "appReceiverSave").clicked();
+            verify(!sheet.visible);
+            compare(prefs.appReceiver.damaged, false);
+            compare(prefs.appReceiver.kind, "usb");
+        }
+
+        // A write the settings file cannot take keeps the old choice and says so, in the sheet's words.
+        function test_listen_receiver_failed_write() {
+            var file = testContext.settingsFile();
+            verify(testContext.blockPath(file, true), "could not block the settings");
+            try {
+                choose(openChoices(), 1);
+                compare(prefs.appReceiver.kind, "", "the old choice");
+                var line = findChild(app, "listenReceiverError");
+                verify(line.visible);
+                compare(line.text, "Could not save the receiver. Check the fields and try again.");
+            } finally {
+                verify(testContext.blockPath(file, false), "could not unblock the settings");
+            }
+            choose(openChoices(), 1);
+            compare(prefs.appReceiver.kind, "usb");
+            verify(!findChild(app, "listenReceiverError").visible, "a saved choice clears the line");
+        }
+
+        // Cancel and an outside tap change nothing.
+        function test_listen_receiver_cancel() {
+            var choices = openChoices();
+            choices.requestDismiss();
+            verify(!choices.visible);
+            compare(prefs.appReceiver.kind, "");
+            verify(!findChild(app, "listenReceiverSheet").visible);
+        }
+
+        // Design 5 kept: a choice made here drops a start waiting on USB access that it moves to another receiver.
+        function test_listen_receiver_drops_a_usb_wait() {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            app.startSystem(addSaved({}));
+            verify(app.awaitingUsbAccess, "the start waits");
+            app.currentTab = 0;
+            choose(openChoices(), 3);
+            compare(prefs.appReceiver.kind, "airspy");
+            verify(!app.awaitingUsbAccess, "the wait is dropped");
+            compare(app.pendingStart, null);
+        }
+
+        // Every overlay Listen owns, and the site chooser it opens with what that owns: opened while a start waits
+        // on USB access, each closes, its target dropped, when the granted start hides Listen. None comes back after
+        // the session over rows that changed meanwhile (a Remove that names one copy of a site and deletes another, an
+        // Edit of a site the card no longer plays, receiver choices the store no longer holds).
+        function test_listen_overlays_close_with_listen_data() {
+            return [
+                {tag: "Add a system", name: "addSystemMenu"},
+                {tag: "a card's More", name: "savedSystemManageSheet", draft: "systemUid"},
+                {tag: "a scan list's More", name: "scanListManageSheet"},
+                {tag: "Explore's More", name: "exploreManageSheet"},
+                {tag: "Signal search's More", name: "signalSearchManageSheet"},
+                {tag: "the receiver choices", name: "listenReceiverChoices"},
+                {tag: "a site's Receiver sheet", name: "listenReceiverSheet", draft: "siteUid"},
+                {tag: "Sort", name: "systemsSortSheet"},
+                {tag: "Pinned", name: "pinnedSheet"},
+                {tag: "Scan with other lists", name: "scanTogetherSheet"},
+                {tag: "Remove a scan list", name: "removeScanListConfirm"},
+                {tag: "a scan list removal failure", name: "scanListRemovalError"},
+                {tag: "Remove a site", name: "removeSystemConfirm", draft: "systemUid"},
+                {tag: "a site removal failure", name: "systemRemovalError"},
+                {tag: "a recent call", name: "homeRecentDetailSheet"},
+                {tag: "the site chooser", name: "siteChooserSheet", chooser: true},
+                {tag: "the chooser's Remove", name: "siteRemoveConfirm", chooser: true, draft: "siteUid"},
+                {tag: "the chooser's Receiver sheet", name: "siteReceiverSheet", chooser: true, draft: "siteUid"}
+            ];
+        }
+        function test_listen_overlays_close_with_listen(data) {
+            useHost(true);
+            testContext.setDongleStatus(false, 3, "No RTL-SDR attached");
+            var row = addSaved({name: "Metro — North", siteName: "North", rrSid: 9, rrSiteId: 90});
+            addSaved({name: "Metro — South", siteName: "South", rrSid: 9, rrSiteId: 91});
+            var uid = savedSystems.get(row).uid;
+            app.startSystem(row);
+            verify(app.awaitingUsbAccess, "the start waits");
+            app.currentTab = 0;
+            var home = findChild(app, "homeScreen");
+            var overlay = findChild(data.chooser ? app : home, data.name);
+            verify(overlay !== null, data.name);
+            if (data.chooser)
+                app.openSiteChooser(row);
+            if (data.name === "listenReceiverChoices")
+                openChoices();
+            else if (data.name === "systemsSortSheet")
+                overlay.open("Sort", ["Name"], function () {}, 0);
+            else if (data.name === "savedSystemManageSheet")
+                overlay.openFor(row, "Metro", false, true, uid);
+            else if (data.name === "removeSystemConfirm")
+                overlay.openFor(row);
+            else if (data.name === "listenReceiverSheet" || data.name === "siteReceiverSheet")
+                overlay.openForSite(uid, null);
+            else if (data.name === "siteRemoveConfirm")
+                overlay.openFor(uid);
+            else if (data.name === "homeRecentDetailSheet")
+                overlay.open({});
+            else if (data.name !== "siteChooserSheet")
+                overlay.open();
+            verify(overlay.visible, "it opens");
+            if (data.draft)
+                compare(overlay[data.draft], uid, "on the site");
+            testContext.setLocalDeviceRecord("usb", false, "usb");
+            testContext.setDongleStatus(true, 0, "Ready");
+            verify(decoderHost.sessionState !== 0, "the granted start runs");
+            tryVerify(function () { return !home.visible; }, 2000, "the session hides Listen");
+            decoderHost.stop();
+            tryCompare(decoderHost, "sessionState", 0);
+            tryVerify(function () { return home.visible; }, 1000, "Listen is back");
+            verify(!overlay.visible, "it did not come back with Listen");
+            if (data.draft)
+                compare(overlay[data.draft], "", "and its site is dropped");
+            verify(!findChild(app, "siteChooserSheet").visible, "nor did the site chooser");
+            compare(prefs.appReceiver.kind, "", "nothing chosen");
+        }
+
+        // A long server wraps in the row and in its choice, at the largest text, never cut.
+        function test_listen_receiver_long_endpoint_large_text() {
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "receiver-in-the-garage.home.example.org", port: 61234}));
+            app.width = 320;
+            Ui.Theme.fontScale = 2.0;
+            try {
+                waitForRendering(receiverRow());
+                var row = receiverRow();
+                compare(row.subtitle, "RTL-TCP · receiver-in-the-garage.home.example.org:61234");
+                var panel = findChild(app, "listenReceiverPanel");
+                verify(panel.height >= row.height - 0.5, "the panel holds the row");
+                verify(row.height >= Ui.Theme.minimumTouchSize);
+                var choices = openChoices();
+                var button = findChild(choices, "listenReceiverChoice2");
+                waitForRendering(button);
+                compare(button.text, "RTL-TCP · receiver-in-the-garage.home.example.org:61234");
+                verify(button.height >= button.labelHeight, "the choice is as tall as its lines");
+                choices.visible = false;
+            } finally {
+                app.width = 420;
+                Ui.Theme.resetFontScale();
             }
         }
 

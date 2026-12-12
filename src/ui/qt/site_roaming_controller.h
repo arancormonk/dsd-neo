@@ -45,6 +45,7 @@
 #include <QString>
 #include <QTimer>
 #include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <functional>
@@ -79,7 +80,8 @@ class SiteRoaming : public QObject {
     Q_PROPERTY(QString globalExtraArgsText READ globalExtraArgsText CONSTANT)
     /* What the reason's button does (performAction()). */
     Q_PROPERTY(Action action READ action NOTIFY changed)
-    /* The site group of the session roaming follows ("<rrSid>|<receiver>", site_group_key()); empty with none. */
+    /* The site group of the session roaming follows ("<rrSid>", site_group_key()); empty with none. Roaming keeps to
+     * the group's sites saved on the receiver the session started from (site_roam_peer()). */
     Q_PROPERTY(QString groupKey READ groupKey NOTIFY changed)
     /* That group's name, as its Home card names it (site_group_title() of its first row); empty with none. */
     Q_PROPERTY(QString systemName READ systemName NOTIFY changed)
@@ -290,6 +292,16 @@ class SiteRoaming : public QObject {
     Q_INVOKABLE void noteUsbDenied(qint64 roamId);
     /** @brief What SessionArgsBuilder::start() answered for roam @p roamId's start ({ok, started, superseded}). */
     Q_INVOKABLE void noteStartResult(qint64 roamId, const QVariantMap& result);
+    /**
+     * @brief The sites GPS roaming uses on the card of saved row @p row, for the site chooser's count and sentence:
+     * {count, receiver, rows, session, receiverEdited}. While a saved session of this card runs (session true), the
+     * card's roamable sites (site_roamable()) saved on the receiver that session started from; otherwise those of the
+     * card's saved receiver holding the most, the first in row order on a tie. receiver is that receiver_identity()
+     * (empty with none), rows the roamable rows on it in row order, count their number. Roaming needs two.
+     * receiverEdited: that session's own site was moved off its receiver while it ran (noteReceiverEdit()), so it
+     * cannot roam until its next start, whatever count says.
+     */
+    Q_INVOKABLE QVariantMap roamingSites(int row) const;
 
   public Q_SLOTS:
     /** @brief The 1 s timer's evaluation: it revokes a verdict, or carries out one already derived; it adds nothing. */
@@ -325,8 +337,13 @@ class SiteRoaming : public QObject {
         QString kind;
         QString uid;
         QString groupKey;
+        /* The receiver its row was saved on at the start (receiver_identity()): roaming keeps to the group's sites on
+         * it. */
+        QString receiver;
         qint64 stopGeneration = -1;
         bool initialized = false;
+        /* Its row's saved receiver changed while it ran (noteReceiverEdit()): roaming ends until the next start. */
+        bool receiverEdited = false;
         bool manualHold = false;
         /* A user stop was seen while it ran (the generation moved), or the generation could not be read. */
         bool stopObserved = false;
@@ -348,6 +365,7 @@ class SiteRoaming : public QObject {
         QString fromUid;
         QString toUid;
         QString groupKey;
+        QString receiver;
         qint64 sessionId = 0;
         qint64 destSessionId = 0;
         qint64 stopGeneration = -1;
@@ -359,6 +377,9 @@ class SiteRoaming : public QObject {
          * a Running between the two is a stop the host gave up on, one after them the destination's own start. */
         bool stopShown = false;
         bool stopDone = false;
+        /* The saved receiver of the site it leaves or of its destination moved off the receiver it keeps to at some
+         * point while it was under way (noteReceiverEdit()): its start is refused even once edited back. */
+        bool receiverEdited = false;
     };
 
     struct View {
@@ -430,11 +451,13 @@ class SiteRoaming : public QObject {
     Reason liveReason() const;
     Reason streamReason() const;
     bool globalExtras() const;
+    void noteReceiverEdit();
     int roamableSiblings() const;
-    std::vector<SiteRoamingCandidate> candidates(const QString& key) const;
+    QVariantList roamableRows(const QString& key, const QString& receiver) const;
+    std::vector<SiteRoamingCandidate> candidates(const QString& key, const QString& receiver) const;
     SiteRoamingSettings settings() const;
     const SiteRoamingMeasurement* usableMeasurement() const;
-    SiteRoamingVerdict judgeAgainst(qint64 nowMs, const QString& key, const QString& fromUid);
+    SiteRoamingVerdict judgeAgainst(qint64 nowMs, const QString& key, const QString& receiver, const QString& fromUid);
     QString boundaryFailure(qint64 nowMs);
     QString settingsFailure() const;
     QString destinationFailure() const;
@@ -460,6 +483,10 @@ class SiteRoaming : public QObject {
     QString systemNameOf(const QString& key) const;
     static Action actionOf(Reason reason);
     void refreshNotice();
+    // The recovery notice for a switch to site @p toUid, which names it while it is saved, and its action for the site
+    // @p uid the switch left: none once that site is no longer saved.
+    QString recoveryTextFor(const QString& toUid) const;
+    QString recoveryActionFor(const QString& uid) const;
     void deriveLabels(View& view) const;
     qint64 now() const;
 

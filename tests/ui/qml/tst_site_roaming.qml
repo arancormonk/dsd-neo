@@ -544,11 +544,12 @@ Item {
 
         // A switch whose start the build refuses (a bad PPM) holds nothing on a later start either.
         function test_09f_a_switch_the_build_refuses_holds_nothing_later() {
-            verify(savedSystems.update(1, {ppm: "x"}));
             startSite(0);
             var chooser = findChild(app, "siteChooserSheet");
             chooser.openFor(0);
             chooser.stopAndSwitch(1);
+            // Broken while the session stops: the check before the stop passed, the start's own refuses it.
+            verify(savedSystems.update(1, {ppm: "x"}));
             testContext.setLifecyclePhase(0);
             tryVerify(function () { return app.startError.length > 0; });
             verify(savedSystems.update(1, {ppm: ""}));
@@ -697,6 +698,28 @@ Item {
             verify(!roamNotice().visible);
             testContext.setDongleStatus(true, 0, "");
             compare(decoderHost.sessionState, 0, "a later grant starts nothing");
+        }
+
+        // The site the roam left removed during its USB wait (Idle allows a
+        // removal): the grant's start is refused and listening stays stopped,
+        // so the notice says so, but offers no site to listen to.
+        function test_14c_source_removed_during_the_usb_wait() {
+            while (savedSystems.count)
+                savedSystems.remove(0);
+            addSites("usb", "-fp");
+            testContext.setDongleStatus(true, 0, "");
+            qualifyB();
+            testContext.setDongleStatus(false, 0, "No RTL-SDR attached");
+            testContext.setLifecyclePhase(0);
+            tryVerify(function () { return app.awaitingUsbAccess; });
+            verify(savedSystems.remove(savedSystems.rowForUid(uids[0])), "Hill goes");
+            testContext.setDongleStatus(true, 0, "");
+            verify(!siteRoaming.transactionActive);
+            compare(decoderHost.sessionState, 0, "nothing starts");
+            verify(roamNotice().visible, "listening stopped: the notice");
+            compare(siteRoaming.recoveryNotice, "Roaming did not switch to Lake. Listening stopped.");
+            verify(!findChild(app, "homeRoamNoticeListen").visible, "no site to listen to");
+            siteRoaming.clearRecoveryNotice();
         }
 
         // Issue #924 (D6): roaming keys on the stored sites, so with an app

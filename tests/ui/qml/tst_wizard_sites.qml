@@ -371,7 +371,9 @@ Item {
         }
 
         // An edited draft site no longer describes the imported site: none of
-        // its RadioReference details are saved, only the ids were before.
+        // its site's RadioReference details are saved (A1, "rejected"), only
+        // the ids were before; the import's place stays, which says where the
+        // system is, not which site.
         function test_batch_edited_site_drops_its_site_details() {
             loader.item.applyRadioReference({
                 ok: true,
@@ -388,7 +390,7 @@ Item {
             verify(!edited.hasSitePos, "the edited site kept its position");
             compare(edited.siteLat, 0);
             compare(edited.siteLon, 0);
-            compare(Object.keys(edited.place).length, 0, "the edited site kept its place");
+            compare(placeCounty(0), 16863, "the import's place");
             var kept = savedSystems.get(1);
             compare(kept.rrSiteId, 48391);
             compare(kept.siteName, "Site 48391");
@@ -396,9 +398,9 @@ Item {
             compare(placeCounty(1), 48391, "an unchanged site keeps its place");
         }
 
-        // A single import's place is saved with it while its tuning is what
-        // the import answered; a conventional multi-repeater import has a
-        // place and no site id.
+        // A single import's place is saved with it; its site only while its
+        // tuning is what the import answered (A1); a conventional
+        // multi-repeater import has a place and no site id.
         function test_single_import_place_data() {
             var conventional = {
                 ok: true,
@@ -422,7 +424,7 @@ Item {
                     tag: "conventional edited",
                     result: conventional,
                     edit: "154.44",
-                    county: 0,
+                    county: 1201,
                     siteId: 0
                 },
                 {
@@ -436,7 +438,7 @@ Item {
                     tag: "site edited",
                     result: trunked,
                     edit: "852",
-                    county: 0,
+                    county: 16863,
                     siteId: 0
                 }
             ];
@@ -473,7 +475,8 @@ Item {
         // An edit-mode re-import keeps its fresh RadioReference details only
         // while every field the model's provenance rule watches still matches:
         // the bandplan, source and key files change the site as much as the
-        // frequency does.
+        // frequency does. Then the old site's details go too, and only the
+        // import's place is kept (A1, "rejected").
         function test_edit_reimport_unrelated_field_edit_data() {
             return [
                 {tag: "unchanged", field: "", keeps: true},
@@ -504,8 +507,155 @@ Item {
                 compare(row.rrSiteId, 0);
                 compare(row.siteName, "");
                 verify(!row.hasSitePos);
-                compare(Object.keys(row.place).length, 0);
+                compare(placeCounty(0), 48391, "the import's place, not the old site's");
             }
+        }
+
+        // B4/A1: an edit-mode re-import of another site at the same tuning
+        // replaces the old site as a unit: its avoid (the old site's) goes
+        // with its ids, name and position. The same site re-imported keeps
+        // its avoid.
+        function test_edit_reimport_of_another_site_replaces_it() {
+            verify(savedSystems.add(placedSite(16863, "851")));
+            verify(savedSystems.get(0).avoidSite);
+            loader.item.openForEdit(0);
+            var other = site(48391, "851");
+            other.ok = true;
+            other.place = placeOf(48391);
+            loader.item.applyRadioReference(other);
+            loader.item.commit();
+            var row = savedSystems.get(0);
+            compare(row.rrSiteId, 48391);
+            compare(row.siteName, "Site 48391");
+            verify(!row.avoidSite, "the old site's avoid stayed");
+            verify(!row.hasSitePos, "the old site's position stayed");
+            compare(placeCounty(0), 48391);
+
+            verify(savedSystems.setAvoidSite(0, true));
+            loader.item.openForEdit(0);
+            var same = site(48391, "851");
+            same.ok = true;
+            loader.item.applyRadioReference(same);
+            loader.item.commit();
+            verify(savedSystems.get(0).avoidSite, "the same site keeps its avoid");
+        }
+        // B4/A1: a re-import with no site (a conventional repeater list) at the
+        // same tuning leaves none of the old site behind: ids, name, avoid and
+        // position go, and the import's place is kept.
+        function test_edit_reimport_without_a_site_clears_the_old_one() {
+            verify(savedSystems.add(placedSite(16863, "851")));
+            loader.item.openForEdit(0);
+            loader.item.applyRadioReference({ok: true, name: "County fire", freqMhz: "851", decodeFlag: "-f1",
+                                             trunking: true, place: placeOf(1201)});
+            loader.item.commit();
+            var row = savedSystems.get(0);
+            compare(row.rrSid, 0);
+            compare(row.rrSiteId, 0);
+            compare(row.siteName, "");
+            verify(!row.avoidSite);
+            verify(!row.hasSitePos);
+            compare(placeCounty(0), 1201);
+        }
+        // D8/B2: the wizard and the model judge an edit by one rule. The same
+        // frequency spelled another way, or another frequency RadioReference
+        // lists for the site, keeps the site; any other frequency ends it.
+        // There and back (851 -> 852 -> 851) keeps it the whole way.
+        function test_edit_retune_within_the_site_keeps_it() {
+            var listed = placedSite(16863, "851");
+            listed.rrSiteFreqsHz = [851000000, 852000000];
+            verify(savedSystems.add(listed));
+            for (var freq of ["851.0000", "852", "851"]) {
+                loader.item.openForEdit(0);
+                loader.item.freqText = freq;
+                loader.item.commit();
+                compare(savedSystems.get(0).rrSiteId, 16863, freq + " ended the site");
+                verify(savedSystems.get(0).avoidSite, freq + " lost the avoid");
+            }
+            loader.item.openForEdit(0);
+            loader.item.freqText = "853";
+            loader.item.commit();
+            compare(savedSystems.get(0).rrSiteId, 0, "a frequency the site does not list ends it");
+        }
+        // A1: an import draft is judged against the imported site's own
+        // frequencies: a site of a batch tuned to another of its frequencies
+        // keeps its site, one tuned off it loses it; untouched sites keep
+        // theirs. A single import the same.
+        function test_import_retune_within_the_site_keeps_it() {
+            var first = placedSite(16863, "851");
+            first.rrSiteFreqsHz = [851000000, 852000000];
+            var second = placedSite(48391, "855");
+            second.rrSiteFreqsHz = [855000000];
+            loader.item.applyRadioReference({ok: true, rows: [first, second]});
+            loader.item.freqText = "852";
+            loader.item.commit();
+            compare(savedSystems.count, 2);
+            compare(savedSystems.get(0).rrSiteId, 16863, "the first site moved within its own list");
+            compare(savedSystems.get(0).freqMhz, "852");
+            compare(savedSystems.get(0).rrSiteFreqsHz, [851000000, 852000000]);
+            compare(savedSystems.get(1).rrSiteId, 48391, "a later site keeps its site");
+
+            while (savedSystems.count)
+                savedSystems.remove(0);
+            loader.item.openForAdd(false);
+            var single = placedSite(16863, "851");
+            single.rrSiteFreqsHz = [851000000, 852000000];
+            single.ok = true;
+            loader.item.applyRadioReference(single);
+            loader.item.freqText = "852";
+            loader.item.commit();
+            compare(savedSystems.get(0).rrSiteId, 16863);
+            loader.item.openForAdd(false);
+            loader.item.applyRadioReference(single);
+            loader.item.freqText = "853";
+            loader.item.commit();
+            compare(savedSystems.get(1).rrSiteId, 0, "off the site's list");
+        }
+        // B3: the editor names the site it edits in a group of two sites or
+        // more, with its receiver where the card holds its name twice; a
+        // system of one site keeps "Edit system".
+        function test_edit_title_names_the_site() {
+            verify(savedSystems.add(site(16863, "851")));
+            var title = findChild(loader.item, "wizardTitle");
+            loader.item.openForEdit(0);
+            compare(title.text, "Edit system");
+            verify(savedSystems.add(site(48391, "852")));
+            loader.item.openForEdit(1);
+            compare(title.text, "Edit site Site 48391");
+            var copy = site(48391, "852");
+            copy.sourceType = "rtltcp";
+            copy.host = "192.0.2.10";
+            copy.port = 1234;
+            verify(savedSystems.add(copy));
+            loader.item.openForEdit(2);
+            compare(title.text, "Edit site Site 48391 · RTL-TCP 192.0.2.10:1234");
+            loader.item.openForAdd(false);
+            compare(title.text, "Add system");
+        }
+
+        // A new USB system keeps the editor's host and port as it always has,
+        // so editing it later and choosing a network source starts from that
+        // source's defaults (TCP audio 127.0.0.1:7355, UDP audio port 7355),
+        // and the Source step is complete without typing.
+        function test_edit_of_a_new_usb_system_keeps_network_defaults() {
+            var wizard = loader.item;
+            compare(wizard.sourceType, "usb");
+            wizard.nameText = "Dongle";
+            wizard.commit();
+            compare(savedSystems.count, 1);
+            compare(savedSystems.get(0).host, "192.168.1.10");
+            compare(savedSystems.get(0).port, 1234);
+            wizard.openForEdit(0);
+            var prev = wizard.sourceType;
+            wizard.sourceType = "tcp";
+            wizard.applySourceDefaults(prev);
+            compare(wizard.hostText, "127.0.0.1");
+            compare(wizard.portText, "7355");
+            verify(wizard.endpointValid());
+            prev = wizard.sourceType;
+            wizard.sourceType = "udp";
+            wizard.applySourceDefaults(prev);
+            compare(wizard.portText, "7355");
+            verify(wizard.portValid());
         }
 
         // An edit opened before Update from RadioReference renamed the site

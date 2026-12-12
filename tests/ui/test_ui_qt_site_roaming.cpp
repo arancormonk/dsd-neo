@@ -1772,6 +1772,354 @@ check_executor_metadata_changes() {
                   && rig.roaming.recoveryActionText() == QStringLiteral("Listen to Hilltop"),
               "metadata: the notice follows a rename");
     }
+    {
+        // Hill and Lake saved again on a dongle: one card holds each twice, so the notice and its action name which
+        // copy, as the card's site lists do, and follow that copy when it moves to another receiver.
+        Rig rig;
+        for (int i = 0; i < 2; ++i) {
+            QVariantMap copy = rig.systems.get(i);
+            copy.remove("uid");
+            copy.insert("sourceType", "usb");
+            copy.remove("host");
+            copy.remove("port");
+            check(rig.systems.add(copy), "labels: a copy on a dongle");
+        }
+        rig.qualifyB();
+        rig.prefs.setRoamingEnabled(false);
+        const QString hill = rig.systems.siteLabel(rig.uids[0]);
+        check(hill.startsWith(QStringLiteral("Hill · RTL-TCP"))
+                  && rig.roaming.recoveryNotice()
+                         == QStringLiteral("Roaming did not switch to %1. Listening stopped.")
+                                .arg(rig.systems.siteLabel(rig.uids[1]))
+                  && rig.roaming.recoveryNotice().contains(QStringLiteral("Lake · RTL-TCP"))
+                  && rig.roaming.recoveryActionText() == QStringLiteral("Listen to ") + hill,
+              "labels: the notice names the copies roaming used");
+        check(rig.systems.update(0, {{"sourceType", "airspy"}}), "labels: that Hill moves to an Airspy");
+        check(rig.roaming.recoveryActionText() == QStringLiteral("Listen to Hill · Airspy"),
+              "labels: the action names the copy it starts now");
+    }
+}
+
+/* A system's sites on two receivers are one card, but GPS roaming keeps to the receiver the running site was started
+ * from: a site of the card saved on another receiver is never a candidate, counts toward no roaming set and is
+ * started by no switch. An app receiver changes none of that: the sets are the saved receivers'. */
+void
+check_executor_mixed_receivers(bool appReceiver) {
+    Rig rig;
+    if (appReceiver) {
+        check(rig.prefs.setAppReceiver({{"kind", "airspy"}}), "mixed: an app receiver");
+    }
+    // Shore, on a USB dongle, is nearest to every fix below.
+    rig.systems.add({{"name", "Valley — Shore"},
+                     {"siteName", "Shore"},
+                     {"rrSid", 7},
+                     {"rrSiteId", 73},
+                     {"trunking", true},
+                     {"sourceType", "usb"},
+                     {"freqMhz", "854"},
+                     {"siteLat", 10.49},
+                     {"siteLon", 20.0},
+                     {"hasSitePos", true}});
+    const QString shore = rig.systems.get(3).value("uid").toString();
+    check(rig.systems.siblingRows(0).size() == 4, "mixed: one card of four sites");
+    QVariantMap set = rig.roaming.roamingSites(3);
+    check(set.value("count").toInt() == 3 && set.value("receiver").toString() == "rtltcp|127.0.0.1:1234"
+              && set.value("rows").toList() == QVariantList({0, 1, 2}) && !set.value("session").toBool(),
+          "mixed: idle, the receiver holding the most roamable sites");
+    rig.running();
+    rig.nearB(0);
+    check(rig.roaming.state() == SiteRoaming::Candidate && rig.roaming.candidateUid() == rig.uids[1],
+          "mixed: the nearest site on the running receiver is the candidate");
+    rig.nearB(10000);
+    rig.nearB(10000);
+    check(rig.switches.size() == 1 && rig.switches[0].second == rig.uids[1], "mixed: the switch stays on rtl_tcp");
+    rig.host.setPhase(dsd_qt::DecoderHost::Idle);
+    check(rig.roaming.startPlan(rig.roamId()).value("uid").toString() == rig.uids[1], "mixed: the plan starts Lake");
+
+    // A session on Shore: alone on its receiver, whatever the card holds on another.
+    rig.roaming.cancel("start");
+    rig.host.setPhase(dsd_qt::DecoderHost::Starting);
+    rig.roaming.noteSessionStart("saved", shore, 0);
+    rig.host.setPhase(dsd_qt::DecoderHost::Running);
+    rig.set("savedUid", shore);
+    rig.roaming.noteSessionInitialized();
+    check(rig.roaming.state() == SiteRoaming::Idle && rig.roaming.reason() == SiteRoaming::FewSites,
+          "mixed: one site on the running receiver is too few");
+    set = rig.roaming.roamingSites(0);
+    check(set.value("count").toInt() == 1 && set.value("receiver").toString() == "usb"
+              && set.value("rows").toList() == QVariantList{3} && set.value("session").toBool(),
+          "mixed: while it runs, the chooser counts the running receiver's sites");
+    check(rig.systems.update(2, {{"sourceType", "usb"}}), "mixed: Ridge moves to the dongle");
+    check(rig.roaming.reason() == SiteRoaming::NoFix, "mixed: two on the running receiver arm it");
+    rig.fix(10.5, 20.44, 1000);
+    rig.fix(10.5, 20.44, 10000);
+    rig.fix(10.5, 20.44, 10000);
+    check(rig.switches.size() == 2 && rig.switches[1].second == rig.uids[2], "mixed: the USB session roams to Ridge");
+    rig.roaming.cancel("start");
+    rig.host.setPhase(dsd_qt::DecoderHost::Idle);
+    set = rig.roaming.roamingSites(1);
+    check(set.value("count").toInt() == 2 && set.value("rows").toList() == QVariantList({0, 1})
+              && !set.value("session").toBool(),
+          "mixed: idle again, a tie goes to the receiver first in row order");
+    check(rig.roaming.roamingSites(-1).value("count").toInt() == 0
+              && rig.roaming.roamingSites(-1).value("receiver").toString().isEmpty(),
+          "mixed: no card, no sites");
+    if (appReceiver) {
+        check(rig.prefs.setAppReceiver({{"kind", QString()}}), "mixed: As saved");
+    }
+}
+
+/* The idle chooser's roaming set, from one pass over the card: the receiver holding the most roamable sites wins, a
+ * tie goes to the receiver that comes first in row order (counted from every site of the card, roamable or not), and a
+ * site that cannot roam counts for none. */
+void
+check_roaming_sites_by_receiver() {
+    Rig rig;
+    const auto site = [&rig](int id, const QVariantMap& receiver) {
+        QVariantMap row{{"name", QStringLiteral("Valley — S%1").arg(id)},
+                        {"siteName", QStringLiteral("S%1").arg(id)},
+                        {"rrSid", 7},
+                        {"rrSiteId", id},
+                        {"trunking", true},
+                        {"freqMhz", QString::number(860 + id)}};
+        for (auto it = receiver.cbegin(); it != receiver.cend(); ++it) {
+            row.insert(it.key(), it.value());
+        }
+        check(rig.systems.add(row), "by receiver: add a site");
+        return rig.systems.count() - 1;
+    };
+    const QVariantMap usb{{"sourceType", "usb"}};
+    const int usbA = site(80, usb);
+    const int usbB = site(81, usb);
+    const int usbExtra = site(82, {{"sourceType", "usb"}, {"extraArgs", "-Y"}});
+    const int air = site(83, {{"sourceType", "airspy"}});
+    check(usbExtra == 5 && air == 6, "by receiver: seven sites on three receivers");
+    const auto set = [&rig](int row) { return rig.roaming.roamingSites(row); };
+    check(set(air).value("count").toInt() == 3 && set(air).value("receiver").toString() == "rtltcp|127.0.0.1:1234"
+              && set(air).value("rows").toList() == QVariantList({0, 1, 2}),
+          "by receiver: three on rtl_tcp beat two on USB, the USB site with extra options counted for none");
+    check(rig.systems.update(0, {{"extraArgs", "-Y"}}), "by receiver: Hill takes extra options");
+    check(set(air).value("count").toInt() == 2 && set(air).value("receiver").toString() == "rtltcp|127.0.0.1:1234"
+              && set(air).value("rows").toList() == QVariantList({1, 2}),
+          "by receiver: two and two, the receiver of the first site wins though that site cannot roam");
+    check(rig.systems.update(1, {{"trunking", false}}), "by receiver: Lake stops trunking");
+    check(set(0).value("count").toInt() == 2 && set(0).value("receiver").toString() == "usb"
+              && set(0).value("rows").toList() == QVariantList({usbA, usbB}),
+          "by receiver: then USB holds the most");
+    check(rig.systems.update(usbA, {{"trunking", false}}) && rig.systems.update(usbB, {{"trunking", false}})
+              && rig.systems.update(2, {{"trunking", false}}),
+          "by receiver: only the Airspy site can still roam");
+    check(set(0).value("count").toInt() == 1 && set(0).value("receiver").toString() == "airspy|"
+              && set(0).value("rows").toList() == QVariantList{air},
+          "by receiver: one site on one receiver");
+    check(rig.systems.update(air, {{"trunking", false}}), "by receiver: none can roam");
+    check(set(0).value("count").toInt() == 0 && set(0).value("receiver").toString().isEmpty()
+              && set(0).value("rows").toList().isEmpty(),
+          "by receiver: no receiver and no rows");
+    // Many receivers of one site each and one of two: the two, wherever it sits in row order.
+    while (rig.systems.count() > 0 && rig.systems.remove(0)) {}
+    for (int i = 0; i < 40; ++i) {
+        (void)site(100 + i, {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 2000 + i}});
+    }
+    (void)site(140, {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 2030}});
+    check(set(0).value("count").toInt() == 2 && set(0).value("receiver").toString() == "rtltcp|192.0.2.10:2030"
+              && set(0).value("rows").toList() == QVariantList({30, 40}),
+          "by receiver: the one receiver of two among forty");
+    check(rig.systems.remove(40), "by receiver: back to one site each");
+    check(set(5).value("count").toInt() == 1 && set(5).value("receiver").toString() == "rtltcp|192.0.2.10:2000"
+              && set(5).value("rows").toList() == QVariantList{0},
+          "by receiver: a tie of forty goes to the first");
+}
+
+/* Edits of a receiver while roaming judges or switches (#786): one of the running site ends roaming for the
+ * session, even edited back, until the next start; one of the destination takes it out of the candidates while the
+ * switch waits, and refuses the switch at its start (after the stop, after a USB wait). With and without an app
+ * receiver: roaming reads the saved rows either way. */
+void
+check_executor_receiver_edits(bool appReceiver) {
+    using Phase = dsd_qt::DecoderHost::SessionState;
+    const QVariantMap moved{{"host", "192.0.2.10"}};
+    const QVariantMap back{{"host", "127.0.0.1"}};
+    const auto withApp = [appReceiver](Rig& rig) {
+        if (appReceiver) {
+            check(rig.prefs.setAppReceiver({{"kind", "airspy"}}), "receiver edits: an app receiver");
+        }
+    };
+    const auto asSaved = [appReceiver](Rig& rig) {
+        if (appReceiver) {
+            check(rig.prefs.setAppReceiver({{"kind", QString()}}), "receiver edits: As saved");
+        }
+    };
+    {
+        // The running site, while a nearer one is checked: roaming ends for the session, and stays ended edited back.
+        Rig rig;
+        withApp(rig);
+        rig.running();
+        rig.nearB(0);
+        check(rig.roaming.state() == SiteRoaming::Candidate, "receiver edits: Lake is the candidate");
+        check(rig.systems.update(0, moved), "receiver edits: the running site moves to another server");
+        check(rig.roaming.state() == SiteRoaming::Idle && rig.roaming.reason() == SiteRoaming::NotGrouped,
+              "receiver edits: roaming ends for the session");
+        check(rig.systems.update(0, back), "receiver edits: and back");
+        rig.nearB(10000);
+        rig.nearB(10000);
+        check(rig.roaming.reason() == SiteRoaming::NotGrouped && rig.switches.isEmpty(),
+              "receiver edits: still ended, nothing switches");
+        // The chooser hears why: back on the receiver, the count is two again, but the session cannot roam.
+        QVariantMap set = rig.roaming.roamingSites(0);
+        check(set.value("count").toInt() == 3 && set.value("session").toBool() && set.value("receiverEdited").toBool(),
+              "receiver edits: the chooser's set says the session's receiver was edited");
+        rig.running();
+        check(rig.roaming.reason() == SiteRoaming::NoFix, "receiver edits: the next start arms it again");
+        set = rig.roaming.roamingSites(0);
+        check(set.value("session").toBool() && !set.value("receiverEdited").toBool(),
+              "receiver edits: and the next start clears it");
+        rig.roaming.cancel("start");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.roamingSites(0).value("receiverEdited").toBool(), "receiver edits: never while idle");
+        asSaved(rig);
+    }
+    {
+        // The running site while the switch waits for a call: the switch is cancelled, nothing stops.
+        Rig rig;
+        withApp(rig);
+        rig.running();
+        rig.set("callBusy", true);
+        rig.nearB(0);
+        rig.nearB(10000);
+        rig.nearB(10000);
+        check(rig.roaming.state() == SiteRoaming::WaitingForCall, "receiver edits: waiting for the call");
+        check(rig.systems.update(0, moved), "receiver edits: the running site moves");
+        check(rig.ended == QStringList{QStringLiteral("cancelled")} && rig.host.switchStops == 0
+                  && rig.roaming.reason() == SiteRoaming::NotGrouped,
+              "receiver edits: the waiting switch is cancelled");
+        asSaved(rig);
+    }
+    {
+        // The destination while the switch waits for a call: it is no candidate on another receiver.
+        Rig rig;
+        withApp(rig);
+        rig.running();
+        rig.set("callBusy", true);
+        rig.nearB(0);
+        rig.nearB(10000);
+        rig.nearB(10000);
+        check(rig.systems.update(1, moved), "receiver edits: the destination moves");
+        check(rig.ended == QStringList{QStringLiteral("cancelled")} && rig.roaming.destinationUid().isEmpty()
+                  && rig.roaming.candidateUid() != rig.uids[1],
+              "receiver edits: the switch to it is revoked");
+        rig.set("callBusy", false);
+        rig.nearB(10000);
+        check(rig.host.switchStops == 0, "receiver edits: and nothing switches to it");
+        asSaved(rig);
+    }
+    for (const int site : {0, 1}) {
+        // Either site while the session stops: the start after the stop is refused, and listening stays stopped.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops");
+        check(rig.systems.update(site, moved), "receiver edits: a site moves while it stops");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "receiver edits: the start after the stop is dropped");
+        asSaved(rig);
+    }
+    for (const int site : {0, 1}) {
+        // Either site during the wait for USB access: the start the grant resumes is refused.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the first plan passes");
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        check(rig.systems.update(site, moved), "receiver edits: a site moves during the USB wait");
+        check(rig.roaming.transactionActive(), "receiver edits: the wait goes on until the grant");
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")},
+              "receiver edits: the start the grant resumes is dropped");
+        asSaved(rig);
+    }
+    for (const int site : {0, 1}) {
+        // Either site edited and edited back while the session stops: the start after the stop is still refused.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        check(rig.host.phase == Phase::Stopping, "receiver edits: the switch stops again");
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back while it stops");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")} && !rig.roaming.recoveryNotice().isEmpty(),
+              "receiver edits: the start after an edit undone is dropped too");
+        asSaved(rig);
+    }
+    for (const int site : {0, 1}) {
+        // Either site edited and edited back during the wait for USB access: the start the grant resumes is refused.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the plan before the wait");
+        rig.roaming.noteWaitingForUsb(rig.roamId());
+        check(rig.systems.update(site, moved) && rig.systems.update(site, back),
+              "receiver edits: a site moves and moves back during the USB wait");
+        check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+                  && rig.ended == QStringList{QStringLiteral("cancelled")},
+              "receiver edits: the start after an edit undone during the wait is dropped");
+        asSaved(rig);
+    }
+    {
+        // An edit that leaves both sites on the receiver the session started from changes nothing.
+        Rig rig;
+        withApp(rig);
+        rig.qualifyB();
+        check(rig.systems.update(1, {{"host", " 127.0.0.1 "}}), "receiver edits: the same server, spelled apart");
+        rig.host.setPhase(Phase::Idle);
+        check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "receiver edits: the same receiver starts");
+        asSaved(rig);
+    }
+}
+
+/* A site removed while the switch waits for USB access (the decoder is Idle, so it can be removed): the start the
+ * grant resumes is refused and listening stays stopped, so the notice says so. Its action listens to the site the
+ * switch left, which a removed source no longer is: the notice then offers none, also after a rename refreshes it. */
+void
+check_executor_removed_site() {
+    using Phase = dsd_qt::DecoderHost::SessionState;
+    Rig rig;
+    rig.qualifyB();
+    rig.host.setPhase(Phase::Idle);
+    check(rig.roaming.startPlan(rig.roamId()).value("ok").toBool(), "removed site: the plan before the wait");
+    rig.roaming.noteWaitingForUsb(rig.roamId());
+    check(rig.systems.remove(0), "removed site: the source goes during the wait");
+    const int lake = rig.systems.rowForUid(rig.uids[1]);
+    check(!rig.roaming.startPlan(rig.roamId()).value("ok").toBool() && !rig.roaming.transactionActive()
+              && rig.ended == QStringList{QStringLiteral("cancelled")},
+          "removed site: the start the grant resumes is dropped");
+    check(rig.roaming.recoveryNotice() == QStringLiteral("Roaming did not switch to Lake. Listening stopped.")
+              && rig.roaming.recoveryActionText().isEmpty(),
+          "removed site: the notice says listening stopped and offers no site to listen to");
+    check(rig.systems.update(lake, {{"siteName", "Lakeside"}})
+              && rig.roaming.recoveryNotice()
+                     == QStringLiteral("Roaming did not switch to Lakeside. Listening stopped.")
+              && rig.roaming.recoveryActionText().isEmpty(),
+          "removed site: a refresh offers none either");
+    {
+        // The destination removed during the wait: the notice names no site it no longer has.
+        Rig other;
+        other.qualifyB();
+        other.host.setPhase(Phase::Idle);
+        check(other.roaming.startPlan(other.roamId()).value("ok").toBool(), "removed site: the plan, again");
+        other.roaming.noteWaitingForUsb(other.roamId());
+        check(other.systems.remove(1), "removed site: the destination goes during the wait");
+        check(!other.roaming.startPlan(other.roamId()).value("ok").toBool() && !other.roaming.transactionActive(),
+              "removed site: that start is dropped too");
+        check(other.roaming.recoveryNotice() == QStringLiteral("Roaming did not switch sites. Listening stopped.")
+                  && other.roaming.recoveryActionText() == QStringLiteral("Listen to Hill"),
+              "removed site: the notice names no removed destination, and offers the site the switch left");
+    }
 }
 
 /* Asked for a start out of turn (the session it leaves still stopping), no one asks again: the roam ends, with the
@@ -2136,6 +2484,12 @@ main(int argc, char** argv) {
     check_executor_manual_hold();
     check_executor_plan_out_of_turn();
     check_executor_stop_edges();
+    check_executor_mixed_receivers(false);
+    check_executor_mixed_receivers(true);
+    check_executor_receiver_edits(false);
+    check_executor_receiver_edits(true);
+    check_executor_removed_site();
+    check_roaming_sites_by_receiver();
     check_executor_same_tick();
     check_executor_end_precedence();
     check_executor_notice_withdrawn();

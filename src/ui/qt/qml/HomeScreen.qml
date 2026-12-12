@@ -3,6 +3,7 @@
 
 import QtQuick
 import "Util.js" as Util
+import "ReceiverText.js" as ReceiverText
 
 // Home (Listen): saved systems, scan lists and Explore, one group at a time under
 // the Listen tabs, with consistent listen and manage actions.
@@ -101,6 +102,7 @@ Item {
     readonly property bool managementSheetOpen: manageMenu.visible || scanMenu.visible || addSystemMenu.visible
         || removeSystem.visible || systemRemovalError.visible || removeScanList.visible || scanListRemovalError.visible
         || scanTogether.visible || pinnedSheet.visible || exploreMenu.visible || searchMenu.visible || sortSheet.visible
+        || receiverChoices.visible || receiverSheet.visible
 
     // #647 WP6: where the host brokers USB access the title and the receiver
     // pill are pinned above the scrolling body, so the receiver's state and its
@@ -165,11 +167,29 @@ Item {
     readonly property font pinLabelFont: Theme.pinLabelFont
     onVisibleChanged: {
         takePins();
-        if (!visible)
+        if (!visible) {
             leaveSystems();
+            closeOverlays();
+        }
         if (visible && restorePending)
             restoreTimer.restart();
         refreshSystemsTreeLater();
+    }
+    // Hidden (a start a USB grant completes, another tab, the wizard), every
+    // overlay Home owns closes and drops its target: none comes back later
+    // over rows that changed meanwhile, where its action could reach another
+    // site than the one it names. The site chooser Home opens closes with
+    // Home too (Main).
+    function closeOverlays() {
+        for (var overlay of [addSystemMenu, manageMenu, scanMenu, exploreMenu, searchMenu, receiverChoices, receiverSheet,
+                             sortSheet, pinnedSheet, scanTogether, removeScanList, scanListRemovalError, removeSystem,
+                             systemRemovalError, recentDetail])
+            overlay.visible = false;
+        manageMenu.systemUid = "";
+        manageMenu.playUid = "";
+        scanMenu.listUid = "";
+        removeScanList.listUid = "";
+        removeSystem.systemUid = "";
     }
     onColumnWidthChanged: takePins()
     onPinLabelFontChanged: takePins()
@@ -431,10 +451,67 @@ Item {
     }
     // @a hasSites: the card is a site group (one site included), whose menu
     // offers Sites: compact can leave its site button out.
-    function manageCard(leadUid, title, rrLinked, hasSites) {
+    // @a playUid: the site the card describes and plays, "" while it has
+    // several to choose from.
+    function manageCard(leadUid, title, rrLinked, hasSites, playUid) {
         var row = savedSystems.rowForUid(leadUid);
         if (row >= 0)
-            manageMenu.openFor(row, title, rrLinked, hasSites);
+            manageMenu.openFor(row, title, rrLinked, hasSites, playUid);
+    }
+
+    // The app receiver, as Listen's Receiver row offers it (issue #924's
+    // choice, from Listen): the four kinds, each with what it would store.
+    // A kind whose stored fields make a complete choice is stored at once
+    // (its fields and the shared bias tee as they are); one that is not yet
+    // complete (RTL-TCP with no server), or any kind while the stored choice
+    // is damaged, opens the Receiver sheet on it.
+    readonly property var receiverKinds: ["", "usb", "rtltcp", "airspy"]
+    property string receiverMessage: ""
+    function receiverCandidate(kind) {
+        var stored = prefs.appReceiver || {};
+        return {kind: kind, rtlSerial: stored.rtlSerial || "", host: stored.host || "",
+                port: stored.port > 0 ? stored.port : 1234, airspy: stored.airspy || {}};
+    }
+    function receiverChoiceText(kind) {
+        var candidate = receiverCandidate(kind);
+        if (kind === "rtltcp" && String(candidate.host).trim().length === 0)
+            return qsTr("RTL-TCP · set up a server");
+        return ReceiverText.summary(candidate);
+    }
+    function openReceiverChoices() {
+        var stored = prefs.appReceiver || {};
+        var damaged = stored.damaged === true;
+        receiverMessage = "";
+        receiverChoices.open(qsTr("Receiver · next start"), receiverKinds.map(receiverChoiceText), function (index) {
+            screen.chooseReceiver(screen.receiverKinds[index], damaged);
+        }, damaged ? -1 : Math.max(0, receiverKinds.indexOf(String(stored.kind || ""))));
+    }
+    function chooseReceiver(kind, damaged) {
+        var stored = prefs.appReceiver || {};
+        if (!damaged && stored.damaged !== true && String(stored.kind || "") === kind)
+            return;
+        var candidate = receiverCandidate(kind);
+        if (damaged || stored.damaged === true || prefs.appReceiverError(candidate).length > 0) {
+            receiverSheet.openEditor(listenReceiverRow, kind);
+            return;
+        }
+        if (!prefs.setAppReceiver(candidate))
+            receiverMessage = qsTr("Could not save the receiver. Check the fields and try again.");
+    }
+
+    // Edit on a card: the site it describes for a card of several sites (the
+    // one it plays), else its sites to choose from; the system for a card of
+    // one.
+    function editCard(row, playUid) {
+        if (savedSystems.siblingRows(row).length < 2) {
+            editSystem(row);
+            return;
+        }
+        var site = savedSystems.rowForUid(playUid || "");
+        if (site >= 0)
+            editSystem(site);
+        else
+            chooseSites(row);
     }
 
     // Leaving Systems (another tab, or Home hidden): what was typed lands
@@ -1134,13 +1211,50 @@ Item {
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSize(15)
                     }
+                    // None once the site the roam left is no longer saved.
                     OutlineButton {
                         objectName: "homeRoamNoticeListen"
                         width: parent.width
+                        visible: screen.roamNoticeAction.length > 0
                         text: screen.roamNoticeAction
                         enabled: !decoderHost.sessionActive && !decoderHost.transitioning
                         onClicked: screen.roamNoticeListen()
                     }
+                }
+            }
+
+            // The app receiver for the next start, on every tab, under any
+            // status card and over the section: a tap offers the four kinds
+            // (issue #924, from Settings' Receiver).
+            UiPanel {
+                objectName: "listenReceiverPanel"
+                width: parent.width
+                height: listenReceiverRow.height + (listenReceiverError.visible ? listenReceiverError.height : 0)
+                DisclosureRow {
+                    id: listenReceiverRow
+                    objectName: "listenReceiverRow"
+                    readonly property var receiver: prefs.appReceiver || ({})
+                    verticalPadding: 16
+                    title: qsTr("Receiver · next start")
+                    subtitle: ReceiverText.summary(receiver)
+                    subtitleColor: receiver.damaged === true ? Theme.alert : ReceiverText.isSet(receiver) ? Theme.textSecondary : Theme.textSubdued
+                    onTapped: screen.openReceiverChoices()
+                }
+                ReadableText {
+                    id: listenReceiverError
+                    objectName: "listenReceiverError"
+                    x: Theme.cardPadding
+                    y: listenReceiverRow.height
+                    width: parent.width - 2 * Theme.cardPadding
+                    bottomPadding: 12
+                    visible: screen.receiverMessage.length > 0
+                    text: screen.receiverMessage
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: Theme.sans
+                    font.pixelSize: Theme.fontSize(13)
+                    color: Theme.alert
+                    Accessible.role: !reachable ? Accessible.Pane : Accessible.AlertMessage
                 }
             }
 
@@ -1292,6 +1406,7 @@ Item {
                         required property bool sectionStart
                         required property bool rrLinked
                         required property string receiverLabel
+                        required property int receiverCount
                         required property bool sharedTitle
                         required property bool held
                         // Rows are positional (a screen reader): a part this
@@ -1320,7 +1435,7 @@ Item {
                         // (a place named after an import, a site avoided), and
                         // holding or showing one raises no show or hide, so
                         // Home refreshes Android's tree for it as for a reorder.
-                        readonly property var lackableParts: [sectionHeading, receiverLine, placeLine, metaLine, refreshHintText, siteButton, play]
+                        readonly property var lackableParts: [sectionHeading, receiverLine, receiverCountLine, placeLine, metaLine, refreshHintText, siteButton, play]
                         readonly property string partsShown: lackableParts.map(function (part) {
                             return part.shown;
                         }).join()
@@ -1528,6 +1643,28 @@ Item {
                                     }
                                 }
 
+                                // A card whose sites are saved on more than one
+                                // receiver says how many, under the receiver of
+                                // the site it describes.
+                                Item {
+                                    width: parent.width
+                                    height: receiverCountLine.shown ? receiverCountLine.implicitHeight : 0
+                                    visible: receiverCountLine.shown || entry.positional
+                                    ReadableText {
+                                        id: receiverCountLine
+                                        width: parent.width
+                                        objectName: "savedSystemReceiverCount"
+                                        readonly property bool shown: entry.receiverCount > 1
+                                        opacity: shown ? 1 : 0
+                                        reachable: navigationAllowed && visible && shown && !entry.held
+                                        text: shown ? qsTr("Sites use %1 receivers").arg(entry.receiverCount) : ""
+                                        wrapMode: Text.Wrap
+                                        font.family: Theme.sans
+                                        font.pixelSize: Theme.fontSize(12)
+                                        color: Theme.textSubdued
+                                    }
+                                }
+
                                 // Where it is, and in Nearest order how far. Compact
                                 // draws it only for a shared title (r3 S1); otherwise the
                                 // title's description reads it.
@@ -1653,14 +1790,14 @@ Item {
                                 Accessible.ignored: !navigationAllowed || !visible || entry.held
                                 x: card.actionPlan.moreX
                                 y: card.rowPlan.moreY
-                                onClicked: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites)
+                                onClicked: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites, entry.playUid)
                             }
                             // Long-press manages the card: the design keeps card faces clean,
                             // so destructive actions hide behind the press.
                             GatedTapHandler {
                                 acceptedButtons: Qt.LeftButton
                                 enabled: !entry.parked
-                                onAllowedLongPress: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites)
+                                onAllowedLongPress: screen.manageCard(entry.leadUid, card.name, entry.rrLinked, card.hasSites, entry.playUid)
                             }
                         }
                     }
@@ -1960,6 +2097,7 @@ Item {
         objectName: "savedSystemManageSheet"
         title: systemName
         property string systemUid: ""
+        property string playUid: ""
         property string systemName: ""
 
         // @a rrLinked: the card's systems come from RadioReference (a site, or
@@ -1969,12 +2107,19 @@ Item {
         // says how far), and it enables in place when that update ends.
         // Issue #901: @a hasSites offers Sites for a group of one site too,
         // whose card can leave its site button out (Compact view).
-        function openFor(row, name, rrLinked, hasSites) {
-            systemUid = savedSystems.get(row).uid;
+        function openFor(row, name, rrLinked, hasSites, playUid) {
+            var system = savedSystems.get(row);
+            systemUid = system.uid;
+            manageMenu.playUid = playUid || "";
             systemName = name;
+            var several = savedSystems.siblingRows(row).length > 1;
             var items = [{text: qsTr("Edit"), key: "edit", objectName: "editSavedSystemButton"}];
-            if (hasSites === true || savedSystems.siblingRows(row).length > 1)
+            if (hasSites === true || several)
                 items.push({text: qsTr("Sites"), key: "sites", objectName: "sitesSavedSystemButton"});
+            // A card of one site switches its receiver here; one of several
+            // does it per site, in Sites.
+            if (!several && ["usb", "rtltcp", "airspy"].indexOf(system.sourceType) >= 0)
+                items.push({text: qsTr("Receiver…"), key: "receiver", objectName: "receiverSavedSystemButton"});
             // #962: more sites of this card's system, from RadioReference.
             if (screen.addSitesOffered(row))
                 items.push({text: qsTr("Add sites…"), key: "addSites", objectName: "addSitesSavedSystemButton",
@@ -2003,7 +2148,9 @@ Item {
                 return;
             var key = actions[index].key;
             if (key === "edit")
-                screen.editSystem(row);
+                screen.editCard(row, playUid);
+            else if (key === "receiver")
+                receiverSheet.openForSite(systemUid, null);
             else if (key === "sites")
                 screen.chooseSites(row);
             else if (key === "addSites")
@@ -2096,6 +2243,19 @@ Item {
         }
     }
 
+    // Listen's Receiver row: the kinds, the one in force checked, and the
+    // sheet a kind that is not complete yet (or a damaged choice) opens.
+    ChoiceSheet {
+        id: receiverChoices
+        objectName: "listenReceiverChoices"
+        choiceObjectNamePrefix: "listenReceiverChoice"
+    }
+    // Also a one-site card's More, Receiver… (the site's own receiver).
+    ReceiverSheet {
+        id: receiverSheet
+        objectName: "listenReceiverSheet"
+    }
+
     // Sort: the order choices, the one shown checked.
     ChoiceSheet {
         id: sortSheet
@@ -2164,7 +2324,7 @@ Item {
             systemUid = system.uid;
             var grouped = savedSystems.siblingRows(row).length > 1;
             title = grouped
-                ? Util.fill(qsTr("Remove site %1 of %2?"), [system.siteName || system.name, system.name])
+                ? Util.fill(qsTr("Remove site %1 of %2?"), [savedSystems.siteLabel(system.uid), savedSystems.siteGroupTitle(row)])
                 : qsTr("Remove %1?").arg(system.name);
             message = grouped
                 ? qsTr("This deletes the saved site and its settings. Other sites remain. Imported files stay in the library.")
@@ -2179,8 +2339,10 @@ Item {
             // saved keeps the system, and the notice says which one.
             var system = savedSystems.get(row);
             var grouped = row >= 0 && savedSystems.siblingRows(row).length > 1;
+            var label = grouped ? savedSystems.siteLabel(system.uid) : "";
+            var groupTitle = grouped ? savedSystems.siteGroupTitle(row) : "";
             if (row >= 0 && !savedSystems.remove(row))
-                systemRemovalError.openFor(system, grouped);
+                systemRemovalError.openFor(system, grouped, label, groupTitle);
         }
         onCancelled: systemUid = ""
     }
@@ -2189,10 +2351,10 @@ Item {
         objectName: "systemRemovalError"
         confirmText: qsTr("OK")
         showCancel: false
-        function openFor(system, grouped) {
+        function openFor(system, grouped, label, groupTitle) {
             title = grouped ? qsTr("Site removal failed") : qsTr("System removal failed");
             message = grouped
-                ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [system.siteName || system.name, system.name])
+                ? Util.fill(qsTr("Could not remove site %1 of %2. It is still saved. Try again."), [label, groupTitle])
                 : qsTr("Could not remove %1. It is still saved. Try again.").arg(system.name);
             open();
         }

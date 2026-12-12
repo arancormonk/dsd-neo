@@ -629,7 +629,7 @@ test_sign_out_clears_the_cache() {
 
 /* An update refreshes each saved site still on the site it was read for: name (a generated system name follows it),
  * position and place ids, keeping the names it already had; then names whatever is still unnamed. Linn is saved for
- * another receiver, so the two sites are two cards of one system, read once. */
+ * another receiver, on the same card: the system is read once and the card counts once. */
 void
 test_update_refreshes_sites() {
     clear_store();
@@ -649,7 +649,7 @@ test_update_refreshes_sites() {
     expect("update: started", h.service.updateFromRadioReference({h.systems.get(0).value("uid").toString(),
                                                                   h.systems.get(1).value("uid").toString()}));
     expect("update: updating", h.service.updating());
-    expect_str("update: progress", h.service.progressText(), "Updating 1 of 2");
+    expect_str("update: progress", h.service.progressText(), "Updating 1 of 1");
     settle(h);
     const QVariantMap johnson = h.systems.get(0);
     expect_str("update: site renamed", johnson.value("siteName").toString(), "Johnson County Simulcast");
@@ -664,11 +664,11 @@ test_update_refreshes_sites() {
     expect_str("update: its site name is refreshed", linn.value("siteName").toString(), "Linn Co Simulcast");
     expect_int("update: Linn county", county_of(linn.value("place").toMap()).value("ctid").toInt(), 841);
     expect_int("update: finished once", finished.count, 1);
-    expect_int("update: both updated", finished.updated, 2);
+    expect_int("update: the card updated once", finished.updated, 1);
     expect_int("update: none unreachable", finished.unreachable, 0);
-    expect_str("update: summary", h.service.summaryText(), "Updated 2 systems.");
+    expect_str("update: summary", h.service.summaryText(), "Updated 1 system.");
     expect("update: progress cleared", h.service.progressText().isEmpty() && !h.service.updating());
-    expect("update: progress was shown", progress.contains("Updating 1 of 2"));
+    expect("update: progress was shown", progress.contains("Updating 1 of 1"));
     expect_int("update: one system read once", h.fake.count("getTrsSites:6673"), 1);
     expect_int("update: Iowa named", h.fake.count("getStateInfo:19"), 1);
     expect_str("update: saved", SavedSystemsModel().get(0).value("siteName").toString(), "Johnson County Simulcast");
@@ -686,8 +686,8 @@ test_update_refreshes_sites() {
 }
 
 /* A row edited onto another system while its system is read is left alone and not counted; a site RadioReference no
- * longer lists is left alone, and its card (here alone on another receiver) counted as not reached. A card with a site
- * refreshed counts as updated even when another of its sites is no longer listed. */
+ * longer lists is left alone. A card with a site refreshed counts as updated even when other sites of it, on any
+ * receiver, are no longer listed; a card asked for with only unlisted sites counts as not reached. */
 void
 test_update_skips_moved_and_counts_unlisted() {
     clear_store();
@@ -720,8 +720,15 @@ test_update_skips_moved_and_counts_unlisted() {
                "SARA — Gone too");
     expect_int("moved: finished once", finished.count, 1);
     expect_int("moved: one updated", finished.updated, 1);
-    expect_int("moved: the unlisted site counted", finished.unreachable, 1);
-    expect_str("moved: one system, singular", h.service.summaryText(), "Updated 1 system. 1 could not be reached.");
+    expect_int("moved: the card's unlisted sites are not counted apart", finished.unreachable, 0);
+    expect_str("moved: one system, singular", h.service.summaryText(), "Updated 1 system.");
+
+    expect("moved: only the unlisted sites asked for", h.service.updateFromRadioReference({uids[2], uids[3]}));
+    settle(h);
+    expect_int("moved: finished again", finished.count, 2);
+    expect_int("moved: nothing updated", finished.updated, 0);
+    expect_int("moved: the card not reached", finished.unreachable, 1);
+    expect_str("moved: not reached, singular", h.service.summaryText(), "Updated 0 systems. 1 could not be reached.");
 }
 
 /* A row re-imported as another site of the same system while that system is read is no longer the site the update
@@ -873,6 +880,43 @@ test_update_partial_success() {
     expect_int("partial: Cap+ placed in Linn County", county_of(place_of(h.systems, 5)).value("ctid").toInt(), 841);
     expect("partial: the unreachable row is unchanged", place_of(h.systems, 6).isEmpty());
     expect_int("partial: one read per system", h.fake.count("getTrsSites:6673"), 1);
+}
+
+/* D8: Update from RadioReference replaces a site's frequencies (rrSiteFreqsHz) with every one its record lists now,
+ * never adding the old ones back: a frequency the site no longer lists is gone after it. A system that does not
+ * answer leaves the row's list as it was. */
+void
+test_update_replaces_site_freqs() {
+    clear_store();
+    Harness h;
+    h.model.loadSystem(6673);
+    settle(h);
+    const QVariantMap plan = h.model.buildImportPlan({0}, {});
+    const QVariantList fresh = plan.value("rrSiteFreqsHz").toList();
+    expect("freqs: the import's site lists frequencies", plan.value("rrSiteId").toInt() == 16863 && fresh.size() >= 2);
+    QVariantList stale = fresh;
+    stale.removeLast();
+    stale.append(qint64{100000}); /* one it no longer lists, one it lists that the row lacks */
+    QVariantMap row = site_row("SARA — Johnson Co Simulcast", 6673, 16863, "Johnson Co Simulcast");
+    row.insert("rrSiteFreqsHz", stale);
+    expect("freqs: a saved site", h.systems.add(row));
+    const QString uid = h.systems.get(0).value("uid").toString();
+    const QVariantList kept = SavedSystemsModel::validSiteFreqsHz(stale);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.failSids = {6673};
+    }
+    expect("freqs: an update RadioReference does not answer", h.service.updateFromRadioReference({uid}));
+    settle(h);
+    expect("freqs: leaves the list", h.systems.get(0).value("rrSiteFreqsHz").toList() == kept);
+    {
+        QMutexLocker lock(&h.fake.mutex);
+        h.fake.failSids.clear();
+    }
+    expect("freqs: an update", h.service.updateFromRadioReference({uid}));
+    settle(h);
+    expect("freqs: the site's list replaces the row's", h.systems.get(0).value("rrSiteFreqsHz").toList() == fresh);
+    expect("freqs: saved", SavedSystemsModel().get(0).value("rrSiteFreqsHz").toList() == fresh);
 }
 
 /* A save that fails while an update writes a system's sites leaves those rows as they were and counts them. */
@@ -1107,9 +1151,9 @@ test_unplaced_count() {
     expect("unplaced: none, no notice", h.service.unplacedCount() == 0 && h.service.unplacedText().isEmpty());
 }
 
-/* Every count is in cards, as Listen shows them. Three sites of one system on one receiver are one card, and the
- * same system on a second receiver is a second: the notice counts two, and an update of the first card's three sites
- * reads one system, shows "1 of 1" and updated one. */
+/* Every count is in cards, as Listen shows them. Four sites of one system, one of them on a second receiver, are one
+ * card: the notice counts one, an update of three of its sites reads one system, shows "1 of 1" and updated one, and
+ * the site not asked for keeps the card in the notice; an update of all four still counts the card once. */
 void
 test_counts_are_cards() {
     clear_store();
@@ -1119,8 +1163,8 @@ test_counts_are_cards() {
     h.systems.add(site_row("SARA — Black Hawk Co Simulcast", 6673, 31563, "Black Hawk Co Simulcast"));
     h.systems.add(on_receiver(site_row("SARA — Polk Co Simulcast", 6673, 31568, "Polk Co Simulcast"), "10.0.0.2"));
     h.systems.add({{"name", "Manual"}, {"sourceType", "usb"}, {"freqMhz", "460.0"}});
-    expect_int("cards: two cards have no place", h.service.unplacedCount(), 2);
-    expect_str("cards: the notice counts cards", h.service.unplacedText(), "2 saved systems have no place yet");
+    expect_int("cards: one card has no place", h.service.unplacedCount(), 1);
+    expect_str("cards: the notice counts cards", h.service.unplacedText(), "1 saved system has no place yet");
 
     Finished finished;
     record_finished(h.service, &finished);
@@ -1139,17 +1183,18 @@ test_counts_are_cards() {
     expect_int("cards: one system updated", finished.updated, 1);
     expect_int("cards: none unreachable", finished.unreachable, 0);
     expect_str("cards: summary", h.service.summaryText(), "Updated 1 system.");
-    expect_int("cards: the other receiver's card is left", h.service.unplacedCount(), 1);
+    expect_int("cards: the site on the other receiver keeps the card unplaced", h.service.unplacedCount(), 1);
     expect_str("cards: singular", h.service.unplacedText(), "1 saved system has no place yet");
 
-    /* Both receivers at once: one system read, two cards. */
+    /* Both receivers at once: one system read, one card. */
     uids.append(h.systems.get(3).value("uid").toString());
-    expect("cards: both started", h.service.updateFromRadioReference(uids));
-    expect_str("cards: two cards", h.service.progressText(), "Updating 1 of 2");
+    expect("cards: all four started", h.service.updateFromRadioReference(uids));
+    expect_str("cards: one card", h.service.progressText(), "Updating 1 of 1");
     settle(h);
-    expect_int("cards: both updated", finished.updated, 2);
-    expect_str("cards: both in the summary", h.service.summaryText(), "Updated 2 systems.");
-    expect_int("cards: one read for both", h.fake.count("getTrsSites:6673"), 2);
+    expect_int("cards: updated once", finished.updated, 1);
+    expect_str("cards: once in the summary", h.service.summaryText(), "Updated 1 system.");
+    expect_int("cards: one read for the card", h.fake.count("getTrsSites:6673"), 2);
+    expect_int("cards: placed", h.service.unplacedCount(), 0);
 }
 
 /** @brief The site ids of a sites fixture, in record order, so a case names no real site. */
@@ -1167,7 +1212,7 @@ fixture_site_ids(const QString& leaf) {
 
 /* A site whose id RadioReference now lists twice cannot be told which record is its own: it is left as it is and
  * counted as not updated, while a sibling with an id of its own updates. A card with an updated sibling counts as
- * updated; a card holding only the shared id counts as not reached. */
+ * updated, whatever receiver its other sites are on; a card asked for with only the shared id counts as not reached. */
 void
 test_update_leaves_a_shared_id_alone() {
     clear_store();
@@ -1205,6 +1250,12 @@ test_update_leaves_a_shared_id_alone() {
     expect("shared: the sibling updates", !sibling.isEmpty() && sibling != QLatin1String("Old sibling"));
     expect_int("shared: finished once", finished.count, 1);
     expect_int("shared: the card with the sibling is updated", finished.updated, 1);
+    expect_int("shared: its sites on the shared id are not counted apart", finished.unreachable, 0);
+
+    expect("shared: only the shared id asked for", h.service.updateFromRadioReference({uids[0], uids[2]}));
+    settle(h);
+    expect_int("shared: finished again", finished.count, 2);
+    expect_int("shared: nothing updated", finished.updated, 0);
     expect_int("shared: the card with only the shared id is not reached", finished.unreachable, 1);
 }
 
@@ -1482,6 +1533,7 @@ main(int argc, char** argv) {
     test_update_names_count_only_current_rows();
     test_update_partial_success();
     test_update_failed_save();
+    test_update_replaces_site_freqs();
     test_update_failed_name_save();
     test_cancel_keeps_what_was_saved();
     test_update_while_updating_is_refused();

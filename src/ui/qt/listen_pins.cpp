@@ -153,6 +153,9 @@ ListenPins::full() const {
 
 void
 ListenPins::refresh(bool topology) {
+    // Before anything is resolved: the store it writes signals pinnedChanged at once, and the refresh that runs inside
+    // it and this one both read the store without the repeat, so no entries with it are ever published.
+    dropRepeatedSystems();
     QVariantList next;
     if (m_prefs != nullptr) {
         for (const QVariant& stored : m_prefs->pinned()) {
@@ -179,6 +182,36 @@ ListenPins::refresh(bool topology) {
     rememberGroups();
 }
 
+/* A card has one system pin: a system pin whose row's card already has an earlier system pin is removed from
+   the store, the first position kept. Groups that merge (one system's sites on two receivers, once two cards) leave
+   such a repeat, as can a restored store. Site pins, pins of rows in no group and pins whose target is missing stay. */
+void
+ListenPins::dropRepeatedSystems() {
+    if (m_prefs == nullptr || m_systems == nullptr) {
+        return;
+    }
+    const QVariantList pins = m_prefs->pinned();
+    QVariantList kept;
+    QSet<QString> cards;
+    for (const QVariant& value : pins) {
+        const QVariantMap stored = value.toMap();
+        const int row = stored.value(QStringLiteral("kind")).toString() == kSystem
+                            ? m_systems->rowForUid(stored.value(QStringLiteral("uid")).toString())
+                            : -1;
+        const QString card = row >= 0 ? m_systems->groupKey(row) : QString();
+        if (!card.isEmpty() && cards.contains(card)) {
+            continue;
+        }
+        if (!card.isEmpty()) {
+            cards.insert(card);
+        }
+        kept.append(value);
+    }
+    if (kept.size() != pins.size()) {
+        store(kept);
+    }
+}
+
 /* Each saved row's group as this refresh saw it, so the next change can tell a row that left its group. */
 void
 ListenPins::rememberGroups() {
@@ -196,7 +229,7 @@ ListenPins::modelChanged() {
 }
 
 /* A system pin is the system, not the row it names. When that row leaves its group (an edit of its frequency, decode
-   flag, a CSV field or its receiver, or the removal of a library file it names) and the group still has sites, the pin
+   flag or a CSV field, or the removal of a library file it names) and the group still has sites, the pin
    moves to the group's lead, as a removal moves it; with none left it stays with the row. Each change is followed as it
    lands, so several in one turn (startup's missing-file clears) move the pin one step at a time. */
 void
@@ -257,7 +290,9 @@ ListenPins::resolveTarget(const QString& kind, const QString& uid) const {
 
 /* A system is named as its Home card is, by its group's title (site_group_title() of the lead, the row the card stands
    on), and starts as that card does: the one site it can play, else the site chooser. A site is that same title, then
-   its own site name. Empty when the row is not saved. */
+   its own site name (else its own name), with its receiver where its card holds that name twice
+   (SavedSystemsModel::siteLabel()); a row with no site name whose own name is the title, and the only row of that name
+   on its card, is the title alone. Empty when the row is not saved. */
 QVariantMap
 ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const int row = m_systems != nullptr ? m_systems->rowForUid(uid) : -1;
@@ -268,8 +303,14 @@ ListenPins::resolveSaved(const QString& kind, const QString& uid) const {
     const int lead = siblings.isEmpty() ? row : siblings.first().toInt();
     const QString title = site_group_title(m_systems->get(lead));
     if (kind == kSite) {
-        const QString siteName = m_systems->get(row).value(QStringLiteral("siteName")).toString();
-        const QString label = siteName.isEmpty() ? title : text(Text::SiteLabel, title, siteName);
+        // The site as its card's lists name it (its site name, else its own name, then what tells it apart). A row with
+        // no site name whose own name is the title says it once, but only while that name is unique on its card (no
+        // disambiguation): a shortened label of a copy could read as another site's full one ("Valley · USB").
+        const QVariantMap site = m_systems->get(row);
+        const bool titleOnly = site.value(QStringLiteral("siteName")).toString().isEmpty()
+                               && site.value(QStringLiteral("name")).toString() == title
+                               && m_systems->siteDisambiguation(uid).isEmpty();
+        const QString label = titleOnly ? title : text(Text::SiteLabel, title, m_systems->siteLabel(uid));
         return named(label, text(Text::StartName, label));
     }
     const auto playable = std::count_if(siblings.cbegin(), siblings.cend(), [this](const QVariant& sibling) {

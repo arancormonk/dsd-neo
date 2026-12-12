@@ -1188,13 +1188,13 @@ Item {
             compare(findChild(entryTitled("Near"), "savedSystemPlace").text, "Johnson, Iowa", "no distance off Nearest");
         }
 
-        // One system saved on two receivers is two cards of one title; each card then names its receiver, on a
-        // line of its own under the source line (a11y2 D: in the source line it was cut short at phone width and gone
-        // at 1.3x text). The line wraps, so at 320 px and 1.3x the whole receiver is drawn and read. A title no other
-        // shown card has has no receiver line, and its source line is unchanged.
+        // Two systems of one name on two receivers are two cards of one title; each card then names its receiver, on
+        // a line of its own under the source line (a11y2 D: in the source line it was cut short at phone width and
+        // gone at 1.3x text). The line wraps, so at 320 px and 1.3x the whole receiver is drawn and read. A title no
+        // other shown card has has no receiver line, and its source line is unchanged.
         function test_shared_title_names_the_receiver() {
             site("Metro", 1, undefined, undefined, {sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-fp"});
-            site("Metro", 1, undefined, undefined, {host: "192.168.100.250", port: 61234, freqMhz: "852.0125",
+            site("Metro", 2, undefined, undefined, {host: "192.168.100.250", port: 61234, freqMhz: "852.0125",
                 decodeFlag: "-fp"});
             add("Story Sheriff", {freqMhz: "155.775"});
             settle();
@@ -1231,6 +1231,39 @@ Item {
             compare(titles(), ["Metro"]);
             verify(!receiver(entries()[0]).visible, "alone in the list, it names no receiver");
             compare(source(entries()[0]).indexOf("192.168.100.250"), -1);
+        }
+
+        // D2/A8: one system's sites saved on two receivers are one card. Whatever its title, it names the receiver of
+        // the site it describes (as saved, "Saved on …" while an app receiver is set) and how many receivers its sites
+        // use; a search for one site's frequency finds the card, which still says so.
+        function test_mixed_card_names_its_receivers() {
+            site("Metro", 1, undefined, undefined, {sourceType: "usb", freqMhz: "851.0125", decodeFlag: "-fp"});
+            add("Metro — North", {rrSid: 1, rrSiteId: 11, siteName: "North", host: "192.0.2.10", port: 61234,
+                freqMhz: "852.0125", decodeFlag: "-fp"});
+            add("Story Sheriff", {freqMhz: "155.775"});
+            settle();
+            compare(titles(), ["Metro", "Story Sheriff"]);
+            var card = entries()[0];
+            compare(card.receiverCount, 2);
+            verify(!card.sharedTitle, "no other card has its title");
+            var line = findChild(card, "savedSystemReceiver");
+            var count = findChild(card, "savedSystemReceiverCount");
+            verify(line.visible && line.opacity === 1 && count.visible && count.opacity === 1);
+            compare(line.text, "USB", "the receiver of the site it describes, its lead");
+            compare(count.text, "Sites use 2 receivers");
+            compare(count.Accessible.name, "Sites use 2 receivers");
+            verify(!findChild(entries()[1], "savedSystemReceiverCount").visible, "a card of one receiver says nothing");
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}));
+            try {
+                settle();
+                compare(findChild(entries()[0], "savedSystemReceiver").text, "Saved on USB");
+                compare(findChild(entries()[0], "savedSystemReceiverCount").text, "Sites use 2 receivers");
+            } finally {
+                verify(prefs.setAppReceiver({kind: ""}));
+            }
+            search("852.0125");
+            compare(titles(), ["Metro"]);
+            compare(findChild(entries()[0], "savedSystemReceiverCount").text, "Sites use 2 receivers");
         }
 
         // Keypad Enter (and Return) in the search field hides the keyboard and leaves the field with the focus.

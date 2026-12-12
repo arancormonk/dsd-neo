@@ -3624,6 +3624,664 @@ test_reimport_empty_place_clears() {
     empty_systems(model);
 }
 
+/* A site's frequencies as an import stores them (rrSiteFreqsHz), in Hz. */
+QVariantList
+site_freqs(std::initializer_list<qint64> hz) {
+    QVariantList out;
+    for (const qint64 freq : hz) {
+        out.append(freq);
+    }
+    return out;
+}
+
+/* grouped_site() that RadioReference lists at 851.0125 and 852.0125 MHz. */
+QVariantMap
+listed_site(const char* name, int site) {
+    QVariantMap row = grouped_site(name, site);
+    row.insert("rrSiteFreqsHz", site_freqs({852012500, 851012500}));
+    return row;
+}
+
+/* A grouped site's frequencies (rrSiteFreqsHz) come back sorted, each once, from the model and from disk; a stored
+ * value that is not a list of whole numbers in range is dropped on load (and the store saved so), and a row outside a
+ * group keeps none. */
+void
+test_site_freqs_round_trip() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap row = grouped_site("Metro — North", 3);
+    row.insert("rrSiteFreqsHz", site_freqs({852012500, 851012500, 852012500}));
+    expect("site freqs: a site with frequencies", model.add(row));
+    const QVariantList want = site_freqs({851012500, 852012500});
+    expect("site freqs: sorted, each once", model.get(0).value("rrSiteFreqsHz").toList() == want);
+    expect("site freqs: none is an empty list",
+           model.add(grouped_site("Metro — South", 4)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("site freqs: persist", reloaded.get(0).value("rrSiteFreqsHz").toList() == want);
+    }
+    expect("site freqs: the bounds are kept",
+           SavedSystemsModel::validSiteFreqsHz(QVariantList{100000, 2147483647.0}) == site_freqs({100000, 2147483647}));
+    const QString store = QStringLiteral("saved_systems.json");
+    const auto stored = [](const QJsonValue& freqs, int sid) {
+        return QJsonObject{{"uid", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                           {"name", "Restored"},
+                           {"rrSid", sid},
+                           {"rrSiteId", sid > 0 ? 7 : 0},
+                           {"rrSiteFreqsHz", freqs}};
+    };
+    const QJsonArray malformed{
+        stored(QJsonArray{851012500, true}, 12),     stored(QJsonArray{851012500.5}, 12),
+        stored(QJsonArray{"851012500"}, 12),         stored(QJsonArray{99999}, 12),
+        stored(QJsonArray{2147483648.0}, 12),        stored(QJsonValue(QStringLiteral("851012500")), 12),
+        stored(QJsonObject{{"hz", 851012500}}, 12),  stored(QJsonArray{852012500.0, 851012500}, 12),
+        stored(QJsonArray{851012500, 852012500}, 0),
+    };
+    expect("site freqs: a restored store", json_store_save_array(store, malformed));
+    {
+        SavedSystemsModel restored;
+        bool dropped = true;
+        for (int i = 0; i < 7; ++i) {
+            dropped = dropped && restored.get(i).value("rrSiteFreqsHz").toList().isEmpty();
+        }
+        expect("site freqs: a bool, a fraction, text, a value out of range or no list is dropped", dropped);
+        expect("site freqs: whole doubles are kept, sorted", restored.get(7).value("rrSiteFreqsHz").toList() == want);
+        expect("site freqs: a row in no group keeps none", restored.get(8).value("rrSiteFreqsHz").toList().isEmpty());
+    }
+    const QJsonArray repaired = json_store_load_array(store);
+    expect("site freqs: the repairs are saved without an edit",
+           repaired.at(0).toObject().value("rrSiteFreqsHz").toArray().isEmpty()
+               && repaired.at(5).toObject().value("rrSiteFreqsHz").toArray().size() == 0
+               && repaired.at(7).toObject().value("rrSiteFreqsHz").toArray().first().toDouble() < 851100000.0
+               && repaired.at(8).toObject().value("rrSiteFreqsHz").toArray().isEmpty());
+    SavedSystemsModel cleanup;
+    empty_systems(cleanup);
+}
+
+/* The one rule for whether an edit ends the imported site (tuningChangeEndsSite()): an omitted field is unchanged,
+ * the frequency compares as the Hz it tunes, another frequency of the site keeps it while nothing else changed. */
+void
+test_tuning_change_ends_site() {
+    const SavedSystemsModel model;
+    const QVariantMap previous{{"freqMhz", "851.0125"},
+                               {"decodeFlag", "-ft"},
+                               {"chanCsvPath", "/data/imports/chan.csv"},
+                               {"rrSiteFreqsHz", site_freqs({851012500, 852012500})}};
+    const auto ends = [&](const QVariantMap& draft) { return model.tuningChangeEndsSite(previous, draft); };
+    expect("rule: nothing carried is no change", !ends({}) && !ends({{"name", "Renamed"}}));
+    expect("rule: the same text is no change", !ends({{"freqMhz", "851.0125"}, {"decodeFlag", "-ft"}}));
+    expect("rule: another spelling of the same Hz is no change (B2)",
+           !ends({{"freqMhz", "851.01250"}}) && !ends({{"freqMhz", " +851.0125 "}}));
+    expect("rule: another frequency the site lists keeps it", !ends({{"freqMhz", "852.0125"}}));
+    expect("rule: with another field changed it ends",
+           ends({{"freqMhz", "852.0125"}, {"decodeFlag", "-fs"}})
+               && ends({{"freqMhz", "852.0125"}, {"chanCsvPath", "/data/imports/other.csv"}}));
+    expect("rule: a frequency the site does not list ends it", ends({{"freqMhz", "853.0125"}}));
+    expect("rule: one Hz apart is another frequency", ends({{"freqMhz", "852.012501"}}));
+    expect("rule: a frequency that tunes nothing ends it", ends({{"freqMhz", "852.0125M"}}) && ends({{"freqMhz", ""}}));
+    expect("rule: any other watched field ends it",
+           ends({{"decodeFlag", "-fs"}}) && ends({{"keyCsvHex", true}}) && ends({{"groupCsvPath", "/g.csv"}}));
+    expect("rule: two empty frequency fields are no change",
+           !model.tuningChangeEndsSite({{"freqMhz", ""}}, {{"freqMhz", ""}})
+               && !model.tuningChangeEndsSite({}, {{"freqMhz", ""}}));
+    QVariantMap unparsed = previous;
+    unparsed.insert("freqMhz", "851.0125 MHz");
+    expect("rule: a stored text that tunes nothing cannot match a listed frequency",
+           model.tuningChangeEndsSite(unparsed, {{"freqMhz", "851.0125"}}));
+    QVariantMap unlisted = previous;
+    unlisted.remove("rrSiteFreqsHz");
+    expect("rule: a site without its frequencies keeps today's rule",
+           model.tuningChangeEndsSite(unlisted, {{"freqMhz", "852.0125"}})
+               && !model.tuningChangeEndsSite(unlisted, {{"freqMhz", "851.01250"}}));
+    expect("rule: the import fields name every provenance field",
+           model.importProvenanceFields()
+               == QStringList{"rrSid", "rrSiteId", "siteName", "siteLat", "siteLon", "hasSitePos", "place",
+                              "rrSiteFreqsHz"});
+}
+
+/* An ordinary edit (D8, B2): another spelling of the frequency, or another frequency RadioReference lists for the site,
+ * keeps the row's site, its avoid and its place; any other frequency, or a listed one with another change, ends it as
+ * before, and so does a retune of a row that keeps no frequencies. */
+void
+test_update_keeps_site_on_listed_freq() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("listed: a site", model.add(listed_site("Metro — North", 3)));
+    expect("listed: another spelling saves", model.update(0, {{"freqMhz", "851.01250"}}));
+    expect("listed: another spelling keeps the site (B2)", site_kept(model.get(0), 3));
+    expect("listed: a listed frequency saves", model.update(0, {{"freqMhz", "852.0125"}}));
+    expect("listed: a listed frequency keeps the site",
+           site_kept(model.get(0), 3) && model.get(0).value("freqMhz") == "852.0125"
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    {
+        SavedSystemsModel reloaded;
+        expect("listed: and persists", site_kept(reloaded.get(0), 3));
+    }
+    expect("listed: an unlisted frequency saves", model.update(0, {{"freqMhz", "853.0125"}}));
+    expect("listed: an unlisted frequency ends the site",
+           geography_cleared(model.get(0)) && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+
+    expect("listed: a second site", model.add(listed_site("Metro — North", 4)));
+    expect("listed: one Hz off", model.update(1, {{"freqMhz", "852.012501"}}) && geography_cleared(model.get(1)));
+    expect("listed: a third site", model.add(listed_site("Metro — North", 5)));
+    expect("listed: a listed frequency with a new decode flag",
+           model.update(2, {{"freqMhz", "852.0125"}, {"decodeFlag", "-fs"}}) && geography_cleared(model.get(2)));
+    expect("listed: a site with no frequencies", model.add(grouped_site("Metro — North", 6)));
+    expect("listed: its retune ends it as before",
+           model.update(3, {{"freqMhz", "852.0125"}}) && geography_cleared(model.get(3)));
+    expect("listed: a fourth site", model.add(listed_site("Metro — North", 7)));
+    expect("listed: a frequency that tunes nothing ends it",
+           model.update(4, {{"freqMhz", "abc"}}) && geography_cleared(model.get(4)));
+    empty_systems(model);
+}
+
+/* Two sites of one system list disjoint frequencies: each keeps only its own, so a retune of one onto the other's
+ * frequency ends it. */
+void
+test_site_freqs_disjoint_sites() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap north = grouped_site("Metro — North", 3);
+    north.insert("rrSiteFreqsHz", site_freqs({851012500, 851512500}));
+    QVariantMap south = grouped_site("Metro — South", 4);
+    south.insert("freqMhz", "852.0125");
+    south.insert("rrSiteFreqsHz", site_freqs({852012500, 852512500}));
+    expect("disjoint: two sites", model.add(north) && model.add(south));
+    expect("disjoint: north on its own other frequency",
+           model.update(0, {{"freqMhz", "851.5125"}}) && site_kept(model.get(0), 3));
+    expect("disjoint: south on north's frequency ends south",
+           model.update(1, {{"freqMhz", "851.0125"}}) && geography_cleared(model.get(1)));
+    expect("disjoint: north is untouched", site_kept(model.get(0), 3));
+    empty_systems(model);
+}
+
+/* A1, B4: an edit-mode re-import says what it is. An accepted re-import of another site at the same tuning replaces
+ * the old site as a unit, its avoid included (B4); of the same site, it keeps the avoid and replaces the rest, its
+ * frequencies too (never merged); a rejected one, or one without a usable site, keeps none of either site's provenance
+ * but a place the import gave; an unknown intent is refused. */
+void
+test_reimport_intent() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("intent: an avoided site", model.add(listed_site("Metro — North", 3)));
+    QVariantMap other{{"importIntent", "accepted"},
+                      {"freqMhz", "851.0125"},
+                      {"decodeFlag", "-ft"},
+                      {"rrSid", 12},
+                      {"rrSiteId", 9},
+                      {"siteName", "South"},
+                      {"siteLat", 40.5},
+                      {"siteLon", -90.25},
+                      {"hasSitePos", true},
+                      {"place", illinois_place()},
+                      {"rrSiteFreqsHz", site_freqs({851012500})}};
+    expect("intent: another site accepted at the same tuning", model.update(0, other));
+    QVariantMap row = model.get(0);
+    expect("intent: the other site's identity", row.value("rrSiteId").toInt() == 9 && row.value("siteName") == "South"
+                                                    && row.value("place").toMap() == illinois_place());
+    expect("intent: the old site's avoid does not carry (B4)", !row.value("avoidSite").toBool());
+    expect("intent: its frequencies replace the old site's",
+           row.value("rrSiteFreqsHz").toList() == site_freqs({851012500}));
+    expect("intent: the intent is never stored", !row.contains("importIntent"));
+
+    expect("intent: avoided again", model.setAvoidSite(0, true));
+    QVariantMap same = other;
+    same.insert("siteName", "South Hills");
+    same.insert("rrSiteFreqsHz", site_freqs({852512500}));
+    same.remove("place");
+    expect("intent: the same site accepted again", model.update(0, same));
+    row = model.get(0);
+    expect("intent: the same site keeps its avoid", row.value("avoidSite").toBool()
+                                                        && row.value("rrSiteId").toInt() == 9
+                                                        && row.value("siteName") == "South Hills");
+    expect("intent: its frequencies are replaced, not merged",
+           row.value("rrSiteFreqsHz").toList() == site_freqs({852512500}));
+    expect("intent: a provenance field it does not carry goes with the rest", row.value("place").toMap().isEmpty());
+
+    QVariantMap rejected = other;
+    rejected.insert("importIntent", "rejected");
+    expect("intent: a rejected re-import", model.update(0, rejected));
+    row = model.get(0);
+    expect("intent: a rejected re-import keeps no site",
+           row.value("rrSid").toInt() == 0 && row.value("rrSiteId").toInt() == 0 && !row.value("avoidSite").toBool()
+               && row.value("siteName").toString().isEmpty() && !row.value("hasSitePos").toBool()
+               && row.value("rrSiteFreqsHz").toList().isEmpty());
+    expect("intent: but the place it gave", row.value("place").toMap() == illinois_place());
+
+    expect("intent: a site again", model.add(listed_site("Metro — North", 4)));
+    QVariantMap siteless = other;
+    siteless.insert("rrSiteId", 0);
+    siteless.remove("place");
+    expect("intent: an accepted import without a site", model.update(1, siteless));
+    expect("intent: clears the old site as a rejected one does",
+           geography_cleared(model.get(1)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+
+    expect("intent: a site to refuse an edit on", model.add(listed_site("Metro — North", 5)));
+    QVariantMap unknown = other;
+    unknown.insert("importIntent", "maybe");
+    expect("intent: an unknown intent is refused", !model.update(2, unknown) && site_kept(model.get(2), 5));
+    QVariantMap none = other;
+    none.insert("importIntent", "none");
+    none.insert("freqMhz", "851.01250");
+    expect("intent: none is an ordinary edit", model.update(2, none) && model.get(2).value("rrSiteId").toInt() == 9
+                                                   && model.get(2).value("avoidSite").toBool());
+    empty_systems(model);
+}
+
+/* r2 finding 1: an avoided site A saved at 851.0125 MHz; the user re-imports mapless site B at 852 MHz, then edits the
+ * draft back to 851.0125, which B does not list. The draft compared with B ends B, so the re-import is rejected, and
+ * A's identity and avoid go too: the row was never compared with A's own frequencies. */
+void
+test_reimport_rejected_back_to_old_frequency() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap siteA = grouped_site("Metro — North", 3);
+    siteA.insert("rrSiteFreqsHz", site_freqs({851012500}));
+    expect("851-852-851: site A", model.add(siteA));
+    // What the wizard compares the draft with: B's answers, and the row's own for what B does not answer.
+    QVariantMap importedB = model.get(0);
+    for (const auto& field :
+         std::initializer_list<std::pair<const char*, QVariant>>{{"freqMhz", "852"},
+                                                                 {"decodeFlag", "-ft"},
+                                                                 {"chanCsvPath", ""},
+                                                                 {"groupCsvPath", ""},
+                                                                 {"rrSid", 12},
+                                                                 {"rrSiteId", 9},
+                                                                 {"rrSiteFreqsHz", site_freqs({852000000})}}) {
+        importedB.insert(QLatin1String(field.first), field.second);
+    }
+    // The wizard's draft: the row's fields as edited, none of a site's provenance (a rejected import copies none).
+    QVariantMap draft = model.get(0);
+    for (const QString& key : model.importProvenanceFields()) {
+        draft.remove(key);
+    }
+    draft.remove("avoidSite");
+    draft.insert("freqMhz", "851.0125");
+    expect("851-852-851: the draft ends B", model.tuningChangeEndsSite(importedB, draft));
+    expect("851-852-851: though it is A's own frequency", !model.tuningChangeEndsSite(model.get(0), draft));
+    draft.insert("importIntent", "rejected");
+    expect("851-852-851: the rejected re-import saves", model.update(0, draft));
+    expect("851-852-851: A's identity and avoid are gone",
+           geography_cleared(model.get(0)) && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("851-852-851: and stay gone", geography_cleared(reloaded.get(0)));
+    }
+    empty_systems(model);
+}
+
+/* addAll() takes update()'s import intents per row: an accepted site keeps what it carries, a rejected one only its
+ * place, and an unknown intent refuses every row. */
+void
+test_add_all_import_intent() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap accepted = listed_site("Metro — North", 3);
+    accepted.insert("importIntent", "accepted");
+    accepted.remove("avoidSite");
+    QVariantMap rejected = listed_site("Metro — North", 4);
+    rejected.insert("importIntent", "rejected");
+    QVariantMap plain = listed_site("Metro — North", 5);
+    expect("add intents: three rows", model.addAll({accepted, rejected, plain}, QString()) == 0 && model.count() == 3);
+    expect("add intents: the accepted site with its frequencies",
+           model.get(0).value("rrSiteId").toInt() == 3
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("add intents: the rejected site keeps only its place",
+           model.get(1).value("rrSiteId").toInt() == 0 && model.get(1).value("rrSiteFreqsHz").toList().isEmpty()
+               && !model.get(1).value("avoidSite").toBool() && model.get(1).value("place").toMap() == iowa_place());
+    expect("add intents: a row without an intent as given", site_kept(model.get(2), 5));
+    QVariantMap unknown = plain;
+    unknown.insert("importIntent", "later");
+    expect("add intents: an unknown intent adds nothing",
+           model.addAll({plain, unknown}, QString()) < 0 && model.count() == 3);
+    empty_systems(model);
+    // An accepted site whose IDs are not whole numbers names no site: a bool read as 1 and a fraction rounded would
+    // name another site, so each is saved as a rejected one is, with only its place.
+    QVariantMap boolSid = listed_site("Metro — North", 3);
+    boolSid.insert("importIntent", "accepted");
+    boolSid.insert("rrSid", true);
+    QVariantMap fractionSite = listed_site("Metro — North", 3);
+    fractionSite.insert("importIntent", "accepted");
+    fractionSite.insert("rrSiteId", 1.5);
+    QVariantMap wholeDouble = listed_site("Metro — North", 3);
+    wholeDouble.insert("importIntent", "accepted");
+    wholeDouble.insert("rrSiteId", 4.0);
+    QVariantMap text = listed_site("Metro — North", 3);
+    text.insert("importIntent", "accepted");
+    text.insert("rrSiteId", QStringLiteral("5"));
+    expect("add intents: malformed IDs still add",
+           model.addAll({boolSid, fractionSite, wholeDouble, text}, QString()) == 0 && model.count() == 4);
+    expect("add intents: a bool system ID names no site",
+           model.get(0).value("rrSid").toInt() == 0 && model.get(0).value("rrSiteId").toInt() == 0
+               && model.get(0).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("add intents: a fractional site ID names no site",
+           model.get(1).value("rrSiteId").toInt() == 0 && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("add intents: a whole double and an integer's text are that site",
+           model.get(2).value("rrSiteId").toInt() == 4 && model.get(3).value("rrSiteId").toInt() == 5);
+    empty_systems(model);
+}
+
+/* A row's frequencies go with the rest of its provenance (rr_provenance_cleared()): a removed or replaced library file
+ * clears them, while the user's own talkgroup list removed from a site keeps them with its site. */
+void
+test_site_freqs_cleared_with_provenance() {
+    expect("cleared: rr_provenance_cleared() empties the frequencies",
+           dsd_qt::rr_provenance_cleared({{"rrSiteFreqsHz", site_freqs({851012500})}})
+               .value("rrSiteFreqsHz")
+               .toList()
+               .isEmpty());
+    const QString mine = QStringLiteral("/data/imports/talkgroups-0004.csv");
+    const QString chan = QStringLiteral("/data/imports/chan-0004.csv");
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantMap own = listed_site("Metro — North", 3);
+    own.insert("groupCsvPath", mine);
+    QVariantMap mapped = listed_site("Metro — North", 4);
+    mapped.insert("chanCsvPath", chan);
+    expect("cleared: fixture", model.add(own) && model.add(mapped) && model.add(listed_site("Metro — North", 5)));
+    expect("cleared: the user's list goes", model.clearCsvPath(mine, false));
+    expect("cleared: its site keeps its frequencies",
+           site_kept(model.get(0), 3)
+               && model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("cleared: a library file replaced", model.invalidatePathProvenance(chan));
+    expect("cleared: its site loses them",
+           geography_cleared(model.get(1)) && model.get(1).value("rrSiteFreqsHz").toList().isEmpty());
+    expect("cleared: a third site untouched", model.get(2).value("rrSiteFreqsHz").toList().size() == 2);
+    empty_systems(model);
+}
+
+/* Update from RadioReference replaces a site's frequencies with what its record lists now (an empty list included),
+ * never merging; a row that is no longer the site the refresh names, or a failed save, keeps its own. */
+void
+test_refresh_replaces_site_freqs() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("refresh freqs: two sites",
+           model.add(listed_site("Metro — North", 3)) && model.add(listed_site("Metro — North", 4)));
+    const QString north = model.get(0).value("uid").toString();
+    const QString south = model.get(1).value("uid").toString();
+    SavedSystemsModel::SiteRefresh dropped{north, 12, 3, {{"rrSiteFreqsHz", site_freqs({851012500})}}};
+    SavedSystemsModel::SiteRefresh moved{south, 12, 99, {{"rrSiteFreqsHz", site_freqs({853012500})}}};
+    expect("refresh freqs: the save is blocked", block_systems_store());
+    expect("refresh freqs: a failed save", model.refreshSites({dropped}) == -1);
+    expect("refresh freqs: a failed save keeps the list", model.get(0).value("rrSiteFreqsHz").toList().size() == 2);
+    expect("refresh freqs: the save is unblocked", unblock_systems_store());
+    expect("refresh freqs: one applied", model.refreshSites({dropped, moved}) == 1);
+    expect("refresh freqs: a frequency it no longer lists is gone",
+           model.get(0).value("rrSiteFreqsHz").toList() == site_freqs({851012500}) && site_kept(model.get(0), 3));
+    expect("refresh freqs: another site's record leaves a row alone",
+           model.get(1).value("rrSiteFreqsHz").toList() == site_freqs({851012500, 852012500}));
+    expect("refresh freqs: a retune to the dropped frequency ends the site now",
+           model.update(0, {{"freqMhz", "852.0125"}}) && geography_cleared(model.get(0)));
+    SavedSystemsModel::SiteRefresh none{south, 12, 4, {{"rrSiteFreqsHz", QVariantList()}}};
+    expect("refresh freqs: an empty record", model.refreshSites({none}) == 1);
+    expect("refresh freqs: replaces the list with none",
+           model.get(1).value("rrSiteFreqsHz").toList().isEmpty() && site_kept(model.get(1), 4));
+    empty_systems(model);
+}
+
+/* Add sites (issue #962) takes each site's frequencies with the rest of what the import gives of it. */
+void
+test_add_sites_carries_site_freqs() {
+    SavedSystemsModel model;
+    empty_systems(model);
+    model.setSavedRowCheck([](const QVariantMap&) { return QString(); });
+    QVariantMap lead = listed_site("Metro — North", 3);
+    lead.insert("trunking", true);
+    expect("add sites freqs: the lead", model.add(lead));
+    QVariantMap site{{"freqMhz", "853.0125"},
+                     {"decodeFlag", "-ft"},
+                     {"trunking", true},
+                     {"rrSid", 12},
+                     {"rrSiteId", 8},
+                     {"siteName", "East"},
+                     {"rrSiteFreqsHz", site_freqs({853012500, 853512500})}};
+    const QVariantMap added = model.addSitesLike(model.get(0).value("uid").toString(), model.siteGroupKey(0),
+                                                 model.receiverIdentity(0), {site});
+    expect("add sites freqs: added", added.value("ok").toBool() && model.count() == 2);
+    expect("add sites freqs: the new site keeps its own frequencies",
+           model.get(1).value("rrSiteFreqsHz").toList() == site_freqs({853012500, 853512500}));
+    model.setSavedRowCheck({});
+    empty_systems(model);
+}
+
+/* B9: a talkgroup list saved from a session attaches only while the row is still the RadioReference site the session
+ * started, apart from the frequency rule: a re-import of another site at the same tuning is refused, as is another
+ * frequency of the same site; another spelling of the frequency, or a refresh of the site's frequencies, attaches. */
+void
+test_attach_group_list_site_identity() {
+    const QString path = QStringLiteral("/data/imports/talkgroups-0009.csv");
+    SavedSystemsModel model;
+    empty_systems(model);
+    expect("attach id: a site", model.add(listed_site("Metro — North", 3)));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap tuning = captured_tuning(model, 0);
+    expect("attach id: the ids are captured", tuning.value("rrSid").toInt() == 12
+                                                  && tuning.value("rrSiteId").toInt() == 3
+                                                  && model.groupListAttachable(uid, tuning));
+    QVariantMap noIds = tuning;
+    noIds.remove("rrSiteId");
+    expect("attach id: a request that captured no site is refused", !model.groupListAttachable(uid, noIds));
+
+    expect("attach id: another spelling", model.update(0, {{"freqMhz", "851.01250"}}));
+    expect("attach id: another spelling attaches", model.groupListAttachable(uid, tuning));
+    expect("attach id: a refresh of the frequencies",
+           model.refreshSites({{uid, 12, 3, {{"rrSiteFreqsHz", site_freqs({851012500})}}}}) == 1);
+    expect("attach id: a refresh alone attaches", model.groupListAttachable(uid, tuning));
+
+    QVariantMap other{{"importIntent", "accepted"}, {"rrSid", 12}, {"rrSiteId", 9}, {"siteName", "South"}};
+    expect("attach id: another site re-imported at the same tuning", model.update(0, other));
+    expect("attach id: another site is refused",
+           !model.groupListAttachable(uid, tuning) && !model.attachGroupList(uid, path, tuning));
+
+    expect("attach id: a second site", model.add(listed_site("Metro — North", 4)));
+    const QString second = model.get(1).value("uid").toString();
+    const QVariantMap before = captured_tuning(model, 1);
+    expect("attach id: retuned to a frequency its site lists",
+           model.update(1, {{"freqMhz", "852.0125"}}) && site_kept(model.get(1), 4));
+    expect("attach id: another frequency of the site is refused", !model.groupListAttachable(second, before));
+    empty_systems(model);
+}
+
+/* The receiver a saved site was given, every field the quick edit must keep around it. */
+QVariantMap
+receiver_site() {
+    QVariantMap row = listed_site("Metro — North", 3);
+    row.insert("sourceType", "usb");
+    row.insert("rtlSerial", "abc");
+    row.insert("host", "192.0.2.10");
+    row.insert("port", 1234);
+    row.insert("airspy", QVariantMap{{"serial", "0123456789ABCDEF"}, {"lna_gain", "5"}});
+    row.insert("gainDb", 33);
+    row.insert("ppm", "5");
+    row.insert("biasTee", 0);
+    row.insert("bandwidthKhz", 24);
+    row.insert("hangtime", "2");
+    row.insert("radioSettings", QVariantMap{{"squelch", "auto+6"}});
+    row.insert("extraArgs", "-v 3");
+    row.insert("chanCsvPath", "/data/imports/chan.csv");
+    row.insert("keyCsvPath", "/data/imports/keys.csv");
+    row.insert("encKeyType", "hex");
+    row.insert("encKeyValue", "0A1B2C3D4E");
+    return row;
+}
+
+/* @p row without the fields a receiver switch writes, for comparing everything else. */
+QVariantMap
+without_receiver(QVariantMap row) {
+    for (const char* key : {"sourceType", "rtlSerial", "host", "port", "airspy"}) {
+        row.remove(QLatin1String(key));
+    }
+    return row;
+}
+
+/* D6: the quick receiver switch writes the receiver kind and that kind's endpoint as the wizard's Source step does, and
+ * nothing else: USB → RTL-TCP → Airspy → USB keeps the tuner settings, the site and the other kinds' fields; each
+ * switch is one save, one dataChanged, then sitesChanged; one to what the row holds saves nothing. The checks see the
+ * switched row with its own key. */
+void
+test_update_receiver_round_trip() {
+    QStringList log;
+    SavedSystemsModel model;
+    empty_systems(model);
+    QVariantList seen;
+    model.setSavedRowCheck([&seen](const QVariantMap& system) {
+        seen.append(system);
+        return QString();
+    });
+    model.setReceiverOptionCheck([](const QVariantMap&, const QString&) { return QVariantMap(); });
+    expect("switch: a USB site", model.add(receiver_site()));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap kept = without_receiver(model.get(0));
+    record_signals(model, log);
+
+    QVariantMap result = model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", " 192.0.2.20 "}, {"port", "1235"}});
+    QVariantMap row = model.get(0);
+    expect("switch: to RTL-TCP", result.value("ok").toBool() && row.value("sourceType") == "rtltcp"
+                                     && row.value("host") == "192.0.2.20" && row.value("port").toInt() == 1235);
+    expect("switch: the dongle serial goes with USB", row.value("rtlSerial").toString().isEmpty());
+    expect("switch: the Airspy settings stay for a switch back", row.value("airspy").toMap().value("lna_gain") == "5");
+    expect("switch: everything else stays", without_receiver(row) == kept);
+    expect("switch: one dataChanged, then sitesChanged", log == QStringList{"dataChanged", "sitesChanged"});
+    expect("switch: the check saw the switched row with its key",
+           seen.size() == 1 && seen.at(0).toMap().value("sourceType") == "rtltcp"
+               && seen.at(0).toMap().value("encKeyValue") == "0A1B2C3D4E");
+
+    const QVariantMap airspy{{"serial", "FEDCBA9876543210"}, {"gain_mode", "linearity"}, {"linearity_gain", "10"}};
+    result = model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", airspy}});
+    row = model.get(0);
+    expect("switch: to Airspy", result.value("ok").toBool() && row.value("sourceType") == "airspy");
+    expect("switch: its settings are one unit", row.value("airspy").toMap() == airspy);
+    expect("switch: the rtl_tcp endpoint stays for a switch back",
+           row.value("host") == "192.0.2.20" && row.value("port").toInt() == 1235);
+    expect("switch: everything else still stays", without_receiver(row) == kept);
+
+    result = model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "def"}});
+    row = model.get(0);
+    expect("switch: back to USB", result.value("ok").toBool() && row.value("sourceType") == "usb"
+                                      && row.value("rtlSerial") == "def" && row.value("airspy").toMap() == airspy);
+    expect("switch: the round trip kept the tuner and the site",
+           without_receiver(row) == kept && row.value("gainDb").toInt() == 33 && row.value("biasTee").toInt() == 0
+               && site_kept(row, 3));
+    {
+        SavedSystemsModel reloaded;
+        expect("switch: persists", reloaded.get(0).value("rtlSerial") == "def"
+                                       && without_receiver(reloaded.get(0)) == kept
+                                       && reloaded.keyValueForUid(uid) == QStringLiteral("0A1B2C3D4E"));
+    }
+    log.clear();
+    expect("switch: to what it holds is no change",
+           model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "def"}}).value("ok").toBool() && log.isEmpty());
+    expect("switch: an empty serial is any dongle",
+           model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", ""}}).value("ok").toBool()
+               && model.get(0).value("rtlSerial").toString().isEmpty());
+    model.setSavedRowCheck({});
+    model.setReceiverOptionCheck({});
+    empty_systems(model);
+}
+
+/* Whether @p result refuses with @p reason and @p field. */
+bool
+refused(const QVariantMap& result, const char* reason, const char* field = "") {
+    return !result.value("ok").toBool() && result.value("reason") == QLatin1String(reason)
+           && result.value("field") == QLatin1String(field) && !result.value("message").toString().isEmpty();
+}
+
+/* D6, A2: every refusal of the quick receiver switch writes nothing and signals nothing. */
+void
+test_update_receiver_refusals() {
+    QStringList log;
+    SavedSystemsModel model;
+    empty_systems(model);
+    QString rowRefusal;
+    QVariantMap optionConflict;
+    expect("refuse: a USB site", model.add(receiver_site()));
+    QVariantMap audio = receiver_site();
+    audio.insert("sourceType", "tcp");
+    audio.insert("rrSiteId", 4);
+    expect("refuse: a TCP audio site", model.add(audio));
+    QVariantMap twin = receiver_site();
+    twin.insert("sourceType", "rtltcp");
+    twin.insert("host", "192.0.2.30");
+    twin.insert("port", 1240);
+    expect("refuse: the same site on rtl_tcp", model.add(twin));
+    const QString uid = model.get(0).value("uid").toString();
+    const QVariantMap before = model.get(0);
+    const QVariantMap tcp{{"kind", "rtltcp"}, {"host", "192.0.2.20"}, {"port", 1235}};
+    expect("refuse: no checks installed", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    model.setSavedRowCheck([&rowRefusal](const QVariantMap&) { return rowRefusal; });
+    expect("refuse: no option check installed", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    model.setReceiverOptionCheck([&optionConflict](const QVariantMap&, const QString&) { return optionConflict; });
+    record_signals(model, log);
+
+    expect("refuse: a removed site",
+           refused(model.updateReceiver(QStringLiteral("00000000-0000-4000-8000-000000000962"), tcp), "gone"));
+    expect("refuse: a site on another source",
+           refused(model.updateReceiver(model.get(1).value("uid").toString(), tcp), "unsupported"));
+    for (const QVariant& kind : {QVariant(QStringLiteral("soapy")), QVariant(QString()), QVariant(3)}) {
+        expect("refuse: a kind the switch does not offer",
+               refused(model.updateReceiver(uid, {{"kind", kind}}), "invalid", "kind"));
+    }
+    expect("refuse: a dongle serial no spec can carry",
+           refused(model.updateReceiver(uid, {{"kind", "usb"}, {"rtlSerial", "a:b"}}), "invalid", "rtlSerial"));
+    expect("refuse: a host",
+           refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "bad host"}, {"port", 1235}}), "invalid",
+                   "host"));
+    expect("refuse: no host",
+           refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"port", 1235}}), "invalid", "host"));
+    for (const QVariant& port : {QVariant(0), QVariant(70000), QVariant(QStringLiteral("1e3")), QVariant(1235.5)}) {
+        expect("refuse: a port",
+               refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.20"}, {"port", port}}),
+                       "invalid", "port"));
+    }
+    expect("refuse: an Airspy serial",
+           refused(model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", "xyz"}}}}),
+                   "invalid", "airspy"));
+    expect("refuse: an Airspy setting",
+           refused(model.updateReceiver(uid, {{"kind", "airspy"}, {"airspy", QVariantMap{{"gain_mode", "turbo"}}}}),
+                   "invalid", "airspy"));
+    optionConflict = {{"field", "extraArgs"}, {"message", "The extra options choose the receiver."}};
+    expect("refuse: options that choose the input", refused(model.updateReceiver(uid, tcp), "options", "extraArgs"));
+    optionConflict.clear();
+    rowRefusal = QStringLiteral("It would not start.");
+    expect("refuse: a row that would not start as saved", refused(model.updateReceiver(uid, tcp), "start-refused"));
+    rowRefusal.clear();
+    expect(
+        "refuse: the same site on the same receiver",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
+    expect("refuse: the store blocked", block_systems_store());
+    expect("refuse: a failed save", refused(model.updateReceiver(uid, tcp), "not-saved"));
+    expect("refuse: the store unblocked", unblock_systems_store());
+    expect("refuse: nothing changed and nothing was signalled", model.get(0) == before && log.isEmpty());
+    {
+        SavedSystemsModel reloaded;
+        expect("refuse: nothing was saved", reloaded.get(0) == before);
+    }
+    expect(
+        "refuse: the same site on another port is no duplicate",
+        model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1241}}).value("ok").toBool());
+    // A pair saved before (a restore, an older version): either copy saves unchanged, as a no-op.
+    expect(
+        "refuse: back to the other copy's server is a duplicate again",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
+    QVariantMap pair = twin;
+    pair.remove("rtlSerial"); // a dongle serial on an rtl_tcp row would be cleared: a change, not a no-op
+    expect("refuse: a pair saved before", model.add(pair));
+    const QString pairUid = model.get(model.count() - 1).value("uid").toString();
+    const QVariantMap pairBefore = model.get(model.count() - 1);
+    log.clear();
+    expect(
+        "refuse: a copy of the pair saves unchanged",
+        model.updateReceiver(pairUid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}).value("ok").toBool()
+            && model.get(model.count() - 1) == pairBefore && log.isEmpty());
+    expect(
+        "refuse: a switch into that pair is still a duplicate",
+        refused(model.updateReceiver(uid, {{"kind", "rtltcp"}, {"host", "192.0.2.30"}, {"port", 1240}}), "duplicate"));
+    model.setSavedRowCheck({});
+    model.setReceiverOptionCheck({});
+    empty_systems(model);
+}
+
 /* Every insertion signal @p model sends, with its row range, in order, into @p log (declared before the model). */
 void
 record_inserts(SavedSystemsModel& model, QStringList& log) {
@@ -4703,29 +5361,173 @@ test_system_pin_follows_group_when_row_leaves() {
            entry_for(pins, "system:" + lone).value("label") == "Lone" && pins.isPinned("system", lone));
 }
 
-/* A system saved for two receivers is two cards, so a system pin never crosses to the other receiver's: not when
- * the pinned site leaves its group, not when it is removed, and the other card never shows as pinned. */
+/* A system's sites on two receivers are one card, so a system pin stands for all of them: pinning the card through a
+ * site on the other receiver is a repeat, and when the pinned site leaves or is removed the pin moves to a site of the
+ * system on either receiver. */
 void
-test_system_pin_stays_on_its_receiver() {
+test_system_pin_spans_receivers() {
     PinsWorld w;
     const QVariantMap usb{{"sourceType", "usb"}};
-    // The rtl_tcp copy comes first, so a group of the system alone would lead with it.
+    // The rtl_tcp copy comes first, so the group leads with it.
     const QString tcp =
-        w.site("County", 7, 1, "North", {{"sourceType", "rtltcp"}, {"host", "127.0.0.1"}, {"port", 1234}});
+        w.site("County", 7, 1, "North", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
     const QString north = w.site("County", 7, 1, "North", usb);
     const QString south = w.site("County", 7, 2, "South", usb);
-    const QString east = w.site("County", 7, 3, "East", usb);
     ListenPins pins(&w.prefs, &w.systems, &w.lists);
-    expect("receiver: pin the USB card", pins.pin("system", north).isEmpty());
-    expect("receiver: the USB card is pinned", pins.isPinned("system", south) && pins.isPinned("system", east));
-    expect("receiver: the rtl_tcp card is not", !pins.isPinned("system", tcp));
-    expect("receiver: the pinned site leaves its group",
+    expect("receivers: pin the card through a USB site", pins.pin("system", north).isEmpty());
+    expect("receivers: every receiver's sites are the card",
+           pins.isPinned("system", south) && pins.isPinned("system", tcp));
+    expect("receivers: pinning it through the rtl_tcp site is a repeat",
+           pins.pin("system", tcp).isEmpty() && pins.count() == 1);
+    expect("receivers: the pinned site leaves its group",
            w.systems.update(w.systems.rowForUid(north), {{"freqMhz", "852.5"}}));
-    expect("receiver: the pin moves to the USB lead, not the rtl_tcp site",
-           pin_keys(pins) == QStringList{"system:" + south});
-    expect("receiver: remove the USB lead", w.systems.remove(w.systems.rowForUid(south)));
-    expect("receiver: the pin moves to a USB site that stays", pin_keys(pins) == QStringList{"system:" + east});
-    expect("receiver: still not the rtl_tcp card", !pins.isPinned("system", tcp));
+    expect("receivers: the pin moves to the group's lead, on rtl_tcp", pin_keys(pins) == QStringList{"system:" + tcp});
+    expect("receivers: remove the lead", w.systems.remove(w.systems.rowForUid(tcp)));
+    expect("receivers: the pin moves to a site that stays", pin_keys(pins) == QStringList{"system:" + south});
+}
+
+/* The sites of one card on two receivers (two cards before a system's sites were one group) and the pins stored for
+ * them. */
+struct MergedCardPins {
+    PinsWorld w;
+    QString usb;
+    QString tcp;
+
+    MergedCardPins() {
+        usb = w.site("County", 7, 1, "North", {{"sourceType", "usb"}});
+        tcp = w.site("County", 7, 2, "South", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    }
+
+    /* Whether @p pins shows two system pins of one card. */
+    bool
+    repeated(const ListenPins& pins) const {
+        QSet<QString> cards;
+        for (const QVariant& value : pins.entries()) {
+            const QVariantMap entry = value.toMap();
+            const int row = w.systems.rowForUid(entry.value("uid").toString());
+            const QString card = entry.value("kind") == "system" && row >= 0 ? w.systems.groupKey(row) : QString();
+            if (!card.isEmpty() && cards.contains(card)) {
+                return true;
+            }
+            cards.insert(card);
+        }
+        return false;
+    }
+
+    static QStringList
+    stored_keys() {
+        const AppPrefs reread;
+        QStringList keys;
+        for (const QVariant& value : reread.pinned()) {
+            keys.append(value.toMap().value("kind").toString() + ":" + value.toMap().value("uid").toString());
+        }
+        return keys;
+    }
+};
+
+/* A card has one system pin. Two stored for the sites of one card (the USB card and the rtl_tcp card of a system,
+ * one card now) are one: the later one is removed from the store, the first position kept, at startup and when the
+ * pins are restored, and no intermediate entries show both. Site pins and missing targets stay. */
+void
+test_one_system_pin_per_card() {
+    MergedCardPins m;
+    const QString solo = m.w.system("Solo");
+    const QString gone = new_uid();
+    m.w.prefs.setPinned(
+        {pin_of("system", m.usb), pin_of("system", solo), pin_of("system", m.tcp), pin_of("system", gone)});
+    ListenPins pins(&m.w.prefs, &m.w.systems, &m.w.lists);
+    const QStringList atStart{"system:" + m.usb, "system:" + solo, "system:" + gone};
+    expect("one pin: a repeat is dropped at startup", pin_keys(pins) == atStart && pins.count() == 3);
+    expect("one pin: and from the store", MergedCardPins::stored_keys() == atStart);
+
+    bool published = false;
+    QObject::connect(&pins, &ListenPins::entriesChanged, &pins,
+                     [&m, &pins, &published]() { published = published || m.repeated(pins); });
+    m.w.prefs.setPinned({pin_of("system", m.tcp), pin_of("site", m.usb), pin_of("system", m.usb)});
+    const QStringList restored{"system:" + m.tcp, "site:" + m.usb};
+    expect("one pin: a restored repeat is dropped, the first kept, a site pin too",
+           pin_keys(pins) == restored && MergedCardPins::stored_keys() == restored);
+    expect("one pin: never published with both", !published);
+}
+
+/* Two cards that become one (a site re-identified as another system's) keep the first of their system pins, and no
+ * entries are published with both. */
+void
+test_merged_cards_keep_one_pin() {
+    PinsWorld w;
+    const QString a = w.system("County", 7, 1, "North");
+    const QString b = w.system("Metro", 8, 1, "Hill");
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    expect("merge: pin both cards", pins.pin("system", a).isEmpty() && pins.pin("system", b).isEmpty());
+    int publishedTwo = 0;
+    QObject::connect(&pins, &ListenPins::entriesChanged, &pins, [&w, &pins, &publishedTwo]() {
+        int system = 0;
+        for (const QVariant& entry : pins.entries()) {
+            system += entry.toMap().value("kind") == "system" ? 1 : 0;
+        }
+        publishedTwo += system > 1 && w.systems.groupKey(0) == w.systems.groupKey(1) ? 1 : 0;
+    });
+    expect("merge: the second becomes a site of the first's system",
+           w.systems.update(w.systems.rowForUid(b), {{"rrSid", 7}, {"rrSiteId", 2}}));
+    expect("merge: one card", w.systems.siblingRows(0) == QVariantList({0, 1}));
+    expect("merge: its first pin stays", pin_keys(pins) == QStringList{"system:" + a} && publishedTwo == 0);
+}
+
+/* The cap counts the pins a card keeps: a repeat removed makes room, and both unpin paths and a removal see the one
+ * pin. */
+void
+test_one_system_pin_capacity_and_unpin() {
+    MergedCardPins m;
+    QVariantList six{pin_of("system", m.usb), pin_of("system", m.tcp)};
+    for (int i = 0; i < 3; ++i) {
+        six.append(pin_of("system", m.w.system(QStringLiteral("System %1").arg(i))));
+    }
+    six.append(pin_of("search"));
+    m.w.prefs.setPinned(six);
+    ListenPins pins(&m.w.prefs, &m.w.systems, &m.w.lists);
+    expect("capacity: six stored with a repeat are five", pins.count() == 5 && !pins.full());
+    expect("capacity: a sixth pins", pins.pin("explore", QString()).isEmpty() && pins.full());
+    expect("capacity: then a seventh is refused",
+           pins.pin("scan", m.w.list("Patrol")) == ListenPins::text(ListenPins::Text::FullRefusal));
+
+    m.w.prefs.setPinned({pin_of("system", m.usb), pin_of("system", m.tcp)});
+    expect("unpin: one pin", pin_keys(pins) == QStringList{"system:" + m.usb});
+    pins.unpin("system", m.tcp);
+    expect("unpin: the card unpins through any site", pins.count() == 0 && !pins.isPinned("system", m.usb));
+
+    m.w.prefs.setPinned({pin_of("system", m.tcp), pin_of("system", m.usb)});
+    pins.unpinKey("system:" + m.usb);
+    expect("unpinKey: the removed repeat's key is no pin", pin_keys(pins) == QStringList{"system:" + m.tcp});
+    pins.unpinKey("system:" + m.tcp);
+    expect("unpinKey: the kept one's key unpins the card", pins.count() == 0);
+
+    m.w.prefs.setPinned({pin_of("system", m.usb), pin_of("system", m.tcp)});
+    expect("removal: remove the pinned site", m.w.systems.remove(m.w.systems.rowForUid(m.usb)));
+    expect("removal: one pin moves to the site that stays", pin_keys(pins) == QStringList{"system:" + m.tcp});
+}
+
+/* Startup's missing-file clear and a provenance edit split a card after its repeat was removed: the pin follows the
+ * card's sites as it does for any pin, and the removed repeat does not come back on the site that left. */
+void
+test_one_system_pin_through_splits() {
+    const QString path = QStringLiteral("/data/imports/county.csv");
+    PinsWorld w;
+    const QString a = w.site("County", 7, 1, "North", {{"sourceType", "usb"}, {"groupCsvPath", path}});
+    const QString b =
+        w.site("County", 7, 2, "South", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    const QString c = w.site("County", 7, 3, "East", {{"sourceType", "usb"}});
+    w.prefs.setPinned({pin_of("system", a), pin_of("system", b)});
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    expect("splits: one pin at startup", pin_keys(pins) == QStringList{"system:" + a});
+    expect("splits: startup clears the missing file", w.systems.clearCsvPath(path));
+    expect("splits: the pin follows the card", pin_keys(pins) == QStringList{"system:" + b});
+    expect("splits: the site that left is not pinned", !pins.isPinned("system", a));
+    expect("splits: a provenance edit splits another site",
+           w.systems.update(w.systems.rowForUid(c), {{"freqMhz", "853.5"}}));
+    expect("splits: no pin comes back on it",
+           pin_keys(pins) == QStringList{"system:" + b} && !pins.isPinned("system", c));
+    const AppPrefs reread;
+    expect("splits: stored once", reread.pinned().size() == 1);
 }
 
 /* Startup clears every missing library file in one turn, one after another (prune_missing_csv_paths()). Each clear
@@ -4778,9 +5580,93 @@ test_group_title_labels() {
            label("site:" + customPolk) == QStringLiteral("My SARA · Polk"));
     expect("titles: Pin to Listen names the group",
            pins.action("system", polk).value("accessibleName").toString() == ListenPins::actionName(true, "SARA"));
+    // The same site saved again on another receiver: each pin of it names its receiver, on that card only.
+    const QString polkTcp =
+        w.site("SARA — Polk", 9, 2, "Polk", {{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}});
+    expect("titles: pin the copy", pins.pin("site", polkTcp).isEmpty());
+    expect("titles: a site the card holds twice names its receiver",
+           label("site:" + polk) == QStringLiteral("SARA · Polk · USB")
+               && label("site:" + polkTcp) == QStringLiteral("SARA · Polk · RTL-TCP 192.0.2.10:1234"));
+    expect("titles: another card's site stays plain", label("site:" + customPolk) == QStringLiteral("My SARA · Polk"));
+    expect("titles: remove the copy", w.systems.remove(w.systems.rowForUid(polkTcp)));
+    expect("titles: named plainly again", label("site:" + polk) == QStringLiteral("SARA · Polk"));
     expect("titles: remove the lead", w.systems.remove(w.systems.rowForUid(lead)));
     expect("titles: the group keeps its name",
            label("system:" + polk) == QStringLiteral("SARA") && label("system:" + polk) == cardTitle(polk));
+}
+
+/* A site pin of a row with no site name (a RadioReference site imported without a description) is named apart like
+ * any other: by the row's own name and, where the card holds that name twice, its receiver. Its name is said once when
+ * it is the group's title and the only row of that name on the card; a copy's pin is the full label, so it never reads
+ * as another site's ("Valley · USB" for a site named "USB"). */
+void
+test_site_pin_without_site_name() {
+    PinsWorld w;
+    const QVariantMap usb{{"sourceType", "usb"}};
+    const QVariantMap tcp{{"sourceType", "rtltcp"}, {"host", "192.0.2.10"}, {"port", 1234}};
+    const QString lead = w.site("Valley", 9, 1, QString(), usb);
+    const QString again = w.site("Valley", 9, 2, QString(), tcp);
+    const QString other = w.site("Ridge", 9, 3, QString(), usb);
+    ListenPins pins(&w.prefs, &w.systems, &w.lists);
+    for (const QString& uid : {lead, again, other}) {
+        expect("no site name: pin", pins.pin("site", uid).isEmpty());
+    }
+    const auto label = [&pins](const QString& key) { return entry_for(pins, key).value("label").toString(); };
+    const auto spoken = [&pins](const QString& key) { return entry_for(pins, key).value("accessibleName").toString(); };
+    expect("no site name: each copy names its receiver, in full",
+           label("site:" + lead) == QStringLiteral("Valley · Valley · USB")
+               && label("site:" + again) == QStringLiteral("Valley · Valley · RTL-TCP 192.0.2.10:1234"));
+    expect("no site name: the start names differ too", spoken("site:" + lead) != spoken("site:" + again));
+    expect("no site name: another name follows the title", label("site:" + other) == QStringLiteral("Valley · Ridge"));
+    // A site named like a copy's receiver: every pin still reads apart, and so does what a screen reader says.
+    const QString named = w.site("Valley — USB", 9, 4, QStringLiteral("USB"), usb);
+    expect("no site name: pin the site named USB", pins.pin("site", named).isEmpty());
+    expect("no site name: it reads apart from the USB copy", label("site:" + named) == QStringLiteral("Valley · USB")
+                                                                 && label("site:" + lead) != label("site:" + named)
+                                                                 && spoken("site:" + lead) != spoken("site:" + named));
+    expect("no site name: remove the copy", w.systems.remove(w.systems.rowForUid(again)));
+    expect("no site name: the title alone again", label("site:" + lead) == QStringLiteral("Valley"));
+}
+
+/* The site labels of a card are worked out once for all its rows and kept until the rows change: asking for every row's
+ * label (as the site chooser's rows and the pins do) builds the card once, and an edit, an insertion or a removal is
+ * seen at once. */
+void
+test_site_labels_built_once_per_card() {
+    PinsWorld w;
+    const QVariantMap usb{{"sourceType", "usb"}};
+    QStringList uids;
+    for (int i = 0; i < 40; ++i) {
+        uids.append(w.site(QStringLiteral("Metro — Site %1").arg(i % 20), 5, i + 1,
+                           QStringLiteral("Site %1").arg(i % 20),
+                           i < 20 ? usb : QVariantMap{{"sourceType", "airspy"}}));
+    }
+    const auto labels = [&w, &uids]() {
+        QStringList out;
+        for (const QString& uid : uids) {
+            out.append(w.systems.siteLabel(uid));
+            (void)w.systems.siteDisambiguation(uid);
+        }
+        return out;
+    };
+    const int before = w.systems.siteLabelBuildsForTest();
+    QStringList first = labels();
+    (void)labels();
+    expect("label cache: one build for the card", w.systems.siteLabelBuildsForTest() == before + 1);
+    expect("label cache: the labels", first.at(0) == QStringLiteral("Site 0 · USB")
+                                          && first.at(20) == QStringLiteral("Site 0 · Airspy")
+                                          && QSet<QString>(first.cbegin(), first.cend()).size() == uids.size());
+    expect("label cache: rename a site", w.systems.update(w.systems.rowForUid(uids.at(20)), {{"siteName", "Harbor"}}));
+    first = labels();
+    expect("label cache: an edit is seen", first.at(20) == QStringLiteral("Harbor")
+                                               && first.at(0) == QStringLiteral("Site 0")
+                                               && w.systems.siteLabelBuildsForTest() == before + 2);
+    const QString added = w.site("Metro — Harbor", 5, 99, "Harbor", usb);
+    expect("label cache: an insertion is seen", w.systems.siteLabel(uids.at(20)) == QStringLiteral("Harbor · Airspy")
+                                                    && w.systems.siteLabel(added) == QStringLiteral("Harbor · USB"));
+    expect("label cache: a removal is seen", w.systems.remove(w.systems.rowForUid(added))
+                                                 && w.systems.siteLabel(uids.at(20)) == QStringLiteral("Harbor"));
+    expect("label cache: a removed site names nothing", w.systems.siteLabel(added).isEmpty());
 }
 
 /* A site edited out of its group keeps its pin, and its new standalone card shows it pinned: the revision moves so a
@@ -5146,6 +6032,19 @@ main(int argc, char** argv) {
     test_place_name_cache();
     test_reimport_keeps_place_names();
     test_reimport_empty_place_clears();
+    test_site_freqs_round_trip();
+    test_tuning_change_ends_site();
+    test_update_keeps_site_on_listed_freq();
+    test_site_freqs_disjoint_sites();
+    test_reimport_intent();
+    test_reimport_rejected_back_to_old_frequency();
+    test_add_all_import_intent();
+    test_site_freqs_cleared_with_provenance();
+    test_refresh_replaces_site_freqs();
+    test_add_sites_carries_site_freqs();
+    test_attach_group_list_site_identity();
+    test_update_receiver_round_trip();
+    test_update_receiver_refusals();
     test_add_with_retained_key();
     test_add_all_atomic_on_save_failure();
     test_add_all_invalid_later_row();
@@ -5161,9 +6060,15 @@ main(int argc, char** argv) {
     test_prune_on_remove();
     test_system_pin_rehomes_to_sibling();
     test_system_pin_follows_group_when_row_leaves();
-    test_system_pin_stays_on_its_receiver();
+    test_system_pin_spans_receivers();
+    test_one_system_pin_per_card();
+    test_merged_cards_keep_one_pin();
+    test_one_system_pin_capacity_and_unpin();
+    test_one_system_pin_through_splits();
     test_system_pin_through_sequential_invalidations();
     test_group_title_labels();
+    test_site_pin_without_site_name();
+    test_site_labels_built_once_per_card();
     test_site_pin_after_leaving_group();
     test_labels_follow_rename_and_site();
     test_failed_remove_keeps_pin();

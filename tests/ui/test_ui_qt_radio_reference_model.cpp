@@ -60,10 +60,12 @@
 #include <stdlib.h>
 #include <system_error>
 #include <utility>
+#include <vector>
 #include "../test_support/qt_test_paths.h"
 
 #include "app_prefs.h"
 #include "decoder_host.h"
+#include "freq_mhz.h"
 #include "imported_files_model.h"
 #include "json_store.h"
 #include "key_gate.h"
@@ -774,6 +776,84 @@ test_per_site_import() {
                    .arg(rows.value(1).toMap().value("rrSiteId").toInt()));
 }
 
+/* Whether @p freqs is a frequency list as a saved site keeps it: whole Hz (64-bit integers) in the import's range,
+ * strictly ascending. */
+bool
+canonical_freqs(const QVariantList& freqs) {
+    for (qsizetype i = 0; i < freqs.size(); ++i) {
+        const qint64 hz = freqs.at(i).toLongLong();
+        if (freqs.at(i).typeId() != QMetaType::LongLong || hz < dsd_qt::kSiteFreqMinHz || hz > dsd_qt::kSiteFreqMaxHz
+            || (i > 0 && freqs.at(i - 1).toLongLong() >= hz)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* D8: every frequency RadioReference lists for a site, whatever its use, kept as whole Hz from 100 kHz up to the
+ * engine's ceiling, ascending and each once, with no cap. */
+void
+test_site_freqs_from_record() {
+    std::vector<dsd_rr_site_freq> freqs(70);
+    for (size_t i = 0; i < freqs.size(); ++i) {
+        DSD_MEMSET(&freqs[i], 0, sizeof freqs[i]);
+        freqs[i].freq_hz = 460000000LL - static_cast<long long>(i) * 12500LL;
+        freqs[i].is_control = i % 3 == 0 ? 1 : 0;
+    }
+    freqs[1].freq_hz = freqs[0].freq_hz; /* a repeat */
+    freqs[2].freq_hz = 99999;            /* below the range */
+    freqs[3].freq_hz = 2147483648LL;     /* above it */
+    freqs[4].freq_hz = 100000;           /* the bounds */
+    freqs[5].freq_hz = 2147483647LL;
+    dsd_rr_site site;
+    DSD_MEMSET(&site, 0, sizeof site);
+    site.freqs = freqs.data();
+    site.freq_count = freqs.size();
+    const QVariantList hz = dsd_qt::rr_site_freqs_hz(site);
+    expect_int("site freqs: every usable frequency once, no cap", hz.size(), 67);
+    expect("site freqs: whole Hz, ascending", canonical_freqs(hz));
+    expect("site freqs: the bounds kept",
+           hz.value(0).toLongLong() == 100000 && hz.constLast().toLongLong() == 2147483647LL);
+    site.freqs = nullptr;
+    expect("site freqs: none listed is none", dsd_qt::rr_site_freqs_hz(site).isEmpty());
+}
+
+/* Whether @p freqs is a site's frequency list as the model keeps it, holding the site's start frequency @p freqMhz. */
+bool
+site_freqs_hold(const QVariant& freqs, const QVariant& freqMhz) {
+    const QVariantList list = freqs.toList();
+    const qint64 start = dsd_qt::freq_mhz_hz(freqMhz.toString());
+    return !list.isEmpty() && canonical_freqs(list)
+           && std::any_of(list.cbegin(), list.cend(), [start](const QVariant& hz) { return hz.toLongLong() == start; });
+}
+
+/* D8: a single-site import and each row of a per-site import carry the site's own frequencies, which differ between
+ * sites, and a plan of no site carries none. */
+void
+test_import_carries_site_freqs() {
+    Harness h;
+    h.model.loadSystem(6673);
+    pump(h.model);
+    const QVariantMap first = h.model.buildImportPlan({0}, {});
+    const QVariantMap second = h.model.buildImportPlan({1}, {});
+    expect("import freqs: the plan carries the site's frequencies",
+           site_freqs_hold(first.value("rrSiteFreqsHz"), first.value("freqMhz")));
+    expect("import freqs: each site its own", site_freqs_hold(second.value("rrSiteFreqsHz"), second.value("freqMhz"))
+                                                  && first.value("rrSiteFreqsHz") != second.value("rrSiteFreqsHz"));
+    expect("import freqs: as many as it lists at most",
+           first.value("rrSiteFreqsHz").toList().size() <= h.model.sites().value(0).toMap().value("freqCount").toInt());
+    expect("import freqs: a plan of no site names none", !h.model.buildImportPlan({}, {}).contains("rrSiteFreqsHz"));
+    const QVariantMap single = h.model.performImport(first, QStringLiteral("Test System"), -1);
+    expect("import freqs: the single import carries them",
+           single.value("ok").toBool() && single.value("rrSiteFreqsHz") == first.value("rrSiteFreqsHz"));
+    const QVariantMap batch =
+        h.model.performImport(h.model.buildImportPlan({0, 1}, {{"eachSite", true}}), QStringLiteral("Test System"), -1);
+    const QVariantList rows = batch.value("rows").toList();
+    expect("import freqs: each batch row carries its site's",
+           rows.size() == 2 && rows.value(0).toMap().value("rrSiteFreqsHz") == first.value("rrSiteFreqsHz")
+               && rows.value(1).toMap().value("rrSiteFreqsHz") == second.value("rrSiteFreqsHz"));
+}
+
 /* #962: a batch preview hands QML no CSV text, and the talkgroup list is generated once whatever the site count. */
 void
 test_batch_preview_is_compact() {
@@ -887,8 +967,10 @@ last_fixture_site() {
     return site;
 }
 
-const QString kSharedIdReason(
-    QStringLiteral("RadioReference lists another site with this site's id, so it cannot be told apart."));
+QString
+shared_id_reason() {
+    return QStringLiteral("RadioReference lists another site with this site's id, so it cannot be told apart.");
+}
 
 /* The fake's rewrite that gives site @p from of system @p sid the RadioReference id of site @p to, so the two share
  * it. Both ids are read from the fixture. */
@@ -937,7 +1019,7 @@ test_batch_names_the_blocking_site() {
     // The id names both records, so the first selected one already cannot be told apart.
     expect_str("and the first selected twin is named", twins.value("blockedSite").toString(),
                sites.value(0).toMap().value("descr").toString());
-    expect_str("its reason is given", twins.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("its reason is given", twins.value("blockedReason").toString(), shared_id_reason());
     expect("and it is no question", !twins.value("awaitingSelection").toBool());
 
     // A site RadioReference gives no description is named by its number.
@@ -945,7 +1027,7 @@ test_batch_names_the_blocking_site() {
     noNameNoFreq.replace(">" + fixture.descr.toUtf8() + "<", "><");
     Harness unnamed;
     unnamed.fake.replaceFrom = fixture.span;
-    unnamed.fake.replaceTo = noNameNoFreq;
+    unnamed.fake.replaceTo = std::move(noNameNoFreq);
     unnamed.model.loadSystem(6673);
     pump(unnamed.model);
     const QString number = unnamed.model.sites().value(last).toMap().value("siteNumber").toString();
@@ -990,7 +1072,7 @@ test_shared_site_id_is_refused() {
 
     const auto single = h.model.buildImportPlan({1}, {});
     expect("the second twin alone is refused", !single.value("ok").toBool());
-    expect_str("with the reason", single.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", single.value("blockedReason").toString(), shared_id_reason());
     expect("which is no question", !single.value("awaitingSelection").toBool());
     expect("and it imports nothing", !h.model.performImport(single, "Test System", -1).value("ok").toBool());
     expect_int("no file was adopted", h.library.rowCount(), 0);
@@ -998,7 +1080,7 @@ test_shared_site_id_is_refused() {
     const auto batch = h.model.buildImportPlan({1}, {{"eachSite", true}});
     expect("the second twin as a site of its own is refused", !batch.value("ok").toBool());
     expect_str("and named", batch.value("blockedSite").toString(), sites.value(1).toMap().value("descr").toString());
-    expect_str("with the reason", batch.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", batch.value("blockedReason").toString(), shared_id_reason());
 
     const auto other = h.model.buildImportPlan({2}, {});
     expect("a site with an id of its own still imports", other.value("ok").toBool());
@@ -1012,7 +1094,7 @@ test_shared_site_id_is_refused() {
     pump(conv.model);
     const auto repeater = conv.model.buildImportPlan({1}, {});
     expect("the second repeater twin is refused", !repeater.value("ok").toBool());
-    expect_str("with the reason", repeater.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", repeater.value("blockedReason").toString(), shared_id_reason());
     expect("so are both twins together", !conv.model.buildImportPlan({0, 1}, {}).value("ok").toBool());
     expect("another repeater still imports", conv.model.buildImportPlan({2}, {}).value("ok").toBool());
 }
@@ -1189,7 +1271,7 @@ test_add_sites_shows_shared_ids_apart() {
     const QVariantList sites = h.model.sites();
     const int sharedId = sites.value(0).toMap().value("siteId").toInt();
     auto target = [](const QVariantList& ids) {
-        return QVariantMap{{"leadUid", "lead"},      {"rrSid", 6673},       {"groupKey", "6673|usb"},
+        return QVariantMap{{"leadUid", "lead"},      {"rrSid", 6673},       {"groupKey", "6673"},
                            {"title", "Test System"}, {"savedSiteIds", ids}, {"reuseGroupPath", ""},
                            {"reuseName", ""}};
     };
@@ -1366,7 +1448,7 @@ test_batch_screen_with_live_model() {
     }
     screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
                                                  {"rrSid", 6673},
-                                                 {"groupKey", "6673|usb"},
+                                                 {"groupKey", "6673"},
                                                  {"title", "Test System"},
                                                  {"savedSiteIds", allIds},
                                                  {"reuseGroupPath", ""},
@@ -1397,7 +1479,7 @@ test_add_sites_lone_site_preview() {
     }
     screen->setProperty("addTarget", QVariantMap{{"leadUid", "lead"},
                                                  {"rrSid", 12574},
-                                                 {"groupKey", "12574|usb"},
+                                                 {"groupKey", "12574"},
                                                  {"title", "Cap+"},
                                                  {"savedSiteIds", QVariantList{999999}},
                                                  {"reuseGroupPath", ""},
@@ -3086,6 +3168,8 @@ main(int argc, char** argv) {
     test_conventional_system();
     test_import_lands_in_the_library();
     test_per_site_import();
+    test_site_freqs_from_record();
+    test_import_carries_site_freqs();
     test_batch_preview_is_compact();
     test_batch_stale_token_refused();
     test_batch_reuses_a_saved_list();

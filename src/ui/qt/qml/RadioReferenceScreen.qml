@@ -52,8 +52,9 @@ Item {
     property int reviewedRevision: -1
     property bool accountEditorOpen: false
     // Add sites (#962): the saved card this visit adds sites to, or null.
-    // {leadUid, rrSid, groupKey, title, savedSiteIds, reuseGroupPath,
-    // reuseName}; Main fills it (openForAddSites()).
+    // {leadUid, rrSid, groupKey, leadReceiver, leadReceiverLabel, leadName,
+    // title, savedSiteIds, reuseGroupPath, reuseName}; Main fills it
+    // (openForAddSites()).
     property var addTarget: null
     readonly property bool addMode: addTarget !== null
     // A field of the Add sites card, "" without one. Read from the card itself
@@ -349,7 +350,16 @@ Item {
         if (screen.isTetra)
             text += "\n\n" + screen.tetraNote;
         text += "\n\n" + screen.batchFilesText(true);
-        return text + "\n\n" + (screen.addTarget !== null ? qsTr("Adds them to %1, with its receiver and settings.").arg(screen.cardField("title")) : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
+        return text + "\n\n" + (screen.addTarget !== null ? screen.addTemplateText() : qsTr("Saves %1 systems on one card.").arg(screen.planField("siteCount", 0)));
+    }
+
+    // What Add sites copies (#962): the card's lead site, its receiver and settings.
+    function addTemplateText() {
+        var receiver = String(screen.cardField("leadReceiverLabel") || "");
+        var lead = String(screen.cardField("leadName") || "");
+        if (receiver.length === 0 || lead.length === 0)
+            return qsTr("Adds them to %1, with its receiver and settings.").arg(screen.cardField("title"));
+        return Util.fill(qsTr("Adds them to %1. New sites use %2 and the settings of %3."), [screen.cardField("title"), receiver, lead]);
     }
 
     // The files a batch writes, counted apart: one channel map per site that
@@ -719,8 +729,7 @@ Item {
 
     /**
      * Open on a saved card's system to add sites to it (#962). @a target is
-     * Main's {leadUid, rrSid, groupKey, title, savedSiteIds, reuseGroupPath,
-     * reuseName}. Call after reset().
+     * Main's addSitesTarget(). Call after reset().
      */
     function openForAddSites(target) {
         screen.addTarget = target;

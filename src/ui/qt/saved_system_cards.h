@@ -5,7 +5,8 @@
 
 /**
  * @file
- * @brief Listen's saved-system cards: one per site group (system and receiver) or ungrouped row, searched and sorted.
+ * @brief Listen's saved-system cards: one per site group (a RadioReference system) or ungrouped row, searched and
+ * sorted.
  *
  * SavedSystemsModel keeps its rows in the order they were added, and Home, Main and the wizard address them by that
  * row. This model is the view over it: one card per site_group_key() group, or per row in no group, standing on the
@@ -16,6 +17,8 @@
  * - lastHeard is the group's latest; keyConfigured is a direct key, a key file or a decryption profile on the display
  *   row (a boolean, never the key or profile);
  * - title is site_group_title() of the lead, as the card's Listen pin names it;
+ * - receiverCount is how many saved receivers (receiver_identity()) the members use: a card of several names the
+ *   display row's receiver (receiverLabel) whatever its title;
  * - placeLabel, section and the distance fields follow the members' places and positions.
  *
  * Search (query) is AND over system_search_terms(): a term matches the folded text of the members' names, site
@@ -102,9 +105,11 @@ class SavedSystemCards : public QAbstractListModel {
         SectionRole,       // the section header text in place and nearest orders; "" otherwise
         SectionStartRole,  // the first shown card of its (non-empty) section
         RrLinkedRole,      // a member is a RadioReference site or has a place: Update from RadioReference applies
-        ReceiverLabelRole, // the receiver ("USB", "USB serial", "RTL-TCP host:port", "Airspy serial") of a shared-title
-                           // card; else empty (a TCP or UDP source's and a file's source line already name them)
+        ReceiverLabelRole, // the display row's receiver ("USB", "USB serial", "RTL-TCP host:port", "Airspy serial") of
+                           // a shared-title card or of one whose sites use several receivers; "Saved on …" while an app
+                           // receiver is set; else empty (a TCP or UDP source's and a file's source line name them)
         SharedTitleRole,   // another shown card draws the same title (line breaks read as spaces, Util.oneLine())
+        ReceiverCountRole, // the distinct saved receivers (receiver_identity()) the card's rows use; 1 for one row
         HeldRole           // a row past the shown cards, kept for a longer list (screen reader only): it reads nothing
     };
 
@@ -220,6 +225,7 @@ class SavedSystemCards : public QAbstractListModel {
         QString rtlSerial;
         QString chanCsvPath;
         QString groupCsvPath;
+        QString receiverIdentity; // receiver_identity()
         QVariantMap place;
         qint64 lastHeard = 0;
         double siteLat = 0;
@@ -262,6 +268,7 @@ class SavedSystemCards : public QAbstractListModel {
         qint64 lastHeard = 0;
         int leadRow = -1;
         int siteCount = 0;
+        int receiverCount = 0; // the distinct receiver_identity() of the members
         int port = 0;
         int nameRank = 0; // the title's place in name order (its fold sorted once, not per comparison)
         int stateRank = 0;

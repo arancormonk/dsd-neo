@@ -174,15 +174,15 @@ what [GPS roaming](#gps-roaming-android) switches between. **Select all** ticks 
 shown** while the site search filters the list, adding only the sites shown to those already ticked) and
 **Clear** unticks them all. The first site ticked is the one the setup wizard shows.
 
-The setup wizard saves one row per site with its own frequency and channel map, using the source and
-tuner settings you choose. Frequency, protocol and channel/group CSV edits in that wizard apply to the
-first site; the other sites retain their individual import settings. Before saving, the wizard checks that
-every site would start as saved on that source; a site that would not (a TETRA site on an audio source,
-say) is named with the reason, and nothing is saved. The sites are saved together: if the save fails,
-none of them is added and Save can be tried again without making copies. A site whose frequency, protocol
-or channel/group CSV you edited is saved without its RadioReference site, position and place. A
-single-site import records the same site identity. Identity uses RadioReference's database site ID, not
-the RF site number.
+The setup wizard saves one row per site with its own frequency and channel map, using the source and tuner
+settings you choose. Frequency, protocol and channel/group CSV edits in that wizard apply to the first site; the
+other sites retain their individual import settings. Before saving, the wizard checks that every site would
+start as saved on that source; a site that would not (a TETRA site on an audio source, say) is named with the
+reason, and nothing is saved. The sites are saved together: if the save fails, none of them is added and Save
+can be tried again without making copies. A site whose protocol or channel/group CSV you edited, or whose
+frequency you changed to one RadioReference does not list for that site, is saved without its RadioReference
+site, site name and position; it keeps the place the import gave (see [Editing a saved site](#editing-a-saved-site)). A single-site import records the
+same site identity. Identity uses RadioReference's database site ID, not the RF site number.
 
 The talkgroups are the system's, not a site's: RadioReference lists them for the whole system, and its
 talkgroup record names no site. So the sites of one import share one talkgroup list, `<System> group.csv`,
@@ -204,32 +204,33 @@ takes one site, and a tap moves the choice. To add sites to a saved system, use 
 
 ### Adding sites to a saved system
 
-**Add sites…** in a system card's **More** menu, and **+ Add sites from RadioReference** at the foot of its
-site chooser, add more sites of the same system to that card without going through the setup wizard. They
-are offered for a trunked system whose sites came from RadioReference, in a build with RadioReference
-support, and are unavailable while an Update from RadioReference or another RadioReference request runs.
-Signed out, the account screen opens instead; sign in, then choose Add sites again.
+**Add sites…** in a system card's **More** menu, and **+ Add sites from RadioReference** at the foot of its site
+chooser, add more sites of the same system to that card without going through the setup wizard. They are offered
+for a system whose sites came from RadioReference and whose first site trunks, in a build with RadioReference
+support, and are unavailable while an Update from RadioReference or another RadioReference request runs. Signed
+out, the account screen opens instead; sign in, then choose Add sites again.
 
-The import screen opens on that system. Sites already on the card read **Saved** and cannot be ticked, and
-Select all leaves them out; the same site saved for another receiver is still offered. A site whose site ID
-RadioReference lists for another site too reads **Cannot be told apart**, whether or not the card holds that ID:
-it cannot be ticked, Select all and the count leave it out, and when no other site is left the screen says "No other
-site RadioReference lists for this system can be added." (Such a site reads the same in any import, trunked or
-conventional, since no import takes it.) A site RadioReference gives no ID reads **No RadioReference ID** here and
-is left out the same way: with no ID it cannot join the card. The new sites take
-the card's receiver and settings from its first site: the source and the device, gain, PPM, hang time,
-bandwidth, bias tee, extra decoder arguments, the key list, single key and decryption profile, the P25
-band plan, the alias list and whether talkgroup changes are remembered. They do not take its avoid
-setting, its Tier III channel overrides or the radio controls you saved while listening to it (squelch,
-modulation, a decode mode), which belong to that site. They use the card's talkgroup list, the first one a
-site of the card has, so they decode with the same talkgroups and your changes to them; only when no site
-of the card has one is a list generated, and then the listening-policy choice is offered. Each new site is
-named "<Card> — <Site>".
+The import screen opens on that system. Sites already on the card, on any receiver, read **Saved** and cannot be
+ticked, and Select all leaves them out. A site whose site ID RadioReference lists for another site too reads
+**Cannot be told apart**, whether or not the card holds that ID: it cannot be ticked, Select all and the count
+leave it out, and when no other site is left the screen says "No other site RadioReference lists for this system
+can be added." (Such a site reads the same in any import, trunked or conventional, since no import takes it.) A
+site RadioReference gives no ID reads **No RadioReference ID** here and is left out the same way: with no ID it
+cannot join the card. The new sites take the card's receiver and settings from its first site, also on a card
+whose sites use more than one receiver: the source and the device, gain, PPM, hang time, bandwidth, bias tee,
+extra decoder arguments, the key list, single key and decryption profile, the P25 band plan, the alias list and
+whether talkgroup changes are remembered. They do not take its avoid setting, its Tier III channel overrides or
+the radio controls you saved while listening to it (squelch, modulation, a decode mode), which belong to that
+site. They use the card's talkgroup list, the first one a site of the card has, so they decode with the same
+talkgroups and your changes to them; only when no site of the card has one is a list generated, and then the
+listening-policy choice is offered. Each new site is named "<Card> — <Site>". The preview says what they copy:
+"New sites use <receiver> and the settings of <site>.", naming the first site's receiver and the first site.
 
-Every new site is checked to start as saved before anything is saved, and the sites are added together or
-not at all. If the card changed while you were choosing (a site was removed or another talkgroup list was
-attached), nothing is added and the screen asks you to review again. When the sites are added, the card's
-site chooser opens with "Added N sites.", and GPS roaming can switch to them from then on.
+Every new site is checked to start as saved before anything is saved, and the sites are added together or not at
+all. If the card changed while you were choosing (a site was removed, another talkgroup list was attached, or
+the first site's receiver was changed), nothing is added and the screen asks you to review again. When the sites
+are added, the card's site chooser opens with "Added N sites.", and GPS roaming can switch to them from then on,
+in a session started on their receiver.
 
 An import fills the wizard's **Channel map** and **Talkgroups** rows with the files it generated. When it
 generates none for a row (a TETRA system that lists no talkgroups, a single conventional repeater), that
@@ -238,27 +239,40 @@ files. A file you picked yourself stays only while you are editing that saved sy
 each site of a per-site import keep only the files their own import generated. A bandwidth that cannot
 decode TETRA is emptied too, so a TETRA import runs at 72 kHz.
 
-Home groups sibling sites under one card with an **n sites ›** chooser. Sites group by RadioReference
-system and by receiver: a system saved for two receivers (two dongles, or a dongle and an rtl_tcp host) is
-two cards, each with its own sites. That holds while Settings → **Receiver** names an app receiver too: the
-grouping, and the sites GPS roaming switches between, follow the receiver each site is saved with, while every site
-starts on the app receiver ([App receiver](../android/README.md#app-receiver)). A card for several sites takes its
-name from the system, without the
-" — Site" a per-site import added. **Use my location** requests a
-foreground fix, names the nearest eligible saved site in this system, and orders the available sites by
-distance. Avoided sites appear last; sites without coordinates are explained and cannot be ranked.
-Distances appear in miles by default. Enable **Settings → Units → Use metric units** to display kilometers.
-The preference updates distances and location accuracy immediately. The chooser labels a saved fix and
-shows its reported accuracy; when that accuracy could change the nearest-site ordering, it says so.
-Distances are measured on the WGS84 ellipsoid, the model GPS uses.
-Missing `(0, 0)` coordinates and nonfinite or out-of-range values never participate in distance calculations.
-The avoid switch is saved locally. Re-import older saved sites to pick up corrected position metadata.
+Home groups sibling sites under one card with an **n sites ›** chooser. Sites group by RadioReference system
+alone, whatever receiver each is saved on: a system whose East site is saved on a dongle and West site on an
+rtl_tcp server is one card with both sites. A card whose sites use more than one receiver names the receiver of
+the site it shows (the one site you have not avoided, when only one is left, else its first site) and adds
+"Sites use N receivers". While Settings → **Receiver** names an app receiver, every site saved on a radio (an
+RTL-SDR, an rtl_tcp server or an Airspy) starts on the app receiver ([App receiver](../android/README.md#app-receiver))
+and the receiver the card names reads "Saved on …"; a site on another source (SoapySDR, TCP or UDP audio, a file)
+keeps its own input. The grouping does not change. In the site chooser each site's **Receiver** button names the
+receiver the site is saved on. Two copies of one site on one card are told apart by their receiver ("North · RTL-TCP
+192.0.2.10:1234"), or by number when every copy is on the same receiver ("North (2)"); copies on more than one
+receiver, with two or more on one of them, are told apart by both ("North · USB (2)"). A number skips any name the
+card already shows: with sites named "North", "North" and "North (1)" the copies read "North (2)" and "North (3)".
+A limit: a site whose own name already looks like one of these labels ("North (2)", "Valley · USB") can still read
+the same as a label the app makes for another site, in a list or on a pin. Rename the site to tell them apart.
+A card for several sites
+takes its name from the system, without the " — Site" a per-site import added. A system an older version showed
+as one card per receiver shows as one card after the upgrade; when more than one of those cards was pinned, the
+first pin is kept. **Use my location** requests a foreground fix, names the nearest eligible saved site in this
+system, and orders the available sites by distance. Avoided sites appear last; sites without coordinates are
+explained and cannot be ranked. Distances appear in miles by default. Enable **Settings → Units → Use metric
+units** to display kilometers. The preference updates distances and location accuracy immediately. The chooser
+labels a saved fix and shows its reported accuracy; when that accuracy could change the nearest-site ordering,
+it says so. Distances are measured on the WGS84 ellipsoid, the model GPS uses. Missing `(0, 0)` coordinates and
+nonfinite or out-of-range values never participate in distance calculations. The avoid switch is saved locally.
+Re-import older saved sites to pick up corrected position metadata.
 
-**Listen to nearest site** starts while Idle. While listening, **Stop and switch to nearest** uses the
-named site; it indicates when you are already listening to that site. Each site's **Stop and switch**
-also remains available. A switch stops the session, waits for confirmed Idle, and starts the
-selected saved UID with that site's files. Any intervening pointer, keyboard, shortcut or wheel action
-cancels the pending restart. There is no live hop between sites: tuning alone would retain the old site's
+**Listen to nearest site** starts while Idle. While listening, **Stop and switch to nearest** uses the named
+site; it indicates when you are already listening to that site. The nearest site is chosen from every site of
+the card you have not avoided, whatever receiver it is saved on; on a tie the first saved wins. Each site's
+**Stop and switch** also remains available. A site that cannot start (a site saved on SoapySDR, or an rtl_tcp
+site whose host or port is not valid, say) is refused before anything stops: the session you are listening to
+keeps running and the chooser says why. Otherwise a switch stops the session, waits for confirmed Idle, and
+starts the selected saved UID with that site's files. Any intervening pointer, keyboard, shortcut or wheel
+action cancels the pending restart. There is no live hop between sites: tuning alone would retain the old site's
 channel and group files, including site-specific DMR LCN maps. GPS roaming (below) switches the same way, with a
 full stop and start.
 
@@ -270,18 +284,76 @@ If approximate access was already granted, it is respected; precise location can
 app permission settings. GPS participates when precise access is granted. No background location is requested.
 During a lookup the nearest-site action is disabled. A failed refresh labels any saved location still in use.
 
-Editing a saved site's frequency, decode flag or CSV selections clears what it kept from RadioReference:
-its grouping IDs, avoid, site name, location and place. So does removing a library file it uses, or
-replacing a file RadioReference made with your own (**Update from file**). That includes a talkgroup list
-the sites of an import share: removing it, or replacing it with your own, clears every site that uses it
-from the card, and Imports says so before removing it. To put a site back, edit it and choose **Import
-from RadioReference…** for its site, which restores its identity; Add sites adds new systems instead; **Refresh from
-RadioReference** keeps them, and so does updating a file you picked yourself, such as a key list. An
-edit that re-imports the site keeps the new import's details, and a name made from the site ("System —
-Site") follows a renamed site. Renaming or avoiding a site preserves them. Older imports with provenance
-only on the library file show **Import this site again from RadioReference to enable site grouping** and
-stay ungrouped; re-importing the site creates the saved-row identity, which a refresh of the file cannot. Refreshing only a library CSV cannot
-infer which saved row represents which site. Manual rows never group.
+### Changing a site's receiver
+
+**Receiver** on a site's row in the site chooser, and **More → Receiver…** on a card with one site, move that
+site to another receiver without opening the editor. The site stays on its card and keeps its RadioReference
+identity. They are offered for a site saved on an RTL-SDR, an rtl_tcp server or an Airspy; a site on another
+kind of source (SoapySDR, TCP or UDP audio, a file or a replay) shows its source and is changed in its editor.
+The sheet offers **RTL-SDR**, **RTL-TCP** and **Airspy**, with each one's own fields (the dongle's serial, empty
+for any dongle; the server's host and port; the Airspy's settings, its own bias tee among them). It has no **As
+saved** and no switch for the RTL bias tee that Settings shares: the site's PPM and RTL bias tee are shown for
+reference and stay as they are. The kind the site is on starts from the site as it is (an Airspy site with no
+settings of its own is any Airspy, with its defaults; an rtl_tcp site whose stored port is missing, malformed, zero
+or negative opens with the port empty, so **Save** asks for one, and one whose port is above 65535, such as 70000,
+opens with that port and its range error). For a kind the site is not on, the fields start from what the site kept
+from an earlier switch, else from that kind's fields in Settings → **Receiver**, else empty; the dongle serial is
+cleared when the site leaves RTL-SDR, as in the editor. A limit: a site first saved on another source by the setup wizard keeps the
+wizard's example rtl_tcp server (`192.168.1.10:1234`), and the sheet offers that server when you switch the site to
+**RTL-TCP**. Change it there before saving. The change applies at the next start: a session that is running keeps its receiver. While Settings → **Receiver**
+names an app receiver the sheet says so, since starts use the app receiver until it is set back to **As saved**.
+
+Everything else about the site stays: its tuner gain, PPM, bias tee, bandwidth, hang time, the radio controls
+saved while listening, extra decoder arguments, files, keys, avoid and name. A scan list holding the site keeps
+its own receiver. The change is refused, with the reason and nothing saved, when:
+
+- the site's decode options, its extra decoder arguments or the Extra decoder arguments in Settings choose the
+  receiver themselves (`-i`, `--iq-replay`, `-r`, `-fU`, `-fB`, `-fP`, or `--airspy-serial` for an Airspy), for
+  example "This site's extra options choose the receiver. Edit the site to change it.";
+- the site would not start as saved on the new receiver (an Airspy cannot tune its frequency, say);
+- another copy of the same site is already saved on that receiver: "North is already saved on this receiver."
+  (A copy saved on the same receiver before does not stop a save that leaves the site's stored receiver exactly as
+  it was; the sheet writes some values in a standard form, such as an Airspy gain mode in lower case, and a save
+  that changes one of those is checked. The other checks still apply.);
+- the save fails: "Could not save the receiver."
+
+To change several sites, change each one's row; there is no change for a whole card.
+
+### Removing a site
+
+**Remove site…** on each row of the site chooser removes that site alone, after a confirmation that names it
+(with its receiver when the card holds another copy of it). It is offered only while nothing is listening or
+starting, and checked again when you confirm: "Stop listening first, then remove the site." Removing a site unpins it; a pinned card moves to another of its sites.
+
+### Editing a saved site
+
+**More → Edit** on a card with several sites opens the site the card shows when exactly one can play, else the
+site chooser, where each site has its own edit; the editor's title names the site ("Edit site North").
+
+Editing a saved site's decode mode, channel map, talkgroup list, key list, P25 band plan or alias list, or
+saving a decoder preset from the Monitor, clears what it kept from RadioReference: its grouping IDs, avoid, site
+name, location and place. A frequency change clears it too, unless the new frequency is one RadioReference lists
+for that site: each imported site keeps every frequency RadioReference lists for it, so moving a site to another
+of its control channels keeps it on its card. This is membership in RadioReference's list, not a check that the
+frequency is an active control channel. Sites imported before this list was kept have none; one **Update from
+RadioReference** adds it, and until then any frequency change clears them as before. The same frequency written
+another way (851.0125 and 851.01250) is no change. Changing the site's receiver, its name or its avoid keeps its
+identity.
+
+Removing a library file a site uses, or replacing a file RadioReference made with your own (**Update from
+file**), clears its identity as well. That includes a talkgroup list the sites of an import share: removing it,
+or replacing it with your own, clears every site that uses it from the card, and Imports says so before removing
+it. To put a site back, edit it and choose **Import from RadioReference…** for its site, which restores its
+identity; Add sites adds new systems instead; **Refresh from RadioReference** keeps them, and so does updating a
+file you picked yourself, such as a key list. An edit that re-imports the site keeps the new import's details,
+and a name made from the site ("System — Site") follows a renamed site. A re-import replaces the identity as a
+whole: re-importing the same site keeps its avoid, and importing a different site clears the avoid and replaces
+the site name, location and place with the new site's, even when both sites tune alike. A re-import whose
+frequency or files you then change by the rule above saves no RadioReference identity, only the place the import
+gave. Renaming or avoiding a site preserves them. Older imports with provenance only on the library file show
+**Import this site again from RadioReference to enable site grouping** and stay ungrouped; re-importing the site
+creates the saved-row identity, which a refresh of the file cannot. Refreshing only a library CSV cannot infer
+which saved row represents which site. Manual rows never group.
 
 ### GPS roaming (Android)
 
@@ -294,9 +366,10 @@ and keeps its order until you reopen it or tap **Use my location**.
 
 Roaming follows a session when all of these hold:
 
-- You started a saved site of a system with two or more sites roaming can use.
+- You started a saved site of a system with two or more sites roaming can use on the receiver that site is saved
+  on.
 - The site is trunked, trunking is on, and it listens through an RTL-SDR, an Airspy or an rtl_tcp server. TCP or UDP
-  audio, files and I/Q replay never roam, and neither does a trunk scan or a scan list.
+  audio, files, I/Q replay and SoapySDR never roam, and neither does a trunk scan or a scan list.
 - Neither the site nor Settings has **Extra decoder arguments**. A site with its own shows "Not used by GPS roaming:
   this site has extra options" in the chooser and is never switched to. Extra decoder arguments in Settings keep
   roaming from working while they are set: "GPS roaming is off while extra options are set in Settings". Listening
@@ -304,8 +377,16 @@ Roaming follows a session when all of these hold:
   start; adding them turns it off at once.
 - No talkgroup is held and you have not tuned by hand.
 
-A site roaming can switch to is one of these sites that is not avoided, has coordinates, and is within **Roam to
-sites within**.
+A site roaming can switch to is one of these sites that is saved on the same receiver as the site you started, is
+not avoided, has coordinates, and is within **Roam to sites within**. On a card whose sites use a dongle and an
+rtl_tcp server, a session started on a dongle site roams only between the dongle sites. That holds while Settings →
+**Receiver** names an app receiver too: every site roaming can use starts on the app receiver, but roaming still keeps to the sites
+saved on the receiver of the site you started. On a card whose sites use two or more receivers, the site chooser
+says which sites roaming uses: "GPS roaming uses the N sites saved on <receiver>." While you are not listening to the
+card, it counts the card's receiver that holds the most sites roaming can use. While you are listening to a site of
+the card that roaming cannot follow, the chooser says why instead: the site's receiver was changed while you listen
+(roaming stays off for the rest of that session, even if you changed it back), or fewer than two sites roaming can
+use are saved on its receiver.
 
 The rule: about every 10 seconds the app reads your precise location. It switches when another site is nearer than
 the one you are on by at least **Switch when another site is closer by**, plus twice the accuracy Android reports
@@ -345,6 +426,16 @@ What pauses, holds or cancels roaming:
 - Leaving DSD-neo (Home, another app on top, or the screen turning off) forgets the readings collected so far and
   cancels a switch that has not yet started the new site. If the old site had already stopped, listening stays
   stopped and Home says "Roaming did not switch to …. Listening stopped." with **Listen to …** for the site it left.
+  Both name the site as the site chooser does, with its receiver or a number where the card holds that site more
+  than once.
+  A site removed meanwhile is not named: the notice then reads "Roaming did not switch sites", and has no **Listen
+  to …** when the site it left is gone.
+- Changing the receiver of the site you are listening to (its **Receiver**, or its editor) ends roaming for that
+  session, even if you change it back: "Roaming works while listening to a site of a multi-site system". The next
+  start lifts that, and roaming then works if that start meets its usual conditions (two or more sites roaming can use
+  saved on the receiver it starts from). A change of receiver on the site a switch leaves or on its destination, while the switch
+  waits for a call, stops the old site or waits for USB access, drops the switch; if the old site had already
+  stopped, Home shows the notice above.
 - A switch that cannot start shows the usual failure card, and roaming pauses with "Could not switch to …". It does
   not try again by itself.
 - If the old site does not stop when asked, it keeps listening and roaming shows "Could not switch to …". The
@@ -377,19 +468,21 @@ saved systems; no other detail about you is sent. The place shows on the saved s
 before this, or one whose names have not arrived, shows no place on its card, and in **Place** order it falls
 under a **No place** heading until they arrive.
 
-**Update from RadioReference** brings an existing saved system up to date. It is in the card's **More** menu
-for a system with RadioReference sites, in the site chooser when a site has no coordinates, and under Listen's
+**Update from RadioReference** brings an existing saved system up to date. It is in the card's **More** menu for
+a system with RadioReference sites, in the site chooser when a site has no coordinates, and under Listen's
 **Place** and **Nearest** order as a line such as "12 saved systems have no place yet", where it updates only
-those systems. For each saved RadioReference site it re-reads the site's name, position and place, and it fills in
-missing place names. It changes nothing else: frequencies, files, keys, avoids and the order you added systems in
-stay as they are, and a name that was made from the site (the "System — Site" form) follows a renamed site. It
-counts systems as Listen shows them: a system with several sites is one, so updating a 35-site system reads
-"Updating 1 of 1" and "Updated 1 system." A site RadioReference no longer lists, or now lists twice under one site
-ID, is left alone; a system it did not
-answer for, or none of whose sites it could update, is counted as "could not be reached". It needs
-your RadioReference account: signed out, it opens the account screen instead. **Cancel** stops it and keeps what
-it had saved. A site you edited (frequency, decode flag or a CSV file) no longer links to RadioReference, so the
-update skips it.
+those systems. For each saved RadioReference site it re-reads the site's name, position and place, and the
+frequencies RadioReference lists for it (which decide whether a frequency change keeps the site, see [Editing a
+saved site](#editing-a-saved-site)), and it fills in missing place names. The new list replaces the one kept, so
+a frequency RadioReference no longer lists no longer keeps the site. It changes nothing else: the frequency each
+site tunes, files, keys, avoids and the order you added systems in stay as they are, and a name that was made
+from the site (the "System — Site" form) follows a renamed site. It counts systems as Listen shows them: a
+system with several sites is one, on however many receivers, so updating a 35-site system reads "Updating 1 of
+1" and "Updated 1 system." A site RadioReference no longer lists, or now lists twice under one site ID, is left
+alone; a system it did not answer for, or none of whose sites it could update, is counted as "could not be
+reached". It needs your RadioReference account: signed out, it opens the account screen instead. **Cancel**
+stops it and keeps what it had saved. A site whose edit ended its RadioReference identity (see [Editing a saved
+site](#editing-a-saved-site)) no longer links to RadioReference, so the update skips it.
 
 The site chooser's note for a site without coordinates reads "No coordinates. Use Update from RadioReference to
 check for new location data."

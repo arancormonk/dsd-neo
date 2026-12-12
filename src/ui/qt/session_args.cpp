@@ -8,6 +8,7 @@
 #include "app_receiver.h"
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
+#include "freq_mhz.h"
 #include "json_store.h"
 #include "radio_settings.h"
 #include "recording_sessions.h"
@@ -42,7 +43,6 @@
 #include <dsd-neo/core/trunk_scan_lists.h>
 #include <dsd-neo/runtime/analog_channel.h>
 #include <dsd-neo/runtime/cli.h>
-#include <dsd-neo/runtime/freq_parse.h>
 #include <dsd-neo/runtime/input_spec.h>
 #include <dsd-neo/runtime/log.h>
 #include <dsd-neo/runtime/tetra_rate.h>
@@ -917,15 +917,8 @@ session_args_start_receiver(const QVariantMap& target, const SessionArgPrefs& pr
 
 quint32
 session_args_freq_hz(const QString& freqMhz) {
-    const QString text = freqMhz.trimmed();
-    bool ok = false;
-    const double mhz = text.toDouble(&ok);
-    if (!ok || !std::isfinite(mhz) || mhz <= 0.0) {
-        return 0U;
-    }
-    /* The start path splices "<text>M" into the rtl spec; use the runtime's own exact rounding and 1..UINT32_MAX range. */
-    const QByteArray spec = text.toLatin1() + 'M';
-    return dsd_parse_freq_hz(spec.constData());
+    /* The start path splices "<text>M" into the rtl spec; freq_mhz_hz() reads it so, shared with the saved systems. */
+    return freq_mhz_hz(freqMhz);
 }
 
 bool
@@ -1145,6 +1138,9 @@ constexpr SessionArgsErrorText k_error_texts[] = {
     {SessionArgsError::Source, "This system's source is not one the app knows. Edit it."},
     {SessionArgsError::Endpoint, "Enter a host name or IPv4 address, and a port from 1 to 65535."},
     {SessionArgsError::AirspySerial, kAppReceiverAirspySerialText},
+    {SessionArgsError::AirspySettings,
+     "This system's Airspy settings are outside what an Airspy takes (a sample rate from 225000 to 10000000, or auto). "
+     "Edit its source to correct them."},
     {SessionArgsError::ReceiverDamaged,
      "The receiver chosen in Settings can't be read. Choose it again in Settings, or "
      "set Receiver to As saved."},
@@ -1422,16 +1418,34 @@ is_known_source(const QString& source) {
            || source == QLatin1String("file");
 }
 
+/* Why an Airspy @p system's settings cannot start, or None: its serial no Airspy matches (A-B4, judged only when the
+   start builds the input, not under a typed one, R19), then settings the engine's configuration refuses outright, such
+   as a sample rate above 10000000 (AirspySettings, always: its --airspy-* options carry them whatever chooses the
+   input). A rate the device itself cannot run stays the open's to refuse. */
+static SessionArgsError
+airspy_field_error(const QVariantMap& system, bool typedInput) {
+    QVariantMap airspy = system.value(QStringLiteral("airspy")).toMap();
+    if (typedInput) {
+        airspy.remove(QStringLiteral("serial"));
+    } else if (!app_receiver_airspy_map_serial_valid(airspy)) {
+        return SessionArgsError::AirspySerial;
+    }
+    return app_receiver_airspy_error(airspy).isEmpty() ? SessionArgsError::None : SessionArgsError::AirspySettings;
+}
+
 /* Why @p system's receiver fields cannot open @p sourceType, or None (issue #924): a source the app does not know
    (A-B3); an rtl_tcp or TCP audio endpoint no spec can carry (A-B1, session_args_endpoint_error()), or a UDP input's
-   port that is none (gate r5y); a USB dongle's
-   serial no `rtl:serial=` spec can carry (none, the first device, always is); an Airspy serial no Airspy matches
-   (A-B4). Imported and restored rows never pass the editors' checks, so the start makes them. @p typedInput: the extra
-   options choose the input (typed_input_chosen()); then only the source is judged (R19). */
+   port that is none (gate r5y); a USB dongle's serial no `rtl:serial=` spec can carry (none, the first device, always
+   is); an Airspy's serial or settings (airspy_field_error()). Imported and restored rows never pass the editors'
+   checks, so the start makes them. @p typedInput: the extra options choose the input (typed_input_chosen()); then
+   only the source is judged (R19), and an Airspy's settings. */
 static SessionArgsError
 receiver_field_error(const QVariantMap& system, const QString& sourceType, bool typedInput) {
     if (!is_known_source(sourceType)) {
         return SessionArgsError::Source;
+    }
+    if (sourceType == QLatin1String("airspy")) {
+        return airspy_field_error(system, typedInput);
     }
     if (typedInput) {
         return SessionArgsError::None;
@@ -1448,12 +1462,8 @@ receiver_field_error(const QVariantMap& system, const QString& sourceType, bool 
         return SessionArgsError::Endpoint;
     }
     const QString rtlSerial = system.value(QStringLiteral("rtlSerial")).toString();
-    if (sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)) {
-        return SessionArgsError::RtlSerial;
-    }
-    return sourceType == QLatin1String("airspy")
-                   && !app_receiver_airspy_map_serial_valid(system.value(QStringLiteral("airspy")).toMap())
-               ? SessionArgsError::AirspySerial
+    return sourceType == QLatin1String("usb") && !rtlSerial.isEmpty() && !session_args_rtl_serial_valid(rtlSerial)
+               ? SessionArgsError::RtlSerial
                : SessionArgsError::None;
 }
 
@@ -1743,6 +1753,19 @@ typed_input_chosen(const QVariantMap& system, const SessionArgPrefs& prefs) {
     // Gate r5f, r5m: the inputs that open no receiver at all, as a replaced start refuses them (-r's MBE files, the M17
     // UDP input and generators).
     return replay || !spec.isEmpty() || chooses_other_input(typed);
+}
+
+/* Whether @p tokens, one field's options, choose the input themselves as typed_input_chosen() reads them, or, for an
+   Airspy @p kind, replace its serial (--airspy-serial, either form). An -i the field ends on counts though it has no
+   value there: the options written after the field (the generated ones after the decode flag) would become it. */
+bool
+tokens_choose_receiver(const QString& tokens, const QString& kind) {
+    const QStringList options = option_tokens(tokens);
+    const bool input = std::any_of(options.cbegin(), options.cend(), [](const QString& token) {
+        return token == QLatin1String("-i") || long_option_is(token, QLatin1String("--iq-replay"));
+    });
+    return input || chooses_other_input(tokens)
+           || (kind == QLatin1String("airspy") && extra_sets_long_option(tokens, QLatin1String("--airspy-serial")));
 }
 
 /* Whether @p system's decode flag or extra options (the system's, then the app's) set the AM width themselves
@@ -2118,6 +2141,45 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
     return message.isEmpty() ? session_args_error_text(error) : message;
 }
 
+QVariantMap
+session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
+    const struct {
+        const char* field = nullptr;
+        QString tokens;
+        const char* message = nullptr;
+    } fields[] = {
+        {"decodeFlag", system.value(QStringLiteral("decodeFlag")).toString(),
+         "This site's decode options choose the receiver. Edit the site to change it."},
+        {"extraArgs", system.value(QStringLiteral("extraArgs")).toString(),
+         "This site's extra options choose the receiver. Edit the site to change it."},
+        {"appExtraArgs", prefs.extraArgs,
+         "The extra options in Settings choose the receiver. Remove them there to change it here."},
+    };
+
+    const auto* chosen = std::find_if(std::begin(fields), std::end(fields),
+                                      [&](const auto& field) { return tokens_choose_receiver(field.tokens, kind); });
+    if (chosen != std::end(fields)) {
+        return {{QStringLiteral("field"), QString::fromLatin1(chosen->field)},
+                {QStringLiteral("message"), QString::fromLatin1(chosen->message)}};
+    }
+    // An option split across the two extra fields, which the start writes one after the other ("-i" ending the site's,
+    // its value starting the app's), is read as the start reads it. The decode flag is followed by generated options,
+    // so it is read alone above.
+    QVariantMap asSaved = system;
+    asSaved.remove(QStringLiteral("appReceiver"));
+    const QString joined = fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
+    if (typed_input_chosen(asSaved, prefs) || tokens_choose_receiver(joined, kind)) {
+        return {{QStringLiteral("field"), QStringLiteral("extraArgs")},
+                {QStringLiteral("message"), QString::fromLatin1(fields[1].message)}};
+    }
+    return {};
+}
+
+QVariantMap
+SessionArgsBuilder::receiverOptionConflict(const QVariantMap& system, const QString& kind) const {
+    return session_args_receiver_option_conflict(system, kind, session_args_prefs(m_prefs));
+}
+
 QString
 SessionArgsBuilder::savedRowError(const QVariantMap& system, const QString& keySourceUid) const {
     QVariantMap input = system;
@@ -2155,6 +2217,7 @@ session_args_error_code(SessionArgsError error) {
         {SessionArgsError::Source, "source"},
         {SessionArgsError::Endpoint, "endpoint"},
         {SessionArgsError::AirspySerial, "airspy-serial"},
+        {SessionArgsError::AirspySettings, "airspy-settings"},
         {SessionArgsError::ReceiverDamaged, "receiver-damaged"},
         {SessionArgsError::ReceiverOptionDecode, "receiver-option"},
         {SessionArgsError::ReceiverOptionExtras, "receiver-option"},
@@ -2182,6 +2245,7 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
         case SessionArgsError::Endpoint:
         case SessionArgsError::RtlSerial:
         case SessionArgsError::AirspySerial:
+        case SessionArgsError::AirspySettings:
             return session_args_app_receiver_overridden(system) ? QStringLiteral("receiver") : QStringLiteral("item");
         case SessionArgsError::ReceiverOptionAppExtras:
         case SessionArgsError::ReceiverArgsAppExtras: return QStringLiteral("appExtras");

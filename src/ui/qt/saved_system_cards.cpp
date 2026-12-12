@@ -67,22 +67,10 @@ only_playable(const QList<const Member*>& group) {
     return playable;
 }
 
-/* What tells @p member's receiver apart where the card's source line does not already say it (Util.systemMeta() names
-   a TCP or UDP source's address and a file's path): the dongle (by its serial when the row names one, exactly as the
-   decoder matches it), an RTL-TCP server's address, an Airspy's serial. */
+/* What tells @p member's receiver apart where the card's source line does not already say it (receiver_label()). */
 QString
 receiver_text(const Member& member) {
-    if (member.sourceType == QLatin1String("usb")) {
-        return member.rtlSerial.isEmpty() ? QStringLiteral("USB") : QStringLiteral("USB %1").arg(member.rtlSerial);
-    }
-    if (member.sourceType == QLatin1String("rtltcp")) {
-        return QStringLiteral("RTL-TCP %1:%2").arg(member.host.trimmed(), QString::number(member.port));
-    }
-    if (member.sourceType == QLatin1String("airspy")) {
-        const QString serial = member.airspySerial.trimmed().toUpper();
-        return serial.isEmpty() ? QStringLiteral("Airspy") : QStringLiteral("Airspy %1").arg(serial);
-    }
-    return QString();
+    return receiver_label(member.sourceType, member.host, member.port, member.airspySerial, member.rtlSerial);
 }
 
 /* HomeScreen's needsSiteRefresh(): a trunked row in no site group whose channel or group file came from
@@ -315,6 +303,7 @@ group_role(const Card& card, int role) {
         case SavedSystemCards::RrLinkedRole: return card.rrLinked;
         case SavedSystemCards::ReceiverLabelRole: return card.receiverLabel;
         case SavedSystemCards::SharedTitleRole: return card.sharedTitle;
+        case SavedSystemCards::ReceiverCountRole: return card.receiverCount;
         default: return QVariant();
     }
 }
@@ -328,7 +317,7 @@ card_role(const Card& card, int role) {
 QList<int>
 changed_roles(const Card& before, const Card& after) {
     QList<int> roles;
-    for (int role = SavedSystemCards::KeyRole; role <= SavedSystemCards::SharedTitleRole; ++role) {
+    for (int role = SavedSystemCards::KeyRole; role <= SavedSystemCards::ReceiverCountRole; ++role) {
         if (card_role(before, role) != card_role(after, role)) {
             roles.append(role);
         }
@@ -357,11 +346,12 @@ title_key(const QString& text) {
     return out.replace(breaks, QStringLiteral(" ")).normalized(QString::NormalizationForm_C);
 }
 
-/* A card whose title, as drawn, another shown card draws too (one system saved on two receivers, two files of one
-   name, one name on two frequencies) is a shared title: Home draws every line of the full card for it, wrapping
-   (issue #901 r3 S1), and its receiver line names its receiver: while an app receiver is set (@p appReceiverSet,
-   issue #924), as the one it was saved on ("Saved on USB 00000102"), since it starts on the app's. Any other card
-   names nothing. One count per title, so a rebuild stays linear however many cards share one. */
+/* A card whose title, as drawn, another shown card draws too (two files of one name, one name on two frequencies, a
+   system saved again outside RadioReference) is a shared title: Home draws every line of the full card for it,
+   wrapping (issue #901 r3 S1). Its receiver line names its receiver, as does that of a card whose sites are saved on
+   more than one receiver (receiverCount), whatever its title: while an app receiver is set (@p appReceiverSet, issue
+   #924), as the one it was saved on ("Saved on USB 00000102"), since it starts on the app's. Any other card names
+   nothing. One count per title, so a rebuild stays linear however many cards share one. */
 void
 mark_shared_titles(QList<Card>& cards, bool appReceiverSet) {
     QHash<QString, int> titles;
@@ -375,9 +365,9 @@ mark_shared_titles(QList<Card>& cards, bool appReceiverSet) {
         Card& card = cards[i];
         card.sharedTitle = titles.value(keys.at(i)) > 1;
         const bool saved = appReceiverSet && !card.receiver.isEmpty();
-        card.receiverLabel = !card.sharedTitle ? QString()
-                             : saved           ? SavedSystemCards::tr("Saved on %1").arg(card.receiver)
-                                               : card.receiver;
+        card.receiverLabel = !card.sharedTitle && card.receiverCount < 2 ? QString()
+                             : saved ? SavedSystemCards::tr("Saved on %1").arg(card.receiver)
+                                     : card.receiver;
     }
 }
 
@@ -492,6 +482,7 @@ SavedSystemCards::roleNames() const {
         {RrLinkedRole, QByteArrayLiteral("rrLinked")},
         {ReceiverLabelRole, QByteArrayLiteral("receiverLabel")},
         {SharedTitleRole, QByteArrayLiteral("sharedTitle")},
+        {ReceiverCountRole, QByteArrayLiteral("receiverCount")},
         {HeldRole, QByteArrayLiteral("held")},
     };
 }
@@ -657,6 +648,8 @@ SavedSystemCards::readMembers() {
         member.avoidSite = at.data(SavedSystemsModel::AvoidSiteRole).toBool();
         member.hasSitePos = at.data(SavedSystemsModel::HasSitePosRole).toBool();
         member.keyConfigured = at.data(SavedSystemsModel::KeyConfiguredRole).toBool();
+        member.receiverIdentity = receiver_identity(member.sourceType, member.host, member.port, member.airspySerial,
+                                                    member.rtlSerial, member.filePath);
         members.append(member);
     }
     return members;
@@ -817,10 +810,13 @@ SavedSystemCards::buildCard(const QList<const Member*>& group, const QHash<QStri
     card.receiver = receiver_text(shown);
     card.keyConfigured = shown.keyConfigured;
     card.refreshHint = needs_site_refresh(shown, rrFiles);
+    QSet<QString> receivers;
     for (const Member* member : group) {
         card.lastHeard = std::max(card.lastHeard, member->lastHeard);
         card.rrLinked = card.rrLinked || site_grouped(member->rrSid, member->rrSiteId) || !member->place.isEmpty();
+        receivers.insert(member->receiverIdentity);
     }
+    card.receiverCount = static_cast<int>(receivers.size());
     placeCard(card, group);
     locateCard(card, group, fix);
     return card;

@@ -35,6 +35,8 @@
 #include <dsd-neo/app_control/dmr_t3_view.h>
 #include <dsd-neo/platform/file_compat.h>
 #include <dsd-neo/runtime/log.h>
+#include "app_receiver.h"
+#include "freq_mhz.h"
 #include "json_store.h"
 #include "local_day_watch.h"
 #include "platform_path.h"
@@ -358,26 +360,74 @@ apply_place_names(QVariantMap& place, int stid, const QString& stateName, const 
 
 /** The keys an import carries of its own site; an edit that changes the tuning keeps only these, never stored ones. */
 constexpr const char* kFreshProvenanceKeys[] = {"rrSid",   "rrSiteId",   "siteName", "siteLat",
-                                                "siteLon", "hasSitePos", "place"};
+                                                "siteLon", "hasSitePos", "place",    "rrSiteFreqsHz"};
 
 /** The fields whose change ends a row's RadioReference provenance; the wizard's re-import guard reads this list. */
 constexpr const char* kTuningProvenanceKeys[] = {"freqMhz",    "decodeFlag", "chanCsvPath",        "groupCsvPath",
                                                  "keyCsvPath", "keyCsvHex",  "p25BandplanCsvPath", "srcCsvPath"};
 
+/** The RadioReference site a row is: a talkgroup list saved from a session attaches only while the row is still the
+ *  site the session started (issue #903), a re-import of another site at the same tuning included. */
+constexpr const char* kSiteIdentityKeys[] = {"rrSid", "rrSiteId"};
+
 /** The fields that name the receiver a row runs (receiver_identity()): a talkgroup list saved from a session attaches
  *  only while they are what the session started with, as the tuning fields are (issue #903). */
 constexpr const char* kReceiverKeys[] = {"sourceType", "host", "port", "filePath", "airspy", "rtlSerial"};
 
-/** Whether @p system changes a field that decides what the row's imported site is. */
+/** update()'s and addAll()'s key for what an edit is (SavedSystemsModel::update()); never stored. */
+constexpr const char kImportIntentKey[] = "importIntent";
+
+/** How a draft's freqMhz compares with the row's (tuningChangeEndsSite()). */
+enum class FreqChange {
+    Same,    /* the same text, or another spelling of the same Hz */
+    Moved,   /* another Hz, both tuned */
+    Unknown, /* a text that tunes nothing on either side */
+};
+
+/** @p draft's freqMhz against @p previous's; @p hz gets the Hz the draft tunes when both do. */
+FreqChange
+freq_change(const QVariantMap& previous, const QVariantMap& draft, quint32* hz) {
+    const QString before = previous.value(QStringLiteral("freqMhz")).toString();
+    const QString after = draft.value(QStringLiteral("freqMhz")).toString();
+    if (after == before) {
+        return FreqChange::Same;
+    }
+    const quint32 from = freq_mhz_hz(before);
+    *hz = freq_mhz_hz(after);
+    if (from == 0U || *hz == 0U) {
+        return FreqChange::Unknown;
+    }
+    return from == *hz ? FreqChange::Same : FreqChange::Moved;
+}
+
+/** Whether @p hz is one of the frequencies RadioReference lists for @p site's site (its rrSiteFreqsHz). */
 bool
-changes_site_tuning(const QVariantMap& previous, const QVariantMap& system) {
+site_lists_hz(const QVariantMap& site, quint32 hz) {
+    const QVariantList freqs = SavedSystemsModel::validSiteFreqsHz(site.value(QStringLiteral("rrSiteFreqsHz")));
+    return std::any_of(freqs.cbegin(), freqs.cend(),
+                       [hz](const QVariant& freq) { return freq.toLongLong() == static_cast<qint64>(hz); });
+}
+
+/** SavedSystemsModel::tuningChangeEndsSite(). */
+bool
+tuning_change_ends_site(const QVariantMap& previous, const QVariantMap& draft) {
+    const QString freqKey = QStringLiteral("freqMhz");
     for (const char* key : kTuningProvenanceKeys) {
         const QString name = QLatin1String(key);
-        if (system.contains(name) && system.value(name) != previous.value(name)) {
+        if (name != freqKey && draft.contains(name) && draft.value(name) != previous.value(name)) {
             return true;
         }
     }
-    return false;
+    if (!draft.contains(freqKey)) {
+        return false;
+    }
+    quint32 hz = 0U;
+    switch (freq_change(previous, draft, &hz)) {
+        case FreqChange::Same: return false;
+        case FreqChange::Moved: return !site_lists_hz(previous, hz);
+        case FreqChange::Unknown:
+        default: return true;
+    }
 }
 
 /**
@@ -420,6 +470,90 @@ rename_generated_name(const QVariantMap& previous, const QVariantMap& system, QV
     fields->insert(nameKey, site_generated_name(name, oldSite, newSite));
 }
 
+bool stored_whole_number(const QVariant& raw, qint64* value);
+
+/** An import's RadioReference ID @p raw as an int in @p value: a whole number (an integer, a double with no fraction,
+ *  or the text of an integer), never a bool or a fraction, which QVariant would read as 1 or round to another site. */
+bool
+import_id(const QVariant& raw, int* value) {
+    if (raw.typeId() == QMetaType::QString) {
+        return stored_int(raw, value);
+    }
+    qint64 whole = 0;
+    if (!stored_whole_number(raw, &whole) || whole < std::numeric_limits<int>::min()
+        || whole > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    *value = static_cast<int>(whole);
+    return true;
+}
+
+/** Whether @p system names a usable RadioReference site: rrSid and rrSiteId whole numbers above 0 (import_id()), in
+ *  @p sid and @p site. */
+bool
+import_site_usable(const QVariantMap& system, int* sid, int* site) {
+    return import_id(system.value(QStringLiteral("rrSid")), sid)
+           && import_id(system.value(QStringLiteral("rrSiteId")), site) && site_grouped(*sid, *site);
+}
+
+/** A re-import's fields with none of its provenance but the place it carries (update()'s "rejected"). */
+QVariantMap
+import_rejected_fields(const QVariantMap& system) {
+    QVariantMap fields = rr_provenance_cleared(system);
+    const QString placeKey = QStringLiteral("place");
+    if (system.contains(placeKey)) {
+        fields.insert(placeKey, system.value(placeKey));
+    }
+    return fields;
+}
+
+/** The fields update() applies to the row @p previous for the edit @p system (its importIntent read and taken out);
+ *  false for an intent that is none of "", "none", "accepted" and "rejected". */
+bool
+edit_fields(const QVariantMap& previous, const QVariantMap& system, QVariantMap* fields) {
+    const QString intent = system.value(QLatin1String(kImportIntentKey)).toString();
+    QVariantMap draft = system;
+    draft.remove(QLatin1String(kImportIntentKey));
+    int sid = 0;
+    int site = 0;
+    if (intent.isEmpty() || intent == QLatin1String("none")) {
+        *fields = tuning_change_ends_site(previous, draft) ? reimport_fields(draft) : draft;
+    } else if (intent == QLatin1String("accepted") && import_site_usable(draft, &sid, &site)) {
+        // The site's provenance as a unit; its avoid only while it is the row's own site.
+        *fields = reimport_fields(draft);
+        if (previous.value(QStringLiteral("rrSid")).toInt() == sid
+            && previous.value(QStringLiteral("rrSiteId")).toInt() == site) {
+            fields->insert(QStringLiteral("avoidSite"), previous.value(QStringLiteral("avoidSite")));
+        }
+    } else if (intent == QLatin1String("accepted") || intent == QLatin1String("rejected")) {
+        *fields = import_rejected_fields(draft);
+        return true;
+    } else {
+        return false;
+    }
+    rename_generated_name(previous, draft, fields);
+    return true;
+}
+
+/** A new row's fields from @p system (addAll()): update()'s import intents over a row with no provenance yet. */
+bool
+new_row_fields(const QVariantMap& system, QVariantMap* fields) {
+    const QString intent = system.value(QLatin1String(kImportIntentKey)).toString();
+    *fields = system;
+    fields->remove(QLatin1String(kImportIntentKey));
+    int sid = 0;
+    int site = 0;
+    if (intent.isEmpty() || intent == QLatin1String("none")
+        || (intent == QLatin1String("accepted") && import_site_usable(*fields, &sid, &site))) {
+        return true;
+    }
+    if (intent == QLatin1String("accepted") || intent == QLatin1String("rejected")) {
+        *fields = import_rejected_fields(*fields);
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 QVariantMap
@@ -454,6 +588,11 @@ SavedSystemsModel::setSavedRowCheck(SavedRowCheck check) {
     m_savedRowCheck = std::move(check);
 }
 
+void
+SavedSystemsModel::setReceiverOptionCheck(ReceiverOptionCheck check) {
+    m_receiverOptionCheck = std::move(check);
+}
+
 bool
 SavedSystemsModel::placeNeedsNames(const QVariantMap& place) {
     const QString nameKey = QStringLiteral("name");
@@ -484,6 +623,15 @@ SavedSystemsModel::fillPlaceNames(Row& row, const QVariantMap& previous) const {
 
 SavedSystemsModel::SavedSystemsModel(QObject* parent)
     : QAbstractListModel(parent), m_realtime_now_ms(&realtimeMSecsSinceEpoch) {
+    // The site labels follow the rows: connected first, so they are dropped before any other receiver asks again.
+    const auto dropSiteLabels = [this] { m_siteLabels.clear(); };
+    connect(this, &QAbstractItemModel::dataChanged, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsInserted, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::rowsMoved, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::modelReset, this, dropSiteLabels);
+    connect(this, &QAbstractItemModel::layoutChanged, this, dropSiteLabels);
+    connect(this, &SavedSystemsModel::sitesChanged, this, dropSiteLabels);
     if (const LocalDayWatch* watch = LocalDayWatch::shared()) {
         connect(watch, &LocalDayWatch::dayChanged, this, &SavedSystemsModel::localDayChanged);
     }
@@ -741,6 +889,12 @@ SavedSystemsModel::fillRowDetails(const QVariantMap& map, Row& row) {
     if (map.contains(QStringLiteral("place"))) {
         row.place = validPlace(map.value(QStringLiteral("place")));
     }
+    if (map.contains(QStringLiteral("rrSiteFreqsHz"))) {
+        row.rrSiteFreqsHz.clear();
+        for (const QVariant& hz : validSiteFreqsHz(map.value(QStringLiteral("rrSiteFreqsHz")))) {
+            row.rrSiteFreqsHz.append(hz.toLongLong());
+        }
+    }
 }
 
 SavedSystemsModel::Row
@@ -806,9 +960,10 @@ namespace {
 
 /* Whether @p raw is a whole number, stored in @p value when it is: an integer, or a double with no fraction (a JSON
    number can come back as either). Not a bool, which QVariant would read as 0 or 1, not text, and not a fraction,
-   which QVariant would round: a malformed entry is skipped rather than read as another channel or a hidden one. */
+   which QVariant would round: a malformed entry is skipped rather than read as another channel or a hidden one, or
+   another site frequency. */
 bool
-dmr_channel_whole_number(const QVariant& raw, qint64* value) {
+stored_whole_number(const QVariant& raw, qint64* value) {
     switch (raw.typeId()) {
         case QMetaType::Int:
         case QMetaType::UInt:
@@ -849,8 +1004,8 @@ dmr_channel_entry(const QVariant& raw, int* lpcn, qint64* hz) {
     }
     const QVariantMap entry = raw.toMap();
     qint64 channel = 0;
-    if (!dmr_channel_whole_number(entry.value(QStringLiteral("lpcn")), &channel)
-        || !dmr_channel_whole_number(entry.value(QStringLiteral("hz")), hz) || channel < 1
+    if (!stored_whole_number(entry.value(QStringLiteral("lpcn")), &channel)
+        || !stored_whole_number(entry.value(QStringLiteral("hz")), hz) || channel < 1
         || channel > DSD_UI_DMR_T3_ROWS - 2) {
         return false;
     }
@@ -932,6 +1087,29 @@ SavedSystemsModel::validDmrChannels(const QVariant& raw) {
         }
     }
     return dmr_channel_list(entries);
+}
+
+QVariantList
+SavedSystemsModel::validSiteFreqsHz(const QVariant& raw) {
+    if (raw.typeId() != QMetaType::QVariantList) {
+        return {};
+    }
+    QList<qint64> freqs;
+    for (const QVariant& value : raw.toList()) {
+        qint64 hz = 0;
+        if (!stored_whole_number(value, &hz) || hz < kSiteFreqMinHz || hz > kSiteFreqMaxHz) {
+            return {};
+        }
+        freqs.append(hz);
+    }
+    std::sort(freqs.begin(), freqs.end());
+    freqs.erase(std::unique(freqs.begin(), freqs.end()), freqs.end());
+    QVariantList out;
+    out.reserve(freqs.size());
+    for (const qint64 hz : freqs) {
+        out.append(hz);
+    }
+    return out;
 }
 
 QString
@@ -1050,6 +1228,12 @@ SavedSystemsModel::mapFromRow(const Row& row) const {
     map.insert(QStringLiteral("avoidSite"), row.avoidSite);
     map.insert(QStringLiteral("rememberTalkgroups"), row.rememberTalkgroups);
     map.insert(QStringLiteral("place"), row.place);
+    QVariantList freqs;
+    freqs.reserve(row.rrSiteFreqsHz.size());
+    for (const qint64 hz : row.rrSiteFreqsHz) {
+        freqs.append(hz);
+    }
+    map.insert(QStringLiteral("rrSiteFreqsHz"), freqs);
 
     map.insert(QStringLiteral("name"), row.name);
     map.insert(QStringLiteral("sourceType"), row.sourceType);
@@ -1132,10 +1316,11 @@ SavedSystemsModel::takeRetainedKey(int source, const QVariantMap& system, QVaria
 
 bool
 SavedSystemsModel::newRow(const QVariant& system, int keySource, Row* row) const {
+    QVariantMap draft;
     QVariantMap fields;
     if (system.typeId() != QMetaType::QVariantMap
         || !radio_settings_valid(system.toMap().value(QStringLiteral("radioSettings")))
-        || !takeRetainedKey(keySource, system.toMap(), &fields)) {
+        || !new_row_fields(system.toMap(), &draft) || !takeRetainedKey(keySource, draft, &fields)) {
         return false;
     }
     *row = rowFromMap(fields, Row());
@@ -1198,10 +1383,11 @@ lead_copied_fields() {
 const QStringList&
 site_fields() {
     static const QStringList fields{
-        QStringLiteral("freqMhz"),     QStringLiteral("decodeFlag"),   QStringLiteral("trunking"),
-        QStringLiteral("chanCsvPath"), QStringLiteral("groupCsvPath"), QStringLiteral("rrSid"),
-        QStringLiteral("rrSiteId"),    QStringLiteral("siteName"),     QStringLiteral("siteLat"),
-        QStringLiteral("siteLon"),     QStringLiteral("hasSitePos"),   QStringLiteral("place")};
+        QStringLiteral("freqMhz"),      QStringLiteral("decodeFlag"),   QStringLiteral("trunking"),
+        QStringLiteral("chanCsvPath"),  QStringLiteral("groupCsvPath"), QStringLiteral("rrSid"),
+        QStringLiteral("rrSiteId"),     QStringLiteral("siteName"),     QStringLiteral("siteLat"),
+        QStringLiteral("siteLon"),      QStringLiteral("hasSitePos"),   QStringLiteral("place"),
+        QStringLiteral("rrSiteFreqsHz")};
     return fields;
 }
 
@@ -1234,8 +1420,11 @@ add_sites_refused(const QString& code, const QString& site, const QString& reaso
 } // namespace
 
 QVariantMap
-SavedSystemsModel::addSitesRefusal(int lead, const QString& expectedKey, const QVariantList& sites) const {
-    if (lead < 0 || expectedKey.isEmpty() || groupKey(lead) != expectedKey) {
+SavedSystemsModel::addSitesRefusal(int lead, const QString& expectedKey, const QString& expectedReceiver,
+                                   const QVariantList& sites) const {
+    // The group is the system on every receiver; the receiver the new sites copy from the lead is checked apart.
+    if (lead < 0 || expectedKey.isEmpty() || groupKey(lead) != expectedKey
+        || receiverIdentity(lead) != expectedReceiver) {
         return add_sites_refused(QStringLiteral("lead-changed"), QString());
     }
     if (sites.isEmpty()) {
@@ -1303,9 +1492,10 @@ SavedSystemsModel::buildSitesLike(int lead, const QVariantList& sites, QList<Row
 }
 
 QVariantMap
-SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QVariantList& sites) {
+SavedSystemsModel::addSitesLike(const QString& leadUid, const QString& leadGroupKey, const QString& leadReceiver,
+                                const QVariantList& sites) {
     const int lead = rowForUid(leadUid);
-    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, sites);
+    QVariantMap refusal = addSitesRefusal(lead, leadGroupKey, leadReceiver, sites);
     QList<Row> added;
     if (!refusal.isEmpty() || !buildSitesLike(lead, sites, &added, &refusal)) {
         return refusal;
@@ -1324,11 +1514,13 @@ SavedSystemsModel::update(int row, const QVariantMap& system) {
     if (row < 0 || row >= m_rows.size() || !radio_settings_valid(system.value(QStringLiteral("radioSettings")))) {
         return false;
     }
-    // WP-D4: changed tuning/CSV content no longer describes the imported site; only what this edit carries of
-    // its own (a re-import's fresh provenance) describes it now.
+    // WP-D4: tuning/CSV content that no longer describes the imported site, or a re-import whose provenance the caller
+    // dropped, ends the stored provenance; only what this edit carries of its own (a re-import's) describes it now.
     const auto previous = get(row);
-    QVariantMap fields = changes_site_tuning(previous, system) ? reimport_fields(system) : system;
-    rename_generated_name(previous, system, &fields);
+    QVariantMap fields;
+    if (!edit_fields(previous, system, &fields)) {
+        return false;
+    }
     // Missing encKeyValue means Keep; a present empty value explicitly clears it.
     auto next = m_rows;
     next[row] = rowFromMap(fields, m_rows.at(row));
@@ -1377,16 +1569,32 @@ SavedSystemsModel::groupListAttachable(const QString& uid, const QVariantMap& tu
         return false;
     }
     const QVariantMap stored = get(row);
-    // Compared as text: QML hands a bool or a string over as the variant it made, the store as its own.
+    // Compared as text: QML hands a bool or a string over as the variant it made, the store as its own. The frequency
+    // as the Hz it tunes: another spelling is the same tuning, another frequency (of the same site too) is not.
     const bool sameTuning =
         std::all_of(std::begin(kTuningProvenanceKeys), std::end(kTuningProvenanceKeys), [&](const char* key) {
             const QString name = QLatin1String(key);
-            return tuning.contains(name) && tuning.value(name).toString() == stored.value(name).toString();
+            quint32 hz = 0U;
+            return tuning.contains(name)
+                   && (name == QLatin1String("freqMhz")
+                           ? freq_change(stored, tuning, &hz) == FreqChange::Same
+                           : tuning.value(name).toString() == stored.value(name).toString());
         });
+    // Still the RadioReference site the session started: a re-import of another site at the same tuning is not.
+    const bool sameSite = std::all_of(std::begin(kSiteIdentityKeys), std::end(kSiteIdentityKeys), [&](const char* key) {
+        const QString name = QLatin1String(key);
+        int captured = 0;
+        return stored_int(tuning.value(name), &captured) && captured == stored.value(name).toInt();
+    });
     // And the receiver: the same source and endpoint, every field of it captured.
     const bool receiverCaptured = std::all_of(std::begin(kReceiverKeys), std::end(kReceiverKeys),
                                               [&](const char* key) { return tuning.contains(QLatin1String(key)); });
-    return sameTuning && receiverCaptured && receiver_identity(tuning) == receiver_identity(stored);
+    return sameTuning && sameSite && receiverCaptured && receiver_identity(tuning) == receiver_identity(stored);
+}
+
+bool
+SavedSystemsModel::tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft) {
+    return tuning_change_ends_site(previous, draft);
 }
 
 bool
@@ -1450,6 +1658,156 @@ SavedSystemsModel::remove(int row) {
     return true;
 }
 
+namespace {
+
+/* updateReceiver()'s refusal: @p reason (its code), the receiver or option @p field at fault and the sentence. */
+QVariantMap
+receiver_refused(const char* reason, const QString& field, const QString& message) {
+    return {{QStringLiteral("ok"), false},
+            {QStringLiteral("reason"), QString::fromLatin1(reason)},
+            {QStringLiteral("field"), field},
+            {QStringLiteral("message"), message}};
+}
+
+/* Whether a quick receiver edit can write or replace @p kind: an RTL-SDR, rtl_tcp or an Airspy. */
+bool
+quick_receiver_kind(const QString& kind) {
+    return kind == QLatin1String("usb") || kind == QLatin1String("rtltcp") || kind == QLatin1String("airspy");
+}
+
+/* Why a row saved on @p current cannot take the receiver @p receiver, or an empty map: the kinds, then the chosen
+   kind's own fields as the app receiver holds them (app_receiver_error()). */
+QVariantMap
+receiver_choice_refusal(const QString& current, const QVariantMap& receiver) {
+    if (!quick_receiver_kind(current)) {
+        return receiver_refused(
+            "unsupported", QString(),
+            QCoreApplication::translate("SavedSystemsModel", "Change this site's receiver in its editor."));
+    }
+    const QVariant kindValue = receiver.value(QStringLiteral("kind"));
+    const QString kind = kindValue.toString();
+    if (kindValue.typeId() != QMetaType::QString || !quick_receiver_kind(kind)) {
+        return receiver_refused("invalid", QStringLiteral("kind"),
+                                QCoreApplication::translate("SavedSystemsModel", "Choose RTL-SDR, RTL-TCP or Airspy."));
+    }
+    const QString error = app_receiver_error(receiver);
+    if (error.isEmpty()) {
+        return {};
+    }
+    QString field = QStringLiteral("airspy");
+    if (kind == QLatin1String("usb")) {
+        field = QStringLiteral("rtlSerial");
+    } else if (kind == QLatin1String("rtltcp")) {
+        field = error == QLatin1String(kAppReceiverHostText) ? QStringLiteral("host") : QStringLiteral("port");
+    }
+    return receiver_refused("invalid", field, error);
+}
+
+} // namespace
+
+bool
+SavedSystemsModel::duplicatesSite(int row, const Row& candidate) const {
+    if (!site_grouped(candidate.rrSid, candidate.rrSiteId)) {
+        return false;
+    }
+    const auto receiverOf = [](const Row& at) {
+        return receiver_identity(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                                 at.rtlSerial, at.filePath);
+    };
+    const QString receiver = receiverOf(candidate);
+    for (int i = 0; i < m_rows.size(); ++i) {
+        const Row& other = m_rows.at(i);
+        if (i != row && other.rrSid == candidate.rrSid && other.rrSiteId == candidate.rrSiteId
+            && receiverOf(other) == receiver) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* switched, QVariantMap* refusal) const {
+    if (row < 0) {
+        *refusal = receiver_refused("gone", QString(),
+                                    QCoreApplication::translate("SavedSystemsModel", "This site is no longer saved."));
+        return false;
+    }
+    *refusal = receiver_choice_refusal(m_rows.at(row).sourceType, receiver);
+    if (!refusal->isEmpty()) {
+        return false;
+    }
+    // The wizard's Source step: the chosen kind's endpoint; the other kinds' fields stay for a switch back, but for
+    // the dongle serial, which only a USB row keeps.
+    Row next = m_rows.at(row);
+    next.sourceType = receiver.value(QStringLiteral("kind")).toString();
+    next.rtlSerial =
+        next.sourceType == QLatin1String("usb") ? receiver.value(QStringLiteral("rtlSerial")).toString() : QString();
+    if (next.sourceType == QLatin1String("rtltcp")) {
+        next.host = receiver.value(QStringLiteral("host")).toString().trimmed();
+        map_take_port(receiver, QStringLiteral("port"), &next.port);
+    } else if (next.sourceType == QLatin1String("airspy")) {
+        next.airspy = receiver.value(QStringLiteral("airspy")).toMap();
+    }
+    // Judged as a start of it would run: its private key included, which stays in C++.
+    QVariantMap checked = mapFromRow(next);
+    checked.insert(QStringLiteral("encKeyValue"), next.encKeyValue);
+    if (!m_receiverOptionCheck || !m_savedRowCheck) {
+        *refusal =
+            receiver_refused("start-refused", QString(),
+                             QCoreApplication::translate("SavedSystemsModel", "Its settings could not be checked."));
+        return false;
+    }
+    const QVariantMap conflict = m_receiverOptionCheck(checked, next.sourceType);
+    if (!conflict.isEmpty()) {
+        *refusal = receiver_refused("options", conflict.value(QStringLiteral("field")).toString(),
+                                    conflict.value(QStringLiteral("message")).toString());
+        return false;
+    }
+    const QString reason = m_savedRowCheck(checked);
+    if (!reason.isEmpty()) {
+        *refusal = receiver_refused("start-refused", QString(), reason);
+        return false;
+    }
+    // Unchanged as stored, a save is a no-op that makes no duplicate (a pair saved before stays savable); a switch that
+    // would make one is refused.
+    if (storedForm(next) != storedForm(m_rows.at(row)) && duplicatesSite(row, next)) {
+        const QString site = next.siteName.isEmpty() ? next.name : next.siteName;
+        *refusal = receiver_refused(
+            "duplicate", QString(),
+            QCoreApplication::translate("SavedSystemsModel", "%1 is already saved on this receiver.").arg(site));
+        return false;
+    }
+    *switched = std::move(next);
+    return true;
+}
+
+QVariantMap
+SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receiver) {
+    const int row = rowForUid(uid);
+    Row switched;
+    QVariantMap refusal;
+    if (!receiverSwitched(row, receiver, &switched, &refusal)) {
+        return refusal;
+    }
+    QVariantMap ok{{QStringLiteral("ok"), true}};
+    // Compared as stored: QVariant equality takes a number for the string of its digits, and a switch that repairs a
+    // restored Airspy serial stored as a number to its string must be saved.
+    if (storedForm(switched) == storedForm(m_rows.at(row))) {
+        return ok;
+    }
+    auto next = m_rows;
+    next[row] = std::move(switched);
+    if (!saveRows(next)) {
+        return receiver_refused("not-saved", QString(),
+                                QCoreApplication::translate("SavedSystemsModel", "Could not save the receiver."));
+    }
+    m_rows = std::move(next);
+    const QModelIndex idx = index(row);
+    Q_EMIT dataChanged(idx, idx);
+    Q_EMIT sitesChanged();
+    return ok;
+}
+
 QStringList
 SavedSystemsModel::tuningProvenanceFields() const {
     QStringList fields;
@@ -1460,8 +1818,20 @@ SavedSystemsModel::tuningProvenanceFields() const {
 }
 
 QStringList
+SavedSystemsModel::importProvenanceFields() const {
+    QStringList fields;
+    for (const char* key : kFreshProvenanceKeys) {
+        fields.append(QLatin1String(key));
+    }
+    return fields;
+}
+
+QStringList
 SavedSystemsModel::groupListTuningFields() const {
     QStringList fields = tuningProvenanceFields();
+    for (const char* key : kSiteIdentityKeys) {
+        fields.append(QLatin1String(key));
+    }
     for (const char* key : kReceiverKeys) {
         fields.append(QLatin1String(key));
     }
@@ -1485,14 +1855,87 @@ SavedSystemsModel::groupKey(int row) const {
     if (!site_grouped(at.rrSid, at.rrSiteId)) {
         return QString();
     }
-    return site_group_key(at.rrSid, receiver_identity(at.sourceType, at.host, at.port,
-                                                      at.airspy.value(QStringLiteral("serial")).toString(),
-                                                      at.rtlSerial, at.filePath));
+    return site_group_key(at.rrSid);
 }
 
 QString
 SavedSystemsModel::siteGroupKey(int row) const {
     return groupKey(row);
+}
+
+QString
+SavedSystemsModel::receiverIdentity(int row) const {
+    if (row < 0 || row >= m_rows.size()) {
+        return QString();
+    }
+    const Row& at = m_rows.at(row);
+    return receiver_identity(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                             at.rtlSerial, at.filePath);
+}
+
+SavedSystemsModel::SiteLabel
+SavedSystemsModel::siteLabelOf(const QString& uid) const {
+    const auto cached = m_siteLabels.constFind(uid);
+    if (cached != m_siteLabels.cend()) {
+        return *cached;
+    }
+    const int row = rowForUid(uid);
+    if (row < 0) {
+        return {};
+    }
+    QVariantList card = siblingRows(row);
+    if (card.isEmpty()) {
+        card.append(row);
+    }
+    QList<SiteLabelKey> keys;
+    keys.reserve(card.size());
+    for (const QVariant& entry : card) {
+        const Row& at = m_rows.at(entry.toInt());
+        SiteLabelKey key;
+        key.name = at.siteName.isEmpty() ? at.name : at.siteName;
+        key.receiver = receiverIdentity(entry.toInt());
+        key.receiverText =
+            site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                               at.rtlSerial, at.filePath);
+        keys.append(key);
+    }
+    const QStringList suffixes = site_disambiguations(keys);
+    for (qsizetype i = 0; i < card.size(); ++i) {
+        SiteLabel label;
+        label.disambiguation = suffixes.at(i);
+        label.label = site_label_join(keys.at(i).name, suffixes.at(i));
+        m_siteLabels.insert(m_rows.at(card.at(i).toInt()).uid, label);
+    }
+    ++m_siteLabelBuilds;
+    return m_siteLabels.value(uid);
+}
+
+#ifdef DSD_NEO_TEST_HOOKS
+int
+SavedSystemsModel::siteLabelBuildsForTest() const {
+    return m_siteLabelBuilds;
+}
+#endif
+
+QString
+SavedSystemsModel::siteDisambiguation(const QString& uid) const {
+    return siteLabelOf(uid).disambiguation;
+}
+
+QString
+SavedSystemsModel::receiverLabel(const QString& uid) const {
+    const int row = rowForUid(uid);
+    if (row < 0) {
+        return QString();
+    }
+    const Row& at = m_rows.at(row);
+    return site_receiver_text(at.sourceType, at.host, at.port, at.airspy.value(QStringLiteral("serial")).toString(),
+                              at.rtlSerial, at.filePath);
+}
+
+QString
+SavedSystemsModel::siteLabel(const QString& uid) const {
+    return siteLabelOf(uid).label;
 }
 
 QString
@@ -1519,7 +1962,11 @@ SavedSystemsModel::groupRows(const QString& key) const {
 
 bool
 SavedSystemsModel::roamable(int row) const {
-    return row >= 0 && row < m_rows.size() && site_roamable(get(row));
+    if (row < 0 || row >= m_rows.size()) {
+        return false;
+    }
+    const Row& at = m_rows.at(row);
+    return site_roamable(at.rrSid, at.rrSiteId, at.trunking, at.sourceType, at.extraArgs);
 }
 
 int
@@ -1860,6 +2307,28 @@ SavedSystemsModel::moveFilePaths(const QList<FilePathMove>& moves, QStringList* 
     return true;
 }
 
+namespace {
+
+/* Whether a stored rrSiteFreqsHz value @p stored (absent included) is already what the row keeps of it, @p kept. */
+bool
+site_freqs_stored_as(const QVariant& stored, const QList<qint64>& kept) {
+    if (!stored.isValid()) {
+        return true;
+    }
+    const QVariantList list = stored.toList();
+    if (stored.typeId() != QMetaType::QVariantList || list.size() != kept.size()) {
+        return false;
+    }
+    for (qsizetype i = 0; i < list.size(); ++i) {
+        if (list.at(i).toLongLong() != kept.at(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 void
 SavedSystemsModel::load() {
     QList<Row> rows;
@@ -1894,6 +2363,8 @@ SavedSystemsModel::load() {
             row.decodeFlag = QStringLiteral("-mq");
         }
         migrated |= normalizeLoaded(row);
+        // Site frequencies validSiteFreqsHz() dropped, sorted or merged are saved so, as the other repairs are.
+        migrated |= !site_freqs_stored_as(stored.value(QStringLiteral("rrSiteFreqsHz")), row.rrSiteFreqsHz);
         // A place validPlace() dropped is saved dropped, as the other repairs are.
         const QVariant storedPlace = stored.value(QStringLiteral("place"));
         migrated |= storedPlace.isValid() && row.place.isEmpty() && storedPlace != QVariant(QVariantMap());
@@ -1920,9 +2391,10 @@ SavedSystemsModel::normalizeLoaded(Row& row) {
     // lone RadioReference site keeps it, its "1 site" chooser opens), and its name and position are what older edits
     // left behind when they cleared only the ids. A place stays: a conventional multi-repeater row has one, no ids.
     constexpr double kCoordinateEpsilon = 1e-9;
-    const bool orphan = row.avoidSite || !row.siteName.isEmpty() || row.hasSitePos
+    const bool orphan = row.avoidSite || !row.siteName.isEmpty() || row.hasSitePos || !row.rrSiteFreqsHz.isEmpty()
                         || std::abs(row.siteLat) > kCoordinateEpsilon || std::abs(row.siteLon) > kCoordinateEpsilon;
     row.avoidSite = false;
+    row.rrSiteFreqsHz.clear();
     row.siteName.clear();
     row.siteLat = 0;
     row.siteLon = 0;
@@ -1939,11 +2411,16 @@ bool
 SavedSystemsModel::saveRows(const QList<Row>& rows) const {
     QJsonArray array;
     for (const Row& row : rows) {
-        auto stored = mapFromRow(row);
-        stored.insert(QStringLiteral("encKeyValue"), row.encKeyValue);
-        array.append(QJsonObject::fromVariantMap(stored));
+        array.append(storedForm(row));
     }
     return json_store_save_array(QLatin1String(kStoreFileName), array);
+}
+
+QJsonObject
+SavedSystemsModel::storedForm(const Row& row) const {
+    auto stored = mapFromRow(row);
+    stored.insert(QStringLiteral("encKeyValue"), row.encKeyValue);
+    return QJsonObject::fromVariantMap(stored);
 }
 
 } // namespace dsd_qt

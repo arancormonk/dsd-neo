@@ -6902,6 +6902,14 @@ class Setup : public QObject {
         return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/") + name;
     }
 
+    /** @brief The absolute path of the settings file AppPrefs writes, for blockPath(): a write that cannot land. */
+    Q_INVOKABLE QString
+    settingsFile() const {
+        return QSettings(QSettings::IniFormat, QSettings::UserScope, dsd_qt::AppPrefs::settingsOrganization(),
+                         dsd_qt::AppPrefs::settingsApplication())
+            .fileName();
+    }
+
     /** @brief Whether @p path names an existing file (not a directory). */
     Q_INVOKABLE bool
     fileExists(const QString& path) const {
@@ -8977,6 +8985,10 @@ class Setup : public QObject {
         // #962: as qt_ui.cpp does, Add sites holds every row it builds to the start check.
         saved_systems->setSavedRowCheck(
             [session_args](const QVariantMap& system) { return session_args->savedRowError(system); });
+        // And, as qt_ui.cpp does, the quick receiver edit holds a row to the options it carries.
+        saved_systems->setReceiverOptionCheck([session_args](const QVariantMap& system, const QString& kind) {
+            return session_args->receiverOptionConflict(system, kind);
+        });
         // Issue #924: as qt_ui.cpp does, a Signal search start checks the ranges of the published `signalSearch`
         // model (setSignalSearchModel()) against an Airspy app receiver.
         session_args->setSearchRanges([ctx]() {

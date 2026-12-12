@@ -22,8 +22,8 @@ Item {
             prefs.metricUnits = false
             prefs.setLocationFix(0, 0, 0)
             while (savedSystems.count) savedSystems.remove(0)
-            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", siteLat:42, siteLon:-91, hasSitePos:true})
-            savedSystems.add({name:"South", rrSid:12, rrSiteId:48391, siteName:"South", siteLat:41, siteLon:-91, hasSitePos:true})
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", siteLat:42, siteLon:-91, hasSitePos:true, sourceType:"usb", freqMhz:"851.0125"})
+            savedSystems.add({name:"South", rrSid:12, rrSiteId:48391, siteName:"South", siteLat:41, siteLon:-91, hasSitePos:true, sourceType:"usb", freqMhz:"852.0125"})
             sheet.sessionState = 0
             sheet.currentSiteUid = ""
             sheet.openFor(0)
@@ -31,6 +31,8 @@ Item {
         }
         function cleanup() {
             testContext.setRadioReference("available", false)
+            findChild(sheet, "siteReceiverSheet").visible = false
+            findChild(sheet, "siteRemoveConfirm").visible = false
             sheet.visible = false
             testContext.resetRrPlaces()
             accountOpened.clear()
@@ -272,17 +274,530 @@ Item {
             compare(starts.count, 1)
             compare(savedSystems.get(starts.signalArguments[0][0]).uid, uid)
         }
-        // The same system saved for another receiver is another group: the chooser lists this receiver's sites
-        // once, and its nearest is one of them.
-        function test_other_receiver_is_another_group() {
+        // A site of the system saved on another receiver stays in the system: the chooser lists every receiver's
+        // sites once, from any of them, its nearest is ranked among them all, and the two copies of North are named
+        // by their receivers.
+        function test_other_receiver_is_the_same_system() {
             savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", siteLat:41.1, siteLon:-91, hasSitePos:true, sourceType:"rtltcp", host:"127.0.0.1", port:1234})
             sheet.refresh()
-            compare(sheet.rows, [0, 1])
+            compare(sheet.rows, [0, 1, 2])
             prefs.setLocationFix(41.1, -91, Date.now(), 100)
-            compare(sheet.nearest, 1)
-            sheet.openFor(2)
-            compare(sheet.rows, [2])
             compare(sheet.nearest, 2)
+            sheet.openFor(2)
+            compare(sheet.rows.slice().sort(), [0, 1, 2], "the same card from the other receiver")
+            compare(sheet.nearest, 2)
+            compare(findChild(sheet, "siteChoice2").text.indexOf("North · RTL-TCP 127.0.0.1:1234"), 0)
+            compare(findChild(sheet, "siteChoice0").text.indexOf("North · USB"), 0)
+            compare(findChild(sheet, "siteChoice1").text.indexOf("South"), 0)
+            compare(findChild(sheet, "nearestSiteSummary").text.indexOf("Nearest site: North · RTL-TCP 127.0.0.1:1234"), 0)
+            compare(findChild(sheet, "siteEdit2").Accessible.name, "Edit North · RTL-TCP 127.0.0.1:1234")
+            sheet.sessionState = 2
+            compare(findChild(sheet, "siteSwitch0").Accessible.name, "Stop and switch to North · USB")
+        }
+        // D2: each row names the receiver it is saved on; a radio's is a button that switches it, any other
+        // source's a line.
+        function test_receiver_button_names_the_receiver() {
+            savedSystems.update(1, {sourceType: "rtltcp", host: "192.0.2.10", port: 1234})
+            savedSystems.add({name: "East", rrSid: 12, rrSiteId: 3, siteName: "East", sourceType: "tcp", host: "192.0.2.20", port: 7355})
+            savedSystems.add({name: "West", rrSid: 12, rrSiteId: 4, siteName: "West", sourceType: "soapy"})
+            sheet.openFor(0)
+            var north = findChild(sheet, "siteReceiver0")
+            compare(north.text, "Receiver · USB")
+            compare(north.accessibleName, "Receiver for North: USB")
+            verify(north.visible)
+            compare(findChild(sheet, "siteReceiver1").text, "Receiver · RTL-TCP 192.0.2.10:1234")
+            verify(!findChild(sheet, "siteSource0").visible)
+            verify(!findChild(sheet, "siteReceiver2").visible, "network audio is changed in its editor")
+            compare(findChild(sheet, "siteSource2").text, "Source · TCP 192.0.2.20:7355")
+            compare(findChild(sheet, "siteSource3").text, "Source · SoapySDR")
+            verify(findChild(sheet, "siteEdit2").visible, "Edit stays")
+            sheet.sessionState = 2
+            verify(north.visible, "offered while a session runs: it applies at the next start")
+        }
+        function receiverSheet() {
+            var receiver = findChild(sheet, "siteReceiverSheet")
+            verify(receiver !== null)
+            return receiver
+        }
+        function pickKind(receiver, key) {
+            var chip = findChild(receiver, "appReceiverKind_" + key)
+            verify(chip !== null && chip.visible, key)
+            chip.clicked()
+        }
+        // D6/A9: USB -> RTL-TCP -> Airspy -> USB on one site. Each switch keeps the site's tuner (gain, PPM, bias
+        // tee) and its system; another kind starts from what the row kept of it, then the app receiver's settings.
+        function test_receiver_round_trip() {
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "192.0.2.30", port: 1235}))
+            verify(prefs.setAppReceiver({kind: ""}))
+            try {
+                receiverRoundTrip()
+            } finally {
+                for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                    testContext.storeAppReceiverField(key, undefined)
+            }
+        }
+        function receiverRoundTrip() {
+            savedSystems.update(0, {rtlSerial: "00000102", gainDb: 33, ppm: "-3", biasTee: 1})
+            var key = savedSystems.siteGroupKey(0)
+            var uid = savedSystems.get(0).uid
+            sheet.openFor(0)
+            findChild(sheet, "siteReceiver0").clicked()
+            var receiver = receiverSheet()
+            verify(receiver.visible && receiver.siteMode)
+            compare(receiver.accessibleName, "Receiver for North")
+            verify(findChild(receiver, "appReceiverKind_saved") === null, "no As saved for a site")
+            verify(!findChild(receiver, "appReceiverBiasTee").visible, "no shared bias tee")
+            verify(!findChild(receiver, "siteReceiverAppNotice").visible, "no app receiver set")
+            compare(findChild(receiver, "siteReceiverKept").text, "This site keeps its PPM correction (-3) and bias tee (On).")
+            compare(findChild(receiver, "appReceiverRtlSerial").text, "00000102")
+            pickKind(receiver, "rtltcp")
+            compare(findChild(receiver, "appReceiverHost").text, "192.0.2.30", "the app receiver's server offered")
+            compare(findChild(receiver, "appReceiverPort").text, "1235")
+            findChild(receiver, "appReceiverHost").text = "192.0.2.10"
+            findChild(receiver, "appReceiverPort").text = "1234"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+            var row = savedSystems.get(savedSystems.rowForUid(uid))
+            compare(row.sourceType, "rtltcp")
+            compare(row.host, "192.0.2.10")
+            compare(row.port, 1234)
+            compare(row.rtlSerial, "", "the serial only a USB row keeps")
+            compare(row.gainDb, 33)
+            compare(row.ppm, "-3")
+            compare(row.biasTee, 1)
+            compare(savedSystems.siteGroupKey(savedSystems.rowForUid(uid)), key, "still in its system")
+            compare(findChild(sheet, "siteReceiver0").text, "Receiver · RTL-TCP 192.0.2.10:1234")
+
+            findChild(sheet, "siteReceiver0").clicked()
+            compare(findChild(receiver, "appReceiverHost").text, "192.0.2.10", "its own server")
+            pickKind(receiver, "airspy")
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+            row = savedSystems.get(savedSystems.rowForUid(uid))
+            compare(row.sourceType, "airspy")
+            compare(row.host, "192.0.2.10", "kept for a switch back")
+            compare(row.gainDb, 33)
+
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "usb")
+            compare(findChild(receiver, "appReceiverRtlSerial").text, "", "the serial went with USB")
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(!receiver.visible)
+            row = savedSystems.get(savedSystems.rowForUid(uid))
+            compare(row.sourceType, "usb")
+            compare(row.gainDb, 33)
+            compare(row.ppm, "-3")
+            compare(row.biasTee, 1)
+            compare(savedSystems.siteGroupKey(savedSystems.rowForUid(uid)), key)
+
+            // Cancel changes nothing.
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            receiver.closeEditor()
+            compare(savedSystems.get(savedSystems.rowForUid(uid)).sourceType, "usb")
+        }
+        // The app receiver's stored fields, as the round trip leaves them, cleared.
+        function clearStoredReceiver() {
+            for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                testContext.storeAppReceiverField(key, undefined)
+        }
+        // An Airspy site with no settings of its own is any Airspy with its defaults: opened and saved unchanged, it
+        // stays so, whatever Airspy settings the app receiver kept from an earlier choice.
+        function test_receiver_keeps_an_empty_airspy() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {serial: "0123456789ABCDEF", bias_tee: true}}))
+            verify(prefs.setAppReceiver({kind: ""}))
+            try {
+                savedSystems.update(0, {sourceType: "airspy", airspy: {}})
+                sheet.openFor(0)
+                findChild(sheet, "siteReceiver0").clicked()
+                var receiver = receiverSheet()
+                verify(receiver.visible && receiver.siteMode)
+                compare(JSON.stringify(receiver.airspyDraft), "{}", "the site's own settings: none")
+                findChild(receiver, "appReceiverSave").clicked()
+                verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+                var row = savedSystems.get(0)
+                compare(row.sourceType, "airspy")
+                compare(JSON.stringify(row.airspy), "{}", "no serial or bias tee taken from the app receiver")
+            } finally {
+                clearStoredReceiver()
+            }
+        }
+        // A9: a kind the site is not on starts from the row's own fields for it, then the app receiver's, then
+        // empty. A server the row kept is the row's, whatever it is: the editor's example server included, which a
+        // site it saved on another source keeps (a documented limit).
+        function test_receiver_prefill_order() {
+            savedSystems.update(0, {host: "", port: 0})
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            compare(findChild(receiver, "appReceiverHost").text, "", "nothing kept anywhere: empty")
+            compare(findChild(receiver, "appReceiverPort").text, "1234", "the default port for a newly chosen kind")
+            receiver.closeEditor()
+            verify(prefs.setAppReceiver({kind: "rtltcp", host: "192.0.2.30", port: 1235}))
+            verify(prefs.setAppReceiver({kind: ""}))
+            try {
+                findChild(sheet, "siteReceiver0").clicked()
+                pickKind(receiver, "rtltcp")
+                compare(findChild(receiver, "appReceiverHost").text, "192.0.2.30", "the app receiver's server")
+                compare(findChild(receiver, "appReceiverPort").text, "1235")
+                receiver.closeEditor()
+                savedSystems.update(0, {host: "192.168.1.10", port: 1234})
+                findChild(sheet, "siteReceiver0").clicked()
+                pickKind(receiver, "rtltcp")
+                compare(findChild(receiver, "appReceiverHost").text, "192.168.1.10", "the server the row kept")
+                compare(findChild(receiver, "appReceiverPort").text, "1234")
+                receiver.closeEditor()
+            } finally {
+                clearStoredReceiver()
+            }
+        }
+        // An RTL-TCP site whose stored port is missing or malformed (0, which every start refuses) opens with the
+        // port empty, not the default: Save waits for a port, so the row never moves to another service unasked.
+        function test_receiver_keeps_a_site_without_a_port() {
+            savedSystems.update(0, {sourceType: "rtltcp", host: "192.0.2.10", port: 0})
+            compare(savedSystems.get(0).port, 0)
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode)
+            compare(receiver.kind, "rtltcp")
+            compare(findChild(receiver, "appReceiverHost").text, "192.0.2.10")
+            compare(findChild(receiver, "appReceiverPort").text, "", "no port stays no port")
+            verify(!findChild(receiver, "appReceiverSave").inputValid, "Save waits for a port")
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            compare(savedSystems.get(0).port, 0, "nothing saved")
+            findChild(receiver, "appReceiverPort").text = "1240"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(!receiver.visible, findChild(receiver, "appReceiverValidation").text)
+            compare(savedSystems.get(0).port, 1240, "the port typed")
+        }
+        // Hidden with the sheet under it (a start that leaves the screen), the site's receiver sheet closes with
+        // its draft: shown again, it is not there, and nothing it held can be saved, least of all as the app
+        // receiver.
+        function test_receiver_sheet_closes_with_its_screen() {
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode)
+            pickKind(receiver, "airspy")
+            sheet.visible = false
+            verify(!receiver.visible)
+            sheet.visible = true
+            verify(!receiver.visible, "it does not come back with the sheet")
+            receiver.save()
+            compare(prefs.appReceiver.kind, "", "no app receiver saved")
+            compare(savedSystems.get(0).sourceType, "usb", "the site as it was")
+            findChild(sheet, "siteReceiver0").clicked()
+            verify(receiver.visible && receiver.siteMode, "it opens again on the site")
+            compare(receiver.kind, "usb")
+            receiver.closeEditor()
+        }
+        // A refused Save's reason goes once the draft changes, and what is wrong with the draft now shows instead.
+        function test_receiver_refusal_goes_with_its_draft() {
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"rtltcp", host:"192.0.2.10", port:1234, freqMhz:"851.0125"})
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"airspy", airspy: {serial: "00000000000000AB"}, freqMhz:"851.0125"})
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            var validation = function () { return findChild(receiver, "appReceiverValidation") }
+            var refusal = "North is already saved on this receiver."
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            findChild(receiver, "appReceiverHost").text = "192.0.2.10"
+            findChild(receiver, "appReceiverPort").text = "1234"
+            findChild(receiver, "appReceiverSave").clicked()
+            compare(validation().text, refusal)
+            findChild(receiver, "appReceiverPort").text = "1241"
+            compare(validation().text, "", "the server corrected, the refusal goes")
+            verify(findChild(receiver, "appReceiverSave").inputValid)
+            // An Airspy refused as a duplicate, then another serial with a sample rate the store refuses.
+            pickKind(receiver, "airspy")
+            findChild(receiver, "airspy_serial").text = "00000000000000AB"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            compare(validation().text, refusal)
+            findChild(receiver, "airspy_serial").text = "00000000000000CD"
+            findChild(receiver, "airspy_sample_rate").text = "fast"
+            verify(receiver.storeError.length > 0, "the store refuses the rate")
+            compare(validation().text, receiver.storeError, "the error of now, not the old refusal")
+            verify(!findChild(receiver, "appReceiverSave").inputValid)
+            receiver.closeEditor()
+            compare(savedSystems.get(0).sourceType, "usb", "nothing saved")
+        }
+        // Each refusal shows in the sheet, which stays open, and the row is as it was.
+        function test_receiver_refusals() {
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"rtltcp", host:"192.0.2.10", port:1234, freqMhz:"851.0125"})
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            var validation = function () { return findChild(receiver, "appReceiverValidation") }
+            var before = JSON.stringify(savedSystems.get(0))
+
+            // The same site already saved on that receiver.
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            findChild(receiver, "appReceiverHost").text = "192.0.2.10"
+            findChild(receiver, "appReceiverPort").text = "1234"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            compare(validation().text, "North is already saved on this receiver.")
+            compare(JSON.stringify(savedSystems.get(0)), before)
+
+            // A host the endpoint rule refuses holds Save.
+            findChild(receiver, "appReceiverHost").text = ""
+            verify(!findChild(receiver, "appReceiverSave").inputValid)
+            receiver.closeEditor()
+
+            // Options of its own that choose the input.
+            savedSystems.update(0, {extraArgs: "-i rtl:0"})
+            before = JSON.stringify(savedSystems.get(0))
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "airspy")
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            verify(validation().text.length > 0)
+            compare(JSON.stringify(savedSystems.get(0)), before)
+            receiver.closeEditor()
+            savedSystems.update(0, {extraArgs: ""})
+
+            // A store that cannot be written.
+            before = JSON.stringify(savedSystems.get(0))
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "airspy")
+            var store = testContext.storePath("saved_systems.json")
+            verify(testContext.blockPath(store, true), "could not block the store")
+            try {
+                findChild(receiver, "appReceiverSave").clicked()
+                verify(receiver.visible)
+                compare(validation().text, "Could not save the receiver.")
+            } finally {
+                verify(testContext.blockPath(store, false), "could not unblock the store")
+            }
+            compare(JSON.stringify(savedSystems.get(0)), before)
+            receiver.closeEditor()
+        }
+        // A9: while an app receiver is set the switch waits for As saved, and says so; a damaged one refuses starts.
+        function test_receiver_notices() {
+            verify(prefs.setAppReceiver({kind: "airspy", airspy: {}}))
+            try {
+                sheet.openFor(0)
+                findChild(sheet, "siteReceiver0").clicked()
+                var receiver = receiverSheet()
+                var notice = findChild(receiver, "siteReceiverAppNotice")
+                verify(notice.visible)
+                compare(notice.text, "Starts on the app receiver (Airspy · any available) while it is set in Settings.")
+                compare(notice.color, Ui.Theme.textSecondary)
+                receiver.closeEditor()
+                testContext.storeAppReceiverField("kind", "soapy")
+                compare(prefs.appReceiver.damaged, true)
+                findChild(sheet, "siteReceiver0").clicked()
+                compare(notice.text, "Radio starts are refused until the receiver is chosen again in Settings.")
+                compare(notice.color, Ui.Theme.alert)
+                receiver.closeEditor()
+            } finally {
+                for (var key of ["kind", "rtlSerial", "host", "port", "airspy"])
+                    testContext.storeAppReceiverField(key, undefined)
+            }
+        }
+        // B6/A3: Remove site… on every row, only while nothing runs, resolved by uid, named with its receiver.
+        function test_remove_a_site() {
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"rtltcp", host:"192.0.2.10", port:1234})
+            sheet.openFor(0)
+            var southUid = savedSystems.get(1).uid
+            var remove = findChild(sheet, "siteRemove1")
+            verify(remove.visible)
+            compare(remove.text, "Remove site…")
+            compare(remove.accessibleName, "Remove South…")
+            compare(findChild(sheet, "siteRemove2").accessibleName, "Remove North · RTL-TCP 192.0.2.10:1234…")
+            remove.clicked()
+            var confirm = findChild(sheet, "siteRemoveConfirm")
+            verify(confirm.visible)
+            compare(confirm.title, "Remove site South of North?")
+            compare(confirm.confirmText, "Remove site")
+            findChild(confirm, "confirmActionButton").clicked()
+            verify(!confirm.visible)
+            compare(savedSystems.rowForUid(southUid), -1)
+            verify(sheet.visible)
+            compare(sheet.rows.length, 2)
+
+            // The copy on the other receiver, named by it; the chooser stays on its card.
+            var copyUid = savedSystems.get(1).uid
+            findChild(sheet, "siteRemove1").clicked()
+            compare(confirm.title, "Remove site North · RTL-TCP 192.0.2.10:1234 of North?")
+            findChild(confirm, "confirmActionButton").clicked()
+            compare(savedSystems.rowForUid(copyUid), -1)
+            compare(sheet.rows, [0])
+
+            // The last site: the system goes and the chooser closes.
+            findChild(sheet, "siteRemove0").clicked()
+            compare(confirm.title, "Remove North?")
+            compare(confirm.confirmText, "Remove system")
+            findChild(confirm, "confirmActionButton").clicked()
+            compare(savedSystems.count, 0)
+            verify(!sheet.visible)
+        }
+        // The chooser opened on a site that is removed re-anchors on the card's next site.
+        function test_removing_the_anchor_reanchors() {
+            savedSystems.add({name:"East", rrSid:12, rrSiteId:5, siteName:"East"})
+            sheet.openFor(0)
+            var southUid = savedSystems.get(1).uid
+            sheet.askRemove(savedSystems.get(0).uid)
+            findChild(findChild(sheet, "siteRemoveConfirm"), "confirmActionButton").clicked()
+            verify(sheet.visible)
+            compare(sheet.groupUid, southUid)
+            compare(sheet.rows.length, 2)
+        }
+        // Not offered while a session runs or starts, and checked again when confirmed; a save that fails says so.
+        function test_remove_refused_while_running_and_on_failure() {
+            sheet.sessionState = 2
+            verify(!findChild(sheet, "siteRemove1").visible)
+            sheet.askRemove(savedSystems.get(1).uid)
+            verify(!findChild(sheet, "siteRemoveConfirm").visible)
+            sheet.sessionState = 0
+            sheet.askRemove(savedSystems.get(1).uid)
+            var confirm = findChild(sheet, "siteRemoveConfirm")
+            verify(confirm.visible)
+            sheet.sessionState = 1
+            findChild(confirm, "confirmActionButton").clicked()
+            verify(confirm.visible)
+            compare(confirm.error, "Stop listening first, then remove the site.")
+            compare(savedSystems.count, 2)
+            sheet.sessionState = 0
+            var store = testContext.storePath("saved_systems.json")
+            verify(testContext.blockPath(store, true), "could not block the store")
+            try {
+                findChild(confirm, "confirmActionButton").clicked()
+                verify(confirm.visible)
+                compare(confirm.error, "Could not remove site South of North. It is still saved. Try again.")
+                compare(savedSystems.count, 2)
+            } finally {
+                verify(testContext.blockPath(store, false), "could not unblock the store")
+            }
+            findChild(confirm, "confirmCancelButton").clicked()
+            verify(!confirm.visible)
+        }
+        // B8: a switch its start would refuse keeps the session running and says why, at the row or under the
+        // nearest button.
+        function test_refused_switch_keeps_the_session() {
+            sheet.switchCheck = function (uid) {
+                return uid === savedSystems.get(1).uid ? "South cannot start." : ""
+            }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                findChild(sheet, "siteSwitch1").clicked()
+                compare(switches.count, 0)
+                verify(sheet.visible)
+                var line = findChild(sheet, "siteSwitchRefusal1")
+                verify(line.visible)
+                compare(line.text, "South cannot start.")
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible)
+                prefs.setLocationFix(41.01, -91, Date.now(), 25)
+                findChild(sheet, "nearestSiteButton").clicked()
+                compare(switches.count, 0)
+                verify(findChild(sheet, "nearestSwitchRefusal").visible)
+                verify(!line.visible)
+                // Another site becomes the nearest: the refusal named the one before.
+                prefs.setLocationFix(42.01, -91, Date.now(), 25)
+                compare(sheet.nearest, 0)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "the refusal goes with its site")
+                compare(sheet.switchRefusal, "")
+                prefs.setLocationFix(41.01, -91, Date.now(), 25)
+                compare(sheet.nearest, 1)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "and does not come back with it")
+                sheet.currentSiteUid = savedSystems.get(1).uid
+                sheet.stopAndSwitch(0, false)
+                compare(switches.count, 1, "an allowed switch goes")
+            } finally {
+                sheet.switchCheck = null
+            }
+        }
+        // A refused switch's reason that appears below the view (the chooser
+        // short, its button low) is scrolled into view.
+        function test_switch_refusal_scrolls_into_view() {
+            root.height = 455
+            sheet.switchCheck = function (uid) {
+                return uid === savedSystems.get(1).uid ? "South cannot start." : ""
+            }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                var scroll = findChild(sheet, "modalSheetScroll")
+                scroll.contentY = 0
+                findChild(sheet, "siteSwitch1").clicked()
+                var line = findChild(sheet, "siteSwitchRefusal1")
+                verify(line.visible)
+                // Laid out and drawn first: before that the line has no place.
+                waitForRendering(sheet)
+                verify(line.height > 0)
+                var top = line.mapToItem(scroll.contentItem, 0, 0).y
+                verify(top > scroll.height, "it was laid out below the view")
+                verify(top >= scroll.contentY && top + line.height <= scroll.contentY + scroll.height, "the refusal is in view")
+            } finally {
+                sheet.switchCheck = null
+                root.height = 900
+            }
+        }
+        // A second refusal is revealed where it lands once the row refused
+        // before has lost its own reason above it.
+        function test_second_switch_refusal_scrolls_into_view() {
+            root.height = 455
+            var long = "This site cannot start. " + "Check its receiver and its options in the editor first. ".repeat(4)
+            for (var n of ["East", "West", "Ridge"])
+                savedSystems.add({name: n, rrSid: 12, rrSiteId: 100 + n.length, siteName: n, sourceType: "usb", freqMhz: "853.0125"})
+            sheet.openFor(0)
+            sheet.switchCheck = function (uid) { return uid !== savedSystems.get(0).uid ? long : "" }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                var scroll = findChild(sheet, "modalSheetScroll")
+                var rows = sheet.order.map(function (uid) { return savedSystems.rowForUid(uid) })
+                var first = rows[1], second = rows[2]
+                findChild(sheet, "siteSwitch" + first).clicked()
+                waitForRendering(sheet)
+                var button = findChild(sheet, "siteSwitch" + second)
+                // The next row's button at the top of the view, the reason above it.
+                scroll.contentY = Math.min(button.mapToItem(scroll.contentItem, 0, 0).y, scroll.contentHeight - scroll.height)
+                button.clicked()
+                waitForRendering(sheet)
+                var line = findChild(sheet, "siteSwitchRefusal" + second)
+                verify(line.visible && line.height > 0)
+                verify(!findChild(sheet, "siteSwitchRefusal" + first).visible)
+                var top = line.mapToItem(scroll.contentItem, 0, 0).y
+                verify(top >= scroll.contentY && top + line.height <= scroll.contentY + scroll.height, "the second refusal is in view")
+            } finally {
+                sheet.switchCheck = null
+                root.height = 900
+            }
+        }
+        // A refusal recorded before a saved site changed (its receiver repaired here, or any edit) goes, at the row
+        // and under the nearest button: the next tap checks again.
+        function test_refusal_goes_when_a_site_changes() {
+            var refused = true
+            sheet.switchCheck = function (uid) {
+                return refused && uid === savedSystems.get(1).uid ? "South cannot start." : ""
+            }
+            try {
+                sheet.sessionState = 2
+                sheet.currentSiteUid = savedSystems.get(0).uid
+                findChild(sheet, "siteSwitch1").clicked()
+                var line = findChild(sheet, "siteSwitchRefusal1")
+                verify(line.visible)
+                refused = false
+                verify(savedSystems.updateReceiver(savedSystems.get(1).uid, {kind: "rtltcp", host: "192.0.2.10", port: "1234"}).ok)
+                verify(!line.visible, "the row's refusal goes with the repair")
+                compare(sheet.switchRefusal, "")
+                refused = true
+                prefs.setLocationFix(41.01, -91, Date.now(), 25)
+                findChild(sheet, "nearestSiteButton").clicked()
+                verify(findChild(sheet, "nearestSwitchRefusal").visible)
+                savedSystems.touch(1)
+                verify(!findChild(sheet, "nearestSwitchRefusal").visible, "and the nearest one with any row change")
+                compare(sheet.switchRefusal, "")
+                compare(switches.count, 0)
+            } finally {
+                sheet.switchCheck = null
+            }
         }
         function test_idle_starts() { sheet.choose(1); compare(starts.count, 1); compare(switches.count, 0) }
         function test_running_requires_restart() {
@@ -832,6 +1347,94 @@ Item {
                 prefs.roamingEnabled = false
                 verify(!note.visible, "only while roaming is on")
             } finally {
+                roamingOff()
+            }
+        }
+        // D3/A4: on a card whose sites use two receivers, roaming uses the sites saved on one, and says which.
+        function test_roaming_names_its_receiver() {
+            roamingOn()
+            try {
+                sheet.openFor(valleyRow(0))
+                verify(!line("siteRoamingSites").visible, "one receiver: nothing to say")
+                savedSystems.add({name: "Valley — Shore", siteName: "Shore", rrSid: 7, rrSiteId: 73, trunking: true,
+                    sourceType: "usb", decodeFlag: "-fp", freqMhz: "855.0125", siteLat: 12.0, siteLon: 20.0, hasSitePos: true})
+                sheet.openFor(valleyRow(0))
+                compare(sheet.rows.length, 4)
+                compare(line("siteRoamingSites").text, "GPS roaming uses the 3 sites saved on RTL-TCP 127.0.0.1:1234.")
+                verify(line("siteRoamingToggle").enabled)
+                // Lake joins Shore on USB, Ridge moves to an Airspy: USB holds the most.
+                savedSystems.update(valleyRow(1), {sourceType: "usb"})
+                savedSystems.update(valleyRow(2), {sourceType: "airspy"})
+                sheet.refresh()
+                compare(line("siteRoamingSites").text, "GPS roaming uses the 2 sites saved on USB.")
+                // One site on each receiver: none can roam.
+                savedSystems.update(valleyRow(1), {sourceType: "rtltcp", port: 1240})
+                sheet.refresh()
+                prefs.roamingEnabled = false
+                verify(!line("siteRoamingToggle").enabled)
+                compare(line("siteRoamingUnavailable").text, "Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+                verify(!line("siteRoamingSites").visible)
+            } finally {
+                roamingOff()
+            }
+        }
+        // While the running session cannot roam, the chooser says why instead of the count, with roaming on (the
+        // switch can still be turned off): its site's receiver was changed, even back (until the next start), or its
+        // receiver keeps fewer than two sites roaming can use.
+        function test_roaming_session_says_why_it_cannot_roam() {
+            roamingOn()
+            try {
+                savedSystems.add({name: "Valley — Shore", siteName: "Shore", rrSid: 7, rrSiteId: 73, trunking: true,
+                    sourceType: "usb", decodeFlag: "-fp", freqMhz: "855.0125", siteLat: 12.0, siteLon: 20.0, hasSitePos: true})
+                runSite(valley[0])
+                sheet.openFor(valleyRow(0))
+                var unavailable = line("siteRoamingUnavailable")
+                compare(line("siteRoamingSites").text, "GPS roaming uses the 3 sites saved on RTL-TCP 127.0.0.1:1234.")
+                verify(!unavailable.visible, "it can roam")
+                savedSystems.update(valleyRow(0), {host: "192.0.2.10"})
+                savedSystems.update(valleyRow(0), {host: "127.0.0.1"})
+                sheet.refresh()
+                verify(line("siteRoamingToggle").enabled, "roaming stays switchable off")
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
+                verify(unavailable.visible)
+                verify(!line("siteRoamingSites").visible, "no count while the session cannot roam")
+                // Started again, it can roam; then its only peers move to another receiver.
+                runSite(valley[0])
+                sheet.refresh()
+                tryCompare(line("siteRoamingSites"), "text", "GPS roaming uses the 3 sites saved on RTL-TCP 127.0.0.1:1234.")
+                verify(!unavailable.visible)
+                savedSystems.update(valleyRow(1), {sourceType: "usb"})
+                savedSystems.update(valleyRow(2), {sourceType: "usb"})
+                sheet.refresh()
+                verify(line("siteRoamingToggle").enabled)
+                tryCompare(unavailable, "text", "Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+                verify(!line("siteRoamingSites").visible)
+            } finally {
+                roamingOff()
+            }
+        }
+        // Roaming off, the switch cannot be turned on once the running site
+        // left its receiver: the receiver edit is still the reason, never a
+        // site count taken on the receiver the session no longer runs.
+        function test_roaming_off_receiver_edit_says_why() {
+            roamingOn()
+            try {
+                prefs.roamingEnabled = false
+                runSite(valley[0])
+                savedSystems.update(valleyRow(1), {sourceType: "usb"})
+                savedSystems.update(valleyRow(2), {sourceType: "usb"})
+                savedSystems.update(valleyRow(0), {sourceType: "usb"})
+                sheet.openFor(valleyRow(0))
+                var unavailable = line("siteRoamingUnavailable")
+                verify(!line("siteRoamingToggle").enabled, "too few sites on the session's receiver")
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session.")
+                verify(unavailable.visible)
+                compare(line("siteRoamingToggle").Accessible.description, unavailable.text, "the switch says the same")
+                prefs.extraArgs = "--squelch-analog-default"
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming stays off for the rest of this session. "
+                           + siteRoaming.globalExtraArgsText)
+            } finally {
+                prefs.extraArgs = ""
                 roamingOff()
             }
         }

@@ -73,6 +73,19 @@ Item {
         }
         function test_nearby_back_chooser_reopen() {
             testContext.setLifecyclePhase(0)
+            // Onboarding not done, Home never shows, so opening RadioReference
+            // over the chooser hides no Listen that would close it: only the
+            // chooser's own handling of a new location owner retires its
+            // request, whatever an earlier test file left in prefs.
+            var onboardingDone = prefs.onboardingDone
+            prefs.onboardingDone = false
+            try {
+                nearbyBackChooserReopen()
+            } finally {
+                prefs.onboardingDone = onboardingDone
+            }
+        }
+        function nearbyBackChooserReopen() {
             loader.item.radioReferenceOpen = true
             radioReference.lookupNearby()
             verify(radioReference.busy)
@@ -85,11 +98,16 @@ Item {
             verify(first > 0)
             // A new D3 owner explicitly retires the chooser, even before dismissal.
             loader.item.radioReferenceOpen = true
+            verify(chooser.visible, "the chooser still owns its request")
+            compare(chooser.locationId, first)
             radioReference.lookupNearby()
             compare(chooser.locationId, 0)
             verify(radioReference.busy)
             loader.item.radioReferenceOpen = false
             verify(!radioReference.busy)
+            // Back on Listen the chooser opens again (a screen that hides Listen closes it).
+            chooser.openFor(0)
+            verify(chooser.visible)
             chooser.useLocation()
             verify(chooser.locationId > first)
             chooser.visible = false
@@ -140,6 +158,52 @@ Item {
             tryCompare(decoderHost, "sessionState", 1)
             compare(loader.item.sessionSystem.uid, uid)
             compare(loader.item.pendingRestart, null)
+        }
+        // B8: a switch to a site its start would refuse (here an rtl_tcp server the endpoint rule refuses) is checked
+        // before the running session stops: it keeps running and the chooser says why, from a row and from the
+        // nearest-site button.
+        function test_refused_switch_keeps_the_session() {
+            savedSystems.update(0, {siteLat:42,siteLon:-91,hasSitePos:true})
+            savedSystems.update(1, {siteLat:41,siteLon:-91,hasSitePos:true, host:"bad host"})
+            var running = savedSystems.get(0).uid
+            var chooser = findChild(loader.item, "siteChooserSheet")
+            chooser.openFor(0)
+            compare(decoderHost.sessionState, 2)
+            var refusal = loader.item.savedSwitchRefusal(savedSystems.get(1).uid)
+            verify(refusal.length > 0, "the endpoint is refused")
+            compare(loader.item.savedSwitchRefusal(running), "", "a valid site is not")
+            findChild(chooser, "siteSwitch1").clicked()
+            compare(decoderHost.sessionState, 2, "the session was stopped")
+            compare(loader.item.pendingRestart, null)
+            verify(chooser.visible)
+            compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
+            chooser.useLocation()
+            decoderHost.locationResult(chooser.locationId, true, 41.01, -91, 25, Date.now(), false, "", "", "")
+            compare(chooser.nearest, 1)
+            findChild(chooser, "nearestSiteButton").clicked()
+            compare(decoderHost.sessionState, 2)
+            compare(loader.item.pendingRestart, null)
+            compare(findChild(chooser, "nearestSwitchRefusal").text, refusal)
+            compare(loader.item.sessionSystem.uid, running)
+        }
+        // B8 with the whole build: options its argument check refuses (an option missing its value) are refused
+        // before the running session stops too, not only the receiver checks.
+        function test_switch_refused_by_the_build_keeps_the_session() {
+            savedSystems.update(1, {extraArgs: "-v"})
+            compare(sessionArgs.build(savedSystems.get(1)).error, "extra-incomplete")
+            var running = savedSystems.get(0).uid
+            var chooser = findChild(loader.item, "siteChooserSheet")
+            chooser.openFor(0)
+            compare(decoderHost.sessionState, 2)
+            var refusal = loader.item.savedSwitchRefusal(savedSystems.get(1).uid)
+            compare(refusal, sessionArgs.build(savedSystems.get(1)).errorText, "the build's own sentence")
+            verify(refusal.length > 0)
+            findChild(chooser, "siteSwitch1").clicked()
+            compare(decoderHost.sessionState, 2, "the session was stopped")
+            compare(loader.item.pendingRestart, null)
+            verify(chooser.visible)
+            compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
+            compare(loader.item.sessionSystem.uid, running)
         }
         function test_deleted_uid_cannot_start_shifted_row() {
             loader.item.restartSite(savedSystems.get(1).uid)

@@ -317,18 +317,19 @@ test_one_card_per_group() {
          on_receiver(site(QStringLiteral("Metro — East"), 100, 3, QStringLiteral("853.0125"), QStringLiteral("East")),
                      QStringLiteral("10.0.0.2")),
          plain(QStringLiteral("Marine 16"), QStringLiteral("156.8"))});
-    check("two receivers make two cards, plus the ungrouped row", f.cards->rowCount() == 3);
-    check("totalCount counts cards", f.cards->totalCount() == 3 && f.cards->shownCount() == 3);
+    check("a system's sites on two receivers are one card, plus the ungrouped row", f.cards->rowCount() == 2);
+    check("totalCount counts cards", f.cards->totalCount() == 2 && f.cards->shownCount() == 2);
     check("each group card counts its sites",
-          f.column(SavedSystemCards::SiteCountRole)
-              == QStringList({QStringLiteral("2"), QStringLiteral("2"), QStringLiteral("0")}));
+          f.column(SavedSystemCards::SiteCountRole) == QStringList({QStringLiteral("4"), QStringLiteral("0")}));
     check("a group's key is its site group key", f.at(0, SavedSystemCards::KeyRole) == f.systems->groupKey(0)
-                                                     && f.at(1, SavedSystemCards::KeyRole) == f.systems->groupKey(2));
-    check("an ungrouped row's key is its uid", f.at(2, SavedSystemCards::KeyRole) == f.uidOf(4));
-    check("the lead is the group's lowest row", f.at(1, SavedSystemCards::LeadUidRole) == f.uidOf(2));
-    check("rowForKey finds a shown card", f.cards->rowForKey(f.systems->groupKey(2)) == 1);
+                                                     && f.systems->groupKey(2) == f.systems->groupKey(0));
+    check("an ungrouped row's key is its uid", f.at(1, SavedSystemCards::KeyRole) == f.uidOf(4));
+    check("the lead is the group's lowest row", f.at(0, SavedSystemCards::LeadUidRole) == f.uidOf(0));
+    check("rowForKey finds a shown card", f.cards->rowForKey(f.systems->groupKey(2)) == 0);
     check("rowForKey answers -1 for no card", f.cards->rowForKey(QStringLiteral("nothing")) == -1);
-    check("an ungrouped row plays itself", f.at(2, SavedSystemCards::PlayUidRole) == f.uidOf(4));
+    check("an ungrouped row plays itself", f.at(1, SavedSystemCards::PlayUidRole) == f.uidOf(4));
+    check("each card counts the receivers its sites are saved on",
+          f.column(SavedSystemCards::ReceiverCountRole) == QStringList({QStringLiteral("2"), QStringLiteral("1")}));
     check("a group with two playable sites plays none directly",
           f.at(0, SavedSystemCards::PlayUidRole).toString().isEmpty());
 }
@@ -781,15 +782,14 @@ test_positional_rows() {
           recorder.removes > 0 && f.cards->rowCount() == 1 && recorder.followed());
 }
 
-/* One system saved on two receivers is two cards with one title; each then names its receiver (the dongle, an
-   RTL-TCP server's address, an Airspy's serial), and a card whose title no other shown card has names none. A
-   TCP or UDP source's meta already says its address, so it names none either. Both cards of a shared title are
-   marked as such, which has Home draw every line of the full card for them (issue #901 r3 S1). */
+/* One name saved on several receivers outside RadioReference is a card per row with one title; each then names its
+   receiver (the dongle, an RTL-TCP server's address, an Airspy's serial), and a card whose title no other shown card
+   has names none. A TCP or UDP source's meta already says its address, so it names none either. Every card of a shared
+   title is marked as such, which has Home draw every line of the full card for them (issue #901 r3 S1). */
 void
 test_receiver_label_for_shared_titles() {
     Fixture f;
-    QVariantMap airspy =
-        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    QVariantMap airspy = plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125"));
     airspy.insert(QStringLiteral("sourceType"), QStringLiteral("airspy"));
     airspy.insert(QStringLiteral("airspy"),
                   QVariantMap{{QStringLiteral("serial"), QStringLiteral("a74068c82f531693")}});
@@ -797,12 +797,11 @@ test_receiver_label_for_shared_titles() {
     tcp.insert(QStringLiteral("sourceType"), QStringLiteral("tcp"));
     tcp.insert(QStringLiteral("host"), QStringLiteral("10.0.0.9"));
     tcp.insert(QStringLiteral("port"), 7355);
-    f.add(
-        {site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North")),
-         on_receiver(site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North")),
-                     QStringLiteral(" 192.168.1.5 ")),
-         airspy, plain(QStringLiteral("Marine"), QStringLiteral("156.8")), tcp,
-         plain(QStringLiteral("Harbour"), QStringLiteral("157.1"))});
+    f.add({plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125")),
+           on_receiver(plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125")),
+                       QStringLiteral(" 192.168.1.5 ")),
+           airspy, plain(QStringLiteral("Marine"), QStringLiteral("156.8")), tcp,
+           plain(QStringLiteral("Harbour"), QStringLiteral("157.1"))});
     check("receiver: three Metro cards, two Marine, one Harbour", f.cards->shownCount() == 6);
     check("receiver: each shared title names its receiver",
           f.column(SavedSystemCards::ReceiverLabelRole)
@@ -822,20 +821,20 @@ test_receiver_label_for_shared_titles() {
           f.column(SavedSystemCards::ReceiverLabelRole) == QStringList({QString()}));
     check("receiver: alone in the list, a card shares no title",
           f.column(SavedSystemCards::SharedTitleRole) == QStringList({QStringLiteral("false")}));
+    check("receiver: each of these cards is one receiver",
+          f.column(SavedSystemCards::ReceiverCountRole) == QStringList({QStringLiteral("1")}));
 }
 
-/* A system saved for two dongles chosen by serial is two cards with one title, each naming its dongle by the serial
+/* One name saved for two dongles chosen by serial is two cards with one title, each naming its dongle by the serial
    exactly as stored ("USB 00000001", case kept); one with no serial reads "USB". */
 void
 test_receiver_label_names_rtl_serial() {
     Fixture f;
-    QVariantMap first =
-        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    QVariantMap first = plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125"));
     first.insert(QStringLiteral("rtlSerial"), QStringLiteral("00000001"));
     QVariantMap second = first;
     second.insert(QStringLiteral("rtlSerial"), QStringLiteral("abc"));
-    f.add({first, second,
-           site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"))});
+    f.add({first, second, plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125"))});
     check("rtl serial: three Metro cards, one per dongle", f.cards->shownCount() == 3);
     QStringList labels = f.column(SavedSystemCards::ReceiverLabelRole);
     labels.sort();
@@ -844,14 +843,13 @@ test_receiver_label_names_rtl_serial() {
 }
 
 /* Issue #924 (D6): while an app receiver is set, every radio card starts on it, but the cards stay the receivers they
-   were saved on (one system saved for two dongles is still two cards). A shared title's receiver line then says which
+   were saved on (one name saved for two dongles is still two cards). A shared title's receiver line then says which
    one it was saved on; a source with no receiver line (TCP audio) still names none. As saved, it names the receiver
    again. */
 void
 test_receiver_label_saved_on_while_an_app_receiver_is_set() {
     Fixture f;
-    QVariantMap first =
-        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    QVariantMap first = plain(QStringLiteral("Metro — North"), QStringLiteral("851.0125"));
     first.insert(QStringLiteral("rtlSerial"), QStringLiteral("00000102"));
     QVariantMap tcp = plain(QStringLiteral("Metro — North"), QStringLiteral(""));
     tcp.insert(QStringLiteral("sourceType"), QStringLiteral("tcp"));
@@ -871,6 +869,114 @@ test_receiver_label_saved_on_while_an_app_receiver_is_set() {
     check("saved on: As saved names the receiver it starts on",
           f.column(SavedSystemCards::ReceiverLabelRole)
               == QStringList({QStringLiteral("USB 00000102"), QStringLiteral("RTL-TCP 192.168.1.5:1234"), QString()}));
+}
+
+/* A system whose sites are saved on more than one receiver is one card that counts its receivers and names the
+   receiver of the row it describes (the one site Play starts, else the lead), whatever its title: "Saved on …" while
+   an app receiver is set. Once every site is on one receiver it names none again. */
+void
+test_mixed_receiver_card() {
+    Fixture f;
+    QVariantMap north =
+        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    north.insert(QStringLiteral("rtlSerial"), QStringLiteral("00000102"));
+    QVariantMap east = site(QStringLiteral("Metro — East"), 100, 3, QStringLiteral("853.0125"), QStringLiteral("East"));
+    east.insert(QStringLiteral("rtlSerial"), QStringLiteral("00000102"));
+    f.add(
+        {north,
+         on_receiver(site(QStringLiteral("Metro — South"), 100, 2, QStringLiteral("852.0125"), QStringLiteral("South")),
+                     QStringLiteral("192.0.2.10")),
+         east, plain(QStringLiteral("Harbour"), QStringLiteral("157.1"))});
+    check("mixed: one card for the system, one for the other row", f.cards->shownCount() == 2);
+    check("mixed: the system's card counts two receivers, its sites three",
+          f.at(0, SavedSystemCards::ReceiverCountRole) == 2 && f.at(0, SavedSystemCards::SiteCountRole) == 3);
+    check("mixed: no shared title", f.column(SavedSystemCards::SharedTitleRole)
+                                        == QStringList({QStringLiteral("false"), QStringLiteral("false")}));
+    check("mixed: the lead's receiver is named, the other card's none",
+          f.column(SavedSystemCards::ReceiverLabelRole) == QStringList({QStringLiteral("USB 00000102"), QString()}));
+
+    Recorder recorder(*f.cards);
+    check("mixed: avoid the two USB sites", f.systems->setAvoidSite(0, true) && f.systems->setAvoidSite(2, true));
+    settle();
+    check("mixed: the card plays and describes the one site left",
+          f.at(0, SavedSystemCards::PlayUidRole) == f.uidOf(1)
+              && f.at(0, SavedSystemCards::ReceiverLabelRole) == QStringLiteral("RTL-TCP 192.0.2.10:1234"));
+    check("mixed: an app receiver", f.prefs.setAppReceiver({{QStringLiteral("kind"), QStringLiteral("airspy")}}));
+    settle();
+    check("mixed: the line says what the site was saved on",
+          f.at(0, SavedSystemCards::ReceiverLabelRole) == QStringLiteral("Saved on RTL-TCP 192.0.2.10:1234"));
+    check("mixed: As saved", f.prefs.setAppReceiver({{QStringLiteral("kind"), QString()}}));
+    settle();
+    recorder.clear();
+    check("mixed: move the rtl_tcp site to the dongle",
+          f.systems->update(1, {{QStringLiteral("sourceType"), QStringLiteral("usb")},
+                                {QStringLiteral("rtlSerial"), QStringLiteral("00000102")}}));
+    settle();
+    check("mixed: still one card", f.cards->shownCount() == 2 && f.at(0, SavedSystemCards::SiteCountRole) == 3);
+    check("mixed: one receiver, none named", f.at(0, SavedSystemCards::ReceiverCountRole) == 1
+                                                 && f.at(0, SavedSystemCards::ReceiverLabelRole).toString().isEmpty());
+    bool countSignalled = false;
+    for (const QList<int>& roles : recorder.changedRoles) {
+        countSignalled = countSignalled || roles.contains(SavedSystemCards::ReceiverCountRole);
+    }
+    check("mixed: the count's change is signalled", countSignalled && recorder.inPlace());
+    check("mixed: the role is named for QML",
+          f.cards->roleNames().value(SavedSystemCards::ReceiverCountRole) == QByteArrayLiteral("receiverCount"));
+}
+
+/* Two copies of one site on one receiver are one card of two sites on one receiver; each copy is named by its place in
+   row order, and a site the card holds once by its name alone. */
+void
+test_two_copies_of_one_site() {
+    Fixture f;
+    const QVariantMap north =
+        site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North"));
+    f.add({north, site(QStringLiteral("Metro — South"), 100, 2, QStringLiteral("852.0125"), QStringLiteral("South")),
+           north});
+    check("copies: one card", f.cards->shownCount() == 1 && f.at(0, SavedSystemCards::SiteCountRole) == 3);
+    check("copies: one receiver, none named", f.at(0, SavedSystemCards::ReceiverCountRole) == 1
+                                                  && f.at(0, SavedSystemCards::ReceiverLabelRole).toString().isEmpty());
+    check("copies: named by row order", f.systems->siteLabel(f.uidOf(0)) == QStringLiteral("North (1)")
+                                            && f.systems->siteLabel(f.uidOf(2)) == QStringLiteral("North (2)"));
+    check("copies: a site held once by its name", f.systems->siteLabel(f.uidOf(1)) == QStringLiteral("South")
+                                                      && f.systems->siteDisambiguation(f.uidOf(1)).isEmpty());
+    check("copies: one on another receiver",
+          f.systems->update(2, {{QStringLiteral("sourceType"), QStringLiteral("rtltcp")},
+                                {QStringLiteral("host"), QStringLiteral("192.0.2.10")},
+                                {QStringLiteral("port"), 1234}}));
+    settle();
+    check("copies: then named by receiver",
+          f.systems->siteDisambiguation(f.uidOf(0)) == QStringLiteral("USB")
+              && f.systems->siteLabel(f.uidOf(2)) == QStringLiteral("North · RTL-TCP 192.0.2.10:1234")
+              && f.at(0, SavedSystemCards::ReceiverCountRole) == 2);
+    // Two copies on each receiver: every one reads apart, for its pin, its row and its removal.
+    f.add({north, on_receiver(north, QStringLiteral("192.0.2.10"))});
+    settle();
+    check(
+        "copies: two on each receiver, four labels",
+        QStringList({f.systems->siteLabel(f.uidOf(0)), f.systems->siteLabel(f.uidOf(2)),
+                     f.systems->siteLabel(f.uidOf(3)), f.systems->siteLabel(f.uidOf(4))})
+            == QStringList({QStringLiteral("North · USB (1)"), QStringLiteral("North · RTL-TCP 192.0.2.10:1234 (1)"),
+                            QStringLiteral("North · USB (2)"), QStringLiteral("North · RTL-TCP 192.0.2.10:1234 (2)")}));
+}
+
+/* Two RadioReference systems of one title on two receivers are unrelated cards: each keeps today's shared-title
+   receiver line, and counts one receiver. */
+void
+test_unrelated_shared_titles_keep_their_label() {
+    Fixture f;
+    f.add(
+        {site(QStringLiteral("Metro — North"), 100, 1, QStringLiteral("851.0125"), QStringLiteral("North")),
+         on_receiver(site(QStringLiteral("Metro — North"), 200, 1, QStringLiteral("851.0125"), QStringLiteral("North")),
+                     QStringLiteral("192.0.2.10"))});
+    check("unrelated: two cards", f.cards->shownCount() == 2);
+    check("unrelated: each names its receiver",
+          f.column(SavedSystemCards::ReceiverLabelRole)
+              == QStringList({QStringLiteral("USB"), QStringLiteral("RTL-TCP 192.0.2.10:1234")}));
+    check("unrelated: shared titles",
+          f.column(SavedSystemCards::SharedTitleRole) == QStringList({QStringLiteral("true"), QStringLiteral("true")}));
+    check("unrelated: one receiver each",
+          f.column(SavedSystemCards::ReceiverCountRole) == QStringList({QStringLiteral("1"), QStringLiteral("1")}));
 }
 
 /* Issue #901 r3 S1: titles are compared as Home draws them, a run of line breaks (a newline, U+2028, U+2029, CR LF)
@@ -1588,6 +1694,9 @@ main(int argc, char** argv) {
     test_receiver_label_for_shared_titles();
     test_receiver_label_names_rtl_serial();
     test_receiver_label_saved_on_while_an_app_receiver_is_set();
+    test_mixed_receiver_card();
+    test_two_copies_of_one_site();
+    test_unrelated_shared_titles_keep_their_label();
     test_shared_title_compares_the_drawn_title();
     test_shared_titles_rebuild_linearly();
     test_metadata_edit_and_hold();

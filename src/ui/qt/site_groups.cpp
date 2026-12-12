@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QCoreApplication>
 #include <QEvent>
+#include <QHash>
 #include <QLatin1Char>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
+#include <QPair>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVariantMap>
 #include <algorithm>
@@ -175,8 +179,8 @@ site_grouped(int rrSid, int rrSiteId) {
 }
 
 QString
-site_group_key(int rrSid, const QString& receiver) {
-    return QString::number(rrSid) + QLatin1Char('|') + receiver;
+site_group_key(int rrSid) {
+    return QString::number(rrSid);
 }
 
 QString
@@ -185,17 +189,28 @@ site_group_key(const QVariantMap& row) {
     if (!site_grouped(sid, row.value(QStringLiteral("rrSiteId")).toInt())) {
         return QString();
     }
-    return site_group_key(sid, receiver_identity(row));
+    return site_group_key(sid);
+}
+
+bool
+site_roam_peer(const QVariantMap& row, const QString& groupKey, const QString& receiver) {
+    return !groupKey.isEmpty() && site_group_key(row) == groupKey && receiver_identity(row) == receiver;
+}
+
+bool
+site_roamable(int rrSid, int rrSiteId, bool trunking, const QString& source, const QString& extraArgs) {
+    // A saved start opens no SoapySDR input (SessionArgsBuilder has none), so a Soapy row is never a destination.
+    const bool tunable =
+        source == QLatin1String("usb") || source == QLatin1String("rtltcp") || source == QLatin1String("airspy");
+    return site_grouped(rrSid, rrSiteId) && trunking && tunable && extraArgs.trimmed().isEmpty();
 }
 
 bool
 site_roamable(const QVariantMap& row) {
-    const QString source = row.value(QStringLiteral("sourceType")).toString();
-    const bool tunable = source == QLatin1String("usb") || source == QLatin1String("rtltcp")
-                         || source == QLatin1String("airspy") || source == QLatin1String("soapy");
-    return site_grouped(row.value(QStringLiteral("rrSid")).toInt(), row.value(QStringLiteral("rrSiteId")).toInt())
-           && row.value(QStringLiteral("trunking")).toBool() && tunable
-           && row.value(QStringLiteral("extraArgs")).toString().trimmed().isEmpty();
+    return site_roamable(row.value(QStringLiteral("rrSid")).toInt(), row.value(QStringLiteral("rrSiteId")).toInt(),
+                         row.value(QStringLiteral("trunking")).toBool(),
+                         row.value(QStringLiteral("sourceType")).toString(),
+                         row.value(QStringLiteral("extraArgs")).toString());
 }
 
 QString
@@ -207,6 +222,200 @@ site_group_title(const QVariantMap& lead) {
         return name;
     }
     return name.left(name.size() - suffix.size());
+}
+
+QString
+receiver_label(const QString& source, const QString& host, int port, const QString& airspySerial,
+               const QString& rtlSerial) {
+    if (source == QLatin1String("usb")) {
+        return rtlSerial.isEmpty() ? QStringLiteral("USB") : QStringLiteral("USB %1").arg(rtlSerial);
+    }
+    if (source == QLatin1String("rtltcp")) {
+        return QStringLiteral("RTL-TCP %1:%2").arg(host.trimmed(), QString::number(port));
+    }
+    if (source == QLatin1String("airspy")) {
+        const QString serial = airspySerial.trimmed().toUpper();
+        return serial.isEmpty() ? QStringLiteral("Airspy") : QStringLiteral("Airspy %1").arg(serial);
+    }
+    return QString();
+}
+
+namespace {
+/* A row's name in a list of its card's sites: its site name, else its own name. */
+QString
+site_row_name(const QVariantMap& row) {
+    const QString site = row.value(QStringLiteral("siteName")).toString();
+    return site.isEmpty() ? row.value(QStringLiteral("name")).toString() : site;
+}
+} // namespace
+
+QString
+site_receiver_text(const QString& source, const QString& host, int port, const QString& airspySerial,
+                   const QString& rtlSerial, const QString& filePath) {
+    if (source == QLatin1String("tcp")) {
+        return QStringLiteral("TCP %1:%2").arg(host.trimmed(), QString::number(port));
+    }
+    if (source == QLatin1String("udp")) {
+        return QStringLiteral("UDP :%1").arg(port);
+    }
+    if (source == QLatin1String("file")) {
+        return filePath;
+    }
+    return receiver_label(source, host, port, airspySerial, rtlSerial);
+}
+
+QString
+site_receiver_text(const QVariantMap& row) {
+    return site_receiver_text(
+        row.value(QStringLiteral("sourceType")).toString(), row.value(QStringLiteral("host")).toString(),
+        stored_int_or(row.value(QStringLiteral("port")), 0),
+        row.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString(),
+        row.value(QStringLiteral("rtlSerial")).toString(), row.value(QStringLiteral("filePath")).toString());
+}
+
+SiteLabelKey
+site_label_key(const QVariantMap& row) {
+    SiteLabelKey key;
+    key.name = site_row_name(row);
+    key.receiver = receiver_identity(row);
+    key.receiverText = site_receiver_text(row);
+    return key;
+}
+
+namespace {
+/* What a row of a card is named apart by before labels are checked against each other: nothing, its receiver's text
+ * alone, or a number in a series (counted per series key) after its receiver's text or alone. */
+struct SiteSuffixPlan {
+    QString base;
+    QString series;
+    bool numbered = false;
+};
+
+QString
+site_suffix_text(const QString& base, int place) {
+    // One arg() call for both: a receiver text that holds "%1" (a serial, a file path) stays as typed.
+    return base.isEmpty() ? QStringLiteral("(%1)").arg(place)
+                          : QStringLiteral("%1 (%2)").arg(base, QString::number(place));
+}
+
+/* The next place in @p plan's series (counted in @p places) whose label no row of the card holds or will hold:
+ * none of @p taken, none of @p unnumbered. */
+QString
+site_next_free_suffix(const QString& name, const SiteSuffixPlan& plan, QHash<QString, int>& places,
+                      const QSet<QString>& taken, const QHash<QString, int>& unnumbered) {
+    QString suffix;
+    QString label;
+    do {
+        suffix = site_suffix_text(plan.base, ++places[plan.series]);
+        label = site_label_join(name, suffix);
+    } while (taken.contains(label) || unnumbered.contains(label));
+    return suffix;
+}
+
+QList<SiteSuffixPlan>
+site_suffix_plans(const QList<SiteLabelKey>& card) {
+    using Copy = QPair<QString, QString>;
+    QHash<QString, int> named;
+    QHash<QString, QSet<QString>> receivers;
+    QHash<Copy, int> copies;
+    for (const SiteLabelKey& key : card) {
+        ++named[key.name];
+        receivers[key.name].insert(key.receiver);
+        ++copies[Copy(key.name, key.receiver)];
+    }
+    QList<SiteSuffixPlan> plans;
+    plans.reserve(card.size());
+    for (const SiteLabelKey& key : card) {
+        SiteSuffixPlan plan;
+        if (named.value(key.name) < 2) {
+            plans.append(plan);
+            continue;
+        }
+        // A name's rows on one receiver are one series, its rows with no receiver text another, and each
+        // receiver's copies of it one more.
+        if (receivers.value(key.name).size() == 1) {
+            plan.series = QStringLiteral("n:") + key.name;
+        } else if (key.receiverText.isEmpty()) {
+            plan.series = QStringLiteral("t:") + key.name;
+        } else {
+            plan.base = key.receiverText;
+            plan.series = QStringLiteral("r:") + key.name + QLatin1Char('\n') + key.receiver;
+        }
+        plan.numbered = plan.base.isEmpty() || copies.value(Copy(key.name, key.receiver)) > 1;
+        plans.append(plan);
+    }
+    return plans;
+}
+} // namespace
+
+QStringList
+site_disambiguations(const QList<SiteLabelKey>& card) {
+    const QList<SiteSuffixPlan> plans = site_suffix_plans(card);
+    // Held before any number is given: every name a row shows as it is (taken), and every receiver label a row would
+    // show without a number, with how many rows would (unnumbered). One that a single row and no name shows is that
+    // row's; any other row gets a number, and a number skips every label held here or given before.
+    QHash<QString, int> unnumbered;
+    QSet<QString> taken;
+    for (int i = 0; i < card.size(); ++i) {
+        if (plans.at(i).base.isEmpty() && !plans.at(i).numbered) {
+            taken.insert(card.at(i).name);
+        } else if (!plans.at(i).numbered) {
+            ++unnumbered[site_label_join(card.at(i).name, plans.at(i).base)];
+        }
+    }
+    QStringList out;
+    out.reserve(card.size());
+    QHash<QString, int> places;
+    for (int i = 0; i < card.size(); ++i) {
+        const SiteSuffixPlan& plan = plans.at(i);
+        const QString& name = card.at(i).name;
+        if (!plan.numbered && plan.base.isEmpty()) {
+            out.append(QString());
+            continue;
+        }
+        if (!plan.numbered) {
+            const QString label = site_label_join(name, plan.base);
+            if (unnumbered.value(label) == 1 && !taken.contains(label)) {
+                taken.insert(label);
+                out.append(plan.base);
+                continue;
+            }
+        }
+        const QString suffix = site_next_free_suffix(name, plan, places, taken, unnumbered);
+        taken.insert(site_label_join(name, suffix));
+        out.append(suffix);
+    }
+    return out;
+}
+
+QString
+site_disambiguation(const QList<QVariantMap>& card, int index) {
+    if (index < 0 || index >= card.size()) {
+        return QString();
+    }
+    QList<SiteLabelKey> keys;
+    keys.reserve(card.size());
+    for (const QVariantMap& row : card) {
+        keys.append(site_label_key(row));
+    }
+    return site_disambiguations(keys).at(index);
+}
+
+QString
+site_label_join(const QString& name, const QString& suffix) {
+    if (suffix.isEmpty()) {
+        return name;
+    }
+    return suffix.startsWith(QLatin1Char('(')) ? name + QLatin1Char(' ') + suffix
+                                               : name + QStringLiteral(" · ") + suffix;
+}
+
+QString
+site_disambiguated_name(const QList<QVariantMap>& card, int index) {
+    if (index < 0 || index >= card.size()) {
+        return QString();
+    }
+    return site_label_join(site_row_name(card.at(index)), site_disambiguation(card, index));
 }
 
 QVariantList
@@ -270,6 +479,8 @@ rr_provenance_cleared(const QVariantMap& row) {
     cleared.insert(QStringLiteral("siteLon"), 0.0);
     cleared.insert(QStringLiteral("hasSitePos"), false);
     cleared.insert(QStringLiteral("place"), QVariantMap());
+    // The site's own frequencies, which let a retune within the site keep it.
+    cleared.insert(QStringLiteral("rrSiteFreqsHz"), QVariantList());
     return cleared;
 }
 

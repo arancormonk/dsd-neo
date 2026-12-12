@@ -22854,8 +22854,9 @@ Qt Quick frontend (`src/ui/qt`):
   (`WaitingForCall → Stopping → WaitingForUsb → Starting`, then done, cancelled or refused). It arms only for a session
   Main told it was started as a saved site (`noteSessionStart()`) and that passed the engine's post-initialization edge
   (`noteSessionInitialized()`), whose row is roamable (`site_roamable()` in `site_groups`,
-  `SavedSystemsModel::roamable(row)`: grouped, trunking, an RTL-SDR, rtl_tcp, Airspy or SoapySDR receiver, no extra
-  options of its own) in a group with two or more roamable rows, with no extra options in Settings (both as the session
+  `SavedSystemsModel::roamable(row)`: grouped, trunking, an RTL-SDR, rtl_tcp or Airspy receiver, never SoapySDR, which
+  a saved start has no input for, no extra options of its own) in a group with two or more roamable rows on the
+  receiver it started from, with no extra options in Settings (both as the session
   started, latched in `noteSessionStart()`, and as they are now: an edit while it runs reaches the decoder only at the
   next start, so it can take roaming away but never give it), and whose decoder
   snapshot (`facts`, which Main binds to `metrics`) shows trunking, a tunable input, no scan, no operator hold and no
@@ -22865,16 +22866,43 @@ Qt Quick frontend (`src/ui/qt`):
   Main's start path carries out a switch: `switchRequested()`
   (Main records `pendingRestart.kind == "roam"`), `DecoderHost::stopForSwitch()`, then at Idle `startPlan()` (the
   checks: the foreground epoch and user stop generation read from the host now, the verdict derived again, the
-  destination still a roamable, unavoided site of the group captured at the session's start), `noteWaitingForUsb()` /
-  `noteUsbDenied()` and `noteStartResult()`. The destination's start carries the generation read when the session
+  source and the destination still `site_roam_peer()`s of the group and receiver captured at the session's start, the
+  destination roamable and unavoided: `destinationFailure()` "source", "removed" or "destination"),
+  `noteWaitingForUsb()` / `noteUsbDenied()` and `noteStartResult()`. The destination's start carries the generation
+  read when the session
   started (and read again when a candidate begins to qualify), so a user stop the app has not shown yet is never
   absorbed. A cancel once the start is handed over retires the host's attempt (`retireRoamAttempt()`); a switch
-  cancelled after the session it left stopped, other than by the user's own action, leaves `recoveryNotice` for Home. A
+  cancelled after the session it left stopped, other than by the user's own action, leaves `recoveryNotice` for Home.
+  Rule: roaming keeps to one receiver. A site group is the RadioReference system on every receiver
+  (`site_group_key()`), so `noteSessionStart()` captures the row's saved `receiver_identity()`
+  (`SavedSystemsModel::receiverIdentity()`) beside its group key, `beginTransaction()` copies both, and
+  `candidates()`, `roamableRows()`/`roamableSiblings()`, `siteShapeReason()`, `judgeAgainst()` and
+  `destinationFailure()` all take (key, receiver) through `site_roam_peer()`: a site of the system on another receiver
+  is never a candidate, also while an app receiver is set (the saved receiver counts, not the one starts run on).
+  `noteReceiverEdit()`, first in every evaluation, sets the session's sticky `receiverEdited` when the running row's
+  saved receiver differs from the captured one, so `siteShapeReason()` reads `NotGrouped` until the next
+  `noteSessionStart()`, even after an edit back; an edit that keeps the identity (a host with blanks) changes nothing.
+  It latches the same on a transaction under way (`Transaction::receiverEdited`) for its source or destination row,
+  in every stage (live or not: stopping, waiting for USB access), and `destinationFailure()` then refuses the start as
+  "receiverEdit" (not silent), even after an edit back.
+  At the boundary a source that left the (key, receiver) pair is "source" (not silent: a stopped session shows the
+  notice), a destination that left it "destination". `roamingSites(row)` gives the site chooser {count, receiver, rows,
+  session, receiverEdited}: while a saved session of the row's card runs, the roamable rows on the session's receiver,
+  and `receiverEdited` set while that session's sticky `receiverEdited` latch holds; otherwise those
+  of the card's saved receiver holding the most (first in row order on a tie), sorted by receiver in one pass over the
+  card that reads each row's fields (`receiverIdentity()`, `roamable()`, neither builds the row's map). Manual Listen
+  to nearest still ranks every unavoided site of the card. Tests: `UI_QT_SITE_ROAMING`
+  (`check_executor_mixed_receivers()`, `check_roaming_sites_by_receiver()`,
+  `check_executor_receiver_edits()`: source and destination edits during the call wait, stop and USB wait, and edits
+  undone during the stop and the USB wait; each with and without an app receiver), `UI_QT_SITE_GROUPS` (`check_roamable()`: SoapySDR not roamable).
   Rule: every value QML reads on `changed()` is in the published `View` and derived in `publish()` (the site and
   system names, `statusText`, `headerText`, `headerShortText`, `action`, the reason's site or distance argument), so a
   change of a name alone (a site renamed by an RR update) or of the unit shown is a change of the view and is
-  announced; the recovery notice is derived again from its two sites' names (`refreshNotice()`, its own signal). Tests:
-  `check_executor_metadata_changes()`, `tst_site_roaming.qml` `test_24c`.
+  announced; the recovery notice is derived again from its two sites' labels (`SavedSystemsModel::siteLabel()`, so a copy
+  of a site on another receiver is named apart, as in the card's site lists; `refreshNotice()`, its own signal), with
+  no name for a destination no longer saved (`recoveryTextFor()`) and no action (`recoveryActionFor()` empty, Home
+  hides the button) for a source no longer saved. Tests: `check_executor_metadata_changes()`,
+  `check_executor_removed_site()`, `tst_site_roaming.qml` `test_24c`, `test_14c`.
   Rule: a fix the host delivers (`locationStreamUpdate`, passed on in the same call by `LocationFeed::updated()`,
   emitted inside its refresh, which `UiController::tick()` runs
   before the tick's model refresh) is stored at once and judged as the event loop turns (`evaluateSoon()`, one queued
@@ -22950,8 +22978,15 @@ Qt Quick frontend (`src/ui/qt`):
   first wait, and only a fix lost later, or none in that minute, reads "PAUSED: NO FIX"), `systemName` (the group's card
   title) and `globalExtraArgsText` (the chooser's reason the switch cannot go on with extra options in Settings). The UI
   (all hidden while `available` is false): the site chooser's "GPS roaming" switch (`setEnabledByUser()`; switching on
-  needs two roamable sites on the card and no extra
-  options in Settings, the reason on the switch's accessible description), its disclosure, and for the card of the
+  needs two roamable sites on one saved receiver of the card, `roamingSites(row)`, and no extra
+  options in Settings, the reason on the switch's accessible description), its disclosure (the count names that
+  receiver's set: "GPS roaming uses the N sites saved on <receiver>"; while the running session of the card cannot
+  roam, `roamingSessionReason` replaces that count with why, whatever the switch's state: its site's receiver was
+  edited (the latch, until the next start; it also outranks a disabled switch's site-count reason, which is taken on
+  the receiver the session no longer runs, and is followed only by the Settings extra-options block), or its receiver
+  keeps fewer than two roamable sites; `tst_site_chooser_sheet.qml` `test_roaming_session_says_why_it_cannot_roam`,
+  `test_roaming_off_receiver_edit_says_why`; that line, `roamingUnavailableText`, is also the disabled switch's
+  accessible description), and for the card of the
   session roaming follows "Listening to <site> · <distance>" (the distance left out of the accessible name) with the
   state line and its action (`performAction()`), else one line naming the system roaming follows or the idle reason; a
   row with extra options says it is not used. While `fix` is there the chooser measures from it and keeps its row order
@@ -23834,10 +23869,14 @@ Qt Quick frontend (`src/ui/qt`):
   and an absent one clears a file an earlier import generated (`chanCsvGenerated`/`groupCsvGenerated`, seeded on an
   edit from the library row's `radioreference` origin), keeping a hand-picked file only while editing that saved
   system; a per-site batch's rows carry their own (possibly empty) paths. `commit()` saves a per-site batch with one
-  `savedSystems.addAll()` (all sites or none) and reports its first row; a draft site whose frequency, decode flag or
-  channel/group file was edited drops the keys `rr_provenance_cleared()` clears, and a single import's RadioReference
-  ids, position and `place` are copied only while those fields still match the import (`place` without a site id for
-  a conventional multi-repeater import). `tetraRateError()` holds the wizard's tune
+  `savedSystems.addAll()` (all sites or none) and reports its first row. Whether an edit keeps the imported site is
+  the model's one rule, `savedSystems.tuningChangeEndsSite(previous, draft)` (see `saved_systems_model` below), which
+  `keepsImportedTuning()` and `commitSites()` ask with the imported site (its tuning answers and its own
+  `rrSiteFreqsHz`, never the old row's) as `previous`; the wizard copies `savedSystems.importProvenanceFields()` and
+  tells `update()`/`addAll()` what the draft is with `importIntent` ("accepted" when the rule keeps the import's
+  provenance, "rejected" when it drops it, "none" for an ordinary edit), so a rejected or siteless import clears the
+  old provenance and keeps only the import's `place` (a conventional multi-repeater import), and an accepted import of
+  another site replaces it as a unit, its avoid cleared. `tetraRateError()` holds the wizard's tune
   step for `-fT` on an Airspy or off 72 kHz, and a source switch to an Airspy keeps `-fT` (issue #803;
   `tst_wizard_sites.qml`, `tst_wizard_decode_chip.qml`, `tst_radioreference_screen.qml`). Issue #962: a trunked site
   list is multi-select (`siteMultiSelect`; single-select only under the wizard's Edit, `editing`), and two or more
@@ -23859,7 +23898,9 @@ Qt Quick frontend (`src/ui/qt`):
   (`siteShared()`) and, in add mode, an id of 0 as "No RadioReference ID" (`siteNoId()`; none of them is offered,
   `siteUnavailable()`) and emits `sitesImported(result)`; Main resolves the card from its first row (`addSitesTarget()`),
   opens it (`openAddSites()`, the account screen when signed out) and saves through
-  `SavedSystemsModel::addSitesLike()` (`saveAddedSites()`), re-reading the target first. `commitSites()` checks each
+  `SavedSystemsModel::addSitesLike()` (`saveAddedSites()`), re-reading the target first: the lead's uid, its group key
+  and its saved `savedSystems.receiverIdentity()` (the C++ identity, not `Main.receiverIdentity()`), captured by
+  `addSitesTarget()`; a site saved on the card under any receiver is `siteSaved()`. `commitSites()` checks each
   merged site with `SessionArgsBuilder::savedRowError(site, keySource)` before `addAll()`. See
   `docs/radioreference-import.md`. Nearby import uses `DecoderHost` request IDs and
   generation retirement; Android's `LocationSupport.kt` owns coarse permission, fix
@@ -23926,8 +23967,11 @@ Qt Quick frontend (`src/ui/qt`):
   changing nothing, while an update runs; false while signed out: open the account screen, or with no saved systems;
   otherwise `updateFinished(updated, unreachable)` follows once, at once with no `updating`/`progressText` change when no row can be updated) reads each
   distinct system of the rows that are sites (`getTrsDetails` for `sState`, then `getTrsSites`) and applies, through
-  `SavedSystemsModel::refreshSites()`, the site name, position and place ids to every row still on that system and
-  site, keeping the names it already had for unchanged ids; a site RadioReference no longer lists, an unanswered system
+  `SavedSystemsModel::refreshSites()`, the site name, position, place ids and frequency list to every row still on that
+  system and site, keeping the names it already had for unchanged ids (the list, `SiteRecord::freqsHz` =
+  `rr_site_freqs_hz()`, is copied in `convertResult()` on the worker before the reply is freed, applied by
+  `refreshSystemRows()` only past its unique-site and still-current checks, and replaces the stored one, an empty
+  list included, never a union); a site RadioReference no longer lists, an unanswered system
   or a failed save leaves its row not updated. Each row's (rrSid, rrSiteId) is taken as the update begins
   (`Update::siteOf`), and a row that no longer has that exact pair (removed, edited onto another system, re-imported
   as another site of the same one) is no longer the update's (`stillTarget()`): it is not refreshed, not looked up by
@@ -23935,7 +23979,8 @@ Qt Quick frontend (`src/ui/qt`):
   up the states any of the rows' places still lacks names for (a conventional list with a place and no site is not
   updated when one of its states failed, or saving the names this step applied failed; updated when the step looked
   up or applied one of them, else neither). Every
-  count is in Listen's cards (`card_key()`: the row's site group, or its uid in none, taken as the update begins):
+  count is in Listen's cards (`card_key()`: the row's site group, so a system on several receivers counts once, or its
+  uid in none, taken as the update begins):
   `progressText` counts the cards whose system has been read, and a card counts once in the outcome, updated when any
   of its rows was, else unreachable when one of them was not. `updating`, `progressText` ("Updating %1 of %2"),
   `summaryText` ("Updated 1 system." / "Updated %1 systems.", then " %1 could not be reached."), `unplacedCount` (cards
@@ -24126,11 +24171,37 @@ Qt Quick frontend (`src/ui/qt`):
   one `dataChanged` spanning the rows they changed (one per row re-ran every pin's bookkeeping each time). So
   `rowsAboutToBeRemoved`/`rowsRemoved` (then `sitesChanged`, `countChanged`) mean the removal is on disk, and whatever
   follows rows out of the model can prune on them. A site is grouped while `rrSid > 0` and `rrSiteId > 0`, by
-  `site_group_key()` (`site_groups.cpp`): `"<rrSid>|<receiver>"`, the receiver being `receiver_identity()` (the source,
-  then an Airspy's serial without case, a USB dongle's `rtlSerial` exactly when it names one (plain `usb` otherwise, the
-  key every group and pin saved before the field has), an rtl_tcp or TCP host without case or blanks and its port, a UDP
-  port or a file path; `session_args.cpp` joins scan lists on the same identity), so a system saved for two receivers is
-  two groups.
+  `site_group_key()` (`site_groups.cpp`): `"<rrSid>"`, the RadioReference system alone, so a system's sites on two
+  receivers are one group and one card. The receiver a row is saved on is `receiver_identity()` (the source, then an
+  Airspy's serial without case, a USB dongle's `rtlSerial` exactly when it names one (plain `usb` otherwise), an
+  rtl_tcp or TCP host without case or blanks and its port, a UDP port or a file path; `session_args.cpp` joins scan
+  lists on the same identity; `SavedSystemsModel::receiverIdentity(row)` gives it to QML). It is no part of the group:
+  GPS roaming keeps to one receiver's sites of a group (`site_roam_peer(row, groupKey, receiver)`: same key, same
+  identity), cards count it (`receiverCount`), Add sites checks the lead's, and the quick receiver edit refuses a
+  same-site, same-receiver copy. `receiver_label()` names one ("USB", "USB <serial>", "RTL-TCP <host>:<port>",
+  "Airspy", "Airspy <SERIAL>"; empty for other sources), shared by the cards and the disambiguation below.
+  `site_disambiguations(keys)` names every row of a card apart from its other rows of the same name (its `siteName`,
+  else `name`) in one pass over `SiteLabelKey`s (name, `receiver_identity()`, `site_receiver_text()`): empty when the
+  name is unique on the card; its ordinal in row order when every row of that name is on one receiver ("(1)",
+  "(2)"); otherwise its `site_receiver_text()` (`receiver_label()`, or for network audio and a file "TCP
+  <host>:<port>", "UDP :<port>" or the path) when it is the only row of that name on its receiver, its text and its
+  ordinal on that receiver when it is not ("USB (2)"), and for a receiver with no text its ordinal among the name's
+  rows with none. Joined labels never collide: names shown as they are and receiver labels only one row would show
+  are held first; any other row is numbered in its series, in row order, skipping every held or already given label
+  (a site named "North (1)", a serial that reads "(1)"). A receiver's text goes into a numbered suffix as typed (one
+  multi-argument `arg()`, so a serial or path holding "%1" stays literal). Documented limit: a site whose own name
+  already looks like a generated label ("North (2)", "Valley · USB") can still share a label with a generated one,
+  in the chooser or on a pin; renaming it tells them apart, and no further collision handling is added.
+  `site_disambiguation(card, index)` and `site_disambiguated_name()`
+  read one row of it, `site_label_join()` joins a name and its entry ("North · RTL-TCP 192.0.2.10:1234", "North (2)").
+  The model gives QML both by uid (`siteDisambiguation(uid)`, `siteLabel(uid)`) for the chooser, pins, removal, the
+  editor's title, Add sites and Play, Stop and switch, from `siteLabelOf()`: the first ask works out every label of the
+  uid's card from the rows' fields (no row maps) and keeps them in `m_siteLabels` until the rows change (any
+  `dataChanged`, insertion, removal, move, reset or `sitesChanged`, connected first in the constructor), so a card of
+  n sites costs one pass, not n (`siteLabelBuildsForTest()`, `UI_QT_PERSISTENCE`). A site pin of a row with no
+  `siteName` whose own name is the group's title, and the only row of that name on the card (no disambiguation), is
+  the title alone; any other site pin, a copy of that row included ("Valley · Valley · USB"), is
+  "<title> · <siteLabel()>", so a copy's pin never reads as the pin of a site named after its receiver.
   `rtlSerial` (a saved system's and a scan list's flat field, like `gainDb`) names the USB dongle by serial, kept exactly
   as typed: `session_args_build()` opens it as `rtl:serial=<sn>` (always the explicit form; none is `rtl:0`) and refuses
   a serial no spec can carry (`session_args_rtl_serial_valid()`, the decoder's `dsd_rtl_serial_is_valid()`:
@@ -24163,11 +24234,14 @@ Qt Quick frontend (`src/ui/qt`):
   place). `setPlaceNameCache()` installs a fill (`RrPlaceService`'s cache) that `add`, `addAll`, `update` and
   `refreshSites` run, before their save, on a place whose ids are new. `refreshSites(refreshes)` is Update from
   RadioReference's metadata-only write: by uid, only to a row still on the refresh's `rrSid`/`rrSiteId`, the site name
-  (renaming a generated name as `update` does), position and place; one save, one `dataChanged` span and
-  `sitesChanged`, the count of rows still on their site, or -1 with nothing changed. `addSitesLike(leadUid, groupKey, sites)`
-  (#962) appends sites to a group without the wizard: the lead must still be in `groupKey`'s group, the site ids
-  positive, distinct, of the lead's `rrSid` and not in the group; each row copies the lead's receiver, tuner, extra
-  arguments, key list, key type, force key, decryption profile, band plan, alias list and remember-talkgroups (its
+  (renaming a generated name as `update` does), position, place and `rrSiteFreqsHz` (replaced, an empty list
+  included, never merged); one save, one `dataChanged` span and `sitesChanged`, the count of rows still on their site,
+  or -1 with nothing changed. `addSitesLike(leadUid, groupKey, leadReceiver, sites)`
+  (#962) appends sites to a group without the wizard: the lead must still be in `groupKey`'s group and still saved on
+  `leadReceiver` (`receiverIdentity()`, which the new rows copy; else "lead-changed"), the site ids
+  positive, distinct, of the lead's `rrSid` and not in the group on any receiver ("already-saved"); each row copies
+  the lead's receiver, tuner, extra arguments, key list, key type, force key, decryption profile, band plan, alias
+  list and remember-talkgroups (its
   private key by the retained-key rule, only when it holds one), never its uid, avoid, last heard, `dmrChannels` or
   `radioSettings`; every row passes `setSavedRowCheck()`'s check (`savedRowError()`, wired in `qt_ui.cpp`; without one
   nothing is added); one append, all or none. `siteGroupKey(row)` and `siteGroupTitle(row)` give QML the key and the
@@ -24177,12 +24251,34 @@ Qt Quick frontend (`src/ui/qt`):
   range; it returns the first new row or -1 with nothing inserted and no signal (a copy adopted before a failed save
   stays kept, as for `add`). One rule clears stale provenance: `rr_provenance_cleared()` (`site_groups.cpp`)
   zeroes `rrSid`, `rrSiteId`, `avoidSite` (only the group's `SiteChooserSheet` can lift an avoid), `siteName`,
-  `siteLat`, `siteLon`, `hasSitePos` and `place`. `update` applies it when the edit changes the frequency, decode flag
-  or a CSV field, then applies what the edit carries of its own of `rrSid`, `rrSiteId`, `siteName`, the position and
-  `place` (validated): an ordinary edit carries none and ends cleared, an edit-mode re-import keeps its fresh identity.
-  Any edit carrying a changed `siteName` and the row's own `rrSiteId` renames a generated `base — oldSite` name
-  (`site_generated_name()`), with or without a tuning change; an edit with no `name` keeps the stored one (the wizard
-  sends `name` only when its field no longer reads as it opened, so an editor opened before an Update from
+  `siteLat`, `siteLon`, `hasSitePos`, `place` and `rrSiteFreqsHz`. `rrSiteFreqsHz` (`Row::rrSiteFreqsHz`, in `get()`
+  and the store as a JSON list of numbers, carried by backups as a row field) is every frequency RadioReference lists
+  for the row's site, any use, in Hz: `rr_site_freqs_hz()` (`radio_reference_model.{h,cpp}`) takes each `freq_hz` in
+  `kSiteFreqMinHz`..`kSiteFreqMaxHz` as an integer, sorted, each once, no cap; written by every import path that writes
+  `rrSiteId` (single-site plan for a site id above 0, per-site batch rows, the import result, Add sites'
+  `site_fields()`) and by `refreshSites()`. `validSiteFreqsHz(raw)` keeps a value only when every entry is a whole
+  number (an integer
+  or a fraction-free double; never a bool, text or fraction) in range, sorted and unique, else an empty list; load
+  saves a repaired value and `normalizeLoaded()` drops it from an ungrouped row. `tuningChangeEndsSite(previous,
+  draft)` (Q_INVOKABLE, the one rule for `update()` and the wizard) compares only the `tuningProvenanceFields()`
+  (`kTuningProvenanceKeys`: `freqMhz`, `decodeFlag`, `chanCsvPath`, `groupCsvPath`, `keyCsvPath`, `keyCsvHex`,
+  `p25BandplanCsvPath`, `srcCsvPath`) the draft carries: `freqMhz` by the Hz it tunes (`freq_mhz_hz()`), so the same
+  text (two empty fields included) or the same Hz spelled otherwise is no change, a text that tunes nothing on either
+  side is a change, and another Hz (one Hz apart included) keeps the site only when it is in `previous`'s
+  `rrSiteFreqsHz` and no other field changed; any other field ends the site on any other value. Receiver fields are not
+  in the list, so a receiver change never ends a site. `update(row, system)` reads an optional `importIntent`, never
+  stored: absent or "none" is an ordinary edit, which applies `rr_provenance_cleared()` when the rule says the edit
+  ends the site, then what the edit carries of `importProvenanceFields()` (`kFreshProvenanceKeys`: `rrSid`,
+  `rrSiteId`, `siteName`, the position, `place`, `rrSiteFreqsHz`; validated), else every field it carries over the
+  row (a place-only patch keeps the site); "accepted" with `rrSid` and `rrSiteId` whole numbers above 0 (an integer,
+  a double with no fraction or an integer's text; never a bool or a fraction) replaces the provenance as a
+  unit, keeping the stored avoid only for the same `rrSid`/`rrSiteId`; "rejected", or "accepted" without a usable site,
+  clears it and keeps only a `place` the draft carries; any other value refuses (false). `addAll()` takes the same
+  intents per map over a row with no provenance yet (an unknown one refuses the batch). Any edit carrying a changed
+  `siteName` and the row's own `rrSiteId` renames a generated `base — oldSite` name
+  (`site_generated_name()`), with or without a tuning change, never on a rejected import; an edit with no `name` keeps
+  the stored one (the wizard sends `name` only when its field no longer reads as it opened, so an editor opened before
+  an Update from
   RadioReference does not undo that rename). `clearCsvPath` (a library file removed) and
   `invalidatePathProvenance` (a library file replaced with the user's own bytes, keeping the path; see "Replacing a
   library file in place") apply it to every row naming the path, except that `clearCsvPath(path, false)` (the user's
@@ -24190,22 +24286,57 @@ Qt Quick frontend (`src/ui/qt`):
   saved never described the site, so two sites sharing it both stay in their group. `attachGroupList(uid, path,
   tuning)` (Save talkgroup list, issue #903) sets `groupCsvPath` alone, no edit and no provenance cleared, and only
   while `groupListAttachable(uid, tuning)`: the system exists, has no list, every tuning-provenance field equals
-  the tuning captured when the list was requested (`groupListTuningFields()`: those fields and the receiver's), and
-  the captured receiver is the row's (`receiver_identity()`: source and endpoint, every receiver field captured). Load drops what a row outside a group cannot use: its
+  the tuning captured when the list was requested (`groupListTuningFields()`: those fields, `rrSid`, `rrSiteId` and the
+  receiver's; `freqMhz` as Hz, so a spelling-only change attaches while another frequency of the same site does not),
+  the captured `rrSid` and `rrSiteId` are the row's (a re-import of another site at the same tuning refuses), and the
+  captured receiver is the row's (`receiver_identity()`: source and endpoint, every receiver field captured); a refresh
+  of `rrSiteFreqsHz` alone changes none of it. Load drops what a row outside a group cannot use: its
   `avoidSite` (a lone RadioReference site keeps its avoid: its "1 site" chooser lifts it), and the `siteName` and
   position older edits left when they cleared only the ids; its `place` stays (a conventional multi-repeater row has one
   and no ids). Load saves that with the UID repair (one warning when that save fails; the clear repeats at the next
   load). A replay copy in `replays/` a row gains is adopted before the save and one no row names after a saved edit or
-  remove is released (`replay_store.{h,cpp}`). Tests: `UI_QT_PERSISTENCE`, `UI_QT_SITE_GROUPS`, `UI_QT_REPLAY_STORE`,
-  `UI_QT_BACKUP_ARCHIVE` and `UI_QT_BACKUP_APPLY` (`place` through a backup and its restore).
+  remove is released (`replay_store.{h,cpp}`). `updateReceiver(uid, receiver)` (Q_INVOKABLE, the quick per-site
+  receiver edit) writes `sourceType` and that kind's endpoint as the wizard's Source step does: `usb` → `rtlSerial`
+  (exact, empty = any); `rtltcp` → `host` (trimmed) and `port`, `rtlSerial` cleared; `airspy` → the `airspy` map as
+  one unit, `rtlSerial` cleared. Every other field stays (gain, PPM, bias tee, bandwidth, hang time, radio settings,
+  extras, files, keys, provenance, avoid, name, and the other kinds' `host`/`port`/`airspy`, which `get()` returns for
+  a switch back); global prefs are never written. It refuses, writing nothing and signalling nothing, with {ok: false,
+  reason, field, message}: "gone"; "unsupported" (the row is not on usb, rtltcp or airspy); "invalid" (field `kind`,
+  `rtlSerial`, `host`, `port` or `airspy`: `app_receiver_error()`, the app receiver's own rule); "options" (field
+  `decodeFlag`, `extraArgs` or `appExtraArgs`: `setReceiverOptionCheck()`'s `ReceiverOptionCheck`); "start-refused"
+  (`setSavedRowCheck()`'s check of the switched row with its own key, or either check not installed); "duplicate" (the
+  same `rrSid`/`rrSiteId` on the same `receiver_identity()` as another row, `duplicatesSite()`, asked only of a switch
+  that changes the stored row, so a duplicate pair saved before saves unchanged); "not-saved". A switch to what the
+  row holds returns ok with no save; one that saves sends one `dataChanged`, then `sitesChanged`. Both
+  checks are wired in `qt_ui.cpp` `wire_saved_systems()`: the option check is
+  `SessionArgsBuilder::receiverOptionConflict()` → `session_args_receiver_option_conflict(system, kind, prefs)`, which
+  reads the decode flag, the row's extras and the Settings extras field by field as an As saved start would
+  (`typed_input_chosen()`'s reading: `-i`, `--iq-replay`, `-r`, `-fU`/`-fB`/`-fP`), plus `--airspy-serial` for an
+  Airspy; an `-i` a field ends on, with no value, counts as that field's (the start writes generated options after
+  the decode flag, which would become its value). Then the two extra fields, which the start writes one after the
+  other, joined for an option split across them (named as the extras'); unrelated options are left alone. The no-op
+  check compares the rows as stored (`storedForm()`, their JSON), so a switch that repairs a restored Airspy serial
+  stored as a number to its string is saved. Tests: `UI_QT_PERSISTENCE`, `UI_QT_SITE_GROUPS`, `UI_QT_REPLAY_STORE`, `UI_QT_BACKUP_ARCHIVE` and
+  `UI_QT_BACKUP_APPLY` (`place` through a backup and its restore), `UI_QT_SESSION_ARGS`
+  (`test_ui_qt_session_args_receiver_edit.cpp`: option conflicts per field, `updateReceiver()` through the real builder
+  checks), `UI_QT_RADIO_REFERENCE` (`rr_site_freqs_hz()`, each import path carrying its site's list),
+  `UI_QT_SCAN_LIST_TARGETS` (a receiver switch leaves a scan list's own receiver and inherited gain).
+- `freq_mhz.h` (header only, no link of its own) is a saved frequency field read as the Hz a start tunes:
+  `freq_mhz_hz(text)` trims, needs a finite number above 0, then reads `"<text>M"` with the runtime's
+  `dsd_parse_freq_hz()` (exact decimal rounding, 1..UINT32_MAX), the way the start splices it into the rtl spec, so
+  "851.0125", "851.01250" and "+851.0125" are one frequency and "851.0125M" or "" are none; 0 is none.
+  `session_args_freq_hz()` delegates to it, and `SavedSystemsModel` (`tuningChangeEndsSite()`, `groupListAttachable()`)
+  uses it without linking the session builder. `kSiteFreqMinHz`/`kSiteFreqMaxHz` (100000..2147483647, the import
+  generator's range; `radio_reference_model.cpp` static_asserts the ceiling against `DSD_TRUNK_FREQ_MAX_HZ`) bound
+  `rrSiteFreqsHz`.
 - `saved_system_cards.{h,cpp}` (`savedSystemCards`, `SavedSystemCards : QAbstractListModel`) is what Listen's Systems
-  list shows: one card per `site_group_key()` group (a system saved for two receivers is two cards), or one per row
+  list shows: one card per `site_group_key()` group (a system's sites on every receiver are one card), or one per row
   outside a group (key = the row's UID); the lead is the lowest row. It reads `SavedSystemsModel`, `AppPrefs` and
   `ImportedFilesModel` and never changes them; `m_rows` order is untouched, and every QML action carries a UID that
   the screen resolves to a row at click time. Roles: `key`, `leadUid`, `playUid`, `title`, `siteCount`, `name`,
   `sourceType`, `host`, `port`, `freqMhz`, `decodeFlag`, `trunking`, `filePath`, `keyConfigured`, `lastHeard`,
   `refreshHint`, `placeLabel`, `distanceKm`, `distanceState`, `section`, `sectionStart`, `rrLinked`, `receiverLabel`,
-  `sharedTitle`, `held`. The card shows the
+  `sharedTitle`, `receiverCount`, `held`. The card shows the
   one non-avoided site when exactly one is left, else the lead; `playUid` is that site (the row itself outside a
   group), empty when a group has none or several to play; `siteCount` is the group size, 0 outside a group;
   `lastHeard` is the group's latest; `keyConfigured` reads the computed `SavedSystemsModel::KeyConfiguredRole`
@@ -24229,8 +24360,9 @@ Qt Quick frontend (`src/ui/qt`):
   (`system_search_query.{h,cpp}`): the text is split into terms that must all match (a number and a following MHz/kHz is
   one term); a term matches a folded substring of the card's text (members' names and site names, place state and county
   names, and the protocol label, supplied by `protocolLabels` from `Util.js`) or a frequency of any member (a bare
-  number of three digits or more reads as MHz; a member's own `freqMhz` is read by `session_args_freq_hz()`, the tuner's
-  reading, so every spelling that tunes is found). A row whose frequency or place an edit cleared ranks as unplaced and
+  number of three digits or more reads as MHz; a member's own `freqMhz` is read by `session_args_freq_hz()`
+  (`freq_mhz_hz()`), the tuner's reading, so every spelling that tunes is found). A row whose frequency or place an
+  edit cleared ranks as unplaced and
   without coordinates. Rebuilds are coalesced into one `QTimer::singleShot(0)` pass; a query change only refilters and a
   sort change only re-sorts. Without a screen reader the diff against the old list emits removes, one-row moves (the
   longest increasing run stays), inserts and one `dataChanged` per card with the roles that changed, so a delegate
@@ -24249,9 +24381,13 @@ Qt Quick frontend (`src/ui/qt`):
   Home draws it, another shown card draws too (`mark_shared_titles()`: the key is `title_key()` of the title, each run
   of line breaks a space as `Util.oneLine()` draws it, then Unicode NFC, so an imported `Fire\nDispatch` and a typed
   `Fire Dispatch` share one, and so do a precomposed `Café` and `Cafe` with a combining acute, r5 H4; the stored name
-  is kept; one count per key, so a rebuild stays linear however many cards share a title). Such a card's
-  `receiverLabel` is its receiver ("USB", "RTL-TCP host:port", "Airspy SERIAL"); every other card's is empty, and so is
-  a TCP or UDP source's or a file's, whose source line already names its address or path. Home then draws every line
+  is kept; one count per key, so a rebuild stays linear however many cards share a title). `receiverCount` is the
+  number of distinct saved `receiver_identity()` values among the card's members (1 for a row in no group), counted in
+  `buildCard()`'s member loop (no extra sibling scan). Such a card's, and that of a card with `receiverCount` above 1
+  whatever its title, `receiverLabel` is the displayed row's receiver (`receiver_label()`: "USB", "RTL-TCP host:port",
+  "Airspy SERIAL"; "Saved on …" while an app receiver is set); every other card's is empty, and so is a TCP or UDP
+  source's or a file's, whose source line already names its address or path. Home adds "Sites use N receivers" from
+  `receiverCount`. Home then draws every line
   the full card has that tells the cards apart, in both views, each wrapping whole instead of cut (issue #901 r3 S1,
   under "Listen body layout"). This replaced a per-pair label (rounds G1 and r2 A) that named only the facts that
   differed and walked every card of a title for each card (O(n²): 1000 cards of one title took ~430 ms a rebuild).
@@ -24266,6 +24402,8 @@ Qt Quick frontend (`src/ui/qt`):
   key-configured reads, titles against a real pin, each order and its ties, place and distance labels, search, signals,
   screen-reader holds and the location mark, one section start in a held order, a fix that lapses with no signal,
   coalescing, a random-edit mirror check, positional rows held and taken back, receiver labels for shared titles,
+  `test_mixed_receiver_card()` (one card over two receivers, its count and label), `test_two_copies_of_one_site()`,
+  `test_unrelated_shared_titles_keep_their_label()`,
   `test_shared_title_compares_the_drawn_title` (line breaks read as a space), `rebuilt()` after the rows, a 500-row
   timing check with and without a screen reader, and `test_shared_titles_rebuild_linearly`: a search rebuild over 1000
   cards of one title within 3x plus 15 ms of one over 1000 titles, the fastest of nine each).
@@ -24298,13 +24436,21 @@ Qt Quick frontend (`src/ui/qt`):
   `scan` pin goes with its row, and a `system` pin moves to a remaining site of its group (`siblingRows()` before the
   removal), else goes. The kept list is worked out there and stored at `rowsRemoved`, so no `listenPins` signal lands
   inside the model's removal. A `system` pin is the system, not its row: `refresh()` remembers each row's group key
-  (`site_group_key()`) by UID, and when the pinned row leaves its group (an edit of its frequency, decode flag, a CSV
-  field or its receiver, or a library file's removal or update) while the group still has sites, the next
-  `dataChanged`/`sitesChanged` moves the pin to the group's lead and stores it, synchronously, so several changes in one
+  (`site_group_key()`) by UID, and when the pinned row leaves its group (an edit that ends its site,
+  `tuningChangeEndsSite()`, or a library file's removal or update; a receiver change keeps the group) while the group
+  still has sites, the next `dataChanged`/`sitesChanged` moves the pin to the group's lead and stores it,
+  synchronously, so several changes in one
   turn (startup's missing-file clears) move it one step at a time; a group's last site keeps its pin (also at startup,
   see `load_listen_pins()` above; `UI_QT_BACKUP_ARCHIVE`). `action()` is every source's Pin to Listen (see "Pin to
-  Listen" above). User text lives in `ListenPins::text()`. The QML fixture publishes it over the real `AppPrefs`, clears
-  pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`.
+  Listen" above). A card has one system pin: `dropRepeatedSystems()`, first in every `refresh()` (construction,
+  `pinnedChanged`, topology changes), removes from the store a `system` pin whose row's group already has an earlier
+  `system` pin (cards that merged when the receiver left the group key, or a restored store), the first position kept;
+  site pins, pins of rows in no group and pins whose target is missing stay. It stores before anything is resolved, so
+  the nested `refresh()` the store triggers and the outer one both read the cleaned list and no entries with the repeat
+  are published. User text lives in `ListenPins::text()`. The QML fixture publishes it over the real `AppPrefs`, clears
+  pins for each test file, and `testContext.resetPins()` clears them between cases. Tests: `UI_QT_PERSISTENCE`
+  (`test_one_system_pin_per_card()`, `test_merged_cards_keep_one_pin()`, `test_one_system_pin_capacity_and_unpin()`,
+  `test_one_system_pin_through_splits()`, `test_system_pin_spans_receivers()`).
 - Removing a library file (issue #801) runs in this order: `ImportsScreen.qml`'s Remove file clears the path from saved
   systems (`SavedSystemsModel::clearCsvPath`, told the file's origin by `ImportedFilesModel::fromRadioReference()`;
   the startup cleanup passes the pruned user files the same way, and an export it finds only through a reference left by
@@ -28157,8 +28303,10 @@ carry it as "receiver".
 `ScanListStarter` resolves its lists once per public operation (validate, build, start, startLists, joinConflict,
 bandwidthKhz, rateError) with it, so joins, rate checks, warnings, argv and diagnostics judge the receiver the session runs on;
 its refusals carry a "category" too, and an Airspy target outside its range is refused (`ScanListTargets::targetHz`).
-Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the stored rows. `UI_QT_SESSION_ARGS`
-(`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`, `UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
+Identity (group keys, cards, pins, roaming, talkgroup attach) stays on the stored rows: a group is the RadioReference
+system whatever its rows' receivers, and roaming and talkgroup attach compare the saved receiver, never the app
+receiver. `UI_QT_SESSION_ARGS` (`test_ui_qt_session_args_receiver.cpp`), `UI_QT_SESSION_ARGS_PARSE`,
+`UI_QT_SCAN_LIST_ROUNDTRIP`, `UI_QT_PERSISTENCE`
 and the backup suites cover it.
 
 `Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
@@ -28179,7 +28327,8 @@ Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's rec
 failures, the app's Extra decoder arguments for its own, an avoided site's site list, else the item's editor. While a
 receiver is set Explore and Signal search do not follow the attached kind and do not overwrite their remembered
 source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`) and the start share one readiness
-rule (`exploreKind`/`exploreReady`); a shared-title card's receiver line reads "Saved on …" (`SavedSystemCards`).
+rule (`exploreKind`/`exploreReady`); the receiver line of a shared-title card, or of a card whose sites use several
+receivers, reads "Saved on …" (`SavedSystemCards`).
 `UI_QT_QML_MAIN_APP_RECEIVER` covers it.
 
 Settings UI: `SettingsScreen.qml`'s `settingsReceiverPanel` ("Receiver · next start", between Listening and Decoding)
@@ -28216,6 +28365,45 @@ r5m, r5z). A field commits (`edited`) only a change when it loses the focus, so 
 fields leaves an editor's draft as it was (PR follow-up); the scan-list editor saves an Airspy list's
 settings from it (`selectedDraft()`, r5t). `tst_settings_receiver.qml`, `tst_explore_setup.qml`, `tst_airspy_controls.qml`,
 `tst_wizard_src.qml`, `tst_scan_list_screen.qml` and `tst_signal_search.qml` (run by `UI_QT_QML_CALL_LISTS`) cover it.
+
+Quick receiver switches. Listen (`HomeScreen.qml`) shows a `DisclosureRow` "Receiver · next start" (subtitle
+`ReceiverText.summary()`) in the scrolling body under the tabs, after the start's status cards (the restore result
+stays first), on every tab; a tap opens a `ChoiceSheet` of As saved, RTL-SDR, RTL-TCP and Airspy, the current one
+checked (none while the store is damaged: any pick then opens the repair sheet). A kind whose stored fields make a complete, valid choice is stored at once through
+`prefs.setAppReceiver()` with those fields and the shared bias tee unchanged; an incomplete kind opens `ReceiverSheet`
+on that kind before its baseline is captured; a failed write keeps the old choice and shows the sheet's message. Both
+overlays count for the auto-start block, and the pending-start cancellation on an app-receiver change is unchanged. A
+saved site's own receiver is changed through `ReceiverSheet`'s saved-site mode (the site chooser's per-row Receiver,
+More → Receiver… on a one-site card; only for rows on usb, rtltcp or airspy): kinds RTL-SDR, RTL-TCP and Airspy, no As
+saved and no shared bias tee switch, the row's PPM and RTL bias tee shown read-only, the app-receiver and
+damaged-store notices; the row's own kind starts from the row as it is (an Airspy row's empty `airspy` map included;
+an rtltcp row's port 0, missing or malformed, stays an empty field rather than the 1234 default, `keepNoPort` in
+`begin()`, while a positive out-of-range port such as 70000 opens as stored, with the field's range error); prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
+Documented limit: the wizard stores its host and port fields on every system, so a row it first saved
+on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
+`savedSystems.updateReceiver()` (refusal shown by its message, nothing changed; the message goes with any change to
+the draft, `draftValue`, and a current store error shows before it). A draft lives from `openEditor()` or
+`openForSite()` until the sheet closes; hidden with its screen (a start that leaves Home, the chooser closing) the
+sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. One rule
+covers every Listen overlay: when Home hides (a start a USB grant completes, another tab, the wizard), its
+`onVisibleChanged` runs `closeOverlays()`, which closes each overlay `HomeScreen.qml` owns (the More menus, the
+receiver choices and sheet, Sort, Pinned, Scan with other lists, the Remove confirmations and failure notices, a
+recent call) and drops the uids they hold; Main's `HomeScreen` closes `siteChooser` at the same time, and the chooser's
+own `onVisibleChanged` closes its Remove confirmation and drops its uid (its `ReceiverSheet` closes itself). None comes
+back after a session over rows that changed meanwhile (`tst_main_app_receiver.qml`
+`test_listen_overlays_close_with_listen`). The chooser's
+Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
+is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
+the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`;
+Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings", also when the
+extra options choose the input, since the `--airspy-*` options still carry them) before it stops anything, and
+`revealSwitchRefusal()` scrolls the refusal into view (every row laid out first, the one refused before included); a
+refusal under the nearest-site button shows only while its uid is still the nearest, and
+goes when another site becomes the nearest; any saved-site change (`sitesChanged`, `dataChanged`: a receiver repaired
+in the sheet, an edit) clears both the row's and the nearest refusal, and the next tap checks again. Card More → Edit on a card of several sites opens the site the card describes
+(its sole playable row), else the chooser, and the wizard's title names the site ("Edit site <Site>") for a row in a
+group of two or more, in two lines at most (elided; the whole title is its accessible name, and `wizardSiteLabel`
+shows the site in full at the top of the form while the title is cut short).
 
 Gate rules (r1-r5). A receiver field of the wrong type (`{"serial":{}}`, a number for an RTL serial) is malformed,
 never "any": the stored choice is damaged, a saved row with such an Airspy serial refused
@@ -28269,9 +28457,11 @@ only materializing the lists finds (a target ID shared across lists) is refused 
 before (documented limit). A scan refused for the app's own extra options (`session_args_scan_extras_error()`) carries
 category "appExtras" on the manual, imported-CSV, joined and preflight paths.
 
-Decided limits: identity stays on the stored rows (D6), so rows saved on different receivers stay separate cards, site
-groups and roaming groups under one app receiver, and setting it regroups nothing; PPM, bias tee and default gain for
-RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an rtl_tcp start with the bias tee off sends
+Decided limits: identity stays on the stored rows (D6), so setting an app receiver regroups nothing: a
+RadioReference system's sites are one card on any saved receivers, GPS roaming keeps to the sites saved on the
+receiver the session's site was saved on, and rows outside RadioReference on different receivers stay separate cards;
+PPM, bias tee and default gain for RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an
+rtl_tcp start with the bias tee off sends
 no tee-off command (as As saved); auto-start with an attached serial it cannot read keeps the kind decision (D9).
 
 #### Qt scan-list start path
