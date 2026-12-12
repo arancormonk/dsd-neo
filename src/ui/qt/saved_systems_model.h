@@ -20,6 +20,7 @@
 
 #include <QAbstractListModel>
 #include <QHash>
+#include <QJsonObject>
 #include <QList>
 #include <QMap>
 #include <QObject>
@@ -638,6 +639,8 @@ class SavedSystemsModel : public QAbstractListModel {
     void load();
     bool save() const;
     bool saveRows(const QList<Row>& rows) const;
+    /** @p row as saveRows() writes it to the store: its JSON, whose comparison tells a number from a string. */
+    QJsonObject storedForm(const Row& row) const;
     /** Adopt @p path before a save names it; false when the replay store could not (nothing may be saved). */
     bool adoptReplay(const QString& path);
     /** @p path, or the copy the replay migration moved it to this session (a draft opened before it finished). */

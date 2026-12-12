@@ -200,11 +200,41 @@ test_switch_with_builder_checks() {
     empty(model);
 }
 
+/* A restored Airspy serial stored as a JSON number fails a start; the switch's controls hand back its string, and that
+   repair is saved, though a number and the string of its digits compare equal as variants. */
+void
+test_numeric_airspy_serial_repair() {
+    dsd_qt::AppPrefs prefs;
+    SavedSystemsModel model;
+    empty(model);
+    SessionArgsBuilder builder(&prefs);
+    builder.setSavedSystems(&model);
+    wire(model, builder);
+    QVariantMap row = usb_site();
+    row.insert("sourceType", "airspy");
+    row.remove("rtlSerial");
+    row.insert("airspy", QVariantMap{{"serial", 1234567890123456.0}});
+    expect("serial repair: an Airspy site", model.add(row));
+    const auto serial = [](const SavedSystemsModel& from) {
+        return from.get(0).value("airspy").toMap().value("serial");
+    };
+    expect("serial repair: stored as a number", serial(model).typeId() == QMetaType::Double);
+    const QVariantMap result = model.updateReceiver(
+        model.get(0).value("uid").toString(),
+        {{"kind", "airspy"}, {"airspy", QVariantMap{{"serial", QStringLiteral("1234567890123456")}}}});
+    expect("serial repair: the switch is taken", result.value("ok").toBool());
+    expect("serial repair: the string is the row's", serial(model).typeId() == QMetaType::QString);
+    const SavedSystemsModel reread;
+    expect("serial repair: and the store's", reread.count() == 1 && serial(reread).typeId() == QMetaType::QString);
+    empty(model);
+}
+
 } // namespace
 
 int
 session_args_receiver_edit_tests(void) {
     test_option_conflicts();
     test_switch_with_builder_checks();
+    test_numeric_airspy_serial_repair();
     return g_failures;
 }

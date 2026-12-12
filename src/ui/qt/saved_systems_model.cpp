@@ -1770,7 +1770,9 @@ SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receive
         return refusal;
     }
     QVariantMap ok{{QStringLiteral("ok"), true}};
-    if (mapFromRow(switched) == mapFromRow(m_rows.at(row))) {
+    // Compared as stored: QVariant equality takes a number for the string of its digits, and a switch that repairs a
+    // restored Airspy serial stored as a number to its string must be saved.
+    if (storedForm(switched) == storedForm(m_rows.at(row))) {
         return ok;
     }
     auto next = m_rows;
@@ -2385,11 +2387,16 @@ bool
 SavedSystemsModel::saveRows(const QList<Row>& rows) const {
     QJsonArray array;
     for (const Row& row : rows) {
-        auto stored = mapFromRow(row);
-        stored.insert(QStringLiteral("encKeyValue"), row.encKeyValue);
-        array.append(QJsonObject::fromVariantMap(stored));
+        array.append(storedForm(row));
     }
     return json_store_save_array(QLatin1String(kStoreFileName), array);
+}
+
+QJsonObject
+SavedSystemsModel::storedForm(const Row& row) const {
+    auto stored = mapFromRow(row);
+    stored.insert(QStringLiteral("encKeyValue"), row.encKeyValue);
+    return QJsonObject::fromVariantMap(stored);
 }
 
 } // namespace dsd_qt
