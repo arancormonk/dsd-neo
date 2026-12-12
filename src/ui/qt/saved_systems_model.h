@@ -301,7 +301,7 @@ class SavedSystemsModel : public QAbstractListModel {
      * apart included) keeps the site only when it is one of @p previous's rrSiteFreqsHz and no other field changed.
      * Every other field changes on any other value.
      */
-    Q_INVOKABLE bool tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft) const;
+    Q_INVOKABLE static bool tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft);
 
     /** Persist confirmed Radio controls by stable identity, preserving unrelated wizard fields. */
     Q_INVOKABLE bool updateRadioSettings(const QString& uid, const QVariantMap& changes);

@@ -977,7 +977,13 @@ SiteRoaming::roamableRows(const QString& key, const QString& receiver) const {
 
 QVariantMap
 SiteRoaming::roamingSites(int row) const {
-    const QString key = m_systems != nullptr ? m_systems->groupKey(row) : QString();
+    if (m_systems == nullptr) {
+        return {{QStringLiteral("count"), 0},
+                {QStringLiteral("receiver"), QString()},
+                {QStringLiteral("rows"), QVariantList()},
+                {QStringLiteral("session"), false}};
+    }
+    const QString key = m_systems->groupKey(row);
     const bool session =
         !key.isEmpty() && m_sessionLive && m_session.kind == QLatin1String("saved") && m_session.groupKey == key;
     QString receiver = session ? m_session.receiver : QString();
@@ -985,7 +991,7 @@ SiteRoaming::roamingSites(int row) const {
     if (!session) {
         // Idle on this card: the saved receiver holding the most roamable sites, the first in row order on a tie.
         QSet<QString> seen;
-        for (const QVariant& entry : m_systems != nullptr ? m_systems->groupRows(key) : QVariantList()) {
+        for (const QVariant& entry : m_systems->groupRows(key)) {
             const QString identity = m_systems->receiverIdentity(entry.toInt());
             if (seen.contains(identity)) {
                 continue;

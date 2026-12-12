@@ -1566,7 +1566,7 @@ SavedSystemsModel::groupListAttachable(const QString& uid, const QVariantMap& tu
 }
 
 bool
-SavedSystemsModel::tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft) const {
+SavedSystemsModel::tuningChangeEndsSite(const QVariantMap& previous, const QVariantMap& draft) {
     return tuning_change_ends_site(previous, draft);
 }
 
@@ -1748,7 +1748,7 @@ SavedSystemsModel::receiverSwitched(int row, const QVariantMap& receiver, Row* s
             QCoreApplication::translate("SavedSystemsModel", "%1 is already saved on this receiver.").arg(site));
         return false;
     }
-    *switched = next;
+    *switched = std::move(next);
     return true;
 }
 
@@ -1760,12 +1760,12 @@ SavedSystemsModel::updateReceiver(const QString& uid, const QVariantMap& receive
     if (!receiverSwitched(row, receiver, &switched, &refusal)) {
         return refusal;
     }
-    const QVariantMap ok{{QStringLiteral("ok"), true}};
+    QVariantMap ok{{QStringLiteral("ok"), true}};
     if (mapFromRow(switched) == mapFromRow(m_rows.at(row))) {
         return ok;
     }
     auto next = m_rows;
-    next[row] = switched;
+    next[row] = std::move(switched);
     if (!saveRows(next)) {
         return receiver_refused("not-saved", QString(),
                                 QCoreApplication::translate("SavedSystemsModel", "Could not save the receiver."));

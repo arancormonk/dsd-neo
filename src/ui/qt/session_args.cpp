@@ -2125,9 +2125,9 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
 QVariantMap
 session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
     const struct {
-        const char* field;
+        const char* field = nullptr;
         QString tokens;
-        const char* message;
+        const char* message = nullptr;
     } fields[] = {
         {"decodeFlag", system.value(QStringLiteral("decodeFlag")).toString(),
          "This site's decode options choose the receiver. Edit the site to change it."},
@@ -2137,11 +2137,11 @@ session_args_receiver_option_conflict(const QVariantMap& system, const QString& 
          "The extra options in Settings choose the receiver. Remove them there to change it here."},
     };
 
-    for (const auto& field : fields) {
-        if (tokens_choose_receiver(field.tokens, kind)) {
-            return {{QStringLiteral("field"), QString::fromLatin1(field.field)},
-                    {QStringLiteral("message"), QString::fromLatin1(field.message)}};
-        }
+    const auto* chosen = std::find_if(std::begin(fields), std::end(fields),
+                                      [&](const auto& field) { return tokens_choose_receiver(field.tokens, kind); });
+    if (chosen != std::end(fields)) {
+        return {{QStringLiteral("field"), QString::fromLatin1(chosen->field)},
+                {QStringLiteral("message"), QString::fromLatin1(chosen->message)}};
     }
     // An option split across the fields ("-i" ending one, its value starting the next) is read as the start reads it.
     QVariantMap asSaved = system;

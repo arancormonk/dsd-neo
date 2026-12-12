@@ -967,8 +967,10 @@ last_fixture_site() {
     return site;
 }
 
-const QString kSharedIdReason(
-    QStringLiteral("RadioReference lists another site with this site's id, so it cannot be told apart."));
+QString
+shared_id_reason() {
+    return QStringLiteral("RadioReference lists another site with this site's id, so it cannot be told apart.");
+}
 
 /* The fake's rewrite that gives site @p from of system @p sid the RadioReference id of site @p to, so the two share
  * it. Both ids are read from the fixture. */
@@ -1017,7 +1019,7 @@ test_batch_names_the_blocking_site() {
     // The id names both records, so the first selected one already cannot be told apart.
     expect_str("and the first selected twin is named", twins.value("blockedSite").toString(),
                sites.value(0).toMap().value("descr").toString());
-    expect_str("its reason is given", twins.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("its reason is given", twins.value("blockedReason").toString(), shared_id_reason());
     expect("and it is no question", !twins.value("awaitingSelection").toBool());
 
     // A site RadioReference gives no description is named by its number.
@@ -1025,7 +1027,7 @@ test_batch_names_the_blocking_site() {
     noNameNoFreq.replace(">" + fixture.descr.toUtf8() + "<", "><");
     Harness unnamed;
     unnamed.fake.replaceFrom = fixture.span;
-    unnamed.fake.replaceTo = noNameNoFreq;
+    unnamed.fake.replaceTo = std::move(noNameNoFreq);
     unnamed.model.loadSystem(6673);
     pump(unnamed.model);
     const QString number = unnamed.model.sites().value(last).toMap().value("siteNumber").toString();
@@ -1070,7 +1072,7 @@ test_shared_site_id_is_refused() {
 
     const auto single = h.model.buildImportPlan({1}, {});
     expect("the second twin alone is refused", !single.value("ok").toBool());
-    expect_str("with the reason", single.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", single.value("blockedReason").toString(), shared_id_reason());
     expect("which is no question", !single.value("awaitingSelection").toBool());
     expect("and it imports nothing", !h.model.performImport(single, "Test System", -1).value("ok").toBool());
     expect_int("no file was adopted", h.library.rowCount(), 0);
@@ -1078,7 +1080,7 @@ test_shared_site_id_is_refused() {
     const auto batch = h.model.buildImportPlan({1}, {{"eachSite", true}});
     expect("the second twin as a site of its own is refused", !batch.value("ok").toBool());
     expect_str("and named", batch.value("blockedSite").toString(), sites.value(1).toMap().value("descr").toString());
-    expect_str("with the reason", batch.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", batch.value("blockedReason").toString(), shared_id_reason());
 
     const auto other = h.model.buildImportPlan({2}, {});
     expect("a site with an id of its own still imports", other.value("ok").toBool());
@@ -1092,7 +1094,7 @@ test_shared_site_id_is_refused() {
     pump(conv.model);
     const auto repeater = conv.model.buildImportPlan({1}, {});
     expect("the second repeater twin is refused", !repeater.value("ok").toBool());
-    expect_str("with the reason", repeater.value("blockedReason").toString(), kSharedIdReason);
+    expect_str("with the reason", repeater.value("blockedReason").toString(), shared_id_reason());
     expect("so are both twins together", !conv.model.buildImportPlan({0, 1}, {}).value("ok").toBool());
     expect("another repeater still imports", conv.model.buildImportPlan({2}, {}).value("ok").toBool());
 }

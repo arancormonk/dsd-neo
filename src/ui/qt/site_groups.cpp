@@ -291,7 +291,7 @@ site_disambiguated_name(const QList<QVariantMap>& card, int index) {
     if (index < 0 || index >= card.size()) {
         return QString();
     }
-    const QString name = site_row_name(card.at(index));
+    QString name = site_row_name(card.at(index));
     const QString suffix = site_disambiguation(card, index);
     if (suffix.isEmpty()) {
         return name;
