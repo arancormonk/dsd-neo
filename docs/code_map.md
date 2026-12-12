@@ -28376,7 +28376,8 @@ an rtltcp row's port 0, missing or malformed, stays an empty field rather than t
 `begin()`); prefill for another kind is the row's own retained fields, then the app receiver store's, then empty.
 Documented limit: the wizard stores its host and port fields on every system, so a row it first saved
 on another source keeps the example server `192.168.1.10:1234`, which the sheet offers for RTL-TCP. The save is
-`savedSystems.updateReceiver()` (refusal shown by its message, nothing changed). A draft lives from `openEditor()` or
+`savedSystems.updateReceiver()` (refusal shown by its message, nothing changed; the message goes with any change to
+the draft, `draftValue`, and a current store error shows before it). A draft lives from `openEditor()` or
 `openForSite()` until the sheet closes; hidden with its screen (a start that leaves Home, the chooser closing) the
 sheet closes with it, and `save()` stores only an open draft of the mode (`draftMode`) it was opened in. One rule
 covers every Listen overlay: when Home hides (a start a USB grant completes, another tab, the wizard), its

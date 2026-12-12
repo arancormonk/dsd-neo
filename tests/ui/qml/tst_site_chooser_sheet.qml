@@ -494,6 +494,37 @@ Item {
             compare(receiver.kind, "usb")
             receiver.closeEditor()
         }
+        // A refused Save's reason goes once the draft changes, and what is wrong with the draft now shows instead.
+        function test_receiver_refusal_goes_with_its_draft() {
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"rtltcp", host:"192.0.2.10", port:1234, freqMhz:"851.0125"})
+            savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"airspy", airspy: {serial: "00000000000000AB"}, freqMhz:"851.0125"})
+            sheet.openFor(0)
+            var receiver = receiverSheet()
+            var validation = function () { return findChild(receiver, "appReceiverValidation") }
+            var refusal = "North is already saved on this receiver."
+            findChild(sheet, "siteReceiver0").clicked()
+            pickKind(receiver, "rtltcp")
+            findChild(receiver, "appReceiverHost").text = "192.0.2.10"
+            findChild(receiver, "appReceiverPort").text = "1234"
+            findChild(receiver, "appReceiverSave").clicked()
+            compare(validation().text, refusal)
+            findChild(receiver, "appReceiverPort").text = "1241"
+            compare(validation().text, "", "the server corrected, the refusal goes")
+            verify(findChild(receiver, "appReceiverSave").inputValid)
+            // An Airspy refused as a duplicate, then another serial with a sample rate the store refuses.
+            pickKind(receiver, "airspy")
+            findChild(receiver, "airspy_serial").text = "00000000000000AB"
+            findChild(receiver, "appReceiverSave").clicked()
+            verify(receiver.visible)
+            compare(validation().text, refusal)
+            findChild(receiver, "airspy_serial").text = "00000000000000CD"
+            findChild(receiver, "airspy_sample_rate").text = "fast"
+            verify(receiver.storeError.length > 0, "the store refuses the rate")
+            compare(validation().text, receiver.storeError, "the error of now, not the old refusal")
+            verify(!findChild(receiver, "appReceiverSave").inputValid)
+            receiver.closeEditor()
+            compare(savedSystems.get(0).sourceType, "usb", "nothing saved")
+        }
         // Each refusal shows in the sheet, which stays open, and the row is as it was.
         function test_receiver_refusals() {
             savedSystems.add({name:"North", rrSid:12, rrSiteId:16863, siteName:"North", sourceType:"rtltcp", host:"192.0.2.10", port:1234, freqMhz:"851.0125"})

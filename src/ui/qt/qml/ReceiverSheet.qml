@@ -88,6 +88,11 @@ ModalSheet {
     function value() {
         return JSON.stringify([choice(), airspyControls.pendingText(), rtlKind && !siteMode ? biasTeeDraft : null]);
     }
+    // The draft as it stands; a refused Save's reason (localMessage) goes
+    // with any change to it, so the line under the fields always speaks of
+    // the draft shown.
+    readonly property string draftValue: editing ? value() : ""
+    onDraftValueChanged: localMessage = ""
 
     // The draft's fields, then the baseline Cancel compares with, then the sheet.
     function begin(fields, opener) {
@@ -172,7 +177,6 @@ ModalSheet {
         if (!Navigation.allows(kindChoice) || kind === key)
             return;
         kind = key;
-        localMessage = "";
     }
     function save() {
         if (!Navigation.allows(saveButton))
@@ -382,7 +386,7 @@ ModalSheet {
         objectName: "appReceiverValidation"
         width: parent.width
         visible: text.length > 0
-        text: sheet.localMessage.length ? sheet.localMessage : sheet.storeError
+        text: sheet.storeError.length ? sheet.storeError : sheet.localMessage
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: Theme.sans
