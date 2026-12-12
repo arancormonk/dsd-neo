@@ -294,10 +294,12 @@ class SiteRoaming : public QObject {
     Q_INVOKABLE void noteStartResult(qint64 roamId, const QVariantMap& result);
     /**
      * @brief The sites GPS roaming uses on the card of saved row @p row, for the site chooser's count and sentence:
-     * {count, receiver, rows, session}. While a saved session of this card runs (session true), the card's roamable
-     * sites (site_roamable()) saved on the receiver that session started from; otherwise those of the card's saved
-     * receiver holding the most, the first in row order on a tie. receiver is that receiver_identity() (empty with
-     * none), rows the roamable rows on it in row order, count their number. Roaming needs two.
+     * {count, receiver, rows, session, receiverEdited}. While a saved session of this card runs (session true), the
+     * card's roamable sites (site_roamable()) saved on the receiver that session started from; otherwise those of the
+     * card's saved receiver holding the most, the first in row order on a tie. receiver is that receiver_identity()
+     * (empty with none), rows the roamable rows on it in row order, count their number. Roaming needs two.
+     * receiverEdited: that session's own site was moved off its receiver while it ran (noteReceiverEdit()), so it
+     * cannot roam until its next start, whatever count says.
      */
     Q_INVOKABLE QVariantMap roamingSites(int row) const;
 

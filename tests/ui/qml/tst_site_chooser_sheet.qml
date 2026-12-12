@@ -1289,6 +1289,41 @@ Item {
                 roamingOff()
             }
         }
+        // While the running session cannot roam, the chooser says why instead of the count, with roaming on (the
+        // switch can still be turned off): its site's receiver was changed, even back (until the next start), or its
+        // receiver keeps fewer than two sites roaming can use.
+        function test_roaming_session_says_why_it_cannot_roam() {
+            roamingOn()
+            try {
+                savedSystems.add({name: "Valley — Shore", siteName: "Shore", rrSid: 7, rrSiteId: 73, trunking: true,
+                    sourceType: "usb", decodeFlag: "-fp", freqMhz: "855.0125", siteLat: 12.0, siteLon: 20.0, hasSitePos: true})
+                runSite(valley[0])
+                sheet.openFor(valleyRow(0))
+                var unavailable = line("siteRoamingUnavailable")
+                compare(line("siteRoamingSites").text, "GPS roaming uses the 3 sites saved on RTL-TCP 127.0.0.1:1234.")
+                verify(!unavailable.visible, "it can roam")
+                savedSystems.update(valleyRow(0), {host: "192.0.2.10"})
+                savedSystems.update(valleyRow(0), {host: "127.0.0.1"})
+                sheet.refresh()
+                verify(line("siteRoamingToggle").enabled, "roaming stays switchable off")
+                tryCompare(unavailable, "text", "The receiver of the site you are listening to changed. GPS roaming resumes the next time you start listening.")
+                verify(unavailable.visible)
+                verify(!line("siteRoamingSites").visible, "no count while the session cannot roam")
+                // Started again, it can roam; then its only peers move to another receiver.
+                runSite(valley[0])
+                sheet.refresh()
+                tryCompare(line("siteRoamingSites"), "text", "GPS roaming uses the 3 sites saved on RTL-TCP 127.0.0.1:1234.")
+                verify(!unavailable.visible)
+                savedSystems.update(valleyRow(1), {sourceType: "usb"})
+                savedSystems.update(valleyRow(2), {sourceType: "usb"})
+                sheet.refresh()
+                verify(line("siteRoamingToggle").enabled)
+                tryCompare(unavailable, "text", "Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+                verify(!line("siteRoamingSites").visible)
+            } finally {
+                roamingOff()
+            }
+        }
         function test_avoid_toggle() {
             sheet.setAvoid(1, true)
             verify(savedSystems.get(1).avoidSite)

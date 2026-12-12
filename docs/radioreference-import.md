@@ -377,7 +377,10 @@ rtl_tcp server, a session started on a dongle site roams only between the dongle
 **Receiver** names an app receiver too: every site roaming can use starts on the app receiver, but roaming still keeps to the sites
 saved on the receiver of the site you started. On a card whose sites use two or more receivers, the site chooser
 says which sites roaming uses: "GPS roaming uses the N sites saved on <receiver>." While you are not listening to the
-card, it counts the card's receiver that holds the most sites roaming can use.
+card, it counts the card's receiver that holds the most sites roaming can use. While you are listening to a site of
+the card that roaming cannot follow, the chooser says why instead: the site's receiver was changed while you listen
+(roaming resumes the next time you start listening, even if you changed it back), or fewer than two sites roaming can
+use are saved on its receiver.
 
 The rule: about every 10 seconds the app reads your precise location. It switches when another site is nearer than
 the one you are on by at least **Switch when another site is closer by**, plus twice the accuracy Android reports

@@ -22887,7 +22887,8 @@ Qt Quick frontend (`src/ui/qt`):
   "receiverEdit" (not silent), even after an edit back.
   At the boundary a source that left the (key, receiver) pair is "source" (not silent: a stopped session shows the
   notice), a destination that left it "destination". `roamingSites(row)` gives the site chooser {count, receiver, rows,
-  session}: while a saved session of the row's card runs, the roamable rows on the session's receiver; otherwise those
+  session, receiverEdited}: while a saved session of the row's card runs, the roamable rows on the session's receiver,
+  and `receiverEdited` set while that session's sticky `receiverEdited` latch holds; otherwise those
   of the card's saved receiver holding the most (first in row order on a tie), sorted by receiver in one pass over the
   card that reads each row's fields (`receiverIdentity()`, `roamable()`, neither builds the row's map). Manual Listen
   to nearest still ranks every unavoided site of the card. Tests: `UI_QT_SITE_ROAMING`
@@ -22978,7 +22979,10 @@ Qt Quick frontend (`src/ui/qt`):
   (all hidden while `available` is false): the site chooser's "GPS roaming" switch (`setEnabledByUser()`; switching on
   needs two roamable sites on one saved receiver of the card, `roamingSites(row)`, and no extra
   options in Settings, the reason on the switch's accessible description), its disclosure (the count names that
-  receiver's set: "GPS roaming uses the N sites saved on <receiver>"), and for the card of the
+  receiver's set: "GPS roaming uses the N sites saved on <receiver>"; while the running session of the card cannot
+  roam, `roamingSessionReason` replaces that count with why, whether or not the switch can be turned off: its site's
+  receiver was edited (the latch, until the next start), or its receiver keeps fewer than two roamable sites;
+  `tst_site_chooser_sheet.qml` `test_roaming_session_says_why_it_cannot_roam`), and for the card of the
   session roaming follows "Listening to <site> · <distance>" (the distance left out of the accessible name) with the
   state line and its action (`performAction()`), else one line naming the system roaming follows or the idle reason; a
   row with extra options says it is not used. While `fix` is there the chooser measures from it and keeps its row order

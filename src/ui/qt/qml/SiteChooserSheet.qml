@@ -124,7 +124,7 @@ ModalSheet {
     // site it runs is one of these. It moves only between sites saved on one
     // receiver: the running session's, else the one holding the most of this
     // card's sites (siteRoaming.roamingSites()).
-    readonly property var roamingSites: (revision, sessionState, siteRoaming.state, siteRoaming.currentUid,
+    readonly property var roamingSites: (revision, sessionState, siteRoaming.state, siteRoaming.reason, siteRoaming.currentUid,
                                          groupRow >= 0 ? siteRoaming.roamingSites(groupRow) : ({count: 0, rows: []}))
     readonly property int roamableCount: roamingSites.count || 0
     // How many receivers this card's sites are saved on.
@@ -137,12 +137,20 @@ ModalSheet {
     // Why roaming cannot be switched on for this card; empty when it can. The
     // extra-options sentence is the executor's own (its GlobalExtraArgs reason).
     readonly property string roamingBlockedReason: globalExtraArgs ? siteRoaming.globalExtraArgsText
-        : roamableCount >= 2 ? ""
-        : receiverCount > 1 ? qsTr("Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
+        : roamableCount >= 2 ? "" : fewSitesReason
+    readonly property string fewSitesReason: receiverCount > 1
+        ? qsTr("Needs two or more sites saved on one receiver that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
         : qsTr("Needs two or more sites in this system that GPS roaming can use: trunking on, a receiver it can tune, and no extra options.")
-    // On a card whose sites use more than one receiver, the ones roaming uses.
+    // Why the running session of this card cannot roam, said whether or not
+    // the switch can be turned off: its site's receiver was changed while it
+    // runs (until its next start), or its receiver holds too few sites.
+    readonly property string roamingSessionReason: !roamingSites.session ? ""
+        : roamingSites.receiverEdited ? qsTr("The receiver of the site you are listening to changed. GPS roaming resumes the next time you start listening.")
+        : roamableCount < 2 ? fewSitesReason : ""
+    // On a card whose sites use more than one receiver, the ones roaming uses
+    // (never while the running session cannot roam).
     readonly property string roamingSitesText: {
-        if (receiverCount < 2 || roamableCount < 2)
+        if (roamingSessionReason.length > 0 || receiverCount < 2 || roamableCount < 2)
             return "";
         var first = savedSystems.get(roamingSites.rows[0]);
         return Util.fill(qsTr("GPS roaming uses the %1 sites saved on %2."), [roamableCount, savedSystems.receiverLabel(first.uid || "")]);
@@ -633,8 +641,8 @@ ModalSheet {
         ReadableText {
             objectName: "siteRoamingUnavailable"
             width: parent.width
-            visible: !roamingToggle.enabled
-            text: sheet.roamingBlockedReason
+            visible: text.length > 0
+            text: !roamingToggle.enabled ? sheet.roamingBlockedReason : sheet.roamingSessionReason
             wrapMode: Text.Wrap
             font.family: Theme.sans
             font.pixelSize: Theme.fontSize(14)

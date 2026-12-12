@@ -1939,8 +1939,18 @@ check_executor_receiver_edits(bool appReceiver) {
         rig.nearB(10000);
         check(rig.roaming.reason() == SiteRoaming::NotGrouped && rig.switches.isEmpty(),
               "receiver edits: still ended, nothing switches");
+        // The chooser hears why: back on the receiver, the count is two again, but the session cannot roam.
+        QVariantMap set = rig.roaming.roamingSites(0);
+        check(set.value("count").toInt() == 3 && set.value("session").toBool() && set.value("receiverEdited").toBool(),
+              "receiver edits: the chooser's set says the session's receiver was edited");
         rig.running();
         check(rig.roaming.reason() == SiteRoaming::NoFix, "receiver edits: the next start arms it again");
+        set = rig.roaming.roamingSites(0);
+        check(set.value("session").toBool() && !set.value("receiverEdited").toBool(),
+              "receiver edits: and the next start clears it");
+        rig.roaming.cancel("start");
+        rig.host.setPhase(Phase::Idle);
+        check(!rig.roaming.roamingSites(0).value("receiverEdited").toBool(), "receiver edits: never while idle");
         asSaved(rig);
     }
     {
