@@ -4367,9 +4367,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                     const char afs_a = optarg[1];                                                                      \
                     const char afs_f = (afs_a != 0) ? optarg[2] : 0;                                                   \
                     const char afs_s = (afs_f != 0) ? optarg[3] : 0;                                                   \
-                    char abits[2] = {afs_a, 0};                                                                        \
-                    char fbits[2] = {afs_f, 0};                                                                        \
-                    char sbits[2] = {afs_s, 0};                                                                        \
+                    const char abits[2] = {afs_a, 0};                                                                     \
+                    const char fbits[2] = {afs_f, 0};                                                                     \
+                    const char sbits[2] = {afs_s, 0};                                                                     \
                     state->edacs_a_bits = (int)cli_parse_long_or_default(&abits[0], 10, 0);                            \
                     state->edacs_f_bits = (int)cli_parse_long_or_default(&fbits[0], 10, 0);                            \
                     state->edacs_s_bits = (int)cli_parse_long_or_default(&sbits[0], 10, 0);                            \
@@ -4422,9 +4422,9 @@ cli_report_short_opt_error(int c, int argc, char** argv) {
                     const char afs_a = optarg[1];                                                                      \
                     const char afs_f = (afs_a != 0) ? optarg[2] : 0;                                                   \
                     const char afs_s = (afs_f != 0) ? optarg[3] : 0;                                                   \
-                    char abits[2] = {afs_a, 0};                                                                        \
-                    char fbits[2] = {afs_f, 0};                                                                        \
-                    char sbits[2] = {afs_s, 0};                                                                        \
+                    const char abits[2] = {afs_a, 0};                                                                     \
+                    const char fbits[2] = {afs_f, 0};                                                                     \
+                    const char sbits[2] = {afs_s, 0};                                                                     \
                     state->edacs_a_bits = (int)cli_parse_long_or_default(&abits[0], 10, 0);                            \
                     state->edacs_f_bits = (int)cli_parse_long_or_default(&fbits[0], 10, 0);                            \
                     state->edacs_s_bits = (int)cli_parse_long_or_default(&sbits[0], 10, 0);                            \
