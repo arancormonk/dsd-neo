@@ -371,6 +371,13 @@ check_disambiguation() {
           "disambiguation: a row in no group is its own card");
     check(model.siteLabel(QStringLiteral("gone")).isEmpty() && model.siteDisambiguation(QString()).isEmpty(),
           "disambiguation: an unknown uid names nothing");
+    check(model.receiverLabel(uid(0)) == "USB" && model.receiverLabel(uid(3)) == "RTL-TCP 192.0.2.10:1234"
+              && model.receiverLabel(QStringLiteral("gone")).isEmpty(),
+          "receiver label: every row's receiver, needed or not");
+    check(dsd_qt::site_receiver_text(card.at(4)) == "TCP 192.0.2.20:7355"
+              && dsd_qt::site_receiver_text(card.at(5)) == "/x/East.wav"
+              && dsd_qt::site_receiver_text(card.at(7)) == "Airspy A1B2",
+          "receiver label: network audio and a file name their source");
     while (model.count() > 0 && model.remove(0)) {}
 }
 

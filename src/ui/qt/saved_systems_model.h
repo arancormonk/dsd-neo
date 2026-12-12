@@ -397,6 +397,10 @@ class SavedSystemsModel : public QAbstractListModel {
      *         (site_disambiguation()): its receiver, its source, or its place among copies on one receiver ("(2)");
      *         empty when its name is the only one of its kind on its card, for a row in no group, or an unknown uid. */
     Q_INVOKABLE QString siteDisambiguation(const QString& uid) const;
+    /** @brief The receiver system @p uid is saved on, as its site's lists name it (site_receiver_text()): "USB",
+     *         "RTL-TCP <host>:<port>", "Airspy <SERIAL>", or the source of network audio and a file; empty for any other
+     *         source or an unknown uid. */
+    Q_INVOKABLE QString receiverLabel(const QString& uid) const;
     /** @brief System @p uid's name in a list of its card's sites (site_disambiguated_name()): its site name (else its
      *         name), with siteDisambiguation() where it has one; empty for an unknown uid. */
     Q_INVOKABLE QString siteLabel(const QString& uid) const;

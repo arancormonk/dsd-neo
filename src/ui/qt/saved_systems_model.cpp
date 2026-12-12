@@ -1865,6 +1865,12 @@ SavedSystemsModel::siteDisambiguation(const QString& uid) const {
 }
 
 QString
+SavedSystemsModel::receiverLabel(const QString& uid) const {
+    const int row = rowForUid(uid);
+    return row >= 0 ? site_receiver_text(mapFromRow(m_rows.at(row))) : QString();
+}
+
+QString
 SavedSystemsModel::siteLabel(const QString& uid) const {
     const int row = rowForUid(uid);
     int index = -1;

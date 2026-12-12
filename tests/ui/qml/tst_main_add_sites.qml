@@ -61,10 +61,13 @@ Item {
             compare(target.leadUid, savedSystems.get(0).uid);
             compare(target.rrSid, 7);
             compare(target.groupKey, savedSystems.siteGroupKey(0));
+            compare(target.leadReceiver, savedSystems.receiverIdentity(0));
+            compare(target.leadReceiverLabel, "USB");
+            compare(target.leadName, "Site 10");
             compare(target.title, "County");
             compare(target.savedSiteIds, [70]);
             compare(target.reuseGroupPath, listPath);
-            compare(target.reuseName, "County — Site 10");
+            compare(target.reuseName, "Site 10");
             verify(savedSystems.add({name: "Manual", sourceType: "usb", freqMhz: "851.5", trunking: true}));
             compare(app.addSitesTarget(1), null, "a manual system has no target");
         }
@@ -187,18 +190,39 @@ Item {
             }
         }
 
+        // The lead moved to another dongle while the sites were chosen: the card stays one group (its system), but the
+        // new sites would copy another receiver than the one shown, so the save asks for review.
         function test_a_changed_card_is_reviewed_again() {
             app.openAddSites(0);
             var screen = findChild(app, "radioReferenceScreen");
             var before = screen.addTarget.groupKey;
-            // Moved to another dongle while the sites were chosen: the card is another group now.
+            var receiver = screen.addTarget.leadReceiver;
             verify(savedSystems.update(0, {rtlSerial: "00000042"}), "could not move the card");
-            verify(savedSystems.siteGroupKey(0) !== before, "the card did not change group");
+            compare(savedSystems.siteGroupKey(0), before, "a receiver edit moved the site out of its system");
+            verify(savedSystems.receiverIdentity(0) !== receiver, "the lead's receiver did not change");
             app.saveAddedSites({ok: true, rows: [newSite(71, "Site 11")], adoptedPaths: ["/library/c chan.csv"]});
             compare(savedSystems.count, 1);
             compare(screen.notice, "The system changed while you were choosing sites. Review them again.");
-            compare(screen.addTarget.groupKey, savedSystems.siteGroupKey(0), "the screen did not take the card as it is now");
+            compare(screen.addTarget.leadReceiver, savedSystems.receiverIdentity(0), "the screen did not take the card as it is now");
+            compare(screen.addTarget.leadReceiverLabel, "USB 00000042");
             compare(fake.discarded, ["/library/c chan.csv"]);
+        }
+
+        // The review names what the new sites copy: the lead site with its receiver, and the list's owner.
+        function test_the_preview_names_the_template() {
+            verify(savedSystems.add({name: "County — Site 11", sourceType: "rtltcp", host: "192.0.2.10", port: 1234,
+                                     freqMhz: "851.5", decodeFlag: "-ft", trunking: true, rrSid: 7, rrSiteId: 71,
+                                     siteName: "Site 11", groupCsvPath: listPath}));
+            app.openAddSites(1);
+            var screen = findChild(app, "radioReferenceScreen");
+            compare(screen.addTarget.leadUid, savedSystems.get(0).uid, "the template is the card's lead");
+            compare(screen.addTemplateText(), "Adds them to County. New sites use USB and the settings of Site 10.");
+            compare(screen.addTarget.reuseName, "Site 10");
+            // Two copies of the lead's site on two receivers: each named by its receiver.
+            verify(savedSystems.update(1, {rrSiteId: 70, siteName: "Site 10"}));
+            app.openAddSites(1);
+            compare(screen.addTemplateText(), "Adds them to County. New sites use USB and the settings of Site 10 · USB.");
+            compare(screen.addTarget.reuseName, "Site 10 · USB");
         }
     }
 }

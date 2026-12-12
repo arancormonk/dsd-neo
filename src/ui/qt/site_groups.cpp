@@ -238,10 +238,10 @@ site_row_name(const QVariantMap& row) {
     const QString site = row.value(QStringLiteral("siteName")).toString();
     return site.isEmpty() ? row.value(QStringLiteral("name")).toString() : site;
 }
+} // namespace
 
-/* receiver_label() of @p row, or for network audio and a file what its source line says of the source. */
 QString
-receiver_text_of(const QVariantMap& row) {
+site_receiver_text(const QVariantMap& row) {
     const QString source = row.value(QStringLiteral("sourceType")).toString();
     const QString host = row.value(QStringLiteral("host")).toString();
     const int port = stored_int_or(row.value(QStringLiteral("port")), 0);
@@ -258,7 +258,6 @@ receiver_text_of(const QVariantMap& row) {
                           row.value(QStringLiteral("airspy")).toMap().value(QStringLiteral("serial")).toString(),
                           row.value(QStringLiteral("rtlSerial")).toString());
 }
-} // namespace
 
 QString
 site_disambiguation(const QList<QVariantMap>& card, int index) {
@@ -283,7 +282,7 @@ site_disambiguation(const QList<QVariantMap>& card, int index) {
     if (!named) {
         return QString();
     }
-    const QString text = receiver_text_of(card.at(index));
+    const QString text = site_receiver_text(card.at(index));
     return copies > 1 || text.isEmpty() ? QStringLiteral("(%1)").arg(ordinal) : text;
 }
 

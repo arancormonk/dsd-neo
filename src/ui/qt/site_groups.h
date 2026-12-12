@@ -77,6 +77,11 @@ QString site_group_title(const QVariantMap& lead);
 QString receiver_label(const QString& source, const QString& host, int port, const QString& airspySerial,
                        const QString& rtlSerial);
 /*
+ * Saved row @p row's receiver_label(), or for network audio and a file what its source line says of the source
+ * ("TCP <host>:<port>", "UDP :<port>", the file's path); empty for any other source.
+ */
+QString site_receiver_text(const QVariantMap& row);
+/*
  * What names row @p index of @p card (the rows of one card, each a saved row's field map, in row order) apart from the
  * card's other rows of the same name (its siteName, else its name): empty when no other row has that name; else its
  * receiver_label(), or for network audio and a file the source ("TCP <host>:<port>", "UDP :<port>", the file's path),

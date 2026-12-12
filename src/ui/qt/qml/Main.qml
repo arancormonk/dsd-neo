@@ -2523,7 +2523,9 @@ Window {
      * read from its lead row (the first of its group), or null for a row in
      * no RadioReference site group or one whose lead does not trunk. The
      * talkgroup list new sites reuse is the first of the group's rows that has
-     * one in the library; with none, the import generates one.
+     * one in the library; with none, the import generates one. The new sites
+     * copy the lead's receiver (leadReceiver, its receiver identity), which
+     * the save checks again with the lead, the group, its sites and the list.
      */
     function addSitesTarget(row) {
         var siblings = row >= 0 ? savedSystems.siblingRows(row) : [];
@@ -2544,10 +2546,13 @@ Window {
             leadUid: lead.uid,
             rrSid: lead.rrSid,
             groupKey: savedSystems.siteGroupKey(siblings[0]),
+            leadReceiver: savedSystems.receiverIdentity(siblings[0]),
+            leadReceiverLabel: savedSystems.receiverLabel(lead.uid),
+            leadName: savedSystems.siteLabel(lead.uid),
             title: savedSystems.siteGroupTitle(siblings[0]),
             savedSiteIds: savedIds,
             reuseGroupPath: reuse ? reuse.groupCsvPath : "",
-            reuseName: reuse ? reuse.name : ""
+            reuseName: reuse ? savedSystems.siteLabel(reuse.uid) : ""
         };
     }
 
@@ -2592,12 +2597,14 @@ Window {
             row = leadRow;
         var current = row >= 0 ? mainRoot.addSitesTarget(row) : null;
         var added = null;
-        // The card as the sites were chosen against: its group, its saved sites (one removed meanwhile is offered
-        // again on review) and the talkgroup list the new sites use, still readable.
-        var unchanged = current !== null && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
+        // The card as the sites were chosen against: its lead and the receiver the new sites copy from it, its group,
+        // its saved sites (one removed meanwhile is offered again on review) and the talkgroup list the new sites use,
+        // still readable.
+        var unchanged = current !== null && current.leadUid === target.leadUid && current.leadReceiver === target.leadReceiver
+            && current.groupKey === target.groupKey && current.reuseGroupPath === target.reuseGroupPath
             && current.savedSiteIds.slice().sort().join(",") === target.savedSiteIds.slice().sort().join(",");
         if (unchanged)
-            added = savedSystems.addSitesLike(target.leadUid, target.groupKey, result.rows || []);
+            added = savedSystems.addSitesLike(target.leadUid, target.groupKey, target.leadReceiver, result.rows || []);
         if (added === null || added.ok !== true) {
             var cleaned = radioReference.discardImport(result.adoptedPaths || []);
             var message = added === null ? (current === null ? qsTr("That system is no longer saved, so no sites were added.") : qsTr("The system changed while you were choosing sites. Review them again.")) : added.message;
