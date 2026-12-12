@@ -186,6 +186,22 @@ parse(const QStringList& args, Decoder& decoder) {
            && exitCode == 0;
 }
 
+/* The structural check's verdict (dsd_cli_check_argv()) on @p line, split on spaces, the program name added. */
+dsd_cli_argv_status
+structural_status(const QString& line) {
+    QList<QByteArray> storage{QByteArray("dsd-neo")};
+    for (const QString& arg : line.split(QLatin1Char(' '))) {
+        storage.append(arg.toUtf8());
+    }
+    QList<char*> argv;
+    for (QByteArray& arg : storage) {
+        argv.append(arg.data());
+    }
+    argv.append(nullptr);
+    dsd_cli_argv_check chk;
+    return dsd_cli_check_argv(static_cast<int>(storage.size()), argv.data(), &chk);
+}
+
 /* What the parser made of a session's call recording. */
 void
 expectRecording(const char* what, const Decoder& decoder, const QString& folder, bool perCall, bool unknownOnly) {
@@ -774,6 +790,52 @@ test_live_decode_switch_squelch(dsd_qt::AppPrefs& prefs) {
         expect("no switch touches it", bridge.setDecodeMode(DSDCFG_MODE_ANALOG) && live.drain() == 1
                                            && bridge.setDecodeMode(DSDCFG_MODE_P25P1) && live.drain() == 1
                                            && squelchIs(opts, DSD_SQUELCH_MODE_LEVEL, 0, -60.0));
+    }
+}
+
+/* Issue #1037: a saved system that plays MBE files (-r in its extra options) gets the app's own options after them: the
+   saved modulation, a negative squelch level and a channel overrides file. Every one applies and the files are the
+   suffix the decoder plays, whatever getopt reads it: compaction puts the options ahead of the files. */
+void
+test_generated_playback(dsd_qt::AppPrefs& prefs) {
+    dsd_qt::SessionArgsBuilder builder(&prefs);
+    const QVariantMap system{{"name", "Playback"},
+                             {"sourceType", "usb"},
+                             {"freqMhz", "851.375"},
+                             {"decodeFlag", "-fs"},
+                             {"extraArgs", "-r a.mbe b.mbe"},
+                             {"dmrChanOverridesPath", "/tmp/chan.csv"},
+                             {"radioSettings", QVariantMap{{"modulation", 0}, {"squelch", "-60"}}}};
+    Host host;
+    const QVariantMap result = builder.start(system, &host, QStringLiteral("saved"));
+    expect("the playback start is built", result.value("started").toBool());
+    QList<QByteArray> storage{QByteArray("dsd-neo")};
+    for (const QString& arg : host.argv) {
+        storage.append(arg.toUtf8());
+    }
+    QList<char*> argv;
+    for (QByteArray& arg : storage) {
+        argv.append(arg.data());
+    }
+    argv.append(nullptr);
+    Decoder decoder;
+    int effective = 0;
+    int exitCode = 0;
+    const int rc = dsd_parse_args(static_cast<int>(storage.size()), argv.data(), decoder.opts.get(),
+                                  decoder.state.get(), &effective, &exitCode);
+    const dsd_opts* opts = decoder.opts.get();
+    expect("it parses", rc == DSD_PARSE_CONTINUE && exitCode == 0);
+    expect("and plays", opts->playfiles == 1);
+    expect("with the saved modulation", opts->mod_c4fm == 1 && opts->mod_qpsk == 0 && opts->mod_cli_lock == 1);
+    expect("the saved squelch level", squelchIs(opts, DSD_SQUELCH_MODE_LEVEL, 0, -60.0));
+    expect("the channel overrides",
+           QString::fromUtf8(opts->dmr_chan_overrides_file) == QStringLiteral("/tmp/chan.csv"));
+    const int first = decoder.state->optind;
+    expect("and exactly the two files, in order",
+           first + 2 == effective && first > 0 && QByteArray(argv[first]) == "a.mbe"
+               && QByteArray(argv[first + 1]) == "b.mbe" && argv[effective] == nullptr);
+    if (!(first + 2 == effective)) {
+        DSD_FPRINTF(stderr, "  argv: %s\n", qPrintable(host.argv.join(QLatin1Char(' '))));
     }
 }
 
@@ -1455,18 +1517,29 @@ applied(Applied what, const dsd_opts& opts, const QString& scratch) {
 
 /*
  * The call recording options the app owns are refused wherever the parser would honour them, and only there: the
- * parser takes its long options out of the whole command line first (a short option's value position included), and
- * getopt then reads what is left. Each case is parsed as the decoder parses it, to show what it honours, and then
- * judged by session_args_recording_extra_error(). %1 is a scratch folder (-7 makes it, -w writes there).
+ * parser takes its long options out of the whole command line first, and getopt then reads what is left. Each case is
+ * parsed as the decoder parses it, to show what it honours, and then judged by session_args_recording_extra_error().
+ * The parser refuses a command line whose structure it cannot read (issue #1037): a long option where a short option's
+ * value belongs, or a word that is no option or value; such a line applies nothing, whatever the app's judgment. %1
+ * is a scratch folder (-7 makes it, -w writes there).
  */
 void
-test_extras_judged_as_the_parser_reads_them(const QString& scratch) {
+test_extras_judged_as_the_parser_reads_them() {
     using dsd_qt::session_args_recording_extra_error;
     using dsd_qt::SessionArgsError;
 
+    /* A folder named relative to a scratch working folder: one word whatever the temporary path's spelling, as each
+       case is split on spaces. */
+    const QTemporaryDir cwd;
+    const QString was = QDir::currentPath();
+    expect("extras: a scratch working folder", cwd.isValid() && QDir::setCurrent(cwd.path()));
+    const QString scratch = QStringLiteral("extras");
+
+    enum Parse { Honoured, Ignored, Refused }; // the parser applies the option, reads past it, or refuses the line
+
     struct Case {
         const char* extras;
-        bool honoured; // the parser applies the recording option
+        Parse parse;
         SessionArgsError refusal;
         bool recordCalls;
         bool noStorage;
@@ -1474,48 +1547,52 @@ test_extras_judged_as_the_parser_reads_them(const QString& scratch) {
     };
 
     const Case cases[] = {
-        // A long option where a short option's value would be: the parser takes it out first and honours it.
-        {"-o --wav-journal %1/j.jsonl null", true, SessionArgsError::CallRecordingOption, false, false,
+        // A long option where a short option's value belongs: the parser refuses the line (-o needs a value, but an
+        // option follows it), so nothing after it pairs up anew. The app refuses what it would have honoured before.
+        {"-o --wav-journal %1/j.jsonl null", Refused, SessionArgsError::CallRecordingOption, false, false,
          Applied::Journal},
-        {"-o --rdio-api-delete-after-upload null", true, SessionArgsError::CallRecordingOption, false, false,
+        {"-o --rdio-api-delete-after-upload null", Refused, SessionArgsError::CallRecordingOption, false, false,
          Applied::DeleteAfterUpload},
-        // Once it is out, the short options after it pair up anew: -7, -w and -P are options again.
-        {"-o --strict-crc -o -7 %1", true, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
-        {"-o --strict-crc -o -w %1/out.wav", true, SessionArgsError::CallRecordingStaticWav, true, false,
+        {"-o --strict-crc -o -7 %1", Refused, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        {"-o --strict-crc -o -w %1/out.wav", Refused, SessionArgsError::CallRecordingStaticWav, true, false,
          Applied::StaticWav},
-        {"-o --strict-crc -o -P", true, SessionArgsError::CallRecordingNoStorage, false, true, Applied::PerCall},
-        // And the other way: what becomes a short option's value is no option.
-        {"-o --strict-crc -7 %1", false, SessionArgsError::None, false, false, Applied::Folder},
-        {"-o --strict-crc -w %1/out.wav", false, SessionArgsError::None, true, false, Applied::StaticWav},
-        {"-o --strict-crc -P", false, SessionArgsError::None, false, true, Applied::PerCall},
+        {"-o --strict-crc -o -P", Refused, SessionArgsError::CallRecordingNoStorage, false, true, Applied::PerCall},
+        {"-o --strict-crc -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
+        {"-o --strict-crc -w %1/out.wav", Refused, SessionArgsError::None, true, false, Applied::StaticWav},
+        {"-o --strict-crc -P", Refused, SessionArgsError::None, false, true, Applied::PerCall},
         // A "--" that is a value ends nothing: getopt reads on after it, as the long-option pass does.
-        {"-o -- -7 %1 -o null", true, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
-        {"--key-profile-ref -- -7 %1", true, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
-        // One that is no value ends the options: what follows is an operand.
-        {"-o null -- -7 %1", false, SessionArgsError::None, false, false, Applied::Folder},
-        {"-o -- -- -7 %1", false, SessionArgsError::None, false, false, Applied::Folder},
-        {"-- -w %1/out.wav", false, SessionArgsError::None, true, false, Applied::StaticWav},
+        {"-o -- -7 %1 -o null", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        {"--key-profile-ref -- -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false, Applied::Folder},
+        // One that is no value ends the options: what follows is an operand, which without -r is refused.
+        {"-o null -- -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
+        {"-o -- -- -7 %1", Refused, SessionArgsError::None, false, false, Applied::Folder},
+        {"-- -w %1/out.wav", Refused, SessionArgsError::None, true, false, Applied::StaticWav},
         // Issue #931: the per-frequency rdio-scanner system switches take no value. They pass through, the last one
         // given winning, and the option after either is still an option.
-        {"-o null --rdio-system-by-frequency", true, SessionArgsError::None, false, false, Applied::SystemByFrequency},
-        {"--rdio-system-by-frequency --no-rdio-system-by-frequency -o null", false, SessionArgsError::None, false,
+        {"-o null --rdio-system-by-frequency", Honoured, SessionArgsError::None, false, false,
+         Applied::SystemByFrequency},
+        {"--rdio-system-by-frequency --no-rdio-system-by-frequency -o null", Ignored, SessionArgsError::None, false,
          false, Applied::SystemByFrequency},
-        {"--rdio-system-by-frequency -7 %1", true, SessionArgsError::CallRecordingOption, false, false,
+        {"--rdio-system-by-frequency -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false,
          Applied::Folder},
-        {"--no-rdio-system-by-frequency -7 %1", true, SessionArgsError::CallRecordingOption, false, false,
+        {"--no-rdio-system-by-frequency -7 %1", Honoured, SessionArgsError::CallRecordingOption, false, false,
          Applied::Folder},
     };
     for (const Case& c : cases) {
         const QString extras = QString::fromLatin1(c.extras).arg(scratch);
         Decoder decoder;
         const bool parsed = parse(extras.split(QLatin1Char(' '), Qt::SkipEmptyParts), decoder);
-        expect(qPrintable(QStringLiteral("the parser %1: %2")
-                              .arg(c.honoured ? QStringLiteral("honours") : QStringLiteral("ignores"), extras)),
-               parsed && applied(c.what, *decoder.opts, scratch) == c.honoured);
-        expect(qPrintable(QStringLiteral("%1: %2").arg(
-                   c.honoured ? QStringLiteral("refused") : QStringLiteral("accepted"), extras)),
-               session_args_recording_extra_error(extras, c.recordCalls, c.noStorage) == c.refusal);
+        const bool honours = applied(c.what, *decoder.opts, scratch);
+        static const char* const k_verdicts[] = {"honours", "ignores", "refuses"}; // by Parse
+        const char* verdict = k_verdicts[c.parse];
+        expect(qPrintable(QStringLiteral("the parser %1: %2").arg(QLatin1String(verdict), extras)),
+               parsed == (c.parse != Refused) && honours == (c.parse == Honoured));
+        expect(
+            qPrintable(QStringLiteral("%1: %2").arg(
+                c.refusal != SessionArgsError::None ? QStringLiteral("refused") : QStringLiteral("accepted"), extras)),
+            session_args_recording_extra_error(extras, c.recordCalls, c.noStorage) == c.refusal);
     }
+    expect("extras: back in the working folder", QDir::setCurrent(was));
 }
 
 /*
@@ -1526,13 +1603,16 @@ test_extras_judged_as_the_parser_reads_them(const QString& scratch) {
  * at the value before the refused option is reached applies nothing; the refusal stands there too.
  */
 void
-test_refused_option_after_each_value_option(const QString& scratch) {
+test_refused_option_after_each_value_option() {
     using dsd_qt::session_args_recording_extra_error;
     using dsd_qt::SessionArgsError;
 
     const QTemporaryDir cwd;
     const QString was = QDir::currentPath();
     expect("matrix: a scratch working folder", cwd.isValid() && QDir::setCurrent(cwd.path()));
+    /* A folder named relative to that working folder: one word whatever the temporary path's spelling, as the lines
+       below are split on spaces. */
+    const QString scratch = QStringLiteral("matrix-extras");
     int letters = 0;
     int honoured = 0;
     for (const char* at = dsd_cli_short_options(); *at != '\0'; ++at) {
@@ -1546,26 +1626,33 @@ test_refused_option_after_each_value_option(const QString& scratch) {
         const QString afterValue = QStringLiteral("%1 -- -7 %2").arg(option, scratch);
         const QString afterEnd = QStringLiteral("%1 -- -- -7 %2").arg(option, scratch);
 
+        /* As the value, -7 is none, and the folder after it is a word that is no option: the structural check refuses
+           the line there (issue #1037), and nothing applies. */
         Decoder valueDecoder;
-        (void)parse(asValue.split(QLatin1Char(' ')), valueDecoder);
-        expect(qPrintable(QStringLiteral("matrix: the parser ignores: %1").arg(asValue)),
-               !applied(Applied::Folder, *valueDecoder.opts, scratch));
+        const bool valueParsed = parse(asValue.split(QLatin1Char(' ')), valueDecoder);
+        expect(qPrintable(QStringLiteral("matrix: refused as a stray word: %1").arg(asValue)),
+               structural_status(asValue) == DSD_CLI_ARGV_OPERAND && !valueParsed
+                   && !applied(Applied::Folder, *valueDecoder.opts, scratch));
         expect(qPrintable(QStringLiteral("matrix: accepted: %1").arg(asValue)),
                session_args_recording_extra_error(asValue, false) == SessionArgsError::None);
 
+        /* After a "--" that is the value, -7 is an option again: the structure is sound for every letter, and a parse
+           that gets past the value ("--" is a valid one for the free-text options) applies the folder. */
         Decoder afterDecoder;
         const bool parsed = parse(afterValue.split(QLatin1Char(' ')), afterDecoder);
         const bool honours = applied(Applied::Folder, *afterDecoder.opts, scratch);
         honoured += honours ? 1 : 0;
-        expect(qPrintable(QStringLiteral("matrix: the parser honours, or fails before it: %1").arg(afterValue)),
-               honours || !parsed);
+        expect(qPrintable(QStringLiteral("matrix: sound, and honoured where it parses: %1").arg(afterValue)),
+               structural_status(afterValue) == DSD_CLI_ARGV_OK && parsed == honours);
         expect(qPrintable(QStringLiteral("matrix: refused: %1").arg(afterValue)),
                session_args_recording_extra_error(afterValue, false) == SessionArgsError::CallRecordingOption);
 
         Decoder endDecoder;
-        (void)parse(afterEnd.split(QLatin1Char(' ')), endDecoder);
-        expect(qPrintable(QStringLiteral("matrix: the parser ignores: %1").arg(afterEnd)),
-               !applied(Applied::Folder, *endDecoder.opts, scratch));
+        const bool endParsed = parse(afterEnd.split(QLatin1Char(' ')), endDecoder);
+        expect(
+            qPrintable(QStringLiteral("matrix: refused, -7 and the folder are words after the end: %1").arg(afterEnd)),
+            structural_status(afterEnd) == DSD_CLI_ARGV_OPERAND && !endParsed
+                && !applied(Applied::Folder, *endDecoder.opts, scratch));
         expect(qPrintable(QStringLiteral("matrix: accepted: %1").arg(afterEnd)),
                session_args_recording_extra_error(afterEnd, false) == SessionArgsError::None);
     }
@@ -1589,15 +1676,20 @@ main(int argc, char** argv) {
     Sessions sessions;
     sessions.folder = dir.filePath(QStringLiteral("Call recordings/County (sys-1abc)"));
     expect("the session's folder", QDir().mkpath(sessions.folder));
+    /* Paths that go into the extra options, which the app splits on spaces, are named relative to the scratch folder,
+       so a temporary path with a space in it splits nothing. */
+    const QString was = QDir::currentPath();
+    expect("the scratch working folder", QDir::setCurrent(dir.path()));
     {
         dsd_qt::AppPrefs prefs;
         test_first_session_starting();
         test_saved_system(prefs, sessions);
         test_explore(prefs, sessions);
         test_app_receiver(prefs);
+        test_generated_playback(prefs);
         test_scan_list(prefs, sessions);
         test_scan_list_rows_inherit(prefs, sessions);
-        test_scan_list_switches_over_a_config(prefs, sessions, dir.filePath(QStringLiteral("config")));
+        test_scan_list_switches_over_a_config(prefs, sessions, QStringLiteral("config"));
         test_status_readings();
         test_live_commands(prefs, sessions);
         test_live_decode_switch_squelch(prefs);
@@ -1614,12 +1706,13 @@ main(int argc, char** argv) {
         test_live_record_on_half_sent(prefs, sessions);
 #endif
         test_live_without_storage(prefs);
-        test_live_beside_a_static_wav(prefs, sessions, dir.filePath(QStringLiteral("static.wav")));
+        test_live_beside_a_static_wav(prefs, sessions, QStringLiteral("static.wav"));
         test_status_follows_the_session(prefs);
         test_status_waits_for_the_run(prefs, sessions);
-        test_extras_judged_as_the_parser_reads_them(dir.filePath(QStringLiteral("extras")));
-        test_refused_option_after_each_value_option(dir.filePath(QStringLiteral("extras")));
+        test_extras_judged_as_the_parser_reads_them();
+        test_refused_option_after_each_value_option();
     }
+    expect("back in the working folder", QDir::setCurrent(was));
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
