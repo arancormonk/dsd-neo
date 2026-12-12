@@ -4084,15 +4084,18 @@ typedef enum {
     ZERO_888_DMR_PF0 = 0, /* a DMR call whose every LC fails its check, PF 0 */
     ZERO_888_DMR_PF1,     /* the same with PF 1 */
     ZERO_888_NXDN,        /* an NXDN call whose VCALL was lost, ended by sync loss */
+    ZERO_888_DMR_PRIVACY, /* a DMR call whose every LC fails its check, PF 0, its service options naming privacy */
 } zero_888_call;
 
-/* A DMR full LC as its bits arrive, its check failed: a group voice user with @p pf, FID 0, no service options (no
-   privacy shape), and made-up IDs that a failed check never publishes. */
+/* A DMR full LC as its bits arrive, its check failed: a group voice user, FID 0, with PF 1 for ZERO_888_DMR_PF1, the
+   service options' privacy bit for ZERO_888_DMR_PRIVACY (the weak evidence an unchecked LC gives) and none otherwise
+   (no privacy shape), and made-up IDs that a failed check never publishes. */
 static void
-zero_888_dmr_lc(rig* r, uint8_t type, int pf) {
+zero_888_dmr_lc(rig* r, uint8_t type, zero_888_call kind) {
     uint8_t lc[96];
     DSD_MEMSET(lc, 0, sizeof lc);
-    lc[0] = (uint8_t)(pf != 0);
+    lc[0] = (uint8_t)(kind == ZERO_888_DMR_PF1);
+    lc[17] = (uint8_t)(kind == ZERO_888_DMR_PRIVACY); /* service options 0x40 */
     for (int i = 0; i < 24; i++) {
         lc[24 + i] = (uint8_t)((0x00A1B2U >> (23 - i)) & 1U);
         lc[48 + i] = (uint8_t)((0x00C3D4U >> (23 - i)) & 1U);
@@ -4101,12 +4104,69 @@ zero_888_dmr_lc(rig* r, uint8_t type, int pf) {
     dmr_flco(r->opts, r->state, lc, 0U, &irrecoverable, type);
 }
 
-/* When a #888 run's radio list goes in, and how its recording closes. */
+/* When a #888 run's radio list goes in, and how its call and recording end. */
 typedef enum {
     ZERO_888_LIST_FIRST = 0, /* the list is loaded before the call; the call ends */
     ZERO_888_LIST_LATE,      /* the list is loaded after the call's voice, just before it ends */
     ZERO_888_WAV_STOP,       /* the list is loaded first; the user stops recording before the call ends */
+    ZERO_888_FADE,           /* the list is loaded first; the carrier goes and never comes back in the reacquisition
+                                window */
+    ZERO_888_FADE_LIST_LATE, /* the same, the list loaded while the faded call's row waits out the window */
+    ZERO_888_SHUTDOWN,       /* the list is loaded first; the decoder shuts down while the call is active */
+    ZERO_888_SCAN_STEP,      /* the list is loaded first; a 100 ms fragment that a scan step leaves */
 } zero_888_when;
+
+/* Voice frames of a #888 run's call: a scan step's fragment is five (100 ms). */
+static int
+zero_888_frames(zero_888_when when) {
+    return when == ZERO_888_SCAN_STEP ? 5 : ZERO_FRAMES;
+}
+
+/* Load radio list @p csv into a #888 run and prove it loaded: its control row blocks radio 42. */
+static int
+zero_888_load_list(rig* r, const char* csv) {
+    int rc = expect_int("888 radio list", dsd_test_install_radio_csv(r->state, csv), 0);
+    rc |= expect_int("888 radio list loaded", dsd_tg_policy_radio_blocked(r->state, 42U), 1);
+    return rc;
+}
+
+static void playback_end_run(rig* r);
+
+/* The end of a #888 run's call after its voice, as @p when says; a list (@p csv) a held row waits for goes in here. */
+static int
+zero_888_end(rig* r, zero_888_call kind, const char* csv, zero_888_when when) {
+    int rc = 0;
+    switch (when) {
+        case ZERO_888_WAV_STOP: submit(r, DSD_APP_CMD_WAV_STOP); break;
+        case ZERO_888_FADE:
+        case ZERO_888_FADE_LIST_LATE:
+            /* The carrier goes (the slot's call ends as sync loss) and nothing comes back before the window ends. */
+            noCarrier(r->opts, r->state);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            if (csv && when == ZERO_888_FADE_LIST_LATE) {
+                rc |= zero_888_load_list(r, csv);
+            }
+            clock_at(g_now_s + 2U);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            break;
+        case ZERO_888_SHUTDOWN: playback_end_run(r); break;
+        case ZERO_888_SCAN_STEP:
+            dsd_engine_carrier_boundary(r->opts, r->state, DSD_CARRIER_BOUNDARY_SCAN_STEP, 0);
+            dsd_event_sync_slot(r->opts, r->state, 0);
+            break;
+        default:
+            if (kind == ZERO_888_NXDN) {
+                end_call(r, DSD_CALL_END_SYNC_LOSS);
+                clock_at(g_now_s + 2U);
+                dsd_event_sync_slot(r->opts, r->state, 0);
+            } else {
+                zero_888_dmr_lc(r, 2U, kind); /* the terminator, and its repeat */
+                zero_888_dmr_lc(r, 2U, kind);
+            }
+            break;
+    }
+    return rc;
+}
 
 /* One #888 call with radio list @p csv (NULL: none), through the real protocol LC path where it has one, the real
    vocoder and record gate, its row rendered while active; DirWatch export with the frequency fallback. */
@@ -4118,9 +4178,9 @@ zero_888_run(zero_888_call kind, const char* csv, zero_888_when when, zero_run* 
     rdio_fallback_on(&r, DSD_RDIO_MODE_DIRWATCH);
     r.opts->audio_in_type = AUDIO_IN_RTL;
     r.opts->rtlsdr_center_freq = 452312500U;
-    if (csv && when != ZERO_888_LIST_LATE) {
-        rc |= expect_int("888 radio list", dsd_test_install_radio_csv(r.state, csv), 0);
-        rc |= expect_int("888 radio list loaded", dsd_tg_policy_radio_blocked(r.state, 42U), 1);
+    const int late = when == ZERO_888_LIST_LATE || when == ZERO_888_FADE_LIST_LATE;
+    if (csv && !late) {
+        rc |= zero_888_load_list(&r, csv);
     }
     submit(&r, DSD_APP_CMD_WAV_START);
     const int dmr = kind != ZERO_888_NXDN;
@@ -4128,15 +4188,15 @@ zero_888_run(zero_888_call kind, const char* csv, zero_888_when when, zero_run* 
     r.state->synctype = dmr ? DSD_SYNC_DMR_BS_VOICE_POS : DSD_SYNC_NXDN_POS;
     r.state->lastsynctype = r.state->synctype;
     r.state->currentslot = 0;
-    const int pf = kind == ZERO_888_DMR_PF1;
     if (dmr) {
-        zero_888_dmr_lc(&r, 1U, pf); /* the voice LC header */
+        zero_888_dmr_lc(&r, 1U, kind); /* the voice LC header */
     }
     char id[64] = {0};
-    for (int f = 0; f < ZERO_FRAMES; f++) {
+    const int frames = zero_888_frames(when);
+    for (int f = 0; f < frames; f++) {
         zero_vocoder_frame(&r, voice, f, out);
-        if (dmr && f % 6 == 5 && f + 1 < ZERO_FRAMES) {
-            zero_888_dmr_lc(&r, 3U, pf); /* each superframe's embedded LC */
+        if (dmr && f % 6 == 5 && f + 1 < frames) {
+            zero_888_dmr_lc(&r, 3U, kind); /* each superframe's embedded LC */
         }
         if (f == 0) {
             slot_id(&r, 0, id, sizeof id);
@@ -4144,22 +4204,34 @@ zero_888_run(zero_888_call kind, const char* csv, zero_888_when when, zero_run* 
     }
     dsd_event_sync_slot(r.opts, r.state, 0);
     if (csv && when == ZERO_888_LIST_LATE) {
-        rc |= expect_int("888 radio list", dsd_test_install_radio_csv(r.state, csv), 0);
-        rc |= expect_int("888 radio list loaded", dsd_tg_policy_radio_blocked(r.state, 42U), 1);
+        rc |= zero_888_load_list(&r, csv);
     }
-    if (when == ZERO_888_WAV_STOP) {
-        submit(&r, DSD_APP_CMD_WAV_STOP);
-    } else if (dmr) {
-        zero_888_dmr_lc(&r, 2U, pf); /* the terminator, and its repeat */
-        zero_888_dmr_lc(&r, 2U, pf);
-    } else {
-        end_call(&r, DSD_CALL_END_SYNC_LOSS);
-        clock_at(g_now_s + 2U);
-        dsd_event_sync_slot(r.opts, r.state, 0);
-    }
+    rc |= zero_888_end(&r, kind, csv, when);
     zero_read_export(&r, id, out);
     rdio_fallback_off(&r);
     rig_close(&r);
+    return rc;
+}
+
+/* The radio lists each #888 run is compared under, each with a control row (radio 42) proving it loaded. */
+static const char* const k_zero_888_lists[] = {
+    "id,name,mode\n0,Zero,B\n42,Control,B\n",
+    "id,name,mode\n*,All,B\n42,Control,B\n",
+    "id,name,mode\n0-100,Low,B\n42,Control,B\n",
+};
+
+/* Run #888 call @p kind ended as @p when under each list of k_zero_888_lists, each compared with @p base (the run with
+   no list). */
+static int
+zero_888_lists_change_nothing(const char* name, zero_888_call kind, zero_888_when when, const zero_run* base) {
+    int rc = 0;
+    for (size_t l = 0; l < sizeof k_zero_888_lists / sizeof k_zero_888_lists[0]; l++) {
+        zero_run run;
+        rc |= zero_888_run(kind, k_zero_888_lists[l], when, &run);
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "%s, list %zu", name, l);
+        rc |= zero_runs_equal(tag, base, &run);
+    }
     return rc;
 }
 
@@ -4170,11 +4242,6 @@ zero_888_run(zero_888_call kind, const char* csv, zero_888_when when, zero_run* 
    plays, records, keeps its history row and is exported exactly as with no list. */
 static int
 test_888_calls_unchanged_by_zero_rows(void) {
-    static const char* const lists[] = {
-        "id,name,mode\n0,Zero,B\n42,Control,B\n",
-        "id,name,mode\n*,All,B\n42,Control,B\n",
-        "id,name,mode\n0-100,Low,B\n42,Control,B\n",
-    };
     static const char* const names[] = {"DMR, every LC failed, PF 0", "DMR, every LC failed, PF 1", "NXDN, VCALL lost"};
     int rc = expect_int("voice frames", zero_frames_build(), 0);
     static const char* const whens[] = {"list first", "list late", "WAV stop"};
@@ -4199,13 +4266,80 @@ test_888_calls_unchanged_by_zero_rows(void) {
                 DSD_SNPRINTF(tag, sizeof tag, "%s, %s, no list: no source in the export", names[k], whens[w]);
                 rc |= expect_true(tag, base.src_list[0] == '\0' || strcmp(base.src_list, "[]") == 0);
             }
-            for (size_t l = 0; l < sizeof lists / sizeof lists[0]; l++) {
-                zero_run run;
-                rc |= zero_888_run((zero_888_call)k, lists[l], (zero_888_when)w, &run);
-                DSD_SNPRINTF(tag, sizeof tag, "%s, %s, list %zu", names[k], whens[w], l);
-                rc |= zero_runs_equal(tag, &base, &run);
-            }
+            DSD_SNPRINTF(tag, sizeof tag, "%s, %s", names[k], whens[w]);
+            rc |= zero_888_lists_change_nothing(tag, (zero_888_call)k, (zero_888_when)w, &base);
         }
+    }
+    return rc;
+}
+
+/* A #888 control: a call and an end the decoder keeps, mutes or drops in its own way, and what the no-list run must
+   show for it to be that control. */
+typedef struct {
+    const char* name;
+    zero_888_call kind;
+    zero_888_when when;
+    int played;            /* frames the no-list run plays */
+    int published;         /* whether its recording is published, holding the call's audio */
+    int row;               /* whether it keeps a history row */
+    const char* talkgroup; /* its sidecar's talkgroup, "" for no sidecar */
+} zero_888_control;
+
+/* Issue #1036 against #888, the controls: the same calls where the decoder already mutes, drops or stops them, each run
+   with no list and with each list of k_zero_888_lists, the two runs equal. The no-list run must show the control's shape
+   first:
+   - a DMR call whose every LC fails its check with the privacy bit in its service options, muted by that weak evidence
+     (nothing played or recorded), ended by its terminator (its row kept; the list loaded first or late), by a WAV stop
+     or by a shutdown;
+   - a DMR call whose every LC fails its check ended by sync loss, its row dropped when the reacquisition window runs
+     out (the list loaded first or while the row waits): the recording is published with no row and no sidecar;
+   - the decoder shut down while the call is active (the engine's order: no carrier, the rows committed, the slot files
+     closed): the DMR calls drop their rows, the NXDN call keeps its row and its export;
+   - an orphan: a 100 ms NXDN or DMR fragment a scan step leaves, its identity-less row dropped, published with no row
+     and no sidecar, as the NXDN 0/0 fragments of a scanned capture are. */
+static int
+test_888_controls_unchanged_by_zero_rows(void) {
+    static const zero_888_control controls[] = {
+        {"DMR privacy, terminator", ZERO_888_DMR_PRIVACY, ZERO_888_LIST_FIRST, 0, 0, 1, ""},
+        {"DMR privacy, list late", ZERO_888_DMR_PRIVACY, ZERO_888_LIST_LATE, 0, 0, 1, ""},
+        {"DMR privacy, WAV stop", ZERO_888_DMR_PRIVACY, ZERO_888_WAV_STOP, 0, 0, 0, ""},
+        {"DMR privacy, shutdown", ZERO_888_DMR_PRIVACY, ZERO_888_SHUTDOWN, 0, 0, 0, ""},
+        {"DMR PF 0, fade", ZERO_888_DMR_PF0, ZERO_888_FADE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, fade", ZERO_888_DMR_PF1, ZERO_888_FADE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 0, fade, list late", ZERO_888_DMR_PF0, ZERO_888_FADE_LIST_LATE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, fade, list late", ZERO_888_DMR_PF1, ZERO_888_FADE_LIST_LATE, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 0, shutdown", ZERO_888_DMR_PF0, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 0, ""},
+        {"DMR PF 1, shutdown", ZERO_888_DMR_PF1, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 0, ""},
+        {"NXDN, VCALL lost, shutdown", ZERO_888_NXDN, ZERO_888_SHUTDOWN, ZERO_FRAMES, 1, 1, "452312"},
+        {"NXDN, VCALL lost, scan step fragment", ZERO_888_NXDN, ZERO_888_SCAN_STEP, 5, 1, 0, ""},
+        {"DMR PF 0, scan step fragment", ZERO_888_DMR_PF0, ZERO_888_SCAN_STEP, 5, 1, 0, ""},
+    };
+    int rc = expect_int("voice frames", zero_frames_build(), 0);
+    for (size_t i = 0; i < sizeof controls / sizeof controls[0]; i++) {
+        const zero_888_control* c = &controls[i];
+        zero_run base;
+        rc |= zero_888_run(c->kind, NULL, c->when, &base);
+        char tag[200];
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: frames played", c->name);
+        rc |= expect_int(tag, base.played, c->played);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: published", c->name);
+        rc |= expect_int(tag, base.published, c->published);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the recording holds the call", c->name);
+        rc |= expect_true(tag, c->published ? base.wav_frames >= (long long)zero_888_frames(c->when) * 160
+                                            : base.wav_frames == 0);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: history row", c->name);
+        rc |= expect_int(tag, base.row_found, c->row);
+        if (c->row) {
+            DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the row has no IDs", c->name);
+            rc |= expect_true(tag, base.row_source == 0U && base.row_target == 0U);
+            DSD_SNPRINTF(tag, sizeof tag, "%s, no list: the row's source unmarked and unlabelled", c->name);
+            rc |= expect_true(tag, base.row_zero_checked == 0 && base.row_s_name[0] == '\0');
+        }
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: sidecar talkgroup", c->name);
+        rc |= expect_str(tag, base.talkgroup, c->talkgroup);
+        DSD_SNPRINTF(tag, sizeof tag, "%s, no list: no source in the export", c->name);
+        rc |= expect_true(tag, base.src_list[0] == '\0' || strcmp(base.src_list, "[]") == 0);
+        rc |= zero_888_lists_change_nothing(c->name, c->kind, c->when, &base);
     }
     return rc;
 }
@@ -6824,6 +6958,7 @@ main(void) {
     rc |= test_checked_zero_source_mid_call_recording();
     rc |= test_checked_zero_source_replaced_by_a_radio();
     rc |= test_888_calls_unchanged_by_zero_rows();
+    rc |= test_888_controls_unchanged_by_zero_rows();
     rc |= test_edacs_grant_closes_unowned_audio_first();
     rc |= test_edacs_grant_leaves_owned_audio_to_its_row();
     rc |= test_edacs_same_lid_group_after_all_call();
