@@ -1550,20 +1550,23 @@ Item {
                         + "refuses: Unrecognized option (argument 1).");
                 var held = findChild(menu, "actionMenuAction0");
                 verify(held.enabled, "the list can start");
-                // The app's arguments change while the menu is open: the pick checks again and stops nothing.
+                // The app's arguments change while the menu is open, and the tuning moves off the channel: the
+                // pick checks again, stops nothing, and the menu it came from comes back with the row refused.
                 prefs.extraArgs = "-J --print-config -F";
+                testContext.setMetrics({centerFreqHz: 853500000, channelBandwidthHz: 12500});
                 held.activate();
                 compare(decoderHost.stopCalls(), stops, "the pick stops nothing");
                 verify(!app.pendingRestart);
                 tryVerify(function () { return menu.visible; }, 5000, "the menu again, refreshed");
+                compare(menu.actions.length, 2, "the rows it was picked from");
                 var refused = findChild(menu, "actionMenuAction0");
                 verify(!refused.enabled);
-                verify(refused.Accessible.name.indexOf("The Extra decoder arguments in Settings were refused: -J "
-                                                       + "needs a value, but an option follows it") > 0,
-                       refused.Accessible.name);
+                compare(refused.Accessible.name, "Listen to Hospital / ER desk with its settings. “Hospital”: The Extra "
+                        + "decoder arguments in Settings were refused: -J needs a value, but an option follows it.");
                 compare(decoderHost.sessionState, 2, "the Explore session runs on");
                 // Mended, the same pick starts the list held on its row.
                 prefs.extraArgs = "";
+                testContext.setMetrics({centerFreqHz: 852012500, channelBandwidthHz: 12500});
                 menu.visible = false;
                 button.activate();
                 tryVerify(function () { return menu.visible; });

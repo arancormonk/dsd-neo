@@ -133,20 +133,55 @@ typed_text(const QString& text) {
     return out;
 }
 
-/* Issue #1044 (B7): one typed field (the source's or the app's extra options, a decode flag) as the argv carries it:
-   trimmed at its own ends, then split on ASCII whitespace, as the decoder's arguments have always been split. The field
-   gates and the argv read these same tokens, so a gate never passes a field the argv then reads otherwise (a trailing
-   no-break space after "--"). */
+/* The ASCII whitespace the argv's typed fields have always been split on (no Unicode properties: a no-break space is
+   part of a word). */
+const QRegularExpression&
+ascii_whitespace() {
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    return whitespace;
+}
+
+/* Issue #1044 (B7): a decode flag, or an extra-options field read alone, as the argv carries it: trimmed, then split on
+   ASCII whitespace. The field gates and the argv read these same tokens. */
 QStringList
 typed_tokens(const QString& text) {
-    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
-    return typed_text(text).trimmed().split(whitespace, Qt::SkipEmptyParts);
+    return typed_text(text).trimmed().split(ascii_whitespace(), Qt::SkipEmptyParts);
 }
 
 /* typed_tokens() joined by one space: the field as every gate reads it. */
 QString
 typed_field(const QString& text) {
     return typed_tokens(text).join(QLatin1Char(' '));
+}
+
+/* Issue #1044 (B7): the app's extra options as a scan's argv carries them, split on ASCII whitespace and not trimmed, as
+   the scan argv always has. */
+QStringList
+scan_extra_tokens(const QString& text) {
+    return typed_text(text).split(ascii_whitespace(), Qt::SkipEmptyParts);
+}
+
+/* Issue #1044 (B7): the source's (@p systemText) and the app's (@p appText) extra options as a start's argv carries
+   them, as it always has: the two joined by one space, the whole trimmed, then split on ASCII whitespace. Each token
+   is the field's it starts in, so a field's own tokens are exactly what the argv gets of it. */
+void
+joined_extra_tokens(const QString& systemText, const QString& appText, QStringList* system, QStringList* app) {
+    const QString systemPart = typed_text(systemText);
+    const QString joined = systemPart + QLatin1Char(' ') + typed_text(appText);
+    qsizetype begin = 0;
+    qsizetype end = joined.size();
+    while (begin < end && joined.at(begin).isSpace()) {
+        ++begin;
+    }
+    while (end > begin && joined.at(end - 1).isSpace()) {
+        --end;
+    }
+    static const QRegularExpression word(QStringLiteral("\\S+"));
+    QRegularExpressionMatchIterator words = word.globalMatch(joined.left(end), begin);
+    while (words.hasNext()) {
+        const QRegularExpressionMatch match = words.next();
+        (match.capturedStart() < systemPart.size() ? system : app)->append(match.captured());
+    }
 }
 
 /* Issue #1044 (B10): a stored file path as the value of the option the app passes it with. One that starts with '-'
@@ -157,15 +192,33 @@ stored_path_arg(const QString& path) {
     return path.startsWith(QLatin1Char('-')) ? QStringLiteral("./") + path : path;
 }
 
+/* The decryption profile's vendor options: the Vertex keystream CSV passed as a stored path (B10); a key's value as it
+   is. */
+void
+append_vendor_args(QStringList& args, const QStringList& vendor) {
+    for (qsizetype i = 0; i < vendor.size(); ++i) {
+        const bool path = i > 0 && vendor.at(i - 1) == QLatin1String("--dmr-vertex-ks-csv");
+        args << (path ? stored_path_arg(vendor.at(i)) : vendor.at(i));
+    }
+}
+
 enum class TypedRunKind { System, App, Decode };
 
 /* Records in @p runs (may be null) that the field @p kind's @p count tokens start at list index @p at. */
 void note_typed_run(TypedRuns* runs, TypedRunKind kind, qsizetype at, qsizetype count);
 /* TypedRuns::shift() on @p runs, which may be null. */
 void shift_typed_runs(TypedRuns* runs, qsizetype at, qsizetype count);
-/* Issue #1044: a map's and the prefs' extra options as the argv carries them (typed_field()); defined with the build. */
-QVariantMap typed_system(const QVariantMap& system);
-SessionArgPrefs typed_prefs(const SessionArgPrefs& prefs);
+
+/* Issue #1044: a start's typed fields (the source's and the app's extra options, the decode flag) as its argv carries
+   them, so every gate reads the tokens the argv gets; defined with the build. */
+struct TypedInputs {
+    QVariantMap system;
+    SessionArgPrefs prefs;
+};
+
+TypedInputs typed_inputs(const QVariantMap& system, const SessionArgPrefs& prefs);
+/* @p prefs with the app's extra options as a scan's argv carries them (scan_extra_tokens()). */
+SessionArgPrefs typed_scan_prefs(const SessionArgPrefs& prefs);
 /* The build's structural check (argv_structure_error()) on @p args; defined with the build. */
 QStringList structure_checked(QStringList args, const QVariantMap& system, const TypedRuns& runs,
                               const SessionArgPrefs& prefs, SessionArgsError* error, SessionArgsFault* fault);
@@ -566,8 +619,9 @@ append_flag_args(QStringList& args, const QVariantMap& system, const SessionArgP
     }
     args << QStringLiteral("-t") << QString::number(hangtime, 'f', 1);
     // Issue #1044 (B7): each field's tokens as its gates read them (typed_tokens()), the source's then the app's.
-    const QStringList systemExtra = typed_tokens(system.value(QStringLiteral("extraArgs")).toString());
-    const QStringList appExtra = typed_tokens(prefs.extraArgs);
+    QStringList systemExtra;
+    QStringList appExtra;
+    joined_extra_tokens(system.value(QStringLiteral("extraArgs")).toString(), prefs.extraArgs, &systemExtra, &appExtra);
     if (prefs.relaxedCrc && !extra_sets_crc((systemExtra + appExtra).join(QLatin1Char(' ')))) {
         args << QStringLiteral("-F");
     }
@@ -809,7 +863,7 @@ static void
 appendScanOptions(QStringList& args, const QVariantMap& list, const QStringList& csvPaths, const SessionArgPrefs& prefs,
                   TypedRuns* runs) {
     for (const auto& csvPath : csvPaths) {
-        args << QStringLiteral("--trunk-scan") << csvPath;
+        args << QStringLiteral("--trunk-scan") << stored_path_arg(csvPath);
     }
     for (const auto& field : {"groupCsvPath", "srcCsvPath"}) {
         if (!list.value(field).toString().isEmpty()) {
@@ -840,7 +894,7 @@ appendScanOptions(QStringList& args, const QVariantMap& list, const QStringList&
     if (prefs.relaxedCrc && !extra_sets_crc(prefs.extraArgs)) {
         args << QStringLiteral("-F");
     }
-    const QStringList extra = typed_tokens(prefs.extraArgs);
+    const QStringList extra = scan_extra_tokens(prefs.extraArgs);
     note_typed_run(runs, TypedRunKind::App, args.size(), extra.size());
     args << extra;
 }
@@ -853,7 +907,7 @@ session_args_scan_build(const QVariantMap& list, const QString& firstFreqMhz, co
 
 QString
 session_args_scan_extras_error(const SessionArgPrefs& prefs) {
-    const SessionArgPrefs typed = typed_prefs(prefs);
+    const SessionArgPrefs typed = typed_scan_prefs(prefs);
     if (!session_args_scan_extra_safe(typed.extraArgs)) {
         return session_args_error_text(SessionArgsError::UnsafeOption);
     }
@@ -893,7 +947,7 @@ session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqM
     if (error) {
         error->clear();
     }
-    const SessionArgPrefs typed = typed_prefs(prefs);
+    const SessionArgPrefs typed = typed_scan_prefs(prefs);
     // Issue #924: the list's tuner is the app receiver while one is set; a resolved list stays as it is.
     const QVariantMap resolved = session_args_apply_app_receiver(list, typed.appReceiver);
     QString refusal = session_args_error_text(session_args_scan_preflight_error(resolved, typed));
@@ -1830,7 +1884,7 @@ app_receiver_refusal(const QVariantMap& system, const SessionArgPrefs& prefs) {
 
 SessionArgsError
 session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs) {
-    const SessionArgPrefs typed = typed_prefs(prefs); // issue #1044 (B7): as the argv carries them
+    const SessionArgPrefs typed = typed_scan_prefs(prefs); // issue #1044 (B7): as the argv carries them
     QVariantMap system = session_args_apply_app_receiver(list, typed.appReceiver);
     // A list's tuner has no decode flag or extra options of its own: only the app's reach its argv.
     system.remove(QStringLiteral("decodeFlag"));
@@ -2321,7 +2375,7 @@ build_session_args(const QVariantMap& input, const SessionArgPrefs& prefs, Sessi
     append_csv_args(args, system);
     append_profile_args(args, system);
     append_key_args(args, keyIndex, keyType, keyValue, force);
-    args << system.value("decryptionVendorArgs").toStringList();
+    append_vendor_args(args, system.value("decryptionVendorArgs").toStringList());
     if (!system.value("decryptionProfileRef").toString().isEmpty()) {
         args << "--key-profile-ref" << system.value("decryptionProfileRef").toString();
     }
@@ -2336,24 +2390,35 @@ build_session_args(const QVariantMap& input, const SessionArgPrefs& prefs, Sessi
     return args;
 }
 
-/* Issue #1044 (B7): @p system with its extra options as the argv carries them (typed_field()), so every gate reads the
-   tokens the argv gets. Its decode flag is left as saved (its radio settings compare against it); the argv and the
-   decode gate tokenize it the same way. */
-QVariantMap
-typed_system(const QVariantMap& system) {
-    QVariantMap typed = system;
-    const auto extra = system.constFind(QStringLiteral("extraArgs"));
-    if (extra != system.constEnd()) {
-        typed.insert(QStringLiteral("extraArgs"), typed_field(extra->toString()));
+TypedInputs
+typed_inputs(const QVariantMap& system, const SessionArgPrefs& prefs) {
+    TypedInputs typed{system, prefs};
+    QStringList systemTokens;
+    QStringList appTokens;
+    joined_extra_tokens(system.value(QStringLiteral("extraArgs")).toString(), prefs.extraArgs, &systemTokens,
+                        &appTokens);
+    if (system.contains(QStringLiteral("extraArgs"))) {
+        typed.system.insert(QStringLiteral("extraArgs"), systemTokens.join(QLatin1Char(' ')));
+    }
+    typed.prefs.extraArgs = appTokens.join(QLatin1Char(' '));
+    // The decode flag as the argv carries it, for every gate (a lone surrogate must not hide a token from them); its
+    // radio settings' copy, which must name the same flag, is read the same way.
+    if (system.contains(QStringLiteral("decodeFlag"))) {
+        typed.system.insert(QStringLiteral("decodeFlag"),
+                            typed_field(system.value(QStringLiteral("decodeFlag")).toString()));
+    }
+    QVariantMap radio = system.value(QStringLiteral("radioSettings")).toMap();
+    if (radio.contains(QStringLiteral("decodeFlag"))) {
+        radio.insert(QStringLiteral("decodeFlag"), typed_field(radio.value(QStringLiteral("decodeFlag")).toString()));
+        typed.system.insert(QStringLiteral("radioSettings"), radio);
     }
     return typed;
 }
 
-/* @p prefs with the app's extra options as the argv carries them (typed_field()). */
 SessionArgPrefs
-typed_prefs(const SessionArgPrefs& prefs) {
+typed_scan_prefs(const SessionArgPrefs& prefs) {
     SessionArgPrefs typed = prefs;
-    typed.extraArgs = typed_field(prefs.extraArgs);
+    typed.extraArgs = scan_extra_tokens(prefs.extraArgs).join(QLatin1Char(' '));
     return typed;
 }
 
@@ -2377,6 +2442,11 @@ structure_checked(QStringList args, const QVariantMap& system, const TypedRuns& 
 
 } // namespace
 
+QString
+session_args_scan_extras(const QString& extraArgs) {
+    return scan_extra_tokens(extraArgs).join(QLatin1Char(' '));
+}
+
 bool
 session_args_argv_sound(const QStringList& args) {
     return argv_structure_error(args, QVariantMap(), TypedRuns(), nullptr) == SessionArgsError::None;
@@ -2385,17 +2455,17 @@ session_args_argv_sound(const QStringList& args) {
 QStringList
 session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, SessionArgsError* error, QString* message,
                    SessionArgsFault* fault) {
-    const QVariantMap input = typed_system(system);
-    const SessionArgPrefs typed = typed_prefs(prefs);
+    const TypedInputs typed = typed_inputs(system, prefs);
     TypedRuns runs;
-    return structure_checked(build_session_args(input, typed, error, message, nullptr, &runs), input, runs, typed,
-                             error, fault);
+    return structure_checked(build_session_args(typed.system, typed.prefs, error, message, nullptr, &runs),
+                             typed.system, runs, typed.prefs, error, fault);
 }
 
 SessionArgsError
 session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs, QString* message) {
-    const SessionArgPrefs typed = typed_prefs(prefs);
-    const QVariantMap system = session_args_apply_app_receiver(typed_system(map), typed.appReceiver);
+    const TypedInputs inputs = typed_inputs(map, prefs);
+    const SessionArgPrefs& typed = inputs.prefs;
+    const QVariantMap system = session_args_apply_app_receiver(inputs.system, typed.appReceiver);
     const SessionArgsError receiverError = app_receiver_refusal(system, typed);
     if (receiverError != SessionArgsError::None) {
         return receiverError;
@@ -2514,8 +2584,9 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
 QVariantMap
 session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
     // Issue #1044 (B7): the fields as the argv carries them.
-    const QVariantMap typedSystem = typed_system(system);
-    const SessionArgPrefs typed = typed_prefs(prefs);
+    const TypedInputs inputs = typed_inputs(system, prefs);
+    const QVariantMap& typedSystem = inputs.system;
+    const SessionArgPrefs& typed = inputs.prefs;
 
     const struct {
         const char* field = nullptr;
@@ -2628,7 +2699,7 @@ session_args_error_owner(SessionArgsError error, const QVariantMap& system, cons
     }
     /* An extra-option refusal the app's own extra options make, whatever the system's say, read as the argv carries
        them (issue #1044, B7). */
-    const SessionArgPrefs typed = typed_prefs(prefs);
+    const SessionArgPrefs typed = typed_inputs(system, prefs).prefs;
     const SessionArgsError appOnly = session_args_extra_error(QVariantMap(), typed.extraArgs, typed);
     return appOnly == error ? QStringLiteral("appExtras") : QStringLiteral("item");
 }
@@ -2670,9 +2741,10 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
     if (error == SessionArgsError::FixedStreamInput) {
         /* The input the refusal names (issue #947), in build_refusal()'s order: the extra options', else the file
            path's. */
-        const QString tokens = typed_field(system.value(QStringLiteral("extraArgs")).toString()) + QLatin1Char(' ')
-                               + typed_field(prefs.extraArgs) + QLatin1Char(' ')
-                               + system.value(QStringLiteral("decodeFlag")).toString();
+        const TypedInputs typed = typed_inputs(system, prefs);
+        const QString tokens = typed.system.value(QStringLiteral("extraArgs")).toString() + QLatin1Char(' ')
+                               + typed.prefs.extraArgs + QLatin1Char(' ')
+                               + typed.system.value(QStringLiteral("decodeFlag")).toString();
         const dsd_fixed_stream_kind extra = extra_fixed_stream_kind(tokens);
         if (extra != DSD_FIXED_STREAM_NONE) {
             message = fixed_stream_extra_text(extra);
@@ -2693,13 +2765,33 @@ SessionArgsBuilder::verdict(SessionArgsError error, const QVariantMap& system, c
 QVariantMap
 SessionArgsBuilder::build(const QVariantMap& system, const QString& kind) const {
     SessionArgsError error = SessionArgsError::None;
-    SessionArgPrefs prefs = session_args_prefs(m_prefs);
-    QVariantMap input = resolved(system, prefs);
-    addStartPaths(&input, &prefs, kind);
     QString profileError;
     SessionArgsFault fault;
-    (void)buildArgs(input, prefs, &error, &profileError, &fault);
+    QVariantMap input;
+    SessionArgPrefs prefs;
+    (void)startCandidate(system, kind, &error, &profileError, &fault, &input, &prefs);
     return verdict(error, input, prefs, profileError, &fault);
+}
+
+QStringList
+SessionArgsBuilder::startCandidate(const QVariantMap& system, const QString& kind, SessionArgsError* error,
+                                   QString* profileError, SessionArgsFault* fault, QVariantMap* input,
+                                   SessionArgPrefs* prefs) const {
+    SessionArgPrefs used = session_args_prefs(m_prefs);
+    QVariantMap resolvedInput = resolved(system, used);
+    addStartPaths(&resolvedInput, &used, kind);
+    SessionArgsError refused = SessionArgsError::None;
+    QStringList args = buildArgs(resolvedInput, used, &refused, profileError, fault);
+    if (error != nullptr) {
+        *error = refused;
+    }
+    if (input != nullptr) {
+        *input = std::move(resolvedInput);
+    }
+    if (prefs != nullptr) {
+        *prefs = std::move(used);
+    }
+    return args;
 }
 
 QString

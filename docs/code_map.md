@@ -22749,8 +22749,9 @@ Qt Quick frontend (`src/ui/qt`):
   `session_args_extra_incomplete()`, walked as the decoder walks its argv): one that ends on an option still waiting
   for its value (`--profile`, `-C`) or holds a bare `--` that is no long option's value refuses the start with
   `SessionArgsError::ExtraIncomplete`, so no such field takes `--dmr-chan-overrides` as a value or ends the options
-  before it. The decode flag's tokens are not checked that way; they come first, and the options the app always
-  appends after them (`-T` or `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
+  before it. The decode flag's tokens get the same check since issue #1044 (as part of the start's structural check,
+  "Qt start check" below); they come first, and the options the app always appends after them (`-T` or
+  `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
   written, or whose path does not fit
   the CLI's 1023 bytes, never stops the start: it starts without the option, logs a warning and posts a
   `json_store_post_notice()` for `dmr_channels/<uid>.csv`, which `StoreNotices` lists as `unwritten` (store
@@ -28590,11 +28591,16 @@ and, as `shortText`, the one without its instruction for the site chooser, Signa
 category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
 reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
 
-Each typed field is tokenized once (`typed_tokens()`: lone surrogates replaced, trimmed at the field's own ends, split
-on ASCII whitespace), and the field gates (`typed_system()`, `typed_prefs()` at the entries) read the tokens the argv
-carries (B7, B9). The decode options get the extra options' completeness gate (B8): a `--` or a value option left at
-their end would change how the app's own options after them read. A stored relative path that starts with `-` is
-passed as `./path` (`stored_path_arg()`, B10), so no stored value reads as an option. With those, a typed field can no
+The argv's own split of each typed field is kept as it always was, and the gates read exactly its tokens (B7, B9): a
+start's two extra-options fields are joined by a space, the whole trimmed and split on ASCII whitespace, each token
+the field's it starts in (`joined_extra_tokens()`); a scan splits the app's without trimming (`scan_extra_tokens()`,
+`session_args_scan_extras()`); the decode flag is trimmed and split (`typed_tokens()`); a lone surrogate is U+FFFD
+first. `typed_inputs()` and `typed_scan_prefs()` rewrite the fields to those tokens at every entry point, the decode
+flag and its radio settings' copy included, so no gate and the argv ever read a field differently. The decode options
+get the extra options' completeness gate (B8): a `--` or a value option left at their end would change how the app's
+own options after them read. A stored relative path that starts with `-` (a CSV, a scan's target file, the file
+source, the Vertex keystream file) is passed as `./path` (`stored_path_arg()`, B10), so no stored value reads as an
+option. With those, a typed field can no
 longer end the options or take what follows it; a refusal outside any field is the item's. Limits: an optional value
 (`--config` then a file in the next field) and `-r` playback can still span fields, judged on the whole argv, and when
 more than one field is wrong the one the decoder reads first is named.
@@ -28602,7 +28608,10 @@ more than one field is wrong the one the decoder reads first is named.
 `SessionArgsBuilder::build(map, kind)` is the in-memory check: for kind "saved" it adds the saved system's DMR channels
 file by name and, where the start records, a stand-in recording folder (`addStartPaths()`); it writes nothing. Main
 runs it in `startRefusal()` after the preflight, so nothing the build refuses asks for USB access or opens a device;
-`preflightBundle()` checks a scan's lists and its hold. Before a running session stops, the start is checked:
+`preflightBundle()` runs every list's own checks and the joins first, then the decoder's check of the whole session's
+argv in memory (every list, the recording folder, the receiver's options, the hold; `sessionStructureRefusal()`), so
+the first refusal named is the one the start would give; the scan editor asks `startStructureRefusal()` for its
+next-start note. Before a running session stops, the start is checked:
 `savedSwitchRefusal()` (site chooser, Signal search), Explore here (`leaveSearchFor()`), Listen with its settings
 (`checkedListenActions()`, at the request and at the pick, B1) and GPS roaming (`SiteRoaming::setStartCheck()`, wired
 to `SessionArgsBuilder::startRefusalText()`; `attemptStop()` ends a refused destination's switch as a refusal and drops

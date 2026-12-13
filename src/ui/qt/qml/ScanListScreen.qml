@@ -552,11 +552,13 @@ Rectangle {
             showValidation(result.error);
             return false;
         }
-        // Its next start is checked apart, as it will run (issue #1044): on the
-        // app receiver while one is set, and with the decoder's own check of
-        // the arguments, which Save leaves to the start.
-        var next = scanListStarter.validate(candidate);
-        var notes = next.ok ? next.warnings : [next.error];
+        // Its next start, as it will run: on the app receiver while one is
+        // set; without one, the check just made, and (issue #1044) the
+        // decoder's own check of its arguments, which Save leaves to the start.
+        var next = sessionArgs.appReceiverApplies(candidate) ? scanListStarter.validate(candidate) : result;
+        var structure = next.ok ? scanListStarter.startStructureRefusal(candidate) : ({});
+        var notes = structure.message ? [structure.shortText || structure.message]
+                  : next.ok ? next.warnings : [next.shortText || next.error];
         showValidation(qsTr("%1 targets ready.").arg(result.targetCount) + "\n" + notes.join("\n"));
         return true;
     }

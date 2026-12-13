@@ -136,6 +136,13 @@ QStringList session_args_with_scan_hold(const QStringList& args, const QString& 
 bool session_args_argv_sound(const QStringList& args);
 
 /**
+ * @brief The app's extra options @p extraArgs as a scan session's argv carries them, one space between the words
+ * (issue #1044): a lone surrogate U+FFFD, split on ASCII whitespace, nothing trimmed. What every scan-side reading of
+ * them reads.
+ */
+QString session_args_scan_extras(const QString& extraArgs);
+
+/**
  * @brief Whether a held start can name target @p targetId (issue #644): not empty, no control character, and fewer
  * bytes than dsd_opts::trunk_scan_hold_id holds. session_args_with_scan_hold() takes exactly these, so a frontend
  * offers a held start only for a target this accepts.
@@ -650,6 +657,14 @@ class SessionArgsBuilder : public QObject {
     /** @brief Why a start of @p map as @p kind would be refused before it runs, or empty (issue #1044): the preflight's
      *  refusal (preflightError()), then the build's (build()). For a caller outside QML, GPS roaming's switch. */
     QString startRefusalText(const QVariantMap& map, const QString& kind) const;
+    /**
+     * @brief The argv build() checks for a start of @p system as @p kind (issue #1044): what the start will hand the
+     * host, a saved system's DMR channels file and the recording folder named but nothing written; empty when the build
+     * refuses (the refusal in the optional outputs). @p input and @p prefs get what the build ran on.
+     */
+    QStringList startCandidate(const QVariantMap& system, const QString& kind, SessionArgsError* error = nullptr,
+                               QString* profileError = nullptr, SessionArgsFault* fault = nullptr,
+                               QVariantMap* input = nullptr, SessionArgPrefs* prefs = nullptr) const;
     /** @brief The endpoint rule's reason, or empty; see session_args_endpoint_error(). */
     Q_INVOKABLE static QString endpointError(const QString& host, const QVariant& port);
     /** @brief Whether @p serial names an Airspy (empty, or 16 hexadecimal digits); app_receiver_airspy_serial_valid(). */

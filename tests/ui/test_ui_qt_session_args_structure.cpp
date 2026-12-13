@@ -11,12 +11,14 @@
  * test_ui_qt_session_args.cpp's main. */
 
 #include <QChar>
+#include <QFile>
 #include <QLatin1String>
 #include <QList>
 #include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <stdio.h>
@@ -25,6 +27,7 @@
 #include "app_receiver.h"
 #include "decoder_host.h"
 #include "recording_sessions.h"
+#include "saved_systems_model.h"
 #include "session_args.h"
 #include "test_ui_qt_session_args_structure.h"
 
@@ -173,6 +176,65 @@ test_stored_paths(void) {
            error == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-i")) + 1) == "./-capture.wav");
 }
 
+/* Review r1: every gate reads the decode options as the argv carries them, so a lone surrogate cannot hide a prohibited
+   option from the safety gate while the argv still splits it off; and the argv keeps each word as it always split it,
+   a no-break space inside a value included (the start trims only the joined text's ends; a scan trims nothing). */
+void
+test_gates_read_what_the_argv_carries(void) {
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("decodeFlag"),
+               QStringLiteral("-fs -J ") + QChar(0xD800) + QStringLiteral(" --show-keys"));
+    SessionArgsError error = SessionArgsError::None;
+    expect("--show-keys after a lone surrogate in the decode options is refused",
+           dsd_qt::session_args_build(sys, SessionArgPrefs(), &error).isEmpty()
+               && error == SessionArgsError::UnsafeOption);
+
+    sys = usb_system();
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--frame-log myfile") + QChar(0x00A0));
+    SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("-F");
+    QStringList args = dsd_qt::session_args_build(sys, prefs, &error);
+    const QString value = QStringLiteral("myfile") + QChar(0x00A0);
+    expect("a no-break space inside the source's last value stays",
+           error == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("--frame-log")) + 1) == value);
+
+    prefs.extraArgs = QStringLiteral("--frame-log scanfile") + QChar(0x00A0);
+    QString scanError;
+    args = dsd_qt::session_args_scan_build_lists(usb_system(), QStringLiteral("851.375"),
+                                                 QStringList{QStringLiteral("/lists/scan.csv")}, prefs, &scanError);
+    expect("a scan keeps its extra options untrimmed, as it always has",
+           scanError.isEmpty()
+               && args.value(args.indexOf(QStringLiteral("--frame-log")) + 1)
+                      == QStringLiteral("scanfile") + QChar(0x00A0));
+}
+
+/* Review r1 (B10 completed): a scan's target file and a Vertex keystream file named like an option are passed as
+   ./name too; a vendor key's own value is passed as it is. */
+void
+test_every_stored_path(void) {
+    QString error;
+    const QStringList scan =
+        dsd_qt::session_args_scan_build_lists(usb_system(), QStringLiteral("851.375"),
+                                              QStringList{QStringLiteral("--print-config")}, SessionArgPrefs(), &error);
+    expect("a target file named --print-config scans as ./--print-config",
+           error.isEmpty()
+               && scan.value(scan.indexOf(QStringLiteral("--trunk-scan")) + 1) == QStringLiteral("./--print-config"));
+
+    QVariantMap sys = usb_system();
+    sys.insert(QStringLiteral("decryptionVendorArgs"),
+               QStringList{QStringLiteral("--dmr-vertex-ks-csv"), QStringLiteral("--print-config")});
+    SessionArgsError built = SessionArgsError::None;
+    QStringList args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built);
+    expect("a Vertex keystream file named like an option is ./name",
+           built == SessionArgsError::None
+               && args.value(args.indexOf(QStringLiteral("--dmr-vertex-ks-csv")) + 1)
+                      == QStringLiteral("./--print-config"));
+    sys.insert(QStringLiteral("decryptionVendorArgs"), QStringList{QStringLiteral("-5"), QStringLiteral("0A1B2C")});
+    args = dsd_qt::session_args_build(sys, SessionArgPrefs(), &built);
+    expect("a vendor key's value is passed as it is",
+           built == SessionArgsError::None && args.value(args.indexOf(QStringLiteral("-5")) + 1) == "0A1B2C");
+}
+
 /* What the decoder takes still builds: a negative saved squelch, a free value that reads like an option, files to play
    after -r, a key's value; and a start the app receiver replaced is checked with its receiver last. */
 void
@@ -310,6 +372,51 @@ test_builder_verdict(void) {
     expect("and has no refusal", builder.startRefusalText(sys, QStringLiteral("saved")).isEmpty());
 }
 
+/* The in-memory check judges the argv the start will hand the host: a saved system's DMR channels file and the recording
+   folder are named in it, and nothing is written for them: no channels file, no recording session. */
+void
+test_candidate_names_what_the_start_writes(void) {
+    class Sessions : public dsd_qt::RecordingSessions {
+      public:
+        int begun = 0;
+
+        QString
+        beginSession(const QString&, const QString&, const QString&) override {
+            ++begun;
+            return QStringLiteral("/recordings/folder");
+        }
+
+        void
+        endSession() override {}
+    } sessions;
+
+    dsd_qt::SavedSystemsModel systems;
+    while (systems.count() > 0 && systems.remove(0)) {}
+    QVariantMap saved = usb_system();
+    saved.insert(QStringLiteral("name"), QStringLiteral("Tier III"));
+    saved.insert(QStringLiteral("decodeFlag"), QStringLiteral("-fs"));
+    saved.insert(QStringLiteral("trunking"), true);
+    saved.insert(QStringLiteral("dmrChannels"),
+                 QVariantList{QVariantMap{{QStringLiteral("lpcn"), 40}, {QStringLiteral("hz"), 451137500}}});
+    expect("a saved Tier III system", systems.add(saved));
+    const QVariantMap sys = systems.get(0);
+    const QString uid = sys.value(QStringLiteral("uid")).toString();
+    const QString file = dsd_qt::SavedSystemsModel::dmrChannelsFilePath(uid);
+    QFile::remove(file);
+    dsd_qt::SessionArgsBuilder builder(nullptr);
+    builder.setSavedSystems(&systems);
+    builder.setRecordingSessions(&sessions);
+    const QStringList args = builder.startCandidate(sys, QStringLiteral("saved"));
+    expect("the channels file is named", args.value(args.indexOf(QStringLiteral("--dmr-chan-overrides")) + 1) == file);
+    expect("and the recording folder and its journal",
+           args.contains(QStringLiteral("-7")) && args.contains(QStringLiteral("--wav-journal")));
+    expect("nothing is written: no channels file", !QFile::exists(file));
+    expect("and no recording session", sessions.begun == 0);
+    expect("Explore names no channels file",
+           !builder.startCandidate(sys, QStringLiteral("explore")).contains(QStringLiteral("--dmr-chan-overrides")));
+    while (systems.count() > 0 && systems.remove(0)) {}
+}
+
 } // namespace
 
 int
@@ -318,9 +425,12 @@ session_args_structure_tests(void) {
     test_no_argument_text();
     test_one_tokenization();
     test_stored_paths();
+    test_gates_read_what_the_argv_carries();
+    test_every_stored_path();
     test_still_taken();
     test_saves_leave_it_to_the_start();
     test_scan_build();
     test_builder_verdict();
+    test_candidate_names_what_the_start_writes();
     return g_failures;
 }

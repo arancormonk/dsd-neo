@@ -26,12 +26,15 @@ Item {
         property var real: null
         property var answer: ({})
         property var asked: []
+        // Issue #1044: the hold each preflight was asked about, as Main passes it.
+        property var askedHolds: []
         // Gate r3 H5: a late refusal startLists() gives instead of starting, or null for the real start.
         property var startAnswer: null
         readonly property int maxLists: real ? real.maxLists : 0
         readonly property string draftRefusal: real ? real.draftRefusal : ""
-        function preflightBundle(primary, companions) {
+        function preflightBundle(primary, companions, hold) {
             asked = asked.concat([[primary].concat(companions)]);
+            askedHolds = askedHolds.concat([hold || ""]);
             return answer;
         }
         function validate(list) { return real.validate(list); }
@@ -330,6 +333,9 @@ Item {
         // saved before any USB request, naming the field; Edit goes where it
         // is mended, and the card says so for the app's arguments.
         function test_refused_arguments_ask_for_no_usb_access() {
+            // The focus asserted below needs the window active, whatever case ran before.
+            app.requestActivate();
+            tryCompare(app, "active", true);
             useHost(true);
             testContext.setDongleStatus(false, 3, "No receiver attached");
             var home = findChild(app, "homeFailureCard");

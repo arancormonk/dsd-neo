@@ -585,6 +585,28 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     refused = starter.preflightBundle("bundle-a", {"bundle-b"});
     check(refused.value("uid") == "bundle-b" && refused.value("category") == "item"
           && refused.value("message").toString().contains("10.000000 MHz"));
+    // Issue #1044: the decoder's check of the session's argv comes after every list's own checks: with the app's
+    // arguments refused too, the companion's range is still what the preflight names first ...
+    prefs.setExtraArgs(QStringLiteral("--bogus"));
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-b" && refused.value("message").toString().contains("10.000000 MHz"));
+    // ... and, the lists sound, the app's arguments are, on the primary, for Settings to mend, with a sentence for a
+    // screen that has no Retry; a hold the start can carry changes nothing.
+    lists.insert("bundle-b", second);
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config"));
+    check(refused.value("uid") == "bundle-a" && refused.value("category") == "appExtras"
+          && refused.value("field") == "appExtras"
+          && refused.value("message").toString()
+                 == QStringLiteral("\u201cA\u201d: The Extra decoder arguments in Settings were refused: Unrecognized "
+                                   "option (argument 1). Edit them, then tap Retry.")
+          && refused.value("shortText").toString()
+                 == QStringLiteral("\u201cA\u201d: The Extra decoder arguments in Settings were refused: Unrecognized "
+                                   "option (argument 1)."));
+    check(starter.startStructureRefusal(first).value("category") == "appExtras");
+    prefs.setExtraArgs(QString());
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());
+    check(starter.startStructureRefusal(first).isEmpty());
+    lists.insert("bundle-b", lowCompanion);
     QVariantMap lowPrimary = first;
     lowPrimary.insert("entries", QVariantList{freqEntry("a2", "10")});
     lists.insert("bundle-a", lowPrimary);

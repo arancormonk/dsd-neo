@@ -268,6 +268,34 @@ test_qt_check_matches_the_decoders(void) {
     }
 }
 
+/* Issue #1044: an unpaired surrogate inside a sound value. The service converts it (U+FFFD) and takes the argv; so
+   does the app's check of the same raw candidate; and the argv the build hands the host carries the U+FFFD. */
+void
+test_lone_surrogate_in_a_value(void) {
+    const QString raw = QStringLiteral("a") + QChar(0xD800) + QStringLiteral("b");
+    const QStringList candidate{QStringLiteral("--frontend"), QStringLiteral("none"), QStringLiteral("--frame-log"),
+                                raw};
+    std::vector<dsd_android::Utf16Arg> items;
+    for (const QString& arg : candidate) {
+        items.push_back({reinterpret_cast<const uint16_t*>(arg.utf16()), static_cast<size_t>(arg.size()), true});
+    }
+    char msg[256];
+    expect("the service takes a raw lone surrogate in a value",
+           dsd_android::check_start_argv_utf16(items.data(), items.size(), msg, sizeof msg) == 0);
+    expect("and so does the app's check", dsd_qt::session_args_argv_sound(candidate));
+    dsd_qt::SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("--frame-log ") + raw;
+    dsd_qt::SessionArgsError error = dsd_qt::SessionArgsError::None;
+    const QStringList args =
+        dsd_qt::session_args_build(QVariantMap{{QStringLiteral("sourceType"), QStringLiteral("usb")},
+                                               {QStringLiteral("freqMhz"), QStringLiteral("851.375")}},
+                                   prefs, &error);
+    expect("the built argv carries U+FFFD in its place",
+           error == dsd_qt::SessionArgsError::None
+               && args.value(args.indexOf(QStringLiteral("--frame-log")) + 1)
+                      == QStringLiteral("a") + QChar(QChar::ReplacementCharacter) + QStringLiteral("b"));
+}
+
 /* What the parser made of a session's call recording. */
 void
 expectRecording(const char* what, const Decoder& decoder, const QString& folder, bool perCall, bool unknownOnly) {
@@ -1778,6 +1806,7 @@ main(int argc, char** argv) {
         test_extras_judged_as_the_parser_reads_them();
         test_refused_option_after_each_value_option();
         test_qt_check_matches_the_decoders();
+        test_lone_surrogate_in_a_value();
     }
     expect("back in the working folder", QDir::setCurrent(was));
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();

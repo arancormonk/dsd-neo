@@ -105,7 +105,9 @@ collectCsvAnalogTarget(const dsd_app_scan_csv_target* target, void* context) {
  */
 int
 configuredAnalogWidthHz(const QString& extraArgs, int kind) {
-    const QList<ScanListWidthOption> found = scan_list_width_options(extraArgs, kind, nullptr);
+    // Issue #1044: read as the scan's argv carries them.
+    const QList<ScanListWidthOption> found =
+        scan_list_width_options(session_args_scan_extras(extraArgs), kind, nullptr);
     return found.isEmpty() ? 0 : found.back().hz;
 }
 
@@ -343,6 +345,8 @@ withBuildFailure(QVariantMap refused, const QString& error, const SessionArgsFau
     refused.insert("category", buildFailureCategory(error, fault, prefs));
     if (fault.field != SessionArgsField::None) {
         refused.insert("field", session_args_field_name(fault.field));
+        // Issue #1044: the sentence without the card's instruction, for a screen with no Retry.
+        refused.insert("shortText", session_args_structure_text(fault, QString(), false));
     }
     return refused;
 }
@@ -922,6 +926,8 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
                                           checked.value("category", QStringLiteral("item")).toString(), list);
             if (checked.contains("field")) {
                 refused.insert("field", checked.value("field"));
+                refused.insert("shortText",
+                               quotedName(list) + QStringLiteral(": ") + checked.value("shortText").toString());
             }
             return refused;
         }
@@ -942,10 +948,6 @@ ScanListStarter::checkLists(const QVariantList& lists, const SessionArgPrefs& pr
 QVariantMap
 ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& companionUids,
                                  const QString& holdTarget) const {
-    // Issue #1044: a hold the start could not carry is refused here too, before any USB request.
-    if (!holdTarget.isEmpty() && !session_args_scan_hold_id_valid(holdTarget)) {
-        return {{"message", heldStartRefusal()}, {"category", "item"}, {"uid", primaryUid}};
-    }
     // Gate r4 K8: one session scans at most DSD_TRUNK_SCAN_MAX_LISTS lists, as startLists() refuses more.
     if (1 + companionUids.size() > DSD_TRUNK_SCAN_MAX_LISTS) {
         return {{"message", QStringLiteral("Scan at most %1 lists at once.").arg(DSD_TRUNK_SCAN_MAX_LISTS)},
@@ -996,7 +998,43 @@ ScanListStarter::preflightBundle(const QString& primaryUid, const QStringList& c
             return refused;
         }
     }
-    return {};
+    return sessionStructureRefusal(session, snapshot, tetraTargets, holdTarget);
+}
+
+QVariantMap
+ScanListStarter::sessionStructureRefusal(const QVariantList& session, const SessionArgPrefs& snapshot,
+                                         bool tetraTargets, const QString& holdTarget) const {
+    // The argv the start will build: one list file per list (stand-ins, absolute, as every file the start names is), the
+    // recording folder where the start records, the receiver's options last, then the hold.
+    SessionArgPrefs prefs = snapshot;
+    if (m_recordingSessions != nullptr) {
+        prefs.recordingFolder = QDir::rootPath() + QStringLiteral("dsd-neo-recordings");
+    }
+    QStringList paths;
+    for (qsizetype i = 0; i < session.size(); ++i) {
+        paths << QDir::rootPath() + QStringLiteral("targets-%1.csv").arg(i + 1);
+    }
+    const QVariantMap primary = session.value(0).toMap();
+    QString error;
+    SessionArgsFault fault;
+    QStringList args =
+        session_args_scan_build_lists(primary, QStringLiteral("100"), paths, prefs, &error, tetraTargets, &fault);
+    if (!args.isEmpty() && !holdTarget.isEmpty()) {
+        args = session_args_with_scan_hold(args, holdTarget);
+        if (args.isEmpty() || !session_args_argv_sound(args)) {
+            return {{"message", heldStartRefusal()}, {"category", "item"}, {"uid", primary.value("uid").toString()}};
+        }
+    }
+    if (fault.field == SessionArgsField::None) {
+        return {};
+    }
+    return {
+        {"message", quotedName(primary) + QStringLiteral(": ") + error},
+        {"shortText",
+         quotedName(primary) + QStringLiteral(": ") + session_args_structure_text(fault, QString(), false)},
+        {"category", fault.field == SessionArgsField::AppExtras ? QStringLiteral("appExtras") : QStringLiteral("item")},
+        {"field", session_args_field_name(fault.field)},
+        {"uid", primary.value("uid").toString()}};
 }
 
 QList<quint32>
@@ -1045,9 +1083,12 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
     const SessionArgsError receiverError = session_args_scan_preflight_error(list, prefs);
     QString error;
     SessionArgsFault fault;
-    // Issue #1044: an absolute stand-in for the list file the start writes, as every list file the start names is.
+    // Issue #1044: the decoder's check of the whole session's argv comes after every list's own checks and the joins
+    // (preflightBundle()), as the start makes them.
+    SessionArgPrefs unchecked = prefs;
+    unchecked.checkStructure = false;
     (void)session_args_scan_build_lists(list, QStringLiteral("100"), QStringList{QDir::rootPath() + "targets.csv"},
-                                        prefs, &error, tetraTargets, &fault);
+                                        unchecked, &error, tetraTargets, &fault);
     if (!error.isEmpty()) {
         QVariantMap refused{{"message", quotedName(list) + QStringLiteral(": ") + error}};
         if (receiverError != SessionArgsError::None) {
@@ -1065,6 +1106,12 @@ ScanListStarter::bundleListRefusal(const QVariantMap& list, const SessionArgPref
     return airspyError.isEmpty()
                ? QVariantMap()
                : QVariantMap{{"message", quotedName(list) + QStringLiteral(": ") + airspyError}, {"category", "item"}};
+}
+
+QVariantMap
+ScanListStarter::startStructureRefusal(const QVariantMap& list) const {
+    const SessionArgPrefs prefs = session_args_prefs(m_prefs);
+    return sessionStructureRefusal({resolvedList(list, prefs)}, prefs, hasTetraTargets(list), QString());
 }
 
 QVariantMap
@@ -1133,6 +1180,7 @@ ScanListStarter::startLists(const QVariantList& lists, DecoderHost* host, const 
                                           refused.value("uid").toString());
         if (refused.contains("field")) {
             result.insert("field", refused.value("field"));
+            result.insert("shortText", refused.value("shortText"));
         }
         return result;
     }

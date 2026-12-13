@@ -610,7 +610,7 @@ Window {
      * lists is the entry's tune instead (RTL_SET_FREQ at the row's frequency):
      * the scan resumes there and holds it, and the session stays.
      */
-    function listenWith(action) {
+    function listenWith(action, offered) {
         if (!action || action.enabled === false)
             return;
         if (action.key === "tune") {
@@ -619,9 +619,11 @@ Window {
         }
         // Issue #1044 (B1): checked again as it is picked, before the
         // session stops (Settings can change while the menu is open): one
-        // that cannot start is shown in the menu, disabled, saying why.
+        // that cannot start is shown, disabled and saying why, among the
+        // actions it was picked from (@p offered), checked again, whatever
+        // the tuning is now.
         if (mainRoot.listenRefusal(action).length) {
-            mainRoot.showListenMenu(mainRoot.checkedListenActions(mainRoot.listenActions));
+            mainRoot.showListenMenu(mainRoot.checkedListenActions(offered || [action]));
             return;
         }
         cancelPendingRestart("start");
@@ -648,7 +650,7 @@ Window {
     function requestListen() {
         var actions = mainRoot.checkedListenActions(mainRoot.listenActions);
         if (actions.length === 1 && actions[0].enabled !== false) {
-            mainRoot.listenWith(actions[0]);
+            mainRoot.listenWith(actions[0], actions);
         } else if (actions.length > 0) {
             mainRoot.showListenMenu(actions);
         }
@@ -678,10 +680,13 @@ Window {
      */
     function checkedListenActions(actions) {
         return actions.map(function (action) {
-            if (action.enabled === false)
+            // An avoided site stays as offered; one refused by an earlier
+            // check is checked again.
+            if (action.enabled === false && !action.refused)
                 return action;
             var refusal = mainRoot.listenRefusal(action);
-            return refusal.length ? Object.assign({}, action, {enabled: false, description: refusal}) : action;
+            return Object.assign({}, action, refusal.length ? {enabled: false, description: refusal, refused: true}
+                                                            : {enabled: true, description: "", refused: false});
         });
     }
     function finishPendingRestart() {
@@ -810,6 +815,16 @@ Window {
         return mainRoot.switchRefusalText(mainRoot.startRefusal(saved, false, [], "", "saved"), saved.name);
     }
     /**
+     * Issue #1044: the failure a screen with its own start controls (Signal
+     * search) shows: a structural refusal without the card's "tap Retry",
+     * which it has no button for; anything else as Home's card says it.
+     */
+    function screenFailureText() {
+        var attempt = mainRoot.attemptedSource;
+        return attempt && attempt.shortText && mainRoot.startError.length > 0 && mainRoot.failureText === mainRoot.startError
+            ? attempt.shortText : mainRoot.failureText;
+    }
+    /**
      * Issue #1044: the sentence for @p refused (startRefusal()'s answer for a
      * start of @p name), or empty for none, where a switch was asked for
      * while a session runs (the site chooser, Signal search, the Listen
@@ -832,7 +847,7 @@ Window {
         if (list.isDraft)
             return scanListStarter.draftRefusal;
         var refused = mainRoot.startRefusal(list, true, [], targetId || "", "scan");
-        return refused ? refused.error : "";
+        return refused ? refused.shortText || refused.error : "";
     }
     /**
      * Leave Signal search for another session, as one operation.
@@ -2349,12 +2364,13 @@ Window {
                 return list.uid || "";
             }), holdTarget || "");
             return bundle && bundle.message ? {error: bundle.message, category: bundle.category || "item",
-                                               uid: bundle.uid || map.uid || ""} : null;
+                                               shortText: bundle.shortText || "", uid: bundle.uid || map.uid || ""} : null;
         }
         for (var list of [map].concat(companions)) {
             var verdict = scanListStarter.validate(list);
             if (!verdict.ok)
-                return {error: verdict.error, category: verdict.category || "item", uid: list.uid || ""};
+                return {error: verdict.error, category: verdict.category || "item", shortText: verdict.shortText || "",
+                        uid: list.uid || ""};
         }
         return null;
     }
@@ -2446,7 +2462,8 @@ Window {
                 mainRoot.abandonSignalSearchStart();
             mainRoot.refuseStart(scan ? refusal.error : mainRoot.startErrorText(refusal, map.name), Object.assign({}, attemptedSource, {
                 category: refusal.category,
-                repairUid: refusal.uid
+                repairUid: refusal.uid,
+                shortText: refusal.shortText || ""
             }));
             return;
         }
@@ -2520,7 +2537,8 @@ Window {
             // list its result names (gate r3 H5: a companion refused at start).
             attemptedSource = Object.assign({}, attemptedSource, {
                 category: built.category || "item",
-                repairUid: scan && built.uid ? String(built.uid) : attemptedSource.repairUid
+                repairUid: scan && built.uid ? String(built.uid) : attemptedSource.repairUid,
+                shortText: built.shortText || ""
             });
             return;
         }
@@ -3282,7 +3300,7 @@ Window {
         sessionSource: metrics.radioSource || ({})
         // A receiver's ending, and a start attempt's own failure, are worded for
         // this screen: the search starts again from here.
-        failure: mainRoot.receiverNoticeShown ? mainRoot.receiverNotice(true) : mainRoot.failureText === mainRoot.hostFailure && mainRoot.searchStartFailure().length > 0 ? mainRoot.searchStartFailure() : mainRoot.failureText
+        failure: mainRoot.receiverNoticeShown ? mainRoot.receiverNotice(true) : mainRoot.failureText === mainRoot.hostFailure && mainRoot.searchStartFailure().length > 0 ? mainRoot.searchStartFailure() : mainRoot.screenFailureText()
         onBackRequested: mainRoot.requestBack()
         onClosed: {
             mainRoot.abandonSignalSearchStart();
@@ -3633,7 +3651,7 @@ Window {
         anchors.fill: safeArea
         title: qsTr("Listen with its settings")
         onTriggered: function (index) {
-            mainRoot.listenWith(listenMenu.actions[index]);
+            mainRoot.listenWith(listenMenu.actions[index], listenMenu.actions);
         }
     }
 
