@@ -10,6 +10,8 @@ extern "C" {
 /* Keys use airspy_ prefixes. Return 0 on success, -1 on invalid/unknown input. */
 int dsd_airspy_config_set(dsd_airspy_config* cfg, const char* key, const char* value);
 int dsd_airspy_config_valid(const dsd_airspy_config* c);
+/* The first key of @p c no Airspy takes (airspy_serial for NULL), as an INI key name; NULL when it validates. */
+const char* dsd_airspy_config_refused_key(const dsd_airspy_config* c);
 void dsd_airspy_config_render(FILE* out, const dsd_airspy_config* c);
 int dsd_normalize_airspy_input_spec(dsd_opts* opts);
 #ifdef __cplusplus

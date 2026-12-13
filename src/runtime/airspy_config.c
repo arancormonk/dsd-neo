@@ -50,21 +50,29 @@ serial_valid(const char serial[17]) {
     return 1;
 }
 
-int
-dsd_airspy_config_valid(const dsd_airspy_config* c) {
-    if (!c || !serial_valid(c->serial) || c->gain_mode < 0 || c->gain_mode > 2) {
-        return 0;
+const char*
+dsd_airspy_config_refused_key(const dsd_airspy_config* c) {
+    if (!c || !serial_valid(c->serial)) {
+        return "airspy_serial";
+    }
+    if (c->gain_mode < 0 || c->gain_mode > 2) {
+        return "airspy_gain_mode";
     }
     if (c->sample_rate && (c->sample_rate < 225000 || c->sample_rate > DSD_AIRSPY_MAX_RATE)) {
-        return 0;
+        return "airspy_sample_rate";
     }
     for (size_t i = 0; i < sizeof integer_settings / sizeof integer_settings[0]; ++i) {
         const int value = *(const int*)((const char*)c + integer_settings[i].offset);
         if (value < 0 || value > integer_settings[i].maximum) {
-            return 0;
+            return integer_settings[i].key;
         }
     }
-    return 1;
+    return NULL;
+}
+
+int
+dsd_airspy_config_valid(const dsd_airspy_config* c) {
+    return dsd_airspy_config_refused_key(c) == NULL;
 }
 
 static int

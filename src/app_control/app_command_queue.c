@@ -10748,7 +10748,7 @@ cfg_check_merged_input(dsd_state* state, const dsdneoUserConfig* before, const d
     const char* key = dsd_user_config_merged_selector_refused(before, merged);
     if (key != NULL) {
         LOG_WARN("Config not applied: its [input] merges into the [input] the replay saves, whose %s was refused; "
-                 "that selector would become the device it opens. Name a valid %s.\n",
+                 "the merge would make the [input] open with it. Give a valid %s.\n",
                  key, key);
         ui_set_toast(state, 5, "Config not applied: [input] %s was refused (see log)", key);
         return UI_CMD_APPLY_FAILED;

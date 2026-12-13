@@ -3985,6 +3985,56 @@ test_retained_input_checked(void) {
            dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
                    == DSD_RETAIN_INPUT_NOT_STARTABLE
                && strstr(why, "airspy") != nullptr && retained_of(&state)->airspy_invalid == 0);
+    /* A sourceless gain no Airspy takes, over a valid serial: the refusal names the gain, not the serial. */
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 99;
+    expect("an invalid Airspy gain is not merged, and names the gain",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_lna_gain") != nullptr && strstr(why, "airspy_serial") == nullptr
+               && retained_of(&state)->airspy.lna_gain == held.airspy.lna_gain);
+    patch.airspy = held.airspy;
+    patch.airspy.sample_rate = 1000U;
+    expect("an invalid Airspy rate is not merged, and names the rate",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_sample_rate") != nullptr && strstr(why, "airspy_serial") == nullptr);
+
+    /* An RTL-SDR [input] with no rtl_freq opens no device, so its refused serial is dormant: a sourceless patch that
+       gives it a frequency makes it the one the saved [input] opens, and is refused; a patch that leaves it with no
+       frequency keeps it dormant, and merges. */
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_RTL;
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", ":");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    expect("an RTL-SDR input with no frequency and a refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    DSD_SNPRINTF(patch.rtl_freq, sizeof patch.rtl_freq, "%s", "851.375M");
+    expect("a frequency activating the dormant refused serial is not merged",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "rtl_serial") != nullptr && retained_of(&state)->rtl_freq[0] == '\0');
+    dsd_user_config_init(&held);
+    held.has_input = 1;
+    held.input_source = DSDCFG_INPUT_FILE;
+    DSD_SNPRINTF(held.file_path, sizeof held.file_path, "%s", "a.wav");
+    DSD_SNPRINTF(held.rtl_serial, sizeof held.rtl_serial, "%s", ":");
+    held.rtl_serial_is_set = 1;
+    held.rtl_serial_invalid = 1;
+    expect("a file input with a refused serial and no frequency is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.input_source = DSDCFG_INPUT_RTL;
+    expect("source = rtl with no frequency leaves the refused serial dormant, and merges",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why) == DSD_RETAIN_INPUT_KEPT
+               && retained_of(&state)->input_source == DSDCFG_INPUT_RTL);
     dsd_state_ext_free_all(&state);
     return rc;
 }
@@ -4027,6 +4077,15 @@ test_if_monitor_validator_and_save(void) {
     cfg.analog_nfm_bandwidth_hz = 8000;
     if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
         DSD_FPRINTF(stderr, "FAIL: NFM 8 kHz at a 12 kHz rate was refused\n");
+        rc |= 1;
+    }
+    /* With has_analog clear the save writes no [analog] (the start runs the default width): a width left in the field
+       is not the one judged. */
+    (void)dsd_remove_file(path);
+    cfg.has_analog = 0;
+    cfg.analog_nfm_bandwidth_hz = 12500;
+    if (dsd_user_config_if_monitor_refused(&cfg, why, sizeof why) || dsd_user_config_save_atomic(path, &cfg) != 0) {
+        DSD_FPRINTF(stderr, "FAIL: an unflagged NFM 12.5 kHz the save omits was refused\n");
         rc |= 1;
     }
     (void)dsd_remove_file(path);

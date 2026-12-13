@@ -232,12 +232,13 @@ dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why,
     return why;
 }
 
-/* Whether @p cfg's [input] opens a device its selector refuses: an RTL-SDR source with a refused or malformed
-   rtl_serial, or an Airspy source whose serial or gains were refused at the load (airspy_invalid) or do not validate.
-   The key named, else NULL. */
+/* Whether @p cfg's [input] opens a device (dsd_user_config_input_sets_device(): an RTL-SDR source only with rtl_freq)
+   with a setting it refuses: an RTL-SDR source with a refused or malformed rtl_serial, or an Airspy source whose serial
+   was refused at the load (airspy_invalid), or with a serial, gain mode, rate or gain that does not validate. The key
+   named, else NULL. An [input] that opens no device leaves its refused selector dormant. */
 static const char*
 input_refused_selector(const dsdneoUserConfig* cfg) {
-    if (!cfg->has_input) {
+    if (!dsd_user_config_input_sets_device(cfg)) {
         return NULL;
     }
     if (cfg->input_source == DSDCFG_INPUT_RTL
@@ -245,8 +246,8 @@ input_refused_selector(const dsdneoUserConfig* cfg) {
             || (cfg->rtl_serial[0] != '\0' && !dsd_rtl_serial_is_valid(cfg->rtl_serial)))) {
         return "rtl_serial";
     }
-    if (cfg->input_source == DSDCFG_INPUT_AIRSPY && (cfg->airspy_invalid || !dsd_airspy_config_valid(&cfg->airspy))) {
-        return "airspy_serial";
+    if (cfg->input_source == DSDCFG_INPUT_AIRSPY) {
+        return cfg->airspy_invalid ? "airspy_serial" : dsd_airspy_config_refused_key(&cfg->airspy);
     }
     return NULL;
 }
@@ -525,8 +526,7 @@ dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserC
         const char* key = dsd_user_config_merged_selector_refused(before, merged);
         if (key != NULL) {
             if (why != NULL && why_size > 0U) {
-                DSD_SNPRINTF(why, why_size, "%s was refused, and the merge would make it the device the [input] opens",
-                             key);
+                DSD_SNPRINTF(why, why_size, "%s was refused, and the merge would make the [input] open with it", key);
             }
             rc = DSD_RETAIN_INPUT_NOT_STARTABLE;
         } else {

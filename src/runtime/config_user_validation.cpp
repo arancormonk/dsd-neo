@@ -958,10 +958,12 @@ validate_configured_width_rate_hz(const dsdneoUserConfig* cfg) {
     return (int)rate_hz;
 }
 
+/* An explicit NFM width held to the rate: one the config carries (has_analog; with it clear a save writes no [analog],
+   so the start runs the default), under decode = analog, on an input whose rate the config plans. */
 static int
 validate_analog_width_rate_applies(const dsdneoUserConfig* cfg) {
-    return cfg->analog_nfm_bandwidth_hz > 0 && cfg->has_mode && cfg->decode_mode == DSDCFG_MODE_ANALOG
-           && validate_config_live_radio_source(cfg) >= 0;
+    return cfg->has_analog && cfg->analog_nfm_bandwidth_hz > 0 && cfg->has_mode
+           && cfg->decode_mode == DSDCFG_MODE_ANALOG && validate_config_live_radio_source(cfg) >= 0;
 }
 
 static void

@@ -1194,12 +1194,14 @@ int dsd_user_config_retained_input_patched(const dsd_state* state, const dsdneoU
 const char* dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why, size_t why_size);
 
 /**
- * @brief The device selector a merge newly makes the one a saved [input] opens though it was refused (issue #1027 B26):
- * an RTL-SDR source with a refused or malformed rtl_serial, or an Airspy source whose airspy_serial or gains were
- * refused (airspy_invalid) or do not validate, in @p merged where @p before (the [input] held before the merge, may
- * be NULL) opened no such refused selector of that key. A selector refused already stays through a patch.
+ * @brief The refused device setting a merge newly makes one a saved [input] opens with (issue #1027 B26): in an
+ * [input] that opens a device (dsd_user_config_input_sets_device(), so an RTL-SDR source only with rtl_freq), an
+ * RTL-SDR source's refused or malformed rtl_serial, or an Airspy source's airspy_serial refused at the load
+ * (airspy_invalid) or the first Airspy key that does not validate (dsd_airspy_config_refused_key()), in @p merged where
+ * @p before (the [input] held before the merge, may be NULL) opened with no refused setting of that key. A setting
+ * refused already stays through a patch; one in an [input] that opens no device is dormant.
  *
- * @return "rtl_serial" or "airspy_serial", else NULL.
+ * @return "rtl_serial", "airspy_serial" or another airspy_ key, else NULL.
  */
 const char* dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const dsdneoUserConfig* merged);
 
