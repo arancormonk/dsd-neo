@@ -89,7 +89,7 @@ function(write_ms name mark first)
 endfunction()
 
 # Runs the checker on @p name under HELD @p held and MATCH @p match, with any further -D arguments after them; the
-# checker's output is left in _last_out.
+# checker's output is left in _last_out, its errors in _last_err.
 function(run_check name held match expect_pass)
     set(_expectation "${WORK_DIR}/expected.txt")
     if(name MATCHES "^twice_sf")
@@ -122,6 +122,7 @@ function(run_check name held match expect_pass)
         message(FATAL_ERROR "${name}: held bursts not '${held}':\n${_out}")
     endif()
     set(_last_out "${_out}" PARENT_SCOPE)
+    set(_last_err "${_err}" PARENT_SCOPE)
 endfunction()
 
 # MS
@@ -416,4 +417,20 @@ file(
 run_check(bs_overlap.stderr "1:0:1 1:0:2" transmitted FALSE)
 file(WRITE "${WORK_DIR}/bs_sent.stderr" "${_h1}${_a1}${_h2}${_a2}${_rest_sent}")
 run_check(bs_sent.stderr "1:0:1 1:0:2" transmitted TRUE)
+# FORBID_REGEX reads both decoder streams: the same clean stderr fails with a
+# forbidden line on stdout alone, and passes with a clean stdout.
+file(WRITE "${WORK_DIR}/clean.stdout" "")
+file(WRITE "${WORK_DIR}/leak.stdout" " SLOT 1 TGT=100 SRC=1001 (OTA)\n")
+run_check(bs_sent.stderr "1:0:1 1:0:2" transmitted TRUE "-DFORBID_REGEX=[(]OTA[)]"
+    "-DDEC_STDOUT=${WORK_DIR}/clean.stdout"
+)
+run_check(bs_sent.stderr "1:0:1 1:0:2" transmitted FALSE "-DFORBID_REGEX=[(]OTA[)]"
+    "-DDEC_STDOUT=${WORK_DIR}/leak.stdout"
+)
+if(NOT _last_err MATCHES "decoder stdout matches")
+    message(
+        FATAL_ERROR
+        "bs_sent.stderr: a stdout leak not named:\n${_last_err}"
+    )
+endif()
 message(STATUS "DMR_SYNTH_CHECK_PARSER: passed")

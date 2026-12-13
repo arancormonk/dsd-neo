@@ -20276,7 +20276,7 @@ function(dsd_neo_add_dmr_synth_test test_name)
     cmake_parse_arguments(
         _ds
         ""
-        "GEN;DEC;MATCH;HELD;HELD_FORM;BEFORE_HELD_REGEX;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX"
+        "GEN;DEC;MATCH;HELD;HELD_FORM;BEFORE_HELD_REGEX;MAX_MISSING;MIN_PERCENT;RECOVER;MAX_CORRECTIONS;NO_DROPOUT;REQUIRE_REGEX;FORBID_REGEX"
         ""
         ${ARGN}
     )
@@ -20293,6 +20293,7 @@ function(dsd_neo_add_dmr_synth_test test_name)
         MAX_CORRECTIONS
         NO_DROPOUT
         REQUIRE_REGEX
+        FORBID_REGEX
     )
         if(DEFINED _ds_${_k})
             list(APPEND _defs "-D${_k}=${_ds_${_k}}")
@@ -20462,6 +20463,64 @@ foreach(_ms "" "_MS")
         BEFORE_HELD_REGEX "Slot 1 DMR PI H- ALG ID: 21, KEY ID: 01, MI.32.: 12345678,"
     )
 endforeach()
+# Hytera OTA Encrypt (stage 1): a Basic Privacy call whose voice LC header, terminator and embedded LC are sent
+# encrypted under an OTA key. With the key the header and terminator decrypt (" (OTA)"), so the call's talkgroup,
+# source and privacy bit are read and -b decrypts the voice from VC3 on, holding the bursts the same call holds with
+# clear signalling. Without the key, or with a wrong one, neither the tag nor the identity appears and the frames come
+# out as transmitted. --no-decryption-keys removes the voice key, never the OTA key. No user config is read
+# (dmr_synth_check.cmake). Each positive case needs the header and the terminator, each tagged with the identity.
+set(_DSD_SYNTH_OTA_KEY "0123456789ABCDEF0123456789ABCDEF")
+set(_DSD_SYNTH_OTA_GEN "-t 6 --alg bp --ota-key ${_DSD_SYNTH_OTA_KEY}")
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*TLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_NO_OTA_KEY
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    FORBID_REGEX "[(]OTA[)]|TGT=100[^0-9]|SRC=1001[^0-9]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_WRONG_OTA_KEY
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --dmr-hytera-ota-key 0123456789ABCDEF0123456789ABCDEE"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    FORBID_REGEX "[(]OTA[)]|TGT=100[^0-9]|SRC=1001[^0-9]"
+)
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_BP_NO_DECRYPTION_KEYS
+    GEN "${_DSD_SYNTH_OTA_GEN}"
+    DEC "-b 1 --no-decryption-keys --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    MATCH transmitted
+    HELD "1:0:1 1:0:2"
+    HELD_FORM bs
+    MAX_MISSING 6
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*TLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)]"
+)
+# An RC4 call under OTA Encrypt: its PI header is sent encrypted as well and stays unread at this stage, so no PI is
+# printed although the voice LC header decrypts (DMR_SYNTH_RC4_HELD_PAYLOAD prints the same call's clear PI).
+dsd_neo_add_dmr_synth_test(
+    DMR_SYNTH_HYTERA_OTA_RC4_PI
+    GEN "-t 6 --alg rc4 --ota-key ${_DSD_SYNTH_OTA_KEY}"
+    DEC "-1 0123456789 --dmr-hytera-ota-key ${_DSD_SYNTH_OTA_KEY}"
+    MATCH none
+    REQUIRE_REGEX "VLC [^(]*TGT=100 SRC=1001 [^(]*[(]OTA[)].*[|] PI [^(]*[(]CRC ERR[)]"
+    FORBID_REGEX "DMR PI H-"
+)
+
 # The checker's reading of a held MS burst A read back in part (discussion
 # #958), on decoder text the script writes.
 add_test(

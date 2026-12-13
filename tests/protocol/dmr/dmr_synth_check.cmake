@@ -60,6 +60,10 @@
 #   NO_DROPOUT        1: no "CACH/EMB ERR" / "CACH/SYNC ERR" BS loop drop-out
 #                     before the last decoded voice frame
 #   REQUIRE_REGEX     the decoder output must match this regex
+#   FORBID_REGEX      neither decoder stream (stderr, stdout) may match this
+#                     regex
+#   DEC_STDOUT        with DEC_STDERR: the decoder's stdout as text (FORBID_REGEX
+#                     reads it too)
 if(DEFINED DEC_STDERR)
     set(_required CASE EXPECTATION)
 else()
@@ -91,6 +95,9 @@ if(DEFINED DEC_STDERR)
     set(_flog "")
     file(READ "${DEC_STDERR}" _err_text)
     set(_out_text "")
+    if(DEFINED DEC_STDOUT)
+        file(READ "${DEC_STDOUT}" _out_text)
+    endif()
 else()
     file(REMOVE_RECURSE "${WORK_DIR}")
     file(MAKE_DIRECTORY "${WORK_DIR}")
@@ -122,6 +129,9 @@ else()
         )
     endif()
     string(TIMESTAMP _t1 "%s" UTC)
+    # The decoder reads no user config: the operator's would change what is decoded, and its save on exit would
+    # overwrite that file.
+    unset(ENV{DSD_NEO_CONFIG})
     execute_process(
         COMMAND
             "${DSD_BIN}" --frontend none -o null -fs -i "${_wav}" --frame-log
@@ -869,6 +879,21 @@ if(DEFINED REQUIRE_REGEX AND NOT "${_err_text}" MATCHES "${REQUIRE_REGEX}")
         APPEND _failures
         "${CASE}: decoder output does not match '${REQUIRE_REGEX}'"
     )
+endif()
+
+if(DEFINED FORBID_REGEX)
+    if("${_err_text}" MATCHES "${FORBID_REGEX}")
+        list(
+            APPEND _failures
+            "${CASE}: decoder stderr matches '${FORBID_REGEX}'"
+        )
+    endif()
+    if("${_out_text}" MATCHES "${FORBID_REGEX}")
+        list(
+            APPEND _failures
+            "${CASE}: decoder stdout matches '${FORBID_REGEX}'"
+        )
+    endif()
 endif()
 
 foreach(_l IN LISTS _summary)
