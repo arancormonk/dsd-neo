@@ -10894,10 +10894,16 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
         dsd-neo_test_engine_replay_read_error
         PRIVATE ${PROJECT_SOURCE_DIR}/include
     )
+    target_compile_definitions(
+        dsd-neo_test_engine_replay_read_error
+        PRIVATE
+            "DSD_NEO_TEST_IQ_FIXTURE_DIR=\"${PROJECT_SOURCE_DIR}/tests/fixtures/iq\""
+    )
     target_link_libraries(
         dsd-neo_test_engine_replay_read_error
         PRIVATE
             "-Wl,--start-group"
+            dsd-neo_app_control
             dsd-neo_engine
             dsd-neo_io_radio
             dsd-neo_io_iq
@@ -10905,12 +10911,20 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
             "-Wl,--wrap=dsd_iq_replay_read"
             "-Wl,--wrap=dsd_thread_audio_enter"
             "-Wl,--wrap=dsd_thread_audio_leave"
+            "-Wl,--wrap=dsd_input_failure_report"
             ${LIBS}
             dsd-neo_test_support
     )
     add_test(
         NAME ENGINE_REPLAY_READ_ERROR
         COMMAND dsd-neo_test_engine_replay_read_error
+    )
+    # A restart queued, through the frontend's command queue, while the failed
+    # replay drains: the replay opens again, and the read error and exit 1 stay
+    # (issue #1027).
+    add_test(
+        NAME ENGINE_REPLAY_READ_ERROR_RESTART
+        COMMAND dsd-neo_test_engine_replay_read_error restart
     )
     # The same replay, with its data file cut short under it instead: the real
     # read reports that as the read error, and the run exits 1.
@@ -10921,6 +10935,7 @@ if(DSD_HAS_RADIO AND NOT APPLE AND (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"))
     set_tests_properties(
         ENGINE_REPLAY_READ_ERROR
         ENGINE_REPLAY_TRUNCATED_CAPTURE
+        ENGINE_REPLAY_READ_ERROR_RESTART
         PROPERTIES TIMEOUT 60
     )
 endif()
