@@ -185,6 +185,14 @@ int dsd_key_set_copy(dsd_key_set* dst, const dsd_key_set* src);
 int dsd_key_set_equal(const dsd_key_set* a, const dsd_key_set* b);
 
 /**
+ * Set the session's Hytera OTA Encrypt key (`--dmr-hytera-ota-key`) to the 16 octets @p key, or clear it when @p key
+ * is NULL (the old octets wiped either way). The only writer of `dsd_state::dmr_hytera_ota_key` and its presence flag:
+ * key sets (capture, install, copy, equality), scan rows, global replacement and an empty set never touch them. An
+ * all-zero key is a key.
+ */
+void dsd_key_set_dmr_ota(dsd_state* state, const uint8_t key[16]);
+
+/**
  * Load hex then dec key files into @p out via a throwaway state. Either path
  * may be NULL/empty. Sets `present = 1`, `keyloader = 1`. Returns 0 on
  * success, -1 on any importer failure with @p out untouched.

@@ -963,10 +963,105 @@ test_key_readers_fill_their_outputs(void) {
     return failed;
 }
 
+static int
+ota_key_is(const dsd_state* state, const uint8_t* key) {
+    if (key == NULL) {
+        static const uint8_t zero[16] = {0};
+        return state->dmr_hytera_ota_key_present == 0U
+               && memcmp(state->dmr_hytera_ota_key, zero, sizeof state->dmr_hytera_ota_key) == 0;
+    }
+    return state->dmr_hytera_ota_key_present == 1U
+           && memcmp(state->dmr_hytera_ota_key, key, sizeof state->dmr_hytera_ota_key) == 0;
+}
+
+/* The Hytera OTA key is session material: dsd_key_set_dmr_ota() writes only its octets and flag (an all-zero key is a
+   key), key set capture, install, copy and equality never carry it, installing the empty set leaves it, and the secure
+   wipe and freeState() clear it. */
+static int
+test_hytera_ota_key_is_session_material(void) {
+    static const uint8_t key[16] = {0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x17, 0x28,
+                                    0x39, 0x4A, 0x5B, 0x6C, 0x7D, 0x8E, 0x9F, 0xA0};
+    static const uint8_t zero[16] = {0};
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    if (!state) {
+        return 1;
+    }
+    int failed = 0;
+    /* initState() clears a key left in the allocation, octets and flag. */
+    DSD_MEMSET(state->dmr_hytera_ota_key, 0x5A, sizeof state->dmr_hytera_ota_key);
+    state->dmr_hytera_ota_key_present = 1U;
+    initState(state);
+    failed |= !ota_key_is(state, NULL);
+    state->R = 0x77ULL;
+    state->rkey_array[3] = 0x55ULL;
+    state->rkey_array_loaded[3] = 1U;
+    state->tetra_air_keys[0].loaded = 1U;
+    state->tetra_air_keys[0].key[0] = 0xA5U;
+    dsd_key_set_dmr_ota(state, key);
+    failed |= !ota_key_is(state, key);
+    /* No other key moved. */
+    failed |= state->R != 0x77ULL || state->rkey_array[3] != 0x55ULL || state->rkey_array_loaded[3] != 1U
+              || state->tetra_air_keys[0].loaded != 1U || state->tetra_air_keys[0].key[0] != 0xA5U
+              || state->keyloader != 0;
+
+    /* A set captured with the key equals one captured without it, and installing either leaves the session's key as
+       it is, whatever that key is. */
+    static const uint8_t other_key[16] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80,
+                                          0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0xF0, 0x01};
+    dsd_key_set ks;
+    DSD_MEMSET(&ks, 0, sizeof(ks));
+    failed |= dsd_key_set_capture(&ks, state) != 0;
+    dsd_key_set_dmr_ota(state, NULL);
+    dsd_key_set other;
+    DSD_MEMSET(&other, 0, sizeof(other));
+    failed |= dsd_key_set_capture(&other, state) != 0;
+    failed |= !dsd_key_set_equal(&ks, &other);
+    dsd_key_set_install(state, &ks); /* a set captured with the key does not bring it back */
+    failed |= !ota_key_is(state, NULL);
+    dsd_key_set copy;
+    DSD_MEMSET(&copy, 0, sizeof(copy));
+    failed |= dsd_key_set_copy(&copy, &ks) != 0;
+    failed |= !dsd_key_set_equal(&copy, &other);
+    dsd_key_set_dmr_ota(state, other_key);
+    dsd_key_set_install(state, &copy);
+    failed |= !ota_key_is(state, other_key);
+    dsd_key_set_dmr_ota(state, key);
+    dsd_key_set empty;
+    DSD_MEMSET(&empty, 0, sizeof(empty));
+    dsd_key_set_install(state, &empty);
+    failed |= !ota_key_is(state, key);
+    failed |= state->R != 0ULL; /* the empty set did clear the decryption keys */
+
+    /* The installed key handed back to the setter stays as it was. */
+    dsd_key_set_dmr_ota(state, state->dmr_hytera_ota_key);
+    failed |= !ota_key_is(state, key);
+
+    dsd_key_set_dmr_ota(state, zero);
+    failed |= !ota_key_is(state, zero);
+    dsd_key_set_dmr_ota(state, key);
+    dsd_key_state_secure_wipe(state);
+    failed |= !ota_key_is(state, NULL);
+    dsd_key_set_dmr_ota(state, key);
+    freeState(state);
+    failed |= !ota_key_is(state, NULL);
+    dsd_key_set_dmr_ota(NULL, key);
+    if (failed) {
+        DSD_FPRINTF(stderr, "Hytera OTA key: not held as session material\n");
+    }
+    dsd_key_set_free(&ks);
+    dsd_key_set_free(&other);
+    dsd_key_set_free(&copy);
+    free(state);
+    return failed;
+}
+
 int
 main(void) {
     /* First: it compares with the vendor schedules as no key has touched them yet. */
     if (test_teardown_wipes_vendor_key_contexts() != 0) {
+        return 1;
+    }
+    if (test_hytera_ota_key_is_session_material() != 0) {
         return 1;
     }
     if (test_key_readers_fill_their_outputs() != 0) {

@@ -4,6 +4,7 @@
  */
 
 #include <dsd-neo/core/csv_import.h>
+#include <dsd-neo/core/key_set.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/opts_fwd.h>
 #include <dsd-neo/core/safe_api.h>
@@ -1232,9 +1233,27 @@ bootstrap_note_no_config(const bootstrap_cli_args* args) {
     }
 }
 
+static int bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
+                         int* out_exit_rc);
+
+/* The Hytera OTA key is the session's own (dsd_key_set_dmr_ota()): cleared when a bootstrap starts, so a session never
+   inherits the last one's, and again on every return that starts no session (an error or a one-shot exit), so none
+   is left behind in a state no decoder runs. */
 int
 dsd_runtime_bootstrap(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective,
                       int* out_exit_rc) {
+    if (state != NULL) {
+        dsd_key_set_dmr_ota(state, NULL);
+    }
+    const int rc = bootstrap_run(argc, argv, opts, state, out_argc_effective, out_exit_rc);
+    if (rc != DSD_BOOTSTRAP_CONTINUE && state != NULL) {
+        dsd_key_set_dmr_ota(state, NULL);
+    }
+    return rc;
+}
+
+static int
+bootstrap_run(int argc, char** argv, dsd_opts* opts, dsd_state* state, int* out_argc_effective, int* out_exit_rc) {
     /* A session starts from the process environment and the host's overrides: an embedding host bootstraps one
        session after another in one process, and none may inherit the options, INI keys or toggles of the last
        (#782). */

@@ -1772,6 +1772,12 @@ struct dsd_state {
     // TETRA air-interface keys, one per network (--tetra-key). Kept here, outside every ui_snapshot.c copy range,
     // for the same reason as rkey_array.
     dsd_tetra_air_key tetra_air_keys[DSD_TETRA_AIR_KEY_SLOTS];
+    /* The session's Hytera OTA Encrypt key (--dmr-hytera-ota-key), which decrypts DMR signalling, not voice: session
+       material outside every key set, scan row and global replacement, written only by dsd_key_set_dmr_ota() and
+       wiped with the other keys (dsd_key_state_secure_wipe()). Outside every ui_snapshot.c copy range, like
+       tetra_air_keys (static-asserted there). */
+    uint8_t dmr_hytera_ota_key[16];
+    uint8_t dmr_hytera_ota_key_present;
     // DMR talkgroup -> key ID override map (--dmr-tg-key-csv): a mapped talkgroup
     // selects its key id in place of the OTA-signaled one at key-activation time.
     // payload_keyid* stay the OTA truth; the map only steers the keyring lookup.

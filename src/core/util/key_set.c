@@ -53,6 +53,25 @@ key_set_capacity(void) {
 }
 
 void
+dsd_key_set_dmr_ota(dsd_state* state, const uint8_t key[16]) {
+    if (state == NULL) {
+        return;
+    }
+    /* Staged first: @p key may be the installed key itself. */
+    uint8_t staged[sizeof state->dmr_hytera_ota_key];
+    if (key != NULL) {
+        DSD_MEMCPY(staged, key, sizeof staged);
+    }
+    DSD_SECURE_ZERO(state->dmr_hytera_ota_key, sizeof state->dmr_hytera_ota_key);
+    state->dmr_hytera_ota_key_present = 0U;
+    if (key != NULL) {
+        DSD_MEMCPY(state->dmr_hytera_ota_key, staged, sizeof state->dmr_hytera_ota_key);
+        state->dmr_hytera_ota_key_present = 1U;
+        DSD_SECURE_ZERO(staged, sizeof staged);
+    }
+}
+
+void
 dsd_key_state_secure_wipe(dsd_state* state) {
     if (state == NULL) {
         return;
@@ -80,6 +99,7 @@ dsd_key_state_secure_wipe(dsd_state* state) {
     DSD_SECURE_ZERO(state->A3, sizeof(state->A3));
     DSD_SECURE_ZERO(state->A4, sizeof(state->A4));
     DSD_SECURE_ZERO(state->tetra_air_keys, sizeof(state->tetra_air_keys));
+    dsd_key_set_dmr_ota(state, NULL);
     /* The vendor and static keys and keystreams (CSI EE72, -S, Vertex ALG 0x07 map) and the working keystreams. */
     DSD_SECURE_ZERO(state->csi_ee_key, sizeof(state->csi_ee_key));
     DSD_SECURE_ZERO(state->static_ks_bits, sizeof(state->static_ks_bits));
