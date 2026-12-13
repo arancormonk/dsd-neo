@@ -131,11 +131,18 @@ void dmr_forget_call_decryption(dsd_state* state);
 void dmr_pi_precall_drop_hold(dsd_state* state, uint8_t slot);
 /** Record the live ALG ID and key id just published into the slot's current call epoch (dmr_live_pub_*). */
 void dmr_note_published_live_crypto(dsd_state* state, uint8_t slot, int algid, int keyid);
+/** A message of the slot's active DMR call named its key ID with no crypto update of its own (a late-entry identifier,
+ * a Hytera Enhanced LC): record @p kind (a dsd_call_kid_evidence) / @p alg / @p kid as the call's key ID evidence (issue #995,
+ * dsd_call_state_note_kid_evidence()). Returns 1 when recorded, 0 when the slot holds no active DMR call. */
+int dmr_note_kid_evidence(dsd_state* state, uint8_t slot, uint8_t kind, uint8_t alg, uint16_t kid);
 /** Seconds a held pre-call PI waits for the checked LC of its transmission: the voice LC header repeat window, which
  * covers the first superframe's embedded LC when the header itself was lost. */
 #define DMR_PI_PRECALL_HOLD_S 2.0
 /** 1 when the slot holds a pre-call PI still inside DMR_PI_PRECALL_HOLD_S at @p now_m (decode clock). */
 int dmr_pi_precall_fresh(const dsd_state* state, uint8_t slot, double now_m);
+/** Whether the slot holds key ID evidence (dsd_state::dmr_pi_precall_ev) still within DMR_PI_PRECALL_HOLD_S at
+ * @p now_m (issue #995). */
+int dmr_pi_precall_ev_fresh(const dsd_state* state, uint8_t slot, double now_m);
 void dmr_flco(dsd_opts* opts, dsd_state* state, uint8_t lc_bits[], uint32_t CRCCorrect, uint32_t* IrrecoverableErrors,
               uint8_t type);
 /** Non-zero when a Full LC with raw FID @p raw_fid (before any vendor normalisation) and FLCO @p flco is a voice

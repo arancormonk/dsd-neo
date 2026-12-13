@@ -1052,6 +1052,10 @@ init_state_protocol_defaults_a(dsd_state* state) {
     DSD_MEMSET(state->dmr_pi_precall_algid, 0, sizeof(state->dmr_pi_precall_algid));
     DSD_MEMSET(state->dmr_pi_precall_kid, 0, sizeof(state->dmr_pi_precall_kid));
     DSD_MEMSET(state->dmr_pi_precall_m, 0, sizeof(state->dmr_pi_precall_m));
+    DSD_MEMSET(state->dmr_pi_precall_ev, 0, sizeof(state->dmr_pi_precall_ev));
+    DSD_MEMSET(state->dmr_pi_precall_ev_alg, 0, sizeof(state->dmr_pi_precall_ev_alg));
+    DSD_MEMSET(state->dmr_pi_precall_ev_kid, 0, sizeof(state->dmr_pi_precall_ev_kid));
+    DSD_MEMSET(state->dmr_pi_precall_ev_m, 0, sizeof(state->dmr_pi_precall_ev_m));
     DSD_MEMSET(state->dmr_crypto_inherited, 0, sizeof(state->dmr_crypto_inherited));
     DSD_MEMSET(state->dmr_live_pub_epoch, 0, sizeof(state->dmr_live_pub_epoch));
 

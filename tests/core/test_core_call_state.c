@@ -1072,7 +1072,8 @@ test_key_id_evidence(void) {
                                             DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0xFFU)
            == 1);
     assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
-    assert(snapshot.revision != before.revision && snapshot.crypto == before.crypto && snapshot.kid == before.kid
+    // No observation: the slot's revision stays (a DMR voice header's dispatch reads a change of it as one).
+    assert(snapshot.revision == before.revision && snapshot.crypto == before.crypto && snapshot.kid == before.kid
            && snapshot.crypto_received == before.crypto_received && snapshot.updated_m == before.updated_m);
     assert_key_id(state, 0U, 0xFFU);
     assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch + 1U,
@@ -1085,6 +1086,23 @@ test_key_id_evidence(void) {
                                             DSD_CALL_KID_EVIDENCE_NONE, 0x21U, 0x05U)
            == -1);
     assert_key_id(state, 0U, 0xFFU);
+    // An update that changes only the evidence (an accepted late-entry repeat of the same pair) is no activity of the
+    // call: the revision moves, the activity time scan holds read does not.
+    update = crypto_update(snapshot.crypto, snapshot.algid, snapshot.kid, 0U);
+    update.mi = snapshot.mi;
+    update.audio_permitted = snapshot.audio_permitted;
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_METADATA;
+    update.evidence_alg = 0x21U;
+    update.evidence_kid = 0x0AU;
+    update.observed_m = 99.0;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    dsd_call_snapshot display_only;
+    assert(dsd_call_state_get(state, 0U, &display_only) == 1);
+    assert(display_only.revision != snapshot.revision && display_only.updated_m == snapshot.updated_m);
+    assert_key_id(state, 0U, 0x0AU);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0xFFU)
+           == 1);
     // A carried update (live values a replaced call left behind) names nothing.
     update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x21U, 0x09U, 0U);
     update.carried = 1U;
@@ -1125,6 +1143,21 @@ test_key_id_evidence(void) {
     update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x84U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
     assert(dsd_call_state_update_crypto(state, 1U, DSD_SYNC_P25P1_POS, &update) == 1);
     assert_key_id(state, 1U, 0U);
+    // A message saying it names no key withdraws the evidence, even one whose received bits say a KID was received.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x84U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    assert(dsd_call_state_update_crypto(state, 1U, DSD_SYNC_P25P1_POS, &update) == 1);
+    assert_no_key_id(state, 1U);
+    assert_received(state, 1U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0x84U, 0U);
+    assert(dsd_call_state_get(state, 1U, &snapshot) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 1U, DSD_SYNC_P25P1_POS, snapshot.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x84U, 0x0007U)
+           == 1);
+    assert_key_id(state, 1U, 0x0007U);
+    assert(dsd_call_state_note_kid_evidence(state, 1U, DSD_SYNC_P25P1_POS, snapshot.epoch,
+                                            DSD_CALL_KID_EVIDENCE_WITHDRAWN, 0U, 0U)
+           == 1);
+    assert_no_key_id(state, 1U);
 
     dsd_state_ext_free_all(state);
     free(state);
@@ -1165,6 +1198,14 @@ test_vendor_key_verdict(void) {
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
     assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key == DSD_CALL_VENDOR_KEY_NONE
            && after.vendor_key_epoch == 0U);
+    // A message naming another cipher (a vendor LC rekey) retires the verdict too.
+    update.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, after.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x02U, 0x34U)
+           == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key == DSD_CALL_VENDOR_KEY_NONE
+           && after.kid_evidence == DSD_CALL_KID_EVIDENCE_UNCHECKED);
     dsd_state_ext_free_all(state);
     free(state);
 }
