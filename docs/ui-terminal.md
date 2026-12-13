@@ -673,8 +673,8 @@ receiver row of a replay or stream has no gain or PPM. The Input menu's source l
 row starts an IF audio input: it is started from the command line or a config's `[input]` at startup (a config loaded
 later never starts it). Once the session started one, the RTL-SDR row reopens it while it is the input selected (a
 failed switch away leaves it selected but stopped) or the one remembered at the last switch to a PCM input
-(`IF audio Receiver (12 kHz IF, 48 kHz, mix)`). A switch from it straight to the Airspy remembers nothing: the RTL-SDR
-row then opens an RTL-SDR. A SoapySDR device's source
+(`IF audio Receiver (12 kHz IF, 48 kHz, mix)`). A switch from it straight to the Airspy remembers nothing new: the
+RTL-SDR row then reopens what an earlier switch to a PCM input remembered, or else opens an RTL-SDR. A SoapySDR device's source
 row starts `| Soapy;` and ends with its arguments (`Args: driver=...;`), so at 80 columns `FRQ:` still fits ahead of
 the cut. Auto PPM and `External RTL Tuning on UDP` are rows of their own. Rows whose text changes only with
 configuration or with a scan target wrap as before, so a key or a file path is never hidden: the trunking and EDACS
