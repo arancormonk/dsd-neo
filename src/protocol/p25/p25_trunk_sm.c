@@ -2083,6 +2083,12 @@ p25_slot_apply_identity_claim(p25_sm_slot_ctx_t* slot_ctx, const dsd_state* stat
         if (claim->target != 0U) {
             checked |= (uint8_t)(claim->checked & P25_SM_IDENTITY_CHECKED_TARGET);
         }
+        /* Another call: a source the message left out is unknown, never the earlier call's talker (issue #1041). */
+        if (claim->source == 0U) {
+            slot_ctx->src = 0;
+            slot_ctx->checked_src = 0U;
+            checked &= (uint8_t)(P25_SM_IDENTITY_CHECKED_TARGET | P25_SM_IDENTITY_CHECKED_KIND);
+        }
     }
     slot_ctx->identity_checked = p25_sm_claim_withdraws(claim, checked);
     p25_slot_note_checked_talker(slot_ctx, claim);

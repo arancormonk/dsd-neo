@@ -3884,6 +3884,41 @@ test_tables_refuse_special_addresses(void) {
     return 0;
 }
 
+/* Issue #1041: a repeat that names another call (an FDMA carrier's private call 303->500, then a group update for TG 500
+   on the same carrier, matched on the numeric target alone) leaves out a source: the group call has none, never the
+   private call's talker. */
+static int
+test_repeat_naming_another_call_drops_the_talker(void) {
+    reset_test_state();
+    g_opts.trunk_tune_private_calls = 1;
+    g_state.trunk_chan_map[0x1234] = 851500000;
+    p25_sm_ctx_t* ctx = p25_sm_get_ctx();
+    p25_sm_init_ctx(ctx, &g_opts, &g_state);
+    p25_sm_event_t ev = p25_sm_ev_indiv_grant(0x1234, 851500000, 500, 303, 0);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    ev = p25_sm_ev_active(0);
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->state != P25_SM_TUNED || ctx->slots[0].src != 303
+        || !canonical_call_is(0U, DSD_CALL_PHASE_ACTIVE, DSD_CALL_KIND_PRIVATE_VOICE, 500, 303)) {
+        DSD_FPRINTF(stderr, "FAIL: The private call fixture was not followed\n");
+        return 1;
+    }
+    ev = p25_sm_ev_group_grant_update(0x1234, 851500000, 500, 0, 0);
+    ev.identity_checked = P25_SM_IDENTITY_CHECKED_ALL;
+    p25_sm_event(ctx, &g_opts, &g_state, &ev);
+    if (ctx->state != P25_SM_TUNED || !ctx->slots[0].is_group) {
+        DSD_FPRINTF(stderr, "FAIL: The group update on the private call's carrier was not taken as a repeat\n");
+        return 1;
+    }
+    if (ctx->slots[0].src != 0 || ctx->slots[0].checked_src != 0U
+        || !canonical_call_is(0U, DSD_CALL_PHASE_ACTIVE, DSD_CALL_KIND_GROUP_VOICE, 500, 0)) {
+        DSD_FPRINTF(stderr, "FAIL: The group call kept the private call's talker (slot src %d)\n", ctx->slots[0].src);
+        return 1;
+    }
+    return 0;
+}
+
 int
 main(void) {
     int fail = 0;
@@ -3963,6 +3998,7 @@ main(void) {
     fail += test_grant_special_source_is_no_radio();
     fail += test_private_grant_learns_no_affiliation();
     fail += test_tables_refuse_special_addresses();
+    fail += test_repeat_naming_another_call_drops_the_talker();
 
     if (fail) {
         printf("FAILED: %d test(s)\n", fail);
