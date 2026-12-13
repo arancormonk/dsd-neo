@@ -12,12 +12,15 @@
 
 #include <QChar>
 #include <QLatin1String>
+#include <QList>
+#include <QMap>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
 #include <QVariantMap>
 #include <QtGlobal>
 #include <stdio.h>
+#include <utility>
 #include "app_prefs.h"
 #include "app_receiver.h"
 #include "decoder_host.h"
@@ -185,9 +188,7 @@ test_still_taken(void) {
     expect("and the decoder takes their argv", dsd_qt::session_args_argv_sound(args));
     expect("an unknown option is not sound", !dsd_qt::session_args_argv_sound({QStringLiteral("--bogus")}));
 
-    dsd_qt::AppReceiver usb;
-    usb.kind = QStringLiteral("usb");
-    prefs.appReceiver = usb;
+    prefs.appReceiver.kind = QStringLiteral("usb");
     prefs.extraArgs = QStringLiteral("--bogus");
     SessionArgsFault fault;
     (void)dsd_qt::session_args_build(usb_system(), prefs, &error, nullptr, &fault);

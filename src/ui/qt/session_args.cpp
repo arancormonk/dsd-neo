@@ -92,16 +92,21 @@ struct TypedRuns {
     Run app;
     Run decode;
 
-    /* @p count elements went in at @p at: the runs at or after it move on. */
+    /* @p count elements went in at @p at: the runs at or after it move on, one it splits grows. */
     void
     shift(qsizetype at, qsizetype count) {
-        for (Run* run : {&system, &app, &decode}) {
-            if (run->begin >= at) {
-                run->begin += count;
-                run->end += count;
-            } else if (run->end > at) {
-                run->end += count;
-            }
+        shift_run(system, at, count);
+        shift_run(app, at, count);
+        shift_run(decode, at, count);
+    }
+
+    static void
+    shift_run(Run& run, qsizetype at, qsizetype count) {
+        if (run.begin >= at) {
+            run.begin += count;
+            run.end += count;
+        } else if (run.end > at) {
+            run.end += count;
         }
     }
 };
@@ -847,16 +852,16 @@ session_args_scan_build(const QVariantMap& list, const QString& firstFreqMhz, co
 }
 
 QString
-session_args_scan_extras_error(const SessionArgPrefs& untyped) {
-    const SessionArgPrefs prefs = typed_prefs(untyped);
-    if (!session_args_scan_extra_safe(prefs.extraArgs)) {
+session_args_scan_extras_error(const SessionArgPrefs& prefs) {
+    const SessionArgPrefs typed = typed_prefs(prefs);
+    if (!session_args_scan_extra_safe(typed.extraArgs)) {
         return session_args_error_text(SessionArgsError::UnsafeOption);
     }
-    if (session_args_extra_incomplete(prefs.extraArgs)) {
+    if (session_args_extra_incomplete(typed.extraArgs)) {
         return session_args_error_text(SessionArgsError::ExtraIncomplete);
     }
     return session_args_error_text(
-        session_args_recording_extra_error(prefs.extraArgs, prefs.recordCalls, prefs.recordingUnavailable));
+        session_args_recording_extra_error(typed.extraArgs, typed.recordCalls, typed.recordingUnavailable));
 }
 
 /* Why a scan session over @p csvPaths cannot be built from @p list and @p prefs, or empty: the extra options, the
@@ -883,20 +888,20 @@ SessionArgsError argv_structure_error(const QStringList& args, const QVariantMap
 
 QStringList
 session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqMhz, const QStringList& csvPaths,
-                              const SessionArgPrefs& untyped, QString* error, bool tetraTargets,
+                              const SessionArgPrefs& prefs, QString* error, bool tetraTargets,
                               SessionArgsFault* fault) {
     if (error) {
         error->clear();
     }
-    const SessionArgPrefs prefs = typed_prefs(untyped);
+    const SessionArgPrefs typed = typed_prefs(prefs);
     // Issue #924: the list's tuner is the app receiver while one is set; a resolved list stays as it is.
-    const QVariantMap resolved = session_args_apply_app_receiver(list, prefs.appReceiver);
-    QString refusal = session_args_error_text(session_args_scan_preflight_error(resolved, prefs));
+    const QVariantMap resolved = session_args_apply_app_receiver(list, typed.appReceiver);
+    QString refusal = session_args_error_text(session_args_scan_preflight_error(resolved, typed));
     if (refusal.isEmpty()) {
-        refusal = scanBuildRefusal(resolved, csvPaths, prefs);
+        refusal = scanBuildRefusal(resolved, csvPaths, typed);
     }
     if (refusal.isEmpty()) {
-        refusal = session_args_scan_list_rate_error(resolved, tetraTargets, prefs.bandwidthKhz);
+        refusal = session_args_scan_list_rate_error(resolved, tetraTargets, typed.bandwidthKhz);
     }
     if (!refusal.isEmpty()) {
         if (error) {
@@ -917,7 +922,7 @@ session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqM
         tuner["bandwidthKhz"] = QVariant(DSD_TETRA_DSP_BW_KHZ);
     }
     SessionArgsError reason;
-    SessionArgPrefs tunerPrefs = prefs;
+    SessionArgPrefs tunerPrefs = typed;
     tunerPrefs.skipEncrypted = false;
     tunerPrefs.autoPpm = false;
     tunerPrefs.relaxedCrc = false;
@@ -933,16 +938,16 @@ session_args_scan_build_lists(const QVariantMap& list, const QString& firstFreqM
         return {};
     }
     TypedRuns runs;
-    appendScanOptions(args, resolved, csvPaths, prefs, &runs);
+    appendScanOptions(args, resolved, csvPaths, typed, &runs);
     args << receiverTail;
     SessionArgsFault found;
-    args = structure_checked(args, tuner, runs, prefs, &reason, &found);
+    args = structure_checked(args, tuner, runs, typed, &reason, &found);
     if (reason != SessionArgsError::None) {
         if (error) {
             *error = session_args_structure_text(found, QString(), true);
         }
         if (fault != nullptr) {
-            *fault = found;
+            *fault = std::move(found);
         }
     }
     return args;
@@ -1824,13 +1829,13 @@ app_receiver_refusal(const QVariantMap& system, const SessionArgPrefs& prefs) {
 } // namespace
 
 SessionArgsError
-session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& untyped) {
-    const SessionArgPrefs prefs = typed_prefs(untyped); // issue #1044 (B7): as the argv carries them
-    QVariantMap system = session_args_apply_app_receiver(list, prefs.appReceiver);
+session_args_scan_preflight_error(const QVariantMap& list, const SessionArgPrefs& prefs) {
+    const SessionArgPrefs typed = typed_prefs(prefs); // issue #1044 (B7): as the argv carries them
+    QVariantMap system = session_args_apply_app_receiver(list, typed.appReceiver);
     // A list's tuner has no decode flag or extra options of its own: only the app's reach its argv.
     system.remove(QStringLiteral("decodeFlag"));
     system.remove(QStringLiteral("extraArgs"));
-    return app_receiver_refusal(system, prefs);
+    return app_receiver_refusal(system, typed);
 }
 
 QByteArray
@@ -2086,14 +2091,16 @@ typed_field_at(const TypedRuns& runs, qsizetype at, int* position) {
                   {&runs.app, SessionArgsField::AppExtras},
                   {&runs.decode, SessionArgsField::DecodeFlag}};
 
-    for (const auto& candidate : fields) {
-        if (at >= candidate.run->begin && at < candidate.run->end) {
-            *position = static_cast<int>(at - candidate.run->begin + 1);
-            return candidate.field;
-        }
+    const auto* const end = std::end(fields);
+    const auto* const holder = std::find_if(std::begin(fields), end, [at](const auto& candidate) {
+        return at >= candidate.run->begin && at < candidate.run->end;
+    });
+    if (holder == end) {
+        *position = 0;
+        return SessionArgsField::Item;
     }
-    *position = 0;
-    return SessionArgsField::Item;
+    *position = static_cast<int>(at - holder->run->begin + 1);
+    return holder->field;
 }
 
 /* Whether the check names the refused argument only by its position (no option name of its own to give). */
@@ -2111,7 +2118,9 @@ class Utf8Argv {
     explicit Utf8Argv(const QStringList& args) {
         static const char k_program[] = "dsd-neo";
         m_buffers.reserve(static_cast<std::size_t>(args.size()) + 1U);
+        m_argv.reserve(static_cast<std::size_t>(args.size()) + 2U);
         m_buffers.emplace_back(k_program, k_program + sizeof k_program);
+        m_argv.push_back(m_buffers.back().data());
         for (qsizetype i = 0; i < args.size(); ++i) {
             const QString& arg = args.at(i);
             m_buffers.emplace_back(static_cast<std::size_t>(arg.size()) * 3U + 1U, '\0');
@@ -2122,9 +2131,8 @@ class Utf8Argv {
                 m_unreadable = i;
                 return;
             }
-        }
-        for (std::vector<char>& buffer : m_buffers) {
-            m_argv.push_back(buffer.data());
+            // Each buffer's storage stays where it is while m_buffers grows within its reserve.
+            m_argv.push_back(out.data());
         }
         m_argv.push_back(nullptr);
     }
@@ -2203,7 +2211,7 @@ argv_structure_error(const QStringList& args, const QVariantMap& system, const T
         }
     }
     if (fault != nullptr) {
-        *fault = found;
+        *fault = std::move(found);
     }
     return SessionArgsError::ExtraStructure;
 }
@@ -2385,15 +2393,15 @@ session_args_build(const QVariantMap& system, const SessionArgPrefs& prefs, Sess
 }
 
 SessionArgsError
-session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& untyped, QString* message) {
-    const SessionArgPrefs prefs = typed_prefs(untyped);
-    const QVariantMap system = session_args_apply_app_receiver(typed_system(map), prefs.appReceiver);
-    const SessionArgsError receiverError = app_receiver_refusal(system, prefs);
+session_args_preflight_error(const QVariantMap& map, const SessionArgPrefs& prefs, QString* message) {
+    const SessionArgPrefs typed = typed_prefs(prefs);
+    const QVariantMap system = session_args_apply_app_receiver(typed_system(map), typed.appReceiver);
+    const SessionArgsError receiverError = app_receiver_refusal(system, typed);
     if (receiverError != SessionArgsError::None) {
         return receiverError;
     }
-    const SessionArgsError fixedError = fixed_stream_refusal(system, prefs, message);
-    return fixedError != SessionArgsError::None ? fixedError : source_preflight(system, prefs, message);
+    const SessionArgsError fixedError = fixed_stream_refusal(system, typed, message);
+    return fixedError != SessionArgsError::None ? fixedError : source_preflight(system, typed, message);
 }
 
 SessionArgsBuilder::SessionArgsBuilder(const AppPrefs* prefs, QObject* parent) : QObject(parent), m_prefs(prefs) {
@@ -2504,22 +2512,21 @@ session_args_saved_row_error(const QVariantMap& system, const SessionArgPrefs& p
 }
 
 QVariantMap
-session_args_receiver_option_conflict(const QVariantMap& untypedSystem, const QString& kind,
-                                      const SessionArgPrefs& untyped) {
+session_args_receiver_option_conflict(const QVariantMap& system, const QString& kind, const SessionArgPrefs& prefs) {
     // Issue #1044 (B7): the fields as the argv carries them.
-    const QVariantMap system = typed_system(untypedSystem);
-    const SessionArgPrefs prefs = typed_prefs(untyped);
+    const QVariantMap typedSystem = typed_system(system);
+    const SessionArgPrefs typed = typed_prefs(prefs);
 
     const struct {
         const char* field = nullptr;
         QString tokens;
         const char* message = nullptr;
     } fields[] = {
-        {"decodeFlag", system.value(QStringLiteral("decodeFlag")).toString(),
+        {"decodeFlag", typedSystem.value(QStringLiteral("decodeFlag")).toString(),
          "This site's decode options choose the receiver. Edit the site to change it."},
-        {"extraArgs", system.value(QStringLiteral("extraArgs")).toString(),
+        {"extraArgs", typedSystem.value(QStringLiteral("extraArgs")).toString(),
          "This site's extra options choose the receiver. Edit the site to change it."},
-        {"appExtraArgs", prefs.extraArgs,
+        {"appExtraArgs", typed.extraArgs,
          "The extra options in Settings choose the receiver. Remove them there to change it here."},
     };
 
@@ -2532,10 +2539,10 @@ session_args_receiver_option_conflict(const QVariantMap& untypedSystem, const QS
     // An option split across the two extra fields, which the start writes one after the other ("-i" ending the site's,
     // its value starting the app's), is read as the start reads it. The decode flag is followed by generated options,
     // so it is read alone above.
-    QVariantMap asSaved = system;
+    QVariantMap asSaved = typedSystem;
     asSaved.remove(QStringLiteral("appReceiver"));
     const QString joined = fields[1].tokens + QLatin1Char(' ') + fields[2].tokens;
-    if (typed_input_chosen(asSaved, prefs) || tokens_choose_receiver(joined, kind)) {
+    if (typed_input_chosen(asSaved, typed) || tokens_choose_receiver(joined, kind)) {
         return {{QStringLiteral("field"), QStringLiteral("extraArgs")},
                 {QStringLiteral("message"), QString::fromLatin1(fields[1].message)}};
     }

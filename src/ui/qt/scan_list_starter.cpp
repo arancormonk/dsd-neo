@@ -30,6 +30,7 @@
 #include <stdint.h>
 #include <utility>
 #include <vector>
+#include "app_receiver.h"
 #include "decoder_host.h"
 #include "decryption_profile_provider.h"
 #include "json_store.h"
@@ -1286,7 +1287,7 @@ ScanListStarter::prepare(const QVariantMap& list, const SessionArgPrefs& prefs, 
         return QVariantMap{{"ok", false},          {"args", QStringList()}, {"error", error},
                            {"warnings", warnings}, {"targetCount", 0},      {"category", QStringLiteral("item")}};
     };
-    const QVariantMap refused = earlyRefusal(list, materialize, prefs);
+    QVariantMap refused = earlyRefusal(list, materialize, prefs);
     if (!refused.isEmpty()) {
         return refused;
     }
