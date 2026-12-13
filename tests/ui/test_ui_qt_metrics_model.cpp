@@ -999,6 +999,8 @@ test_scan_avoids_large_list() {
     freeState(&state);
 }
 
+/* Late-entry media on a protocol whose identity-less voice the call view does not show (NXDN): its errors are read
+   without a headline (the control beside test_quality_without_identity_dmr()). */
 static void
 test_quality_without_identity(int protocol, uint8_t slot) {
     static dsd_opts opts;
@@ -1044,6 +1046,133 @@ test_quality_without_identity(int protocol, uint8_t slot) {
     model.refresh(&opts, &state);
     expect("ended provisional media cannot supply fallback errors", !model.lastFrameErrsValid());
     dsd_state_ext_free_all(&state);
+}
+
+/* Issue #1036: a DMR call whose IDs could not be read (the vocoder's identity-less epoch with media) is shown and leads
+   while its voice is fresh, with its own error readings and no Skip or Lock out to offer; a named call on the other
+   slot takes the headline from it whenever it started (D2); once its voice is stale it reads idle and offers no
+   readings; identified late on its slot, it keeps its start. On the TEST decode clock, at exact binary fractions. */
+static void
+test_quality_without_identity_dmr(uint8_t slot) {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    opts.audio_in_type = AUDIO_IN_PULSE;
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.errs = 3;
+    state.errs2 = 9;
+    state.errsR = 4;
+    state.errs2R = 11;
+    static constexpr uint64_t t0_ns = UINT64_C(1000000000000); /* 1000 s */
+    const double t0 = 1000.0;
+    dsd_decode_clock_use_test(t0_ns);
+    const auto at = [](double offset_s) { dsd_decode_clock_test_set_ns(t0_ns + (uint64_t)(offset_s * 1e9)); };
+    dsd_qt::MetricsModel model;
+
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = slot;
+    call.kind = DSD_CALL_KIND_VOICE;
+    call.observed_m = t0;
+    expect("anonymous voice call opens", dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    expect("anonymous voice has media", dsd_call_state_update_media(&state, slot, 1, t0) == 1);
+    model.refresh(&opts, &state);
+    expect("fresh anonymous voice leads", model.leadSlot() == slot + 1);
+    expect("fresh anonymous voice reads as a DMR call no party named",
+           (slot == 0 ? model.slot1CallState() : model.slot2CallState()) == DSD_APP_CALL_LINE_ACTIVE
+               && (slot == 0 ? model.slot1ProtocolLabel() : model.slot2ProtocolLabel()) == QStringLiteral("DMR")
+               && (slot == 0 ? model.slot1TgText() : model.slot2TgText()).isEmpty());
+    expect("fresh anonymous voice offers no Skip or Lock out",
+           (slot == 0 ? model.slot1SkipTarget() : model.slot2SkipTarget()) == 0U
+               && (slot == 0 ? model.slot1LockoutTarget() : model.slot2LockoutTarget()) == 0U
+               && (slot == 0 ? model.slot1SkipRefusal() : model.slot2SkipRefusal()) == DSD_APP_CALL_ACTION_NO_TALKGROUP
+               && (slot == 0 ? model.slot1LockoutRefusal() : model.slot2LockoutRefusal())
+                      == DSD_APP_CALL_ACTION_NO_TALKGROUP);
+    expect("fresh anonymous voice has its own errors", model.qualityValid() && model.lastFrameErrsValid()
+                                                           && model.lastFrameErrs() == (slot == 0 ? 3 : 4)
+                                                           && model.lastFrameErrs2() == (slot == 0 ? 9 : 11));
+
+    if (slot == 1) {
+        at(0.125);
+        dsd_call_observation named = {};
+        named.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+        named.slot = 0;
+        named.kind = DSD_CALL_KIND_GROUP_VOICE;
+        named.ota_target_id = 101;
+        named.observed_m = t0 + 0.125;
+        expect("named companion opens later", dsd_call_state_observe(&state, &named, DSD_CALL_BOUNDARY_BEGIN) == 1);
+        model.refresh(&opts, &state);
+        expect("the named call leads before its media, borrowing no other slot's errors",
+               model.leadSlot() == 1 && !model.lastFrameErrsValid());
+        dsd_call_state_update_media(&state, 0, 1, t0 + 0.125);
+        expect("anonymous voice refreshed", dsd_call_state_update_media(&state, 1, 1, t0 + 0.125) == 1);
+        model.refresh(&opts, &state);
+        expect("the later named call leads with its own readings",
+               model.leadSlot() == 1 && model.lastFrameErrsValid() && model.lastFrameErrs() == 3
+                   && model.lastFrameErrs2() == 9 && model.slot2CallState() == DSD_APP_CALL_LINE_ACTIVE);
+        dsd_call_state_end(&state, 0, t0 + 0.125);
+        at(0.25);
+        expect("anonymous voice refreshed again", dsd_call_state_update_media(&state, 1, 1, t0 + 0.25) == 1);
+    }
+
+    const double last_media = slot == 1 ? 0.25 : 0.0;
+    at(last_media + DSD_CALL_ANONYMOUS_VOICE_FRESH_S + 1.0 / 512.0);
+    model.refresh(&opts, &state);
+    expect("stale anonymous voice leads nothing and has no readings",
+           model.leadSlot() == (slot == 1 ? 1 : 0) && !model.lastFrameErrsValid()
+               && (slot == 0 ? model.slot1CallState() : model.slot2CallState()) == DSD_APP_CALL_LINE_IDLE);
+    // On slot 2 the ended named call on slot 1 leads, so the readout's last frame is slot 1's: the stale slot's own
+    // readings must not make the quality valid either.
+    expect("stale anonymous voice supplies no quality", !model.qualityValid());
+
+    at(2.0);
+    expect("voice again", dsd_call_state_update_media(&state, slot, 1, t0 + 2.0) == 1);
+    call.ota_target_id = 4101U;
+    call.kind = DSD_CALL_KIND_GROUP_VOICE;
+    call.observed_m = t0 + 2.0;
+    (void)dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_CONTINUE);
+    model.refresh(&opts, &state);
+    expect("identified late on its slot, the call keeps its start",
+           (slot == 0 ? model.slot1TgId() : model.slot2TgId()) == 4101U
+               && (slot == 0 ? model.slot1CallSeconds() : model.slot2CallSeconds()) == 2);
+    dsd_call_state_end(&state, slot, t0 + 2.0);
+    dsd_decode_clock_use_system();
+    dsd_state_ext_free_all(&state);
+}
+
+/* Issue #1036: on an XPT site, where only an open call makes the rest channel busy, a DMR call whose IDs could not be
+   read is busy while its voice is fresh and no longer once it is stale. */
+static void
+test_call_busy_follows_fresh_anonymous_voice_on_xpt() {
+    auto opts_holder = std::make_unique<dsd_opts>();
+    auto state_holder = std::make_unique<dsd_state>();
+    dsd_opts& opts = *opts_holder;
+    dsd_state& state = *state_holder;
+    initOpts(&opts);
+    initState(&state);
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    DSD_SNPRINTF(state.dmr_branding_sub, sizeof state.dmr_branding_sub, "%s", "XPT ");
+    opts.trunk_enable = 1;
+    opts.trunk_is_tuned = 1;
+    const uint64_t t0_ns = UINT64_C(1000000000000);
+    dsd_decode_clock_use_test(t0_ns);
+    dsd_qt::MetricsModel model;
+    dsd_call_observation call = {};
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    call.slot = 0;
+    call.kind = DSD_CALL_KIND_VOICE;
+    call.observed_m = 1000.0;
+    expect("XPT anonymous call opens", dsd_call_state_observe(&state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    expect("XPT anonymous voice", dsd_call_state_update_media(&state, 0, 1, 1000.0) == 1);
+    model.refresh(&opts, &state);
+    expect("fresh anonymous voice on XPT is busy", model.callBusy());
+    dsd_decode_clock_test_set_ns(t0_ns + UINT64_C(501953125));
+    model.refresh(&opts, &state);
+    expect("stale anonymous voice on XPT is not busy", !model.callBusy());
+    dsd_decode_clock_use_system();
+    freeState(&state);
 }
 
 static void
@@ -1185,6 +1314,36 @@ test_slot_hold_id_is_the_holdable_id() {
     model.refresh(opts.get(), state.get());
     expect("the hold ID alone changed", model.slot1TgId() == 4242U && model.slot1HoldId() == 4243U);
     expect("and the slot notified", slot1Signals >= 1);
+    freeState(state.get());
+}
+
+/* Skip and Lock out targets reach QML each from its own field: a private call on slot 2 is skipped by its radio but has
+   no talkgroup to lock out (DSD_APP_CALL_ACTION_PRIVATE); a group call on slot 2 offers both. */
+static void
+test_slot_skip_and_lockout_targets_are_independent() {
+    auto opts = std::make_unique<dsd_opts>();
+    auto state = std::make_unique<dsd_state>();
+    initOpts(opts.get());
+    initState(state.get());
+    state->synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    dsd_qt::MetricsModel model;
+    dsd_call_observation call = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 1U, 7U, 2001234U);
+    call.kind = DSD_CALL_KIND_PRIVATE_VOICE;
+    call.observed_m = dsd_decode_now_mono_s();
+    expect("private slot 2 call opens", dsd_call_state_observe(state.get(), &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    model.refresh(opts.get(), state.get());
+    expect("a private call is skipped by its radio",
+           model.slot2SkipTarget() == 2001234U && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_OK);
+    expect("a private call has no talkgroup to lock out",
+           model.slot2LockoutTarget() == 0U && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_PRIVATE);
+
+    dsd_call_observation group = dsd_call_observation_data(DSD_SYNC_DMR_BS_VOICE_POS, 1U, 7U, 4242U);
+    group.kind = DSD_CALL_KIND_GROUP_VOICE;
+    group.observed_m = call.observed_m + 0.1;
+    expect("group slot 2 call opens", dsd_call_state_observe(state.get(), &group, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    model.refresh(opts.get(), state.get());
+    expect("a group call offers both", model.slot2SkipTarget() == 4242U && model.slot2LockoutTarget() == 4242U
+                                           && model.slot2SkipRefusal() == 0 && model.slot2LockoutRefusal() == 0);
     freeState(state.get());
 }
 
@@ -4217,9 +4376,11 @@ main(int argc, char** argv) {
     test_two_slot_carrier_mirrors_the_decoder();
     test_call_busy_follows_the_voice_channel();
     test_call_busy_ended_call_keeps_a_non_xpt_follow();
-    test_quality_without_identity(DSD_SYNC_DMR_BS_VOICE_POS, 0);
-    test_quality_without_identity(DSD_SYNC_DMR_BS_VOICE_POS, 1);
+    test_slot_skip_and_lockout_targets_are_independent();
+    test_quality_without_identity_dmr(0);
+    test_quality_without_identity_dmr(1);
     test_quality_without_identity(DSD_SYNC_NXDN_POS, 0);
+    test_call_busy_follows_fresh_anonymous_voice_on_xpt();
 
     static dsd_opts opts;
     static dsd_state state;

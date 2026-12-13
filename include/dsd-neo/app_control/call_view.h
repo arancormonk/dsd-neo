@@ -161,6 +161,12 @@ typedef struct {
     uint8_t priority;
     uint8_t has_service_metadata; /**< Distinguishes an observed zero from unknown service metadata. */
     uint8_t enc;                  /**< Non-zero when the call reads as encrypted over the air. */
+    /**
+     * 1 for a shown line that names no party (no target, source or texts): a DMR call whose IDs could not be read while
+     * its voice is fresh, and X2-TDMA, ProVoice and TETRA calls shown on their own exemptions. 0 for an analog call,
+     * which its channel or mode names, and on other lines. dsd_app_lead_slot() ranks such a call after a named one.
+     */
+    uint8_t identityless;
 } dsd_app_slot_call;
 
 /**
@@ -225,10 +231,11 @@ void dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, 
  * surfaces reading the same record named different units on a TDMA system with both
  * slots up, which is routine on DMR and P25 Phase 2.
  *
- * An ACTIVE line outranks an ENDED one. Among ACTIVE lines the earliest exact epoch
- * start wins, keeping the headline while later calls open on other slots. Exact ties
- * and a NULL @p started_m fall back to the lowest index. Among ENDED lines the lowest
- * index wins, regardless of start time.
+ * An ACTIVE line outranks an ENDED one. Among ACTIVE lines a named one outranks one
+ * that names no party (below); within each of those two classes the earliest exact
+ * epoch start wins, keeping the headline while later calls open on other slots, and
+ * exact ties and a NULL @p started_m fall back to the lowest index. Among ENDED lines
+ * the lowest index wins, regardless of start time.
  *
  * Compare the exact start, not truncated elapsed milliseconds: starts less than a
  * millisecond apart can alternate between tied and distinct elapsed values as readers
@@ -236,19 +243,25 @@ void dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, 
  * end/restart gap. Exact starts give every reader the same order at any sampling instant;
  * epoch ids cannot order slots because each slot has its own counter.
  *
- * An identity-less epoch is suppressed by dsd_app_slot_call_view(). If it gains identity
- * late, its line becomes ACTIVE with its true, earlier start and takes the headline
- * once. It is the earlier transmission, and this late-identity takeover is accepted.
+ * A named ACTIVE line outranks one that names no party (@p identityless, dsd_app_slot_call::identityless): a DMR
+ * call whose IDs could not be read, shown while its voice is fresh, never takes the headline from a call the user can
+ * act on by name, whatever their starts (with a NULL @p started_m too); among lines that name no party the earliest
+ * start, then the lowest index, wins in the same way.
+ *
+ * An identity-less epoch dsd_app_slot_call_view() does not show (one with no decoded voice, a stale one) reads IDLE.
+ * If it gains identity late, its line becomes ACTIVE with its true, earlier start and takes the headline once. It is
+ * the earlier transmission, and this late-identity takeover is accepted.
  *
  * Takes parallel arrays because the Qt model keeps a slot struct of its own.
  *
- * @param line_states Array of @p count DSD_APP_CALL_LINE_* values, indexed by slot.
- * @param started_m   Parallel exact epoch starts in monotonic seconds, or NULL.
- * @param count       Number of entries in each supplied array.
+ * @param line_states  Array of @p count DSD_APP_CALL_LINE_* values, indexed by slot.
+ * @param started_m    Parallel exact epoch starts in monotonic seconds, or NULL.
+ * @param identityless Parallel dsd_app_slot_call::identityless flags, or NULL: every line named.
+ * @param count        Number of entries in each supplied array.
  * @return Index of the headline slot, or -1 when no slot has anything to show and when
  *         @p line_states is NULL.
  */
-int dsd_app_lead_slot(const int* line_states, const double* started_m, unsigned count);
+int dsd_app_lead_slot(const int* line_states, const double* started_m, const uint8_t* identityless, unsigned count);
 
 /**
  * @brief The voice-channel frequency in Hz, or 0 when none resolves.

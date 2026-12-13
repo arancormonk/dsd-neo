@@ -2598,7 +2598,8 @@ class MetricsModel : public QObject {
         bool emergency = false;
         int priority = 0;
         int seconds = 0;
-        double started_m = 0.0; // Lead ranking only; displayed duration equality uses seconds.
+        double started_m = 0.0;    // Lead ranking only; displayed duration equality uses seconds.
+        bool identityless = false; // Lead ranking only: the line names no party (dsd_app_slot_call::identityless).
 
         // Every shown field, compared as one tuple.
         bool
@@ -3119,7 +3120,7 @@ class MetricsModel : public QObject {
     void fillSlotCalls(View& next, const dsd_state* snapshot, double now_m) const;
     /** @brief callBusy from the options snapshot and the slot calls fillSlotCalls() just built. */
     static void fillCallBusy(View& next, const dsd_opts* opts_snapshot, const dsd_state* snapshot);
-    static void fillQualityView(View& next, const dsd_state* snapshot);
+    static void fillQualityView(View& next, const dsd_state* snapshot, double now_m);
 
     /** @brief Build one slot's structured call identity from the snapshot. */
     static SlotCall slotCallView(const dsd_state* snapshot, quint8 slot, double now_m);

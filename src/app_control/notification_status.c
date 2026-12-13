@@ -91,6 +91,7 @@ dsd_app_notification_publish_state(const dsd_state* state) {
     dsd_app_slot_call_expiry expiry[DSD_CALL_STATE_SLOT_COUNT];
     int line_states[DSD_CALL_STATE_SLOT_COUNT];
     double started[DSD_CALL_STATE_SLOT_COUNT];
+    uint8_t identityless[DSD_CALL_STATE_SLOT_COUNT];
     const double now_m = dsd_decode_now_mono_s();
     const double hold_now_m = dsd_realtime_mono_s();
     /* int, not uint8_t: DSD_CALL_STATE_SLOT_COUNT is an int-typed enum constant, and
@@ -101,8 +102,10 @@ dsd_app_notification_publish_state(const dsd_state* state) {
         app_slot_call_view_expiry(state, (uint8_t)slot, now_m, &slots[slot], &expiry[slot]);
         line_states[slot] = slots[slot].state;
         started[slot] = slots[slot].started_m;
+        identityless[slot] = slots[slot].identityless;
     }
-    const int8_t lead = (int8_t)dsd_app_lead_slot(line_states, started, (unsigned)DSD_CALL_STATE_SLOT_COUNT);
+    const int8_t lead =
+        (int8_t)dsd_app_lead_slot(line_states, started, identityless, (unsigned)DSD_CALL_STATE_SLOT_COUNT);
 
     const long int vc = dsd_app_vc_freq(state);
     const long int cc = dsd_app_cc_freq(state);
@@ -205,6 +208,7 @@ apply_expiry_locked(double now_m) {
     }
     int line_states[DSD_CALL_STATE_SLOT_COUNT];
     double started[DSD_CALL_STATE_SLOT_COUNT];
+    uint8_t identityless[DSD_CALL_STATE_SLOT_COUNT];
     for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
         dsd_app_slot_call* call = &g_status.slots[slot];
         if (call->state == DSD_APP_CALL_LINE_ACTIVE) {
@@ -212,30 +216,42 @@ apply_expiry_locked(double now_m) {
         }
         line_states[slot] = call->state;
         started[slot] = call->started_m;
+        identityless[slot] = call->identityless;
     }
-    g_status.lead_slot = (int8_t)dsd_app_lead_slot(line_states, started, (unsigned)DSD_CALL_STATE_SLOT_COUNT);
+    g_status.lead_slot =
+        (int8_t)dsd_app_lead_slot(line_states, started, identityless, (unsigned)DSD_CALL_STATE_SLOT_COUNT);
     g_status.revision++;
 }
 
-int
-dsd_app_notification_get(dsd_app_notification_status* out) {
-    return dsd_app_notification_get_at(out, dsd_decode_now_mono_s());
-}
-
-int
-dsd_app_notification_get_at(dsd_app_notification_status* out, double now_m) {
-    if (out == NULL) {
-        return 0;
-    }
+/* The copy every reader makes, at @p now_m, or (@p sample set) at a decode-clock reading taken under the lock and
+   reported in @p sampled: a reading taken there is no earlier than any reader's that expired the cache before it, so
+   the copy is the record as it stands at that instant. */
+static int
+notification_copy(dsd_app_notification_status* out, double now_m, int sample, double* sampled) {
     /* Arms the publishers; see g_wanted. Sticky for the life of the process rather than
        per session, so a host that has polled once keeps a live record across restarts. */
     atomic_store(&g_wanted, 1);
     ensure_mu_init();
     dsd_mutex_lock(&g_mu);
+    if (sample) {
+        now_m = dsd_decode_now_mono_s();
+    }
     const int have = g_have;
     if (have) {
         apply_expiry_locked(now_m);
         DSD_MEMCPY(out, &g_status, sizeof(*out));
+        /* An active line's elapsed time as a publish at now_m would give it, in the copy only (no revision): another
+           reader that applied a deadline brought the cache's up to its own, earlier read, and a renderer that sets its
+           chronometer from this copy must not count from that. Never back from what the record holds. */
+        for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
+            dsd_app_slot_call* call = &out->slots[slot];
+            if (call->state == DSD_APP_CALL_LINE_ACTIVE) {
+                const uint32_t elapsed = app_slot_call_elapsed_ms(call->started_m, now_m);
+                if (elapsed > call->elapsed_ms) {
+                    call->elapsed_ms = elapsed;
+                }
+            }
+        }
     } else {
         DSD_MEMSET(out, 0, sizeof(*out));
         /* Not left at the zero the memset wrote: 0 is a valid slot index, so a caller
@@ -244,11 +260,38 @@ dsd_app_notification_get_at(dsd_app_notification_status* out, double now_m) {
         out->lead_slot = -1;
     }
     dsd_mutex_unlock(&g_mu);
+    if (sampled != NULL) {
+        *sampled = now_m;
+    }
     /* Not from g_status: the stamp has its own atomic word, written per audio block on the decode thread, and copying
        it into the record there would put a lock on that path. One read fills both fields, so the age is the age of
        the stamp beside it. */
     dsd_audio_activity_read(&out->audible_stamp, &out->audible_age_ms);
     return have;
+}
+
+int
+dsd_app_notification_get(dsd_app_notification_status* out) {
+    if (out == NULL) {
+        return 0;
+    }
+    return notification_copy(out, 0.0, 1, NULL);
+}
+
+int
+dsd_app_notification_get_at(dsd_app_notification_status* out, double now_m) {
+    if (out == NULL) {
+        return 0;
+    }
+    return notification_copy(out, now_m, 0, NULL);
+}
+
+int
+dsd_app_notification_get_sampled(dsd_app_notification_status* out, double* now_m) {
+    if (out == NULL || now_m == NULL) {
+        return 0;
+    }
+    return notification_copy(out, 0.0, 1, now_m);
 }
 
 void

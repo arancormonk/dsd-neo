@@ -119,8 +119,9 @@ Item {
     // imported or typed name is drawn as a space (r2 B1), and read as one.
     readonly property string sessionLine: Util.oneLine(sessionName)
 
-    // Which slot the hero shows: the earliest active call keeps the headline, then a
-    // recently ended one; exact start ties and ended calls prefer the lower slot.
+    // Which slot the hero shows: an active call, named ones before a DMR call no identity
+    // names (issue #1036), then a recently ended one. Within each class of active call the
+    // earliest keeps the headline; exact start ties and ended calls prefer the lower slot.
     // dsd_app_lead_slot() compares exact starts so this panel and the Android notification
     // agree despite different polling rates. An earlier call gaining identity late takes
     // the headline once, using its original start.

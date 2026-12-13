@@ -46,12 +46,7 @@ call_reads_encrypted(const dsd_call_snapshot* call) {
 }
 
 /**
- * @brief Whether the epoch carries nothing that could name a transmission.
- *
- * The decoder opens one on a frame that synced far enough to be a frame and no further,
- * which happens routinely on a control channel and on noise while hunting. Rendered, it
- * becomes a call from talkgroup 0 by nobody -- and if a stale crypto header is still on
- * the slot, an encrypted one.
+ * @brief Whether the epoch names no party: no target, source, texts or route texts.
  *
  * The field list mirrors dsd_call_state_snapshot_has_identity() (call_state.c),
  * route_text included: D-STAR, NXDN and YSF enrich the repeater pair, and a call whose
@@ -59,6 +54,22 @@ call_reads_encrypted(const dsd_call_snapshot* call) {
  * counts as one. That helper lives behind call_state_internal.h and cannot be called from
  * here, which is why this mirror exists -- but a mirror that drops a field reports idle
  * for calls the rest of the app is showing.
+ */
+static int
+call_names_no_party(const dsd_call_snapshot* call) {
+    return call->ota_target_id == 0U && call->policy_target_id == 0U && call->target_text[0] == '\0'
+           && call->ota_source_id == 0U && call->source_text[0] == '\0' && call->route_text[0][0] == '\0'
+           && call->route_text[1][0] == '\0';
+}
+
+/**
+ * @brief Whether the epoch carries nothing that could name a transmission, by itself.
+ *
+ * The decoder opens one on a frame that synced far enough to be a frame and no further,
+ * which happens routinely on a control channel and on noise while hunting. Rendered, it
+ * becomes a call from talkgroup 0 by nobody -- and if a stale crypto header is still on
+ * the slot, an encrypted one. A DMR one gets a second look in the view below: decoded voice
+ * makes it a heard call (dsd_call_snapshot_anonymous_voice()).
  *
  * X2-TDMA and standalone ProVoice are the deliberate exception, matching
  * dsd_call_state_protocol_voice_is_anonymous(): those modes never parse voice into a
@@ -78,9 +89,7 @@ call_has_no_identity(const dsd_call_snapshot* call) {
         || DSD_SYNC_IS_TETRA(call->protocol)) {
         return 0;
     }
-    return call->ota_target_id == 0U && call->policy_target_id == 0U && call->target_text[0] == '\0'
-           && call->ota_source_id == 0U && call->source_text[0] == '\0' && call->route_text[0][0] == '\0'
-           && call->route_text[1][0] == '\0';
+    return call_names_no_party(call);
 }
 
 /**
@@ -360,6 +369,50 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
     app_slot_call_view_expiry(state, slot, now_m, out, NULL);
 }
 
+/* The parties, the IDs the actions send, and what Hold, Skip and Lock out act on, from @p call. */
+static void
+slot_call_parties(const dsd_state* state, const dsd_call_snapshot* call, dsd_app_slot_call* out) {
+    out->kind = (uint8_t)call->kind;
+    slot_protocol_label(call->protocol, out->protocol_label, sizeof(out->protocol_label));
+    /* A target that has not decoded has no text: "0" would read as a talkgroup numbered zero. */
+    if (call->target_text[0] != '\0') {
+        DSD_SNPRINTF(out->tg_text, sizeof(out->tg_text), "%s", call->target_text);
+    } else if (call->ota_target_id != 0U) {
+        DSD_SNPRINTF(out->tg_text, sizeof(out->tg_text), "%llu", (unsigned long long)call->ota_target_id);
+    }
+    out->src_id = call->ota_source_id;
+    /* Same preference order the event layer uses: the OTA id when one decoded, the
+       policy-resolved id otherwise. Text-only targets stay 0. */
+    out->tg_id = (call->ota_target_id != 0U) ? call->ota_target_id : call->policy_target_id;
+    /* What a Hold of this call sends, as TG_HOLD_TOGGLE and the terminal's hold keys choose it: the admitted target
+       (a P25 patch call's member, not its shown supergroup), the caller of a private call whose callee is not known;
+       never a callsign family's address or a number past 24 bits. */
+    out->hold_id = dsd_tg_hold_id_of_snapshot(call, state->ea_mode);
+    /* What Skip and Lock out act on, by the rule their handlers apply, so a frontend offers them only where they act. */
+    int refusal = DSD_APP_CALL_ACTION_OK;
+    out->skip_target = dsd_app_call_skip_target(call, &refusal);
+    out->skip_refusal = (uint8_t)refusal;
+    out->lockout_target = dsd_app_call_lockout_target(call, &refusal);
+    out->lockout_refusal = (uint8_t)refusal;
+}
+
+/* When the shown line stops being shown: an ended line when its hold runs out, as dsd_app_call_line_state() reads it;
+   an anonymous DMR line when its voice goes stale, strictly after the fresh window, as
+   dsd_call_snapshot_anonymous_voice() reads it; otherwise none. */
+static void
+slot_call_deadline(const dsd_call_snapshot* call, int line, int anonymous_voice, dsd_app_slot_call_expiry* expiry) {
+    if (expiry == NULL) {
+        return;
+    }
+    if (line == DSD_APP_CALL_LINE_ENDED) {
+        expiry->deadline_m = call->ended_m + DSD_APP_CALL_LINE_ENDED_HOLD_S;
+        expiry->inclusive = 1U;
+    } else if (anonymous_voice) {
+        expiry->deadline_m = call->media_updated_m + DSD_CALL_ANONYMOUS_VOICE_FRESH_S;
+        expiry->inclusive = 0U;
+    }
+}
+
 void
 app_slot_call_view_expiry(const dsd_state* state, uint8_t slot, double now_m, dsd_app_slot_call* out,
                           dsd_app_slot_call_expiry* expiry) {
@@ -385,34 +438,19 @@ app_slot_call_view_expiry(const dsd_state* state, uint8_t slot, double now_m, ds
         return;
     }
 
-    /* An epoch with nothing in it is not a transmission anyone can be shown. */
-    if (call_has_no_identity(&call)) {
+    /* An epoch with nothing in it is not a transmission anyone can be shown -- except a DMR call whose IDs could not be
+       read (over-the-air encryption, a RAS call without the key, a missed header), while its voice is fresh: DMR voice
+       reaches the vocoder only through the colour-code voice gate, and the vocoder marks the media, so that epoch is a
+       heard transmission. Active only, and gone once the voice is stale: no ended hold, since nothing says which
+       ended epoch the log keeps. */
+    const int anonymous_voice =
+        line == DSD_APP_CALL_LINE_ACTIVE && dsd_call_snapshot_anonymous_voice(&call, now_m) == 1;
+    if (call_has_no_identity(&call) && !anonymous_voice) {
         out->state = DSD_APP_CALL_LINE_IDLE;
         return;
     }
-
-    out->kind = (uint8_t)call.kind;
-    slot_protocol_label(call.protocol, out->protocol_label, sizeof(out->protocol_label));
-    /* A target that has not decoded has no text: "0" would read as a talkgroup numbered zero. */
-    if (call.target_text[0] != '\0') {
-        DSD_SNPRINTF(out->tg_text, sizeof(out->tg_text), "%s", call.target_text);
-    } else if (call.ota_target_id != 0U) {
-        DSD_SNPRINTF(out->tg_text, sizeof(out->tg_text), "%llu", (unsigned long long)call.ota_target_id);
-    }
-    out->src_id = call.ota_source_id;
-    /* Same preference order the event layer uses: the OTA id when one decoded, the
-       policy-resolved id otherwise. Text-only targets stay 0. */
-    out->tg_id = (call.ota_target_id != 0U) ? call.ota_target_id : call.policy_target_id;
-    /* What a Hold of this call sends, as TG_HOLD_TOGGLE and the terminal's hold keys choose it: the admitted target
-       (a P25 patch call's member, not its shown supergroup), the caller of a private call whose callee is not known;
-       never a callsign family's address or a number past 24 bits. */
-    out->hold_id = dsd_tg_hold_id_of_snapshot(&call, state->ea_mode);
-    /* What Skip and Lock out act on, by the rule their handlers apply, so a frontend offers them only where they act. */
-    int refusal = DSD_APP_CALL_ACTION_OK;
-    out->skip_target = dsd_app_call_skip_target(&call, &refusal);
-    out->skip_refusal = (uint8_t)refusal;
-    out->lockout_target = dsd_app_call_lockout_target(&call, &refusal);
-    out->lockout_refusal = (uint8_t)refusal;
+    out->identityless = (call.protocol != DSD_SYNC_ANALOG && call_names_no_party(&call)) ? 1U : 0U;
+    slot_call_parties(state, &call, out);
 
     /* The staged row is the event layer's (the P25 watchdog commits it from its own thread): read it under the
        history transaction. dsd_call_state_get() above takes the same lock itself, so not around that. */
@@ -437,27 +475,35 @@ app_slot_call_view_expiry(const dsd_state* state, uint8_t slot, double now_m, ds
     out->started_m = call.started_m;
     out->elapsed_ms =
         app_slot_call_elapsed_ms(call.started_m, (line == DSD_APP_CALL_LINE_ENDED) ? call.ended_m : now_m);
-
-    /* An ended line goes when its hold runs out, as dsd_app_call_line_state() reads it. */
-    if (expiry != NULL && line == DSD_APP_CALL_LINE_ENDED) {
-        expiry->deadline_m = call.ended_m + DSD_APP_CALL_LINE_ENDED_HOLD_S;
-        expiry->inclusive = 1U;
-    }
+    slot_call_deadline(&call, line, anonymous_voice, expiry);
 }
 
-int
-dsd_app_lead_slot(const int* line_states, const double* started_m, unsigned count) {
-    if (line_states == NULL) {
-        return -1;
-    }
-    /* Rank open epochs first, so an ended call never outranks a live one. Strict
-       comparison preserves the lowest index for exact ties and missing starts. */
+/* The earliest-starting ACTIVE line among those whose identityless flag is @p identityless, or -1. Strict comparison
+   keeps the lowest index for exact ties and missing starts. */
+static int
+lead_among_active(const int* line_states, const double* started_m, const uint8_t* identityless, unsigned count,
+                  int nameless) {
     int lead = -1;
     for (unsigned slot = 0; slot < count; slot++) {
-        if (line_states[slot] == DSD_APP_CALL_LINE_ACTIVE
+        const int slot_nameless = identityless != NULL && identityless[slot] != 0U;
+        if (line_states[slot] == DSD_APP_CALL_LINE_ACTIVE && slot_nameless == nameless
             && (lead < 0 || (started_m != NULL && started_m[slot] < started_m[lead]))) {
             lead = (int)slot;
         }
+    }
+    return lead;
+}
+
+int
+dsd_app_lead_slot(const int* line_states, const double* started_m, const uint8_t* identityless, unsigned count) {
+    if (line_states == NULL) {
+        return -1;
+    }
+    /* Rank open epochs first, so an ended call never outranks a live one; among them, a named call before one that
+       names no party. */
+    int lead = lead_among_active(line_states, started_m, identityless, count, 0);
+    if (lead < 0) {
+        lead = lead_among_active(line_states, started_m, identityless, count, 1);
     }
     if (lead >= 0) {
         return lead;

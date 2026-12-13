@@ -1106,8 +1106,7 @@ encode_slot_call(dsd_json_writer* w, const dsd_state* state, int slot, double no
 }
 
 static int
-build_call(const dsd_state* state, dsd_json_buf* b) {
-    const double now_m = dsd_decode_now_mono_s();
+build_call(const dsd_state* state, dsd_json_buf* b, double now_m) {
     dsd_json_writer w;
     begin_line(b, &w, "call");
     (void)dsd_json_key(&w, "slots");
@@ -1280,32 +1279,31 @@ encode_scan(dsd_json_writer* w, const dsd_state* state) {
 }
 
 static int
-build_status(const dsd_state* state, dsd_json_buf* b) {
-    dsd_app_notification_status st;
+build_status(const dsd_state* state, dsd_json_buf* b, const dsd_app_notification_status* st, int have_record) {
     dsd_json_writer w;
     begin_line(b, &w, "status");
-    if (dsd_app_notification_get(&st)) {
+    if (have_record) {
         (void)dsd_json_kv_bool(&w, "available", 1);
-        (void)dsd_json_kv_strn(&w, "protocol", st.protocol, sizeof st.protocol);
-        (void)dsd_json_kv_i64(&w, "vc_freq_hz", st.vc_freq_hz);
-        (void)dsd_json_kv_i64(&w, "cc_freq_hz", st.cc_freq_hz);
-        (void)dsd_json_kv_i64(&w, "center_freq_hz", st.center_freq_hz);
-        (void)dsd_json_kv_bool(&w, "radio_input", st.radio_input);
-        (void)dsd_json_kv_bool(&w, "tunable", st.tunable);
-        (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
-        (void)dsd_json_kv_bool(&w, "trunk_tuned", st.trunk_tuned);
-        (void)dsd_json_kv_i64(&w, "lead_slot", st.lead_slot);
+        (void)dsd_json_kv_strn(&w, "protocol", st->protocol, sizeof st->protocol);
+        (void)dsd_json_kv_i64(&w, "vc_freq_hz", st->vc_freq_hz);
+        (void)dsd_json_kv_i64(&w, "cc_freq_hz", st->cc_freq_hz);
+        (void)dsd_json_kv_i64(&w, "center_freq_hz", st->center_freq_hz);
+        (void)dsd_json_kv_bool(&w, "radio_input", st->radio_input);
+        (void)dsd_json_kv_bool(&w, "tunable", st->tunable);
+        (void)dsd_json_kv_bool(&w, "trunking", st->trunking);
+        (void)dsd_json_kv_bool(&w, "trunk_tuned", st->trunk_tuned);
+        (void)dsd_json_kv_i64(&w, "lead_slot", st->lead_slot);
         (void)dsd_json_key(&w, "slots");
         (void)dsd_json_arr_begin(&w);
         for (int slot = 0; slot < DSD_CALL_STATE_SLOT_COUNT; slot++) {
             (void)dsd_json_obj_begin(&w);
             (void)dsd_json_kv_i64(&w, "slot", slot);
-            (void)dsd_json_kv_i64(&w, "state", st.slots[slot].state);
-            (void)dsd_json_kv_strn(&w, "name", st.slots[slot].name, sizeof st.slots[slot].name);
-            (void)dsd_json_kv_strn(&w, "src_text", st.slots[slot].src_text, sizeof st.slots[slot].src_text);
-            (void)dsd_json_kv_u64(&w, "tg_id", st.slots[slot].tg_id);
-            (void)dsd_json_kv_bool(&w, "emergency", st.slots[slot].emergency);
-            (void)dsd_json_kv_bool(&w, "enc", st.slots[slot].enc);
+            (void)dsd_json_kv_i64(&w, "state", st->slots[slot].state);
+            (void)dsd_json_kv_strn(&w, "name", st->slots[slot].name, sizeof st->slots[slot].name);
+            (void)dsd_json_kv_strn(&w, "src_text", st->slots[slot].src_text, sizeof st->slots[slot].src_text);
+            (void)dsd_json_kv_u64(&w, "tg_id", st->slots[slot].tg_id);
+            (void)dsd_json_kv_bool(&w, "emergency", st->slots[slot].emergency);
+            (void)dsd_json_kv_bool(&w, "enc", st->slots[slot].enc);
             (void)dsd_json_obj_end(&w);
         }
         (void)dsd_json_arr_end(&w);
@@ -1331,16 +1329,15 @@ build_status(const dsd_state* state, dsd_json_buf* b) {
 }
 
 static int
-build_system(const dsd_state* state, dsd_json_buf* b) {
+build_system(const dsd_state* state, dsd_json_buf* b, const dsd_app_notification_status* st, int have_record) {
     dsd_json_writer w;
     begin_line(b, &w, "system");
-    dsd_app_notification_status st;
-    if (dsd_app_notification_get(&st)) {
-        (void)dsd_json_kv_strn(&w, "protocol", st.protocol, sizeof st.protocol);
-        (void)dsd_json_kv_i64(&w, "vc_freq_hz", st.vc_freq_hz);
-        (void)dsd_json_kv_i64(&w, "cc_freq_hz", st.cc_freq_hz);
-        (void)dsd_json_kv_i64(&w, "center_freq_hz", st.center_freq_hz);
-        (void)dsd_json_kv_bool(&w, "trunking", st.trunking);
+    if (have_record) {
+        (void)dsd_json_kv_strn(&w, "protocol", st->protocol, sizeof st->protocol);
+        (void)dsd_json_kv_i64(&w, "vc_freq_hz", st->vc_freq_hz);
+        (void)dsd_json_kv_i64(&w, "cc_freq_hz", st->cc_freq_hz);
+        (void)dsd_json_kv_i64(&w, "center_freq_hz", st->center_freq_hz);
+        (void)dsd_json_kv_bool(&w, "trunking", st->trunking);
     }
     (void)dsd_json_kv_i64(&w, "synctype", state->synctype);
 
@@ -1463,9 +1460,9 @@ encode_voice_errs(dsd_json_writer* w, const dsd_app_voice_errs* v) {
 }
 
 static int
-build_quality(const dsd_state* state, dsd_json_buf* b) {
+build_quality(const dsd_state* state, dsd_json_buf* b, double now_m) {
     dsd_app_p25_quality q;
-    dsd_app_p25_quality_from_state(state, &q);
+    dsd_app_p25_quality_from_state_at(state, now_m, &q);
     dsd_json_writer w;
     begin_line(b, &w, "quality");
     (void)dsd_json_kv_bool(&w, "valid", q.valid);
@@ -1541,11 +1538,19 @@ feed_state(const dsd_state* state, void* user) {
     g_cache_instance = state->state_instance;
     /* Every get-able topic is kept current while a client is connected, so a one-shot get never waits. */
     scan_avoids_refresh(state);
-    emit_topic(DSD_API_TOPIC_CALL, build_call(state, &g_line));
-    emit_topic(DSD_API_TOPIC_STATUS, build_status(state, &g_line));
-    emit_topic(DSD_API_TOPIC_SYSTEM, build_system(state, &g_line));
+    /* One decode-clock sample for the whole update, taken with the copy of the notification record under its lock: the
+       call lines, the status record's expiry and the quality readout judge a call's freshness at the same instant, so
+       crossing a boundary while the update runs -- or another reader expiring the record meanwhile -- cannot publish a
+       call beside an expired status or quality reading. Call and quality derive from the live state; status and system
+       are that copy of the record Android reads, as its publisher last left it. */
+    dsd_app_notification_status record;
+    double now_m = 0.0;
+    const int have_record = dsd_app_notification_get_sampled(&record, &now_m);
+    emit_topic(DSD_API_TOPIC_CALL, build_call(state, &g_line, now_m));
+    emit_topic(DSD_API_TOPIC_STATUS, build_status(state, &g_line, &record, have_record));
+    emit_topic(DSD_API_TOPIC_SYSTEM, build_system(state, &g_line, &record, have_record));
     emit_topic(DSD_API_TOPIC_METRICS, build_metrics(state, &g_line));
-    emit_topic(DSD_API_TOPIC_QUALITY, build_quality(state, &g_line));
+    emit_topic(DSD_API_TOPIC_QUALITY, build_quality(state, &g_line, now_m));
 }
 
 static void
