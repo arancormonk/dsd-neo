@@ -4002,6 +4002,44 @@ test_retained_input_checked(void) {
                    == DSD_RETAIN_INPUT_NOT_STARTABLE
                && strstr(why, "airspy_sample_rate") != nullptr && strstr(why, "airspy_serial") == nullptr);
 
+    /* A serial refused already (airspy_invalid) masks no setting a patch makes invalid: a sourceless gain no Airspy
+       takes is still refused, by its key. */
+    held.airspy_invalid = 1;
+    expect("an Airspy input with a refused serial is kept",
+           dsd_user_config_retain_input_checked(&state, &held, why, sizeof why) == DSD_RETAIN_INPUT_KEPT);
+    dsd_user_config_init(&patch);
+    patch.has_input = 1;
+    patch.airspy = held.airspy;
+    patch.airspy.lna_gain = 99;
+    expect("an invalid gain over a refused serial is not merged, and names the gain",
+           dsd_user_config_merge_retained_input_checked(&state, &patch, why, sizeof why)
+                   == DSD_RETAIN_INPUT_NOT_STARTABLE
+               && strstr(why, "airspy_lna_gain") != nullptr
+               && retained_of(&state)->airspy.lna_gain == held.airspy.lna_gain);
+    held.airspy_invalid = 0;
+
+    /* With no [input] retained yet, the checked merge keeps none whose refused selector it would make active. */
+    {
+        std::unique_ptr<dsd_state, decltype(&free)> fresh_heap(static_cast<dsd_state*>(calloc(1, sizeof(dsd_state))),
+                                                               &free);
+        if (fresh_heap) {
+            dsd_user_config_init(&patch);
+            patch.has_input = 1;
+            patch.input_source = DSDCFG_INPUT_RTL;
+            DSD_SNPRINTF(patch.rtl_freq, sizeof patch.rtl_freq, "%s", "851.375M");
+            DSD_SNPRINTF(patch.rtl_serial, sizeof patch.rtl_serial, "%s", ":");
+            patch.rtl_serial_is_set = 1;
+            patch.rtl_serial_invalid = 1;
+            expect("a first checked merge with an active refused serial is not kept",
+                   dsd_user_config_merge_retained_input_checked(fresh_heap.get(), &patch, why, sizeof why)
+                           == DSD_RETAIN_INPUT_NOT_STARTABLE
+                       && strstr(why, "rtl_serial") != nullptr && retained_of(fresh_heap.get())->has_input == 0);
+            dsd_state_ext_free_all(fresh_heap.get());
+        } else {
+            rc |= 1;
+        }
+    }
+
     /* An RTL-SDR [input] with no rtl_freq opens no device, so its refused serial is dormant: a sourceless patch that
        gives it a frequency makes it the one the saved [input] opens, and is refused; a patch that leaves it with no
        frequency keeps it dormant, and merges. */

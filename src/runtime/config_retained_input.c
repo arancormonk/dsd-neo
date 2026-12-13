@@ -237,24 +237,26 @@ dsd_user_config_input_unstartable_reason(const dsdneoUserConfig* cfg, char* why,
     return why;
 }
 
-/* Whether @p cfg's [input] opens a device (dsd_user_config_input_sets_device(): an RTL-SDR source only with rtl_freq)
-   with a setting it refuses: an RTL-SDR source with a refused or malformed rtl_serial, or an Airspy source whose serial
-   was refused at the load (airspy_invalid), or with a serial, gain mode, rate or gain that does not validate. The key
-   named, else NULL. An [input] that opens no device leaves its refused selector dormant. */
-static const char*
-input_refused_selector(const dsdneoUserConfig* cfg) {
+/* The device settings @p cfg's [input] opens with that are refused, one bit each, in an [input] that opens a device
+   (dsd_user_config_input_sets_device(): an RTL-SDR source only with rtl_freq; one that opens none leaves its refused
+   selector dormant): bit 0 an RTL-SDR source's refused or malformed rtl_serial; above it, shifted by one, an Airspy
+   source's refused keys (dsd_airspy_config_refused_keys(), airspy_serial too when it was refused at the load:
+   airspy_invalid). */
+static uint32_t
+input_refused_settings(const dsdneoUserConfig* cfg) {
     if (!dsd_user_config_input_sets_device(cfg)) {
-        return NULL;
+        return 0U;
     }
-    if (cfg->input_source == DSDCFG_INPUT_RTL
-        && (cfg->rtl_serial_invalid || memchr(cfg->rtl_serial, '\0', sizeof cfg->rtl_serial) == NULL
-            || (cfg->rtl_serial[0] != '\0' && !dsd_rtl_serial_is_valid(cfg->rtl_serial)))) {
-        return "rtl_serial";
+    if (cfg->input_source == DSDCFG_INPUT_RTL) {
+        const int refused = cfg->rtl_serial_invalid || memchr(cfg->rtl_serial, '\0', sizeof cfg->rtl_serial) == NULL
+                            || (cfg->rtl_serial[0] != '\0' && !dsd_rtl_serial_is_valid(cfg->rtl_serial));
+        return refused ? 1U : 0U;
     }
     if (cfg->input_source == DSDCFG_INPUT_AIRSPY) {
-        return cfg->airspy_invalid ? "airspy_serial" : dsd_airspy_config_refused_key(&cfg->airspy);
+        const uint32_t keys = dsd_airspy_config_refused_keys(&cfg->airspy) | (cfg->airspy_invalid ? 1U : 0U);
+        return keys << 1;
     }
-    return NULL;
+    return 0U;
 }
 
 const char*
@@ -262,12 +264,13 @@ dsd_user_config_merged_selector_refused(const dsdneoUserConfig* before, const ds
     if (merged == NULL) {
         return NULL;
     }
-    const char* key = input_refused_selector(merged);
-    const char* held = before != NULL ? input_refused_selector(before) : NULL;
-    if (key == NULL || (held != NULL && strcmp(held, key) == 0)) {
+    /* Setting by setting: one refused already stays through a patch, and masks none the patch makes refused. */
+    const uint32_t held = before != NULL ? input_refused_settings(before) : 0U;
+    const uint32_t added = input_refused_settings(merged) & ~held;
+    if (added == 0U) {
         return NULL;
     }
-    return key;
+    return (added & 1U) ? "rtl_serial" : dsd_airspy_config_refused_key_name(added >> 1);
 }
 
 int
@@ -516,6 +519,14 @@ dsd_user_config_merge_retained_input_checked(dsd_state* state, const dsdneoUserC
         return DSD_RETAIN_INPUT_KEPT;
     }
     if (retained_input_of(state) == NULL) {
+        /* The first [input] kept: none was held before it, so any refused selector it opens with is new. */
+        const char* key = dsd_user_config_merged_selector_refused(NULL, patch);
+        if (key != NULL) {
+            if (why != NULL && why_size > 0U) {
+                DSD_SNPRINTF(why, why_size, "%s was refused, and the [input] would open with it", key);
+            }
+            return DSD_RETAIN_INPUT_NOT_STARTABLE;
+        }
         return dsd_user_config_retain_input_checked(state, patch, why, why_size);
     }
     dsdneoUserConfig* pair = (dsdneoUserConfig*)calloc(2, sizeof *pair);
