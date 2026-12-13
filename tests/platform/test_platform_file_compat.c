@@ -2196,6 +2196,81 @@ expect_path_exists_nofollow_links_and_unknown(void) {
     }
     return ok ? 0 : 1;
 }
+
+/* A FIFO given as the audio input (-i): the stat the input check makes says FIFO, and dsd_open_stream_device_read()
+   opens it, a writer already there so the open does not wait, and reads what is written. A regular file, a folder
+   and a link to the FIFO are refused on the descriptor or by name, and a character device opens. */
+static int
+expect_stream_device_open(void) {
+    char dir[DSD_TEST_PATH_MAX];
+    char fifo[DSD_TEST_PATH_MAX];
+    char plain[DSD_TEST_PATH_MAX];
+    char link_name[DSD_TEST_PATH_MAX];
+    if (dsd_test_mkdtemp(dir, sizeof dir, "dsd_neo_stream_device") == NULL
+        || dsd_test_path_join(fifo, sizeof fifo, dir, "pipe") != 0
+        || dsd_test_path_join(plain, sizeof plain, dir, "plain.bin") != 0
+        || dsd_test_path_join(link_name, sizeof link_name, dir, "link") != 0) {
+        DSD_FPRINTF(stderr, "FAIL: stream device: temp folder\n");
+        return 1;
+    }
+    int ok = mkfifo(fifo, 0600) == 0 && write_probe_file(plain) == 0 && symlink("pipe", link_name) == 0;
+
+    dsd_stat_t st;
+    ok = ok && dsd_stat_path(fifo, &st) == 0 && S_ISFIFO(st.st_mode) && !dsd_stat_is_regular(&st);
+    /* A writer is opened before the opener under test, so its blocking read-only open returns at once: a nonblocking
+       reader first (POSIX leaves O_RDWR on a FIFO undefined), then a nonblocking writer, which then has a reader. */
+    const int holder = ok ? open(fifo, O_RDONLY | O_NONBLOCK) : -1;
+    const int writer = holder >= 0 ? open(fifo, O_WRONLY | O_NONBLOCK) : -1;
+    ok = ok && holder >= 0 && writer >= 0;
+    const int fd = ok ? dsd_open_stream_device_read(fifo) : -1;
+    ok = ok && fd >= 0;
+    ok = ok && dsd_fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode);
+    char got = 0;
+    ok = ok && write(writer, "s", 1) == 1 && read(fd, &got, 1) == 1 && got == 's';
+    if (fd >= 0) {
+        (void)close(fd);
+    }
+    if (!ok) {
+        DSD_FPRINTF(stderr, "FAIL: stream device: a FIFO did not stat or open as one: %s\n", strerror(errno));
+    }
+
+    /* The writer stays open through the refusals: were the link followed, the open would return instead of waiting
+       for a writer, and the check below would report it. */
+    int refused = 1;
+    int opened = -1;
+    errno = 0;
+    refused = refused && (opened = dsd_open_stream_device_read(plain)) == -1 && errno == EINVAL;
+    errno = 0;
+    refused = refused && (opened = dsd_open_stream_device_read(dir)) == -1 && errno == EINVAL;
+    errno = 0;
+    refused = refused && (opened = dsd_open_stream_device_read(link_name)) == -1
+              && (errno == ELOOP || errno == EMLINK); // EMLINK: BSD
+    if (opened >= 0) {
+        (void)close(opened);
+    }
+    if (writer >= 0) {
+        (void)close(writer);
+    }
+    if (holder >= 0) {
+        (void)close(holder);
+    }
+    if (!refused) {
+        DSD_FPRINTF(stderr, "FAIL: stream device: a file, folder or link was not refused: %s\n", strerror(errno));
+        ok = 0;
+    }
+    const int dev = dsd_open_stream_device_read("/dev/null");
+    if (dev < 0 || dsd_fstat(dev, &st) != 0 || !S_ISCHR(st.st_mode)) {
+        DSD_FPRINTF(stderr, "FAIL: stream device: /dev/null did not open as a character device\n");
+        ok = 0;
+    }
+    if (dev >= 0) {
+        (void)close(dev);
+    }
+
+    static const char* const kLeft[] = {"pipe", "plain.bin", "link", NULL};
+    ok = dsd_test_remove_temp_dir(dir, kLeft) == 0 && ok;
+    return ok ? 0 : 1;
+}
 #endif
 
 int
@@ -2243,6 +2318,7 @@ main(void) {
     rc |= expect_dir_list_patterns();
 #else
     rc |= expect_path_exists_nofollow_links_and_unknown();
+    rc |= expect_stream_device_open();
     rc |= expect_rejects_symlink();
     rc |= expect_move_helpers_refuse_other_volume();
     rc |= expect_rename_noreplace_link_fallback();

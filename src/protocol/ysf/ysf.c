@@ -1099,9 +1099,11 @@ ysf_dispatch_payload(dsd_opts* opts, dsd_state* state, const ysf_fich_info* info
    the grid where the sync's crossings put it, and the inner symbols among them sit their crossings off the symbol
    boundaries: clean frames were read two samples early, where the root-raised-cosine eye is half shut. The previous
    frame armed a recording at its end (ysf_arm_next_sync_anchor()), so its first sample is the sync's first; the word is
-   named from its second symbol, which leaves the measurement its sample of margin before the first centre. */
+   named from its second symbol, which leaves the measurement its sample of margin before the first centre. A word with
+   no recording behind it (the first after acquisition, or after a frame that armed none) is measured on the matched
+   filter's raw history instead, so the frame behind it is read on a measured grid too (issue #1034). */
 static void
-ysf_note_sync_anchor(const dsd_state* state) {
+ysf_note_sync_anchor(dsd_state* state) {
     const char* sync = state->synctype == DSD_SYNC_YSF_NEG ? INV_FUSION_SYNC_DIBITS : FUSION_SYNC_DIBITS;
     dsd_symbol_note_walked_sync_anchor(state, sync + 1, 19);
 }

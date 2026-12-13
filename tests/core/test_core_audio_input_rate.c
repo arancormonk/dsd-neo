@@ -1057,12 +1057,17 @@ write_chunky_bw64(const char* path, unsigned junk_chunks, uint64_t big_junk) {
         /* The junk body is a hole: the file is grown sparse first (dsd_test_grow_sparse()), and where it cannot be the
            fixture is not made. */
         const int64_t body = 12 + (int64_t)junk_chunks * 10 + 8;
-        if (ok && dsd_test_grow_sparse(dsd_fileno(out), body + (int64_t)big_junk + (int64_t)sizeof fmt) != 0) {
-            DSD_FPRINTF(stderr, "SKIP: cannot make a sparse file of %llu bytes here: %s\n",
-                        (unsigned long long)(body + (int64_t)big_junk + (int64_t)sizeof fmt), strerror(errno));
+        const int grown =
+            ok ? dsd_test_grow_sparse(dsd_fileno(out), body + (int64_t)big_junk + (int64_t)sizeof fmt) : 0;
+        if (grown != 0) {
+            /* A file system that cannot hold the sparse file skips; any other failure to make it fails. */
+            const int grow_errno = errno;
+            DSD_FPRINTF(stderr, "%s: cannot make a sparse file of %llu bytes here: %s\n",
+                        grown == DSD_TEST_SPARSE_SKIP ? "SKIP" : "FAIL",
+                        (unsigned long long)(body + (int64_t)big_junk + (int64_t)sizeof fmt), strerror(grow_errno));
             (void)fclose(out);
             (void)remove(path);
-            return 2;
+            return grown == DSD_TEST_SPARSE_SKIP ? 2 : 1;
         }
         ok = ok && dsd_fseek64(out, body + (int64_t)big_junk, SEEK_SET) == 0;
     }

@@ -23,8 +23,8 @@ int dsd_rename_noreplace_by_link(const char* from, const char* to, int* out_sour
 int dsd_rename_noreplace_by_reservation(const char* from, const char* to);
 
 /* Whether the descriptor @p fd is open on a regular file: 0 when it is, -1 with errno otherwise (EINVAL for anything
- * else, the system's errno when it cannot be read). In file_identity_posix.c, built with 64-bit file offsets and time,
- * so a file over 2 GiB or dated past 2038 is read, whatever this file's own struct stat is. */
+ * else, the system's errno when it cannot be read). In file_identity_posix.c, built with 64-bit time as well as the
+ * 64-bit file offsets every POSIX file has, so a file dated past 2038 is read too, whatever the caller's time_t is. */
 int dsd_fd_regular_file_internal(int fd);
 #endif
 

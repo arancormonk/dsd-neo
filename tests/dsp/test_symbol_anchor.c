@@ -1028,8 +1028,9 @@ test_p25_hunt_word_dead_zone(void) {
     }
 }
 
-/* Only the P25 frame sync's word is measured on the seam: NXDN, YSF, DMR and M17 name theirs from a recording they
-   armed, so the same word named by them with none armed moves nothing, and allocates nothing. */
+/* Only the P25 frame sync's word (and YSF's, test_symbol_anchor_ysf_hunt.c) is measured on the seam: NXDN, DMR and M17
+   name theirs from a recording they armed, so the same word named by them with none armed moves nothing, and allocates
+   nothing. */
 static void
 test_hunt_word_is_p25s_own(void) {
     const hunt_word_case c = {10, 1.0, 1.0, 0, 0.0};
