@@ -1510,6 +1510,7 @@ parse_validation_include(config_validation_scan_t* scan, const char* line, char*
        has a limit of its own (issue #931). */
     std::string include_line(line);
     int rc = user_config_parse_include_directive_line(&include_line[0], include_path, include_path_size);
+    DSD_SECURE_ZERO(&include_line[0], include_line.size()); /* the line can hold a credential */
     if (rc == USER_CONFIG_INCLUDE_PATH_TOO_LONG) {
         return rc; /* reported by its line, and the includes after it are read on */
     }
@@ -1594,7 +1595,8 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
         return -1;
     }
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     config_validation_scan_t scan = {};
     scan.source_path = source_path;
     scan.depth = depth;
@@ -1605,7 +1607,7 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(stream, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(stream, line, sizeof line_buffer.text, &invalid)) > 0) {
         line_num++;
         if (invalid) {
             /* Never quoted, nor any part of it read as a key: it can be a credential (issue #931). Reported against
@@ -1614,7 +1616,7 @@ validate_config_stream_syntax_append(FILE* stream, const char* source_path, int 
             DSD_SNPRINTF(msg, sizeof msg,
                          "Line is longer than %zu bytes or holds a NUL byte; the loader ignores it whole (a "
                          "pulse_source, pulse_sink or if_device line fails the whole load)",
-                         sizeof line - 1U);
+                         sizeof line_buffer.text - 1U);
             const int first_diag = diags->count;
             dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, "", "", msg);
             set_scan_diagnostic_sources(&scan, diags, first_diag);

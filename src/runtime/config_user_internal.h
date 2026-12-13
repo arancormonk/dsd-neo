@@ -10,6 +10,7 @@
 #ifndef DSD_NEO_RUNTIME_CONFIG_USER_INTERNAL_H
 #define DSD_NEO_RUNTIME_CONFIG_USER_INTERNAL_H
 
+#include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/runtime/config.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -53,6 +54,21 @@ int user_config_read_line(FILE* stream, char* line, size_t line_size, int* inval
 
 /* The bytes of the buffer each INI reader reads a line into (user_config_read_line()), NUL included. */
 enum { USER_CONFIG_LINE_BYTES = 8192 };
+
+/* An INI reader's line buffer, wiped on every exit from its scope, a refusal's early return included: a line can hold a
+   credential (a RadioReference app key, an rdio-scanner key or URL). */
+struct user_config_line_buffer {
+    char text[USER_CONFIG_LINE_BYTES];
+
+    user_config_line_buffer() : text{} {}
+
+    ~user_config_line_buffer() { DSD_SECURE_ZERO(text, sizeof text); }
+
+    user_config_line_buffer(const user_config_line_buffer&) = delete;
+    user_config_line_buffer& operator=(const user_config_line_buffer&) = delete;
+    user_config_line_buffer(user_config_line_buffer&&) = delete;
+    user_config_line_buffer& operator=(user_config_line_buffer&&) = delete;
+};
 
 /** A section name's buffer: a name longer than 63 bytes (trimmed) names no section (issue #1042). */
 enum { USER_CONFIG_SECTION_BYTES = 64 };

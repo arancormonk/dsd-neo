@@ -1657,19 +1657,21 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
     trunk_scan_lists_begin_layer(cfg);
     const input_scope_guard scope_guard;
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
     int section_ignored = 0; /* under a header whose name is too long */
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, &invalid)) > 0) {
         if (invalid) {
-            if (dropped_line_refuses_config(current_section, line, sizeof line, 0)) {
+            if (dropped_line_refuses_config(current_section, line, sizeof line_buffer.text, 0)) {
                 return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
             }
-            LOG_WARN("Config: ignored a line longer than %zu bytes or holding a NUL byte, whole\n", sizeof line - 1U);
+            LOG_WARN("Config: ignored a line longer than %zu bytes or holding a NUL byte, whole\n",
+                     sizeof line_buffer.text - 1U);
             continue;
         }
         if (config_line_trim_is_blank(line)) {
@@ -2055,10 +2057,11 @@ process_includes_stream(FILE* fp, dsdneoUserConfig* cfg, int depth, const char**
         return -1;
     }
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     int got = 0;
     int line_num = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, NULL)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, NULL)) > 0) {
         line_num++;
         char inc_path[USER_CONFIG_INCLUDE_PATH_SIZE];
         int parse_rc = user_config_parse_include_directive_line(line, inc_path, sizeof inc_path);
@@ -2231,7 +2234,8 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
      * calling this function. This function only extracts profile overlay keys. */
     const input_scope_guard scope_guard; /* the profile's input.* keys, one section */
 
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
     char current_section[USER_CONFIG_SECTION_BYTES];
     current_section[0] = '\0';
     int section_ignored = 0; /* under a header whose name is too long */
@@ -2243,11 +2247,11 @@ load_config_internal_stream(FILE* fp, const char* profile_name, dsdneoUserConfig
 
     int invalid = 0;
     int got = 0;
-    while ((got = user_config_read_line(fp, line, sizeof line, &invalid)) > 0) {
+    while ((got = user_config_read_line(fp, line, sizeof line_buffer.text, &invalid)) > 0) {
         if (invalid) {
             /* The base pass has said it ignored the line; an overlay of the profile loaded naming a device refuses the
                config. */
-            if (profile_dropped_line_refuses_config(in_target_profile, line, sizeof line)) {
+            if (profile_dropped_line_refuses_config(in_target_profile, line, sizeof line_buffer.text)) {
                 return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
             }
             continue;
@@ -2407,12 +2411,13 @@ dsd_user_config_list_profiles_stream(FILE* stream, const char** names, char* nam
 
     int count = 0;
     size_t buf_used = 0;
-    char line[8192];
+    user_config_line_buffer line_buffer;
+    char* const line = line_buffer.text;
 
     /* Read to the end even once the output is full: a read error after it still fails the list (issue #931). */
     int got = 0;
     int full = 0;
-    while ((got = user_config_read_line(stream, line, sizeof line, NULL)) > 0) {
+    while ((got = user_config_read_line(stream, line, sizeof line_buffer.text, NULL)) > 0) {
         const char* profile_name = NULL;
         if (full || !extract_profile_section_name(line, &profile_name)) {
             continue;
