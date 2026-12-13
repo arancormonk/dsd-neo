@@ -64,13 +64,16 @@ make_sparse(char* path, size_t path_size, int64_t size) {
     const int grown = dsd_test_grow_sparse(fd, size);
     const int grow_errno = errno;
     const int closed = dsd_close(fd);
+    const int close_errno = errno;
     if (grown != 0 || closed != 0) {
         (void)dsd_remove_file(path);
         if (grown == DSD_TEST_SPARSE_SKIP && closed == 0) {
             return DSD_TEST_SPARSE_SKIP;
         }
-        DSD_FPRINTF(stderr, "making a sparse file of %lld bytes failed: %s\n", (long long)size,
-                    strerror(grown != 0 ? grow_errno : errno));
+        /* The reason the fixture failed: the grow's, unless it only asked to skip and the close then failed. */
+        const int why = grown == -1 ? grow_errno : close_errno;
+        DSD_FPRINTF(stderr, "making a sparse file of %lld bytes failed (%s): %s\n", (long long)size,
+                    grown == -1 ? "grow" : "close", strerror(why));
         return -1;
     }
     return 0;

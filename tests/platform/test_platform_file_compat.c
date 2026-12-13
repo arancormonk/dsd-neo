@@ -2217,8 +2217,11 @@ expect_stream_device_open(void) {
 
     dsd_stat_t st;
     ok = ok && dsd_stat_path(fifo, &st) == 0 && S_ISFIFO(st.st_mode) && !dsd_stat_is_regular(&st);
-    const int writer = ok ? open(fifo, O_RDWR | O_NONBLOCK) : -1;
-    ok = ok && writer >= 0;
+    /* A writer is opened before the opener under test, so its blocking read-only open returns at once: a nonblocking
+       reader first (POSIX leaves O_RDWR on a FIFO undefined), then a nonblocking writer, which then has a reader. */
+    const int holder = ok ? open(fifo, O_RDONLY | O_NONBLOCK) : -1;
+    const int writer = holder >= 0 ? open(fifo, O_WRONLY | O_NONBLOCK) : -1;
+    ok = ok && holder >= 0 && writer >= 0;
     const int fd = ok ? dsd_open_stream_device_read(fifo) : -1;
     ok = ok && fd >= 0;
     ok = ok && dsd_fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode);
@@ -2227,21 +2230,30 @@ expect_stream_device_open(void) {
     if (fd >= 0) {
         (void)close(fd);
     }
-    if (writer >= 0) {
-        (void)close(writer);
-    }
     if (!ok) {
         DSD_FPRINTF(stderr, "FAIL: stream device: a FIFO did not stat or open as one: %s\n", strerror(errno));
     }
 
+    /* The writer stays open through the refusals: were the link followed, the open would return instead of waiting
+       for a writer, and the check below would report it. */
     int refused = 1;
+    int opened = -1;
     errno = 0;
-    refused = refused && dsd_open_stream_device_read(plain) == -1 && errno == EINVAL;
+    refused = refused && (opened = dsd_open_stream_device_read(plain)) == -1 && errno == EINVAL;
     errno = 0;
-    refused = refused && dsd_open_stream_device_read(dir) == -1 && errno == EINVAL;
+    refused = refused && (opened = dsd_open_stream_device_read(dir)) == -1 && errno == EINVAL;
     errno = 0;
-    refused =
-        refused && dsd_open_stream_device_read(link_name) == -1 && (errno == ELOOP || errno == EMLINK); // EMLINK: BSD
+    refused = refused && (opened = dsd_open_stream_device_read(link_name)) == -1
+              && (errno == ELOOP || errno == EMLINK); // EMLINK: BSD
+    if (opened >= 0) {
+        (void)close(opened);
+    }
+    if (writer >= 0) {
+        (void)close(writer);
+    }
+    if (holder >= 0) {
+        (void)close(holder);
+    }
     if (!refused) {
         DSD_FPRINTF(stderr, "FAIL: stream device: a file, folder or link was not refused: %s\n", strerror(errno));
         ok = 0;

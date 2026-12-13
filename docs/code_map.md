@@ -2191,15 +2191,18 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
   - 64-bit file offsets (issue #1027): every POSIX build compiles every file with `_FILE_OFFSET_BITS=64`, set by
     `add_compile_definitions()` in the top-level `CMakeLists.txt` before the first subdirectory, so vendored code takes
     it too, and on the command line, ahead of the forced `safe_api.h` include and every system header. On a 32-bit
-    glibc or bionic build `stat()`, `fstat()`, `readdir()` and the seeks otherwise fail with EOVERFLOW for a file over
-    2 GiB or a 64-bit inode number (overlayfs with `xino`, XFS, NFS): a FIFO given to `-i` was refused, an I/Q replay
-    or `--iq-info` over 2 GiB failed, and `dsd_dir_list()` stopped at the first such entry. It is a no-op wherever
-    `off_t` is already 64-bit (every 64-bit platform). Windows is left out (MSVC ignores it, mingw-w64 would remap
-    `off_t` and `lseek`); its `dsd_stat_t` is `struct _stat64`. `file_compat.h` asserts, after the POSIX `dsd_stat_t`
-    typedef, that `off_t` and `dsd_stat_t`'s `st_size` and `st_ino` are 64-bit (C11 `_Static_assert`, C++
-    `static_assert`), so a file built without the definition does not compile rather than hand another file a
-    `dsd_stat_t` of another layout; `st_ino` rather than `ino_t`, which 32-bit bionic keeps at 32 bits while its
-    `st_ino` holds 64. The APIs and types the project exchanges with external libraries (libsndfile, curl, PulseAudio,
+    glibc build `stat()`, `fstat()`, `readdir()` and the seeks otherwise fail with EOVERFLOW for a file over 2 GiB or
+    a 64-bit inode number (overlayfs with `xino`, XFS, NFS): a FIFO given to `-i` was refused, an I/Q replay or
+    `--iq-info` over 2 GiB failed, and `dsd_dir_list()` stopped at the first such entry. 32-bit bionic already gives
+    `st_size`, `st_ino` and `d_ino` 64 bits; there the definition widens `off_t`, so seeks and offsets past 2 GiB work.
+    Where `off_t` is already 64-bit (every 64-bit platform) it changes no type's width (64-bit glibc maps the calls to
+    their `*64` names, the same functions). Windows is left out (MSVC ignores it, mingw-w64 would remap `off_t` and
+    `lseek`); its `dsd_stat_t` is `struct _stat64`. `file_compat.h` asserts, after the POSIX `dsd_stat_t` typedef,
+    that `off_t` and `dsd_stat_t`'s `st_size` and `st_ino` are 64-bit (C11 `_Static_assert`, C++ `static_assert`):
+    the check is on widths, so a file that includes it and would get a narrow layout (a 32-bit glibc build without the
+    definition) does not compile rather than hand another file a `dsd_stat_t` of another layout, while on a platform
+    whose types are already wide it passes with or without the definition; `st_ino` rather than `ino_t`, which 32-bit
+    bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external libraries (libsndfile, curl, PulseAudio,
     PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
     call. Time stays 32-bit on a 32-bit glibc build except in `file_identity_posix.c` (next items): a stat call
     elsewhere fails there with EOVERFLOW for a file dated past 2038. Tests: `PLATFORM_FILE_LARGE` (skips only where the
@@ -2247,7 +2250,8 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     `src/platform/CMakeLists.txt` gives it alone `_TIME_BITS=64` as a compile definition, ahead of the forced
     `safe_api.h` include, so 32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library
     offers 64-bit time. Invariant: 64-bit time changes the layout of `struct stat`, and so of `dsd_stat_t`, on 32-bit
-    glibc (96 bytes without it, 116 with it, on i686), and the width asserts in `file_compat.h` pass for both, so no
+    glibc (its size differs with and without it, by an amount that depends on the C library and feature macros), and
+    the width asserts in `file_compat.h` pass for both, so no
     `struct stat`, `dsd_stat_t` or `time_t` crosses that file's functions. Time is the only reason it stands apart:
     the regular-file openers in `file_compat_posix.c` check their descriptor through it
     (`dsd_fd_regular_file_internal()`), so a file dated past 2038 opens there too. Decided limit: bionic on

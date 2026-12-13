@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <winioctl.h>
 #else
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -32,7 +33,9 @@ extern "C" {
 /* dsd_test_grow_sparse()'s result when the filesystem cannot hold the sparse file: the caller skips its case. */
 #define DSD_TEST_SPARSE_SKIP 1
 
-/* Whether a failed grow's @p err says the filesystem has no room for the size or cannot hold a file that large. */
+/* Whether a failed grow's @p err, on a regular file open for writing, says the filesystem has no room for the size,
+   cannot hold a file that large (EFBIG; EINVAL, which POSIX allows for a length past the maximum file size) or cannot
+   extend a file this way (EPERM, as Linux documents for such filesystems). */
 static inline int
 dsd_test_sparse_errno_is_skip(int err) {
 #ifdef EDQUOT
@@ -40,17 +43,18 @@ dsd_test_sparse_errno_is_skip(int err) {
         return 1;
     }
 #endif
-    return err == ENOSPC || err == EFBIG;
+    return err == ENOSPC || err == EFBIG || err == EINVAL || err == EPERM;
 }
 
 /**
  * @brief Grow the open file @p fd to @p size bytes as a sparse file, writing none of the bytes between.
  *
- * Two kinds of failure. Where the filesystem cannot hold a sparse file of that size (no sparse files, in which case
- * the file is cut back to 0 bytes; no room; a size past its limit) it returns DSD_TEST_SPARSE_SKIP and a test skips
+ * Two kinds of failure. Where the filesystem or the process cannot hold a sparse file of that size (no sparse files,
+ * in which case the file is cut back to 0 bytes; no room or quota; a size past the filesystem's or the process's
+ * file-size limit; a filesystem that cannot extend a file this way) it returns DSD_TEST_SPARSE_SKIP and a test skips
  * its large-file case. Anything else is a failure the test reports: EOVERFLOW (POSIX built without 64-bit file
- * offsets, so off_t cannot hold @p size), a bad argument, a failed fstat(), the space not given back, or another
- * error from the system.
+ * offsets, so off_t cannot hold @p size), a bad argument or descriptor, a descriptor that is not a regular file, a
+ * failed fstat(), the space not given back, or another error from the system.
  *
  * @return 0 on success, DSD_TEST_SPARSE_SKIP or -1 with errno set otherwise.
  */
@@ -68,8 +72,14 @@ dsd_test_grow_sparse(int fd, int64_t size) {
     }
     DWORD returned = 0;
     if (!DeviceIoControl(h, FSCTL_SET_SPARSE, NULL, 0, NULL, 0, &returned, NULL)) {
-        errno = ENOSYS; /* a filesystem without sparse files (FAT, exFAT) */
-        return DSD_TEST_SPARSE_SKIP;
+        const DWORD err = GetLastError();
+        /* A filesystem without sparse files (FAT, exFAT) skips; any other refusal (access, I/O) is a failure. */
+        if (err == ERROR_INVALID_FUNCTION || err == ERROR_NOT_SUPPORTED || err == ERROR_INVALID_PARAMETER) {
+            errno = ENOSYS;
+            return DSD_TEST_SPARSE_SKIP;
+        }
+        errno = EIO;
+        return -1;
     }
     /* The end of file is set, not written up to: _chsize_s() writes the gap as zeros, which NTFS allocates even in a
        sparse file. The handle's position is put back at the start. */
@@ -80,8 +90,12 @@ dsd_test_grow_sparse(int fd, int64_t size) {
     if (!SetFilePointerEx(h, end, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
         const DWORD err = GetLastError();
         (void)SetFilePointerEx(h, start, NULL, FILE_BEGIN);
-        if (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL) {
+        if (err == ERROR_DISK_FULL || err == ERROR_HANDLE_DISK_FULL || err == ERROR_DISK_QUOTA_EXCEEDED) {
             errno = ENOSPC;
+            return DSD_TEST_SPARSE_SKIP;
+        }
+        if (err == ERROR_FILE_TOO_LARGE) {
+            errno = EFBIG;
             return DSD_TEST_SPARSE_SKIP;
         }
         errno = EIO;
@@ -98,10 +112,24 @@ dsd_test_grow_sparse(int fd, int64_t size) {
         errno = EOVERFLOW;
         return -1;
     }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    /* A process file-size limit below the size would end the test with SIGXFSZ before ftruncate() could fail: skip. */
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_FSIZE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY
+        && (uint64_t)size > (uint64_t)limit.rlim_cur) {
+        errno = EFBIG;
+        return DSD_TEST_SPARSE_SKIP;
+    }
     if (ftruncate(fd, (off_t)size) != 0) {
         return dsd_test_sparse_errno_is_skip(errno) ? DSD_TEST_SPARSE_SKIP : -1;
     }
-    struct stat st;
     if (fstat(fd, &st) != 0) {
         return -1;
     }
