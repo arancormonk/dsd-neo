@@ -640,7 +640,10 @@ if_audio_make_converter(rtl_if_audio* a, const rtl_if_audio_config* cfg) {
     if (!a->conv) {
         LOG_ERROR("IF audio: an IF of %u Hz at 48 kHz cannot be converted: %s.\n", (unsigned)params.if_hz,
                   dsd_real_if_status_text(status));
-        dsd_input_failure_report_open(DSD_INPUT_FAILURE_CONFIGURATION, 0);
+        /* A stop or exit by now cancels the create: its failure is not reported over an earlier one. */
+        if (!if_audio_stopping(a)) {
+            dsd_input_failure_report_open(DSD_INPUT_FAILURE_CONFIGURATION, 0);
+        }
         return false;
     }
     return true;
@@ -719,6 +722,12 @@ rtl_if_audio_create(const rtl_if_audio_config* cfg, input_ring_state* ring) {
     a->if_settings = cfg->if_settings;
     a->on_boundary = cfg->on_boundary;
     a->boundary_ctx = cfg->boundary_ctx;
+    /* A stop or exit before anything is set up cancels the create (issue #1027): nothing opens, nothing is reported. */
+    if (if_audio_stopping(a)) {
+        LOG_INFO("IF audio: stopped before the input started.\n");
+        if_audio_free(a);
+        return nullptr;
+    }
     if (!if_audio_make_converter(a, cfg)) {
         if_audio_free(a);
         return nullptr;

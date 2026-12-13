@@ -404,6 +404,7 @@ struct rig {
     input_ring_state ring;
     boundary_log boundary;
     rtl_if_audio* a = nullptr;
+    uint32_t if_hz = 0U; /* the IF to convert; 0 keeps reader_config()'s */
 
     rig() : fake(fresh_fake()) {}
 
@@ -420,7 +421,10 @@ struct rig {
             return false;
         }
         rtl_if_audio_test_set_ops(&kFakeOps);
-        const rtl_if_audio_config cfg = reader_config(device, lane, dsp_rate_hz, &boundary);
+        rtl_if_audio_config cfg = reader_config(device, lane, dsp_rate_hz, &boundary);
+        if (if_hz != 0U) {
+            cfg.if_settings.if_hz = if_hz;
+        }
         a = rtl_if_audio_create(&cfg, &ring);
         boundary.a = a;
         return a != nullptr;
@@ -1656,6 +1660,31 @@ test_open_takes_back_an_open_failure(void) {
             const dsd_input_failure_record now = latch();
             expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
                    "a cancelled create reports nothing and clears nothing");
+        }
+    }
+    /* An IF the sound card's 48 kHz cannot convert (23 kHz), with the exit pending: a cancelled create, which reports
+       no configuration failure over the earlier open's. Not cancelled, the same IF is a configuration failure. */
+    for (int exiting = 1; exiting >= 0; --exiting) {
+        rig r;
+        r.if_hz = 23000U;
+        dsd_input_failure_clear();
+        dsd_input_failure_report_open(DSD_INPUT_FAILURE_DEVICE, -5);
+        const dsd_input_failure_record held = latch();
+        dsd_exitflag_store(exiting);
+        expect(!r.create("Receiver", DSD_REAL_IF_SETTINGS_LANE_MIX), "an IF that cannot be converted fails the create");
+        dsd_exitflag_store(0);
+        const dsd_input_failure_record now = latch();
+        if (exiting != 0) {
+            if (now.kind != held.kind || now.generation != held.generation) {
+                DSD_FPRINTF(stderr,
+                            "FAIL: a cancelled create of an unconvertible IF: the latch reads kind %d (want %d)\n",
+                            (int)now.kind, (int)held.kind);
+            }
+            expect(now.kind == held.kind && now.native_code == held.native_code && now.generation == held.generation,
+                   "a cancelled create of an unconvertible IF reports nothing over the earlier failure");
+        } else {
+            expect(now.kind == DSD_INPUT_FAILURE_CONFIGURATION && now.open_failure == 1,
+                   "an unconvertible IF is an open's configuration failure");
         }
     }
     /* A backend that does not start, with the exit pending before the create or landing while the backend starts: a
