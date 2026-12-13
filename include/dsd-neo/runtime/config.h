@@ -865,7 +865,10 @@ int dsd_user_config_load(const char* path, dsdneoUserConfig* cfg);
 /** dsd_user_config_load() / dsd_user_config_load_profile() result (issue #947): the config, an include or the profile
     loaded names a Pulse device the loader refuses, so nothing of it is loaded: a pulse_source or pulse_sink (or alias,
     or a profile's `input.pulse_source` / `output.pulse_sink`) longer than DSD_AUDIO_DEVICE_NAME_MAX bytes, or such a
-    key on a line too long for the loader to read or holding a NUL byte. The key is logged, never its value. A start
+    key on a line too long for the loader to read or holding a NUL byte. Since issue #1027 the same for every other
+    text key the loader holds whole, whose value cut to fit would name another device, endpoint or account
+    (rtltcp_host, the soapy_* text keys, tcp_host, udp_addr, dmr_lrrp_ports, dmr_udp_comp_ports, and the
+    RadioReference username and app_key): a value longer than its field. The key is logged, never its value. A start
     stops on it, and a live load applies nothing. */
 #define DSD_USER_CONFIG_DEVICE_NAME_REFUSED (-5)
 
@@ -929,7 +932,8 @@ int dsd_user_config_apply_section(dsdneoUserConfig* cfg, const char* section);
  * @return 1 when @p cfg, @p section and @p key are valid handles and both
  *         names are shorter than 64 bytes, 0 otherwise, and 0 for a
  *         pulse_source or pulse_sink (or alias) value longer than
- *         DSD_AUDIO_DEVICE_NAME_MAX, which refuses a loaded config whole
+ *         DSD_AUDIO_DEVICE_NAME_MAX, or another text value longer than its
+ *         field, which refuses a loaded config whole
  *         (DSD_USER_CONFIG_DEVICE_NAME_REFUSED).
  */
 int dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char* key, const char* value);

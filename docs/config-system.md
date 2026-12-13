@@ -58,7 +58,18 @@ We use a minimal INI-style format:
   nothing of it is used, and the file is named once. `--validate-config` reports
   it as an error.
 - Values:
-  - Strings (unquoted or double-quoted).
+  - Strings (unquoted or double-quoted). A string is never cut to fit its key. A value
+    longer than its key holds refuses the whole config, as a device name too long does:
+    `rtltcp_host` and `tcp_host` (127 bytes), `udp_addr` (63), `soapy_args` (255),
+    `soapy_profile` (31), `soapy_stream_format` (15), `soapy_antenna` and `soapy_clock`
+    (63), `soapy_settings` (1023), `soapy_gains` (511), `dmr_lrrp_ports` (63),
+    `dmr_udp_comp_ports` (399), and `[radioreference]` `username` (127) and `app_key` (63),
+    in the config, an include or a profile, or a line too long to read that names one. The
+    log names the key, never its value; a start stops with exit status 1, a live load
+    applies nothing, the API's `config_apply` refuses the key, and `--validate-config`
+    reports an error. A few keys keep their previous value instead, with a warning:
+    `rtl_freq`, `rtl_serial`, the I/Q stream and IF fields, the rdio-scanner URL and key,
+    and the paths.
   - Integers (parsed with `strtol`).
   - Booleans (`true` / `false`, `yes` / `no`, `on` / `off`, `1` / `0`).
   - Paths (support `~` and `$VAR` expansion).

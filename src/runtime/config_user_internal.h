@@ -80,5 +80,10 @@ void user_config_strip_wrapping_quotes(char* val);
    name; 0 for one with no terminator within its @p name_size bytes, which is read no further. */
 int user_config_quoted_value_survives(const char* key, const char* name, size_t name_size);
 size_t user_config_path_capacity(const char* section, const char* key);
+/* The bytes the field of a text key the loader holds whole has (NUL included): a device name, or another text key whose
+   value cut to fit would name another device, endpoint or account (issue #1027). A longer value refuses the whole
+   config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED); --validate-config reports it. 0 for any other key. @p key_lc in
+   lowercase. */
+size_t user_config_whole_text_capacity(const char* section, const char* key_lc);
 
 #endif /* DSD_NEO_RUNTIME_CONFIG_USER_INTERNAL_H */

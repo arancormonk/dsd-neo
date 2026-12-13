@@ -12,6 +12,7 @@
 #include <dsd-neo/core/state.h>
 #include <dsd-neo/runtime/airspy_config.h>
 #include <dsd-neo/runtime/config.h>
+#include <dsd-neo/runtime/config_schema.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -946,6 +947,134 @@ test_refused_airspy_selection_stays_refused(void) {
     return rc;
 }
 
+/* A text key the loader holds in a field of @p field_size bytes, under @p source's [input] (nullptr: its own section). */
+struct rt_long_key {
+    const char* section;
+    const char* key;
+    size_t field_size;
+    const char* source;
+};
+
+constexpr rt_long_key k_rt_long_keys[] = {
+    {"input", "rtltcp_host", sizeof(dsdneoUserConfig::rtltcp_host), "rtltcp"},
+    {"input", "soapy_args", sizeof(dsdneoUserConfig::soapy_args), "soapy"},
+    {"input", "soapy_profile", sizeof(dsdneoUserConfig::soapy_profile), "soapy"},
+    {"input", "soapy_stream_format", sizeof(dsdneoUserConfig::soapy_stream_format), "soapy"},
+    {"input", "soapy_antenna", sizeof(dsdneoUserConfig::soapy_antenna), "soapy"},
+    {"input", "soapy_clock", sizeof(dsdneoUserConfig::soapy_clock), "soapy"},
+    {"input", "soapy_settings", sizeof(dsdneoUserConfig::soapy_settings), "soapy"},
+    {"input", "soapy_gains", sizeof(dsdneoUserConfig::soapy_gains), "soapy"},
+    {"input", "tcp_host", sizeof(dsdneoUserConfig::tcp_host), "tcp"},
+    {"input", "udp_addr", sizeof(dsdneoUserConfig::udp_addr), "udp"},
+    {"mode", "dmr_lrrp_ports", sizeof(dsdneoUserConfig::dmr_lrrp_ports), nullptr},
+    {"mode", "dmr_udp_comp_ports", sizeof(dsdneoUserConfig::dmr_udp_comp_ports), nullptr},
+    {"radioreference", "username", sizeof(dsdneoUserConfig::rr_username), nullptr},
+    {"radioreference", "app_key", sizeof(dsdneoUserConfig::rr_app_key), nullptr},
+};
+
+/* The INI of @p k at a value of @p n bytes, in its section or (@p profile) in a profile overlay. */
+std::string
+rt_long_key_ini(const rt_long_key& k, size_t n, bool profile) {
+    const std::string value(n, 'w');
+    std::string ini = "[" + std::string(k.section) + "]\n";
+    if (k.source != nullptr) {
+        ini += "source = \"" + std::string(k.source) + "\"\n";
+    }
+    if (profile) {
+        return ini + "[profile.p]\n" + k.section + "." + k.key + " = \"" + value + "\"\n";
+    }
+    return ini + k.key + " = \"" + value + "\"\n";
+}
+
+/*
+ * Issue #1027 follow-up: the loader cut a text value longer than its field to fit (a SoapySDR argument string, an
+ * rtl_tcp, TCP or UDP host, the DMR port lists, the RadioReference account), so the config named another device,
+ * endpoint or account. A value one byte too long refuses the whole config, as a device name too long does
+ * (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): the root, a profile overlay and the API's key by key; the log names the key,
+ * never the value; --validate-config reports an error on it. The longest value the field holds loads whole.
+ */
+int
+test_loader_refuses_text_longer_than_its_field(void) {
+    dsdneoUserConfig* cfg = rt_new_config();
+    if (cfg == nullptr) {
+        return 1;
+    }
+    int rc = 0;
+    for (const rt_long_key& k : k_rt_long_keys) {
+        for (size_t extra = 0U; extra <= 1U; extra++) {
+            const size_t n = k.field_size - 1U + extra;
+            const std::string value(n, 'w');
+            char path[DSD_TEST_PATH_MAX];
+            if (rt_write_temp(rt_long_key_ini(k, n, false), path, sizeof path) != 0) {
+                rc |= 1;
+                continue;
+            }
+            config_user_test_log_clear();
+            const int load_rc = dsd_user_config_load(path, cfg);
+            const std::string log = config_user_test_log();
+            const std::string named = std::string(" ") + k.key + " ";
+            dsdcfg_diagnostics_t diags;
+            DSD_MEMSET(&diags, 0, sizeof diags);
+            const int validate_rc = dsd_user_config_validate(path, &diags);
+            bool diag_named = false;
+            for (int d = 0; d < diags.count; d++) {
+                diag_named =
+                    diag_named
+                    || (diags.items[d].level == DSDCFG_DIAG_ERROR && strstr(diags.items[d].key, k.key) != nullptr);
+            }
+            dsdcfg_diags_free(&diags);
+            (void)remove(path);
+            if (extra == 0U) {
+                const std::string line = std::string(k.key) + " = \"" + value + "\"\n";
+                if (load_rc != 0 || rt_render(cfg).find(line) == std::string::npos) {
+                    DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes (fits): load rc %d, or not held whole\n", k.key, n,
+                                load_rc);
+                    rc |= 1;
+                }
+                continue;
+            }
+            if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || log.find(named) == std::string::npos
+                || log.find(value.substr(0, 16)) != std::string::npos || validate_rc != -1 || !diag_named) {
+                DSD_FPRINTF(
+                    stderr, "FAIL: %s, %zu bytes (one over): load rc %d, key %snamed, --validate-config %d/%d\n", k.key,
+                    n, load_rc, log.find(named) == std::string::npos ? "not " : "", validate_rc, diag_named ? 1 : 0);
+                rc |= 1;
+            }
+            /* A profile overlay naming it, and the API's key by key. */
+            if (rt_write_temp(rt_long_key_ini(k, n, true), path, sizeof path) != 0) {
+                rc |= 1;
+                continue;
+            }
+            const int profile_rc = dsd_user_config_load_profile(path, "p", cfg);
+            (void)remove(path);
+            dsd_user_config_init(cfg);
+            (void)dsd_user_config_apply_section(cfg, k.section);
+            const int api_rc = dsd_user_config_apply_key(cfg, k.section, k.key, value.c_str());
+            if (profile_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED || api_rc != 0) {
+                DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes (one over): profile rc %d, API key rc %d\n", k.key, n,
+                            profile_rc, api_rc);
+                rc |= 1;
+            }
+        }
+    }
+    /* A line too long for the reader that names such a key refuses the config too, as a device key's does. */
+    char path[DSD_TEST_PATH_MAX];
+    if (rt_write_temp("[input]\nsource = \"soapy\"\nsoapy_args = \"" + std::string(9000U, 'w') + "\"\n", path,
+                      sizeof path)
+        == 0) {
+        const int load_rc = dsd_user_config_load(path, cfg);
+        (void)remove(path);
+        if (load_rc != DSD_USER_CONFIG_DEVICE_NAME_REFUSED) {
+            DSD_FPRINTF(stderr, "FAIL: a soapy_args line too long to read: load rc %d\n", load_rc);
+            rc |= 1;
+        }
+    } else {
+        rc |= 1;
+    }
+    free(cfg);
+    return rc;
+}
+
 } // namespace
 
 int
@@ -960,5 +1089,6 @@ config_round_trip_tests(void) {
     rc |= test_snapshot_values_held_whole();
     rc |= test_retained_input_keeps_an_unholdable_mark();
     rc |= test_refused_airspy_selection_stays_refused();
+    rc |= test_loader_refuses_text_longer_than_its_field();
     return rc;
 }

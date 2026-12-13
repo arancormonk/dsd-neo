@@ -13,7 +13,6 @@
 #include <dsd-neo/core/parse.h>
 #include <dsd-neo/core/power.h>
 #include <dsd-neo/core/trunk_scan_lists.h>
-#include <dsd-neo/platform/audio.h>
 #include <dsd-neo/platform/platform.h>
 #include <dsd-neo/platform/posix_compat.h>
 #include <dsd-neo/runtime/airspy_config.h>
@@ -366,31 +365,63 @@ parse_demod_path_value(const char* val, dsdneoUserDemodPath* out_path) {
     return -1;
 }
 
-/* Whether @p key_lc in @p section names an audio device: pulse_source, pulse_sink, an alias, or the IF audio input's
-   if_device. */
-static int
-is_device_key(const char* section, const char* key_lc) {
-    if (strcmp(section, "input") == 0) {
-        return strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0
-               || strcmp(key_lc, "if_device") == 0;
+/* The text keys the loader holds whole, by the bytes their field holds (NUL included); 0 for any other key. A device
+   name (pulse_source, pulse_sink, an alias, the IF audio input's if_device; issue #947), and every other text key the
+   loader copies as it is (issue #1027): a value cut to fit would name another device, endpoint or account. The keys
+   with a rule of their own for a value too long are not here: rtl_freq, rtl_serial, the I/Q stream and IF fields, the
+   rdio-scanner URL and key and the paths each keep what was there, and digital_resample reads any name it does not
+   know, cut or not, as "auto". */
+size_t
+user_config_whole_text_capacity(const char* section, const char* key_lc) {
+    struct whole_text_key {
+        const char* section;
+        const char* key;
+        size_t capacity;
+    };
+
+    static const whole_text_key k_keys[] = {
+        {"input", "pulse_source", sizeof(dsdneoUserConfig::pulse_input)},
+        {"input", "pulse_input", sizeof(dsdneoUserConfig::pulse_input)},
+        {"input", "if_device", sizeof(dsdneoUserConfig::if_device)},
+        {"output", "pulse_sink", sizeof(dsdneoUserConfig::pulse_output)},
+        {"output", "pulse_output", sizeof(dsdneoUserConfig::pulse_output)},
+        {"input", "rtltcp_host", sizeof(dsdneoUserConfig::rtltcp_host)},
+        {"input", "soapy_args", sizeof(dsdneoUserConfig::soapy_args)},
+        {"input", "soapy_profile", sizeof(dsdneoUserConfig::soapy_profile)},
+        {"input", "soapy_stream_format", sizeof(dsdneoUserConfig::soapy_stream_format)},
+        {"input", "soapy_antenna", sizeof(dsdneoUserConfig::soapy_antenna)},
+        {"input", "soapy_clock", sizeof(dsdneoUserConfig::soapy_clock)},
+        {"input", "soapy_settings", sizeof(dsdneoUserConfig::soapy_settings)},
+        {"input", "soapy_gains", sizeof(dsdneoUserConfig::soapy_gains)},
+        {"input", "tcp_host", sizeof(dsdneoUserConfig::tcp_host)},
+        {"input", "udp_addr", sizeof(dsdneoUserConfig::udp_addr)},
+        {"mode", "dmr_lrrp_ports", sizeof(dsdneoUserConfig::dmr_lrrp_ports)},
+        {"mode", "dmr_udp_comp_ports", sizeof(dsdneoUserConfig::dmr_udp_comp_ports)},
+        {"radioreference", "username", sizeof(dsdneoUserConfig::rr_username)},
+        {"radioreference", "app_key", sizeof(dsdneoUserConfig::rr_app_key)},
+    };
+    if (section == nullptr || key_lc == nullptr) {
+        return 0U;
     }
-    if (strcmp(section, "output") == 0) {
-        return strcmp(key_lc, "pulse_sink") == 0 || strcmp(key_lc, "pulse_output") == 0;
-    }
-    return 0;
+    const whole_text_key* found =
+        std::find_if(std::begin(k_keys), std::end(k_keys), [section, key_lc](const whole_text_key& k) {
+            return strcmp(section, k.section) == 0 && strcmp(key_lc, k.key) == 0;
+        });
+    return found != std::end(k_keys) ? found->capacity : 0U;
 }
 
-/* pulse_source / pulse_sink (issue #947): a device name, whole, as the loader reads it, up to
-   DSD_AUDIO_DEVICE_NAME_MAX bytes. A longer one refuses the whole config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): a name
-   cut to fit would name another device, and none would open the default device in place of the one named. 1, the key
-   logged (never the value), when @p key_lc in @p section is such a key and @p val too long. */
+/* A text key held whole (user_config_whole_text_capacity()) whose value is longer than its field refuses the whole
+   config (DSD_USER_CONFIG_DEVICE_NAME_REFUSED): a value cut to fit would name another device, endpoint or account, and
+   none would open the default one in place of the one named. 1, the key logged (never the value, which can be a
+   credential), when @p key_lc in @p section is such a key and @p val too long. */
 static int
-device_value_refuses_config(const char* section, const char* key_lc, const char* val) {
-    if (!is_device_key(section, key_lc) || strlen(val) <= (size_t)DSD_AUDIO_DEVICE_NAME_MAX) {
+text_value_refuses_config(const char* section, const char* key_lc, const char* val) {
+    const size_t capacity = user_config_whole_text_capacity(section, key_lc);
+    if (capacity == 0U || strlen(val) < capacity) {
         return 0;
     }
     const char* field = key_lc; /* the key's name, never its value */
-    LOG_WARN("Config: %s is longer than %d bytes; the config is refused whole\n", field, DSD_AUDIO_DEVICE_NAME_MAX);
+    LOG_WARN("Config: %s is longer than %zu bytes; the config is refused whole\n", field, capacity - 1U);
     return 1;
 }
 
@@ -414,8 +445,9 @@ split_profile_key(const char* dotted, char* section, char* key) {
    @p section, or, with @p dotted, a profile overlay line whose key names its section (`input.pulse_source`). Only its
    first token is read: after the leading whitespace of the part read, up to whitespace or '=', as the loader's own
    trim tells whitespace (dsd_ascii_isspace()), wherever the '=' is, inside the part read or past it. What follows is the value,
-   never read (it can be a credential). A token that names a Pulse device refuses the whole config, as a name too long
-   does (device_value_refuses_config()); any other line is ignored. @p line_size is the reader's buffer. 1 when it
+   never read (it can be a credential). A token that names a key held whole (a Pulse device, or another text key of
+   user_config_whole_text_capacity()) refuses the whole config, as a value too long does (text_value_refuses_config());
+   any other line is ignored. @p line_size is the reader's buffer. 1 when it
    refuses the config. */
 static int
 dropped_line_refuses_config(const char* section, const char* line, size_t line_size, int dotted) {
@@ -445,7 +477,7 @@ dropped_line_refuses_config(const char* section, const char* line, size_t line_s
         DSD_SNPRINTF(key_lc, sizeof key_lc, "%s", overlay_key);
         section = overlay_section;
     }
-    if (!is_device_key(section, key_lc)) {
+    if (user_config_whole_text_capacity(section, key_lc) == 0U) {
         return 0;
     }
     const char* field = key_lc; /* the key's name, never its value */
@@ -462,7 +494,7 @@ apply_input_source_keys(dsdneoUserConfig* cfg, const char* key_lc, const char* v
             cfg->input_source = source;
         }
     } else if (strcmp(key_lc, "pulse_source") == 0 || strcmp(key_lc, "pulse_input") == 0) {
-        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        /* Whole: a longer name refused the config before it got here (text_value_refuses_config()). */
         if (strlen(val) < sizeof cfg->pulse_input) {
             copy_text_value(cfg->pulse_input, sizeof cfg->pulse_input, val);
         }
@@ -762,7 +794,7 @@ apply_input_if_audio_keys(dsdneoUserConfig* cfg, const char* key_lc, const char*
     static const char* const k_spectrum[] = {"upright", "inverted"};
     static const char* const k_channel[] = {"mix", "left", "right"};
     if (strcmp(key_lc, "if_device") == 0) {
-        /* Whole: a longer name refused the config before it got here (device_value_refuses_config()). */
+        /* Whole: a longer name refused the config before it got here (text_value_refuses_config()). */
         if (strlen(val) < sizeof cfg->if_device) {
             copy_text_value(cfg->if_device, sizeof cfg->if_device, val);
             cfg->if_device_is_set = 1;
@@ -1511,7 +1543,7 @@ dsd_user_config_apply_key(dsdneoUserConfig* cfg, const char* section, const char
         return 0;
     }
     /* A device name too long is refused, as the loader refuses the file holding it: the config is not taken. */
-    if (device_value_refuses_config(section_lc, key_lc, value)) {
+    if (text_value_refuses_config(section_lc, key_lc, value)) {
         return 0;
     }
     apply_section_key(cfg, section_lc, key_lc, value, USER_CFG_PARSE_MODE_BASE);
@@ -1649,7 +1681,7 @@ user_config_load_no_reset_stream(FILE* fp, dsdneoUserConfig* cfg) {
             continue;
         }
 
-        if (device_value_refuses_config(current_section, key_lc, val)) {
+        if (text_value_refuses_config(current_section, key_lc, val)) {
             return DSD_USER_CONFIG_DEVICE_NAME_REFUSED;
         }
         apply_section_key(cfg, current_section, key_lc, val, USER_CFG_PARSE_MODE_BASE);
@@ -2073,14 +2105,14 @@ should_skip_profile_overlay_line(int in_target_profile, const char* current_sect
 }
 
 /* A profile pass line: an overlay of the profile loaded is applied, any other line skipped (1 either way); -1 for an
-   overlay whose device name is too long, which refuses the whole config (device_value_refuses_config()). */
+   overlay whose device name is too long, which refuses the whole config (text_value_refuses_config()). */
 static int
 handle_profile_overlay_key(dsdneoUserConfig* cfg, const char* current_section, int in_target_profile, const char* key,
                            const char* val) {
     if (in_target_profile) {
         char section[64];
         char key_lc[64];
-        if (split_profile_key(key, section, key_lc) && device_value_refuses_config(section, key_lc, val)) {
+        if (split_profile_key(key, section, key_lc) && text_value_refuses_config(section, key_lc, val)) {
             return -1;
         }
         apply_profile_key(cfg, key, val);

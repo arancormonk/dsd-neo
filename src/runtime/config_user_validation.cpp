@@ -367,6 +367,22 @@ validate_pulse_device_entry(const dsdcfg_schema_entry_t* entry, const char* val,
     return 1;
 }
 
+/* Another text key the loader holds whole (user_config_whole_text_capacity(), issue #1027): a value longer than its
+   field refuses the whole config, never cut to another device, endpoint or account. Nonzero only when it reported
+   one, so a value that fits goes on to the key's other checks. */
+static int
+validate_whole_text_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg_diagnostics_t* diags,
+                          int line_num, const char* diag_section, const char* diag_key) {
+    const size_t capacity = user_config_whole_text_capacity(entry->section, entry->key);
+    if (capacity == 0U || strlen(val) < capacity) {
+        return 0;
+    }
+    char msg[128];
+    DSD_SNPRINTF(msg, sizeof msg, "Value is longer than %zu bytes; the config is not loaded", capacity - 1U);
+    dsdcfg_diags_add(diags, DSDCFG_DIAG_ERROR, line_num, diag_section, diag_key, msg);
+    return 1;
+}
+
 /* A path the loader cannot expand, or whose expansion does not fit its key (user_config_path_capacity()), is refused
    by the loader (it keeps the previous value), never cut short. */
 static int
@@ -425,6 +441,7 @@ validate_keyed_entry(const dsdcfg_schema_entry_t* entry, const char* val, dsdcfg
            || validate_rtl_serial_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_rdio_credential_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_pulse_device_entry(entry, val, diags, line_num, diag_section, diag_key)
+           || validate_whole_text_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_if_hz_entry(entry, val, diags, line_num, diag_section, diag_key)
            || validate_path_entry(entry, val, diags, line_num, diag_section, diag_key);
 }

@@ -6101,6 +6101,11 @@ suite runs under this compiler.
       holds an empty value as "auto"; the retained merge takes auto from a patch whose `[input]` names no policy, as
       the session runs it (`merge_input_keys()`), while every other key keeps the named-keys rule. A refused `airspy_serial` (`airspy_invalid`, or a
       session's `airspy_config_error`) renders as the marker `":"` (`dsd_airspy_config_render_refused()`).
+      The loader holds the text keys of `user_config_whole_text_capacity()` (`config_user_loader.cpp`: the device
+      names, `rtltcp_host`, the `soapy_*` text keys, `tcp_host`, `udp_addr`, the DMR port lists, the RadioReference
+      account) whole: a longer value, or a too-long line naming one, refuses the config
+      (`text_value_refuses_config()`, `DSD_USER_CONFIG_DEVICE_NAME_REFUSED`), and `validate_whole_text_entry()`
+      reports it.
     - RTL-SDR selector: `[input] rtl_serial` (the USB serial, `dsd_rtl_serial_is_valid()`) wins over `rtl_device` in
       the spec the apply builds (`format_rtl_device_field()`: `rtl:serial=<sn>:...` through
       `dsd_rtl_device_field_format()`, else `rtl:<index>:...`). A serial the rule refuses is never cut or trimmed: the
