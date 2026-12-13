@@ -833,17 +833,21 @@ Window {
     }
     /**
      * Issue #1044: the failure a screen with its own start controls (Signal
-     * search) shows: a structural refusal without the card's "tap Retry",
-     * which it has no button for; anything else as Home's card says it.
+     * search) shows: none the user dismissed; a structural refusal without
+     * the card's "tap Retry", which it has no button for; anything else as
+     * Home's card says it.
      */
     function screenFailureText() {
+        var text = mainRoot.failureText;
+        // One the user dismissed is down until the next start, here too.
+        if (text.length > 0 && mainRoot.dismissedFailure === text)
+            return "";
+        // A structural refusal without the card's instruction, while it is
+        // the error on screen: a later sentence over it reads as is.
         var attempt = mainRoot.attemptedSource;
-        // Only the search's own refusal, and only while it is the error on
-        // screen: another start's, or a later sentence over it, reads as is.
-        var own = attempt && attempt.shortText && attempt.system && attempt.system.signalSearch === true
-            && mainRoot.startError.length > 0 && attempt.shortFor === mainRoot.startError
-            && mainRoot.failureText === mainRoot.startError;
-        return own ? attempt.shortText : mainRoot.failureText;
+        var structural = attempt && attempt.shortText && mainRoot.startError.length > 0
+            && attempt.shortFor === mainRoot.startError && text === mainRoot.startError;
+        return structural ? attempt.shortText : text;
     }
     /**
      * Issue #1044: the sentence for @p refused (startRefusal()'s answer for a

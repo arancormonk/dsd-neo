@@ -822,6 +822,31 @@ Item {
                 testContext.clearAppReceiver();
             }
         }
+        // Issue #1044 (review r5): another start's structural refusal reads on
+        // the search screen without Home's instruction, and once dismissed
+        // not at all.
+        function test_search_screen_shows_no_dismissed_refusal() {
+            try {
+                prefs.extraArgs = "--bogus";
+                app.startExploring();
+                compare(decoderHost.sessionState, 0, "Explore is refused");
+                verify(app.startError.indexOf("Edit them, then tap Retry.") > 0, app.startError);
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                compare(findChild(screen(), "searchMessage").text, "The Extra decoder arguments in Settings were "
+                        + "refused: Unrecognized option (argument 1).");
+                app.signalSearchOpen = false;
+                app.dismissFailureCard();
+                prefs.extraArgs = "";
+                findChild(app, "homeScreen").signalSearch();
+                verify(app.signalSearchOpen);
+                compare(findChild(screen(), "searchMessage").text, "", "the dismissed refusal is down");
+            } finally {
+                prefs.extraArgs = "";
+                app.startError = "";
+                app.dismissedFailure = "";
+            }
+        }
         // Issue #1044: Explore here that the decoder's own check would refuse
         // is refused on the search screen before anything stops.
         function test_refused_arguments_keep_the_search_on_explore_here() {
