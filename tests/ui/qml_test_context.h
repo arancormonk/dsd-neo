@@ -5469,6 +5469,40 @@ class Setup : public QObject {
     }
 
     /**
+     * @brief Issue #1036: change several readings as one MetricsModel publication reaches QML. The real model replaces
+     * its whole view before it signals, so the first binding a signal wakes already reads every new value. Here every
+     * value goes in with the map's signals blocked, then each key in @p order signals, in the model's order (slot 1's
+     * readings, slot 2's, then leadSlot). A binding that reads the map directly sees only the final state; one built
+     * from properties that settle one after another can be caught naming a mixture.
+     */
+    Q_INVOKABLE void
+    publishMetrics(const QVariantMap& values, const QStringList& order) {
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_metrics[it.key()] = it.value();
+        }
+        if (m_engine == nullptr) {
+            return;
+        }
+        const bool blocked = m_metric_readings->blockSignals(true);
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_metric_readings->insert(it.key(), it.value());
+        }
+        m_metric_readings->blockSignals(blocked);
+        const QMetaObject* meta = m_metric_readings->metaObject();
+        for (const QString& key : order) {
+            const int index = meta->indexOfProperty(key.toUtf8().constData());
+            if (index < 0 || !meta->property(index).hasNotifySignal()) {
+                continue;
+            }
+            /* The map's own (dynamic) meta object declares one change signal per key and nothing else, so a key's
+               signal is its method index past the object's method offset. */
+            const int local = meta->property(index).notifySignalIndex() - meta->methodOffset();
+            QMetaObject::activate(m_metric_readings, meta, local, nullptr);
+        }
+        Q_EMIT m_metric_readings->controlChanged();
+    }
+
+    /**
      * @brief Change one engine reading and republish it.
      *
      * The engine-facing mocks are plain maps, which QML cannot mutate in place;

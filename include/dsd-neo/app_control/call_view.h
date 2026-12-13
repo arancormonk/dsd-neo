@@ -174,6 +174,7 @@ typedef enum {
     DSD_APP_CALL_ACTION_PROTOCOL = 2,     /**< EDACS and ProVoice have no skip and no lockout. */
     DSD_APP_CALL_ACTION_NO_TALKGROUP = 3, /**< The call has no talkgroup number (or none within 32 bits). */
     DSD_APP_CALL_ACTION_PRIVATE = 4,      /**< Lock out only: a private call's target is a radio, not a talkgroup. */
+    DSD_APP_CALL_ACTION_CALLSIGN = 5,     /**< Addressed by callsign (M17, D-STAR, YSF): its number is no talkgroup. */
 } dsd_app_call_action_refusal;
 
 /**
@@ -181,7 +182,8 @@ typedef enum {
  *
  * The decoder's Skip handler and every frontend's Skip button decide by this, so a button is offered exactly when the
  * command can act. The ACTIVE call's target, over the air when one decoded, else the policy's, 1..UINT32_MAX, with a
- * source within 32 bits. A NULL @p call reads as no call (DSD_APP_CALL_ACTION_ENDED).
+ * source within 32 bits; never a callsign family's address (dsd_tg_protocol_names_by_callsign()), which a short
+ * callsign can encode to a number that is also a talkgroup's. A NULL @p call reads as no call (DSD_APP_CALL_ACTION_ENDED).
  */
 uint32_t dsd_app_call_skip_target(const dsd_call_snapshot* call, int* why);
 

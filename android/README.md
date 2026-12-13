@@ -478,8 +478,8 @@ to **Release hold**. A radio ID holds that radio's private calls. While a hold i
 and the site is quiet, the monitor reads **waiting for ID 1234…**. A hold lasts for
 the session: stopping, or a new session, clears it. It does not pause a scan, and
 it pauses site roaming. M17, D-STAR and YSF calls are addressed by callsign, so they
-offer no hold, and a hold set mutes D-STAR and YSF calls; M17 calls and conventional
-analog audio still play.
+offer no hold, skip or lockout, and a hold set mutes D-STAR and YSF calls; M17 calls and
+conventional analog audio still play.
 
 **Skip** leaves this call without changing the talkgroup list. On P25 a group-call
 skip lasts while the receiver keeps seeing the talkgroup's call: control-channel

@@ -11900,9 +11900,9 @@ test_lockout_refuses_a_private_call(void) {
     return rc;
 }
 
-/* Skip and Lock out of a call with no talkgroup number to act on (a DMR call no LC named) act on nothing and say why,
-   as the frontends' disabled buttons do, temporary and persistent alike: no session avoid, no policy row, no call
-   skip, and the call plays on. */
+/* Skip and Lock out of a call with no talkgroup number to act on (a DMR call no LC named), or of a call addressed by
+   callsign (an M17 call, whose number is an address), act on nothing and say why, as the frontends' disabled buttons
+   do, temporary and persistent alike: no session avoid, no policy row, no call skip, and the call plays on. */
 typedef struct {
     const char* tag;
     dsd_call_observation call;
@@ -11958,6 +11958,26 @@ test_skip_and_lockout_refuse_a_call_with_no_talkgroup(void) {
          0U,
          "Cannot skip: the call has no talkgroup number",
          "Cannot lock out: the call has no talkgroup number"},
+        /* An M17 target is its encoded destination: a short callsign's is 100, which is also talkgroup 100's number. */
+        {"m17 short callsign",
+         {.protocol = DSD_SYNC_M17_LSF_POS,
+          .slot = 0U,
+          .kind = DSD_CALL_KIND_GROUP_VOICE,
+          .ota_target_id = 100U,
+          .policy_target_id = 100U,
+          .ota_source_id = 77U},
+         100U,
+         "Cannot skip: the call is addressed by callsign",
+         "Cannot lock out: the call is addressed by callsign"},
+        {"m17 wide callsign",
+         {.protocol = DSD_SYNC_M17_LSF_POS,
+          .slot = 0U,
+          .kind = DSD_CALL_KIND_GROUP_VOICE,
+          .ota_target_id = UINT64_C(0x2A5B6C7D8E9F),
+          .ota_source_id = UINT64_C(0x123456789AB)},
+         0U,
+         "Cannot skip: the call is addressed by callsign",
+         "Cannot lock out: the call is addressed by callsign"},
     };
     int rc = 0;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {

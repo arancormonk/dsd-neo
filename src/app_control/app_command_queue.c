@@ -9149,6 +9149,8 @@ apply_cmd_lockout_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_co
             ui_set_toast(state, 4, "A private call has no talkgroup to lock out");
         } else if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
             ui_set_toast(state, 4, "Cannot lock out: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot lock out: the call is addressed by callsign");
         }
         return 1;
     }
@@ -9195,7 +9197,7 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     slot &= 1U;
     dsd_call_snapshot call;
     /* No call, an ended one, or an EDACS or ProVoice call (they have no call skip) is a no-op; a call with no talkgroup
-       number says why, as the frontends' disabled Skip does (dsd_app_call_skip_target()). */
+       number, or one addressed by callsign, says why, as the frontends' disabled Skip does (dsd_app_call_skip_target()). */
     if (dsd_call_state_get(state, slot, &call) <= 0) {
         return UI_CMD_APPLY_COMPLETED;
     }
@@ -9204,6 +9206,8 @@ apply_cmd_skip_slot(dsd_opts* opts, dsd_state* state, const struct dsd_app_comma
     if (tg == 0U) {
         if (why == DSD_APP_CALL_ACTION_NO_TALKGROUP) {
             ui_set_toast(state, 4, "Cannot skip: the call has no talkgroup number");
+        } else if (why == DSD_APP_CALL_ACTION_CALLSIGN) {
+            ui_set_toast(state, 4, "Cannot skip: the call is addressed by callsign");
         }
         return UI_CMD_APPLY_COMPLETED;
     }

@@ -1172,8 +1172,8 @@ test_slot_hold_id_is_the_holdable_id() {
                && model.slot1LockoutRefusal() == 0);
     expect("an M17 address is neither skipped nor locked out",
            model.slot2SkipTarget() == 0U && model.slot2LockoutTarget() == 0U
-               && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_NO_TALKGROUP
-               && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_NO_TALKGROUP);
+               && model.slot2SkipRefusal() == DSD_APP_CALL_ACTION_CALLSIGN
+               && model.slot2LockoutRefusal() == DSD_APP_CALL_ACTION_CALLSIGN);
 
     // A change of the admitted ID alone (the shown target kept) is a change of the slot: it notifies.
     int slot1Signals = 0;

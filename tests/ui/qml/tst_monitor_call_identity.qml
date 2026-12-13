@@ -35,6 +35,7 @@ Item {
         readonly property int refusedProtocol: 2
         readonly property int refusedNoTalkgroup: 3
         readonly property int refusedPrivate: 4
+        readonly property int refusedCallsign: 5
 
         // One call on slot @p slot, with every field the hero and the strip read. The line is active unless
         // call.state says otherwise; Skip and Lock out act on the call's ID (Lock out on none for a private call),
@@ -247,6 +248,10 @@ Item {
                 {tag: "protocol", call: {kind: kindGroup, name: "654", tg: "654", id: 654, protocol: "EDACS", skipTarget: 0, lockoutTarget: 0,
                     skipRefusal: refusedProtocol, lockoutRefusal: refusedProtocol},
                     skip: "Cannot skip: EDACS and ProVoice calls have no skip", lockout: "EDACS and ProVoice calls have no lockout"},
+                // An M17 call's number is its encoded destination: a short callsign's is 100, also a talkgroup's.
+                {tag: "callsign", call: {kind: kindGroup, name: "KC1ABC", tg: "KC1ABC", id: 100, protocol: "M17", skipTarget: 0, lockoutTarget: 0,
+                    skipRefusal: refusedCallsign, lockoutRefusal: refusedCallsign},
+                    skip: "Cannot skip: the call is addressed by callsign", lockout: "the call is addressed by callsign"},
                 {tag: "ended", call: {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR", state: 3, skipTarget: 0,
                     lockoutTarget: 0, skipRefusal: refusedEnded, lockoutRefusal: refusedEnded},
                     skip: "Cannot skip: the call has ended", lockout: "the call has ended"}
@@ -280,17 +285,169 @@ Item {
             compare(avoid.accessibleName, "Avoid talkgroup for this session");
         }
 
-        // The strip's Skip and its menu's Avoid follow the same rule on an active companion call; when that call ends
-        // the strip goes idle, its Skip hidden and out of the accessibility tree, and an open menu closes.
-        function test_strip_actions_refused() {
+        // One slot's readings as one publication would carry them (the same keys setCall() sets), for publishMetrics().
+        function callReadings(slot, call, into) {
+            var p = "slot" + slot;
+            var id = call.id || 0;
+            into[p + "CallState"] = call.state !== undefined ? call.state : 2;
+            into[p + "CallKind"] = call.kind;
+            into[p + "CallName"] = call.name || "";
+            into[p + "TgText"] = call.tg || "";
+            into[p + "TgId"] = id;
+            into[p + "HoldId"] = id;
+            into[p + "SrcText"] = call.src || "";
+            into[p + "ProtocolLabel"] = call.protocol || "";
+            into[p + "SkipTarget"] = call.skipTarget !== undefined ? call.skipTarget : id;
+            into[p + "LockoutTarget"] = call.lockoutTarget !== undefined ? call.lockoutTarget : id;
+            into[p + "SkipRefusal"] = call.skipRefusal !== undefined ? call.skipRefusal : id > 0 ? 0 : refusedNoTalkgroup;
+            into[p + "LockoutRefusal"] = call.lockoutRefusal !== undefined ? call.lockoutRefusal : id > 0 ? 0 : refusedNoTalkgroup;
+            return into;
+        }
+        function publicationOrder(values) {
+            var order = [];
+            for (var slot of [1, 2])
+                for (var key in values)
+                    if (key.indexOf("slot" + slot) === 0)
+                        order.push(key);
+            if (values.leadSlot !== undefined)
+                order.push("leadSlot");
+            return order;
+        }
+        // Every name an action's accessible name takes, from now on.
+        function recordNames(action) {
+            var names = [];
+            action.Accessible.nameChanged.connect(function () { names.push(action.Accessible.name); });
+            return names;
+        }
+
+        // An action names the call it acts on from one reading of the lead and that slot (issue #1036): within one
+        // publication it never takes a name that mixes the old lead with the new call, or the reverse, which TalkBack
+        // would speak on a focused control.
+        function test_action_names_follow_one_publication() {
             testContext.setHostRunning(true);
+            // An earlier anonymous call on slot 1 while a named call on slot 2 leads; slot 1 gains its identity and,
+            // earlier, takes the lead: the strip goes from slot 1's refusal to slot 2's Skip.
+            setCall(1, {kind: kindVoice, protocol: "DMR"});
+            setCall(2, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 2);
+            var strip = item("otherSlotSkip");
+            compare(strip.accessibleName, "Cannot skip on slot 1: the call has no talkgroup number");
+            var stripNames = recordNames(strip);
+            var values = callReadings(1, {kind: kindGroup, name: "Fireground", tg: "4101", id: 4101, protocol: "DMR"}, {});
+            values.leadSlot = 1;
+            testContext.publishMetrics(values, publicationOrder(values));
+            compare(strip.accessibleName, "Skip this call on slot 2");
+            for (var name of stripNames)
+                verify(name === "Skip this call on slot 2" || name === "", "the strip's Skip was named " + name);
+
+            // The named lead ends: the anonymous companion leads, and the hero's actions go straight to its refusal.
+            // The strip, now slot 1's ended call, goes away unnamed: it never refuses for the slot it no longer shows.
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
+            setCall(2, {kind: kindVoice, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 1);
+            var skip = item("skipButton");
+            var avoid = item("avoidButton");
+            compare(skip.accessibleName, "Skip this call");
+            compare(strip.accessibleName, "Cannot skip on slot 2: the call has no talkgroup number");
+            var skipNames = recordNames(skip);
+            var avoidNames = recordNames(avoid);
+            var goneStripNames = recordNames(strip);
+            values = callReadings(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR", state: 3,
+                                      skipTarget: 0, lockoutTarget: 0, skipRefusal: refusedEnded, lockoutRefusal: refusedEnded}, {});
+            // Slot 2's call goes on in the same publication (its elapsed seconds advance), so its readings signal too,
+            // before the lead's.
+            callReadings(2, {kind: kindVoice, protocol: "DMR"}, values);
+            values.slot2CallSeconds = 3;
+            values.leadSlot = 2;
+            testContext.publishMetrics(values, publicationOrder(values));
+            compare(skip.accessibleName, "Cannot skip: the call has no talkgroup number");
+            compare(avoid.accessibleName, "Cannot lock out: the call has no talkgroup number");
+            for (var heard of skipNames.concat(avoidNames))
+                verify(heard.indexOf("ended") < 0, "a hero action was named " + heard);
+            compare(strip.accessibleName, "");
+            for (var gone of goneStripNames)
+                compare(gone, "", "the disappearing strip's Skip was named " + gone);
+        }
+
+        // The strip decides by the decoder's targets, never by the shown number: an M17 address encoding to 100 and an
+        // EDACS talkgroup 654 refuse both actions with their own reasons; a private companion with a radio target is
+        // skipped but not locked out.
+        function test_strip_refuses_nonzero_unactionable_ids_data() {
+            return [
+                {tag: "m17-callsign", call: {kind: kindGroup, name: "KC1ABC", tg: "KC1ABC", id: 100, protocol: "M17", skipTarget: 0, lockoutTarget: 0,
+                    skipRefusal: refusedCallsign, lockoutRefusal: refusedCallsign},
+                    skip: "Cannot skip on slot 2: the call is addressed by callsign", lockout: "Cannot lock out on slot 2: the call is addressed by callsign"},
+                {tag: "edacs", call: {kind: kindGroup, name: "654", tg: "654", id: 654, protocol: "EDACS", skipTarget: 0, lockoutTarget: 0,
+                    skipRefusal: refusedProtocol, lockoutRefusal: refusedProtocol},
+                    skip: "Cannot skip on slot 2: EDACS and ProVoice calls have no skip", lockout: "Cannot lock out on slot 2: EDACS and ProVoice calls have no lockout"},
+                {tag: "private", call: {kind: kindPrivate, tg: "2001234", id: 2001234, src: "7001", protocol: "DMR"},
+                    skip: "", lockout: "A private call has no talkgroup to lock out"}
+            ];
+        }
+        function test_strip_refuses_nonzero_unactionable_ids(data) {
+            testContext.setHostRunning(true);
+            setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
+            setCall(2, data.call);
+            testContext.setMetric("leadSlot", 1);
+            var skip = item("otherSlotSkip");
+            verify(skip.visible);
+            waitForRendering(monitor);
+            if (data.skip.length > 0) {
+                verify(!skip.enabled, "the strip offers Skip");
+                compare(skip.accessibleName, data.skip);
+                mouseClick(skip);
+                compare(testContext.skipSlotCalls(), 0);
+            } else {
+                verify(skip.enabled, "the strip refuses Skip of a call it can skip");
+                compare(skip.accessibleName, "Skip this call on slot 2");
+                mouseClick(skip);
+                compare(testContext.skipSlotCalls(), 1);
+                compare(testContext.lastSkipSlot(), 1);
+            }
+            mouseClick(item("otherSlotMore"));
+            var menu = item("otherSlotMenu");
+            tryCompare(menu, "visible", true);
+            waitForRendering(monitor);
+            verify(!item("otherSlotAvoid").enabled, "the strip's menu offers Lock out");
+            compare(item("actionMenuDescription1").text, data.lockout);
+            menu.activate(1);
+            compare(testContext.lockoutSlotCalls(), 0);
+        }
+
+        // Two calls no party named, one on each slot: the hero's and the strip's disabled Skip each say which slot is
+        // refused, so a screen reader can tell the two apart.
+        function test_two_anonymous_slots_name_their_skip_apart() {
+            testContext.setHostRunning(true);
+            setCall(1, {kind: kindVoice, protocol: "DMR"});
+            setCall(2, {kind: kindVoice, protocol: "DMR"});
+            testContext.setMetric("leadSlot", 1);
+            var hero = item("skipButton");
+            var strip = item("otherSlotSkip");
+            verify(!hero.enabled && !strip.enabled);
+            compare(hero.accessibleName, "Cannot skip: the call has no talkgroup number");
+            compare(strip.accessibleName, "Cannot skip on slot 2: the call has no talkgroup number");
+            verify(hero.Accessible.name !== strip.Accessible.name, "the two disabled Skip buttons read the same");
+        }
+
+        // The strip's Skip and its menu's Avoid follow the same rule on an active companion call; when that call ends
+        // the strip goes idle, its Skip hidden and out of the accessibility tree, and an open menu closes. The menu's
+        // refusal names the action as its row reads, saved Lock out or session-only Avoid TG, and the slot.
+        function test_strip_actions_refused_data() {
+            return [
+                {tag: "lock-out", persist: true, reason: "Cannot lock out on slot 2: the call has no talkgroup number"},
+                {tag: "avoid", persist: false, reason: "Cannot avoid on slot 2: the call has no talkgroup number"}
+            ];
+        }
+        function test_strip_actions_refused(data) {
+            testContext.setHostRunning(true);
+            testContext.setMetric("persistTgLockouts", data.persist);
             setCall(1, {kind: kindGroup, name: "Dispatch", tg: "456", id: 456, protocol: "DMR"});
             setCall(2, {kind: kindVoice, protocol: "DMR"});
             testContext.setMetric("leadSlot", 1);
             var skip = item("otherSlotSkip");
             verify(skip.visible);
             verify(!skip.enabled, "the strip offers Skip");
-            compare(skip.accessibleName, "Cannot skip: the call has no talkgroup number");
+            compare(skip.accessibleName, "Cannot skip on slot 2: the call has no talkgroup number");
             waitForRendering(monitor);
             mouseClick(skip);
             skip.activate();
@@ -303,9 +460,17 @@ Item {
             tryCompare(menu, "visible", true);
             waitForRendering(monitor);
             verify(!item("otherSlotAvoid").enabled, "the strip's menu offers Avoid");
-            compare(item("actionMenuDescription1").text, "Cannot lock out: the call has no talkgroup number");
+            compare(item("actionMenuDescription1").text, data.reason);
             menu.activate(1);
             compare(testContext.lockoutSlotCalls(), 0);
+
+            // The companion's reason changes with no ID, kind or target changing (an anonymous ProVoice call in its
+            // place): the menu closes rather than speak the old reason.
+            testContext.setMetric("slot2LockoutRefusal", refusedProtocol);
+            tryCompare(menu, "visible", false);
+            testContext.setMetric("slot2LockoutRefusal", refusedNoTalkgroup);
+            mouseClick(more);
+            tryCompare(menu, "visible", true);
 
             testContext.setMetric("slot2CallState", 3);
             tryCompare(menu, "visible", false);

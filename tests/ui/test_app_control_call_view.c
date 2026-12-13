@@ -962,6 +962,34 @@ check_action_target_case(const action_target_case* c) {
     destroy_state(state);
 }
 
+/* D-STAR and YSF address a call by callsign text alone: no number for Skip or Lock out to act on, and the callsign
+   reason, not the no-talkgroup one. */
+static void
+test_callsign_text_calls_refuse_skip_and_lockout(void) {
+    static const int protocols[] = {DSD_SYNC_DSTAR_VOICE_POS, DSD_SYNC_YSF_POS};
+    for (size_t i = 0; i < sizeof protocols / sizeof protocols[0]; i++) {
+        dsd_state* state = make_state();
+        dsd_call_observation observation = dsd_call_observation_data(protocols[i], 0U, 0U, 0U);
+        observation.kind = DSD_CALL_KIND_GROUP_VOICE;
+        DSD_SNPRINTF(observation.target_text, sizeof(observation.target_text), "%s", "CQCQCQ");
+        DSD_SNPRINTF(observation.source_text, sizeof(observation.source_text), "%s", "KC1ABC");
+        observation.observed_m = 10.0;
+        assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) > 0);
+        dsd_call_snapshot call;
+        assert(dsd_call_state_get(state, 0U, &call) == 1);
+        int why = -1;
+        assert(dsd_app_call_skip_target(&call, &why) == 0U && why == DSD_APP_CALL_ACTION_CALLSIGN);
+        why = -1;
+        assert(dsd_app_call_lockout_target(&call, &why) == 0U && why == DSD_APP_CALL_ACTION_CALLSIGN);
+        dsd_app_slot_call view;
+        dsd_app_slot_call_view(state, 0U, 10.5, &view);
+        assert(view.state == DSD_APP_CALL_LINE_ACTIVE);
+        assert(view.skip_target == 0U && view.skip_refusal == DSD_APP_CALL_ACTION_CALLSIGN);
+        assert(view.lockout_target == 0U && view.lockout_refusal == DSD_APP_CALL_ACTION_CALLSIGN);
+        destroy_state(state);
+    }
+}
+
 static void
 test_action_targets_name_what_skip_and_lockout_act_on(void) {
     enum {
@@ -970,6 +998,7 @@ test_action_targets_name_what_skip_and_lockout_act_on(void) {
         PROTOCOL = DSD_APP_CALL_ACTION_PROTOCOL,
         NO_TG = DSD_APP_CALL_ACTION_NO_TALKGROUP,
         PRIVATE = DSD_APP_CALL_ACTION_PRIVATE,
+        CALLSIGN = DSD_APP_CALL_ACTION_CALLSIGN,
     };
 
     static const action_target_case cases[] = {
@@ -981,6 +1010,11 @@ test_action_targets_name_what_skip_and_lockout_act_on(void) {
         {"no talkgroup", DSD_SYNC_X2TDMA_VOICE_POS, DSD_CALL_KIND_VOICE, 0U, 0U, 0, 0U, NO_TG, 0U, NO_TG},
         {"over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, UINT64_C(0x100000000), 77U, 0, 0U, NO_TG, 0U,
          NO_TG},
+        /* A short callsign's encoded address is a small number, which is also a talkgroup's. */
+        {"m17 short", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_GROUP_VOICE, 100U, 77U, 0, 0U, CALLSIGN, 0U, CALLSIGN},
+        {"m17 wide", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_GROUP_VOICE, UINT64_C(0x2A5B6C7D8E9F), UINT64_C(0x123456789AB),
+         0, 0U, CALLSIGN, 0U, CALLSIGN},
+        {"m17 private", DSD_SYNC_M17_LSF_POS, DSD_CALL_KIND_PRIVATE_VOICE, 100U, 77U, 0, 0U, CALLSIGN, 0U, CALLSIGN},
         {"source over 32 bits", DSD_SYNC_P25P1_POS, DSD_CALL_KIND_GROUP_VOICE, 4004U, UINT64_C(0x100000000), 0, 0U,
          NO_TG, 4004U, OK},
     };
@@ -1581,6 +1615,7 @@ main(void) {
     test_lead_slot_submillisecond_starts_stay_ordered_across_samples();
     test_lead_slot_late_identity_uses_original_start();
     test_action_targets_name_what_skip_and_lockout_act_on();
+    test_callsign_text_calls_refuse_skip_and_lockout();
     printf("APP_CONTROL_CALL_VIEW ok\n");
     return 0;
 }

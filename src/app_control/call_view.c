@@ -296,6 +296,11 @@ call_action_target(const dsd_call_snapshot* call, int* why) {
     if (DSD_SYNC_IS_EDACS(call->protocol)) {
         return call_action_refuse(why, DSD_APP_CALL_ACTION_PROTOCOL);
     }
+    /* An M17 target is its encoded destination callsign: a short callsign encodes to a small number that skipping or
+       locking out would apply to the talkgroup of that number (and save it). */
+    if (dsd_tg_protocol_names_by_callsign(call->protocol)) {
+        return call_action_refuse(why, DSD_APP_CALL_ACTION_CALLSIGN);
+    }
     /* The over-the-air target: the talkgroup every frontend shows. On a patched P25 call the policy target is only
        the member WG the grant matched, and acting on that member leaves the supergroup free to tune. */
     const uint64_t target = call->ota_target_id != 0U ? call->ota_target_id : call->policy_target_id;
@@ -322,7 +327,7 @@ dsd_app_call_lockout_target(const dsd_call_snapshot* call, int* why) {
     /* A private call's target is a radio. A lockout writes a talkgroup row, which would block the talkgroup with that
        number; a radio is blocked from the radio ID list instead (issue #773). */
     if (call != NULL && call->phase == DSD_CALL_PHASE_ACTIVE && !DSD_SYNC_IS_EDACS(call->protocol)
-        && call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
+        && !dsd_tg_protocol_names_by_callsign(call->protocol) && call->kind == DSD_CALL_KIND_PRIVATE_VOICE) {
         return call_action_refuse(why, DSD_APP_CALL_ACTION_PRIVATE);
     }
     return call_action_target(call, why);

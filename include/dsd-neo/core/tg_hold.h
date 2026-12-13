@@ -36,14 +36,24 @@ dsd_tg_hold_id_valid(uint64_t id) {
 }
 
 /**
+ * @brief Whether a call heard by sync type @p protocol is addressed by callsign (M17, D-STAR, YSF): its number, if it
+ * has one, is an address (M17's encoded destination), never a talkgroup or radio ID that a hold, a skip or a lockout
+ * can name.
+ */
+static inline int
+dsd_tg_protocol_names_by_callsign(int protocol) {
+    return DSD_SYNC_IS_M17(protocol) || DSD_SYNC_IS_DSTAR(protocol) || DSD_SYNC_IS_YSF(protocol);
+}
+
+/**
  * @brief The ID that holds a call heard by sync type @p protocol with the number @p id, or 0 when it cannot be held.
  *
- * 0 for a callsign family (M17, D-STAR, YSF), whatever the number, and for a number dsd_tg_hold_id_valid() refuses.
+ * 0 for a callsign family (dsd_tg_protocol_names_by_callsign()), whatever the number, and for a number
+ * dsd_tg_hold_id_valid() refuses.
  */
 static inline uint32_t
 dsd_tg_hold_id_of_call(int protocol, uint64_t id) {
-    if (DSD_SYNC_IS_M17(protocol) || DSD_SYNC_IS_DSTAR(protocol) || DSD_SYNC_IS_YSF(protocol)
-        || !dsd_tg_hold_id_valid(id)) {
+    if (dsd_tg_protocol_names_by_callsign(protocol) || !dsd_tg_hold_id_valid(id)) {
         return 0U;
     }
     return (uint32_t)id;
