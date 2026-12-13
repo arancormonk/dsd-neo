@@ -11892,7 +11892,7 @@ static void ui_request_redraw_if_published(void);
 /* A notice given outside a command (the first drain's, a put-back's): no command's publication follows it, so the
    frontends get it here, before a later message can replace it. */
 static void
-cfg_publish_composition_notice(dsd_state* state) {
+cfg_publish_composition_notice(const dsd_state* state) {
     dsd_telemetry_publish_snapshot(state);
     ui_request_redraw_if_published();
 }
