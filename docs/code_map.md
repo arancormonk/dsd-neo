@@ -2188,6 +2188,29 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
 - Target: `dsd-neo_platform`
 - Responsibilities: cross-platform primitives (audio backend, sockets, threading, timing, filesystem/curses
   compatibility, run-time library loading)
+  - 64-bit file offsets (issue #1027): every POSIX build compiles every file with `_FILE_OFFSET_BITS=64`, set by
+    `add_compile_definitions()` in the top-level `CMakeLists.txt` before the first subdirectory, so vendored code takes
+    it too, and on the command line, ahead of the forced `safe_api.h` include and every system header. On a 32-bit
+    glibc build the calls otherwise fail with EOVERFLOW: `stat()` and `fstat()` for a file over 2 GiB or one with a
+    64-bit inode number (overlayfs with `xino`, XFS, NFS), `readdir()` for an entry with such an inode, and the seeks
+    for an offset past 2 GiB. A FIFO given to `-i` was refused, an I/Q replay or `--iq-info` over 2 GiB failed, and
+    `dsd_dir_list()` stopped at the first such entry. 32-bit bionic already gives
+    `st_size`, `st_ino` and `d_ino` 64 bits; there the definition widens `off_t`, so seeks and offsets past 2 GiB work.
+    Where `off_t` is already 64-bit (every 64-bit platform) it changes no type's width (64-bit glibc maps the calls to
+    their `*64` names, the same functions). Windows is left out (MSVC ignores it, mingw-w64 would remap `off_t` and
+    `lseek`); its `dsd_stat_t` is `struct _stat64`. `file_compat.h` asserts, after the POSIX `dsd_stat_t` typedef,
+    that `off_t` and `dsd_stat_t`'s `st_size` and `st_ino` are 64-bit (C11 `_Static_assert`, C++ `static_assert`):
+    the check is on widths, so a file that includes it and would get a narrow layout (a 32-bit glibc build without the
+    definition) does not compile rather than hand another file a `dsd_stat_t` of another layout, while on a platform
+    whose types are already wide it passes with or without the definition; `st_ino` rather than `ino_t`, which 32-bit
+    bionic keeps at 32 bits while its `st_ino` holds 64. The APIs and types the project exchanges with external
+    libraries (libsndfile, curl, PulseAudio, PortAudio, libusb, Qt, mbelib-neo) pass no `off_t`, `ino_t` or `struct stat`, so the definition changes no external
+    call. On a 32-bit glibc build using the 32-bit time ABI, time stays 32-bit except in `file_identity_posix.c` (next
+    items): a stat call elsewhere fails there with EOVERFLOW for a file dated past 2038 (a toolchain that sets
+    `_TIME_BITS=64` itself, or a 64-bit-time ABI, does not have this limit). Tests: `PLATFORM_FILE_LARGE` (skips only where the
+    filesystem or the process's file-size limit cannot hold its sparse file; EOVERFLOW, which a narrow build gives,
+    fails), `PLATFORM_FILE_COMPAT` (a
+    FIFO through `dsd_stat_path()` and `dsd_open_stream_device_read()`)
   - Directory listing: `dsd_dir_list()` in `include/dsd-neo/platform/file_compat.h`, implemented once per
     platform in `file_compat_posix.c` and `file_compat_win32.c`
   - Environment overrides (#782): `include/dsd-neo/platform/env.h` (`src/platform/env.c`) is the program's only
@@ -2225,14 +2248,16 @@ Tests: `tests/engine/test_engine_trunk_scan.c` (`ENGINE_TRUNK_SCAN`) and
     missing file)
   - One file's identity (issue #902): `dsd_path_file_identity()` reads a regular file's `dsd_file_identity_t` without
     following a link: its size and modification time, whole seconds and nanoseconds apart so no date the file system
-    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` with 64-bit file offsets in a file of
-    its own (the project does not build with them; `src/platform/CMakeLists.txt` gives `file_identity_posix.c` alone
-    `_FILE_OFFSET_BITS=64` as a compile definition, ahead of the forced `safe_api.h` include, and the file asserts
-    `off_t` is 64-bit, so a 32-bit glibc or armv7 bionic build reads a file over 2 GiB; with `_TIME_BITS=64` too, so
-    32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library offers 64-bit time; no
-    `struct stat`, `off_t` or `time_t` leaves it). `file_compat_posix.c` cannot take the definitions, since
-    `file_compat.h` hands `struct stat` across files (`dsd_stat_t`): its regular-file openers open with `O_LARGEFILE`
-    and check the descriptor through the identity file (`dsd_fd_regular_file_internal()`). Decided limit: bionic on
+    keeps overflows (`expect_path_file_identity` sets one in 2300); POSIX `lstat()` in a file of its own,
+    `file_identity_posix.c`, built with 64-bit time as well as the 64-bit file offsets every POSIX file has:
+    `src/platform/CMakeLists.txt` gives it alone `_TIME_BITS=64` as a compile definition, ahead of the forced
+    `safe_api.h` include, so 32-bit glibc 2.34 and later read a file dated past 2038, asserted where the C library
+    offers 64-bit time. Invariant: 64-bit time changes the layout of `struct stat`, and so of `dsd_stat_t`, on 32-bit
+    glibc (its size differs with and without it, by an amount that depends on the C library and feature macros), and
+    the width asserts in `file_compat.h` pass for both, so no
+    `struct stat`, `dsd_stat_t` or `time_t` crosses that file's functions. Time is the only reason it stands apart:
+    the regular-file openers in `file_compat_posix.c` check their descriptor through it
+    (`dsd_fd_regular_file_internal()`), so a file dated past 2038 opens there too. Decided limit: bionic on
     armv7 has no 64-bit `time_t`; there a file dated past 2038 reads with its time wrapped (checked under qemu-arm: no
     error, the same value each read, so a change still shows), and a lookup that does fail leaves the recording kept by
     the unread rule below, holding nothing else. Windows reads the name itself, opened with
@@ -2961,9 +2986,63 @@ suite runs under this compiler.
   over-the-air-only hysteresis `dsd_state::nxdn_cipher_rx_*` established; a forced scrambler never is) and only when
   that VCALL itself carries the published cipher (a VCALL contradicting a received field withdraws it through
   `dsd_call_crypto_update::contradicted`), and M17 `m17_publish_lsf()` (encryption type only).
-  Nothing else does: dPMR's scrambling flag, TETRA, X2-TDMA, EDACS, SCCH and file playback set none. History, events,
-  the terminal and Monitor read `algid`/`kid`; only Signal search reads the received ones (`CORE_CALL_STATE`,
+  Nothing else does: dPMR's scrambling flag, TETRA, X2-TDMA, EDACS, SCCH and file playback set none. History, events
+  and the API read `algid`/`kid`; only Signal search reads the received ones (`CORE_CALL_STATE`,
   `DMR_SEARCH_CALL_NOTES`, `P25_CRYPTO_STATE`, `P25_P2_RELIABILITY`, `NXDN_ENC_CLASS`, `M17_STATE_DISPATCH`).
+- API note (a call's key ID, issue #995): the live `kid` is the decoder's working value and can be a placeholder
+  (`--dmr-force-algid` and the key-inferred ALG write KID 0xFF), a value a replaced call, a packet or an expired
+  pre-call PI left, a key edit's clear, or nothing signalled (0). A key ID is the call's only through
+  `dsd_call_snapshot::kid_evidence` (`dsd_call_kid_evidence`: RECEIVED, UNCHECKED, DERIVED, METADATA) with
+  `evidence_alg`/`evidence_kid`, written only by a message of the call that named or derived it: an update's
+  `kid_evidence` (or `received` with `DSD_CALL_CRYPTO_RX_KID`), or `dsd_call_state_note_kid_evidence()` for a message
+  with no crypto update of its own (no observation: the slot's revision stays, as `dmr_data.c` reads a revision change
+  during a voice header as one). Sticky for the epoch; replaced by the next evidence; withdrawn by
+  `DSD_CALL_KID_EVIDENCE_WITHDRAWN` (a P25 clear tuple, ALG 0x80; an NXDN Type-D key ID 0, TS 1-E Table 6.6-32) or by a
+  contradiction of `DSD_CALL_CRYPTO_RX_KID` (a checked DMRA PI naming an ALG the decoder does not know); ignored on a
+  carried update; copied on reacquire; cleared by both forget paths, which also clear `key_selection` and the vendor
+  verdict. Writers: DMR `dmr_pi_publish_crypto()` (received; a Kirisun PI's derived index for a cipher the decoder
+  knows; a Hytera Enhanced PI its vendor checksum checked: unchecked), `dmr_note_kid_evidence()` from a single-burst LE
+  identifier the slot took (never a reverse-channel word whose CRC7 failed) and the Hytera Enhanced LC (unchecked), each held with the pre-call PI hold (`dmr_pi_precall_ev*`, its own
+  stamp, the newest replacing an older; a replacing DMR transmission drops it) when no call is open, and refreshing a
+  hold still pending while one is; the LC that names the call carries held evidence in its own update, so it beats the
+  hold's received bits and never retires the verdict that update sets, and a Kenwood-descrambled call takes none
+  (WITHDRAWN), nor does a call the LC reads as clear; a checked clear LC that ends a voice hold drops the whole pre-call
+  hold, received bits included, with the live pair; P25
+  `p25_crypto_resolve_checked()` (received, unchecked for a soft-recovered tuple, withdrawn by 0x80); NXDN
+  `nxdn_named_key_evidence()` for a VCALL or INFO1 whose pair the hysteresis applied, the SCCH reopen copying it;
+  SDRTrunk replay when a voice frame carries `encryption_key_id` (0 included), with that frame's algorithm in any
+  member order, published only with that frame's members (`sdrtrunk_json_context::frame_now`, taken before a member's
+  value is read) and as the frame's own pair (`frame_alg`/`frame_kid`, never the working values a member outside the
+  frame rewrites), never from a member outside a frame or after it; a parsed X2-TDMA identifier. Evidence-only and
+  verdict-only changes move the record's revision but not the call's activity time (`updated_m`, which scan holds read:
+  `call_state_crypto_observation_differs()`). Display reads
+  `dsd_call_snapshot_key_id()` (no key ID for a P25 0x80 tuple) and `dsd_call_snapshot_algorithm()` (the algorithm in
+  use, forced or inferred included; none for 0 or P25 0x80): the app-control slot view (`dsd_app_slot_call::kid_known`,
+  `shown_kid`, `alg_known`, beside the raw `kid`/`algid` the API keeps), the Qt models (`call_key_view.h`) and the
+  terminal slot and NXDN lines. `dsd_call_snapshot::vendor_key` (with `vendor_key_epoch`) is the last update's verdict
+  that a vendor key decrypts the call (DMR `dmr_flco_publish_crypto()` while `dmr_flco_kenwood_descrambled()`: the -9
+  Kenwood scrambler key), applied on carried updates too and retired by any other DMR publication or evidence note; a
+  note that retires it sets `crypto_reevaluate`, so availability waits until the call's next crypto update or key choice
+  rather than reading the classification the vendor key left.
+  The keyloader records no key choice for a working ALG ID the call does not carry (`keyring_note_selection()`).
+  The Qt sheets take a recorded key choice only through `call_key_choice()` (`call_key_view.h`): it applies for the
+  current key generation and working pair, while the call's evidence algorithm (if any) is the one in use, and a choice
+  by the received key ID only for the key ID the call named; a choice for a call that named none (a placeholder the
+  keyloader tried) is ignored ("No key ID received", availability from the classification until the key generation
+  changes). Availability also waits while the call's evidence names another algorithm than the one in use, with or
+  without a choice. A named key ID shows unless the call is clear, before its classification is known too. Key formats
+  follow the protocol's own decrypted algorithms (`call_key_material_kind()`: P25 Phase 1/2, DMR, NXDN numbers apart;
+  empty for any other). The terminal takes a slot's algorithm and key ID from one call snapshot when a call is on it
+  (withheld calls included), and the P25 key-ID-only line needs an encrypted call. Limits: a late-entry identifier with key ID 0 is ignored as before
+  (`dmr_sbrc_apply_enc_identifier_slot*()`; dsd-fme ignores it too, SDRTrunk does not); an unsupported DMRA PI during
+  a sync-loss gap is held for no call, so the reacquired call keeps its evidence; in conventional `-fr` mono mode a TS2
+  PI keeps its own lane while the TS2 call's LC is folded onto lane 0 (the mono lane limit below), so its evidence can
+  miss the call or wait on the other lane; on SDRTrunk replay with a --dmr-tg-key-csv override no key choice is
+  recorded, so the key sheet names the recording's key ID as the source;
+  an SDRTrunk recording's explicit ALG 0 shows no algorithm; stderr diagnostics, event text and the API keep printing
+  the decoder's values. Tests: `CORE_CALL_STATE`, `DMR_SEARCH_CALL_NOTES`, `DMR_KENWOOD_SCRAMBLER`,
+  `CORE_DMR_TG_KEY_MAP`, `P25_CRYPTO_STATE`, `NXDN_ELEMENT_BOUNDS`, `CORE_MBE_FILE_IO`, `X2TDMA_VOICE_CRYPTO`,
+  `UI_NCURSES_PRINTER_HELPERS`, `UI_QT_METRICS_MODEL`, `UI_QT_TALKGROUP_LIST_MODEL`.
 - API note (a call's own crypto; decryption state is separate): a call record's `algid`/`kid`/`mi` hold only the
   epoch's own crypto -- what its own signalling or the decoder's forced or key-inferred choice for it published, or
   what a reacquired epoch was seeded with -- never live decoder values a call whose terminator was missed left
@@ -4682,6 +4761,56 @@ suite runs under this compiler.
     App-control's row-edit release (`tg_listen_blocked_slots()`) stays talkgroup-only on purpose (mode and allow-list
     blocks), judging each call as its protocol admits it: an NXDN Type-C call by the source fallback with the call's
     source (`nxdn_held_call_policy_source()`, 0 for a Type-D call), every other call by its target.
+  - P25 judges a talker named mid-call once (issue #1041): `p25_sm_slot_ctx_t::judged_src` is the subscriber the slot's
+    continuing assignment was last judged with by a committed decision (`p25_grant_store_slot_context()`, an admitted
+    repeat naming one in `p25_grant_duplicate_apply_identity()`, `p25_voice_start_commit_identity()`), never by
+    `grant_allowed()` alone; an accepted END, a release and a repeat naming another call without a source clear it. A
+    voice start with nothing else to update whose own message names another subscriber with its source check passed
+    (`p25_voice_start_names_unjudged_talker()`: not soft, special, non-local, inherited or anonymous) runs a
+    policy-only recheck (`p25_voice_start_recheck_named_talker()`): released as above, or the followed-call ledger takes
+    the talker; crypto, grant timing, media and the epoch are untouched. It covers Phase 2 SACCH and FACCH MAC_ACTIVE,
+    whose voice-user pass (`process_MAC_VPDU()`) moves the talker onto the slot before the voice start. Decided limit
+    (#1061): the SACCH of an ultraframe's fourth superframe names the inbound talker (TIA-102.BBAC-A §3.4), which may
+    differ from the audio's source; it is read like the others. Tests: `P25_SM_UNIFIED_CORE`
+    (`test_mac_active_named_talker_is_rechecked`, `_is_judged_once`, `test_unchecked_talker_is_not_rechecked`,
+    `test_named_talker_recheck_keeps_crypto`).
+  - A P25 special address in a source field (`$FFFFFC`-`$FFFFFF`, issue #1041) is source 0 to everything that
+    judges, stores, shows or labels a call's source (`p25_source_id_subscriber_or_zero()`; core code:
+    `dsd_position_source_names_radio()`): conventional publication (`p25_sm_conventional_source()`), grant admission,
+    preemption, the private-grant prefilters, slot storage, the route and carrier source, recent-activity rows, their
+    labels and notices, Phase 1 inbound data responses and SDRTrunk JSON playback; the affiliation, registration and
+    patch-member tables refuse it. The identity claims keep the raw value, which withdraws a talker's verdict
+    (`p25_sm_identity_claim::source_placeholder`, also for a Tait FQ-SUID or `$49` naming one, on the open call or on
+    the call the TDULC carrying it ended). On conventional and
+    trunked voice alike it never splits a call: a radio's call keeps the radio. Decided limits: a dispatcher keying as
+    `$FFFFFC` right after a radio whose terminator was missed is shown under that radio; a checked private voice user
+    with a special source and an unknown target 0 publishes no call and withdraws nothing. Tests:
+    `P25_SM_UNIFIED_CORE`, `P25_P1_LCW_GATING` (`test_conventional_special_source_*`), `P25_P2_VPDU_GRANTS`,
+    `P25_P1_PDU_PRIVATE_ALLOWLIST`, `P25_P1_PDU_ES_EXT`, `P25_PATCH_TRACKING`, `CORE_MBE_FILE_IO`.
+  - A P25 telephone interconnect call carries no source field (issue #1041, `dsd_call_snapshot::source_absent`, beside
+    `source_zero_checked`): LCO $06 and the Phase 2 telephone voice user (`p25_sm_event_t::source_absent`) never
+    inherit a talker, and in the identity comparison the mark is a talker of its own, so a radio's call and a
+    telephone call to the same address are separate calls, a sync-loss reopen included. Observers: the conventional
+    publish, the trunk state machine (`p25_sm_slot_ctx_t::source_absent`, kept for the slot's continuing call; a
+    repeat naming a talker on it is another call; a PTT that begins another transmission drops it) and the Phase 2
+    voice-user pass, whose observation opens the new call first; the voice start that follows changes the assignment
+    between the radio's call and the telephone call, either way round, and judges the new call (the voice-user note
+    leaves the mark for it).
+    A telephone LC on a call the canonical slot reopened without the mark (the ESS after a long fade, or an
+    identity-less voice epoch) puts it back as identity recovery (`p25_voice_canonical_lacks_telephone_mark()`). The
+    state machine's coalescing reads the store's own identity rule (`dsd_call_snapshot_contradicted_by()`). The address
+    is read as the call's target in every direction (TIA-102.AABF-D §7.4: outbound names the target). Decided limits:
+    a telephone grant repeated on the carrier of a radio's call to the same address keeps the radio until the telephone
+    voice user's voice start (one LDU1 or MAC_ACTIVE); a Phase 2 telephone voice user in a MAC_SIGNAL, which has no
+    voice start, and a grant update in the same MAC PDU as a telephone voice user, leave the radio on the assignment
+    until then, so such an update can republish it; a local `$49` or Tait full SUID naming a radio on a telephone call
+    does not clear the assignment's mark (#1062 ties the extension to its voice user); after a repeat naming a radio
+    replaces a telephone call, the radio's first voice user restarts the crypto classification, as after any repeat
+    naming another call; the post-END guards may hold back the first telephone update or voice user after a radio's
+    call ended within their windows; a Phase 2 radio known only by its home SUID is not told apart from a telephone
+    call. Tests: `CORE_CALL_STATE` (`test_source_absent_is_another_call_than_a_radio`), `P25_P1_LCW_GATING`
+    (`test_*_telephone_*`), `P25_SM_UNIFIED_CORE` (`test_p2_telephone_call_is_not_the_radios`,
+    `test_repeat_keeps_the_carrier_pair`).
   - A call whose target is unknown but whose source is known (`dsd_tg_policy_radio_blocked()`): the `-Y` voice gate
     holds no blocked radio (M17 stays outside policy) and the Qt block label names it.
   - The P25 Phase 2 verdict key carries the radio list's store id (`dsd_p25p2_policy_key::radio_store`), read from the
@@ -4695,8 +4824,8 @@ suite runs under this compiler.
     (there 0 is the roaming form, and after a fresh grant to the same target and kind the grant's talker is inherited,
     `p25_voice_start_preserve_assignment_source()`), nor does Phase 2. In the call state it is sticky
     for the epoch (kept through the end, the WAV close, the export verdict and ENDED probes; carried by a reacquired
-    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source, either
-    way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
+    epoch with the identity), and in the identity comparison it counts as a source: against a nonzero source or a
+    telephone call's `source_absent`, either way round, it opens a new epoch. Display, aliases, position attribution, unit activity and the source-verdict mirror
     still read 0 as no radio, and a history row whose call carries it takes no other source from a merge
     (`Event_History::source_zero_checked`). The Qt/Android history does not carry the mark: there a checked 0 is a
     source of 0 like any other, so a row may fold with a radio's on the same talkgroup inside the merge window
@@ -5495,18 +5624,48 @@ suite runs under this compiler.
   socket on port + 2 (`udp_sockfdA`), opened through the `connect_analog` member of the runtime UDP audio hook table
   (`<dsd-neo/runtime/udp_audio_hooks.h>`, installed by the engine), muted or not: the mute toggle reopens local
   devices only, so a socket skipped while muted would stay closed. `udp_socket_blasterA()` skips an invalid socket.
-  A new UDP target (`svc_udp_output_config()`) closes an open analog socket, which still sends to the old host and
-  port, and reopens it for the new target at once; with none open it opens one only when the current mode writes to
-  it. Idempotent, decoder thread only; a failure is logged once and leaves that family silent.
+  A new UDP target (`svc_udp_output_config()`, issue #1020) goes through `udp_audio_retarget()`
+  (`<dsd-neo/io/udp_socket_connect.h>`): one lookup of the host, then both sockets, digital and analog (port + 2,
+  so a port above 65533 is refused), are made before the old ones close, and a refusal changes nothing; on success the
+  local device streams close and a trunked EDACS session turns `-8` off as at startup. It is refused while the M17
+  UDP/IP frame receiver runs (`svc_m17_ip_receiver_runs()`), which reads its frames from `udp_sockfd`. The ensure
+  helpers are idempotent, decoder thread only; a failure is logged once and leaves that family silent.
   `DSD_APP_CMD_DECODE_MODE_SET` and the RadioReference import (both through `decode_mode_apply_value()`) call them,
   and so does `DSD_APP_CMD_CONFIG_APPLY` when its `[mode]` moves the session between the analog and digital families
   or lands on a digital mode that writes raw audio (an EDACS session, `-8`). Input Monitor turned on
   (`DSD_APP_CMD_INPUT_MONITOR_TOGGLE`) ensures the analog sink itself and stays off, with a toast, when it cannot
   open. Which streams open: `openAudioOutput()` and `dsd_audio_ensure_digital_output()` open the raw stream when it
   has a writer (`dsd_audio_raw_writer()`: `-8` or an EDACS session), while
-  `dsd_audio_reconfigure_output_for_input_policy()`, which closes and reopens for a new async policy, reopens the raw
-  stream when it was open (or `-8` is on), so it keeps an EDACS session's without reading the state. Tests:
-  `CORE_AUDIO_ENSURE_OUTPUT`, `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS`, `APP_CONTROL_RR_APPLY`, `UI_MENU_SERVICES`.
+  `dsd_audio_reconfigure_output_for_input_policy()`, which closes and reopens for a new async policy, and
+  `dsd_audio_reopen_output()` (an unmute) reopen each stream that was open plus the ones the mode writes, so an EDACS
+  session's raw stream stays without reading the state, and a digital stream an analog scan row left open is still
+  there for the configured mode when the scan ends. Tests: `CORE_AUDIO_ENSURE_OUTPUT`, `CORE_AUDIO_SWITCH_OUTPUT`,
+  `APP_COMMAND_QUEUE`, `APP_CONTROL_ACTIONS`, `APP_CONTROL_RR_APPLY`, `UI_MENU_SERVICES`.
+- Output device switch (issue #1020, `dsd_audio_switch_output_device()`, `<dsd-neo/core/audio.h>`): the output device
+  command (`svc_set_pulse_output()`: the terminal chooser, the Audio menu's Pulse output entry, the API's
+  `pulse_out_set`) and a live config's `[output]` move the running output. Both local streams, digital and raw, open on
+  the new device whatever the mode writes now (a scan row may have displaced the configured family; the M17 receiver
+  and encoder monitor write digital under an analog preset), before the old ones close; a device that does not open
+  changes nothing and the command fails. On success the options name the device as a saved config reopens it
+  (`audio_out_dev = "pulse:NAME"` or `"pulse"`, `pa_output_idx`, `audio_out_type = 0`; issue #1028), and every call
+  reopens, the device already set included. Muted or not it opens; the mute flag stays. A config apply
+  (`apply_cfg_pulse_out_hot_restart()`, `backend = "pulse"` over a Pulse output) whose device is the one that plays
+  only opens the streams the staged mode writes that are missing (`dsd_audio_open_missing_output()`, in the policy
+  of the ones that play, both opened before either is installed), so it never opens a second copy of a stream that
+  plays (which would take a third stream at once); another device goes through the switch. On failure it puts the
+  spec back and fails the apply (autosave off). Every open and reopen (`openAudioOutput()`, the unmute's
+  `dsd_audio_reopen_output()`, the input-policy reopen) opens the streams the mode writes first, needed (the raw one for
+  `-8` or an EDACS session, the digital one for any but the analog-only modes, as `openAudioOutput()` always did), then
+  each other stream that was open, kept: one that does not reopen is logged and the needed ones play on. The
+  input-policy reopen reads no decoder state, so there an open raw stream (an EDACS session's) stays needed. Limits: a
+  backend that refuses a second output stream, or the idle stream's format (PortAudio's JACK host API and an 8 kHz
+  digital stream), fails the switch and the old output plays on; a sink name no device has opens on the default sink
+  under PipeWire (issue #1058); an M17 UDP/IP receiver or stream encoder run under an analog preset finds a digital
+  stream for its voice only when one is open (as before); a same-device config stream that fails and then opens on the
+  family switch's ensure plays while the load reports the failure (autosave off); the command waits out a held DMR BS
+  carrier or an EDACS analog call, as every audio command does (`k_deferred_commands`); a PulseAudio server that stops
+  answering can hold the decoder in an output open or close (issue #1068). Tests: `CORE_AUDIO_SWITCH_OUTPUT`,
+  `APP_COMMAND_QUEUE`, `UI_MENU_SERVICES`, `RUNTIME_CONFIG_APPLY`.
 - Runtime input switch (issue #634, `<dsd-neo/core/audio_input_switch.h>`, `src/core/audio/dsd_audio_input_switch.c`):
   `dsd_audio_switch_input()` replaces the running PCM or symbol input with the one a request names (a WAV or headerless
   PCM file, a float symbol stream, a symbol capture, UDP, a connected TCP socket, a Pulse device), on the decoder
@@ -5872,6 +6031,11 @@ suite runs under this compiler.
       neighbour site's) with the rest, and a DMR network change does not take them out. Decided limit (discussion
       #900): control channels a site announces are hunt candidates until the next carrier loss, as before.
   - Config system (schema, expansion, user config), logging, memory helpers, rings, RT scheduling
+    - Decoder thread audio state: `dsd_engine_run_with_lifecycle()` enters the decoder thread's audio state for the
+      run (`dsd_thread_audio_enter()`, a single-threaded COM apartment on Windows) and leaves it after the session
+      closed its streams. The decoder thread opens the session's devices (a moved output, a Pulse input), and the
+      terminal's device chooser can initialize the backend first on its own thread, so a blocking WASAPI stream
+      would otherwise open on a thread without an apartment. Test: `ENGINE_REPLAY_READ_ERROR`.
     - Floating-point mode (`include/dsd-neo/runtime/fp_mode.h`, `src/runtime/fp_mode.c`, issue #672 B12):
       `DSD_NEO_FTZ_DAZ` is a start-time setting. `dsd_bootstrap_apply_fp_mode()` (`bootstrap/system.c`, called from
       `dsd_engine_run_with_lifecycle()` before any stream or watchdog thread) resolves it once per run (unset: each
@@ -7011,8 +7175,9 @@ suite runs under this compiler.
     `dsd_audio_log_file_refusal()` logs the reason and each line as records of their own, at startup, by the input
     switch and by a live config load, which then fails, the rest of the config applied and autosave off for the
     session (`cfg_turn_autosave_off()`). Startup probes a regular file with no extension the same way, looking at the
-    name without following a link (`dsd_path_type_nofollow()`, built with 64-bit file offsets on every POSIX build, so
-    a capture over 2 GiB is a file on a 32-bit one too): only a pipe or character device named directly opens headless,
+    name without following a link (`dsd_path_type_nofollow()`; every POSIX build has 64-bit file offsets, so on a
+    32-bit one too a capture over 2 GiB is a file, and a FIFO with a 64-bit inode number passes the stream-device
+    check and its descriptor's): only a pipe or character device named directly opens headless,
     opened once without following a link and checked on its own descriptor, which libsndfile reads
     (`dsd_open_stream_device_read()`, POSIX), a link is refused and a failed lookup is an error. A failure before libsndfile reads a file (the seek, the
     duplicate descriptor, a missing argument, memory) is said as that error, never as a refusal of the file's format. A
@@ -9548,8 +9713,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   or P25 Phase 1, from `lastsynctype` at the arm): once `lastsynctype` names any other (the hunt accepted another
   protocol's sync, or noCarrier forgot the last), it ends for the rest of the recording, so no other protocol's frame
   is read on a held grid. The first frame after acquisition, and
-  any grid no word placed, stay the crossing loop's: held at the acquisition's phase, a YSF frame sync read inner
-  symbols at the wrong sign and was missed. The decoder names the word the hunt accepted at its frame's entry: NXDN
+  any grid no word placed, are not held: held at the acquisition's phase, a YSF frame sync read inner symbols at the
+  wrong sign and was missed (P25's and YSF's acquiring words are measured on the seam's raw history instead, below). The decoder names the word the hunt accepted at its frame's entry: NXDN
   the FSW from its second symbol and YSF the frame sync from its second (the recording starts on the word's first
   sample, and the measurement needs a sample of margin before the first centre), DMR MS the 24 dibits below
   `dmr_payload_p`. An M17 preamble's `dsd_symbol_hold_sync_anchor()` lets the crossing loop back on. `processYSF()`
@@ -9557,7 +9722,7 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   frame, and a grid held over the new carrier's hunt would keep the crossing loop off it. Tests:
   `DSP_SYMBOL_ANCHOR` (the hold rules, words with inner symbols, YSF's two readings), `SYMBOL_MATCHED_FILTER_SEAM`
   (hunt-hold), `NXDN_FRAME_ROUTING`, `DMR_MS_DATA`, `DMR_SYNTH_MS_CLEAR_VOICE`, `YSF_DCH_DECODE` (a cut frame arms
-  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  nothing), `DECODE_IQ_YSF_SYNTH`, `DECODE_IQ_YSF_ACQUIRE`, `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`, `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`,
   `DECODE_IQ_NXDN96_SYNTH_SYMBOLS`, `DECODE_IQ_NXDN48_SYNTH_SYMBOLS`.
   P25 Phase 1 on C4FM (`rf_mod` 0) is the fourth hunt-read caller. The P25 word ends in alternating outer symbols whose
   crossings, acted on a symbol late, left every frame the hunt read about a sample past its symbols (a whole sample on
@@ -9585,7 +9750,44 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   way, none when they disagree or either declines. Its recorded centres asked a clean word for two samples where one
   was due, and the next word, held on that grid, lost an inner symbol and its frame; the walk-free reading alone moved
   too far after a re-acquisition in noise (11 and 9 dB: 0.7 and 1.4 % of exact AMBE blocks lost against main). A word
-  read on a held grid has no slips inside it and the two readings are one. YSF has no unarmed raw-history fallback.
+  read on a held grid has no slips inside it and the two readings are one.
+  YSF's word read with no recording armed (issue #1034: the first after an acquisition, a lapse, a reset, a cut frame
+  or one whose FICH named no payload) is measured on the seam's raw history as P25's acquiring word is (below; the
+  same locator, boxcar, dead zone and `slip_from_raw`), so the frame behind it is read on a measured grid, not where
+  the crossing loop left it, about two samples early on YSF's word (first frames read with tens of symbol errors on
+  clean signals). The locator leaves the named word's last symbol out, so 18 of its 19 named symbols are measured
+  (P25's last holds no crossing; YSF's, a +3 after a -3, does, but the smoothing past it is not in the history yet).
+  Only at 10 samples a symbol (`ANCHOR_YSF_RAW_SPS`) and on C4FM (`rf_mod` 0, as P25's): the measurement puts the
+  grid's centre sample on the symbols, while YSF's C4FM symbol is the mean of samples centre - 1 to centre + 2, half a
+  sample later; at 10 that reads clean, at 5 (24 kHz) a frame the hunt's grid read clean lost its FICH, and AUTO's GFSK
+  slicing reads other samples and crossings. Other spans and GFSK keep the hunt's grid, as before.
+  Unlike P25's, the measurement marks the anchor (`raw_mark`, stamped with `carrier_seq`, `symbol_clock_epoch` and the
+  span), moved or inside the dead zone. The YSF hunt arm at that frame's end binds the mark to its recording
+  (`unwalk_bound`) when the stamp holds, the family is YSF and no move is queued; the recording then sums the shifts it
+  takes until the word is named (`sync_walk`), the crossing loop's walk away from the measured grid. Only the word that
+  follows the frame with no gap (ending one symbol past its named count since the arm) is measured against it
+  (`ANCHOR_MEASURE_UNWALKED`): the grid moves as far as the walk-free reading, but no further than the larger of the two
+  corroborating readings, the recorded centres and the walk undone, that point the same way, and not at all when
+  neither does. The loop walks a measured grid about two samples back inside the next YSF word, and the recorded
+  reading then rounded to 0 against the walk-free 1: the plain agreed rule moved nothing, the word after was held a
+  sample off and lost (32 of 240 generated cases, off-air `ysf` 45 -> 42 frames). Holding that word instead lost more
+  in noise; the walk-free reading alone overshot near half a sample; the walk undone alone missed the clock drift over
+  the frame and vetoed real moves. It misses that drift when it corroborates too: with the transmitter's clock 75 ppm
+  fast or more it lets moves a sample too far through, and generated signals lose more frames than on main there
+  (572 and 677 against 499 and 616 at +75 and +100 ppm, 360 transmissions each), while from -100 to +50 ppm they lose
+  fewer in total; a single transmission can lose a frame to it at lower drift. Following the drift is issue #1035. Every other path drops the mark: any arm but that one (a frame's own, an
+  M17 hold, another family's hunt arm), any named word, P25's marked word, a lapse, every reset, the hunt accepting
+  another protocol's sync during the recording (held or not), a stamp or steady-clock change at the word. The matched
+  filter's switch-on behind the word resets the anchor but keeps `raw_mark` when the seam covered every sample it owed
+  (`dsd_symbol_anchor_filter_switched()`); a truncated hand-back drops it, and so does any span change, a fractional
+  rate's under one filter included (`dsd_symbol_anchor_span_changed()`, which keeps the recording). A PCM input
+  change seen inside a symbol (a TCP or UDP reconnect, an input switch: `dsd_opts::pcm_input_generation`) resets the
+  anchor, its mark and walk included, and gives back a move the symbol took (`symbol_pcm_input_changed()` in
+  `dsd_symbol.c`), so a move measured on the old input, P25's raw one included, does not land on the new one; the
+  span, the seam and the filters read the samples as before. A hunt read cut by a queued command (`input_interrupted`,
+  then `input_interrupt_seq`) is in the stamp too. Tests:
+  `DSP_SYMBOL_ANCHOR_YSF_HUNT`, `SYMBOL_MATCHED_FILTER_SEAM` (raw-mark), `DECODE_IQ_YSF_ACQUIRE_SYMBOLS`,
+  `DECODE_IQ_YSF_REACQUIRE_SYMBOLS`.
   NXDN's, DMR's and M17's words (`dsd_symbol_note_sync_anchor()`) keep their recorded centres, whatever
   `lastsynctype` a P25 frame left: their words and timing differ (NXDN48's 2400 grid and nine-symbol suffix, a DMR BS
   word read inside its burst, DMR MS armed a dibit early, M17's preamble hold and filter switch), and no frame of
@@ -9620,8 +9822,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   symbol since and a filter's delay would not fit in the ring's 2048 samples (behind the 33-symbol NID they fit at
   96 kHz with room to spare), when the count held did not grow with the write index (a seam forgotten at a stream
   flush), at another span, or with a recording armed. A dropped frame never measures it, so the rollback leaves the
-  grid and the anchor as the hunt left them. Only the P25 note reads the seam; the other callers' words named with no
-  recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
+  grid and the anchor as the hunt left them. Only the P25 and YSF notes read the seam (YSF's with the same locator,
+  above); NXDN's, DMR's and M17's words named with no recording armed still measure nothing. The first unit of a transmission is then read within half a sample of its
   symbols at 24, 48, 72 and 96 kHz when the acquiring word sat three quarters of a sample off or more, and on the
   hunt's grid otherwise and at a fractional rate; from the second
   unit the grid sits within half a sample at 24, 48, 50, 72 and 96 kHz. Tests: `DSP_SYMBOL_ANCHOR` (P25's own hold, the measurement at
@@ -16717,8 +16919,9 @@ Private per-protocol modules worth knowing about:
   same as before in every case. Without `-9` nothing changes. Limits: `-9`, `-A` and `-S` share one keystream buffer
   and counter (issue #991); without `-9` a loaded key of another kind is taken to decrypt a Kenwood call (issue #992);
   under `-F` a header repeat accepted only as RAS after a checked Kenwood header is recorded as the decoder reads it,
-  so it can return the call record to clear, as before; the Qt key presentation of a `-9` Kenwood call (its key ID
-  shown as 0, and "No usable key material" after a missed terminator with the keyloader on) is issue #995.
+  so it can return the call record to clear, as before. The record's `vendor_key` verdict (issue #995) says the -9 key
+  decrypts the call, so the Qt key sheet reads "Kenwood scrambler key (-9)" whatever the keyloader chose for live values
+  a missed terminator left.
   Tests: `DMR_KENWOOD_SCRAMBLER`.
 - DMR reasons and C_AHOY meaning (`src/protocol/dmr/dmr_reason.{c,h}`). The Tier II NACK_Rsp Reason Code (TS 102 361-2
   Table 7.13) and the Tier III C_ACKD / C_ACKU / P_ACKD / P_ACKU Reason (TS 102 361-4 Tables 7.42-7.45, plus
@@ -17305,7 +17508,8 @@ Private per-protocol modules worth knowing about:
   (an omitted field, as the trunk state machine reads it). A voice user that checks the source as 0 (issue #1036) is
   only one the exact eligibility rule admits (Core, the radio policy bullet "A source checked as the literal 0":
   trunking off, LCO $00 with S=0 or $03, explicit MFID $00, P=0, a hard RS decode, a nonzero target). While the call's
-  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero; on a
+  target and kind agree, it opens a new call, whose reports are anonymous, only when the call's source is nonzero (or
+  the call is a telephone call, `source_absent`); on a
   call whose source is unknown it marks that call without opening another. Any other voice user naming source 0 ($00
   with S=1, a soft decode, another MFID) neither marks nor splits such a call. A voice user naming another target or
   kind splits the call on its own, whatever its source (`call_state_observation_changes_identity()`). A voice user that
@@ -22647,7 +22851,11 @@ Qt Quick frontend (`src/ui/qt`):
     "Start “Name”" for a saved system alone, else "Listen with its settings". `requestListen()` runs the one action, or
     opens `listenMenu` (an `ActionMenu`, whose rows take an `accessibleName`) over a snapshot of several, or of a lone
     action that cannot run (an avoided saved system), whose row shows it disabled with its reason; the buttons'
-    `listenAccessibleName()` says that reason too. `listenWith()` stops the session as a site restart does and leaves
+    `listenAccessibleName()` says that reason too. Issue #1044 (B1): `requestListen()` checks each action's start first
+    (`checkedListenActions()`: `savedSwitchRefusal()` for a saved system, `scanSwitchRefusal()` for a list held on its
+    row), never in the `listenActions` binding, and shows one that cannot start disabled with the reason, as an avoided
+    site; `listenWith()` checks the picked one again before anything stops (Settings can change while the menu is
+    open) and reopens the menu refreshed when it is refused. `listenWith()` stops the session as a site restart does and leaves
     `pendingRestart` `{kind: "scan", uid, holdTarget}` (or `{uid}` for a saved system) for `finishPendingRestart()`, so
     the hold rides only that request: a Back or another start drops it, a USB permission wait carries it to the grant
     (`pendingStartHold`), and a refused or failed start's Retry starts the list unheld. The decoder parks the target
@@ -22762,8 +22970,9 @@ Qt Quick frontend (`src/ui/qt`):
   `session_args_extra_incomplete()`, walked as the decoder walks its argv): one that ends on an option still waiting
   for its value (`--profile`, `-C`) or holds a bare `--` that is no long option's value refuses the start with
   `SessionArgsError::ExtraIncomplete`, so no such field takes `--dmr-chan-overrides` as a value or ends the options
-  before it. The decode flag's tokens are not checked that way; they come first, and the options the app always
-  appends after them (`-T` or `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
+  before it. The decode flag's tokens get the same check since issue #1044 (as part of the start's structural check,
+  "Qt start check" below); they come first, and the options the app always appends after them (`-T` or
+  `--tg-lockout-*`) stand between them and `--dmr-chan-overrides`. A file that cannot be
   written, or whose path does not fit
   the CLI's 1023 bytes, never stops the start: it starts without the option, logs a warning and posts a
   `json_store_post_notice()` for `dmr_channels/<uid>.csv`, which `StoreNotices` lists as `unwritten` (store
@@ -24673,7 +24882,11 @@ Qt Quick frontend (`src/ui/qt`):
     show while it is off. `observedDecryption()` is kept per viewed owner: a call's encryption goes to the owner it was
     first seen active under (`cryptoOwnerOf()`, per slot by the ring and call epoch), an ended call keeps that owner (a
     release to manual tuning ends the calls but keeps their snapshots), and an ended call never seen active is
-    recorded nowhere.
+    recorded nowhere. Per owner and talkgroup it keeps the newest call (issue #995): the same call refreshes it, another
+    replaces it when it started later (on one instant: the newer epoch of the same ring and slot, else the active one,
+    else the lower slot), so an older call on the other slot never takes it back; a call whose encryption is UNKNOWN
+    is kept too and the sheet shows no line for it. Its `algorithm`/`keyId`/`protocol`/`materialKind` come from
+    `call_key_view()` (`call_key_view.h`), as the key sheet's do; the edit sheet reads it once, when it opens.
   - Forget and Clear (`forgetTalkgroup()`/`clearRemembered()` for the viewed owner, `forgetTalkgroupOf()`/
     `clearRememberedOf()` for an owner an edit sheet captured) remove every variant of the number from the store
     (`HeardTalkgroupStore::forget()` matches by `policyId()`; a forget or clear the store refuses changes nothing and
@@ -28429,8 +28642,9 @@ receiver. `UI_QT_SESSION_ARGS` (`test_ui_qt_session_args_receiver.cpp`), `UI_QT_
 and the backup suites cover it.
 
 `Main.qml startSession()` resolves each start's map once (`sessionArgs.withAppReceiver()`) and refuses it before any
-USB request when the preflight does (`startRefusal()`: `preflightError()` for a system, Explore or a search,
-`scanListStarter.preflightBundle()` for a scan), through `refuseStart()` with the refusal's category. The USB gate
+USB request when the preflight does (`startRefusal()`: `preflightError()` then the in-memory `sessionArgs.build(map,
+kind)` for a system, Explore or a search, `scanListStarter.preflightBundle(uid, companions, holdTarget)` for a scan;
+issue #1044, below), through `refuseStart()` with the refusal's category. The USB gate
 (the resolved map's kind and serial, R22: the receiver the app builds, never one an As saved start's Advanced arguments
 choose), the failure card's label and the host's start read the resolved map; the attempt (`attemptedSource.input`), a
 USB wait (`pendingStart`) and a restart keep the map as given, so Retry and a grant resolve again and a marked map is
@@ -28443,7 +28657,8 @@ is edited to, and Save as system
 from the Spectrum and an operator's hold keep its serial (`heldExploreSystem()`, `foundSessionSystem()`).
 `sessionTuning` is the stored tuning, so a talkgroup list attaches. Edit source routes by `failureRepair()`: Settings'
 Receiver sheet (`SettingsScreen.revealReceiver()`) for an overridden start's receiver refusals and run-time receiver
-failures, the app's Extra decoder arguments for its own, an avoided site's site list, else the item's editor. While a
+failures, the app's Extra decoder arguments for its own on any start, As saved included (issue #1044, B3; the card's
+Edit then reads "Edit arguments", `FailureCard.editText`), an avoided site's site list, else the item's editor. While a
 receiver is set Explore and Signal search do not follow the attached kind and do not overwrite their remembered
 source; Home's Explore card, its pin (`ListenPins`, `AppPrefs::appReceiverSet()`) and the start share one readiness
 rule (`exploreKind`/`exploreReady`); the receiver line of a shared-title card, or of a card whose sites use several
@@ -28513,7 +28728,8 @@ back after a session over rows that changed meanwhile (`tst_main_app_receiver.qm
 `test_listen_overlays_close_with_listen`). The chooser's
 Remove site… (a `ConfirmDialog` owned by `SiteChooserSheet`, by uid) is offered and confirmed only while the decoder
 is Idle and not transitioning; a manual switch preflights the destination with `savedSwitchRefusal()` (`startRefusal()` on
-the resolved start, then the side-effect-free `sessionArgs.build()` verdict on it, shared with `leaveSearchFor()`;
+the resolved start, the side-effect-free `sessionArgs.build(map, "saved")` verdict included, shared with `leaveSearchFor()`
+and Listen; a structural refusal reads its `shortText`, the sentence without the card's instruction;
 Airspy settings the engine's configuration refuses outright are `AirspySettings`, "airspy-settings", also when the
 extra options choose the input, since the `--airspy-*` options still carry them) before it stops anything, and
 `revealSwitchRefusal()` scrolls the refusal into view (every row laid out first, the one refused before included); a
@@ -28561,8 +28777,10 @@ search checks its ranges against the receiver the running session opened, as the
 (`MetricsModel::radioSource()` and `session_args_search_resume_error()`, wired by `make_signal_search()` in
 `signal_search_model.cpp`, which `qt_ui.cpp` and the test both build the model with; r5 L1), so a search an Advanced
 `-i` moved off the saved Airspy resumes what it started with. The scan-list editor's Save
-holds a list to its own tuner (`ScanListStarter::validateSaved()`); its next-start notes come from `validate()` only
-when the app receiver applies. `ScanListStarter::preflightBundle(primaryUid, companionUids)` (lists by UID through
+holds a list to its own tuner (`ScanListStarter::validateSaved()`, without the structural check, issue #1044); its
+next-start notes come from `validate()` when the app receiver applies, else from that same preparation, with the
+decoder's check of the argv asked apart in memory (`startStructureRefusal()`), so a list is prepared once. `ScanListStarter::preflightBundle(primaryUid,
+companionUids, holdTarget)` (lists by UID through
 `setListLookup()`) runs only cheap checks in memory and writes nothing (R20): a missing or draft list, each list's
 settings and tuner as its start builds it on the receiver it runs on (app receiver refusals, app extra options,
 endpoint, serials, TETRA rate), an Airspy's range over manual targets and imported-CSV targets (a read-only pass, only
@@ -28581,6 +28799,55 @@ receiver the session's site was saved on, and rows outside RadioReference on dif
 PPM, bias tee and default gain for RTL-SDR and RTL-TCP are the shared Radio defaults, not per-device values; an
 rtl_tcp start with the bias tee off sends
 no tee-off command (as As saved); auto-start with an attached serial it cannot read keeps the kind decision (D9).
+
+#### Qt start check (issue #1044)
+
+The builder checks every argv it builds as the decoder's structural check (`dsd_cli_check_argv()`, #1037) will, on the
+argv the Android service would hand the bootstrap (`Utf8Argv` in `session_args.cpp`: the program name first, each
+element by `dsd_utf16_to_utf8()`, an unpaired surrogate U+FFFD, U+0000 refused as unreadable, every copy erased). Every
+Qt argv starts `--frontend none`, so the bootstrap's lone-`.ini` shortcut never applies. It runs at the end of
+`session_args_build()` (the app receiver's tail, a recording folder and the DMR channels path included) and of
+`session_args_scan_build_lists()`, after every existing refusal, whose codes and sentences are unchanged; a held scan's
+argv is checked again (`session_args_argv_sound()`). A refusal is `SessionArgsError::ExtraStructure`
+("extra-structure") with a `SessionArgsFault`: the field (`SessionArgsField`: the source's extra arguments, the app's,
+the decode options, or the item for a stored value) and the decoder's own value-free sentence
+(`dsd_cli_format_argv_refusal()`), an operand's or unknown option's argument number counted inside its field
+(`TypedRuns` records where each typed field's tokens went). `session_args_structure_text()` gives the card's sentence
+and, as `shortText`, the one without its instruction for the site chooser, Signal search and the Listen menu; the
+category is "appExtras" for the app's field (Edit opens Settings' Extra decoder arguments on any start, the button
+reading "Edit arguments"), "item" otherwise. No argument text is ever shown.
+
+The argv's own split of each typed field is kept as it always was, and the gates read exactly its tokens (B7, B9): a
+start's two extra-options fields are joined by a space, the whole trimmed and split on ASCII whitespace, each token
+the field's it starts in (`joined_extra_tokens()`); a scan splits the app's without trimming (`scan_extra_tokens()`,
+`session_args_scan_extras()`); the decode flag is trimmed and split (`typed_tokens()`); a lone surrogate is U+FFFD
+first. `typed_inputs()` and `typed_scan_prefs()` rewrite the fields to those tokens at every entry point, the decode
+flag and its radio settings' copy included, so no gate and the argv ever read a field differently. The decode options
+get the extra options' completeness gate (B8): a `--` or a value option left at their end would change how the app's
+own options after them read. A stored relative path that starts with `-` (a CSV, a scan's target file, the file
+source, the Vertex keystream file) is passed as `./path` (`stored_path_arg()`, B10), so no stored value reads as an
+option. With those, a typed field can no
+longer end the options or take what follows it; a refusal outside any field is the item's. Limits: an optional value
+(`--config` then a file in the next field) and `-r` playback can still span fields, judged on the whole argv, and when
+more than one field is wrong the one the decoder reads first is named.
+
+`SessionArgsBuilder::build(map, kind)` is the in-memory check: for kind "saved" it adds the saved system's DMR channels
+file by name and, where the start records, a stand-in recording folder (`addStartPaths()`); it writes nothing. Main
+runs it in `startRefusal()` after the preflight, so nothing the build refuses asks for USB access or opens a device;
+`preflightBundle()` and the start's `startLists()` run every list's own checks and the joins first, then the decoder's
+check of the whole session's argv in memory (every list, the recording folder, the receiver's options, the hold;
+`sessionStructureRefusal()`), so the preflight and the start name the same refusal first; the scan editor asks `startStructureRefusal()` for its
+next-start note. Before a running session stops, the start is checked:
+`savedSwitchRefusal()` (site chooser, Signal search), Explore here (`leaveSearchFor()`), Listen with its settings
+(`checkedListenActions()`, at the request and at the pick, B1) and GPS roaming (`SiteRoaming::setStartCheck()`, wired
+to `SessionArgsBuilder::startRefusalText()`; `attemptStop()` ends a refused destination's switch as a refusal and drops
+the readings, as a site that does not stop does, B5). The save checks (`session_args_saved_row_error()`,
+`ScanListStarter::validateSaved()`) leave the structure to the start (`SessionArgPrefs::checkStructure`). Still found
+after the USB request, as before: scan target generation and entry profiles, recording storage, the host's own
+refusals, and what changes while a USB grant is pending (the grant's start checks again). The Android service's own
+check (`nativeCheckArgv`, kind 15) stays as the backstop. Tests: `UI_QT_SESSION_ARGS`
+(`test_ui_qt_session_args_structure.cpp`), `tst_main_app_receiver.qml`, `tst_site_restart.qml`,
+`tst_main_session_tools.qml` (`test_listen_refuses_before_the_session_stops`), `tst_site_roaming.qml` (`test_15a`).
 
 #### Qt scan-list start path
 

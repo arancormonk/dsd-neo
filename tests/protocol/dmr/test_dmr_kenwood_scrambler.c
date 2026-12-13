@@ -18,9 +18,11 @@
  */
 
 #include <assert.h>
+#include <dsd-neo/core/audio.h>
 #include <dsd-neo/core/call_state.h>
 #include <dsd-neo/core/crc_provenance.h>
 #include <dsd-neo/core/enc_lockout.h>
+#include <dsd-neo/core/keyring.h>
 #include <dsd-neo/core/opts.h>
 #include <dsd-neo/core/safe_api.h>
 #include <dsd-neo/core/state.h>
@@ -323,11 +325,72 @@ established_encryption_keeps_the_decoders_record(void) {
     }
 }
 
+/* Issue #995: the record says the -9 scrambler key decrypts a checked Kenwood call (dsd_call_snapshot::vendor_key),
+   with the key generation it was published under, so a display never judges it by the keyring. Live values a missed
+   terminator left behind (RC4, key 0) make the keyloader resolve for an algorithm the call does not carry: no key choice
+   is recorded. Two ordinary encrypted LCs retire the verdict; a reacquired call keeps it. Decoding is as above. */
+static void
+scrambler_verdict_is_recorded(void) {
+    dsd_opts* opts = new_opts();
+    dsd_state* state = new_state();
+    state->ken_sc = 1;
+    state->keyloader = 1;
+    state->enc_lockout_key_epoch = 3U;
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_HEADER);
+    dsd_call_snapshot call;
+    assert_active_group_call(state, &call);
+    assert(call.crypto == DSD_CALL_CRYPTO_DECRYPTABLE && call.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER);
+    assert(call.vendor_key_epoch == 3U);
+    assert(!dsd_call_snapshot_key_id(&call, NULL));
+    // The previous call's RC4 key 0 still live: the voice path's resolution records nothing for this call.
+    state->payload_algid = 0x21;
+    state->payload_keyid = 0;
+    (void)keyring_dmr_slot_kid_for_call(state, 0, &call, dsd_dmr_alg_key_need(0x21), 0);
+    assert_active_group_call(state, &call);
+    assert(call.key_selection.valid == 0U);
+    assert(state->dmr_so == 0x00U); // decoding reads it as clear, as before
+    state->payload_algid = 0;
+    // A sync loss and the same call reacquired keep the verdict.
+    assert(dsd_call_state_end_ex(state, 0U, 0.0, DSD_CALL_END_SYNC_LOSS) == 1);
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_EMBEDDED);
+    assert_active_group_call(state, &call);
+    assert(call.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER);
+    // Ordinary encrypted LCs of the call take it back as the decoder does: the verdict goes with the first.
+    run_lc(opts, state, 0U, 0x00U, 0x40U, 1U, 0U, LC_EMBEDDED);
+    run_lc(opts, state, 0U, 0x00U, 0x40U, 1U, 0U, LC_EMBEDDED);
+    assert_active_group_call(state, &call);
+    assert(call.vendor_key == DSD_CALL_VENDOR_KEY_NONE);
+    free_state(state);
+    free(opts);
+}
+
+/* Issue #995: a PI held before the call (its RC4 key 0) is no key of a call the -9 scrambler key decrypts: the checked
+   Kenwood header's verdict stands, with no key ID. */
+static void
+held_pi_does_not_retire_the_scrambler_verdict(void) {
+    dsd_opts* opts = new_opts();
+    dsd_state* state = new_state();
+    state->ken_sc = 1;
+    state->keyloader = 1;
+    uint8_t pi[10] = {0x21, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x00};
+    state->currentslot = 0;
+    dmr_pi(opts, state, pi, 1U, 0U);
+    run_lc(opts, state, 1U, 0x20U, 0x40U, 1U, 0U, LC_HEADER);
+    dsd_call_snapshot call;
+    assert_active_group_call(state, &call);
+    assert(call.crypto == DSD_CALL_CRYPTO_DECRYPTABLE && call.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER);
+    assert(!dsd_call_snapshot_key_id(&call, NULL));
+    free_state(state);
+    free(opts);
+}
+
 int
 main(void) {
     scalar_key_without_scrambler_key_unchanged();
     other_fid20_lcs_unchanged();
     scrambler_key_records_decryptable_call();
+    scrambler_verdict_is_recorded();
+    held_pi_does_not_retire_the_scrambler_verdict();
     ras_accepted_kenwood_header_records_clear();
     established_encryption_keeps_the_decoders_record();
     printf("DMR_KENWOOD_SCRAMBLER: OK\n");

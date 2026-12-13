@@ -436,8 +436,11 @@ What pauses, holds or cancels roaming:
   saved on the receiver it starts from). A change of receiver on the site a switch leaves or on its destination, while the switch
   waits for a call, stops the old site or waits for USB access, drops the switch; if the old site had already
   stopped, Home shows the notice above.
-- A switch that cannot start shows the usual failure card, and roaming pauses with "Could not switch to …". It does
-  not try again by itself.
+- A switch whose site cannot start as saved (its settings or decode options refused by the start's own checks) is
+  refused before the old site stops: the old site keeps listening, roaming shows "Could not switch to …", and the
+  readings collected so far are dropped, so a switch needs fresh ones (and is checked again before any stop).
+- A switch that cannot start once the old site has stopped shows the usual failure card, and roaming pauses with
+  "Could not switch to …". It does not try again by itself.
 - If the old site does not stop when asked, it keeps listening and roaming shows "Could not switch to …". The
   readings collected so far are dropped; a switch needs fresh ones, so it can happen again later.
 

@@ -645,26 +645,59 @@ dsd_audio_raw_writer(const dsd_opts* opts, const dsd_state* state) {
     return (opts->monitor_input_audio == 1 || dsd_edacs_session(opts, state)) ? 1 : 0;
 }
 
-/* Open the local streams: the raw one when @p raw, the digital one unless analog-only. */
+/* Whether the mode writes the digital stream: every decode mode but the analog-only ones, as openAudioOutput() has
+   always opened it. (An M17 receiver or encoder run under an analog preset finds its digital stream only when one was
+   open: a documented limit.) */
 static int
-dsd_audio_open_output_streams(dsd_opts* opts, int raw) {
+dsd_audio_digital_writer(const dsd_opts* opts) {
+    return opts->analog_only == 0 ? 1 : 0;
+}
+
+/* How an open treats a stream: not at all; as one the mode writes, whose failure fails the open; or as one kept only
+   because it was open (a stream a scan row or a device switch left for the mode the session returns to), opened after
+   the ones the mode writes, its failure logged while they play on. */
+enum { STREAM_SKIP = 0, STREAM_NEEDED = 1, STREAM_KEPT = 2 };
+
+/* The role of a stream in a reopen: needed when the mode writes it, kept when it was open. */
+static int
+dsd_audio_reopen_role(int writer, int was_open) {
+    if (writer) {
+        return STREAM_NEEDED;
+    }
+    return was_open ? STREAM_KEPT : STREAM_SKIP;
+}
+
+/* Open one local stream: the raw one or the digital one. */
+static dsd_audio_stream*
+dsd_audio_open_output_stream(const dsd_opts* opts, dsd_audio_params* params, int raw) {
+    return raw ? dsd_audio_open_raw_output_stream(opts, params) : dsd_audio_open_digital_output_stream(opts, params);
+}
+
+/* Open the local streams as @p raw and @p digital say (STREAM_*): the needed ones first, then the kept ones. A needed
+   stream that does not open closes what this opened and fails; a kept one that does not open is logged. */
+static int
+dsd_audio_open_output_streams(dsd_opts* opts, int raw, int digital) {
     dsd_audio_params params;
     dsd_audio_output_params_init(opts, &params);
-
-    if (raw) {
-        opts->audio_raw_out = dsd_audio_open_raw_output_stream(opts, &params);
-        if (!opts->audio_raw_out) {
-            LOG_ERROR("Failed to open raw audio output: %s\n", dsd_audio_get_error());
-            return -1;
-        }
-    }
-
-    /* Open main digital audio output stream (unless in analog-only mode) */
-    if (opts->analog_only == 0) {
-        opts->audio_out_stream = dsd_audio_open_digital_output_stream(opts, &params);
-        if (!opts->audio_out_stream) {
-            LOG_ERROR("Failed to open audio output: %s\n", dsd_audio_get_error());
-            if (opts->audio_raw_out) {
+    dsd_audio_stream** const slot[2] = {&opts->audio_raw_out, &opts->audio_out_stream};
+    const int role[2] = {raw, digital};
+    const char* const name[2] = {"raw audio output", "audio output"};
+    for (int pass = STREAM_NEEDED; pass <= STREAM_KEPT; pass++) {
+        for (int i = 0; i < 2; i++) {
+            if (role[i] != pass) {
+                continue;
+            }
+            *slot[i] = dsd_audio_open_output_stream(opts, &params, i == 0);
+            if (*slot[i]) {
+                continue;
+            }
+            if (pass == STREAM_KEPT) {
+                LOG_WARN("Audio output: the idle %s audio output did not reopen (%s); the mode's output plays on\n",
+                         i == 0 ? "raw" : "digital", dsd_audio_get_error());
+                continue;
+            }
+            LOG_ERROR("Failed to open %s: %s\n", name[i], dsd_audio_get_error());
+            if (i == 1 && opts->audio_raw_out) {
                 dsd_audio_close(opts->audio_raw_out);
                 opts->audio_raw_out = NULL;
             }
@@ -677,7 +710,124 @@ dsd_audio_open_output_streams(dsd_opts* opts, int raw) {
 
 int
 openAudioOutput(dsd_opts* opts, const dsd_state* state) {
-    return dsd_audio_open_output_streams(opts, dsd_audio_raw_writer(opts, state));
+    return dsd_audio_open_output_streams(opts, dsd_audio_raw_writer(opts, state) ? STREAM_NEEDED : STREAM_SKIP,
+                                         dsd_audio_digital_writer(opts) ? STREAM_NEEDED : STREAM_SKIP);
+}
+
+/* Open the streams @p want names (raw, digital) into @p got, all or none: one that does not open closes the one this
+   opened, and -1 is returned. */
+static int
+dsd_audio_open_candidates(const dsd_opts* opts, dsd_audio_params* params, const int want[2], dsd_audio_stream* got[2]) {
+    got[0] = NULL;
+    got[1] = NULL;
+    for (int i = 0; i < 2; i++) {
+        if (!want[i]) {
+            continue;
+        }
+        got[i] = dsd_audio_open_output_stream(opts, params, i == 0);
+        if (!got[i]) {
+            LOG_ERROR("Failed to open %s: %s\n", i == 0 ? "raw audio output" : "audio output", dsd_audio_get_error());
+            if (got[0]) {
+                dsd_audio_close(got[0]);
+                got[0] = NULL;
+            }
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int
+dsd_audio_open_missing_output(dsd_opts* opts, const dsd_state* state) {
+    if (!opts) {
+        return -1;
+    }
+    const int want[2] = {dsd_audio_raw_writer(opts, state) && !opts->audio_raw_out,
+                         dsd_audio_digital_writer(opts) && !opts->audio_out_stream};
+    if (!want[0] && !want[1]) {
+        return 0;
+    }
+    dsd_audio_params params;
+    dsd_audio_output_params_init(opts, &params);
+    /* A stream that plays sets the policy: the new one joins it, and an input-policy reconfigure moves them together. */
+    if (opts->audio_out_stream || opts->audio_raw_out) {
+        params.async_output = opts->audio_output_async_policy;
+    }
+    /* Both open before either is installed: one that does not open leaves the output as it was. */
+    dsd_audio_stream* got[2];
+    if (dsd_audio_open_candidates(opts, &params, want, got) != 0) {
+        return -1;
+    }
+    if (got[0]) {
+        opts->audio_raw_out = got[0];
+    }
+    if (got[1]) {
+        opts->audio_out_stream = got[1];
+    }
+    opts->audio_output_async_policy = params.async_output ? 1 : 0;
+    return 0;
+}
+
+int
+dsd_audio_reopen_output(dsd_opts* opts, const dsd_state* state) {
+    if (!opts) {
+        return -1;
+    }
+    /* The streams the mode writes, plus each one that was open (a stream a scan row, a family switch or a device switch
+       opened), so the mode a scan goes back to keeps its sink; a kept one that does not reopen is logged. */
+    const int raw = dsd_audio_reopen_role(dsd_audio_raw_writer(opts, state), opts->audio_raw_out != NULL);
+    const int digital = dsd_audio_reopen_role(dsd_audio_digital_writer(opts), opts->audio_out_stream != NULL);
+    closeAudioOutput(opts);
+    return dsd_audio_open_output_streams(opts, raw, digital);
+}
+
+int
+dsd_audio_switch_output_device(dsd_opts* opts, const char* name) {
+    if (!opts || !name) {
+        return -1;
+    }
+    /* A name too long for the output is refused before anything changes, never cut. It is copied first: the caller may
+       pass the options' own device name. */
+    const size_t len = strlen(name);
+    if (len > DSD_AUDIO_DEVICE_NAME_MAX) {
+        LOG_ERROR("Audio output device name is longer than %d bytes; the output is unchanged\n",
+                  DSD_AUDIO_DEVICE_NAME_MAX);
+        return -1;
+    }
+    char device[DSD_AUDIO_DEVICE_NAME_MAX + 1];
+    DSD_MEMCPY(device, name, len + 1U);
+
+    /* Both streams, whatever the mode writes now: the mode a scan row displaced, the M17 receiver or encoder monitor
+       under an analog preset, an EDACS session or the -8 monitor each find their sink. They open before the old ones
+       close, so a device that does not open changes nothing. */
+    dsd_audio_params params;
+    dsd_audio_output_params_init(opts, &params);
+    params.device = device[0] != '\0' ? device : NULL;
+    dsd_audio_stream* raw = dsd_audio_open_raw_output_stream(opts, &params);
+    dsd_audio_stream* digital = raw ? dsd_audio_open_digital_output_stream(opts, &params) : NULL;
+    if (!raw || !digital) {
+        char why[256];
+        /* The error store is shared: read before the close below can write it. */
+        DSD_SNPRINTF(why, sizeof why, "%s", dsd_audio_get_error());
+        if (raw) {
+            dsd_audio_close(raw);
+        }
+        LOG_ERROR("Audio output: %s did not open: %s; the output is unchanged\n",
+                  device[0] != '\0' ? device : "the default device", why[0] != '\0' ? why : "no reason given");
+        return -1;
+    }
+    closeAudioOutput(opts);
+    opts->audio_raw_out = raw;
+    opts->audio_out_stream = digital;
+    opts->audio_output_async_policy = params.async_output ? 1 : 0;
+    DSD_SNPRINTF(opts->pa_output_idx, sizeof opts->pa_output_idx, "%s", device);
+    if (device[0] != '\0') {
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "pulse:%s", device);
+    } else {
+        DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", "pulse");
+    }
+    opts->audio_out_type = 0;
+    return 0;
 }
 
 /* A runtime family switch that cannot open its sink leaves that family silent; say so once, not on every switch. */
@@ -815,11 +965,14 @@ dsd_audio_reconfigure_output_for_input_policy(dsd_opts* opts) {
     if (opts->audio_output_async_policy == 0) {
         dsd_drain_audio_output(opts);
     }
-    /* The same streams again under the new policy: the raw one if it was open (an EDACS session's, or the monitor's)
-       or the monitor now writes it. */
-    const int raw = (opts->audio_raw_out != NULL || opts->monitor_input_audio == 1) ? 1 : 0;
+    /* The same streams again under the new policy. The raw one, when it was open or the monitor writes it, is needed:
+       this reads no state to tell an EDACS session's analog voice from an idle stream, so it fails the reopen as it
+       always did. The digital one is needed when the mode writes it, and kept when it was only open (a stream an analog
+       scan row left): its failure leaves the needed ones playing. */
+    const int raw = (opts->audio_raw_out != NULL || opts->monitor_input_audio == 1) ? STREAM_NEEDED : STREAM_SKIP;
+    const int digital = dsd_audio_reopen_role(dsd_audio_digital_writer(opts), opts->audio_out_stream != NULL);
     closeAudioOutput(opts);
-    if (dsd_audio_open_output_streams(opts, raw) != 0) {
+    if (dsd_audio_open_output_streams(opts, raw, digital) != 0) {
         LOG_ERROR("Failed to reconfigure audio output for input policy\n");
         return -1;
     }

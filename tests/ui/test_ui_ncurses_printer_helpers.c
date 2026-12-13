@@ -4046,17 +4046,61 @@ test_canonical_p25_slot_and_recent_activity(void) {
     crypto.observed_m = 1.1;
     assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
 
+    // Issue #995: values no message of the call named (the decoder's working pair) show the algorithm in use and no
+    // key ID.
     ui_slot_view slot = ui_build_slot_view(&no_opts, state, 0);
+    reset_printw_capture();
+    ui_slot_render_flags flags = {0};
+    ui_render_slot_header_line(state, &slot, &flags);
+    ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
+    assert_capture_contains("ALG: 0x84 MI: 0x1122334455667788");
+    assert(strstr(g_printw_capture, "KEY ID") == NULL);
+    // Its own checked tuple names the key ID.
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
+
+    slot = ui_build_slot_view(&no_opts, state, 0);
     assert(slot.canonical_p25 == 1);
     assert(slot.burst == 21);
     assert(slot.target == 1201);
     assert(slot.source == 0);
     reset_printw_capture();
-    ui_slot_render_flags flags = {0};
+    DSD_MEMSET(&flags, 0, sizeof(flags));
     ui_render_slot_header_line(state, &slot, &flags);
     ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
     assert_capture_contains("TGT: [    1201]");
     assert_capture_contains("SRC: [       0]");
+    assert_capture_contains("ALG: 0x84 KEY ID: 0x2468 MI: 0x1122334455667788");
+    // A pending reset clears the live algorithm; the key ID the call named still shows, with no MI.
+    crypto.algid = 0U;
+    crypto.kid = 0U;
+    crypto.received = 0U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
+    slot = ui_build_slot_view(&no_opts, state, 0);
+    reset_printw_capture();
+    DSD_MEMSET(&flags, 0, sizeof(flags));
+    ui_render_slot_header_line(state, &slot, &flags);
+    ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
+    assert_capture_contains("KEY ID: 0x2468");
+    assert(strstr(g_printw_capture, "ALG:") == NULL && strstr(g_printw_capture, "MI:") == NULL);
+    // The same call returned to clear (a forced-clear restart): its retained key ID is no longer shown.
+    crypto.classification = DSD_CALL_CRYPTO_CLEAR;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
+    slot = ui_build_slot_view(&no_opts, state, 0);
+    reset_printw_capture();
+    DSD_MEMSET(&flags, 0, sizeof(flags));
+    ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
+    assert(strstr(g_printw_capture, "KEY ID") == NULL);
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    crypto.algid = 0x84U;
+    crypto.kid = 0x2468U;
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_P25P2_POS, &crypto) == 1);
+    slot = ui_build_slot_view(&no_opts, state, 0);
+    reset_printw_capture();
+    DSD_MEMSET(&flags, 0, sizeof(flags));
+    ui_render_slot_header_line(state, &slot, &flags);
+    ui_render_slot_vxtra_line(&no_opts, state, &slot, &flags);
     assert_capture_contains("ALG: 0x84 KEY ID: 0x2468 MI: 0x1122334455667788");
     assert(strstr(g_printw_capture, "UNKNOWN") == NULL);
     assert(strstr(g_printw_capture, "ENC?") == NULL);
@@ -5540,6 +5584,70 @@ test_withheld_data_without_a_call(void) {
     dsd_state_ext_free_all(&state);
 }
 
+/* Issue #995: a call the receive policy withholds is still a call: the slot line takes the key ID it named (none here),
+   never the decoder's placeholder a forced ALG wrote for the voice burst. */
+static void
+test_withheld_call_names_no_placeholder_key_id(void) {
+    static dsd_state state;
+    static dsd_opts rejecting;
+    DSD_MEMSET(&state, 0, sizeof(state));
+    DSD_MEMSET(&rejecting, 0, sizeof(rejecting));
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    state.dmr_color_code = 7;
+    dsd_call_observation obs = {0};
+    obs.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    obs.slot = 0U;
+    obs.kind = DSD_CALL_KIND_GROUP_VOICE;
+    obs.ota_target_id = 100U;
+    obs.policy_target_id = 100U;
+    obs.observed_m = 1.0;
+    assert(dsd_call_state_observe(&state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {0};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED;
+    crypto.algid = 0x21U;
+    crypto.kid = 0xFFU;
+    assert(dsd_call_state_update_crypto(&state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &crypto) == 1);
+    rejecting.receive.filters[DSD_RECEIVE_DCC].enabled = 1;
+    rejecting.receive.filters[DSD_RECEIVE_DCC].block.bits[0] = UINT64_C(1) << 7; /* --dcc-block 7 */
+    dsd_call_state_refresh_receive(&rejecting, &state, 0U);
+    state.dmrburstL = 16;
+    state.dmr_so = 0x40;
+    state.payload_algid = 0x21;
+    state.payload_keyid = 0xFF;
+    ui_slot_view slot = ui_build_slot_view(&rejecting, &state, 0);
+    assert(slot.canonical_active == 0 && slot.call_crypto_known == 1);
+    reset_printw_capture();
+    ui_render_slot_p25_dmr_alg_details(&slot, 0);
+    assert_capture_contains("ALG: 0x21");
+    assert(strstr(g_printw_capture, "KEY ID") == NULL);
+    // A packet's cipher in the working values: the line's algorithm, number and name, is still the call's.
+    state.payload_algid = 0x25;
+    slot = ui_build_slot_view(&rejecting, &state, 0);
+    reset_printw_capture();
+    ui_render_slot_p25_dmr_alg_details(&slot, 0);
+    assert_capture_contains("ALG: 0x21");
+    assert(slot.payload_algid == 0x21);
+    dsd_state_ext_free_all(&state);
+
+    // A vendor LC named the key ID of an admitted call whose classification is not known yet: shown, with no algorithm.
+    DSD_MEMSET(&state, 0, sizeof(state));
+    static dsd_opts open_opts;
+    DSD_MEMSET(&open_opts, 0, sizeof(open_opts));
+    state.synctype = DSD_SYNC_DMR_BS_VOICE_POS;
+    assert(dsd_call_state_observe(&state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_snapshot opened;
+    assert(dsd_call_state_get(&state, 0U, &opened) == 1);
+    assert(dsd_call_state_note_kid_evidence(&state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, opened.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x02U, 0x34U)
+           == 1);
+    slot = ui_build_slot_view(&open_opts, &state, 0);
+    reset_printw_capture();
+    ui_render_slot_p25_dmr_alg_details(&slot, 0);
+    assert_capture_contains("KEY ID: 0x34");
+    assert(strstr(g_printw_capture, "ALG:") == NULL);
+    dsd_state_ext_free_all(&state);
+}
+
 /* The NXDN encryption line: a scrambled call's register is loaded from the key (NXDN TS 1-F §16.4.2), so its "Seed" is
    shown only through the key redaction, as the key is. A DES or AES call's "IV" is one received over the air, never the
    register the scrambler left. */
@@ -5580,6 +5688,46 @@ test_nxdn_encryption_line_redacts_the_seed(void) {
     reset_printw_capture();
     ui_render_nxdn_encryption_line(opts, state);
     assert_capture_contains("IV: 0000000000000000");
+    free(state);
+    free(opts);
+}
+
+/* Issue #995: the NXDN line names the key ID the call's own messages named, 0 included; a call that named none (a DCR
+   call, whose key ID 0 is none; a forced scrambler) shows the cipher alone. */
+static void
+test_nxdn_encryption_line_names_only_the_calls_key_id(void) {
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    assert(state != NULL && opts != NULL);
+    state->nxdn_cipher_type = 1;
+    state->nxdn_key = 0;
+    const dsd_call_observation observation = {
+        .protocol = DSD_SYNC_NXDN_POS,
+        .slot = 0U,
+        .kind = DSD_CALL_KIND_GROUP_VOICE,
+        .ota_target_id = 77U,
+        .policy_target_id = 77U,
+    };
+    assert(dsd_call_state_observe(state, &observation, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update crypto = {0};
+    crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
+    crypto.algid = 1U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_NXDN_POS, &crypto) == 1);
+    reset_printw_capture();
+    ui_render_nxdn_encryption_line(opts, state);
+    assert_capture_contains("ALG: 1 ");
+    assert(strstr(g_printw_capture, "Key ID") == NULL);
+    crypto.received = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_NXDN_POS, &crypto) == 1);
+    reset_printw_capture();
+    ui_render_nxdn_encryption_line(opts, state);
+    assert_capture_contains("ALG: 1 Key ID: 00");
+    // A replayed recording fills the call, not the live cipher: the line still names what the call named.
+    state->nxdn_cipher_type = 0;
+    reset_printw_capture();
+    ui_render_nxdn_encryption_line(opts, state);
+    assert_capture_contains("ALG: 1 Key ID: 00");
+    dsd_state_ext_free_all(state);
     free(state);
     free(opts);
 }
@@ -6023,8 +6171,10 @@ main(void) {
     test_nxdn_and_analog_live_service_names();
     test_nxdn_line_shows_type_d_text();
     test_nxdn_encryption_line_redacts_the_seed();
+    test_nxdn_encryption_line_names_only_the_calls_key_id();
     test_dmr_and_dcs_live_service_names();
     test_withheld_data_without_a_call();
+    test_withheld_call_names_no_placeholder_key_id();
     test_voice_average_units();
     test_source_alias_rendering();
     test_target_labels_follow_call_kind();

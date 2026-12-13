@@ -255,6 +255,28 @@ dsd_call_state_update_crypto(dsd_state* state, uint8_t slot, int protocol, const
     } else if (update->enc_observed == DSD_CALL_ENC_OBSERVED_CLEAR) {
         g_stub_calls[slot].enc_received = 0U;
     }
+    // The key ID evidence and vendor key verdict, as the real store keeps them (issue #995).
+    g_stub_calls[slot].vendor_key = update->vendor_key;
+    const int named =
+        update->kid_evidence != DSD_CALL_KID_EVIDENCE_NONE && update->kid_evidence != DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    const int received_kid =
+        update->kid_evidence == DSD_CALL_KID_EVIDENCE_NONE && (update->received & DSD_CALL_CRYPTO_RX_KID) != 0U;
+    const int withdrawn = update->kid_evidence == DSD_CALL_KID_EVIDENCE_WITHDRAWN
+                          || (update->contradicted & DSD_CALL_CRYPTO_RX_KID) != 0U;
+    // A carried update names no evidence.
+    if (!update->carried && named) {
+        g_stub_calls[slot].kid_evidence = update->kid_evidence;
+        g_stub_calls[slot].evidence_alg = update->evidence_alg;
+        g_stub_calls[slot].evidence_kid = update->evidence_kid;
+    } else if (!update->carried && received_kid) {
+        g_stub_calls[slot].kid_evidence = DSD_CALL_KID_EVIDENCE_RECEIVED;
+        g_stub_calls[slot].evidence_alg = update->algid;
+        g_stub_calls[slot].evidence_kid = update->kid;
+    } else if (!update->carried && withdrawn) {
+        g_stub_calls[slot].kid_evidence = DSD_CALL_KID_EVIDENCE_NONE;
+        g_stub_calls[slot].evidence_alg = 0U;
+        g_stub_calls[slot].evidence_kid = 0U;
+    }
     return 0;
 }
 
@@ -591,6 +613,28 @@ dsd_call_state_note_key_selection(dsd_state* state, uint8_t slot, int protocol, 
     (void)available;
     (void)fallback;
     return 0;
+}
+
+int
+dsd_call_state_note_kid_evidence(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                                 dsd_call_kid_evidence kind, uint8_t alg, uint16_t kid) {
+    (void)protocol;
+    if (state == NULL || slot >= DSD_CALL_STATE_SLOT_COUNT || epoch == 0U || kind == DSD_CALL_KID_EVIDENCE_NONE) {
+        return -1;
+    }
+    stub_select_state(state);
+    dsd_call_snapshot* call = &g_stub_calls[slot];
+    if (call->epoch != epoch || call->phase != DSD_CALL_PHASE_ACTIVE) {
+        return 0;
+    }
+    const int withdrawn = kind == DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    call->kid_evidence = withdrawn ? (uint8_t)DSD_CALL_KID_EVIDENCE_NONE : (uint8_t)kind;
+    call->evidence_alg = withdrawn ? 0U : alg;
+    call->evidence_kid = withdrawn ? 0U : kid;
+    if (!withdrawn) {
+        call->vendor_key = DSD_CALL_VENDOR_KEY_NONE;
+    }
+    return 1;
 }
 
 /* The verified talkgroup proof (issue #903) is not under test here: these calls are never noted. */

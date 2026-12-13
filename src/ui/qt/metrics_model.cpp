@@ -14,6 +14,7 @@
 #include <dsd-neo/core/received_identity.h>
 #include <stdint.h>
 #include <utility>
+#include "call_key_view.h"
 #include "metrics_model.h"
 #include "realtime_clock.h"
 
@@ -79,20 +80,22 @@ namespace {
 constexpr double kSyncHoldSeconds = DSD_APP_SYNC_HOLD_S;
 
 /**
- * @brief "ALG 84 · KID 0001" when the crypto header decoded, else empty.
+ * @brief "ALG 84 · KID 0001", "ALG 21" or "KID 0000": the algorithm in use and the key ID the call named, each only
+ * where it names one (issue #995: a placeholder or a value nothing signalled is none), else empty.
  *
  * What the terminal UI's slot line showed, so AES and RC4 traffic read differently at a
  * glance; the ENC tag alone covers "encrypted, alg unknown".
  */
 QString
-slot_enc_text(quint8 algid, quint16 kid) {
-    if (algid == 0U) {
-        return QString();
+slot_enc_text(const dsd_app_slot_call& view) {
+    QStringList parts;
+    if (view.alg_known != 0U) {
+        parts.append(QStringLiteral("ALG %1").arg(view.algid, 2, 16, QLatin1Char('0')).toUpper());
     }
-    return QStringLiteral("ALG %1 · KID %2")
-        .arg(algid, 2, 16, QLatin1Char('0'))
-        .arg(kid, 4, 16, QLatin1Char('0'))
-        .toUpper();
+    if (view.kid_known != 0U) {
+        parts.append(QStringLiteral("KID %1").arg(view.shown_kid, 4, 16, QLatin1Char('0')).toUpper());
+    }
+    return parts.join(QStringLiteral(" · "));
 }
 
 template <size_t N>
@@ -151,7 +154,7 @@ MetricsModel::slotCallView(const dsd_state* snapshot, quint8 slot, double now_m)
     out.emergency = view.emergency != 0U;
     out.priority = view.priority;
     if (out.enc) {
-        out.enc_text = slot_enc_text(view.algid, view.kid);
+        out.enc_text = slot_enc_text(view);
     }
     out.seconds = static_cast<int>(view.elapsed_ms / 1000U);
     out.started_m = view.started_m;
@@ -776,16 +779,50 @@ struct DecryptionView {
     const dsd_call_key_selection& selected;
     const dsd_opts* opts;
     const dsd_state* state;
-    bool current, encrypted, dmr;
+    const CallKeyView key;
+    /* The -9 Kenwood scrambler key decrypts the call, as its LC's record says (issue #995): no keyring choice describes
+       it; vendorCurrent: under the key generation the verdict was recorded with. */
+    const bool vendorKey, vendorCurrent;
+    const KeyChoice choice;
+    /* current: the recorded key choice describes the call (call_key_choice()); stale: it is one to reevaluate;
+       placeholder: a choice for a call that named no key ID, ignored. */
+    bool current, stale, placeholder, encrypted, dmr;
 
     DecryptionView(const dsd_call_snapshot& c, const dsd_opts* o, const dsd_state* s)
-        : call(c), selected(c.key_selection), opts(o), state(s),
-          current(selected.valid && selected.key_epoch == s->enc_lockout_key_epoch && selected.signaled_id == c.kid
-                  && selected.algorithm == c.algid),
-          encrypted(c.crypto >= DSD_CALL_CRYPTO_ENCRYPTED_PENDING), dmr(DSD_SYNC_IS_DMR(c.protocol)) {}
+        : call(c), selected(c.key_selection), opts(o), state(s), key(call_key_view(c)),
+          vendorKey(c.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER && c.crypto == DSD_CALL_CRYPTO_DECRYPTABLE),
+          vendorCurrent(vendorKey && c.vendor_key_epoch == s->enc_lockout_key_epoch),
+          choice(call_key_choice(c, key, s->enc_lockout_key_epoch)),
+          current(!vendorKey && choice == KeyChoice::Applies), stale(!vendorKey && choice == KeyChoice::Stale),
+          placeholder(!vendorKey && choice == KeyChoice::Placeholder), encrypted(key.encrypted), dmr(key.dmr) {}
+
+    /* A current choice by the received key ID, labelled by what named that key ID. */
+    QString
+    signaledSource() const {
+        if (call.kid_evidence == DSD_CALL_KID_EVIDENCE_DERIVED) {
+            return QStringLiteral("Derived key index");
+        }
+        if (call.kid_evidence == DSD_CALL_KID_EVIDENCE_METADATA) {
+            return QStringLiteral("Key ID from the recording");
+        }
+        return QStringLiteral("Received key ID");
+    }
 
     QString
     source() const {
+        if (vendorKey) {
+            return QStringLiteral("Kenwood scrambler key (-9)");
+        }
+        if (current && selected.source == DSD_CALL_KEY_SIGNALED) {
+            return signaledSource();
+        }
+        if (placeholder) {
+            return QStringLiteral("No key ID received");
+        }
+        // A recording's key ID decrypts its call by that ID with no key choice recorded (SDRTrunk playback).
+        if (!current && key.hasKeyId && call.kid_evidence == DSD_CALL_KID_EVIDENCE_METADATA) {
+            return QStringLiteral("Key ID from the recording");
+        }
         const QStringList sources{QStringLiteral("Source not reported"), QStringLiteral("Direct key override"),
                                   QStringLiteral("Received key ID"),     QStringLiteral("Talkgroup override"),
                                   QStringLiteral("Destination lookup"),  QStringLiteral("Default / existing material")};
@@ -795,12 +832,28 @@ struct DecryptionView {
         return source;
     }
 
+    /* What the keys can do is not known until the call's next evaluation: a choice to reevaluate; a classification a
+       retired vendor key verdict left (dsd_call_snapshot::crypto_reevaluate); a key ID the call now names under another
+       algorithm than the one its classification was judged for (a late-entry identifier), with or without a choice; a
+       placeholder's choice made under an earlier key generation. */
+    bool
+    awaitsReevaluation() const {
+        const bool cipher_superseded = key.hasKeyId && call.evidence_alg != 0U && call.evidence_alg != call.algid;
+        const bool placeholder_stale = placeholder && selected.key_epoch != state->enc_lockout_key_epoch;
+        // The reevaluation mark stands until a crypto update or a key choice clears it, a choice recorded before it too.
+        return stale || call.crypto_reevaluate != 0U || (!current && (cipher_superseded || placeholder_stale));
+    }
+
     QString
     availability() const {
         if (call.crypto == DSD_CALL_CRYPTO_CLEAR) {
             return QStringLiteral("No decryption needed");
         }
-        if (!current && selected.valid) {
+        if (vendorKey) {
+            return vendorCurrent ? QStringLiteral("Key material available")
+                                 : QStringLiteral("Waiting for key reevaluation");
+        }
+        if (awaitsReevaluation()) {
             return QStringLiteral("Waiting for key reevaluation");
         }
         if (current && selected.available >= 0) {
@@ -815,10 +868,12 @@ struct DecryptionView {
     fallback() const {
         QString fallback;
         if (current && selected.fallback == DSD_CALL_KEY_FALLBACK_MAPPED_MISSING) {
-            fallback = QStringLiteral("Mapped key is absent; using received key ID.");
+            fallback = key.hasKeyId ? QStringLiteral("Mapped key is absent; using the call's key ID.")
+                                    : QStringLiteral("Mapped key is absent.");
         }
         if (current && selected.fallback == DSD_CALL_KEY_FALLBACK_MAPPED_INCOMPATIBLE) {
-            fallback = QStringLiteral("Mapped material is incompatible; using received key ID.");
+            fallback = key.hasKeyId ? QStringLiteral("Mapped material is incompatible; using the call's key ID.")
+                                    : QStringLiteral("Mapped material is incompatible.");
         }
         if (current && selected.fallback == DSD_CALL_KEY_FALLBACK_UNKNOWN_ALGORITHM) {
             fallback = QStringLiteral("This algorithm does not use the standard keyring mapping.");
@@ -876,30 +931,17 @@ struct DecryptionView {
 
     QString
     materialKind() const {
-        const auto need = dsd_dmr_alg_key_need(call.algid);
-        QString materialKind = need == DSD_KEY_NEED_AES_2                                   ? QStringLiteral("aes128")
-                               : need == DSD_KEY_NEED_AES_3                                 ? QStringLiteral("tdea")
-                               : need == DSD_KEY_NEED_AES_4 || need == DSD_KEY_NEED_QUARTET ? QStringLiteral("aes256")
-                                                                                            : QStringLiteral("scalar");
-        if (DSD_SYNC_IS_NXDN(call.protocol)) {
-            materialKind = call.algid == 1   ? QStringLiteral("scrambler")
-                           : call.algid == 3 ? QStringLiteral("aes256")
-                                             : QStringLiteral("scalar");
-        }
-        return materialKind;
+        return key.materialKind;
     }
 
+    /* The key ID the call's own messages named (call_key_view()): never the decoder's working value, and never a
+       destination lookup's number, which is the effective ID. */
     QString
     kid() const {
-        const bool keyedProtocol =
-            DSD_SYNC_IS_P25(call.protocol) || DSD_SYNC_IS_DMR(call.protocol) || DSD_SYNC_IS_NXDN(call.protocol);
-        const QString kid = keyedProtocol && encrypted && (!dmr || call.kid <= 255)
-                                    && (!current || selected.source != DSD_CALL_KEY_DESTINATION)
-                                ? QString::number(call.kid, 16).toUpper()
-                                : QString();
-        return kid;
+        return key.keyId;
     }
 
+    /* The key the current choice used (a placeholder's choice is none: call_key_choice()). */
     QString
     effective() const {
         const QString effective =
@@ -913,28 +955,7 @@ struct DecryptionView {
 
     QString
     protocol() const {
-        if (DSD_SYNC_IS_P25(call.protocol)) {
-            return "p25";
-        }
-        if (dmr) {
-            return "dmr";
-        }
-        if (DSD_SYNC_IS_NXDN(call.protocol)) {
-            return "nxdn";
-        }
-        if (DSD_SYNC_IS_M17(call.protocol)) {
-            return "m17";
-        }
-        if (DSD_SYNC_IS_DPMR(call.protocol)) {
-            return "dpmr";
-        }
-        if (DSD_SYNC_IS_DSTAR(call.protocol)) {
-            return "dstar";
-        }
-        if (DSD_SYNC_IS_YSF(call.protocol)) {
-            return "ysf";
-        }
-        return "unknown";
+        return key.protocol;
     }
 
     QString
@@ -959,25 +980,23 @@ decryption_slot_views(const dsd_opts* opts, const dsd_state* state) {
             continue;
         }
         const DecryptionView view(call, opts, state);
-        result.append(QVariantMap{
-            {"slot", slot + 1},
-            {"status", view.status()},
-            {"protocol", view.protocol()},
-            {"lastObserved", call.phase == DSD_CALL_PHASE_ENDED},
-            {"algorithm", view.encrypted && call.algid ? QString::number(call.algid, 16).toUpper() : QString()},
-            {"keyId", view.kid()},
-            {"effectiveId", view.effective()},
-            {"source", view.source()},
-            {"availability", view.availability()},
-            {"fallback", view.fallback()},
-            {"blockReason", view.block()},
-            {"materialKind", view.materialKind()},
-            {"targetId", QString::number(call.ota_target_id)},
-            {"group", call.kind == DSD_CALL_KIND_GROUP_VOICE},
-            {"privateCall", call.kind == DSD_CALL_KIND_PRIVATE_VOICE},
-            {"dmr", view.dmr},
-            {"profileRef", view.current ? QString::fromUtf8(call.key_selection.profile_ref)
-                                        : QString::fromUtf8(state->key_profile_ref)}});
+        result.append(QVariantMap{{"slot", slot + 1},
+                                  {"status", view.status()},
+                                  {"protocol", view.protocol()},
+                                  {"lastObserved", call.phase == DSD_CALL_PHASE_ENDED},
+                                  {"algorithm", view.key.algorithmInUse},
+                                  {"keyId", view.kid()},
+                                  {"effectiveId", view.effective()},
+                                  {"source", view.source()},
+                                  {"availability", view.availability()},
+                                  {"fallback", view.fallback()},
+                                  {"blockReason", view.block()},
+                                  {"materialKind", view.materialKind()},
+                                  {"targetId", QString::number(call.ota_target_id)},
+                                  {"group", call.kind == DSD_CALL_KIND_GROUP_VOICE},
+                                  {"privateCall", call.kind == DSD_CALL_KIND_PRIVATE_VOICE},
+                                  {"dmr", view.dmr},
+                                  {"profileRef", call_key_profile_ref(call, view.choice, state->key_profile_ref)}});
     }
     return result;
 }

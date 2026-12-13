@@ -53,6 +53,7 @@
 #include "saved_systems_model.h"
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
+#include "session_args.h"
 using namespace dsd_qt;
 static int failures;
 
@@ -585,6 +586,95 @@ checkReceiverSaveBundleAndExtras(const QTemporaryDir& dir) {
     refused = starter.preflightBundle("bundle-a", {"bundle-b"});
     check(refused.value("uid") == "bundle-b" && refused.value("category") == "item"
           && refused.value("message").toString().contains("10.000000 MHz"));
+    // Issue #1044: the decoder's check of the session's argv comes after every list's own checks: with the app's
+    // arguments refused too, the companion's range is still what the preflight names first ...
+    prefs.setExtraArgs(QStringLiteral("--bogus"));
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"});
+    check(refused.value("uid") == "bundle-b" && refused.value("message").toString().contains("10.000000 MHz"));
+    // ... and, the lists sound, the app's arguments are, on the primary, for Settings to mend, with a sentence for a
+    // screen that has no Retry; a hold the start can carry changes nothing.
+    lists.insert("bundle-b", second);
+    refused = starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config"));
+    check(refused.value("uid") == "bundle-a" && refused.value("category") == "appExtras"
+          && refused.value("field") == "appExtras"
+          && refused.value("message").toString()
+                 == QStringLiteral("\u201cA\u201d: The Extra decoder arguments in Settings were refused: Unrecognized "
+                                   "option (argument 1). Edit them, then tap Retry.")
+          && refused.value("shortText").toString()
+                 == QStringLiteral("\u201cA\u201d: The Extra decoder arguments in Settings were refused: Unrecognized "
+                                   "option (argument 1)."));
+    check(starter.startStructureRefusal(first).value("category") == "appExtras");
+    // Save judges the list as stored: the app's refused arguments do not block it; its next start refuses.
+    check(starter.validateSaved(first).value("ok").toBool());
+    check(!starter.validate(first).value("ok").toBool() && starter.validate(first).value("category") == "appExtras");
+    // A hold the start could not carry (a control character) is refused before any request.
+    prefs.setExtraArgs(QString());
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("bad\nhold")).value("message").toString()
+          == QStringLiteral("This scan list cannot start held on that channel."));
+    // The start names what the preflight names first: with the app's arguments refused too, a join conflict still
+    // comes first (the decoder's check of the session's argv is after the joins on the start path as well).
+    prefs.setExtraArgs(QStringLiteral("--bogus"));
+    QVariantMap voiceOnly = second;
+    voiceOnly.insert("voiceOnly", true);
+    const QVariantMap joinFirst = starter.startLists({first, voiceOnly}, nullptr);
+    check(!joinFirst.value("ok").toBool() && joinFirst.value("uid") == "bundle-b"
+          && joinFirst.value("category") == "item"
+          && joinFirst.value("error").toString().contains("different voice-only setting"));
+    const QVariantMap structureLast = starter.startLists({first, second}, nullptr);
+    check(!structureLast.value("ok").toBool() && structureLast.value("category") == "appExtras"
+          && structureLast.value("code") == "extra-structure"
+          && structureLast.value("detail") == "Unrecognized option (argument 1)");
+    prefs.setExtraArgs(QString());
+    {
+        // The candidate the preflight judges is the session the start builds: a list file for each list, the recording
+        // folder where the start records, the hold after the last list, the receiver's options last; nothing written.
+        struct Sessions : RecordingSessions {
+            int begun = 0;
+
+            QString
+            beginSession(const QString&, const QString&, const QString&) override {
+                ++begun;
+                return QStringLiteral("/recordings");
+            }
+
+            void
+            endSession() override {}
+        } sessions;
+
+        // The list files the start would write, in the test's own storage: none is written by the check.
+        const QString fileA = dsd_qt::scan_list_csv_path("bundle-a", "A", 1);
+        const QString fileB = dsd_qt::scan_list_csv_path("bundle-b", "B", 2);
+        QFile::remove(fileA);
+        QFile::remove(fileB);
+        starter.setRecordingSessions(&sessions);
+        const QStringList candidate =
+            starter.sessionCandidate({first, second}, dsd_qt::session_args_prefs(&prefs), false, "desk-1");
+        const qsizetype lastList = candidate.lastIndexOf(QStringLiteral("--trunk-scan"));
+        check(candidate.count(QStringLiteral("--trunk-scan")) == 2);
+        check(candidate.value(lastList + 2) == QStringLiteral("--trunk-scan-hold")
+              && candidate.value(lastList + 3) == "desk-1");
+        check(candidate.contains(QStringLiteral("-7")) && candidate.contains(QStringLiteral("--wav-journal")));
+        check(candidate.lastIndexOf(QStringLiteral("-i")) > lastList);
+        check(sessions.begun == 0 && !QFileInfo::exists(fileA) && !QFileInfo::exists(fileB));
+        starter.setRecordingSessions(nullptr);
+    }
+    check(starter.preflightBundle("bundle-a", {"bundle-b"}, QStringLiteral("--print-config")).isEmpty());
+    check(starter.startStructureRefusal(first).isEmpty());
+    {
+        // Issue #1044 (review r4): a relative side file is judged as the start resolves it: in a folder whose path the
+        // start refuses (a comma), the preflight refuses the list as its start does, before any request or stop.
+        const QString was = QDir::currentPath();
+        const QString odd = dir.filePath(QStringLiteral("odd,folder"));
+        check(QDir().mkpath(odd) && QDir::setCurrent(odd));
+        QVariantMap relative = first;
+        relative.insert("groupCsvPath", "groups.csv");
+        lists.insert("bundle-a", relative);
+        check(!starter.validate(relative).value("ok").toBool());
+        check(!starter.preflightBundle("bundle-a", {}).isEmpty());
+        lists.insert("bundle-a", first);
+        check(QDir::setCurrent(was));
+    }
+    lists.insert("bundle-b", lowCompanion);
     QVariantMap lowPrimary = first;
     lowPrimary.insert("entries", QVariantList{freqEntry("a2", "10")});
     lists.insert("bundle-a", lowPrimary);

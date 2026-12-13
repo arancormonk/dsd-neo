@@ -59,6 +59,7 @@
 #include "test_ui_qt_session_args_add_sites.h"
 #include "test_ui_qt_session_args_receiver.h"
 #include "test_ui_qt_session_args_receiver_edit.h"
+#include "test_ui_qt_session_args_structure.h"
 
 using dsd_qt::session_args_build;
 using dsd_qt::session_args_freq_valid;
@@ -189,9 +190,13 @@ test_relaxed_crc_preference(void) {
     prefs.extraArgs = "--strict-crc";
     args = session_args_build(sys, prefs, &error);
     expect("the app-wide --strict-crc wins", args.count("--strict-crc") == 1 && !args.contains("-F"));
+    // Issue #1044: an option the decoder does not know is refused before any start, so it never names the CRC policy.
     prefs.extraArgs = "--strict-crc-typo";
-    args = session_args_build(sys, prefs, &error);
-    expect("only the exact option counts", args.count("-F") == 1);
+    dsd_qt::SessionArgsFault fault;
+    args = session_args_build(sys, prefs, &error, nullptr, &fault);
+    expect("an unknown --strict-crc-typo is refused, in the app's extra options",
+           args.isEmpty() && error == SessionArgsError::ExtraStructure
+               && fault.field == dsd_qt::SessionArgsField::AppExtras);
     prefs.extraArgs.clear();
 
     /* An Explore session is a map that was never saved; the same builder starts it. */
@@ -1580,7 +1585,7 @@ test_defaults_and_overrides(void) {
     sys.insert(QStringLiteral("extraArgs"), QStringLiteral("-C chan.csv"));
     SessionArgPrefs prefs;
     prefs.autoPpm = true;
-    prefs.extraArgs = QStringLiteral("--wav-dir /tmp");
+    prefs.extraArgs = QStringLiteral("--frame-log /tmp/x");
     const QStringList args = session_args_build(sys, prefs, &error);
     expect("override build succeeds", error == SessionArgsError::None);
     expect("overrides land in the rtl spec", input_spec(args) == QStringLiteral("rtl:0:851.375M:36:-2:12:0:2"));
@@ -1589,7 +1594,7 @@ test_defaults_and_overrides(void) {
     expect("trunking adds -T", args.contains(QStringLiteral("-T")));
     expect("auto-ppm pref adds the flag", args.contains(QStringLiteral("--auto-ppm")));
     expect("system and app extra args both land",
-           args.contains(QStringLiteral("chan.csv")) && args.contains(QStringLiteral("--wav-dir")));
+           args.contains(QStringLiteral("chan.csv")) && args.contains(QStringLiteral("--frame-log")));
 }
 
 void
@@ -1685,7 +1690,7 @@ test_csv_args(void) {
     sys.insert(QStringLiteral("keyCsvHex"), false);
     sys.insert(QStringLiteral("p25BandplanCsvPath"), QStringLiteral("/data/imports/band plan.csv"));
     sys.insert(QStringLiteral("srcCsvPath"), QStringLiteral("/data/imports/radio IDs.csv"));
-    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--wav-dir /tmp"));
+    sys.insert(QStringLiteral("extraArgs"), QStringLiteral("--frame-log /tmp/x"));
     const QStringList args = session_args_build(sys, SessionArgPrefs(), &error);
     expect("csv build succeeds", error == SessionArgsError::None);
     qsizetype at = args.indexOf(QStringLiteral("--p25-bandplan"));
@@ -1704,7 +1709,7 @@ test_csv_args(void) {
     expect("dec keys use -k",
            at >= 0 && at + 1 < args.size() && args.at(at + 1) == QStringLiteral("/data/imports/keys.csv"));
     expect("dec keys never emit -K", !args.contains(QStringLiteral("-K")));
-    expect("csv args coexist with extra args", args.contains(QStringLiteral("--wav-dir")));
+    expect("csv args coexist with extra args", args.contains(QStringLiteral("--frame-log")));
 
     sys.insert(QStringLiteral("keyCsvHex"), true);
     const QStringList hexArgs = session_args_build(sys, SessionArgPrefs(), &error);
@@ -2130,8 +2135,8 @@ test_every_error_has_text() {
             g_failures++;
         }
     }
-    expect("the last error value is a decryption profile made for another protocol",
-           dsd_qt::SessionArgsErrorLast == SessionArgsError::ProfileProtocol);
+    expect("the last error value is an argv the decoder's structural check refuses (issue #1044)",
+           dsd_qt::SessionArgsErrorLast == SessionArgsError::ExtraStructure);
     expect("a value past the last one has no text",
            dsd_qt::session_args_error_text(static_cast<SessionArgsError>(last + 1)).isEmpty());
 }
@@ -3576,6 +3581,7 @@ main(int argc, char** argv) {
     g_failures += session_args_receiver_tests();
     g_failures += session_args_add_sites_tests();
     g_failures += session_args_receiver_edit_tests();
+    g_failures += session_args_structure_tests();
     if (g_failures != 0) {
         DSD_FPRINTF(stderr, "%d failure(s)\n", g_failures);
         return 1;

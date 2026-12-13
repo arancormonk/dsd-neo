@@ -1377,11 +1377,15 @@ ui_cmd_handle_udp_out_cfg(dsd_opts* opts, dsd_state* state, const struct dsd_app
     int result = UI_CMD_APPLY_COMPLETED;
     if (state && ui_cmd_parse_host_port_payload(c, host, sizeof host, &port)) {
         int rc = svc_udp_output_config(opts, state, host, port);
+        if (rc == SVC_UDP_OUTPUT_M17_RECEIVER) {
+            ui_set_toast(state, 4, "Failed: UDP output cannot change while decoding M17 UDP/IP frames");
+            return UI_CMD_APPLY_FAILED;
+        }
         result = ui_cmd_apply_status_from_service_rc(rc);
         if (rc == 0) {
             ui_set_toast(state, 3, "UDP output configured: %s:%d", host, (int)port);
         } else {
-            ui_set_toast(state, 4, "UDP output failed: %s:%d", host, (int)port);
+            ui_set_toast(state, 4, "Failed, output unchanged (see log): UDP output -> %s:%d", host, (int)port);
         }
     }
     return result;
@@ -3432,32 +3436,38 @@ apply_cmd_io_and_import_runtime_a(dsd_opts* opts, dsd_state* state, const struct
     return ui_cmd_apply_handler_table(k_handlers, sizeof k_handlers / sizeof k_handlers[0], opts, state, c);
 }
 
+/* The output device command (the chooser, the menu's Pulse output entry, the API's pulse_out_set): the running output
+   moves to the device, or plays on where it did when the device does not open (issue #1020). The outcome comes before
+   the name, which can outrun the status line. */
+static int
+ui_cmd_handle_pulse_out_set(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
+    if (!state || c->n == 0) {
+        return UI_CMD_APPLY_COMPLETED;
+    }
+    char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
+    if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
+        ui_set_toast(state, 4, "Failed: Pulse output name is longer than %d bytes", DSD_AUDIO_DEVICE_NAME_MAX);
+        return UI_CMD_APPLY_FAILED;
+    }
+    const int rc = svc_set_pulse_output(opts, name);
+    const char* shown = name[0] ? name : "default device";
+    if (rc != 0) {
+        ui_set_toast(state, 4, "Failed, output unchanged (see log): Pulse output -> %s", shown);
+    } else if (opts->audio_out == 0) {
+        ui_set_toast(state, 3, "Applied, output muted: Pulse output -> %s", shown);
+    } else {
+        ui_set_toast(state, 3, "Applied: Pulse output -> %s", shown);
+    }
+    return ui_cmd_apply_status_from_service_rc(rc);
+}
+
 static int
 apply_cmd_io_and_import_pulse_io(dsd_opts* opts, dsd_state* state, const struct dsd_app_command* c) {
     if (!opts || !c) {
         return 0;
     }
     switch (c->id) {
-        case DSD_APP_CMD_PULSE_OUT_SET: {
-            int result = UI_CMD_APPLY_COMPLETED;
-            if (state && c->n > 0) {
-                char name[DSD_AUDIO_DEVICE_NAME_MAX + 1] = {0};
-                if (!ui_cmd_copy_payload_device(c, name, sizeof name)) {
-                    ui_set_toast(state, 4, "Failed: Pulse output name is longer than %d bytes",
-                                 DSD_AUDIO_DEVICE_NAME_MAX);
-                    return UI_CMD_APPLY_FAILED;
-                }
-                int rc = svc_set_pulse_output(opts, name);
-                result = ui_cmd_apply_status_from_service_rc(rc);
-                const char* shown = name[0] ? name : "default device";
-                if (rc == 0) {
-                    ui_set_toast(state, 3, "Applied: Pulse output -> %s", shown);
-                } else {
-                    ui_set_toast(state, 4, "Failed: Pulse output -> %s", shown);
-                }
-            }
-            return result;
-        }
+        case DSD_APP_CMD_PULSE_OUT_SET: return ui_cmd_handle_pulse_out_set(opts, state, c);
         case DSD_APP_CMD_PULSE_IN_SET: {
             if (!state || c->n == 0) {
                 return UI_CMD_APPLY_COMPLETED;
@@ -5387,9 +5397,10 @@ apply_cfg_pulse_in_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUse
     return rc;
 }
 
-/* The Pulse output a config names, reopened when it changed, or when none is open (one that failed to open is tried
-   again). -1 when it did not open (or its name was refused), said on the status line: the config's output is not in
-   force, so the apply fails. */
+/* The Pulse output a config names: the running output moves to it (dsd_audio_switch_output_device(), issue #1020).
+   When it plays there already, only a stream the staged mode writes that is not open opens, beside the ones that play
+   (an idempotent apply reopens nothing). A device or stream that does not open leaves the output as it was, the spec
+   put back: -1, said on the status line, so the apply fails (the config's output is not in force). */
 static int
 apply_cfg_pulse_out_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUserConfig* cfg,
                                 const char* old_audio_out_dev, int old_audio_out_type) {
@@ -5397,31 +5408,14 @@ apply_cfg_pulse_out_hot_restart(dsd_opts* opts, dsd_state* state, const dsdneoUs
         || opts->audio_out_type != 0) {
         return 0;
     }
-    if (strncmp(old_audio_out_dev, opts->audio_out_dev, sizeof opts->audio_out_dev) == 0
-        && strncmp(old_audio_out_dev, "pulse", 5) == 0 && (opts->audio_out_stream || opts->audio_raw_out)) {
-        return 0;
-    }
-
-    /* The device the spec names (everything after `pulse:`, as parse_audio_output_string() reads it), or the default.
-       A name too long for the output is refused before the running output closes: it keeps playing where it did. */
-    const int named = strncmp(opts->audio_out_dev, "pulse", 5) == 0 && opts->audio_out_dev[5] == ':'
-                      && opts->audio_out_dev[6] != '\0';
-    if (named && strlen(opts->audio_out_dev + 6) > DSD_AUDIO_DEVICE_NAME_MAX) {
-        LOG_ERROR("Config: the Pulse output name is longer than %d bytes; the output stays\n",
-                  DSD_AUDIO_DEVICE_NAME_MAX);
+    /* The loader's copy of the name, held to the output's limit when the file was read; "" is the default device. */
+    const char* device = cfg->pulse_output;
+    const int same_device = strcmp(opts->pa_output_idx, device) == 0;
+    if ((same_device ? dsd_audio_open_missing_output(opts, state) : dsd_audio_switch_output_device(opts, device))
+        != 0) {
         DSD_SNPRINTF(opts->audio_out_dev, sizeof opts->audio_out_dev, "%s", old_audio_out_dev);
-        ui_set_toast(state, 5, "Config applied, audio output unchanged: its name is too long (see log)");
-        return -1;
-    }
-    closeAudioOutput(opts);
-    if (named) {
-        (void)parse_audio_output_string(opts, opts->audio_out_dev + 5);
-    } else {
-        opts->pa_output_idx[0] = '\0';
-    }
-    if (openAudioOutput(opts, state) != 0) {
-        LOG_ERROR("Config: failed to open PulseAudio output\n");
-        ui_set_toast(state, 5, "Config applied, no audio output: the Pulse output did not open (see log)");
+        LOG_ERROR("Config: the PulseAudio output did not open; the output is unchanged\n");
+        ui_set_toast(state, 5, "Config applied, audio output unchanged: the Pulse output did not open (see log)");
         return -1;
     }
     return 0;

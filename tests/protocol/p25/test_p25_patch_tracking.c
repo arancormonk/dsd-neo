@@ -237,6 +237,25 @@ test_caps(void) {
                         70000 + DSD_P25_PATCH_RADIO_MAX);
     rc |= expect_eq_int("caps 32nd member current",
                         dsd_p25_patch_is_current_member(&st, 1400, 2000 + DSD_P25_PATCH_GROUP_MAX), 1);
+
+    /* Issue #1041: a special address ($FFFFFC-$FFFFFF) names no radio, so it never takes a member entry: with 15
+       members, a regroup naming $FFFFFD and then a real radio keeps the real radio. */
+    DSD_MEMSET(&st, 0, sizeof st);
+    for (int k = 0; k < DSD_P25_PATCH_RADIO_MAX - 1; k++) {
+        p25_patch_add_wuid(&st, 1400, (uint32_t)(70001 + k));
+    }
+    for (uint32_t special = 0xFFFFFCU; special <= 0xFFFFFFU; special++) {
+        p25_patch_add_wuid(&st, 1400, special);
+    }
+    p25_patch_add_wuid(&st, 1400, 79999U);
+    rc |= expect_eq_int("special address takes no radio entry", st.p25_patch_wuid_count[0], DSD_P25_PATCH_RADIO_MAX);
+    rc |= expect_eq_int("real radio kept after special addresses",
+                        (int)st.p25_patch_wuid[0][DSD_P25_PATCH_RADIO_MAX - 1], 79999);
+    DSD_MEMSET(&st, 0, sizeof st);
+    p25_patch_add_wuid(&st, 1500, 0xFFFFFDU);
+    rc |= expect_eq_int("special address alone records no patch", st.p25_patch_count, 0);
+    p25_patch_add_wuid(&st, 1500, 0xFFFFFBU);
+    rc |= expect_eq_int("highest assignable unit is a member", st.p25_patch_wuid_count[0], 1);
     return rc;
 }
 

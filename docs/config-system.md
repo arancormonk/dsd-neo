@@ -1371,7 +1371,12 @@ When running with the terminal UI (`frontend = "terminal"` or `--frontend termin
 
 The following can be changed without restarting:
 
-- PulseAudio input/output device
+- PulseAudio input/output device: a config whose `[output]` says `backend = "pulse"` moves a running Pulse output to
+  its `pulse_sink` (none: the default device); a sink that does not open leaves the output playing where it was, and
+  the load fails (`Config applied, audio output unchanged: ...`) with autosave off for the session. A `pulse_sink`
+  without `backend = "pulse"` changes nothing live, and a live load does not switch a UDP or null output to Pulse. A
+  device chosen during the session (the terminal chooser, the API's `pulse_out_set`) is what a save writes as
+  `pulse_sink`.
 - RTL-SDR, RTL-TCP, and Soapy tuning parameters (frequency, gain, PPM, etc.)
 - The NFM and AM channel widths (`[analog] nfm_bandwidth_hz`, `am_bandwidth_hz`), applied to a running analog monitor
   of that kind without a reopen (see "When `[analog]` changes apply" above)

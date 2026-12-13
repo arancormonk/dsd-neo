@@ -335,6 +335,16 @@ Tip: If paths or names contain spaces, wrap them in single quotes.
   audio one logged error: decoding, recording (`-w`, `-P`) and trunk following carry on.
 - A local sound device that fails mid-session (a PulseAudio or PipeWire restart, a device error) is reopened behind the
   scenes, with one line in the log when it fails and one when it plays again.
+- Choosing another output device during a session (the terminal's Audio > Switch output > Pulse output device..., the
+  Pulse digital output entry, or the API's `pulse_out_set`) moves the running output to it, muted or not (a muted
+  session stays muted). The new device opens before the old one closes: one that does not open leaves the output
+  playing where it was, and the status line says `Failed, output unchanged (see log)`. The device chosen is the one a
+  save and the exit autosave write as `[output] pulse_sink`. On a held DMR base-station carrier or an EDACS analog
+  call the change waits for it to end, as other audio changes do.
+- A sink name no device has: PulseAudio refuses it, but PipeWire's PulseAudio service plays the stream on the default
+  sink instead, so `-o pulse:NAME`, a config's `pulse_sink` or `pulse_out_set` with a misspelled name plays on the
+  default device without an error. PortAudio builds open the first device whose name contains a name no device has
+  whole.
 - These are the only outputs (issue #1037). The kind is read in any case (`-o NULL` is `-o null`), the sink, host and
   port as written. Anything else is refused at once, before a config loads or decoding starts: an unknown name (`-o
   foo.raw`, `-o pulsefoo`, `null:` with anything after it) or a value starting with `-` other than `-` itself (`-o -fs`)

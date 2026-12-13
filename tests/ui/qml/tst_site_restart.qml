@@ -205,6 +205,25 @@ Item {
             compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
             compare(loader.item.sessionSystem.uid, running)
         }
+        // Issue #1044: an argument the decoder's own check refuses (an option it does not know) is refused before the
+        // running session stops, with the sentence that names the field and no card instruction.
+        function test_switch_refused_by_the_decoder_check_keeps_the_session() {
+            savedSystems.update(1, {extraArgs: "--bogus"})
+            var built = sessionArgs.build(savedSystems.get(1), "saved")
+            compare(built.error, "extra-structure")
+            var running = savedSystems.get(0).uid
+            var chooser = findChild(loader.item, "siteChooserSheet")
+            chooser.openFor(0)
+            compare(decoderHost.sessionState, 2)
+            var refusal = loader.item.savedSwitchRefusal(savedSystems.get(1).uid)
+            compare(refusal, built.shortText)
+            verify(refusal.indexOf("Unrecognized option (argument 1)") > 0, refusal)
+            findChild(chooser, "siteSwitch1").clicked()
+            compare(decoderHost.sessionState, 2, "the session was stopped")
+            compare(loader.item.pendingRestart, null)
+            compare(findChild(chooser, "siteSwitchRefusal1").text, refusal)
+            compare(loader.item.sessionSystem.uid, running)
+        }
         function test_deleted_uid_cannot_start_shifted_row() {
             loader.item.restartSite(savedSystems.get(1).uid)
             savedSystems.remove(1)

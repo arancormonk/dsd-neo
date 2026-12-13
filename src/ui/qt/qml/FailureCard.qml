@@ -8,6 +8,9 @@ UiPanel {
     property bool canRetry: false
     // "Reconnect" when the receiver ended the session (#647).
     property string retryText: qsTr("Retry")
+    // Says where Edit goes (issue #1044): "Edit arguments" when it opens the
+    // app's Extra decoder arguments in Settings.
+    property string editText: qsTr("Edit source")
     Accessible.role: Accessible.AlertMessage
     Accessible.name: !navigationAllowed || !visible ? "" : message
     Accessible.description: !navigationAllowed || !visible ? "" : source
@@ -68,7 +71,7 @@ UiPanel {
             }
             OutlineButton {
                 width: (parent.width - 8) / 2
-                text: qsTr("Edit source")
+                text: card.editText
                 onClicked: card.edit()
             }
             OutlineButton {

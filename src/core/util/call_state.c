@@ -384,6 +384,17 @@ call_state_checked_zero_meets_radio(const dsd_call_snapshot* current, const dsd_
     return (current_zero && observation->ota_source_id != 0U) || (observed_zero && current->ota_source_id != 0U);
 }
 
+// A call that carries no source field by design (issue #1041: a P25 telephone interconnect call) is a talker of its own in
+// this one comparison: against a nonzero source or a checked 0, either way round, it names another call.
+static int
+call_state_source_absent_meets_talker(const dsd_call_snapshot* current, const dsd_call_observation* observation) {
+    const int current_absent = current->source_absent != 0U && current->ota_source_id == 0U;
+    const int observed_absent = observation->source_absent != 0U && observation->ota_source_id == 0U;
+    const int current_talker = current->ota_source_id != 0U || current->source_zero_checked != 0U;
+    const int observed_talker = observation->ota_source_id != 0U || observation->source_zero_checked != 0U;
+    return (current_absent && observed_talker) || (observed_absent && current_talker);
+}
+
 // True when the observation names a different call than the one the slot holds.
 // An absent field on either side is not a change: protocols fill identity in
 // over several bursts, and a partial re-description must not fork the epoch.
@@ -403,7 +414,8 @@ call_state_observation_changes_identity(const dsd_call_snapshot* current, const 
         && current->ota_source_id != observation->ota_source_id) {
         return 1;
     }
-    if (call_state_checked_zero_meets_radio(current, observation)) {
+    if (call_state_checked_zero_meets_radio(current, observation)
+        || call_state_source_absent_meets_talker(current, observation)) {
         return 1;
     }
     // Route text is compared here rather than only where reacquisition consults it: both
@@ -630,6 +642,7 @@ call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_
     if (!call_state_numbers_need_own_header(previous->protocol)) {
         snapshot->ota_source_id = previous->ota_source_id;
         snapshot->source_zero_checked = previous->source_zero_checked;
+        snapshot->source_absent = previous->source_absent;
         snapshot->ota_target_id = previous->ota_target_id;
         snapshot->policy_target_id = previous->policy_target_id;
     }
@@ -654,6 +667,12 @@ call_state_seed_reacquired_snapshot(dsd_call_snapshot* snapshot, const dsd_call_
     snapshot->enc_received = previous->enc_received;
     snapshot->received_algid = previous->received_algid;
     snapshot->received_kid = previous->received_kid;
+    snapshot->kid_evidence = previous->kid_evidence;
+    snapshot->evidence_alg = previous->evidence_alg;
+    snapshot->evidence_kid = previous->evidence_kid;
+    snapshot->vendor_key = previous->vendor_key;
+    snapshot->vendor_key_epoch = previous->vendor_key_epoch;
+    snapshot->crypto_reevaluate = previous->crypto_reevaluate;
     snapshot->service_options = previous->service_options;
     snapshot->has_service_metadata = previous->has_service_metadata;
     snapshot->identity_unread = previous->identity_unread;
@@ -728,6 +747,23 @@ call_state_retain_rx_id(dsd_call_snapshot* snapshot, const dsd_received_identity
     }
 }
 
+/* The marks a source of 0 can carry: a checked literal 0 (issue #1036) and no source field by design (issue #1041). */
+static void
+call_state_apply_source_marks(dsd_call_snapshot* snapshot, const dsd_call_observation* observation) {
+    if (observation->ota_source_id != 0U || snapshot->ota_source_id != 0U) {
+        return;
+    }
+    // Only on a call with no source: one with a nonzero source would have begun a new epoch for it
+    // (call_state_checked_zero_meets_radio()).
+    if (observation->source_zero_checked != 0U) {
+        snapshot->source_zero_checked = 1U;
+    }
+    // Likewise only on a call with no checked 0 (call_state_source_absent_meets_talker()).
+    if (observation->source_absent != 0U && snapshot->source_zero_checked == 0U) {
+        snapshot->source_absent = 1U;
+    }
+}
+
 static void
 call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observation* observation) {
     if (observation->protocol != DSD_SYNC_NONE) {
@@ -764,11 +800,7 @@ call_state_apply_observation(dsd_call_snapshot* snapshot, const dsd_call_observa
     if (observation->identity_unread != 0U) {
         snapshot->identity_unread = 1U;
     }
-    // Only on a call with no source: one with a nonzero source would have begun a new epoch for it
-    // (call_state_checked_zero_meets_radio()).
-    if (observation->source_zero_checked != 0U && observation->ota_source_id == 0U && snapshot->ota_source_id == 0U) {
-        snapshot->source_zero_checked = 1U;
-    }
+    call_state_apply_source_marks(snapshot, observation);
 }
 
 /* Voice-error windows belong to a call, including late-entry epochs opened by
@@ -948,23 +980,88 @@ call_state_crypto_withdraws(const dsd_call_snapshot* snapshot, const dsd_call_cr
 }
 
 // Whether @p update's algid, kid and mi are this epoch's to publish: not live values a replaced call left behind, and
-// not the cleared live values of a reacquired epoch that still holds the crypto it was restored with.
+// not the cleared live values of a reacquired epoch that still holds the crypto it was restored with. Checked signalling
+// that contradicts what was received replaces restored values: its cleared ones are what the call now says.
 static int
 call_state_crypto_update_owns_values(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
     if (update->carried) {
         return 0;
     }
+    if (update->contradicted != 0U) {
+        return 1;
+    }
     return !(snapshot->crypto_restored && update->received == 0U && update->algid == 0U && update->kid == 0U);
 }
 
+/* The key ID evidence @p update leaves the snapshot holding (issue #995), into @p kind / @p alg / @p kid. A carried
+   update names none; one naming none keeps the snapshot's unless it contradicts a received key ID. */
+static void
+call_state_kid_evidence_after(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update, uint8_t* kind,
+                              uint8_t* alg, uint16_t* kid) {
+    *kind = snapshot->kid_evidence;
+    *alg = snapshot->evidence_alg;
+    *kid = snapshot->evidence_kid;
+    if (update->carried) {
+        return;
+    }
+    if (update->kid_evidence == (uint8_t)DSD_CALL_KID_EVIDENCE_WITHDRAWN) {
+        *kind = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+        *alg = 0U;
+        *kid = 0U;
+        return;
+    }
+    if (update->kid_evidence != (uint8_t)DSD_CALL_KID_EVIDENCE_NONE) {
+        *kind = update->kid_evidence;
+        *alg = update->evidence_alg;
+        *kid = update->evidence_kid;
+        return;
+    }
+    if ((update->received & DSD_CALL_CRYPTO_RX_KID) != 0U) {
+        *kind = (uint8_t)DSD_CALL_KID_EVIDENCE_RECEIVED;
+        *alg = update->algid;
+        *kid = update->kid;
+        return;
+    }
+    if ((update->contradicted & DSD_CALL_CRYPTO_RX_KID) != 0U) {
+        *kind = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+        *alg = 0U;
+        *kid = 0U;
+    }
+}
+
 static int
-call_state_crypto_differs(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
+call_state_kid_evidence_differs(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
+    uint8_t kind = 0U;
+    uint8_t alg = 0U;
+    uint16_t kid = 0U;
+    call_state_kid_evidence_after(snapshot, update, &kind, &alg, &kid);
+    return kind != snapshot->kid_evidence || alg != snapshot->evidence_alg || kid != snapshot->evidence_kid;
+}
+
+/* The key generation a vendor key verdict is recorded under: the current one while @p vendor_key names a vendor key. */
+static uint64_t
+call_state_vendor_key_epoch(const dsd_state* state, uint8_t vendor_key) {
+    return vendor_key != (uint8_t)DSD_CALL_VENDOR_KEY_NONE ? state->enc_lockout_key_epoch : 0U;
+}
+
+/* Whether @p update changes what the call is observed to carry (classification, values, audio, received fields): what
+   moves its activity time (updated_m), which scan holds read. */
+static int
+call_state_crypto_observation_differs(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
     const int owns = call_state_crypto_update_owns_values(snapshot, update);
     return snapshot->crypto != update->classification
            || (owns && (snapshot->algid != update->algid || snapshot->kid != update->kid || snapshot->mi != update->mi))
            || snapshot->audio_permitted != (update->audio_permitted ? 1U : 0U)
            || call_state_crypto_receives_new(snapshot, update) || call_state_crypto_withdraws(snapshot, update) != 0U
            || call_state_enc_received_after(snapshot, update) != snapshot->enc_received;
+}
+
+/* Whether @p update changes only what displays read (key ID evidence, vendor key verdict, the reevaluation mark): the
+   record and its revision change, the call's activity time does not (issue #995). */
+static int
+call_state_crypto_display_differs(const dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update) {
+    return call_state_kid_evidence_differs(snapshot, update) || snapshot->vendor_key != update->vendor_key
+           || snapshot->crypto_reevaluate != 0U;
 }
 
 // Received values are sticky for the epoch: only an update that received a field replaces it, so a forced, inferred
@@ -990,6 +1087,31 @@ call_state_apply_received_crypto(dsd_call_snapshot* snapshot, const dsd_call_cry
     }
 }
 
+/* Write @p update into @p snapshot: classification, the values it owns, audio, the checked encryption indication, key ID
+   evidence, the vendor key verdict (recorded under @p vendor_key_epoch) and, unless carried, the received fields. */
+static void
+call_state_apply_crypto_update(dsd_call_snapshot* snapshot, const dsd_call_crypto_update* update,
+                               uint64_t vendor_key_epoch) {
+    snapshot->crypto = update->classification;
+    if (call_state_crypto_update_owns_values(snapshot, update)) {
+        snapshot->algid = update->algid;
+        snapshot->kid = update->kid;
+        snapshot->mi = update->mi;
+        snapshot->crypto_restored = 0U;
+    }
+    snapshot->audio_permitted = update->audio_permitted ? 1U : 0U;
+    // The new call's own checked indication, whatever values it carries.
+    snapshot->enc_received = call_state_enc_received_after(snapshot, update);
+    call_state_kid_evidence_after(snapshot, update, &snapshot->kid_evidence, &snapshot->evidence_alg,
+                                  &snapshot->evidence_kid);
+    snapshot->vendor_key = update->vendor_key;
+    snapshot->vendor_key_epoch = vendor_key_epoch;
+    snapshot->crypto_reevaluate = 0U; // the classification is this update's
+    if (!update->carried) {
+        call_state_apply_received_crypto(snapshot, update);
+    }
+}
+
 static int
 call_state_update_crypto(dsd_state* state, uint8_t slot, int protocol, const dsd_call_crypto_update* update,
                          int include_ended) {
@@ -1009,28 +1131,20 @@ call_state_update_crypto(dsd_state* state, uint8_t slot, int protocol, const dsd
     // Provenance bits accumulate: an update that adds none (a clean repeat, or RAS on a call already marked RAS)
     // changes nothing, but a failure arriving on a RAS-only call still has to land.
     const uint8_t crc_invalid = state->event_crc_invalid[slot];
-    if (!call_state_crypto_differs(snapshot, update) && (uint8_t)(crc_invalid & ~snapshot->crc_invalid) == 0U) {
+    const uint64_t vendor_key_epoch = call_state_vendor_key_epoch(state, update->vendor_key);
+    const int observed = call_state_crypto_observation_differs(snapshot, update)
+                         || (uint8_t)(crc_invalid & ~snapshot->crc_invalid) != 0U;
+    if (!observed && !call_state_crypto_display_differs(snapshot, update)
+        && snapshot->vendor_key_epoch == vendor_key_epoch) {
         // A retained ended call is re-described by every carrier repeat.
         // Bumping the revision for an identical snapshot makes consumers that
         // poll on revision churn once per repeat for no observable change.
         dsd_call_state_ext_unlock(ext);
         return 1;
     }
-    snapshot->crypto = update->classification;
-    if (call_state_crypto_update_owns_values(snapshot, update)) {
-        snapshot->algid = update->algid;
-        snapshot->kid = update->kid;
-        snapshot->mi = update->mi;
-        snapshot->crypto_restored = 0U;
-    }
-    snapshot->audio_permitted = update->audio_permitted ? 1U : 0U;
-    // The new call's own checked indication, whatever values it carries.
-    snapshot->enc_received = call_state_enc_received_after(snapshot, update);
-    if (!update->carried) {
-        call_state_apply_received_crypto(snapshot, update);
-    }
+    call_state_apply_crypto_update(snapshot, update, vendor_key_epoch);
     snapshot->crc_invalid |= crc_invalid;
-    if (snapshot->phase == DSD_CALL_PHASE_ACTIVE) {
+    if (observed && snapshot->phase == DSD_CALL_PHASE_ACTIVE) {
         snapshot->updated_m = call_state_observed_m(update->observed_m);
     }
     // An ended call keeps the updated_m it had when it ended: moving it past
@@ -1049,13 +1163,18 @@ key_selection_equal(const dsd_call_key_selection* a, const dsd_call_key_selectio
            && a->fallback == b->fallback && a->algorithm == b->algorithm && strcmp(a->profile_ref, b->profile_ref) == 0;
 }
 
+static int
+key_selection_values_valid(dsd_call_key_source source, int available, int fallback) {
+    return (unsigned int)source <= DSD_CALL_KEY_DEFAULT && available >= -1 && available <= 1 && fallback >= 0
+           && fallback <= DSD_CALL_KEY_FALLBACK_UNKNOWN_ALGORITHM;
+}
+
 int
 dsd_call_state_note_key_selection(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
                                   dsd_call_key_source source, int signaled_id, int effective_id, int available,
                                   int fallback) {
     if (!state || slot >= DSD_CALL_STATE_SLOT_COUNT || protocol == DSD_SYNC_NONE || !epoch
-        || (unsigned int)source > DSD_CALL_KEY_DEFAULT || available < -1 || available > 1 || fallback < 0
-        || fallback > DSD_CALL_KEY_FALLBACK_UNKNOWN_ALGORITHM) {
+        || !key_selection_values_valid(source, available, fallback)) {
         return -1;
     }
     dsd_call_state_ext* ext = dsd_call_state_ext_get(state, 0);
@@ -1081,8 +1200,9 @@ dsd_call_state_note_key_selection(dsd_state* state, uint8_t slot, int protocol, 
         return 0;
     }
     selection.algorithm = call->algid;
-    if (!key_selection_equal(&call->key_selection, &selection)) {
+    if (!key_selection_equal(&call->key_selection, &selection) || call->crypto_reevaluate != 0U) {
         call->key_selection = selection;
+        call->crypto_reevaluate = 0U;
         call->revision = call_state_next_nonzero(call->revision);
         ext->calls.revision = call_state_next_nonzero(ext->calls.revision);
     }
@@ -1091,9 +1211,17 @@ dsd_call_state_note_key_selection(dsd_state* state, uint8_t slot, int protocol, 
 }
 
 /* Forget the crypto values a replaced transmission could have published into @p snapshot: ALG ID, key id, MI, received
-   fields, the restored mark and the received encryption indication. */
+   fields, the restored mark, the received encryption indication, the key ID evidence, the vendor key verdict and the
+   key selection (issue #995): none of them is the new call's. */
 static void
 call_state_clear_crypto_values(dsd_call_snapshot* snapshot) {
+    snapshot->kid_evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_NONE;
+    snapshot->evidence_alg = 0U;
+    snapshot->evidence_kid = 0U;
+    snapshot->vendor_key = (uint8_t)DSD_CALL_VENDOR_KEY_NONE;
+    snapshot->vendor_key_epoch = 0U;
+    snapshot->crypto_reevaluate = 0U;
+    DSD_MEMSET(&snapshot->key_selection, 0, sizeof(snapshot->key_selection));
     snapshot->algid = 0U;
     snapshot->kid = 0U;
     snapshot->mi = 0U;
@@ -1109,7 +1237,10 @@ static int
 call_state_crypto_values_empty(const dsd_call_snapshot* snapshot) {
     return snapshot->algid == 0U && snapshot->kid == 0U && snapshot->mi == 0U && snapshot->crypto_received == 0U
            && snapshot->received_algid == 0U && snapshot->received_kid == 0U && snapshot->crypto_restored == 0U
-           && snapshot->enc_received == 0U;
+           && snapshot->enc_received == 0U && snapshot->kid_evidence == (uint8_t)DSD_CALL_KID_EVIDENCE_NONE
+           && snapshot->evidence_alg == 0U && snapshot->evidence_kid == 0U
+           && snapshot->vendor_key == (uint8_t)DSD_CALL_VENDOR_KEY_NONE && snapshot->vendor_key_epoch == 0U
+           && snapshot->key_selection.valid == 0U && snapshot->crypto_reevaluate == 0U;
 }
 
 int
@@ -1173,6 +1304,61 @@ dsd_call_state_forget_call_description(dsd_state* state, uint8_t slot, int proto
     call_state_clear_crypto_values(snapshot);
     snapshot->revision = call_state_next_nonzero(snapshot->revision);
     ext->calls.revision = call_state_next_nonzero(ext->calls.revision);
+    dsd_call_state_ext_unlock(ext);
+    return 1;
+}
+
+/* Record @p kind / @p alg / @p kid as @p snapshot's key ID evidence (dsd_call_state_note_kid_evidence()): WITHDRAWN
+   clears it; a message naming a cipher retires a vendor key verdict. Returns whether the snapshot changed. */
+static int
+call_state_note_kid_evidence(dsd_call_snapshot* snapshot, dsd_call_kid_evidence kind, uint8_t alg, uint16_t kid) {
+    const int withdrawn = kind == DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    const uint8_t next_kind = withdrawn ? (uint8_t)DSD_CALL_KID_EVIDENCE_NONE : (uint8_t)kind;
+    const uint8_t next_alg = withdrawn ? 0U : alg;
+    const uint16_t next_kid = withdrawn ? 0U : kid;
+    const int retire_vendor = !withdrawn && snapshot->vendor_key != (uint8_t)DSD_CALL_VENDOR_KEY_NONE;
+    if (snapshot->kid_evidence == next_kind && snapshot->evidence_alg == next_alg && snapshot->evidence_kid == next_kid
+        && !retire_vendor) {
+        return 0;
+    }
+    snapshot->kid_evidence = next_kind;
+    snapshot->evidence_alg = next_alg;
+    snapshot->evidence_kid = next_kid;
+    if (retire_vendor) {
+        snapshot->vendor_key = (uint8_t)DSD_CALL_VENDOR_KEY_NONE;
+        snapshot->vendor_key_epoch = 0U;
+        snapshot->crypto_reevaluate = 1U;
+    }
+    return 1;
+}
+
+static int
+call_state_kid_evidence_kind_valid(dsd_call_kid_evidence kind) {
+    return kind != DSD_CALL_KID_EVIDENCE_NONE && (unsigned int)kind <= (unsigned int)DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+}
+
+int
+dsd_call_state_note_kid_evidence(dsd_state* state, uint8_t slot, int protocol, uint64_t epoch,
+                                 dsd_call_kid_evidence kind, uint8_t alg, uint16_t kid) {
+    if (!state || slot >= DSD_CALL_STATE_SLOT_COUNT || protocol == DSD_SYNC_NONE || epoch == 0U
+        || !call_state_kid_evidence_kind_valid(kind)) {
+        return -1;
+    }
+    dsd_call_state_ext* ext = dsd_call_state_ext_get(state, 0);
+    if (!ext) {
+        return 0;
+    }
+    dsd_call_state_ext_lock(ext);
+    dsd_call_snapshot* snapshot = &ext->calls.slots[slot];
+    if (snapshot->epoch != epoch || snapshot->phase != DSD_CALL_PHASE_ACTIVE
+        || !dsd_call_state_update_is_protocols(snapshot, protocol)) {
+        dsd_call_state_ext_unlock(ext);
+        return 0;
+    }
+    if (call_state_note_kid_evidence(snapshot, kind, alg, kid)) {
+        // Not an observation of the call: the slot's revision stays (see the declaration), the store's moves.
+        ext->calls.revision = call_state_next_nonzero(ext->calls.revision);
+    }
     dsd_call_state_ext_unlock(ext);
     return 1;
 }

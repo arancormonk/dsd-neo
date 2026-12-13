@@ -58,6 +58,7 @@
 #include <qtenvironmentvariables.h>
 #include <stdint.h>
 #include <utility>
+#include <vector>
 #include "../../src/app_control/commands_internal.h"
 #include "../test_support/qt_test_paths.h"
 #include "app_prefs.h"
@@ -68,6 +69,7 @@
 #include "scan_list_starter.h"
 #include "scan_lists_model.h"
 #include "session_args.h"
+#include "start_argv.h"
 
 #ifdef DSD_NEO_TEST_SUBMIT_WRAP
 /* The queue refuses a submission only for a session that closed between two of the bridge's; this stands in for that
@@ -200,6 +202,98 @@ structural_status(const QString& line) {
     argv.append(nullptr);
     dsd_cli_argv_check chk;
     return dsd_cli_check_argv(static_cast<int>(storage.size()), argv.data(), &chk);
+}
+
+/* Issue #1044: the app's own check of a built argv agrees with the two checks the decoder runs on it: the Android
+   service's, on the UTF-16 arguments it is handed (dsd_android::check_start_argv_utf16(): U+0000 cannot be read), and
+   the bootstrap's (dsd_runtime_check_start_argv()) on the UTF-8 argv. The candidate is the argv the build would hand
+   the host, taken with the build's own check off; a checked build refuses exactly the candidates they refuse. */
+void
+test_qt_check_matches_the_decoders(void) {
+    const QString nul = QStringLiteral("--frame-log a") + QChar(0) + QStringLiteral("b");
+    const QString lone = QStringLiteral("-F ") + QChar(0xD800);
+    const QStringList appExtras{QString(),
+                                QStringLiteral("--bogus"),
+                                QStringLiteral("-F stray"),
+                                QStringLiteral("--frame-log --print-config"),
+                                QStringLiteral("--frame-log=x"),
+                                QStringLiteral("-J --print-config -F"),
+                                QStringLiteral("-r a.mbe b.mbe"),
+                                QStringLiteral("--rdio-api-key --print-config"),
+                                QStringLiteral("-J -fs"),
+                                nul,
+                                lone};
+    for (const QString& app : appExtras) {
+        QVariantMap sys{
+            {QStringLiteral("sourceType"), QStringLiteral("usb")},
+            {QStringLiteral("freqMhz"), QStringLiteral("851.375")},
+            {QStringLiteral("radioSettings"), QVariantMap{{QStringLiteral("squelch"), QStringLiteral("-60")}}}};
+        dsd_qt::SessionArgPrefs prefs;
+        prefs.extraArgs = app;
+        prefs.checkStructure = false;
+        dsd_qt::SessionArgsError error = dsd_qt::SessionArgsError::None;
+        const QStringList candidate = dsd_qt::session_args_build(sys, prefs, &error);
+        if (candidate.isEmpty()) {
+            expect("every case builds a candidate", false);
+            continue;
+        }
+        std::vector<dsd_android::Utf16Arg> items;
+        for (const QString& arg : candidate) {
+            items.push_back({reinterpret_cast<const uint16_t*>(arg.utf16()), static_cast<size_t>(arg.size()), true});
+        }
+        char msg[256];
+        const bool service = dsd_android::check_start_argv_utf16(items.data(), items.size(), msg, sizeof msg) == 0;
+        const bool qt = dsd_qt::session_args_argv_sound(candidate);
+        prefs.checkStructure = true;
+        (void)dsd_qt::session_args_build(sys, prefs, &error);
+        const bool built = error == dsd_qt::SessionArgsError::None;
+        if (qt != service || built != service) {
+            DSD_FPRINTF(stderr, "  app extras \"%s\": qt %d, build %d, service %d\n", qPrintable(app), qt, built,
+                        service);
+        }
+        expect("the app's check is the service's", qt == service && built == service);
+        if (!candidate.join(QString()).contains(QChar(0))) {
+            QList<QByteArray> storage{QByteArray("dsd-neo")};
+            for (const QString& arg : candidate) {
+                storage.append(arg.toUtf8());
+            }
+            QList<char*> argv;
+            for (QByteArray& arg : storage) {
+                argv.append(arg.data());
+            }
+            const bool bootstrap =
+                dsd_runtime_check_start_argv(static_cast<int>(argv.size()), argv.data(), msg, sizeof msg) == 0;
+            expect("and the bootstrap's", qt == bootstrap);
+        }
+    }
+}
+
+/* Issue #1044: an unpaired surrogate inside a sound value. The service converts it (U+FFFD) and takes the argv; so
+   does the app's check of the same raw candidate; and the argv the build hands the host carries the U+FFFD. */
+void
+test_lone_surrogate_in_a_value(void) {
+    const QString raw = QStringLiteral("a") + QChar(0xD800) + QStringLiteral("b");
+    const QStringList candidate{QStringLiteral("--frontend"), QStringLiteral("none"), QStringLiteral("--frame-log"),
+                                raw};
+    std::vector<dsd_android::Utf16Arg> items;
+    for (const QString& arg : candidate) {
+        items.push_back({reinterpret_cast<const uint16_t*>(arg.utf16()), static_cast<size_t>(arg.size()), true});
+    }
+    char msg[256];
+    expect("the service takes a raw lone surrogate in a value",
+           dsd_android::check_start_argv_utf16(items.data(), items.size(), msg, sizeof msg) == 0);
+    expect("and so does the app's check", dsd_qt::session_args_argv_sound(candidate));
+    dsd_qt::SessionArgPrefs prefs;
+    prefs.extraArgs = QStringLiteral("--frame-log ") + raw;
+    dsd_qt::SessionArgsError error = dsd_qt::SessionArgsError::None;
+    const QStringList args =
+        dsd_qt::session_args_build(QVariantMap{{QStringLiteral("sourceType"), QStringLiteral("usb")},
+                                               {QStringLiteral("freqMhz"), QStringLiteral("851.375")}},
+                                   prefs, &error);
+    expect("the built argv carries U+FFFD in its place",
+           error == dsd_qt::SessionArgsError::None
+               && args.value(args.indexOf(QStringLiteral("--frame-log")) + 1)
+                      == QStringLiteral("a") + QChar(QChar::ReplacementCharacter) + QStringLiteral("b"));
 }
 
 /* What the parser made of a session's call recording. */
@@ -1712,6 +1806,8 @@ main(int argc, char** argv) {
         test_status_waits_for_the_run(prefs, sessions);
         test_extras_judged_as_the_parser_reads_them();
         test_refused_option_after_each_value_option();
+        test_qt_check_matches_the_decoders();
+        test_lone_surrogate_in_a_value();
     }
     expect("back in the working folder", QDir::setCurrent(was));
     QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)).removeRecursively();

@@ -338,6 +338,8 @@ dsd_app_slot_call_view(const dsd_state* state, uint8_t slot, double now_m, dsd_a
     if (out->enc) {
         out->algid = call.algid;
         out->kid = call.kid;
+        out->alg_known = (uint8_t)(dsd_call_snapshot_algorithm(&call, NULL) != 0);
+        out->kid_known = (uint8_t)(dsd_call_snapshot_key_id(&call, &out->shown_kid) != 0);
     }
 
     out->started_m = call.started_m;

@@ -272,6 +272,20 @@ SiteRoaming::setClock(std::function<qint64()> clock) {
     m_clock = std::move(clock);
 }
 
+void
+SiteRoaming::setStartCheck(std::function<QString(const QVariantMap&)> check) {
+    m_startCheck = std::move(check);
+}
+
+bool
+SiteRoaming::destinationStartRefused() const {
+    if (!m_startCheck || m_systems == nullptr) {
+        return false;
+    }
+    const int row = m_systems->rowForUid(m_tx.toUid);
+    return row < 0 || !m_startCheck(m_systems->get(row)).isEmpty();
+}
+
 qint64
 SiteRoaming::now() const {
     return m_clock();
@@ -444,6 +458,14 @@ SiteRoaming::attemptStop(qint64 nowMs) {
         cancelTransaction(failure);
         revoke(nowMs);
         m_again = true; // judged again with the candidate gone
+        return;
+    }
+    // Issue #1044 (B5): a destination its start would refuse is refused before the session it leaves stops. The
+    // readings go, as for a site that does not stop when asked: the same fix cannot make the switch again, and a new one
+    // needs fresh readings, checked again before any stop.
+    if (destinationStartRefused()) {
+        endTransaction(QStringLiteral("destinationRefused"), false, true);
+        revoke(nowMs);
         return;
     }
     m_tx.stage = Stage::Stopping;

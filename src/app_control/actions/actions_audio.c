@@ -25,8 +25,9 @@ ui_handle_toggle_mute(dsd_opts* opts, dsd_state* state, const struct dsd_app_com
     const char* msg = (opts->audio_out == 0) ? "Output: Muted" : "Output: On";
     if (opts->audio_out == 1) {
         if (opts->audio_out_type == 0) {
-            closeAudioOutput(opts);
-            if (openAudioOutput(opts, state) != 0) {
+            /* Every stream that was open comes back, not only the current mode's: a digital stream an analog scan row
+               left open is still the configured mode's sink when the scan ends. */
+            if (dsd_audio_reopen_output(opts, state) != 0) {
                 opts->audio_out = 0;
                 msg = "Output: open failed";
             }

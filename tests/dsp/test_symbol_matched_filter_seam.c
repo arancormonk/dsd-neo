@@ -609,6 +609,93 @@ test_raw_history_maps_the_grid_across_a_switch(const char* wav_path) {
     grid_close(&g);
 }
 
+/* Issue #1034: a YSF word's raw-history measurement was taken on the content position, which a filter switch keeps
+   when the seam takes or hands back every sample it owes (the YSF filter switching on behind the word, or off again):
+   the mark stays for the frame's hunt arm, and nothing the anchor recorded through the old filter does. A hand-back
+   the history cannot cover, or a new span, moves the grid in the content and drops the mark; so does a span change
+   under the same filter (a fractional rate), which keeps the recording. */
+static void
+test_filter_switch_keeps_only_a_raw_mark(const char* wav_path) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    grid g;
+    for (int k = 0; k < 5; k++) {
+        grid_open(&g, opts, state, wav_path);
+        if (k != 0) {
+            assert(run_phase(&g, DSD_SYNC_DMR_BS_VOICE_POS, DSD_SPS_FILTER_DMR, "raw mark") == 0);
+        } else {
+            assert(run_phase(&g, DSD_SYNC_NONE, DSD_SPS_FILTER_NONE, "raw mark") == 0);
+        }
+        dsd_symbol_arm_sync_anchor(state);
+        dsd_symbol_anchor_test_mark_raw(state);
+        dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+        assert(anchor != NULL && dsd_symbol_anchor_recording(anchor));
+        if (k == 0) {
+            /* Switch-on: the delay owed is consumed. */
+            assert(run_symbols(&g, DSD_SYNC_DMR_BS_VOICE_POS, DSD_SPS_FILTER_DMR, 1, "raw mark") == 0);
+        } else if (k == 1) {
+            /* Switch-off: the samples in flight are handed back from the history, which holds them. */
+            assert(run_symbols(&g, DSD_SYNC_NONE, DSD_SPS_FILTER_NONE, 1, "raw mark") == 0);
+        } else if (k == 2) {
+            /* Switch-off with less history than the hand-back: content is skipped. */
+            state->matched_filter.raw_count = 3;
+            state->lastsynctype = DSD_SYNC_NONE;
+            (void)getSymbol(opts, state, 1);
+        } else if (k == 3) {
+            /* Another filter at another span. */
+            state->samplesPerSymbol = SPS + 1;
+            state->lastsynctype = DSD_SYNC_P25P1_POS;
+            (void)getSymbol(opts, state, 1);
+        } else {
+            /* The same filter at another span and back, as a fractional rate alternates: the recording stays. */
+            state->samplesPerSymbol = SPS + 1;
+            (void)getSymbol(opts, state, 1);
+            state->samplesPerSymbol = SPS;
+            (void)getSymbol(opts, state, 1);
+        }
+        assert(exitflag == 0);
+        assert(dsd_symbol_anchor_recording(anchor) == (k == 4)); /* recorded through the old filter: gone */
+        assert(dsd_symbol_anchor_test_raw_mark(state) == (k < 2));
+        dsd_state_ext_free_all(state);
+        grid_close(&g);
+    }
+    free(state);
+    free(opts);
+}
+
+/* A PCM input reconnect or switch (dsd_opts::pcm_input_generation) between a queued anchor move and the samples it
+   would move: the move was measured on the old input, so it is given back and the samples are read where they would
+   have been without it, and the anchor (its raw-history mark included) starts over (issue #1034). The control: the
+   same move with no input change takes the grid a sample on. */
+static void
+test_pcm_input_change_drops_the_anchor(const char* wav_path) {
+    dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(*opts));
+    dsd_state* state = (dsd_state*)calloc(1, sizeof(*state));
+    assert(opts != NULL && state != NULL);
+    grid g;
+    for (int changed = 0; changed <= 1; changed++) {
+        grid_open(&g, opts, state, wav_path);
+        assert(run_phase(&g, DSD_SYNC_DMR_BS_VOICE_POS, DSD_SPS_FILTER_DMR, "pcm change") == 0);
+        dsd_symbol_arm_sync_anchor(state);
+        dsd_symbol_anchor_test_mark_raw(state);
+        dsd_symbol_anchor_test_queue_slip(state, 1);
+        if (changed) {
+            opts->pcm_input_generation++;
+        }
+        const int off = run_symbols(&g, DSD_SYNC_DMR_BS_VOICE_POS, DSD_SPS_FILTER_DMR, 4, "pcm change");
+        assert(changed ? off == 0 : off > 0);
+        dsd_symbol_anchor* anchor = DSD_STATE_EXT_GET_AS(dsd_symbol_anchor, state, DSD_STATE_EXT_DSP_SYMBOL_ANCHOR);
+        assert(anchor != NULL);
+        assert(dsd_symbol_anchor_recording(anchor) == !changed);
+        assert(dsd_symbol_anchor_test_raw_mark(state) == !changed);
+        dsd_state_ext_free_all(state);
+        grid_close(&g);
+    }
+    free(state);
+    free(opts);
+}
+
 typedef struct {
     const char* name;
     void (*run)(const char* wav_path);
@@ -627,6 +714,8 @@ static const seam_case kCases[] = {
     {"m17-move", test_m17_switch_on_takes_the_measured_move},
     {"hunt-hold", test_hunt_recording_holds_a_placed_grid},
     {"raw-history", test_raw_history_maps_the_grid_across_a_switch},
+    {"raw-mark", test_filter_switch_keeps_only_a_raw_mark},
+    {"pcm-change", test_pcm_input_change_drops_the_anchor},
 };
 
 /* An optional argument names one case to run alone, for watching it fail. */

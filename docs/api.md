@@ -629,7 +629,7 @@ avoids and call skips, as an import does.
 | `input_wav_set` | `{value:path, <=2047 bytes}` |
 | `input_sym_stream_set` | `{value:path, <=2047 bytes}` |
 | `input_set_pulse` | – |
-| `udp_out_cfg` | `{host,port}` |
+| `udp_out_cfg` | `{host,port <=65533}` |
 | `tcp_connect_audio_cfg` | `{host,port}` |
 | `rigctl_connect_cfg` | `{host,port}` |
 | `udp_input_cfg` | `{bind,port}` |
@@ -667,7 +667,7 @@ avoids and call skips, as an import does.
 | `tone_filter_set` | `{mode:0\|1\|2,list,keep_list}` |
 | `receive_set` | `{kind:0..4,enabled:0\|1,allow,block,names}` |
 | `scan_row_edit` | `{scanner,session,row,mode,target_id,field,action,squelch_db,squelch_mode,squelch_margin_db,width_hz,tone_mode,tone_list,gain_db,receive:{kind,enabled,allow,block,names}}` |
-| `pulse_out_set` | `{value:name, <=511 bytes}` |
+| `pulse_out_set` | `{value:name, <=511 bytes, ""=default}` |
 | `pulse_in_set` | `{value:name, <=511 bytes}` |
 | `input_vol_set` | `{value:mult 1..16}` |
 | `lrrp_set_home` | – |
@@ -741,6 +741,17 @@ avoids and call skips, as an import does.
   refused (`Unsupported: ...`) when that switch would open another radio, such
   as a remembered rtl_tcp server. An `rtltcp` input has no local dongle to select:
   the decoder refuses it (`Unsupported: ...`) and does not reconnect the server.
+* **`pulse_out_set`**: moves the running output to the sound device named
+  (`""` is the default device), muted or not. The new device opens before the
+  old one closes: one that does not open leaves the output playing where it
+  was, and the status message says `Failed, output unchanged (see log): ...`.
+  The device is the one a config save writes. Under PipeWire a name no device
+  has plays on the default device without an error (PulseAudio refuses it).
+* **`udp_out_cfg`**: sends the audio to `host:port` and the analog and source
+  audio to port + 2, and closes the sound device. A host that does not resolve
+  or a port above 65533 keeps the output as it was (`Failed, output unchanged
+  ...`). While M17 UDP/IP frames are decoded (`-fU`) it is refused: those
+  frames arrive on the UDP output's socket.
 * **`airspy_set`**: `key` is the full canonical config key, such as
   `airspy_lna_gain` (see [docs/config-system.md](config-system.md)), and `value`
   its text.

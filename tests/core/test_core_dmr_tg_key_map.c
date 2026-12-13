@@ -64,6 +64,14 @@ map_one(dsd_state* state, uint32_t tg, uint8_t kid) {
 // no call state at all, mirroring processMbeFrameInternal() passing a NULL snapshot.
 static uint8_t
 activate_via_map(dsd_state* state, int slot) {
+    // The call's checked LC published the slot's working ALG ID and key id before its voice (dmr_flco_publish_crypto()):
+    // the key choice is recorded only for the algorithm the call carries (issue #995).
+    const dsd_call_crypto_update published = {
+        .classification = DSD_CALL_CRYPTO_ENCRYPTED,
+        .algid = (uint8_t)((slot == 0) ? state->payload_algid : state->payload_algidR),
+        .kid = (uint16_t)((slot == 0) ? state->payload_keyid : state->payload_keyidR),
+    };
+    (void)dsd_call_state_update_crypto(state, (uint8_t)slot, DSD_SYNC_DMR_BS_VOICE_POS, &published);
     dsd_call_snapshot call;
     if (dsd_call_state_get(state, (uint8_t)slot, &call) <= 0) {
         return 0xFFU;
@@ -829,6 +837,34 @@ test_none_need_alg_produces_no_notice(void) {
     return rc;
 }
 
+// Issue #995: a resolution for a working ALG ID the call does not carry (a packet's identifiers between voice
+// superframes, a replaced call's values the new call publishes as carried) records no key choice for the call: it would
+// pair one cipher's availability with the other's identifier.
+static int
+test_choice_for_another_algorithm_not_recorded(void) {
+    static dsd_state state;
+    dsd_call_snapshot call;
+    int rc = 0;
+
+    DSD_MEMSET(&state, 0, sizeof(state));
+    state.keyloader = 1;
+    observe_group_call(&state, 0U, 123U);
+    const dsd_call_crypto_update rc4 = {.classification = DSD_CALL_CRYPTO_ENCRYPTED, .algid = 0x21U, .kid = 0x07U};
+    rc |= expect_eq("other-alg-publish", dsd_call_state_update_crypto(&state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &rc4), 1);
+    state.payload_algid = 0x25;
+    state.payload_keyid = 0x07;
+    rc |= expect_eq("other-alg-get", dsd_call_state_get(&state, 0U, &call), 1);
+    (void)keyring_dmr_slot_kid_for_call(&state, 0, &call, dsd_dmr_alg_key_need(0x25), 0x07);
+    rc |= expect_eq("other-alg-get-after", dsd_call_state_get(&state, 0U, &call), 1);
+    rc |= expect_eq("other-alg-no-choice", call.key_selection.valid, 0);
+    state.payload_algid = 0x21;
+    (void)keyring_dmr_slot_kid_for_call(&state, 0, &call, dsd_dmr_alg_key_need(0x21), 0x07);
+    rc |= expect_eq("same-alg-get", dsd_call_state_get(&state, 0U, &call), 1);
+    rc |= expect_eq("same-alg-choice", call.key_selection.valid, 1);
+    dsd_state_ext_free_all(&state);
+    return rc;
+}
+
 // A matched row that is not applied says why: the mapped ID holds a key of the wrong kind (incompatible) or none
 // (missing). Another ID's scalar key that sits on the mapped ID's first AES cell (0x05 + 0x101) is not the mapped ID's
 // key, so the row is missing, not incompatible; a scalar key at the mapped ID itself under an AES ALG is incompatible.
@@ -880,6 +916,7 @@ main(void) {
     rc |= test_gates_hold_activation_back();
     rc |= test_private_call_is_not_a_talkgroup();
     rc |= test_ended_call_stops_steering_key_selection();
+    rc |= test_choice_for_another_algorithm_not_recorded();
     rc |= test_non_dmr_call_snapshot_is_rejected();
     rc |= test_effective_kid_resolution();
     rc |= test_kid_material_reports_without_activating();

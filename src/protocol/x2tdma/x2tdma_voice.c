@@ -670,6 +670,10 @@ x2tdma_update_call_crypto(dsd_opts* opts, dsd_state* state, const x2tdma_voice_c
             crypto.algid = (uint8_t)algid;
             crypto.kid = (uint16_t)kid;
             crypto.mi = mi;
+            // The call's own sync fields named its key ID, with no check of their own (issue #995).
+            crypto.kid_evidence = (uint8_t)DSD_CALL_KID_EVIDENCE_UNCHECKED;
+            crypto.evidence_alg = crypto.algid;
+            crypto.evidence_kid = crypto.kid;
         } else {
             crypto.classification = DSD_CALL_CRYPTO_ENCRYPTED_PENDING;
         }

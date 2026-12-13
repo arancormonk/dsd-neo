@@ -793,6 +793,51 @@ test_sdrtrunk_json_metadata_protocols_and_time(void) {
     return rc;
 }
 
+/* Issue #1041: a played P25 recording whose "from" is a P25 special address ($FFFFFC-$FFFFFF) has no source, as a live
+   call's; DMR keeps the same number (it is not a P25 address). */
+static int
+test_sdrtrunk_json_p25_special_source(void) {
+    int rc = 0;
+
+    struct {
+        const char* protocol;
+        uint64_t want_source;
+    } cases[] = {
+        {"APCO25-PHASE1", 0U},
+        {"APCO25-PHASE2", 0U},
+        {"DMR", 16777213U},
+    };
+
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        char json[256];
+        dsd_opts* opts = (dsd_opts*)calloc(1, sizeof(dsd_opts));
+        dsd_state* state = (dsd_state*)calloc(1, sizeof(dsd_state));
+        Event_History_I* history = (Event_History_I*)calloc(2, sizeof(Event_History_I));
+        if (!opts || !state || !history) {
+            free(opts);
+            free(state);
+            free(history);
+            return 1;
+        }
+        opts->playfiles = 1;
+        state->event_history_s = history;
+        DSD_SNPRINTF(json, sizeof json,
+                     "{\"version\":\"2\",\"protocol\":\"%s\",\"call_type\":\"GROUP\",\"encrypted\":\"false\","
+                     "\"to\":\"1234\",\"from\":\"16777213\",\"frames\":[{\"time\":\"1700000000000\"}]}",
+                     cases[i].protocol);
+        rc |= run_sdrtrunk_json(json, opts, state);
+        dsd_call_snapshot call = {0};
+        rc |= expect_true("sdrtrunk special source call", dsd_call_state_get(state, 0U, &call) > 0);
+        rc |= expect_u64("sdrtrunk special source target", call.ota_target_id, 1234U);
+        rc |= expect_u64("sdrtrunk special source", call.ota_source_id, cases[i].want_source);
+        dsd_state_ext_free_all(state);
+        free(history);
+        free(state);
+        free(opts);
+    }
+    return rc;
+}
+
 /* Issue #888 B21: a played recording's row is stamped from its first frame "time" that is a whole Unix-millisecond
    integer, and later frames leave it. A value with trailing text, one too long for 64 bits (whose first ten digits
    once passed for seconds) and one under a second name no start and are skipped. */
@@ -1030,6 +1075,74 @@ test_sdrtrunk_json_call_keeps_its_frames_crypto(void) {
         DSD_FPRINTF(stderr, "  call's event: %s\n", row->event_string);
     }
     sdrtrunk_run_close(&run);
+    return rc;
+}
+
+/* Issue #995: a recording's key ID is the call's when the recording names it -- an explicit "encryption_key_id": 0
+   included -- and none when it names none; a P25 clear tuple (0x80) withdraws it, and a later frame naming only an
+   algorithm does not bring the earlier key ID back. */
+static int
+test_sdrtrunk_json_key_id_is_what_the_recording_names(void) {
+    static const char* const jsons[8] = {
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":0,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"encryption_key_id\":0,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_algorithm\":132,"
+        "\"time\":1700000100270,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        /* A frame naming its key ID before its algorithm, after a clear frame: the key goes with the frame's own
+           algorithm, whatever order its members come in. */
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"encryption_key_id\":0,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_key_id\":7,\"encryption_algorithm\":132,"
+        "\"time\":1700000100270,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        /* The key ID as a frame's last member: the value read passes the frame's closing brace, the member is still
+           the frame's. */
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\","
+        "\"encryption_algorithm\":132,\"encryption_key_id\":7}]}",
+        /* A clear algorithm as a frame's last member withdraws the earlier frame's key ID. */
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":7,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"},{\"time\":1700000100270,"
+        "\"hex\":\"3ABF032D9ADEE4CB50\",\"encryption_algorithm\":128}]}",
+        /* The next record's call, whose frames name no key ID, takes none of the previous record's. */
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,\"encryption_key_id\":7,"
+        "\"time\":1700000100250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}\n"
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"67\",\"to\":\"56\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":132,"
+        "\"time\":1700000200250,\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+        /* A frame naming only its key ID after a clear frame: the key ID is the frame's own, with no algorithm of the
+           earlier frame's. */
+        "{\"protocol\":\"APCO25-PHASE1\",\"version\":2,\"call_type\":\"GROUP\",\"from\":\"66\",\"to\":\"55\","
+        "\"encrypted\":true,\"frames\":[{\"encryption_algorithm\":128,\"time\":1700000100250,"
+        "\"hex\":\"3ABF032D9ADEE4CB50\"},{\"encryption_key_id\":7,\"time\":1700000100270,"
+        "\"hex\":\"3ABF032D9ADEE4CB50\"}]}",
+    };
+    static const int want_shown[8] = {1, 0, 0, 1, 1, 0, 0, 1};
+    static const uint16_t want_kid[8] = {0U, 0U, 0U, 7U, 7U, 0U, 0U, 7U};
+    int rc = 0;
+    for (int i = 0; i < 8; i++) {
+        sdrtrunk_run run;
+        if (sdrtrunk_run_open(&run) != 0) {
+            return expect_true("sdrtrunk key id: allocated", 0);
+        }
+        rc |= run_sdrtrunk_json(jsons[i], run.opts, run.state);
+        dsd_call_snapshot call = {0};
+        uint16_t kid = 0xBEEFU;
+        rc |= expect_true("sdrtrunk key id: call", dsd_call_state_get(run.state, 0U, &call) > 0);
+        rc |= expect_int("sdrtrunk key id: named or not", dsd_call_snapshot_key_id(&call, &kid), want_shown[i]);
+        if (want_shown[i]) {
+            rc |= expect_int("sdrtrunk key id: the frame's own", kid, want_kid[i]);
+            rc |= expect_int("sdrtrunk key id: from metadata", call.kid_evidence, DSD_CALL_KID_EVIDENCE_METADATA);
+        }
+        sdrtrunk_run_close(&run);
+    }
     return rc;
 }
 
@@ -5420,6 +5533,7 @@ main(void) {
     rc |= test_ambe_pack_unpack_49_bits_roundtrip();
     rc |= test_parse_raw_user_string_guards_and_bounds();
     rc |= test_sdrtrunk_json_metadata_protocols_and_time();
+    rc |= test_sdrtrunk_json_p25_special_source();
     rc |= test_sdrtrunk_json_dmr_has_no_colour_code();
     rc |= test_sdrtrunk_json_encryption_metadata_updates_payload_state();
     rc |= test_sdrtrunk_json_dmr_tg_key_map_overrides_signaled_kid();
@@ -5439,6 +5553,7 @@ main(void) {
     rc |= test_sdrtrunk_json_words_in_values_are_not_keys();
     rc |= test_sdrtrunk_json_time_is_each_calls_own();
     rc |= test_sdrtrunk_json_call_keeps_its_frames_crypto();
+    rc |= test_sdrtrunk_json_key_id_is_what_the_recording_names();
     rc |= test_sdrtrunk_json_protocol_token_alone_creates_no_capture();
     rc |= test_sdrtrunk_json_second_protocol_gets_its_own_capture();
     rc |= test_sdrtrunk_json_hex_voice_writes_unencrypted_mbe_records();

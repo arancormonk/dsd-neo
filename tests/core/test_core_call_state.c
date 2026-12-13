@@ -1003,6 +1003,213 @@ test_received_crypto_provenance(void) {
     free(state);
 }
 
+static uint16_t
+shown_kid(const dsd_state* state, uint8_t slot, int* shown) {
+    dsd_call_snapshot snapshot;
+    assert(dsd_call_state_get(state, slot, &snapshot) == 1);
+    uint16_t kid = 0xBEEFU;
+    *shown = dsd_call_snapshot_key_id(&snapshot, &kid);
+    return kid;
+}
+
+static void
+assert_no_key_id(const dsd_state* state, uint8_t slot) {
+    int shown = 0;
+    (void)shown_kid(state, slot, &shown);
+    assert(!shown);
+}
+
+static void
+assert_key_id(const dsd_state* state, uint8_t slot, uint16_t kid) {
+    int shown = 0;
+    assert(shown_kid(state, slot, &shown) == kid && shown);
+}
+
+// Issue #995: a call's key ID is what a message of the call named or derived, never the decoder's working value. A
+// placeholder, a cleared value or nothing signalled is no key ID; a received, derived or metadata 0 is one.
+static void
+test_key_id_evidence(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    dsd_call_observation call = group_call(0U, 500U, 600U, 10.0);
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    // Encrypted with nothing signalled, then the forced ALG with its 0xFF "no key id" placeholder: no key ID either way.
+    dsd_call_crypto_update update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED_PENDING, 0U, 0U, 0U);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_no_key_id(state, 0U);
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED_PENDING, 0x21U, 0xFFU, 0U);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_no_key_id(state, 0U);
+    dsd_call_snapshot snapshot;
+    uint8_t alg = 0U;
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1 && dsd_call_snapshot_algorithm(&snapshot, &alg)
+           && alg == 0x21U);
+    // A received key ID 0 is one, and a later republish of cleared live values keeps it.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x21U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_key_id(state, 0U, 0U);
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0U, 0U, 0U);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_key_id(state, 0U, 0U);
+    // Checked signalling that contradicts it (a PI naming another cipher the decoder cannot name) withdraws it.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0U, 0U, 0U);
+    update.contradicted = DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_no_key_id(state, 0U);
+    // Derived and metadata evidence carry their own pair, independent of the live values.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x37U, 0x12U, DSD_CALL_CRYPTO_RX_ALG);
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_DERIVED;
+    update.evidence_alg = 0x37U;
+    update.evidence_kid = 0U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_key_id(state, 0U, 0U);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1 && snapshot.kid_evidence == DSD_CALL_KID_EVIDENCE_DERIVED);
+    // A note from a message with no crypto update of its own changes the evidence and nothing else.
+    dsd_call_snapshot before;
+    assert(dsd_call_state_get(state, 0U, &before) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0xFFU)
+           == 1);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    // No observation: the slot's revision stays (a DMR voice header's dispatch reads a change of it as one).
+    assert(snapshot.revision == before.revision && snapshot.crypto == before.crypto && snapshot.kid == before.kid
+           && snapshot.crypto_received == before.crypto_received && snapshot.updated_m == before.updated_m);
+    assert_key_id(state, 0U, 0xFFU);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch + 1U,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0x05U)
+           == 0);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_P25P1_POS, before.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0x05U)
+           == 0);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch,
+                                            DSD_CALL_KID_EVIDENCE_NONE, 0x21U, 0x05U)
+           == -1);
+    assert_key_id(state, 0U, 0xFFU);
+    // An update that changes only the evidence (an accepted late-entry repeat of the same pair) is no activity of the
+    // call: the revision moves, the activity time scan holds read does not.
+    update = crypto_update(snapshot.crypto, snapshot.algid, snapshot.kid, 0U);
+    update.mi = snapshot.mi;
+    update.audio_permitted = snapshot.audio_permitted;
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_METADATA;
+    update.evidence_alg = 0x21U;
+    update.evidence_kid = 0x0AU;
+    update.observed_m = 99.0;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    dsd_call_snapshot display_only;
+    assert(dsd_call_state_get(state, 0U, &display_only) == 1);
+    assert(display_only.revision != snapshot.revision && display_only.updated_m == snapshot.updated_m);
+    assert_key_id(state, 0U, 0x0AU);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, before.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x21U, 0xFFU)
+           == 1);
+    // A carried update (live values a replaced call left behind) names nothing.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x21U, 0x09U, 0U);
+    update.carried = 1U;
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_METADATA;
+    update.evidence_kid = 0x09U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert_key_id(state, 0U, 0xFFU);
+
+    // The evidence is the epoch's: a reacquired epoch carries it, a new transmission starts without.
+    assert(dsd_call_state_end_ex(state, 0U, 10.2, DSD_CALL_END_SYNC_LOSS) == 1);
+    call.observed_m = 10.3;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert_key_id(state, 0U, 0xFFU);
+    assert(dsd_call_state_end_ex(state, 0U, 11.0, DSD_CALL_END_TERMINATOR) == 1);
+    call.observed_m = 11.1;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert_no_key_id(state, 0U);
+    // Forgetting a replaced transmission's crypto forgets its evidence and its key selection.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x21U, 0x05U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1);
+    assert(dsd_call_state_note_key_selection(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, snapshot.epoch,
+                                             DSD_CALL_KEY_SIGNALED, 5, 5, 1, 0)
+           == 1);
+    assert(dsd_call_state_forget_crypto_values(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS) == 1);
+    assert_no_key_id(state, 0U);
+    assert(dsd_call_state_get(state, 0U, &snapshot) == 1 && snapshot.key_selection.valid == 0U);
+
+    // A P25 clear tuple's KID $0000 is no key; the algorithm 0x80 is none either.
+    dsd_call_observation p25 = group_call(1U, 700U, 800U, 12.0);
+    p25.protocol = DSD_SYNC_P25P1_POS;
+    assert(dsd_call_state_observe(state, &p25, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    update =
+        crypto_update(DSD_CALL_CRYPTO_ENCRYPTED_PENDING, 0x80U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    assert(dsd_call_state_update_crypto(state, 1U, DSD_SYNC_P25P1_POS, &update) == 1);
+    assert_no_key_id(state, 1U);
+    assert(dsd_call_state_get(state, 1U, &snapshot) == 1 && !dsd_call_snapshot_algorithm(&snapshot, &alg));
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x84U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    assert(dsd_call_state_update_crypto(state, 1U, DSD_SYNC_P25P1_POS, &update) == 1);
+    assert_key_id(state, 1U, 0U);
+    // A message saying it names no key withdraws the evidence, even one whose received bits say a KID was received.
+    update = crypto_update(DSD_CALL_CRYPTO_ENCRYPTED, 0x84U, 0U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID);
+    update.kid_evidence = DSD_CALL_KID_EVIDENCE_WITHDRAWN;
+    assert(dsd_call_state_update_crypto(state, 1U, DSD_SYNC_P25P1_POS, &update) == 1);
+    assert_no_key_id(state, 1U);
+    assert_received(state, 1U, DSD_CALL_CRYPTO_RX_ALG | DSD_CALL_CRYPTO_RX_KID, 0x84U, 0U);
+    assert(dsd_call_state_get(state, 1U, &snapshot) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 1U, DSD_SYNC_P25P1_POS, snapshot.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x84U, 0x0007U)
+           == 1);
+    assert_key_id(state, 1U, 0x0007U);
+    assert(dsd_call_state_note_kid_evidence(state, 1U, DSD_SYNC_P25P1_POS, snapshot.epoch,
+                                            DSD_CALL_KID_EVIDENCE_WITHDRAWN, 0U, 0U)
+           == 1);
+    assert_no_key_id(state, 1U);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
+// Issue #995: a vendor key verdict (the Kenwood scrambler under -9) is the last update's, carried ones included, and
+// records the key generation it was published under; a change of the verdict alone is a change.
+static void
+test_vendor_key_verdict(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+    state->enc_lockout_key_epoch = 4U;
+    dsd_call_observation call = group_call(0U, 500U, 600U, 10.0);
+    call.protocol = DSD_SYNC_DMR_BS_VOICE_POS;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    dsd_call_crypto_update update = crypto_update(DSD_CALL_CRYPTO_DECRYPTABLE, 0x21U, 0U, 0U);
+    update.audio_permitted = 1U;
+    update.carried = 1U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    dsd_call_snapshot before;
+    dsd_call_snapshot after;
+    assert(dsd_call_state_get(state, 0U, &before) == 1 && before.vendor_key == DSD_CALL_VENDOR_KEY_NONE);
+    update.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1);
+    assert(after.revision != before.revision && after.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER
+           && after.vendor_key_epoch == 4U && after.algid == 0U);
+    // A repeat under a new key generation records it.
+    state->enc_lockout_key_epoch = 5U;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key_epoch == 5U);
+    // A reacquired epoch keeps it; the next ordinary update retires it.
+    assert(dsd_call_state_end_ex(state, 0U, 10.2, DSD_CALL_END_SYNC_LOSS) == 1);
+    call.observed_m = 10.3;
+    assert(dsd_call_state_observe(state, &call, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key == DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER);
+    update.vendor_key = DSD_CALL_VENDOR_KEY_NONE;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key == DSD_CALL_VENDOR_KEY_NONE
+           && after.vendor_key_epoch == 0U);
+    // A message naming another cipher (a vendor LC rekey) retires the verdict too.
+    update.vendor_key = DSD_CALL_VENDOR_KEY_KENWOOD_SCRAMBLER;
+    assert(dsd_call_state_update_crypto(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, &update) == 1);
+    assert(dsd_call_state_note_kid_evidence(state, 0U, DSD_SYNC_DMR_BS_VOICE_POS, after.epoch,
+                                            DSD_CALL_KID_EVIDENCE_UNCHECKED, 0x02U, 0x34U)
+           == 1);
+    assert(dsd_call_state_get(state, 0U, &after) == 1 && after.vendor_key == DSD_CALL_VENDOR_KEY_NONE
+           && after.kid_evidence == DSD_CALL_KID_EVIDENCE_UNCHECKED);
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
 /* Reacquisition and the system and site the call was heard on. Each case opens a call on slot 0 with received crypto,
    ends it on sync loss at 10.2 s and hears the same TG/SRC again at 10.3 s, inside the window, naming no channel or
    frequency of its own: a reopen is seeded with the ending call's channel, frequency, crypto and transmission; a fresh
@@ -1396,6 +1603,86 @@ slot0(const dsd_state* state) {
     return snapshot;
 }
 
+// Issue #1041: a call whose message carries no source field by design (a P25 telephone interconnect call) is a talker of
+// its own: against a radio or a checked 0, either way round, it is another call, also across a sync-loss reacquire.
+// It marks a call with no source, sticks for it, and rides a reacquisition naming no source.
+static void
+test_source_absent_is_another_call_than_a_radio(void) {
+    dsd_state* state = (dsd_state*)calloc(1U, sizeof(*state));
+    assert(state != NULL);
+
+    /* A radio's call, then a telephone observation of the same target: a new epoch, marked, with no source. */
+    dsd_call_observation obs = p25_conventional_call(100U, 4321U, 0, 1.0);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t radio = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.1);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    dsd_call_snapshot snapshot = slot0(state);
+    assert(snapshot.epoch != radio && snapshot.ota_source_id == 0U && snapshot.source_absent == 1U);
+    const uint64_t telephone = snapshot.epoch;
+
+    /* Its repeats and an observation naming no source continue it. */
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    obs = p25_conventional_call(100U, 0U, 0, 1.2);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 0);
+    assert(slot0(state).epoch == telephone && slot0(state).source_absent == 1U);
+
+    /* A radio after it is another call, unmarked. */
+    obs = p25_conventional_call(100U, 4321U, 0, 1.3);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != telephone && snapshot.ota_source_id == 4321U && snapshot.source_absent == 0U);
+
+    /* After the radio's sync loss, a telephone observation is no reacquisition: nothing of the radio carries. */
+    assert(dsd_call_state_end_ex(state, 0U, 1.4, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t radio_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.5);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != radio_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.ota_source_id == 0U && snapshot.source_absent == 1U);
+
+    /* A reacquisition of the telephone call naming no source carries the mark. */
+    const uint64_t telephone_ended = snapshot.epoch;
+    assert(dsd_call_state_end_ex(state, 0U, 1.6, DSD_CALL_END_SYNC_LOSS) == 1);
+    obs = p25_conventional_call(100U, 0U, 0, 1.7);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(dsd_call_snapshot_transmission(&snapshot) == telephone_ended && snapshot.source_absent == 1U);
+
+    /* A checked 0's call, then a telephone observation: another call, which takes neither the checked 0 nor its
+       restriction; the same after the checked 0's sync loss. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.75);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    const uint64_t zero_call = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.76);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_call && snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+    obs = p25_conventional_call(100U, 0U, 1, 1.77);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_BEGIN) == 1);
+    assert(dsd_call_state_end_ex(state, 0U, 1.78, DSD_CALL_END_SYNC_LOSS) == 1);
+    const uint64_t zero_ended = slot0(state).epoch;
+    obs = p25_conventional_call(100U, 0U, 0, 1.79);
+    obs.source_absent = 1U;
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.epoch != zero_ended && dsd_call_snapshot_transmission(&snapshot) == snapshot.epoch);
+    assert(snapshot.source_absent == 1U && snapshot.source_zero_checked == 0U);
+
+    /* A checked 0 is a talker too: against a telephone call, another call. */
+    obs = p25_conventional_call(100U, 0U, 1, 1.8);
+    assert(dsd_call_state_observe(state, &obs, DSD_CALL_BOUNDARY_CONTINUE) == 1);
+    snapshot = slot0(state);
+    assert(snapshot.source_zero_checked == 1U && snapshot.source_absent == 0U);
+
+    dsd_state_ext_free_all(state);
+    free(state);
+}
+
 // Issue #1036: a source checked as the literal 0 belongs to the call, as a known radio does. It marks an epoch whose
 // source is 0, sticks for it (an observation naming no source keeps it, the end keeps it, snapshot copies carry it)
 // and rides a reacquisition with the identity. Against a nonzero source, either way round, it is another talker: a new
@@ -1535,6 +1822,8 @@ main(void) {
     test_64bit_text_and_protocol_family_continuity();
     test_positive_p25p1_protocol_observation();
     test_received_crypto_provenance();
+    test_key_id_evidence();
+    test_vendor_key_verdict();
     test_reacquire_refused_on_conflicting_site();
     test_reacquire_kept_on_compatible_site();
     test_reacquire_refused_when_site_changed_before_end();
@@ -1544,6 +1833,7 @@ main(void) {
     test_reacquire_identity_less_kept();
     test_reacquire_channel_only_t3_then_conplus_refused();
     test_source_zero_checked_belongs_to_the_call();
+    test_source_absent_is_another_call_than_a_radio();
     dsd_state_ext_free_all(state);
     free(state);
     return 0;

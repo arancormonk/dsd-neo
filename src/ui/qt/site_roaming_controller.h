@@ -212,6 +212,12 @@ class SiteRoaming : public QObject {
     /** @brief The monotonic clock in ms every time here is read from: the frontend's by default, a test's instead. */
     void setClock(std::function<qint64()> clock);
     /**
+     * @brief Why a saved site, as it is saved, cannot start now, or empty (issue #1044): the start's own checks before
+     * any USB request, the whole build of its arguments and the decoder's check of their structure included. A switch
+     * asks it before it stops the session it leaves; unset, no switch is checked.
+     */
+    void setStartCheck(std::function<QString(const QVariantMap&)> check);
+    /**
      * @brief Whether a location reading is held in memory. Never once the feed is stopped or the app left the
      * foreground: only the newest reading, and only while roaming runs (PRIVACY_POLICY.md).
      */
@@ -486,6 +492,8 @@ class SiteRoaming : public QObject {
     // The recovery notice for a switch to site @p toUid, which names it while it is saved, and its action for the site
     // @p uid the switch left: none once that site is no longer saved.
     QString recoveryTextFor(const QString& toUid) const;
+    /* Whether the switch's destination, as saved now, would be refused at its start (setStartCheck()). */
+    bool destinationStartRefused() const;
     QString recoveryActionFor(const QString& uid) const;
     void deriveLabels(View& view) const;
     qint64 now() const;
@@ -494,6 +502,7 @@ class SiteRoaming : public QObject {
     SavedSystemsModel* m_systems = nullptr;
     QPointer<DecoderHost> m_host;
     std::function<qint64()> m_clock;
+    std::function<QString(const QVariantMap&)> m_startCheck;
     QTimer m_timer{this};
 
     SiteRoamingCore m_core;
