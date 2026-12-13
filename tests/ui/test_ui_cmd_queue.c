@@ -18800,6 +18800,70 @@ test_replay_input_switches_keep_a_saved_input(void) {
     return rc;
 }
 
+/* @p snap saved to a new temp file and loaded back into @p back; the file's text (up to @p text_size - 1 bytes) in
+   @p text. 1 on any failure. */
+static int
+save_and_reload_config(const dsdneoUserConfig* snap, dsdneoUserConfig* back, char* text, size_t text_size) {
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsd_replay_round_trip");
+    if (fd < 0) {
+        return 1;
+    }
+    dsd_close(fd);
+    int rc = dsd_user_config_save_atomic(path, snap) != 0;
+    FILE* in = rc == 0 ? dsd_fopen_existing_regular_file(path, "rb") : NULL;
+    size_t got = 0U;
+    if (in) {
+        got = fread(text, 1U, text_size - 1U, in);
+        fclose(in);
+    }
+    text[got] = '\0';
+    dsd_user_config_init(back);
+    rc |= rc == 0 && dsd_user_config_load(path, back) != 0;
+    (void)remove(path);
+    return rc;
+}
+
+/*
+ * Issue #1027 item 4: a replay whose retained [input] is an I/Q stream takes a config patch naming digital_resample
+ * `off"#`, which the replay runs as auto. Its save wrote the patch's text, `digital_resample = "off"#"`, which reloads
+ * as off: the next start of the save ran another policy. It saves "auto", the policy the replay ran.
+ */
+static int
+test_replay_saves_digital_resample_it_runs(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig saved_stream;
+    static dsdneoUserConfig cfg;
+    static dsdneoUserConfig snap;
+    static dsdneoUserConfig back;
+    char text[8192];
+    int rc = 0;
+    stream_input_config(&saved_stream, "240k", "cs16");
+    init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("replay digital_resample: retained", dsd_user_config_retain_input(&state, &saved_stream), 0);
+    dsd_user_config_init(&cfg);
+    (void)dsd_user_config_apply_section(&cfg, "input");
+    rc |= expect_int("replay digital_resample: patch key",
+                     dsd_user_config_apply_key(&cfg, "input", "digital_resample", "off\"#"), 1);
+    rc |= submit_config(&opts, &state, &cfg, "replay digital_resample patch");
+    rc |= expect_int("replay digital_resample: not failed", dsd_app_command_test_last_failed(), 0);
+    rc |= expect_int("replay digital_resample: the replay runs auto", opts.digital_resample_mode, 0); /* auto */
+    dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+    rc |= expect_int("replay digital_resample: saved and reloaded",
+                     save_and_reload_config(&snap, &back, text, sizeof text), 0);
+    rc |= expect_true("replay digital_resample: the save names the policy it ran",
+                      strstr(text, "digital_resample = \"auto\"\n") != NULL);
+    rc |= expect_int("replay digital_resample: the reload runs auto", dsd_user_config_digital_resample_after(&back, -1),
+                     0); /* auto */
+    state.rtl_ctx = NULL;
+    freeState(&state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
 /* A replay of a 48 kHz capture on the Analog monitor with an NFM width of @p width_hz, its request @p bw_khz explicit
    and the chain it plans running. */
 static void
@@ -37348,6 +37412,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_patch_dash_file_path_refused();
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();
+    rc |= test_replay_saves_digital_resample_it_runs();
     rc |= test_replay_widths_held_to_the_planned_rate();
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP

@@ -44,6 +44,7 @@
 #include <string.h>
 #include <string>
 #include <sys/types.h>
+#include "config_round_trip_tests.h"
 #include "dsd-neo/core/opts_fwd.h"
 #include "dsd-neo/core/safe_api.h"
 #include "dsd-neo/core/state_ext.h"
@@ -3571,15 +3572,16 @@ test_if_audio_values_held_at_the_boundaries(void) {
     DSD_SNPRINTF(want, sizeof want, "if_freq = \"%.*s\"\n", (int)sizeof cfg->if_freq, cfg->if_freq);
     rc |= render_config_to_buffer(cfg, text, sizeof text);
     rc |= expect_contains("an unterminated if_freq renders bounded", text, want);
-    /* So is a digital resample policy with no end inside its field, and a save of one replaces nothing. */
+    /* A digital resample policy with no end inside its field is read bounded and saved by the policy it runs, auto
+       (issue #1027 item 4: never its bytes, which read back as another policy), and a save of one replaces nothing. */
     dsd_user_config_init(cfg);
     cfg->has_input = 1;
     cfg->input_source = DSDCFG_INPUT_IFAUDIO;
     DSD_MEMCPY(cfg->digital_resample, "autoXXXX", sizeof cfg->digital_resample);
     DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%s", "after.wav");
     rc |= render_config_to_buffer(cfg, text, sizeof text);
-    rc |=
-        expect_contains("an unterminated digital_resample renders bounded", text, "digital_resample = \"autoXXXX\"\n");
+    rc |= expect_contains("an unterminated digital_resample renders as the policy it runs", text,
+                          "digital_resample = \"auto\"\n");
     if (write_temp_config(k_kept, path, sizeof path) != 0) {
         rc = 1;
     } else {
@@ -9738,5 +9740,7 @@ main(void) {
     rc |= test_edacs_addressing_key_precedence();
     rc |= test_edacs_variant_unanswered_is_not_persisted();
     rc |= test_scanner_and_trunking_are_mutually_exclusive();
+    rc |= config_round_trip_tests();
+    dsd_neo_log_set_tap(capture_log, NULL);
     return rc;
 }

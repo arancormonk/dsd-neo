@@ -11892,6 +11892,7 @@ add_test(NAME ENGINE_P25_PATCH_SCAN COMMAND dsd-neo_test_engine_p25_patch_scan)
 add_executable(
     dsd-neo_test_runtime_config_user
     runtime/test_runtime_config_user.cpp
+    runtime/test_runtime_config_round_trip.cpp
 )
 target_include_directories(
     dsd-neo_test_runtime_config_user

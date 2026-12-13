@@ -643,12 +643,17 @@ snapshot_apply_live_rtl_values(const dsd_opts* opts, const dsd_state* state, dsd
         DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", opts->rtlsdr_center_freq);
         cfg->rtl_freq[sizeof cfg->rtl_freq - 1] = '\0';
     }
+}
+
+/* The digital resample policy the session holds, by name, for every input it saves (issue #1027 B4): every source
+   applies the key, and a PCM session's policy is the one a later radio row runs. Auto is the default; it drops any
+   explicit value, so a policy returned to auto is not frozen at its previous setting by autosave. */
+static void
+snapshot_digital_resample(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     if (opts->digital_resample_mode != 0) {
         copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
                           digital_resample_mode_name(opts->digital_resample_mode));
     } else {
-        /* Auto is the default; drop any explicit value so a mode returned to auto is not
-           frozen at its previous setting by autosave. */
         cfg->digital_resample[0] = '\0';
     }
 }
@@ -1352,13 +1357,16 @@ render_input_pcm_squelch(FILE* out, const dsdneoUserConfig* cfg) {
     }
 }
 
-/* The digital resample policy an [input] names, read within its field (a C caller's field may not end inside it; a save
-   refuses one, config_digital_resample_survives()). */
+/* The digital resample policy an [input] names, by the name of the policy it runs (issue #1027 item 4): text the policy
+   reads as auto (`off"#`, an unknown name) saves as "auto", so the reload runs what the session ran, never another
+   policy the text reads as once quoted. Read within its field through dsd_user_config_digital_resample_after() (a C
+   caller's field may not end inside it; a save refuses one, config_digital_resample_survives()). Every source applies
+   it (apply_input_config()), so the [input] writer writes it once for every source, a source-less one included. */
 static void
 render_digital_resample(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->digital_resample[0]) {
-        DSD_FPRINTF(out, "digital_resample = \"%.*s\"\n",
-                    (int)strnlen(cfg->digital_resample, sizeof cfg->digital_resample), cfg->digital_resample);
+        DSD_FPRINTF(out, "digital_resample = \"%s\"\n",
+                    digital_resample_mode_name(dsd_user_config_digital_resample_after(cfg, 0)));
     }
 }
 
@@ -1386,7 +1394,6 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
     if (include_auto_ppm) {
         DSD_FPRINTF(out, "auto_ppm = %s\n", ini_bool(cfg->rtl_auto_ppm));
     }
-    render_digital_resample(out, cfg);
 }
 
 /* pulse_source or pulse_sink (@p key): the name, literally, quoted. A save never gets here with a name the loader would
@@ -1540,7 +1547,6 @@ render_input_iq_stream(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    render_digital_resample(out, cfg);
 }
 
 /* The IF settings an IF audio [input] names (issue #947). */
@@ -1579,7 +1585,6 @@ render_input_if_audio(FILE* out, const dsdneoUserConfig* cfg) {
     if (cfg->rtl_volume) {
         DSD_FPRINTF(out, "rtl_volume = %d\n", cfg->rtl_volume);
     }
-    render_digital_resample(out, cfg);
 }
 
 static void
@@ -1618,6 +1623,7 @@ render_input_section(FILE* out, const dsdneoUserConfig* cfg) {
         case DSDCFG_INPUT_UNSET: render_input_pcm_squelch(out, cfg); break;
         default: break;
     }
+    render_digital_resample(out, cfg);
     DSD_FPRINTF(out, "input_warn_db = %.1f\n", cfg->input_warn_db);
     DSD_FPRINTF(out, "\n");
 }
@@ -2953,10 +2959,6 @@ snapshot_iq_stream_input_config(const dsd_opts* opts, const dsd_state* state, ds
     snapshot_squelch_values(opts, state, cfg);
     cfg->rtl_sql_is_set = 1;
     cfg->rtl_volume = opts->rtl_volume_multiplier;
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    }
 }
 
 /* A receiver's IF audio input (issue #947) saves as its own source: the device and the receiver's frequency from its
@@ -2980,10 +2982,6 @@ snapshot_if_audio_input_config(const dsd_opts* opts, const dsd_state* state, dsd
     snapshot_squelch_values(opts, state, cfg);
     cfg->rtl_sql_is_set = 1;
     cfg->rtl_volume = opts->rtl_volume_multiplier;
-    if (opts->digital_resample_mode != 0) {
-        copy_token_string(cfg->digital_resample, sizeof cfg->digital_resample,
-                          digital_resample_mode_name(opts->digital_resample_mode));
-    }
 }
 
 /* An RTL-SDR, rtl_tcp, SoapySDR, raw I/Q stream or IF audio input saved as its source; 0 when @p opts runs none. */
@@ -3077,6 +3075,9 @@ snapshot_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserCo
         snapshot_apply_live_rtl_values(opts, state, cfg);
     } else {
         snapshot_other_input_config(opts, state, cfg);
+    }
+    if (cfg->has_input) {
+        snapshot_digital_resample(opts, cfg);
     }
 
     /* LOW advisories exist for every input source, so the threshold snapshots unconditionally. */

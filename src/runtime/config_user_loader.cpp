@@ -598,7 +598,10 @@ apply_input_rtltcp_soapy_keys(dsdneoUserConfig* cfg, const char* key_lc, const c
             cfg->soapy_bandwidth_hz_is_set = 1;
         }
     } else if (strcmp(key_lc, "digital_resample") == 0) {
-        copy_text_value(cfg->digital_resample, sizeof cfg->digital_resample, val);
+        /* Empty is auto, as the policy reads it, and is held by that name (issue #1027 B28): a patch that resets the
+           policy names a value, which a replay's retained [input] then takes (dsd_user_config_merge_retained_input()
+           cannot tell an empty field from a key the patch left out). */
+        copy_text_value(cfg->digital_resample, sizeof cfg->digital_resample, val[0] != '\0' ? val : "auto");
     } else {
         return 0;
     }
