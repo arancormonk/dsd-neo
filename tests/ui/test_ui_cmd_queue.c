@@ -18864,6 +18864,76 @@ test_replay_saves_digital_resample_it_runs(void) {
     return rc;
 }
 
+/*
+ * Issue #1027 B22, B27 (plan review r3): the RTL-SDR row that returns a session to a replay keeps the input it left for
+ * the replay's saves. A file input whose -i path is longer than file_path holds was kept cut to 1023 bytes, and the
+ * save named another file. It is kept marked: the save is refused naming file_path, the file left as it was.
+ */
+static int
+test_replay_return_keeps_an_unholdable_input_refused(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    static void* fake_ctx[2];
+    static dsdneoUserConfig loaded;
+    static dsdneoUserConfig snap;
+    static const char k_before[] = "[input]\nsource = \"pulse\"\n";
+    int rc = 0;
+    init_replay_loaded_input(&loaded);
+    init_replay_replan_context(&opts, &state, fake_ctx, 48000U, 48, 48, DSD_RTL_DSP_BW_SOURCE_DEFAULT);
+    rc |= expect_int("long path: retained", dsd_user_config_retain_input(&state, &loaded), 0);
+    arm_open_audio_input_stub(1, 0);
+    rc |= expect_int("long path: leave for pulse", post_empty(DSD_APP_CMD_INPUT_SET_PULSE),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("long path: drained", dsd_app_drain_cmds(&opts, &state), 1);
+    arm_open_audio_input_stub(0, 0);
+    /* The session runs a file named by a path longer than file_path's 1023 bytes. */
+    char long_path[1500];
+    DSD_MEMSET(long_path, 'p', sizeof long_path - 1U);
+    long_path[0] = '/';
+    long_path[sizeof long_path - 1U] = '\0';
+    DSD_SNPRINTF(opts.audio_in_dev, sizeof opts.audio_in_dev, "%s", long_path);
+    opts.audio_in_type = AUDIO_IN_WAV;
+    DSD_SNPRINTF(opts.radio_in_dev, sizeof opts.radio_in_dev, "%s", "iqreplay:capture.iq.json");
+    state.rtl_ctx = NULL;
+    g_config_rtl_open_ok = 1;
+    rc |= expect_int("long path: back to the replay", post_empty(DSD_APP_CMD_RTL_ENABLE_INPUT),
+                     DSD_APP_COMMAND_SUBMIT_QUEUED);
+    rc |= expect_int("long path: back to the replay drained", dsd_app_drain_cmds(&opts, &state), 1);
+    g_config_rtl_open_ok = 0;
+    rc |= expect_true("long path: the replay runs", dsd_opts_input_is_iq_replay(&opts));
+    dsd_snapshot_opts_to_user_config(&opts, &state, &snap);
+    rc |= expect_true("long path: the replay saves the file input it left",
+                      snap.has_input && snap.input_source == DSDCFG_INPUT_FILE);
+    const char* marked = dsd_user_config_unholdable_key(&snap);
+    rc |= expect_true("long path: kept marked, not cut", marked != NULL && strcmp(marked, "file_path") == 0
+                                                             && strlen(snap.file_path) < sizeof snap.file_path - 1U);
+    char path[DSD_TEST_PATH_MAX];
+    const int fd = dsd_test_mkstemp(path, sizeof path, "dsd_replay_long_path");
+    if (fd < 0) {
+        rc |= 1;
+    } else {
+        rc |= expect_int("long path: prior file written", (int)dsd_write(fd, k_before, sizeof k_before - 1U),
+                         (int)(sizeof k_before - 1U));
+        dsd_close(fd);
+        rc |= expect_true("long path: the save is refused", dsd_user_config_save_atomic(path, &snap) != 0);
+        char text[256];
+        FILE* in = dsd_fopen_existing_regular_file(path, "rb");
+        size_t got = 0U;
+        if (in) {
+            got = fread(text, 1U, sizeof text - 1U, in);
+            fclose(in);
+        }
+        text[got] = '\0';
+        rc |= expect_str("long path: the file is left as it was", text, k_before);
+        (void)remove(path);
+    }
+    state.rtl_ctx = NULL;
+    freeState(&state);
+    reset_rx_family_wrap();
+    dsd_decode_clock_use_system();
+    return rc;
+}
+
 /* A replay of a 48 kHz capture on the Analog monitor with an NFM width of @p width_hz, its request @p bw_khz explicit
    and the chain it plans running. */
 static void
@@ -37413,6 +37483,7 @@ cmd_queue_behaviour_cases(void) {
     rc |= test_replay_with_a_saved_stream_runs_trunking_and_scans();
     rc |= test_replay_input_switches_keep_a_saved_input();
     rc |= test_replay_saves_digital_resample_it_runs();
+    rc |= test_replay_return_keeps_an_unholdable_input_refused();
     rc |= test_replay_widths_held_to_the_planned_rate();
     rc |= test_if_audio_replan_refused();
 #ifdef DSD_NEO_TEST_IO_CONTROL_WRAP

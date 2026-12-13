@@ -637,6 +637,211 @@ test_path_keys_refuse_what_the_loader_expands(void) {
     return rc;
 }
 
+/* One input whose value a snapshot takes from a spec or the options: the key, the room its field has, and how a value
+   of a given length is put in front of the snapshot (rt_whole_set()). */
+enum rt_whole_how {
+    RT_FILE_PATH,
+    RT_SOAPY_ARGS,
+    RT_RTLTCP_SPEC_HOST,
+    RT_RTLTCP_SESSION_HOST,
+    RT_RTL_SPEC_FREQ,
+    RT_RTLTCP_SPEC_FREQ,
+    RT_TCP_SPEC_HOST,
+    RT_TCP_SESSION_HOST,
+    RT_TCP_EMPTY_HOST_FIELD,
+    RT_UDP_SPEC_ADDR,
+    RT_UDP_SESSION_ADDR,
+    RT_UDP_EMPTY_ADDR_FIELD,
+};
+
+struct rt_whole_case {
+    const char* label;
+    const char* key;
+    size_t field_size;
+    rt_whole_how how;
+};
+
+std::string
+rt_host_of(size_t n) {
+    std::string host(n, 'h');
+    for (size_t i = 63U; i < n; i += 64U) {
+        host[i] = '.'; /* DNS labels of 63 */
+    }
+    return host;
+}
+
+void
+rt_set_dev(dsd_opts* opts, const std::string& dev) {
+    DSD_SNPRINTF(opts->audio_in_dev, sizeof opts->audio_in_dev, "%s", dev.c_str());
+}
+
+/* @p opts running the input of @p how with a value @p n bytes long; the value. */
+std::string
+rt_whole_set(dsd_opts* o, rt_whole_how how, size_t n) {
+    std::string host = rt_host_of(n);
+    std::string freq = std::string(n - 9U, '0') + "851375000";
+    std::string text = "/" + std::string(n - 1U, 'v');
+    switch (how) {
+        case RT_FILE_PATH: rt_set_dev(o, text); return text;
+        case RT_SOAPY_ARGS: rt_set_dev(o, "soapy:" + text); return text;
+        case RT_RTL_SPEC_FREQ: rt_set_dev(o, "rtl:0:" + freq); return freq;
+        case RT_RTLTCP_SPEC_FREQ: rt_set_dev(o, "rtltcp:127.0.0.1:1234:" + freq); return freq;
+        case RT_RTLTCP_SPEC_HOST: rt_set_dev(o, "rtltcp:" + host + ":1234"); break;
+        case RT_RTLTCP_SESSION_HOST:
+            rt_set_dev(o, "rtltcp");
+            DSD_SNPRINTF(o->rtltcp_hostname, sizeof o->rtltcp_hostname, "%s", host.c_str());
+            break;
+        case RT_TCP_SPEC_HOST: rt_set_dev(o, "tcp:" + host + ":7355"); break;
+        case RT_TCP_SESSION_HOST:
+            rt_set_dev(o, "tcp");
+            DSD_SNPRINTF(o->tcp_hostname, sizeof o->tcp_hostname, "%s", host.c_str());
+            break;
+        case RT_TCP_EMPTY_HOST_FIELD:
+            rt_set_dev(o, "tcp::7355");
+            DSD_SNPRINTF(o->tcp_hostname, sizeof o->tcp_hostname, "%s", host.c_str());
+            break;
+        case RT_UDP_SPEC_ADDR: rt_set_dev(o, "udp:" + host + ":7355"); break;
+        case RT_UDP_SESSION_ADDR:
+            rt_set_dev(o, "udp");
+            DSD_SNPRINTF(o->udp_in_bindaddr, sizeof o->udp_in_bindaddr, "%s", host.c_str());
+            break;
+        case RT_UDP_EMPTY_ADDR_FIELD:
+            rt_set_dev(o, "udp::7355");
+            DSD_SNPRINTF(o->udp_in_bindaddr, sizeof o->udp_in_bindaddr, "%s", host.c_str());
+            break;
+    }
+    return host;
+}
+
+constexpr rt_whole_case k_rt_whole_cases[] = {
+    {"-i path", "file_path", sizeof(dsdneoUserConfig::file_path), RT_FILE_PATH},
+    {"soapy args", "soapy_args", sizeof(dsdneoUserConfig::soapy_args), RT_SOAPY_ARGS},
+    {"rtl_tcp spec host", "rtltcp_host", sizeof(dsdneoUserConfig::rtltcp_host), RT_RTLTCP_SPEC_HOST},
+    {"rtl_tcp session host", "rtltcp_host", sizeof(dsdneoUserConfig::rtltcp_host), RT_RTLTCP_SESSION_HOST},
+    {"rtl spec frequency", "rtl_freq", sizeof(dsdneoUserConfig::rtl_freq), RT_RTL_SPEC_FREQ},
+    {"rtl_tcp spec frequency", "rtl_freq", sizeof(dsdneoUserConfig::rtl_freq), RT_RTLTCP_SPEC_FREQ},
+    {"tcp spec host", "tcp_host", sizeof(dsdneoUserConfig::tcp_host), RT_TCP_SPEC_HOST},
+    {"bare tcp session host", "tcp_host", sizeof(dsdneoUserConfig::tcp_host), RT_TCP_SESSION_HOST},
+    {"tcp spec, empty host field", "tcp_host", sizeof(dsdneoUserConfig::tcp_host), RT_TCP_EMPTY_HOST_FIELD},
+    {"udp spec address", "udp_addr", sizeof(dsdneoUserConfig::udp_addr), RT_UDP_SPEC_ADDR},
+    {"bare udp session address", "udp_addr", sizeof(dsdneoUserConfig::udp_addr), RT_UDP_SESSION_ADDR},
+    {"udp spec, empty address field", "udp_addr", sizeof(dsdneoUserConfig::udp_addr), RT_UDP_EMPTY_ADDR_FIELD},
+};
+
+/*
+ * Issue #1027 B22, B27: a session's input value longer than its config field (a -i path up to 2047 bytes in
+ * file_path's 1024, a Soapy argument string in 256, an rtl_tcp or TCP host in 128, a UDP address in 64, an RTL-SDR
+ * frequency field in 64; from the spec or, for an empty or bare one, from the session's host) was cut to fit, and the
+ * save named another file or endpoint. The snapshot leaves it empty and marks it: the save is refused naming the key,
+ * the file as it was; the render leaves it out, saying so; the rest of the snapshot is whole (next-start checks read
+ * it). One byte shorter, the longest value the field holds, saves and reads back.
+ */
+int
+test_snapshot_values_held_whole(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    dsdneoUserConfig* snap = rt_new_config();
+    dsdneoUserConfig* back = rt_new_config();
+    if (snap == nullptr || back == nullptr) {
+        free(snap);
+        free(back);
+        return 1;
+    }
+    int rc = 0;
+    for (const rt_whole_case& c : k_rt_whole_cases) {
+        for (size_t extra = 0U; extra <= 1U; extra++) {
+            const size_t n = c.field_size - 1U + extra;
+            DSD_MEMSET(&opts, 0, sizeof opts);
+            DSD_MEMSET(&state, 0, sizeof state);
+            opts.trunk_enable = 1;
+            DSD_SNPRINTF(opts.event_out_file, sizeof opts.event_out_file, "%s", "/logs/events.log");
+            const std::string value = rt_whole_set(&opts, c.how, n);
+            dsd_snapshot_opts_to_user_config(&opts, &state, snap);
+            const bool whole = snap->has_input && snap->has_trunking && snap->trunk_enabled && snap->has_logging
+                               && strcmp(snap->event_log, "/logs/events.log") == 0;
+            if (!whole) {
+                DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes: the rest of the snapshot is not whole\n", c.label, n);
+                rc |= 1;
+            }
+            const rt_text_key k = {"input", c.key, "-", 0};
+            if (extra == 0U) {
+                int save_rc = -1;
+                const std::string line = std::string(c.key) + " = \"";
+                if (rt_save_and_reload(snap, back, &save_rc) != 0 || save_rc != 0
+                    || rt_render(back).find(line) == std::string::npos) {
+                    DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes (fits): save rc %d, or no %s read back\n", c.label, n,
+                                save_rc, c.key);
+                    rc |= 1;
+                }
+                continue;
+            }
+            const char* marked = dsd_user_config_unholdable_key(snap);
+            if (marked == nullptr || strcmp(marked, c.key) != 0) {
+                DSD_FPRINTF(stderr, "FAIL: %s, %zu bytes: marked %s, want %s\n", c.label, n, marked ? marked : "(none)",
+                            c.key);
+                rc |= 1;
+            }
+            rc |= rt_expect_refused(k, value.c_str(), snap, "whole");
+            dsd_state_ext_free_all(&state);
+        }
+    }
+    free(snap);
+    free(back);
+    return rc;
+}
+
+/*
+ * Issue #1027 B22, B27 (plan review r3): a replay's retained [input] keeps a mark (a radio row that returns the session
+ * to a replay retains the input it left, its snapshot), so every later save of the replay refuses it, naming the key;
+ * a patch naming the key clears the mark, and one naming another key keeps it.
+ */
+int
+test_retained_input_keeps_an_unholdable_mark(void) {
+    static dsd_opts opts;
+    static dsd_state state;
+    dsdneoUserConfig* left = rt_new_config();
+    dsdneoUserConfig* patch = rt_new_config();
+    dsdneoUserConfig* snap = rt_new_config();
+    if (left == nullptr || patch == nullptr || snap == nullptr) {
+        free(left);
+        free(patch);
+        free(snap);
+        return 1;
+    }
+    int rc = 0;
+    for (int names_path = 0; names_path <= 1; names_path++) {
+        DSD_MEMSET(&opts, 0, sizeof opts);
+        DSD_MEMSET(&state, 0, sizeof state);
+        rt_set_dev(&opts, "/" + std::string(1500U, 'p'));
+        dsd_snapshot_opts_to_user_config(&opts, &state, left);
+        rc |= dsd_user_config_retain_input(&state, left) != 0 ? 1 : 0;
+        opts.audio_in_type = AUDIO_IN_RTL;
+        opts.iq_replay_requested = 1;
+        rt_set_dev(&opts, "iqreplay:/captures/a.iq.json");
+        dsd_user_config_init(patch);
+        (void)dsd_user_config_apply_section(patch, "input");
+        (void)dsd_user_config_apply_key(patch, "input", names_path ? "file_path" : "input_warn_db",
+                                        names_path ? "/captures/b.wav" : "-30");
+        rc |= dsd_user_config_merge_retained_input(&state, patch) != 0 ? 1 : 0;
+        dsd_snapshot_opts_to_user_config(&opts, &state, snap);
+        const char* marked = dsd_user_config_unholdable_key(snap);
+        if (snap->input_source != DSDCFG_INPUT_FILE || (names_path ? marked != nullptr : marked == nullptr)) {
+            DSD_FPRINTF(stderr, "FAIL: a retained unholdable file_path after a patch naming %s: marked %s\n",
+                        names_path ? "file_path" : "input_warn_db", marked ? marked : "(none)");
+            rc |= 1;
+        }
+        if (!names_path) {
+            const rt_text_key k = {"input", "file_path", "file", 1};
+            rc |= rt_expect_refused(k, "pppppppp", snap, "retained");
+        }
+        dsd_state_ext_free_all(&state);
+    }
+    free(left);
+    free(patch);
+    free(snap);
+    return rc;
+}
+
 } // namespace
 
 int
@@ -648,5 +853,7 @@ config_round_trip_tests(void) {
     rc |= test_retained_digital_resample_reset();
     rc |= test_quoted_text_keys_read_back();
     rc |= test_path_keys_refuse_what_the_loader_expands();
+    rc |= test_snapshot_values_held_whole();
+    rc |= test_retained_input_keeps_an_unholdable_mark();
     return rc;
 }

@@ -11,6 +11,7 @@
  * existing CLI/environment workflows.
  */
 
+#include <algorithm>
 #include <cmath>
 #include <dsd-neo/core/airspy_config.h>
 #include <dsd-neo/core/analog_tone.h>
@@ -45,6 +46,7 @@
 #include <dsd-neo/runtime/spec_fields.h>
 #include <dsd-neo/runtime/squelch.h>
 #include <errno.h>
+#include <iterator>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -446,11 +448,28 @@ snapshot_parse_optional_int_token(char* const* tokens, size_t token_count, size_
     }
 }
 
-/* An empty field leaves @p dst: the spec leaves that place at its default. */
+/* @p src into @p dst whole, or @p dst left empty with @p bit marked in input_unholdable when it does not fit (issue
+   #1027 B22, B27): a value cut to fit names another file, device or host, which a save would write. */
 static void
-snapshot_copy_optional_token(char* const* tokens, size_t token_count, size_t index, char* dst, size_t dst_size) {
+snapshot_copy_whole(dsdneoUserConfig* cfg, unsigned bit, char* dst, size_t dst_size, const char* src) {
+    if (src == NULL) {
+        src = "";
+    }
+    if (strlen(src) < dst_size) {
+        DSD_SNPRINTF(dst, dst_size, "%s", src);
+        cfg->input_unholdable &= ~bit;
+    } else {
+        dst[0] = '\0';
+        cfg->input_unholdable |= bit;
+    }
+}
+
+/* An empty field leaves @p dst: the spec leaves that place at its default. Copied whole (snapshot_copy_whole()). */
+static void
+snapshot_copy_optional_token(char* const* tokens, size_t token_count, size_t index, dsdneoUserConfig* cfg, unsigned bit,
+                             char* dst, size_t dst_size) {
     if (tokens && index < token_count && tokens[index][0] != '\0') {
-        copy_token_string(dst, dst_size, tokens[index]);
+        snapshot_copy_whole(cfg, bit, dst, dst_size, tokens[index]);
     }
 }
 
@@ -646,6 +665,7 @@ snapshot_apply_live_rtl_values(const dsd_opts* opts, const dsd_state* state, dsd
     if (opts->rtlsdr_center_freq > 0) {
         DSD_SNPRINTF(cfg->rtl_freq, sizeof cfg->rtl_freq, "%u", opts->rtlsdr_center_freq);
         cfg->rtl_freq[sizeof cfg->rtl_freq - 1] = '\0';
+        cfg->input_unholdable &= ~(unsigned)DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ; /* the frequency it runs, whole */
     }
 }
 
@@ -722,7 +742,8 @@ snapshot_parse_rtl_device_spec(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     char* tok[9] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
     snapshot_rtl_device_field(n > 1 ? tok[1] : NULL, cfg);
-    snapshot_copy_optional_token(tok, n, 2, cfg->rtl_freq, sizeof cfg->rtl_freq);
+    snapshot_copy_optional_token(tok, n, 2, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ, cfg->rtl_freq,
+                                 sizeof cfg->rtl_freq);
     snapshot_parse_rtl_tuning_tokens(tok, n, 3, cfg);
 }
 
@@ -736,13 +757,16 @@ snapshot_parse_rtltcp_device_spec(const dsd_opts* opts, dsdneoUserConfig* cfg) {
     char* tok[10] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, opts->audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
     /* An empty host or port field is the one the session connects to, its default. */
-    copy_token_string(cfg->rtltcp_host, sizeof cfg->rtltcp_host, opts->rtltcp_hostname);
-    snapshot_copy_optional_token(tok, n, 1, cfg->rtltcp_host, sizeof cfg->rtltcp_host);
+    snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, cfg->rtltcp_host, sizeof cfg->rtltcp_host,
+                        opts->rtltcp_hostname);
+    snapshot_copy_optional_token(tok, n, 1, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, cfg->rtltcp_host,
+                                 sizeof cfg->rtltcp_host);
     cfg->rtltcp_port = opts->rtltcp_portno;
     if (n > 2 && tok[2][0] != '\0') {
         snapshot_parse_optional_int_token(tok, n, 2, &cfg->rtltcp_port, NULL);
     }
-    snapshot_copy_optional_token(tok, n, 3, cfg->rtl_freq, sizeof cfg->rtl_freq);
+    snapshot_copy_optional_token(tok, n, 3, cfg, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ, cfg->rtl_freq,
+                                 sizeof cfg->rtl_freq);
     snapshot_parse_rtl_tuning_tokens(tok, n, 4, cfg);
 }
 
@@ -754,15 +778,16 @@ snapshot_parse_soapy_device_spec(const char* audio_in_dev, dsdneoUserConfig* cfg
 
     const char* colon = strchr(audio_in_dev, ':');
     if (colon && *(colon + 1) != '\0') {
-        copy_token_string(cfg->soapy_args, sizeof cfg->soapy_args, colon + 1);
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS, cfg->soapy_args, sizeof cfg->soapy_args,
+                            colon + 1);
     }
 }
 
 /* The host and port of a `tcp:` or `udp:` spec; an empty or missing field is @p default_host or @p default_port, the
-   session's, as the engine reads it. */
+   session's, as the engine reads it. The host whole, or marked (@p bit, snapshot_copy_whole()). */
 static void
-snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host, int default_port, char* host,
-                              size_t host_size, int* port) {
+snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host, int default_port,
+                              dsdneoUserConfig* cfg, unsigned bit, char* host, size_t host_size, int* port) {
     if (!audio_in_dev || !host || host_size == 0 || !port) {
         return;
     }
@@ -770,7 +795,7 @@ snapshot_parse_host_port_spec(const char* audio_in_dev, const char* default_host
     char buf[2048];
     char* tok[4] = {0};
     size_t n = split_colon_tokens(buf, sizeof buf, audio_in_dev, tok, sizeof(tok) / sizeof(tok[0]));
-    copy_token_string(host, host_size, n > 1 && tok[1][0] != '\0' ? tok[1] : default_host);
+    snapshot_copy_whole(cfg, bit, host, host_size, n > 1 && tok[1][0] != '\0' ? tok[1] : default_host);
     *port = default_port;
     if (n > 2 && tok[2][0] != '\0') {
         if (dsd_parse_int_strict(tok[2], 10, INT_MIN, INT_MAX, port) != 0) {
@@ -1198,6 +1223,7 @@ struct quoted_key {
     uint32_t sources;
     unsigned flags;
     int list;
+    unsigned unholdable; /* its DSD_USER_CONFIG_UNHOLDABLE_* bit, 0 for none */
 };
 
 constexpr uint32_t
@@ -1218,7 +1244,19 @@ constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_IN
      0U,                                                                                                               \
      sources,                                                                                                          \
      flags,                                                                                                            \
-     0}
+     0,                                                                                                                \
+     0U}
+#define QK_INPUT_WHOLE(name, field, sources, flags, bit)                                                               \
+    {"input",                                                                                                          \
+     name,                                                                                                             \
+     offsetof(dsdneoUserConfig, field),                                                                                \
+     sizeof(dsdneoUserConfig::field),                                                                                  \
+     offsetof(dsdneoUserConfig, has_input),                                                                            \
+     0U,                                                                                                               \
+     sources,                                                                                                          \
+     flags,                                                                                                            \
+     0,                                                                                                                \
+     bit}
 #define QK_INPUT_NAMED(name, field, sources, named, flags)                                                             \
     {"input",                                                                                                          \
      name,                                                                                                             \
@@ -1228,7 +1266,8 @@ constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_IN
      offsetof(dsdneoUserConfig, named),                                                                                \
      sources,                                                                                                          \
      flags,                                                                                                            \
-     0}
+     0,                                                                                                                \
+     0U}
 #define QK_KEY(section, name, field, has, flags)                                                                       \
     {section,                                                                                                          \
      name,                                                                                                             \
@@ -1238,7 +1277,8 @@ constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_IN
      0U,                                                                                                               \
      0U,                                                                                                               \
      flags,                                                                                                            \
-     0}
+     0,                                                                                                                \
+     0U}
 #define QK_TARGETS(name, n)                                                                                            \
     {"trunk_scan",                                                                                                     \
      name,                                                                                                             \
@@ -1249,23 +1289,25 @@ constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_IN
      0U,                                                                                                               \
      0U,                                                                                                               \
      QK_PATH | QK_LIST,                                                                                                \
-     n}
+     n,                                                                                                                \
+     0U}
 
 constexpr quoted_key k_quoted_keys[QK_COUNT] = {
     QK_INPUT("pulse_source", pulse_input, qk_source(DSDCFG_INPUT_PULSE), 0U),
     QK_INPUT("rtl_serial", rtl_serial, qk_source(DSDCFG_INPUT_RTL) | qk_source(DSDCFG_INPUT_AIRSPY), QK_SERIAL_MARKED),
-    QK_INPUT("rtl_freq", rtl_freq, k_qk_rtl_common, 0U),
-    QK_INPUT("rtltcp_host", rtltcp_host, qk_source(DSDCFG_INPUT_RTLTCP), 0U),
-    QK_INPUT("soapy_args", soapy_args, qk_source(DSDCFG_INPUT_SOAPY), 0U),
+    QK_INPUT_WHOLE("rtl_freq", rtl_freq, k_qk_rtl_common, 0U, DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ),
+    QK_INPUT_WHOLE("rtltcp_host", rtltcp_host, qk_source(DSDCFG_INPUT_RTLTCP), 0U,
+                   DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST),
+    QK_INPUT_WHOLE("soapy_args", soapy_args, qk_source(DSDCFG_INPUT_SOAPY), 0U, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS),
     QK_INPUT("soapy_profile", soapy_profile, qk_source(DSDCFG_INPUT_SOAPY), 0U),
     QK_INPUT("soapy_stream_format", soapy_stream_format, qk_source(DSDCFG_INPUT_SOAPY), 0U),
     QK_INPUT("soapy_antenna", soapy_antenna, qk_source(DSDCFG_INPUT_SOAPY), 0U),
     QK_INPUT("soapy_clock", soapy_clock, qk_source(DSDCFG_INPUT_SOAPY), 0U),
     QK_INPUT("soapy_settings", soapy_settings, qk_source(DSDCFG_INPUT_SOAPY), 0U),
     QK_INPUT("soapy_gains", soapy_gains, qk_source(DSDCFG_INPUT_SOAPY), 0U),
-    QK_INPUT("file_path", file_path, qk_source(DSDCFG_INPUT_FILE), QK_PATH),
-    QK_INPUT("tcp_host", tcp_host, qk_source(DSDCFG_INPUT_TCP), 0U),
-    QK_INPUT("udp_addr", udp_addr, qk_source(DSDCFG_INPUT_UDP), 0U),
+    QK_INPUT_WHOLE("file_path", file_path, qk_source(DSDCFG_INPUT_FILE), QK_PATH, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH),
+    QK_INPUT_WHOLE("tcp_host", tcp_host, qk_source(DSDCFG_INPUT_TCP), 0U, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST),
+    QK_INPUT_WHOLE("udp_addr", udp_addr, qk_source(DSDCFG_INPUT_UDP), 0U, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR),
     QK_INPUT("iq_host", iq_host, k_qk_iq, 0U),
     QK_INPUT("iq_rate", iq_rate, k_qk_iq, 0U),
     QK_INPUT("iq_format", iq_format, k_qk_iq, 0U),
@@ -1300,6 +1342,7 @@ constexpr quoted_key k_quoted_keys[QK_COUNT] = {
 };
 
 #undef QK_INPUT
+#undef QK_INPUT_WHOLE
 #undef QK_INPUT_NAMED
 #undef QK_KEY
 #undef QK_TARGETS
@@ -1321,10 +1364,9 @@ quoted_key_flag(const dsdneoUserConfig* cfg, size_t offset) {
     return flag;
 }
 
-/* Whether the writer writes @p k's line for @p cfg: its section and writer branch, and a value (or a key written even
-   empty, named so). */
+/* Whether @p cfg's section and writer branch write @p k, whatever its value. */
 static bool
-quoted_key_rendered(const dsdneoUserConfig* cfg, const quoted_key* k) {
+quoted_key_branch(const dsdneoUserConfig* cfg, const quoted_key* k) {
     if (!quoted_key_flag(cfg, k->has_offset)) {
         return false;
     }
@@ -1338,7 +1380,32 @@ quoted_key_rendered(const dsdneoUserConfig* cfg, const quoted_key* k) {
     if ((k->flags & QK_LIST) != 0U && (k->list >= cfg->trunk_scan_list_count || k->list >= DSD_TRUNK_SCAN_MAX_LISTS)) {
         return false;
     }
-    return quoted_key_field(cfg, k)[0] != '\0' || (k->named_offset != 0U && quoted_key_flag(cfg, k->named_offset));
+    return true;
+}
+
+/* Whether the writer writes @p k's line for @p cfg: its section and writer branch, and a value (or a key written even
+   empty, named so). */
+static bool
+quoted_key_rendered(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return quoted_key_branch(cfg, k)
+           && (quoted_key_field(cfg, k)[0] != '\0' || (k->named_offset != 0U && quoted_key_flag(cfg, k->named_offset)));
+}
+
+/* Whether the writer would write @p k's line for @p cfg with a value a session's snapshot could not hold whole (issue
+   #1027 B22, B27): the field is empty, and marked. */
+static bool
+quoted_key_unholdable(const dsdneoUserConfig* cfg, const quoted_key* k) {
+    return k->unholdable != 0U && (cfg->input_unholdable & k->unholdable) != 0U && quoted_key_branch(cfg, k);
+}
+
+const char*
+dsd_user_config_unholdable_key(const dsdneoUserConfig* cfg) {
+    if (cfg == nullptr || cfg->input_unholdable == 0U) {
+        return nullptr;
+    }
+    const quoted_key* found = std::find_if(std::begin(k_quoted_keys), std::end(k_quoted_keys),
+                                           [cfg](const quoted_key& k) { return quoted_key_unholdable(cfg, &k); });
+    return found != std::end(k_quoted_keys) ? found->key : nullptr;
 }
 
 /* Whether the loader reads @p k's line back as its value (user_config_quoted_value_survives()), a path key's expansion
@@ -1373,6 +1440,12 @@ static void render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id);
 static int
 config_quoted_values_survive(const char* path, const dsdneoUserConfig* cfg) {
     for (const quoted_key& k : k_quoted_keys) {
+        if (quoted_key_unholdable(cfg, &k)) {
+            LOG_WARN("WARNING: Config not saved to %s: its [%s] %s the session ran is longer than the config can hold "
+                     "whole; the file is left as it was.\n",
+                     path, k.section, k.key);
+            return 0;
+        }
         if (!quoted_key_rendered(cfg, &k) || quoted_key_survives(cfg, &k)) {
             continue;
         }
@@ -1640,6 +1713,11 @@ render_input_rtl_common(FILE* out, const dsdneoUserConfig* cfg, int include_auto
 static void
 render_quoted_key(FILE* out, const dsdneoUserConfig* cfg, int id) {
     const quoted_key* k = &k_quoted_keys[id];
+    if (quoted_key_unholdable(cfg, k)) {
+        LOG_WARN("WARNING: %s is left out: the value the session ran is longer than the config can hold whole.\n",
+                 k->key);
+        return;
+    }
     if (!quoted_key_rendered(cfg, k)) {
         return;
     }
@@ -3079,12 +3157,13 @@ static void
 snapshot_tcp_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     cfg->input_source = DSDCFG_INPUT_TCP;
     if (strcmp(opts->audio_in_dev, "tcp") == 0) {
-        DSD_SNPRINTF(cfg->tcp_host, sizeof cfg->tcp_host, "%s",
-                     opts->tcp_hostname[0] ? opts->tcp_hostname : "localhost");
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST, cfg->tcp_host, sizeof cfg->tcp_host,
+                            opts->tcp_hostname[0] ? opts->tcp_hostname : "localhost");
         cfg->tcp_port = opts->tcp_portno > 0 ? opts->tcp_portno : 7355;
     } else {
-        snapshot_parse_host_port_spec(opts->audio_in_dev, opts->tcp_hostname, opts->tcp_portno, cfg->tcp_host,
-                                      sizeof cfg->tcp_host, &cfg->tcp_port);
+        snapshot_parse_host_port_spec(opts->audio_in_dev, opts->tcp_hostname, opts->tcp_portno, cfg,
+                                      DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST, cfg->tcp_host, sizeof cfg->tcp_host,
+                                      &cfg->tcp_port);
     }
     snapshot_pcm_squelch_values(opts, state, cfg);
 }
@@ -3094,12 +3173,13 @@ static void
 snapshot_udp_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUserConfig* cfg) {
     cfg->input_source = DSDCFG_INPUT_UDP;
     if (strcmp(opts->audio_in_dev, "udp") == 0) {
-        DSD_SNPRINTF(cfg->udp_addr, sizeof cfg->udp_addr, "%s",
-                     opts->udp_in_bindaddr[0] ? opts->udp_in_bindaddr : "127.0.0.1");
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR, cfg->udp_addr, sizeof cfg->udp_addr,
+                            opts->udp_in_bindaddr[0] ? opts->udp_in_bindaddr : "127.0.0.1");
         cfg->udp_port = opts->udp_in_portno > 0 ? opts->udp_in_portno : 7355;
     } else {
-        snapshot_parse_host_port_spec(opts->audio_in_dev, snapshot_udp_bind_default(opts), opts->udp_in_portno,
-                                      cfg->udp_addr, sizeof cfg->udp_addr, &cfg->udp_port);
+        snapshot_parse_host_port_spec(opts->audio_in_dev, snapshot_udp_bind_default(opts), opts->udp_in_portno, cfg,
+                                      DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR, cfg->udp_addr, sizeof cfg->udp_addr,
+                                      &cfg->udp_port);
     }
     snapshot_pcm_squelch_values(opts, state, cfg);
 }
@@ -3201,9 +3281,9 @@ snapshot_pcm_input_config(const dsd_opts* opts, const dsd_state* state, dsdneoUs
         snapshot_pcm_squelch_values(opts, state, cfg);
     } else {
         cfg->input_source = DSDCFG_INPUT_FILE;
-        DSD_SNPRINTF(cfg->file_path, sizeof cfg->file_path, "%.*s", (int)(sizeof cfg->file_path - 1),
-                     opts->audio_in_dev);
-        cfg->file_path[sizeof cfg->file_path - 1] = '\0';
+        /* Whole: -i takes a longer path than file_path holds (issue #1027 B22). */
+        snapshot_copy_whole(cfg, DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH, cfg->file_path, sizeof cfg->file_path,
+                            opts->audio_in_dev);
         /* The rate the next headerless file opens at: a staged file rate, else the configured raw rate. A running
            file's own rate (a WAV header's, a .rrc file's 48 kHz) holds for that file only, and the raw rate it replaced
            (wav_header_replaced_rate) is the configured one. */

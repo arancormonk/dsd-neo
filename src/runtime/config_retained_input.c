@@ -209,7 +209,7 @@ typedef struct {
     {offsetof(dsdneoUserConfig, field), sizeof(((dsdneoUserConfig*)0)->field), offsetof(dsdneoUserConfig, flag)}
 
 /* Every [input] field but has_input, the flags (merged with their keys), the RTL-SDR selector and airspy (each merged
-   whole, below). */
+   whole, below) and input_unholdable (merged with the keys it marks, merged_unholdable_marks()). */
 static const input_key k_input_keys[] = {
     INPUT_KEY(input_source),
     INPUT_KEY(pulse_input),
@@ -337,9 +337,34 @@ merge_key_table(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const d
     }
 }
 
+/* The marks of the keys a session's snapshot could not hold whole (issue #1027 B22, B27) go with their keys: a key the
+   patch names takes the patch's value, and its mark with it (none, unless the patch marks it too); a key the patch
+   leaves keeps the retained value and its mark. Checked before the keys are merged. */
+static unsigned
+merged_unholdable_marks(const dsdneoUserConfig* merged, const dsdneoUserConfig* patch,
+                        const dsdneoUserConfig* defaults) {
+    static const input_key k_marked[] = {
+        INPUT_KEY(file_path),  INPUT_KEY(rtl_freq), INPUT_KEY(rtltcp_host),
+        INPUT_KEY(soapy_args), INPUT_KEY(tcp_host), INPUT_KEY(udp_addr),
+    };
+    static const unsigned k_bits[] = {
+        DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH,   DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ,
+        DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST, DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS,
+        DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST,    DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR,
+    };
+    unsigned marks = merged->input_unholdable;
+    for (size_t i = 0; i < sizeof k_marked / sizeof k_marked[0]; i++) {
+        if (input_key_is_set(&k_marked[i], (const unsigned char*)patch, (const unsigned char*)defaults)) {
+            marks &= ~k_bits[i];
+        }
+    }
+    return marks | patch->input_unholdable;
+}
+
 /* @p merged (holding the retained [input]) takes every key @p patch sets, the IF keys only from an IF audio patch. */
 static void
 merge_input_keys(dsdneoUserConfig* merged, const dsdneoUserConfig* patch, const dsdneoUserConfig* defaults) {
+    merged->input_unholdable = merged_unholdable_marks(merged, patch, defaults);
     merge_key_table(merged, patch, defaults, k_input_keys, sizeof k_input_keys / sizeof k_input_keys[0]);
     if (patch->input_source == DSDCFG_INPUT_IFAUDIO) {
         merge_key_table(merged, patch, defaults, k_if_input_keys, sizeof k_if_input_keys / sizeof k_if_input_keys[0]);

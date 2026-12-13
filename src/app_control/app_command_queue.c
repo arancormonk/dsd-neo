@@ -2254,8 +2254,15 @@ ui_keep_input_left_for_replay(const dsd_opts* opts, dsd_state* state, dsdneoUser
     if (!left) {
         return;
     }
-    if (dsd_opts_input_saves_loaded_input(opts) && dsd_user_config_retain_input(state, left) != 0) {
-        LOG_WARN("Input: out of memory keeping the input before the replay; a save writes no [input].\n");
+    if (dsd_opts_input_saves_loaded_input(opts)) {
+        if (dsd_user_config_retain_input(state, left) != 0) {
+            LOG_WARN("Input: out of memory keeping the input before the replay; a save writes no [input].\n");
+        } else if (dsd_user_config_unholdable_key(left) != NULL) {
+            /* Kept marked (issue #1027 B27): every save of the replay refuses it, naming the key. */
+            LOG_WARN("Input: the input before the replay has a %s longer than the config can hold whole; a save is "
+                     "refused until a config names another.\n",
+                     dsd_user_config_unholdable_key(left));
+        }
     }
     DSD_SECURE_ZERO(left, sizeof *left);
     free(left);

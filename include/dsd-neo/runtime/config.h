@@ -548,6 +548,16 @@ typedef enum DSD_ATTR_PACKED {
     DSDCFG_EDACS_ADDRESSING_EXTENDED
 } dsdneoUserEdacsAddressing;
 
+/** The [input] keys dsdneoUserConfig::input_unholdable marks (issue #1027 B22, B27). */
+enum {
+    DSD_USER_CONFIG_UNHOLDABLE_FILE_PATH = 1U << 0,
+    DSD_USER_CONFIG_UNHOLDABLE_RTL_FREQ = 1U << 1,
+    DSD_USER_CONFIG_UNHOLDABLE_RTLTCP_HOST = 1U << 2,
+    DSD_USER_CONFIG_UNHOLDABLE_SOAPY_ARGS = 1U << 3,
+    DSD_USER_CONFIG_UNHOLDABLE_TCP_HOST = 1U << 4,
+    DSD_USER_CONFIG_UNHOLDABLE_UDP_ADDR = 1U << 5
+};
+
 typedef struct dsdneoUserConfig {
     /* [input]: has_input through input_warn_db_is_set, one block a replay session retains whole
        (dsd_user_config_retain_input()), so every [input] field belongs inside it, and in the merge table of
@@ -643,6 +653,13 @@ typedef struct dsdneoUserConfig {
     /* The first IF key a config built key by key (dsd_user_config_apply_key(), the API's config_apply) named in
        [input], whether its value was taken or not; "" for none. Judged once every key is in, against the source. */
     char if_key_named[16];
+    /* The [input] keys a session's snapshot could not hold whole (issue #1027 B22, B27), a
+       DSD_USER_CONFIG_UNHOLDABLE_* bit each: a value longer than its field (a -i path past file_path's 1023 bytes, a
+       Soapy argument string, an rtl_tcp, TCP or UDP host, an RTL-SDR frequency field) is left empty and marked, never
+       cut to another name. A save refuses an [input] that writes a marked key, naming it, and --print-config leaves the
+       key out, saying so (dsd_user_config_unholdable_key()). A replay's retained [input] keeps the marks; a patch naming
+       a marked key clears its mark. 0 in a loaded config. */
+    unsigned input_unholdable;
     double input_warn_db;     /* low input-level advisory threshold in dBFS */
     int input_warn_db_is_set; /* distinguish explicit value from default */
 
@@ -1210,6 +1227,13 @@ int dsd_user_config_retained_input(const dsd_state* state, dsdneoUserConfig* cfg
  * @param src Decoder state (or the snapshot it was published to).
  */
 void dsd_user_config_copy_retained_input(dsd_state* dst, const dsd_state* src);
+
+/**
+ * @brief The first [input] key @p cfg's [input] writes for its source whose value a session's snapshot could not hold
+ * whole (dsdneoUserConfig::input_unholdable), which a save refuses and --print-config leaves out; NULL for none, for a
+ * config with no [input], and for NULL.
+ */
+const char* dsd_user_config_unholdable_key(const dsdneoUserConfig* cfg);
 
 /**
  * @brief Render a user config as INI to the given stream (stdout/stderr/file).
