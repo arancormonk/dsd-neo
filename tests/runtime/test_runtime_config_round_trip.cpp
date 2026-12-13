@@ -193,6 +193,50 @@ test_digital_resample_saves_its_effective_name(void) {
 }
 
 /*
+ * Issue #1027 B28: `digital_resample = ""` is the documented reset to auto, which the loader holds as "auto";
+ * --validate-config refused it (`Invalid value (allowed: auto|on|off)`), in the base config and in a profile. It now
+ * validates, as the loader takes it; an unknown name is still an error.
+ */
+int
+test_validate_accepts_an_empty_digital_resample(void) {
+    static const struct {
+        const char* ini;
+        int valid;
+    } cases[] = {
+        {"[input]\ndigital_resample = \"\"\n", 1},
+        {"[input]\nsource = \"pulse\"\n\n[profile.p]\ninput.digital_resample = \"\"\n", 1},
+        {"[input]\ndigital_resample = \"sometimes\"\n", 0},
+        {"[input]\nsource = \"pulse\"\n\n[profile.p]\ninput.digital_resample = \"sometimes\"\n", 0},
+    };
+
+    int rc = 0;
+    for (const auto& c : cases) {
+        char path[DSD_TEST_PATH_MAX];
+        if (rt_write_temp(c.ini, path, sizeof path) != 0) {
+            rc |= 1;
+            continue;
+        }
+        dsdcfg_diagnostics_t diags;
+        DSD_MEMSET(&diags, 0, sizeof diags);
+        const int validate_rc = dsd_user_config_validate(path, &diags);
+        bool named = false;
+        for (int d = 0; d < diags.count; d++) {
+            named = named
+                    || (diags.items[d].level == DSDCFG_DIAG_ERROR
+                        && strstr(diags.items[d].key, "digital_resample") != nullptr);
+        }
+        dsdcfg_diags_free(&diags);
+        (void)remove(path);
+        if ((validate_rc == 0) != (c.valid != 0) || named == (c.valid != 0)) {
+            DSD_FPRINTF(stderr, "FAIL: --validate-config of:\n%s: rc %d, an error on digital_resample %d\n", c.ini,
+                        validate_rc, named ? 1 : 0);
+            rc |= 1;
+        }
+    }
+    return rc;
+}
+
+/*
  * Issue #1027 B4: every [input] applies its digital_resample, whatever its source (apply_input_config()), so every
  * [input] saves it, once: a sourceless one (a replay's retained [input]) and a PCM one dropped it, and the next start
  * of the save ran auto.
@@ -1518,6 +1562,7 @@ config_round_trip_tests(void) {
     int rc = 0;
     rc |= test_digital_resample_saves_its_effective_name();
     rc |= test_digital_resample_saved_for_every_source();
+    rc |= test_validate_accepts_an_empty_digital_resample();
     rc |= test_pcm_snapshot_keeps_digital_resample();
     rc |= test_retained_digital_resample_follows_what_runs();
     rc |= test_quoted_text_keys_read_back();

@@ -102,6 +102,11 @@ is_compatible_enum_value(const dsdcfg_schema_entry_t* entry, const char* val) {
         return user_config_parse_decode_mode_value(val, &mode) == 0;
     }
 
+    /* An empty digital_resample is the reset to auto, which the loader holds as "auto" (issue #1027 B28). */
+    if (dsd_strcasecmp(entry->section, "input") == 0 && dsd_strcasecmp(entry->key, "digital_resample") == 0) {
+        return val[0] == '\0';
+    }
+
     return dsd_strcasecmp(entry->section, "output") == 0 && dsd_strcasecmp(entry->key, "frontend") == 0
            && dsd_strcasecmp(val, "native") == 0;
 }
