@@ -6142,8 +6142,16 @@ suite runs under this compiler.
       checked first on the `[input]` its merge would leave
       (`dsd_user_config_retained_input_patched()`, `cfg_check_retained_stream_patch()`): one that leaves a raw I/Q
       stream whose keys build no spec, or whose RATE no plan takes, is refused before anything changes, as the next start
-      would refuse the save. An `[input]` that is a file input of a non-file spec
-      (`dsd_user_config_file_path_is_input_spec()`) is never retained. The RTL-SDR row that returns a PCM session to the
+      would refuse the save; so is one, in both pre-change passes, that leaves any `[input]` no config can start
+      (`dsd_user_config_input_unstartable_reason()`: a file input whose `file_path` names an input, a stream or IF
+      input whose keys build no spec, an IF the sound card cannot convert, an IF key or value no config can hold), or
+      that newly makes a refused `rtl_serial` or `airspy_serial` the selector the saved `[input]` opens
+      (`dsd_user_config_merged_selector_refused()`, against the selection held before; a selector refused already
+      stays), issue #1027. A patch that names its own device replaces the replay and is not judged on the saved one.
+      The settle uses the checked variants (`dsd_user_config_retain_input_checked()`,
+      `dsd_user_config_merge_retained_input_checked()`: kept, not startable, out of memory); one the checks missed fails
+      the apply as one in part. `dsd_user_config_retain_input()` keeps its contract (declining is success). An
+      `[input]` no config can start is never retained. The RTL-SDR row that returns a PCM session to the
       replay it left retains the snapshot of the input it leaves (`ui_input_left_for_replay()`);
       `dsd_app_drain_cmds()` drops the copy after any command that left the replay. The UI snapshot copies it
       (`dsd_user_config_copy_retained_input()`, only when it changed) so the terminal's Save writes it too.
@@ -6175,6 +6183,25 @@ suite runs under this compiler.
       once staging would leave it (`cfg_if_audio_monitor_refused()`, the front end's own check, a reset to the default
       width included); one that
       keeps them applies, with its squelch. While another input runs, a config selecting `ifaudio` is refused. The
+      IF audio input's restart rule answers before the generic remedies (issue #1027): the running-radio refusal of a PCM
+      `[input]` (`cfg_check_input_over_running_radio()`) skips while the IF audio input is the input, running or
+      stopped, and an IF audio `[input]` (`cfg_check_if_audio_input()`) is judged on its spec, IF and backend first
+      (a restart cannot cure those), then the restart rule, then a scan's "stop the scan first"; an I/Q stream
+      `[input]` keeps its own order. An IF it does not name falls back on the running IF only while the IF audio input
+      is the input, else on the next start's defaults, never a replay's `--if-*`. With the input selected but stopped
+      (no stream to ask), every analog width is held to the band its IF carries at the rate it is planned to
+      (`svc_if_audio_planned_band_refusal()`: the stream's start check `rtl_stream_analog_fits_band()` with the raw
+      configured width, 0 included, so the default filter and `DSD_NEO_CHANNEL_LPF` count; Analog entry plans the
+      ordinary rate, not TETRA's): the RTL-SDR row that reopens it, a config load (`cfg_if_audio_monitor_refused()`),
+      `svc_check_analog_bandwidth()` before its width-0 return (the width commands), Analog entry with no width, and
+      `RTL_SET_BW` before it stores anything; a `RTL_SET_BW` whose open fails puts the bandwidth back
+      (`ui_cmd_handle_rtl_set_bw()`). During an I/Q replay that keeps a loaded IF audio `[input]` for its saves, the
+      config the session would save is dry-run after every command, every setting put back and at the first drain
+      (`cfg_judge_saved_composition()`) through the save's own check (`dsd_user_config_if_monitor_refused()`: the IF
+      band and the planned rate's realizability, which `dsd_user_config_save_atomic()` shares, so Save and Save As refuse
+      the same); nothing is refused, and while it fails `dsd_state::config_composition` holds the exit autosave
+      (`autosave_user_config()`, a reason beside the load guard; bootstrap clears it), with one toast when the hold
+      starts and one when a change lifts it. The
       start and `--print-config` refuse an IF it cannot convert and a width certain to exceed the band
       (`bootstrap_refuse_if_audio_settings()`, `dsd_if_audio_band_width_refusal()`, which `--validate-config` asks
       too); a recording's replay (`--iq-replay-if`, `--iq-info`) starts from the replay defaults, never the config's
@@ -8764,7 +8791,8 @@ the stream-notice hooks' pattern: one that fails to initialize leaves the hook u
   is refused before the command does anything, a scan scope's suspend included (`cfg_check_input_over_running_radio()`
   through `config_refused_over_running_radio()` at the top of `apply_cmd()`; the command's recording outcome reads as
   failed), toasting `Refused: this config selects <input> while the radio runs; use Switch source, or stop the receiver
-  first`. A config apply never switches the input type, so that `[input]` would leave
+  first`. A receiver's IF audio input is excluded: its own restart rule refuses the config, running or stopped
+  (issue #1027). A config apply never switches the input type, so that `[input]` would leave
   `audio_in_dev` naming an input that does not run; refused, `audio_in_dev` always names the running receiver while a
   radio runs, which every restart, rollback and device change reopens. A radio `[input]` builds a spec, which reopens
   the receiver when it differs from the running one, or builds none (an RTL-SDR source without `rtl_freq`), applying
