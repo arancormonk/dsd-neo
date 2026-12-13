@@ -3385,15 +3385,16 @@ trunk_scan_seed_empty_snapshot(dsd_trunk_scan_snapshot* snapshot, const dsd_opts
 }
 
 static int
-trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const dsd_trunk_scan_target* target,
+trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const dsd_trunk_scan_target_runtime* rt,
                                   char* err, size_t err_sz) {
+    const dsd_trunk_scan_target* target = &rt->target;
     if (!target->chan_csv[0]) {
         return 0;
     }
     dsd_opts* tmp_opts = (dsd_opts*)calloc(1, sizeof(*tmp_opts));
     if (!tmp_opts) {
         scan_set_error(err, err_sz, "failed to allocate channel import options for trunk scan target '%s'",
-                       TRUNK_SCAN_TARGET_SHOWN(target));
+                       TRUNK_SCAN_SHOWN(rt));
         return -1;
     }
     *tmp_opts = *opts;
@@ -3411,7 +3412,7 @@ trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const 
     free(tmp_opts);
     if (import_rc != 0) {
         scan_set_error(err, err_sz, "failed to import chan_csv '%s' for trunk scan target '%s'", target->chan_csv,
-                       TRUNK_SCAN_TARGET_SHOWN(target));
+                       TRUNK_SCAN_SHOWN(rt));
         return -1;
     }
     /* A DMR target's map makes its DMR record here, as the -C map does at start, before the build saves the target's
@@ -3426,13 +3427,15 @@ trunk_scan_import_target_chan_csv(const dsd_opts* opts, dsd_state* state, const 
 /* The importer writes the store and seeds the live tables in place, and the build loop snapshots
  * both right after, so each target's plan travels with its snapshot and never reaches a peer. */
 static int
-trunk_scan_import_target_p25_bandplan(dsd_state* state, const dsd_trunk_scan_target* target, char* err, size_t err_sz) {
+trunk_scan_import_target_p25_bandplan(dsd_state* state, const dsd_trunk_scan_target_runtime* rt, char* err,
+                                      size_t err_sz) {
+    const dsd_trunk_scan_target* target = &rt->target;
     if (!target->p25_bandplan_csv[0]) {
         return 0;
     }
     if (csvP25BandplanImportPath(target->p25_bandplan_csv, state) != 0) {
         scan_set_error(err, err_sz, "failed to import p25_bandplan_csv '%s' for trunk scan target '%s'",
-                       target->p25_bandplan_csv, TRUNK_SCAN_TARGET_SHOWN(target));
+                       target->p25_bandplan_csv, TRUNK_SCAN_SHOWN(rt));
         return -1;
     }
     return 0;
@@ -3498,10 +3501,10 @@ trunk_scan_build_target_runtime(dsd_trunk_scan_coord* coord, dsd_opts* opts, dsd
         trunk_scan_apply_target_opts(opts, coord, rt);
         trunk_scan_apply_target_demod(opts, state, rt);
         trunk_scan_seed_target_state(state, &rt->target, now_m);
-        if (trunk_scan_import_target_chan_csv(opts, state, &rt->target, err, err_sz) != 0) {
+        if (trunk_scan_import_target_chan_csv(opts, state, rt, err, err_sz) != 0) {
             return -1;
         }
-        if (trunk_scan_import_target_p25_bandplan(state, &rt->target, err, err_sz) != 0) {
+        if (trunk_scan_import_target_p25_bandplan(state, rt, err, err_sz) != 0) {
             return -1;
         }
         if (have_key_files) {
@@ -5227,7 +5230,7 @@ trunk_scan_timing_fill_quiet(const dsd_opts* opts, dsd_state* state, const dsd_t
     ref.list_id = coord->session;
     /* An edit of a target in place, or a list switched on or off, is a revision of the lists: a line logs again. */
     ref.list_rev = ((uint64_t)coord->edit_seq << 32) | (uint64_t)coord->lists_seq;
-    ref.name = target->label[0] != '\0' ? target->label : TRUNK_SCAN_TARGET_SHOWN(target);
+    ref.name = target->label[0] != '\0' ? target->label : TRUNK_SCAN_SHOWN(&coord->targets[coord->active]);
     ref.shows_status = report->reason == (uint8_t)DSD_SCAN_STAY_IDLE_DWELL;
     ref.conventional = !trunk_scan_target_is_trunked(target->type);
     scan_quiet_timing_fill(opts, state, &ref, report);
@@ -5731,7 +5734,8 @@ trunk_scan_quiet_skip(const dsd_opts* opts, dsd_state* state, const dsd_trunk_sc
         return 0;
     }
     const dsd_trunk_scan_target* target = &coord->targets[coord->active].target;
-    scan_quiet_log_skip(state, target->label[0] != '\0' ? target->label : TRUNK_SCAN_TARGET_SHOWN(target),
+    scan_quiet_log_skip(state,
+                        target->label[0] != '\0' ? target->label : TRUNK_SCAN_SHOWN(&coord->targets[coord->active]),
                         (int)coord->active);
     return 1;
 }
@@ -5948,7 +5952,7 @@ trunk_scan_judge_tetra_on_air(const dsd_opts* opts, dsd_state* state, dsd_trunk_
     dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 0, text, sizeof text);
     LOG_WARN("WARNING: Trunk scan target '%s': %s; the scan leaves it.\n", TRUNK_SCAN_SHOWN(rt), text);
     char label[96];
-    trunk_scan_analog_target_label(&rt->target, label, sizeof label);
+    DSD_SNPRINTF(label, sizeof label, "Trunk scan target '%s'", TRUNK_SCAN_SHOWN(rt));
     dsd_engine_scan_tetra_row_text(opts, why, rate_hz, 1, text, sizeof text);
     dsd_engine_scan_skipped skipped = {0};
     dsd_engine_scan_skipped_add(&skipped, label, text);

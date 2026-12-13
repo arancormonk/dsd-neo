@@ -436,7 +436,7 @@ append_dmr_channels_args(QStringList& args, const QVariantMap& system) {
     const QString overrides = system.value(QStringLiteral("dmrChanOverridesPath")).toString();
     if (!overrides.isEmpty()) {
         const qsizetype at = long_options_end(args);
-        args.insert(at, overrides);
+        args.insert(at, file_arg(overrides));
         args.insert(at, QStringLiteral("--dmr-chan-overrides"));
     }
 }

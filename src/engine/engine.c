@@ -5920,8 +5920,10 @@ dsd_engine_decode_clock_leave_replay(dsd_opts* opts, dsd_state* state) {
     dsd_state_rebase_decode_timestamps(opts, state);
 }
 
-static int
-engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
+/* What a run starts from, before anything of it runs: no input failure, nothing processed, no Signal search visit, no
+   earlier session's manual tune, fresh filters and FEC tables. */
+static void
+engine_run_session_reset(dsd_state* state) {
     dsd_input_failure_clear();
     /* Nothing of this run's input is processed yet: a run that ends so autosaves nothing (issue #1024). */
     dsd_input_processing_reset();
@@ -5935,6 +5937,11 @@ engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_
     dsd_symbol_matched_filter_reset(state);
     InitAllFecFunction();
     CNXDNConvolution_init();
+}
+
+static int
+engine_run_session(dsd_opts* opts, dsd_state* state, const dsd_engine_lifecycle_hooks* hooks) {
+    engine_run_session_reset(state);
 
     if (dsd_socket_init() != 0) {
         DSD_FPRINTF(stderr, "Failed to initialize socket subsystem\n");

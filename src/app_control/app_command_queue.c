@@ -10830,7 +10830,7 @@ cfg_check_device_selectors(dsd_state* state, const dsdneoUserConfig* cfg) {
         cfg->has_input && cfg->input_source == DSDCFG_INPUT_FILE ? cfg_live_file_path_refusal(cfg->file_path) : NULL;
     if (file_refusal != NULL) {
         LOG_WARN("Config not applied: [input] %s.\n", file_refusal);
-        ui_set_toast(state, 5, "Config not applied: [input] file_path names an input, not a file (see log)");
+        ui_set_toast(state, 5, "Config not applied: [input] file_path does not open as a file here (see log)");
         return UI_CMD_APPLY_FAILED;
     }
     if (!cfg_rtl_selector_valid(cfg)) {

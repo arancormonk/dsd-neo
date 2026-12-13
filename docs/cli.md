@@ -96,11 +96,13 @@ it refuses ends with exit code 1 and a message that names the option or the argu
   (an attached key such as `-HDEADBEEF`, an `--api-token=` token) is never taken as a file name, printed or saved.
   `-i` and `-o` take `-` alone (stdin, stdout) and refuse any other value starting with `-`. An empty value, a value
   holding a control character and one longer than its option holds are refused too (`--frame-log ""`, `-C ""`,
-  `--config ""`; a bare `--config` reads the default path). A short option's value must be non-empty (a long
-  option's empty value is refused by the option itself, before any file opens); `-X` takes exactly 11 hex digits; a single
-  `.ini` argument is checked as `--config`'s value. These checks run before anything else as well, after the structure
-  above, each in argument order, so a later good value never hides an earlier bad one; a structural refusal is reported
-  before a value refusal wherever each stands (`-o bogus -J --print-config` names `-J`).
+  `--config ""`; a bare `--config` reads the default path). A short option's value must be non-empty; `-X` takes
+  exactly 11 hex digits; `-M`, `--trunk-scan-hold`, `--rdio-api-url` and `--api-token` must fit what holds them; a
+  single `.ini` argument is checked as `--config`'s value. These checks run before anything else as well, after the
+  structure above, each in argument order, so a later good value never hides an earlier bad one of these kinds; a
+  structural refusal is reported before a value refusal wherever each stands (`-o bogus -J --print-config` names
+  `-J`). Every other value (a number, a choice, a key, a long option's empty value) is refused by its own option, in
+  the order the parser reads it, and some are judged only on their last occurrence.
 - These options take any next argument, an option's name included, since their value is a name, a secret or a path
   you pick: `--api-token`, `--api-token-file`, `--rdio-api-key`, `--profile`, `--key-profile-ref`,
   `--trunk-scan-hold`, `--dmr-chan-overrides`, `--dmr-tg-key-csv`, `--p25-bandplan`, `--src-csv`. An empty
@@ -118,9 +120,11 @@ it refuses ends with exit code 1 and a message that names the option or the argu
 - An unknown option is refused by its position (`Unrecognized option (argument 3)`), since a mistyped option can be a
   key; an unknown short option by its letter (`Unrecognized option '-u'`), or by its position when it is no printable
   ASCII letter. When several things are wrong, the first in argument order is reported, and a stray word only when
-  nothing else is. A message that quotes a value (`Invalid -s value "48k"`) quotes it only when it is printable ASCII
-  and does not start with `-`; otherwise it names the option alone. A number is printed as the number it was read as
-  (`-19.0 dBFS`): a negative number given where an attached key was meant is shown as that number.
+  nothing else is. A message that quotes an option's value (`Invalid -s value "48k"`) quotes it only when it is
+  printable ASCII and does not start with `-`; otherwise it names the option alone. A number is printed as the number
+  it was read as (`-19.0 dBFS`): a negative number given where an attached key was meant is shown as that number. A
+  file name is printed in file notices and errors as given, UTF-8 included (`Unable to open channel map file 'été'`):
+  the file rule above keeps a swallowed option and a control character out of it.
 
 ## Inputs (`-i`)
 

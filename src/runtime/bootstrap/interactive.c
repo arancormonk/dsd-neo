@@ -262,7 +262,7 @@ interactive_configure_file_input(dsd_opts* opts, dsd_state* state, int* src) {
         if (path[0] == '\0' || !interactive_file_names_an_input(path)) {
             break;
         }
-        DSD_FPRINTF(stderr, "\"%s\" names an input, not a file; for a file of that name, enter ./%s\n", path, path);
+        DSD_FPRINTF(stderr, "\"%s\" does not open as a file here; for a file of that name, enter ./%s\n", path, path);
     }
     if (path[0] == '\0') {
         LOG_WARN("WARNING: No file provided; falling back to PulseAudio input.\n");
