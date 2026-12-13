@@ -1279,17 +1279,6 @@ constexpr uint32_t k_qk_iq = qk_source(DSDCFG_INPUT_IQTCP) | qk_source(DSDCFG_IN
      flags,                                                                                                            \
      0,                                                                                                                \
      0U}
-#define QK_KEY_NAMED(section, name, field, has, named, flags)                                                          \
-    {section,                                                                                                          \
-     name,                                                                                                             \
-     offsetof(dsdneoUserConfig, field),                                                                                \
-     sizeof(dsdneoUserConfig::field),                                                                                  \
-     offsetof(dsdneoUserConfig, has),                                                                                  \
-     offsetof(dsdneoUserConfig, named),                                                                                \
-     0U,                                                                                                               \
-     flags,                                                                                                            \
-     0,                                                                                                                \
-     0U}
 #define QK_TARGETS(name, n)                                                                                            \
     {"trunk_scan",                                                                                                     \
      name,                                                                                                             \
@@ -1345,10 +1334,10 @@ constexpr quoted_key k_quoted_keys[QK_COUNT] = {
     QK_KEY("logging", "event_log", event_log, has_logging, QK_PATH),
     QK_KEY("logging", "frame_log", frame_log, has_logging, QK_PATH),
     QK_KEY("logging", "p25_sm_log", p25_sm_log, has_logging, QK_PATH),
-    QK_KEY_NAMED("recording", "per_call_wav_dir", per_call_wav_dir, has_recording, per_call_wav_dir_is_set, QK_PATH),
+    QK_KEY("recording", "per_call_wav_dir", per_call_wav_dir, has_recording, QK_PATH),
     QK_KEY("recording", "static_wav", static_wav_path, has_recording, QK_PATH),
     QK_KEY("recording", "raw_wav", raw_wav_path, has_recording, QK_PATH),
-    QK_KEY_NAMED("recording", "rdio_api_url", rdio_api_url, has_recording, rdio_api_url_is_set, 0U),
+    QK_KEY("recording", "rdio_api_url", rdio_api_url, has_recording, 0U),
     QK_KEY("recording", "rdio_api_key", rdio_api_key, has_recording, 0U),
 };
 
@@ -1356,7 +1345,6 @@ constexpr quoted_key k_quoted_keys[QK_COUNT] = {
 #undef QK_INPUT_WHOLE
 #undef QK_INPUT_NAMED
 #undef QK_KEY
-#undef QK_KEY_NAMED
 #undef QK_TARGETS
 
 static_assert(DSD_TRUNK_SCAN_MAX_LISTS == 8, "k_quoted_keys names targets_csv to targets_csv_8");
